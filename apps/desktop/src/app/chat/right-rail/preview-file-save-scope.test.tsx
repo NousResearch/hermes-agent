@@ -1060,6 +1060,82 @@ it('includes keystrokes typed during conflict read and keeps editor dirty if typ
       expect(editor.dom.isConnected).toBe(true)
       expect(editor.state.doc.toString()).toBe('typed-during-write')
       expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
+      cleanup()
+    }
+
+    // Scenario 6 (A10): If a session's resolved owner profile appears/changes during the conflict read,
+    // saveEdit aborts before writeDesktopFileText instead of writing to an unlocked request route.
+    {
+      const { setSessionOwnerResolver } = await import('@/api/client')
+      const writes: Array<{ content: string; path: string }> = []
+      let resolvedOwner: { connectionId?: string; profile?: string } | null = null
+      let readCount = 0
+      let releaseRead!: () => void
+
+      setSessionOwnerResolver(id => (id === 'sess-late' ? resolvedOwner : null))
+      vi.stubGlobal('hermesDesktop', {
+        api: async (request: HermesApiRequest) => {
+          if (request.path.startsWith('/api/fs/read-text?')) {
+            readCount += 1
+
+            if (readCount === 2) {
+              await new Promise<void>(resolve => {
+                releaseRead = resolve
+              })
+            }
+
+            return { binary: false, path: '/workspace/late.txt', text: 'initial', truncated: false }
+          }
+
+          if (request.path === '/api/fs/write-text') {
+            const body = request.body as { content: string; path: string }
+            writes.push(body)
+
+            return { path: body.path }
+          }
+
+          if (request.path.startsWith('/api/fs/git-root?')) {
+            return { root: null }
+          }
+
+          throw new Error(`Unexpected request: ${request.path}`)
+        }
+      })
+
+      try {
+        $connection.set(origin)
+        setApiRequestConnection('gateway-a')
+        setApiRequestProfile('default')
+        $previewTabs.set([])
+        openPreview(
+          {
+            kind: 'file',
+            label: 'late.txt',
+            language: 'text',
+            path: '/workspace/late.txt',
+            previewKind: 'text',
+            source: '/workspace/late.txt',
+            url: 'file:///workspace/late.txt'
+          },
+          'sess-late'
+        )
+        const rendered = render(<LocalFilePreview reloadKey={0} sessionId="sess-late" target={$previewTabs.get()[0]!.target} />)
+        fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+        const editor = EditorView.findFromDOM(rendered.container.querySelector('.cm-content')!)!
+        act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: 'late-owner-edit' } }))
+
+        fireEvent.click(screen.getByRole('button', { name: /Save/ }))
+        await vi.waitFor(() => expect(releaseRead).toBeTypeOf('function'))
+
+        // Previously unknown session owner resolves to a different profile while read is in flight.
+        resolvedOwner = { connectionId: 'gateway-a', profile: 'work' }
+        releaseRead()
+
+        await screen.findByText(/original connection/i)
+        expect(writes).toEqual([])
+      } finally {
+        setSessionOwnerResolver(null)
+      }
     }
   } finally {
     cleanup()

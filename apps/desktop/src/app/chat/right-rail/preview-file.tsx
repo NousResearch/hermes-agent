@@ -773,7 +773,10 @@ async function runCoordinatedFileSave(options: {
   const startFileRenameSeq = getFileRenameSeq()
 
   const requireEditorOwner = () => {
-    if (fileEditScopeKey() !== saveScope) {
+    if (
+      fileEditScopeKey() !== saveScope ||
+      desktopFsRequestRouteKey({ sessionScope: { sessionId } }) !== saveRouteKey
+    ) {
       throw new Error(saveScopeChangedMessage)
     }
   }

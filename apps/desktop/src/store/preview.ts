@@ -961,8 +961,25 @@ export function setPreviewRenderMode(tabId: string, renderMode: PreviewRenderMod
 }
 
 const TAB_INSTANCE_KEY = Symbol('previewTabInstance')
+const TAB_LEGACY_ORIGIN_KEY = Symbol('previewTabLegacyOrigin')
 
-type TrackedPreviewTab = PreviewTab & { [TAB_INSTANCE_KEY]?: symbol }
+type TrackedPreviewTab = PreviewTab & {
+  [TAB_INSTANCE_KEY]?: symbol
+  [TAB_LEGACY_ORIGIN_KEY]?: string
+}
+
+function legacyConnectionOriginKey(connection = $connection.get()): string {
+  if (!connection) {
+    return 'local'
+  }
+
+  const target =
+    connection.remoteKind === 'ssh'
+      ? connection.remoteIdentity || connection.remoteHost || ''
+      : connection.baseUrl || ''
+
+  return `${connection.mode || 'local'}:${connection.remoteKind || ''}:${target}`
+}
 
 function tabInstanceToken(tab: PreviewTab): symbol {
   const tracked = tab as TrackedPreviewTab
@@ -1349,6 +1366,22 @@ export function retargetPreviewTabsForRename(
   return pendingHtml
 }
 
+function trackedPreviewTabMeta(
+  existing: PreviewTab | undefined,
+  tabConnectionId: string | undefined
+): Pick<TrackedPreviewTab, typeof TAB_INSTANCE_KEY | typeof TAB_LEGACY_ORIGIN_KEY> {
+  const legacyOrigin = tabConnectionId ? undefined : legacyConnectionOriginKey()
+  const existingLegacyOrigin = existing ? (existing as TrackedPreviewTab)[TAB_LEGACY_ORIGIN_KEY] : undefined
+  const sameOrigin = Boolean(
+    existing && (tabConnectionId || (existingLegacyOrigin !== undefined && existingLegacyOrigin === legacyOrigin))
+  )
+
+  return {
+    [TAB_INSTANCE_KEY]: sameOrigin && existing ? tabInstanceToken(existing) : Symbol('previewTab'),
+    ...(legacyOrigin !== undefined ? { [TAB_LEGACY_ORIGIN_KEY]: legacyOrigin } : {})
+  }
+}
+
 /** Open (or re-front) the tab for `target`. Re-opening an existing tab refreshes
  *  its target so a stale label/path can't outlive the thing it points at. The
  *  only way anything reaches a preview.
@@ -1410,7 +1443,7 @@ export function openPreview(
   )
   const tab: TrackedPreviewTab = {
     ...(tabConnectionId ? { connectionId: tabConnectionId } : {}),
-    [TAB_INSTANCE_KEY]: existing ? tabInstanceToken(existing) : Symbol('previewTab'),
+    ...trackedPreviewTabMeta(existing, tabConnectionId),
     id,
     pinned: Boolean(existing?.pinned),
     // An artifact is one tab per artifact; opening it from another session

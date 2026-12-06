@@ -589,7 +589,21 @@ describe('executeFileRename and inline rename lifecycle', () => {
       expect($previewTabs.get()[0]?.target.path).toBe('/srv/notes.txt')
       setPreviewScope('work')
       expect($previewTabs.get()[0]?.target.path).toBe('/srv/notes-v2.txt')
+    } finally {
+      setPreviewScope('work')
+      $previewTabs.set([])
+      setPreviewScope('personal')
+      $previewTabs.set([])
+      setPreviewScope('default')
+      $previewTabs.set([])
+    }
+  })
 
+  it('isolates switched-away legacy tabs, preserves mid-rename children, and rejects stale queued renames', async () => {
+    const api = vi.fn()
+    vi.stubGlobal('hermesDesktop', { api })
+
+    try {
       // Case 4 (A2 + A8): Legacy connection with NO `connectionId`:
       // (a) Flipping render mode (which replaces `tab.target`) while rename is pending still preserves
       //     the open tab's identity across a subsequent connection switch.
@@ -661,6 +675,44 @@ describe('executeFileRename and inline rename lifecycle', () => {
       await expect(legacyRename).resolves.toBe('/srv/legacy-v2.txt')
 
       expect($previewTabs.get()[0]?.target.path).toBe('/srv/legacy.txt')
+
+      // (c) (A9) Switching from legacy gateway 1 to legacy gateway 2 and opening the same path
+      //     WITHOUT closing gateway 1's tab reuses the slot but mints a fresh token, so gateway 1's
+      //     pending rename must NOT retarget gateway 2's foreground file.
+      let resolveLegacyReopenRename!: (value: { ok: boolean; path: string }) => void
+      api.mockImplementationOnce(
+        () =>
+          new Promise<{ ok: boolean; path: string }>(resolve => {
+            resolveLegacyReopenRename = resolve
+          })
+      )
+      $previewTabs.set([])
+      $connection.set({ baseUrl: 'http://legacy-gw-1', mode: 'remote', profile: 'default' } as never)
+      openPreview({
+        kind: 'file',
+        label: 'shared-legacy.txt',
+        language: 'text',
+        path: '/srv/shared-legacy.txt',
+        previewKind: 'text',
+        source: '/srv/shared-legacy.txt',
+        url: 'file:///srv/shared-legacy.txt'
+      })
+      const legacyReopenRename = executeFileRename('/srv/shared-legacy.txt', 'shared-legacy-v2.txt')
+
+      // Do NOT clear `$previewTabs` — switch directly to legacy gateway 2 and reopen the same path.
+      $connection.set({ baseUrl: 'http://legacy-gw-2', mode: 'remote', profile: 'default' } as never)
+      openPreview({
+        kind: 'file',
+        label: 'shared-legacy.txt',
+        language: 'text',
+        path: '/srv/shared-legacy.txt',
+        previewKind: 'text',
+        source: '/srv/shared-legacy.txt',
+        url: 'file:///srv/shared-legacy.txt'
+      })
+      resolveLegacyReopenRename({ ok: true, path: '/srv/shared-legacy-v2.txt' })
+      await expect(legacyReopenRename).resolves.toBe('/srv/shared-legacy-v2.txt')
+      expect($previewTabs.get()[0]?.target.path).toBe('/srv/shared-legacy.txt')
 
       // Case 5 (A6): Folder rename starts on `gw-a`, user opens a child file on `gw-a` while the POST
       // is pending, then switches away to `gw-b` — the newly opened `gw-a` child tab must still retarget.

@@ -822,16 +822,19 @@ def _debug_call_data(kind: str, source: str, user_prompt: str, model) -> dict:
         "error": None, "success": False, "analysis_length": 0, "model_used": model, f"{kind}_size_bytes": 0}
 
 
-async def _call_vision_llm(call_kwargs: dict, empty_log: str, response=None):
+async def _call_vision_llm(call_kwargs: dict, empty_log: str, response=None, *, answer_only: bool = False):
     """Aux vision LLM analysis text, retrying once on empty content (reasoning-only response).
     ``response``: an already-made first call (the image path handles size-error retries itself)."""
     _load_auxiliary_client()
     if response is None:
         response = await async_call_llm(**call_kwargs)
-    analysis = extract_content_or_reasoning(response)
+    reasoning_limit = 0 if answer_only else None
+    analysis = extract_content_or_reasoning(response, max_reasoning_chars=reasoning_limit)
     if not analysis:
         logger.warning(empty_log)
-        analysis = extract_content_or_reasoning(await async_call_llm(**call_kwargs))
+        analysis = extract_content_or_reasoning(
+            await async_call_llm(**call_kwargs), max_reasoning_chars=reasoning_limit,
+        )
     return analysis
 
 
@@ -1154,7 +1157,9 @@ async def video_analyze_tool(
         debug_call_data["video_size_bytes"] = video_size_bytes
         messages = _media_messages(prompt, "video_url", video_data_url)
         call_kwargs = _aux_call_kwargs(messages, model, 180.0, min_timeout=180.0)
-        analysis = await _call_vision_llm(call_kwargs, "Empty video response, retrying once")
+        analysis = await _call_vision_llm(call_kwargs, "Empty video response, retrying once", answer_only=True)
+        if not analysis:
+            raise ValueError("The provider returned no video analysis after retrying.")
         return analysis, None
     return await _run_analysis("video", video_url, user_prompt, model, stage)
 

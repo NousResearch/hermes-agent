@@ -35,6 +35,14 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const esOverrides = {
+  githubPrLink: {
+    stateMerged: 'Fusionado',
+    stateOpen: 'Abierto',
+    stateDraft: 'Borrador',
+    stateClosed: 'Cerrado',
+    branch: 'Rama',
+    privateRepo: 'Repositorio privado'
+  },
   simplifiedAgents: simplifiedAgentsCopy['es'],
   gatewayGroupOpen: {
     opening: 'Abriendo el chat de grupo…',

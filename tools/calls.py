@@ -128,6 +128,22 @@ def _expand_toolset_names(names: list[str]) -> set[str]:
     return seen
 
 
+def _expand_disabled_toolset_names(names: list[str]) -> set[str]:
+    """Match ``_apply_toolset_selection(..., disable=True)`` / ``bundle_non_core_tools``:
+    ``hermes-*`` bundles and posture toolsets with a ``tools`` list subtract only one level of
+    ``includes``; all other toolsets expand recursively."""
+    expanded: set[str] = set()
+    for name in names:
+        ts_def = get_toolset(name, include_registry=True)
+        is_bundle = name.startswith("hermes-") or bool((ts_def or {}).get("posture"))
+        if is_bundle and ts_def and "tools" in ts_def:
+            expanded.add(name)
+            expanded.update(ts_def.get("includes", ()))
+        else:
+            expanded.update(_expand_toolset_names([name]))
+    return expanded
+
+
 def _parked_mcp_tool_allowed_in_session(
     tool_name: str,
     server_name: str,
@@ -143,7 +159,7 @@ def _parked_mcp_tool_allowed_in_session(
     if not allowed:
         return False
     if disabled_toolsets:
-        if _expand_toolset_names(disabled_toolsets) & mcp_names:
+        if _expand_disabled_toolset_names(disabled_toolsets) & mcp_names:
             return False
         probe = {tool_name}
         _apply_toolset_selection(probe, disabled_toolsets, quiet_mode=True, disable=True)

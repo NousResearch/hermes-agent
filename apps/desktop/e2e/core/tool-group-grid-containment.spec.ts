@@ -81,7 +81,7 @@ const REQUIRED_TARGETS_BY_CASE: Record<string, readonly { minCount: number; sele
   'settled-long-summary': [{ minCount: 1, selector: '[data-tool-summary]' }]
 }
 
-async function assertRequiredTargetsVisible(page: Page, portal: boolean) {
+async function assertRequiredTargetsVisible(page: Page, portal: boolean, showTimestamps: boolean) {
   const headerSelectors = portal
     ? ['.tool-summary-count', '.tool-summary-chevron']
     : ['[data-tool-summary] [data-slot="disclosure-row-toggle"]']
@@ -101,6 +101,13 @@ async function assertRequiredTargetsVisible(page: Page, portal: boolean) {
         await expect(host.locator(selector).first(), `${caseId}: ${selector} visible`).toBeVisible()
       }
     }
+
+    if (portal && showTimestamps && (caseId === 'settled-long-summary' || caseId === 'expanded-search-and-table')) {
+      await expect(
+        host.locator('.tool-summary-duration time').first(),
+        `${caseId}: .tool-summary-duration time visible`
+      ).toBeVisible()
+    }
   }
 }
 
@@ -113,10 +120,11 @@ async function auditContainment(
 }> {
   const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { height: 1400, width } })
   const isPortal = query.includes('shell=portal')
+  const showTimestamps = query.includes('timestamps=1')
 
   try {
     await page.goto(`${baseUrl}?${query}`, { waitUntil: 'networkidle' })
-    await assertRequiredTargetsVisible(page, isPortal)
+    await assertRequiredTargetsVisible(page, isPortal, showTimestamps)
 
     return await page.evaluate(() => {
       const failures: GridCheckFailure[] = []

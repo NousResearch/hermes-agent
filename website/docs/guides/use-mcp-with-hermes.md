@@ -486,6 +486,23 @@ Examples:
 - git server pointed at one repo
 - internal API server with read-heavy tool exposure by default
 
+### Prefer supported data feeds to signed-in browser sessions
+
+If an app doesn't offer a documented API for your account, check what it can
+already send to a mailbox or calendar you control. For example, use
+[Brightwheel Daily Report emails](https://help.mybrightwheel.com/en/articles/5243986-subscribe-for-daily-updates-on-your-child-s-activities)
+for daycare activity updates and
+[ParentSquare Instant or Digest email notifications](https://www.parentsquare.com/blog/2020-7-15-help-please-frequently-asked-parent-questions/)
+for school posts. Subscribe to the app's calendar from your calendar client if
+that option is available. This covers only what's delivered to those feeds;
+it won't give Hermes access to the full in-app inbox.
+
+Connect only the mailbox or calendar you need, using read-only credentials where
+supported and a separate [Hermes profile](../user-guide/profiles.md) for sensitive
+data. An MCP tool allowlist limits what Hermes can call; it doesn't reduce what
+the server's credentials can access. Treat private calendar subscription URLs
+like passwords, and keep them out of prompts, logs, and shared configs.
+
 ### Reload after config changes
 
 ```text

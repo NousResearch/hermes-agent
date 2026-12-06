@@ -85,6 +85,10 @@ export interface ApiKeyOption {
   id: string
   name: string
   placeholder?: string
+  // Backend provider slug the key activates. `id` doubles as the i18n key, and
+  // env-key prefixes often differ from slugs (OPENAI_API_KEY -> openai-api,
+  // GLM_API_KEY -> zai), so onboarding must not guess it.
+  providerSlug?: string
   short?: string
 }
 
@@ -93,30 +97,35 @@ export interface ApiKeyOption {
 const API_KEY_OPTIONS: ApiKeyOption[] = [
   {
     id: 'fireworks',
+    providerSlug: 'fireworks',
     name: 'Fireworks AI',
     envKey: 'FIREWORKS_API_KEY',
     docsUrl: 'https://app.fireworks.ai/settings/users/api-keys'
   },
   {
     id: 'openrouter',
+    providerSlug: 'openrouter',
     name: 'OpenRouter',
     envKey: 'OPENROUTER_API_KEY',
     docsUrl: 'https://openrouter.ai/keys'
   },
   {
     id: 'openai',
+    providerSlug: 'openai-api',
     name: 'OpenAI',
     envKey: 'OPENAI_API_KEY',
     docsUrl: 'https://platform.openai.com/api-keys'
   },
   {
     id: 'gemini',
+    providerSlug: 'gemini',
     name: 'Google Gemini',
     envKey: 'GEMINI_API_KEY',
     docsUrl: 'https://aistudio.google.com/app/apikey'
   },
   {
     id: 'xai',
+    providerSlug: 'xai',
     name: 'xAI Grok',
     envKey: 'XAI_API_KEY',
     docsUrl: 'https://console.x.ai/'
@@ -185,6 +194,7 @@ function useApiKeyCatalog(scope: OnboardingContext['scope']): ApiKeyOption[] {
         id: row.slug,
         name: row.name,
         envKey,
+        providerSlug: row.slug,
         description: `Direct API access to ${row.name}.`,
         docsUrl: ''
       })
@@ -738,7 +748,15 @@ function KeyFormStep({
         initialEnvKey={localEndpoint ? 'OPENAI_BASE_URL' : initialEnvKey}
         onBack={() => setOnboardingMode('oauth')}
         onSave={(envKey, value, name, apiKey, modelName) =>
-          saveOnboardingApiKey(envKey, value, name, ctx, apiKey, modelName)
+          saveOnboardingApiKey(
+            envKey,
+            value,
+            name,
+            ctx,
+            apiKey,
+            modelName,
+            apiKeyOptions.find(o => o.envKey === envKey)?.providerSlug
+          )
         }
         options={apiKeyOptions}
       />

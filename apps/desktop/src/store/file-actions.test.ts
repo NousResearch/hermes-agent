@@ -714,6 +714,76 @@ describe('executeFileRename and inline rename lifecycle', () => {
       await expect(legacyReopenRename).resolves.toBe('/srv/shared-legacy-v2.txt')
       expect($previewTabs.get()[0]?.target.path).toBe('/srv/shared-legacy.txt')
 
+      // (d) (A11) A restored legacy tab (no origin symbol yet) reopened on the SAME legacy gateway
+      //     before switching away must preserve its token and still retarget when rename finishes.
+      let resolveRestoredRename!: (value: { ok: boolean; path: string }) => void
+      api.mockImplementationOnce(
+        () =>
+          new Promise<{ ok: boolean; path: string }>(resolve => {
+            resolveRestoredRename = resolve
+          })
+      )
+      $connection.set({ baseUrl: 'http://legacy-gw-1', mode: 'remote', profile: 'default' } as never)
+      $previewTabs.set([
+        {
+          id: 'file:/srv/restored.txt',
+          target: {
+            kind: 'file',
+            label: 'restored.txt',
+            language: 'text',
+            path: '/srv/restored.txt',
+            previewKind: 'text',
+            source: '/srv/restored.txt',
+            url: 'file:///srv/restored.txt'
+          }
+        }
+      ])
+      const restoredRename = executeFileRename('/srv/restored.txt', 'restored-v2.txt')
+      // Reopen on the SAME legacy gateway before switching away to legacy gateway 2.
+      openPreview({
+        kind: 'file',
+        label: 'restored.txt',
+        language: 'text',
+        path: '/srv/restored.txt',
+        previewKind: 'text',
+        source: '/srv/restored.txt',
+        url: 'file:///srv/restored.txt'
+      })
+      $connection.set({ baseUrl: 'http://legacy-gw-2', mode: 'remote', profile: 'default' } as never)
+      resolveRestoredRename({ ok: true, path: '/srv/restored-v2.txt' })
+      await expect(restoredRename).resolves.toBe('/srv/restored-v2.txt')
+      expect($previewTabs.get()[0]?.target.path).toBe('/srv/restored-v2.txt')
+
+      // (e) (A12) If legacy gateway B's tab is already open in the bucket when legacy gateway A starts
+      //     a rename, switching back to B before completion must NOT retarget B's tab.
+      let resolveCrossLegacyRename!: (value: { ok: boolean; path: string }) => void
+      api.mockImplementationOnce(
+        () =>
+          new Promise<{ ok: boolean; path: string }>(resolve => {
+            resolveCrossLegacyRename = resolve
+          })
+      )
+      $previewTabs.set([])
+      $connection.set({ baseUrl: 'http://legacy-gw-2', mode: 'remote', profile: 'default' } as never)
+      openPreview(
+        {
+          kind: 'file',
+          label: 'b-only.txt',
+          language: 'text',
+          path: '/srv/b-only.txt',
+          previewKind: 'text',
+          source: '/srv/b-only.txt',
+          url: 'file:///srv/b-only.txt'
+        },
+        'sess-legacy-b'
+      )
+      $connection.set({ baseUrl: 'http://legacy-gw-1', mode: 'remote', profile: 'default' } as never)
+      const crossLegacyRename = executeFileRename('/srv/b-only.txt', 'b-only-v2.txt')
+      $connection.set({ baseUrl: 'http://legacy-gw-2', mode: 'remote', profile: 'default' } as never)
+      resolveCrossLegacyRename({ ok: true, path: '/srv/b-only-v2.txt' })
+      await expect(crossLegacyRename).resolves.toBe('/srv/b-only-v2.txt')
+      expect($previewTabs.get().find(tab => tab.sessionId === 'sess-legacy-b')?.target.path).toBe('/srv/b-only.txt')
+
       // Case 5 (A6): Folder rename starts on `gw-a`, user opens a child file on `gw-a` while the POST
       // is pending, then switches away to `gw-b` — the newly opened `gw-a` child tab must still retarget.
       let resolveFolderRename!: (value: { ok: boolean; path: string }) => void

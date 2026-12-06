@@ -1118,13 +1118,17 @@ function tabMatchesRenameConnection(
     return true
   }
 
+  const tracked = tab as TrackedPreviewTab
+
   if (allowUnownedForeground) {
-    return true
+    const tabLegacyOrigin = tracked[TAB_LEGACY_ORIGIN_KEY]
+
+    return tabLegacyOrigin === undefined || tabLegacyOrigin === legacyConnectionOriginKey()
   }
 
   // Switched-away legacy connection (no connectionId): match only the captured
   // open-tab instance tokens (survives render-mode flips, never reused after close+reopen).
-  const token = (tab as TrackedPreviewTab)[TAB_INSTANCE_KEY]
+  const token = tracked[TAB_INSTANCE_KEY]
 
   return Boolean(token && allowedTabTokens?.has(token)) && !ownerConnection && !stamped
 }
@@ -1146,6 +1150,7 @@ export function findPreviewTabTokensForRename(
   const targetProfileKey = ownerScope?.profile ? normalizeProfileKey(ownerScope.profile) || 'default' : viewKey
   const isViewBucket = targetProfileKey === viewKey
   const targetConnectionId = ownerScope?.connectionId?.trim() || undefined
+  const originLegacyKey = targetConnectionId ? undefined : legacyConnectionOriginKey()
   const tabs = isViewBucket ? $previewTabs.get() : (tabsByProfile[targetProfileKey] ?? [])
 
   for (const tab of tabs) {
@@ -1153,8 +1158,16 @@ export function findPreviewTabTokensForRename(
       continue
     }
 
-    if (!targetConnectionId && (sessionConnectionId(tab.sessionId) || tab.connectionId?.trim())) {
-      continue
+    const tracked = tab as TrackedPreviewTab
+
+    if (!targetConnectionId) {
+      if (sessionConnectionId(tab.sessionId) || tab.connectionId?.trim()) {
+        continue
+      }
+
+      if (tracked[TAB_LEGACY_ORIGIN_KEY] !== undefined && tracked[TAB_LEGACY_ORIGIN_KEY] !== originLegacyKey) {
+        continue
+      }
     }
 
     if (!tabMatchesRenameConnection(tab, targetConnectionId, isViewBucket)) {
@@ -1164,6 +1177,10 @@ export function findPreviewTabTokensForRename(
     const key = canonicalFileKey(tab.target)
 
     if (key === oldNorm || isRenamedDescendantPath(key, oldNorm)) {
+      if (originLegacyKey !== undefined && tracked[TAB_LEGACY_ORIGIN_KEY] === undefined) {
+        tracked[TAB_LEGACY_ORIGIN_KEY] = originLegacyKey
+      }
+
       tokens.add(tabInstanceToken(tab))
     }
   }

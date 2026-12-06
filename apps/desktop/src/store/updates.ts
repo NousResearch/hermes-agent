@@ -129,9 +129,50 @@ export const openUpdateOverlayFor = (target: UpdateTarget): void => {
   void (target === 'backend' ? checkBackendUpdates({ force: true }) : checkUpdates({ force: true }))
 }
 
-export const resetUpdateApplyState = () => {
-  $updateApply.set(IDLE)
-  $backendUpdateApply.set(IDLE)
+export const resetUpdateApplyState = (target?: UpdateTarget) => {
+  if (target !== 'backend') {
+    $updateApply.set(IDLE)
+  }
+
+  if (target !== 'client') {
+    $backendUpdateApply.set(IDLE)
+  }
+}
+
+/** The client's update view ends (it finished in place, or the person closed its outcome): close it
+ *  and reset only the client, then show a backend outcome that waited behind it. */
+export function endClientView(): void {
+  setUpdateOverlayOpen(false)
+  resetUpdateApplyState('client')
+
+  if (backendNeedsPerson()) {
+    showBackendProgress()
+  }
+}
+
+// A client update owns the overlay from its first progress until its view is dismissed: while it
+// applies, while it restarts or hands off (no longer `applying`), and while its error or manual
+// step is on screen. A backend outcome never replaces it.
+function clientHoldsOverlay(): boolean {
+  return $updateOverlayTarget.get() === 'client' && $updateApply.get().stage !== 'idle'
+}
+
+// The progress view may have been hidden while the backend updated: an outcome that needs the
+// person (a failure, a manual step) shows it again, or waits in its own state while the client
+// holds the overlay and shows when the client's view ends.
+function showBackendProgress(): void {
+  if (clientHoldsOverlay()) {
+    return
+  }
+
+  $updateOverlayTarget.set('backend')
+  $updateOverlayOpen.set(true)
+}
+
+function backendNeedsPerson(): boolean {
+  const backend = $backendUpdateApply.get()
+
+  return !backend.applying && (backend.stage === 'error' || backend.stage === 'manual')
 }
 
 const UPDATE_TOAST_ID = 'desktop-update-available'
@@ -874,11 +915,11 @@ export async function applyUpdates(opts: DesktopUpdateApplyOptions = {}): Promis
 
     if (!result?.handedOff) {
       if (result?.ok) {
-        // Updated, but couldn't relaunch in place (AppImage / dev run). Dismiss
-        // the overlay and let the user know the new version loads next launch
-        // rather than stranding them on an un-closeable spinner.
-        setUpdateOverlayOpen(false)
-        resetUpdateApplyState()
+        // Updated, but couldn't relaunch in place (AppImage / dev run). End the
+        // client's view and let the user know the new version loads next launch
+        // rather than stranding them on an un-closeable spinner. A hidden backend
+        // update keeps running under it; a backend outcome that waited shows now.
+        endClientView()
 
         if (result.updateAvailable === false) {
           return result
@@ -957,6 +998,7 @@ function failBackendApply(
     error: 'apply-failed',
     message
   })
+  showBackendProgress()
 
   return { ok: false, error: 'apply-failed', message: owed ? message : fallback.result }
 }
@@ -968,7 +1010,13 @@ function finishBackendApply(
 ): DesktopUpdateApplyResult {
   if (returned) {
     $backendUpdateApply.set(IDLE)
-    setUpdateOverlayOpen(false)
+
+    // Only the backend's own progress closes: a client view (an update holding it, or one the
+    // person opened to read) stays.
+    if ($updateOverlayTarget.get() === 'backend') {
+      setUpdateOverlayOpen(false)
+    }
+
     void checkBackendUpdates({ force: true })
     // The update restarted the gateway process, which strands this window's
     // WebSocket: over SSH/tailscale tunnels the old TCP connection often dies
@@ -1078,7 +1126,37 @@ function legacyBackendReachedTarget(
 
 let backendUpdateInFlight: Promise<DesktopUpdateApplyResult> | null = null
 
+// The update runs on the connection the press reached. A window that moved to another one while
+// the progress was hidden stops following it: its polls would read that backend's status as this
+// update's outcome. Pressing Update there again rejoins (the backend answers already_running).
+function assertPressedConnection(connectionId: null | string): void {
+  if ($apiRequestScope.get().connectionId !== connectionId) {
+    throw new Error('connection-changed')
+  }
+}
+
+function backendUpdateThrew(error: unknown, connectionId: null | string): DesktopUpdateApplyResult {
+  if ($apiRequestScope.get().connectionId !== connectionId) {
+    $backendUpdateApply.set(IDLE)
+
+    return { ok: false, error: 'connection-changed' }
+  }
+
+  const message = error instanceof Error ? error.message : String(error)
+  $backendUpdateApply.set({
+    ...$backendUpdateApply.get(),
+    applying: false,
+    stage: 'error',
+    error: 'apply-failed',
+    message
+  })
+  showBackendProgress()
+
+  return { ok: false, error: 'apply-failed', message }
+}
+
 async function runBackendUpdate(): Promise<DesktopUpdateApplyResult> {
+  const connectionId = $apiRequestScope.get().connectionId
   dismissNotification(UPDATE_TOAST_ID)
   $backendUpdateApply.set({
     ...IDLE,
@@ -1096,6 +1174,7 @@ async function runBackendUpdate(): Promise<DesktopUpdateApplyResult> {
       : undefined
 
     const started = await updateHermes()
+    assertPressedConnection(connectionId)
     const applyStartedAtMs = Date.now()
 
     if (!started.ok) {
@@ -1105,6 +1184,7 @@ async function runBackendUpdate(): Promise<DesktopUpdateApplyResult> {
       // view. Only a field absent from an older backend falls back.
       const command = ((started as { update_command?: string | null }).update_command ?? 'hermes update') || null
       $backendUpdateApply.set({ ...IDLE, applying: false, stage: 'manual', message, command })
+      showBackendProgress()
 
       return { ok: false, error: 'manual', manual: true, message, command: command ?? undefined }
     }
@@ -1125,9 +1205,12 @@ async function runBackendUpdate(): Promise<DesktopUpdateApplyResult> {
 
     while (Date.now() < deadline) {
       await new Promise(resolve => globalThis.setTimeout(resolve, BACKEND_ACTION_POLL_MS))
+      assertPressedConnection(connectionId)
 
       try {
         last = await getActionStatus(started.name, 2000)
+        // An answer that lands after the window moved is dropped, and the next pass stops.
+        assertPressedConnection(connectionId)
         ingestBackendActionStatus(last)
       } catch {
         if (!reconnecting) {
@@ -1174,6 +1257,7 @@ async function runBackendUpdate(): Promise<DesktopUpdateApplyResult> {
       if (!started.action_id && last.exit_code === null) {
         try {
           const status = await checkHermesUpdate(true)
+          assertPressedConnection(connectionId)
 
           if (legacyBackendReachedTarget(status, requestedTargetSha, previousVersion)) {
             return finishBackendApply(true)
@@ -1188,22 +1272,16 @@ async function runBackendUpdate(): Promise<DesktopUpdateApplyResult> {
       }
     }
 
+    // A poll that answered after the window moved can end the loop at the deadline.
+    assertPressedConnection(connectionId)
+
     return failBackendApply(
       { shown: translateNow('updates.applyStatus.failed'), result: 'Backend update failed.' },
       last,
       started.action_id
     )
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    $backendUpdateApply.set({
-      ...$backendUpdateApply.get(),
-      applying: false,
-      stage: 'error',
-      error: 'apply-failed',
-      message
-    })
-
-    return { ok: false, error: 'apply-failed', message }
+    return backendUpdateThrew(error, connectionId)
   }
 }
 

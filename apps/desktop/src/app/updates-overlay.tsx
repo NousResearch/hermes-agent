@@ -42,6 +42,7 @@ import {
   $desktopVersion,
   $updateApply,
   $updateChecking,
+  $updateEverything,
   $updateOverlayOpen,
   $updateOverlayTarget,
   $updateStatus,
@@ -50,6 +51,7 @@ import {
   checkBackendUpdates,
   checkUpdates,
   dismissDiscontinuedNotice,
+  endClientView,
   resetUpdateApplyState,
   setUpdateOverlayOpen,
   sourceUpdateChannel,
@@ -170,6 +172,22 @@ function UpdateChangeList({
   )
 }
 
+// A client apply restarts this app, so its progress stays up. A backend apply restarts the backend,
+// not this window: hiding the progress keeps the chats underneath reachable (the
+// update's drain waits on their approvals and questions), and a failure shows it again.
+function overlayDismissible(phase: ReturnType<typeof overlayPhase>, isBackend: boolean): boolean {
+  return phase !== 'applying' || isBackend
+}
+
+// Closing a finished view clears its state. A live backend apply (its restart stage included) is
+// only hidden: runBackendUpdate's poll still owns that state and reports the outcome.
+function dismissResetsApply(apply: UpdateApplyState): boolean {
+  return (
+    !apply.applying &&
+    (apply.stage === 'error' || apply.stage === 'restart' || apply.stage === 'manual' || apply.stage === 'guiSkew')
+  )
+}
+
 function overlayPhase(apply: UpdateApplyState): 'idle' | 'applying' | 'manual' | 'guiSkew' | 'error' {
   if (apply.stage === 'manual' || apply.stage === 'guiSkew') {
     return apply.stage
@@ -215,18 +233,26 @@ export function UpdatesOverlay() {
 
   const dialogClassName = updatesDialogClass(portal, phase, status, updateAvailable, isBackend)
 
+  const dismissible = overlayDismissible(phase, isBackend)
+
   const handleClose = (next: boolean) => {
-    if (phase === 'applying') {
+    if (!dismissible) {
       return
     }
 
-    setUpdateOverlayOpen(next)
+    if (next || !dismissResetsApply(apply)) {
+      setUpdateOverlayOpen(next)
 
-    if (
-      !next &&
-      (apply.stage === 'error' || apply.stage === 'restart' || apply.stage === 'manual' || apply.stage === 'guiSkew')
-    ) {
-      resetUpdateApplyState()
+      return
+    }
+
+    // Closing a finished view clears its state; closing a client's hands the overlay to a backend
+    // outcome that waited behind it.
+    if (isBackend) {
+      setUpdateOverlayOpen(false)
+      resetUpdateApplyState('backend')
+    } else {
+      endClientView()
     }
   }
 
@@ -244,7 +270,7 @@ export function UpdatesOverlay() {
         bodyClassName={cn('p-0 gap-0', phase !== 'error' && 'overflow-hidden')}
         className={dialogClassName}
         onOpenAutoFocus={preventCloseButtonAutoFocus}
-        showCloseButton={phase !== 'applying'}
+        showCloseButton={dismissible}
       >
         {phase === 'applying' && (
           <ApplyingView apply={apply} isBackend={isBackend} statusMechanism={status?.mechanism} />
@@ -648,6 +674,13 @@ function ApplyingView({
   const { t } = useI18n()
   const u = t.updates
   const portal = usePortalShell()
+  const everything = useStore($updateEverything)
+  const clientStatus = useStore($updateStatus)
+  const clientBehind = Boolean(
+    clientStatus && !clientStatus.error && (clientStatus.updateAvailable || (clientStatus.behind ?? 0) > 0)
+  )
+  // Backend updates keep this window open unless Update-everything is about to relaunch a behind client next.
+  const closeNote = isBackend && !(everything.running && clientBehind) ? u.applyingStayBackend : u.applyingClose
   const label = u.stages[apply.stage as DesktopUpdateStage] ?? u.stages.idle
   const isWindowsPackage = statusMechanism === 'app-installer' || statusMechanism === 'microsoft-store'
 
@@ -662,7 +695,7 @@ function ApplyingView({
       : null
 
   if (portal) {
-    return <PortalUpdateApplying apply={apply} body={body} closeNote={u.applyingClose} label={u.stages.update} />
+    return <PortalUpdateApplying apply={apply} body={body} closeNote={closeNote} label={u.stages.update} />
   }
 
   return (
@@ -695,7 +728,7 @@ function ApplyingView({
         </div>
       ) : null}
 
-      <p className="text-center text-xs text-muted-foreground">{u.applyingClose}</p>
+      <p className="text-center text-xs text-muted-foreground">{closeNote}</p>
     </div>
   )
 }

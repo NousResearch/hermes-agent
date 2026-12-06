@@ -1,0 +1,41 @@
+# Nous-approved MCP catalog entry.
+# Presence in this directory = approval. Merged via PR review.
+manifest_version: 1
+
+name: chronary
+description: Calendars, availability, events and booking pages for AI agents, from Chronary.
+source: https://docs.chronary.ai/mcp/hermes/
+
+# Official vendor-hosted remote MCP (URL-only — Hermes never spawns a local
+# process for this entry). Native OAuth 2.1 with Client ID Metadata Documents:
+# Chronary's authorization server accepts Hermes's published CIMD client
+# (verified live: RFC 9728 protected-resource metadata -> AS metadata with
+# client_id_metadata_document_supported, PKCE S256; no registration_endpoint).
+# Hermes's MCP client + mcp_oauth_manager handle discovery, PKCE, token
+# exchange, and refresh.
+transport:
+  type: http
+  url: https://api.chronary.ai/mcp
+
+auth:
+  type: oauth
+
+# Composer-suggestion triggers (desktop brand pills). Deliberately narrow:
+# generic words (calendar, scheduling, availability) would claim prompts that
+# belong to the user's own calendar apps, and Nous reviews triggers.
+suggest:
+  keywords:
+    - chronary
+    - agent calendar
+    - booking page
+  hosts:
+    - chronary.ai
+
+post_install: |
+  On first connection Hermes opens a browser to sign in to Chronary
+  (or run `hermes mcp login chronary`). Sign in or create an account,
+  choose Allow, then restart the session so tools load.
+
+  Prefer an API key? Remove `auth: oauth` and add
+  `headers: {Authorization: "Bearer ${CHRONARY_API_KEY}"}` instead.
+  Setup and troubleshooting: https://docs.chronary.ai/mcp/hermes/

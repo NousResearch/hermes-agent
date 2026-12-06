@@ -135,4 +135,14 @@ describe('Appearance page search', () => {
     expect(classicIds).not.toContain('setting:appearance.reading-width')
     expect(redesignIds).toContain('setting:appearance.reading-width')
   })
+
+  it('hides the dead Tab Strip row in Portal while keeping it in Classic', () => {
+    const portalRender = renderPage('window-layout')
+    expect(portalRender.container.ownerDocument.getElementById('setting-field-appearance.tab-strip')).toBeNull()
+    cleanup()
+
+    $shellChoice.set(false)
+    const classicRender = renderPage('window-layout')
+    expect(classicRender.container.ownerDocument.getElementById('setting-field-appearance.tab-strip')).not.toBeNull()
+  })
 })

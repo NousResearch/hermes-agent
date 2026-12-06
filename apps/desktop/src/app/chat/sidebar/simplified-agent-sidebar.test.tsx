@@ -939,15 +939,14 @@ describe('Portal sidebar', () => {
     expect(alpha.textContent).not.toContain('hidden')
     expect(alpha.getAttribute('aria-current')).toBe('true')
     expect(beta.hasAttribute('aria-current')).toBe(false)
-    expect(within(alpha).getByText('Connected')).toBeTruthy()
-    expect(within(beta).getByText('Offline')).toBeTruthy()
+    expect(alpha.querySelector('.portal-status-value')?.textContent).toBe('Connected')
+    expect(beta.querySelector('.portal-status-value')?.textContent).toBe('Offline')
     act(() => $gatewayState.set('closed'))
-    expect(within(alpha).queryByText('Connected')).toBeNull()
-    expect(within(alpha).getByText('Offline')).toBeTruthy()
+    expect(alpha.querySelector('.portal-status-value')?.textContent).toBe('Offline')
     act(() => $gatewayState.set('connecting'))
-    expect(within(alpha).getByText('Connecting')).toBeTruthy()
-    const alphaToggle = within(alpha).getByRole('button', { name: 'Collapse: Alpha' })
-    const betaToggle = within(beta).getByRole('button', { name: 'Collapse: Beta' })
+    expect(alpha.querySelector('.portal-status-value')?.textContent).toBe('Connecting')
+    const alphaToggle = within(alpha).getAllByRole('button', { name: 'Collapse agents for Alpha' })[0]!
+    const betaToggle = within(beta).getAllByRole('button', { name: 'Collapse agents for Beta' })[0]!
     fireEvent.click(alphaToggle)
     fireEvent.click(betaToggle)
     fireEvent.click(screen.getByText('Pinned plan'))
@@ -1123,7 +1122,7 @@ describe('Portal sidebar', () => {
     expect(fold.hasAttribute('disabled')).toBe(true)
     fireEvent.click(fold)
 
-    const machine = screen.getAllByRole('button', { name: /^Collapse: / }).find(button => button !== fold)!
+    const machine = screen.getAllByRole('button', { name: /^Collapse agents for / })[0]!
     expect(machine.getAttribute('aria-disabled')).toBe('true')
     fireEvent.click(machine)
     expect($sidebarAgentExpanded.get()).toEqual({})

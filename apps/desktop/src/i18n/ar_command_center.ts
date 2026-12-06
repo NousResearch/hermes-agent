@@ -181,6 +181,18 @@ export const arCommandCenter = {
     }
   },
   messaging: {
+    sections: { setUp: 'تم الإعداد', notSetUp: 'لم يتم الإعداد' },
+    manage: 'إدارة',
+    setUp: 'إعداد',
+    filter: 'تصفية',
+    filterShow: 'عرض',
+    clearSearch: 'مسح البحث',
+    waitingChip: count => `${count} في الانتظار`,
+    turnOn: name => `تشغيل ${name}`,
+    noChanges: 'لا توجد تغييرات لحفظها',
+    emptyTitle: 'لم يتم العثور على منصات مراسلة',
+    emptyQuery: query => `لا توجد منصات تطابق «${query}».`,
+    emptyBody: 'جرّب بحثًا أو تصفية أخرى.',
     catalog: {
       sectionTitle: 'متاح للتثبيت',
       badges: { official: 'رسمي', verified: 'موثّق' },

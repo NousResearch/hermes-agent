@@ -1230,6 +1230,11 @@ def _own_cgroup_inside(plan: BackendPlan) -> bool:
     return _inside(_pid_cgroup(), plan.rec.get("control_group"))
 
 
+#: Why an agent the Hermes Cloud Portal runs is never moved (``hosting.hosted_by_nous_cloud``).
+HERMES_CLOUD_REFUSAL = ("This agent is run by Hermes Cloud, whose Portal uses its dashboard, so it is not moved to "
+                        "the gateway here.")
+
+
 def build_plan(host, *, address=None, keep_webapp=False, force_interrupt=False) -> BackendPlan:
     plan = _build_plan(host, address=address, keep_webapp=keep_webapp, force_interrupt=force_interrupt)
     if plan.no_service:  # built last, from the selected target, once every check has run
@@ -1275,6 +1280,13 @@ def _build_plan(host, *, address=None, keep_webapp=False, force_interrupt=False)
         # here or by hand.
         plan.blockers.append(f"{elsewhere} Nothing changed.")
         plan.unsupported, plan.candidates = [], []
+        return plan
+    from hermes_cli.hosting import hosted_by_nous_cloud
+    if (plan.unsupported or plan.candidates) and hosted_by_nous_cloud():
+        # Listed as not moved here, with the reason and no step to follow by hand: every entry point
+        # (--apply in any form, the dry run, the dashboard's routes, the update's dry run) refuses on it.
+        found = [entry[0] for entry in plan.unsupported] + plan.candidates
+        plan.unsupported, plan.candidates = [(item, HERMES_CLOUD_REFUSAL, []) for item in found], []
         return plan
     if (plan.unsupported or plan.candidates) and (problem := _owner_problem(host)):
         plan.blockers.append(problem)
@@ -1340,9 +1352,9 @@ def format_plan(plan: BackendPlan, *, dry_run: bool) -> list[str]:
         return lines + ["  ✓ No old backend (hermes dashboard / serve) serves this home: nothing to migrate."]
     for item, text, steps in plan.unsupported:
         where = f"{item.supervisor} {item.unit or ''}".strip() if item else "gateway service"
-        lines += [f"  ✗ {where} cannot be migrated automatically. Nothing changed.", f"    {text}",
-                  "    Steps, in this order (one command per line):"]
-        lines += [f"      {s}" for s in steps]
+        lines += [f"  ✗ {where} cannot be migrated automatically. Nothing changed.", f"    {text}"]
+        if steps:
+            lines += ["    Steps, in this order (one command per line):", *[f"      {s}" for s in steps]]
     if plan.rec:
         lines += _plan_body(plan)
     if plan.takes_over:

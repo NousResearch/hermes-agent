@@ -15,6 +15,7 @@ import traceback
 from typing import Any, Callable, Dict, Optional
 
 from agent.redaction.cdp_path import redact_cdp_url
+from tools.browser_url_policy import guard_runtime_evaluate
 from tools.registry import registry, tool_error
 
 logger = logging.getLogger(__name__)
@@ -134,6 +135,16 @@ def _resolve_cdp_endpoint() -> str:
 
 def _blocked(message: str, method: str) -> str:
     return tool_error(message, method=method, cdp_docs=CDP_DOCS_URL)
+
+
+def _guard_runtime_evaluate(method: str, params: dict[str, Any]) -> tuple[dict[str, Any], Optional[str]]:
+    """Read-only params for a guarded evaluation (the input itself otherwise), plus the blocked tool JSON
+    for an entry point the policy refuses. Both dispatch routes apply it after the private-page guard, so
+    neither the stateless connection nor the supervisor's ``frame_id`` session evaluates without the fence."""
+    try:
+        return guard_runtime_evaluate(method, params), None
+    except ValueError as exc:
+        return params, _blocked(str(exc), method)
 
 
 def _expression_private_target(params: dict[str, Any], blocked: Callable[[str], bool]) -> Optional[str]:
@@ -379,18 +390,24 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
     hit signed-URL expiry (Browserbase). Both paths share the same private-page/SSRF guard. Returns JSON
     ``{"success": True, "method", "result"}`` or ``{"error": ...}``."""
     effective_task_id = task_id or "default"
+    if not method or not isinstance(method, str):
+        return tool_error("'method' is required (e.g. 'Target.getTargets')", cdp_docs=CDP_DOCS_URL)
+    call_params: dict[str, Any] = params or {}
+    if not isinstance(call_params, dict):
+        return tool_error(f"'params' must be an object/dict, got {type(call_params).__name__}")
 
     if frame_id:
         # An OOPIF's frame id is its iframe target id, so the guard judges that frame (or fails closed).
-        blocked = _browser_cdp_private_guard(method=method, params=params or {}, target_id=frame_id,
+        blocked = _browser_cdp_private_guard(method=method, params=call_params, target_id=frame_id,
                                              endpoint=_resolve_cdp_endpoint() if _WS_AVAILABLE else "")
         if blocked:
             return blocked
+        call_params, blocked = _guard_runtime_evaluate(method, call_params)
+        if blocked:
+            return blocked
         return _browser_cdp_via_supervisor(task_id=effective_task_id, frame_id=frame_id, method=method,
-                                           params=params, timeout=timeout)
+                                           params=call_params, timeout=timeout)
 
-    if not method or not isinstance(method, str):
-        return tool_error("'method' is required (e.g. 'Target.getTargets')", cdp_docs=CDP_DOCS_URL)
     if not _WS_AVAILABLE:
         return tool_error("The 'websockets' Python package is required but not installed. "
                           "Run: hermes pm repair")
@@ -402,11 +419,11 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
         return tool_error(f"CDP endpoint is not a WebSocket URL: {redact_cdp_url(endpoint)!r}. Expected ws://... or wss://... — "
                           "the /browser connect resolver should have rewritten this. Check that a Chromium-family "
                           "browser is actually listening on the debug port.")
-    call_params: dict[str, Any] = params or {}
-    if not isinstance(call_params, dict):
-        return tool_error(f"'params' must be an object/dict, got {type(call_params).__name__}")
 
     blocked = _browser_cdp_private_guard(method=method, params=call_params, endpoint=endpoint, target_id=target_id)
+    if blocked:
+        return blocked
+    call_params, blocked = _guard_runtime_evaluate(method, call_params)
     if blocked:
         return blocked
 

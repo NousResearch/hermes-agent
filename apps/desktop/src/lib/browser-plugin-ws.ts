@@ -1,12 +1,7 @@
-import { LOCAL_CONNECTION_ID, pluginWsPath } from '@hermes/shared'
+import { isGatewayReauthRequired, LOCAL_CONNECTION_ID, pluginWsPath } from '@hermes/shared'
 
 import type { HermesApiRequest } from '@/global'
-import {
-  BrowserApiError,
-  browserBootstrap,
-  BrowserReauthRequiredError,
-  endpointUrl
-} from '@/lib/browser-transport'
+import { BrowserApiError, browserBootstrap, endpointUrl } from '@/lib/browser-transport'
 
 export const PLUGIN_WS_PROTOCOL = 'hermes-plugin-v1'
 export const PLUGIN_WS_TICKET_PREFIX = 'hermes-plugin-ticket.'
@@ -80,7 +75,7 @@ async function mintPluginWsTicket(
       profile: params.profile
     })
   } catch (error) {
-    if (error instanceof BrowserReauthRequiredError) {
+    if (isGatewayReauthRequired(error)) {
       return null
     }
 

@@ -258,6 +258,30 @@ describe('browser-hosted Desktop plugin WebSockets (HADESK-149)', () => {
     }
   })
 
+  it('stops retrying when a private loopback Webapp session returns 401 after sign-out', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+    const win = mutableWindow()
+    win.__HERMES_AUTH_REQUIRED__ = false
+    win.__HERMES_UI_SURFACE__ = 'webapp'
+    seedWebappSession('r'.repeat(43))
+
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ detail: 'Unauthorized' }), { status: 401 }))
+    vi.stubGlobal('fetch', fetchMock)
+    expect(installBrowserDesktopBridge()).toBe(true)
+
+    const dispose = pluginSocket('kanban', '/events', () => undefined)
+
+    try {
+      await vi.advanceTimersByTimeAsync(120_000)
+
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(FakeWebSocket.all).toHaveLength(0)
+    } finally {
+      dispose()
+    }
+  })
+
   it('stops after bounded refusals when ticket mint returns 403 and leaves polling fallback active', async () => {
     vi.useFakeTimers()
     vi.stubGlobal('WebSocket', FakeWebSocket)

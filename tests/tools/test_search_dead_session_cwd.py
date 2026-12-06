@@ -62,7 +62,7 @@ def test_absolute_search_answers_and_relative_search_says_why(deleted_session_cw
     # ``needle.txt`` also exists one level up: a fallback to the nearest ancestor would search it.
     for relative in (".", "needle.txt"):
         refused = _call("search_files", pattern="NEEDLE", path=relative)
-        assert refused.get("total_count") == 0 and "one level up" not in json.dumps(refused), refused
+        assert "total_count" not in refused and not refused.get("matches") and "one level up" not in json.dumps(refused), refused
         assert str(gone) in refused["error"] and "absolute path" in refused["error"], refused
 
 

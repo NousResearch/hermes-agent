@@ -90,6 +90,22 @@ describe('parseHyprlandClients', () => {
     expect(parsed.map(w => w.app)).toEqual(['visible'])
   })
 
+  // A workspace-per-app setup puts our window alone on its workspace: there is
+  // no other client on it, and an empty answer sends the caller to the X11
+  // enumerator, which cannot see any of the Wayland windows below.
+  it('falls back to every client when our workspace holds nothing but us', () => {
+    const parsed = parseHyprlandClients(
+      payload(
+        client({ class: 'hermes', focusHistoryID: 0, pid: SELF_PID, workspace: { id: 2 } }),
+        client({ class: 'foot', focusHistoryID: 1, pid: 2, workspace: { id: 1 } }),
+        client({ class: 'chromium', focusHistoryID: 2, pid: 3, workspace: { id: 4 } })
+      ),
+      SELF_PID
+    )
+
+    expect(parsed.map(w => w.app)).toEqual(['foot', 'chromium'])
+  })
+
   it('keeps everything when it cannot find our own window', () => {
     const parsed = parseHyprlandClients(
       payload(

@@ -1407,13 +1407,13 @@ async def fs_read_data_url(
     # wrote it into the profile's own image cache or staged uploads, outside the managed tree.
     if not await asyncio.to_thread(_is_host_file, str(target), profile):
         await asyncio.to_thread(_hosted_fs_read_guard, target, request)
-    target, st = await asyncio.to_thread(_fs_regular_file, target, _fs_profile_home(profile))
+    target, st, stamp = await asyncio.to_thread(_fs_regular_file_with_stamp, target, _fs_profile_home(profile))
     if st.st_size > _FS_DATA_URL_MAX_BYTES:
         raise HTTPException(status_code=413, detail="File too large")
     # A transcript image is read again on every remount. The browser keeps the body in its own
     # HTTP cache and revalidates each time, so an unchanged file costs a 304 instead of its bytes
     # over a slow link, and a rewritten one is fetched fresh.
-    validators = {"Cache-Control": "private, no-cache", "ETag": _fs_etag(target, st)}
+    validators = {"Cache-Control": "private, no-cache", "ETag": f'"{stamp}"'}
     if {validators["ETag"], "*"} & _if_none_match(request):
         return Response(status_code=304, headers=validators)
 
@@ -1485,9 +1485,12 @@ def _fs_stat_stamp(target: Path, st: os.stat_result) -> str:
     return hashlib.sha256(identity.encode("utf-8", "surrogateescape")).hexdigest()[:32]
 
 
-def _fs_etag(target: Path, st: os.stat_result) -> str:
-    """A validator that changes whenever the file at *target* does."""
-    return f'"{_fs_stat_stamp(target, st)}"'
+def _fs_regular_file_with_stamp(
+    target: Path, profile_home: Optional[Path] = None,
+) -> tuple[Path, os.stat_result, str]:
+    """Resolve and validate *target* alongside its shared change validator off the event loop."""
+    resolved, st = _fs_regular_file(target, profile_home)
+    return resolved, st, _fs_stat_stamp(resolved, st)
 
 
 def _guard_remote_target_path(backend, path: str, target: str) -> None:
@@ -1529,13 +1532,13 @@ async def fs_stat(
     target = await _fs_download_path(path, profile, session_id, session=session)
     if not await asyncio.to_thread(_is_host_file, str(target), profile):
         await asyncio.to_thread(_hosted_fs_read_guard, target, request)
-    target, st = await asyncio.to_thread(_fs_regular_file, target, profile_home)
+    target, st, stamp = await asyncio.to_thread(_fs_regular_file_with_stamp, target, profile_home)
     return JSONResponse(
         {
             "mtimeMs": st.st_mtime_ns / 1_000_000,
             "path": str(target),
             "size": st.st_size,
-            "stamp": _fs_stat_stamp(target, st),
+            "stamp": stamp,
         },
         headers={"Cache-Control": "no-store"},
     )

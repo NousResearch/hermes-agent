@@ -171,3 +171,27 @@ def test_fs_stat_routes_to_ssh_workspace_and_blocks_sensitive_paths(client, monk
 
     denied = client.get("/api/fs/stat", params={"path": "/srv/app/secret-link.txt", "profile": "remote-dev"})
     assert denied.status_code == 403
+
+
+def test_fs_stat_and_read_data_url_compute_validator_off_event_loop(client, tmp_path, monkeypatch):
+    """Change-time lookup performs file I/O on Windows and must run in a worker thread, never on the event loop."""
+    import asyncio
+
+    target = tmp_path / "preview.html"
+    target.write_text("<h1>ok</h1>", encoding="utf-8")
+    real_change_time = file_routes._fs_change_time_ns
+    called_on_loop: list[bool] = []
+
+    def spy_change_time(path: Path, st: os.stat_result) -> int:
+        try:
+            asyncio.get_running_loop()
+            called_on_loop.append(True)
+        except RuntimeError:
+            called_on_loop.append(False)
+        return real_change_time(path, st)
+
+    monkeypatch.setattr(file_routes, "_fs_change_time_ns", spy_change_time)
+
+    assert client.get("/api/fs/stat", params={"path": str(target)}).status_code == 200
+    assert client.get("/api/fs/read-data-url", params={"path": str(target)}).status_code == 200
+    assert called_on_loop == [False, False]

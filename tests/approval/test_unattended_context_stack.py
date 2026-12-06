@@ -66,9 +66,12 @@ def test_single_query_approve_does_not_waive_cron_deny(monkeypatch):
 
     assert code["approved"] is False and code["outcome"] == "blocked"
     assert "cron_mode" in code["message"]
-    for result in (dangerous, plugin, shell):
+    for result in (dangerous, shell):
         assert result["approved"] is False
         assert "cron_mode" in result["message"]
+    # A plugin refusal names the context but never the mode switch the agent could flip (#132507).
+    assert plugin["approved"] is False
+    assert "cron jobs run without a user present" in plugin["message"]
     assert "cron session denies it" in (write or "")
 
 

@@ -426,6 +426,8 @@ The client your `create_client` returns receives `command` and `args` in `client
 
 For an agent CLI that speaks the [Agent Client Protocol](https://agentclientprotocol.com) on stdio, return an `ACPClient` (or a subclass) from `create_client` instead of writing your own shim. It is an OpenAI-client facade (`client.chat.completions.create(...)`, streaming included) that starts one short-lived ACP session per request, applies the requested model over ACP (`session/set_config_option`, else `session/set_model`), forwards Hermes' tools as a prompt-level bridge, answers `fs/read_text_file` / `fs/write_text_file` inside the session cwd with Hermes' file-safety rules, cancels permission requests, and lists the session's models with `list_models(timeout_seconds=...)`. It already declares both `HERMES_SKIP_*` attributes.
 
+Each completion reports the last positive integer `used` from its ACP `usage_update` as `usage.prompt_tokens` and `total_tokens` (output and cached tokens remain zero, and `size` is not used); streaming responses carry this usage on the trailing chunk.
+
 ```python
 from agent.acp_client import ACPClient
 

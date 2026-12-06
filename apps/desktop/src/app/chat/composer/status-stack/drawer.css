@@ -14,7 +14,7 @@
   /* The dock supplies the slide; this is only a small drift for the exit. */
   visibility: visible;
   opacity: 1;
-  transform: none;
+  transform: translateY(0);
   transition: opacity 90ms ease-out, transform 260ms cubic-bezier(0.16, 1, 0.3, 1), visibility 0s;
 }
 

@@ -1,10 +1,10 @@
 import { atom, type WritableAtom } from 'nanostores'
 
 import type { SessionInfo } from '@/hermes'
-import { isUnderPath } from '@/lib/path-compare'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { matchActiveFolderPortalProject } from '@/store/portal-project-folder-match'
 import { dropPortalCarriedSessions, rekeyPortalCarriedSessions } from '@/store/portal-projects-carried'
 import {
   $removedSessionIds,
@@ -1466,7 +1466,7 @@ function isSessionExcludedFromProject(params: {
   live?: SessionInfo
   optimistic: string | null | undefined
   projectId: string
-  row?: Pick<SessionInfo, 'cwd' | 'id' | 'project_id'>
+  row?: Pick<SessionInfo, 'cwd' | 'git_repo_root' | 'id' | 'project_id'>
 }): boolean {
   const { agentProjects, backendOwnerMap, backendSupportsProjectId, id, live, optimistic, projectId, row } = params
 
@@ -1543,44 +1543,16 @@ function resolveExplicitPortalProject(
   return undefined
 }
 
-function matchActiveFolderPortalProject(projects: readonly PortalProject[], rawCwd: string | null | undefined): string | null {
-  const cwd = rawCwd?.trim()
-
-  if (!cwd) {
-    return null
-  }
-
-  let bestId: string | null = null
-  let bestLength = -1
-
-  for (const project of projects) {
-    if (project.archived) {
-      continue
-    }
-
-    const roots = project.folders?.length ? project.folders : project.path ? [project.path] : []
-
-    for (const root of roots) {
-      if (root && isUnderPath(root, cwd) && root.length > bestLength) {
-        bestId = project.id
-        bestLength = root.length
-      }
-    }
-  }
-
-  return bestId
-}
-
 /** Resolve which active project owns a session (parity with `tui_gateway/project_tree.py`):
  *  1. In-flight optimistic local write (until settled).
  *  2. Authoritative backend `session.project_id`: `""` -> loose (Home); active project id -> that project.
  *  3. Local `localStorage` fallback strictly for local-only (`!backend`) projects or older backends
  *     lacking `project_id` support.
  *  4. Otherwise (`project_id` is `null`, absent, or points to an archived/deleted project):
- *     longest matching active workspace folder prefix -> `backendOwnerMap` -> null. */
+ *     deepest active workspace folder match across `[cwd, git_repo_root]` -> `backendOwnerMap` -> null. */
 export function resolvePortalProjectForSession(
   entry: AgentPortalProjects,
-  session: { id: string; cwd?: string | null; project_id?: string | null },
+  session: { id: string; cwd?: string | null; git_repo_root?: string | null; project_id?: string | null },
   backendOwnerMap?: ReadonlyMap<string, string>,
   options?: { optimistic?: string | null; backendSupportsProjectId?: boolean }
 ): string | null {
@@ -1591,7 +1563,7 @@ export function resolvePortalProjectForSession(
     return explicit
   }
 
-  const folderOwner = matchActiveFolderPortalProject(entry.projects, session.cwd)
+  const folderOwner = matchActiveFolderPortalProject(entry.projects, [session.cwd, session.git_repo_root])
 
   if (folderOwner) {
     return folderOwner

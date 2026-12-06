@@ -8,7 +8,8 @@ import {
   $portalAgentProjects,
   $portalNonExplicitShelfSessions,
   $portalProjectSessions,
-  portalProjectCacheKey
+  portalProjectCacheKey,
+  resolvePortalProjectForSession
 } from '@/store/portal-projects'
 import { $projectTree } from '@/store/projects'
 
@@ -1377,6 +1378,8 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     const keyWt = portalProjectCacheKey(owner, 'proj-wt')
     const keyCanon = portalProjectCacheKey(owner, 'proj-canon')
     const keyCafe = portalProjectCacheKey(owner, 'proj-cafe')
+    const keyDriveRoot = portalProjectCacheKey(owner, 'proj-drive-root')
+    const keyStrasse = portalProjectCacheKey(owner, 'proj-strasse')
     const keyUncatalogued = portalProjectCacheKey(owner, 'proj-uncatalogued')
 
     $portalAgentProjects.set({
@@ -1391,7 +1394,9 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
           { backend: true, createdAt: 7, id: 'proj-folderless', name: 'Notes', path: null },
           { backend: true, createdAt: 8, id: 'proj-wt', name: 'Short WT', path: '/wt/x' },
           { backend: true, createdAt: 9, id: 'proj-canon', name: 'Canonical', path: '/canonical/repository' },
-          { backend: true, createdAt: 10, id: 'proj-cafe', name: 'Café', path: '/caf\u00e9' }
+          { backend: true, createdAt: 10, id: 'proj-cafe', name: 'Café', path: '/caf\u00e9' },
+          { backend: true, createdAt: 11, id: 'proj-drive-root', name: 'Drive C', path: 'C:\\' },
+          { backend: true, createdAt: 12, id: 'proj-strasse', name: 'Straße', path: 'C:\\Stra\u00dfe' }
         ],
         sessionProject: {}
       }
@@ -1409,10 +1414,12 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     $portalProjectSessions.set({
       [keyCafe]: truncatedEntry,
       [keyCanon]: truncatedEntry,
+      [keyDriveRoot]: truncatedEntry,
       [keyFolderless]: truncatedEntry,
       [keyOther]: truncatedEntry,
       [keyPaged]: truncatedEntry,
       [keyParent]: truncatedEntry,
+      [keyStrasse]: truncatedEntry,
       [keyUncatalogued]: truncatedEntry,
       [keyWt]: truncatedEntry
     })
@@ -1539,7 +1546,45 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       { connectionId: 'local', profile: 'default', projectId: 'proj-cafe' }
     ])
 
-    // 10. Empty catalog does not fan out to truncated cached entries on a loose chat (A2).
+    // 10. Windows drive root (`C:\`) matches `C:\work` (A4: detect Windows path before stripping separators).
+    const driveRoot = await runDelta(
+      makeSession({
+        cwd: 'C:\\work',
+        id: 's-drive-root',
+        last_active: 10500,
+        project_id: null,
+        title: 'Drive root'
+      })
+    )
+    expect(driveRoot.stalePortalProjects).toEqual([
+      { connectionId: 'local', profile: 'default', projectId: 'proj-drive-root' }
+    ])
+
+    // 11. Windows Unicode case folding: `C:\Straße` matches `C:\STRASSE\chat` (A6).
+    const unicodeFold = await runDelta(
+      makeSession({
+        cwd: 'C:\\STRASSE\\chat',
+        id: 's-strasse',
+        last_active: 10800,
+        project_id: null,
+        title: 'Straße'
+      })
+    )
+    expect(unicodeFold.stalePortalProjects).toEqual([
+      { connectionId: 'local', profile: 'default', projectId: 'proj-strasse' }
+    ])
+
+    // 12. Shared resolver agrees with delta routing on external worktrees (A5).
+    expect(
+      resolvePortalProjectForSession($portalAgentProjects.get()[ownerKey], {
+        cwd: '/worktrees/paged-feat',
+        git_repo_root: '/work/paged',
+        id: 's-wt',
+        project_id: null
+      })
+    ).toBe('proj-paged')
+
+    // 13. Empty catalog does not fan out to truncated cached entries on a loose chat (A2).
     $portalAgentProjects.set({})
     const emptyCatalogLoose = await runDelta(
       makeSession({ cwd: '/tmp/scratch', id: 's-loose-empty', last_active: 11000, project_id: null, title: 'Loose 2' })

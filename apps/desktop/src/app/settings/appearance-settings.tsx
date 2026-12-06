@@ -42,6 +42,7 @@ import {
   setTitlebarAppActionsSide,
   type TitlebarAppActionsSide
 } from '@/store/titlebar-app-actions'
+import { $promptPinned } from '@/store/prompt-pin'
 import { $hideCodeDiffs, $toolViewMode, setHideCodeDiffs, setToolViewMode } from '@/store/tool-view'
 import { $toursEnabled, setToursEnabled } from '@/store/tours'
 import {
@@ -1075,6 +1076,22 @@ function ToolCallsRow({ copy }: RowProps) {
   )
 }
 
+function PromptPinRow() {
+  const { locale } = useI18n()
+  const pinned = useStore($promptPinned)
+  const [label, description] = appearanceAdvancedCopy(locale).promptPin
+
+  return (
+    <ToggleRow
+      checked={pinned}
+      description={description}
+      id={settingElementId(ids.promptPin)}
+      label={label}
+      onChange={value => $promptPinned.set(value)}
+    />
+  )
+}
+
 function HideCodeDiffsRow({ copy }: RowProps) {
   const { t } = useI18n()
   const a = t.settings.appearance
@@ -1156,6 +1173,7 @@ function AppearanceChatInteractionSettings() {
     <>
       {!portal && <VibeHeartsRow />}
       <ToolCallsRow />
+      {portal && <PromptPinRow />}
       <HideCodeDiffsRow />
       <CollapseThinkingRow />
       <LinkPreviewsRow />
@@ -1380,6 +1398,7 @@ export function AppearanceAdvancedSettings() {
       </AdvancedGroup>
       <AdvancedGroup title={copy.groups.chat}>
         <ToolCallsRow copy={copy.toolCalls} />
+        {portal && <PromptPinRow />}
         <HideCodeDiffsRow copy={copy.hideCodeDiffs} />
         <CollapseThinkingRow copy={copy.collapseThinking} />
         <LinkPreviewsRow copy={copy.linkPreviews} />

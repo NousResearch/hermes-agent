@@ -224,6 +224,30 @@ def test_logs_carry_only_counts_versions_and_jira_keys(git, capsys):
     assert [line for line in lines if not allowed.fullmatch(line)] == []
 
 
+def test_a_stalled_git_fails_its_lookups_without_naming_the_finding(git, capsys):
+    def stalling(argv):
+        if argv[:2] == ["log", "-i"]:
+            raise subprocess.TimeoutExpired(["git", *argv], rsj.GIT_TIMEOUT)
+        return git(argv)
+
+    # The commit-message index times out: advisory lookups fail, a Dependabot alert still closes.
+    assert _run(stalling, FakeJira()) == (["SEC-1"], 7)
+    err = capsys.readouterr().err
+    assert "error: SEC-5: git log -i timed out" in err.splitlines()
+    assert REPORTED.lower() not in err.lower() and "CVE-" not in err
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_local_git_cuts_off_a_git_child_that_never_answers(tmp_path, monkeypatch):
+    fake = tmp_path / "git"
+    fake.write_text("#!/bin/sh\nexec sleep 30\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(rsj, "GIT_TIMEOUT", 0.5)
+    with pytest.raises(subprocess.TimeoutExpired):
+        rsj.local_git(["log"])
+
+
 @pytest.fixture
 def replies(monkeypatch):
     """Queue urlopen outcomes (exceptions)."""

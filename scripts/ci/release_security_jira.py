@@ -57,6 +57,9 @@ from typing import Any
 
 GITHUB_API = "https://api.github.com"
 ATTEMPTS = 3
+# Per git call. The longest, a `git log --grep` over every release's history, takes seconds; a
+# child that stalls past this fails its lookup instead of holding the job to its 20-minute cap.
+GIT_TIMEOUT = 300
 COMMON_LABEL = "github-security-finding"
 PACKAGE = "hermes-agent"  # the package name advisories give this repository's releases
 CALVER_MAJOR = 1000  # v2026.9.24 and its line are labels, not versions
@@ -83,8 +86,9 @@ class RequestFailed(Exception):
 
 # (method, url, json body or None) -> (parsed json, url of the next page or None)
 Fetch = Callable[[str, str, "dict | None"], "tuple[Any, str | None]"]
-# git argv (without "git") -> stdout; raises subprocess.CalledProcessError
+# git argv (without "git") -> stdout; raises subprocess.CalledProcessError or TimeoutExpired
 Git = Callable[[list[str]], str]
+GitFailed = (subprocess.CalledProcessError, subprocess.TimeoutExpired)
 
 
 @dataclass(frozen=True)
@@ -158,7 +162,14 @@ def http_fetch(auth_header: str) -> Fetch:
 
 
 def local_git(argv: list[str]) -> str:
-    return subprocess.run(["git", *argv], check=True, capture_output=True, text=True).stdout
+    return subprocess.run(["git", *argv], check=True, capture_output=True, text=True,
+                          timeout=GIT_TIMEOUT).stdout
+
+
+def _git_failure(e: subprocess.CalledProcessError | subprocess.TimeoutExpired) -> str:
+    """The subcommand and how it failed: its argv past that names commits and tags."""
+    how = "timed out" if isinstance(e, subprocess.TimeoutExpired) else f"exited {e.returncode}"
+    return f"git {' '.join(e.cmd[1:3])} {how}"
 
 
 def paginate(fetch: Fetch, url: str) -> Iterator[dict]:
@@ -332,8 +343,8 @@ def find_fixes(fetch: Fetch, index: ReleaseIndex, *, repo: str, issues: dict[str
             print(f"error: {key}: {e}", file=sys.stderr)
             failed += 1
             continue
-        except subprocess.CalledProcessError as e:
-            print(f"error: {key}: git {' '.join(e.cmd[1:3])} exited {e.returncode}", file=sys.stderr)
+        except GitFailed as e:
+            print(f"error: {key}: {_git_failure(e)}", file=sys.stderr)
             failed += 1
             continue
         except (ValueError, KeyError, TypeError) as e:  # an unexpected payload; may quote it
@@ -427,8 +438,8 @@ def main(argv: list[str] | None = None) -> int:
     except RequestFailed as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    except subprocess.CalledProcessError as e:
-        print(f"error: git {' '.join(e.cmd[1:3])} exited {e.returncode}", file=sys.stderr)
+    except GitFailed as e:
+        print(f"error: {_git_failure(e)}", file=sys.stderr)
         return 1
     except (ValueError, KeyError, TypeError) as e:  # an unexpected payload; its text may quote it
         print(f"error: unexpected response ({type(e).__name__})", file=sys.stderr)

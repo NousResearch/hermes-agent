@@ -29,8 +29,6 @@ def lock_env(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("HERMES_HOME", str(home))
 
-    import hermes_constants
-    importlib.reload(hermes_constants)
     from tools import skill_usage
     importlib.reload(skill_usage)
     from agent import curator

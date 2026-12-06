@@ -4,8 +4,9 @@ import { useSessionView } from '@/app/chat/session-view'
 import { DropdownMenuItem, dropdownMenuRow } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n'
 import { catalogProviderMatches, currentModelCapabilities } from '@/lib/model-options'
+import { collapseModelFamilies, familyModelIds } from '@/store/model-visibility'
 
-import { ModelOptionsContent, resolveFastControl } from './model-edit-submenu'
+import { ModelOptionsContent, resolveContextControl, resolveFastControl } from './model-edit-submenu'
 import { type ModelMenuHostProps, useModelMenuController } from './use-model-menu-controller'
 
 /**
@@ -33,18 +34,22 @@ export function ReasoningMenuPanel(props: ModelMenuHostProps) {
 
   // The catalog's provider row is what gates fast; the live model id (which
   // may be the `-fast` sibling) decides which way the variant toggle points.
-  const providerModels = modelOptions.data?.providers?.find(p => catalogProviderMatches(p, provider))?.models ?? []
+  const providerRow = modelOptions.data?.providers?.find(p => catalogProviderMatches(p, provider))
+  const providerModels = providerRow?.models ?? []
+  const liveModel = currentModel || model
+  const family = collapseModelFamilies(providerModels).find(f => familyModelIds(f).includes(liveModel))
 
   const row = { isActive: true, model, provider }
 
   return (
     <ModelOptionsContent
       canDisableReasoning={caps?.can_disable_reasoning ?? undefined}
+      contextControl={family ? resolveContextControl(family, liveModel, providerRow?.capabilities) : undefined}
       defaultEffort={defaultEffort}
       effort={controller.current.effort}
       effortWire={controller.current.effortWire}
       fastControl={resolveFastControl(
-        currentModel || model,
+        liveModel,
         providerModels,
         caps?.fast ?? false,
         controller.current.fast

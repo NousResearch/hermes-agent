@@ -269,7 +269,7 @@ def test_host_plugin_can_launch_status_and_steer_subagent(tmp_path, monkeypatch)
     import threading
     from types import SimpleNamespace
     from agent.subagent_lifecycle import bind_subagent_parent, SubagentLifecycleService
-    from tools.delegate_tool_registry import _register_subagent, _unregister_subagent
+    from agent.subagents.registry import _register_subagent, _unregister_subagent
     from tools.registry import registry
 
     body = '''
@@ -300,8 +300,8 @@ def register(ctx):
         assert finish.wait(5)
         return {"status": "completed", "summary": "host child done"}
 
-    monkeypatch.setattr("tools.delegate_tool._build_child_agent", build)
-    monkeypatch.setattr("tools.delegate_tool._run_single_child", run)
+    monkeypatch.setattr("agent.subagents.spawn._build_child_agent", build)
+    monkeypatch.setattr("agent.subagents.spawn._run_single_child", run)
     _home_with_plugins(tmp_path, monkeypatch, {"hostlife": body})
     manager = PluginManager()
     manager.discover_and_load()

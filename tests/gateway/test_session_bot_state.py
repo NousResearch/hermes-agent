@@ -10,8 +10,8 @@ import pytest
 from gateway.session_authority import LiveSession, SessionAuthority
 from gateway.session_bot_state import bot_chat_state
 from persistence_assembly import open_persistence, profile_scope
-from tools import approval, clarify_gateway
-from tools.approval_gateway_wait import _ApprovalEntry
+from approval import gate as approval, clarify_gateway
+from approval.gateway_wait import _ApprovalEntry
 from tests.fixtures.storage_seed import seed_session
 
 

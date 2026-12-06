@@ -252,7 +252,7 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
     argumentMode: 'options'
   },
   { name: '/title', description: 'Rename the current session', surface: action('title'), argumentMode: 'text' },
-  { name: '/help', description: 'Show desktop slash commands', aliases: ['/commands'], surface: action('help') },
+  { name: '/help', description: 'Show desktop slash commands', surface: action('help') },
   {
     name: '/browser',
     description: 'Manage the agent browser [connect|disconnect|status]',
@@ -271,7 +271,6 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
   {
     name: '/resume',
     description: 'Resume a saved session',
-    aliases: ['/sessions', '/switch'],
     surface: picker('session'),
     // `mixed`, not `options`: the argument is a free-text search the picker
     // fuzzy-matches against titles and previews, so multi-word queries have to
@@ -339,6 +338,8 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
     surface: action('pet'),
     argumentMode: 'options'
   },
+  // Older backends (no catalog `retired`) still advertise /hatch; a current one retires it to
+  // `/pet hatch`, and the dispatcher answers its notice before reaching this row.
   {
     name: '/hatch',
     description: 'Generate a new pet (opens the pet generator)',
@@ -551,6 +552,18 @@ function catalogMeta(command: string): CommandCatalogMeta | undefined {
   return lookupSlashName(commands, canonicalDesktopSlashCommand(normalized)) ?? lookupSlashName(commands, normalized)
 }
 
+/** Whether the submitting session's LOADED catalog lists *command* (a name or alias). An unloaded
+ *  catalog advertises nothing: it is not evidence of an older backend. */
+export function desktopCatalogAdvertises(command: string, sessionId?: null | string): boolean {
+  const catalog = submittingCatalog(sessionId)
+  const normalized = normalizeCommand(command)
+
+  return (
+    lookupSlashName(catalog?.canon, normalized) !== undefined ||
+    lookupSlashName(catalog?.commands, normalized) !== undefined
+  )
+}
+
 /** The live catalog's notice for a retired command name (`/set_home` -> "`/set-home` is now
  *  `/sethome`."), or null. Without a catalog the backend's slash.exec answers it instead. */
 /** The rename notice for a retired *command*, read from the submitting session's catalog when
@@ -758,6 +771,29 @@ export function isSideTaskSlashCommand(text: string): boolean {
   const surface = resolveDesktopCommand(text)?.surface
 
   return surface?.kind === 'action' && SIDE_TASK_ACTIONS.has(surface.action)
+}
+
+const typedAction = (text: string): DesktopActionId | null => {
+  const trimmed = text.trim()
+  const surface = trimmed.startsWith('/') ? resolveDesktopCommand(trimmed)?.surface : undefined
+
+  return surface?.kind === 'action' ? surface.action : null
+}
+
+/**
+ * The prompt of a typed `/queue <prompt>` (or `/q`), null for anything else. With attachments it is
+ * the queue action on that prompt: the attachments ride the composer queue with it.
+ */
+export function queueSlashPrompt(text: string): null | string {
+  return typedAction(text) === 'queue' ? text.trim().replace(/^\S+\s*/, '') || null : null
+}
+
+/** Why a slash command with attachments was not sent: a steer enters the running turn, which takes no files. */
+export function slashWithAttachmentsRefusal(
+  text: string,
+  copy: { slashCommandIgnoredBody: string; steerAttachmentsIgnoredBody: string }
+): string {
+  return typedAction(text) === 'steer' ? copy.steerAttachmentsIgnoredBody : copy.slashCommandIgnoredBody
 }
 
 function isKnownHermesSlashCommand(command: string): boolean {

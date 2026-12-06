@@ -30,8 +30,8 @@ from hermes_cli._subprocess_compat import (
     bounded_probe_run,
     kill_process_tree,
     noninteractive_git_env,
-    windows_detach_flags_without_breakaway,
-    windows_detach_popen_kwargs,
+    popen_detached,
+    reap_in_background,
 )
 from hermes_cli._startup_fast import project_root_str
 
@@ -278,14 +278,9 @@ def spawn_commit_graph_refresh(repo_root: Path) -> bool:
     kwargs: dict = dict(cwd=str(repo_root), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL, close_fds=True)
     try:
-        try:
-            # detached-spawn: ok — the refresh must neither delay the update nor die with it; slot-locked, bounded
-            subprocess.Popen(argv, **kwargs, **windows_detach_popen_kwargs())
-        except OSError:
-            if not IS_WINDOWS:
-                raise
-            # A job object without BREAKAWAY_OK refuses CREATE_BREAKAWAY_FROM_JOB; retry without it.
-            subprocess.Popen(argv, **kwargs, creationflags=windows_detach_flags_without_breakaway())
+        # detached-spawn: ok — the refresh must neither delay the update nor die with it; slot-locked, bounded
+        proc = popen_detached(argv, **kwargs)
+        reap_in_background(proc)
     except OSError:
         release_maintenance_slot(git_dir, _LOCK)
         raise

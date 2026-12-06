@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -19,8 +20,12 @@ vi.mock('@/components/pane-shell/tree/store', () => ({
   $collapsedTreeSides: atom(new Set()),
   $hiddenTreePanes: atom(new Set()),
   $layoutTree: atom(null),
+  $narrowViewport: atom(false),
   closeFocusedSessionTab: () => closeFocusedSessionTab(),
-  closeFocusedToolTab: () => closeFocusedToolTab()
+  closeFocusedToolTab: () => closeFocusedToolTab(),
+  dismissTreePane: () => {},
+  isPaneVisible: () => false,
+  setTreeSideCollapsed: () => {}
 }))
 
 vi.mock('@/store/session-states', () => ({

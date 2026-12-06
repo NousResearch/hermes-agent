@@ -122,8 +122,6 @@ Para JavaScript, ejecuta `pnpm install --frozen-lockfile` en la raíz del reposi
 hermes-agent/
 ├── run_agent.py              # Clase AIAgent — bucle de conversación central, despacho de herramientas, persistencia de sesión
 ├── cli.py                    # Clase HermesCLI — TUI interactiva, integración prompt_toolkit
-├── model_tools.py            # Orquestación de herramientas (capa delgada sobre tools/registry.py)
-├── toolsets.py               # Agrupaciones y presets de herramientas (hermes-cli, hermes-telegram, etc.)
 ├── persistence/              # Contratos de almacenamiento; persistence/sqlite/ es el backend SQLite (búsqueda FTS5, títulos de sesión)
 ├── persistence_assembly.py   # open_persistence(): la única entrada al almacén de un perfil
 ├── batch_runner.py           # Procesamiento en lote paralelo para generación de trayectorias
@@ -156,7 +154,7 @@ hermes-agent/
 │   ├── file_operations.py        # read_file, write_file, búsqueda, patch, etc.
 │   ├── web_tools.py              # web_search, web_extract (Paralelo/Firecrawl + resumición Gemini)
 │   ├── vision_tools.py           # Análisis de imágenes a través de modelos multimodales
-│   ├── delegate_tool.py          # Lanzamiento de subagentes y ejecución paralela de tareas
+│   ├── delegate_task_tool.py     # La herramienta delegate_task (los subagentes se crean y ejecutan en agent/subagents/)
 │   ├── code_execution_tool.py    # Python sandboxado con acceso a herramientas vía RPC
 │   ├── session_search_tool.py    # Búsqueda en conversaciones pasadas con FTS5 + ventanas ancladas
 │   ├── cronjob_tools.py          # Gestión de tareas programadas
@@ -223,7 +221,7 @@ Mensaje del usuario → AIAgent._run_agent_loop()
 
 ### Patrones de Diseño Clave
 
-- **Herramientas auto-registradas**: Cada archivo de herramienta llama a `registry.register()` en el momento de importación. `model_tools.py` activa el descubrimiento importando todos los módulos de herramientas.
+- **Herramientas auto-registradas**: Cada archivo de herramienta llama a `registry.register()` en el momento de importación. `tools/schemas.py` activa el descubrimiento importando todos los módulos de herramientas.
 - **Agrupación en toolsets**: Las herramientas se agrupan en toolsets (`web`, `terminal`, `file`, `browser`, etc.) que pueden habilitarse/deshabilitarse por plataforma.
 - **Persistencia de sesión**: Todas las conversaciones se almacenan en SQLite a través de la interfaz de almacenamiento (`persistence/`, abierta con `persistence_assembly.open_persistence`) con búsqueda de texto completo y títulos de sesión únicos.
 - **Inyección efímera**: Los prompts del sistema y los mensajes de relleno se inyectan en el momento de la llamada API, nunca se persisten en la base de datos ni en los logs.
@@ -291,12 +289,12 @@ registry.register(
 )
 ```
 
-**Conectar a un toolset (requerido):** Las herramientas integradas se auto-descubren: cualquier
-archivo `tools/*.py` que contenga una llamada de nivel superior `registry.register(...)` es
-importado por `discover_builtin_tools()` en `tools/registry.py` cuando `model_tools`
-se carga. **No** hay una lista de importaciones manual en `model_tools.py` que mantener.
+**Listar el módulo y conectarlo a un toolset (ambos requeridos):** Añade el nombre del módulo
+a `_TOOL_MODULES` en `tools/registry.py`. `discover_builtin_tools()` importa exactamente esa
+lista cuando `tools.schemas` se carga, y `just check` falla cuando un archivo con una llamada de
+nivel superior `registry.register(...)` no está en ella.
 
-Todavía debes añadir el nombre de la herramienta a la lista apropiada en `toolsets.py`
+Todavía debes añadir el nombre de la herramienta a la lista apropiada en `tools/toolsets.py`
 (por ejemplo `_HERMES_CORE_TOOLS` o un toolset dedicado); de lo contrario la herramienta
 se registra pero nunca se expone al agente.
 
@@ -479,7 +477,7 @@ Hermes tiene acceso al terminal. La seguridad importa.
 | Capa | Implementación |
 |------|---------------|
 | **Piping de contraseña sudo** | Usa `shlex.quote()` para prevenir inyección de shell |
-| **Detección de comandos peligrosos** | Patrones regex en `tools/approval.py` con flujo de aprobación del usuario |
+| **Detección de comandos peligrosos** | Patrones regex en `approval/gate.py` con flujo de aprobación del usuario |
 | **Inyección de prompts en cron** | Escáner en `tools/cronjob_tools.py` bloquea patrones de anulación de instrucciones |
 | **Lista de denegación de escritura** | Rutas protegidas resueltas a través de `os.path.realpath()` para prevenir bypass de enlaces simbólicos |
 | **Skills Guard** | Escáner de seguridad para habilidades instaladas desde el hub (`tools/skills_guard.py`) |

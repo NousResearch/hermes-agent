@@ -82,12 +82,45 @@ _PROVIDER_FAILURE_ACTION["provider_policy_blocked"] = (
     "Retrying won't help: check the account's status and data/privacy settings with the provider, "
     "or pin another model with `hermes cron edit {job_id} --model <name>`."
 )
+_PROVIDER_FAILURE_ACTION["region_blocked"] = (
+    "Retrying won't help from here: pin a provider or model that serves this region with "
+    "`hermes cron edit {job_id} --provider <name>` and `--model <name>`."
+)
+_PROVIDER_FAILURE_ACTION["reasoning_configuration"] = (
+    "Retrying won't help: set a reasoning effort this model allows (the `reasoning_effort` setting), "
+    "or pin another model with `hermes cron edit {job_id} --model <name>`."
+)
 _PROVIDER_FAILURE_ACTION["guardrail_blocked"] = (
     "The provider's prompt-injection guardrail blocked the request (not your key; tool output is "
     "scanned too): set it to Redact or Flag in the provider's settings (OpenRouter: Workspaces → "
     "Guardrails), or pin another provider with `hermes cron edit {job_id} --provider <name>`."
 )
+_DISCONTINUED_LOGIN_ACTION = (
+    "{remedy} If this job pins its provider, change it with `hermes cron edit {job_id} --provider <name>`, "
+    "then `hermes cron run {job_id}` to retry."
+)
 _DEFAULT_FAILURE_ACTION = "Run it again with `hermes cron run {job_id}`, or edit it with `hermes cron edit {job_id}`."
+
+
+def _inherited_discontinued_login() -> tuple[str, str]:
+    """``(slug, command)`` for the cron/main default an unpinned job ran on when its sign-in is
+    discontinued (its remedy applies to this job too); ``("", "")`` otherwise, so every other default
+    keeps the placeholder. ``command`` is set when the slug came from ``cron.model_provider``: the
+    job reads that key before ``model.provider``, and ``hermes model`` writes only the latter."""
+    from agent.turn_failure_copy import discontinued_login_remedy
+    from cron.scheduler_preflight import cron_default_provider
+    from hermes_cli.config import load_config_readonly
+    from hermes_constants import profile_cli_selector
+
+    cfg = load_config_readonly() or {}
+    model = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
+    cron_slug = cron_default_provider(cfg)
+    slug = cron_slug or str(model.get("provider") or "").strip()
+    if not discontinued_login_remedy(slug):
+        return "", ""
+    hermes = f"hermes {profile_cli_selector()}"
+    return slug, (f"{hermes}config set cron.model_provider <provider>` and its model with "
+                  f"`{hermes}config set cron.model <model>" if cron_slug else "")
 
 
 def provider_failure_notice(
@@ -105,12 +138,16 @@ def provider_failure_notice(
         )
     else:
         template = _PROVIDER_FAILURE_ACTION.get(reason, _DEFAULT_FAILURE_ACTION)
-        relogin = ""
+        relogin = remedy = ""
         if "{relogin}" in template:  # only the auth copy names a command; skip the lookup otherwise
-            from agent.turn_failure_copy import relogin_command_hint
+            from agent.turn_failure_copy import discontinued_login_remedy, relogin_command_hint
 
             relogin = relogin_command_hint(provider)
+            slug, command = ("", "") if provider else _inherited_discontinued_login()
+            remedy = discontinued_login_remedy(provider or slug, command=command)
         action = template.format(job_id=job_id, relogin=relogin)
+        if remedy:  # a discontinued sign-in: switching providers is the fix, not signing in again
+            action = _DISCONTINUED_LOGIN_ACTION.format(remedy=remedy, job_id=job_id)
     return (
         f"⚠️ Cron '{job_name}' failed: {cause}. {action} "
         f"Run log: `hermes cron runs {job_id}`."

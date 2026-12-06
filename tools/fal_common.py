@@ -136,8 +136,10 @@ def _managed_fal_billing_error(exc: BaseException, what: str) -> Optional[str]:
     error = payload.get("error") if isinstance(payload, dict) else None
     if not isinstance(error, dict) or error.get("code") != "BILLING_ERROR":
         return None
-    details = error.get("details") if isinstance(error.get("details"), dict) else {}
-    upstream = details.get("upstreamPayload") if isinstance(details.get("upstreamPayload"), dict) else {}
+    raw_details = error.get("details")
+    details: dict[str, Any] = raw_details if isinstance(raw_details, dict) else {}
+    raw_upstream = details.get("upstreamPayload")
+    upstream: dict[str, Any] = raw_upstream if isinstance(raw_upstream, dict) else {}
     code = upstream.get("code") or details.get("chargeIntentErrorCode") or "billing_error"
     detail = upstream.get("error") or "Nous Portal rejected the charge authorization"
     return (
@@ -186,7 +188,7 @@ def submit_managed_fal_with_rate_limit_retry(
     rate limit — it must never fall through to the callers' "model may not be enabled" 4xx text,
     which sends agents off to switch models. Every other exception propagates untouched.
     """
-    from tools.interrupt import is_interrupted
+    from tools.context import is_interrupted
     for attempt in (1, 2):
         try:
             return submit({"x-idempotency-key": str(uuid.uuid4())})
@@ -219,10 +221,10 @@ class _ManagedFalSyncClient:
         self._queue_url_format = _normalize_fal_queue_url_format(queue_run_origin)
         self._sync_client = sync_client_class(key=key)
         self._http_client = _require(getattr(self._sync_client, "_client", None), "fal_client.SyncClient._client")
-        self._maybe_retry_request = getattr(client_module, "_maybe_retry_request", None)
-        self._raise_for_status = getattr(client_module, "_raise_for_status", None)
-        if self._maybe_retry_request is None or self._raise_for_status is None:
-            raise RuntimeError("fal_client.client request helpers are required for managed FAL gateway mode")
+        self._maybe_retry_request = _require(
+            getattr(client_module, "_maybe_retry_request", None), "fal_client.client request helpers")
+        self._raise_for_status = _require(
+            getattr(client_module, "_raise_for_status", None), "fal_client.client request helpers")
         self._request_handle_class = _require(
             getattr(client_module, "SyncRequestHandle", None), "fal_client.client.SyncRequestHandle")
         self._add_hint_header = getattr(client_module, "add_hint_header", None)

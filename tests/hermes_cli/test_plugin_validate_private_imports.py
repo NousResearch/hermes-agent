@@ -70,7 +70,17 @@ def test_documented_public_stdlib_and_own_package_imports_are_not_flagged(tmp_pa
     assert sites == ["__init__.py:12 hermes_cli.plugins.get_plugin_manager"], sites
 
 
+def test_memory_provider_config_schema_import_is_public(tmp_path):
+    """A memory provider's ``config_schema.py`` must import its types from plugins.memory.config_schema."""
+    plugin = _plugin(tmp_path / "recall", {"config_schema.py": (
+        "from plugins.memory.config_schema import KIND_SECRET, STORAGE_PROVIDER, ProviderConfigSchema, ProviderField\n"
+    )})
+
+    assert _private_warnings(validate_plugin_dir(plugin)) == []
+
+
 _PLATFORM_PLUGIN_SEAMS = (
+    ("hermes_time", "deadline_clock"),
     ("gateway.platforms.access_policy_mixin", "OwnAccessPolicyMixin"),
     ("tools.approval", "resolve_gateway_approval"),
     ("tools.clarify_gateway", "get_pending"),
@@ -93,8 +103,10 @@ def test_platform_plugin_seams_are_public_and_exist(tmp_path):
     """The documented platform-plugin helpers import cleanly AND raise no private-import finding."""
     import importlib
 
+    from hermes_agent.compat.paths import current_module
+
     for module, name in _PLATFORM_PLUGIN_SEAMS:
-        assert hasattr(importlib.import_module(module), name), f"{module}.{name}"
+        assert hasattr(importlib.import_module(current_module(module)), name), f"{module}.{name}"
     imports = "".join(f"from {module} import {name}\n" for module, name in _PLATFORM_PLUGIN_SEAMS)
     plugin = _plugin(tmp_path / "chatplat", {"adapter.py": imports})
 

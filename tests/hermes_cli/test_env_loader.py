@@ -905,3 +905,32 @@ def test_reload_env_clears_a_deleted_labs_memory_provider_key(tmp_path, monkeypa
         cfg.invalidate_env_cache()
 
     assert key not in os.environ
+
+
+def test_launch_home_secrets_config_ignores_a_routed_home_override(tmp_path, monkeypatch):
+    """#162053: under a routed profile's home override, the launch home's ``secrets:`` must
+    come from the launch home's config.yaml, not the routed profile's (the shared raw-config
+    cache follows the override)."""
+    from hermes_cli import env_loader
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    launch = tmp_path / ".hermes"
+    worker = launch / "profiles" / "worker"
+    worker.mkdir(parents=True)
+    (launch / "config.yaml").write_text(
+        '{"secrets": {"vault": {"env": {"A": "a", "B": "b", "C": "c", "D": "d"}}}}', encoding="utf-8")
+    (worker / "config.yaml").write_text(
+        '{"secrets": {"vault": {"env": {"C": "c", "D": "d"}}}}', encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(launch))
+    assert env_loader._process_hermes_home() == launch
+
+    token = set_hermes_home_override(str(worker))
+    try:
+        launch_cfg = env_loader._load_secrets_config(launch)
+        worker_cfg = env_loader._load_secrets_config(worker)
+    finally:
+        reset_hermes_home_override(token)
+
+    assert sorted(launch_cfg["vault"]["env"]) == ["A", "B", "C", "D"]
+    assert sorted(worker_cfg["vault"]["env"]) == ["C", "D"]
+    assert sorted(env_loader._load_secrets_config(launch)["vault"]["env"]) == ["A", "B", "C", "D"]

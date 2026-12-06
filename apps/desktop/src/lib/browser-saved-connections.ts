@@ -146,14 +146,30 @@ export function createBrowserSavedConnections({
     return next
   }
 
-  const list = async () => {
-    const read = await api<DesktopConnectionsRegistry | null>({ path: ROUTE })
+  let listInFlight: Promise<DesktopConnectionsRegistry> | null = null
 
-    if (!Array.isArray(read?.connections)) {
-      throw new Error('Hermes did not return the saved connections')
+  const list = () => {
+    if (listInFlight) {
+      return listInFlight
     }
 
-    return publish(read)
+    const pending = api<DesktopConnectionsRegistry | null>({ path: ROUTE })
+      .then(read => {
+        if (!Array.isArray(read?.connections)) {
+          throw new Error('Hermes did not return the saved connections')
+        }
+
+        return publish(read)
+      })
+      .finally(() => {
+        if (listInFlight === pending) {
+          listInFlight = null
+        }
+      })
+
+    listInFlight = pending
+
+    return pending
   }
 
   const mutated = async <T extends { registry: DesktopConnectionsRegistry }>(request: HermesApiRequest) => {
@@ -273,10 +289,13 @@ export function createBrowserSavedConnections({
     return names
   }
 
-  // A profile created there since the last roster read is missing from the set. Bounded like the
-  // serving gateway's own refresh on a pick, so a profile that stays unserved is still refused.
-  const refreshServed = (connectionId: string) =>
-    withTimeout(
+  // A profile created there since the last roster read is missing from the set, or was read as
+  // unserved before that gateway adopted it. Bounded like the serving gateway's own refresh on a
+  // pick, so a profile that stays unserved is still refused.
+  const refreshServed = (connectionId: string) => {
+    servedFor(connectionId).invalidate()
+
+    return withTimeout(
       installedProfiles(connectionId, SERVED_SET_READ_TIMEOUT_MS),
       SERVED_SET_READ_TIMEOUT_MS,
       'served profile refresh timed out'
@@ -284,6 +303,7 @@ export function createBrowserSavedConnections({
       () => undefined,
       () => undefined
     )
+  }
 
   const rosterAgents = async (connectionId: string): Promise<DesktopRosterAgent[]> => {
     const row = gateway(connectionId)
@@ -324,11 +344,12 @@ export function createBrowserSavedConnections({
     setLastUsed: connectionId => mutated({ body: { id: connectionId }, method: 'POST', path: `${ROUTE}/last-used` }),
     setLaunchMode: mode => mutated({ body: { mode }, method: 'POST', path: `${ROUTE}/launch-mode` }),
     setPrimary: connectionId => mutated({ method: 'POST', path: `${ROUTE}/${id(connectionId)}/primary` }),
-    test: connectionId => api({
-      method: 'POST',
-      path: `${ROUTE}/${id(connectionId)}/test`,
-      timeoutMs: gateway(connectionId)?.kind === 'ssh' ? BACKEND_BOOT_WAIT_TIMEOUT_MS : 20_000
-    })
+    test: connectionId =>
+      api({
+        method: 'POST',
+        path: `${ROUTE}/${id(connectionId)}/test`,
+        timeoutMs: gateway(connectionId)?.kind === 'ssh' ? BACKEND_BOOT_WAIT_TIMEOUT_MS : 20_000
+      })
   }
 
   // Another window or native Desktop may have edited the list while this tab was in the background.

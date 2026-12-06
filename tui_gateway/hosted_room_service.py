@@ -245,7 +245,7 @@ class HostedRoomService:
             pending_action=self._set_pending_action, task_progress=record_task_progress,
             retire_task_progress=forget_task_progress,
             remote_member=self._member_is_peer, confirm_deferred_stop=self._stop_deferred_peer,
-            maintain=self.retry_owed_revokes,
+            maintain=self._maintain,
             poll_interval_seconds=_HOSTED_ROOM_IDLE_FALLBACK_SECONDS,
             active_poll_interval_seconds=_HOSTED_ROOM_ACTIVE_POLL_SECONDS,
             turn_timeout_seconds=_hosted_room_turn_timeout_seconds())
@@ -320,7 +320,7 @@ class HostedRoomService:
         return gateway_id, epoch
 
     def _turn_lock(self, profile: str) -> contextlib.AbstractContextManager[Path]:
-        from tools.bot_relay import acquire_turn_lock
+        from bots.relay import acquire_turn_lock
         return acquire_turn_lock(self.root, profile)
 
     def start(self) -> None:
@@ -486,6 +486,12 @@ class HostedRoomService:
                 room.get("authority_gateway_id")) != hosted_rooms.local_authority_gateway_id():
             return None
         return room
+
+    def _maintain(self) -> bool:
+        """The runtime's per-cycle maintenance: True while revokes may still be owed, so their retries
+        keep the base poll cadence on a profile whose last room just went."""
+        self.retry_owed_revokes()
+        return self._may_owe_revokes
 
     def retry_owed_revokes(self) -> int:
         """Pay one due owed grant revoke per worker cycle, with backoff timed from when the attempt
@@ -748,7 +754,20 @@ class HostedRoomService:
                     expected_latest_seq=cursor)
                 cursor = max(cursor, int(appended["seq"]))
             changed = True
+            if publication.record is not None:
+                cursor = self._append_tool_record(room_id, publication.record, cursor)
         return changed
+
+    def _append_tool_record(self, room_id: str, record: discussion.EventPlan, cursor: int) -> int:
+        """Append a settled reply's optional tool record after its settlement. The reply and settlement
+        already took exactly main's capacity; a record the room has no space for (or any other refusal)
+        is left out, never an error of the turn."""
+        try:
+            appended = hosted_rooms.append_event(self.store, placement=self.placement, **record.append_kwargs(room_id))
+        except Exception:
+            logger.debug("room %s: tool record %s not appended", room_id, record.event_id, exc_info=True)
+            return cursor
+        return max(cursor, int(appended["seq"]))
 
     def _append_room_status(
         self, room: Mapping[str, Any], decision: discussion.DiscussionDecision) -> None:

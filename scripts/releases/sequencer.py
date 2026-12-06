@@ -13,11 +13,12 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 
-from scripts.releases import lanes as lane_set
-from scripts.releases.progress import error as log_error, group, log, logged_run, notice
+from scripts.releases import lanes as lane_set, waiver
+from scripts.releases.progress import error as log_error, group, log, logged_run, notice, warning
 from scripts.releases.versioning import (
     marker_ref, outstanding_attempts, parse_attempt_ref, parse_marker_ref,
     tag_record, version_from_tag,
@@ -134,12 +135,16 @@ def _workflow_runs(repository: str, run=output) -> list[dict]:
 
 
 def classify_runs(runs: list[dict], *, claimed_at: datetime | None = None,
-                  now: datetime | None = None, has_draft: bool = False) -> tuple[str, dict | None]:
+                  now: datetime | None = None, has_draft: bool = False,
+                  jobs: dict[str, str | None] | None = None, waivers: list[dict] = ()) -> tuple[str, dict | None]:
     """Keep failed claims live until two failed-job retries are exhausted.
 
     Success with a draft on the attempt ref is green: the final tag moves to
     publish. A missing draft after success is an error, because the tool is
-    the only thing that deletes drafts; abandonment is the marker ref.
+    the only thing that deletes drafts; abandonment is the marker ref. A
+    finished red run whose latest-attempt ``jobs`` are red only where this
+    run's ``waivers`` name them, with the final gate green, is green too
+    (waiver.waived_green): a waived job that fails its rerun leaves the run red.
     """
     if not runs:
         if claimed_at is None:
@@ -155,7 +160,8 @@ def classify_runs(runs: list[dict], *, claimed_at: datetime | None = None,
         raise ValueError("Stable workflow run attempt is invalid")
     if latest.get("status") != "completed":
         return "running", None
-    if latest.get("conclusion") == "success":
+    if latest.get("conclusion") == "success" or (
+            jobs is not None and waiver.waived_green(jobs, list(waivers), latest["id"])):
         if not has_draft:
             raise ValueError("Stable workflow succeeded without a draft release")
         return "green", None
@@ -202,21 +208,21 @@ def classify_final_release(tag: str, claim_tag: str, release: dict | None) -> tu
 
 
 def _remote_tags(run=output) -> dict[str, dict[str, str]]:
-    """Every remote receipt tag, attempt ref, and abandon marker ref.
+    """Every remote receipt tag, attempt ref, abandon marker ref and waiver.
 
-    Three listings, because a fetch or ls-remote glob is filtered here by the
+    Four listings, because a fetch or ls-remote glob is filtered here by the
     ref parsers, not widened.
     """
     refs: dict[str, dict[str, str]] = {}
     for line in run([
         "git", "ls-remote", "--tags", "origin",
-        "refs/tags/v*", "refs/tags/rc.*", "refs/tags/abandoned-rc.*",
+        "refs/tags/v*", "refs/tags/rc.*", "refs/tags/abandoned-rc.*", "refs/tags/waived-rc.*",
     ]).splitlines():
         sha, ref = line.split()
         peeled = ref.endswith("^{}")
         tag = ref.removeprefix("refs/tags/").removesuffix("^{}")
         if (version_from_tag(tag) or parse_attempt_ref(tag)
-                or parse_marker_ref(tag)):
+                or parse_marker_ref(tag) or waiver.parse_waiver_ref(tag)):
             refs.setdefault(tag, {})["commit" if peeled else "object"] = sha
     return refs
 
@@ -234,6 +240,34 @@ def _tag_message(tag: str, expected_object: str, run=output) -> dict:
     return message
 
 
+def _waivers(refs: dict[str, dict[str, str]], claim_tag: str, commit: str, run=output) -> list[dict]:
+    """The waivers recorded on one attempt (scripts/releases/waiver.py), oldest first.
+
+    Every reconcile reads every attempt's tags, so a malformed waiver tag is skipped with a
+    warning, never raised: it cannot have turned a gate green (the gate refuses it), and
+    raising here would fail every later publication pass.
+    """
+    found = sorted((parsed[1], tag) for tag in refs
+                   if (parsed := waiver.parse_waiver_ref(tag)) and parsed[0] == claim_tag)
+    records = []
+    for _index, tag in found:
+        try:
+            if set(refs[tag]) != {"object", "commit"} or refs[tag]["commit"] != commit:
+                raise ValueError(f"{tag} is not an annotated tag on {claim_tag}'s commit")
+            records.append(waiver.validate(_tag_message(tag, refs[tag]["object"], run), attempt_ref=claim_tag))
+        except ValueError as error:
+            warning(f"ignoring waiver {tag}: {error}")
+    return records
+
+
+def _waived_run_jobs(repository: str, latest: dict | None, waivers: list[dict], run=output) -> dict | None:
+    """The latest attempt's jobs of a finished red run a waiver names, else None (nothing read)."""
+    if (latest is None or latest.get("status") != "completed" or latest.get("conclusion") == "success"
+            or not any(entry["runId"] == latest.get("id") for entry in waivers)):
+        return None
+    return waiver.latest_jobs(repository, latest["id"], run)
+
+
 def discover(repository: str, run=output) -> list[dict]:
     """Derive every stable claim state from remote refs and GitHub objects."""
     from scripts.releases.stable import is_claim_run, tagger_epoch, validate_claim, validate_final
@@ -243,6 +277,7 @@ def discover(repository: str, run=output) -> list[dict]:
         "git", "fetch", "origin", "+refs/tags/v*:refs/tags/v*",
         "+refs/tags/rc.*:refs/tags/rc.*",
         "+refs/tags/abandoned-rc.*:refs/tags/abandoned-rc.*",
+        "+refs/tags/waived-rc.*:refs/tags/waived-rc.*",
     ])
     refs = _remote_tags(run)
     attempts = sorted(tag for tag in refs if parse_attempt_ref(tag))
@@ -286,6 +321,7 @@ def discover(repository: str, run=output) -> list[dict]:
             raise ValueError(f"{claim_tag} owns multiple GitHub releases")
         release = family_releases[0] if family_releases else None
         final_ref = refs.get(tag)
+        waivers = _waivers(refs, claim_tag, commit, run)
         needs_retarget = False
         final = None
         retry = None
@@ -323,15 +359,18 @@ def discover(repository: str, run=output) -> list[dict]:
             matching_runs = [row for row in workflow_runs if is_claim_run(
                 title=row.get("display_title"), head_branch=row.get("head_branch"),
                 head_sha=row.get("head_sha"), claim_tag=claim_tag, commit=commit)]
+            latest = max(matching_runs, key=lambda row: row.get("run_attempt", 0), default=None)
+            jobs = _waived_run_jobs(repository, latest, waivers, run)
             state, retry = classify_runs(
                 matching_runs,
                 claimed_at=datetime.fromtimestamp(claim_epoch, tz=UTC),
-                has_draft=release is not None,
+                has_draft=release is not None, jobs=jobs, waivers=waivers,
             )
-            latest = max(matching_runs, key=lambda row: row.get("run_attempt", 0), default=None)
             why = ("no Stable Release run yet" if latest is None else
                    f"run {latest.get('id')} attempt {latest.get('run_attempt')} "
                    f"{latest.get('status')}/{latest.get('conclusion') or '-'}")
+            if jobs is not None and state == "green":
+                why += "; every red job is waived"
             why += f"; draft {'on ' + claim_tag if release is not None else 'missing'}"
             if retry:
                 why += f"; failed-job retry due (attempt {retry['attempt'] + 1} of {MAX_ATTEMPTS})"
@@ -355,6 +394,7 @@ def discover(repository: str, run=output) -> list[dict]:
             "candidate_manifest_sha256": final["candidateManifestSha256"] if final else None,
             "docker_manifest_digest": final["dockerManifestDigest"] if final else None,
             "retry": retry if final_ref is None else None,
+            "waivers": waivers,
         })
 
     # Attempt order inside a version: git lists refs by name (rc.10 before rc.2), and
@@ -438,26 +478,75 @@ def _unfinished_desktop_head(env: dict, records: list[dict], read_archive, head:
     return {"advance": desktop} if pointer != candidate or aliases == "behind" else None
 
 
+RECONCILE_R2_BUDGET_SECONDS = 300.0
+RECONCILE_R2_REQUEST_TIMEOUT = 60.0
+
+
 def _reconcile_store(env: dict, records: list[dict], read_archive) -> None:
-    from scripts.releases import store
+    import http.client
+    from scripts.releases import r2, store
 
     # Channels are already durable; Store recovery must not depend on advancing them again.
-    for record in sorted(records, key=lambda row: _key(row["version"]), reverse=True):
-        if record["state"] != "published" or "windows-store" not in record["lanes"]:
-            continue
-        log(f"Reconciling the Microsoft Store submission for {record['tag']}")
-        try:
-            raw = read_archive(f"releases/tag/{record['claim_tag']}/release-candidates.json")
-            if hashlib.sha256(raw).hexdigest() != record["candidate_manifest_sha256"]:
-                raise store.StoreError("the archived candidate manifest differs from the receipt")
-            result = store.release_from_env(env, json.loads(raw))
-        except (store.StoreError, ValueError, OSError) as error:
-            print(f"::warning title=Microsoft Store::{error}. The release is published; "
-                  "check its Store submission in Partner Center.")
-            return
-        # A newer public release may have failed its advisory upload, leaving an older one held.
-        if result != "superseded":
-            return
+    with (
+        r2.time_budget(RECONCILE_R2_BUDGET_SECONDS, per_request_timeout=RECONCILE_R2_REQUEST_TIMEOUT),
+        store.reconcile_session() as session,
+    ):
+        unpublished_claims = {
+            row["claim_tag"] for row in records
+            if row["state"] != "published" and row.get("claim_tag")
+        }
+        for record in sorted(records, key=lambda row: _key(row["version"]), reverse=True):
+            if record["state"] != "published" or "windows-store" not in record["lanes"]:
+                continue
+            log(f"Reconciling the Microsoft Store submission for {record['tag']}")
+            try:
+                raw = read_archive(f"releases/tag/{record['claim_tag']}/release-candidates.json")
+                if hashlib.sha256(raw).hexdigest() != record["candidate_manifest_sha256"]:
+                    raise store.StoreError("the archived candidate manifest differs from the receipt")
+                result = store.release_from_env(env, json.loads(raw))
+            except (store.StoreError, ValueError, OSError, http.client.HTTPException, r2.R2RequestError) as error:
+                warning(f"{error}. The release is published; check its Store submission in Partner Center.",
+                        title="Microsoft Store")
+                return
+            # A newer public release may have failed its advisory upload, leaving an older one held.
+            if result != "superseded":
+                return
+            owner_claim = session.pending_claim_tag()
+            if owner_claim and owner_claim in unpublished_claims:
+                return
+
+
+def _reconcile_linux(records: list[dict]) -> None:
+    """Promote diagnostic Linux AppImage stable feeds for the newest published opt-in release.
+
+    Strictly non-blocking and one-way: channels are already durable when this runs,
+    so a missing smoke receipt or any failure warns without failing or rolling back
+    the release. Held rehearsals and abandoned claims are never ``published`` and
+    produce zero R2 requests.
+    """
+    candidates = [
+        record for record in sorted(records, key=lambda row: _key(row["version"]), reverse=True)
+        if record["state"] == "published" and "linux" in record["lanes"]
+    ]
+    if not candidates:
+        return
+    from scripts.releases import linux, r2
+
+    record = candidates[0]
+    log(f"Reconciling the Linux AppImage updater feeds for {record['tag']}")
+    try:
+        with r2.time_budget(RECONCILE_R2_BUDGET_SECONDS, per_request_timeout=RECONCILE_R2_REQUEST_TIMEOUT):
+            result = linux.publish_stable_record(record)
+    except Exception as error:  # health: allow BLE001 -- the release is already durable, so nothing in this advisory lane may fail publication; the traceback is logged
+        log(traceback.format_exc().rstrip())
+        result = {"published": False, "reasons": [f"{type(error).__name__}: {error}"]}
+    if result["published"]:
+        log(f"Linux AppImage stable feeds reconciled for {record['tag']}: "
+            f"written={result['written']} skipped={result['skipped']}")
+        return
+    # A refusal (no smoke receipt) leaves the feeds as stale as an R2 error does, so both warn.
+    warning("; ".join(result["reasons"]) + ". The release is published; Linux AppImage feeds remain diagnostic.",
+            title="Linux AppImage feeds")
 
 
 def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,
@@ -507,7 +596,7 @@ def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,
             with group(f"Repair {record['version']}: retarget release {record['release_id']} "
                        f"onto {record['tag']} and publish it"):
                 stable.edit_draft_release(repository, record["release_id"], record["tag"],
-                                          record["commit"], run=run)
+                                          record["commit"], waivers=record["waivers"], run=run)
                 stable.publish_release_draft(repository, record["release_id"], record["tag"],
                                              run=run)
     if any(record["needs_retarget"] for record in records):
@@ -574,7 +663,8 @@ def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,
             notice(f"Stable channels advanced to {record['version']}", title="Stable sequencer")
 
     with group("Verify"):
-        final = {record["version"]: record for record in discover(repository, run)}
+        attempts = discover(repository, run)
+        final = {record["version"]: record for record in attempts}
     for step in steps:
         if "flip" in step and final[step["flip"]]["state"] != "published":
             raise ValueError(f"Stable release {step['flip']} did not publish")
@@ -587,7 +677,9 @@ def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,
         if reached != expected:
             raise ValueError("Stable protected head did not reach the planned version")
     if production:
-        _reconcile_store(env, list(final.values()), read_archive)
+        # Every attempt, not one per version: a draft an abandoned attempt uploaded still has an owner.
+        _reconcile_store(env, attempts, read_archive)
+        _reconcile_linux(list(final.values()))
     log("Stable sequencer finished: " + (", ".join(
         f"{kind} {version}" for step in steps for kind, version in step.items()) or "nothing to do"))
     return steps

@@ -1,0 +1,24 @@
+name: unleashedapi
+title: UnleashedAPI
+repo: https://github.com/StonedModder/hermes-unleashedapi-provider
+sha: 22a5cd3711ba7d5631c19339d6cd43c083435f88
+description: >-
+  UnleashedAPI as a Hermes model provider, with authenticated live model discovery and
+  fallback models available on every plan. Disclosure — the plugin registers one model provider at
+  import; it adds no tools, hooks, commands, or threads. Hermes reads
+  UNLEASHED_API_KEY and makes model-catalog and chat requests to
+  https://api.unleashedapi.com/v1. The plugin itself reads no files, opens no
+  connections, starts no processes, and collects no telemetry. Model calls
+  may incur usage or plan limits.
+maintainer: StonedModder
+tier: community
+category: models
+requires_hermes: ">=0.23.6"
+version: "1.0.0"
+docs_url: https://github.com/StonedModder/hermes-unleashedapi-provider#readme
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - UNLEASHED_API_KEY

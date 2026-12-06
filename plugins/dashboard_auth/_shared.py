@@ -13,6 +13,7 @@ import logging
 import math
 import os
 import secrets
+import time
 import urllib.parse
 from typing import Any, Callable, Dict, Optional
 
@@ -26,6 +27,8 @@ _log = logging.getLogger(__name__)
 
 # JWKS Cache-Control max-age (nous contract C7); self-hosted mirrors it.
 JWKS_CACHE_SECONDS = 300
+# How long a failed JWKS fetch is answered from memory before the next fetch (see make_jwks_client).
+JWKS_FAILURE_BACKOFF_SECONDS = 30
 TOKEN_ENDPOINT_TIMEOUT_SEC = 10.0
 JSON_HEADERS = {"Accept": "application/json"}
 
@@ -214,10 +217,32 @@ def session_from_claims(
 
 def make_jwks_client(jwks_url: str) -> Any:
     """PyJWKClient with explicit Accept/User-Agent (some WAFs block the library default).
-    Imported lazily so plugin discovery stays cheap."""
-    from jwt import PyJWKClient
+    Imported lazily so plugin discovery stays cheap.
 
-    return PyJWKClient(
+    A failed key fetch is not retried for ``JWKS_FAILURE_BACKOFF_SECONDS``: verification fails
+    fast with the same unreachable error (503) meanwhile. The library caches only a successful
+    fetch, so a JWKS behind a blocking firewall was otherwise fetched again on every request
+    (#160843), which keeps the block in place."""
+    from jwt import PyJWKClient
+    from jwt.exceptions import PyJWKClientConnectionError
+
+    class _BackoffJWKClient(PyJWKClient):
+        _retry_at = 0.0
+        _failure = ""
+
+        def fetch_data(self) -> Any:
+            # Called under the client's own lock (``get_signing_key``), so no lock of our own.
+            if time.monotonic() < self._retry_at:
+                raise PyJWKClientConnectionError(
+                    f"{self._failure} (retried at most every {JWKS_FAILURE_BACKOFF_SECONDS}s)")
+            try:
+                return super().fetch_data()
+            except PyJWKClientConnectionError as exc:
+                self._failure = str(exc)
+                self._retry_at = time.monotonic() + JWKS_FAILURE_BACKOFF_SECONDS
+                raise
+
+    return _BackoffJWKClient(
         jwks_url, cache_keys=True, lifespan=JWKS_CACHE_SECONDS,
         headers={"Accept": "application/json", "User-Agent": "HermesAgent/1.0"})
 

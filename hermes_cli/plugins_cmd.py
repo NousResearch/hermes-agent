@@ -199,7 +199,7 @@ def _scan_on_install_enabled() -> bool:
 
 
 def _scan_plugin_tree(plugin_dir: Path, identifier: str, *, force: bool, scan_decision_cb=None,
-                      reviewed_pin: bool = False):
+                      reviewed_pin: bool = False, reviewed: tuple = (), notes: Optional[list] = None):
     """Scan *plugin_dir* and enforce the install policy.
 
     Verdicts: safe → proceed; caution → needs confirmation (``force=True`` or a truthy
@@ -207,13 +207,18 @@ def _scan_plugin_tree(plugin_dir: Path, identifier: str, *, force: bool, scan_de
     *reviewed_pin* marks a tree checked out at a curated-catalog sha: that exact tree passed
     the same scanner at admission with a human reading the caution findings, so caution is
     accepted without a prompt (the Desktop has none). Dangerous still blocks — a signature
-    added after review is exactly the case the backstop exists for.
+    added after review is exactly the case the backstop exists for. *reviewed* is the catalog entry's
+    ``reviewed_scan_findings``, which the caller passes only for a tree at that entry's pin: those exact
+    findings were read by a maintainer and leave the verdict; each is reported with its reason, appended
+    to *notes* (the caller's result ``warnings``, which Desktop and the dashboard show) or else printed.
     Returns the ScanResult, or None when scanning is disabled.
     """
     if not _scan_on_install_enabled():
         return None
-    from hermes_cli.plugins_install_scan import format_scan_report, scan_plugin, should_allow_plugin_install
-    result = scan_plugin(plugin_dir, source=identifier)
+    from hermes_cli.plugins_install_scan import (
+        format_scan_report, reviewed_finding_lines, scan_plugin, should_allow_plugin_install)
+    result = scan_plugin(plugin_dir, source=identifier, reviewed=reviewed)
+    reviewed_note = "".join(f"\n  REVIEWED {line}" for line in reviewed_finding_lines(result))
     allowed, reason = should_allow_plugin_install(result, force=force)
     if allowed is None and reviewed_pin:
         allowed, reason = True, "Caution verdict accepted: reviewed catalog pin"
@@ -229,12 +234,17 @@ def _scan_plugin_tree(plugin_dir: Path, identifier: str, *, force: bool, scan_de
     if allowed is not True:
         raise PluginScanBlocked(
             f"Security scan blocked plugin install: {reason}\n\n"
-            f"{format_scan_report(result)}\n"
+            f"{format_scan_report(result)}{reviewed_note}\n"
             "Review the findings above. Install only plugins from sources "
             "you trust. (Scanning can be configured via "
             "plugins.scan_on_install in config.yaml.)",
             scan_result=result)
     logger.info("plugin scan passed for %s: %s", plugin_dir.name, reason)
+    if notes is not None:
+        notes.extend(f"Security scan: {line}" for line in reviewed_finding_lines(result))
+    elif reviewed_note:
+        # The reason is catalog text: printed literally, never as Rich markup.
+        _console().print(f"Security scan:{reviewed_note}", highlight=False, markup=False)
     return result
 
 
@@ -534,11 +544,12 @@ def _admit_and_save_plugin_sets(
         raise
     except AdmissionRefused as exc:
         if console is not None:
+            from pm.nix_admission import nix_package
+
             console.print(f"[red]✗[/red] {action} refused: {exc}")
-            console.print(
-                "[dim]config.yaml and the active environment are unchanged. "
-                "Run `hermes pm install` to resolve dependencies, then retry.[/dim]"
-            )
+            # A Nix refusal names its own remedy; `hermes pm install` cannot add to the package.
+            retry = "" if nix_package() is not None else " Run `hermes pm install` to resolve dependencies, then retry."
+            console.print(f"[dim]config.yaml and the active environment are unchanged.{retry}[/dim]")
         raise
 
 
@@ -554,7 +565,9 @@ def ensure_basic_auth_plugin_enabled_in_config(cfg: dict) -> bool:
     Returns True when modified.
     """
     plugins_cfg = cfg.get("plugins")
-    disabled = plugins_cfg.get("disabled") if isinstance(plugins_cfg, dict) else None
+    if not isinstance(plugins_cfg, dict):
+        return False
+    disabled = plugins_cfg.get("disabled")
     if not isinstance(disabled, list) or not (set(disabled) & _BASIC_AUTH_PLUGIN_KEYS):
         return False
     plugins_cfg["disabled"] = sorted(set(disabled) - _BASIC_AUTH_PLUGIN_KEYS)
@@ -604,12 +617,13 @@ def _disabled_by_update(key: str, aliases) -> bool:
     return isinstance(record, dict) and bool({key, *aliases} & set(record))
 
 
-def _forget_plugin_config(aliases: set) -> dict[str, Any]:
+def _forget_plugin_config(aliases: set, mcp_servers: set[str] | tuple[str, ...] = ()) -> dict[str, Any]:
     """Drop every trace of a removed plugin (its :func:`_plugin_aliases`, taken BEFORE the tree went)
-    from config.yaml: allow/deny-list entries, ``plugins.entries.<id>`` grants and a ``memory.provider``
-    selection naming it. A later reinstall under the same name must start from the "Enable now?"
-    decision, not inherit a stale enable or grant (#54336); a dangling ``memory.provider`` would make
-    the next agent init re-clone the plugin from the catalog, silently undoing the uninstall.
+    from config.yaml: allow/deny-list entries, ``plugins.entries.<id>`` grants, ``plugins.mcp_tools``
+    entries owned by the plugin, and a ``memory.provider`` selection naming it. A later reinstall under
+    the same name must start from the "Enable now?" decision, not inherit a stale enable or grant
+    (#54336); a dangling ``memory.provider`` would make the next agent init re-clone the plugin from
+    the catalog, silently undoing the uninstall.
     Returns ``{"cleared_memory_provider": True}`` when the selection was reset."""
     from hermes_cli.config import load_config, save_config
     config = load_config()
@@ -626,6 +640,12 @@ def _forget_plugin_config(aliases: set) -> dict[str, Any]:
         if isinstance(entries, dict) and aliases & set(entries):
             for alias in aliases & set(entries):
                 del entries[alias]
+            changed = True
+        mcp_tools = plugins_cfg.get("mcp_tools")
+        owned_servers = set(mcp_servers)
+        if isinstance(mcp_tools, dict) and owned_servers & set(mcp_tools):
+            for server_name in owned_servers & set(mcp_tools):
+                del mcp_tools[server_name]
             changed = True
     memory_cfg = config.get("memory")
     if isinstance(memory_cfg, dict) and str(memory_cfg.get("provider") or "").strip() in aliases:
@@ -1096,7 +1116,7 @@ def cmd_plugin_doctor(target: str = ".", *, ci: bool = False) -> None:
     """Validate one plugin through runtime discovery and registration."""
     from hermes_cli.plugin_dev import doctor_plugin
     report = doctor_plugin(target)
-    _console().print(report.format_text())
+    _console().print(report.format_text(), markup=False)  # a requirement's ``[extra]`` is not a Rich tag
     if ci and not report.ok:
         raise SystemExit(1)
 
@@ -1166,7 +1186,8 @@ _PLUGIN_ACTIONS = {
         getattr(args, "term", "") or "", json_output=getattr(args, "json", False)),
     "browse": lambda args: _catalog().cmd_search(""),
     "validate": lambda args: _catalog().cmd_validate(
-        args.path, as_json=getattr(args, "json", False), install_deps=getattr(args, "install_deps", False)),
+        args.path, as_json=getattr(args, "json", False), install_deps=getattr(args, "install_deps", False),
+        catalog_entry=getattr(args, "catalog_entry", None)),
     "update": _action_update,
     "auto-update": _action_auto_update,
     "autoupdate": _action_auto_update,

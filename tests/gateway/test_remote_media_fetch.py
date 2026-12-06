@@ -12,7 +12,7 @@ import pytest
 
 from gateway import media_fetch
 from gateway.platforms.base import BasePlatformAdapter
-from tools.environments.base import BaseEnvironment, FileFetchError
+from terminal_backends.environment import BaseEnvironment, FileFetchError
 
 
 class _FakeRemoteEnv:

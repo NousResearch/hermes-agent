@@ -3,6 +3,8 @@ import { type MutableRefObject, useEffect, useRef } from 'react'
 
 import { dismissNotification } from '@/store/notifications'
 import { $resumeReattachSessionId } from '@/store/session'
+import type { SessionProfileRoute } from '@/store/session-request-router'
+import { secondaryWindowOwnerRoute } from '@/store/windows'
 
 import {
   MAX_RESUME_RETRIES,
@@ -20,7 +22,7 @@ interface ResumeReattachOptions {
   resumeSession: (
     sessionId: string,
     focus: boolean,
-    ownerRoute?: undefined,
+    ownerRoute?: SessionProfileRoute,
     options?: ResumeAttemptOptions
   ) => Promise<unknown>
   routedSessionId: string | null
@@ -88,7 +90,7 @@ export function useResumeReattach({
       }
 
       attempts.count += 1
-      void resumeSession(sessionId, true, undefined, { reattach: true })
+      void resumeSession(sessionId, true, secondaryWindowOwnerRoute() ?? undefined, { reattach: true })
     }, resumeRetryDelayMs(attempts.count))
 
     return () => clearTimeout(timer)

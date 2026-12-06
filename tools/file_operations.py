@@ -238,7 +238,10 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
     def _exec(self, command: str, cwd: str | None = None, timeout: int | None = None,
               stdin_data: str | None = None) -> ExecuteResult:
         """Run ``command`` on the backend. cwd: explicit arg → live ``env.cwd`` →
-        init-time ``self.cwd``. ``stdin_data`` is piped (bypasses ARG_MAX)."""
+        init-time ``self.cwd``. ``stdin_data`` is piped (bypasses ARG_MAX).
+
+        A command whose answer does not depend on the session directory passes
+        ``cwd=self._lookup_cwd()``; an explicit cwd other than the session's never moves it."""
         kwargs = {}
         if timeout:
             kwargs['timeout'] = timeout
@@ -254,7 +257,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         # ``cd:`` line reads like a sandbox/mount fault at the requested path.
         cwd_error = ""
         if exit_code == 126 and "cd: " in output:
-            from tools.terminal_tool_config import _is_container_backend
+            from terminal_backends.config import _is_container_backend
             env_type = getattr(self.env, "env_type", None)
             hint = ("; for container backends use a path inside the container, e.g. /workspace"
                     if env_type and _is_container_backend(env_type) else "")
@@ -267,13 +270,13 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             exit_code = 1
         return ExecuteResult(stdout=output, exit_code=exit_code, cwd_error=cwd_error)
 
-    def _has_command(self, cmd: str) -> bool:
+    def _has_command(self, cmd: str, cwd: str | None = None) -> bool:
         """Check if a command exists in the environment (cached); rg goes through
-        the resolver so a mid-session install becomes visible."""
+        the resolver so a mid-session install becomes visible. ``cwd``: see ``_exec``."""
         if cmd == "rg":
             return self._resolve_command(cmd) is not None
         if cmd not in self._command_cache:
-            result = self._exec(f"command -v {cmd} >/dev/null 2>&1 && echo 'yes'")
+            result = self._exec(f"command -v {cmd} >/dev/null 2>&1 && echo 'yes'", cwd=cwd)
             if result.cwd_error:  # the probe never ran: no verdict to cache
                 return False
             self._command_cache[cmd] = result.stdout.strip() == 'yes'
@@ -512,7 +515,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         """Prefix each line with a compact ``<n>|`` gutter, clamping long lines. Not
         fixed-width: padding cost ~16% more tokens per line for no accuracy gain in
         A/B, while dropping numbers regressed line-referencing."""
-        from tools.tool_output_limits import get_max_line_length
+        from tools.results import get_max_line_length
         max_line_length = get_max_line_length()
         # A trailing newline terminates the final line — it does not start a new,
         # empty one. Splitting without dropping it rendered a phantom "<N+1>|"
@@ -529,7 +532,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         host's). A host path under the configured workspace mount is rewritten
         to that container path first, so a Windows drive path is readable
         inside Docker. Must run BEFORE shell escaping — ~ doesn't expand in quotes."""
-        from tools.terminal_tool_config import translate_mounted_host_path
+        from terminal_backends.config import translate_mounted_host_path
         host_root = getattr(self.env, "host_cwd", None)
         container_root = getattr(self.env, "host_cwd_mount", None) or "/workspace"
         translated = translate_mounted_host_path(path, host_root or "", container_root)
@@ -537,7 +540,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             return translated
         if not path or not path.startswith('~'):
             return path
-        result = self._exec("echo $HOME")
+        result = self._exec("echo $HOME", cwd=self._lookup_cwd())
         if result.exit_code == 0 and result.stdout.strip():
             home = result.stdout.strip()
             if path == '~':
@@ -550,7 +553,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             slash_idx = rest.find('/')
             username = rest[:slash_idx] if slash_idx >= 0 else rest
             if username and re.fullmatch(r'[a-zA-Z0-9._-]+', username):
-                expand_result = self._exec(f"echo ~{username}")
+                expand_result = self._exec(f"echo ~{username}", cwd=self._lookup_cwd())
                 if expand_result.exit_code == 0 and expand_result.stdout.strip():
                     return expand_result.stdout.strip() + path[1 + len(username):]
         return path
@@ -570,7 +573,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         such as regex patterns. Backslash compensation applies only to the
         local Windows argv transport. Serialized shell text stays literal.
         """
-        from tools.environments.local import _IS_WINDOWS, _bash_safe_path
+        from terminal_backends.local import _IS_WINDOWS, _bash_safe_path
 
         if translate_path:
             arg = _bash_safe_path(arg)
@@ -584,7 +587,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         understand the MSYS ``/c/...`` form and Hermes disables MSYS argument
         conversion, so nothing translates it back (→ ``os error 3``). ``C:/Users/x``
         is accepted by every layer. Identical to ``_escape_shell_arg`` off Windows."""
-        from tools.environments.local import _IS_WINDOWS, _msys_to_windows_path
+        from terminal_backends.local import _IS_WINDOWS, _msys_to_windows_path
         if _IS_WINDOWS and arg:
             arg = _msys_to_windows_path(arg).replace("\\", "/")
         return "'" + arg.replace("'", "'\"'\"'") + "'"
@@ -833,7 +836,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             hint_parts.append(
                 f"Use offset={end_line + 1} to continue reading "
                 f"(showing {offset}-{end_line} of {total_lines} lines)")
-        from tools.tool_output_limits import get_max_line_length
+        from tools.results import get_max_line_length
         max_line_length = get_max_line_length()
         truncated_lines = any(len(line) > max_line_length for line in content.split('\n'))
         return ReadResult(
@@ -862,7 +865,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         if self._is_image(path) or has_binary_extension(path):
             return self._read_file_sequential(path, offset, limit)
 
-        from tools.tool_output_limits import get_max_line_length
+        from tools.results import get_max_line_length
         line_clamp_bytes = 4 * get_max_line_length() + 1
         end_line = offset + limit - 1
         sentinel = _new_sentinel(_READ_SENTINEL_PREFIX)
@@ -976,7 +979,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         if self._is_image(path):
             return self._image_redirect_result(file_size)
 
-        from tools.tool_output_limits import get_max_line_length
+        from tools.results import get_max_line_length
         clamp = 4 * get_max_line_length() + 1
         end_line = offset + limit - 1
 
@@ -1128,7 +1131,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         # CHARS than max so the Python clamp in _add_line_numbers would never fire
         # (silent truncation). UTF-8 codepoints are ≤4 bytes, so every over-long
         # line still trips the char clamp, which also drops a boundary-split U+FFFD.
-        from tools.tool_output_limits import get_max_line_length
+        from tools.results import get_max_line_length
         line_clamp_bytes = 4 * get_max_line_length() + 1
         end_line = offset + limit - 1
         read_result = self._exec(
@@ -1190,7 +1193,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
                     f"Note: offset {offset} is beyond the end of the file "
                     f"({total_lines} lines total). Retry with offset <= "
                     f"{total_lines}."))
-        from tools.tool_output_limits import get_max_line_length
+        from tools.results import get_max_line_length
         max_line_length = get_max_line_length()
         truncated_lines = any(len(line) > max_line_length for line in read_output.split('\n'))
         return ReadResult(
@@ -1278,7 +1281,8 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
                        f"{_RAW_READ_MAX_BYTES:,}). Read a range with offset/limit instead."))
         data, failed = self._read_exact_bytes(path, max_bytes=_RAW_READ_MAX_BYTES)
         if data is None:
-            return ReadResult(error=f"Failed to read file: {failed.stdout}",
+            err_out = failed.stdout if failed is not None else "unknown error"
+            return ReadResult(error=f"Failed to read file: {err_out}",
                               _too_large=isinstance(failed, _TooLarge))
         # V4A writes this back, so no display cleanup (nothing has emitted the __HERMES_FENCE_ wrapper it
         # targets since d684d7ee7e; it can only eat the file's own escape bytes), and surrogateescape
@@ -1311,7 +1315,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         compact = "".join(_strip_terminal_fence_leaks(encoded.stdout).split())
         try:
             base64.b64decode(compact, validate=True)
-        except (ValueError, base64.binascii.Error):
+        except (ValueError, binascii.Error):
             return ReadResult(error=f"Backend returned invalid binary data for: {path}")
         return ReadResult(base64_content=compact, file_size=file_size, is_binary=True)
 
@@ -1579,6 +1583,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         content_verified, verify_error = self._verify_written_hash(path, content_bytes)
         if verify_error is not None:
             return verify_error
+        self._record_tool_write(path, content)
 
         lint_result = self._check_lint_delta(path, pre_content=pre_content, post_content=content)
         # LSP diagnostics are a separate channel, fired only when the syntax tier is
@@ -1646,7 +1651,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             return PatchResult(error=denied)
         data, failed = self._read_exact_bytes(path)
         if data is None:
-            return PatchResult(error=failed.cwd_error or f"Failed to read file: {path}")
+            return PatchResult(error=(failed.cwd_error if failed is not None else None) or f"Failed to read file: {path}")
         # Every line the replacement does not touch is written back, so read the exact bytes;
         # surrogateescape lets write_file restore any byte UTF-8 cannot decode (#79178).
         # Match and diff on BOM-stripped content (a phantom U+FEFF defeats an exact

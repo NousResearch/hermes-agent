@@ -31,7 +31,9 @@ jobs:
   core:
     name: Desktop core E2E (Linux)
     runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 30
+    # Green runs take 22-25 min. The suite stops itself after 5 failures (maxFailures),
+    # so this bound is for a hang, not for a run of failing specs.
+    timeout-minutes: 40
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:

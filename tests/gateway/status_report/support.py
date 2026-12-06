@@ -172,9 +172,10 @@ async def settle(timeout: float = 10.0) -> None:
         assert not still_running, f"{len(still_running)} task(s) still running after {timeout}s: {still_running!r}"
 
 
-def assert_matches_contract(body: dict, kind: str) -> None:
+def assert_matches_contract(body: dict, kind: str, *, running: bool = True) -> None:
     """*body* has the shape of the v1 fixtures: ``beat-minimal.json`` names what is required,
-    ``beat.json`` / ``goodbye.json`` everything that is allowed."""
+    ``beat.json`` / ``goodbye.json`` everything that is allowed. *running* is False for the last
+    beat of a gateway that is stopping (``beat-stopping.json``)."""
     full, minimal = fixture("goodbye.json" if kind == "goodbye" else "beat.json"), fixture("beat-minimal.json")
     assert set(body) == set(full) == set(minimal)
     assert body["v"] == full["v"] == 1
@@ -184,7 +185,9 @@ def assert_matches_contract(body: dict, kind: str) -> None:
         assert re.fullmatch(r"[0-9a-f]{32}", boot_id)
     status, allowed = body["status"], fixture("beat.json")["status"]
     assert set(minimal["status"]) <= set(status) <= set(allowed)
-    assert status["gateway_running"] is True
+    assert status["gateway_running"] is running
+    if not running:
+        assert kind == "beat" and status["gateway_state"] == fixture("beat-stopping.json")["status"]["gateway_state"]
     for key in ("gateway_state", "gateway_exit_reason"):
         assert status[key] is None or isinstance(status[key], str)
     entry_keys = {key for entry in allowed["gateway_platforms"].values() for key in entry}

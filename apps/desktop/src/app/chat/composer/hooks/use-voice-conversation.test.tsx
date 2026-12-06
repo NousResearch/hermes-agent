@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { BargeMonitorCallbacks } from '@/lib/voice-barge-in'
 import { $voicePlayback } from '@/store/voice-playback'
-import { $autoSpeakReplies, $bargeInEnabled } from '@/store/voice-prefs'
+import { $autoSpeakReplies, $bargeInEnabled, $spokenVoiceConversations } from '@/store/voice-prefs'
 
 import type { MicRecording } from './use-mic-recorder'
 import { useVoiceConversation } from './use-voice-conversation'
@@ -443,6 +443,7 @@ describe('useVoiceConversation honors the read-aloud toggle (#44263)', () => {
 
   afterEach(() => {
     $autoSpeakReplies.set(false)
+    $spokenVoiceConversations.set(false)
     cleanup()
   })
 
@@ -468,6 +469,7 @@ describe('useVoiceConversation honors the read-aloud toggle (#44263)', () => {
 
   it('does not start TTS for the reply when read-aloud is off', async () => {
     $autoSpeakReplies.set(false)
+    $spokenVoiceConversations.set(false)
 
     await driveOneTurn()
 
@@ -479,17 +481,46 @@ describe('useVoiceConversation honors the read-aloud toggle (#44263)', () => {
     expect(playSpeechTextMock).not.toHaveBeenCalled()
   })
 
-  it('opens the live speech stream when read-aloud is on', async () => {
+  it('follows ordinary read-aloud by default when voice speech is not opted in', async () => {
+    localStorage.removeItem('hermes.desktop.spokenVoiceConversations')
+    $spokenVoiceConversations.set(false)
+    $autoSpeakReplies.set(false)
+
+    await driveOneTurn()
+
+    expect(startSpeechStreamMock).not.toHaveBeenCalled()
+    expect(playSpeechTextMock).not.toHaveBeenCalled()
+
+    cleanup()
+    vi.clearAllMocks()
     $autoSpeakReplies.set(true)
 
     await driveOneTurn()
 
     await waitFor(() => expect(startSpeechStreamMock).toHaveBeenCalled())
-
-    // The mocked stream session resolves null, so the loop falls back to
-    // per-sentence playback — that too is TTS for the reply.
     await waitFor(() => expect(playSpeechTextMock).toHaveBeenCalled())
   })
+
+  it('speaks in a voice conversation with read-aloud off only when explicitly opted in', async () => {
+    $autoSpeakReplies.set(false)
+    $spokenVoiceConversations.set(true)
+
+    await driveOneTurn()
+
+    await waitFor(() => expect(startSpeechStreamMock).toHaveBeenCalled())
+    await waitFor(() => expect(playSpeechTextMock).toHaveBeenCalled())
+  })
+
+  it('keeps voice conversation STT-only when both speech preferences are disabled', async () => {
+    $autoSpeakReplies.set(false)
+    $spokenVoiceConversations.set(false)
+
+    await driveOneTurn()
+
+    expect(startSpeechStreamMock).not.toHaveBeenCalled()
+    expect(playSpeechTextMock).not.toHaveBeenCalled()
+  })
+
 })
 
 // #123357 Part 1 — when a barge capture genuinely cannot submit (live busy

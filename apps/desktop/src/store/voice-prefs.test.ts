@@ -12,14 +12,37 @@ import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import {
   $bargeInEnabled,
   $bargeInThresholdMultiplier,
+  $spokenVoiceConversations,
   $voiceSilenceMs,
   $voiceStopPhrase,
   $voiceStopPhraseConfig,
   applyBargeInEnabledFromConfig,
   applyBargeInThresholdFromConfig,
   applyVoiceSilenceMsFromConfig,
-  applyVoiceStopPhraseFromConfig
+  applyVoiceStopPhraseFromConfig,
+  setSpokenVoiceConversations
 } from './voice-prefs'
+
+it('defaults voice-only speech off and persists an independent opt-in', async () => {
+  localStorage.clear()
+  expect($spokenVoiceConversations.get()).toBe(false)
+
+  await setSpokenVoiceConversations(true)
+  expect($spokenVoiceConversations.get()).toBe(true)
+  expect(localStorage.getItem('hermes.desktop.spokenVoiceConversations')).toBe('true')
+  expect(localStorage.getItem('hermes.desktop.autoSpeakReplies')).toBeNull()
+
+  localStorage.setItem('hermes.desktop.spokenVoiceConversations', 'false')
+  window.dispatchEvent(
+    new StorageEvent('storage', {
+      key: 'hermes.desktop.spokenVoiceConversations',
+      newValue: 'false',
+      oldValue: 'true'
+    })
+  )
+  expect($spokenVoiceConversations.get()).toBe(false)
+  localStorage.removeItem('hermes.desktop.spokenVoiceConversations')
+})
 
 it('keeps the desktop toggle local across config refreshes', async () => {
   for (const fails of [false, true]) {

@@ -5,6 +5,22 @@ import { persistBoolean, readKey, storedBoolean } from '@/lib/storage'
 // Desktop read-aloud is local; voice.auto_tts belongs to the messaging gateway.
 const AUTO_SPEAK_KEY = 'hermes.desktop.autoSpeakReplies'
 export const $autoSpeakReplies = atom<boolean>(storedBoolean(AUTO_SPEAK_KEY, false))
+
+const SPOKEN_VOICE_CONVERSATIONS_KEY = 'hermes.desktop.spokenVoiceConversations'
+export const $spokenVoiceConversations = atom<boolean>(storedBoolean(SPOKEN_VOICE_CONVERSATIONS_KEY, false))
+
+export async function setSpokenVoiceConversations(enabled: boolean): Promise<void> {
+  persistBoolean(SPOKEN_VOICE_CONVERSATIONS_KEY, enabled)
+  $spokenVoiceConversations.set(enabled)
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', event => {
+    if (event.key === SPOKEN_VOICE_CONVERSATIONS_KEY) {
+      $spokenVoiceConversations.set(storedBoolean(SPOKEN_VOICE_CONVERSATIONS_KEY, false))
+    }
+  })
+}
 // Best-effort persistence must not give config refresh authority again.
 let autoSpeakChosen = readKey(AUTO_SPEAK_KEY) !== null
 

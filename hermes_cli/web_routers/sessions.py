@@ -151,9 +151,13 @@ def _csv(value: Optional[str]) -> list[str]:
 
 
 def _is_active(row: dict, now: float) -> bool:
+    if row.get("ended_at") is not None:
+        return False
+    last_active = row["last_active"] if "last_active" in row else row.get("started_at")
     return (
-        row.get("ended_at") is None
-        and (now - row.get("last_active", row.get("started_at", 0))) < _ACTIVE_WINDOW_S)
+        isinstance(last_active, (int, float))
+        and not isinstance(last_active, bool)
+        and (now - last_active) < _ACTIVE_WINDOW_S)
 
 
 @contextlib.contextmanager

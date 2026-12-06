@@ -8,6 +8,7 @@ matching the list projection so new replies flip a read chat back to unread.
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import subprocess
 import time
 from pathlib import Path
@@ -134,4 +135,35 @@ def test_get_session_detail_resolves_linked_worktree_common_repo_root(tmp_path: 
 
     deleted = asyncio.run(sessions_router.get_session_detail("chat-deleted-wt"))
     assert deleted["git_repo_root"] == "/persisted/main-repo"
+
+
+def test_get_session_detail_handles_open_recovered_chat_with_untrusted_timestamps(tmp_path: Path, monkeypatch):
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    store = open_persistence(profile_scope(home=home))
+    try:
+        store.sessions.create(
+            NewSession(session_id=SessionId("chat-recovered-untrusted"), source="desktop", model="test-model")
+        )
+    finally:
+        store.close()
+
+    conn = sqlite3.connect(str(home / "state.db"))
+    try:
+        conn.execute(
+            "UPDATE sessions SET started_at = -1.0, last_activity_at = NULL, ended_at = NULL WHERE id = ?",
+            ("chat-recovered-untrusted",),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    detail = asyncio.run(sessions_router.get_session_detail("chat-recovered-untrusted"))
+    assert detail["id"] == "chat-recovered-untrusted"
+    assert detail["last_active"] is None
+    assert detail["is_active"] is False
+
 

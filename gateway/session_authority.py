@@ -1477,27 +1477,35 @@ class SessionAuthority:
             head = first['admission_id'] if first is not None else None
 
             async def stamp(claimed):
-                # A claim that commits after a drain or retirement began goes back to the queue unstarted.
+                # A claim that commits after a drain or retirement began, or whose row a person's Stop
+                # held while this write ran (``session_queue_hold``), goes back to the queue unstarted.
                 if claimed:
                     try:
                         self._require_admission_open()
                     except AuthorityRefusal:
-                        returned = partial(store.admissions.return_claim, epoch=self.epoch,
-                                           admission_id=claimed.admission_id, generation=claimed.generation,
-                                           queued_owner_epoch=claimed.queued_owner_epoch)
-                        while True:  # every second, for as long as the handover's join waits for this task
-                            try:
-                                await asyncio.to_thread(returned)
-                                break
-                            except STORE_FAILURES:
-                                await asyncio.sleep(1.0)
+                        await self._return_claim(store, claimed)
                         raise
+                    if claimed.request_id in live.held_requests:
+                        await self._return_claim(store, claimed)
+                        return 'held'
                 return self._stamp_claim(ref, live, admission_row(claimed) if claimed else claimed)
             row = await tracked_write(self, lambda: store.admissions.claim(
                 epoch=self.epoch, session_id=ref.session_id, gate=self.gate_refusal(), head=head), then=stamp)
             # Input scheduled while this claim's transaction ran may postdate its read: re-read
             # instead of letting the drain exit idle over a committed admission.
             return (False if row is None and live.rescan else row), first
+
+    async def _return_claim(self, store, claimed):
+        """Undo a committed claim whose turn never started, retried every second for as long as the
+        handover's join waits for this task."""
+        returned = partial(store.admissions.return_claim, epoch=self.epoch, admission_id=claimed.admission_id,
+                           generation=claimed.generation, queued_owner_epoch=claimed.queued_owner_epoch)
+        while True:
+            try:
+                await asyncio.to_thread(returned)
+                return
+            except STORE_FAILURES:
+                await asyncio.sleep(1.0)
 
     def _stamp_claim(self, ref, live, row):
         """The claim's execution stamp, in the same tracked task as its commit: no observer (or

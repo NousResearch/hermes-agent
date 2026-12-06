@@ -62,10 +62,11 @@ import {
   type SurvivorUserRowIds
 } from '../session/hooks/use-prompt-actions/rewind'
 import {
+  beginStop,
   clearStoppedTurnPanels,
+  finishStop,
   revertStoppedTurn,
-  stopInterruptParams,
-  stoppedTurnState
+  stopInterruptParams
 } from '../session/hooks/use-prompt-actions/stop-turn'
 import { useSubmitPrompt } from '../session/hooks/use-prompt-actions/submit'
 import {
@@ -367,15 +368,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
 
     // The main chat's Stop, exactly (stop-turn.ts): the turn ends, its background processes and
     // subagents do not.
-    const stop: { before?: ClientSessionState; stopped?: ClientSessionState } = {}
-
-    update(state => {
-      stop.before = state
-      stop.stopped = stoppedTurnState(state)
-
-      return stop.stopped
-    })
-
+    const attempt = beginStop(sessionId, update)
     const storedSessionId = storedIdRef.current
 
     try {
@@ -388,12 +381,14 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
           onRecovered: bindRecoveredRuntime
         }
       )
+      finishStop(attempt)
       clearStoppedTurnPanels(sessionId)
     } catch (err) {
-      const { before, stopped } = stop
+      const { before, stopped } = attempt
 
-      // The agent is still working: the tile reads running again, with a Retry.
-      if (before && stopped) {
+      // The agent is still working: the tile reads running again, with a Retry. Not when the turn
+      // settled (or another Stop began) meanwhile: that state is newer than this Stop's.
+      if (finishStop(attempt) && before && stopped) {
         update(current => revertStoppedTurn(current, before, stopped))
       }
 

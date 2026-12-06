@@ -112,4 +112,58 @@ describe('main chat Stop', () => {
 
     expect(requestGateway).toHaveBeenCalledWith('session.interrupt', { session_id: RUNTIME_SESSION_ID, hold_queue: true })
   })
+
+  it('leaves a turn that settled while its Stop was pending settled when that Stop is refused', async () => {
+    let refuse: (error: Error) => void = () => undefined
+
+    const requestGateway = vi.fn((method: string) =>
+      method === 'session.interrupt'
+        ? new Promise<never>((_resolve, reject) => (refuse = reject))
+        : Promise.resolve({} as never)
+    )
+
+    const handle = await mountRunning(requestGateway)
+    const stopping = handle.cancelRun()
+
+    handle.handleEvent({ type: 'message.complete', session_id: RUNTIME_SESSION_ID, payload: { text: 'done' } } as never)
+    refuse(new Error('gateway unreachable'))
+    await stopping
+
+    // The reply finished: a late refusal must not read it running again (or reopen its stream).
+    expect(handle.state()).toMatchObject({ busy: false, streamId: null })
+  })
+
+  it('binds a refused Stop and its Retry to the chat it stopped, not the chat now in front', async () => {
+    let refuse: (error: Error) => void = () => undefined
+    let pending = true
+
+    const requestGateway = vi.fn((method: string, _params?: Record<string, unknown>) => {
+      if (method === 'session.interrupt' && pending) {
+        pending = false
+
+        return new Promise<never>((_resolve, reject) => (refuse = reject))
+      }
+
+      return Promise.resolve({} as never)
+    })
+
+    const handle = await mountRunning(requestGateway)
+    const stopping = handle.cancelRun()
+
+    // The user switches to another, idle chat before the gateway refuses the Stop.
+    handle.activeSessionIdRef.current = 'other-chat'
+    $busy.set(false)
+    refuse(new Error('gateway unreachable'))
+    await stopping
+
+    expect($busy.get()).toBe(false)
+    expect(handle.state()).toMatchObject({ busy: true, interrupted: false })
+
+    $notifications.get().at(-1)?.action?.onClick()
+    const interrupts = () => requestGateway.mock.calls.filter(([method]) => method === 'session.interrupt')
+
+    await vi.waitFor(() => expect(interrupts()).toHaveLength(2))
+
+    expect(interrupts().map(([, params]) => params?.session_id)).toEqual([RUNTIME_SESSION_ID, RUNTIME_SESSION_ID])
+  })
 })

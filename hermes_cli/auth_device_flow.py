@@ -352,7 +352,8 @@ def _poll_device_token_generic(
     on_timeout: Callable[[], Exception], cancelled: Optional[Callable[[], bool]] = None) -> dict[str, Any]:
     """RFC 8628 device-code polling loop shared by the Nous and xAI flows.
 
-    ``authorization_pending`` sleeps and retries; ``slow_down`` grows the interval by 1s (cap 30s).
+    ``authorization_pending`` sleeps and retries; ``slow_down`` grows the interval by 5s for this and
+    every later request (RFC 8628 §3.5, cap 30s).
     A non-JSON 408/429/5xx, or a 403 carrying ``x-vercel-mitigated`` (edge/WAF mitigation, never a
     real OAuth error), backs off — honoring ``Retry-After``, capped at 60s and at the device-code
     deadline — instead of aborting a login the user may still be approving. Every other error, a
@@ -396,8 +397,9 @@ def _poll_device_token_generic(
             _cancellable_sleep(min(current_interval, max(0.0, deadline - time.monotonic())), cancelled)
             continue
         if error_code == "slow_down":
-            current_interval = min(current_interval + 1, 30)
-            _cancellable_sleep(current_interval, cancelled)
+            # +1s kept a rate-limited client above the server's limit, so every poll drew slow_down again.
+            current_interval = min(current_interval + 5, 30)
+            _cancellable_sleep(min(current_interval, max(0.0, deadline - time.monotonic())), cancelled)
             continue
         raise on_error(response, error_payload)
     # Still failing when the code ran out: a service outage (``__cause__``), not a sign-in left unapproved.

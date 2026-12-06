@@ -261,7 +261,14 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         return _gateway_provider_error_reply(str(exc)), code, True
     if platform == Platform.LOCAL:
         # The local operator reads the terminal: the resolver's own sentence ("provider 'custom'
-        # resolved without credentials ...") is the diagnosis; /login is not.
+        # resolved without credentials ...") is the diagnosis; /login is not. A missing or dead
+        # sign-in also carries the command that restores it (``format_auth_error``), which the
+        # bare sentence ("Hermes is not logged into Nous Portal.") leaves out.
+        relogin = next((link for link in _cause_chain(exc)
+                        if isinstance(link, AuthError) and link.relogin_required), None)
+        if relogin is not None:
+            from hermes_cli.auth import format_auth_error
+            return f"⚠️ {format_auth_error(relogin)}", auth_permanent, False
         return f"⚠️ {exc}", auth_permanent, False
     links = list(_cause_chain(exc))
     host = any(isinstance(link, OSError) for link in links)

@@ -141,6 +141,35 @@ def test_request_user_code_state_mismatch_raises():
     assert exc_info.value.code == "state_mismatch"
     assert "CSRF" in str(exc_info.value) or "mismatch" in str(exc_info.value).lower()
 
+@pytest.mark.parametrize(("returned", "shown"), [
+    # The stale host MiniMax still returns redirects to its marketing page (#19337).
+    ("https://www.minimax.io/oauth-authorize?user_code=ABC-123&client=Hermes",
+     "https://platform.minimax.io/oauth-authorize?user_code=ABC-123&client=Hermes"),
+    ("https://WWW.minimax.io/oauth-authorize/?user_code=ABC-123",
+     "https://platform.minimax.io/oauth-authorize/?user_code=ABC-123"),
+    # Controls: every other URL is shown as returned.
+    ("https://platform.minimax.io/oauth-authorize?user_code=ABC-123",
+     "https://platform.minimax.io/oauth-authorize?user_code=ABC-123"),
+    ("https://www.minimax.io/account?user_code=ABC-123", "https://www.minimax.io/account?user_code=ABC-123"),
+    ("https://minimax.io/verify", "https://minimax.io/verify"),
+    ("https://www.minimaxi.com/oauth-authorize?user_code=ABC-123",
+     "https://www.minimaxi.com/oauth-authorize?user_code=ABC-123"),
+])
+def test_request_user_code_shows_the_live_approval_page(returned, shown):
+    import httpx
+
+    def _portal(request):
+        return httpx.Response(200, json={
+            "user_code": "ABC-123", "verification_uri": returned,
+            "expired_in": int(time.time() * 1000) + 300_000, "state": "s"})
+
+    with httpx.Client(transport=httpx.MockTransport(_portal)) as client:
+        result = _minimax_request_user_code(
+            client, portal_base_url=MINIMAX_OAUTH_GLOBAL_BASE, client_id=MINIMAX_OAUTH_CLIENT_ID,
+            code_challenge="challenge", state="s")
+    assert result["verification_uri"] == shown
+
+
 # ---------------------------------------------------------------------------
 # 4. test_request_user_code_non_200_raises
 # ---------------------------------------------------------------------------

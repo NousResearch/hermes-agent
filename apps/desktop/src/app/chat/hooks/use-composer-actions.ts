@@ -466,7 +466,9 @@ export function useComposerActions({
           : undefined
 
       const displayName =
-        attachment.kind === 'file' && attachment.path && attachment.label === pathLabel(attachment.path)
+        (attachment.kind === 'file' || attachment.kind === 'image') &&
+        attachment.path &&
+        attachment.label === pathLabel(attachment.path)
           ? window.hermesDesktop?.getStagedFileDisplayName?.(attachment.path)
           : undefined
 
@@ -514,44 +516,6 @@ export function useComposerActions({
       })
     },
     [attachToMain]
-  )
-
-  const pickContextPaths = useCallback(
-    async (kind: 'file' | 'folder') => {
-      let paths: string[]
-
-      try {
-        paths = await selectDesktopPaths({
-          title: kind === 'file' ? 'Add files as context' : 'Add folders as context',
-          defaultPath: currentCwd || undefined,
-          directories: kind === 'folder'
-        })
-      } catch (err) {
-        // As in pickImages: the browser stages a pick before returning its path, and a refused
-        // stage (a file over the upload limit) is reported here, not left as an unhandled rejection.
-        notifyError(err, copy.attachFailed)
-
-        return
-      }
-
-      if (!paths?.length) {
-        return
-      }
-
-      for (const path of paths) {
-        const rel = contextPath(path, currentCwd)
-
-        attachToMain({
-          id: attachmentId(kind, rel),
-          kind,
-          label: pathLabel(path),
-          detail: rel,
-          refText: `@${kind}:${formatRefValue(rel)}`,
-          path
-        })
-      }
-    },
-    [attachToMain, copy.attachFailed, currentCwd]
   )
 
   const insertContextPathInlineRef = useCallback(
@@ -835,6 +799,41 @@ export function useComposerActions({
       return true
     },
     [attachToMain, currentCwd]
+  )
+
+  const pickContextPaths = useCallback(
+    async (kind: 'file' | 'folder') => {
+      let paths: string[]
+
+      try {
+        paths = await selectDesktopPaths({
+          title: kind === 'file' ? 'Add files as context' : 'Add folders as context',
+          defaultPath: currentCwd || undefined,
+          directories: kind === 'folder'
+        })
+      } catch (err) {
+        // As in pickImages: the browser stages a pick before returning its path, and a refused
+        // stage (a file over the upload limit) is reported here, not left as an unhandled rejection.
+        notifyError(err, copy.attachFailed)
+
+        return
+      }
+
+      if (!paths?.length) {
+        return
+      }
+
+      for (const path of paths) {
+        if (kind === 'folder') {
+          attachContextFolderPath(path)
+        } else if (isImagePath(path)) {
+          await attachImagePath(path)
+        } else {
+          attachContextFilePath(path)
+        }
+      }
+    },
+    [attachContextFilePath, attachContextFolderPath, attachImagePath, copy.attachFailed, currentCwd]
   )
 
   const attachDroppedItems = useCallback(

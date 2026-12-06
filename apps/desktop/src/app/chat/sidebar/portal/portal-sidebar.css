@@ -654,15 +654,46 @@ button.portal-section-title:hover {
   letter-spacing: var(--portal-tracking-ui);
 }
 /* Chat row states (Web Application Redesign 1252:38769): the open chat takes a quiet fill; a row
-   under the pointer or keyboard focus, or with its menu open, takes a rule and no fill. Both, and a
-   chat with unread news, read in full ink. */
-.portal-session-row:is(:hover, :focus-visible, :has(.portal-session-open:focus-visible)),
-.portal-session-item:where([data-state='open'], :has(.portal-row-action[data-state='open'])) > .portal-session-row {
-  box-shadow: inset 0 0 0 var(--portal-sidebar-row-hover-rule-width) var(--portal-sidebar-row-hover-rule);
-}
+   under the pointer, or with its menu open, crossfades the same fill. Hover must also light while the
+   pointer is on the row's trailing action, which sits beside the row inside its item. */
 
 .portal-session-row {
+  isolation: isolate;
   border-radius: var(--portal-sidebar-chat-radius);
+}
+
+/* HADESK-436: hover and selection crossfade on their own layers, so neither the label nor the row's
+   box moves while the fill fades in or out. */
+.portal-session-row::before,
+.portal-session-row::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--portal-motion-base) ease-in-out;
+}
+
+.portal-session-row::before {
+  background: var(--portal-sidebar-hover);
+}
+
+.portal-session-row::after {
+  background: var(--portal-sidebar-row-selected);
+}
+
+.portal-session-item:hover > .portal-session-row:not([aria-current='page'])::before,
+.portal-session-item[data-state='open'] > .portal-session-row:not([aria-current='page'])::before,
+.portal-session-item:has(.portal-row-action[data-state='open'])
+  > .portal-session-row:not([aria-current='page'])::before,
+.portal-session-row:not([aria-current='page']):hover::before {
+  opacity: 1;
+}
+
+.portal-session-row[aria-current='page']::after {
+  opacity: 1;
 }
 
 /* A row lifted to be reordered rides over its neighbours wearing the hover rule. */
@@ -677,7 +708,7 @@ button.portal-section-title:hover {
 }
 
 .portal-session-row[aria-current='page'] {
-  background: var(--portal-sidebar-row-selected);
+  background: transparent;
 }
 
 /* Open chat name stays SemiBold (600); idle/unread chat names rest at Medium (500) (HADESK-332). */
@@ -950,9 +981,12 @@ button.portal-section-title:hover {
 
 /* The folded row's agent count: the machine's listed agents, never its chats (HADESK-435). */
 .portal-machine-count {
+  display: inline-block;
+  min-width: 0;
   flex-shrink: 0;
   margin-inline-start: auto;
   overflow: hidden;
+  opacity: 0;
   color: var(--portal-sidebar-meta);
   font-family: var(--portal-font-body);
   font-size: var(--portal-type-meta-size);
@@ -998,6 +1032,13 @@ button.portal-section-title:hover {
   width: 1rem;
   height: 1rem;
   stroke-width: 1.5;
+}
+
+/* HADESK-436: the caret flattens and flips vertically; it never rotates, spins or leaves its slot. */
+.portal-caret-flip {
+  display: inline-flex;
+  transform-origin: center;
+  will-change: transform;
 }
 
 .portal-sidebar .portal-machine-row:focus-visible {
@@ -1141,10 +1182,6 @@ button.portal-section-title:hover {
   background: var(--portal-sidebar-machine-fill);
 }
 
-.portal-sidebar [data-slot='gateway-group'][data-open='true'] {
-  padding-bottom: var(--portal-sidebar-machine-pad);
-}
-
 /* The header is the card's own top: it bleeds over the card's pad to both edges, so its hover and
    press fill the card flush with its sides. A closed card is all header, and takes every corner. */
 .portal-sidebar [data-slot='gateway-group'] > [data-slot='gateway-heading'] {
@@ -1186,6 +1223,7 @@ button.portal-section-title:hover {
 .portal-machine-agents {
   display: flex;
   flex-direction: column;
+  padding-block-end: var(--portal-sidebar-machine-pad);
   padding-inline: var(--portal-sidebar-agent-inset);
 }
 
@@ -1198,6 +1236,43 @@ button.portal-section-title:hover {
 .portal-agent-section > .portal-section-header {
   padding-block: 0.375rem 0.25rem;
   padding-inline: var(--portal-sidebar-machine-pad) 0.25rem;
+}
+
+/* HADESK-436: the outline lives inside the heading so it moves with the card. Its geometry is inset
+   by half the stroke, keeping a crisp 1px rule inside the heading's rounded clip. */
+.portal-agent-outline {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.portal-agent-outline rect {
+  x: 0.5px;
+  y: 0.5px;
+  width: calc(100% - 1px);
+  height: calc(100% - 1px);
+  fill: none;
+  stroke: var(--portal-text-brand);
+  stroke-width: 1;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  opacity: 0;
+  vector-effect: non-scaling-stroke;
+}
+
+/* The SVG rule replaces the card's inset rule while it is painted: one 1px border, never two. */
+.portal-sidebar [data-slot='agent-heading'][data-outline-visible] {
+  box-shadow: var(--portal-sidebar-agent-shadow);
+}
+
+/* The open card clears this inline pair when it settles; the animation itself owns them. */
+.portal-agent-body-clip,
+.portal-machine-agents-clip {
+  will-change: auto;
 }
 
 /* ── Agent cards (item 16292:15592): the colour tile, name over a mono second line, the caret ──── */
@@ -1265,7 +1340,9 @@ button.portal-section-title:hover {
 }
 
 .portal-sidebar
-  [data-slot='agent-group']:has(> .portal-agent-sessions :is([data-session-key], [data-slot='portal-project-group']))
+  [data-slot='agent-group']:has(
+    > .portal-agent-body-clip > .portal-agent-sessions :is([data-session-key], [data-slot='portal-project-group'])
+  )
   + [data-slot='agent-group'] {
   margin-top: 0;
 }
@@ -1376,19 +1453,6 @@ button.portal-section-title:hover {
 :is(.portal-agent-collapse, .portal-agent-new, .portal-agent-menu-trigger) svg {
   width: 0.875rem;
   height: 0.875rem;
-}
-
-/* Open points up, folded points along the line. */
-.portal-agent-collapse[aria-expanded='true'] svg {
-  transform: rotate(180deg);
-}
-
-.portal-agent-collapse[aria-expanded='false'] svg {
-  transform: rotate(-90deg);
-}
-
-.portal-agent-collapse[aria-expanded='false']:dir(rtl) svg {
-  transform: rotate(90deg);
 }
 
 /* No hover on touch: the menu shows and carries the new chat, so the plus steps aside. */
@@ -1542,10 +1606,8 @@ button.portal-section-title:hover {
 @media (prefers-reduced-motion: no-preference) {
   .portal-sidebar
     :is(
-      .portal-session-row,
       [data-slot='gateway-heading'],
       .portal-machine-status,
-      [data-slot='agent-heading'],
       .portal-row-action,
       .portal-session-meta,
       .portal-section-chevron,
@@ -1562,6 +1624,22 @@ button.portal-section-title:hover {
       opacity var(--portal-motion-fast) var(--portal-ease),
       transform var(--portal-motion-base) var(--portal-ease);
   }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .portal-sidebar :is(.portal-session-row, [data-slot='agent-heading']) {
+    transition:
+      background-color var(--portal-motion-fast) var(--portal-ease),
+      box-shadow var(--portal-motion-fast) var(--portal-ease),
+      color var(--portal-motion-fast) var(--portal-ease);
+  }
+}
+
+/* The renderer pause flag settles the same chrome without racing Web Animations. */
+:root[data-renderer-animations-paused]
+  .portal-sidebar
+  :is(.portal-session-row, [data-slot='agent-heading']) {
+  transition: none;
 }
 
 /* Agent settings reuses this dot for the owning machine's connection. */
@@ -2372,4 +2450,18 @@ button.portal-section-title:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* HADESK-436: chat crossfade yields to reduced motion and the renderer's paused flag, including when
+   either turns on mid-fade. */
+@media (prefers-reduced-motion: reduce) {
+  .portal-session-row::before,
+  .portal-session-row::after {
+    transition: none;
+  }
+}
+
+:root[data-renderer-animations-paused] .portal-session-row::before,
+:root[data-renderer-animations-paused] .portal-session-row::after {
+  transition: none;
 }

@@ -1,5 +1,6 @@
 import type * as PluginSdk from '@hermes/plugin-sdk'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { useState } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -103,6 +104,42 @@ function mount(
 
 const newAgentOn = (machine: string) =>
   screen.getByRole('button', { name: new RegExp(`^${en.profiles.newProfile}.*: ${machine}$`) })
+
+/** One machine whose agent disclosures and selected chats the test can actually toggle. */
+function StatefulGroups({ many }: { many: SimplifiedAgent[] }) {
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
+  const sessions = new Map(many.map(one => [agentKey(one), [{} as SessionInfo]]))
+
+  return (
+    <MemoryRouter>
+      <StableNavigateProvider>
+        <RootTooltipProvider>
+          <Groups
+            agents={{ agents: many, owner: 'studio', sessionsByAgent: sessions }}
+            allSessions={[]}
+            expanded={expanded}
+            onNewAgent={onNewAgent}
+            onOpenAgent={() => {}}
+            onResumeSession={() => {}}
+            onToggle={(id, open) => setExpanded(current => ({ ...current, [id]: !open }))}
+            pending={null}
+            query=""
+            renderSessions={(_sessions, one) => (
+              <button
+                aria-current={one.profile === 'default' ? 'page' : undefined}
+                className="portal-session-row"
+                type="button"
+              >
+                {one.profile} chat
+              </button>
+            )}
+            scrollRef={{ current: null }}
+          />
+        </RootTooltipProvider>
+      </StableNavigateProvider>
+    </MemoryRouter>
+  )
+}
 
 beforeEach(() => {
   stubMenuDomApis()
@@ -704,4 +741,34 @@ it('keeps Move up, Move down, and drag-drop inside the pinned or unpinned run', 
   await screen.findByRole('menuitem', { name: 'Unpin' })
   expect(screen.queryByRole('menuitem', { name: en.sidebar.gatewayGroups.moveUp })).toBeNull()
   expect(screen.queryByRole('menuitem', { name: en.sidebar.gatewayGroups.moveDown })).toBeNull()
+})
+
+it('HADESK-436: reopening a machine keeps each agent open or closed and its selected chat intact', () => {
+  const first = agent('studio', 'default', 'Studio')
+  const second = agent('studio', 'ops', 'Studio')
+  render(<StatefulGroups many={[first, second]} />)
+
+  const collapse = en.shell.gatewayMenu.collapseAgentsFor('Studio')
+  const expand = en.shell.gatewayMenu.expandAgentsFor('Studio')
+
+  expect(screen.getByRole('button', { name: `${en.common.collapse}: default` }).getAttribute('aria-expanded')).toBe(
+    'true'
+  )
+  expect(screen.getByText('default chat').getAttribute('aria-current')).toBe('page')
+
+  fireEvent.click(screen.getByRole('button', { name: `${en.common.collapse}: ops` }))
+
+  expect(screen.queryByText('ops chat')).toBeNull()
+
+  fireEvent.click(screen.getAllByRole('button', { name: collapse })[0]!)
+  expect(screen.queryByText('default chat')).toBeNull()
+
+  fireEvent.click(screen.getAllByRole('button', { name: expand })[0]!)
+
+  expect(screen.getByText('default chat').getAttribute('aria-current')).toBe('page')
+  expect(screen.queryByText('ops chat')).toBeNull()
+  expect(screen.getByRole('button', { name: `${en.common.collapse}: default` }).getAttribute('aria-expanded')).toBe(
+    'true'
+  )
+  expect(screen.getByRole('button', { name: `${en.common.expand}: ops` }).getAttribute('aria-expanded')).toBe('false')
 })

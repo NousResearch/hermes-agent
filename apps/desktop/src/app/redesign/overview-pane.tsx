@@ -19,10 +19,12 @@ import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { PixelIcon } from '@/components/ui/pixel-icon'
 import { Switch } from '@/components/ui/switch'
+import { Tip } from '@/components/ui/tooltip'
 import type { DesktopAgentRoster } from '@/global'
 import { type CronJob, pauseCronJob, resumeCronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
+import { Plus } from '@/lib/icons'
 import { localPreviewTarget } from '@/lib/local-preview'
 import type { PixelIconName } from '@/lib/pixel-icon-registry'
 import { useStoreSelector } from '@/lib/use-session-slice'
@@ -419,15 +421,16 @@ function OverviewPaneContent() {
               </span>
             </button>
             {canCreateRoutine && (
-              <button
-                aria-label={t.cron.newCron}
-                className="portal-overview-add"
-                onClick={createRoutine}
-                title={t.cron.newCron}
-                type="button"
-              >
-                <PixelIcon name="plus" />
-              </button>
+              <Tip label={t.cron.newCron}>
+                <button
+                  aria-label={t.cron.newCron}
+                  className="portal-overview-add"
+                  onClick={createRoutine}
+                  type="button"
+                >
+                  <Plus aria-hidden />
+                </button>
+              </Tip>
             )}
           </h3>
           <div className="portal-overview-card">
@@ -436,7 +439,7 @@ function OverviewPaneContent() {
                 <div className="portal-overview-routines-empty">
                   <p className="portal-overview-empty">{t.cron.emptyTitleNew}</p>
                   <button className="portal-overview-new-routine" onClick={createRoutine} type="button">
-                    <PixelIcon name="plus" />
+                    <Plus aria-hidden />
                     {t.cron.newCron}
                   </button>
                 </div>

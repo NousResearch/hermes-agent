@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { AssistantRuntimeProvider, useExternalStoreRuntime } from '@assistant-ui/react'
 import type { ThreadMessageLike } from '@assistant-ui/react'
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -143,6 +143,7 @@ function DictatingComposer() {
             busy={false}
             canSteer={false}
             canSubmit
+            composing={false}
             conversation={{
               active: false,
               levelStore: atom(0),
@@ -195,5 +196,44 @@ describe('portal composer while dictating (HADESK-378)', () => {
     expect(container.querySelector('.portal-composer-add')).toBeNull()
     expect(container.querySelector('.portal-composer-tools')).toBeNull()
     expect(container.querySelector("[data-slot='portal-dictation-strip']")).toBeTruthy()
+  })
+})
+
+describe('portal composer placeholder while a composition is active (HADESK-431)', () => {
+  it('hides the cycling headline from compositionstart until an empty compositionend', async () => {
+    const { container } = renderPortal()
+    const editor = container.querySelector<HTMLElement>("[data-slot='composer-rich-input']")
+
+    expect(editor?.textContent).toBe('')
+    expect(container.querySelector("[data-slot='portal-composer-placeholder']")).toBeTruthy()
+
+    fireEvent.compositionStart(editor!)
+    await waitFor(() =>
+      expect(container.querySelector("[data-slot='portal-composer-placeholder']")).toBeNull()
+    )
+
+    // Composition ended with nothing committed: the headline may return.
+    fireEvent.compositionEnd(editor!)
+    await waitFor(() =>
+      expect(container.querySelector("[data-slot='portal-composer-placeholder']")).toBeTruthy()
+    )
+  })
+
+  it('keeps the headline hidden when the composition commits text', async () => {
+    const { container } = renderPortal()
+    const editor = container.querySelector<HTMLElement>("[data-slot='composer-rich-input']")
+
+    fireEvent.compositionStart(editor!)
+    editor!.textContent = 'こんにちは'
+    await waitFor(() =>
+      expect(container.querySelector("[data-slot='portal-composer-placeholder']")).toBeNull()
+    )
+
+    // The preedit became real draft text; the field is no longer empty.
+    fireEvent.compositionEnd(editor!)
+    await waitFor(() =>
+      expect(container.querySelector("[data-slot='portal-composer-placeholder']")).toBeNull()
+    )
+    expect(editor!.textContent).toBe('こんにちは')
   })
 })

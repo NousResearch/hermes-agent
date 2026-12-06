@@ -1,6 +1,15 @@
 import { ComposerPrimitive } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { type ClipboardEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useMemo, useRef } from 'react'
+import {
+  type ClipboardEvent,
+  type FormEvent,
+  type KeyboardEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 
 import { useTourMarker } from '@/app/chat/tour-marker'
 import { useHudComposerDrag } from '@/app/hud/composer-drag'
@@ -285,6 +294,9 @@ function useEditorBlurComposition({
   // deferred closeTrigger() would setState after teardown (vitest reported it as
   // an unhandled "window is not defined" from paste-url-is-text.test.tsx).
   const blurCloseTimer = useRef<number | null>(null)
+  // The same composition lifecycle as `composingRef`, but reactive: the Portal
+  // placeholder is a React overlay, so it can only stand down on a render.
+  const [composing, setComposing] = useState(false)
 
   useEffect(
     () => () => {
@@ -296,6 +308,7 @@ function useEditorBlurComposition({
   )
 
   return {
+    composing,
     onBlur: () => {
       // A composition never survives focus loss (Chromium commits the
       // preedit and fires compositionend on blur) — but if that event is
@@ -303,6 +316,7 @@ function useEditorBlurComposition({
       // guard forever (#44135). Clear unconditionally: by the time blur
       // runs there is nothing left composing in this editor.
       composingRef.current = false
+      setComposing(false)
 
       if (blurCloseTimer.current !== null) {
         window.clearTimeout(blurCloseTimer.current)
@@ -315,6 +329,7 @@ function useEditorBlurComposition({
     },
     onCompositionEnd: (event: FormEvent<HTMLDivElement>) => {
       composingRef.current = false
+      setComposing(false)
 
       // The input events fired *during* composition were skipped (they
       // carried uncommitted preedit text), and Chromium does NOT reliably
@@ -327,6 +342,7 @@ function useEditorBlurComposition({
     },
     onCompositionStart: (event: FormEvent<HTMLDivElement>) => {
       composingRef.current = true
+      setComposing(true)
 
       // Input events are skipped for the rest of the composition, so
       // nothing else would clear the empty marker until it ends — and the
@@ -1360,7 +1376,11 @@ export function ChatBar({
     hermes: t.composer.messageHermes
   })
   const inputWidthClass = composerInputWidthClassFor(redesigned, stacked)
-  const blurCompositionHandlers = useEditorBlurComposition({ closeTrigger, composingRef, flushEditorToDraft })
+  const { composing, ...blurCompositionHandlers } = useEditorBlurComposition({
+    closeTrigger,
+    composingRef,
+    flushEditorToDraft
+  })
 
   const input = (
     <div className={cn('relative', inputWidthClass)}>
@@ -1626,6 +1646,7 @@ export function ChatBar({
                       canSteer={canSteer}
                       canSubmit={canSubmit}
                       cardWaiting={cardWaiting}
+                      composing={composing}
                       conversation={conversation}
                       conversationActive={voiceConversationActive}
                       dictate={dictate}

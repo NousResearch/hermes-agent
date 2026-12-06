@@ -270,6 +270,7 @@ describe('PortalComposerHost', () => {
         canSteer={false}
         canSubmit={false}
         cardWaiting={false}
+        composing={false}
         conversation={conversation}
         conversationActive={false}
         dictate={vi.fn()}

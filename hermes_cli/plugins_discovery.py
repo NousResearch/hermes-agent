@@ -184,6 +184,29 @@ def scan_directory(
     return manifests
 
 
+def directory_entrypoint_precedence(manifests: list[PluginManifest]) -> tuple[set[str], set[str]]:
+    """Return ``(keys, names)`` of directory manifests that displace an entry point.
+
+    Every directory key wins over an entry point with that key. A nested user
+    or project manifest also wins on its bare name, unless ``plugins.disabled``
+    names it the same way :func:`gate_manifest` does. Bundled category plugins
+    are not name-matched.
+    """
+    keys = {manifest_key(manifest) for manifest in manifests}
+    disabled = _get_disabled_plugins()
+    names: set[str] = set()
+    for manifest in manifests:
+        key = manifest_key(manifest)
+        if (
+            manifest.name
+            and manifest.source in {"user", "project"}
+            and "/" in key
+            and not (manifest_identity(manifest) & disabled)
+        ):
+            names.add(manifest.name)
+    return keys, names
+
+
 def collect_directory_manifests(user_home: Optional[Path] = None) -> list[PluginManifest]:
     """Read directory manifests in full-discovery order (bundled top-level, bundled/platforms, user, opt-in
     project) without loading or mutating anything, so startup probes share the exact precedence/containment

@@ -356,6 +356,37 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
     }
   })
 
+  it('leaves personalities an imported config leaves out on disk', async () => {
+    // Only a Delete removes an entry: an import that has no personality block merges like
+    // every other section, keeping what the file has.
+    scopeProfileMock.set('research')
+    getHermesConfigRecord.mockResolvedValue({
+      checkpoints: { enabled: false },
+      display: { personality: 'poet' },
+      personalities: { poet: { system_prompt: 'A.' } },
+      agent: { personalities: { bard: 'Sing.' } }
+    })
+    getHermesConfigSchema.mockResolvedValue({ fields: { 'display.personality': { type: 'string' } } })
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+
+    try {
+      const { importInputRef } = renderConfigSettings('chat')
+      await screen.findByRole('button', { name: 'Edit' })
+
+      const file = new File([JSON.stringify({ checkpoints: { enabled: true } })], 'config.json', {
+        type: 'application/json'
+      })
+      fireEvent.change(importInputRef.current!, { target: { files: [file] } })
+      await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull())
+      await vi.advanceTimersByTimeAsync(700)
+
+      await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(1))
+      expect(saveHermesConfig.mock.calls[0]).toEqual([{ checkpoints: { enabled: true } }, 'research'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps the last delete of a delete, re-create, delete queued behind a slow save', async () => {
     // Each queued save once read one shared removal list: the first delete's save sent and cleared
     // the second's too, the re-create then restored the entry, and the last delete sent nothing.

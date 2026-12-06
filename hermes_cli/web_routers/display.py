@@ -85,6 +85,12 @@ async def display_ws(ws: WebSocket) -> None:
         return
     await ws.accept()
     info = _consume_display_ticket(ws)
+    relay = getattr(ws.app.state, "session_relay", None)
+    if info is None and relay is not None and ws.query_params.get("display_ticket"):
+        # A standalone serve that relays ``/api/ws``: ``display.observe`` ran on the gateway, which holds
+        # the ticket. A ticket this process minted (the attach-only local path) was consumed above.
+        await relay.relay_display(ws, ws.query_params["display_ticket"])
+        return
     if info is None:
         await ws.close(code=_CLOSE_BAD_TICKET, reason="display ticket missing, expired or used")
         return

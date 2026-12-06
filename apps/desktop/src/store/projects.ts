@@ -18,6 +18,7 @@ import { desktopGit, desktopGitFor, type GitOwnerRoute } from '@/lib/desktop-git
 import { isMissingRestEndpoint, isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { isUnderPath } from '@/lib/path-compare'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
+import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/delta-refresh-watermarks'
 import { revealFile } from '@/store/file-actions'
 import {
   $gateway,
@@ -29,6 +30,7 @@ import {
 import { setGatewayProjectAppearance } from '@/store/gateway-project-looks'
 import { $sidebarShowAllSessions, setSidebarAgentsGrouped } from '@/store/layout'
 import { notify } from '@/store/notifications'
+import { scopedPinnedIdsForConnection } from '@/store/pinned-session-hints'
 import { ownerSupportsProjectMembership } from '@/store/portal-projects'
 import {
   $activeGatewayProfile,
@@ -465,12 +467,20 @@ interface ProjectTreePayload {
 }
 
 // Expanded previews need the complete existing tree window before the renderer
-// finds its two recency groups. Keep the normal three-row payload unchanged.
+// finds its two recency groups. Keep the normal three-row payload unchanged on
+// legacy gateways; S4-capable gateways page 25 chats at a time per project.
 const projectTreePreviewLimit = () => ($sidebarShowAllSessions.get() ? 2000 : 3)
+export const PROJECT_SESSIONS_PAGE_SIZE = 25
 // The all-profiles fan-out reads one database per profile, so it is allowed the
 // same headroom as the cross-profile session list rather than the interactive
 // default.
 const PROJECT_TREE_REQUEST_TIMEOUT_MS = 60_000
+
+async function gatewaySupportsProjectSessionsPaging(gateway: HermesGateway): Promise<boolean> {
+  await gateway.waitForCapabilities?.()
+
+  return gateway.projectSessionsPaging === true
+}
 
 let projectTreeRefreshGeneration = 0
 
@@ -489,6 +499,36 @@ function stampProjectSessions(sessions: SessionInfo[], owner: ProjectRowOwner): 
     : sessions
 }
 
+/** Apply a pure tree transform only when `$projectTree` is non-empty and belongs to `owner`'s connection.
+ *  Keeps `projects.ts` the sole writer of `$projectTree` while delta-patch transforms stay in session-delta-patch. */
+export function updateProjectTreeForOwner(
+  owner: { connectionId: null | string; profile: string },
+  transform: (projects: SidebarProjectTree[]) => SidebarProjectTree[]
+): boolean {
+  const current = $projectTree.get()
+
+  if (!current.length) {
+    return false
+  }
+
+  const treeConn = (projectTreeConnectionId ?? '').trim() || null
+  const ownerConn = (owner.connectionId ?? '').trim() || null
+
+  if ((treeConn === 'local' ? null : treeConn) !== (ownerConn === 'local' ? null : ownerConn)) {
+    return false
+  }
+
+  const next = transform(current)
+
+  if (next === current) {
+    return false
+  }
+
+  $projectTree.set(next)
+
+  return true
+}
+
 function tagProjectSessionConnection(project: SidebarProjectTree, owner: ProjectRowOwner): SidebarProjectTree {
   if (!owner.connectionId || (owner.connectionId === 'local' && !owner.stampLocal)) {
     return project
@@ -497,6 +537,7 @@ function tagProjectSessionConnection(project: SidebarProjectTree, owner: Project
   return {
     ...project,
     ...(project.previewSessions ? { previewSessions: stampProjectSessions(project.previewSessions, owner) } : {}),
+    ...(project.shelfSessions ? { shelfSessions: stampProjectSessions(project.shelfSessions, owner) } : {}),
     repos: project.repos.map(repo => ({
       ...repo,
       groups: repo.groups.map(group => ({ ...group, sessions: stampProjectSessions(group.sessions, owner) }))
@@ -504,7 +545,12 @@ function tagProjectSessionConnection(project: SidebarProjectTree, owner: Project
   }
 }
 
-function applyProjectTreePayload(res: ProjectTreePayload, owner: ProjectRowOwner): void {
+function applyProjectTreePayload(
+  res: ProjectTreePayload,
+  owner: ProjectRowOwner,
+  refreshStartedAt?: number,
+  scopeProfile?: string
+): void {
   const scoped = new Set(res.scoped_session_ids ?? [])
   projectTreeConnectionId = owner.connectionId
   // The tree refreshes on every sessions.changed and window focus, and most of
@@ -516,6 +562,17 @@ function applyProjectTreePayload(res: ProjectTreePayload, owner: ProjectRowOwner
       (res.projects ?? []).map(project => tagProjectSessionConnection(project, owner))
     )
   )
+
+  if (refreshStartedAt !== undefined) {
+    recordDeltaRefreshCommit({
+      connectionId: owner.connectionId,
+      kind: !scopeProfile || scopeProfile === 'all' || scopeProfile === ALL_PROFILES ? 'connection' : 'owner',
+      profile: scopeProfile,
+      startedAt: refreshStartedAt,
+      target: 'projectTree'
+    })
+  }
+
   $activeProjectId.set(res.active_id ?? null)
   const tombstones = $removedSessionIds.get()
 
@@ -541,14 +598,22 @@ async function refreshProjectTreeOn(context: ActiveProjectsContext): Promise<voi
   }
 
   try {
+    const paged = await gatewaySupportsProjectSessionsPaging(gateway)
+    const pinnedIds = paged ? scopedPinnedIdsForConnection(context.connectionId) : []
+    const requestParams = paged
+      ? projectParams(
+          {
+            per_project_limit: PROJECT_SESSIONS_PAGE_SIZE,
+            ...(pinnedIds.length ? { pinned_ids: pinnedIds } : {})
+          },
+          profile
+        )
+      : projectParams({ preview_limit: projectTreePreviewLimit() }, profile)
     let res: ProjectTreePayload
+    let fetchStartedAt = nextDeltaFenceTick()
 
     try {
-      res = await gatewayRequestOn<ProjectTreePayload>(
-        gateway,
-        'projects.tree',
-        projectParams({ preview_limit: projectTreePreviewLimit() }, profile)
-      )
+      res = await gatewayRequestOn<ProjectTreePayload>(gateway, 'projects.tree', requestParams)
     } catch (error) {
       // A remote source switch can leave the first read RPC on a newly-opened
       // socket without a response even though the gateway remains healthy.
@@ -558,18 +623,15 @@ async function refreshProjectTreeOn(context: ActiveProjectsContext): Promise<voi
         throw error
       }
 
-      res = await gatewayRequestOn<ProjectTreePayload>(
-        gateway,
-        'projects.tree',
-        projectParams({ preview_limit: projectTreePreviewLimit() }, profile)
-      )
+      fetchStartedAt = nextDeltaFenceTick()
+      res = await gatewayRequestOn<ProjectTreePayload>(gateway, 'projects.tree', requestParams)
     }
 
     if (generation !== projectTreeRefreshGeneration || !stillOnProjectsContext(context)) {
       return
     }
 
-    applyProjectTreePayload(res, context)
+    applyProjectTreePayload(res, context, fetchStartedAt, profile)
     markProjectsRpcSuccess()
   } catch (err) {
     if (generation === projectTreeRefreshGeneration && stillOnProjectsContext(context)) {
@@ -609,6 +671,7 @@ async function refreshProjectTreeAcrossProfiles(): Promise<void> {
   $projectTreeLoading.set(true)
 
   try {
+    const fetchStartedAt = nextDeltaFenceTick()
     const res = await hermesApi<ProjectTreePayload>({
       path: `/api/profiles/projects/tree?preview_limit=${projectTreePreviewLimit()}`,
       timeoutMs: PROJECT_TREE_REQUEST_TIMEOUT_MS
@@ -624,7 +687,7 @@ async function refreshProjectTreeAcrossProfiles(): Promise<void> {
       return
     }
 
-    applyProjectTreePayload(res, owner)
+    applyProjectTreePayload(res, owner, fetchStartedAt, 'all')
     markProjectsRpcSuccess()
   } catch (err) {
     markProjectsRpcFailure(err)
@@ -668,7 +731,11 @@ function dropRemovedProjectSessions(
 // or a drill-in elsewhere, must not silently leave the first row collapsed.
 export async function fetchProjectSessions(
   projectId: string,
-  { supersedable = true }: { supersedable?: boolean } = {}
+  {
+    cursor,
+    limit,
+    supersedable = true
+  }: { cursor?: null | string; limit?: number; supersedable?: boolean } = {}
 ): Promise<SidebarProjectTree | null> {
   const generation = supersedable ? ++projectSessionsRefreshGeneration : null
   const profile = projectProfile()
@@ -684,11 +751,24 @@ export async function fetchProjectSessions(
 
   try {
     context = await activeProjectsContext()
+    const paged = await gatewaySupportsProjectSessionsPaging(context.gateway)
+    const pinnedIds = paged && !cursor ? scopedPinnedIdsForConnection(context.connectionId) : []
+    const rpcParams = paged
+      ? projectParams(
+          {
+            limit: limit ?? PROJECT_SESSIONS_PAGE_SIZE,
+            project_id: projectId,
+            ...(cursor ? { cursor } : {}),
+            ...(pinnedIds.length ? { pinned_ids: pinnedIds } : {})
+          },
+          context.profile
+        )
+      : projectParams({ project_id: projectId }, context.profile)
 
     const res = await gatewayRequestOn<{ project: SidebarProjectTree | null }>(
       context.gateway,
       'projects.project_sessions',
-      projectParams({ project_id: projectId }, context.profile)
+      rpcParams
     )
 
     if ((generation !== null && generation !== projectSessionsRefreshGeneration) || !stillOnProjectsContext(context)) {
@@ -781,16 +861,22 @@ function renameProjectSessions(
       return repo
     }
 
-    return { ...repo, groups, sessionCount: groups.reduce((n, g) => n + g.sessions.length, 0) }
+    return { ...repo, groups }
   })
 
   const previewSessions = project.previewSessions ? rename(project.previewSessions) : project.previewSessions
+  const shelfSessions = project.shelfSessions ? rename(project.shelfSessions) : project.shelfSessions
 
   if (!changed) {
     return project
   }
 
-  return { ...project, previewSessions, repos, sessionCount: repos.reduce((n, repo) => n + repo.sessionCount, 0) }
+  return {
+    ...project,
+    previewSessions,
+    repos,
+    ...(project.shelfSessions !== undefined ? { shelfSessions } : {})
+  }
 }
 
 // Rows from another registered machine carry its connection id; this route's own rows are often

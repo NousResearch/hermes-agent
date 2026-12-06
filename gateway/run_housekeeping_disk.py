@@ -75,7 +75,7 @@ def housekeeping_scratch_prune(runner) -> None:
         homes += [Path(home) for _name, home in _multiplex_profile_homes(config)]
     for home in dict.fromkeys(homes):
         scratch = home / "cache" / "scratch"
-        if scratch.is_dir() and prune_scratch_dir_if_due(scratch):
+        if scratch.is_dir() and prune_scratch_dir_if_due(scratch, running_service=True):
             logger.info("Scratch prune: started the idle pass for %s", home)
 
 

@@ -1,25 +1,41 @@
+import { fileUrlToNativePath } from '@hermes/shared'
+
 import type { HermesApiRequest, HermesReadFileTextResult } from '@/global'
+import { createBrowserPluginWsUrl } from '@/lib/browser-plugin-ws'
+
+type DesktopPreviewWatchBridge = Pick<
+  Window['hermesDesktop'],
+  'onPreviewFileChanged' | 'stopPreviewFileWatch' | 'watchPreviewFile'
+>
 
 type DesktopPluginsBridge = Pick<
   Window['hermesDesktop'],
   | 'desktopPluginsRoot'
+  | 'getPluginWsUrl'
   | 'readDir'
   | 'readFileText'
   | 'readPluginSource'
   | 'reconcileDesktopPlugins'
   | 'reconcileDesktopPluginsReport'
->
+> &
+  Partial<DesktopPreviewWatchBridge>
 
 interface BrowserDesktopPluginsOptions {
   api: <T>(request: HermesApiRequest) => Promise<T>
   /** The page's /api/fs readers, kept for every path outside the plugins folder. */
   files: Pick<Window['hermesDesktop'], 'readDir' | 'readFileText'>
+  /** The page's /api/fs/stat preview watcher, kept for every path outside the plugins folder. */
+  previews?: DesktopPreviewWatchBridge
 }
 
 /** The runtime loader's disk door, answered by the server that serves this page: its app-level
  *  desktop-plugins folder (hermes_cli/web_routers/desktop_plugins.py). /api/fs is the wrong
  *  reader there: it follows the profile's SSH workspace and truncates at the preview cap. */
-export function createBrowserDesktopPluginsBridge({ api, files }: BrowserDesktopPluginsOptions): DesktopPluginsBridge {
+export function createBrowserDesktopPluginsBridge({
+  api,
+  files,
+  previews
+}: BrowserDesktopPluginsOptions): DesktopPluginsBridge {
   let root: null | string = null
 
   const get = <T>(route: string, path: string) =>
@@ -29,6 +45,20 @@ export function createBrowserDesktopPluginsBridge({ api, files }: BrowserDesktop
   // exactly when it starts with the root and a separator. The loader asks for the root first.
   const inside = (path: string) =>
     root !== null && (path === root || path.startsWith(`${root}/`) || path.startsWith(`${root}\\`))
+
+  const isPluginWatchTarget = (urlOrPath: string) => {
+    if (inside(urlOrPath)) {
+      return true
+    }
+
+    if (/^file:/i.test(urlOrPath)) {
+      const native = fileUrlToNativePath(urlOrPath)
+
+      return native !== null && inside(native)
+    }
+
+    return false
+  }
 
   const readFile = (path: string) => get<HermesReadFileTextResult>('read', path)
 
@@ -44,6 +74,18 @@ export function createBrowserDesktopPluginsBridge({ api, files }: BrowserDesktop
 
       return root
     },
+    getPluginWsUrl: createBrowserPluginWsUrl({ api }),
+    ...(previews
+      ? {
+          onPreviewFileChanged: previews.onPreviewFileChanged,
+          stopPreviewFileWatch: id =>
+            id.startsWith('desktop-plugin:') ? Promise.resolve(true) : previews.stopPreviewFileWatch(id),
+          watchPreviewFile: (url, options) =>
+            isPluginWatchTarget(url)
+              ? Promise.resolve({ id: `desktop-plugin:${url}`, path: url })
+              : previews.watchPreviewFile(url, options)
+        }
+      : {}),
     readDir: path => (inside(path) ? get('list', path) : files.readDir(path)),
     readFileText: path => (inside(path) ? readFile(path) : files.readFileText(path)),
     readPluginSource: readFile,

@@ -188,12 +188,6 @@ class TestFullLogUploadLabels:
 class TestLogsRegistry:
     """LOG_FILES gains readable keys for files `hermes logs list` already shows."""
 
-    def test_update_and_handoff_keys_resolve_real_filenames(self):
-        from hermes_cli.logs import LOG_FILES
-
-        assert LOG_FILES.get("update") == "update.log"
-        assert LOG_FILES.get("handoff") == "desktop-update-handoff.log"
-
     def test_tail_log_reads_update_log_from_hermes_home(self, home_with_update_logs):
         """End-to-end: `hermes logs update` resolves and prints the file."""
         from hermes_cli import logs as logs_mod

@@ -330,8 +330,10 @@ is clamped to `low`; disabling reasoning omits the unsupported disable field.
 
 The direct API has a 1,050,000-token window, a 922,000-token input cap, and 128,000 maximum
 output tokens. Codex uses its account catalog's window instead, with offline defaults of
-272,000 for Astra and 500,000 for Sol from OpenAI's Codex catalog. Hermes does not invent
-`-900k` or `-pro` picker variants for either model.
+272,000 for Astra and 500,000 for Sol from OpenAI's Codex catalog. On a ChatGPT subscription,
+the opt-in `gpt-6.2-sol-900k` and `gpt-6.2-astra-900k` picker choices raise the local window to the
+account catalog's maximum (872,000 today); the suffix never reaches OpenAI. There are no `-pro`
+picker variants.
 
 `/fast` supports both models. Fast supports US and EU processing; Ultrafast supports US
 processing only and remains account-gated on Codex. Direct API cost estimates use the served

@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Mapping, NoReturn, Sequence
 
@@ -298,6 +299,22 @@ def popen_detached(argv, **popen_kwargs) -> subprocess.Popen:
         if not IS_WINDOWS or getattr(exc, "winerror", None) != _ERROR_ACCESS_DENIED:
             raise
         return subprocess.Popen(argv, **popen_kwargs, creationflags=windows_detach_flags_without_breakaway())
+
+
+def reap_in_background(proc: subprocess.Popen) -> None:
+    """Reap a detached, fire-and-forget child once it exits; returns at once, never raises.
+
+    A child nobody waits for stays a zombie (STAT=Z) under a long-lived parent: CPython only polls
+    abandoned ``Popen`` objects when the same process starts another one, and a process that spawns
+    one helper and nothing else (a plugin host, an idle dashboard) never does. A daemon thread
+    blocked in ``wait()`` holds that one responsibility and ends with the child; it dies with a
+    short-lived parent, whose exit already hands the child to init.
+    """
+    try:
+        # health: allow HX012 -- the thread only wait()s on one child; it reads no profile scope
+        threading.Thread(target=proc.wait, name=f"reap-child-{proc.pid}", daemon=True).start()
+    except RuntimeError:  # "can't start new thread": the child stays unreaped until its parent exits
+        pass
 
 
 # Read-only probes must never lazy-fetch. In a partial (blobless/treeless) clone a missing object makes

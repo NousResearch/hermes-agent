@@ -1,7 +1,7 @@
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import type { DesktopOauthLoginOptions, HermesApiRequest, HermesConnection } from '@/global'
-import { webappSignInRequired } from '@/lib/browser-launch-session'
+import { WEBAPP_LAUNCH_REQUIRED, webappSignInRequired } from '@/lib/browser-launch-session'
 import { signInSavedConnection, signOutSavedConnection } from '@/lib/browser-saved-connection-oauth'
 import type { BrowserSavedConnections } from '@/lib/browser-saved-connections'
 import { createServedProfiles, SERVED_SET_READ_TIMEOUT_MS, UnservedProfileError } from '@/lib/browser-served-profiles'
@@ -238,6 +238,10 @@ export function createBrowserConnectionBridge({
     try {
       return { ok: true as const, wsUrl: await relays!.socketUrl(connectionId, '/api/ws', profile) }
     } catch (error) {
+      if (error instanceof BrowserReauthRequiredError) {
+        return { error: error.message, needsOauthLogin: true, ok: false as const }
+      }
+
       return { error: error instanceof Error ? error.message : String(error), ok: false as const }
     }
   }
@@ -299,10 +303,20 @@ export function createBrowserConnectionBridge({
     getConnectionConfig: async (profile?: null | string) => browserConnectionConfig(bootstrap, profile),
     getConnectionFor: async (payload: { connectionId?: null | string; profile?: null | string }) => {
       if (relayed(relays, payload.connectionId)) {
-        // A tab restored before this page read its saved connections; an unreadable list names no
-        // connection, which the descriptor read below refuses by id.
+        // A tab restored before this page read its saved connections; surface
+        // sign-in/launch gates directly, while an unreadable list otherwise
+        // names no connection and fails closed by id below.
         if (!relays!.gateway(payload.connectionId)) {
-          await relays!.gateways().catch(() => undefined)
+          try {
+            await relays!.gateways()
+          } catch (error) {
+            if (
+              error instanceof BrowserReauthRequiredError ||
+              (error instanceof Error && error.message === WEBAPP_LAUNCH_REQUIRED)
+            ) {
+              throw error
+            }
+          }
         }
 
         return relays!.connection(payload.connectionId!, payload.profile)

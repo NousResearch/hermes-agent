@@ -22,6 +22,7 @@ import { routinesCopy } from '@/app/routines/routines-copy'
 import { appearanceAdvancedCopy } from '@/app/settings/appearance-advanced-copy'
 import { appearanceOverviewCopy } from '@/app/settings/appearance-overview-copy'
 import { redesignNavigationCopy } from '@/app/settings/redesign-navigation-copy'
+import { settingsHomeCopy } from '@/app/settings/settings-home-copy'
 import { settingsPagesCopy } from '@/app/settings/settings-pages-copy'
 
 import { TRANSLATIONS } from '../catalog'
@@ -131,6 +132,8 @@ const REDESIGN_KEEPS: Record<string, string> = {
     'settings.toolsets.browserRealProfile.prompt.body',
     'settings.toolsets.browserRealProfile.prompt.bulletLiveProfile',
     'settings.toolsets.browserRealProfile.prompt.enable',
+    'settings.toolsets.browserRealProfile.unavailable',
+    'settings.toolsets.browserRealProfile.unavailableNoProfile',
     'commandCenter.maintenance.userFile',
     'commandCenter.maintenance.resetUser'
   ),
@@ -202,6 +205,7 @@ function redesignCopyModules(): Record<string, unknown> {
     pageFrame: hook(usePageFrameCopy),
     redesignNavigation: redesignNavigationCopy('en'),
     routines: routinesCopy('en'),
+    settingsHome: settingsHomeCopy('en'),
     settingsPages: settingsPagesCopy('en'),
     simplifiedAgents: TRANSLATIONS.en.simplifiedAgents,
     usageStats: usageStatsCopy('en')
@@ -255,6 +259,9 @@ const CLASSIC_KEEPS: Record<string, string> = {
     'settings.localModels.browseHint',
     'settings.toolsets.postSetupHint',
     'settings.toolsets.browserRealProfile.signinsRemote',
+    'settings.toolsets.browserRealProfile.unavailable',
+    'settings.toolsets.browserRealProfile.unavailableNoProfile',
+    'settings.backup.unavailableHere',
     'skills.plugins.desktopHalfRemoteTip',
     'updates.versionDetailsRuntimeExternal',
     'install.activeDesc',

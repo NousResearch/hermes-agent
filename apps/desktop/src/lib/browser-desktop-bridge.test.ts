@@ -498,6 +498,29 @@ describe('browser-hosted Desktop bridge', () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ worktrees }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ diff: 'working diff' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            home: '/srv',
+            repos: [
+              { label: 'scanned-app', last_active: 0, root: '/srv/scanned-app', sessions: 0 },
+              { label: '', last_active: 5, root: '/srv/from-session', sessions: 2 }
+            ],
+            scan_enabled: true
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            repos: [{ label: 'session-only', last_active: 5, root: '/srv/session-only', sessions: 1 }],
+            scan_enabled: false
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'No such API endpoint' }), { status: 404 }))
 
     vi.stubGlobal('fetch', fetchMock)
     expect(installBrowserDesktopBridge()).toBe(true)
@@ -527,9 +550,19 @@ describe('browser-hosted Desktop bridge', () => {
     expect(stageInit.method).toBe('POST')
     expect(JSON.parse(String(stageInit.body))).toEqual({ file: null, path: '/srv/my repo' })
 
-    const requestCount = fetchMock.mock.calls.length
+    await expect(git.scanRepos(['/srv'])).resolves.toEqual([
+      { label: 'scanned-app', root: '/srv/scanned-app' },
+      { label: 'from-session', root: '/srv/from-session' }
+    ])
+    const [scanUrl, scanInit] = fetchMock.mock.calls[3] as [URL, RequestInit]
+    expect(scanUrl.pathname).toBe('/hermes/api/chat/workspaces')
+    expect(scanUrl.searchParams.get('scan')).toBe('1')
+    expect(scanUrl.searchParams.get('profile')).toBe('active-profile')
+    expect(new Headers(scanInit.headers).get('X-Hermes-Session-Token')).toBe('served-token')
+
+    // Host discovery disabled or older gateway lacking /api/chat/workspaces degrades cleanly to [].
     await expect(git.scanRepos(['/srv'])).resolves.toEqual([])
-    expect(fetchMock).toHaveBeenCalledTimes(requestCount)
+    await expect(git.scanRepos(['/srv'])).resolves.toEqual([])
   })
 
   it('keeps recovery and filesystem bridge methods safe in browser mode', async () => {

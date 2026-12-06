@@ -45,7 +45,7 @@ import {
 } from '@/store/portal-projects'
 import { portalProjectSessionsEntry } from '@/store/portal-projects-local'
 import { $activeGatewayProfile, $newChatProfile } from '@/store/profile'
-import { $projectTree, refreshProjectTree } from '@/store/projects'
+import { refreshProjectTree, scanAndRecordRepos } from '@/store/projects'
 import { $gatewayState, $selectedStoredSessionId, knownSessionOwner, sessionPinId } from '@/store/session'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $archivedSessions } from '@/store/sidebar-archive'
@@ -383,18 +383,24 @@ function buildAgentChatLimits(params: {
 export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const gatewayState = useStore($gatewayState)
   const snapshotRefreshing = useStore($sidebarSnapshotRefreshing)
+  const activeConnection = useStore($activeConnectionId)
+  const activeProfile = useStore($activeGatewayProfile)
 
-  // Warm registered Projects once connected so the composer project picker, Cmd+K,
-  // and Move-to-project menu show real projects on first click without blocking boot.
+  // Warm registered Projects and trigger one-time repo discovery per (gateway, profile)
+  // so the composer project picker, Cmd+K, and Move-to-project menu show scanned repos
+  // on first click without blocking boot.
   useEffect(() => {
-    if (gatewayState !== 'open' || $projectTree.get().length > 0) {
+    if (gatewayState !== 'open') {
       return
     }
 
-    const timer = window.setTimeout(() => void refreshProjectTree(), 1_200)
+    const timer = window.setTimeout(
+      () => void refreshProjectTree().finally(() => void scanAndRecordRepos()),
+      1_200
+    )
 
     return () => window.clearTimeout(timer)
-  }, [gatewayState])
+  }, [activeConnection, activeProfile, gatewayState])
   const {
     t,
     all,
@@ -440,8 +446,6 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const archivedSessionIds = new Set(archivedSessions.map(row => row.id))
   const pendingProjectNewChat = useStore($pendingPortalProjectForNewChat)
   const selectedStoredSessionId = useStore($selectedStoredSessionId)
-  const activeConnection = useStore($activeConnectionId)
-  const activeProfile = useStore($activeGatewayProfile)
   // Grouping every session by owner once per list beats rescanning `all` inside each agent card.
   const allSessionIdsByOwner = useMemo(() => {
     const byOwner = new Map<string, string[]>()

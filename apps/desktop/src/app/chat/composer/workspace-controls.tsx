@@ -34,6 +34,7 @@ import {
   projectNameForCwd,
   projectRootCwd,
   refreshProjectTree,
+  scanAndRecordRepos,
   setActiveProject
 } from '@/store/projects'
 import { $currentCwd, $gatewayState } from '@/store/session'
@@ -115,7 +116,7 @@ export function ComposerProjectPill({
     setOpen(next)
 
     if (next && projects.length === 0) {
-      void refreshProjectTree()
+      void refreshProjectTree().finally(() => void scanAndRecordRepos())
     }
 
     if (!next) {

@@ -747,7 +747,10 @@ export function ChatSidebar({
     // the switch meant the first switch of every run paid for the whole round
     // trip behind a skeleton, and the menu's Project filter had nothing to
     // list until you'd visited the grouped view at least once.
-    const warm = window.setTimeout(() => void refreshProjectTree(), PROJECT_TREE_WARM_MS)
+    const warm = window.setTimeout(
+      () => void refreshProjectTree().finally(() => void (showAllProfiles || scanAndRecordRepos())),
+      PROJECT_TREE_WARM_MS
+    )
 
     return () => window.clearTimeout(warm)
   }, [activeConnectionId, worktreeGroupingActive, showAllProfiles, profileScope, gatewayReady])

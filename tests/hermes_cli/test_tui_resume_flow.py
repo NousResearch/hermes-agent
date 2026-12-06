@@ -147,7 +147,7 @@ def test_launch_tui_maps_ctrl_z_suspend_config(monkeypatch, main_mod, configured
 
     captured = {}
     monkeypatch.setattr(main_tui_launch, "_make_tui_argv",
-        lambda tui_dir, tui_dev: (["node", "dist/entry.js"], Path(".")),
+        lambda tui_dir, tui_dev, notices=None: (["node", "dist/entry.js"], Path(".")),
     )
     monkeypatch.setattr(main_mod.subprocess, "call",
         lambda argv, cwd=None, env=None: captured.update({"env": env}) or 1,

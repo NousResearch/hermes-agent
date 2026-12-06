@@ -475,7 +475,46 @@ export function createBrowserPreviewWatchBridge({
         return { id, path: normalized.path }
       }
 
-      throw error
+      // Transient startup error (503, timeout, network blip): register a retryable target
+      // armed with backoff instead of leaving the preview permanently unwatched.
+      if (disposed) {
+        inertWatches.add(id)
+
+        return { id, path: normalized.path }
+      }
+
+      const raced = targets.get(key)
+
+      if (raced) {
+        raced.watchIds.add(id)
+        watchToTarget.set(id, raced)
+
+        return { id, path: raced.path }
+      }
+
+      const retryRecord: TargetRecord = {
+        connectionId,
+        debounceTimer: null,
+        failures: 1,
+        inFlight: false,
+        key,
+        missing: false,
+        path: normalized.path,
+        pollAgain: false,
+        pollTimer: null,
+        profile,
+        requestPath: normalized.path,
+        sessionId,
+        stamp: '',
+        watchIds: new Set([id])
+      }
+
+      targets.set(key, retryRecord)
+      watchToTarget.set(id, retryRecord)
+      attachVisibility()
+      scheduleTargetPoll(retryRecord, backoffDelay(1))
+
+      return { id, path: normalized.path }
     }
   }
 

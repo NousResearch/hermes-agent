@@ -488,4 +488,63 @@ describe('browser-hosted preview file watching', () => {
 
     unsubscribe()
   })
+
+  it('keeps a retryable watch on transient startup failure, catches up on recovery, and detects later edits', async () => {
+    seedWebappSession('served-token')
+
+    let outage = true
+    let stamp = 'recovered-v1'
+    let attempts = 0
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: URL) => {
+        if (url.pathname === '/api/fs/stat') {
+          attempts += 1
+
+          if (outage) {
+            return jsonResponse({ detail: 'Gateway restarting' }, 503)
+          }
+
+          return jsonResponse({ mtimeMs: 1000, path: '/srv/flaky-start.html', size: 16, stamp })
+        }
+
+        return jsonResponse({})
+      })
+    )
+
+    expect(installBrowserDesktopBridge()).toBe(true)
+    const desktop = win.hermesDesktop!
+    const events: HermesPreviewFileChanged[] = []
+    const unsubscribe = desktop.onPreviewFileChanged(payload => events.push(payload))
+
+    // Initial 503 must NOT permanently fail the watch; it resolves a live watch handle armed with backoff.
+    const watch = await desktop.watchPreviewFile('file:///srv/flaky-start.html')
+    expect('id' in watch).toBe(true)
+    if (!('id' in watch)) {
+      throw new Error('expected watch handle')
+    }
+
+    expect(attempts).toBe(1)
+    expect(events).toEqual([])
+
+    // Backoff retries while still down (3s for failure #1 -> attempt #2).
+    await vi.advanceTimersByTimeAsync(3_100)
+    expect(attempts).toBe(2)
+    expect(events).toEqual([])
+
+    // Gateway recovers before retry #2 (6s for failure #2 -> attempt #3) and emits a catch-up refresh.
+    outage = false
+    await vi.advanceTimersByTimeAsync(6_300)
+    expect(attempts).toBe(3)
+    expect(events).toEqual([{ id: watch.id, path: '/srv/flaky-start.html', url: 'file:///srv/flaky-start.html' }])
+
+    // Subsequent edits continue to be detected on the normal 1.5s cadence.
+    stamp = 'recovered-v2'
+    await vi.advanceTimersByTimeAsync(1_700)
+    expect(events).toHaveLength(2)
+
+    await desktop.stopPreviewFileWatch(watch.id)
+    unsubscribe()
+  })
 })

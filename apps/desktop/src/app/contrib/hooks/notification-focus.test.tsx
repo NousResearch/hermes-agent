@@ -12,14 +12,17 @@ import {
   $selectedStoredSessionId,
   $sessionResumeRequest,
   _resetSessionOwnerHintsForTests,
-  setSessionOwnerHint
+  setSessionOwnerHint,
+  setSessions
 } from '@/store/session'
 import {
   $sessionTiles,
+  clearAllSessionStates,
   closeSessionTile,
   discardSessionTile,
   openSessionTile,
-  patchSessionTile
+  patchSessionTile,
+  recordSessionEventScope
 } from '@/store/session-states'
 import { $portalPreferred, setPortalPreferred } from '@/store/shell-variant'
 
@@ -117,7 +120,78 @@ it('a native click reveals the existing remote Bot tab without changing its owne
   expect(navigate).toHaveBeenCalledWith(sessionRoute('main-chat'), { replace: true })
 })
 
-it('opens a validated Mini pop-out without touching or clobbering a colliding Hub tile in Portal or Classic mode', async () => {
+it.each([true, false])(
+  'opens a validated Mini pop-out without touching or clobbering a colliding Hub tile (portal=%s)',
+  async portal => {
+    let fire!: (id: string, owner?: { connectionId?: null | string; profile?: null | string }) => void
+    const openSessionWindow = vi.fn().mockResolvedValue({ ok: true })
+    const bridge: Partial<Window['hermesDesktop']> = {
+      onFocusSession: callback => {
+        fire = callback
+
+        return () => undefined
+      },
+      openSessionWindow
+    }
+    window.hermesDesktop = bridge as Window['hermesDesktop']
+    const navigate = vi.fn()
+    const prevPortal = $portalPreferred.get()
+    setPortalPreferred(portal)
+
+    try {
+      renderHook(() =>
+        useDesktopIntegrations({
+          activeProfile: 'default',
+          chatOpen: true,
+          hasPreview: false,
+          locationPathname: '/main-chat',
+          navigate,
+          profileReady: true,
+          refreshSessions: vi.fn(),
+          resumeLastSession: false,
+          resumeExhaustedSessionId: null,
+          routedSessionId: 'main-chat',
+          runtimeIdByStoredSessionId: { current: new Map() },
+          sessions: []
+        })
+      )
+
+      openSessionTile('shared-chat', 'center', 'workspace', undefined, {
+        ownerRoute: { connectionId: 'local', mode: 'local', profile: 'default' },
+        workspaceMode: 'sessions'
+      })
+      tree.revealTreePane('workspace')
+      expect(tree.isPaneVisible('session-tile:shared-chat')).toBe(false)
+
+      await act(async () => {
+        fire('shared-chat', { connectionId: 'mini', profile: 'default' })
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      // Hub tile stays untouched (hidden and still owned by Hub), and Mini opens via pop-out.
+      expect(tree.isPaneVisible('session-tile:shared-chat')).toBe(false)
+      expect($sessionTiles.get().find(tile => tile.storedSessionId === 'shared-chat')?.ownerRoute).toEqual({
+        connectionId: 'local',
+        mode: 'local',
+        profile: 'default'
+      })
+      expect(openSessionWindow).toHaveBeenCalledWith('shared-chat', {
+        connectionId: 'mini',
+        profile: 'default',
+        watch: undefined
+      })
+
+      // A matching Hub notification still focuses the Hub tile directly.
+      act(() => fire('shared-chat', { connectionId: 'local', profile: 'default' }))
+      expect(tree.isPaneVisible('session-tile:shared-chat')).toBe(true)
+    } finally {
+      setPortalPreferred(prevPortal)
+    }
+  }
+)
+
+it('uses runtimeSessionOwner on an ownerless tile before falling back to ambient $connection', async () => {
   let fire!: (id: string, owner?: { connectionId?: null | string; profile?: null | string }) => void
   const openSessionWindow = vi.fn().mockResolvedValue({ ok: true })
   const bridge: Partial<Window['hermesDesktop']> = {
@@ -129,9 +203,7 @@ it('opens a validated Mini pop-out without touching or clobbering a colliding Hu
     openSessionWindow
   }
   window.hermesDesktop = bridge as Window['hermesDesktop']
-  const navigate = vi.fn()
-  const prevPortal = $portalPreferred.get()
-  setPortalPreferred(false)
+  $connection.set({ connectionId: 'local', mode: 'remote', profile: 'default' } as never)
 
   try {
     renderHook(() =>
@@ -140,7 +212,7 @@ it('opens a validated Mini pop-out without touching or clobbering a colliding Hu
         chatOpen: true,
         hasPreview: false,
         locationPathname: '/main-chat',
-        navigate,
+        navigate: vi.fn(),
         profileReady: true,
         refreshSessions: vi.fn(),
         resumeLastSession: false,
@@ -151,37 +223,92 @@ it('opens a validated Mini pop-out without touching or clobbering a colliding Hu
       })
     )
 
-    openSessionTile('shared-chat', 'center', 'workspace', undefined, {
-      ownerRoute: { connectionId: 'local', mode: 'local', profile: 'default' },
-      workspaceMode: 'sessions'
-    })
+    // Tile has no explicit ownerRoute, only a runtime bound to Mini while Hub is foreground.
+    openSessionTile('shared-chat', 'center', 'workspace', undefined, { workspaceMode: 'sessions' })
+    patchSessionTile('shared-chat', { runtimeId: 'mini-rt' })
+    recordSessionEventScope({ connectionId: 'mini', profile: 'default', session_id: 'mini-rt' })
     tree.revealTreePane('workspace')
     expect(tree.isPaneVisible('session-tile:shared-chat')).toBe(false)
 
     await act(async () => {
-      fire('shared-chat', { connectionId: 'mini', profile: 'default' })
+      fire('shared-chat', { connectionId: 'local', profile: 'default' })
       await Promise.resolve()
       await Promise.resolve()
     })
 
-    // Hub tile stays untouched (hidden and still owned by Hub), and Mini opens via pop-out.
     expect(tree.isPaneVisible('session-tile:shared-chat')).toBe(false)
-    expect($sessionTiles.get().find(tile => tile.storedSessionId === 'shared-chat')?.ownerRoute).toEqual({
-      connectionId: 'local',
-      mode: 'local',
-      profile: 'default'
-    })
     expect(openSessionWindow).toHaveBeenCalledWith('shared-chat', {
+      connectionId: 'local',
+      profile: 'default',
+      watch: undefined
+    })
+  } finally {
+    clearAllSessionStates()
+    $connection.set(null)
+  }
+})
+
+it('detects a colliding Hub tile via compression lineage aliases so Mini notifications pop out separately', async () => {
+  let fire!: (id: string, owner?: { connectionId?: null | string; profile?: null | string }) => void
+  const openSessionWindow = vi.fn().mockResolvedValue({ ok: true })
+  const bridge: Partial<Window['hermesDesktop']> = {
+    onFocusSession: callback => {
+      fire = callback
+
+      return () => undefined
+    },
+    openSessionWindow
+  }
+  window.hermesDesktop = bridge as Window['hermesDesktop']
+  setSessions([
+    {
+      _lineage_ids: ['hub-old-tip', 'shared-tip'],
+      _lineage_root_id: 'hub-old-tip',
+      id: 'shared-tip',
+      profile: 'default',
+      source: 'desktop'
+    } as never
+  ])
+
+  try {
+    renderHook(() =>
+      useDesktopIntegrations({
+        activeProfile: 'default',
+        chatOpen: true,
+        hasPreview: false,
+        locationPathname: '/main-chat',
+        navigate: vi.fn(),
+        profileReady: true,
+        refreshSessions: vi.fn(),
+        resumeLastSession: false,
+        resumeExhaustedSessionId: null,
+        routedSessionId: 'main-chat',
+        runtimeIdByStoredSessionId: { current: new Map() },
+        sessions: []
+      })
+    )
+
+    openSessionTile('hub-old-tip', 'center', 'workspace', undefined, {
+      ownerRoute: { connectionId: 'local', mode: 'local', profile: 'default' },
+      workspaceMode: 'sessions'
+    })
+    tree.revealTreePane('workspace')
+    expect(tree.isPaneVisible('session-tile:hub-old-tip')).toBe(false)
+
+    await act(async () => {
+      fire('shared-tip', { connectionId: 'mini', profile: 'default' })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(tree.isPaneVisible('session-tile:hub-old-tip')).toBe(false)
+    expect(openSessionWindow).toHaveBeenCalledWith('shared-tip', {
       connectionId: 'mini',
       profile: 'default',
       watch: undefined
     })
-
-    // A matching Hub notification still focuses the Hub tile directly.
-    act(() => fire('shared-chat', { connectionId: 'local', profile: 'default' }))
-    expect(tree.isPaneVisible('session-tile:shared-chat')).toBe(true)
   } finally {
-    setPortalPreferred(prevPortal)
+    setSessions([])
   }
 })
 

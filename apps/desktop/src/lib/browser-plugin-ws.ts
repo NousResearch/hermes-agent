@@ -1,7 +1,12 @@
-import { LOCAL_CONNECTION_ID, normalizeBasePath, pluginWsPath } from '@hermes/shared'
+import { LOCAL_CONNECTION_ID, pluginWsPath } from '@hermes/shared'
 
 import type { HermesApiRequest } from '@/global'
-import { BrowserApiError, browserBootstrap, BrowserReauthRequiredError } from '@/lib/browser-transport'
+import {
+  BrowserApiError,
+  browserBootstrap,
+  BrowserReauthRequiredError,
+  endpointUrl
+} from '@/lib/browser-transport'
 
 export const PLUGIN_WS_PROTOCOL = 'hermes-plugin-v1'
 export const PLUGIN_WS_TICKET_PREFIX = 'hermes-plugin-ticket.'
@@ -21,21 +26,18 @@ interface BrowserPluginWsRequest {
 }
 
 function buildCredentialFreePluginWsUrl(basePath: string, targetPath: string, profile?: null | string): string {
-  const normalizedBase = normalizeBasePath(basePath)
-  const url = new URL(`${normalizedBase}${targetPath}`, window.location.origin)
+  const url = endpointUrl(targetPath, basePath)
 
-  if (url.origin !== window.location.origin) {
-    throw new Error('Hermes plugin socket paths must remain on the Webapp origin')
-  }
-
-  // Credentials travel exclusively in Sec-WebSocket-Protocol, never in the URL.
+  // Credentials travel exclusively in Sec-WebSocket-Protocol, never in the URL,
+  // and the WS profile selector must match the profile bound into the minted ticket.
   url.searchParams.delete('token')
   url.searchParams.delete('ticket')
   url.searchParams.delete('relay_ticket')
+  url.searchParams.delete('profile')
 
   const trimmedProfile = profile?.trim()
 
-  if (trimmedProfile && !url.searchParams.has('profile')) {
+  if (trimmedProfile) {
     url.searchParams.set('profile', trimmedProfile)
   }
 

@@ -290,6 +290,50 @@ describe('browser-hosted Desktop plugin WebSockets (HADESK-149)', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
+  it('strips caller-supplied URL credential and conflicting profile params via endpointUrl', async () => {
+    const win = mutableWindow()
+    win.__HERMES_AUTH_REQUIRED__ = true
+    win.__HERMES_UI_SURFACE__ = 'webapp'
+    win.__HERMES_BASE_PATH__ = '/hermes'
+
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ plugin: 'kanban', ticket: 'clean-ticket', ttl_seconds: 30 }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200
+        })
+    )
+
+    vi.stubGlobal('fetch', fetchMock)
+    expect(installBrowserDesktopBridge()).toBe(true)
+
+    const reply = await window.hermesDesktop.getPluginWsUrl!({
+      path: '/events?board=main&profile=stale&token=leak1&ticket=leak2&relay_ticket=leak3',
+      pluginId: 'kanban',
+      profile: 'worker-b'
+    })
+
+    expect(reply).not.toBeNull()
+    expect(reply).toMatchObject({ protocols: ['hermes-plugin-v1', 'hermes-plugin-ticket.clean-ticket'] })
+    const dialed = new URL((reply as { url: string }).url)
+    expect(dialed.protocol).toBe('ws:')
+    expect(dialed.pathname).toBe('/hermes/api/plugins/kanban/events')
+    expect(dialed.searchParams.get('board')).toBe('main')
+    expect(dialed.searchParams.getAll('profile')).toEqual(['worker-b'])
+    expect(dialed.searchParams.has('token')).toBe(false)
+    expect(dialed.searchParams.has('ticket')).toBe(false)
+    expect(dialed.searchParams.has('relay_ticket')).toBe(false)
+
+    // Launch-profile mint (no payload.profile) must strip any caller-supplied ?profile= too.
+    const launchReply = await window.hermesDesktop.getPluginWsUrl!({
+      path: '/events?board=main&profile=stale',
+      pluginId: 'kanban'
+    })
+    const launchDialed = new URL((launchReply as { url: string }).url)
+    expect(launchDialed.searchParams.get('board')).toBe('main')
+    expect(launchDialed.searchParams.has('profile')).toBe(false)
+  })
+
   it('retries transient 503 mint failures with backoff and connects once the gateway recovers', async () => {
     vi.useFakeTimers()
     vi.stubGlobal('WebSocket', FakeWebSocket)

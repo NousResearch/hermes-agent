@@ -1537,3 +1537,54 @@ def test_zip_fallback_aborts_cleanly_when_cancel_won_gate(
     assert rolled_back == [True]
     assert stops == ["commit_point_refused"]
     assert not list(root.glob("*.hermes-update-staging*"))
+
+
+def test_already_up_to_date_aborts_when_cancel_won_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_finish_already_up_to_date must claim the cancel gate before running _complete_source_update."""
+    from types import SimpleNamespace
+
+    from hermes_cli import update_cancel_gate, update_cmd, update_cmd_posix_pause
+
+    monkeypatch.setattr(update_cancel_gate, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(update_cancel_gate, "get_default_hermes_root", lambda home=None: tmp_path)
+    aid = "4" * 32
+    monkeypatch.setenv("HERMES_ACTION_ID", aid)
+    assert update_cancel_gate.request_cancel(aid) is True
+
+    completed: list[dict] = []
+    resumed: list[object] = []
+    stops: list[str] = []
+    rolled_back: list[bool] = []
+    monkeypatch.setattr(update_cmd, "_complete_source_update", lambda req: completed.append(req))
+    monkeypatch.setattr(update_cmd, "_resume_paused_gateways_at_exit", lambda tok, _req: resumed.append(tok))
+    monkeypatch.setattr(update_cmd, "_record_stop", lambda reason: stops.append(reason))
+    monkeypatch.setattr(update_cmd_posix_pause, "rollback_cancelled_pause", lambda: rolled_back.append(True))
+
+    plan = SimpleNamespace(
+        auto_stash_ref=None,
+        prompt_for_restore=False,
+        parked_branch_switched=False,
+        switch_block_reason="",
+        upstream_checked=True,
+    )
+    win_token = {"resume_needed": True, "profiles": {"default": 123}}
+
+    with pytest.raises(SystemExit) as exc_info:
+        update_cmd._finish_already_up_to_date(
+            "git",
+            "main",
+            "main",
+            plan,
+            gw_input_fn=None,
+            completion_request={"expected_sha": ""},
+            _windows_gateway_resume=win_token,
+        )
+
+    assert exc_info.value.code == 1
+    assert completed == []
+    assert resumed == [win_token]
+    assert rolled_back == [True]
+    assert stops == ["commit_point_refused"]
+

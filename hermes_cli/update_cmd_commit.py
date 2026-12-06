@@ -226,6 +226,21 @@ def debt_sha_for_move(pre: str, target: str) -> str:
     return pre if start and pre != start else target
 
 
+def claim_no_move_commit_or_refuse() -> str | None:
+    """Atomically claim the pre-commit cancel gate for a no-checkout-move completion path."""
+    from hermes_cli.update_cancel_gate import CancelGateError, claim_commit
+    from hermes_cli.update_cmd_posix_pause import rollback_cancelled_pause
+    try:
+        committed = claim_commit()
+    except CancelGateError as exc:
+        rollback_cancelled_pause()
+        return f"Update aborted before modifying files: {exc}"
+    if not committed:
+        rollback_cancelled_pause()
+        return "Update cancelled before modifying files"
+    return None
+
+
 def claim_commit_gate_or_refuse() -> str | None:
     """Pause POSIX gateways and atomically claim the pre-commit cancel gate.
 

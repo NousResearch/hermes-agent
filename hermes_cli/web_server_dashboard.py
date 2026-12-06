@@ -803,7 +803,11 @@ def _strip_dashboard_manifest(p: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in p.items() if not k.startswith("_")}
 
 
-_PLUGINS_HUB_CACHE_TTL_SECONDS = 5.0
+# A hub rebuild is expensive (plugin manifests + memory-provider/context-engine probes + catalog
+# resolution: seconds, not milliseconds). At 5 s the mobile app's ~20 s polling loop found the cache
+# cold nearly every time and sat on "Connecting to Hermes…" for the whole rebuild. Mutations call
+# _invalidate_plugins_hub_cache(), so a longer TTL costs freshness only for out-of-band changes.
+_PLUGINS_HUB_CACHE_TTL_SECONDS = 120.0
 _plugins_hub_cache: dict[str, dict[str, Any]] = {}
 _plugins_hub_cache_expires_at: dict[str, float] = {}
 _plugins_hub_cache_lock = threading.Lock()

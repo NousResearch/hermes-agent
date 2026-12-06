@@ -13,6 +13,7 @@ import {
   $messagingSessions,
   $selectedStoredSessionId,
   $sessions,
+  $unlistedSessionOwnerRows,
   $unreadFinishedSessionIds,
   sessionMatchesStoredId,
   sessionPinId
@@ -186,6 +187,25 @@ function resolveLoadedRow(storedSessionId: string): SessionInfo | undefined {
  *  owning profile they already know. */
 const unlistedProfile = (hint?: null | string): string =>
   normalizeProfileKey((hint ?? '').trim() || $activeGatewayProfile.get())
+
+/** Bucket for an unlisted stored id when acking without a loaded list row:
+ *  explicit hint wins; else an unambiguous `$unlistedSessionOwnerRows` entry
+ *  (e.g. a hidden Bot Chat restored on reload); else the live gateway's. */
+function unlistedOwnerProfile(storedSessionId: string, hint?: null | string): string {
+  const explicit = (hint ?? '').trim()
+
+  if (explicit) {
+    return normalizeProfileKey(explicit)
+  }
+
+  const matches = $unlistedSessionOwnerRows.get().filter(row => sessionMatchesStoredId(row, storedSessionId))
+
+  if (matches.length === 1 && matches[0].profile) {
+    return profileKeyForRow(matches[0])
+  }
+
+  return unlistedProfile()
+}
 
 /** Bucket for a bare stored id: its row's profile, else the live gateway's. */
 const resolveProfile = (storedSessionId: string): string => {
@@ -437,7 +457,7 @@ export function ackStoredSessionId(storedSessionId: null | string, profileHint?:
     return
   }
 
-  const profile = unlistedProfile(profileHint)
+  const profile = unlistedOwnerProfile(storedSessionId, profileHint)
   const markers = $unreadFinishedMarkers.get()[profile]
 
   if (markers) {

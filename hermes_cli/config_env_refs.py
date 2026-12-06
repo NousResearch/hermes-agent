@@ -1,19 +1,89 @@
-"""Where a config ``${VAR}`` / ``${env:VAR}`` reference takes its value.
+"""Where a config ``${VAR}`` / ``${env:VAR}`` reference takes its value, and how it is expanded.
 
 Profile secret scopes and multiplexing live in ``agent.secret_scope``, which the installer's tail
 does not ship. A process that never loaded it has no scope bound and is not multiplexed, so its
 refs read ``os.environ`` without importing it.
+
+:func:`expand_env_refs` is the expansion itself as a value function: the lookup and the handling
+of notes (unset refs, non-env sources) are the caller's. ``hermes_cli.config._expand_env_vars``
+passes ``_env_ref_lookup`` and logs the notes; the config observer passes a captured env view and
+keeps the notes as diagnostics.
 """
 
 from __future__ import annotations
 
 import functools
 import os
+import re
 import sys
 from contextlib import nullcontext
-from typing import Any, Callable, Optional, TypeVar
+from dataclasses import dataclass
+from typing import Any, Callable, Literal, Optional, TypeVar
 
 _F = TypeVar("_F", bound=Callable[..., Any])
+
+_ENV_REF_RE = re.compile(r"\${([^}]+)}")
+
+
+@dataclass(frozen=True)
+class EnvRefNote:
+    """One ref :func:`expand_env_refs` left verbatim: ``unset`` (``${env:NAME}`` with no value),
+    ``unset_bare`` (``${NAME}`` with no value) or ``non_env_source`` (``${vault:...}``). ``raw`` and
+    ``detail`` (the name, or the source) come from the document: never put them in public output."""
+
+    kind: Literal["unset", "unset_bare", "non_env_source"]
+    raw: str
+    detail: str
+
+
+def _is_non_env_secret_ref(ref: str) -> bool:
+    """True for a SecretRef body with a non-``env`` source (``bitwarden:FOO``, ``vault:...``)."""
+    return ":" in ref and re.match(r"^[a-z][a-z0-9_-]*:", ref) is not None
+
+
+def _env_ref_var_name(ref: str) -> Optional[str]:
+    """Env-var name a ``${...}`` body reads, or None for a non-env source / empty ``env:``."""
+    ref = ref.strip()
+    if ref.startswith("env:"):
+        return ref[len("env:"):].strip() or None
+    if _is_non_env_secret_ref(ref):
+        return None
+    return ref
+
+
+def _expand_match(m: re.Match, lookup: Callable[[str], Optional[str]],
+                  on_note: Callable[[EnvRefNote], None]) -> str:
+    """Expand one ``${VAR}`` (legacy bare name) or ``${env:VAR}`` (Cursor-style SecretRef).
+    Other SecretRef sources (``file:``, ``bitwarden:``, ``vault:``...) are NOT resolved here:
+    external backends inject their values into the environment at startup (the ``secrets:``
+    block), so a config ref only ever needs the env shape. Unresolved refs stay verbatim so
+    callers can detect them."""
+    raw = m.group(0)
+    inner = m.group(1).strip()
+    name = _env_ref_var_name(inner)
+    if name is None:
+        if not inner.startswith("env:") and _is_non_env_secret_ref(inner):
+            on_note(EnvRefNote("non_env_source", raw, inner.split(":", 1)[0]))
+        return raw  # non-env source, or empty ``${env:}``
+    val = lookup(name)
+    if val is not None:
+        return val
+    on_note(EnvRefNote("unset" if inner.startswith("env:") else "unset_bare", raw, name))
+    return raw
+
+
+def expand_env_refs(obj: Any, lookup: Callable[[str], Optional[str]],
+                    on_note: Callable[[EnvRefNote], None]) -> Any:
+    """Recursively expand ``${VAR}`` / ``${env:VAR}`` in string values of dicts and lists (keys,
+    tuples, sets and non-strings untouched) through *lookup*; every ref left verbatim is reported
+    to *on_note* in document order, at the point it is met."""
+    if isinstance(obj, str):
+        return _ENV_REF_RE.sub(lambda m: _expand_match(m, lookup, on_note), obj)
+    if isinstance(obj, dict):
+        return {k: expand_env_refs(v, lookup, on_note) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [expand_env_refs(item, lookup, on_note) for item in obj]
+    return obj
 
 
 def _env_ref_lookup(name: str) -> Optional[str]:

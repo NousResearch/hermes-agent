@@ -4,13 +4,26 @@ on every load and on what every save writes."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 from hermes_cli.config_providers import _warn_once_per_provider, coerce_provider_id
 
 
+def _warn_discarded_model_key(key: str, extra: str) -> None:
+    _warn_once_per_provider(
+        "model-section", f"discarded:{key}.{extra}",
+        "config.yaml: unsupported model.%s.%s is discarded when normalizing "
+        "the model ID; move it to model.%s if intended", key, extra, extra)
+
+
 def _normalize_root_model_keys(config: dict[str, Any]) -> dict[str, Any]:
-    """Canonicalize the ``model`` section at the single load/save chokepoint.
+    """:func:`normalize_model_section` warning once per discarded ``model.<id>.<key>`` path."""
+    return normalize_model_section(config, _warn_discarded_model_key)
+
+
+def normalize_model_section(config: dict[str, Any], on_discarded: Callable[[str, str], None]) -> dict[str, Any]:
+    """Canonicalize the ``model`` section at the single load/save chokepoint; each nested key the
+    canon drops is reported as ``on_discarded(<id key>, <dropped key>)`` (no logging here).
     Root-level ``provider``/``base_url``/``context_length`` (older layouts) are moved under
     ``model`` only when the corresponding ``model.*`` key is empty — never overriding. ``api_base``
     (the OpenAI-SDK/LiteLLM name users reach for) is an alias for ``base_url``; the runtime reads
@@ -66,10 +79,7 @@ def _normalize_root_model_keys(config: dict[str, Any]) -> dict[str, Any]:
             for _extra in _val:
                 if _extra in ("model", "default", "provider"):
                     continue
-                _warn_once_per_provider(
-                    "model-section", f"discarded:{_key}.{_extra}",
-                    "config.yaml: unsupported model.%s.%s is discarded when normalizing "
-                    "the model ID; move it to model.%s if intended", _key, _extra, _extra)
+                on_discarded(_key, _extra)
 
     for key in ("provider", "base_url", "context_length"):
         root_val = config.get(key)

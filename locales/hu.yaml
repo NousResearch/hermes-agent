@@ -2371,6 +2371,7 @@ cli:
     persist_failed_proceeding: "⚠️  A kikapcsolást nem sikerült menteni — egyszeri folytatás."
     choice_prompt: "Választás [1/2/3]: "
     destructive_title: "⚠️  /{command} — törli a beszélgetés állapotát"
+    new_session_title: "⚠️  /{command} — új munkamenetet indít"
     approve_once: "Egyszeri jóváhagyás"
     approve_once_detail: "csak most folytatja"
     always_approve: "Mindig jóváhagy"

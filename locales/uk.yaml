@@ -2354,6 +2354,7 @@ cli:
     persist_failed_proceeding: "⚠️  Не вдалося зберегти відмову — продовжуємо один раз."
     choice_prompt: "Вибір [1/2/3]: "
     destructive_title: "⚠️  /{command} — знищує стан розмови"
+    new_session_title: "⚠️  /{command} — починає новий сеанс"
     approve_once: "Схвалити один раз"
     approve_once_detail: "продовжити лише цього разу"
     always_approve: "Завжди схвалювати"

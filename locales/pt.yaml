@@ -2354,6 +2354,7 @@ cli:
     persist_failed_proceeding: "⚠️  Não foi possível persistir a recusa — prosseguindo uma vez."
     choice_prompt: "Escolha [1/2/3]: "
     destructive_title: "⚠️  /{command} — destrói o estado da conversa"
+    new_session_title: "⚠️  /{command} — inicia uma nova sessão"
     approve_once: "Aprovar Uma Vez"
     approve_once_detail: "prosseguir só desta vez"
     always_approve: "Sempre Aprovar"

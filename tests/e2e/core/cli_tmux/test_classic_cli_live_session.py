@@ -219,7 +219,7 @@ def test_classic_cli_live_session_runs_every_turn_in_the_gateway(tmp_path: Path)
                    ["Interrupted"], timeout=45, quiet=3.0)
             if "THE-END" in pane.scrollback():
                 s.failures.append("interrupt: the turn streamed to THE-END")
-            s.step("/new", lambda: pane.submit("/new"), ["destroys conversation state"], timeout=30, quiet=1.5)
+            s.step("/new", lambda: pane.submit("/new"), ["starts a new session"], timeout=30, quiet=1.5)
             s.step("/new confirm", lambda: pane.keys("Enter"), ["New session started"], timeout=30)
             s.step("plain turn after /new", lambda: pane.submit("LIVE30 hello again"), ["LIVE30 ok."])
             s.step("/quit", lambda: pane.submit("/quit"), ["Resume this session with:"], timeout=30)

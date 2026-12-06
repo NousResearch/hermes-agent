@@ -587,7 +587,8 @@ class CLIModalMixin:
         return " ".join(kept), len(kept) != len(tokens)
 
     def _confirm_destructive_slash(
-        self, command: str, detail: str, cmd_original: Optional[str] = None) -> Optional[str]:
+        self, command: str, detail: str, cmd_original: Optional[str] = None,
+        title: Optional[str] = None) -> Optional[str]:
         """Confirm a destructive slash command (``/clear``, ``/new``/``/reset``, ``/undo``): returns
         ``"once"``, ``"always"`` (persists the opt-out) or ``None`` (cancelled). Gate off → "once"
         silently; ``now`` / ``--yes`` / ``-y`` in ``cmd_original`` bypasses the modal (callers strip
@@ -604,7 +605,7 @@ class CLIModalMixin:
             return "once"
         return _gated_confirm(
             self, command, "destructive_slash_confirm",
-            title=t("cli.modal.destructive_title", command=command),
+            title=title or t("cli.modal.destructive_title", command=command),
             detail=detail,
             choices=[
                 ("once", t("cli.modal.approve_once"), t("cli.modal.approve_once_detail")),

@@ -2615,6 +2615,7 @@ cli:
     persist_failed_proceeding: "⚠️  Impossible d'enregistrer la désactivation — on continue une seule fois."
     choice_prompt: "Choix [1/2/3] : "
     destructive_title: "⚠️  /{command} — détruit l'état de la conversation"
+    new_session_title: "⚠️  /{command} — démarre une nouvelle session"
     approve_once: "Approuver une fois"
     approve_once_detail: "continuer cette fois seulement"
     always_approve: "Toujours approuver"

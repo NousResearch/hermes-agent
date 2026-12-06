@@ -2354,6 +2354,7 @@ cli:
     persist_failed_proceeding: "⚠️  Níorbh fhéidir an rogha diúltaithe a bhuanú — ag leanúint ar aghaidh uair amháin."
     choice_prompt: "Rogha [1/2/3]: "
     destructive_title: "⚠️  /{command} — scriosann sé staid an chomhrá"
+    new_session_title: "⚠️  /{command} — tosaíonn sé seisiún nua"
     approve_once: "Ceadaigh Uair Amháin"
     approve_once_detail: "lean ar aghaidh an uair seo amháin"
     always_approve: "Ceadaigh i gCónaí"

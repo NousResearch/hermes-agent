@@ -2354,6 +2354,7 @@ cli:
     persist_failed_proceeding: "⚠️  无法保存退出选择——本次继续执行一次。"
     choice_prompt: "选择 [1/2/3]： "
     destructive_title: "⚠️  /{command}——将销毁对话状态"
+    new_session_title: "⚠️  /{command}——将开始新会话"
     approve_once: "批准一次"
     approve_once_detail: "仅本次继续"
     always_approve: "始终批准"

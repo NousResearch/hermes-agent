@@ -2354,6 +2354,7 @@ cli:
     persist_failed_proceeding: "⚠️  無法儲存停用選擇 — 本次繼續執行一次。"
     choice_prompt: "選擇 [1/2/3]："
     destructive_title: "⚠️  /{command} — 會清除對話狀態"
+    new_session_title: "⚠️  /{command} — 會開始新的工作階段"
     approve_once: "僅批准一次"
     approve_once_detail: "僅本次繼續"
     always_approve: "永遠批准"

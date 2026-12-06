@@ -2354,6 +2354,7 @@ cli:
     persist_failed_proceeding: "⚠️  Kon nie uitkies-keuse stoor nie — gaan eenmalig voort."
     choice_prompt: "Keuse [1/2/3]: "
     destructive_title: "⚠️  /{command} — vernietig gesprekstoestand"
+    new_session_title: "⚠️  /{command} — begin 'n nuwe sessie"
     approve_once: "Eenmaal Goedkeur"
     approve_once_detail: "gaan slegs hierdie keer voort"
     always_approve: "Altyd Goedkeur"

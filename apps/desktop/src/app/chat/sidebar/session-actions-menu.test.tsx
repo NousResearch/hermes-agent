@@ -31,12 +31,19 @@ afterEach(() => {
 // a broken asChild composition on the kebab trigger fails here — the menu
 // must still open on click.
 
-vi.mock('@/components/pane-shell/tree/store', () => ({
-  closeAllTreeTabs: vi.fn(),
-  closeOtherTreeTabs: vi.fn(),
-  closeTreeTabsToRight: vi.fn(),
-  treeTabCloseTargets: vi.fn(() => null)
-}))
+vi.mock('@/components/pane-shell/tree/store', async () => {
+  const { atom } = await import('nanostores')
+
+  return {
+    // session-focus (pulled in by the unread store) reads the layout atoms.
+    $activeTreeGroup: atom(null),
+    $layoutTree: atom(null),
+    closeAllTreeTabs: vi.fn(),
+    closeOtherTreeTabs: vi.fn(),
+    closeTreeTabsToRight: vi.fn(),
+    treeTabCloseTargets: vi.fn(() => null)
+  }
+})
 vi.mock('@/hermes', () => ({
   renameSession: vi.fn(),
   setApiRequestProfile: vi.fn(),

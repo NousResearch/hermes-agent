@@ -78,12 +78,21 @@ export async function markSessionUnread(storedId: string, unread: boolean): Prom
   }
 }
 
-/** Opening a session clears its persisted unread flag (auto-mark-read).
+/** Opening a session — or any turn landing in the one on screen — clears its
+ *  persisted unread flag (auto-mark-read).
  *  Best-effort: a failed PATCH is healed by the next honest refresh. */
 export async function clearUnreadOnOpen(storedId: string): Promise<void> {
   const row = rowFor(storedId)
 
   if (!row || row.unread !== true) {
+    return
+  }
+
+  // A list page that predates our own read write still says unread: it is the
+  // stale page the guard fences, not a new reply, so it needs no second PATCH.
+  const fenced = $unreadWriteGuard.get().get(storedId)
+
+  if (fenced && !fenced.value && Date.now() - fenced.at < UNREAD_WRITE_GUARD_MS) {
     return
   }
 

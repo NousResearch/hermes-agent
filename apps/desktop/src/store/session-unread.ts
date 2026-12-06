@@ -17,6 +17,8 @@ import {
   sessionMatchesStoredId,
   sessionPinId
 } from './session'
+import { $focusedStoredSessionId } from './session-focus'
+import { clearUnreadOnOpen } from './session-unread-remote'
 import { isBrowserWindow, isSecondaryWindow } from './windows'
 
 /**
@@ -394,6 +396,12 @@ function ackSessionRow(row: SessionInfo): void {
   const profile = profileKeyForRow(row)
   const durableId = sessionPinId(row)
 
+  // The backend watermark is the third layer: without this the next list
+  // refresh repaints the dot the user just cleared by looking at the row.
+  if (row.unread === true) {
+    void clearUnreadOnOpen(row.id)
+  }
+
   if (Number.isFinite(row.message_count)) {
     const seen = $sessionSeenCounts.get()
     const bucket = seen[profile]
@@ -513,13 +521,13 @@ export function forgetSessionUnread(
   }
 }
 
-/** Seed/refresh watermarks from freshly loaded lists: the SELECTED session
- *  tracks its live count (it's on screen — nothing there is unread), and a
+/** Seed/refresh watermarks from freshly loaded lists: the FOCUSED session (the
+ *  front tile, else the primary selection) tracks its live count (it's on screen — nothing there is unread), and a
  *  session never seen before seeds at its current count instead of lighting
  *  up green on first sight. Known, unselected rows are left alone — the gap
  *  between their watermark and live count IS the unread signal. */
 function ingestRows(rows: readonly SessionInfo[]): void {
-  const selected = $selectedStoredSessionId.get()
+  const selected = $focusedStoredSessionId.get()
   // Only the OWNING profile's row counts as on-screen: a same-id row in
   // another profile is a different session and keeps its unread gap.
   const selectedProfile = selected ? resolveProfile(selected) : null
@@ -543,6 +551,12 @@ function ingestRows(rows: readonly SessionInfo[]): void {
     if (profile === selectedProfile && isSelected(row, selected)) {
       if (bucket?.[durableId] !== row.message_count) {
         write(profile, durableId, row.message_count)
+      }
+
+      // The backend watermark is stamped once on open, so every turn landing
+      // here postdates it and the row comes back unread. Keep it current.
+      if (row.unread === true) {
+        void clearUnreadOnOpen(row.id)
       }
 
       // Any lingering explicit marker for the on-screen session is stale.
@@ -611,7 +625,7 @@ function pruneSeenCounts(seen: SeenCounts, rows: readonly SessionInfo[]): SeenCo
  *  brand-new session's first turn isn't flushed to the list until persisted —
  *  are preserved, not dropped. */
 function recomputeUnread(): void {
-  const selected = $selectedStoredSessionId.get()
+  const selected = $focusedStoredSessionId.get()
   const markers = $unreadFinishedMarkers.get()
   const seen = $sessionSeenCounts.get()
   const unread: string[] = []

@@ -151,6 +151,14 @@ def test_ladder_schedule_honours_retry_after_and_platform_stop_hint(monkeypatch)
     assert cron.statuses[0].endswith("(cycle 1/5)")
 
 
+@pytest.mark.parametrize("platform,stop_key", [("cli", "Ctrl+C"), ("tui", "Esc"), ("desktop", "Esc")])
+def test_recovery_wait_displays_the_stop_key_for_each_interactive_client(platform, stop_key):
+    agent = _Agent(platform=platform)
+    _settle(agent, _Err(503, "down"))
+    assert agent.statuses == agent.waits
+    assert agent.statuses[0].endswith(f"press {stop_key} to stop")
+
+
 def test_interrupt_during_ladder_wait_returns_interrupted_result():
     agent = _Agent()
     agent.sleep_outcome = {"interrupted": True, "completed": False}

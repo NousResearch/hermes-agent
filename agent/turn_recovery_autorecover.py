@@ -27,7 +27,7 @@ _RETRY_AFTER_CAP_S = 120.0
 
 # How the user stops the wait on this surface; the ladder text must say so plainly.
 _STOP_HINTS = {
-    "cli": "press Esc to stop",
+    "cli": "press Ctrl+C to stop",
     "tui": "press Esc to stop",
     "desktop": "press Esc to stop",
     "api_server": "cancel the request to stop",

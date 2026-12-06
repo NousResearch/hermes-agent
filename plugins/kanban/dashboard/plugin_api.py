@@ -1255,6 +1255,31 @@ def get_assignees(board: Optional[str] = Query(None)):
         return {"assignees": kanban_db.known_assignees(conn)}
 
 
+@router.get("/profile-policy")
+def get_profile_policy(board: Optional[str] = Query(None)):
+    """Effective profiles the current board may assign, including global dispatch policy."""
+    with _board_conn(board) as (board, conn):
+        from hermes_cli import kanban_db_boards as kbb
+
+        slug = board or kbb.board_for_connection(conn) or kanban_db.get_current_board()
+        state = kbb.board_profile_policy_state(slug)
+        if state == "invalid":
+            raise HTTPException(
+                status_code=409,
+                detail=f"board {slug!r} profile policy is invalid; repair board.json before assigning profiles",
+            )
+        effective = kbb.effective_board_profiles(slug)
+        return {
+            "board": slug,
+            "policy": state,
+            "profiles": [
+                {"name": name, "description": kbb.profile_description(name)}
+                for name in effective
+            ],
+            "unavailable_profiles": kbb.unavailable_board_profiles(slug),
+        }
+
+
 @router.get("/tasks/{task_id}/log")
 def get_task_log(task_id: str, tail: Optional[int] = Query(None, ge=1, le=2_000_000), board: Optional[str] = Query(None)):
     """Worker stdout/stderr log. ``tail`` caps the response bytes; 404 if the

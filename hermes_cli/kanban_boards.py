@@ -9,6 +9,173 @@ import argparse
 from typing import Optional
 
 from hermes_cli import kanban_db as kb
+from hermes_cli import kanban_db_boards as kbb
+
+
+def _profile_names_from_args(args: argparse.Namespace) -> list[str]:
+    raw = list(getattr(args, "profiles", None) or [])
+    # argparse may provide a single string? ensure list
+    if isinstance(raw, str):
+        raw = [raw]
+    return [str(x) for x in raw]
+
+
+def _print_policy(board: str, args: argparse.Namespace) -> int:
+    meta = kb.read_board_metadata(board)
+    state = kbb.board_profile_policy_state(board)
+    configured = kbb._configured_profile_names(board)
+    effective = kbb.effective_board_profiles(board)
+    unavailable = kbb.unavailable_board_profiles(board)
+    if getattr(args, "json", False):
+        payload = {
+            "board": board,
+            "name": meta.get("name"),
+            "policy": state,
+            "configured_profiles": configured,
+            "effective_profiles": effective,
+            "unavailable_profiles": unavailable,
+            "profiles": [
+                {"name": n, "description": kbb.profile_description(n)}
+                for n in effective
+            ],
+        }
+        _json_out(args, payload)
+        return 0
+    print(f"Board: {board} ({meta.get('name')})")
+    print(f"Policy: {state}")
+    if state == "unrestricted":
+        print("Configured profiles: (none — unrestricted)")
+    else:
+        print(f"Configured profiles: {', '.join(configured) if configured else '(empty)'}")
+    print("Eligible profiles:")
+    if state == "unrestricted":
+        for n in effective:
+            desc = kbb.profile_description(n)
+            print(f"  {n}" + (f" — {desc}" if desc else ""))
+        if not effective:
+            print("  (none installed)")
+    else:
+        for n in effective:
+            desc = kbb.profile_description(n)
+            print(f"  {n}" + (f" — {desc}" if desc else ""))
+        if not effective:
+            print("  (none)")
+    if unavailable:
+        print(f"Unavailable configured profiles: {', '.join(unavailable)}")
+    if state != "unrestricted":
+        global_summary = None
+        try:
+            from hermes_cli import kanban_db_dispatch as kbd
+            global_summary = kbd.dispatch_profile_allowlist_summary()
+        except Exception:
+            global_summary = None
+        if global_summary is not None:
+            print(f"Global dispatch profiles: {global_summary}")
+    return 0
+
+
+def _cmd_profiles_show(args: argparse.Namespace) -> int:
+    board = kb.get_current_board()
+    return _print_policy(board, args)
+
+
+def _cmd_profiles_set(args: argparse.Namespace) -> int:
+    board = kb.get_current_board()
+    none_flag = bool(getattr(args, "none", False))
+    names = _profile_names_from_args(args)
+    if none_flag and names:
+        return _err("kanban profiles set: --none cannot be combined with profile names", 2)
+    if not none_flag and not names:
+        return _err("kanban profiles set: provide profile names or --none", 2)
+    if none_flag:
+        new_list = []
+    else:
+        try:
+            new_list = kbb.validate_board_profile_names(names)
+        except ValueError as exc:
+            return _err(f"kanban profiles set: {exc}", 2)
+    kb.write_board_metadata(board, allowed_profiles=new_list)
+    print(f"Updated profile policy for board {board!r}.")
+    return _print_policy(board, args)
+
+
+def _cmd_profiles_add(args: argparse.Namespace) -> int:
+    board = kb.get_current_board()
+    names = _profile_names_from_args(args)
+    if not names:
+        return _err("kanban profiles add: at least one profile required", 2)
+    try:
+        to_add = kbb.validate_board_profile_names(names)
+    except ValueError as exc:
+        return _err(f"kanban profiles add: {exc}", 2)
+    meta = kb.read_board_metadata(board)
+    current = meta.get("allowed_profiles")
+    if current is None:
+        # unrestricted -> restricted with added profiles?
+        # Adding to unrestricted is ambiguous; treat as starting list of added.
+        current = []
+    if not isinstance(current, list):
+        current = []
+    merged = list(current)
+    seen = set(merged)
+    for n in to_add:
+        if n not in seen:
+            seen.add(n)
+            merged.append(n)
+    kb.write_board_metadata(board, allowed_profiles=merged)
+    print(f"Updated profile policy for board {board!r}.")
+    return _print_policy(board, args)
+
+
+def _cmd_profiles_remove(args: argparse.Namespace) -> int:
+    board = kb.get_current_board()
+    names = _profile_names_from_args(args)
+    if not names:
+        return _err("kanban profiles remove: at least one profile required", 2)
+    try:
+        to_remove = set(kbb.validate_board_profile_names(names))
+    except ValueError as exc:
+        # allow removing unknown? validation rejects unknown; but removal of configured unavailable should be allowed.
+        # Try normalize without installed check.
+        to_remove = set()
+        for n in names:
+            try:
+                from hermes_cli.profiles import normalize_profile_name
+                to_remove.add(normalize_profile_name(n))
+            except Exception:
+                to_remove.add(str(n).strip().lower())
+    meta = kb.read_board_metadata(board)
+    current = meta.get("allowed_profiles")
+    if not isinstance(current, list):
+        return _err(f"kanban profiles remove: board {board!r} is unrestricted; nothing to remove", 2)
+    new_list = [p for p in current if p not in to_remove]
+    kb.write_board_metadata(board, allowed_profiles=new_list)
+    print(f"Updated profile policy for board {board!r}.")
+    return _print_policy(board, args)
+
+
+def _cmd_profiles_clear(args: argparse.Namespace) -> int:
+    board = kb.get_current_board()
+    kb.write_board_metadata(board, allowed_profiles=None)
+    print(f"Cleared profile restrictions for board {board!r}.")
+    return _print_policy(board, args)
+
+
+def _dispatch_profiles(args: argparse.Namespace) -> int:
+    sub = getattr(args, "profiles_action", None) or "show"
+    handler = _PROFILE_HANDLERS.get(sub)
+    if handler is None:
+        return _err(f"kanban profiles: unknown action {sub!r}", 2)
+    return handler(args)
+
+
+_PROFILE_HANDLERS = {
+    "show": _cmd_profiles_show,
+    "set": _cmd_profiles_set,
+    "add": _cmd_profiles_add,
+    "remove": _cmd_profiles_remove,
+    "clear": _cmd_profiles_clear,
+}
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli.kanban_output import _err, _fmt_counts, _json_out
 

@@ -312,6 +312,75 @@ it('detects a colliding Hub tile via compression lineage aliases so Mini notific
   }
 })
 
+it('pops out Mini when an earlier Hub tile becomes the first lineage alias match ahead of an open Mini tile', async () => {
+  let fire!: (id: string, owner?: { connectionId?: null | string; profile?: null | string }) => void
+  const openSessionWindow = vi.fn().mockResolvedValue({ ok: true })
+  const bridge: Partial<Window['hermesDesktop']> = {
+    onFocusSession: callback => {
+      fire = callback
+
+      return () => undefined
+    },
+    openSessionWindow
+  }
+  window.hermesDesktop = bridge as Window['hermesDesktop']
+
+  try {
+    renderHook(() =>
+      useDesktopIntegrations({
+        activeProfile: 'default',
+        chatOpen: true,
+        hasPreview: false,
+        locationPathname: '/main-chat',
+        navigate: vi.fn(),
+        profileReady: true,
+        refreshSessions: vi.fn(),
+        resumeLastSession: false,
+        resumeExhaustedSessionId: null,
+        routedSessionId: 'main-chat',
+        runtimeIdByStoredSessionId: { current: new Map() },
+        sessions: []
+      })
+    )
+
+    // Both tiles open before a compression refresh aliases their stored ids.
+    openSessionTile('hub-old-tip', 'center', 'workspace', undefined, {
+      ownerRoute: { connectionId: 'local', mode: 'local', profile: 'default' },
+      workspaceMode: 'sessions'
+    })
+    openSessionTile('shared-tip', 'center', 'workspace', undefined, {
+      ownerRoute: { connectionId: 'mini', mode: 'remote', profile: 'default' },
+      workspaceMode: 'sessions'
+    })
+    tree.revealTreePane('workspace')
+    setSessions([
+      {
+        _lineage_ids: ['hub-old-tip', 'shared-tip'],
+        _lineage_root_id: 'hub-old-tip',
+        id: 'shared-tip',
+        profile: 'default',
+        source: 'desktop'
+      } as never
+    ])
+
+    await act(async () => {
+      fire('shared-tip', { connectionId: 'mini', profile: 'default' })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // focusOpenSession would reveal the first alias match (Hub), so we must pop out Mini instead.
+    expect(tree.isPaneVisible('session-tile:hub-old-tip')).toBe(false)
+    expect(openSessionWindow).toHaveBeenCalledWith('shared-tip', {
+      connectionId: 'mini',
+      profile: 'default',
+      watch: undefined
+    })
+  } finally {
+    setSessions([])
+  }
+})
+
 it('queues requestSessionResume with the captured notification owner when opening into a blank main draft', () => {
   let fire!: (id: string, owner?: { connectionId?: null | string; profile?: null | string }) => void
   window.hermesDesktop = {

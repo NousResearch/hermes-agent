@@ -465,23 +465,26 @@ function resolveNotificationFocusAction(
   const explicitOwnerRoute = explicitNotificationOwnerRoute(focusOwner, ambientConnectionId)
 
   const aliases = lineageAliases(storedId, $sessions.get())
-  const sameIdTiles = $sessionTiles.get().filter((tile: SessionTile) => aliases.includes(tile.storedSessionId))
-  const matchingTile = sameIdTiles.find(
-    tile => tileOwnerWindowKey(tile, storedId, ambientConnectionId, ambientProfile) === targetKey
-  )
+  // focusOpenSession reveals the FIRST alias match in $sessionTiles regardless
+  // of owner; only reuse it when that exact tile belongs to the notified owner.
+  const firstAliasTile = $sessionTiles.get().find((tile: SessionTile) => aliases.includes(tile.storedSessionId))
 
-  if (matchingTile) {
-    return { kind: 'open', scope: { ...matchingTile, workspaceMode: matchingTile.workspaceMode ?? 'sessions' } }
+  if (firstAliasTile) {
+    if (tileOwnerWindowKey(firstAliasTile, storedId, ambientConnectionId, ambientProfile) === targetKey) {
+      return { kind: 'open', scope: { ...firstAliasTile, workspaceMode: firstAliasTile.workspaceMode ?? 'sessions' } }
+    }
+
+    return { kind: 'popout', ownerRoute: explicitOwnerRoute }
   }
 
   // Another gateway already owns this stored id (or an alias in its compression
-  // lineage) in a tile or in main: pop out the notified owner in its own tab
-  // without touching or clobbering the open surface (Portal and Classic alike).
+  // lineage) in main: pop out the notified owner in its own tab without
+  // touching the open surface.
   const mainCollides =
     aliases.includes($selectedStoredSessionId.get() ?? '') &&
     runtimeOwnerWindowKey($activeSessionId.get(), storedId, ambientConnectionId, ambientProfile) !== targetKey
 
-  if (sameIdTiles.length > 0 || mainCollides) {
+  if (mainCollides) {
     return { kind: 'popout', ownerRoute: explicitOwnerRoute }
   }
 

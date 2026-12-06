@@ -42,10 +42,12 @@ _flows: dict[str, Flow] = {}
 _lock = threading.Lock()
 
 
-def _scope() -> Optional[str]:
-    from hermes_cli.auth import PROVIDER_REGISTRY
+def _scope() -> str:
+    """Adding an account is the user asking to manage that account's machines, so it requests the Cloud
+    scope even on a Hermes Cloud machine (whose own install login never does, ``auth_nous.nous_install_scope``)."""
+    from hermes_cli.auth_constants import DEFAULT_NOUS_SCOPE, NOUS_CLOUD_AGENTS_MANAGE_SCOPE
 
-    return PROVIDER_REGISTRY["nous"].scope
+    return f"{DEFAULT_NOUS_SCOPE} {NOUS_CLOUD_AGENTS_MANAGE_SCOPE}"
 
 
 def start(portal_url: str) -> dict[str, Any]:
@@ -117,7 +119,7 @@ def _finish(flow: Flow, token: dict, is_self: SelfIdentity) -> dict[str, Any]:
     label = next((claims[k] for k in ("email", "name") if isinstance(claims.get(k), str) and claims[k]), None)
     account = accounts.save_added({
         "id": accounts.account_key(sub, org["id"]), "userId": sub, "label": label, "org": org, "portal": flow.portal,
-        "accessToken": access, "refreshToken": token.get("refresh_token"),
+        "accessToken": access, "refreshToken": token.get("refresh_token"), "scope": token.get("scope"),
         "expiresAt": time.time() + float(token.get("expires_in") or 900)})
     if not body.get("needsOrgSelection"):
         machines.ingest(account, body, is_self)

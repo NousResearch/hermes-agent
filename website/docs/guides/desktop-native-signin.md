@@ -117,7 +117,14 @@ held by **Hermes itself**, not by the app window:
 - **This Hermes's own Nous sign-in.** When Hermes is signed in to Nous in any
   way (`hermes auth login nous`, the setup wizard, or the Providers page), every
   machine on that account is listed without any extra step. That account is
-  removed only with `hermes auth logout nous`.
+  removed only with `hermes auth logout nous`. To open, create and start
+  machines, that login needs the `cloud_agents:manage` permission, which Hermes
+  asks for when you sign in (the Nous Connect screen names it). A login made
+  before that permission existed shows **Sign in again** on its account: that
+  runs the code sign-in below for the same account and leaves your model login
+  untouched (or run `hermes auth login nous`). Hermes running **on** a Hermes
+  Cloud machine never asks for it, so a Cloud machine does not reach its
+  teammates' machines by default.
 - **Add another account** signs in an extra person or team with a code on
   screen: the app shows a short code and an **Open sign-in page** link; approve
   the code in any browser, on any device. This works the same in the Webapp,
@@ -125,7 +132,8 @@ held by **Hermes itself**, not by the app window:
   sign-in is pinned to one team; signing in again to the same person and team
   replaces that account's sign-in. Added accounts are kept in
   `cloud_accounts.json` in the root Hermes home (owner-only) and never change the
-  model provider login.
+  model provider login. They always ask for `cloud_agents:manage`, even on a
+  Hermes Cloud machine, because adding one is you asking to manage machines.
 - **Sign out** on an added account forgets it and removes the connections Hermes
   saved for it automatically; connections you saved by hand stay.
 

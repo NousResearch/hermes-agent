@@ -63,6 +63,8 @@ DEFAULT_NOUS_CLIENT_ID = "hermes-cli"
 WELCOME_CLAIM_FLAG = "welcome_claim"
 NOUS_INFERENCE_INVOKE_SCOPE = "inference:invoke"
 NOUS_BILLING_MANAGE_SCOPE = "billing:manage"
+# Lets a ``hermes-cli`` login open, create and start Hermes Cloud machines (``hermes_cli/cloud_agents``).
+NOUS_CLOUD_AGENTS_MANAGE_SCOPE = "cloud_agents:manage"
 DEFAULT_NOUS_SCOPE = NOUS_INFERENCE_INVOKE_SCOPE
 NOUS_DEVICE_CODE_SOURCE = "device_code"
 NOUS_AUTH_PATH_INVOKE_JWT = "invoke_jwt"

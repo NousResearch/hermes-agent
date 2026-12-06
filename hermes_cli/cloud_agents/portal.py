@@ -134,6 +134,8 @@ def _raise_for_status(response: httpx.Response, body: dict[str, Any]) -> None:
     if status == 401:
         raise signin_required("Your Nous Portal sign-in has expired. Sign in again.")
     code = body.get("error")
+    if status == 403 and not code and "insufficient_scope" in response.headers.get("www-authenticate", ""):
+        code = "insufficient_scope"  # RFC 6750 §3: the refusal may name itself only in the header
     if status in _PASSTHROUGH_STATUSES and isinstance(code, str) and code:
         raise CloudAgentsError(portal_message(response, body), status, code, _refusal_extra(response, body))
     raise CloudAgentsError(f"Nous Portal answered {status}.", 502, "portal_error")

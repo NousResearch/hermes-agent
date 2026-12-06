@@ -142,6 +142,7 @@ function trimAccountSnapshot(raw: unknown): CloudAccountSnapshot {
   return {
     account,
     error: typeof entry.error === 'string' ? entry.error : null,
+    errorCode: typeof entry.errorCode === 'string' && entry.errorCode ? entry.errorCode : null,
     listedAt: typeof entry.listedAt === 'number' ? entry.listedAt : null,
     machines: machines.map(machine => trimMachine(machine, account.id)).filter(machine => machine.id),
     state: ACCOUNT_STATES.has(entry.state) ? entry.state : 'idle'

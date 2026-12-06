@@ -46,6 +46,9 @@ import { CloudSignInDialog, useCloudSignIn } from './cloud-sign-in-dialog'
 import { ListRow, Pill, SectionHeading } from './primitives'
 import { SettingsAddRow, SettingsCard, SettingsGroup } from './settings-card'
 
+/** The gateway's account `errorCode` for a sign-in without the Hermes Cloud scope. */
+const SCOPE_REQUIRED = 'cloud_scope_required'
+
 /** Switching to a saved Cloud row: which one is live in this window, which is mid-switch, and how. */
 export interface CloudUseMachine {
   activeConnectionId: null | string
@@ -274,6 +277,7 @@ function CloudAccountCard({
   }
 
   const source = account.source === 'install' ? copy.accountProvider : copy.accountDesktop
+  const scopeRequired = entry.errorCode === SCOPE_REQUIRED
 
   return (
     <SettingsCard classicClassName="mt-3 rounded-lg border border-border/60 px-3 pb-3" data-account={account.id}>
@@ -301,17 +305,17 @@ function CloudAccountCard({
         <ListRow
           action={
             <Button disabled={signingIn} onClick={onConnect} size="sm" variant="outline">
-              {copy.connect}
+              {scopeRequired ? copy.signInAgain : copy.connect}
             </Button>
           }
-          description={copy.connectHint}
-          title={copy.connect}
+          description={scopeRequired ? copy.scopeRequiredHint : copy.connectHint}
+          title={scopeRequired ? copy.signInAgain : copy.connect}
         />
       )}
       <AddAction disabled={!account.canCreate} onClick={onCreate}>
         {copy.createMachine}
       </AddAction>
-      {!account.canCreate && (
+      {!account.canCreate && !scopeRequired && (
         <p className="pb-2 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
           {copy.createNeedsPermission}
         </p>
@@ -373,6 +377,8 @@ interface AccountMachinesProps {
 
 function AccountMachines({ bridge, copy, entry, publish, snapshot, use }: AccountMachinesProps) {
   const { account, error, machines, state } = entry
+  // The account card's sign-in-again row already says why this listing failed.
+  const stale = state === 'error' && entry.errorCode !== SCOPE_REQUIRED
 
   if (machines.length === 0) {
     if (state === 'idle' || state === 'loading') {
@@ -383,12 +389,16 @@ function AccountMachines({ bridge, copy, entry, publish, snapshot, use }: Accoun
       )
     }
 
-    return <EmptyState title={state === 'error' ? copy.listStale(error ?? '') : copy.noMachines} />
+    if (entry.errorCode === SCOPE_REQUIRED) {
+      return null
+    }
+
+    return <EmptyState title={stale ? copy.listStale(error ?? '') : copy.noMachines} />
   }
 
   return (
     <>
-      {state === 'error' && (
+      {stale && (
         <p className="pt-2 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)" role="status">
           {copy.listStale(error ?? '')}
         </p>

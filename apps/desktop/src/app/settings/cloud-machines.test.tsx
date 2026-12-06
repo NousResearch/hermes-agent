@@ -72,6 +72,7 @@ function account(
       ...extra
     },
     error: null,
+    errorCode: null,
     listedAt: 1,
     machines,
     state: 'ready'

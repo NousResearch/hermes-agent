@@ -490,6 +490,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Hard ceiling on total ~/.hermes/checkpoints/ size (MB); the oldest checkpoint per project
         # is dropped round-robin until under the cap. 0 disables.
         "max_total_size_mb": 500,
+        # Unset uses three times the normal checkpoint Git timeout.
+        "gc_timeout_s": None,
         # Skip files larger than this (MB) when staging (datasets, model weights). 0 = no filter.
         "max_file_size_mb": 10,
         # Background sweep (CLI helper thread / gateway housekeeping tick, at most once per

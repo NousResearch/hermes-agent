@@ -24,6 +24,7 @@ from agent.file_safety import (
 from hermes_cli.sqlite_safe_read import LiveConnectionError, offline_file_access
 from hermes_cli.web_server_files import ManagedFilesPolicy, _path_is_under
 from hermes_constants import get_default_hermes_root, get_hermes_home
+from pm.filesystem import is_junction
 
 _AT_FDCWD = -100
 _RENAME_NOREPLACE = 1
@@ -39,16 +40,6 @@ def validate_rename_name(raw_name: str) -> str:
     if not name or name in {".", ".."} or "/" in name or "\\" in name:
         raise HTTPException(status_code=400, detail="Invalid name")
     return name
-
-
-def _is_junction(path: Path) -> bool:
-    isjunction = getattr(os.path, "isjunction", None)
-    if isjunction is None:
-        return False
-    try:
-        return bool(isjunction(path))
-    except OSError:
-        return False
 
 
 def _resolve_rename_source(raw_path: str, *, policy: ManagedFilesPolicy) -> Path:
@@ -71,7 +62,7 @@ def _resolve_rename_source(raw_path: str, *, policy: ManagedFilesPolicy) -> Path
     parent = candidate.parent
     probe = parent
     while probe != probe.parent:
-        if _is_junction(probe):
+        if is_junction(probe):
             raise HTTPException(status_code=400, detail="Cannot rename through a junction directory")
         if probe.is_symlink():
             raise HTTPException(status_code=400, detail="Cannot rename through a symbolic-link directory")
@@ -129,7 +120,7 @@ def _check_locked_symlink_target(path: Path, locked_root: Optional[Path]) -> Non
 
 def _collect_footprint(target: Path) -> list[Path]:
     entries = [target]
-    if target.is_symlink() or _is_junction(target) or not target.is_dir():
+    if target.is_symlink() or is_junction(target) or not target.is_dir():
         return entries
     for root, dirnames, filenames in os.walk(target, topdown=True, followlinks=False):
         root_path = Path(root)

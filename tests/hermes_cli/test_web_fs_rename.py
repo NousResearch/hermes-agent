@@ -457,3 +457,43 @@ def test_webapp_relay_forwards_fs_rename_to_saved_gateway(tmp_path, monkeypatch)
 
     assert not remote_file.exists()
     assert (remote_work / "relayed_renamed.txt").read_text() == "from-remote"
+
+
+def test_rename_refuses_junction_parent_via_canonical_is_junction(fs_workspace, monkeypatch):
+    from hermes_cli import web_fs_rename
+
+    _user, _home, work, client = fs_workspace
+    junction_parent = work / "jdir"
+    junction_parent.mkdir()
+    target = junction_parent / "file.txt"
+    target.write_text("payload")
+
+    monkeypatch.setattr(web_fs_rename, "is_junction", lambda p: Path(p) == junction_parent)
+    resp = _rename(client, str(target), "renamed.txt")
+    assert resp.status_code == 400
+    assert "junction" in resp.json()["detail"].lower()
+    assert target.exists()
+
+
+@pytest.mark.platforms("windows")
+def test_rename_refuses_windows_junction_parent_without_os_path_isjunction(fs_workspace, monkeypatch):
+    import subprocess
+
+    _user, _home, work, client = fs_workspace
+    real_dir = work / "real_target"
+    real_dir.mkdir()
+    real_file = real_dir / "file.txt"
+    real_file.write_text("payload")
+    junction_dir = work / "junction_dir"
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(junction_dir), str(real_dir)],
+        check=True,
+        capture_output=True,
+    )
+    monkeypatch.delattr(os.path, "isjunction", raising=False)
+
+    resp = _rename(client, str(junction_dir / "file.txt"), "renamed.txt")
+    assert resp.status_code == 400
+    assert "junction" in resp.json()["detail"].lower()
+    assert real_file.exists()
+    assert not (real_dir / "renamed.txt").exists()

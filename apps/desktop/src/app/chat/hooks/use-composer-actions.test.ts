@@ -2,7 +2,13 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { $composerAttachments, type ComposerAttachment, updateComposerAttachment } from '@/store/composer'
+import {
+  $composerAttachments,
+  type ComposerAttachment,
+  stashSessionDraft,
+  takeSessionDraft,
+  updateComposerAttachment
+} from '@/store/composer'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $connection, $messagingSessions, $selectedStoredSessionId } from '@/store/session'
 
@@ -1043,6 +1049,7 @@ describe('useComposerActions pickContextPaths', () => {
 
   afterEach(() => {
     $composerAttachments.set([])
+    takeSessionDraft('chat-a')
     $connection.set(null)
     clearNotifications()
     Reflect.deleteProperty(window, 'hermesDesktop')
@@ -1161,5 +1168,107 @@ describe('useComposerActions pickContextPaths', () => {
       })
     ])
     expect($composerAttachments.get()[0]?.stagedUpload).toBeUndefined()
+  })
+
+  it('adds every picked chip before awaiting previews so switching chats does not leak later files', async () => {
+    let resolvePreview!: (url: string) => void
+    const previewDeferred = new Promise<string>(resolve => {
+      resolvePreview = resolve
+    })
+    const selectPaths = vi.fn(async () => ['/client/shot.png', '/workspace/notes.txt'])
+    const readFileDataUrl = vi.fn(() => previewDeferred)
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { readFileDataUrl, selectPaths }
+    })
+
+    const { result } = renderHook(() =>
+      useComposerActions({ activeSessionId: null, currentCwd: '/workspace', requestGateway: vi.fn() })
+    )
+
+    let pickPromise!: Promise<void>
+
+    await act(async () => {
+      pickPromise = result.current.pickContextPaths('file')
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // User switches from chat-a to chat-b while the image preview is still loading.
+    stashSessionDraft('chat-a', '', $composerAttachments.get())
+    $composerAttachments.set([])
+
+    await act(async () => {
+      resolvePreview(PREVIEW)
+      await pickPromise
+    })
+
+    // chat-b must stay clean; chat-a's stashed draft must hold both the image (with thumbnail) and the file.
+    expect($composerAttachments.get()).toEqual([])
+    const restored = takeSessionDraft('chat-a')
+    expect(restored.attachments).toEqual([
+      expect.objectContaining({
+        id: 'image:/client/shot.png',
+        kind: 'image',
+        thumbnailUrl: expect.stringMatching(/^data:image\//)
+      }),
+      expect.objectContaining({
+        id: 'file:notes.txt',
+        kind: 'file',
+        refText: '@file:notes.txt'
+      })
+    ])
+  })
+
+  it('adds every pickImages chip before awaiting previews so switching chats does not leak later photos', async () => {
+    let resolveFirst!: (url: string) => void
+    const firstDeferred = new Promise<string>(resolve => {
+      resolveFirst = resolve
+    })
+    const selectPaths = vi.fn(async () => ['/client/first.png', '/client/second.png'])
+    const readFileDataUrl = vi.fn((filePath: string) =>
+      filePath === '/client/first.png' ? firstDeferred : Promise.resolve(PREVIEW)
+    )
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { readFileDataUrl, selectPaths }
+    })
+
+    const { result } = renderHook(() =>
+      useComposerActions({ activeSessionId: null, currentCwd: '/workspace', requestGateway: vi.fn() })
+    )
+
+    let pickPromise!: Promise<void>
+
+    await act(async () => {
+      pickPromise = result.current.pickImages()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    stashSessionDraft('chat-a', '', $composerAttachments.get())
+    $composerAttachments.set([])
+
+    await act(async () => {
+      resolveFirst(PREVIEW)
+      await pickPromise
+    })
+
+    expect($composerAttachments.get()).toEqual([])
+    const restored = takeSessionDraft('chat-a')
+    expect(restored.attachments).toEqual([
+      expect.objectContaining({
+        id: 'image:/client/first.png',
+        kind: 'image',
+        thumbnailUrl: expect.stringMatching(/^data:image\//)
+      }),
+      expect.objectContaining({
+        id: 'image:/client/second.png',
+        kind: 'image',
+        thumbnailUrl: expect.stringMatching(/^data:image\//)
+      })
+    ])
   })
 })

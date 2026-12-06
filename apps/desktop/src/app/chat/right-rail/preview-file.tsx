@@ -836,7 +836,6 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
     },
     () => {
       setSaveError(null)
-      setConflict(false)
     }
   )
 

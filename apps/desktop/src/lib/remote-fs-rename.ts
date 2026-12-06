@@ -164,6 +164,24 @@ export function probeRemoteFsRenameSupport(target: RemoteFsRenameTarget): Promis
   return probe
 }
 
+/** Re-probe only when `target` holds an expired confirmed-`false` entry (e.g. after a
+ *  gateway upgrade or backend switch). Never restarts active pending or failed probes. */
+export function refreshExpiredRemoteFsRenameSupport(target: RemoteFsRenameTarget): void {
+  const current = $remoteFsRenameByKey.get()
+
+  if (current[target.cacheKey] !== false) {
+    return
+  }
+
+  const probedAt = falseProbedAt.get(target.cacheKey) ?? 0
+
+  if (Date.now() - probedAt < REMOTE_FS_RENAME_FALSE_TTL_MS) {
+    return
+  }
+
+  void probeRemoteFsRenameSupport(target)
+}
+
 /** Subscribe to remote `fs_rename` capability discovery for `target`.
  *  Owns the full probe lifecycle in one place: capped-interval polling while the
  *  gateway reports an asynchronous SSH probe (`fs_rename_pending: true`), bounded

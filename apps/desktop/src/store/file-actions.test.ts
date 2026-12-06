@@ -318,6 +318,36 @@ describe('executeFileRename and inline rename lifecycle', () => {
     const backslashSibling = $previewTabs.get().find(tab => tab.id === 'file:/work/docs\\notes.txt')
     expect(backslashSibling?.target.path).toBe('/work/docs\\notes.txt')
 
+    // Native filenames containing `#` or `?` must still reclassify by their true extension.
+    $previewTabs.set([
+      {
+        connectionId: 'gw-a',
+        id: 'file:/work/draft.txt',
+        sessionId: 'sess-a',
+        target: {
+          kind: 'file',
+          label: 'draft.txt',
+          language: 'text',
+          path: '/work/draft.txt',
+          previewKind: 'text',
+          source: '/work/draft.txt',
+          url: 'file:///work/draft.txt'
+        }
+      }
+    ])
+    const hashPending = retargetPreviewTabsForRename('/work/draft.txt', '/work/report#1.html', {
+      connectionId: 'gw-a',
+      profile: 'default',
+      remote: true
+    })
+    expect(hashPending).toHaveLength(1)
+    expect($previewTabs.get()[0]?.target).toMatchObject({
+      label: 'report#1.html',
+      language: 'html',
+      path: '/work/report#1.html',
+      previewKind: 'html'
+    })
+
     // Dirty tab keeps renderMode: 'source' on extension change so the active editor stays mounted.
     $previewTabs.set([
       {

@@ -48,7 +48,8 @@ export function fileBasename(value: string): string {
 }
 
 export function fileExtension(value: string): string {
-  const clean = value.split(/[?#]/, 1)[0] || value
+  // Only strip URL query/fragment delimiters on actual URLs; native filenames may contain `#` or `?`.
+  const clean = /^(?:https?|file):/i.test(value) ? value.split(/[?#]/, 1)[0] || value : value
   const base = fileBasename(clean)
   const idx = base.lastIndexOf('.')
 

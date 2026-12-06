@@ -13,14 +13,14 @@ import {
   DesktopFileMissingError,
   desktopFsCacheKey,
   desktopGitRoot,
-  ensureRemoteFsRenameSupport,
   readDesktopDir,
   readDesktopFileDataUrl,
   readDesktopFileDataUrlLocalFirst,
   readDesktopFileText,
   renameDesktopPath,
   selectDesktopPaths,
-  setDesktopFsRemotePicker
+  setDesktopFsRemotePicker,
+  watchCurrentRemoteFsRenameSupport
 } from './desktop-fs'
 import { isBrowserHostedDesktop } from './platform'
 import { markRemoteFsRenameSupport, resetRemoteFsRenameSupport } from './remote-fs-rename'
@@ -439,18 +439,30 @@ describe('desktop filesystem facade', () => {
   })
 
   it('gates remote rename per connection/profile via /api/status and fails closed on older gateways', async () => {
+    const { probeRemoteFsRenameSupport } = await import('./remote-fs-rename')
+    const probeCurrent = () => {
+      const connection = $connection.get()
+
+      return probeRemoteFsRenameSupport({
+        cacheKey: desktopFsCacheKey(connection),
+        connectionId: connection?.connectionId || undefined,
+        profile: connection?.profile || undefined
+      })
+    }
+
     // Primary new gateway advertises fs_rename: true.
     $connection.set({ connectionId: 'new-gw', mode: 'remote', profile: 'default' } as never)
     expect(canRenameDesktopFiles()).toBe(false)
     api.mockImplementationOnce(async () => ({ fs_rename: true }))
-    await expect(ensureRemoteFsRenameSupport()).resolves.toBe(true)
-    expect(canRenameDesktopFiles()).toBe(true)
+    const stopNew = watchCurrentRemoteFsRenameSupport()
+    await vi.waitFor(() => expect(canRenameDesktopFiles()).toBe(true))
+    stopNew()
 
     // Switching to an older relayed gateway (no fs_rename key) immediately re-engages the guard.
     $connection.set({ connectionId: 'old-gw', mode: 'remote', profile: 'default' } as never)
     expect(canRenameDesktopFiles()).toBe(false)
     api.mockImplementationOnce(async () => ({ version: '0.20.0' }))
-    await expect(ensureRemoteFsRenameSupport()).resolves.toBe(false)
+    await expect(probeCurrent()).resolves.toBe(false)
     expect(canRenameDesktopFiles()).toBe(false)
 
     // Switching back to the new gateway restores cached support without re-probing.
@@ -487,23 +499,36 @@ describe('desktop filesystem facade', () => {
     expect(canRenameDesktopFiles()).toBe(false)
   })
 
-  it('retries after a transient status probe failure and refreshes stale false results after TTL', async () => {
-    const { didRemoteFsRenameProbeFail, isRemoteFsRenameProbePending, REMOTE_FS_RENAME_FALSE_TTL_MS } = await import(
-      './remote-fs-rename'
-    )
+  it('retries after a transient status probe failure, refreshes expired false on workspace ticks without restarting failed probes', async () => {
+    const {
+      didRemoteFsRenameProbeFail,
+      isRemoteFsRenameProbePending,
+      probeRemoteFsRenameSupport,
+      REMOTE_FS_RENAME_FALSE_TTL_MS
+    } = await import('./remote-fs-rename')
+    const { $workspaceChangeTick } = await import('@/store/workspace-events')
+    const probeCurrent = () => {
+      const connection = $connection.get()
+
+      return probeRemoteFsRenameSupport({
+        cacheKey: desktopFsCacheKey(connection),
+        connectionId: connection?.connectionId || undefined,
+        profile: connection?.profile || undefined
+      })
+    }
 
     $connection.set({ connectionId: 'flaky-gw', mode: 'remote', profile: 'default' } as never)
     const key = desktopFsCacheKey()
 
     // First status probe fails transiently — must mark probe failure (not permanent false) so retry succeeds.
     api.mockRejectedValueOnce(new Error('network blip'))
-    await expect(ensureRemoteFsRenameSupport()).resolves.toBe(false)
+    await expect(probeCurrent()).resolves.toBe(false)
     expect(didRemoteFsRenameProbeFail(key)).toBe(true)
     expect(canRenameDesktopFiles()).toBe(false)
 
     // Next probe succeeds -> clears failure flag and enables rename.
     api.mockImplementationOnce(async () => ({ fs_rename: true }))
-    await expect(ensureRemoteFsRenameSupport()).resolves.toBe(true)
+    await expect(probeCurrent()).resolves.toBe(true)
     expect(didRemoteFsRenameProbeFail(key)).toBe(false)
     expect(canRenameDesktopFiles()).toBe(true)
 
@@ -512,36 +537,67 @@ describe('desktop filesystem facade', () => {
     $connection.set({ connectionId: 'ssh-warming-gw', mode: 'remote', profile: 'default' } as never)
     const sshKey = desktopFsCacheKey()
     api.mockImplementationOnce(async () => ({ fs_rename: false, fs_rename_pending: true }))
-    await expect(ensureRemoteFsRenameSupport()).resolves.toBe(false)
+    await expect(probeCurrent()).resolves.toBe(false)
     expect(isRemoteFsRenameProbePending(sshKey)).toBe(true)
     expect(didRemoteFsRenameProbeFail(sshKey)).toBe(false)
     expect(canRenameDesktopFiles()).toBe(false)
     api.mockImplementationOnce(async () => ({ fs_rename: true }))
-    await expect(ensureRemoteFsRenameSupport()).resolves.toBe(true)
+    await expect(probeCurrent()).resolves.toBe(true)
     expect(isRemoteFsRenameProbePending(sshKey)).toBe(false)
     expect(didRemoteFsRenameProbeFail(sshKey)).toBe(false)
     expect(canRenameDesktopFiles()).toBe(true)
 
-    // Confirmed false result refreshes after REMOTE_FS_RENAME_FALSE_TTL_MS (e.g. after gateway upgrade).
-    $connection.set({ connectionId: 'upgrading-gw', mode: 'remote', profile: 'default' } as never)
-    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
+    // Workspace ticks recheck expired confirmed-false entries without restarting failed/pending watchers.
+    const originalApiImpl = api.getMockImplementation()
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000_000)
     try {
-      api.mockImplementationOnce(async () => ({ fs_rename: false }))
-      await expect(ensureRemoteFsRenameSupport()).resolves.toBe(false)
+      // Failing watcher stays bounded to 1 + 3 retries even across rapid workspace ticks.
+      let failCalls = 0
+      api.mockImplementation(async () => {
+        failCalls += 1
+        throw new Error('offline')
+      })
+      $connection.set({ connectionId: 'failing-tick-gw', mode: 'remote', profile: 'default' } as never)
+      const stopFailing = watchCurrentRemoteFsRenameSupport()
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(failCalls).toBe(4)
+      $workspaceChangeTick.set($workspaceChangeTick.get() + 1)
+      $workspaceChangeTick.set($workspaceChangeTick.get() + 1)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(failCalls).toBe(4)
+      stopFailing()
+
+      // Confirmed-false watcher stays quiet within TTL, then refreshes on workspace tick once TTL expires.
+      let upgradeCalls = 0
+      api.mockImplementation(async () => {
+        upgradeCalls += 1
+
+        return upgradeCalls === 1 ? { fs_rename: false } : { fs_rename: true }
+      })
+      $connection.set({ connectionId: 'upgrading-gw', mode: 'remote', profile: 'default' } as never)
+      const stopUpgrading = watchCurrentRemoteFsRenameSupport()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(upgradeCalls).toBe(1)
       expect(canRenameDesktopFiles()).toBe(false)
 
-      // Within TTL: cached false without calling /api/status again.
-      const callsBefore = api.mock.calls.length
-      await expect(ensureRemoteFsRenameSupport()).resolves.toBe(false)
-      expect(api.mock.calls.length).toBe(callsBefore)
+      // Within TTL: workspace tick does not re-probe.
+      $workspaceChangeTick.set($workspaceChangeTick.get() + 1)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(upgradeCalls).toBe(1)
 
-      // Past TTL: re-probes /api/status and picks up fs_rename: true.
-      nowSpy.mockReturnValue(1_000_000 + REMOTE_FS_RENAME_FALSE_TTL_MS + 1)
-      api.mockImplementationOnce(async () => ({ fs_rename: true }))
-      await expect(ensureRemoteFsRenameSupport()).resolves.toBe(true)
+      // Past TTL: workspace tick re-probes and picks up fs_rename: true.
+      await vi.advanceTimersByTimeAsync(REMOTE_FS_RENAME_FALSE_TTL_MS + 1)
+      $workspaceChangeTick.set($workspaceChangeTick.get() + 1)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(upgradeCalls).toBe(2)
       expect(canRenameDesktopFiles()).toBe(true)
+      stopUpgrading()
     } finally {
-      nowSpy.mockRestore()
+      vi.useRealTimers()
+      if (originalApiImpl) {
+        api.mockImplementation(originalApiImpl)
+      }
     }
   })
 })

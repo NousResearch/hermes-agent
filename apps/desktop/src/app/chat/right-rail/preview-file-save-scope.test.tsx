@@ -258,9 +258,15 @@ it('preserves an unsaved draft and baseline across an in-place rename and saves 
     const editor = EditorView.findFromDOM(rendered.container.querySelector('.cm-content')!)!
     act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: 'unsaved draft before rename' } }))
 
+    // Trigger an external disk modification while editing so conflict banner appears,
+    // then rename in place and verify the conflict Overwrite/Reload prompt survives (A2).
+    files.set('/workspace/note.txt', 'external agent edit')
+    rendered.rerender(<LocalFilePreview autoReloadKey={1} reloadKey={0} target={initialTab.target} />)
+    await screen.findByRole('button', { name: 'Overwrite' })
+
     // Simulate backend rename + store retarget while the user is still editing.
     files.delete('/workspace/note.txt')
-    files.set('/workspace/renamed-note.txt', 'initial baseline')
+    files.set('/workspace/renamed-note.txt', 'external agent edit')
     act(() => {
       retargetPreviewTabsForRename('/workspace/note.txt', '/workspace/renamed-note.txt', {
         connectionId: 'gateway-a',
@@ -268,13 +274,14 @@ it('preserves an unsaved draft and baseline across an in-place rename and saves 
       })
     })
     const renamedTab = $previewTabs.get()[0]!
-    rendered.rerender(<LocalFilePreview reloadKey={0} target={renamedTab.target} />)
+    rendered.rerender(<LocalFilePreview autoReloadKey={1} reloadKey={0} target={renamedTab.target} />)
 
-    // Editor must stay mounted with the unsaved draft intact.
+    // Editor must stay mounted with both the unsaved draft and the disk-conflict choice intact.
     expect(editor.dom.isConnected).toBe(true)
     expect(editor.state.doc.toString()).toBe('unsaved draft before rename')
+    expect(screen.getByRole('button', { name: 'Overwrite' })).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: /Save/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Overwrite' }))
     await screen.findByRole('button', { name: 'Edit' })
 
     expect(writes).toEqual([{ content: 'unsaved draft before rename', path: '/workspace/renamed-note.txt' }])

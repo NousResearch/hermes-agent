@@ -66,3 +66,43 @@ def test_min_switch_reset_seconds_keeps_primary_when_reset_is_imminent(threshold
     assert activated is switched
     assert (agent.model == "gpt-5.5") is switched
     assert (getattr(agent, "_rate_limited_until", None) is not None) is switched
+
+
+@pytest.mark.parametrize("reset_at", [None, 1_700_003_600])
+def test_kanban_worker_backs_off_instead_of_falling_back_on_rate_limit(monkeypatch, reset_at):
+    """Contention fix (t_d198fcea): a Kanban worker (HERMES_KANBAN_TASK set) never switches onto
+    fallback_providers on a primary rate limit -- not even with min_switch_reset_seconds at its
+    off default (0) and regardless of whether the provider gave a reset_at. It stays on the
+    primary so the turn's own retry/backoff -- and, on exhaustion, the dispatcher's
+    KANBAN_RATE_LIMIT_EXIT_CODE cooldown -- rides out the limit instead of occupying a shared
+    fallback slot (e.g. the single-parallel-slot local rig interactive chat also depends on)."""
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_d198fcea")
+    agent = _agent_with_one_fallback()
+    with (
+        patch("agent.auxiliary_client.resolve_provider_client", return_value=(_fallback_client(), "gpt-5.5")),
+        patch("hermes_cli.config.load_config", return_value={"fallback": {"min_switch_reset_seconds": 0}}),
+        patch("agent.fallback_cooldown.time.time", return_value=1_700_000_000),
+    ):
+        activated = agent._try_activate_fallback(reason=FailoverReason.rate_limit, reset_at=reset_at)
+
+    assert activated is False
+    assert agent.model == "primary/model"
+    assert getattr(agent, "_rate_limited_until", None) is None
+
+
+def test_attended_session_without_kanban_task_still_falls_back_eagerly(monkeypatch):
+    """Guard rail: the kanban-worker deferral must not leak into attended surfaces. With no
+    HERMES_KANBAN_TASK and the opt-in threshold at its off default, a rate limit still switches
+    onto fallback_providers immediately -- a human waiting on the reply should not inherit a
+    worker's patience."""
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+    agent = _agent_with_one_fallback()
+    with (
+        patch("agent.auxiliary_client.resolve_provider_client", return_value=(_fallback_client(), "gpt-5.5")),
+        patch("hermes_cli.config.load_config", return_value={"fallback": {"min_switch_reset_seconds": 0}}),
+        patch("agent.fallback_cooldown.time.time", return_value=1_700_000_000),
+    ):
+        activated = agent._try_activate_fallback(reason=FailoverReason.rate_limit, reset_at=None)
+
+    assert activated is True
+    assert agent.model == "gpt-5.5"

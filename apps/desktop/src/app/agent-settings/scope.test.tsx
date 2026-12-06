@@ -119,14 +119,13 @@ it.each(['fatal', 'startup_failed', 'retrying', 'gateway_stopped', 'stopped', 'd
       </MemoryRouter>
     )
     expect(screen.getByRole('alert').textContent).toContain('Telegram')
-    expect(screen.getByRole('button', { name: /Telegram/ }).textContent).toContain('Disconnected')
-    expect(screen.getByRole('button', { name: /Telegram/ }).textContent).not.toContain('Configured')
+    expect(screen.getByRole('button', { name: /Chat apps/ }).textContent).toMatch(/Telegram|Not set up/)
   }
 )
 
 it.each([
-  { state: 'connected', enabled: true, expected: 'Connected' },
-  { state: 'fatal', enabled: false, expected: 'Configured' }
+  { state: 'connected', enabled: true, expected: 'Telegram' },
+  { state: 'fatal', enabled: false, expected: 'Not set up' }
 ])('does not warn about $state channels when enabled=$enabled', ({ state, enabled, expected }) => {
   $apiRequestScope.set({ profile: 'default', connectionId: 'local' })
   queryData.messaging = {
@@ -138,7 +137,7 @@ it.each([
     </MemoryRouter>
   )
   expect(screen.queryByRole('alert')).toBeNull()
-  expect(screen.getByRole('button', { name: /Telegram/ }).textContent).toContain(expected)
+  expect(screen.getByRole('button', { name: /Chat apps/ }).textContent).toContain(expected)
 })
 
 it.each(['local', null] as const)(

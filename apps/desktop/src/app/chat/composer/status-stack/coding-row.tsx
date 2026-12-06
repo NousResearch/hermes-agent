@@ -21,6 +21,8 @@ import { openWorktreeDialog, registerRepoStatusCwd, repoStatusForCwd, repoWorktr
 import { notifyError } from '@/store/notifications'
 import { $pullRequestsByBranch, branchPrKey, refreshPullRequests } from '@/store/pull-requests'
 
+import { SessionBranchesChip } from './session-branches'
+
 // Tiny uppercase section header, matching the composer "+" menu's labels.
 const MENU_SECTION = 'text-[0.625rem] font-semibold uppercase tracking-wider text-(--ui-text-tertiary)'
 
@@ -43,6 +45,8 @@ interface CodingStatusRowProps {
   onSwitchBranch?: (branch: string) => Promise<void>
   /** Repo root path for the worktree dialog. */
   repoPath?: null | string
+  /** The conversation whose other checkouts (its subagents' worktrees) the "N branches" chip lists. */
+  sessionId?: null | string
 }
 
 interface CodingRowIdentityProps {
@@ -106,7 +110,8 @@ export const CodingStatusRow = memo(function CodingStatusRow({
   onOpen,
   onOpenWorktree,
   onSwitchBranch,
-  repoPath
+  repoPath,
+  sessionId
 }: CodingStatusRowProps) {
   const { t } = useI18n()
   const s = t.statusStack.coding
@@ -268,6 +273,7 @@ export const CodingStatusRow = memo(function CodingStatusRow({
         >
           <div className="flex min-w-0 flex-1 items-center gap-1">
             <CodingRowIdentity branchLabel={branchLabel} onOpen={onOpen} pr={pr} repoPath={resolvedRepoPath} />
+            <SessionBranchesChip folderBranch={current} folderPath={resolvedRepoPath} sessionId={sessionId} />
 
             {/* Worktree path + copy — plain muted text, not a chip. Always in the
                 flex so hover doesn't reflow the row; opacity alone reveals the

@@ -114,7 +114,7 @@ _END_REASON = re.compile(r'[a-z][a-z_]{0,31}')
 # Verbs whose param sets are closed and never carried a ``profile`` key.
 _PROFILE_IMPLICIT = frozenset({'session.create', 'session.list', 'session.info', 'session.resume', 'session.detach',
                                'prompt.submit', 'prompt.receipt', 'prompt.cancel', 'prompt.resolve_unknown',
-                               'prompt.steer_queued', 'prompt.replace_queued',
+                               'prompt.steer_queued', 'prompt.replace_queued', 'prompt.resume_queue',
                                'session.interrupt', 'session.events.since', 'session.mutate', 'session.stats',
                                'session.account_usage',
                                'approval.respond', 'clarify.respond'})
@@ -326,6 +326,8 @@ class AuthorityConnection:
         handlers.update(stored_read_handlers(self))
         from gateway.session_inbox import handlers as inbox_handlers
         handlers.update(inbox_handlers(self))
+        from gateway.session_worktrees import handlers as worktree_handlers
+        handlers.update(worktree_handlers(self))
         return handlers
 
     async def dispatch(self, request):
@@ -774,6 +776,7 @@ class AuthorityConnection:
             if opening is not None:  # not fired (a refusal, a messaging lane, a history mount): nothing waits
                 opening.release()
         from gateway.session_connections import pending_connection
+        from gateway.session_queue_hold import queue_held
         from gateway.session_server_requests import open_requests
         history, display = list(snapshot.history), {}
         if params.get('display_projection'):
@@ -787,7 +790,8 @@ class AuthorityConnection:
                 'replay_epoch': snapshot.replay_epoch, 'last_sequence': snapshot.last_sequence,
                 'subscription_id': snapshot.subscription_id, 'revision': snapshot.handle.revision,
                 'execution_generation': snapshot.handle.execution_generation,
-                'pending': [asdict(r) for r in snapshot.pending],
+                'pending': (pending := [asdict(r) for r in snapshot.pending]),
+                'queue_held': queue_held(self.authority.sessions[snapshot.handle.ref.session_id], pending),
                 'prompts': list(snapshot.prompts), 'info': info,
                 'pending_connection': pending_connection(self.authority, ref.session_id),
                 # Still-waiting server→client requests: the event ring cannot say "still open".
@@ -855,9 +859,10 @@ class AuthorityConnection:
         self.authority.authorize(self.actor, ref, 'session:submit')
         from gateway.session_inbox import continue_if_inbox
         await continue_if_inbox(self, ref)  # a finished inbox run becomes this client's chat, once
-        # The interactive WS is the one surface a restart's after-turn wait admits (#139041).
-        receipt = await self.authority.submit(self.actor, submission,
-                                              queue_while_restarting=self._operator is True)
+        # The interactive WS is the one surface a restart's after-turn wait admits (#139041). The
+        # person's new input resumes the queue their Stop held (``session_queue_hold``).
+        receipt = await self.authority.submit(self.actor, submission, queue_while_restarting=self._operator is True,
+                                              resumes_hold=True)
         return asdict(receipt)
 
     def _voice_stop_key(self, ref, params):
@@ -1012,9 +1017,16 @@ class AuthorityConnection:
 
     async def interrupt(self, ref, params):
         from gateway.session_managed_worker import interrupt_managed
+        from gateway.session_queue_hold import hold
         if interrupt_managed(self.authority, self.actor, ref, params.get('execution_generation')):
-            return asdict(self.authority._handle(ref))
-        return asdict(await self.authority.interrupt(self.actor, ref, params.get('execution_generation')))
+            handle = self.authority._handle(ref)
+        else:
+            handle = await self.authority.interrupt(self.actor, ref, params.get('execution_generation'))
+        # ``hold_queue``: a person's Stop, not an interrupt that exists to reach the queue (send-now).
+        # Held in the same loop step the turn was stopped in: its drain cannot claim the next row first.
+        if params.get('hold_queue') is True:
+            hold(self.authority, ref, params.get('execution_generation'))
+        return asdict(handle)
 
     def _resolve_response(self, frame):
         from gateway.session_presence import seen

@@ -19,6 +19,7 @@ import { deModelSettings } from './de_model_settings'
 import { deNotices } from './de_notices'
 import { deNotifications } from './de_notifications'
 import { deOnboarding } from './de_onboarding'
+import { dePersonalities } from './de_personalities'
 import { dePluginPreviewAccess } from './de_plugin_preview_access'
 import { dePluginUpdate } from './de_plugin_update'
 import { dePluginUpdateAll } from './de_plugin_update_all'
@@ -380,6 +381,11 @@ export const deOverrides = {
     on: 'An',
     off: 'Aus'
   },
+  chatAgentChip: {
+    hideAgentName: 'Agentennamen ausblenden',
+    showAgentName: 'Agentennamen einblenden'
+  },
+
   fileMenu: {
     revealFinder: 'Im Finder anzeigen',
     revealExplorer: 'Im Datei-Explorer anzeigen',
@@ -702,6 +708,7 @@ export const deOverrides = {
   },
   settings: {
     memoryLayers: deMemoryLayers,
+    personalities: dePersonalities,
     subpages: {
       appearanceTheme: 'Design',
       appearanceTypography: 'Typografie',
@@ -1681,7 +1688,11 @@ export const deOverrides = {
       updateAllRunning: 'Alle Instanzen werden aktualisiert…',
       updateAllDone: 'Updates versendet',
       updateAllFailed: 'Update-Verteilung fehlgeschlagen',
+      updateAllConfirmTitle: 'Hermes überall aktualisieren?',
+      updateAllConfirmDesc:
+        'Hermes wird auf jedem dieser Systeme aktualisiert und neu gestartet. Laufende Turns stoppen, bis es wieder da ist.',
       updateSkippedCloud: 'Wird von Hermes Cloud verwaltet',
+      updateSkippedTargetChanged: 'Nicht aktualisiert: Die Verbindung zeigt jetzt auf eine andere Adresse als die bestätigte',
       kindLocal: 'Lokal',
       kindRemote: 'Remote-Gateway',
       kindCloud: 'Hermes Cloud',
@@ -3056,6 +3067,9 @@ export const deOverrides = {
     replaceValue: 'Aktuellen Wert ersetzen',
     openDocs: 'Dokumentation öffnen',
     clearField: key => `${key} löschen`,
+    clearConfirmTitle: key => `${key} löschen?`,
+    clearConfirmDesc: platform =>
+      `${platform} verliert diesen gespeicherten Wert. Füge ihn erneut ein, um ihn wiederherzustellen.`,
     addListEntry: 'Weitere hinzufügen',
     removeListEntry: 'Entfernen',
     listEntryPlaceholder: 'ID eingeben',
@@ -3111,6 +3125,9 @@ export const deOverrides = {
       linkedAccounts: 'Verknüpfte Konten',
       unlink: 'Trennen',
       unlinkFailed: 'Konto konnte nicht getrennt werden',
+      unlinkConfirmTitle: 'Dieses Konto trennen?',
+      unlinkConfirmDesc: (account, platform) =>
+        `${account} kann Hermes auf ${platform} erst wieder schreiben, nachdem es erneut verknüpft wurde.`,
       stepOpen: (platform: string) => `1. Scanne den Code mit dem Handy oder öffne den Bot in ${platform}.`,
       stepSend: '2. Sende dem Bot diese Nachricht von dem Konto, das du verknüpfen willst:',
       open: (platform: string) => `${platform} öffnen`,
@@ -4131,6 +4148,8 @@ export const deOverrides = {
     showStack: 'Statusstapel anzeigen',
     agents: 'Agents',
     background: count => `${count} Hintergrund`,
+    backgroundTask: 'Hintergrundaufgabe',
+    subagent: 'Subagent',
     goalActive: 'Ziel aktiv',
     goalBlocked: 'Ziel blockiert',
     goalDone: 'Ziel erledigt',
@@ -4280,6 +4299,9 @@ export const deOverrides = {
       switchTo: branch => `Zu ${branch} wechseln`,
       switchFailed: branch => `Zu ${branch} konnte nicht gewechselt werden`,
       branchInFolder: (branch, folder) => `${branch}, ausgecheckt in ${folder}`,
+      sessionBranches: count => (count === 1 ? '1 Branch' : `${count} Branches`),
+      sessionBranchesTitle: 'Branches, an denen dieser Chat arbeitet',
+      mainLane: 'Dieser Chat',
       worktrees: 'Worktrees'
     }
   },
@@ -5647,6 +5669,7 @@ export const deOverrides = {
     setProfileFailed: 'Profil konnte nicht gesetzt werden',
     sttDisabled: 'Sprach-zu-Text ist in den Einstellungen deaktiviert.',
     stopFailed: 'Stopp fehlgeschlagen',
+    stopRetry: 'Erneut versuchen',
     regenerateFailed: 'Regenerieren fehlgeschlagen',
     editFailed: 'Bearbeiten fehlgeschlagen',
     editTurnUnavailable: 'Dieser Turn ist nicht mehr in der Server-Historie (er wurde möglicherweise komprimiert).',

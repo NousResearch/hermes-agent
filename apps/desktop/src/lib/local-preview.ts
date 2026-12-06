@@ -1,4 +1,4 @@
-import { fileUrlToNativePath } from '@hermes/shared'
+import { fileUrlToNativePath, pathToFileUrl } from '@hermes/shared'
 import DOMPurify from 'dompurify'
 
 import {
@@ -8,10 +8,10 @@ import {
   readDesktopFileText
 } from '@/lib/desktop-fs'
 import { isWindowsAbsolutePath } from '@/lib/path-compare'
-import { classifyLocalPreviewFile, fileBasename, pathToFileUrl } from '@/lib/preview-file-target'
+import { classifyLocalPreviewFile, fileBasename } from '@/lib/preview-file-target'
 import type { PreviewTarget } from '@/store/preview'
 
-export { pathToFileUrl } from '@/lib/preview-file-target'
+export { pathToFileUrl }
 
 // Mirrors `_FS_DATA_URL_MAX_BYTES` in the backend filesystem endpoint.
 const REMOTE_HTML_PREVIEW_MAX_BYTES = 16 * 1024 * 1024

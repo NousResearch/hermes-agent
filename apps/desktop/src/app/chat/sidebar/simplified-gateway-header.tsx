@@ -7,13 +7,14 @@ import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/compon
 import { RowButton } from '@/components/ui/row-button'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { ChevronDown, ChevronUp, MoreHorizontal, Plus } from '@/lib/icons'
+import { ChevronDown, MoreHorizontal, Plus } from '@/lib/icons'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 
 import { ActiveMachineStatusPanel, MachineStatusPanel } from '../../redesign/portal-gateway-menu-panel'
 
 import { type MachineState, type NewAgentOffer, useMachineStatusText } from './portal/new-agent-offers'
+import { useCaretFlip, useCountFade } from './portal/portal-sidebar-motion'
 
 /** Figma's three machine tones: green online, orange in transition, grey offline. */
 const TONE: Record<MachineState, 'online' | 'pending' | 'offline'> = {
@@ -68,6 +69,8 @@ export function SimplifiedGatewayHeader({
   const [menuOpen, setMenuOpen] = useState(false)
   const [menuSide, setMenuSide] = useState<'right' | 'top'>('right')
   const rowRef = useRef<HTMLDivElement>(null)
+  const count = useCountFade(open, agentCount > 0)
+  const caretRef = useCaretFlip(open)
 
   const address =
     registered?.url && URL.canParse(registered.url)
@@ -93,6 +96,8 @@ export function SimplifiedGatewayHeader({
     }
   }
 
+  const showingCount = agentCount > 0 && count.mounted
+
   return (
     <Popover modal={false} onOpenChange={handleOpenChange} open={menuOpen}>
       {/* The whole row is the anchor: the panel opens 12px to its right, top-aligned, not 12px from
@@ -101,7 +106,9 @@ export function SimplifiedGatewayHeader({
         <div
           aria-current={selected ? 'true' : undefined}
           aria-label={label}
-          data-collapsed={!open ? 'true' : undefined}
+          // Keep the status slot narrow until the folded agent count finishes fading out and unmounts,
+          // so expanding never reserves both the 88px status slot and the count width on the same frame.
+          data-collapsed={!open || showingCount ? 'true' : undefined}
           data-menu-open={menuOpen ? 'true' : undefined}
           data-slot="gateway-heading"
           data-tone={TONE[state]}
@@ -126,8 +133,10 @@ export function SimplifiedGatewayHeader({
           >
             <span className="portal-machine-name">{label}</span>
             {registered?.org && <span className="portal-machine-tag">{registered.org}</span>}
-            {!open && agentCount > 0 && (
-              <span className="portal-machine-count">{t.agents.agentsCount(agentCount)}</span>
+            {showingCount && (
+              <span aria-hidden="true" className="portal-machine-count" ref={count.ref}>
+                {t.agents.agentsCount(agentCount)}
+              </span>
             )}
           </RowButton>
           <PopoverTrigger asChild>
@@ -168,7 +177,9 @@ export function SimplifiedGatewayHeader({
             onClick={onToggle}
             type="button"
           >
-            {open ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}
+            <span className="portal-caret-flip" ref={caretRef}>
+              <ChevronDown aria-hidden />
+            </span>
           </button>
         </div>
       </PopoverAnchor>

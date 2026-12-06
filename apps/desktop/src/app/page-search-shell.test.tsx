@@ -47,7 +47,7 @@ it('keeps search and tab selection when switching between V2 and classic headers
   fireEvent.click(screen.getByRole('tab', { name: 'Plugins' }))
   expect(screen.getByRole('status').textContent).toBe('plugins: calendar')
 
-  act(() => $shellChoice.set(false))
+  void act(() => $shellChoice.set(false))
   expect(screen.queryByRole('heading')).toBeNull()
   expect(screen.getByRole('status').textContent).toBe('plugins: calendar')
   expect(screen.getByPlaceholderText<HTMLInputElement>('Search capabilities').value).toBe('calendar')
@@ -145,7 +145,7 @@ it('pins the tab bar fill once the sentinel leaves the scroller top without repe
   vi.stubGlobal('IntersectionObserver', Observer)
   $shellChoice.set(true)
   render(<Page />)
-  const bar = () => document.querySelector<HTMLElement>('[data-slot="page-sticky-bar"]')!
+  const bar = () => window.document.querySelector<HTMLElement>('[data-slot="page-sticky-bar"]')!
 
   expect(bar().getAttribute('data-pinned')).toBeNull()
   act(() => observer!.emit(false))
@@ -183,7 +183,7 @@ it('moves a page’s own search and filters into the slim bar, and leaves them i
   expect(container.querySelector('[data-slot="page-sticky-bar"] [data-testid="toolbar"]')).toBeTruthy()
   expect(container.querySelector('.page-search-body [data-testid="toolbar"]')).toBeNull()
 
-  act(() => $shellChoice.set(false))
+  void act(() => $shellChoice.set(false))
   rerender(<Directory />)
   expect(container.querySelector('[data-slot="page-sticky-bar"]')).toBeNull()
   expect(container.querySelector('.page-search-body [data-testid="toolbar"]')).toBeTruthy()

@@ -166,8 +166,9 @@ export function getHermesConfigRecord(
   })
 }
 
-export function getHermesConfigDefaults(): Promise<HermesConfigRecord> {
-  return fetchBoundConfigRecord(undefined, {
+/** `profile` binds the read to the backend a following saveHermesConfig (reset) writes to. */
+export function getHermesConfigDefaults(profile?: ProfileScope): Promise<HermesConfigRecord> {
+  return fetchBoundConfigRecord(profile, {
     path: '/api/config/defaults',
     timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
   })
@@ -183,13 +184,14 @@ export function getHermesConfigSchema(profile?: ProfileScope): Promise<ConfigSch
 export function saveHermesConfig(
   config: HermesConfigRecord,
   profile?: ProfileScope,
-  { preserveLanguage = false }: { preserveLanguage?: boolean } = {}
+  { preserveLanguage = false, unset = [] }: { preserveLanguage?: boolean; unset?: readonly string[][] } = {}
 ): Promise<{ ok: boolean }> {
   return window.hermesDesktop.api<{ ok: boolean }>({
     ...resolveConfigWriteScope(config, profile),
     path: preserveLanguage ? '/api/config?preserve_language=true' : '/api/config',
     method: 'PUT',
-    body: { config }
+    // `unset` names keys to remove: the backend deep-merges `config`, which never drops one.
+    body: unset.length > 0 ? { config, unset } : { config }
   })
 }
 

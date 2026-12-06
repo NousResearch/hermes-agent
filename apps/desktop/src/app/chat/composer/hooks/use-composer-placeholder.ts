@@ -1,9 +1,10 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { useFirstTimeCopy } from '@/app/discovery/first-time-copy'
 import { useI18n } from '@/i18n'
 import { $backendTransitions, backendTransitionLabel, transitionProfileKey } from '@/store/backend-transition'
+import { sessionClarifyOther } from '@/store/clarify'
 import { isFreshDraftScope } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -64,7 +65,8 @@ function movedConversation(prev: Identity, next: Identity, created: null | strin
  * only the send's create handoff, reporting the scope it created through
  * `sessionCreated`, tells them apart. While the transport is down, it swaps to a reconnecting / starting
  * message instead. A newcomer's new chat in the redesign says one fixed thing instead of rotating: to
- * give Hermes a task before their first finished one, else to give the agent a task.
+ * give Hermes a task before their first finished one, else to give the agent a task. While the composer
+ * types a waiting question's "Other" answer, it asks for that answer.
  */
 export function useComposerPlaceholder({
   disabled,
@@ -86,6 +88,9 @@ export function useComposerPlaceholder({
   const ideas = useStore($starterIdeas)
   const moment = useStore($landingMoment)
   const newcomerCopy = useFirstTimeCopy().landing
+  const $clarifyOther = useMemo(() => sessionClarifyOther(sessionId), [sessionId])
+  // Picking "Other" on a waiting question hands the typing here: say it takes the answer.
+  const typingClarifyOther = Boolean(useStore($clarifyOther))
 
   const newcomerPlaceholder =
     redesign && ideas !== 'none' && !inConversation(identity, redesign)
@@ -141,7 +146,9 @@ export function useComposerPlaceholder({
       ? reconnecting
         ? t.composer.placeholderReconnecting
         : t.composer.placeholderStarting
-      : (newcomerPlaceholder ?? restingPlaceholder)
+      : typingClarifyOther
+        ? t.assistant.clarify.placeholder
+        : (newcomerPlaceholder ?? restingPlaceholder)
 
   return { placeholder, sessionCreated: created => (createdScopeRef.current = created) }
 }

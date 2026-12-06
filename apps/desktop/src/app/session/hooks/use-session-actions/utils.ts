@@ -16,7 +16,7 @@ import { parseErrorSurface } from '@/lib/error-surface'
 import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
 import { requestDesktopOnboardingForCredentialWarning } from '@/store/onboarding'
-import { pendingSnapshotFence, reconcilePendingSubmissions } from '@/store/pending-submissions'
+import { reconcileRuntimeInfoPending } from '@/store/pending-submissions'
 import { $activeGatewayProfile, $profiles, normalizeProfileKey } from '@/store/profile'
 import { allProjectTreeSessions } from '@/store/project-tree'
 import {
@@ -2190,11 +2190,7 @@ function publishRuntimeToComposer(state: SessionRuntimeStatePatch): void {
 /** Session-independent side effects of one runtime info snapshot. */
 function reportRuntimeInfoAppState(info: SessionRuntimeInfo, owner: SessionOwnerScope): void {
   if (info.stored_session_id) {
-    reconcilePendingSubmissions(
-      info.stored_session_id,
-      info.pending_submissions,
-      pendingSnapshotFence(info.replay_epoch, info.last_sequence)
-    )
+    reconcileRuntimeInfoPending(info.stored_session_id, info)
   }
 
   // App/profile-level reporting is session-independent — a tile's runtime

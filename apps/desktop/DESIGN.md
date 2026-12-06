@@ -375,9 +375,10 @@ no fold width, so its sash never folds.
 Below New chat the sidebar follows the same panel (Centre 16292:15509): sections under sentence-case
 mono captions with the disclosure chevron right after the label (Agents keeps its brand count badge at
 the end), separated by whitespace only, on a 32px text inset with row fills bleeding 12px past it.
-Pinned and group-chat rows are 20px of SemiBold title on a 36px pitch after a 5px leading dot (row ink
-at rest, full ink for the open chat, brand for unread news, the status tones while a turn runs or
-waits), their tags, ages and statuses in the mono font, 10px uppercase. A machine is one radius-12
+Pinned and group-chat rows are 20px of SemiBold title on a 36px pitch after a 5px leading dot slot
+(empty for a read chat, open or not, unless the user picked a session color; brand for unread news;
+the status tones while a turn runs or waits), their tags, ages and statuses in the mono font, 10px
+uppercase. A machine is one radius-12
 card at 2% ink (set 16292:15581) under a 52px header, its dot in the machine's status tone and the status
 label at the end. Closing it folds the card down to that header at the same width and height; open, the
 header sticks to the top of the list while its agents scroll under it. Agents are cards inside it (16292:15592): radius 9, the agent's 32px colour tile (in its
@@ -385,8 +386,8 @@ snapped Figma primary, `lib/portal-profile-color.ts`; Figma's character avatars 
 the name and a mono second line (roster description, else the chat count), the caret at the end and the
 CRT texture dodged into the fill. The open agent is the brand slab (white .10 / black .40 / blue), the
 others a navy card; light draws both as a pale brand card under a 1px brand rule, solid for the open
-one. An agent's chats are 40px rows across the machine card with the dot 30px in; no fill marks the
-open chat, its title and dot take full ink while the agent's other chats sit at the ladder's floor.
+one. An agent's chats are 40px rows across the machine card with the dot slot 30px in; no fill marks the
+open chat, its title takes full ink (no dot when settled) while the agent's other chats sit at the ladder's floor.
 An agent's card lists its three most recent chats (plus the open one and any running or unread)
 over a "Show all (N)" / "Show less" row remembered per agent; search lists every match. A row under
 the pointer or keyboard focus takes a 4% fill. Figma's "Recent" list is not built: it would repeat the
@@ -1205,18 +1206,18 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--sessions-pane-min-width` | `17.5rem` | ″ | Below this the New-chat split and the agent cards start to truncate (sash drags); the sash reaches 40px past the default. |
 | `--sessions-pane-max-width` | `23.75rem` | ″ |  |
 | `--sessions-pane-collapse-width` | `calc(var(--sessions-pane-min-width) - 4.5rem)` | ″ | Dragging the sash this far under the minimum folds the sidebar away (1054:22350), as ⌘B does; a drag that stops short of it rests at the minimum. Classic has no such width, so it never folds. |
-| `--portal-sidebar-head-top` | `1.875rem` | ″ | The header (Top 16292:15498): the wordmark and its caption on a 30px inset, 30px under the panel's top edge, the search button 28px from its end edge; 30px over New chat (its own 20 plus the list's 10px top pad). |
-| `--portal-sidebar-head-bottom` | `1.875rem` | ″ |  |
+| `--portal-sidebar-head-top` | `1.875rem` | ″ | The header (Top 16292:15498): the wordmark and its caption on a 30px inset, 30px under the panel's top edge, the search button 28px from its end edge; 24px over New chat (its own 12 plus the list's 12px top pad). |
+| `--portal-sidebar-head-bottom` | `1.5rem` | ″ |  |
 | `--portal-sidebar-head-start` | `1.875rem` | ″ |  |
 | `--portal-sidebar-head-end` | `1.75rem` | ″ |  |
 | `--portal-sidebar-wordmark-size` | `2rem` | ″ | Chats column title (Figma 2659:20401: Oswald Light 32/36, -1px). |
 | `--portal-sidebar-wordmark-line` | `2.25rem` | ″ |  |
 | `--portal-sidebar-wordmark-tracking` | `-1px` | ″ |  |
 | `--portal-sidebar-wordmark-gap` | `0.625rem` | ″ |  |
-| `--portal-sidebar-inset` | `2rem` | ″ | The list (Centre 16292:15509): section captions and row text on a 32px inset; New chat and row fills bleed 12px past it (the 300px New chat in a 340px panel); 16px between the actions and the first section. |
+| `--portal-sidebar-inset` | `2rem` | ″ | The list (Centre 16292:15509): section captions and row text on a 32px inset; New chat and row fills bleed 12px past it (the 300px New chat in a 340px panel); 12px between the actions and the first section. |
 | `--portal-sidebar-bleed` | `0.75rem` | ″ |  |
 | `--portal-sidebar-gutter` | `calc(var(--portal-sidebar-inset) - var(--portal-sidebar-bleed))` | ″ |  |
-| `--portal-sidebar-actions-gap` | `1rem` | ″ |  |
+| `--portal-sidebar-actions-gap` | `0.75rem` | ″ |  |
 | `--portal-sidebar-row` | `2rem` | ″ | A caption sits 10px under what precedes it and 16px over its first row's text; rows are 20px of text 16px apart (36 pitch, 04 · Workspace/Agent); an agent's chats are 40px (16292:15602). |
 | `--portal-sidebar-pin-row` | `2.25rem` | ″ |  |
 | `--portal-sidebar-chat-row` | `2.5rem` | ″ |  |
@@ -1282,7 +1283,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-chat-end` | `0.625rem` | ″ |  |
 | `--portal-sidebar-chat-dot-gap` | `0.625rem` | ″ |  |
 | `--portal-sidebar-chat-title` | `calc( var(--portal-sidebar-chat-start) + var(--portal-sidebar-dot) + var(--portal-sidebar-chat-dot-gap) )` | ″ |  |
-| `--portal-sidebar-dot-ink` | `var(--ui-text-quaternary)` | ″ | A settled row's dot: the row's ink, quieter than its title; the open chat's in full ink. |
+| `--portal-sidebar-dot-ink` | `var(--ui-text-quaternary)` | ″ | A draft row's ring and the project draft chat's dot; a read session row draws no dot. |
 | `--portal-sidebar-label` | `var(--ui-text-quaternary)` | ″ | Captions, tags, subtitles and ages take the ladder's floor where Figma's .3-.4 fail AA. |
 | `--portal-sidebar-meta` | `var(--ui-text-quaternary)` | ″ |  |
 | `--portal-sidebar-green` | `var(--portal-status-online)` | ″ |  |

@@ -134,7 +134,7 @@ def _is_sensitive_filename(name: str) -> bool:
     return lowered in _SENSITIVE_MANAGED_FILE_BASENAMES
 
 
-def _is_sensitive_path(path: Path) -> bool:
+def _is_sensitive_path(path: PurePath) -> bool:
     """True when the basename is sensitive OR any path component (case-
     insensitive) is a credential directory. Guards reads (list/read/download,
     #57505) and, via :func:`_refuse_sensitive_write`, writes (#85387).
@@ -1492,13 +1492,13 @@ async def fs_read_data_url(
     # wrote it into the profile's own image cache or staged uploads, outside the managed tree.
     if not await asyncio.to_thread(_is_host_file, str(target), profile):
         await asyncio.to_thread(_hosted_fs_read_guard, target, request)
-    target, st = await asyncio.to_thread(_fs_regular_file, target, _fs_profile_home(profile))
+    target, st, stamp = await asyncio.to_thread(_fs_regular_file_with_stamp, target, _fs_profile_home(profile))
     if st.st_size > _FS_DATA_URL_MAX_BYTES:
         raise HTTPException(status_code=413, detail="File too large")
     # A transcript image is read again on every remount. The browser keeps the body in its own
     # HTTP cache and revalidates each time, so an unchanged file costs a 304 instead of its bytes
     # over a slow link, and a rewritten one is fetched fresh.
-    validators = {"Cache-Control": "private, no-cache", "ETag": _fs_etag(target, st)}
+    validators = {"Cache-Control": "private, no-cache", "ETag": f'"{stamp}"'}
     if {validators["ETag"], "*"} & _if_none_match(request):
         return Response(status_code=304, headers=validators)
 
@@ -1511,10 +1511,122 @@ async def fs_read_data_url(
     return await asyncio.to_thread(_render)
 
 
-def _fs_etag(target: Path, st: os.stat_result) -> str:
-    """A validator that changes whenever the file at *target* does."""
-    identity = f"{target}\0{st.st_dev}\0{st.st_ino}\0{st.st_size}\0{st.st_mtime_ns}"
-    return '"' + hashlib.sha256(identity.encode("utf-8", "surrogateescape")).hexdigest()[:32] + '"'
+def _fs_change_time_ns(target: Path, st: os.stat_result) -> int:
+    """Metadata change timestamp for *target* (POSIX ``st_ctime_ns``; on Windows,
+    NTFS ``FILE_BASIC_INFO.ChangeTime`` because ``st_ctime_ns`` is creation time)."""
+    if sys.platform != "win32":
+        return st.st_ctime_ns
+    import ctypes
+    from ctypes import wintypes
+
+    class _FileBasicInfo(ctypes.Structure):
+        _fields_ = [
+            ("CreationTime", ctypes.c_longlong),
+            ("LastAccessTime", ctypes.c_longlong),
+            ("LastWriteTime", ctypes.c_longlong),
+            ("ChangeTime", ctypes.c_longlong),
+            ("FileAttributes", wintypes.DWORD),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.GetFileInformationByHandleEx.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+    ]
+    kernel32.GetFileInformationByHandleEx.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    handle = kernel32.CreateFileW(
+        str(target),
+        0x0080,  # FILE_READ_ATTRIBUTES
+        0x00000007,  # FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+        None,
+        3,  # OPEN_EXISTING
+        0x02000000,  # FILE_FLAG_BACKUP_SEMANTICS
+        None,
+    )
+    invalid_handle = ctypes.c_void_p(-1).value
+    if handle in (None, 0, invalid_handle):
+        return st.st_ctime_ns
+    try:
+        info = _FileBasicInfo()
+        if kernel32.GetFileInformationByHandleEx(handle, 0, ctypes.byref(info), ctypes.sizeof(info)):
+            return int(info.ChangeTime)
+        return st.st_ctime_ns
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _fs_stat_stamp(target: Path, st: os.stat_result) -> str:
+    """Opaque change validator shared by ``/api/fs/stat`` and ``/api/fs/read-data-url`` ETag
+    (catches edits, resizes, same-size/same-mtime in-place rewrites via change time, and atomic swaps)."""
+    change_time = _fs_change_time_ns(target, st)
+    identity = f"{target}\0{st.st_dev}\0{st.st_ino}\0{st.st_size}\0{st.st_mtime_ns}\0{change_time}"
+    return hashlib.sha256(identity.encode("utf-8", "surrogateescape")).hexdigest()[:32]
+
+
+def _fs_regular_file_with_stamp(
+    target: Path, profile_home: Optional[Path] = None,
+) -> tuple[Path, os.stat_result, str]:
+    """Resolve and validate *target* alongside its shared change validator off the event loop."""
+    resolved, st = _fs_regular_file(target, profile_home)
+    return resolved, st, _fs_stat_stamp(resolved, st)
+
+
+def _guard_remote_target_path(backend, path: str, target: str) -> None:
+    """Enforce sensitive-path checks across requested, normalized, and realpath-resolved SSH targets."""
+    # SSH probe realpaths symlinks; guard the requested name too, so ~/.ssh -> ~/keys
+    # cannot make a requested ~/.ssh/id_ed25519 readable, and judge normalize's spelling too.
+    requested = (PurePosixPath(path), PurePosixPath(backend.normalize(path)))
+    if any(_is_sensitive_path(p) for p in (*requested, PurePosixPath(target))):
+        raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
+
+
+def _remote_stat_target(backend, path: str) -> tuple[str, int, str]:
+    """*path* resolved on the SSH workspace to a regular file with its size and change stamp."""
+    from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError
+
+    try:
+        target, size, raw_meta = backend.stat_file(path)
+    except SshWorkspaceFsError as exc:
+        _raise_fs_backend_error(exc)
+    _guard_remote_target_path(backend, path, target)
+    stamp = hashlib.sha256(f"{target}\0{size}\0{raw_meta}".encode("utf-8", "surrogateescape")).hexdigest()[:32]
+    return target, size, stamp
+
+
+@router.get("/api/fs/stat")
+async def fs_stat(
+    path: str, request: Request, profile: Optional[str] = None, session_id: Optional[str] = None,
+):
+    """Return lightweight change metadata for a readable file without reading its bytes."""
+    session = await _fs_owned_session(session_id, profile)
+    backend = await asyncio.to_thread(_remote_fs_backend, path, profile)
+    if backend is not None:
+        target, size, stamp = await asyncio.to_thread(_remote_stat_target, backend, path)
+        return JSONResponse(
+            {"path": target, "size": size, "stamp": stamp},
+            headers={"Cache-Control": "no-store"},
+        )
+    profile_home = _fs_profile_home(profile)
+    target = await _fs_download_path(path, profile, session_id, session=session)
+    if not await asyncio.to_thread(_is_host_file, str(target), profile):
+        await asyncio.to_thread(_hosted_fs_read_guard, target, request)
+    target, st, stamp = await asyncio.to_thread(_fs_regular_file_with_stamp, target, profile_home)
+    return JSONResponse(
+        {
+            "mtimeMs": st.st_mtime_ns / 1_000_000,
+            "path": str(target),
+            "size": st.st_size,
+            "stamp": stamp,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 def _if_none_match(request: Request) -> set[str]:
@@ -1529,12 +1641,7 @@ def _remote_download_target(backend, path: str) -> tuple[str, int]:
         target, size = backend.inspect_file(path)
     except SshWorkspaceFsError as exc:
         _raise_fs_backend_error(exc)
-    # SSH inspect_file realpaths symlinks; guard the requested name too, so
-    # ~/.ssh -> ~/keys cannot make a requested ~/.ssh/id_ed25519 readable.
-    # Judge the spelling inspect_file resolved too: normalize strips whitespace and joins a relative path to the cwd.
-    requested = (PurePosixPath(path), PurePosixPath(backend.normalize(path)))
-    if any(_is_sensitive_path(p) for p in (*requested, PurePosixPath(target))):
-        raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
+    _guard_remote_target_path(backend, path, target)
     return target, size
 
 

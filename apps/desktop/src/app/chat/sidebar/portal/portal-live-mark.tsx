@@ -154,12 +154,16 @@ interface PortalRowMarkProps {
 export function PortalRowMark({ state, slot, color, className }: PortalRowMarkProps) {
   const markClassName = cn('portal-row-mark', className)
 
+  // A settled row draws no dot unless the user picked a session color; the empty mark keeps
+  // the title inset (HADESK-443).
   if (state === 'idle') {
     return (
       <span aria-hidden="true" className={markClassName} data-slot={slot} data-state="idle">
-        <span>
-          <span style={color ? { backgroundColor: color } : undefined} />
-        </span>
+        {color ? (
+          <span>
+            <span style={{ backgroundColor: color }} />
+          </span>
+        ) : null}
       </span>
     )
   }

@@ -64,3 +64,39 @@ def test_cross_file_teardown_resets_leaked_singletons_and_contextvars(tmp_path, 
     assert config_backend._BOOTSTRAPPED is False
     assert "leaked-id" not in update_receipt._FINALIZED
     assert backend_retirement.retirement._committed is False
+
+
+def test_teardown_ends_an_update_attempt_left_past_its_commit_point():
+    """An in-process ``cmd_update`` that armed its commit point must not make the next test's
+    fleet restart read as past it (the stale system-unit check is skipped there)."""
+    from hermes_cli import update_cmd_commit
+
+    this_test = types.SimpleNamespace(path=Path("tests/hermes_cli/test_a.py"))
+    update_cmd_commit._armed_snapshot = {}  # what arm_commit_obligations leaves behind
+    assert update_cmd_commit.past_commit_point()
+
+    reset_test_state_after_teardown(this_test, this_test)
+    assert not update_cmd_commit.past_commit_point()
+
+
+def test_cross_file_teardown_undoes_a_mid_run_truststore_injection(monkeypatch):
+    """A file that injects truststore must not leave botocore's import-bound stdlib
+    ``SSLContext`` recursing for the next file (every boto3 client: RecursionError)."""
+    import ssl
+
+    httpsession = pytest.importorskip("botocore.httpsession")  # binds the stdlib class now
+    pytest.importorskip("truststore")
+    from agent import ssl_verify
+
+    if ssl.SSLContext.__module__ != "ssl":
+        pytest.skip("session started injected: nothing to undo")
+    monkeypatch.setattr(ssl_verify, "_installed", None)
+    assert ssl_verify.install_truststore() is True  # what any provider-client test reaches
+
+    item = types.SimpleNamespace(path=Path("tests/agent/test_a.py"))
+    reset_test_state_after_teardown(item, types.SimpleNamespace(path=Path("tests/agent/test_b.py")))
+
+    assert ssl.SSLContext.__module__ == "ssl"
+    assert httpsession.create_urllib3_context() is not None
+    assert ssl_verify._installed is None  # the next file's first client injects afresh
+    assert ssl_verify._CA_CONTEXTS == {}  # no truststore-backed context survives either

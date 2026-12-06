@@ -27,7 +27,16 @@ _EMAIL_ADDRESS_RE = re.compile(
 # kebab-case and camelCase match without widening ordinary tool-output redaction.
 _SENSITIVE_URL_PARAM_NAMES = frozenset(
     "".join(ch for ch in name if ch.isalnum()) for name in _SENSITIVE_QUERY_PARAMS
-) | {"authtoken", "privatekey", "secretkey", "xamzsecuritytoken", "securitytoken"}
+) | {
+    "authtoken",
+    "privatekey",
+    "secretkey",
+    "sessiontoken",
+    "ticket",
+    "wsticket",
+    "xamzsecuritytoken",
+    "securitytoken",
+}
 _RAW_URL_PARAM_RE = re.compile(
     r"(?P<sep>[?#&;])(?P<key>[A-Za-z0-9_.~+%\-]+)="
     r"(?P<value>[^?#&;\s\"'<>]*)"
@@ -49,6 +58,7 @@ _SENSITIVE_HEADER_NAMES = (
     "proxy-authorization",
     "cookie",
     "set-cookie",
+    "x-hermes-session-token",
     *SECRET_HEADER_NAME_LIST,
 )
 _HEADER_NAME_PATTERN = "|".join(re.escape(name) for name in _SENSITIVE_HEADER_NAMES)

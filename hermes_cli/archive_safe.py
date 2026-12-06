@@ -49,6 +49,13 @@ def normalize_archive_parts(member_name: str) -> list[str]:
     return parts
 
 
+def _reject_drive_qualified_parts(parts: list[str], member_name: str) -> None:
+    """Reject any path component carrying a Windows drive/root prefix (e.g. ``foo/D:evil.txt``),
+    which resets a ``WindowsPath`` join outside the staging root."""
+    if any(PureWindowsPath(part).drive or PureWindowsPath(part).root for part in parts):
+        raise ValueError(f"Unsafe archive member path: {member_name}")
+
+
 def make_targz(base: str, root_dir: str, base_dir: str, *, link_source: Optional[Path] = None) -> str:
     """Create ``<base>.tar.gz`` of ``root_dir/base_dir`` in GNU tar format.
 
@@ -158,6 +165,8 @@ def safe_extract_targz(archive: Path, destination: Path, *, allow_symlinks: bool
     with tarfile.open(archive, "r:gz") as tf:
         for member in tf.getmembers():
             parts = normalize_archive_parts(member.name)
+            if os.name == "nt":
+                _reject_drive_qualified_parts(parts, member.name)
             target = destination.joinpath(*parts)
             if member.isdir():
                 target.mkdir(parents=True, exist_ok=True)
@@ -208,3 +217,30 @@ def copy_regular_files(src: Path, dst: Path) -> int:
         shutil.copyfile(entry, target)
         copied += 1
     return copied
+
+
+def write_staged_archive_file(staged: Path, rel: str, content: str) -> Path:
+    """Write ``rel`` as a regular file inside a staged export tree without following symlinks.
+
+    ``shutil.copytree(..., symlinks=True)`` preserves links from the live profile, so writing an
+    overlay directly through ``target.write_text`` would follow a symlink at ``rel`` into the live
+    filesystem and archive a link instead of the overlay. Unlink a symlink leaf and refuse any
+    symlinked parent component instead.
+    """
+    parts = normalize_archive_parts(rel)
+    _reject_drive_qualified_parts(parts, rel)
+    cur = staged
+    for part in parts[:-1]:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError(f"Refusing to write through symlinked parent directory: {rel!r}")
+        if cur.exists() and not cur.is_dir():
+            raise ValueError(f"Parent path is not a directory: {rel!r}")
+        cur.mkdir(exist_ok=True)
+    target = cur / parts[-1]
+    if target.is_symlink():
+        target.unlink()
+    elif target.is_dir():
+        raise ValueError(f"Target path is a directory: {rel!r}")
+    target.write_text(content, encoding="utf-8")
+    return target

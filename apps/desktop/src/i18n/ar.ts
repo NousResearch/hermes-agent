@@ -23,6 +23,11 @@ export const arOverrides = {
     missing: 'لم تعد محادثة المجموعة هذه موجودة.'
   },
 
+  chatAgentChip: {
+    hideAgentName: 'إخفاء اسم الوكيل',
+    showAgentName: 'إظهار اسم الوكيل'
+  },
+
   catalog: {
     add: 'إضافة',
     added: 'تمت الإضافة',

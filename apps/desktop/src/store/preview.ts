@@ -1,4 +1,4 @@
-import { randomUuid } from '@hermes/shared'
+import { pathToFileUrl, randomUuid } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
 import { $narrowViewport, dismissTreePane, isPaneVisible, setTreeSideCollapsed } from '@/components/pane-shell/tree/store'
@@ -12,8 +12,7 @@ import {
   classifyLocalPreviewFile,
   fileBasename,
   fileExtension,
-  isRenamedDescendantPath,
-  pathToFileUrl
+  isRenamedDescendantPath
 } from '@/lib/preview-file-target'
 import { readJson, writeKey } from '@/lib/storage'
 import { normalize } from '@/lib/text'

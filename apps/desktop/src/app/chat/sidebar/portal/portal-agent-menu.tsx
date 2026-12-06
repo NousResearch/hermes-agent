@@ -121,7 +121,7 @@ function PortalAgentMenuItems({
           {t.sidebar.row.newWindow}
         </kit.Item>
       )}
-      <kit.Item onSelect={() => void runExportProfileFlow(owner.profile)}>
+      <kit.Item onSelect={() => void runExportProfileFlow(owner.profile, { connectionId: owner.connectionId })}>
         <Codicon aria-hidden name="cloud-upload" size="1rem" />
         {t.profiles.exportProfile}
       </kit.Item>

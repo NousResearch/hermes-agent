@@ -131,8 +131,8 @@ describe('loadGithubPrPreview', () => {
     vi.useFakeTimers()
     api.mockRejectedValueOnce(new Error('404 Not Found'))
 
-    expect(await loadGithubPrPreview(ref)).toEqual({ status: 'error' })
-    expect(await loadGithubPrPreview(ref)).toEqual({ status: 'error' })
+    expect(await loadGithubPrPreview(ref)).toEqual({ retryable: false, status: 'error' })
+    expect(await loadGithubPrPreview(ref)).toEqual({ retryable: false, status: 'error' })
     expect(api).toHaveBeenCalledTimes(1)
 
     vi.advanceTimersByTime(2 * 60_000 + 1)
@@ -140,9 +140,25 @@ describe('loadGithubPrPreview', () => {
     expect(await loadGithubPrPreview(ref)).toEqual({ data: PREVIEW, status: 'ready' })
   })
 
+  it.each(['502 GitHub is unavailable', '429: GitHub rate limit reached', 'Failed to fetch', 'timed out'])(
+    'marks a transient failure (%s) retryable',
+    async failure => {
+      api.mockRejectedValueOnce(new Error(failure))
+      expect(await loadGithubPrPreview(ref)).toEqual({ retryable: true, status: 'error' })
+    }
+  )
+
+  it.each(['404: pull request not found or not accessible', '403 Forbidden', '401: Unauthorized', '400 Bad Request'])(
+    'marks a verdict on the PR (%s) not retryable',
+    async failure => {
+      api.mockRejectedValueOnce(new Error(failure))
+      expect(await loadGithubPrPreview(ref)).toEqual({ retryable: false, status: 'error' })
+    }
+  )
+
   it('treats a malformed answer as unavailable', async () => {
     api.mockResolvedValueOnce({ detail: 'nope' })
-    expect(await loadGithubPrPreview(ref)).toEqual({ status: 'error' })
+    expect(await loadGithubPrPreview(ref)).toEqual({ retryable: false, status: 'error' })
   })
 
   it('keeps the last good data when a refresh fails', async () => {
@@ -160,11 +176,11 @@ describe('loadGithubPrPreview', () => {
     const withAccess = { connectionId: 'remote-1', identity: 'remote-1', profile: 'work' }
     api.mockRejectedValueOnce(new Error('404 Not Found')).mockResolvedValueOnce(PREVIEW)
 
-    expect(await loadGithubPrPreview(ref, withoutAccess)).toEqual({ status: 'error' })
+    expect(await loadGithubPrPreview(ref, withoutAccess)).toEqual({ retryable: false, status: 'error' })
     expect(await loadGithubPrPreview(ref, withAccess)).toEqual({ data: PREVIEW, status: 'ready' })
     expect(api).toHaveBeenCalledTimes(2)
     expect(api.mock.calls[1][0]).toMatchObject({ connectionId: 'remote-1', profile: 'work' })
-    expect(peekGithubPrPreview(ref, withoutAccess)).toEqual({ status: 'error' })
+    expect(peekGithubPrPreview(ref, withoutAccess)).toEqual({ retryable: false, status: 'error' })
   })
 
   it('sends the lookup to the current connection and profile and keys it by them', async () => {
@@ -193,7 +209,7 @@ describe('loadGithubPrPreview', () => {
 
       vi.advanceTimersByTime(5 * 60_000 + 1)
       api.mockRejectedValueOnce(new Error(failure))
-      expect(await loadGithubPrPreview(ref)).toEqual({ status: 'error' })
+      expect(await loadGithubPrPreview(ref)).toEqual({ retryable: false, status: 'error' })
       vi.useRealTimers()
     }
   })
@@ -225,7 +241,7 @@ describe('loadGithubPrPreview', () => {
 
   it('does not call anything without a bridge', async () => {
     Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
-    expect(await loadGithubPrPreview(ref)).toEqual({ status: 'error' })
+    expect(await loadGithubPrPreview(ref)).toEqual({ retryable: false, status: 'error' })
   })
 
   it('keys case-insensitively', () => {

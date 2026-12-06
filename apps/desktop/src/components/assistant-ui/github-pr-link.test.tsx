@@ -1,7 +1,3 @@
-import { readFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 
@@ -70,15 +66,87 @@ async function settle() {
   })
 }
 
+// jsdom has no layout, so the setup's observer never reports an element. These tests stand in for
+// the browser: by default every observed link is on screen at once (`near: 'auto'`); `'manual'`
+// links stay off screen until a test brings one near with `bringNear`.
+const realIntersectionObserver = globalThis.IntersectionObserver
+let near: 'auto' | 'manual' = 'auto'
+let observers: ViewportObserver[] = []
+
+class ViewportObserver {
+  readonly root = null
+  readonly rootMargin: string
+  readonly thresholds = [0]
+  readonly targets = new Set<Element>()
+
+  constructor(
+    readonly callback: IntersectionObserverCallback,
+    options?: IntersectionObserverInit
+  ) {
+    this.rootMargin = options?.rootMargin ?? '0px'
+    observers.push(this)
+  }
+
+  observe(target: Element) {
+    this.targets.add(target)
+
+    if (near === 'auto') {
+      this.deliver(target)
+    }
+  }
+
+  unobserve(target: Element) {
+    this.targets.delete(target)
+  }
+
+  disconnect() {
+    this.targets.clear()
+  }
+
+  takeRecords(): IntersectionObserverEntry[] {
+    return []
+  }
+
+  deliver(target: Element) {
+    if (this.targets.has(target)) {
+      this.callback([{ isIntersecting: true, target } as IntersectionObserverEntry], this as never)
+    }
+  }
+}
+
+function bringNear(target: Element) {
+  act(() => {
+    for (const observer of observers) {
+      observer.deliver(target)
+    }
+  })
+}
+
+function chipFor(number: number): HTMLElement {
+  const anchor = screen
+    .getAllByRole('link')
+    .find(link => link.getAttribute('href') === `https://github.com/NousResearch/hermes-agent/pull/${number}`)!
+
+  return anchor.closest('[data-slot="github-pr-link"]') as HTMLElement
+}
+
+function numbersAsked(): number[] {
+  return api.mock.calls.map(([{ path }]) => Number(new URLSearchParams(path.split('?')[1]).get('number')))
+}
+
 beforeEach(() => {
   __resetGithubPrPreviewCache()
   installApi()
+  near = 'auto'
+  observers = []
+  globalThis.IntersectionObserver = ViewportObserver as unknown as typeof IntersectionObserver
 })
 
 afterEach(() => {
   closeGithubPrCard()
   cleanup()
   vi.useRealTimers()
+  globalThis.IntersectionObserver = realIntersectionObserver
   Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
 })
 
@@ -360,7 +428,25 @@ describe('GitHub PR link: early hover and live refresh', () => {
     expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
-  it('refreshes an expired preview while the link stays mounted, so a PR that merges changes its glyph', async () => {
+  it('asks nothing in the background while a link sits idle: no TTL polling, focus or reconnect refetch', async () => {
+    installApi(path => preview(Number(new URLSearchParams(path.split('?')[1]).get('number')), 'open'))
+    vi.useFakeTimers()
+    render(<MarkdownTextContent isRunning={false} text={`See ${URL_164443}.`} />)
+    await flush()
+    expect(screen.getByRole('img', { name: 'Open' })).toBeTruthy()
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60_000)
+      window.dispatchEvent(new Event('focus'))
+      window.dispatchEvent(new Event('visibilitychange'))
+      window.dispatchEvent(new Event('online'))
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    await flush()
+    expect(api).toHaveBeenCalledTimes(1)
+  })
+
+  it('refreshes an expired preview when hovered past the open delay, so a PR that merged changes its glyph', async () => {
     let state = 'open'
     installApi(path => preview(Number(new URLSearchParams(path.split('?')[1]).get('number')), state))
     vi.useFakeTimers()
@@ -372,31 +458,176 @@ describe('GitHub PR link: early hover and live refresh', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5 * 60_000 + 10)
     })
+    expect(api).toHaveBeenCalledTimes(1)
+
+    const chip = screen.getByRole('link').closest('[data-slot="github-pr-link"]') as HTMLElement
+    fireEvent.mouseEnter(chip)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PR_CARD_OPEN_DELAY_MS - 20)
+    })
+    expect(api).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(40)
+    })
     await flush()
     expect(screen.getByRole('img', { name: 'Merged' })).toBeTruthy()
     expect(api).toHaveBeenCalledTimes(2)
   })
 
-  it('retries a failed lookup while the link stays mounted', async () => {
-    let fail = true
-    installApi(path => {
-      if (fail) {
-        throw new Error('502 GitHub is unavailable')
-      }
+  it('a fresh preview is not asked again on hover', async () => {
+    vi.useFakeTimers()
+    render(<MarkdownTextContent isRunning={false} text={`See ${URL_164443}.`} />)
+    await flush()
 
-      return preview(Number(new URLSearchParams(path.split('?')[1]).get('number')), 'closed')
+    fireEvent.mouseEnter(screen.getByRole('link').closest('[data-slot="github-pr-link"]')!)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PR_CARD_OPEN_DELAY_MS + 20)
+    })
+    expect(screen.getByRole('tooltip')).toBeTruthy()
+    expect(api).toHaveBeenCalledTimes(1)
+  })
+
+  it('sweeping the pointer across expired links asks nothing', async () => {
+    vi.useFakeTimers()
+    render(
+      <MarkdownTextContent
+        isRunning={false}
+        text="See https://github.com/NousResearch/hermes-agent/pull/1, https://github.com/NousResearch/hermes-agent/pull/2 and https://github.com/NousResearch/hermes-agent/pull/3."
+      />
+    )
+    await flush()
+    expect(api).toHaveBeenCalledTimes(3)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30 * 60_000 + 10)
+    })
+
+    for (const number of [1, 2, 3]) {
+      fireEvent.mouseEnter(chipFor(number))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PR_CARD_OPEN_DELAY_MS / 3)
+      })
+      fireEvent.mouseLeave(chipFor(number))
+    }
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PR_CARD_OPEN_DELAY_MS * 4)
+    })
+    expect(api).toHaveBeenCalledTimes(3)
+  })
+
+  it('keyboard focus refreshes an expired preview at once', async () => {
+    let state = 'open'
+    installApi(path => preview(Number(new URLSearchParams(path.split('?')[1]).get('number')), state))
+    vi.useFakeTimers()
+    render(<MarkdownTextContent isRunning={false} text={`See ${URL_164443}.`} />)
+    await flush()
+
+    state = 'closed'
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5 * 60_000 + 10)
+    })
+
+    const anchor = screen.getByRole('link')
+    const matches = vi.spyOn(anchor, 'matches').mockImplementation(selector => selector === ':focus-visible')
+    act(() => anchor.focus())
+    await flush()
+    expect(screen.getByRole('img', { name: 'Closed' })).toBeTruthy()
+    expect(api).toHaveBeenCalledTimes(2)
+    matches.mockRestore()
+  })
+
+  it.each([['502 GitHub is unavailable'], ['429: GitHub rate limit reached'], ['Failed to fetch']])(
+    'retries a transient failure (%s) on hover before its TTL',
+    async failure => {
+      let fail = true
+      installApi(path => {
+        if (fail) {
+          throw new Error(failure)
+        }
+
+        return preview(Number(new URLSearchParams(path.split('?')[1]).get('number')), 'closed')
+      })
+      vi.useFakeTimers()
+      render(<MarkdownTextContent isRunning={false} text={`See ${URL_164443}.`} />)
+      await flush()
+      expect(screen.queryByRole('img', { name: 'Closed' })).toBeNull()
+
+      fail = false
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000)
+      })
+      expect(api).toHaveBeenCalledTimes(1)
+
+      fireEvent.mouseEnter(screen.getByRole('link').closest('[data-slot="github-pr-link"]')!)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PR_CARD_OPEN_DELAY_MS + 20)
+      })
+      await flush()
+      expect(screen.getByRole('img', { name: 'Closed' })).toBeTruthy()
+      expect(api).toHaveBeenCalledTimes(2)
+    }
+  )
+
+  it('does not re-ask a not-found answer on hover before its TTL', async () => {
+    installApi(() => {
+      throw new Error('404: pull request not found or not accessible')
     })
     vi.useFakeTimers()
     render(<MarkdownTextContent isRunning={false} text={`See ${URL_164443}.`} />)
     await flush()
-    expect(screen.queryByRole('img', { name: 'Closed' })).toBeNull()
 
-    fail = false
+    fireEvent.mouseEnter(screen.getByRole('link').closest('[data-slot="github-pr-link"]')!)
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(2 * 60_000 + 10)
+      await vi.advanceTimersByTimeAsync(PR_CARD_OPEN_DELAY_MS + 20)
     })
-    await flush()
-    expect(screen.getByRole('img', { name: 'Closed' })).toBeTruthy()
+    expect(api).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('GitHub PR link: near-viewport loading', () => {
+  const THREE = 'See https://github.com/NousResearch/hermes-agent/pull/1, https://github.com/NousResearch/hermes-agent/pull/2 and https://github.com/NousResearch/hermes-agent/pull/3.'
+
+  it('asks for a link only once it nears the viewport, through one shared observer', async () => {
+    near = 'manual'
+    render(<MarkdownTextContent isRunning={false} text={THREE} />)
+    await settle()
+    expect(api).not.toHaveBeenCalled()
+    expect(observers).toHaveLength(1)
+    expect(observers[0].rootMargin).toBe('200px')
+    expect(observers[0].targets.size).toBe(3)
+
+    bringNear(chipFor(2))
+    await settle()
+    expect(numbersAsked()).toEqual([2])
+    expect(screen.getByRole('img', { name: 'Draft' })).toBeTruthy()
+    // Latched: the link stops being watched, and leaving the viewport again asks nothing more.
+    expect(observers[0].targets.has(chipFor(2))).toBe(false)
+    expect(observers[0].targets.size).toBe(2)
+  })
+
+  it('hovering a link that has not neared the viewport still loads it and opens the card', async () => {
+    near = 'manual'
+    render(<MarkdownTextContent isRunning={false} text={THREE} />)
+    await settle()
+
+    fireEvent.mouseEnter(chipFor(3))
+    await settle()
+    expect(numbersAsked()).toEqual([3])
+
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, PR_CARD_OPEN_DELAY_MS + 20))
+    })
+    expect(screen.getByRole('tooltip').textContent).toContain('PR 3 title')
+    expect(api).toHaveBeenCalledTimes(1)
+  })
+
+  it('loads every link when the browser has no IntersectionObserver', async () => {
+    // @ts-expect-error -- an environment without the API
+    delete globalThis.IntersectionObserver
+    render(<MarkdownTextContent isRunning={false} text={THREE} />)
+    await settle()
+    expect(numbersAsked().sort()).toEqual([1, 2, 3])
   })
 })
 
@@ -409,17 +640,13 @@ describe('GitHub PR link wrapping', () => {
       />
     )
 
-    const [short, long] = (await screen.findAllByRole('link')).map(
-      link => link.closest('[data-slot="github-pr-link"]') as HTMLElement
-    )
+    const [short, long] = (await screen.findAllByRole('link')) as HTMLAnchorElement[]
 
-    expect(short.getAttribute('data-shortened')).toBe('true')
-    expect(long.hasAttribute('data-shortened')).toBe(false)
-
-    const prLinkCss = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), 'github-pr-link.css'), 'utf8')
-    const nowrapSelectors = [...prLinkCss.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{[^}]*white-space:\s*nowrap/g)].map(m => m[1].trim())
-    const anchorRule = nowrapSelectors.filter(selector => selector.includes('.github-pr-link-anchor'))
-    expect(anchorRule).toEqual([".github-pr-link[data-shortened='true'] .github-pr-link-anchor"])
+    expect(short.textContent).toBe('PR #164443')
+    expect(getComputedStyle(short).whiteSpace).toBe('nowrap')
+    expect(long.textContent).toBe('the follow-up that moves cron run-now onto the relay')
+    expect(getComputedStyle(long).whiteSpace).not.toBe('nowrap')
+    expect(getComputedStyle(long.closest('[data-slot="github-pr-link"]')!).whiteSpace).toBe('normal')
   })
 })
 

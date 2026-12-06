@@ -34,6 +34,14 @@ import { zhUpdateChannel } from './zh_update_channel'
 import { zhUpdateWait } from './zh_update_wait'
 
 export const zhOverrides = {
+  githubPrLink: {
+    stateMerged: '已合并',
+    stateOpen: '开放',
+    stateDraft: '草稿',
+    stateClosed: '已关闭',
+    branch: '分支',
+    privateRepo: '私有仓库'
+  },
   simplifiedAgents: simplifiedAgentsCopy['zh'],
   gatewayGroupOpen: {
     opening: '正在打开群聊…',

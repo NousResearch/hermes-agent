@@ -44,6 +44,7 @@ import { $activeConnectionId } from '@/store/connections'
 import { recordFeatureUse, settingsArea } from '@/store/desktop-metrics'
 import { bindingsFor } from '@/store/keybinds'
 import { $localModelsEnabled } from '@/store/local-models-flag'
+import { $activeGatewayProfile } from '@/store/profile'
 import { $settingsScopeProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -356,6 +357,7 @@ function ClassicCommandCenterTabRedirect({ simplified, view }: { simplified: boo
 export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statusItems }: SettingsPageProps) {
   const simplified = usePortalShell()
   const scopeProfile = useStore($settingsScopeProfile)
+  const activeProfile = useStore($activeGatewayProfile)
   const activeConnectionId = useStore($activeConnectionId)
   const { t, locale } = useI18n()
   const redesignCopy = redesignNavigationCopy(locale)
@@ -793,7 +795,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
   ) : activeView === 'keys' ? (
     <KeysSettings key={settingsOwnerKey(activeConnectionId, scopeProfile)} view={keysView} />
   ) : activeView === 'billing' ? (
-    <BillingSettings key={settingsOwnerKey(activeConnectionId, scopeProfile)} />
+    <BillingSettings key={settingsOwnerKey(activeConnectionId, activeProfile)} />
   ) : RedesignSettingsPage ? (
     <RedesignSettingsPage />
   ) : activeView === 'web-access' ? (

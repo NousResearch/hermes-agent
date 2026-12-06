@@ -238,22 +238,35 @@ def test_channel_public_base_defaults_to_production(monkeypatch):
 
 
 @pytest.mark.parametrize('key,content_type,immutable', [
-    ('releases/tag/v1.2.3/app.msix', 'application/msix', None),
-    ('releases/tag/v1.2.3/app.msixbundle', 'application/msixbundle', None),
-    ('releases/win32/stable/X.APPINSTALLER', 'application/appinstaller', None),
+    ('releases/tag/v1.2.3/app.msix', 'application/msix', True),
+    ('releases/tag/v1.2.3/app.msixbundle', 'application/msixbundle', True),
+    ('releases/tag/v1.2.3/HermesBundled-1.2.3-linux-x86_64.AppImage', None, True),
+    ('releases/tag/v1.2.3/HermesBundled-1.2.3-mac-arm64.zip.blockmap', None, True),
+    ('releases/tag/v1.2.3/index.html', 'text/html; charset=utf-8', False),
+    ('releases/tag/v1.2.3/INDEX.HTML', 'text/html; charset=utf-8', False),
+    ('releases/win32/stable/X.APPINSTALLER', 'application/appinstaller', False),
     ('releases/win32/stable/stable.appinstaller', 'application/appinstaller', False),
+    (f'releases/channel-builds/{"c" * 32}/win32/stable.appinstaller', 'application/appinstaller', True),
+    ('releases/win32/canary/HermesBundled-26.1201.2.4413-win.msixbundle', 'application/msixbundle', True),
+    ('releases/win32/stable/HermesBundled-win-x64.msixbundle', 'application/msixbundle', False),
+    ('releases/win32/stable/HermesBundled-win-x64.MSIXBUNDLE', 'application/msixbundle', False),
     ('releases/stable/INDEX.HTML', 'text/html; charset=utf-8', False),
     ('releases/canary/index.html', 'text/html; charset=utf-8', False),
+    ('releases/canary/release-candidates.json', None, False),
     (f'releases/commit/{"a" * 40}/index.html', 'text/html; charset=utf-8', False),
-    ('releases/tag/v1.2.3/app.dmg', None, None),
+    (f'releases/commit/{"a" * 40}/HermesBundled-0.0.0-win-x64.msix', 'application/msix', None),
+    ('releases/tag/commit.20261204T064749Z-v0.23.6/HermesBundled-0.23.6-win-x64.msix', 'application/msix', True),
+    ('releases/tag/v1.2.3/app.dmg', None, True),
     ('releases/darwin/stable/HermesBundled-mac-arm64.dmg', None, False),
-    ('releases/tag/v1.2.3/latest-mac.yml', None, None),
+    ('releases/tag/v1.2.3/latest-mac.yml', None, True),
+    (f'upstream/sha256/{"b" * 64}', None, True),
     ('releases/termux/canary/key.asc', 'text/plain', False),
     ('releases/termux/canary/dists/hermes-canary/InRelease', 'text/plain', False),
     ('releases/termux/canary/dists/hermes-canary/Release', 'text/plain', False),
     ('releases/termux/canary/dists/hermes-canary/main/binary-aarch64/Packages.gz', 'application/gzip', False),
     ('releases/termux/canary/dists/hermes-canary/main/binary-aarch64/by-hash/SHA256/abcd', None, True),
     ('releases/termux/canary/pool/h/package.deb', 'application/vnd.debian.binary-package', True),
+    ('misc/unclassified.bin', None, None),
 ])
 def test_object_headers_on_real_upload(tmp_path, r2_server, key, content_type, immutable):
     file = tmp_path / 'content'
@@ -263,6 +276,25 @@ def test_object_headers_on_real_upload(tmp_path, r2_server, key, content_type, i
     headers = next(headers for method, _, headers in r2_server.requests if method == 'PUT')
     assert headers.get('Content-Type') == content_type
     assert headers.get('Cache-Control') == {None: None, False: 'no-store', True: 'public, max-age=31536000, immutable'}[immutable]
+
+
+@pytest.mark.parametrize('key', [
+    'releases/tag/rc.3-v0.22.0/HermesBundled-2026.6864.2132.0-win.msixbundle',
+    'releases/win32/canary/HermesBundled-26.1201.2.4413-win.msixbundle',
+])
+def test_multipart_upload_sends_immutable_cache_control_for_versioned_bundles(r2_server, tmp_path, key):
+    path = tmp_path / 'bundle.msixbundle'
+    payload = b'a' * (5 * 1024 * 1024 + 1)
+    path.write_bytes(payload)
+    creds, base, bucket = r2.credentials()
+    r2.put_object(
+        creds, base, bucket, key, path, NOW, 'application/msixbundle',
+        {'If-None-Match': '*'}, multipart_part_size=5 * 1024 * 1024,
+    )
+    assert r2_server.store[key][0] == payload
+    initiate_headers = next(headers for method, url, headers in r2_server.requests if method == 'POST' and 'uploads=' in url)
+    assert initiate_headers['Content-Type'] == 'application/msixbundle'
+    assert initiate_headers['Cache-Control'] == 'public, max-age=31536000, immutable'
 
 
 def test_canonical_request_reads_mixed_case_header_values():

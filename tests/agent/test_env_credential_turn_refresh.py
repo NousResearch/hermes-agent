@@ -316,3 +316,105 @@ class TestLaunchKeyIsNeverSwapped:
         env["OPENAI_API_KEY"] = "sk-new"
         assert agent._try_refresh_env_client_credentials() is True
         assert agent.api_key == "sk-new"
+
+
+class TestCredentialRefreshAtomicity:
+    """#164088: credential adoption must hold credential_refresh_lock across
+    the key + client swap so a lock-respecting reader never observes the new
+    key paired with the old client."""
+
+    def test_env_rotation_does_not_publish_a_mismatched_client_and_key(self, env):
+        import threading
+        from agent.client_lifecycle import credential_refresh_lock
+
+        old_client = object()
+        new_client = object()
+        agent = _make_agent(api_key="sk-old")
+        agent.client = old_client
+        env["OPENAI_API_KEY"] = "sk-old"
+        assert agent._try_refresh_env_client_credentials() is False
+
+        in_replace = threading.Event()
+        reader_checked = threading.Event()
+        observed_mid_swap = []
+        observed_after = []
+
+        def _replace(*, reason):
+            in_replace.set()
+            assert reader_checked.wait(timeout=5.0)
+            agent.client = new_client
+            return True
+
+        agent._replace_primary_openai_client = _replace
+
+        def _reader():
+            assert in_replace.wait(timeout=5.0)
+            lock = credential_refresh_lock(agent)
+            if lock.acquire(blocking=False):
+                try:
+                    observed_mid_swap.append((agent.client, agent.api_key))
+                finally:
+                    lock.release()
+            reader_checked.set()
+            with lock:
+                observed_after.append((agent.client, agent.api_key))
+
+        env["OPENAI_API_KEY"] = "sk-new"
+        reader = threading.Thread(target=_reader, daemon=True)
+        reader.start()
+        try:
+            assert agent._try_refresh_env_client_credentials() is True
+        finally:
+            reader_checked.set()
+            reader.join(timeout=5.0)
+
+        assert not reader.is_alive()
+        assert observed_mid_swap == [], f"Reader observed torn state mid-swap: {observed_mid_swap}"
+        assert observed_after == [(new_client, "sk-new")]
+
+    def test_adopt_openai_credentials_holds_credential_refresh_lock(self):
+        import threading
+        from agent.client_lifecycle import credential_refresh_lock
+
+        old_client = object()
+        new_client = object()
+        agent = _make_agent(api_key="sk-old")
+        agent.client = old_client
+
+        in_replace = threading.Event()
+        reader_checked = threading.Event()
+        observed_mid_swap = []
+        observed_after = []
+
+        def _replace(*, reason):
+            in_replace.set()
+            assert reader_checked.wait(timeout=5.0)
+            agent.client = new_client
+            return True
+
+        agent._replace_primary_openai_client = _replace
+
+        def _reader():
+            assert in_replace.wait(timeout=5.0)
+            lock = credential_refresh_lock(agent)
+            if lock.acquire(blocking=False):
+                try:
+                    observed_mid_swap.append((agent.client, agent.api_key))
+                finally:
+                    lock.release()
+            reader_checked.set()
+            with lock:
+                observed_after.append((agent.client, agent.api_key))
+
+        reader = threading.Thread(target=_reader, daemon=True)
+        reader.start()
+        try:
+            assert agent._adopt_openai_credentials("sk-new", DEFAULT_BASE, reason="test_refresh") is True
+        finally:
+            reader_checked.set()
+            reader.join(timeout=5.0)
+
+        assert not reader.is_alive()
+        assert observed_mid_swap == [], f"Reader observed torn state mid-swap: {observed_mid_swap}"
+        assert observed_after == [(new_client, "sk-new")]
+

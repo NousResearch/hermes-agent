@@ -118,6 +118,41 @@ def test_catalog_name_installs_pinned_sha_with_sidecar_then_update_repins(world,
     assert _head(world["plugins_dir"] / "cat-plugin") == world["sha2"]
 
 
+def test_catalog_sidecar_leaves_the_clone_clean_across_repins(world):
+    """The sidecar is excluded in the clone's own ``.git/info/exclude``: ``git status`` stays clean after
+    install and after a re-pin, the exclusion is written once, and nothing tracked is touched."""
+    entry = pc_cat.get_live_catalog_entry("cat-plugin")
+    target, _m, _name = cat.install_catalog_entry(entry, force=False)
+
+    def _status(path: Path) -> str:
+        return sp.run(["git", "status", "--porcelain", "--ignored=no"], cwd=path, capture_output=True,
+                      text=True, check=True).stdout
+
+    assert (target / cat.CATALOG_SIDECAR).is_file()
+    assert _status(target) == ""
+    world["state"]["pin"] = world["sha2"]
+    assert pc.dashboard_update_user_plugin("cat-plugin")["unchanged"] is False
+    target = world["plugins_dir"] / "cat-plugin"
+    assert _status(target) == ""
+    exclude = (target / ".git" / "info" / "exclude").read_text(encoding="utf-8").splitlines()
+    assert exclude.count(f"/{cat.CATALOG_SIDECAR}") == 1
+    assert not (target / ".gitignore").exists()
+
+
+def test_sidecar_exclusion_skips_a_target_without_its_own_git_dir(tmp_path):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    cat.write_catalog_sidecar_record(plain, {"name": "n", "repo": "https://example.invalid/r"}, "abc")
+    assert (plain / cat.CATALOG_SIDECAR).is_file()
+    assert not (plain / ".git").exists()  # a subdirectory install gets no .git created for it
+
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    (linked / ".git").write_text("gitdir: /elsewhere\n", encoding="utf-8")
+    cat.write_catalog_sidecar_record(linked, {"name": "n", "repo": "https://example.invalid/r"}, "abc")
+    assert (linked / ".git").read_text(encoding="utf-8") == "gitdir: /elsewhere\n"
+
+
 def test_kill_list_blocks_cli_dashboard_and_tui_paths(world, monkeypatch):
     world["state"]["removed"].append(
         pc_cat.RemovedEntry(name="cat-plugin", repo=world["repo"].as_uri(), reason="malware"))

@@ -11,6 +11,13 @@ import { useBots } from './i18n'
 import { displayName } from './labels'
 import { botRosterMeta } from './routing'
 
+interface Candidate {
+  member: CanonicalRoomMember
+  label: string
+  conflict?: true
+  unavailable?: true
+}
+
 interface EditorProps {
   binding: CanonicalGroupBinding
   onClose: () => void
@@ -45,6 +52,50 @@ export function useCanonicalGroupMemberEditor({ binding, methods, onSaved, room,
   return { memberEditor, openMembers }
 }
 
+// Saved seats keep their exact wire descriptors independently of roster availability; live Bots join as
+// candidates or name conflicts.
+function memberCandidates({ bots, meta, picked, room, seatable, selected }: {
+  bots: Parameters<typeof canonicalLocalGroupMember>[0][]
+  meta: Parameters<typeof botRosterMeta>[1]
+  picked: ReadonlyMap<string, Candidate>
+  room: CanonicalRoom
+  seatable: Set<string> | null
+  selected: ReadonlySet<string>
+}) {
+  const candidates = new Map<string, Candidate>(room.members.map(member => [member.member_id, {
+    member, label: member.display_name || displayName({ name: member.profile })
+  }]))
+
+  const seatedLocally = new Map(room.members.filter(member => member.target?.kind !== 'peer').map(member => [member.profile, member.member_id]))
+  const occupiedIds = new Set(room.members.map(member => member.member_id.toLowerCase()))
+  const occupiedHandles = new Set(room.members.map(member => member.handle.toLowerCase()))
+  const conflicts: Candidate[] = []
+
+  for (const bot of bots) {
+    const entry = canonicalLocalGroupMember(bot)
+    const seatedId = seatedLocally.get(entry.profile)
+    const label = displayName(bot, botRosterMeta(bot, meta))
+
+    if (seatedId !== undefined) {
+      candidates.get(seatedId)!.label = label
+    } else if (seatable?.has(entry.profile)) {
+      if (occupiedIds.has(entry.member_id.toLowerCase()) || occupiedHandles.has(entry.handle.toLowerCase())) {
+        conflicts.push({ member: entry, label, conflict: true })
+      } else {
+        candidates.set(entry.member_id, { member: entry, label })
+      }
+    }
+  }
+
+  // A checked Bot that left the live candidates stays checked and blocks Save until it returns or is unchecked.
+  for (const [id, pick] of picked) {
+    if (selected.has(id) && !candidates.has(id)) {candidates.set(id, { ...pick, unavailable: true })}
+  }
+
+
+  return { candidates, conflicts }
+}
+
 export function CanonicalGroupMemberEditor({ binding, onClose, onSaved, returnFocus, room, roomBusy = false }: EditorProps) {
   const { t } = useI18n()
   const { canonical, group } = useBots()
@@ -56,6 +107,8 @@ export function CanonicalGroupMemberEditor({ binding, onClose, onSaved, returnFo
   const [attempt, setAttempt] = useState(0)
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState(() => new Set(room.members.map(member => member.member_id)))
+  // What each newly checked Bot looked like when picked, so a roster refresh cannot drop it from the selection.
+  const [picked, setPicked] = useState<ReadonlyMap<string, Candidate>>(() => new Map())
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const intent = useRef<{ key: string; id: string } | null>(null)
@@ -75,32 +128,8 @@ export function CanonicalGroupMemberEditor({ binding, onClose, onSaved, returnFo
     return () => {open = false}
   }, [binding, attempt])
 
-  // Keep saved seats and their exact wire descriptors independently of roster availability.
-  const candidates = new Map<string, { member: CanonicalRoomMember; label: string; conflict?: true }>(room.members.map(member => [member.member_id, {
-    member, label: member.display_name || displayName({ name: member.profile })
-  }]))
-
-  const seatedLocally = new Map(room.members.filter(member => member.target?.kind !== 'peer').map(member => [member.profile, member.member_id]))
-  const occupiedIds = new Set(room.members.map(member => member.member_id.toLowerCase()))
-  const occupiedHandles = new Set(room.members.map(member => member.handle.toLowerCase()))
-  const conflicts: Array<{ member: CanonicalRoomMember; label: string; conflict: true }> = []
-
-  for (const bot of bots) {
-    const entry = canonicalLocalGroupMember(bot)
-    const seatedId = seatedLocally.get(entry.profile)
-    const label = displayName(bot, botRosterMeta(bot, meta))
-
-    if (seatedId !== undefined) {
-      candidates.get(seatedId)!.label = label
-    } else if (seatable?.has(entry.profile)) {
-      if (occupiedIds.has(entry.member_id.toLowerCase()) || occupiedHandles.has(entry.handle.toLowerCase())) {
-        conflicts.push({ member: entry, label, conflict: true })
-      } else {
-        candidates.set(entry.member_id, { member: entry, label })
-      }
-    }
-  }
-
+  const { candidates, conflicts } = memberCandidates({ bots, meta, picked, room, seatable, selected })
+  const unavailable = [...candidates.values()].some(entry => entry.unavailable && selected.has(entry.member.member_id))
   const matches = query.trim().toLowerCase()
 
   const visible = [...candidates.values(), ...conflicts].filter(({ label, member }) =>
@@ -108,7 +137,7 @@ export function CanonicalGroupMemberEditor({ binding, onClose, onSaved, returnFo
 
   const members = [...candidates.values()].map(({ member }) => member).filter(member => selected.has(member.member_id))
   const changed = members.length !== room.members.length || members.some((member, index) => member !== room.members[index])
-  const canSave = !roomBusy && !saving && members.length >= 2 && changed
+  const canSave = !roomBusy && !saving && !unavailable && members.length >= 2 && members.length <= GROUP_CHAT_MAX_MEMBERS && changed
 
   async function save() {
     if (!canSave) {return}
@@ -154,7 +183,7 @@ export function CanonicalGroupMemberEditor({ binding, onClose, onSaved, returnFo
       <SearchField aria-label={group.searchToAdd} containerClassName="w-full" inputClassName="w-full"
         onChange={setQuery} placeholder={group.searchToAddPlaceholder} value={query} />
       <div className="grid max-h-[min(18rem,42dvh)] gap-0.5 overflow-y-auto overscroll-contain">
-        {visible.map(({ conflict, label, member }) => {
+        {visible.map(({ conflict, label, member, unavailable: gone }) => {
           const checked = !conflict && selected.has(member.member_id)
           const remote = member.target?.kind === 'peer'
 
@@ -165,16 +194,20 @@ export function CanonicalGroupMemberEditor({ binding, onClose, onSaved, returnFo
               <span className="block truncate text-xs text-(--ui-text-tertiary)">@{member.handle}</span>
               {remote && <span className="block text-xs text-(--ui-text-secondary)">{group.remoteMemberLocked}</span>}
               {conflict && <span className="block text-xs text-(--ui-text-secondary)">{group.memberNameConflict}</span>}
+              {gone && <span className="block text-xs text-(--ui-text-secondary)">{group.memberUnavailable}</span>}
             </span>
             <Checkbox aria-label={`${label} (@${member.handle})`} checked={checked}
               disabled={roomBusy || saving || remote || conflict || (!checked && members.length >= GROUP_CHAT_MAX_MEMBERS)}
-              onCheckedChange={value => setSelected(current => {
-                const next = new Set(current)
+              onCheckedChange={value => {
+                if (value === true && !gone) {setPicked(current => new Map(current).set(member.member_id, { label, member }))}
+                setSelected(current => {
+                  const next = new Set(current)
 
-                if (value === true) {next.add(member.member_id)} else {next.delete(member.member_id)}
+                  if (value === true) {next.add(member.member_id)} else {next.delete(member.member_id)}
 
-                return next
-              })} />
+                  return next
+                })
+              }} />
           </label>
         })}
         {!visible.length && seatable !== null && <p className="px-2 py-3 text-center text-xs text-(--ui-text-secondary)">{group.noBotsMatch(query.trim())}</p>}
@@ -186,7 +219,8 @@ export function CanonicalGroupMemberEditor({ binding, onClose, onSaved, returnFo
       {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
       <DialogFooter className="items-center">
         <p aria-live="polite" className="me-auto text-xs text-(--ui-text-secondary)">
-          {members.length < 2 ? group.memberSizeError(GROUP_CHAT_MAX_MEMBERS) : group.memberCount(members.length)}
+          {unavailable ? group.memberUnavailable
+            : members.length < 2 || members.length > GROUP_CHAT_MAX_MEMBERS ? group.memberSizeError(GROUP_CHAT_MAX_MEMBERS) : group.memberCount(members.length)}
         </p>
         <Button disabled={saving} onClick={onClose} variant="secondary">{t.common.cancel}</Button>
         <Button disabled={!canSave} onClick={() => void save()}>{saving ? t.common.saving : group.saveMembers}</Button>

@@ -1,7 +1,7 @@
 /** Manage members offers Bots that load after the dialog opens, not only the roster it opened with. */
 
 import type * as HermesSdk from '@hermes/plugin-sdk'
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { CanonicalGroupMemberEditor } from './canonical-group-member-editor'
@@ -56,4 +56,33 @@ it('offers a Bot that joins the roster after the dialog opened', async () => {
   expect(await screen.findByRole('checkbox', { name: /@beta/ })).toBeTruthy()
   // The saved seats keep their checked state while the roster catches up.
   expect(screen.getByRole('checkbox', { name: /@alpha/ }).getAttribute('aria-checked')).toBe('true')
+})
+
+it('keeps a picked Bot that drops out of the roster and blocks Save until it returns or is unchecked', async () => {
+  const trio = { ...room, members: [...room.members, { member_id: 'gamma', profile: 'gamma', handle: 'gamma', target: { kind: 'local', profile: 'gamma' } }] } as unknown as CanonicalRoom
+  const everyone = ['default', 'alpha', 'gamma', 'beta'].map(name => ({ name, connectionId: 'local' }))
+  request.mockImplementation(async (_route, method, params) => {
+    if (method === 'groups.capabilities') {return { seatable_profiles: ['default', 'alpha', 'gamma', 'beta'] }}
+    if (method === 'groups.members.update') {return { ok: true, params }}
+    throw new Error(`Unexpected RPC: ${method}`)
+  })
+  $lastRoster.set(everyone)
+  render(<CanonicalGroupMemberEditor binding={binding} onClose={vi.fn()} onSaved={async () => undefined} room={trio} />)
+  fireEvent.click(await screen.findByRole('checkbox', { name: /@beta/ }))
+  fireEvent.click(screen.getByRole('checkbox', { name: /@gamma/ }))
+  const save = () => screen.getByRole('button', { name: 'Save members' })
+  expect(save().hasAttribute('disabled')).toBe(false)
+
+  act(() => $lastRoster.set(everyone.filter(bot => bot.name !== 'beta')))
+
+  // The pick stays visible and checked; Save says why it is blocked instead of saving without it.
+  expect(screen.getByRole('checkbox', { name: /@beta/ }).getAttribute('aria-checked')).toBe('true')
+  expect(screen.getAllByText(/no longer available/i).length).toBeGreaterThan(0)
+  expect(save().hasAttribute('disabled')).toBe(true)
+
+  act(() => $lastRoster.set(everyone))
+  expect(save().hasAttribute('disabled')).toBe(false)
+  await act(async () => { fireEvent.click(save()) })
+  const update = request.mock.calls.find(call => call[1] === 'groups.members.update')
+  expect(update?.[2].members.map((member: { member_id: string }) => member.member_id)).toEqual(['default', 'alpha', 'beta'])
 })

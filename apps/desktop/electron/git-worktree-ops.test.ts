@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 
 import {
   addWorktree,
@@ -17,6 +17,7 @@ import {
   sanitizeBranch,
   switchBranch
 } from './git-worktree-ops'
+import * as gitProcess from './no-console-git'
 
 test('sanitizeBranch: spaces → hyphens, forbidden chars dropped, edges trimmed', () => {
   assert.equal(sanitizeBranch('beach vibes'), 'beach-vibes')
@@ -109,12 +110,17 @@ test('listBranches: lists locals and flags the checked-out branch', async () => 
 
     assert.deepEqual(names, [current, 'feature'].sort())
     // The repo's own checkout is flagged; the unused branch is convertible.
-    assert.equal(branches.find(b => b.name === current)!.checkedOut, true)
-    assert.equal(branches.find(b => b.name === current)!.isDefault, true)
-    assert.equal(fs.realpathSync(branches.find(b => b.name === current)!.worktreePath!), fs.realpathSync(dir))
-    assert.equal(branches.find(b => b.name === 'feature')!.checkedOut, false)
-    assert.equal(branches.find(b => b.name === 'feature')!.isDefault, false)
-    assert.equal(branches.find(b => b.name === 'feature')!.worktreePath, null)
+    const checkedOut = branches.find(b => b.name === current)
+    const feature = branches.find(b => b.name === 'feature')
+
+    assert.ok(checkedOut?.worktreePath)
+    assert.equal(checkedOut.checkedOut, true)
+    assert.equal(checkedOut.isDefault, true)
+    assert.equal(fs.realpathSync.native(checkedOut.worktreePath), fs.realpathSync.native(dir))
+    assert.ok(feature)
+    assert.equal(feature.checkedOut, false)
+    assert.equal(feature.isDefault, false)
+    assert.equal(feature.worktreePath, null)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -207,7 +213,7 @@ test('addWorktree: existing default branch switches the main checkout, not .work
     const result = await addWorktree(dir, { existingBranch: trunk }, 'git')
 
     assert.equal(result.branch, trunk)
-    assert.equal(fs.realpathSync(result.path), fs.realpathSync(dir))
+    assert.equal(fs.realpathSync.native(result.path), fs.realpathSync.native(dir))
     assert.equal(git('branch', '--show-current'), trunk)
     assert.equal(fs.existsSync(path.join(dir, '.worktrees', trunk)), false)
   } finally {
@@ -589,7 +595,7 @@ test('addWorktree: a remote default branch gets its own worktree, not a home swi
     // "switch home" applies to a local default branch. A remote ref always gets
     // a new worktree, so the main checkout stays where the user put it.
     assert.equal(result.branch, 'main')
-    assert.notEqual(fs.realpathSync(result.path), fs.realpathSync(cloneDir))
+    assert.notEqual(fs.realpathSync.native(result.path), fs.realpathSync.native(cloneDir))
     assert.equal(git('branch', '--show-current'), 'rawr')
   } finally {
     fs.rmSync(remoteDir, { recursive: true, force: true })
@@ -649,5 +655,132 @@ test('gitBin=null degrades worktree reads and refuses mutations without spawning
     await assert.rejects(() => removeWorktree(dir, dir, {}, null), /git is not available/)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test.skipIf(process.platform === 'win32')(
+  'an interrupted checkout releases its worktree and can be retried',
+  async () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-interrupted-cafe\u0301-'))
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim()
+    const wrapper = path.join(repo, 'interruptible-git')
+
+    try {
+      await ensureGitRepo('git', repo)
+      fs.writeFileSync(path.join(repo, '.gitattributes'), 'slow.txt filter=interrupt\n')
+      fs.writeFileSync(path.join(repo, 'slow.txt'), 'tracked contents\n')
+      git('add', '.gitattributes', 'slow.txt')
+      git(...IDENT, 'commit', '-qm', 'checkout fixture')
+      git('branch', 'existing')
+      fs.writeFileSync(wrapper, '#!/bin/sh\nexport CHECKOUT_PARENT=$$\nexec git "$@"\n', { mode: 0o755 })
+
+      for (const options of [{ name: 'fresh', branch: 'fresh' }, { existingBranch: 'existing' }]) {
+        const branch = options.existingBranch || options.branch
+        assert.ok(branch)
+        // Git has registered the worktree and attached its branch by the time it smudges the file.
+        git('config', 'filter.interrupt.smudge', 'kill -KILL "$CHECKOUT_PARENT"; cat')
+        await assert.rejects(addWorktree(repo, options, wrapper))
+        assert.equal(fs.existsSync(path.join(repo, '.worktrees', branch)), false)
+        assert.equal((await listWorktrees(repo, 'git')).length, 1)
+        assert.equal(Boolean(git('branch', '--list', branch)), Boolean(options.existingBranch))
+
+        git('config', '--unset', 'filter.interrupt.smudge')
+        const result = await addWorktree(repo, options, 'git')
+        assert.equal(fs.readFileSync(path.join(result.path, 'slow.txt'), 'utf8'), 'tracked contents\n')
+        await removeWorktree(repo, result.path, {}, 'git')
+      }
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true })
+    }
+  }
+)
+
+test('a timed-out checkout can be retried when Git registers a different path to the same directory', async () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-checkout-alias-'))
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' })
+  const target = path.join(repo, 'checkout-storage')
+  const execGit = gitProcess.execGit
+  const spy = vi
+    .spyOn(gitProcess, 'execGit')
+    .mockImplementation((bin, args, opts) =>
+      execGit(bin, args, args.includes('add') ? { ...opts, timeoutMs: 5000 } : opts)
+    )
+
+  try {
+    await ensureGitRepo('git', repo)
+    fs.mkdirSync(target)
+    fs.symlinkSync(target, path.join(repo, '.worktrees'), 'junction')
+    fs.writeFileSync(path.join(repo, '.gitattributes'), 'slow.txt filter=slow eol=lf\n')
+    fs.writeFileSync(path.join(repo, 'slow.txt'), 'tracked\n')
+    git('add', '.gitattributes', 'slow.txt')
+    git(...IDENT, 'commit', '-qm', 'checkout fixture')
+    // Capture the real registration before the checkout exceeds its test deadline.
+    git(
+      'config',
+      'filter.slow.smudge',
+      'git worktree list --porcelain -z > "$(git rev-parse --git-common-dir)/probe"; sleep 60; cat'
+    )
+    const options = { name: 'fresh', branch: 'fresh' }
+    await assert.rejects(addWorktree(repo, options, 'git'), { code: 'ETIMEDOUT' })
+    const listing = fs.readFileSync(path.join(repo, '.git', 'probe'), 'utf8')
+    assert.ok(listing.includes('branch refs/heads/fresh\0locked initializing\0'))
+    assert.equal(fs.existsSync(path.join(target, 'fresh')), false)
+    assert.equal(git('branch', '--list', 'fresh').trim(), '')
+    assert.equal((await listWorktrees(repo, 'git')).length, 1)
+
+    git('config', '--unset', 'filter.slow.smudge')
+    const checkout = await addWorktree(repo, options, 'git')
+    assert.equal(fs.readFileSync(path.join(checkout.path, 'slow.txt'), 'utf8'), 'tracked\n')
+  } finally {
+    spy.mockRestore()
+    fs.rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('a checkout started under a German locale records the initialization lock used by recovery', async () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-checkout-locale-'))
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' })
+
+  try {
+    await ensureGitRepo('git', repo)
+    fs.writeFileSync(path.join(repo, '.gitattributes'), 'probe.txt filter=probe eol=lf\n')
+    fs.writeFileSync(path.join(repo, 'probe.txt'), 'tracked\n')
+    git('add', '.gitattributes', 'probe.txt')
+    git(...IDENT, 'commit', '-qm', 'checkout locale fixture')
+    // Capture the lock while Git is writing files. Most CI images do not ship German translations.
+    git('config', 'filter.probe.smudge', 'echo "locale=$LC_ALL"; git worktree list --porcelain; cat')
+    vi.stubEnv('LC_ALL', 'de_DE.UTF-8')
+    vi.stubEnv('LANGUAGE', 'de')
+    const checkout = await addWorktree(repo, { name: 'localized' }, 'git')
+    const probe = fs.readFileSync(path.join(checkout.path, 'probe.txt'), 'utf8')
+    assert.match(probe, /^locale=C\r?$/m)
+    assert.match(probe, /^locked initializing\r?$/m)
+  } finally {
+    vi.unstubAllEnvs()
+    fs.rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('concurrent adds with the same name each keep their own checkout', async () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-concurrent-checkout-'))
+
+  try {
+    await ensureGitRepo('git', repo)
+    const requests = ['first', 'second'].map(branch => addWorktree(repo, { branch, name: 'shared' }, 'git'))
+    const results = await Promise.allSettled(requests)
+    const paths = results.map(result => {
+      assert.equal(result.status, 'fulfilled')
+      const { path: checkout, branch } = result.value
+      assert.equal(
+        execFileSync('git', ['branch', '--show-current'], { cwd: checkout, encoding: 'utf8' }).trim(),
+        branch
+      )
+
+      return checkout
+    })
+
+    assert.equal(new Set(paths).size, 2)
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true })
   }
 })

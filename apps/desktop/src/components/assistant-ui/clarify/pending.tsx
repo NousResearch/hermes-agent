@@ -12,13 +12,13 @@ import {
   type ClarifyQuestion,
   type ClarifyRequest,
   clearClarifyRequest,
+  finalizeClarify,
+  registerClarifyStage,
   skipClarify
 } from '@/store/clarify'
 import { $gateway } from '@/store/gateway'
 import { reconnectAction } from '@/store/gateway-reconnect'
 import { notifyError } from '@/store/notifications'
-import { forgetServerRequest } from '@/store/server-requests'
-import { requestForOwnedSession } from '@/store/session-states'
 
 import { ClarifyConfirmBar } from './core/confirm-bar'
 import { emptyStage, QuestionBlock } from './core/question-block'
@@ -28,6 +28,46 @@ import type { ClarifyArgs } from './parse'
 import { handleClarifySubmitShortcut } from './submit-shortcut'
 import { UndeliveredNotice } from './undelivered-notice'
 import { useClarifyOtherReturn, useComposerOther } from './use-composer-other'
+
+type Stage = Record<string, { choices: string[]; draft: string }>
+
+/** The answer a question's staged picks and typed text make, or null when nothing is staged. */
+function answerFromStage(question: ClarifyQuestion, stage: Stage[string] = emptyStage): null | string {
+  const draft = stage.draft.trim()
+
+  if (question.multiSelect) {
+    // The typed text is an additional answer, not a replacement for the staged choices.
+    const combined = [...stage.choices.map(bareChoice), ...(draft ? [draft] : [])]
+
+    return combined.length > 0 ? JSON.stringify(combined) : null
+  }
+
+  if (stage.choices.length > 0) {
+    return bareChoice(stage.choices[0])
+  }
+
+  return draft ? draft : null
+}
+
+/** The composer's answer that leaves nothing open completes the request with what this card staged. */
+function useClarifyStage(requestId: string | undefined, questions: ClarifyQuestion[], staged: Stage) {
+  const stagedRef = useRef(staged)
+  stagedRef.current = staged
+
+  useEffect(() => {
+    if (!requestId) {
+      return
+    }
+
+    return registerClarifyStage(requestId, () =>
+      Object.fromEntries(
+        questions
+          .filter(question => question.qid in stagedRef.current)
+          .map(question => [question.qid, answerFromStage(question, stagedRef.current[question.qid])])
+      )
+    )
+  }, [questions, requestId])
+}
 
 /** Live batch card: all questions at once, staged locally, ONE confirm.
  * Picks and drafts stay in component state — nothing reaches the server
@@ -75,7 +115,7 @@ export function ClarifyToolPending({
 
   const questions = ready ? liveQuestions : previewQuestions
 
-  const [staged, setStaged] = useState<Record<string, { choices: string[]; draft: string }>>({})
+  const [staged, setStaged] = useState<Stage>({})
   const [submitting, setSubmitting] = useState(false)
 
   // Locked answers (a reconnect replay, or text typed in the composer) stage
@@ -148,24 +188,7 @@ export function ClarifyToolPending({
   const stageFor = (qid: string) => staged[qid] ?? emptyStage
 
   const stagedAnswer = useCallback(
-    (question: ClarifyQuestion): string | null => {
-      const stage = staged[question.qid] ?? emptyStage
-      const draft = stage.draft.trim()
-
-      if (question.multiSelect) {
-        // The typed text is an additional answer, not a replacement for the
-        // staged choices.
-        const combined = [...stage.choices.map(bareChoice), ...(draft ? [draft] : [])]
-
-        return combined.length > 0 ? JSON.stringify(combined) : null
-      }
-
-      if (stage.choices.length > 0) {
-        return bareChoice(stage.choices[0])
-      }
-
-      return draft ? draft : null
-    },
+    (question: ClarifyQuestion) => answerFromStage(question, staged[question.qid]),
     [staged]
   )
 
@@ -186,34 +209,11 @@ export function ClarifyToolPending({
     setSubmitting(true)
 
     try {
-      // Sequential, not Promise.all: the LAST lock resolves the blocked
-      // server request, so every earlier lock must already be accepted when
-      // it lands — a reordered burst could complete the batch with a missing
-      // answer. `clarify.lock` is a normal RPC; it rides the session's OWNER
-      // socket (a profile / Bot Chat switch re-points ambient elsewhere).
-      // Questions the server already holds an answer for go first: an Other answer from the composer
-      // can lock a later question, and a card edit to it must land before the last open one closes
-      // the request.
-      const locked = request.lockedAnswers ?? {}
-      const held = questions.filter(question => locked[question.qid] !== undefined)
-      const open = questions.filter(question => locked[question.qid] === undefined)
-
-      for (const question of [...held, ...open]) {
-        const answer = stagedAnswer(question)
-
-        await requestForOwnedSession<{ remaining?: string[]; status?: string }>(
-          request.sessionId,
-          gateway.request.bind(gateway) as typeof gateway.request,
-          'clarify.lock',
-          {
-            answer,
-            question_id: question.qid,
-            request_id: request.requestId
-          }
-        )
-      }
-
-      forgetServerRequest(request.requestId)
+      await finalizeClarify(
+        gateway,
+        request,
+        Object.fromEntries(questions.map(question => [question.qid, stagedAnswer(question)]))
+      )
 
       triggerHaptic('submit')
       onAnswered()
@@ -283,6 +283,7 @@ export function ClarifyToolPending({
   // Only a live request takes an Other answer; a preview has no qids to answer.
   const liveRequest = ready ? request : null
   const other = useComposerOther({ clearStage, formRef, request: liveRequest, staged })
+  useClarifyStage(liveRequest?.requestId, questions, staged)
 
   const keys = useClarifyKeys({
     enabled: ready && !submitting,

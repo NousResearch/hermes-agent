@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { type RefObject, useCallback, useEffect, useMemo } from 'react'
 
-import { type ComposerTarget, requestComposerFocus } from '@/app/chat/composer/focus'
+import { type ComposerTarget, requestComposerFocus, yieldComposerFocus } from '@/app/chat/composer/focus'
 import { RICH_INPUT_SLOT } from '@/app/chat/composer/rich-editor'
 import { chatSurfaceRoot } from '@/app/chat/surface-vars'
 import {
@@ -137,9 +137,14 @@ export function useClarifyOtherReturn(
 
       focusRow(index, questions[index]?.choices?.length ?? 0)
 
-      // After the composer's own keydown: an Enter that answered must not also activate the row.
+      // After the composer's own keydown: an Enter that answered must not also activate the row. A
+      // yield, not a bare blur, so the composer's refocus-after-send retries leave the card the keyboard.
       window.setTimeout(() => {
-        surfaceEditor(formRef, formRef.current?.ownerDocument.activeElement)?.blur()
+        const editor = surfaceEditor(formRef, formRef.current?.ownerDocument.activeElement)
+
+        if (editor) {
+          yieldComposerFocus(editor)
+        }
       }, 0)
     })
   }, [focusRow, formRef, questions, request])

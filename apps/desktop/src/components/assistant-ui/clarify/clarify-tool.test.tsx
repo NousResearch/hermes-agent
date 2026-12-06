@@ -4,7 +4,7 @@ import { atom } from 'nanostores'
 import type { ReactNode } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { onComposerFocusRequest } from '@/app/chat/composer/focus'
+import { focusComposerInput, onComposerFocusRequest } from '@/app/chat/composer/focus'
 import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import { hiddenPaneProps } from '@/components/pane-shell/pane-visibility'
 import { $activeTreeGroup, $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
@@ -237,7 +237,14 @@ describe('ClarifyTool live card stays mounted across settle', () => {
     $activeSessionId.set('session-1')
     $gateway.set({ request: vi.fn().mockResolvedValue({ ok: true }) } as never)
     setClarifyRequest({
-      questions: [{ choices: ['staging', 'production'], multiSelect: false, qid: 'request-1', question: 'Which deployment target?' }],
+      questions: [
+        {
+          choices: ['staging', 'production'],
+          multiSelect: false,
+          qid: 'request-1',
+          question: 'Which deployment target?'
+        }
+      ],
       requestId: 'request-1',
       sessionId: 'session-1'
     })
@@ -262,7 +269,14 @@ describe('ClarifyTool live card stays mounted across settle', () => {
     $activeSessionId.set('session-1')
     $gateway.set({ request: vi.fn().mockResolvedValue({ ok: true }) } as never)
     setClarifyRequest({
-      questions: [{ choices: ['staging', 'production'], multiSelect: false, qid: 'request-1', question: 'Which deployment target?' }],
+      questions: [
+        {
+          choices: ['staging', 'production'],
+          multiSelect: false,
+          qid: 'request-1',
+          question: 'Which deployment target?'
+        }
+      ],
       requestId: 'request-1',
       sessionId: 'session-1'
     })
@@ -298,7 +312,14 @@ describe('ClarifyTool live card stays mounted across settle', () => {
     $activeSessionId.set('session-1')
     $gateway.set({ request: vi.fn().mockResolvedValue({ ok: true }) } as never)
     setClarifyRequest({
-      questions: [{ choices: ['staging', 'production'], multiSelect: false, qid: 'request-1', question: 'Which deployment target?' }],
+      questions: [
+        {
+          choices: ['staging', 'production'],
+          multiSelect: false,
+          qid: 'request-1',
+          question: 'Which deployment target?'
+        }
+      ],
       requestId: 'request-1',
       sessionId: 'session-1'
     })
@@ -377,7 +398,9 @@ describe('ClarifyTool stale rows vs the session current question', () => {
       ]
     }
 
-    renderClarify(<ClarifyTool {...liveClarifyProps()} args={args} argsText={JSON.stringify(args)} toolCallId="clarify-batch" />)
+    renderClarify(
+      <ClarifyTool {...liveClarifyProps()} args={args} argsText={JSON.stringify(args)} toolCallId="clarify-batch" />
+    )
 
     expect(document.querySelector('[data-clarify-choices]')).toBeTruthy()
     expect(screen.getByText('Which region?')).toBeTruthy()
@@ -388,7 +411,9 @@ describe('ClarifyTool stale rows vs the session current question', () => {
     $activeSessionId.set('session-1')
     $gateway.set({ request: vi.fn() } as never)
     setClarifyRequest({
-      questions: [{ choices: ['staging', 'production'], multiSelect: false, qid: 'q0', question: 'Which deployment target?' }],
+      questions: [
+        { choices: ['staging', 'production'], multiSelect: false, qid: 'q0', question: 'Which deployment target?' }
+      ],
       requestId: 'request-1',
       sessionId: 'session-1'
     })
@@ -398,7 +423,10 @@ describe('ClarifyTool stale rows vs the session current question', () => {
 
     act(() => {
       $settledClarifyResults.set({
-        'request-1': { outcome: 'submitted', responses: [{ question: 'Which deployment target?', status: 'answered', user_response: 'staging' }] }
+        'request-1': {
+          outcome: 'submitted',
+          responses: [{ question: 'Which deployment target?', status: 'answered', user_response: 'staging' }]
+        }
       })
       setClarifyRequest({
         questions: [{ choices: ['us', 'eu'], multiSelect: false, qid: 'q0', question: 'Which region?' }],
@@ -1120,6 +1148,58 @@ describe('ClarifyTool batch card', () => {
     // q0 is the last open question: its lock closes the request, so the edited q1 must land first.
     await waitFor(() => expect(request).toHaveBeenCalledTimes(3))
     expect(request.mock.calls.slice(1)).toEqual([petLock('q1', 'dog'), petLock('q0', 'red')])
+  })
+
+  it('carries a card edit into the request a final composer answer closes', async () => {
+    const request = vi.fn().mockResolvedValue({ ok: true })
+
+    renderPetsBatch(request)
+    act(() => {
+      answerParkedCard('session-1', 'a ferret')
+    })
+    await waitFor(() => expect(request).toHaveBeenCalledWith(...petLock('q1', 'a ferret')))
+
+    // Changed on the card, then the last open question answered from the composer through its Other.
+    fireEvent.click(screen.getByRole('button', { name: /dog/ }))
+    expect(screen.getByRole('button', { name: /dog/ }).getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(screen.getAllByRole('button', { name: /Other/ })[0]!)
+    act(() => {
+      expect(answerParkedCard('session-1', 'green')).toBe(true)
+    })
+
+    // q0's lock closes the request, so the edited q1 must land before it.
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(3))
+    expect(request.mock.calls.slice(1)).toEqual([petLock('q1', 'dog'), petLock('q0', 'green')])
+  })
+
+  it('keeps the keyboard on the card after a partial composer answer, past the composer refocus retries', async () => {
+    renderPetsBatch(vi.fn().mockResolvedValue({ ok: true }))
+
+    const host = window.document.createElement('div')
+
+    host.dataset.composerOwner = 'surface-1'
+    window.document.body.append(host)
+    const editor = composerStandIn()
+
+    host.append(editor)
+    editor.focus()
+
+    // The composer's Enter: answer, then refocus its editor after the send (use-composer-submit).
+    act(() => {
+      answerParkedCard('session-1', 'a ferret')
+      focusComposerInput(editor)
+    })
+
+    // Past the helper's rAF and 0ms retries.
+    await act(async () => {
+      await new Promise(resolve => window.setTimeout(resolve, 50))
+    })
+    expect(window.document.activeElement).not.toBe(editor)
+
+    // The next shortcut picks on the card instead of typing into the draft.
+    fireEvent.keyDown(window, { key: '1' })
+    expect(screen.getByRole('button', { name: /cat/ }).getAttribute('aria-pressed')).toBe('true')
+    host.remove()
   })
 
   it('keeps a failed Other answer aimed at its question, so the retried words answer it again', async () => {

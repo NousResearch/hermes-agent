@@ -25,6 +25,8 @@ interface ConnectionEditorFieldsProps {
   onDupeErrorChange: (error: null | string) => void
   onCancel: () => void
   onSave: () => void
+  /** Offer only the editor's own kind (the Webapp's Remote and SSH cards add one kind in place). */
+  kindLocked?: boolean
   /** The Hermes Cloud machines bridge and its listing; present, the Cloud tab is a sign-in
    *  instead of a URL form, and an auto-saved machine's row edits only its name. */
   cloud?: {
@@ -47,7 +49,8 @@ export function ConnectionEditorFields({
   onDupeErrorChange,
   onCancel,
   onSave,
-  cloud
+  cloud,
+  kindLocked = false
 }: ConnectionEditorFieldsProps) {
   const { t } = useI18n()
   const s = t.settings.connections
@@ -63,29 +66,31 @@ export function ConnectionEditorFields({
         {/* Kind is fixed once created (buttons disable on edit). On create
                 every kind is offered; Local is disabled while the managed
                 local entry exists (the registry holds at most one). */}
-        {(editor.id ? ([editor.kind] as const) : (['local', 'cloud', 'remote', 'ssh'] as const)).map(kind => (
-          <Button
-            disabled={Boolean(editor.id) || (kind === 'local' && hasLocal)}
-            key={kind}
-            onClick={() => {
-              onDupeErrorChange(null)
+        {(editor.id || kindLocked ? ([editor.kind] as const) : (['local', 'cloud', 'remote', 'ssh'] as const)).map(
+          kind => (
+            <Button
+              disabled={Boolean(editor.id) || kindLocked || (kind === 'local' && hasLocal)}
+              key={kind}
+              onClick={() => {
+                onDupeErrorChange(null)
 
-              // Cloud uses browser sign-in even after a token-auth remote edit.
-              if (kind === 'cloud') {
-                remote.setAuthMode('oauth')
-              }
+                // Cloud uses browser sign-in even after a token-auth remote edit.
+                if (kind === 'cloud') {
+                  remote.setAuthMode('oauth')
+                }
 
-              onEditorChange({ ...editor, kind })
-            }}
-            size="sm"
-            variant={editor.kind === kind ? 'default' : 'outline'}
-          >
-            {kindMeta[kind].label}
-          </Button>
-        ))}
+                onEditorChange({ ...editor, kind })
+              }}
+              size="sm"
+              variant={editor.kind === kind ? 'default' : 'outline'}
+            >
+              {kindMeta[kind].label}
+            </Button>
+          )
+        )}
       </div>
       <p className="text-xs text-muted-foreground">{kindMeta[editor.kind].desc}</p>
-      {!editor.id && hasLocal ? <p className="text-xs text-muted-foreground">{s.localAddHint}</p> : null}
+      {!editor.id && hasLocal && !kindLocked ? <p className="text-xs text-muted-foreground">{s.localAddHint}</p> : null}
       {!editor.id && editor.kind === 'cloud' && !cloud ? (
         <p className="text-xs text-muted-foreground">{s.cloudAddHint}</p>
       ) : null}

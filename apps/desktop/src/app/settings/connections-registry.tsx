@@ -208,9 +208,15 @@ interface ConnectionsRegistrySectionProps {
   advanced?: ReactNode
   /** How many settings `advanced` holds, for the disclosure's count badge. */
   advancedCount?: number
+  /** Only a new-connection form of this kind, kept open (the Webapp's Remote and SSH cards). */
+  compose?: 'remote' | 'ssh'
 }
 
-export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: ConnectionsRegistrySectionProps = {}) {
+export function ConnectionsRegistrySection({
+  advanced,
+  advancedCount = 0,
+  compose
+}: ConnectionsRegistrySectionProps = {}) {
   const hasBreadcrumb = useContext(SettingsBreadcrumbContext)
   const { t } = useI18n()
   const s = t.settings.connections
@@ -305,6 +311,13 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
     })
     setEditor(next)
   }
+
+  // A compose form re-opens empty after every save or cancel.
+  useEffect(() => {
+    if (compose && !editor) {
+      openEditor(emptyEditor(compose))
+    }
+  })
 
   const save = useCallback(
     async (allowPlainTextToken: boolean = false): Promise<void> => {
@@ -634,6 +647,7 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
       dupeError={dupeError}
       editor={editor}
       hasLocal={hasLocal}
+      kindLocked={Boolean(compose)}
       kindMeta={kindMeta}
       onCancel={() => openEditor(null)}
       onDupeErrorChange={setDupeError}
@@ -678,6 +692,15 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
       />
     </>
   )
+
+  if (compose) {
+    return editor ? (
+      <>
+        <SettingsCard className="gateway-connection-editor">{editorFields}</SettingsCard>
+        {dialogs}
+      </>
+    ) : null
+  }
 
   if (!redesign) {
     return (

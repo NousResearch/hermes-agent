@@ -49,7 +49,6 @@ export interface CloudMachinesCopy {
     thisDevice: string
     thisDeviceDesc: string
     signInDesc: string
-    otherModeHint: string
   }
   /** The Nous device-code sign-in that adds an account. */
   device: {
@@ -167,8 +166,7 @@ const en: CloudMachinesCopy = {
     active: 'Active in this window',
     thisDevice: 'This device',
     thisDeviceDesc: 'The machine you are using right now. It is not saved as a connection.',
-    signInDesc: 'Sign in to Hermes Cloud to discover the machines on your account.',
-    otherModeHint: 'Add one under Saved connections below.'
+    signInDesc: 'Sign in to Hermes Cloud to discover the machines on your account.'
   },
   device: {
     title: 'Sign in to Hermes Cloud',
@@ -294,8 +292,7 @@ const de: CloudMachinesCopy = {
     active: 'In diesem Fenster aktiv',
     thisDevice: 'Dieses Gerät',
     thisDeviceDesc: 'Die Maschine, die du gerade nutzt. Sie wird nicht als Verbindung gespeichert.',
-    signInDesc: 'Melde dich bei Hermes Cloud an, um die Maschinen deines Kontos zu finden.',
-    otherModeHint: 'Füge sie unten unter Gespeicherte Verbindungen hinzu.'
+    signInDesc: 'Melde dich bei Hermes Cloud an, um die Maschinen deines Kontos zu finden.'
   },
   device: {
     title: 'Bei Hermes Cloud anmelden',
@@ -425,8 +422,7 @@ const es: CloudMachinesCopy = {
     active: 'Activa en esta ventana',
     thisDevice: 'Este dispositivo',
     thisDeviceDesc: 'La máquina que estás usando ahora. No se guarda como conexión.',
-    signInDesc: 'Inicia sesión en Hermes Cloud para descubrir las máquinas de tu cuenta.',
-    otherModeHint: 'Añádela en Conexiones guardadas, abajo.'
+    signInDesc: 'Inicia sesión en Hermes Cloud para descubrir las máquinas de tu cuenta.'
   },
   device: {
     title: 'Iniciar sesión en Hermes Cloud',
@@ -555,8 +551,7 @@ const fr: CloudMachinesCopy = {
     active: 'Active dans cette fenêtre',
     thisDevice: 'Cet appareil',
     thisDeviceDesc: 'La machine que vous utilisez en ce moment. Elle n’est pas enregistrée comme connexion.',
-    signInDesc: 'Connectez-vous à Hermes Cloud pour découvrir les machines de votre compte.',
-    otherModeHint: 'Ajoutez-la sous Connexions enregistrées, plus bas.'
+    signInDesc: 'Connectez-vous à Hermes Cloud pour découvrir les machines de votre compte.'
   },
   device: {
     title: 'Se connecter à Hermes Cloud',
@@ -688,8 +683,7 @@ const ja: CloudMachinesCopy = {
     active: 'このウィンドウで使用中',
     thisDevice: 'このデバイス',
     thisDeviceDesc: 'いま使っているマシンです。接続としては保存されません。',
-    signInDesc: 'Hermes Cloud にサインインすると、アカウントのマシンが見つかります。',
-    otherModeHint: '下の「保存済みの接続」から追加してください。'
+    signInDesc: 'Hermes Cloud にサインインすると、アカウントのマシンが見つかります。'
   },
   device: {
     title: 'Hermes Cloud にサインイン',
@@ -812,8 +806,7 @@ const zh: CloudMachinesCopy = {
     active: '在此窗口中使用',
     thisDevice: '此设备',
     thisDeviceDesc: '你当前正在使用的机器。它不会保存为连接。',
-    signInDesc: '登录 Hermes Cloud 以发现你账户中的机器。',
-    otherModeHint: '请在下方的“已保存的连接”中添加。'
+    signInDesc: '登录 Hermes Cloud 以发现你账户中的机器。'
   },
   device: {
     title: '登录 Hermes Cloud',
@@ -930,8 +923,7 @@ const zhHant: CloudMachinesCopy = {
     active: '在此視窗中使用',
     thisDevice: '此裝置',
     thisDeviceDesc: '你目前正在使用的機器。它不會儲存為連線。',
-    signInDesc: '登入 Hermes Cloud 以找出你帳戶中的機器。',
-    otherModeHint: '請在下方的「已儲存的連線」中新增。'
+    signInDesc: '登入 Hermes Cloud 以找出你帳戶中的機器。'
   },
   device: {
     title: '登入 Hermes Cloud',
@@ -1051,8 +1043,7 @@ const ru: CloudMachinesCopy = {
     active: 'Активна в этом окне',
     thisDevice: 'Это устройство',
     thisDeviceDesc: 'Машина, которой вы пользуетесь сейчас. Она не сохраняется как подключение.',
-    signInDesc: 'Войдите в Hermes Cloud, чтобы найти машины вашего аккаунта.',
-    otherModeHint: 'Добавьте её ниже в разделе «Сохранённые подключения».'
+    signInDesc: 'Войдите в Hermes Cloud, чтобы найти машины вашего аккаунта.'
   },
   device: {
     title: 'Вход в Hermes Cloud',
@@ -1173,8 +1164,7 @@ const ar: CloudMachinesCopy = {
     active: 'نشط في هذه النافذة',
     thisDevice: 'هذا الجهاز',
     thisDeviceDesc: 'الجهاز الذي تستخدمه الآن. لا يُحفظ كاتصال.',
-    signInDesc: 'سجّل الدخول إلى Hermes Cloud لاكتشاف الأجهزة في حسابك.',
-    otherModeHint: 'أضفه من الاتصالات المحفوظة في الأسفل.'
+    signInDesc: 'سجّل الدخول إلى Hermes Cloud لاكتشاف الأجهزة في حسابك.'
   },
   device: {
     title: 'تسجيل الدخول إلى Hermes Cloud',

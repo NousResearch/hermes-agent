@@ -1,6 +1,6 @@
 import { GatewayReauthRequiredError } from '@hermes/shared'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
 import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
@@ -499,13 +499,16 @@ describe('GatewaySettings', () => {
 
         render(<GatewaySettings embedded={embedded} />)
 
-        const signOut = await screen.findByRole('button', { name: 'Sign out' })
-        expect(screen.getByText(window.location.origin)).toBeTruthy()
-        expect(screen.getByRole('button', { name: new RegExp(en.settings.gateway.cloudDesc) })).toBeTruthy()
+        // Local is the machine serving the page, shown once (under the Local card it opens on).
+        expect(await screen.findByRole('button', { name: 'Sign out' })).toBeTruthy()
+        expect(screen.getAllByText(window.location.origin)).toHaveLength(1)
+        fireEvent.click(screen.getByRole('button', { name: new RegExp(en.settings.gateway.cloudDesc) }))
         // The serving gateway holds the Nous accounts: Cloud is a sign-in, never a URL and headers form.
         expect(await screen.findByRole('button', { name: cloudCopy.signIn })).toBeTruthy()
         expect(screen.queryByRole('textbox')).toBeNull()
         expect(fetchedPaths(fetchMock)).toContain('/api/cloud/machines')
+        fireEvent.click(screen.getByRole('button', { name: new RegExp(en.settings.gateway.localDesc) }))
+        const signOut = await screen.findByRole('button', { name: 'Sign out' })
 
         fireEvent.click(signOut)
 
@@ -516,6 +519,22 @@ describe('GatewaySettings', () => {
         expect(logout?.[1].method).toBe('POST')
       }
     )
+
+    it('adds a Remote connection by URL in place, like native Desktop', async () => {
+      installWebapp('launch-link')
+      machineRegistry.render = true
+      onTestFinished(() => void (machineRegistry.render = false))
+
+      render(<GatewaySettings />)
+
+      expect(await screen.findByText(window.location.origin)).toBeTruthy()
+      expect(screen.queryByRole('textbox')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: new RegExp(en.settings.gateway.remoteDesc) }))
+
+      // The Remote card opens the saved-connection form for a URL right there, only for Remote.
+      expect((await screen.findAllByRole('textbox')).length).toBeGreaterThan(0)
+      expect(screen.queryByRole('button', { name: en.settings.connections.kindSsh })).toBeNull()
+    })
 
     it('has nothing to sign out of on a launch-link host', async () => {
       installWebapp('launch-link')

@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
+import type { DesktopConnectionsRegistry } from '@/global'
 import { useI18n } from '@/i18n'
 import { Check, Loader2 } from '@/lib/icons'
 import { $activeConnectionId, $connectionsRegistry, selectConnection } from '@/store/connections'
@@ -9,17 +10,23 @@ import { notifyError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
 import { clearAllSidebarSnapshots } from '@/store/sidebar-snapshot'
 
-import { useCloudMachinesCopy } from './cloud-machines-copy'
 import { CloudModePanel } from './cloud-mode-panel'
 import { ConnectionsRegistrySection } from './connections-registry'
 import { type GatewayMode, GatewayModeSection } from './gateway-mode-section'
 import { ListRow, Pill, SettingsContent } from './primitives'
-import { SettingsCard, SettingsGroup, SettingsOverview, SettingsPageDescription } from './settings-card'
+import { SettingsCard, SettingsOverview, SettingsPageDescription } from './settings-card'
 import { useSettingsPagesCopy } from './settings-pages-copy'
 
 interface ServingHost {
   signedIn: boolean
   url: string
+}
+
+/** The card that matches the connection the page is on: the serving machine is Local. */
+function servedMode(registry: DesktopConnectionsRegistry | null, activeId: null | string): GatewayMode {
+  const kind = registry?.connections.find(connection => connection.id === activeId)?.kind
+
+  return kind && kind !== 'local' ? kind : 'local'
 }
 
 /** How often the open page re-reads the saved connections, which native Desktop may change too. */
@@ -37,11 +44,10 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
   const redesign = usePortalShell()
   const [host, setHost] = useState<null | ServingHost>(null)
   const [signingOut, setSigningOut] = useState(false)
-  const [mode, setMode] = useState<GatewayMode>('cloud')
-  const [connectingId, setConnectingId] = useState<null | string>(null)
-  const cloudCopy = useCloudMachinesCopy()
   const registry = useStore($connectionsRegistry)
   const activeConnectionId = useStore($activeConnectionId)
+  const [mode, setMode] = useState<GatewayMode>(() => servedMode(registry, activeConnectionId))
+  const [connectingId, setConnectingId] = useState<null | string>(null)
   const savedCloud = registry?.connections.filter(connection => connection.kind === 'cloud') ?? []
 
   useEffect(() => {
@@ -106,8 +112,13 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
           </div>
         ) : null
       }
-      description={host.url}
-      title={g.webappHostTitle}
+      description={
+        <>
+          <span className="block">{host.url}</span>
+          <span className="block">{g.webappHostDesc}</span>
+        </>
+      }
+      title={pages.gateway.thisHost}
     />
   ) : null
 
@@ -123,13 +134,8 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
     }
   }
 
-  const otherMode = (
-    <SettingsCard>
-      <ListRow description={cloudCopy.page.otherModeHint} title={mode === 'ssh' ? g.sshTitle : g.remoteTitle} />
-    </SettingsCard>
-  )
-
-  // Local is the machine serving this page; Remote and SSH are added as saved connections below.
+  // Local is the machine serving this page (shown once, here); Remote and SSH add a saved
+  // connection in place, which this machine dials for the page.
   const modePanels: Record<GatewayMode, () => ReactNode> = {
     cloud: () => (
       <CloudModePanel
@@ -140,8 +146,8 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
       />
     ),
     local: () => (hostRow ? <SettingsCard>{hostRow}</SettingsCard> : null),
-    remote: () => otherMode,
-    ssh: () => otherMode
+    remote: () => <ConnectionsRegistrySection compose="remote" key="remote" />,
+    ssh: () => <ConnectionsRegistrySection compose="ssh" key="ssh" />
   }
 
   const modeSection = (
@@ -156,9 +162,6 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
       <SettingsContent bare={embedded}>
         <SettingsPageDescription>{pages.intro.gateways}</SettingsPageDescription>
         <SettingsOverview>
-          <SettingsGroup description={g.webappHostDesc} title={pages.gateway.thisHost}>
-            {hostRow && <SettingsCard>{hostRow}</SettingsCard>}
-          </SettingsGroup>
           {modeSection}
           <ConnectionsRegistrySection />
         </SettingsOverview>
@@ -168,10 +171,6 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
 
   return (
     <SettingsContent bare={embedded}>
-      {hostRow}
-      <p className="mt-2 max-w-2xl text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">
-        {g.webappHostDesc}
-      </p>
       {modeSection}
       <ConnectionsRegistrySection />
     </SettingsContent>

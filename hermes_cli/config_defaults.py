@@ -2118,13 +2118,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # adapter is parked; `hermes profile create --clone` therefore leaves messaging channels
         # behind unless --clone-channels is passed.
         "multiplex_profiles": True,
-        # May `hermes update` fold this install onto a multiplexed default gateway by itself?
-        # True (the default) keeps today's behaviour: a multi-profile install whose secondaries run
-        # their own gateways is migrated automatically after an update when nothing blocks it.
-        # Set to False to choose WHEN you converge, not whether: the fold is left to you to run by
-        # hand (it is not an opt-out from the one-gateway-per-host model, which has none). Only the
-        # AUTOMATIC path reads this: `hermes gateway migrate --multiplex` is explicit and proceeds.
+        # May `hermes update` fold this install onto a multiplexed default gateway by itself? True (the default)
+        # keeps today's behaviour: a multi-profile install whose secondaries run their own gateways is migrated
+        # automatically after an update when nothing blocks it. Set to False to choose WHEN you converge, not
+        # whether: the fold is left to you to run by hand (it is not an opt-out from the one-gateway-per-host model,
+        # which has none). Only the AUTOMATIC path reads this: `hermes gateway migrate --multiplex` is explicit.
         "auto_multiplex_migration": True,
+        "auto_old_backend_migration": True,  # the same for an old dashboard/serve backend (moved on a clean plan)
         # Route inbound chats of the default profile's bots to another profile
         # (gateway/profile_routing.py): [{profile, platform, chat_id|user_id|guild_id|...}].
         # Most-specific match wins; only read by the multiplexing default gateway.

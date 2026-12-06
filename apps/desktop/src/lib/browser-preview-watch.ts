@@ -45,14 +45,13 @@ export interface BrowserPreviewWatchOptions {
   api: <T>(request: HermesApiRequest) => Promise<T>
   currentConnectionId: () => string
   currentProfile: () => null | string
-  debounceMs?: number
-  pollMs?: number
-  timeoutMs?: number
 }
 
 export interface BrowserPreviewWatchController {
   bridge: Pick<Window['hermesDesktop'], 'onPreviewFileChanged' | 'stopPreviewFileWatch' | 'watchPreviewFile'>
   dispose: () => void
+  pause: () => void
+  resume: () => void
 }
 
 type StatErrorKind = 'forbidden' | 'invalid' | 'missing' | 'transient' | 'unsupported'
@@ -149,11 +148,11 @@ function isDocumentHidden(): boolean {
 export function createBrowserPreviewWatchBridge({
   api,
   currentConnectionId,
-  currentProfile,
-  debounceMs = PREVIEW_WATCH_DEBOUNCE_MS,
-  pollMs = PREVIEW_WATCH_POLL_MS,
-  timeoutMs = PREVIEW_WATCH_TIMEOUT_MS
+  currentProfile
 }: BrowserPreviewWatchOptions): BrowserPreviewWatchController {
+  const debounceMs = PREVIEW_WATCH_DEBOUNCE_MS
+  const pollMs = PREVIEW_WATCH_POLL_MS
+  const timeoutMs = PREVIEW_WATCH_TIMEOUT_MS
   const targets = new Map<string, TargetRecord>()
   const watchToTarget = new Map<string, TargetRecord>()
   const inertWatches = new Set<string>()
@@ -365,19 +364,17 @@ export function createBrowserPreviewWatchBridge({
     }
   }
 
-  function onVisibilityChange() {
-    if (isDocumentHidden()) {
-      for (const target of targets.values()) {
-        if (target.pollTimer !== null) {
-          window.clearTimeout(target.pollTimer)
-          target.pollTimer = null
-        }
+  const pause = () => {
+    for (const target of targets.values()) {
+      if (target.pollTimer !== null) {
+        window.clearTimeout(target.pollTimer)
+        target.pollTimer = null
       }
-
-      return
     }
+  }
 
-    if (disposed) {
+  const resume = () => {
+    if (disposed || isDocumentHidden()) {
       return
     }
 
@@ -389,6 +386,16 @@ export function createBrowserPreviewWatchBridge({
 
       void pollTarget(target)
     }
+  }
+
+  function onVisibilityChange() {
+    if (isDocumentHidden()) {
+      pause()
+
+      return
+    }
+
+    resume()
   }
 
   const attachOrRegisterTarget = (
@@ -568,6 +575,8 @@ export function createBrowserPreviewWatchBridge({
       stopPreviewFileWatch,
       watchPreviewFile
     },
-    dispose
+    dispose,
+    pause,
+    resume
   }
 }

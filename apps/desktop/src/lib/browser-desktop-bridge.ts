@@ -117,13 +117,33 @@ export function installBrowserDesktopBridge(): boolean {
   window.addEventListener(
     'beforeunload',
     () => {
-      previewWatch.dispose()
       objectUrls.forEach(url => URL.revokeObjectURL(url))
       objectUrls.clear()
       previewUrls.clear()
     },
     { once: true }
   )
+
+  const onPageHide = (event: PageTransitionEvent) => {
+    if (event.persisted) {
+      previewWatch.pause()
+
+      return
+    }
+
+    previewWatch.dispose()
+    window.removeEventListener('pagehide', onPageHide)
+    window.removeEventListener('pageshow', onPageShow)
+  }
+
+  const onPageShow = (event: PageTransitionEvent) => {
+    if (event.persisted) {
+      previewWatch.resume()
+    }
+  }
+
+  window.addEventListener('pagehide', onPageHide)
+  window.addEventListener('pageshow', onPageShow)
 
   const openWindow = createBrowserWindowOpener({
     api,

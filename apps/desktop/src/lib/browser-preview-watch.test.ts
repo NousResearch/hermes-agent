@@ -65,6 +65,9 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  const hide = new Event('pagehide')
+  Object.defineProperty(hide, 'persisted', { value: false })
+  window.dispatchEvent(hide)
   window.dispatchEvent(new Event('beforeunload'))
   delete win.__HERMES_AUTH_REQUIRED__
   delete win.__HERMES_BASE_PATH__
@@ -545,6 +548,68 @@ describe('browser-hosted preview file watching', () => {
     expect(events).toHaveLength(2)
 
     await desktop.stopPreviewFileWatch(watch.id)
+    unsubscribe()
+  })
+
+  it('pauses watches across persisted bfcache pagehide/pageshow and only disposes on non-persisted pagehide', async () => {
+    seedWebappSession('served-token')
+
+    let stamp = 'bf-1'
+    let statCount = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: URL) => {
+        if (url.pathname === '/api/fs/stat') {
+          statCount += 1
+
+          return jsonResponse({ mtimeMs: 1000, path: '/srv/bfcache.html', size: 12, stamp })
+        }
+
+        return jsonResponse({})
+      })
+    )
+
+    expect(installBrowserDesktopBridge()).toBe(true)
+    const desktop = win.hermesDesktop!
+    const events: HermesPreviewFileChanged[] = []
+    const unsubscribe = desktop.onPreviewFileChanged(payload => events.push(payload))
+
+    const watch = await desktop.watchPreviewFile('file:///srv/bfcache.html')
+    expect('id' in watch).toBe(true)
+    expect(statCount).toBe(1)
+
+    // `beforeunload` must not tear down the watcher before bfcache eligibility is settled.
+    window.dispatchEvent(new Event('beforeunload'))
+
+    // Persisted pagehide (bfcache) pauses polling without destroying watches or listeners.
+    const persistedHide = new Event('pagehide')
+    Object.defineProperty(persistedHide, 'persisted', { value: true })
+    window.dispatchEvent(persistedHide)
+
+    stamp = 'bf-2'
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(statCount).toBe(1)
+    expect(events).toEqual([])
+
+    // Restoring from bfcache resumes polling immediately and catches the edit made while hidden.
+    const persistedShow = new Event('pageshow')
+    Object.defineProperty(persistedShow, 'persisted', { value: true })
+    window.dispatchEvent(persistedShow)
+
+    await vi.advanceTimersByTimeAsync(200)
+    expect(statCount).toBe(2)
+    expect(events).toHaveLength(1)
+
+    // Non-persisted pagehide disposes watches and stops all further polling.
+    const terminalHide = new Event('pagehide')
+    Object.defineProperty(terminalHide, 'persisted', { value: false })
+    window.dispatchEvent(terminalHide)
+
+    const countAtDispose = statCount
+    stamp = 'bf-3'
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(statCount).toBe(countAtDispose)
+
     unsubscribe()
   })
 })

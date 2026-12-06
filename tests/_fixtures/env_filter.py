@@ -231,6 +231,11 @@ _HERMES_BEHAVIORAL_VARS = frozenset({
     "TERMINAL_DOCKER_RUN_AS_HOST_USER",
     "BROWSER_CDP_URL",
     "CAMOFOX_URL",
+    # Proxy routing. A test that loads a .env writes the proxy it names straight into
+    # os.environ (env_loader overrides), so a later test's loopback daemon/websocket
+    # would dial the proxy host and hit the network fence instead of 127.0.0.1.
+    "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
+    "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
     # Platform allowlists — not credentials, but if set from any source
     # (user shell, earlier leaky test, CI env), they change gateway auth
     # behavior and flake button-authorization tests.

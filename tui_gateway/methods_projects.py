@@ -3,6 +3,10 @@ Bodies are rebound onto server.py's globals at install (method_ctx.bind_module).
 
 from __future__ import annotations
 
+import atexit
+import concurrent.futures
+import threading
+
 from .method_ctx import HandlerRegistry, bind_module
 
 _registry = HandlerRegistry()
@@ -394,6 +398,58 @@ def _per_build_memo(fn):
             memo[path] = fn(path)
         return memo[path]
     return cached
+
+
+def _coalesced_tree_build(key: tuple, build):
+    """Run ``build()`` for ``key`` (profile + every arg that shapes the reply), sharing it with
+    identical requests that arrive before it starts reading. A request arriving mid-build never
+    gets that build (it may predate a write the caller saw): it queues ONE follow-up build that
+    every arrival shares until that follow-up starts reading. ``_TREE_BUILD_SLOTS`` caps builds across keys, since parallel
+    builds contend for the GIL and finish later than running them in turn."""
+    with _TREE_BUILD_LOCK:
+        slot = _TREE_BUILDS.setdefault(key, {"queued": None, "running": None})
+        future, ahead = slot["queued"], slot["running"]
+        leader = future is None
+        if leader:
+            future = slot["queued"] = concurrent.futures.Future()
+    if not leader:
+        return future.result()
+    if ahead is not None:
+        concurrent.futures.wait([ahead])
+    _TREE_BUILD_SLOTS.acquire()
+    with _TREE_BUILD_LOCK:
+        slot["queued"], slot["running"] = None, future
+    # Waiters wake only after this build has left the slot and the cap: woken first, a queued
+    # follow-up could take the other permit, mark itself running, and then be wiped here.
+    try:
+        result = build()
+    except BaseException as exc:
+        _finish_tree_build(key, slot, future)
+        future.set_exception(exc)
+        raise
+    _finish_tree_build(key, slot, future)
+    future.set_result(result)
+    return result
+
+
+def _finish_tree_build(key: tuple, slot: dict, future) -> None:
+    with _TREE_BUILD_LOCK:
+        if slot["running"] is future:
+            slot["running"] = None
+        if slot["queued"] is None and slot["running"] is None and _TREE_BUILDS.get(key) is slot:
+            del _TREE_BUILDS[key]
+    _TREE_BUILD_SLOTS.release()
+
+
+# Tree RPCs run on their own workers: a request waiting for a shared build or a build slot must
+# never hold one of the shared RPC pool's workers (session.resume, session.list, ...).
+_TREE_RPC_METHODS = frozenset({"projects.tree", "projects.project_sessions"})
+_tree_pool = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="tui-tree")
+atexit.register(lambda: _tree_pool.shutdown(wait=False, cancel_futures=True))
+_TREE_BUILD_LOCK = threading.Lock()
+_TREE_BUILDS: dict[tuple, dict] = {}
+_TREE_BUILD_CAP = 2
+_TREE_BUILD_SLOTS = threading.BoundedSemaphore(_TREE_BUILD_CAP)
 
 
 def _build_project_tree(

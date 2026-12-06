@@ -312,11 +312,11 @@ def _reset_relay_and_pools() -> None:
             if rpc_disp is not None and hasattr(rpc_disp, "_pool"):
                 rpc_disp._pool = new_pool
     reg_mod = sys.modules.get("tools.registry")
-    if reg_mod is not None:
-        reg = getattr(reg_mod, "registry", None)
-        cache = getattr(reg, "_check_fn_cache", None)
-        if isinstance(cache, dict):
-            cache.clear()
+    if reg_mod is not None and callable(getattr(reg_mod, "invalidate_check_fn_cache", None)):
+        # Module-level verdicts, incl. the 60 s last-good grace: a True one file's real plugin
+        # discovery earned would keep a tool (and its dynamic schema's forced rediscovery) live
+        # for the next file, whose own probe says False.
+        reg_mod.invalidate_check_fn_cache()
     tt = sys.modules.get("tools.terminal_tool")
     if tt is not None:
         cwds = getattr(tt, "_session_cwd", None)

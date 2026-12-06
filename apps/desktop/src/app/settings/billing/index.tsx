@@ -1,3 +1,4 @@
+import { purchasePayer } from '@hermes/shared'
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
@@ -202,7 +203,7 @@ function BuyCreditsRow({ billing, row }: { billing: BillingStateResponse; row: B
   const [amount, setAmount] = useState(initialAmount)
   const flow = useChargeFlow()
   const busy = flow.phase === 'charging' || flow.phase === 'polling'
-  const controlsDisabled = busy || !billing.card
+  const controlsDisabled = busy || !purchasePayer(billing)
   const clampedAmount = clampAmount(amount, billing)
   const canBuy = !controlsDisabled && clampedAmount !== ''
 

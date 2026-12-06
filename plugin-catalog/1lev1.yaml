@@ -1,7 +1,7 @@
 name: 1lev1
 title: 1lev1
 repo: https://github.com/Avi-ADAM/1lev1-agent
-sha: 96afe85f8d11bb14df234ce6a950feecabfb783e
+sha: eef5e4fe2da86e5fdb39f667948fd1c6e2f12f3e
 subdir: plugins/1lev1
 description: Run 1lev1.com partnerships from your agent - a briefing of what waits for you, mission timers, tasks and the rikma's shop, every act on another member left to their consent.
 maintainer: Avi-ADAM

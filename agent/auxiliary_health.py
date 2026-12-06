@@ -2,6 +2,7 @@
 import contextlib
 from typing import Any, Optional
 
+from agent.auxiliary_error_policy import MODEL_INCOMPATIBLE, MODEL_NOT_FOUND
 from hermes_cli.route_identity import normalize_route_base_url
 
 def _unhealthy_cache_key(provider: str, base_url: Optional[str] = None, model: Optional[str] = None) -> Any:
@@ -36,6 +37,14 @@ def _custom_health_base_url(provider: str, explicit_base_url: Optional[str] = No
             return explicit or str(entry.get("base_url") or "").strip()
     return ""
 
+
+def quarantine_model(provider: str, base_url: str, reason: Optional[str], model: Optional[str]) -> Optional[str]:
+    """Return the failed model for a model-specific cooldown, or None for the whole endpoint."""
+    if reason in (MODEL_NOT_FOUND, MODEL_INCOMPATIBLE):
+        return model
+    if reason in ("rate limit", "server error", "provider overloaded") and _custom_health_base_url(provider, base_url):
+        return model
+    return None
 
 
 

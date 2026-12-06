@@ -96,6 +96,8 @@ export function SimplifiedGatewayHeader({
     }
   }
 
+  const showingCount = agentCount > 0 && count.mounted
+
   return (
     <Popover modal={false} onOpenChange={handleOpenChange} open={menuOpen}>
       {/* The whole row is the anchor: the panel opens 12px to its right, top-aligned, not 12px from
@@ -104,7 +106,9 @@ export function SimplifiedGatewayHeader({
         <div
           aria-current={selected ? 'true' : undefined}
           aria-label={label}
-          data-collapsed={!open ? 'true' : undefined}
+          // Keep the status slot narrow until the folded agent count finishes fading out and unmounts,
+          // so expanding never reserves both the 88px status slot and the count width on the same frame.
+          data-collapsed={!open || showingCount ? 'true' : undefined}
           data-menu-open={menuOpen ? 'true' : undefined}
           data-slot="gateway-heading"
           data-tone={TONE[state]}
@@ -129,7 +133,7 @@ export function SimplifiedGatewayHeader({
           >
             <span className="portal-machine-name">{label}</span>
             {registered?.org && <span className="portal-machine-tag">{registered.org}</span>}
-            {agentCount > 0 && count.mounted && (
+            {showingCount && (
               <span aria-hidden="true" className="portal-machine-count" ref={count.ref}>
                 {t.agents.agentsCount(agentCount)}
               </span>

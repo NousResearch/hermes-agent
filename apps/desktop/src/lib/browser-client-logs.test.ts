@@ -310,6 +310,11 @@ describe('createBrowserClientLogs', () => {
     expect(joined).not.toContain('fmt pass phrase')
     expect(joined).not.toContain('color:red')
 
+    // If a multiline format template is truncated before a later placeholder, omit unconsumed arguments so
+    // a credential whose label was cut off cannot leak bare on the last retained line.
+    fakeConsole.console.warn(`${'x'.repeat(2_990)}\nshort\nX-Hermes-Session-Token: %s`, 'late_placeholder_secret_999')
+    expect(logs.getLines().join('\n')).not.toContain('late_placeholder_secret_999')
+
     logs.dispose()
   })
 

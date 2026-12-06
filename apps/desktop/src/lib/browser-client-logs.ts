@@ -539,14 +539,17 @@ function formatConsoleArgs(args: readonly unknown[]): string {
   let startIndex = 0
 
   if (args.length > 1 && typeof args[0] === 'string' && args[0].includes('%')) {
-    const template = args[0].length > MAX_ARG_CHARS * 3 ? args[0].slice(0, MAX_ARG_CHARS * 3) : args[0]
+    const templateTruncated = args[0].length > MAX_ARG_CHARS * 3
+    const template = templateTruncated ? args[0].slice(0, MAX_ARG_CHARS * 3) : args[0]
     const { formatted, nextIndex } = applyConsoleFormatString(template, args)
 
     if (formatted) {
       parts.push(formatted)
     }
 
-    startIndex = nextIndex
+    // Drop trailing arguments when the format template was truncated so credentials whose
+    // label/placeholder fell beyond the cutoff cannot be appended unlabelled.
+    startIndex = templateTruncated ? args.length : nextIndex
   }
 
   for (let i = startIndex; i < args.length; i += 1) {

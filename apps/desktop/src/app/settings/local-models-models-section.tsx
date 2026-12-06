@@ -1,10 +1,13 @@
-import type { ReactElement } from 'react'
+import { type ReactElement, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
-import { Download, Search } from '@/lib/icons'
-import type { LocalCatalogModel, LocalModelsStatus, LocalRuntimeJob } from '@/types/hermes'
+import { Download, Plus, Search } from '@/lib/icons'
+import type { LocalCatalogModel, LocalEngineView, LocalModelsStatus, LocalRuntimeJob } from '@/types/hermes'
 
+import { AddModelDialog, LOCAL_MODEL_BROWSE_ID } from './local-models-add-model-dialog'
+import { EngineModelRow } from './local-models-engine-model-row'
+import { LLAMACPP_ENGINE } from './local-models-engines-section'
 import { CatalogModelRow, SideloadedModelRow } from './local-models-model-rows'
 import { LocalModelsSectionFrame } from './local-models-section'
 import { ListRow } from './primitives'
@@ -29,27 +32,45 @@ export interface LocalModelsModelsSectionProps {
   catalog: LocalCatalogModel[]
   jobs: readonly LocalRuntimeJob[]
   lastError: LocalRuntimeJob | undefined
+  engines: readonly LocalEngineView[]
 }
 
 export function LocalModelsModelsSection({
   status,
   catalog,
   jobs,
-  lastError
+  lastError,
+  engines
 }: LocalModelsModelsSectionProps): ReactElement {
   const { t } = useI18n()
   const copy = t.settings.localModels
   const hasRecommendation = catalog.some(c => c.recommended)
   const sortedCatalog = [...catalog].sort((a, b) => fitRank(a) - fitRank(b))
+  const [addOpen, setAddOpen] = useState<boolean>(false)
+  // llama.cpp's models keep the catalog/sideloaded rows above; only plugin engines add rows here.
+  const pluginEngines = engines.filter(engine => engine.name !== LLAMACPP_ENGINE)
+  const engineModelCount = pluginEngines.reduce((count, engine) => count + engine.models.length, 0)
 
   return (
-    <LocalModelsSectionFrame icon={Download} meta={`${catalog.length}`} title={copy.modelsTitle}>
+    <LocalModelsSectionFrame
+      aside={
+        <Button onClick={() => setAddOpen(true)} size="sm" variant="outline">
+          <Plus />
+          {copy.addModel}
+        </Button>
+      }
+      icon={Download}
+      meta={`${catalog.length + engineModelCount}`}
+      title={copy.modelsTitle}
+    >
+      <AddModelDialog engines={engines} onOpenChange={setAddOpen} open={addOpen} />
+
       {!hasRecommendation && (
         <ListRow
           action={
             <Button
               onClick={() =>
-                document.getElementById('local-model-browse')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                document.getElementById(LOCAL_MODEL_BROWSE_ID)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
               }
               size="sm"
             >
@@ -72,6 +93,12 @@ export function LocalModelsModelsSection({
           .map(m => (
             <SideloadedModelRow jobs={jobs} key={m.id} model={m} status={status} />
           ))}
+
+        {pluginEngines.flatMap(engine =>
+          engine.models.map(model => (
+            <EngineModelRow engine={engine} jobs={jobs} key={model.qualified_id} model={model} />
+          ))
+        )}
       </div>
 
       {lastError?.kind === 'model-download' && (

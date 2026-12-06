@@ -21,18 +21,30 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vite
 import { I18nProvider } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
 import { localModelsKey, localModelsOwner, watchLocalRuntimeJobs } from '@/store/local-runtime-jobs'
-import type { LocalCatalogModel, LocalHardware, LocalModelsStatus, LocalRuntimeJob } from '@/types/hermes'
+import type {
+  LocalCatalogModel,
+  LocalEngineForm,
+  LocalEngineModel,
+  LocalEngineView,
+  LocalHardware,
+  LocalModelsStatus,
+  LocalRuntimeJob
+} from '@/types/hermes'
 
 import { LocalModelsSettings } from './local-models-settings'
 
 // Mock the API layer — the pane's contract is what it RENDERS from these
 // payloads, not transport.
 vi.mock('@/hermes', () => ({
+  activateEngineModel: vi.fn(),
   activateLocalModel: vi.fn(),
+  addEngineModel: vi.fn(),
   deleteLocalModel: vi.fn(),
   downloadBrowsedModel: vi.fn(),
   downloadLocalModel: vi.fn(),
+  ejectEngineModel: vi.fn(),
   ejectLocalModel: vi.fn(),
+  getEngineAddModelForm: vi.fn(),
   getLocalCatalog: vi.fn(),
   getLocalHardware: vi.fn(),
   getLocalModelsJobs: vi.fn(),
@@ -43,8 +55,12 @@ vi.mock('@/hermes', () => ({
   getProfiles: vi.fn(async () => ({ profiles: [] })),
   installLocalRuntime: vi.fn(),
   listHFRepoFiles: vi.fn(),
+  listLocalEngines: vi.fn(),
+  loadEngineModel: vi.fn(),
+  localEngineServer: vi.fn(),
   pauseLocalDownload: vi.fn(),
   quickstartLocalModels: vi.fn(),
+  removeEngineModel: vi.fn(),
   resumeLocalDownload: vi.fn(),
   searchHFModels: vi.fn(),
   setApiRequestProfile: vi.fn(),
@@ -180,6 +196,7 @@ beforeEach((): void => {
   queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } })
   mocked.getLocalModelsStatus.mockResolvedValue(BASE_STATUS)
   mocked.getLocalHardware.mockResolvedValue(BASE_HARDWARE)
+  mocked.listLocalEngines.mockResolvedValue({ engines: [] })
   mocked.getLocalCatalog.mockResolvedValue({ models: [FITTING_MODEL, SPILLED_MODEL, REFUSED_MODEL] })
   // The backend mock ECHOES the atom: the watcher's immediate poll reads
   // seeded jobs instead of wiping them with a default {jobs:[]}.
@@ -756,5 +773,253 @@ describe('quickstart finalization', (): void => {
     // Stage detail yes; byte counter no — a 100% counter on an install
     // phase would lie about the model leg still ahead.
     expect(screen.queryByText(/of/)).toBeNull()
+  })
+})
+
+const STRATA_MODEL: LocalEngineModel = {
+  id: 'qwen-7b',
+  display_name: 'Qwen 7B',
+  state: 'loaded',
+  size_bytes: null,
+  context_length: null,
+  vision: null,
+  detail: null,
+  qualified_id: 'strata:qwen-7b'
+}
+
+const LLAMACPP_ENGINE_VIEW: LocalEngineView = {
+  name: 'llamacpp',
+  display_name: 'llama.cpp',
+  availability: { installed: true, version: 'b10290', update_available: false, reason: null },
+  status: { server_running: true, stopped: false, detail: null },
+  models: [],
+  can_add_models: true
+}
+
+function strataEngine(overrides: Partial<LocalEngineView> = {}): LocalEngineView {
+  return {
+    name: 'strata',
+    display_name: 'Strata',
+    availability: { installed: true, version: '0.4.2', update_available: false, reason: null },
+    status: { server_running: true, stopped: false, detail: null },
+    models: [STRATA_MODEL],
+    can_add_models: true,
+    ...overrides
+  }
+}
+
+const STRATA_FORM: LocalEngineForm = {
+  title: 'Add a Strata model',
+  submit_label: 'Add to Strata',
+  fields: [
+    { key: 'path', label: 'Model file', type: 'path', default: '', required: true, help: null, choices: [] },
+    { key: 'ctx', label: 'Context length', type: 'int', default: 4096, required: false, help: null, choices: [] },
+    { key: 'vision', label: 'Vision', type: 'bool', default: false, required: false, help: null, choices: [] }
+  ]
+}
+
+describe('engines', (): void => {
+  it('lists each engine with its status, and Stop calls the engine server route', async (): Promise<void> => {
+    mocked.listLocalEngines.mockResolvedValue({ engines: [LLAMACPP_ENGINE_VIEW, strataEngine()] })
+    mocked.localEngineServer.mockResolvedValue({ job_id: 'j1' })
+    renderPane()
+
+    expect((await screen.findAllByText('Strata')).length).toBeGreaterThanOrEqual(1)
+    expect(screen.getByText('0.4.2', { exact: false })).toBeTruthy()
+    // One Running pill per engine (llama.cpp and Strata).
+    expect(screen.getAllByText('Running')).toHaveLength(2)
+
+    // llama.cpp is status only here: its server controls stay in the runtime section.
+    expect(screen.getAllByRole('button', { name: 'Stop' })).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    await waitFor((): void => {
+      expect(mocked.localEngineServer).toHaveBeenCalledWith('strata', 'stop', expect.anything())
+    })
+  })
+
+  it('shows a stopped engine with Start, and an uninstalled one with its reason and no button', async (): Promise<void> => {
+    mocked.listLocalEngines.mockResolvedValue({
+      engines: [
+        strataEngine({ status: { server_running: false, stopped: true, detail: null } }),
+        strataEngine({
+          name: 'ollama',
+          display_name: 'Ollama',
+          availability: { installed: false, version: null, update_available: false, reason: 'ollama.exe not found' },
+          status: null,
+          models: [],
+          can_add_models: false
+        })
+      ]
+    })
+    renderPane()
+
+    expect(await screen.findByText('Stopped', { selector: 'span' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Start' })).toBeTruthy()
+    expect(screen.getByText('Not installed')).toBeTruthy()
+    expect(screen.getByText('ollama.exe not found')).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: /^(Start|Stop)$/ })).toHaveLength(1)
+  })
+
+  it('disables an engine button while its action job runs', async (): Promise<void> => {
+    mocked.listLocalEngines.mockResolvedValue({ engines: [strataEngine()] })
+    const job: LocalRuntimeJob = {
+      job_id: 'j1',
+      kind: 'engine-action',
+      target: 'strata',
+      model_id: null,
+      status: 'running',
+      phase: 'stop',
+      detail: 'Stopping Strata',
+      total_bytes: 0,
+      done_bytes: 0,
+      percent: 0,
+      error: null
+    }
+
+    mocked.getLocalModelsJobs.mockResolvedValue({ jobs: [job] })
+    queryClient.setQueryData(localModelsKey(localModelsOwner(), 'jobs'), [job])
+    renderPane()
+
+    const stop = await screen.findByRole('button', { name: 'Stop' })
+    expect((stop as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('shows a failing engine with its error text and no models', async (): Promise<void> => {
+    mocked.listLocalEngines.mockResolvedValue({
+      engines: [strataEngine({ models: [], error: 'strata daemon unreachable' })]
+    })
+    // No models anywhere: the pane leads with the hero; the full pane is one click away.
+    await renderFullPane()
+
+    expect(await screen.findByText('strata daemon unreachable')).toBeTruthy()
+    expect(screen.queryByText('Qwen 7B')).toBeNull()
+  })
+})
+
+describe('engine models', (): void => {
+  it('renders a plugin engine model with its engine pill and ejects it', async (): Promise<void> => {
+    mocked.listLocalEngines.mockResolvedValue({ engines: [LLAMACPP_ENGINE_VIEW, strataEngine()] })
+    mocked.ejectEngineModel.mockResolvedValue({ ok: true, message: 'Qwen 7B unloaded' })
+    renderPane()
+
+    await screen.findByText('Qwen 7B')
+    // The engine pill sits on the model row (the engines section names Strata too).
+    expect(screen.getAllByText('Strata').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText('In memory')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Load' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /free gpu memory/i }))
+    await waitFor((): void => {
+      expect(mocked.ejectEngineModel).toHaveBeenCalledWith('strata', 'qwen-7b', expect.anything())
+    })
+  })
+
+  it('offers Load for an unloaded model and Use starts the activation job', async (): Promise<void> => {
+    mocked.listLocalEngines.mockResolvedValue({
+      engines: [strataEngine({ models: [{ ...STRATA_MODEL, state: 'unloaded' }] })]
+    })
+    mocked.loadEngineModel.mockResolvedValue({ job_id: 'j2' })
+    mocked.activateEngineModel.mockResolvedValue({ job_id: 'j3' })
+    renderPane()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Load' }))
+    await waitFor((): void => {
+      expect(mocked.loadEngineModel).toHaveBeenCalledWith('strata', 'qwen-7b', expect.anything())
+    })
+    expect(screen.queryByRole('button', { name: /free gpu memory/i })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Use' }))
+    await waitFor((): void => {
+      expect(mocked.activateEngineModel).toHaveBeenCalledWith('strata', 'qwen-7b', expect.anything())
+    })
+  })
+
+  it('removes a model only after the confirm', async (): Promise<void> => {
+    mocked.listLocalEngines.mockResolvedValue({ engines: [strataEngine()] })
+    mocked.removeEngineModel.mockResolvedValue({ ok: true, message: null })
+    const confirm = vi.spyOn(window, 'confirm')
+    renderPane()
+
+    const remove = await screen.findByRole('button', { name: 'Remove model' })
+    confirm.mockReturnValueOnce(false)
+    fireEvent.click(remove)
+    expect(mocked.removeEngineModel).not.toHaveBeenCalled()
+
+    confirm.mockReturnValueOnce(true)
+    fireEvent.click(remove)
+    await waitFor((): void => {
+      expect(mocked.removeEngineModel).toHaveBeenCalledWith('strata', 'qwen-7b', expect.anything())
+    })
+    confirm.mockRestore()
+  })
+
+  it('hides the quickstart hero once a plugin engine has models', async (): Promise<void> => {
+    mocked.listLocalEngines.mockResolvedValue({ engines: [LLAMACPP_ENGINE_VIEW, strataEngine()] })
+    renderPane()
+
+    expect(await screen.findByText('Qwen 7B')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /set up for me/i })).toBeNull()
+  })
+
+  it('keeps the quickstart hero when no engine has models', async (): Promise<void> => {
+    mocked.listLocalEngines.mockResolvedValue({ engines: [LLAMACPP_ENGINE_VIEW, strataEngine({ models: [] })] })
+    renderPane()
+
+    expect(await screen.findByRole('button', { name: /set up for me/i })).toBeTruthy()
+  })
+})
+
+describe('add model', (): void => {
+  async function openStrataForm(): Promise<void> {
+    mocked.listLocalEngines.mockResolvedValue({ engines: [LLAMACPP_ENGINE_VIEW, strataEngine()] })
+    mocked.getEngineAddModelForm.mockResolvedValue({ form: STRATA_FORM })
+    renderPane()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add model' }))
+    // llama.cpp is offered as the catalog entry; plugin engines by their own name.
+    expect(await screen.findByRole('button', { name: 'llama.cpp (catalog)' })).toBeTruthy()
+    fireEvent.click(await screen.findByRole('button', { name: 'Strata' }))
+  }
+
+  it('renders the engine form from its schema and posts the typed values', async (): Promise<void> => {
+    mocked.addEngineModel.mockResolvedValue({ model: { ...STRATA_MODEL, id: 'new', display_name: 'New one' } })
+    await openStrataForm()
+
+    const path = await screen.findByLabelText('Model file')
+    const submit = screen.getByRole('button', { name: 'Add to Strata' }) as HTMLButtonElement
+    // The required path gates submit.
+    expect(submit.disabled).toBe(true)
+    expect((screen.getByLabelText('Context length') as HTMLInputElement).value).toBe('4096')
+
+    fireEvent.change(path, { target: { value: 'C:/models/new.gguf' } })
+    fireEvent.click(screen.getByRole('switch', { name: 'Vision' }))
+    fireEvent.click(submit)
+
+    await waitFor((): void => {
+      expect(mocked.addEngineModel).toHaveBeenCalledWith(
+        'strata',
+        { path: 'C:/models/new.gguf', ctx: 4096, vision: true },
+        expect.anything()
+      )
+    })
+    // Closes on success.
+    await waitFor((): void => {
+      expect(screen.queryByText('Add a Strata model')).toBeNull()
+    })
+  })
+
+  it("shows the engine's own message inline when it refuses the model (422)", async (): Promise<void> => {
+    mocked.addEngineModel.mockRejectedValue(
+      new Error(`Error invoking remote method 'hermes:api': Error: 422: {"detail":"not a Strata model file"}`)
+    )
+    await openStrataForm()
+
+    fireEvent.change(await screen.findByLabelText('Model file'), { target: { value: 'C:/x.txt' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add to Strata' }))
+
+    expect(await screen.findByText('not a Strata model file')).toBeTruthy()
+    // The form stays open for a correction.
+    expect(screen.getByLabelText('Model file')).toBeTruthy()
   })
 })

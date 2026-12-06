@@ -27,6 +27,7 @@ export function SessionDraftTitle({ scope }: SessionDraftTitleProps) {
   const portal = usePortalShell()
   const draft = useStoreSelector($draftTitles, titles => draftTitleIn(titles, scope))
 
-  // Classic keeps main's placeholder (now localized); the redesign names it in its own wording.
+  // Classic uses the localized placeholder (upstream keeps a fixed English one here); the redesign
+  // names it in its own wording.
   return draft || (portal ? t.sidebar.nav['new-session'] : newSessionTitle())
 }

@@ -70,8 +70,9 @@ _TRANSFORM_CEILING_FLOOR_SECS = 300.0
 # ``(new_subpath, legacy_name)`` of the gateway media caches (``gateway/platforms/base.py`` getters):
 # the only places a replacement attachment may live. Not all of ``cache/``: it also holds tool spillover
 # and pruned tool results, which must never reach vision, STT or the agent as "the user's file".
+_DOCUMENT_CACHE_DIR = ("cache/documents", "document_cache")
 _MEDIA_CACHE_DIRS = (("cache/images", "image_cache"), ("cache/audio", "audio_cache"),
-                     ("cache/videos", "video_cache"), ("cache/documents", "document_cache"),
+                     ("cache/videos", "video_cache"), _DOCUMENT_CACHE_DIR,
                      ("cache/screenshots", "browser_screenshots"))
 _NO_TRANSFORM: tuple[Optional[str], frozenset[str]] = (None, frozenset())
 
@@ -82,22 +83,28 @@ def _transform_ceiling() -> Optional[float]:
     return max(_TRANSFORM_CEILING_FLOOR_SECS, timeout) if timeout > 0 else None
 
 
+def _media_cache_roots() -> tuple[list[Path], Path]:
+    """``(roots, retained)``: the media cache dirs in use, selected as the getters select them
+    (``get_hermes_dir``: a populated legacy dir wins), and the native-inputs store of admitted
+    originals inside the document one (``native_inputs_store``). Resolved, never created: the
+    layout not in use is not a root, so a retained store left under it is outside every root."""
+    from hermes_constants import get_hermes_dir
+    roots = [get_hermes_dir(new, old).resolve() for new, old in _MEDIA_CACHE_DIRS]
+    return roots, (get_hermes_dir(*_DOCUMENT_CACHE_DIR) / "native-inputs").resolve()
+
+
 def _accept_new_media_file(raw: str) -> Optional[str]:
     """Resolved path of a file a plugin made, when the gateway may hand it on: a regular file with one
-    link, no larger than the inbound media cap, inside a media cache and outside the native-inputs store
-    (admitted originals); else ``None``. Not following a symlink also refuses one pointing back inside."""
+    link, no larger than the inbound media cap, inside a media cache in use and outside the native-inputs
+    store (admitted originals); else ``None``. Not following a symlink also refuses one pointing inside."""
     from agent.file_safety import deny_path_under
     from gateway.platforms.base import get_inbound_media_max_bytes
-    from gateway.session_ingress_media import native_inputs_root
-    from hermes_constants import get_hermes_home
     path = Path(raw)
     if not path.is_absolute() or stat.S_ISLNK(path.lstat().st_mode):
         return None
     real = path.resolve(strict=True)
-    home = Path(get_hermes_home())
-    if not any(real.is_relative_to((home / sub).resolve()) for pair in _MEDIA_CACHE_DIRS for sub in pair):
-        return None
-    if deny_path_under(real, native_inputs_root()):
+    roots, retained = _media_cache_roots()
+    if not any(real.is_relative_to(root) for root in roots) or deny_path_under(real, retained):
         return None
     info = os.stat(real, follow_symlinks=False)
     limit = get_inbound_media_max_bytes()

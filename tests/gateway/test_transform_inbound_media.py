@@ -113,8 +113,13 @@ async def test_without_a_callback_the_turn_text_and_media_lists_are_unchanged(tm
     async def no_transform(*_a, **_k):
         return None, frozenset()
 
-    async def must_not_run(*_a, **_k):
-        raise AssertionError("ainvoke_hook ran with no transform_inbound_media callback")
+    from hermes_cli import lifecycle
+    dispatched = []
+    real_dispatch = lifecycle.ainvoke_hook
+
+    async def counted(hook_name, **kwargs):  # recorded, not raised: fail-open would swallow a raise
+        dispatched.append(hook_name)
+        return await real_dispatch(hook_name, **kwargs)
 
     # Baseline: the turn as it reads with the transform step taken out entirely.
     with monkeypatch.context() as patched:
@@ -125,11 +130,12 @@ async def test_without_a_callback_the_turn_text_and_media_lists_are_unchanged(tm
     seams.stt.clear()
     seams.vision.clear()
 
-    monkeypatch.setattr("hermes_cli.lifecycle.ainvoke_hook", must_not_run)
+    monkeypatch.setattr("hermes_cli.lifecycle.ainvoke_hook", counted)
     event = fresh()
     lists = (event.media_urls, event.media_types, event.media_filenames, event.media_text_inlined)
     text = await _prepare(_runner(seams, monkeypatch), event)
 
+    assert dispatched == []
     assert text == baseline
     assert (seams.stt, seams.vision) == baseline_calls
     assert seams.stt and seams.vision  # the audio went to STT and the image to vision, as before
@@ -400,6 +406,39 @@ async def test_audio_in_a_legacy_cache_layout_is_accepted(tmp_path, seams, monke
     await _prepare(_runner(seams, monkeypatch), event)
 
     assert seams.stt == [event.media_urls[0]] and Path(event.media_urls[0]).parent == legacy.resolve()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("store", ["cache/documents", "document_cache"], ids=["unselected layout", "selected legacy layout"])
+async def test_a_retained_input_under_either_document_layout_is_refused(tmp_path, seams, monkeypatch, store):
+    """After an upgrade both document layouts can exist; the populated legacy ``document_cache/`` is the
+    one in use. A retained (admitted) input of another message is refused under either of them."""
+    from gateway.session_ingress_media import native_inputs_root
+    home = Path(get_hermes_home())
+    (home / "document_cache").mkdir()
+    (home / "document_cache" / "older.txt").write_text("a populated legacy layout stays in use")
+    (folder := home / store / "native-inputs" / ("a" * 64)).mkdir(parents=True)
+    (path := folder / "someone-else.ogg").write_bytes(b"OggS another message's admitted bytes")
+    assert path.resolve().is_relative_to(native_inputs_root()) is (store == "document_cache")
+    await _assert_original_media_kept(
+        tmp_path, seams, monkeypatch, {"attachments": [{"path": str(path), "mime_type": "audio/ogg"}]})
+
+
+@pytest.mark.asyncio
+async def test_validation_creates_no_cache_directory(tmp_path, seams, monkeypatch):
+    home = Path(get_hermes_home())
+    audio = cache_audio_from_bytes(b"OggS derived", ".ogg")
+    event = _video_event(tmp_path)
+    _register(lambda **_: {"attachments": [{"path": audio, "mime_type": "audio/ogg"}]})
+    media_dirs = [sub for pair in (("cache/images", "image_cache"), ("cache/videos", "video_cache"),
+                                   ("cache/documents", "document_cache"),
+                                   ("cache/screenshots", "browser_screenshots")) for sub in pair]
+    before = {sub for sub in media_dirs if (home / sub).exists()}
+
+    await _prepare(_runner(seams, monkeypatch), event)
+
+    assert seams.stt == [str(Path(audio).resolve())]
+    assert {sub for sub in media_dirs if (home / sub).exists()} == before
 
 
 @pytest.mark.asyncio

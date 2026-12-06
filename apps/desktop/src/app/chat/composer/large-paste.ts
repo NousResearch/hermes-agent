@@ -10,6 +10,16 @@
 /** Characters beyond which a plain-text paste becomes a `.txt` attachment. */
 export const LARGE_PASTE_ATTACHMENT_THRESHOLD = 3_000
 
+/**
+ * Characters up to which a paste stays inline text when a busy Enter would
+ * steer the running turn. A steer carries text only — an attachment chip in
+ * the composer turns that Enter into a next-turn queue — so a paste meant to
+ * correct the live turn has to remain text. Past this a paste attaches as
+ * usual: a steer skips the `@file:` context-size guard, so only bounded text
+ * may take that route.
+ */
+export const BUSY_PASTE_INLINE_MAX_CHARS = 100_000
+
 /** savePastedText's byte cap (`electron/hardening.ts` COMPOSER_PASTE_MAX_BYTES); a paste kept inline honours it too. */
 export const LARGE_PASTE_MAX_BYTES = 64 * 1024 * 1024
 
@@ -27,6 +37,19 @@ export function shouldConvertPasteToAttachment(
   threshold: number = LARGE_PASTE_ATTACHMENT_THRESHOLD
 ): boolean {
   return typeof text === 'string' && threshold > 0 && text.length > threshold
+}
+
+/**
+ * `shouldConvertPasteToAttachment` for the composer's paste handler: when a
+ * busy Enter would steer the live turn, a paste stays inline so it can, as
+ * long as the whole draft stays within `BUSY_PASTE_INLINE_MAX_CHARS`.
+ */
+export function shouldAttachPaste(text: string, canSteer: boolean, draftChars = 0): boolean {
+  if (!shouldConvertPasteToAttachment(text)) {
+    return false
+  }
+
+  return !canSteer || draftChars + text.length > BUSY_PASTE_INLINE_MAX_CHARS
 }
 
 // `electron/composer-paste.ts` names every saved paste `pasted_content_<stamp>_<hex>.txt`;

@@ -1,6 +1,6 @@
 name: gaming-mode
 repo: https://github.com/Essemito2/gaming-mode
-sha: 22645caf8c488a64652ef42de4a8dfa1f6c45832
+sha: 8b9694319648ff5b862a968ef6e31059d951f8f2
 title: "Gaming Mode"
 description: "Pause local llama.cpp inference to free VRAM for gaming: /gaming on vetoes new local-model turns and unloads the model, a daily auto-off re-arms it, and a boot catch-up fires a late auto-off after reboots. Disclosure — local-only: reads Hermes' managed llama.cpp endpoint file (runtimes/llamacpp/server.json, including its local API key) and calls only that loopback router to list and unload models; status probes memory best-effort: nvidia-smi (Linux/Windows), rocm-smi or /sys/class/drm counters (AMD, Linux), and system RAM via free or /proc/meminfo (Linux), memory_pressure/vm_stat (macOS), or PowerShell (Windows); the agent can also switch gaming mode through the gaming tool; one in-process daemon thread runs the auto-off timer and dies with the gateway; no third-party network calls, no telemetry."
 maintainer: Essemito2

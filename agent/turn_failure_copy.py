@@ -522,10 +522,10 @@ def declared_login_command(profile: Any) -> str:
     login_args = tuple(getattr(profile, "login_args", ()) or ())
     if profile is None or not login_args:
         return ""
-    from hermes_cli.auth_external_process import external_process_command, resolve_external_process_command
+    from hermes_cli.auth_external_process import external_process_command_and_path
 
-    command = external_process_command(profile)
-    binary = resolve_external_process_command(command) or command
+    command, resolved = external_process_command_and_path(profile)
+    binary = resolved or command
     return render_login_command([binary, *(str(part) for part in login_args)]) if binary else ""
 
 

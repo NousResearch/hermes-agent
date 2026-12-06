@@ -187,6 +187,18 @@ Recipes that run Python go through `scripts/run-in-hermes-env`, so they work in
 a shell that was never activated. A new developer command is a script under
 `scripts/` plus a recipe that calls it; the recipe holds no logic.
 
+`vitest run` on a workstation takes worker slots from one pool per machine and
+user: one slot per hardware thread, one worker per slot, locked with `flock` in
+`/run/user/<uid>/hermes-worker-slots` (or a per-host directory under
+`~/.cache`, `~/Library/Caches` on macOS). The package `vitest.config.ts` files
+call `scripts/worker_slots.py` through `scripts/vitest-worker-slots.mjs`.
+A run with the pool to itself takes vitest's usual size (one worker fewer than
+the machine has threads); a run that starts while others hold slots takes what
+is free, up to half the pool; a run waits while every slot is taken, and names
+the runs holding them. A run keeps its slots until it exits, so slots freed
+mid-run do not grow it. The pool is skipped in CI (`CI` set), for watch mode,
+and when `VITEST_MAX_WORKERS` or `--maxWorkers` chooses the size.
+
 ### Manual development and test environment
 
 Use the [PM developer workflow](website/docs/reference/package-management.md#developer-workflow) to prepare Python 3.14 (`>=3.14,<3.15`) first.

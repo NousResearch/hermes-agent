@@ -1,6 +1,7 @@
 """display.bell_on_prompt / bell_on_complete also drive OSC 9 + Warp OSC 777 via _ring_bell."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -32,6 +33,27 @@ def test_osc9_body_emitted_and_sanitized_only_when_flag_on(monkeypatch):
     out = _ring(monkeypatch, flag_on=True, env={}, context="approval\x1b\x07\x00\x7f!")
     assert out == "\a\x1b]9;Hermes: approval!\x07"
     assert _ring(monkeypatch, flag_on=False, env={}, context="approval") == ""
+
+
+@pytest.mark.parametrize(("result", "rings"), [
+    ({"completed": True}, True),
+    ({"completed": False, "interrupted": True}, False),
+    ({"completed": False, "failed": True}, False),
+    (None, False),
+])
+def test_chat_rings_completion_bell_only_for_success(monkeypatch, result, rings):
+    cli = HermesCLI.__new__(HermesCLI)
+    cli._should_exit = cli._voice_tts = False
+    cli.agent = None
+    for method in ("_chat_print_reasoning_box", "_chat_print_response_panel", "_emit_focus_recovery_line",
+                   "_sync_program_status"):
+        monkeypatch.setattr(cli, method, lambda *args: None)
+    bells = []
+    cli._ring_bell = lambda **kwargs: bells.append(kwargs)
+    if result is not None:
+        result = {"final_response": "reply", **result}
+    cli._chat_render_turn(SimpleNamespace(result=result, use_streaming_tts=False), None, None)
+    assert len(bells) == int(rings)
 
 
 def test_program_status_uses_st_and_encodes_safe_message():

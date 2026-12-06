@@ -768,10 +768,11 @@ export async function checkBackendUpdates({
     return $backendUpdateStatus.get()
   }
 
-  // Bind this request to the connection active when it started. Switching
-  // remote targets mid-request must not let a slower, now-stale response
-  // (for the connection we've since left) overwrite the newer one.
-  const requestKey = connectionKey($connection.get())
+  // Bind this request to the full connection identity active when it started
+  // (mode + baseUrl + profile + connectionId). Switching remote targets mid-request
+  // — even between two connections sharing a base URL and profile — must never let
+  // a slower stale response overwrite or stamp ownership on the newer target.
+  const requestKey = backendStatusScopeKey()
 
   if ($backendUpdateChecking.get()) {
     backendCheckPendingKey = requestKey
@@ -784,7 +785,7 @@ export async function checkBackendUpdates({
   try {
     const status = mapBackendCheck(await checkHermesUpdate(force))
 
-    if (connectionKey($connection.get()) === requestKey) {
+    if (backendStatusScopeKey() === requestKey) {
       $backendUpdateStatus.set(status)
       maybeNotifyUpdateAvailable(status, 'backend')
     }
@@ -798,7 +799,7 @@ export async function checkBackendUpdates({
       fetchedAt: Date.now()
     }
 
-    if (connectionKey($connection.get()) === requestKey) {
+    if (backendStatusScopeKey() === requestKey) {
       $backendUpdateStatus.set(fallback)
     }
 
@@ -813,7 +814,7 @@ export async function checkBackendUpdates({
     // Someone asked for a check for a different (still-active) target while
     // this one was in flight — run it now instead of leaving that target
     // showing whatever this request happened to return.
-    if (pendingKey && pendingKey !== requestKey && pendingKey === connectionKey($connection.get())) {
+    if (pendingKey && pendingKey !== requestKey && pendingKey === backendStatusScopeKey()) {
       void checkBackendUpdates()
     }
   }
@@ -1371,6 +1372,7 @@ async function followBackendUpdate(
     }
 
     if (isBackendCancelPendingExit()) {
+      pendingEverythingAfterBackend = false
       clearBackendCancelPendingExit()
       bumpBackendWaitCancelGeneration()
       resetBackendUpdateWait()

@@ -164,6 +164,12 @@ export function ingestBackendWaitStatus(status: ActionStatusResponse): void {
       : null
   const activeWork = Array.isArray(status.active_work) ? status.active_work : []
 
+  if (cancelling) {
+    // Another tab's accepted Cancel won the gate: record pending-exit locally so our
+    // polling loop returns CANCELLED_RESULT on exit instead of fanning out Update Everything.
+    cancelPendingExit = true
+  }
+
   $backendUpdateWait.set({
     ...current,
     waitingForIdle,

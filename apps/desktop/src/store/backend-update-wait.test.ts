@@ -984,4 +984,114 @@ describe('backend update wait store (HADESK-425)', () => {
     expect($backendUpdateWait.get().canCancel).toBe(false)
     expect($backendUpdateWait.get().cancelling).toBe(true)
   })
+
+  it('rejects a late checkBackendUpdates response when switching between shared-URL connections with different connectionIds', async () => {
+    const { checkBackendUpdates } = await import('@/store/updates')
+    $backendUpdateStatus.set(null)
+    let resolveCheckA!: (v: unknown) => void
+    checkHermesUpdateMock.mockReturnValueOnce(
+      new Promise(resolve => {
+        resolveCheckA = resolve
+      })
+    )
+
+    // A and B share baseUrl + profile but have distinct connectionIds.
+    $connection.set({
+      baseUrl: 'http://shared-tunnel:8443',
+      connectionId: 'conn-A',
+      mode: 'remote',
+      profile: 'default'
+    } as never)
+    const checkPromise = checkBackendUpdates()
+
+    // Switch to B while A's check is in flight.
+    $connection.set({
+      baseUrl: 'http://shared-tunnel:8443',
+      connectionId: 'conn-B',
+      mode: 'remote',
+      profile: 'default'
+    } as never)
+
+    resolveCheckA({
+      behind: 0,
+      commits: [],
+      current_version: '1.0.0',
+      install_method: 'git',
+      update_available: false
+    })
+    await checkPromise
+
+    // A's late response must NOT be stored/owned as B's current status.
+    expect($backendUpdateStatus.get()).toBeNull()
+  })
+
+  it('aborts Update Everything fanout when an observing tab sees another tab cancel via cancelling: true', async () => {
+    const { applyEverythingUpdate } = await import('@/store/updates')
+    const updateAll = vi.fn().mockResolvedValue({ results: [] })
+    const prevDesktop = window.hermesDesktop
+    window.hermesDesktop = {
+      ...prevDesktop,
+      connections: {
+        ...prevDesktop?.connections,
+        list: vi.fn().mockResolvedValue({
+          connections: [
+            { id: 'remote-1', label: 'Primary' },
+            { id: 'peer-2', label: 'Peer 2' }
+          ]
+        }),
+        updateAll
+      }
+    } as typeof window.hermesDesktop
+
+    try {
+      updateHermesMock.mockResolvedValueOnce({
+        action_id: 'act-cross-tab',
+        name: 'hermes-update',
+        ok: true,
+        pid: 777
+      })
+      let polls = 0
+      getActionStatusMock.mockImplementation(async (): Promise<ActionStatusResponse> => {
+        polls += 1
+
+        if (polls === 1) {
+          return {
+            action_id: 'act-cross-tab',
+            active_work: [{ kind: 'chat', title: 'Live turn' }],
+            can_cancel: false,
+            cancelling: true,
+            exit_code: null,
+            lines: ['  ⏳ still waiting for idle — 900s left'],
+            name: 'hermes-update',
+            pid: 777,
+            running: true,
+            wait_remaining_s: null,
+            waiting_for_idle: false
+          }
+        }
+
+        return {
+          action_id: 'act-cross-tab',
+          can_cancel: false,
+          exit_code: 1,
+          lines: ['Update cancelled before modifying files'],
+          name: 'hermes-update',
+          pid: 777,
+          running: false,
+          waiting_for_idle: false
+        }
+      })
+
+      const run = applyEverythingUpdate()
+
+      await vi.advanceTimersByTimeAsync(1500)
+      await vi.advanceTimersByTimeAsync(1500)
+      await run
+
+      // Observed cross-tab cancel must suppress fanning out to remaining machines!
+      expect(updateAll).not.toHaveBeenCalled()
+    } finally {
+      window.hermesDesktop = prevDesktop
+    }
+  })
 })

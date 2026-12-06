@@ -12,6 +12,7 @@ import contextlib
 import logging
 import re
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -450,23 +451,35 @@ def _verified_pause_targets(action_id: Optional[str]) -> list[Path]:
     return verified
 
 
+_ACTION_CONTROL_LOCK = threading.Lock()
+
+
+def claim_action_cancel(action_id: str) -> bool:
+    """Serialize cancel-gate claim against concurrent Force escalation for the same action."""
+    from hermes_cli.update_cancel_gate import request_cancel
+
+    with _ACTION_CONTROL_LOCK:
+        return request_cancel(action_id)
+
+
 def escalate_running_update_force(action_id: Optional[str] = None) -> bool:
-    """Force-stop only gateway identities this updater run actually asked to pause (refused once cancelled)."""
+    """Force-stop only gateway identities this updater run actually asked to pause (serialized vs Cancel)."""
     from gateway.control_socket import pause_gateway_for_update
     from hermes_cli.update_cancel_gate import is_cancel_requested
 
-    if action_id and is_cancel_requested(action_id):
-        return False
-
-    escalated = False
-    for home in _verified_pause_targets(action_id):
+    with _ACTION_CONTROL_LOCK:
         if action_id and is_cancel_requested(action_id):
-            break
-        with contextlib.suppress(Exception):
-            ack = pause_gateway_for_update(home, force=True, only_if_draining=True, timeout=5.0)
-            if isinstance(ack, dict) and not ack.get("not_draining") and (ack.get("pausing") or ack.get("force")):
-                escalated = True
-    return escalated
+            return False
+
+        escalated = False
+        for home in _verified_pause_targets(action_id):
+            if action_id and is_cancel_requested(action_id):
+                break
+            with contextlib.suppress(Exception):
+                ack = pause_gateway_for_update(home, force=True, only_if_draining=True, timeout=5.0)
+                if isinstance(ack, dict) and not ack.get("not_draining") and (ack.get("pausing") or ack.get("force")):
+                    escalated = True
+        return escalated
 
 
 def append_cancel_log(log_path: Path) -> None:

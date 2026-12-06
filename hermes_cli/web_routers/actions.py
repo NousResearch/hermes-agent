@@ -352,8 +352,8 @@ async def update_hermes(request: Request):
 @router.post("/api/hermes/update/cancel")
 async def cancel_hermes_update(request: Request):
     """Cancel an in-flight ``hermes update`` through the atomic pre-commit cancel gate."""
-    from hermes_cli.update_cancel_gate import CancelGateError, clear_gate, request_cancel
-    from hermes_cli.web_routers.update_wait import append_cancel_log
+    from hermes_cli.update_cancel_gate import CancelGateError, clear_gate
+    from hermes_cli.web_routers.update_wait import append_cancel_log, claim_action_cancel
 
     body = await _read_json_dict(request)
     raw_action_id = body.get("action_id")
@@ -374,7 +374,7 @@ async def cancel_hermes_update(request: Request):
         )
 
     try:
-        claimed = await asyncio.to_thread(request_cancel, action_id)
+        claimed = await asyncio.to_thread(claim_action_cancel, action_id)
     except CancelGateError as exc:
         raise HTTPException(status_code=500, detail=f"Could not persist cancel request: {exc}") from None
     if not claimed:

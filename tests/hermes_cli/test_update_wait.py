@@ -998,3 +998,68 @@ def test_cancel_gate_atomic_publish_competing_claims(
             won_cancel = f_cancel.result()
         assert won_commit != won_cancel
         assert update_cancel_gate.read_gate_state(aid) == ("committed" if won_commit else "cancel")
+
+    # A11: on filesystems without hard-link support (e.g. exFAT returning EPERM), fall back to
+    # atomic lock-dir + os.replace while still preserving strict single-winner race semantics.
+    import errno as _errno
+    import os as _os
+
+    def _no_hardlink(_src: str, _dst: str) -> None:
+        raise OSError(_errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(_os, "link", _no_hardlink)
+    for idx in range(10):
+        aid = f"exfatrace{idx:024d}"
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_commit = pool.submit(update_cancel_gate.claim_commit, aid)
+            f_cancel = pool.submit(update_cancel_gate.request_cancel, aid)
+            won_commit = f_commit.result()
+            won_cancel = f_cancel.result()
+        assert won_commit != won_cancel
+        assert update_cancel_gate.read_gate_state(aid) == ("committed" if won_commit else "cancel")
+
+
+def test_overlapping_force_and_cancel_are_strictly_serialized(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A1: overlapping Force escalation and Cancel claim serialize so Cancel never wins mid-RPC."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from hermes_cli import update_cancel_gate
+
+    monkeypatch.setattr(update_cancel_gate, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(update_cancel_gate, "get_default_hermes_root", lambda home=None: tmp_path)
+
+    gw_home = tmp_path / "gw"
+    gw_home.mkdir()
+    act = "e" * 32
+    update_cancel_gate.record_pause_targets([{"home": str(gw_home), "pid": 4141}], action_id=act)
+    monkeypatch.setattr("gateway.control_socket.identify_gateway", lambda _h, timeout=2.0: {"pid": 4141})
+
+    events: list[str] = []
+    in_force_rpc = threading.Event()
+    release_force_rpc = threading.Event()
+
+    def _slow_force(_home: Path, **_kw):
+        events.append("force_start")
+        in_force_rpc.set()
+        release_force_rpc.wait(timeout=2.0)
+        events.append("force_end")
+        return {"pausing": True, "force": True}
+
+    monkeypatch.setattr("gateway.control_socket.pause_gateway_for_update", _slow_force)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_force = pool.submit(update_wait.escalate_running_update_force, act)
+        assert in_force_rpc.wait(timeout=2.0)
+        f_cancel = pool.submit(update_wait.claim_action_cancel, act)
+        # Cancel must wait for the in-flight force RPC to finish rather than claiming mid-RPC.
+        assert not f_cancel.done()
+        assert update_cancel_gate.is_cancel_requested(act) is False
+        release_force_rpc.set()
+        assert f_force.result() is True
+        assert f_cancel.result() is True
+        events.append("cancel_done")
+
+    assert events == ["force_start", "force_end", "cancel_done"]

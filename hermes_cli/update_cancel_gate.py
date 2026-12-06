@@ -1,7 +1,9 @@
 """Atomic commit-vs-cancel handshake between ``hermes update`` and ``POST /api/hermes/update/cancel``.
 
-Both sides race on a single per-action gate file created with ``O_CREAT | O_EXCL``
-(``<root>/logs/.update-gate-<action_id>``):
+Both sides race on a single per-action gate file (``<root>/logs/.update-gate-<action_id>``)
+published from an already-populated sibling temp file via atomic non-replacing ``os.link``
+(with an atomic lock-directory + ``os.replace`` fallback on volumes that disallow hard links,
+such as exFAT), so the gate file never appears empty and never overwrites an existing winner:
 
 - The dashboard cancel handler calls :func:`request_cancel` to claim ``"cancel"``.
   If the updater already claimed ``"committed"``, cancellation is refused (HTTP 409)
@@ -15,10 +17,12 @@ Both sides race on a single per-action gate file created with ``O_CREAT | O_EXCL
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import re
 import secrets
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -116,6 +120,48 @@ def read_gate_state(action_id: Optional[str] = None, *, log_dir: Optional[Path] 
     return state if state in (_CANCEL, _COMMITTED) else None
 
 
+_NO_HARDLINK_ERRNOS = frozenset(
+    code
+    for code in (
+        errno.EPERM,
+        errno.EOPNOTSUPP,
+        errno.ENOSYS,
+        errno.EXDEV,
+        getattr(errno, "ENOTSUP", None),
+    )
+    if code is not None
+)
+
+
+def _publish_via_lock_dir(tmp: Path, path: Path) -> bool:
+    """Atomic no-replace publish for writable filesystems without hard-link support (e.g. exFAT)."""
+    lock_dir = path.parent / f"{path.name}.lock"
+    deadline = time.monotonic() + 5.0
+    acquired = False
+    while not acquired:
+        try:
+            os.mkdir(str(lock_dir), 0o700)
+            acquired = True
+        except FileExistsError:
+            if path.exists():
+                return False
+            if time.monotonic() >= deadline:
+                raise CancelGateError(f"Timed out waiting for update cancel gate lock ({lock_dir})") from None
+            time.sleep(0.005)
+        except OSError as exc:
+            raise CancelGateError(f"Could not acquire update cancel gate lock ({lock_dir}): {exc}") from exc
+    try:
+        if path.exists():
+            return False
+        os.replace(str(tmp), str(path))
+        return True
+    except OSError as exc:
+        raise CancelGateError(f"Could not publish update cancel gate ({path}): {exc}") from exc
+    finally:
+        with contextlib.suppress(OSError):
+            os.rmdir(str(lock_dir))
+
+
 def _atomic_claim(action_id: Optional[str], state: str, *, log_dir: Optional[Path] = None) -> bool:
     """Publish *state* at the per-action gate path without ever exposing an empty file or replacing a winner."""
     path = gate_path(action_id, log_dir=log_dir)
@@ -136,21 +182,30 @@ def _atomic_claim(action_id: Optional[str], state: str, *, log_dir: Optional[Pat
             tmp.unlink()
         raise CancelGateError(f"Could not prepare update cancel gate ({path}): {exc}") from exc
 
+    published = False
     try:
-        # Hard-linking an already-populated temp file publishes the full payload atomically and
-        # fails with FileExistsError if the other side won first — never replacing and never empty.
-        os.link(str(tmp), str(path))
-        return True
-    except FileExistsError:
-        existing = read_gate_state(action_id, log_dir=log_dir)
-        if existing is None:
-            raise CancelGateError(f"Update cancel gate ({path}) is unreadable or incomplete") from None
-        return existing == state
-    except OSError as exc:
-        raise CancelGateError(f"Could not publish update cancel gate ({path}): {exc}") from exc
+        try:
+            # Hard-linking an already-populated temp file publishes the full payload atomically and
+            # fails with FileExistsError if the other side won first — never replacing and never empty.
+            os.link(str(tmp), str(path))
+            published = True
+        except FileExistsError:
+            published = False
+        except OSError as exc:
+            if exc.errno in _NO_HARDLINK_ERRNOS:
+                published = _publish_via_lock_dir(tmp, path)
+            else:
+                raise CancelGateError(f"Could not publish update cancel gate ({path}): {exc}") from exc
     finally:
         with contextlib.suppress(OSError):
             tmp.unlink()
+
+    if published:
+        return True
+    existing = read_gate_state(action_id, log_dir=log_dir)
+    if existing is None:
+        raise CancelGateError(f"Update cancel gate ({path}) is unreadable or incomplete")
+    return existing == state
 
 
 def request_cancel(action_id: str, *, log_dir: Optional[Path] = None) -> bool:
@@ -169,12 +224,13 @@ def is_cancel_requested(action_id: Optional[str] = None, *, log_dir: Optional[Pa
     return read_gate_state(action_id, log_dir=log_dir) == _CANCEL
 
 
-def is_commit_claimed(action_id: Optional[str] = None, *, log_dir: Optional[Path] = None) -> bool:
-    return read_gate_state(action_id, log_dir=log_dir) == _COMMITTED
-
-
 def clear_gate(action_id: Optional[str] = None, *, log_dir: Optional[Path] = None) -> None:
+    """Remove per-action gate, lock, and targets files once an update finishes."""
     for path in (gate_path(action_id, log_dir=log_dir), targets_path(action_id, log_dir=log_dir)):
         if path is not None:
             with contextlib.suppress(OSError):
                 path.unlink()
+    gp = gate_path(action_id, log_dir=log_dir)
+    if gp is not None:
+        with contextlib.suppress(OSError):
+            os.rmdir(str(gp.parent / f"{gp.name}.lock"))

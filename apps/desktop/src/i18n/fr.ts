@@ -3808,6 +3808,7 @@ export const frOverrides = {
     noMatch: query => `Aucune session ne correspond à « ${query} ».`,
     results: 'Résultats',
     pinned: 'Épinglées',
+    resizePinned: 'Redimensionner les épinglées (double-clic pour réinitialiser)',
     sessions: 'Sessions',
     terminal: 'Terminal',
     files: 'Fichiers',

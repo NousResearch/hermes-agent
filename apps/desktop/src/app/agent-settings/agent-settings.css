@@ -300,6 +300,7 @@
 
 /* Start stands where the row's hover would bleed on the right, so that hover stops at the row. */
 .agent-overview-screen-stopped > .portal-row-bleed-hover::before {
+  inset-block: calc(-1 * var(--portal-card-pad-block));
   inset-inline-end: 0;
 }
 

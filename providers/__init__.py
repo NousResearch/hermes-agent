@@ -204,7 +204,7 @@ def bundled_profile(name: str) -> ProviderProfile | None:
     if (_discovering and _discovery_thread != threading.get_ident()
             and not _DISCOVERY_DONE.wait(_DISCOVERY_WAIT_S)):
         logger.warning("Provider discovery still running after %.0fs; %s resolved without waiting for it",
-                       _DISCOVERY_WAIT_S, name)
+                       _DISCOVERY_WAIT_S, " ".join(name.split()))
     return _BUNDLED.get(name)
 
 
@@ -681,7 +681,7 @@ def _plugin_recalled(plugin_dir: Path) -> bool:
 
 
 def _user_module_name(plugin_dir: Path, home_key: str) -> str:
-    digest = hashlib.sha1(home_key.encode("utf-8")).hexdigest()[:10]
+    digest = hashlib.sha1(home_key.encode("utf-8"), usedforsecurity=False).hexdigest()[:10]
     return f"_hermes_user_provider_{digest}_{plugin_dir.name.replace('-', '_')}"
 
 

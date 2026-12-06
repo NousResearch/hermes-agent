@@ -699,3 +699,27 @@ def test_brief_install_prints_the_pin_and_outcome_and_a_restart_hint_only_for_a_
     assert not any(isinstance(p, Panel) for p in printed)
     assert "maintained by" not in text and "Cloning" not in text
     assert ("Restart the gateway" in text) is bool(gateway_pid)
+
+
+def test_validate_json_redacts_secret_shaped_detail_and_warnings(tmp_path, monkeypatch, capsys):
+    """Probe stderr and catalog text quote into the report: the JSON path must not print secrets."""
+    from hermes_cli.plugin_validate import ValidationReport
+
+    secret = f"ghp_{'a1' * 18}"
+    report = ValidationReport(
+        checks=[("capability probe", False, f"register() died printing {secret}")],
+        warnings=[f"flagged pattern {secret}"],
+        isolation={"verdict": "ready", "host_ready": True, "reasons": [], "notes": [f"note {secret}"]},
+    )
+    monkeypatch.setattr("hermes_cli.plugin_validate.validate_plugin_dir", lambda *a, **k: report)
+
+    with pytest.raises(SystemExit) as exited:
+        cat.cmd_validate(str(tmp_path), as_json=True)
+
+    out = capsys.readouterr().out
+    payload = json.loads(out)
+    assert exited.value.code == 1
+    assert secret not in out
+    assert secret not in payload["checks"][0]["detail"]
+    assert secret not in payload["warnings"][0]
+    assert secret not in payload["isolation"]["notes"][0]

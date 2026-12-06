@@ -247,20 +247,26 @@ curl -s http://VM_IP:9119/api/status | jq '.auth_required, .auth_providers'
 
 If `/api/status` shows the gate is on with the `"basic"` provider and Desktop *still* fails to connect after signing in, the issue is past basic setup — grab a fresh `desktop.log` (Settings → Gateways → Open logs) plus the dashboard's logs from the same retry window and look for the `/api/ws` close code (4403 = chat WS rejected by the request guard, e.g. Host/peer mismatch; 4401 = the WS ticket didn't authenticate).
 
-#### Letting the gateway run dashboard chats (`dashboard.sessions`)
+#### Dashboard chats run in the gateway (`dashboard.sessions`)
 
-By default (`dashboard.sessions: legacy`, or unset) a standalone `hermes serve` / `hermes dashboard` runs each `/api/ws` chat turn in its own process, beside the gateway that owns the same profile. Set it in `config.yaml` to hand those turns to the gateway instead:
+By default (`dashboard.sessions: gateway`, or unset) a standalone `hermes serve` / `hermes dashboard` hands each `/api/ws` chat to the gateway that owns the same profile instead of running it in its own process. To keep the old behavior, where serve runs each chat turn itself beside the gateway, set it in `config.yaml`:
 
 ```yaml
 dashboard:
-  sessions: gateway   # legacy (default) | gateway; read once when serve starts
+  sessions: legacy   # gateway (default) | legacy (false/off/no also mean legacy); read once when serve starts
 ```
 
-With `gateway`, each `/api/ws` socket is piped to that profile's gateway, which admits and runs every turn, so a turn keeps going when serve restarts or stops. Serve starts the gateway when it starts and whenever a chat connects and none runs, and keeps it up while serve runs. A gateway you stop yourself stays stopped until a chat connects again; one serve started exits on its own once idle after serve stops. Hosted Bot rooms ride the same piped socket, so serve does not run its own hosted-room service beside the gateway.
+On an agent that Hermes Cloud runs (the Portal sets `HERMES_HOSTING=nous_cloud`) the default is `legacy`: the dashboard keeps running its own chats, as before, unless that agent's config sets `dashboard.sessions: gateway`.
+
+**Starting the dashboard starts the gateway.** With the default, starting `hermes dashboard` or `hermes serve` starts this profile's gateway if none is running. That gateway runs the profile's scheduled (cron) jobs and connects the messaging platforms configured for it, and it keeps running after the dashboard exits when it has such work (with none, it exits once idle). Set `dashboard.sessions: legacy` to keep the old behavior, where the dashboard runs chats itself and starts no gateway.
+
+With `gateway`, each `/api/ws` socket is piped to that profile's gateway, which admits and runs every turn, so a turn keeps going when serve restarts or stops (except with `local_runtime.enabled` when serve started the managed local model server, which stops with serve). Serve starts the gateway when it starts and whenever a chat connects and none runs, and keeps it up while serve runs. A gateway you stop yourself stays stopped until a chat connects again; one serve started exits on its own once idle after serve stops. Hosted Bot rooms ride the same piped socket, so serve does not run its own hosted-room service beside the gateway.
 
 - **Cron Run now:** the dashboard's Run now is handed to the gateway too, which runs the job with its live messaging connections. When no gateway answers, it returns `503` naming the relay's reason (the one `session_relay` shows on `GET /api/status`) and runs nothing.
-- **`?profile=`:** a client's `/api/ws?profile=<name>` is honored, so its new chats land in that profile. With `legacy` the in-process path ignores it and they land in serve's own profile, so a client that already sends it will see its new chats move once you switch.
+- **`?profile=`:** a client's `/api/ws?profile=<name>` is honored, so its new chats land in that profile. With `legacy` the in-process path ignores it and they land in serve's own profile.
 - **Unreachable gateway:** the socket closes with code `4513` and a named reason, also shown as `session_relay` on `GET /api/status`. `4514` means the gateway's socket ended without a close frame.
+- **Session maintenance:** while a gateway owns the profile, the Sessions page's bulk delete, **Delete empty** and prune are carried out by that gateway; serve never writes the session store beside it. A backup import still needs the gateway stopped.
+- **Not relayed:** the terminal socket (`/api/console`) still runs in serve's own process.
 - **Hosts where serve may not start a gateway** (an elevated Windows service session, a NixOS / Home Manager install whose gateway is its own unit): while no gateway runs, chats stay in serve's process as with `legacy`, and `session_relay.state` reads `local`.
 - **Older clients:** the old request shapes (a prompt with no submission id, `session.activate`, lazy resumes, old `session.create` options) are rewritten for the gateway, and approval and clarify prompts reach a client that sent one of those old shapes as the request cards it expects. A Desktop app older than v0.23.0 that only watches a session someone else started may not see those prompts; update it.
 - The local backend an older Desktop shell starts for itself always keeps the in-process path.
@@ -597,6 +603,8 @@ How you get in afterwards depends on the address (details in
 The dry run's last lines and the **Move** card with its confirmation say this before anything changes.
 The `hermes update` notice says that the address will serve the Webapp and points at the dry run.
 
+An agent that Hermes Cloud runs (the Portal sets `HERMES_HOSTING=nous_cloud`) is never moved: the dry run, `--apply` (also with `--force-interrupt`) and the **Move** card answer "This agent is run by Hermes Cloud, whose Portal uses its dashboard, so it is not moved to the gateway here." and change nothing (exit 6); `--restore` and `--status` work as usual.
+
 #### Keeping or restoring the dashboard {#keeping-or-restoring-the-dashboard}
 
 - **To keep the Web Dashboard at its address, do not move it.** Nothing moves by itself: the move runs
@@ -888,7 +896,7 @@ Returns a schema describing every config field — type, description, category, 
 
 ### PUT /api/config
 
-Saves a new configuration. Body: `{"config": {...}}`.
+Saves a new configuration. Body: `{"config": {...}}`. The body is deep-merged over the saved file, so a key it leaves out is kept; to remove one, add `"unset"` with its key path, e.g. `{"config": {}, "unset": [["personalities", "poet"]]}`. Only one entry of `personalities` or `agent.personalities` can be unset; any other path refuses the whole request (422). Unset paths are removed before the merge, so unsetting an entry and sending it in `config` replaces it. A key path segment matches a YAML key by its text (`"42"` matches an unquoted `42:`). `GET /api/status` lists those blocks as `config_unset` (empty on a package-managed install); a backend without that field cannot remove keys. On a package-managed install (NixOS) every save is refused with 409, as Hermes does not write that `config.yaml`.
 
 ### GET /api/env
 
@@ -1567,6 +1575,8 @@ def register(ctx):
 The login page lists all registered providers; multiple providers can be stacked and the user picks one at `/login`.
 
 Two optional hooks cover logout for providers whose tokens are not revoked at the IdP: override `revoke_access_session(access_token=...)` when an access token can outlive its refresh token (logout passes the access-token cookie too), and set `refresh_reuse_detection = False` when a used refresh token stays valid, so the gate's 30-second refresh replay cache never serves a rotation that a logout has since revoked.
+
+On the gateway's Webapp behind the sign-in gate, a token works on its own (an `Authorization: Bearer` header or a socket's `?token=`) only when no browser login on that listener can hold it, so a browser login's cookie tokens cannot skip the Webapp's sign-out. Three kinds qualify: tokens that listener gave a native app's sign-in, the deployment session token (`HERMES_DASHBOARD_SESSION_TOKEN`, while the session-token provider is registered; it also works in the `X-Hermes-Session-Token` header, which only that provider verifies), and tokens a provider's IdP issued straight to a native app. A provider of the last kind overrides `issued_to_native_app(token=...)` to answer True for those tokens; only that same provider's `verify_session` can then accept the token (another provider's yes vouches for nothing), the refresh route still refuses it, and a hook that raises answers no. The bundled Nous provider answers True for the Portal's machine passes (`sid` of a Hermes Desktop `hdk_` or mobile `hmb_` session, or the `act` claim of a token derived from a Hermes install's login) issued for its own portal URL and `client_id`, and never for a browser login's (`acg_`) token; it logs one warning when it refuses a pass issued for another portal or machine. The default answers False.
 
 Set `single_account = True` only when the provider itself can never admit more than one account (one configured credential, or an IdP that refuses every other account for this client). Left unset, Hermes warns at startup, in `hermes doctor` and in Desktop's Web Access pane that everyone the provider admits acts as the owner ([one owner per Hermes](#one-owner-per-hermes)).
 

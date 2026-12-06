@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useNavigate } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { connectionsCopy } from '@/app/capabilities/connectors/redesign/connections-copy'
@@ -134,24 +134,14 @@ it.each([
   expect(screen.getByRole('button', { current: 'page' }).getAttribute('aria-label')).toBe(label)
 })
 
-it('opens the Settings popover menu with sections, Agent settings and Documentation (HADESK-265)', () => {
-  render(
-    <MemoryRouter initialEntries={['/']}>
-      <RootTooltipProvider>
-        <SimplifiedGlobalNav onNavigate={vi.fn()} />
-      </RootTooltipProvider>
-    </MemoryRouter>
-  )
-  fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
-  const menu = screen.getByRole('menu', { name: 'Settings' })
-  expect(within(menu).getByRole('menuitem', { name: /Account & Plan/i })).toBeTruthy()
-  expect(within(menu).getByRole('menuitem', { name: /Agent settings/i })).toBeTruthy()
-  expect(within(menu).getByRole('menuitem', { name: /System/i })).toBeTruthy()
-  expect(within(menu).getByRole('menuitem', { name: /Documentation/i })).toBeTruthy()
+it('keeps the Settings rail row a plain navigation control, never a popover (HADESK-440)', () => {
+  mount('/')
 
-  // HADESK-388: System is a Settings page now — the menu no longer swaps in a status popover.
-  fireEvent.click(within(menu).getByRole('menuitem', { name: /System/i }))
-  expect(screen.queryByText('System status body')).toBeNull()
+  const settings = screen.getByRole('button', { name: 'Settings' })
+
+  expect(settings.getAttribute('aria-haspopup')).toBeNull()
+  fireEvent.click(settings)
+  expect(screen.queryByRole('menu')).toBeNull()
 })
 
 it('collapses to 80px and expands back to remembered width via `[` shortcut (HADESK-265)', () => {
@@ -168,6 +158,49 @@ it('collapses to 80px and expands back to remembered width via `[` shortcut (HAD
   fireEvent.keyDown(window, { key: '[' })
   expect(nav.getAttribute('data-collapsed')).toBe('false')
   expect(nav.style.width).toBe('200px')
+})
+
+it('toggles the rail from the wing badge, which names and announces its state', () => {
+  globalThis.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+  mount('/')
+  const nav = screen.getByRole('navigation')
+  const badge = screen.getByRole('button', { name: 'Collapse sidebar' })
+
+  expect(badge.getAttribute('aria-expanded')).toBe('true')
+  expect(badge.getAttribute('aria-controls')).toBe(nav.id)
+
+  fireEvent.click(badge)
+  expect(nav.getAttribute('data-collapsed')).toBe('true')
+  expect(nav.style.width).toBe('80px')
+  expect(screen.getByRole('button', { name: 'Expand sidebar' }).getAttribute('aria-expanded')).toBe('false')
+
+  fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }))
+  expect(nav.getAttribute('data-collapsed')).toBe('false')
+  expect(nav.style.width).toBe('200px')
+  expect(screen.getByRole('button', { name: 'Collapse sidebar' }).getAttribute('aria-expanded')).toBe('true')
+})
+
+it('leaves the wing badge decorative in compact, where there is no remembered width to open', () => {
+  $widthClass.set('compact')
+  globalThis.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+
+  try {
+    mount('/')
+    const nav = screen.getByRole('navigation')
+    const badge = nav.querySelector<HTMLElement>('[data-slot="global-nav-badge"]')!
+
+    expect(nav.getAttribute('data-collapsed')).toBe('true')
+    expect(badge.tagName).toBe('SPAN')
+    expect(badge.getAttribute('aria-hidden')).toBe('true')
+    expect(screen.queryByRole('button', { name: 'Collapse sidebar' })).toBeNull()
+
+    fireEvent.click(badge)
+    fireEvent.keyDown(window, { key: '[' })
+    expect($globalNavCollapsed.get()).toBe(false)
+    expect(screen.queryByText('Sidebar expanded')).toBeNull()
+  } finally {
+    $widthClass.set('wide')
+  }
 })
 
 it('follows the focused chat tile instead of the workspace page underneath it', () => {
@@ -249,16 +282,72 @@ describe('the open destination folds its own panel (Figma 1054:20985 / 1054:2166
     expect(await tooltipOf(screen.getByRole('button', { name: 'Chats' }))).toContain(en.simplifiedAgents.showChats)
   })
 
-  it('navigates to the chats from another destination and brings a folded sidebar back with them', () => {
+  /** The rail with real routing: a pick lands on its route, as in the app. */
+  function mountRouted(route = '/') {
+    function Routed() {
+      const go = useNavigate()
+
+      return <SimplifiedGlobalNav onNavigate={item => item.route && go(item.route)} />
+    }
+
+    render(
+      <MemoryRouter initialEntries={[route]}>
+        <RootTooltipProvider>
+          <Routed />
+        </RootTooltipProvider>
+      </MemoryRouter>
+    )
+  }
+
+  it.each([
+    en.simplifiedAgents.library,
+    en.profiles.title,
+    CONNECTIONS,
+    'Hermes Market',
+    en.cron.title
+  ])('keeps a hidden chat list hidden after a trip to %s and back', label => {
     $widthClass.set('wide')
-    act(() => setSidebarOpen(false))
-    const navigate = mount('/artifacts')
+    mountRouted('/')
     const chats = screen.getByRole('button', { name: 'Chats' })
 
-    expect(chats.hasAttribute('aria-expanded')).toBe(false)
     fireEvent.click(chats)
-    expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/' }))
+    expect($sidebarOpen.get()).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: label }))
+    expect(screen.getByRole('button', { name: label }).getAttribute('aria-current')).toBe('page')
+    fireEvent.click(chats)
+
+    expect(chats.getAttribute('aria-current')).toBe('page')
+    expect($sidebarOpen.get()).toBe(false)
+    expect(chats.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it.each([
+    ['hidden', false],
+    ['shown', true]
+  ])('returns from Settings to the chats with the list still %s', (_state, open) => {
+    $widthClass.set('wide')
+    act(() => setSidebarOpen(open))
+    mountRouted('/settings?tab=config:appearance')
+    const chats = screen.getByRole('button', { name: 'Chats' })
+
+    fireEvent.click(chats)
+
+    expect(chats.getAttribute('aria-current')).toBe('page')
+    expect($sidebarOpen.get()).toBe(open)
+    expect(chats.getAttribute('aria-expanded')).toBe(String(open))
+  })
+
+  it('keeps a shown chat list shown after a trip to Library and back', () => {
+    $widthClass.set('wide')
+    mountRouted('/')
+    const chats = screen.getByRole('button', { name: 'Chats' })
+
+    fireEvent.click(screen.getByRole('button', { name: en.simplifiedAgents.library }))
+    fireEvent.click(chats)
+
     expect($sidebarOpen.get()).toBe(true)
+    expect(chats.getAttribute('aria-expanded')).toBe('true')
   })
 
   it('leaves a folded sidebar alone when the pick has no panel', () => {

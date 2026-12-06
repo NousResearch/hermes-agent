@@ -82,3 +82,19 @@ def test_a_tab_opened_on_a_profile_is_answered_for_it_and_keeps_its_host_scope(t
 def test_a_tab_opened_without_a_profile_is_answered_for_the_launch_profile(two_profiles):
     client, homes = two_profiles
     assert _answering_home(client) == homes["default"]
+
+
+def test_a_profile_symlinked_outside_the_profiles_root_is_refused(two_profiles):
+    """Containment is on the resolved home: a profile dir symlinking out of the root mints no ticket."""
+    client, homes = two_profiles
+    # Inside the Hermes home (so the allowed-root/profile-exists guard passes) but outside
+    # profiles/: only the mint's resolved-containment check can refuse this spelling.
+    outside = homes["default"] / "other"
+    outside.mkdir()
+    (outside / "config.yaml").write_text("{}", encoding="utf-8")
+    (homes["default"] / "profiles" / "evil").symlink_to(outside, target_is_directory=True)
+
+    minted = client.post("/api/webapp/socket-ticket?socket=gateway&profile=evil",
+                         headers={"X-Hermes-Session-Token": _TOKEN})
+
+    assert minted.status_code == 400, minted.text

@@ -1619,6 +1619,7 @@ export type { TitlebarTool } from '@/app/shell/titlebar-controls'
  * `MEDIA:` delivery directives) and the same rich Markdown/media components as
  * core chat. Prefer this over raw Streamdown for transcript-style messages. */
 export { MessageTextContent } from '@/components/assistant-ui/markdown-text'
+export { type ToolRecord, ToolRecordRows } from '@/components/assistant-ui/tool/record-rows'
 export { composerInputBacking, composerSurfaceRing } from '@/components/chat/composer-dock'
 /** The oversized Collapse lettering an empty chat is titled with — core writes
  *  "HERMES AGENT" with it, a `chat.empty` contribution writes its own name. */
@@ -1758,6 +1759,14 @@ export { type BudgetedLoop, type BudgetedLoopOptions, createBudgetedLoop } from 
 /** The blank transcript as a contribution area: claim the sessions you own and
  *  render what stands in the gap. Core's own splash keeps a fresh draft. */
 export { CHAT_EMPTY_AREA, type ChatEmptyContribution, type ChatEmptyProps } from '@/lib/chat-empty'
+/** Whose chat is open, as a contribution area: replace the stored session
+ *  title with the owner's real name + compact artwork (a bot chat's badge). */
+export {
+  CHAT_HEADER_IDENTITY_AREA,
+  type ChatHeaderIdentity,
+  type ChatHeaderIdentityContribution,
+  type ChatHeaderIdentityProps
+} from '@/lib/chat-header-identity'
 /** THE copy-to-clipboard path (CopyButton's): Electron's IPC first, the Clipboard API, and a
  *  selection copy where an insecure origin has no Clipboard API. Never call
  *  `navigator.clipboard.writeText` directly. */
@@ -1842,6 +1851,11 @@ export {
   defaultAvatarIndexFor, formatOrbShape, parseOrbShape, type PortalAgentAvatarConfig, setPortalAgentAvatar
 } from '@/store/portal-agent-avatar'
 export { setProfileColor } from '@/store/profile'
+/** Bot-mode scope of a chat opened as a bot's canonical forever-chat. A real
+ *  canonical Bot Chat is `hidden` and excluded from `$sessions`, so a surface
+ *  resolves its owner through this scope (or the roster's `canonical_session`),
+ *  never through the stored title alone. */
+export { $botChatScopes, $botChatSessionIds, type SessionTileWorkspaceScope } from '@/store/session-states'
 /** THE unread store behind `SessionStatusDot`'s emerald dot. A plugin that
  *  learns out-of-band that a session produced something the user hasn't seen
  *  (a roster poll's activity watermark, say) writes HERE rather than keeping

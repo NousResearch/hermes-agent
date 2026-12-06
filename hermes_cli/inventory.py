@@ -528,7 +528,7 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
     silent (the dial is a no-op on models that ignore it; hiding it from a capable model is worse). A
     serving aggregator's detail overrides models.dev (adds ``can_disable_reasoning``). ``supported_efforts``
     is deliberately NOT forwarded — it under-reports levels that work."""
-    from agent.codex_service_tiers import daybreak_offered, ultrafast_offered
+    from agent.codex_service_tiers import daybreak_offered, extended_context_window, ultrafast_offered
     from hermes_cli.models import model_supports_ultrafast, resolve_fast_mode_overrides
 
     try:
@@ -563,6 +563,8 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
                 entry["ultrafast"] = True
             if not _app_server and daybreak_offered(model, provider=slug, base_url=row.get("api_url")):
                 entry["daybreak"] = True
+            if (window := extended_context_window(model, provider=slug, base_url=row.get("api_url"))):
+                entry["context_window"] = window  # the Desktop 900K toggle labels this account's real budget
 
             if reasoning and read_reasoning_catalog is not None:
                 try:

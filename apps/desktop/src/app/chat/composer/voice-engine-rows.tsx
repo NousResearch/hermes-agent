@@ -20,7 +20,7 @@ import { $voiceLiveStatus, selectedVoiceChatMode, setVoiceChatMode } from '@/sto
 
 import { type RegisteredVoiceEngine, useComposerVoiceEngines } from './contrib'
 
-const VOICE_SETTINGS_ROUTE = '/settings?tab=config:voice'
+const VOICE_SETTINGS_ROUTE = '/settings?tab=config:voice&full=1'
 const PLUGIN_PREFIX = 'plugin:'
 
 /** The plugin engine the start button runs right now, or null for the core engine. */

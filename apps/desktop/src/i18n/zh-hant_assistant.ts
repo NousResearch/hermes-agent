@@ -357,6 +357,7 @@ export const zhHantAssistant = {
       copyFile: '複製檔案',
       copyPath: '複製路徑',
       failedCalls: (count: number) => `${count} 次工具呼叫失敗`,
+      notRecordedCalls: (count: number) => `另有 ${count} 次工具呼叫未記錄`,
       skillActivity: {
         loading: '正在載入技能',
         loaded: '已載入技能',

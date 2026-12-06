@@ -883,7 +883,9 @@ export const PluginsTab = memo(function PluginsTab({
   onQueryChange,
   agentControls = true,
   agentLayout = false,
-  installedOnly = false
+  installedOnly = false,
+  drilldownActive = false,
+  onDrilldownChange
 }: {
   profile: ProfileScope
   query?: string
@@ -897,6 +899,9 @@ export const PluginsTab = memo(function PluginsTab({
   /** The agent's own settings page: what it has installed, nothing to install. A dialog that embeds
    *  the agent layout (creating or editing a bot) keeps the library and its ways in. */
   installedOnly?: boolean
+  /** A category drill-down owns the page header while open. */
+  drilldownActive?: boolean
+  onDrilldownChange?: (active: boolean) => void
 }) {
   const { t } = useI18n()
   const owner = useSettingsOwner()
@@ -1365,6 +1370,7 @@ export const PluginsTab = memo(function PluginsTab({
   return (
     <CatalogBrowser
       agentLayout={agentLayout}
+      drilldownActive={drilldownActive}
       // Installing is the Capabilities page's, which reaches only the open machine's agents: an agent
       // on another machine keeps its one way in here.
       headerActions={headerActions}
@@ -1378,6 +1384,7 @@ export const PluginsTab = memo(function PluginsTab({
       kind="plugins"
       matchInstalled={matchInstalled}
       notice={notice}
+      onDrilldownChange={onDrilldownChange}
       // A plugin row's `source` IS its catalog tier (catalog-data.ts::catalogEntry);
       // CatalogEntry has no `tier` field, so don't "fix" this to entry.tier.
       onInstall={handleInstall}

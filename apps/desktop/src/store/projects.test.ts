@@ -1295,4 +1295,21 @@ describe('tombstone pruning', () => {
 
     expect($removedSessionIds.get().has('sess-1')).toBe(false)
   })
+
+  it('records a projectTree refresh commit watermark so older in-flight delta GETs cannot revert a fresher tree title', async () => {
+    const { isDeltaTargetCurrent, nextDeltaFenceTick } = await import('@/store/delta-refresh-watermarks')
+    const { resetLiveSync } = await import('@/store/live-sync')
+    resetLiveSync()
+    $activeGatewayProfile.set('default')
+    const olderDeltaTick = nextDeltaFenceTick()
+
+    openGatewayReturning(['sess-tree-1'])
+    await refreshProjectTree()
+
+    expect(isDeltaTargetCurrent('projectTree', { connectionId: null, profile: 'default' }, olderDeltaTick)).toBe(false)
+    expect(isDeltaTargetCurrent('projectTree', { connectionId: 'homelab', profile: 'default' }, olderDeltaTick)).toBe(
+      true
+    )
+    expect(isDeltaTargetCurrent('recents', { connectionId: null, profile: 'default' }, olderDeltaTick)).toBe(true)
+  })
 })

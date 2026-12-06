@@ -14,7 +14,7 @@ from session_rules.turns import flatten_message_text, project_compaction_message
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema_ddl import _sql_json_extract
 from persistence.sqlite._state.common import _shape_preview
-from persistence.sqlite.conversation._store.compaction_display import not_a_later_tool_copy_sql
+from persistence.sqlite.conversation._store.compaction_display import display_copy_order_sql, not_a_later_tool_copy_sql
 from persistence.sqlite.conversation._store.compression import _compression_tip_on
 from persistence.sqlite.conversation._store.local import LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_policy_target_expr
 from persistence.sqlite.conversation._store.messages import (
@@ -61,7 +61,7 @@ _HANDOFF_SHOWN_BEFORE_SQL = (
     " AND w.display_order < :before AND w.id = (SELECT candidate.id FROM messages AS candidate"
     " WHERE candidate.session_id = :sid AND candidate.display_order = w.display_order"
     " AND (candidate.active = 1 OR candidate.compacted = 1){visible}{later}"
-    " ORDER BY candidate.active DESC, candidate.id DESC LIMIT 1) ORDER BY g.id")
+    " ORDER BY {shown_first} LIMIT 1) ORDER BY g.id")
 
 # The current display slot of the message whose first durable row is :durable: the newest shown copy of
 # its identity (the live one first; a carried tail's copy when the original is removed), else the shown
@@ -195,7 +195,8 @@ def transcript_handoffs_shown_before(holder: StoreHolder, segment: str, before: 
     if not match:
         return []
     sql = _HANDOFF_SHOWN_BEFORE_SQL.format(match=" OR ".join(f"({part})" for part in match), visible=DISPLAY_VISIBLE_SQL,
-                                           later=not_a_later_tool_copy_sql("candidate"))
+                                           later=not_a_later_tool_copy_sql("candidate"),
+                                           shown_first=display_copy_order_sql("candidate"))
     with holder._read_ctx() as conn:
         rows = conn.execute(sql, {"sid": segment, "before": int(before), "uids": json.dumps(uids),
                                   "contents": json.dumps(contents)}).fetchall()

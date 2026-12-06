@@ -19,6 +19,7 @@ import { CHAT_SIDEBAR_PANE_ID } from '@/store/layout'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
+import { $tabStripDefault, setTabStripDefault } from '@/store/tabstrip-prefs'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
 import { $widthClass } from './breakpoints'
@@ -166,11 +167,11 @@ it('switches between Simple and Engineer bar controls without remounting the zon
   try {
     renderZone()
     act(() => setInterfaceMode('simple'))
-    expect(document.querySelector('[data-slot="portal-chat-bar-tools"]')).toBeNull()
-    expect(document.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
+    expect(window.document.querySelector('[data-slot="portal-chat-bar-tools"]')).toBeNull()
+    expect(window.document.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
     act(() => setInterfaceMode('advanced'))
-    expect(document.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
-    expect(document.querySelector('[data-slot="portal-side-panel-toggle"]')).not.toBeNull()
+    expect(window.document.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
+    expect(window.document.querySelector('[data-slot="portal-side-panel-toggle"]')).not.toBeNull()
   } finally {
     dispose()
   }
@@ -615,6 +616,37 @@ it('marks Simple mode chat zone with data-window-end only when it touches the ri
     expect(zone.dataset.windowEnd).toBeUndefined()
     expect(wrap.parentElement).toBe(zone)
   } finally {
+    dispose()
+  }
+})
+
+it('updates a mounted non-fixed zone strip live when tabStripDefault changes', () => {
+  const dispose = panes()
+  const disposeSecond = registry.register({
+    area: 'panes',
+    data: { placement: 'main' },
+    id: 'test-tool-2',
+    render: () => null,
+    title: 'Tool 2'
+  })
+  const originalDefault = $tabStripDefault.get()
+  $shellChoice.set(true)
+  setInterfaceMode('advanced')
+
+  try {
+    act(() => setTabStripDefault('auto'))
+    const { container } = renderZone(group(['test-tool', 'test-tool-2'], { active: 'test-tool', id: 'dock' }))
+
+    expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+
+    act(() => setTabStripDefault('never'))
+    expect(container.querySelector('[data-zone-tabstrip]')).toBeNull()
+
+    act(() => setTabStripDefault('always'))
+    expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+  } finally {
+    act(() => setTabStripDefault(originalDefault))
+    act(() => disposeSecond())
     dispose()
   }
 })

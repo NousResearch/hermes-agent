@@ -832,12 +832,12 @@ function AppActionsRow() {
 
 /** Window-level rows that only mean something on this computer (note 832:2953). */
 function WindowDeviceRows() {
-  // The portal band owns its tools; the classic titlebar is the only one with app actions to place.
+  // Portal fixes its built-in zone strips and owns its band tools; classic is the only shell with these controls.
   const portal = usePortalShell()
 
   return (
     <>
-      <TabStripRow />
+      {!portal && <TabStripRow />}
       {!portal && <AppActionsRow />}
       <div id={settingElementId(ids.minimizeToTray)}>
         <MinimizeToTraySetting />

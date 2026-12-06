@@ -2,15 +2,22 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { $agentPlugins, $agentPluginsOwnerKey, $agentPluginsProfile, $agentPluginsStatus } from '@/store/agent-plugins'
+import { $platformsChangeTick } from '@/store/live-sync'
 import { $gatewayState } from '@/store/session'
 
-import { useConnectorsCount, usePluginsCount } from './capability-counts'
+import { useConnectorsCount, useMessagingCount, usePluginsCount } from './capability-counts'
 
-const { request, connectors, config, pluginServers } = vi.hoisted(() => ({
+const { request, connectors, config, pluginServers, messaging } = vi.hoisted(() => ({
   request: vi.fn(),
   connectors: { current: {} as Record<string, unknown> },
   config: { current: {} as Record<string, unknown> },
-  pluginServers: { current: [] as Record<string, unknown>[] }
+  pluginServers: { current: [] as Record<string, unknown>[] },
+  messaging: vi.fn()
+}))
+
+vi.mock(import('@/hermes'), async importOriginal => ({
+  ...(await importOriginal()),
+  getMessagingPlatforms: (...args: unknown[]) => messaging(...args)
 }))
 
 vi.mock('../settings/settings-owner-request', () => ({
@@ -25,6 +32,8 @@ vi.mock('../hooks/use-config-record', () => ({ useHermesConfigRecord: () => conf
 beforeEach(() => {
   $gatewayState.set('open')
   pluginServers.current = []
+  messaging.mockReset()
+  $platformsChangeTick.set(0)
 })
 
 afterEach(() => {
@@ -120,4 +129,21 @@ it('connectors count includes plugin servers, separate hosted/local cards, and d
 
   // hosted notion (1) + local notion (1) + paused-local (1) + meshy plugin (1) = 4
   expect(result.current).toMatchObject({ failed: false, value: 4 })
+})
+
+it('counts set-up platforms for the full scope and refreshes on platforms.changed', async () => {
+  messaging.mockResolvedValue({ platforms: [{ configured: true }, { configured: false }] })
+  const scope = { connectionId: 'remote-a', profile: 'work' }
+  const { rerender, result } = renderHook(({ s }) => useMessagingCount(s), { initialProps: { s: scope } })
+
+  await waitFor(() => expect(result.current.value).toBe(1))
+  expect(messaging).toHaveBeenCalledWith(scope)
+
+  messaging.mockResolvedValue({ platforms: [{ configured: true }, { configured: true }] })
+  act(() => $platformsChangeTick.set($platformsChangeTick.get() + 1))
+  await waitFor(() => expect(result.current.value).toBe(2))
+
+  messaging.mockReturnValue(new Promise(() => {}))
+  rerender({ s: { connectionId: 'local', profile: 'default' } })
+  expect(result.current.value).toBeUndefined()
 })

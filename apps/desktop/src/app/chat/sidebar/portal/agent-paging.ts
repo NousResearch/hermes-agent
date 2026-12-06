@@ -1,0 +1,59 @@
+import type { SessionInfo } from '@/hermes'
+import { normalizeSessionSource } from '@/lib/session-source'
+import { messagingTotalsKey } from '@/store/profile'
+
+/** Which agents' lists page in a messaging platform's unloaded chats (HADESK-268). `owners` are the
+ *  profiles known to hold some; `maybe` the profiles a platform whose split is unknown was loaded
+ *  from, standing in for every agent until a page reports each profile's share. */
+export interface MessagingPageOwners {
+  owners: ReadonlySet<string>
+  maybe: ReadonlySet<string>
+  unknown: boolean
+}
+
+const rowProfile = (row: SessionInfo) => row.profile || 'default'
+
+/** A platform's per-profile totals: a concrete scope's total is its own profile's, and the
+ *  all-profiles view stores each profile's share of a page under that profile's key. */
+function platformShares(platform: string, scope: string, totals: Readonly<Record<string, number>>) {
+  if (scope !== 'all') {
+    return new Map([[scope, Number.POSITIVE_INFINITY]])
+  }
+
+  const suffix = messagingTotalsKey('', platform)
+
+  return new Map(
+    Object.entries(totals)
+      .filter(([key]) => key.endsWith(suffix) && key !== messagingTotalsKey('all', platform))
+      .map(([key, total]) => [key.slice(0, -suffix.length), total])
+  )
+}
+
+export function messagingPageOwners(params: {
+  messaging: readonly SessionInfo[]
+  platforms: readonly string[]
+  scope: string
+  totals: Readonly<Record<string, number>>
+}): MessagingPageOwners {
+  const owners = new Set<string>()
+  const maybe = new Set<string>()
+
+  for (const platform of params.platforms) {
+    const rows = params.messaging.filter(row => normalizeSessionSource(row.source) === platform)
+    const shares = platformShares(platform, params.scope, params.totals)
+
+    if (shares.size === 0) {
+      rows.forEach(row => maybe.add(rowProfile(row)))
+
+      continue
+    }
+
+    for (const [profile, total] of shares) {
+      if (rows.filter(row => rowProfile(row) === profile).length < total) {
+        owners.add(profile)
+      }
+    }
+  }
+
+  return { maybe, owners, unknown: maybe.size > 0 }
+}

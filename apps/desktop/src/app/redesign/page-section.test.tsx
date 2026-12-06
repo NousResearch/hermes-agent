@@ -55,6 +55,7 @@ describe('PageSection / PageSectionHeader / PageCard', () => {
     const trailing = head?.querySelector('.portal-section-trailing')
 
     expect(heading.id).toBe('sec-head')
+    expect(heading.closest('section')?.getAttribute('data-slot')).toBe('portal-section')
     expect(heading.closest('section')?.getAttribute('aria-labelledby')).toBe('sec-head')
     expect(trailing?.querySelector('.portal-section-meta')?.textContent).toBe('4')
     expect(screen.getByRole('button', { name: 'See all' }).closest('.portal-section-trailing')).toBe(trailing)

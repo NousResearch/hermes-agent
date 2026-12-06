@@ -180,6 +180,8 @@ import { Unlink as PxUnlink } from 'pixelarticons/react/Unlink.js'
 import { Unlock as PxUnlock } from 'pixelarticons/react/Unlock.js'
 import { Upload as PxUpload } from 'pixelarticons/react/Upload.js'
 import { User as PxUser } from 'pixelarticons/react/User.js'
+import { UserMinus as PxUserMinus } from 'pixelarticons/react/UserMinus.js'
+import { UserPlus as PxUserPlus } from 'pixelarticons/react/UserPlus.js'
 import { Users as PxUsers } from 'pixelarticons/react/Users.js'
 import { Volume2 as PxVolume2 } from 'pixelarticons/react/Volume2.js'
 import { VolumeX as PxVolumeX } from 'pixelarticons/react/VolumeX.js'
@@ -466,6 +468,8 @@ export const PIXEL_ICONS = {
   unlock: PxUnlock,
   upload: PxUpload,
   user: PxUser,
+  'user-minus': PxUserMinus,
+  'user-plus': PxUserPlus,
   users: PxUsers,
   'volume-2': PxVolume2,
   'volume-x': PxVolumeX,

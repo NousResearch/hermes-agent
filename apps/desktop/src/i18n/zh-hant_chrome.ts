@@ -189,6 +189,7 @@ export const zhHantChrome = {
     showMoreIn: (count, label) => `在 ${label} 中再顯示 ${count} 個`,
     loading: '載入中…',
     loadMore: '載入更多',
+    loadOlder: '載入較早對話',
     loadCount: step => `再載入 ${step} 個`,
     messageCount: count => `${count} 條訊息`,
     toolCallCount: count => `${count} 次工具調用`,
@@ -328,7 +329,8 @@ export const zhHantChrome = {
       updateFailed: '模型選項更新失敗',
       fastFailed: '快速模式更新失敗',
       daybreak: 'Daybreak',
-      daybreakFailed: 'Daybreak 更新失敗'
+      daybreakFailed: 'Daybreak 更新失敗',
+      extendedContext: (size: string) => `${size} 上下文`
     },
     gatewayMenu: {
       connectionLabel: '連線',
@@ -348,6 +350,16 @@ export const zhHantChrome = {
       viewAllLogs: '查看全部記錄 →',
       messagingPlatforms: '訊息平台',
       machineStatus: (machine, status) => `${machine} 狀態：${status}`,
+
+      address: '位址',
+      deviceActions: device => `${device} 的裝置詳細資料與操作`,
+      expandAgentsFor: device => `展開 ${device} 的代理程式`,
+      collapseAgentsFor: device => `收合 ${device} 的代理程式`,
+      openInSettings: '在設定中開啟',
+      ordering: '排序',
+      troubleshootConnection: '疑難排解連線',
+      viewActivity: '查看活動',
+      reconnectDevice: '重新連線此裝置',
       checkAgain: '重新檢查',
       switchToMachine: '切換到這個閘道',
       machineSettings: '閘道',

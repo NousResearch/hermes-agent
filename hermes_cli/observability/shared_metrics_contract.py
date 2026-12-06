@@ -671,6 +671,13 @@ CACHE_BREAK_CAUSES = frozenset({
     "cache_expired", "compression", "model_switch", "provider_reported_miss", "system_prompt_rebuild",
     "toolset_change",
 })
+# A cold read (provider_reported_miss, cache_expired): the kind of the first prompt piece that differed
+# from the previous answered request (agent/prompt_cache_lifecycle/divergence.py); none = Hermes resent
+# it all. A cause Hermes announced itself is not_measured.
+PREFIX_DIVERGENCE_POINTS = frozenset({
+    "assistant", "model", "none", "not_measured", "other", "system", "tool", "tools", "truncated", "unknown",
+    "user",
+})
 # ---- end v5 efficiency ----
 # ---- v5 desktop ----
 # Desktop love/hate: which areas get used, what gets in the way, where first run stops. Every value
@@ -1016,7 +1023,7 @@ _COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str] | _CatalogValues |
         "tool_schema_tokens_bucket": TOOL_SCHEMA_TOKEN_BUCKETS,
     },
     TOOL_ENABLED_UNUSED_METRIC: {"toolset": TOOLSET_NAMES, "used": YES_NO},
-    CACHE_BREAK_METRIC: {"cause": CACHE_BREAK_CAUSES},
+    CACHE_BREAK_METRIC: {"cause": CACHE_BREAK_CAUSES, "prefix_diverged_at": PREFIX_DIVERGENCE_POINTS},
     # ---- end v5 efficiency ----
     # ---- v5 engagement ----
     ENGAGEMENT_DAY_METRIC: {
@@ -1166,6 +1173,8 @@ _LEGACY_METRIC_FIELDS[EXTENSION_INSTALL_METRIC] = (
 _LEGACY_METRIC_FIELDS[UPDATE_RUN_METRIC] = (_METRIC_FIELDS[UPDATE_RUN_METRIC] - {"failure_class"},)
 # ---- end iuf c1 ----
 _LEGACY_METRIC_FIELDS[ENGAGEMENT_DAY_METRIC] = (_METRIC_FIELDS[ENGAGEMENT_DAY_METRIC] - {BUSY_PEAK_FIELD},)  # busy-wait
+# Rows recorded before prefix_diverged_at drain as they were counted.
+_LEGACY_METRIC_FIELDS[CACHE_BREAK_METRIC] = (_METRIC_FIELDS[CACHE_BREAK_METRIC] - {"prefix_diverged_at"},)
 COUNTER_METRICS = frozenset(_METRIC_FIELDS) - {LEGACY_MODEL_CALL_METRIC}
 # Counters whose value is a summed quantity rather than an event count.
 SUM_METRICS = frozenset({MODEL_TOKENS_METRIC, DESKTOP_LONG_FRAMES_METRIC})  # long frames: the day's frame count

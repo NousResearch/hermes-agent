@@ -358,8 +358,10 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
                 # A write can commit before reporting failure. Re-read its exact result,
                 # then publish the terminal outcome rather than inventing uncertainty.
                 from gateway.session_results import admission_result
+                # Read before the lock (no storage I/O under it: persistence.core.io_guard). A discard
+                # commits outside that lock too, so holding it across the read ordered nothing.
+                captured = admission_result(authority_persistence(authority), admission_id)
                 with live.event_stream.lock:
-                    captured = admission_result(authority_persistence(authority), admission_id)
                     authority.pending_results.pop(admission_id, None)
                     settled = current
                     if captured is None:
@@ -372,8 +374,8 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
                         discarded = True
                         return True
                     response = captured['result'].get('final_response') or ''
-                    publish_terminal(authority, ref, row, settled, response, captured,
-                                     shown=bool(settlement.get('shown')))
+                publish_terminal(authority, ref, row, settled, response, captured,
+                                 shown=bool(settlement.get('shown')))
         finally:
             # The stamp names a claimed, unsettled execution. Left in place, idle
             # mutations (session.updated) would carry a terminal generation and

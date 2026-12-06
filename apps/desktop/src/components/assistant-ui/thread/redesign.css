@@ -8,6 +8,14 @@
   --conversation-tool-base-size: 0.75rem;
   --conversation-caption-base-size: 0.75rem;
   --conversation-base-line-height: 1.05rem;
+  /* The transcript's own meta and body steps (timestamps, tool rows, speaker lines) ride the chat
+     text scale with its prose, so no line of the conversation stays at the Default size. */
+  --portal-conversation-body-size: calc(var(--portal-type-body-size) * var(--chat-text-scale, 1));
+  --portal-conversation-meta-size: calc(var(--portal-type-meta-size) * var(--chat-text-scale, 1));
+  --portal-conversation-meta-line: calc(1rem * var(--chat-text-scale, 1));
+  /* The factor a transcript line drawn at a fixed size (a room's author, notice and typing lines,
+     a tool's counts and output) multiplies its size by; unset, so 1, in the classic shell. */
+  --conversation-meta-scale: var(--chat-text-scale, 1);
   --dt-line-height: 1.6;
   --message-text-indent: 0px;
   --paragraph-gap: 0.75rem;
@@ -80,19 +88,19 @@
 
 :root[data-shell='portal'] [data-room-transcript] [data-room-message='user'] > [data-room-message-meta] {
   margin-bottom: 0.5rem;
-  font-size: var(--portal-type-meta-size);
+  font-size: var(--portal-conversation-meta-size);
   line-height: 1.4;
   letter-spacing: var(--portal-tracking-ui);
 }
 
 :root[data-shell='portal'] [data-room-transcript] [data-room-speaker-name] {
-  font-size: var(--portal-type-body-size);
+  font-size: var(--portal-conversation-body-size);
   font-weight: var(--portal-weight-semibold);
   line-height: 1.4;
 }
 
 :root[data-shell='portal'] [data-room-transcript] [data-room-speaker-handle] {
-  font-size: var(--portal-type-meta-size);
+  font-size: var(--portal-conversation-meta-size);
   line-height: 1.4;
   letter-spacing: var(--portal-tracking-ui);
   color: var(--ui-text-tertiary);
@@ -185,7 +193,7 @@
 :root[data-shell='portal'] [data-room-transcript] [data-room-activity],
 :root[data-shell='portal'] [data-room-transcript] [data-room-notice] {
   margin-top: var(--portal-space-tight);
-  font-size: var(--portal-type-meta-size);
+  font-size: var(--portal-conversation-meta-size);
   color: var(--ui-text-tertiary);
 }
 
@@ -410,7 +418,7 @@
 
 /* A message's hover timestamp is the same 12px meta step as its timeline stamp (LB-08). */
 :root[data-shell='portal'] :is([data-slot='aui_thread-content'], [data-room-transcript]) time[datetime] {
-  font-size: var(--portal-type-meta-size);
+  font-size: var(--portal-conversation-meta-size);
   line-height: 1.4;
   letter-spacing: var(--portal-tracking-ui);
 }
@@ -421,7 +429,7 @@
    floor (LB-08). */
 :root[data-shell='portal'] [data-slot='aui_system-message-root'] {
   color: var(--ui-text-tertiary);
-  font-size: var(--portal-type-meta-size);
+  font-size: var(--portal-conversation-meta-size);
 }
 
 :root[data-shell='portal']
@@ -588,8 +596,8 @@
 }
 
 :root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary] {
-  --conversation-tool-font-size: var(--portal-type-meta-size);
-  --conversation-line-height: 1rem;
+  --conversation-tool-font-size: var(--portal-conversation-meta-size);
+  --conversation-line-height: var(--portal-conversation-meta-line);
   opacity: 1;
 }
 
@@ -602,7 +610,7 @@
   padding: 0.625rem 1rem;
   background: var(--portal-raw-ink-2);
   color: var(--portal-text-secondary);
-  font-size: var(--portal-type-meta-size);
+  font-size: var(--portal-conversation-meta-size);
   line-height: 1.333;
   letter-spacing: var(--portal-tracking-ui);
   text-align: left;
@@ -680,8 +688,8 @@
   [data-tool-group]:not([data-tool-count='1'])
   > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row]:not([data-tool-open]) {
-  --conversation-tool-font-size: var(--portal-type-meta-size);
-  --conversation-line-height: 1rem;
+  --conversation-tool-font-size: var(--portal-conversation-meta-size);
+  --conversation-line-height: var(--portal-conversation-meta-line);
   --disclosure-caret-rest: 0;
   min-height: 1.75rem;
   padding: 0.375rem 1rem;
@@ -767,7 +775,7 @@
   flex: 1 1 auto;
   min-width: 0;
   color: var(--portal-text-primary);
-  font-size: var(--portal-type-meta-size);
+  font-size: var(--portal-conversation-meta-size);
   font-weight: var(--portal-weight-medium);
   line-height: 1.333;
 }
@@ -792,7 +800,7 @@
   flex: 0 1 auto;
   overflow: hidden;
   color: var(--portal-text-secondary);
-  font-size: var(--portal-type-meta-size);
+  font-size: var(--portal-conversation-meta-size);
   line-height: 1.333;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -806,7 +814,7 @@
   margin-inline-start: auto;
   flex-shrink: 0;
   color: var(--portal-text-secondary);
-  font-size: var(--portal-type-meta-size);
+  font-size: var(--portal-conversation-meta-size);
   line-height: 1.333;
 }
 :root[data-shell='portal']
@@ -829,7 +837,7 @@
   > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row][data-tool-open]
   > div:first-child {
-  --conversation-line-height: 1rem;
+  --conversation-line-height: var(--portal-conversation-meta-line);
   padding: calc(0.375rem - 1px) calc(1rem - 1px);
 }
 
@@ -842,8 +850,8 @@
   [data-slot='aui_thread-content']
   [data-tool-group]:not([data-tool-count='1'])
   > [data-tool-ticker] {
-  --conversation-tool-font-size: var(--portal-type-meta-size);
-  --conversation-line-height: 1rem;
+  --conversation-tool-font-size: var(--portal-conversation-meta-size);
+  --conversation-line-height: var(--portal-conversation-meta-line);
   margin-block: 0.5rem;
   padding-inline: 1rem;
   color: var(--portal-text-secondary);
@@ -936,7 +944,7 @@
   flex: 1 1 auto;
   min-width: 0;
   color: var(--portal-text-primary);
-  font-size: var(--portal-type-meta-size);
+  font-size: var(--portal-conversation-meta-size);
   font-weight: var(--portal-weight-medium);
   line-height: 1.333;
 }
@@ -961,7 +969,7 @@
   margin-inline-start: auto;
   flex-shrink: 0;
   color: var(--portal-text-secondary);
-  font-size: var(--portal-type-meta-size);
+  font-size: var(--portal-conversation-meta-size);
   line-height: 1.333;
 }
 
@@ -970,8 +978,8 @@
   [data-slot='aui_thread-content']
   [data-tool-count='1']
   [data-tool-row]:not([data-tool-open]) {
-  --conversation-tool-font-size: var(--portal-type-meta-size);
-  --conversation-line-height: 1rem;
+  --conversation-tool-font-size: var(--portal-conversation-meta-size);
+  --conversation-line-height: var(--portal-conversation-meta-line);
   --disclosure-caret-rest: 0.6;
   overflow: hidden;
   min-height: 2.25rem;

@@ -265,24 +265,96 @@ def _sendable(code: Optional[int]) -> int:
     return code
 
 
-def _admit_browser(ws: WebSocket) -> Optional[str]:
-    """The browser credential generation the tab's relay ticket was minted under, or None."""
+def _relay_plugin_name(path: str, raw_target: Optional[str] = None) -> str:
+    """``<name>`` when relayed *path* (and optional *raw_target* before dot normalization) stays
+    strictly inside ``/api/plugins/<name>/...``, else ``""``."""
+    from hermes_cli.web_session_sockets import validate_plugin_id
+
+    normalized = _without_dot_segments("/" + path.lstrip("/"))
+    parts = normalized.split("/")
+    if len(parts) < 4 or parts[1] != "api" or parts[2] != "plugins":
+        return ""
+    name = validate_plugin_id(parts[3])
+    if not name or "\\" in path:
+        return ""
+    if raw_target is not None:
+        raw_path = raw_target.split("?", 1)[0]
+        if "\\" in raw_path:
+            return ""
+        raw_norm = _without_dot_segments(raw_path)
+        if not raw_norm.startswith(f"/api/plugins/{name}/"):
+            return ""
+        for segment in raw_path.split("/"):
+            decoded = urllib.parse.unquote(segment)
+            if decoded in {".", ".."} or "/" in decoded or "\\" in decoded:
+                return ""
+    return name
+
+
+def _relay_plugin_profile_matches(ws: WebSocket, bound_profile: str) -> bool:
+    """True when *ws*'s ``?profile=`` query params agree with *bound_profile* from the redeemed
+    plugin relay ticket."""
+    from hermes_cli.profiles import normalize_profile_name
+
+    raw_profiles = [v.strip() for v in ws.query_params.getlist("profile")]
+    if bound_profile:
+        return bool(raw_profiles) and all(v and normalize_profile_name(v) == bound_profile for v in raw_profiles)
+    return not any(raw_profiles)
+
+
+def _admit_browser(
+    ws: WebSocket,
+    connection_id: str = "",
+    path: str = "",
+    raw_target: Optional[str] = None,
+) -> tuple[Optional[str], bool, str]:
+    """``(browser_credential_generation, used_plugin_subprotocol, bound_remote_profile)`` for a
+    relayed socket, or ``(None, False, "")`` on refusal. Relayed plugin WebSockets authenticate
+    only via a plugin-, connection-, and profile-scoped ``relay`` ticket carried in
+    ``Sec-WebSocket-Protocol: hermes-plugin-v1, hermes-plugin-ticket.<t>``; non-plugin relayed
+    sockets reject plugin-scoped tickets."""
     from hermes_cli.dashboard_auth.ws_tickets import TicketInvalid, consume_ticket
-    from hermes_cli.web_server_boundary import ws_host_origin_reason
+    from hermes_cli.web_server_boundary import _plugin_ws_ticket_from_subprotocol, ws_host_origin_reason
     from hermes_cli.web_session_sockets import RELAY_SOCKET, admitted_with, ticket_refusal
 
     state = ws.app.state
     if not ws.headers.get("origin") or ws_host_origin_reason(ws, state) is not None:
-        return None
+        return None, False, ""
+    proto_ticket, proto_reason = _plugin_ws_ticket_from_subprotocol(ws)
+    plugin_name = _relay_plugin_name(path, raw_target)
+    is_plugin_path = _without_dot_segments("/" + path.lstrip("/")).startswith("/api/plugins/") or (
+        raw_target is not None and _without_dot_segments(raw_target.split("?", 1)[0]).startswith("/api/plugins/")
+    )
+    if proto_reason == "invalid":
+        return None, False, ""
+    if proto_reason == "ok":
+        if not plugin_name or any(k in ws.query_params for k in _CREDENTIAL_QUERY):
+            return None, False, ""
+        raw_ticket = proto_ticket
+    else:
+        if is_plugin_path:
+            return None, False, ""
+        raw_ticket = ws.query_params.get("relay_ticket", "")
     try:
-        info = consume_ticket(ws.query_params.get("relay_ticket", ""))
+        info = consume_ticket(raw_ticket)
     except TicketInvalid:
-        return None
+        return None, False, ""
     admitted = admitted_with(info)
     if ticket_refusal(info, RELAY_SOCKET, auth_required=bool(getattr(state, "auth_required", False))) is not None or admitted is None:
-        return None
+        return None, False, ""
+    bound_profile = ""
+    if proto_reason == "ok":
+        bound_profile = str(info.get("remote_profile") or "")
+        if (
+            info.get("plugin") != plugin_name
+            or info.get("connection_id") != connection_id
+            or not _relay_plugin_profile_matches(ws, bound_profile)
+        ):
+            return None, False, ""
+    elif info.get("plugin") is not None:
+        return None, False, ""
     ws._hermes_auth_identity = info
-    return admitted
+    return admitted, proto_reason == "ok", bound_profile
 
 
 def _offered_subprotocols(ws: WebSocket) -> list[str]:
@@ -296,17 +368,25 @@ async def relay_ws(ws: WebSocket, connection_id: str, path: str) -> None:
     from websockets.exceptions import WebSocketException
     from websockets.typing import Origin, Subprotocol
 
+    from hermes_cli.web_server_boundary import _PLUGIN_WS_PROTOCOL, _PLUGIN_WS_TICKET_PROTOCOL_PREFIX
     from hermes_cli.web_session_sockets import track
     from hermes_cli.web_host_terminal_ssh import serve_ssh_terminal
 
-    admitted = _admit_browser(ws)
+    raw_target = _target(ws.scope, connection_id, drop_query=_CREDENTIAL_QUERY)
+    admitted, plugin_subprotocol, bound_profile = _admit_browser(ws, connection_id, path, raw_target)
+    plugin_name = _relay_plugin_name(path, raw_target) if plugin_subprotocol else ""
     try:
         if admitted is not None and path == "api/host-terminal":
             if await serve_ssh_terminal(ws, connection_id, admitted):
                 return
         row = await _resolve(ws.app.state, connection_id) if admitted is not None else None
-        target = _target(ws.scope, connection_id, drop_query=_CREDENTIAL_QUERY) if row else None
-        credential = await reach.socket_credential(row, f"/{path}") if target else None
+        target = raw_target if row else None
+        if not target or row is None:
+            credential = None
+        elif plugin_subprotocol:
+            credential = await reach.plugin_socket_credential(row, plugin_name, bound_profile or None)
+        else:
+            credential = await reach.socket_credential(row, f"/{path}")
     except (reach.Unreachable, httpx.HTTPError, ValueError) as exc:
         _log.info("Gateway relay socket to %s refused before dialing: %s", connection_id, exc)
         await ws.close(code=4403)
@@ -317,10 +397,25 @@ async def relay_ws(ws: WebSocket, connection_id: str, path: str) -> None:
     track(ws, admitted)
     named = reach.entry_url(connection_id)
     parts = urllib.parse.urlsplit(row.base_url)
-    joiner = "&" if "?" in target else "?"
-    url = (f"{'wss' if parts.scheme == 'https' else 'ws'}://{parts.netloc}{parts.path}{target}"
-           f"{joiner}{credential[0]}={urllib.parse.quote(credential[1], safe='')}")
-    offered = [Subprotocol(value) for value in _offered_subprotocols(ws)]
+    base_ws_url = f"{'wss' if parts.scheme == 'https' else 'ws'}://{parts.netloc}{parts.path}{target}"
+    if plugin_subprotocol:
+        # Strip this gateway's own relay ticket before dialing the target gateway.
+        base_offered = [
+            value for value in _offered_subprotocols(ws)
+            if value != _PLUGIN_WS_PROTOCOL and not value.startswith(_PLUGIN_WS_TICKET_PROTOCOL_PREFIX)
+        ]
+    else:
+        base_offered = _offered_subprotocols(ws)
+    if credential[0] == "subprotocol":
+        url = base_ws_url
+        offered = [
+            Subprotocol(value)
+            for value in [*base_offered, _PLUGIN_WS_PROTOCOL, f"{_PLUGIN_WS_TICKET_PROTOCOL_PREFIX}{credential[1]}"]
+        ]
+    else:
+        joiner = "&" if "?" in target else "?"
+        url = f"{base_ws_url}{joiner}{credential[0]}={urllib.parse.quote(credential[1], safe='')}"
+        offered = [Subprotocol(value) for value in base_offered]
     extra = {k: v for k, v in row.headers.items() if k.lower() not in {"x-hermes-session-token", "authorization"}}
     try:
         upstream = await connect(url, subprotocols=offered or None, additional_headers=extra or None,
@@ -330,7 +425,7 @@ async def relay_ws(ws: WebSocket, connection_id: str, path: str) -> None:
         _log.info("Gateway relay socket to %s%s refused: %s", row.base_url, path, type(exc).__name__)
         await ws.close(code=4403)
         return
-    await ws.accept(subprotocol=upstream.subprotocol)
+    await ws.accept(subprotocol=_PLUGIN_WS_PROTOCOL if plugin_subprotocol else upstream.subprotocol)
     with _live_lock:
         _live[id(ws)] = (weakref.ref(ws), asyncio.get_running_loop(), connection_id)
     # Remove forgets the entry, then closes its live sockets; one removed during the dial missed this one.

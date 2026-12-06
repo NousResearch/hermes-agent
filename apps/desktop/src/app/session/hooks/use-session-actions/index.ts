@@ -183,12 +183,14 @@ import {
   rememberResolvedResumeOwner,
   resolveResumeOwner
 } from './resume-owner'
+import { coldTranscriptPrefetch, startHoistedTranscriptPrefetch } from './resume-prefetch'
 import {
   livePromptStreamId,
   liveTurnSettledDuringResume,
   reconcileAuthoritativeChatMessages,
   reconcileAuthoritativeMessages,
-  resumedStreamTarget
+  resumedStreamTarget,
+  resumedViewMessages
 } from './resume-reconcile'
 import { backgroundRuntimeOptions, runtimeOwner, runtimeOwnerProfile } from './runtime-owner'
 import { createGatewaySession, desktopSessionCreateParams } from './session-create-request'
@@ -1290,7 +1292,9 @@ export function useSessionActions({
       )
 
       const listedStored = ownerLookupSessionRows().find(session => sessionMatchesStoredId(session, storedSessionId))
-
+      const hoistedColdPrefetch = startHoistedTranscriptPrefetch(storedSessionId, transcriptRestScope(ownerRoute, listedStored, ambientConnectionId), {
+        authoritativeSnapshot: options?.authoritativeSnapshot, warmAtEntry: warmAtEntry !== null, watchWindow: isWatchWindow()
+      })
       if (ownerRoute || listedStored?.profile) {
         provisional.paint(transcriptRestScope(ownerRoute, listedStored, ambientConnectionId))
       }
@@ -1790,11 +1794,11 @@ export function useSessionActions({
                 pendingConnection
               )
 
-              const visibleActivatedMessages =
-                pendingConnectionProjection?.messages ??
-                pendingClarifyProjection?.messages ??
-                clearedClarifyProjection?.messages ??
-                activatedMessages
+              const visibleActivatedMessages = resumedViewMessages(activatedMessages, running, [
+                pendingConnectionProjection,
+                pendingClarifyProjection,
+                clearedClarifyProjection
+              ])
 
               if (!running) {
                 restoreSessionTodosFromSnapshot(
@@ -1969,10 +1973,7 @@ export function useSessionActions({
         // max(prefetch, resume) instead of their sum. The prefetch paints the
         // transcript as soon as it lands; the RPC binds the runtime id.
         // Watch windows skip the prefetch — lazy resume attaches the live mirror.
-        const prefetchPromise =
-          watchWindow || options?.authoritativeSnapshot
-            ? null
-            : getLatestSessionMessages(storedSessionId, sessionRestScope)
+        const prefetchPromise = coldTranscriptPrefetch(storedSessionId, hoistedColdPrefetch, sessionRestScope, { authoritativeSnapshot: options?.authoritativeSnapshot, watchWindow })
 
         let resumeRuntimeBaselineMessages: ChatMessage[] = []
         const resumeStartedAt = Date.now() / 1000
@@ -2257,11 +2258,8 @@ export function useSessionActions({
           pendingConnection
         )
 
-        const visibleMessagesForView =
-          pendingConnectionProjection?.messages ??
-          pendingClarifyProjection?.messages ??
-          clearedClarifyProjection?.messages ??
-          messagesForView
+        const projections = [pendingConnectionProjection, pendingClarifyProjection, clearedClarifyProjection]
+        const visibleMessagesForView = resumedViewMessages(messagesForView, resumedRunning, projections)
 
         // The eagerly painted REST page is persisted-display authority: stamp
         // its provenance so the next warm switch to this session paints it

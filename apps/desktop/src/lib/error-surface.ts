@@ -1,5 +1,7 @@
 import { externalUrlTarget } from '@hermes/shared'
 
+import { providerDisplayName } from './model-status-label'
+
 // Structured turn-error descriptor forwarded by the gateway (see
 // agent/error_surface.py). Names WHICH layer of the stack failed and the
 // classifier's failure code so the error card can say what happened in plain
@@ -185,9 +187,71 @@ function freePlanFields(raw: { billing_url?: unknown; code?: unknown; org_id?: u
   }
 }
 
+// OAuth-only providers never take a pasted API key; an older backend that
+// omitted `auth_kind` (or dropped `provider` on a pre-agent resolution
+// failure) must still route to sign-in instead of Settings → API keys.
+const OAUTH_ONLY_PROVIDERS: ReadonlySet<string> = new Set([
+  'minimax-oauth',
+  'nous',
+  'openai-codex',
+  'xai-oauth'
+])
+
+const OAUTH_AUTH_ERROR_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\bnot logged into nous portal\b|\bno (?:access|refresh) token found for nous portal\b/i, 'nous'],
+  [/\bno codex credentials\b|\bhermes auth add openai-codex\b/i, 'openai-codex'],
+  [/\bno xai oauth credentials\b|\bnot logged into xai oauth\b/i, 'xai-oauth'],
+  [/\bnot logged into minimax oauth\b|\bno minimax oauth credentials\b/i, 'minimax-oauth']
+]
+
+/** Fill missing OAuth identity on an auth-layer surface from known OAuth-only
+ *  provider slugs or signed-out error text (backwards-compat with older
+ *  gateways that omit `auth_kind` / `provider`). Never overrides an explicit
+ *  backend `authKind`. */
+export function resolveAuthErrorSurface(
+  surface: ErrorSurface | null | undefined,
+  errorText?: string
+): ErrorSurface | undefined {
+  if (!surface) {
+    return undefined
+  }
+
+  if (surface.layer !== 'auth' || surface.authKind) {
+    return surface
+  }
+
+  const normalizedProvider = surface.provider?.trim().toLowerCase()
+
+  if (normalizedProvider && OAUTH_ONLY_PROVIDERS.has(normalizedProvider)) {
+    return {
+      ...surface,
+      authKind: 'oauth',
+      provider: normalizedProvider,
+      providerLabel: surface.providerLabel || providerDisplayName(normalizedProvider)
+    }
+  }
+
+  if (!normalizedProvider && errorText) {
+    const matched = OAUTH_AUTH_ERROR_PATTERNS.find(([pattern]) => pattern.test(errorText))
+
+    if (matched) {
+      const slug = matched[1]
+
+      return {
+        ...surface,
+        authKind: 'oauth',
+        provider: slug,
+        providerLabel: surface.providerLabel || providerDisplayName(slug)
+      }
+    }
+  }
+
+  return surface
+}
+
 /** Validate a wire payload into an ErrorSurface, or null when absent/garbled. */
 // health: allow CC -- usage-window: one branch for the optional usageLimit payload (parsed in parseUsageLimit); over target on main
-export function parseErrorSurface(value: unknown): ErrorSurface | null {
+export function parseErrorSurface(value: unknown, errorText?: string): ErrorSurface | null {
   if (!value || typeof value !== 'object') {
     return null
   }
@@ -216,7 +280,7 @@ export function parseErrorSurface(value: unknown): ErrorSurface | null {
 
   const usageLimit = parseUsageLimit(raw.usage_limit)
 
-  return {
+  const parsed: ErrorSurface = {
     layer,
     code: typeof raw.code === 'string' && raw.code ? raw.code : 'unknown',
     retryable: raw.retryable !== false,
@@ -232,6 +296,8 @@ export function parseErrorSurface(value: unknown): ErrorSurface | null {
       : {}),
     ...(usageLimit ? { usageLimit } : {})
   }
+
+  return resolveAuthErrorSurface(parsed, errorText) ?? parsed
 }
 
 /** "HH:mm" for a provider reset moment, in the user's local clock. */

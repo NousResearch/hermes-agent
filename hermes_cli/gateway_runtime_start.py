@@ -6,7 +6,11 @@ from pathlib import Path
 import subprocess
 import sys
 
-from hermes_cli._subprocess_compat import windows_detach_popen_kwargs, _WINDOWS_GATEWAY_BREAKAWAY_ENV
+from hermes_cli._subprocess_compat import (
+    _WINDOWS_GATEWAY_BREAKAWAY_ENV,
+    reap_in_background,
+    windows_detach_popen_kwargs,
+)
 from hermes_cli.gateway_launchd_runtime import GatewayJob, start_gateway_job
 from hermes_cli.gateway_runtime_service import RuntimeStartError, remaining
 from hermes_cli._startup_fast import project_root_str
@@ -158,14 +162,18 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
     with output:
         remaining(deadline)  # a spent deadline is the caller's "deadline", not a refusal
         try:
-            return subprocess.Popen(command, cwd=root, env=env, close_fds=True,
-                                    stdin=subprocess.DEVNULL, stdout=output, stderr=output,
-                                    # detached-spawn: ok — a gateway daemon launch must outlive its launcher
-                                    **windows_detach_popen_kwargs())
+            child = subprocess.Popen(command, cwd=root, env=env, close_fds=True,
+                                     stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+                                     # detached-spawn: ok — a gateway daemon launch must outlive its launcher
+                                     **windows_detach_popen_kwargs())
         except OSError as exc:
             # Only CreateProcess's own refusal is the job's verdict.
             reason = "windows_breakaway_unavailable" if sys.platform == "win32" else "spawn_failed"
             raise RuntimeStartError(reason, detail=os_refusal(exc)) from exc
+    # The caller only polls the daemon while it starts. A dashboard or attached client can outlive
+    # an idle-exit daemon, which would then stay a zombie of that client.
+    reap_in_background(child)
+    return child
 
 
 def os_refusal(exc: OSError) -> str | None:

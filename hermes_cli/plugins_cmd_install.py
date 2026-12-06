@@ -476,6 +476,8 @@ def _install_plugin_core(
     ref: Optional[str] = None,
     scan_decision_cb=None,
     reviewed_pin: Optional[str] = None,
+    reviewed_scan_findings: tuple = (),
+    scan_notes: Optional[list] = None,
     python_deps: bool = True,
     assume_deps_consent: bool = False,
     catalog: Optional[dict] = None,
@@ -488,7 +490,10 @@ def _install_plugin_core(
 
     *reviewed_pin* is the curated-catalog sha for this install; the scan trusts the tree
     only when the checked-out revision is exactly that sha (an annotated-tag pin is peeled to
-    its commit first — HEAD can only ever be the commit). *python_deps* False refuses active
+    its commit first — HEAD can only ever be the commit). *reviewed_scan_findings* (the entry's
+    maintainer-reviewed findings) reach the scan only under that same condition, so an off-pin
+    ``--ref`` checkout is judged on every finding; each one applied is appended to *scan_notes* when given
+    (the caller's result ``warnings``) instead of printed. *python_deps* False refuses active
     replacements; it never bypasses PM dependency admission. *assume_deps_consent* is the
     caller's ``--yes-deps`` answer carried into the publication consent gate, so a headless
     install of an active replacement is not refused non-interactively (#122134). *catalog*
@@ -572,7 +577,8 @@ def _install_plugin_core(
         merged = before_swap(manifest, tmp_target) if before_swap is not None else None
         # Scan BEFORE anything is moved into place; raises PluginScanBlocked when blocked.
         _pc()._scan_merged_tree(tmp_target, identifier, merged, force=force if accept_caution is None else accept_caution,
-                                scan_decision_cb=scan_decision_cb, reviewed_pin=at_reviewed_pin)
+                                scan_decision_cb=scan_decision_cb, reviewed_pin=at_reviewed_pin,
+                                reviewed=reviewed_scan_findings if at_reviewed_pin else (), notes=scan_notes)
         if not python_deps:
             from pm.workspace import enabled_plugin_dirs
 
@@ -736,6 +742,8 @@ def cmd_install(
     setup): the catalog line, questions, warnings, errors and the outcome print, the catalog
     description, clone line and default "Installed" panel do not.
     """
+    from rich.markup import escape
+
     from hermes_cli import plugins_cmd_catalog as catalog
     console = _pc()._console()
     entry, identifier = _announce_source(identifier, console, brief=brief)
@@ -772,7 +780,9 @@ def cmd_install(
         target, installed_manifest, installed_name = recorded_install(
             _install, catalog_name=entry.name if entry is not None else None, identifier=identifier)
     except _pc().PluginOperationError as e:
-        _pc()._fail(console, f"[red]{'Blocked' if isinstance(e, _pc().PluginScanBlocked) else 'Error'}:[/red] {e}")
+        # The message quotes plugin and catalog text (findings, a reviewed reason): never parsed as markup.
+        _pc()._fail(console, f"[red]{'Blocked' if isinstance(e, _pc().PluginScanBlocked) else 'Error'}:[/red] "
+                             f"{escape(str(e))}")
     if not _pc()._looks_like_plugin_dir(target):
         console.print(
             f"[yellow]Warning:[/yellow] {installed_name} doesn't contain plugin.yaml, "
@@ -955,12 +965,14 @@ def _resolve_source(identifier: str, catalog_name: Optional[str]) -> tuple:
 
 
 def _place_tree(entry, identifier: str, *, force: bool, ref: Optional[str], assume_deps_consent: bool,
-                step: Callable[[InstallPhase], None], inspected_sha: Optional[str] = None) -> tuple | dict:
+                step: Callable[[InstallPhase], None], inspected_sha: Optional[str] = None,
+                scan_notes: Optional[list] = None) -> tuple | dict:
     """``(target, manifest, installed_name)`` of the tree to enable, or the error result. A catalog
     entry already on disk and not enabled (an earlier enable was refused) is used as it is, unless
     an approved *ref* names another commit; a fresh install clones at *ref* when set, else the pin.
     With no *ref*, either source is held to *inspected_sha* when given: a catalog entry re-pinned since
-    the dialog read it is refused like a moved branch, and only a tree on disk at that commit is reused."""
+    the dialog read it is refused like a moved branch, and only a tree on disk at that commit is reused.
+    *scan_notes* collects the maintainer-reviewed findings a catalog install's scan let through."""
     from hermes_cli import plugins_cmd_catalog as catalog
     ref = (ref or "").strip() or None
     inspected_sha = None if ref else inspected_sha
@@ -971,7 +983,8 @@ def _place_tree(entry, identifier: str, *, force: bool, ref: Optional[str], assu
     def _install() -> tuple:
         if entry is not None:
             return catalog.install_catalog_entry(entry, force=force, ref=ref, allow_removed=False,
-                                                 assume_deps_consent=assume_deps_consent, inspected_sha=inspected_sha)
+                                                 assume_deps_consent=assume_deps_consent, inspected_sha=inspected_sha,
+                                                 scan_notes=scan_notes)
         return _pc()._install_plugin_core(identifier, force=force, ref=ref, assume_deps_consent=assume_deps_consent,
                                           inspected_sha=inspected_sha)
 
@@ -1045,7 +1058,7 @@ def dashboard_install_plugin(
     if error is not None:
         return error
     placed = _place_tree(entry, identifier, force=force, ref=ref, assume_deps_consent=assume_deps_consent, step=step,
-                         inspected_sha=inspected_sha)
+                         inspected_sha=inspected_sha, scan_notes=warnings)
     if isinstance(placed, dict):
         return placed
     target, installed_manifest, installed_name = placed

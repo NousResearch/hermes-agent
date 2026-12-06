@@ -331,6 +331,31 @@ def test_first_time_counters_keep_their_codes_and_collapse_anything_else(marks):
     assert "Lisbon" not in json.dumps(rows) and "teal" not in json.dumps(rows) and "hate" not in json.dumps(rows)
 
 
+def test_milestone_counters_keep_their_codes_and_collapse_anything_else(marks):
+    """Sign in, first result, sticking and update counters report closed codes only: a failure
+    reason, a skill name or an email the client invented is ``other``, never its own row or text."""
+    params = {
+        "day": "2026-09-26",
+        "actions": [
+            {"action": "ia.sign_in.shown", "via": "state", "count": 1},
+            {"action": "ia.sign_in.failed_timed_out", "via": "state", "count": 1},
+            {"action": "ia.first_result.proactive", "via": "state", "count": 1},
+            {"action": "ia.sticking.first_skill", "via": "state", "count": 1},
+            {"action": "ia.update.started", "via": "state", "count": 2},
+            {"action": "ia.update.web_refresh", "via": "click", "count": 1},
+            {"action": "ia.sign_in.failed_private@example.com", "via": "state", "count": 1},
+            {"action": "ia.sticking.first_skill_my-secret-skill", "via": "state", "count": 1},
+        ],
+    }
+    assert _rpc("shared_metrics.desktop_daily", **params)["result"] == {"recorded": True}
+    rows = _stored(contract.DESKTOP_ACTION_USE_METRIC)
+    assert {d["action"] for _, d, _ in rows} == {
+        "ia.sign_in.shown", "ia.sign_in.failed_timed_out", "ia.first_result.proactive", "ia.sticking.first_skill",
+        "ia.update.started", "ia.update.web_refresh", "other",
+    }
+    assert "example.com" not in json.dumps(rows) and "secret" not in json.dumps(rows)
+
+
 def test_long_frames_are_counted_uncapped_per_bucket_with_the_days_visible_time(marks):
     params = {"day": "2026-09-26", "visible_ms": 3 * 3_600_000, "frames": [
         {"bucket": "50ms_to_100ms", "count": 1200}, {"bucket": "100ms_to_250ms", "count": 300},

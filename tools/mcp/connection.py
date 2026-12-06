@@ -66,6 +66,7 @@ from tools.mcp.models import (
     mcp_server_enabled,
 )
 from tools.mcp.schema import mcp_prefixed_tool_name
+from utils.urls import base_url_hostname
 from tools.mcp.transport import (
     _MCP_CONTENT_TYPES,
     _StderrTee,
@@ -650,8 +651,8 @@ class MCPServerTask:
         logger.info(
             "MCP server '%s': definition changed in config.yaml (%s -> %s); rebuilding with the new one",
             self.name,
-            config.get("url"),
-            fresh.get("url"),
+            base_url_hostname(str(config.get("url") or "")),
+            base_url_hostname(str(fresh.get("url") or "")),
         )
         self._config = fresh
         self._auth_type = (fresh.get("auth") or "").lower().strip()
@@ -1241,7 +1242,7 @@ class MCPServerTask:
         self._resolved_identity = _registration._identity_digest(inputs)
         self._sends_header_credentials = bool(configured_header_names)
         url, headers = inputs
-        logger.debug("MCP server '%s': connecting to %s", self.name, url)
+        logger.debug("MCP server '%s': connecting to %s", self.name, base_url_hostname(url))
         self._http_rejection = {}
         mode = str(config.get("protocol", "auto")).lower().strip()
         if mode in ("legacy", "handshake") and not any(key.lower() == "mcp-protocol-version" for key in headers):

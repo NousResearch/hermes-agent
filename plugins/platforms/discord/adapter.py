@@ -4297,13 +4297,13 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         except Exception as e:
             logger.debug("Discord interaction cleanup failed: %s", e)
 
-    def _slash_proxy(self, name: str, args: tuple, template: str, followup: Optional[str], *,
+    def _slash_proxy(self, name: str, args: tuple, template: str, followup: Optional[str | bool], *,
                      strip: bool = True, prefix: str = "slash_"):
         """Build a slash callback rendering ``template`` from its args via ``_run_simple_slash``;
         the introspected signature is synthesised from ``args`` (see ``_NATIVE_SLASH_COMMAND_SPECS``)."""
         async def _handler(interaction: discord.Interaction, **kwargs):
             text = template.format(**kwargs)
-            call_args = (text.strip() if strip else text,) + (() if followup is None else (followup,))
+            call_args = (text.strip() if strip else text,) + (() if followup is None else ((text.strip() if followup is True else followup),))
             await self._run_simple_slash(interaction, *call_args)
         _handler.__name__ = prefix + {"bg": "background"}.get(name, name).replace("-", "_")
         params = [inspect.Parameter("interaction", inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=discord.Interaction)]
@@ -4352,7 +4352,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         slot_cap = _DISCORD_MAX_APP_COMMANDS - 1
         dropped_over_cap = 0
 
-        def _auto_register(name: str, description: str, args_hint: str) -> None:
+        def _auto_register(name: str, description: str, args_hint: str, followup: str | bool | None = None) -> None:
             nonlocal dropped_over_cap
             # Discord command names: lowercase, hyphens OK, max 32 chars.
             discord_name = name.lower()[:32]
@@ -4370,7 +4370,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 description=_truncate_discord_component_text(
                     description or t("platform.discord.command.auto_description_fallback", name=name),
                     _DISCORD_APP_COMMAND_TEXT_LIMIT),
-                callback=self._slash_proxy(name, args, template, None, strip=bool(args_hint), prefix="auto_slash_"),
+                callback=self._slash_proxy(name, args, template, followup, strip=bool(args_hint), prefix="auto_slash_"),
             )
             try:
                 tree.add_command(auto_cmd)
@@ -4393,9 +4393,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             logger.warning("Discord auto-register from COMMAND_REGISTRY failed: %s", e)
         # Mirror PluginContext.register_command() commands into the native slash picker.
         try:
-            from hermes_cli.commands import _iter_plugin_command_entries
+            from hermes_cli.commands import _iter_plugin_command_entries, _plugin_command_followups
             for plugin_name, plugin_desc, plugin_args_hint in _iter_plugin_command_entries():
-                _auto_register(plugin_name, plugin_desc, plugin_args_hint)
+                _auto_register(plugin_name, plugin_desc, plugin_args_hint, _plugin_command_followups().get(plugin_name))
         except Exception as e:
             logger.warning("Discord auto-register from plugin commands failed: %s", e)
         self._register_skill_group(tree)

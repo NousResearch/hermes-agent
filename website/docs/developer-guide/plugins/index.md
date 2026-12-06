@@ -2213,7 +2213,7 @@ def register(ctx):
 
 After registration, users can type `/mystatus` in any session. The command appears in autocomplete, `/help` output, and the Telegram bot menu.
 
-**Signature:** `ctx.register_command(name: str, handler: Callable, description: str = "", args_hint: str = "", argument_mode: str | None = None, busy_policy: str | None = None)`
+**Signature:** `ctx.register_command(name: str, handler: Callable, description: str = "", args_hint: str = "", argument_mode: str | None = None, busy_policy: str | None = None, followup: str | bool | None = None)`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
@@ -2221,6 +2221,7 @@ After registration, users can type `/mystatus` in any session. The command appea
 | `handler` | `Callable[[str], str \| None]` | Called with the raw argument string, plus any calling-session keywords it declares (see below). May also be `async`. |
 | `description` | `str` | Shown in `/help`, autocomplete, and Telegram bot menu |
 | `busy_policy` | `str \| None` | `"dispatch"` runs the command while the session's turn is still running, as built-in `/btw` does. By default the classic CLI holds a plugin command until the turn ends and a messaging chat treats it like a follow-up message. The TUI and Desktop already run every plugin command at once. A handler that opts in must return promptly and leave the running turn alone (start a [session fork](../plugin-llm-access.md#from-a-slash-command), post a status). On the classic CLI and messaging chats a `quick_commands` entry of the same name owns the name mid-turn as it does between turns, and waits for the turn. |
+| `followup` | `str \| bool \| None` | Where a platform defers slash commands (Discord), keeps a visible reply instead of deleting it once the command is dispatched: literal text, or `True` to echo the invocation (`/name args`). Useful when the command starts agent work, which otherwise shows only a typing indicator until the first output. |
 
 **Key differences from `register_cli_command()`:**
 

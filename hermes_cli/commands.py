@@ -652,6 +652,14 @@ def _iter_plugin_command_entries() -> list[tuple[str, str, str]]:
             for name, meta in commands.items() if isinstance(name, str) and isinstance(meta, dict)]
 
 
+def _plugin_command_followups() -> dict[str, str | bool]:
+    """``register_command(followup=...)`` per plugin command: what Discord edits the deferred slash reply to
+    (literal text, or ``True`` to echo the invocation) instead of deleting it. Commands without one are absent."""
+    from hermes_cli.plugins import get_plugin_commands
+    return {name: meta["followup"] for name, meta in (get_plugin_commands() or {}).items()
+            if isinstance(meta, dict) and meta.get("followup")}
+
+
 def __getattr__(name):  # PEP 562 — COMMANDS / COMMANDS_BY_CATEGORY are built per call so labels follow the active language
     localized = _LAZY_LOCALIZED_TABLES.get(name)
     if localized is None:

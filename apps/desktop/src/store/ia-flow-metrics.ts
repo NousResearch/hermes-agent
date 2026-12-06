@@ -1,8 +1,8 @@
 /**
  * The free tier's sign-in and the update as closed IA counters (`ia.sign_in.*`, `ia.update.*`), read
- * off the stores' own transitions; nothing here changes either flow. The update toast's offer, its
- * "See what's new" and a confirmed restart hand-off count in store/updates.ts, the Webapp notice's
- * buttons where they are (app/discovery/update-ready-notice.tsx).
+ * off the stores' own transitions; nothing here changes either flow. The update toast's offer and its
+ * "See what's new" count where the toast is raised (store/updates.ts), the Webapp notice's buttons
+ * where they are (app/discovery/update-ready-notice.tsx).
  */
 
 import { $freeTierSignIn, type FreeTierSignInFailure, type FreeTierSignInState } from './free-tier-sign-in'
@@ -58,7 +58,7 @@ const APPLY_ENDED: Partial<Record<UpdateApplyState['stage'], IaAction>> = {
   manual: 'ia.update.manual'
 }
 
-/** The desktop updater announced its hand-off and the window is waiting for it to be confirmed. */
+/** The desktop updater announced its hand-off and the window is waiting for it to go through. */
 const handingOff = (state: UpdateApplyState) => !state.applying && state.stage === 'restart'
 
 function updateApplyAction(prev: UpdateApplyState, next: UpdateApplyState): IaAction | undefined {
@@ -70,8 +70,6 @@ function updateApplyAction(prev: UpdateApplyState, next: UpdateApplyState): IaAc
     return APPLY_ENDED[next.stage]
   }
 
-  // Only a refused hand-off leaves `restart`; a confirmed one counts where the apply resolves
-  // (applyUpdates), as the window is about to close.
   return handingOff(prev) && next.stage === 'error' ? 'ia.update.failed' : undefined
 }
 
@@ -80,6 +78,15 @@ export function updateApplyIaTransition(prev: UpdateApplyState, next: UpdateAppl
 
   if (action) {
     recordIaAction(action, 'state')
+  }
+}
+
+/** The window is going away while a hand-off is still pending: the updater took over (every
+ *  updater quits the app only once the hand-off went through, and a refused one lands on `error`
+ *  first). Runs in the capture phase, ahead of the metrics store's own pagehide persist. */
+function finishHandOff(): void {
+  if (handingOff($updateApply.get())) {
+    recordIaAction('ia.update.finished', 'state')
   }
 }
 
@@ -110,6 +117,9 @@ export function observeIaFlows(): () => void {
       }
     })
   ]
+
+  window.addEventListener('pagehide', finishHandOff, { capture: true })
+  stops.push(() => window.removeEventListener('pagehide', finishHandOff, { capture: true }))
 
   return () => stops.forEach(stop => stop())
 }

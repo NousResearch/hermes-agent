@@ -879,39 +879,38 @@ export async function applyUpdates(opts: DesktopUpdateApplyOptions = {}): Promis
       return result
     }
 
-    // The updater confirmed it took over: the window closes next, so this is the finished update.
-    if (result?.handedOff) {
-      recordIaAction('ia.update.finished', 'state')
-    } else if (result?.ok) {
-      // Updated, but couldn't relaunch in place (AppImage / dev run). Dismiss
-      // the overlay and let the user know the new version loads next launch
-      // rather than stranding them on an un-closeable spinner.
-      setUpdateOverlayOpen(false)
-      resetUpdateApplyState()
+    if (!result?.handedOff) {
+      if (result?.ok) {
+        // Updated, but couldn't relaunch in place (AppImage / dev run). Dismiss
+        // the overlay and let the user know the new version loads next launch
+        // rather than stranding them on an un-closeable spinner.
+        setUpdateOverlayOpen(false)
+        resetUpdateApplyState()
 
-      if (result.updateAvailable === false) {
-        return result
+        if (result.updateAvailable === false) {
+          return result
+        }
+
+        notify({
+          durationMs: 8000,
+          id: UPDATE_TOAST_ID,
+          kind: 'success',
+          message: translateNow('updates.manualPickedUp'),
+          // No action button here, but it's still update-lifecycle news — keep
+          // it with the other update toasts instead of the ambient bottom-right
+          // stack.
+          placement: 'default',
+          title: translateNow('updates.allSetTitle')
+        })
+      } else {
+        $updateApply.set({
+          ...$updateApply.get(),
+          applying: false,
+          stage: 'error',
+          error: result?.error ?? 'apply-failed',
+          message: result?.message ?? translateNow('updates.errorBody')
+        })
       }
-
-      notify({
-        durationMs: 8000,
-        id: UPDATE_TOAST_ID,
-        kind: 'success',
-        message: translateNow('updates.manualPickedUp'),
-        // No action button here, but it's still update-lifecycle news — keep
-        // it with the other update toasts instead of the ambient bottom-right
-        // stack.
-        placement: 'default',
-        title: translateNow('updates.allSetTitle')
-      })
-    } else {
-      $updateApply.set({
-        ...$updateApply.get(),
-        applying: false,
-        stage: 'error',
-        error: result?.error ?? 'apply-failed',
-        message: result?.message ?? translateNow('updates.errorBody')
-      })
     }
 
     return result

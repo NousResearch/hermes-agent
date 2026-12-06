@@ -161,10 +161,9 @@ def _provider_for_home(home: Path) -> str:
 
     section: Any = None
     if hermes_home_key(home) == hermes_home_key(get_hermes_home()):
-        from hermes_cli.config_effective import load_user_config_effective
+        from hermes_cli.config import load_config_readonly
 
-        # Provider selection reads settings only, even on a cold/failed reader open.
-        section = load_user_config_effective(read_only=True).get("persistence")
+        section = load_config_readonly().get("persistence")
     else:
         config_path = home / "config.yaml"
         # No ``exists()`` pre-check: the read already raises ``FileNotFoundError`` into the ``except`` below,

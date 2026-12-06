@@ -154,29 +154,21 @@ def test_existing_database_does_not_wait_for_config_writer(
         assert conn.execute("SELECT COUNT(*) FROM retained").fetchone()[0] == 2
 
 
-@pytest.mark.parametrize("reader", ["apply_database_pragmas", "provider_for_home"])
-def test_connection_config_reads_do_not_wait_for_config_writer_or_bootstrap(tmp_path, monkeypatch, reader):
-    """Every connection open reads ``database.*`` (pragmas) and ``persistence.provider``: with a warm cache
-    neither may queue behind a writer holding ``_CONFIG_LOCK``, and neither may bootstrap the home (SOUL.md)."""
-    import persistence_assembly
+def test_effective_config_cache_hits_do_not_wait_for_config_writer_or_bootstrap(tmp_path, monkeypatch):
+    """A warm ``load_user_config_effective`` hit never queues behind a writer holding ``_CONFIG_LOCK`` and
+    never bootstraps the home (SOUL.md). The persistence connection helpers stay on the upstream loader
+    (#88701 S2 SPEC section 1); the activity endpoint reads config through the observer instead."""
+    from hermes_cli.config_effective import load_user_config_effective
 
     home = tmp_path / ".hermes"
     home.mkdir()
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    atomic_yaml_write(home / "config.yaml", {"database": {"cache_size": -4321}, "persistence": {"provider": "bogus"}})
+    atomic_yaml_write(home / "config.yaml", {"database": {"cache_size": -4321}})
 
     def read():
-        if reader == "provider_for_home":
-            try:
-                persistence_assembly._provider_for_home(home)
-            except ValueError as exc:  # the configured value was read: an unknown provider refuses
-                return "bogus" in str(exc)
-            return False
-        with closing(sqlite3.connect(":memory:")) as conn:
-            sqlite_support.apply_database_pragmas(conn)
-            return conn.execute("PRAGMA cache_size").fetchone()[0] == -4321
+        return load_user_config_effective(read_only=True)["database"]["cache_size"] == -4321
 
     assert read()  # the cold read: fills the cache without bootstrapping the home
     entered, release = Event(), Event()

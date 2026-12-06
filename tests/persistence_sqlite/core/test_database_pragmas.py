@@ -98,13 +98,9 @@ class TestApplyDatabasePragmas:
 
     @staticmethod
     def _patch_cfg(monkeypatch, cfg):
-        def read_config(*, read_only):
-            assert read_only is True
-            return cfg
-
         monkeypatch.setattr(
-            "hermes_cli.config_effective.load_user_config_effective",
-            read_config,
+            "hermes_cli.config.load_config_readonly",
+            lambda: cfg,
         )
 
     def test_honors_wal_autocheckpoint_from_config(self, tmp_path, monkeypatch):

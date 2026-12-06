@@ -158,8 +158,8 @@ enabled in this profile"; pick another model with `/model`. Engines belong to th
 profile whose plugins are enabled, so each profile lists its own.
 
 When several engines share one GPU, `local_runtime.share_gpu` (see
-[Configuration](#configuration)) controls whether Hermes ejects another engine's
-loaded model to make room for the one you are about to chat with.
+[Configuration](#configuration)) controls whether Hermes ejects a plugin engine's
+loaded models to make room for a llama.cpp model you are about to chat with.
 
 ## Using your own llama-server
 
@@ -192,10 +192,13 @@ local_runtime:
 
 `share_gpu` decides what happens when several local engines (llama.cpp and any
 engine a plugin adds) share one GPU. With `evict` (the default), Hermes ejects
-another engine's loaded models, least recently used first, when the model you
-are about to chat with would not fit beside them, and stops as soon as enough
-memory is free. A model is only ever ejected on an engine other than the one
-you are switching to. `off` never ejects anything: you free memory yourself
+plugin engines' loaded models, least recently used first, when the llama.cpp
+model you are about to chat with would not fit beside them, and stops as soon
+as enough memory is free. Chats on a plugin engine's model do not evict
+automatically; an engine that wants room for its own model asks for it itself
+(see [Local Engine Plugins](../developer-guide/local-engine-plugin.md)). When
+an engine does ask, only other engines' models are ever ejected. `off` never
+ejects anything: you free memory yourself
 with **Eject** on the Local Models page. With no plugin engine installed the
 setting has no effect.
 

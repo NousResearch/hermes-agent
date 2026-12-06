@@ -51,7 +51,7 @@ One Hermes process serves many profiles, and a plugin registers into the profile
 
 ## Sharing the GPU
 
-`agent.local_engine_gpu.make_room(requester, need_mib)` ejects *other* engines' loaded models, least recently used first, until `need_mib` is free or nothing is left. The resolver calls it for you when the model about to serve a chat will not fit beside what is loaded; it does nothing when `local_runtime.share_gpu` is `off` (see [Local Models](../user-guide/local-models.md#configuration)).
+`agent.local_engine_gpu.make_room(requester, need_mib)` ejects *other* engines' loaded models, least recently used first, until `need_mib` is free or nothing is left. Hermes calls it itself only on the llama.cpp path: before a llama.cpp chat whose model will not fit beside other engines' loaded models, it evicts plugin engines' models automatically. A plugin engine's resolve path only records the model as used (`touch`); an engine that needs room for its own model calls `make_room(self.name, need_mib)` itself, before loading, and not while holding a lock of its own that its `eject` takes. It does nothing when `local_runtime.share_gpu` is `off` (see [Local Models](../user-guide/local-models.md#configuration)).
 
 What this means for an engine:
 
@@ -127,7 +127,7 @@ def register(ctx):
     ctx.register_local_engine(MyEngine())
 ```
 
-Plugins use only `ctx`; the registrar is listed in `hermes_cli/data/plugin_api.json`. Enable the plugin per profile like any other.
+Plugins use only `ctx` and the importable names listed in `hermes_cli/data/plugin_api.json` (`agent.local_engine`, `agent.local_engine_gpu:make_room`, the registry's `qualify` and `split_model_id`); `register_local_engine` is a method of the plugin context. Enable the plugin per profile like any other.
 
 ## Testing with a fake engine
 

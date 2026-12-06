@@ -264,6 +264,79 @@ def test_hosted_memory_provider_stays_live_across_a_host_crash(tmp_path, monkeyp
         host.shutdown()
 
 
+NOTICE_PLUGIN = '''
+from agent.memory_provider import MemoryProvider
+from agent.credits_tracker import AgentNotice
+
+def _notice(text):
+    return AgentNotice(text=text, level="info", kind="sticky", key="probe", id="probe")
+
+class Probe(MemoryProvider):
+    @property
+    def name(self): return "noticetest"
+    def is_available(self): return True
+    def initialize(self, session_id, **kw):
+        self.stale = getattr(self, "fresh", None)
+        self.fresh = kw.get("notice_callback")
+        if callable(self.fresh):
+            self.fresh(_notice("init"))
+    def get_tool_schemas(self): return []
+    def emit(self, text):
+        self.fresh(_notice(text))
+    def emit_stale(self, text):
+        self.stale(_notice(text))
+
+def register(ctx):
+    ctx.register_memory_provider(Probe())
+'''
+
+
+@pytest.mark.platforms("any")
+def test_a_hosted_memory_provider_can_call_its_notice_callback(tmp_path, monkeypatch):
+    """With ``plugins.isolation: host`` the ``notice_callback`` kwarg crosses as a callable ref the
+    child can invoke (host_invoke), not an ``Opaque``: a provider that calls it — during
+    ``initialize`` or later, from its stored reference — reaches the host's sink as a real
+    ``AgentNotice``. A callback the next ``initialize`` replaced no-ops (released ref), like a
+    notice sink that is gone."""
+    from agent.credits_tracker import AgentNotice
+    from agent.memory_manager import MemoryManager
+    from plugins.memory import load_memory_provider
+
+    home = _home_with_plugins(tmp_path, monkeypatch, {})
+    provider_dir = home / "plugins" / "noticetest"
+    provider_dir.mkdir(parents=True)
+    (provider_dir / "__init__.py").write_text(NOTICE_PLUGIN, encoding="utf-8")
+    host = plugins_mod.get_plugin_manager()._plugin_host()
+    try:
+        provider = load_memory_provider("noticetest")
+        assert provider is not None
+        manager = MemoryManager()
+        manager.add_provider(provider)
+        first, second = [], []
+
+        def sink(notice: AgentNotice) -> None:  # annotated: the host restores the wire Record to the dataclass
+            first.append(notice)
+
+        def sink2(notice: AgentNotice) -> None:
+            second.append(notice)
+
+        manager.initialize_all("sess-notice", notice_callback=sink, hermes_home=str(home))
+        assert [n.text for n in first] == ["init"]
+        assert isinstance(first[0], AgentNotice)  # rebuilt from the wire Record, not a plain dict
+
+        provider.emit("later")  # the stored reference still reaches the same sink
+        assert [n.text for n in first] == ["init", "later"]
+
+        manager.initialize_all("sess-notice-2", notice_callback=sink2, hermes_home=str(home))
+        assert [n.text for n in second] == ["init"]  # the new callback, not the released one
+        provider.emit("third")
+        assert [n.text for n in second] == ["init", "third"]
+        provider.emit_stale("old")  # the released first-turn callback no-ops instead of raising
+        assert [n.text for n in second] == ["init", "third"]
+    finally:
+        host.shutdown()
+
+
 @pytest.mark.platforms("any")
 def test_host_plugin_can_launch_status_and_steer_subagent(tmp_path, monkeypatch):
     import threading

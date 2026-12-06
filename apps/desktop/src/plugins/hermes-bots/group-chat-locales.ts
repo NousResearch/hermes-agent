@@ -14,6 +14,7 @@ export interface GroupChatMessages extends GroupChatChromeMessages, GroupChatErr
   manageMembers: string
   remoteMemberLocked: string
   memberNameConflict: string
+  memberUnavailable: string
   memberEditBusy: string
   memberEditFailed: string
   saveMembers: string
@@ -75,6 +76,7 @@ export const GROUP_CHAT_LOCALES = {
     manageMembers: 'Manage members',
     remoteMemberLocked: 'On another gateway · kept in this group chat',
     memberNameConflict: 'This name or handle is already in use in this group chat.',
+    memberUnavailable: 'No longer available. Uncheck it or wait for it to return to save.',
     memberEditBusy: 'Finish or stop the current group chat work before editing members.',
     memberEditFailed: 'Couldn’t save the group chat members. Try again.',
     saveMembers: 'Save members',
@@ -119,6 +121,7 @@ export const GROUP_CHAT_LOCALES = {
     manageMembers: 'メンバーを管理',
     remoteMemberLocked: '別のゲートウェイ · このグループチャットに残ります',
     memberNameConflict: 'このボットの名前またはハンドルは、すでにこのグループチャットで使われています。',
+    memberUnavailable: '現在は利用できません。保存するにはチェックを外すか、復帰を待ってください。',
     memberEditBusy: 'メンバーを編集する前に、グループチャットで進行中の作業を完了するか停止してください。',
     memberEditFailed: 'グループチャットのメンバーを保存できませんでした。もう一度お試しください。',
     saveMembers: 'メンバーを保存',
@@ -163,6 +166,7 @@ export const GROUP_CHAT_LOCALES = {
     manageMembers: '管理成员',
     remoteMemberLocked: '位于其他网关 · 保留在此群聊',
     memberNameConflict: '此机器人的名称或用户名已在此群聊中使用。',
+    memberUnavailable: '已不可用。取消勾选或等待其恢复后才能保存。',
     memberEditBusy: '请先完成或停止群聊中正在进行的工作，再编辑成员。',
     memberEditFailed: '无法保存群聊成员。请重试。',
     saveMembers: '保存成员',
@@ -208,6 +212,7 @@ export const GROUP_CHAT_LOCALES = {
     manageMembers: '管理成員',
     remoteMemberLocked: '位於其他閘道 · 保留在此聊天室',
     memberNameConflict: '此機器人的名稱或使用者名稱已在此群組聊天中使用。',
+    memberUnavailable: '已無法使用。請取消勾選或等待其恢復後再儲存。',
     memberEditBusy: '請先完成或停止群組聊天中正在進行的工作，再編輯成員。',
     memberEditFailed: '無法儲存群組聊天成員。請重試。',
     saveMembers: '儲存成員',
@@ -253,6 +258,7 @@ export const GROUP_CHAT_LOCALES = {
     manageMembers: 'إدارة الأعضاء',
     remoteMemberLocked: 'على بوابة أخرى · يبقى في محادثة المجموعة',
     memberNameConflict: 'اسم هذا الروبوت أو معرّفه مستخدم بالفعل في محادثة المجموعة.',
+    memberUnavailable: 'لم يعد متاحًا. ألغِ تحديده أو انتظر عودته للحفظ.',
     memberEditBusy: 'أكمل العمل الحالي في محادثة المجموعة أو أوقفه قبل تعديل الأعضاء.',
     memberEditFailed: 'تعذّر حفظ أعضاء محادثة المجموعة. حاول مجددًا.',
     saveMembers: 'حفظ الأعضاء',
@@ -297,6 +303,7 @@ export const GROUP_CHAT_LOCALES = {
     manageMembers: 'Управление участниками',
     remoteMemberLocked: 'На другом шлюзе · остаётся в чате',
     memberNameConflict: 'Имя или псевдоним этого бота уже используется в групповом чате.',
+    memberUnavailable: 'Больше недоступен. Снимите отметку или дождитесь его возвращения, чтобы сохранить.',
     memberEditBusy: 'Прежде чем менять участников, завершите или остановите текущую работу в групповом чате.',
     memberEditFailed: 'Не удалось сохранить список участников группового чата. Попробуйте ещё раз.',
     saveMembers: 'Сохранить участников',
@@ -341,6 +348,7 @@ export const GROUP_CHAT_LOCALES = {
     manageMembers: 'Gérer les membres',
     remoteMemberLocked: 'Sur une autre passerelle · reste dans le groupe',
     memberNameConflict: 'Le nom ou l’identifiant de ce bot est déjà utilisé dans la discussion de groupe.',
+    memberUnavailable: 'N’est plus disponible. Décochez-le ou attendez son retour pour enregistrer.',
     memberEditBusy: 'Terminez ou arrêtez les tâches en cours dans la discussion de groupe avant de modifier ses membres.',
     memberEditFailed: 'Impossible d’enregistrer les membres de la discussion de groupe. Réessayez.',
     saveMembers: 'Enregistrer les membres',
@@ -385,6 +393,7 @@ export const GROUP_CHAT_LOCALES = {
     manageMembers: 'Mitglieder verwalten',
     remoteMemberLocked: 'Auf einem anderen Gateway · bleibt im Chat',
     memberNameConflict: 'Der Name oder Benutzername dieses Bots wird in diesem Gruppenchat bereits verwendet.',
+    memberUnavailable: 'Nicht mehr verfügbar. Entfernen Sie das Häkchen oder warten Sie, bis er zurück ist, um zu speichern.',
     memberEditBusy: 'Beenden oder stoppen Sie die laufende Arbeit im Gruppenchat, bevor Sie Mitglieder bearbeiten.',
     memberEditFailed: 'Die Mitglieder des Gruppenchats konnten nicht gespeichert werden. Versuchen Sie es erneut.',
     saveMembers: 'Mitglieder speichern',
@@ -429,6 +438,7 @@ export const GROUP_CHAT_LOCALES = {
     manageMembers: 'Gestionar miembros',
     remoteMemberLocked: 'En otra puerta de enlace · permanece en el chat',
     memberNameConflict: 'El nombre o alias de este bot ya se usa en este chat de grupo.',
+    memberUnavailable: 'Ya no está disponible. Desmárcalo o espera a que vuelva para guardar.',
     memberEditBusy: 'Termina o detén el trabajo en curso en el chat de grupo antes de editar sus miembros.',
     memberEditFailed: 'No se pudieron guardar los miembros del chat de grupo. Inténtalo de nuevo.',
     saveMembers: 'Guardar miembros',

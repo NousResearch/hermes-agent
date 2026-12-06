@@ -12,8 +12,8 @@ import subprocess
 import pytest
 
 from gateway.session_context import clear_session_vars, set_session_vars
-from tools import approval as A
-from tools import approval_context
+from approval import gate as A
+from approval import context as approval_context
 from tools import browser_use_cli as B
 
 SESSION = "browser-exec-approval"
@@ -132,7 +132,7 @@ def test_a_helpers_file_that_cannot_be_shown_refuses_the_call(gateway_user, harn
 
 def test_env_secrets_never_reach_the_smart_approvers_model(gateway_user, harness, workspace, monkeypatch):
     """The listing goes to the smart approver's model, and a workspace .env's values never went to any model."""
-    from tools import approval_smart
+    from approval import smart as approval_smart
 
     assessed = []
     monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "smart")
@@ -164,7 +164,7 @@ def test_helpers_rewritten_while_the_prompt_waits_are_refused(manual, harness, w
 
 
 def _smart_assessments(monkeypatch) -> list:
-    from tools import approval_smart
+    from approval import smart as approval_smart
 
     assessed = []
     monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "smart")
@@ -369,7 +369,7 @@ def test_a_single_query_run_keeps_its_browser_even_when_its_mode_denies(manual, 
 def test_a_background_child_of_an_api_turn_that_ended_is_refused(manual, harness, monkeypatch):
     """The API client answered for the turn; once it ended, a delegate_task child that outlives it
     cannot reach that client, and must not run unasked what the turn would have been asked."""
-    from tools import approval_notify_lease
+    from approval import notify_lease as approval_notify_lease
 
     prompts = _api_turn(monkeypatch, notifier=True)
     tokens = set_session_vars(platform="api_server")
@@ -387,7 +387,7 @@ def test_a_background_child_of_a_session_nobody_answers_runs_as_before(manual, h
                                                                        notifier):
     """No approval client at dispatch (a plain chat completion), or one nobody can answer (a webhook
     turn's TurnRunner notifier): nobody is stranded when the turn ends."""
-    from tools import approval_notify_lease
+    from approval import notify_lease as approval_notify_lease
 
     _api_turn(monkeypatch, notifier=notifier)
     tokens = set_session_vars(platform=platform)

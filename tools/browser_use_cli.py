@@ -801,7 +801,7 @@ def _launch_refusal(code: str, session: str, task_id: Optional[str]) -> tuple[Op
     if session and not _SESSION_RE.match(session):
         return tool_error(f"Invalid session name {session!r}: use 1-64 letters, digits, "
                           "dashes, or underscores (e.g. 'r7k2')."), None
-    from tools.approval import check_browser_exec_guard
+    from approval.gate import check_browser_exec_guard
     shown: list[tuple] = []
 
     def script() -> str:
@@ -818,7 +818,7 @@ def _launch_refusal(code: str, session: str, task_id: Optional[str]) -> tuple[Op
                           **({"user_summary": guard["user_summary"]} if guard.get("user_summary") else {})), None
     if guard.get("user_approved"):
         # A stale interrupt bit from the approval wait must not kill the just-approved run.
-        from tools.interrupt import clear_current_thread_interrupt
+        from tools.context import clear_current_thread_interrupt
         clear_current_thread_interrupt()
     return None, (shown[-1] if shown else None)
 

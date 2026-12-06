@@ -49,7 +49,11 @@ TYPESCRIPT_SDK_PKG = "typescript@6.0.3"
 # ``bin`` in ``<HERMES_HOME>/lsp/bin/`` first, then on PATH.  ``extra_pkgs``
 # are sibling npm packages a server needs in the same node_modules tree.
 INSTALL_RECIPES: dict[str, dict[str, Any]] = {
+    # Python recipes follow the Python dependency release-age rule (pinned releases older than 3 days).
+    "ty": _recipe("pip", "ty==0.0.112", "ty"),
     "pyright": _npm("pyright@1.1.414", "pyright-langserver"),
+    # The launcher execs the @tsrs/<platform> binary npm installs beside it (servers._tsrs_native).
+    "tsrs": _npm("tsrs@7.1.0-beta.tsrs3", "tsrs"),
     # tsserver must be importable from the same node_modules tree or
     # initialize() fails with "Could not find a valid TypeScript installation".
     "typescript-language-server": _npm("typescript-language-server@6.0.2", "typescript-language-server", extra_pkgs=[TYPESCRIPT_SDK_PKG]),
@@ -267,7 +271,7 @@ def _install_npm(pkg: str, bin_name: str, extra_pkgs: Optional[list] = None) -> 
     install_targets = [pkg] + list(extra_pkgs or [])
     cmd = [pm_bin, *_NODE_PM_ARGV[pm](str(staging)), *install_targets]
     logger.info("[install] %s %s", pm, " ".join(cmd[1:]))
-    from tools.environments.local import hermes_subprocess_env
+    from terminal_backends.local import hermes_subprocess_env
     # Package install scripts are third-party code: scrubbed env, never Hermes' credentials.
     if not _run_installer(pm, pkg, cmd, timeout=300, env=with_hermes_node_path(hermes_subprocess_env())):
         return None
@@ -288,7 +292,7 @@ def _install_go(pkg: str, bin_name: str) -> Optional[str]:
         return None
     staging = hermes_lsp_bin_dir()
     logger.info("[install] go install %s (GOBIN=%s)", pkg, staging)
-    from tools.environments.local import hermes_subprocess_env
+    from terminal_backends.local import hermes_subprocess_env
     env = {**hermes_subprocess_env(), "GOBIN": str(staging)}
     if not _run_installer("go", pkg, [go, "install", pkg], timeout=600, env=env):
         return None

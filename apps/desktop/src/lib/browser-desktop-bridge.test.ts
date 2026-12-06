@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { reconnectMovedCloudAgent } from '@/app/settings/cloud-team-change'
@@ -1242,8 +1243,8 @@ describe('browser-hosted Desktop bridge', () => {
       expect(installBrowserDesktopBridge()).toBe(true)
 
       const minted = win.hermesDesktop!.getGatewayWsUrl('worker-a')
-      const settled = expect(minted).rejects.toThrow('aborted')
-      await vi.advanceTimersByTimeAsync(30_000)
+      const settled = expect(minted).rejects.toThrow('Request timed out after 20000ms')
+      await vi.advanceTimersByTimeAsync(20_000)
       await settled
     } finally {
       vi.useRealTimers()

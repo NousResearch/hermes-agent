@@ -10,7 +10,7 @@
  */
 
 import type { AppendMessage, ThreadMessage } from '@assistant-ui/react'
-import { JsonRpcGatewayError } from '@hermes/shared'
+import { JsonRpcGatewayError, randomUuid } from '@hermes/shared'
 
 import type { ClientSessionState } from '@/app/types'
 import { PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
@@ -27,6 +27,7 @@ import type { ConfirmRequest } from '@/store/confirm'
 
 import {
   appendText,
+  isAdmittedFailedTurn,
   isFailedUserTurn,
   isSessionBusyError,
   isVisibleUserMessage,
@@ -285,7 +286,8 @@ export async function runRewindSubmit(
   rebindRowIds?: readonly number[],
   // Omitted never means confirmed: restore/edit (explicit target) and a
   // confirmed deep regenerate pass true; tail regenerate passes false (#133716).
-  confirmDeepTruncate?: boolean
+  confirmDeepTruncate?: boolean,
+  submissionId?: string
 ): Promise<SurvivorUserRowIds | undefined> {
   // Recovery may rebind the live id mid-flight; interrupt/submit must both
   // follow it rather than pinning the dead one.
@@ -351,6 +353,7 @@ export async function runRewindSubmit(
   const submitFor = async (targetId: string) => {
     const params = {
       session_id: targetId,
+      ...(submissionId ? { submission_id: submissionId } : {}),
       text,
       ...truncateSubmitParams(
         resolvedOrdinal,
@@ -572,6 +575,8 @@ export interface ReloadPlan {
   confirmDeepTruncate: boolean
   /** Original persisted text of the turn — the durable-row-id content key. */
   sourceText: string
+  /** New admission replacing a free-limit refusal, not another candidate answer. */
+  submissionId?: string
   text: string
   truncateOrdinal: number | undefined
   truncateMessageId?: string
@@ -606,11 +611,16 @@ export function planReload(messages: ChatMessage[], parentId: null | string): nu
   // Failed turn: the user msg never reached the gateway, so any truncation
   // address would mis-aim (#86573/#86623) — resubmit plainly instead.
   const isFailedTurn = isFailedUserTurn(messages, userIndex)
+  // A stored prompt whose turn failed (free-plan refusal, rejected key, ...): the
+  // retry is a new admission that replaces it, not another candidate answer.
+  const replacesFailure =
+    targetAssistant?.errorSurface?.code === 'free_plan_limit' || isAdmittedFailedTurn(messages, userIndex)
 
   return {
     branchGroupId: targetAssistant?.branchGroupId ?? branchGroupForUser(userMessage),
     confirmDeepTruncate: false,
     sourceText: text,
+    ...(replacesFailure ? { submissionId: randomUuid() } : {}),
     text,
     truncateOrdinal: isFailedTurn ? undefined : visibleUserOrdinal(messages, userIndex),
     truncateMessageId: isFailedTurn ? undefined : userMessage.id,
@@ -669,19 +679,32 @@ async function confirmIfDeepCut<P extends { truncateOrdinal: number | undefined 
 export function applyReloadOptimistic(state: ClientSessionState, plan: ReloadPlan): ClientSessionState {
   const nextUserIndex = state.messages.findIndex((m, i) => i > plan.userIndex && m.role === 'user')
   const end = nextUserIndex < 0 ? state.messages.length : nextUserIndex
+  // The rewind archives the refused user row and its error. The new prompt
+  // needs the SAME optimistic identity as the new wire submission; keeping
+  // the old rowId makes a refresh correctly see *two different* prompts.
+  const messages = state.messages.slice(0, plan.userIndex + 1)
+
+  if (plan.submissionId) {
+    messages[plan.userIndex] = {
+      ...messages[plan.userIndex],
+      id: `user-${plan.submissionId}`,
+      rowId: undefined,
+      submissionId: plan.submissionId
+    }
+  } else {
+    for (let i = plan.userIndex + 1; i < end; i++) {
+      const m = state.messages[i]
+      messages.push(m.role === 'assistant' ? { ...m, branchGroupId: plan.branchGroupId, hidden: true } : m)
+    }
+  }
 
   return {
     ...state,
     awaitingResponse: true,
     busy: true,
     interrupted: false,
-    messages: [
-      ...state.messages.slice(0, plan.userIndex + 1),
-      ...state.messages
-        .slice(plan.userIndex + 1, end)
-        .map(m => (m.role === 'assistant' ? { ...m, branchGroupId: plan.branchGroupId, hidden: true } : m))
-    ],
-    pendingBranchGroup: plan.branchGroupId,
+    messages,
+    pendingBranchGroup: plan.submissionId ? null : plan.branchGroupId,
     sawAssistantPayload: false,
     // Arm the turn clock with the optimistic busy. The clock is what bounds
     // the no-payload settle gate's pre-start hold (#86795): an armed turn

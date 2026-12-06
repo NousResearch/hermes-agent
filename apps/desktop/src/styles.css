@@ -3,6 +3,9 @@
 @import 'tw-shimmer';
 @import 'katex/dist/katex.min.css';
 @import '@vscode/codicons/dist/codicon.css';
+@import './app/chat/stage.css';
+/* The redesign's `ds-` utilities (role tokens; no values of their own). */
+@import './app/redesign/tokens/tailwind.css';
 
 /* Titlebar clusters: 24×24 hit targets, 13.9px glyphs. codicon.css is
    unlayered (`font: 16px/1`); Tailwind utilities in @layer lose that fight. */
@@ -78,7 +81,9 @@
     .progress-slide,
     .kanban-arc,
     .glyph-spinner__strip,
-    .decode-cursor-blink
+    .decode-cursor-blink,
+    .portal-indicator-spin,
+    .portal-indicator-orbit
   ),
 :root[data-renderer-animations-paused] .arc-border::before,
 :root[data-renderer-animations-paused]
@@ -91,14 +96,6 @@
 /* Sidebar sections: tall viewports give each its own scroller; compact ones
    (this variant) flatten everything into one shared scroll. See ChatSidebar. */
 @custom-variant compact (@media (max-height: 768px));
-
-@font-face {
-  font-family: 'Collapse';
-  font-style: normal;
-  font-weight: 700;
-  font-display: swap;
-  src: url('@nous-research/ui/fonts/Collapse-Bold.woff2') format('woff2');
-}
 
 /* JetBrains Mono — bundled terminal font (Apache-2.0) so bold/italic share the
    regular face's metrics instead of squeezing against a system fallback. */
@@ -559,17 +556,16 @@
       calc(100% - var(--composer-measured-height) + var(--composer-surface-measured-height))
     );
     --vsq: min(0.5vh, 0.5vw);
-    /* The inline image preview envelope (#74564): agent-generated image SETS
-       arrive stacked in one message, and the old 34rem x ~16-26rem clamp left
-       each landscape image readable only through a small letterbox (the
-       lightbox existed, but inline inspection was impractical). Width now
-       fills most of the ~44rem message column, and the height floor is the
-       old CAP — every viewport gets at least what only tall windows got
-       before, so a 16:9 landscape frame always spans the full preview width
-       (floor 26.25rem × 16/9 ≥ 40rem). Images are never upscaled: the frame
-       width min() still caps at the natural px size. */
+    /* The inline image preview envelope (#74564, HADESK-133):
+       40rem max-width keeps stacked 16:9 landscape sets wide enough to inspect
+       inline on desktop (640x360 at 1280x800+), while the height clamp tracks
+       48dvh between 14rem and 26.25rem (224..420px) so 1:1 square and 9:16
+       portrait previews fit wholly between the sticky user prompt and the
+       composer dock instead of clipping at 70vh/40rem. Clicking opens
+       ImageLightbox for full-resolution zoom. Images are never upscaled: the
+       frame width min() in useMediaImage still caps at the natural px size. */
     --image-preview-max-width: 40rem;
-    --image-preview-height: clamp(26.25rem, calc(var(--vsq) * 140), 40rem);
+    --image-preview-height: clamp(14rem, 48dvh, 26.25rem);
 
     --sidebar-width: 14.8125rem;
     --chat-min-width: 28rem;
@@ -1420,7 +1416,34 @@
   }
 }
 
-button {
+/* A window-drag region is chrome, and the controls inside it carve themselves
+   out. Keep that carve-out SCOPED to the drag containers (`data-window-drag`):
+   Electron 44 (Chromium 152) made window-drag inherited, and every descendant
+   of a `no-drag` element is annotated as its own region. Those rects are not
+   clipped to their scroll container, so a scrolled transcript, session list or
+   settings page folds them over the titlebar above it and cancels its drag
+   region (electron#27528, electron#55476, HADESK-386). Content outside a drag
+   container needs no carve-out, and must not add one: a no-drag rect there
+   only leaks when a scroller is scrolled. */
+:is([data-window-drag], .hud-native-drag)
+  :is(
+    button,
+    label,
+    [role='button'],
+    [role='tab'],
+    [role='slider'],
+    [role='checkbox'],
+    [role='radio'],
+    [role='switch'],
+    [role='combobox'],
+    a[href],
+    input,
+    textarea,
+    select,
+    summary,
+    [contenteditable='true'],
+    [tabindex]:not([tabindex='-1'])
+  ) {
   -webkit-app-region: no-drag;
 }
 
@@ -1494,7 +1517,8 @@ button,
 }
 
 [data-slot='aui_user-message-root'] [data-slot='aui_user-touch-edit'],
-[data-slot='aui_user-message-root'] [data-slot='aui_user-touch-expand'] {
+[data-slot='aui_user-message-root'] [data-slot='aui_user-touch-expand'],
+[data-slot='aui_user-message-root'] [data-slot='aui_user-touch-pin'] {
   -webkit-user-select: none;
   user-select: none;
   min-width: 44px;
@@ -1927,18 +1951,33 @@ body.guest-pointer-lock :is(webview, iframe) {
   top: var(--sticky-human-offset);
 }
 
+/* Unpinned (store/prompt-pin.ts) the prompt is a relative box in flow, which `top` would still shift. */
+[data-slot='aui_user-message-root'][data-prompt-unpinned] {
+  top: auto;
+}
+
 /* useStickyPromptClip writes this value on each frame during a scroll. It is
-   not inherited. A write recalculates the style of only this element. */
+   not inherited. A write recalculates the style of only this element.
+   Registered as <number> (CSS px), not <length>: Gecko applies root CSS zoom
+   twice to a registered <length> property. */
 @property --sticky-prompt-clip {
-  syntax: '<length>';
+  syntax: '<number>';
   inherits: false;
-  initial-value: 0px;
+  initial-value: 0;
+}
+
+/* A pinned prompt's lower edge, on the still box beside the transcript viewport, for a skin that
+   softens the clip there (thread/redesign.css). Written when a prompt comes to rest, not per frame. */
+@property --sticky-prompt-edge {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
 }
 
 /* The sticky prompt owns no field paint. Clip only the scrolling siblings
    behind it, including the top gap, so bubble transparency still works. */
 [data-sticky-prompt-clip] {
-  clip-path: inset(var(--sticky-prompt-clip) 0 0);
+  clip-path: inset(calc(var(--sticky-prompt-clip) * 1px) 0 0);
 }
 
 [data-slot='aui_user-message-root'],
@@ -1968,6 +2007,37 @@ body.guest-pointer-lock :is(webview, iframe) {
 .sticky-human-clamp[data-clamped='true'] {
   -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent);
   mask-image: linear-gradient(to bottom, #000 55%, transparent);
+}
+
+/* Compact (breakpoints.ts: max-width 639.98px): clamp sticky prompts to one line
+   so a wrapped prompt leaves room for the live reply below it. One line has no
+   lines below it to dissolve into, so the fade runs along the line's end. That
+   line takes its direction from its own text, not the UI (see the bidi rules
+   above), so the clamp carries it as data-clamp-dir (useClampLineDirection); a
+   line with no strong character follows the surrounding dir. */
+@media (max-width: 639.98px) {
+  .sticky-human-clamp {
+    max-height: calc(var(--human-msg-line-height) * var(--conversation-text-font-size) + 0.15rem);
+  }
+
+  .sticky-human-clamp[data-clamped='true'] {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 3rem), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 3rem), transparent);
+  }
+
+  .sticky-human-clamp[data-clamped='true'][data-clamp-dir='rtl'],
+  [dir='rtl'] .sticky-human-clamp[data-clamped='true']:not([data-clamp-dir='ltr']) {
+    -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 3rem), transparent);
+    mask-image: linear-gradient(to left, #000 calc(100% - 3rem), transparent);
+  }
+
+  /* A prompt that opens with a fence would spend that one line on the fence's
+     top margin, border and padding and cut its first code line; collapsed,
+     the fence starts flush so that line shows whole. */
+  .sticky-human-clamp [data-slot='aui_user-message-text'] > [data-slot='aui_user-fence']:first-child {
+    margin-top: 0;
+    padding-top: 0.25rem;
+  }
 }
 
 /* Stick-to-bottom owns scrollTop while following. Once escaped, native anchoring
@@ -2014,17 +2084,76 @@ body.guest-pointer-lock :is(webview, iframe) {
   container-type: inline-size;
 }
 
-/* The display lettering an empty chat is titled with. Kept here beside
-   `.fit-text` rather than as utilities on the element: the two always travel
-   together, and the face is the whole point of the treatment — it must not be
-   something a class-merge or a missed scan can quietly drop, leaving the
-   wordmark rendered in body text. */
+/* The display lettering a bot's empty chat is titled with: its name, in the
+   app's own face. Kept here beside `.fit-text` rather than as utilities on the
+   element: the two always travel together. */
 .wordmark {
-  font-family: 'Collapse', var(--font-sans);
   font-weight: 700;
   line-height: 0.9;
   text-transform: uppercase;
   letter-spacing: 0.08em;
+}
+
+/* The wing Hermes' own empty chat is titled with, in Figma's brand blue on every
+   theme: it is a mark, not text, and its colour fringes are tuned to that blue.
+   It is the catalog banner's drawing (catalog-discovery.css): the upright wing
+   read as a luminance mask, laid on its side by Figma's 45° turn (Prod - Desktop
+   18563:14170). The box is the turned wing's ink, 1008.72 × 433.61 there; the
+   upright drawing sits in it where Figma centres it. Physical offsets on
+   purpose: the artwork does not mirror for right-to-left. It spans 48rem, less
+   in a narrow column or a short window. boot-failure.ts restates this geometry
+   inline, for when this stylesheet never loaded. */
+.brand-wing {
+  position: relative;
+  /* The fringes dodge against the wing alone, never the surface behind it. */
+  isolation: isolate;
+  color: #0000f2;
+  width: min(48rem, 100% - 1rem, 80vh);
+  aspect-ratio: 1008.72 / 433.61;
+  margin-inline: auto;
+}
+
+.brand-wing > * {
+  position: absolute;
+  top: 45.957%;
+  left: 48.262%;
+  width: 50.142%;
+  aspect-ratio: 78.1 / 156.92;
+  background: currentColor;
+  mask: url('./assets/catalog-wing-retro.svg') center / contain no-repeat;
+  mask-mode: luminance;
+  translate: -50% -50%;
+  rotate: 45deg;
+}
+
+/* Figma's colour fringes (G 18563:14174, R 18563:14177): the same drawing twice
+   more, green then red, colour-dodged. Figma sets them at .2, 2.81px right and
+   down and 4.68px left and 1.87px up of the wing in its 1008.72 × 433.61 box.
+   Here they are louder: twice those offsets (as shares of the box) at .45.
+   --wing-pull-x/-y is the pointer's pull (the Wing component sets it): green
+   leans toward the pointer and red away, so the split widens as it moves. */
+.brand-wing > :nth-child(n + 2) {
+  opacity: 0.45;
+  mix-blend-mode: color-dodge;
+}
+
+.brand-wing > :nth-child(2) {
+  top: calc(45.957% + 1.296%);
+  left: calc(48.262% + 0.558%);
+  background: #79f200;
+  translate: calc(-50% + var(--wing-pull-x, 0px)) calc(-50% + var(--wing-pull-y, 0px));
+}
+
+.brand-wing > :nth-child(3) {
+  top: calc(45.957% - 0.862%);
+  left: calc(48.262% - 0.928%);
+  background: #f20000;
+  translate: calc(-50% - var(--wing-pull-x, 0px)) calc(-50% - var(--wing-pull-y, 0px));
+}
+
+/* Only the settle back to rest eases; following the pointer is immediate. */
+.brand-wing:not([data-pulled]) > :nth-child(n + 2) {
+  transition: translate 0.6s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .fit-text > [aria-hidden] {
@@ -2320,7 +2449,8 @@ body.guest-pointer-lock :is(webview, iframe) {
    keep them transparent and fade them slightly. The reading column (prose)
    stays at full strength; scaffolding lifts back to full opacity on
    hover/focus so it stays legible when the user actually wants to read it. */
-[data-slot='tool-block'],
+:root:not([data-shell='portal']) [data-slot='tool-block'],
+:root[data-shell='portal'] [data-slot='tool-block']:not([data-tool-group-open]):not([data-tool-open]),
 [data-slot='aui_thinking-disclosure'] {
   background: transparent !important;
 }
@@ -2634,6 +2764,15 @@ button[data-slot='aui_msg-reactions'] svg {
    surface-vars.ts. */
 [data-chat-surface] {
   --thread-last-message-clearance: calc(var(--composer-measured-height) + 2rem);
+}
+
+/* Compact (breakpoints.ts: max-width 639.98px): trim excess clearance above
+   the docked composer so bottom-followed live turns stay clear of the sticky prompt. */
+@media (max-width: 639.98px) {
+  :root,
+  [data-chat-surface] {
+    --thread-last-message-clearance: calc(var(--composer-measured-height) + 0.5rem);
+  }
 }
 
 /* A live tool run, shown as one line. `ToolRunTicker` stacks the run's rows
@@ -3157,7 +3296,7 @@ button[data-slot='aui_msg-reactions'] svg {
   z-index: 0;
   pointer-events: none;
   border-radius: 0.75rem 0.75rem 0 0;
-  background: rgb(12 14 18 / 0.62);
+  background: rgb(var(--hud-sheet, 12 14 18) / 0.62);
   /* Slides down behind the bar as it fades. A TRANSFORM, not height: it is
      composited, so it stays smooth where animating height re-lays-out the panel
      every frame and looked coarse — and it leaves the box alone, which matters
@@ -3205,7 +3344,7 @@ button[data-slot='aui_msg-reactions'] svg {
   /* Same dark scrim under Glass. The docked thread's `--ui-bg-chrome` follows
      the theme and goes near-white on a light one, which is the wrong paper for
      this band's white ink — the HUD is over a game, not inside the app. */
-  background: rgb(12 14 18 / 0.55);
+  background: rgb(var(--hud-sheet, 12 14 18) / 0.55);
 }
 
 /* The band spans the window edge to edge under glass. The 8px side inset keeps
@@ -3239,7 +3378,7 @@ button[data-slot='aui_msg-reactions'] svg {
    never below the resting tint, so a high lever cannot make focusing the
    composer paint MORE transparent than glancing at it. */
 :root[data-hermes-glass-on] [data-hud-shell][data-hud-typing] [data-hud-glass] {
-  background: rgb(12 14 18 / 0.72);
+  background: rgb(var(--hud-sheet, 12 14 18) / 0.72);
 }
 
 /* Engaged means the caret is in the composer, not merely that the window holds
@@ -3249,7 +3388,7 @@ button[data-slot='aui_msg-reactions'] svg {
    below stays on :focus-within — being permissive about what can be clicked is
    harmless, being permissive about what lights up is not. */
 [data-hud-shell][data-hud-typing] [data-hud-glass] {
-  background: rgb(12 14 18 / 0.82);
+  background: rgb(var(--hud-sheet, 12 14 18) / 0.82);
 }
 
 /* Flipped, the sheet hangs from the bar instead of standing on it. */
@@ -3642,7 +3781,8 @@ button[data-slot='aui_msg-reactions'] svg {
    X11 deliberately keeps the renderer drag path: a Chromium drag region
    intercepts the pointer stream needed by Ctrl+primary-button drag. The
    composer's interactive surface opts out with `-webkit-app-region: no-drag`
-   (input element + global button rule); the rest of the bar is the handle.
+   (the scoped `.hud-native-drag` carve-out covers its input and controls); the
+   rest of the bar is the handle.
    macOS/Windows/X11 use `useHudComposerDrag` — press and hold, then move. */
 
 /* Grip affordance for the native Wayland drag band: the top padding (pt-4)
@@ -3975,6 +4115,50 @@ html[data-hud-window] [data-slot='popover-content'] {
   display: none;
 }
 
+/* On the Webapp, UI scale lives as CSS zoom on <html>. Floating UI skips
+   getScale() when a fixed popper's offsetParent is window (direct child of
+   body), double-scaling coordinates, available sizes, anchor widths and arrows
+   (#148414, #150502, #150729). Portaling into a full-viewport containing-block
+   host gives Floating UI an element offsetParent whose getScale() matches the
+   active CSS zoom, so every Radix primitive scales natively. */
+[data-browser-portal-host] {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  contain: layout;
+}
+
+/* Above mobile Sheet / find-bar z-50 layers, below --z-modal-backdrop (120). */
+[data-browser-portal-host='menu'] {
+  z-index: 60;
+}
+
+[data-browser-portal-host='select'] {
+  z-index: var(--z-modal-popover);
+}
+
+[data-browser-portal-host='tooltip'] {
+  z-index: var(--z-over-modal);
+}
+
+/* Non-modal popovers do not set inline pointer-events: auto; restore it on
+   interactive popper wrappers unless a modal layer has locked body pointer
+   events, while leaving tooltips pass-through.
+
+   The lock is read on <body> itself and handed down as a custom property. Written as one selector
+   (`body:not([style*=…]) > host > *`) its subject is `*`, and a style-attribute selector with a
+   universal subject makes the engine restyle the whole subtree of ANY element whose inline style
+   changes: a transcript scroll writes one per frame (the sticky prompt's clip), which restyled the
+   entire reply under it every frame (96k elements against 37k over the same scroll). */
+body[style*='pointer-events: none'] {
+  --browser-popper-pointer-events: none;
+}
+
+[data-browser-portal-host='menu'] > *,
+[data-browser-portal-host='select'] > * {
+  pointer-events: var(--browser-popper-pointer-events, auto);
+}
+
 /* CSS zoom scales viewport units too; browser shells must fit their parent. */
 html[data-hermes-desktop-host='browser'] #root[data-browser-viewport] {
   position: relative;
@@ -3989,6 +4173,13 @@ html[data-hermes-desktop-host='browser'] [data-contrib-shell] {
 
 html[data-hermes-desktop-host='browser'] [data-slot='sidebar-container'] {
   height: 100%;
+}
+
+/* Counter-zoom the xterm host back to effective 1× under Webapp CSS zoom so
+   WebGL's device-pixel-content-box observer and xterm's pointer-to-cell mapper
+   stay in 1:1 coordinate space (fontSize is scaled in JS to match UI scale). */
+html[data-hermes-desktop-host='browser'] [data-xterm-host] {
+  zoom: calc(1 / var(--browser-ui-scale, 1));
 }
 
 /* Keep-alive hidden panes (see pane-visibility.ts) hide with `visibility:

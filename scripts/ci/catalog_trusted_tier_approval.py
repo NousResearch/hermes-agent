@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""Block a PR that puts a plugin-catalog entry at a trusted tier until a named maintainer approves.
+
+``tier: official`` and ``tier: verified`` are a trust claim Hermes shows at install time (and the
+only tiers that may set ``default: true``, which installs an entry in every home), so only Nous
+may grant them. A PR needs an approval from one of ``APPROVERS`` when it grants that trust: adds
+an entry at a trusted tier, moves an entry onto one, or newly sets ``default: true``. The same holds
+for ``reviewed_scan_findings`` (scanner findings a maintainer read and let through at the pin): a PR
+that leaves an entry carrying the list and changes anything in it beyond display-only keys (the
+list itself, repo, sha, subdir, ...) is a maintainer's review statement about that content, so a
+named approver makes it. Pin bumps and other edits of an
+entry already at its tier do not. A rename counts as a new entry. An entry
+that cannot be read, or a PR file list GitHub truncated, is gated (fail closed).
+
+The verdict is a commit status (``CONTEXT``) on the head commit, so it is shared by every open PR
+into the default branch with that head, and is judged across all of them (``verdict``). It is posted by
+plugin-catalog-trusted-tier.yml, which runs from the default branch (``workflow_run``, woken by
+plugin-catalog-review-relay.yml on every PR push and review): everything here reads the PR through the API and never checks out or runs PR
+code, so a PR cannot rewrite the gate judging it.
+
+    catalog_trusted_tier_approval.py --sha SHA --base main --relay-title 'Relay PR N'
+
+Env: ``GITHUB_REPOSITORY``, ``GH_TOKEN`` (statuses: write), optional ``RUN_URL``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from typing import Any
+
+from ruamel.yaml import YAML, YAMLError
+
+CONTEXT = "Plugin catalog trusted-tier approval"
+TRUSTED_TIERS = ("official", "verified")
+# Keyed by account id, not login: a login can be renamed and then claimed by someone else.
+APPROVERS = {127238744: "teknium1", 274530371: "unsupportedpastels"}
+# The review states that set a reviewer's standing verdict; COMMENTED leaves it unchanged, as on GitHub.
+_DECISIVE = ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")
+_UNREADABLE = "<unreadable>"
+
+# (method, api path, json body) -> (http status, parsed json)
+Fetch = Callable[[str, str, dict | None], tuple[int, Any]]
+
+
+def github_fetch(token: str) -> Fetch:
+    def fetch(method: str, path: str, body: dict | None) -> tuple[int, Any]:
+        request = urllib.request.Request(
+            f"https://api.github.com{path}", method=method,
+            data=None if body is None else json.dumps(body).encode(),
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return response.status, json.load(response)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return 404, None
+            raise
+    return fetch
+
+
+def _get(fetch: Fetch, path: str) -> Any:
+    status, data = fetch("GET", path, None)
+    if status != 200:
+        raise RuntimeError(f"GET {path}: HTTP {status}")
+    return data
+
+
+def _pages(fetch: Fetch, path: str) -> list[dict]:
+    items: list[dict] = []
+    page = 1
+    while True:
+        batch = _get(fetch, f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}")
+        items.extend(batch)
+        if len(batch) < 100:
+            return items
+        page += 1
+
+
+def _entry(fetch: Fetch, repo: str, path: str, ref: str) -> dict | str | None:
+    """The entry mapping at ``ref``; None when the file does not exist there, ``_UNREADABLE``
+    when it exists but is not a YAML mapping."""
+    status, data = fetch("GET", f"/repos/{repo}/contents/{urllib.parse.quote(path)}?ref={ref}", None)
+    if status == 404:
+        return None
+    if status != 200 or not isinstance(data, dict) or data.get("encoding") != "base64":
+        return _UNREADABLE
+    try:
+        entry = YAML(typ="safe").load(base64.b64decode(data["content"]).decode("utf-8"))
+    except (YAMLError, UnicodeDecodeError, ValueError):
+        return _UNREADABLE
+    return entry if isinstance(entry, dict) else _UNREADABLE
+
+
+def _grant(old: dict | str | None, new: dict | str) -> str | None:
+    """What trust the change grants: a move onto a trusted tier, or ``default: true`` (installed
+    in every home) newly set. None when it grants neither."""
+    if not isinstance(new, dict):
+        return f"{_UNREADABLE} entry"
+    before = old if isinstance(old, dict) else {}
+    tier, old_tier = str(new.get("tier", "community")), before.get("tier", "community")
+    if tier in TRUSTED_TIERS and (tier != old_tier or not before):
+        return f"{old_tier if before else 'new entry'} -> {tier}"
+    if new.get("default") is True and before.get("default") is not True:
+        return "default: true newly set"
+    if new.get("reviewed_scan_findings") and _beyond_display(before, new):
+        return "reviewed_scan_findings applied at this pin"
+    return None
+
+
+# Keys that only change how an entry is shown, never what is cloned, scanned, installed or loaded.
+# An allowlist rather than a list of locating keys: a key added to the schema later (or one this
+# gate has not heard of) changes a reviewed entry only with a named approval, so it fails closed.
+DISPLAY_ONLY_KEYS = frozenset(
+    {"description", "title", "category", "docs_url", "image", "screenshots", "readme", "known_issues"})
+
+
+def _beyond_display(before: dict, new: dict) -> bool:
+    """Whether ``new`` differs from ``before`` in any key outside ``DISPLAY_ONLY_KEYS``: a
+    reviewed exemption is a statement about one plugin's content (repo, sha and subdir together),
+    so moving any of them points it at content no maintainer read."""
+    return any(before.get(key) != new.get(key) for key in (set(before) | set(new)) - DISPLAY_ONLY_KEYS)
+
+
+def _is_entry(path: str) -> bool:
+    return (path.startswith("plugin-catalog/") and path.count("/") == 1
+            and path.endswith((".yaml", ".yml")) and path != "plugin-catalog/removed.yaml")
+
+
+MAX_ENTRIES_READ = 300
+
+
+def gated_entries(fetch: Fetch, repo: str, pr: dict) -> list[str]:
+    """``path: grant`` for each entry the PR grants trust to (``_grant``)."""
+    head = pr["head"]["sha"]
+    compare = _get(fetch, f"/repos/{repo}/compare/{pr['base']['sha']}...{head}")
+    base = compare["merge_base_commit"]["sha"]
+    files = _pages(fetch, f"/repos/{repo}/pulls/{pr['number']}/files")
+    # The files endpoint stops at 3,000 entries without saying so; an entry past the cap would
+    # read as ungated, so an incomplete list is gated as a whole (fail closed).
+    gated = [] if len(files) >= pr["changed_files"] else [
+        f"the PR file list stops at {len(files)} of {pr['changed_files']} files"]
+    entries = [c["filename"] for c in files if c["status"] != "removed" and _is_entry(c["filename"])]
+    # Each entry costs two API reads from the repository's shared hourly budget; a PR changing
+    # more is gated as a whole rather than read (fail closed, bounded cost).
+    if len(entries) > MAX_ENTRIES_READ:
+        return gated + [f"{len(entries)} catalog entries changed (over {MAX_ENTRIES_READ} are not read)"]
+    for path in entries:
+        new = _entry(fetch, repo, path, head)
+        grant = None if new is None else _grant(_entry(fetch, repo, path, base), new)
+        if grant:
+            gated.append(f"{path}: {grant}")
+    return gated
+
+
+def approved_by(reviews: list[dict], sha: str) -> list[str]:
+    """Logins in ``APPROVERS`` whose latest decisive review (API order is oldest first) approves
+    commit ``sha`` itself: an approval of an earlier head never vouches for a new one, whatever
+    the repository's dismiss-stale-reviews setting is."""
+    verdict: dict[int, dict] = {}
+    for review in reviews:
+        user_id = (review.get("user") or {}).get("id")
+        if user_id in APPROVERS and review.get("state") in _DECISIVE:
+            verdict[user_id] = review
+    return [APPROVERS[user_id] for user_id, review in verdict.items()
+            if review["state"] == "APPROVED" and review.get("commit_id") == sha]
+
+
+def verdict(fetch: Fetch, repo: str, prs: list[dict]) -> tuple[str, str]:
+    """(commit status state, description) for one head commit, judged across the open PRs into
+    the default branch that have it as their head.
+
+    The status belongs to the commit, and so does the approval: every such PR lands the same
+    commit on the same branch, so what it grants is read once, and a named approver's standing
+    approval of that commit on any of them approves it. A duplicate PR at the same head can neither
+    green it without a named approval nor hold an approved head red. Every PR's reviews are read:
+    which PR copied which cannot be told apart, and the PR count is already bounded by the lookups
+    in ``find_prs`` (one search page plus one branch page), at one reviews read each.
+    """
+    judged = sorted(prs, key=lambda pr: pr["number"])
+    gated = gated_entries(fetch, repo, judged[0])
+    for line in gated:
+        # Paths are PR-controlled; printed plainly, never inside a workflow command.
+        print(f"{judged[0]['head']['sha']} trusted tier: {line}")
+    if not gated:
+        return "success", "No catalog entry moves onto a trusted tier, default: true or reviewed scan findings"
+    approvers = sorted({name for pr in judged for name in
+                        approved_by(_pages(fetch, f"/repos/{repo}/pulls/{pr['number']}/reviews"),
+                                    pr["head"]["sha"])})
+    if approvers:
+        return "success", f"Trusted tier approved by {', '.join(approvers)}"
+    names = " or ".join(APPROVERS.values())
+    return "failure", f"{len(gated)} trusted-tier change(s) need approval from {names}"
+
+
+SEARCH_ATTEMPTS, SEARCH_BACKOFF_S = 3, 10
+
+
+def _search(fetch: Fetch, repo: str, sha: str) -> list[int]:
+    """Open PRs whose commits include ``sha``, by issue search; empty once retries run out.
+
+    Fork PRs from different forks at one head see each other only here, and a PR the index has
+    not caught up with yet is still named by its own relay run. Missing one is safe: every PR into
+    the default branch at this head lands the same commit, so it gates exactly what the others
+    gate, and leaving it out can only drop an approval (red), never grant one.
+    """
+    query = urllib.parse.urlencode({"q": f"repo:{repo} is:pr is:open {sha}", "per_page": 100})
+    for attempt in range(SEARCH_ATTEMPTS):
+        try:  # search has its own low rate limit (30 a minute), shared by every gate run
+            return [hit["number"] for hit in _get(fetch, f"/search/issues?{query}")["items"]]
+        except (OSError, RuntimeError) as exc:
+            print(f"PR search failed (attempt {attempt + 1}): {exc}")
+            if attempt + 1 < SEARCH_ATTEMPTS:
+                time.sleep(SEARCH_BACKOFF_S * 2**attempt)
+    return []
+
+
+def find_prs(fetch: Fetch, repo: str, sha: str, base: str, number: int | None) -> list[dict]:
+    """Every open PR into ``base`` whose head is ``sha``; empty once the head has moved.
+
+    The status is keyed by commit, so it speaks for every such PR at once (``verdict`` judges
+    them together). PRs into other branches are left out: the ruleset guards only ``base``, and a PR
+    into a side branch that already holds an entry would otherwise vouch for one into ``base``.
+    ``number`` is the PR the relay ran for. It is needed for fork PRs, which the commit lookup
+    does not return and search may not have indexed yet; it is only a lookup hint, since every
+    candidate is re-read and filtered.
+    """
+    candidates = _pages(fetch, f"/repos/{repo}/commits/{sha}/pulls")
+    candidates += [_get(fetch, f"/repos/{repo}/pulls/{n}") for n in _search(fetch, repo, sha)]
+    if number is not None:
+        named = _get(fetch, f"/repos/{repo}/pulls/{number}")
+        owner = (named["head"].get("repo") or {}).get("owner", {}).get("login")
+        candidates.append(named)
+        if owner:  # other PRs from the same fork branch share the head
+            query = urllib.parse.urlencode({"state": "open", "head": f"{owner}:{named['head']['ref']}"})
+            candidates += _pages(fetch, f"/repos/{repo}/pulls?{query}")
+    def judged(pr: dict) -> bool:
+        return pr["state"] == "open" and pr["head"]["sha"] == sha and pr["base"]["ref"] == base
+
+    # The single-PR read carries changed_files (the lists omit it) and is the authoritative
+    # state: a PR retargeted or pushed between the two reads drops out here.
+    numbers = sorted({pr["number"] for pr in candidates if judged(pr)})
+    fresh = [_get(fetch, f"/repos/{repo}/pulls/{n}") for n in numbers]
+    return [pr for pr in fresh if judged(pr)]
+
+
+def _post(fetch: Fetch, repo: str, sha: str, state: str, description: str) -> None:
+    status = {"state": state, "context": CONTEXT, "description": description[:140]}
+    if os.environ.get("RUN_URL"):
+        status["target_url"] = os.environ["RUN_URL"]
+    code, _ = fetch("POST", f"/repos/{repo}/statuses/{sha}", status)
+    if code != 201:
+        raise RuntimeError(f"posting the commit status: HTTP {code}")
+
+
+def main(argv: list[str] | None = None, fetch: Fetch | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Post the trusted-tier approval status.")
+    parser.add_argument("--sha", required=True, help="the head commit to judge")
+    parser.add_argument("--base", required=True, help="the branch the ruleset guards")
+    parser.add_argument("--relay-title", default="", help="the relay run's title, 'Relay PR <n>'")
+    args = parser.parse_args(argv)
+    repo = os.environ["GITHUB_REPOSITORY"]
+    fetch = fetch or github_fetch(os.environ["GH_TOKEN"])
+
+    # Pending first, before any lookup: a run that dies mid-way (an API error, a relay title
+    # naming a missing PR) must leave the head blocked, never keep an older green.
+    _post(fetch, repo, args.sha, "pending", "Checking trusted-tier changes")
+    named = re.fullmatch(r"Relay PR (\d+)", args.relay_title)
+    prs = find_prs(fetch, repo, args.sha, args.base, int(named[1]) if named else None)
+    if not prs:
+        print("No open PR into the default branch has that head; a newer head's run sets its status.")
+        return 0
+    state, description = verdict(fetch, repo, prs)
+    print(f"{args.sha}: {state}: {description}")
+    _post(fetch, repo, args.sha, state, description)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

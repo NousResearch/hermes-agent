@@ -172,6 +172,24 @@ class ConfigValueError(ConfigWriteError):
         super().__init__(message, code=code)
 
 
+def user_config_ignored() -> bool:
+    """``--ignore-user-config`` / ``HERMES_IGNORE_USER_CONFIG=1``."""
+    return os.environ.get("HERMES_IGNORE_USER_CONFIG") == "1"
+
+
+class ConfigIgnoredError(ConfigWriteError):
+    """A config write while :func:`user_config_ignored`."""
+
+    def __init__(self) -> None:
+        super().__init__("config.yaml is ignored in this run (--ignore-user-config, --safe-mode): "
+                         "start Hermes without it to change settings", code="config_ignored")
+
+
+def refuse_ignored_write() -> None:
+    if user_config_ignored():
+        raise ConfigIgnoredError()
+
+
 def drop_other_access(path: Path) -> None:
     """Strip world bits from a just-written config file (#59726).
 
@@ -327,15 +345,19 @@ def _ensure_bootstrap_env() -> None:
         _bootstrap(None, None, once=True)
 
 
-def bootstrap_deployment(home: Optional[PathLike] = None, project_env: Optional[PathLike] = None) -> None:
+def bootstrap_deployment(home: Optional[PathLike] = None, project_env: Optional[PathLike] = None, *,
+                         home_elsewhere: Optional[bool] = None) -> None:
     """Publish the deployment from an explicit dotenv load's layers (``load_hermes_dotenv``: its
     home and project ``.env``) before that load's first config read. Runs even when the
-    once-per-process bootstrap already ran: an earlier one did not know this load's project file."""
+    once-per-process bootstrap already ran: an earlier one did not know this load's project file.
+    *home_elsewhere* is that load's answer to whether a plugin runs the home's profile elsewhere
+    (its ``.env`` is then no layer); None lets the bootstrap ask."""
     _bootstrap(Path(home) if home is not None else None,
-               Path(project_env) if project_env is not None else None, once=False)
+               Path(project_env) if project_env is not None else None, once=False, home_elsewhere=home_elsewhere)
 
 
-def _bootstrap(home: Optional[Path], project_env: Optional[Path], *, once: bool) -> None:
+def _bootstrap(home: Optional[Path], project_env: Optional[Path], *, once: bool,
+               home_elsewhere: Optional[bool] = None) -> None:
     global _BOOTSTRAPPED, _BOOTSTRAP_OWNER
     with _BOOTSTRAP_LOCK:  # another thread's bootstrap in progress: wait for it to publish
         if (once and _BOOTSTRAPPED) or _BOOTSTRAP_OWNER == threading.get_ident():
@@ -344,7 +366,7 @@ def _bootstrap(home: Optional[Path], project_env: Optional[Path], *, once: bool)
         try:
             from hermes_cli.env_loader import apply_config_bootstrap_env
             # names resolved only for the kind the .env layers select
-            apply_config_bootstrap_env(_bootstrap_names, home, project_env)
+            apply_config_bootstrap_env(_bootstrap_names, home, project_env, home_elsewhere=home_elsewhere)
         except ImportError:  # no usable python-dotenv (a bare installer interpreter): no .env loads either
             pass
         finally:
@@ -418,9 +440,10 @@ def _route(config_path: PathLike) -> tuple[ConfigBackend, Path]:
 def local_file_layer(config_path: PathLike) -> tuple[ConfigBackend, Path]:
     """``(backend, home)`` for the LOCAL file at *config_path*, whichever backend is selected.
 
-    Only for PM's dependency runtime: it publishes plugin selections to the local file and
-    compare-and-swaps those bytes, and it carries neither the remote backend's client nor the
-    plane credential. Everything else goes through :func:`_route`."""
+    Only for callers that must see the bytes on disk: PM's dependency runtime publishes plugin
+    selections to the local file and compare-and-swaps those bytes, and uninstall's ownership
+    check asks whether this directory holds a Hermes config. Neither carries the remote
+    backend's client nor the plane credential. Everything else goes through :func:`_route`."""
     path = Path(config_path)
     return _ExplicitFile(path), path.parent
 
@@ -490,10 +513,31 @@ def config_exists(config_path: PathLike) -> bool:
     return backend.exists(home)
 
 
+# Bumped by every write through this module: state prepared from a config before a write is stale
+# after it (``agent.prepared_scopes``). Bumped even when the write raises: it may have half-landed.
+_WRITE_GENERATION = 0
+_WRITE_GENERATION_LOCK = threading.Lock()
+
+
+def config_write_generation() -> int:
+    """How many config writes this process has made through this module."""
+    return _WRITE_GENERATION
+
+
+def _write(config_path: PathLike, changes: Changes) -> None:
+    global _WRITE_GENERATION
+    refuse_ignored_write()
+    backend, home = _route(config_path)
+    try:
+        backend.write_changes(home, changes)
+    finally:
+        with _WRITE_GENERATION_LOCK:
+            _WRITE_GENERATION += 1
+
+
 def write_config_document(config_path: PathLike, document: dict, *, extra_content_on_create: Optional[str] = None) -> None:
     """Replace a config file's document (comment-preserving merge for the file backend)."""
-    backend, home = _route(config_path)
-    backend.write_changes(home, Changes(document=document, extra_content_on_create=extra_content_on_create))
+    _write(config_path, Changes(document=document, extra_content_on_create=extra_content_on_create))
 
 
 def config_destination(config_path: PathLike) -> str:
@@ -515,9 +559,8 @@ def write_config_keys(config_path: PathLike, updates: Mapping[str, Any]) -> None
     check) changes none of them: a grouped edit such as a model switch (default + provider + ...)
     never lands half-applied. The file backend applies them key by key, as before."""
     _refuse_redacted_sets(config_path, {k: v for k, v in updates.items() if v is not None})
-    backend, home = _route(config_path)
-    backend.write_changes(home, Changes(set={k: v for k, v in updates.items() if v is not None},
-                                        unset=tuple(k for k, v in updates.items() if v is None)))
+    _write(config_path, Changes(set={k: v for k, v in updates.items() if v is not None},
+                                unset=tuple(k for k, v in updates.items() if v is None)))
 
 
 def _refuse_redacted_sets(config_path: PathLike, sets: Mapping[str, Any]) -> None:
@@ -592,8 +635,7 @@ def write_changes(config_path: PathLike, changes: Changes) -> None:
     an explicit null (Remote Config: "no value", masking an inherited scalar); the file backend
     writes it as YAML null."""
     _refuse_redacted_sets(config_path, changes.set)
-    backend, home = _route(config_path)
-    backend.write_changes(home, changes)
+    _write(config_path, changes)
 
 
 def deployment_env_names() -> frozenset:

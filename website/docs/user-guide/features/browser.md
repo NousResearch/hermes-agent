@@ -120,9 +120,11 @@ and it works on headless servers with no desktop browser at all.
 
 1. `browser.executable_path`, when set.
 2. The Chromium (Chrome for Testing) installed by Hermes's package manager — the
-   installers and `hermes update` install it by default. The macOS desktop app
-   does not ship it: the first browser use downloads it (about 195 MB) into
-   `~/.hermes/tools`.
+   source installers and `hermes update` install it by default. The desktop app
+   bundles (macOS, Windows, and Linux) do not ship it: the first browser use
+   downloads it (about 200 MB, gated by `security.allow_lazy_installs`) into
+   Hermes's writable tools store (`~/.hermes/tools` on macOS/Linux,
+   `%LOCALAPPDATA%\hermes\tools` on Windows).
 3. `/etc/hermes/chromium-executable-path` in the official Docker image.
 4. A system `chromium` / `chromium-browser` on `PATH` (Android/Termux, and
    platforms the package manager has no Chromium build for).
@@ -369,6 +371,12 @@ you instead of acting as if it were signed in. That happens when:
   channel), or the pinned profile doesn't exist.
 - **The cookie database is unreadable or corrupt**: the message names it and the
   SQLite error.
+- **Your browser deletes the copied cookies when it starts on the copy**: it can't
+  decrypt them because the copy's encryption key differs from your own profile's
+  (Chrome's app-bound cookie encryption on Windows does this). Hermes checks the
+  started copy's cookie jar against the snapshot, stops a copy that lost them and
+  says so. To browse signed in there, start your browser with a debugging port and
+  attach it with `/browser connect`.
 
 On macOS and Linux a running Chrome holds `Login Data`, `Login Data For Account`
 and `Web Data` (saved passwords and autofill) with a write lock, but `Cookies`

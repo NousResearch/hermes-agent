@@ -7,7 +7,7 @@ Layout includes ``<id>.json`` and ``<id>.jsonl`` (the transcript pair), ``sessio
 
 from __future__ import annotations
 
-import glob
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Tuple
@@ -20,28 +20,49 @@ TRANSCRIPT_SUFFIXES: tuple[str, ...] = (".json", ".jsonl")
 REQUEST_DUMP_PATTERN = "request_dump_{session_id}_*.json"
 
 
+_DUMP_PREFIX, _DUMP_SUFFIX = REQUEST_DUMP_PATTERN.split("{session_id}_*")
+
+
+def _is_dump_of(name: str, ids: frozenset[str]) -> bool:
+    """True when ``REQUEST_DUMP_PATTERN`` matches *name* for an id in *ids*, literally (the id is never a pattern)."""
+    if not (name.startswith(_DUMP_PREFIX) and name.endswith(_DUMP_SUFFIX)):
+        return False
+    body = name[len(_DUMP_PREFIX):]
+    tail_room = len(body) - len(_DUMP_SUFFIX)
+    return any(ch == "_" and i < tail_room and body[:i] in ids for i, ch in enumerate(body))
+
+
 @dataclass(frozen=True, slots=True)
 class SessionArtifacts:
     """Where a scope's per-session files live; passed by the caller to ``RoutingRepository.prune_never_active``."""
 
     transcript_dir: Path
 
+    def _fixed_paths(self, sid: str) -> list[Path]:
+        return [self.transcript_dir / f"{sid}{suffix}" for suffix in TRANSCRIPT_SUFFIXES] + [
+            self.transcript_dir / f"session_{sid}.json"]
+
+    def _request_dumps(self, ids: frozenset[str]) -> list[Path]:
+        """Existing request dumps of any id in *ids*, from ONE directory listing: a bulk prune of
+        a thousand sessions used to rescan the transcript directory once per session."""
+        try:
+            names = os.listdir(self.transcript_dir)
+        except OSError:
+            return []
+        return sorted(self.transcript_dir / name for name in names if _is_dump_of(name, ids))
+
     def paths_for(self, session_id: SessionId) -> tuple[Path, ...]:
         """Existing request dumps plus the three transcript and snapshot paths whether or not they exist."""
         sid = str(session_id)
-        targets = [self.transcript_dir / f"{sid}{suffix}" for suffix in TRANSCRIPT_SUFFIXES]
-        targets.append(self.transcript_dir / f"session_{sid}.json")
-        try:
-            targets.extend(sorted(self.transcript_dir.glob(REQUEST_DUMP_PATTERN.format(session_id=glob.escape(sid)))))
-        except OSError:
-            pass
-        return tuple(targets)
+        return tuple(self._fixed_paths(sid) + self._request_dumps(frozenset((sid,))))
 
     def remove_for(self, session_ids: Iterable[SessionId]) -> None:
         """Unlink every artifact of every id, best-effort: missing files and ``OSError`` are ignored."""
-        for session_id in session_ids:
-            for path in self.paths_for(session_id):
-                try:
-                    path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+        ids = frozenset(str(sid) for sid in session_ids)
+        if not ids:
+            return
+        for path in [p for sid in sorted(ids) for p in self._fixed_paths(sid)] + self._request_dumps(ids):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass

@@ -33,6 +33,10 @@ import { type MarkerHelperOp, type MarkerHelperVerdict, readHandoffProtocol, run
 
 import type { UpdaterApplyResultWire, UpdaterMechanism, UpdaterStatusWire, UpdaterStrategy } from './index'
 
+function isValidPid(pid: number | undefined): pid is number {
+  return pid !== undefined && Number.isInteger(pid)
+}
+
 /**
  * Everything the checkout flow needs from the app shell. These are the
  * impure edges only — all update logic lives here.
@@ -63,7 +67,7 @@ export interface CheckoutStrategyDeps {
   rememberLog: (chunk: unknown) => void
   startHermes: () => Promise<unknown>
   stopBackendsForUpdate: () => Promise<void>
-  repairMacUpdaterHelper: (updater: string) => void | Promise<void>
+  repairMacUpdaterHelper: (updater: string | null) => void
   preflightStateDb: (hermesHome: string, rememberLog: (chunk: string) => void) => void | Promise<void>
   runningAppBundle: () => string | null
   markQuittingForHandoff: () => void
@@ -392,7 +396,7 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
     // its own marker moments later.
     // Exclusive create only (A7 rule 3): over any existing marker the
     // pre-write is skipped and the staged updater claims for itself.
-    if (Number.isInteger(child.pid) && stagedUpdaterSupportsPrewrittenMarker(updater)) {
+    if (isValidPid(child.pid) && stagedUpdaterSupportsPrewrittenMarker(updater)) {
       const prewrite = await writeUpdateMarker(deps.hermesHome, child.pid)
 
       if (!prewrite.ok) {

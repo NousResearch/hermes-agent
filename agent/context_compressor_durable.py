@@ -64,10 +64,11 @@ class DurableStateMixin:
             session_db, persistence = getattr(self, "_session_db", None), getattr(self, "_persistence", None)
         session_id = getattr(self, "_session_id", "") if session_id is None else session_id
         from agent.agent_init_session import writer_interface
-        getter = _durable_verb(writer_interface(persistence, session_db), session_db, method)
-        if not session_id or not callable(getter):
-            return False, default
         try:
+            # Resolving the verb touches the handle, which raises once its owner closed it: still no value.
+            getter = _durable_verb(writer_interface(persistence, session_db), session_db, method)
+            if not session_id or not callable(getter):
+                return False, default
             stored = getter(session_id, *args)
             if isinstance(stored, (int, float, str)):
                 return True, max(default, coerce(stored))
@@ -79,12 +80,14 @@ class DurableStateMixin:
 
     def _durable_write(self, method: str, label: str, *args) -> bool:
         """Best-effort write of a durable per-session value; True only when the write succeeded."""
-        # Class-qualified: tests bind this single method onto a bare stub.
-        setter = _durable_verb(DurableStateMixin._store_interface(self), getattr(self, "_session_db", None), method)
-        if not getattr(self, "_session_id", "") or not callable(setter):
-            return False
-        session_id = self._session_id
         try:
+            # Resolving the verb touches the handle: an engine still bound to a handle its previous owner closed
+            # (a reused plugin engine before agent init rebinds it, #163284) fails this write, not the caller.
+            # Class-qualified: tests bind this single method onto a bare stub.
+            setter = _durable_verb(DurableStateMixin._store_interface(self), getattr(self, "_session_db", None), method)
+            session_id = getattr(self, "_session_id", "")
+            if not session_id or not callable(setter):
+                return False
             setter(session_id, *args)
             return True
         except Exception as exc:  # health: allow BLE001 -- a durable write is best-effort: any failure reports False

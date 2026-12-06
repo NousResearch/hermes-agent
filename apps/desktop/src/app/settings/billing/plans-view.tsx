@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils'
 import { Pill } from '../primitives'
 
 import { BillingRefusalInline } from './inline-feedback'
+import { externalActionLabel } from './open-external'
 import { TierArt } from './tier-art'
 import { type BillingPlanTierView, formatBillingDate, formatMonthlyCreditsDelta } from './use-billing-state'
 import { type DowngradePhase, useDowngradeFlow } from './use-subscription-change'
@@ -126,7 +127,7 @@ function PlanCard({ flow, tier }: { flow: DowngradeFlow; tier: BillingPlanTierVi
 
   // When the confirm panel closes (cancel / scheduled), return focus to this tile
   // so keyboard focus is never left detached on the removed panel.
-  // eslint-disable-next-line no-restricted-syntax -- tracks previous confirming state for focus return, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- tracks previous confirming state for focus return, not an atom mirror
   useEffect(() => {
     if (wasConfirming.current && !confirming) {
       cardRef.current?.focus()
@@ -147,7 +148,7 @@ function PlanCard({ flow, tier }: { flow: DowngradeFlow; tier: BillingPlanTierVi
       <div className="flex min-w-0 items-center gap-3">
         <TierArt name={tier.name} />
         <div className="min-w-0">
-          <div className="truncate text-[length:var(--conversation-text-font-size)] font-medium text-foreground">
+          <div className="truncate text-[length:var(--conversation-text-font-size)] font-normal text-foreground">
             {tier.name}
           </div>
           <div className="text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
@@ -174,7 +175,7 @@ function PlanCard({ flow, tier }: { flow: DowngradeFlow; tier: BillingPlanTierVi
             type="button"
             variant="outline"
           >
-            {tier.action.label}
+            {externalActionLabel(tier.action.label)}
             <ExternalLink className="size-3.5" />
           </Button>
         )}

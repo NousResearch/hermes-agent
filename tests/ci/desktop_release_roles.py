@@ -87,15 +87,27 @@ def selection_gates(jobs: dict) -> dict[str, str]:
     return gates
 
 
-def smoke_callers(jobs: dict) -> dict[str, str]:
-    """target -> the job that calls the reusable native smoke for it."""
+def _smoke_callers(jobs: dict) -> dict[str, str]:
     callers: dict[str, str] = {}
     for name, job in jobs.items():
         if job.get("uses") == SMOKE_WORKFLOW:
             target = f"{job['with']['platform']}-{job['with']['arch']}"
             assert target not in callers, f"{name} and {callers[target]} both smoke {target}"
             callers[target] = name
+    return callers
+
+
+def smoke_callers(jobs: dict) -> dict[str, str]:
+    """target -> the job that calls the reusable gating native smoke for it."""
+    callers = {target: name for target, name in _smoke_callers(jobs).items() if target not in LINUX_TARGETS}
     assert set(callers) == set(NATIVE_TARGETS), callers
+    return callers
+
+
+def linux_smoke_callers(jobs: dict) -> dict[str, str]:
+    """Linux target -> the job that calls the diagnostic AppImage smoke for it."""
+    callers = {target: name for target, name in _smoke_callers(jobs).items() if target in LINUX_TARGETS}
+    assert set(callers) == set(LINUX_TARGETS), callers
     return callers
 
 
@@ -110,8 +122,41 @@ def universal_assembler(jobs: dict) -> str:
                  "universal bundle assembly")
 
 
+def termux_builds(jobs: dict) -> dict[str, str]:
+    """``"release" | "commit"`` -> id of that Termux .deb build trust branch."""
+    legs: dict[str, str] = {}
+    for name, job in jobs.items():
+        if needs_of(job) != ["validate"] or not _stages(job, "termux"):
+            continue
+        mode = _MODE_BY_CACHE[job["cache-mode"]]
+        assert mode not in legs, f"{name} and {legs[mode]} both build termux ({mode})"
+        legs[mode] = name
+    assert set(legs) == {"release", "commit"}, legs
+    return legs
+
+
+def commit_claim_stagers(jobs: dict) -> dict[str, str]:
+    """target (or ``"termux"``) -> fresh controller-only job that records/stages a commit claim."""
+    stagers: dict[str, str] = {}
+    expected = set(NATIVE_TARGETS) | {"termux"}
+    for name, job in jobs.items():
+        downloads = [step for step in job.get("steps", [])
+                     if str(step.get("uses", "")).startswith("actions/download-artifact@")
+                     and (step.get("with") or {}).get("artifact-ids") == "${{ env.COMMIT_ARTIFACT_ID }}"]
+        if not downloads:
+            continue
+        env_target = (job.get("env") or {}).get("TARGET")
+        target = env_target if env_target in NATIVE_TARGETS else "termux"
+        assert target not in stagers, f"{name} and {stagers[target]} both stage commit claim {target}"
+        stagers[target] = name
+    assert set(stagers) == expected, stagers
+    return stagers
+
+
 def termux_builder(jobs: dict) -> str:
-    return _only([name for name, job in jobs.items() if _stages(job, "termux")], "termux deb")
+    """The Termux selection gate that turns one trust branch into one job result."""
+    pair = set(termux_builds(jobs).values())
+    return _only([name for name, job in jobs.items() if pair <= set(needs_of(job))], "termux deb gate")
 
 
 def _renders(job: dict, flag: str) -> bool:
@@ -202,7 +247,7 @@ def evaluate(expression, inputs, needs, *, cancelled=False, failed=False, job_if
     expression = re.sub(r'!(?!=)', ' not ', expression)
     expression = re.sub(r'\btrue\b', 'True', expression)
     expression = re.sub(r'\bfalse\b', 'False', expression)
-    return eval('(' + expression.strip() + ')', {'__builtins__': {}}, {
+    return eval('(' + expression.strip() + ')', {'__builtins__': {}}, {  # noqa: S307 -- evaluates the repo's own workflow if: expressions, rewritten to Python, with no builtins
         'always': lambda: True, 'cancelled': lambda: cancelled,
         'success': lambda: not (cancelled or failed), 'failure': lambda: failed,
         'contains': lambda value, needle: needle in value,

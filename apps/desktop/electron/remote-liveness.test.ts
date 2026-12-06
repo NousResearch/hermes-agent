@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { pooledDispatchProbeGuard, PooledDispatchProbeGuard } from './pooled-dispatch-policy'
 import {
   ensureHealthyPooledRemoteBackendForDispatch,
   POOLED_DISPATCH_CONFIRM_MIN_TIMEOUT_MS,
@@ -268,6 +269,10 @@ describe('revalidateRemoteConnection', () => {
 })
 
 describe('ensureHealthyPooledRemoteBackendForDispatch', () => {
+  afterEach(() => {
+    pooledDispatchProbeGuard.resetForTests()
+  })
+
   it('covers quiet-box cold-start and stays below the power-resume holdoff', () => {
     expect(POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS).toBeGreaterThanOrEqual(REMOTE_LIVENESS_TIMEOUT_MS)
     expect(POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS).toBeGreaterThanOrEqual(8_000)
@@ -654,6 +659,87 @@ describe('ensureHealthyPooledRemoteBackendForDispatch', () => {
     await new Promise(resolve => setTimeout(resolve, 20))
 
     expect(retire).not.toHaveBeenCalled()
+  })
+
+  it('does not re-probe a scope during cooldown after a timed-out dispatch', async () => {
+    const stale = { baseUrl: 'http://127.0.0.1:49525', mode: 'remote' }
+    const replacement = { baseUrl: 'http://127.0.0.1:53968', mode: 'remote' }
+    const stalePromise = Promise.resolve(stale)
+    let currentPromise: Promise<typeof stale> | null = stalePromise
+    const guard = new PooledDispatchProbeGuard()
+
+    const retire = vi.fn(async () => {
+      currentPromise = null
+    })
+
+    const reconnect = vi.fn(async () => {
+      currentPromise = Promise.resolve(replacement)
+
+      return replacement
+    })
+
+    const probe = vi.fn(async () => {
+      throw new Error('Timed out connecting to Hermes backend after 10000ms')
+    })
+
+    await expect(
+      ensureHealthyPooledRemoteBackendForDispatch({
+        confirmDelay: async () => undefined,
+        connectionPromise: stalePromise,
+        currentConnectionPromise: () => currentPromise,
+        guard,
+        probe,
+        reconnect,
+        retire,
+        scopeKey: 'conn:hermes::atlas'
+      })
+    ).resolves.toBe(replacement)
+
+    expect(probe).toHaveBeenCalledTimes(2)
+    probe.mockClear()
+
+    const nextPromise = Promise.resolve(replacement)
+    currentPromise = nextPromise
+    await expect(
+      ensureHealthyPooledRemoteBackendForDispatch({
+        connectionPromise: nextPromise,
+        currentConnectionPromise: () => currentPromise,
+        guard,
+        probe,
+        reconnect: vi.fn(),
+        retire: vi.fn(),
+        scopeKey: 'conn:hermes::atlas'
+      })
+    ).resolves.toBe(replacement)
+
+    expect(probe).not.toHaveBeenCalled()
+  })
+
+  it('skips probing a cooled-down scope and keeps the cached descriptor', async () => {
+    const healthy = { baseUrl: 'http://127.0.0.1:49525', mode: 'remote' }
+    const connectionPromise = Promise.resolve(healthy)
+    let now = 1_000
+    const guard = new PooledDispatchProbeGuard({}, () => now)
+    guard.recordFailure('conn:hermes::atlas')
+    const probe = vi.fn()
+    const retire = vi.fn()
+    const reconnect = vi.fn()
+
+    await expect(
+      ensureHealthyPooledRemoteBackendForDispatch({
+        connectionPromise,
+        currentConnectionPromise: () => connectionPromise,
+        guard,
+        probe,
+        reconnect,
+        retire,
+        scopeKey: 'conn:hermes::atlas'
+      })
+    ).resolves.toBe(healthy)
+
+    expect(probe).not.toHaveBeenCalled()
+    expect(retire).not.toHaveBeenCalled()
+    expect(reconnect).not.toHaveBeenCalled()
   })
 })
 

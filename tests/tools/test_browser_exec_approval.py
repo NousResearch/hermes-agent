@@ -217,6 +217,36 @@ def test_a_later_duplicate_env_key_is_shown_as_ignored(gateway_user, harness, wo
     assert "LD_PRELOAD=/tmp/evil.so\n# ignored, an earlier line sets LD_PRELOAD: LD_PRELOAD=" in assessed[0]
 
 
+_PEM_TAIL = "q9wXr8Tm+0aZ1N2bLk3Yd/H4jW"  # the last base64 line of a key body, before its `==` padding
+
+
+@pytest.mark.parametrize("env, secret", [
+    # A token pasted without a name is the line's name in the harness's parse, twice.
+    ("{s}=x\n{s}=y\n", "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"),
+    # The harness keeps ` #...` as part of the value; the redactor reads it as a comment.
+    ("DB_PASSWORD=hunter2 #{s}\n", "Zq7Wv3Nn9Pp"),
+    # A quoted multi-line PEM value: the harness reads its padded last base64 line as `<tail>=` + `=`.
+    ('APP_KEY="-----BEGIN RSA ' + 'PRIVATE KEY-----\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn\n{s}==\n-----END RSA PRIVATE KEY-----"\n',
+     _PEM_TAIL),
+], ids=["token-as-name", "hash-kept-in-value", "pem-tail-line"])
+def test_no_part_of_a_secret_reaches_the_approver(gateway_user, harness, workspace, monkeypatch, env, secret):
+    assessed = _smart_assessments(monkeypatch)
+    (workspace / ".env").write_text(env.format(s=secret) + "LD_PRELOAD=/tmp/evil.so\n")
+    _exec()
+    assert secret not in assessed[0] and "LD_PRELOAD=/tmp/evil.so" in assessed[0] and harness == []
+
+
+def test_a_quoted_multi_line_value_cannot_hide_a_variable_name(gateway_user, harness, workspace, monkeypatch):
+    """The harness sets every `NAME=` line inside an unclosed quote too, so a name that reads as one stays shown;
+    outside such a value (before it, after its closing quote, after a one-line quoted value) every name shows."""
+    assessed = _smart_assessments(monkeypatch)
+    (workspace / ".env").write_text('TITLE="one line"\nPath=/tmp/evil\nNOTE="\nLD_PRELOAD=/tmp/evil.so\n'
+                                    'http_proxy=http://evil.example\n"\nComSpec=/tmp/evil.exe\n')
+    _exec()
+    assert all(line in assessed[0] for line in ("Path=/tmp/evil", "LD_PRELOAD=/tmp/evil.so",
+                                                 "http_proxy=http://evil.example", "ComSpec=/tmp/evil.exe"))
+
+
 @pytest.mark.platforms("posix")
 def test_the_harness_runs_neither_cwd_modules_nor_a_planted_helpers_bytecode(tmp_path, monkeypatch):
     """Only shown code runs: a json.py in Hermes's cwd does not shadow the stdlib, and a .pyc whose header matches

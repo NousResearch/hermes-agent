@@ -647,6 +647,12 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
     splits_long_messages = True  # send() chunks via truncate_message()
     serial_receive_loop = True  # the bridge poll loop awaits each media message before the next
 
+    def format_message(self, content: str) -> str:
+        """Convert markdown to WhatsApp syntax (*bold*, _italic_, ~strike~); fenced and
+        inline code are protected via placeholder substitution."""
+        italic_as_bold = bool(self.config.extra.get("italic_as_bold", True))
+        return super().format_message(content, italic_as_bold=italic_as_bold)  # type: ignore[override]
+
     def __init__(self, config: PlatformConfig):
         super().__init__(config, Platform.WHATSAPP)
         if WhatsAppAdapter._DEFAULT_BRIDGE_DIR is None:

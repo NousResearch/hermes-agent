@@ -1,5 +1,7 @@
 import random
 
+import pytest
+
 from gateway.status_phrases import (
     choose_status_phrase,
     resolve_status_phrase_catalog,
@@ -49,3 +51,20 @@ def test_choose_status_phrase_uses_custom_catalog_without_leaking_args():
 
     assert msg == "custom safe status text"
     assert "SECRET" not in msg
+
+
+@pytest.mark.platforms("posix")  # symlinked phrase directory
+def test_conventional_phrase_file_is_read_when_present_and_a_link_out_of_home_is_not(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    assert "home file status text" not in resolve_status_phrase_catalog({}, None)["status"]
+
+    (home / "status_phrases.yaml").write_text("status:\n  - home file status text\n", encoding="utf-8")
+    assert "home file status text" in resolve_status_phrase_catalog({}, None)["status"]
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "x.yaml").write_text("status:\n  - escaped status text\n", encoding="utf-8")
+    (home / "status_phrases").symlink_to(outside, target_is_directory=True)
+    assert "escaped status text" not in resolve_status_phrase_catalog({}, None)["status"]

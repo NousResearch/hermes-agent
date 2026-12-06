@@ -117,8 +117,7 @@ export function CloudMachinesSection({ bridge, load, publish, retry }: CloudMach
               {pending !== null ? copy.signingIn : copy.signIn}
             </Button>
           }
-          description={copy.signInHint}
-          title={copy.title}
+          title={copy.signInHint}
         />
       </SettingsCard>
     ) : (

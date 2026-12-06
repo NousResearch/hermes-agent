@@ -364,7 +364,31 @@ describe('Hermes Cloud machines on the Machines page', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Hermes Cloud' }))
 
     expect(screen.getAllByRole('button', { name: copy.signIn })).toHaveLength(1)
-    expect(screen.queryByText('Extra connection headers')).toBeNull()
+    expect(screen.queryByText(/^Extra .* headers$/)).toBeNull()
     expect(screen.queryByRole('button', { name: 'Save connection' })).toBeNull()
+  })
+  it('edits only the name of an auto-saved machine and warns that removal is not permanent', async () => {
+    install({
+      accounts: [
+        account('u1:org-a', 'Alpha', 'desktop', [
+          machine({ connectionId: 'conn-alpha', dashboardUrl: 'https://alpha.example', id: 'm1', name: 'Hermes 1' })
+        ])
+      ],
+      portalBaseUrl: 'https://portal'
+    })
+    renderPage()
+
+    fireEvent.pointerDown(await screen.findByRole('button', { name: 'Manage: Alpha' }), { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }))
+
+    expect(await screen.findByDisplayValue('Alpha')).toBeTruthy()
+    expect(screen.queryByDisplayValue('https://alpha.example')).toBeNull()
+    expect(screen.queryByText(/^Extra .* headers$/)).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Manage: Alpha' }), { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }))
+
+    expect(await screen.findByText(copy.removeAutoDesc('Alpha', 'Alpha'))).toBeTruthy()
   })
 })

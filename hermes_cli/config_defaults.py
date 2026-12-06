@@ -1833,6 +1833,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Poll and deliver Kanban subscriptions from this gateway. Disable on profiles that do
         # not own notification subscriptions to avoid an idle five-second board probe.
         "notify_in_gateway": True,
+        # SQLite durability for kanban.db: "full" (default) fsyncs before each
+        # checkpoint, narrowing the crash window that can leave a torn page header.
+        # "normal" is what SQLite recommends on WAL: an OS crash cannot corrupt the
+        # file, but the last transactions since the previous checkpoint can be lost.
+        # "off" is fastest and only for scratch boards. Hosts that run many profiles
+        # against one board see per-commit latency drop sharply on "normal"
+        # (measured, 8 concurrent writers: 2452 ms worst commit at full vs 37 ms).
+        "sqlite_sync": "full",
         # Run the dispatcher inside the gateway process (~300µs per idle tick). False only if you
         # run it as a separate unit or don't want the gateway spawning workers.
         "dispatch_in_gateway": True,

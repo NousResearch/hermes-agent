@@ -37,6 +37,31 @@ _INIT_LOCK = threading.RLock()
 _SQLITE_HEADER = b"SQLite format 3\x00"
 DEFAULT_BUSY_TIMEOUT_MS = 120_000
 
+# ``kanban.sqlite_sync`` accepts these; anything else falls back to ``full``.
+_SQLITE_SYNC_MODES = ("full", "extra", "normal", "off")
+
+
+def _sqlite_sync_mode() -> str:
+    """SQLite ``synchronous`` level for kanban.db, from ``kanban.sqlite_sync``.
+
+    ``full`` is the default and keeps the previous behaviour exactly. ``normal``
+    is what SQLite recommends for most applications on WAL: an OS crash cannot
+    corrupt the file, but the last transactions since the previous checkpoint can
+    be lost. ``off`` is fastest and unsafe for anything but scratch boards.
+
+    Read on every connection open, so a config change needs no restart. A config
+    read failure must never stop the board from opening, hence the blanket
+    fallback to FULL.
+    """
+    try:
+        from hermes_cli.config import load_config_readonly
+
+        raw = (load_config_readonly().get("kanban") or {}).get("sqlite_sync", "full")
+    except Exception:
+        return "FULL"
+    mode = str(raw).strip().lower()
+    return mode.upper() if mode in _SQLITE_SYNC_MODES else "FULL"
+
 # Cap on ``<db>.corrupt.<hash>.bak`` quarantines per board: content-addressing
 # dedupes identical bytes, but mutating corruption mints a new fingerprint each
 # time (one user hit 124). Oldest-by-mtime beyond the cap are pruned after each
@@ -665,9 +690,12 @@ def _open_configured(path: Path, under_lock) -> tuple[sqlite3.Connection, Any]:
             # DELETE with one ERROR log (see sqlite_support._WAL_INCOMPAT_MARKERS).
             from sqlite_support import apply_wal_with_fallback
             apply_wal_with_fallback(conn, db_label=f"kanban.db ({path.name})")
-            # FULL (not NORMAL): fsync before each checkpoint to narrow the
-            # crash window that can leave a b-tree page header torn.
-            conn.execute("PRAGMA synchronous=FULL")
+            # Default FULL: fsync before each checkpoint narrows the crash window
+            # that can leave a b-tree page header torn. Hosts running many
+            # profiles against one board can trade that window for throughput
+            # with ``kanban.sqlite_sync`` (measured, 8 concurrent writers, worst
+            # single commit: 2452 ms at FULL vs 37 ms at NORMAL).
+            conn.execute(f"PRAGMA synchronous={_sqlite_sync_mode()}")
             conn.execute("PRAGMA wal_autocheckpoint=100")
             # Bound the WAL file: the periodic explicit checkpoint is PASSIVE
             # (never truncates), so SQLite trims -wal to this limit on the

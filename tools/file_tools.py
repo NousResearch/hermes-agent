@@ -232,34 +232,24 @@ def _resolved_match_path(path: str, task_id: str) -> str:
 def _filter_read_blocked_search_results(result, task_id: str = "default") -> int:
     """Remove credential/cache/env paths from a SearchResult in-place; return the omitted count.
 
-    Validate each distinct returned path in this already-collected result once.
-    Several matching lines can belong to the same file; repeating the full
-    read guard for each line repeatedly resolves all profile credential paths.
-    The grouping is local to this result and preserves raw path spellings:
-    every distinct spelling goes through the task-cwd resolver and read guard.
+    Each path is resolved against the task cwd first (search backends may
+    return cwd-relative paths; the process cwd can differ).
     """
-    matches = getattr(result, "matches", None)
-    files = getattr(result, "files", None)
-    counts = getattr(result, "counts", None)
-
-    paths = dict.fromkeys(m.path for m in matches or ())
-    paths.update(dict.fromkeys(files or ()))
-    paths.update(dict.fromkeys(counts or ()))
-    blocked = {
-        path for path in paths
-        if get_read_block_error(_resolved_match_path(path, task_id))
-    }
-
     omitted = 0
-    if matches:
-        result.matches = [m for m in matches if m.path not in blocked]
-        omitted += len(matches) - len(result.matches)
-    if files:
-        result.files = [f for f in files if f not in blocked]
-        omitted += len(files) - len(result.files)
-    if counts:
-        result.counts = {f: c for f, c in counts.items() if f not in blocked}
-        omitted += len(counts) - len(result.counts)
+
+    def _allowed(path: str) -> bool:
+        nonlocal omitted
+        if get_read_block_error(_resolved_match_path(path, task_id)):
+            omitted += 1
+            return False
+        return True
+
+    if getattr(result, "matches", None):
+        result.matches = [m for m in result.matches if _allowed(m.path)]
+    if getattr(result, "files", None):
+        result.files = [f for f in result.files if _allowed(f)]
+    if getattr(result, "counts", None):
+        result.counts = {f: c for f, c in result.counts.items() if _allowed(f)}
     return omitted
 
 

@@ -213,3 +213,87 @@ def test_an_unreadable_hidden_dir_leaves_hidden_files_unverified(proj, monkeypat
     finally:
         locked.chmod(0o755)
     assert "were not verified" in r["complete"]
+
+def _fake_hidden_probe():
+    """No real rg process: exercise the actual optional-probe method."""
+    from unittest.mock import Mock
+    from tools.file_operations_search import SearchMixin
+
+    ops = Mock()
+    ops._resolve_command.return_value = "rg"
+    ops._expand_path.return_value = "."
+    ops._quote_executable.return_value = "rg"
+    ops._search_prune_glob_args.return_value = ""
+    ops._escape_shell_arg.side_effect = lambda arg, **kw: arg
+    ops._escape_native_tool_arg.side_effect = lambda arg: arg
+    ops._run_rg_bounded.return_value = ExecuteResult(stdout="visible.txt:2\n", exit_code=0)
+    ops.hidden_match_counts.side_effect = lambda *args: SearchMixin.hidden_match_counts(ops, *args)
+    return ops
+
+
+@pytest.mark.parametrize("config, expected", [
+    ({}, 30),
+    ({"file_search_hidden_probe_seconds": 30}, 30),
+    ({"file_search_hidden_probe_seconds": 5}, 5),
+    ({"file_search_hidden_probe_seconds": 0}, 0),
+    ({"file_search_hidden_probe_seconds": False}, 30),
+    ({"file_search_hidden_probe_seconds": -1}, 30),
+    ({"file_search_hidden_probe_seconds": 31}, 30),
+    ({"file_search_hidden_probe_seconds": "5"}, 30),
+])
+def test_hidden_completeness_probe_budget(monkeypatch, config, expected):
+    from hermes_cli import config as config_module
+
+    monkeypatch.setattr(config_module, "load_config_readonly", lambda: config)
+    ops = _fake_hidden_probe()
+    result = ops.hidden_match_counts("hit", ".", None)
+
+    if expected == 0:
+        assert result is None
+        ops._resolve_command.assert_not_called()
+        ops._run_rg_bounded.assert_not_called()
+    else:
+        assert result == {"visible.txt": 2}
+        assert ops._run_rg_bounded.call_args.kwargs["timeout"] == expected
+
+
+def test_hidden_probe_budget_is_not_cached_across_calls(monkeypatch):
+    from hermes_cli import config as config_module
+
+    config = {"file_search_hidden_probe_seconds": 0}
+    monkeypatch.setattr(config_module, "load_config_readonly", lambda: config)
+    ops = _fake_hidden_probe()
+    assert ops.hidden_match_counts("hit", ".", None) is None
+    config["file_search_hidden_probe_seconds"] = 5
+    assert ops.hidden_match_counts("hit", ".", None) == {"visible.txt": 2}
+    assert ops._run_rg_bounded.call_args.kwargs["timeout"] == 5
+
+
+def test_skipping_hidden_probe_preserves_primary_result_and_warning(monkeypatch):
+    from types import SimpleNamespace
+    from hermes_cli import config as config_module
+    from tools.file_tools import _note_search_complete
+
+    monkeypatch.setattr(config_module, "load_config_readonly",
+                        lambda: {"file_search_hidden_probe_seconds": 0})
+    ops = _fake_hidden_probe()
+    result = SimpleNamespace(matches=[SimpleNamespace(path="visible.txt")], total_count=1)
+    result_dict = {"total_count": 1, "matches_text": "hit"}
+
+    _note_search_complete(ops, result, result_dict, pattern="hit", path=".",
+                          file_glob=None, output_mode="content", task_id="test-skip-probe")
+
+    assert result_dict["total_count"] == 1
+    assert result_dict["matches_text"] == "hit"
+    assert result_dict["complete"].endswith("Hidden and gitignored files were not verified.")
+    ops._run_rg_bounded.assert_not_called()
+
+
+def test_timed_out_hidden_probe_does_not_claim_complete_counts(monkeypatch):
+    from hermes_cli import config as config_module
+
+    monkeypatch.setattr(config_module, "load_config_readonly",
+                        lambda: {"file_search_hidden_probe_seconds": 5})
+    ops = _fake_hidden_probe()
+    ops._run_rg_bounded.return_value = ExecuteResult(stdout="partial.txt:1\n", exit_code=124)
+    assert ops.hidden_match_counts("hit", ".", None) is None

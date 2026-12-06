@@ -332,6 +332,13 @@ model:
 #                             # Defaults to concurrent_batch's value so the two
 #                             # executor paths stay in sync; human waits
 #                             # (approval prompts, clarify) never count against it.
+#
+# Optional search_files completeness probe of hidden and gitignored files.
+# Default 30 preserves the existing behavior. Set 1–30 to limit the probe timeout,
+# or 0 to skip only this supplementary traversal. Results then explicitly say that
+# hidden and gitignored files were not verified. Primary search, read guards and
+# zero-match diagnostic probes are unchanged. This is not an end-to-end deadline.
+# file_search_hidden_probe_seconds: 30
 
 # =============================================================================
 # OpenRouter Provider Routing (only applies when using OpenRouter)

@@ -436,6 +436,13 @@ def _reset_contextvars() -> None:
             var = getattr(mod, attr, None)
             if var is not None and hasattr(var, "set"):
                 var.set(default)
+    # ``clear_session_vars`` sets every session var to ``""`` (explicitly cleared), not back to
+    # "never bound", and pytest runs every test in the main thread's context: one file's
+    # set/clear pair then masks ``HERMES_SESSION_*`` env that a later file sets with monkeypatch.
+    session_context = sys.modules.get("gateway.session_context")
+    if session_context is not None:
+        session_context.reset_session_vars()
+        session_context._session_context_engaged = False
 
 
 def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> None:

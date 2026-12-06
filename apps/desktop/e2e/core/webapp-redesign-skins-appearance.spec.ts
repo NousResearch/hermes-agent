@@ -97,23 +97,25 @@ async function readSplitPaneAudit(page: Page) {
 
 async function readPortalComposerMetrics(page: Page) {
   return page.evaluate(() => {
-    const input = window.document.querySelector<HTMLElement>('[data-portal-composer] [data-slot="composer-rich-input"]')
-    const placeholder = window.document.querySelector<HTMLElement>(
-      '[data-portal-composer] .portal-composer-placeholder'
+    const emptyComposers = [...window.document.querySelectorAll<HTMLElement>('[data-portal-composer]')].filter(root =>
+      Boolean(root.querySelector('[data-slot="composer-rich-input"][data-empty]'))
     )
+    const target = emptyComposers[0] ?? window.document.querySelector<HTMLElement>('[data-portal-composer]')
+    const input = target?.querySelector<HTMLElement>('[data-slot="composer-rich-input"]')
+    const placeholder = target?.querySelector<HTMLElement>('.portal-composer-placeholder')
 
-    if (!input) {
+    if (!input || !placeholder) {
       return null
     }
 
     const inputStyle = getComputedStyle(input)
-    const placeholderStyle = placeholder ? getComputedStyle(placeholder) : null
+    const placeholderStyle = getComputedStyle(placeholder)
 
     return {
       inputFontSize: Number.parseFloat(inputStyle.fontSize),
       inputLineHeight: Number.parseFloat(inputStyle.lineHeight),
-      placeholderFontSize: placeholderStyle ? Number.parseFloat(placeholderStyle.fontSize) : null,
-      placeholderHeight: placeholderStyle ? Number.parseFloat(placeholderStyle.height) : null
+      placeholderFontSize: Number.parseFloat(placeholderStyle.fontSize),
+      placeholderHeight: Number.parseFloat(placeholderStyle.height)
     }
   })
 }
@@ -259,11 +261,8 @@ test('Portal custom skin keeps split-pane backdrops uniform, scales composer tex
     expect(defaultMetrics).not.toBeNull()
     expect(defaultMetrics!.inputFontSize).toBeCloseTo(15, 1)
     expect(defaultMetrics!.inputLineHeight).toBeCloseTo(22, 1)
-
-    if (defaultMetrics!.placeholderFontSize !== null) {
-      expect(defaultMetrics!.placeholderFontSize).toBeCloseTo(15, 1)
-      expect(defaultMetrics!.placeholderHeight!).toBeCloseTo(22, 1)
-    }
+    expect(defaultMetrics!.placeholderFontSize).toBeCloseTo(15, 1)
+    expect(defaultMetrics!.placeholderHeight).toBeCloseTo(22, 1)
 
     await page.evaluate(() => {
       window.location.hash = '#/settings?tab=config:appearance'
@@ -296,10 +295,66 @@ test('Portal custom skin keeps split-pane backdrops uniform, scales composer tex
     expect(largeMetrics).not.toBeNull()
     expect(largeMetrics!.inputFontSize).toBeCloseTo((15 * 125) / 110, 1)
     expect(largeMetrics!.inputLineHeight).toBeCloseTo((22 * 125) / 110, 1)
+    expect(largeMetrics!.placeholderFontSize).toBeCloseTo((15 * 125) / 110, 1)
+    expect(largeMetrics!.placeholderHeight).toBeCloseTo((22 * 125) / 110, 1)
 
-    if (largeMetrics!.placeholderFontSize !== null) {
-      expect(largeMetrics!.placeholderFontSize).toBeCloseTo((15 * 125) / 110, 1)
-      expect(largeMetrics!.placeholderHeight!).toBeCloseTo((22 * 125) / 110, 1)
+    // Touch Webapp keeps the 16px zoom floor at Default (110%) and scales the editor to ~17px at Large (125%).
+    const touchContext = await browser.newContext({
+      colorScheme: 'light',
+      hasTouch: true,
+      isMobile: true,
+      reducedMotion: 'reduce',
+      viewport: { width: 820, height: 900 }
+    })
+
+    try {
+      await touchContext.addInitScript(() => {
+        localStorage.setItem('hermes:update-toast-snooze-until', String(Date.now() + 86_400_000))
+      })
+      const touchPage = await touchContext.newPage()
+      await touchPage.goto(webappLaunchLink(sandbox))
+      await expect(composer(touchPage)).toBeVisible({ timeout: 60_000 })
+
+      const touchMedia = await touchPage.evaluate(() => window.matchMedia('(hover: none), (pointer: coarse)').matches)
+      expect(touchMedia).toBe(true)
+
+      // Hydrated preference is currently Large (125%): touch editor must scale above the 16px floor.
+      await expect
+        .poll(() =>
+          touchPage.evaluate(() =>
+            getComputedStyle(window.document.documentElement).getPropertyValue('--chat-text-scale').trim()
+          )
+        )
+        .toBe('1.25')
+      const touchLarge = await readPortalComposerMetrics(touchPage)
+      expect(touchLarge).not.toBeNull()
+      expect(touchLarge!.inputFontSize).toBeCloseTo((15 * 125) / 110, 1)
+      expect(touchLarge!.placeholderFontSize).toBeCloseTo((15 * 125) / 110, 1)
+
+      // Switching back to Default (110%) via Settings keeps the 16px iOS-zoom floor on touch.
+      await touchPage.evaluate(() => {
+        window.location.hash = '#/settings?tab=config:appearance'
+      })
+      const touchScaleRow = touchPage.locator('#setting-field-appearance\\.chat-text-scale')
+      await expect(touchScaleRow).toBeVisible({ timeout: 30_000 })
+      await touchScaleRow.getByRole('button', { name: 'Default', exact: true }).click()
+      await expect
+        .poll(() =>
+          touchPage.evaluate(() =>
+            getComputedStyle(window.document.documentElement).getPropertyValue('--chat-text-scale').trim()
+          )
+        )
+        .toBe('1.1')
+      await touchPage.evaluate(() => {
+        window.location.hash = '#/'
+      })
+      await expect(composer(touchPage)).toBeVisible({ timeout: 30_000 })
+
+      const touchDefault = await readPortalComposerMetrics(touchPage)
+      expect(touchDefault).not.toBeNull()
+      expect(touchDefault!.inputFontSize).toBeCloseTo(16, 1)
+    } finally {
+      await touchContext.close()
     }
 
     // At the supported 90% text size (18px line-height < 36px min-height), an empty or single-line
@@ -332,12 +387,39 @@ test('Portal custom skin keeps split-pane backdrops uniform, scales composer tex
     expect(stabilityAt90.expanded).toBe(false)
     expect(stabilityAt90.flips).toBe(0)
 
-    // Typing a short single-line draft at 90% must also stay collapsed without oscillating.
+    // Typing a short single-line draft at 90% must also record zero data-expanded flips across typing and settle.
+    await page.evaluate(() => {
+      const body = window.document.querySelector<HTMLElement>('[data-slot="portal-composer-body"]')!
+      const state = { flips: 0 }
+      const observer = new MutationObserver(() => {
+        state.flips += 1
+      })
+      observer.observe(body, { attributeFilter: ['data-expanded'], attributes: true })
+      ;(window as unknown as { __composer90Watch?: { observer: MutationObserver; state: { flips: number } } }).__composer90Watch = {
+        observer,
+        state
+      }
+    })
+
     const firstInput = page.locator('[data-portal-composer] [data-slot="composer-rich-input"]').first()
     await firstInput.click()
     await page.keyboard.type('hi')
-    await page.waitForTimeout(200)
-    await expect(page.locator('[data-slot="portal-composer-body"]').first()).not.toHaveAttribute('data-expanded', '')
+
+    const typedAt90 = await page.evaluate(async () => {
+      await new Promise(resolve => setTimeout(resolve, 250))
+      const handle = (window as unknown as { __composer90Watch?: { observer: MutationObserver; state: { flips: number } } }).__composer90Watch
+      handle?.observer.disconnect()
+      delete (window as unknown as { __composer90Watch?: unknown }).__composer90Watch
+      const body = window.document.querySelector<HTMLElement>('[data-slot="portal-composer-body"]')!
+
+      return {
+        expanded: body.hasAttribute('data-expanded'),
+        flips: handle?.state.flips ?? -1
+      }
+    })
+
+    expect(typedAt90.expanded).toBe(false)
+    expect(typedAt90.flips).toBe(0)
 
     const classicUrl = new URL(page.url())
     classicUrl.searchParams.set('shell', 'classic')

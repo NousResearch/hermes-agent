@@ -1,0 +1,5 @@
+name: litellm-provider
+kind: model-provider
+version: 1.0.0
+description: LiteLLM Proxy — self-hosted OpenAI-compatible gateway with per-key spend/budget in /usage
+author: Jimmy Yang

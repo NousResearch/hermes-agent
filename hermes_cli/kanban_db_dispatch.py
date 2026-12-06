@@ -8,6 +8,7 @@ late-bound via ``_kb`` (import-cycle breaking) so monkeypatching
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import signal
@@ -496,6 +497,35 @@ def reap_terminal_workers(conn: sqlite3.Connection, *, signal_fn=None) -> list[s
     return reaped
 
 
+def _terminate_bound_worker(conn, row, signal_fn) -> dict | None:
+    """F1 belt (t_1f90d09f): the run's bound interpreter — recorded by ``bind_worker_context``
+    in the run's ``worker_bound`` event — is not the submitter pid the reaper kills, and
+    ``_watch_submitter`` only ties its life to the submitter while the pid is still recorded.
+    A bound interpreter whose run has closed (past the reap grace) has no business living:
+    the card's lifecycle tools refuse it forever and every turn it takes is paid inference
+    on a dead attempt. Terminated with the same guards as any reap: never our own pid, never
+    an unproven (UNVERIFIED) identity, never a recycled PID."""
+    evt = conn.execute(
+        "SELECT payload FROM task_events WHERE task_id=? AND run_id=? AND kind='worker_bound' "
+        "ORDER BY id DESC LIMIT 1",
+        (row["task_id"], row["id"]),
+    ).fetchone()
+    if not evt:
+        return None
+    try:
+        bound = json.loads(evt[0])
+    except (TypeError, ValueError):
+        return None
+    pid, fingerprint = bound.get("pid"), bound.get("started_at")
+    if (not pid or pid == os.getpid()
+            or str(bound.get("claim_lock") or "") != str(row["claim_lock"] or "")):
+        return None
+    if not _kb._pid_alive(pid):
+        return None  # nothing to end; the watcher path or a natural exit already got there
+    return _terminate_reclaimed_worker(pid, row["claim_lock"], signal_fn=signal_fn,
+                                       started_at=fingerprint)
+
+
 def _reap_terminal_worker_row(conn, row, host_prefix: str, signal_fn, reaped: list[str]) -> None:
     pid, fingerprint = int(row["worker_pid"]), row["worker_started_at"]
     if pid == os.getpid() or not str(row["claim_lock"] or "").startswith(host_prefix):
@@ -519,6 +549,23 @@ def _reap_terminal_worker_row(conn, row, host_prefix: str, signal_fn, reaped: li
             _kb._append_event(
                 conn, row["task_id"], "terminal_worker_reaped",
                 {"pid": pid, "worker_started_at": fingerprint, **termination}, run_id=row["id"],
+            )
+    # F1 (t_1f90d09f): the submitter is not the only process of this attempt — the bound
+    # interpreter hosting the agent session used to survive every reap (its watcher goes
+    # blind once the pid above is NULLed). End it beside the submitter, on every evidence-
+    # clearing pass, guarded identically (fingerprint, own-pid, host-prefix inside
+    # _terminate_reclaimed_worker). Best-effort: its death must not undo the submitter reap.
+    try:
+        bound = _terminate_bound_worker(conn, row, signal_fn)
+    except Exception:
+        _kb._log.debug("kanban dispatch: bound-worker reap failed for run %s (task %s)",
+                       row["id"], row["task_id"], exc_info=True)
+        bound = None
+    if bound and bound.get("termination_attempted"):
+        with _kb.write_txn(conn):
+            _kb._append_event(
+                conn, row["task_id"], "terminal_worker_reaped",
+                {"pid": bound.get("prev_pid"), "bound": True, **bound}, run_id=row["id"],
             )
     if alive:
         reaped.append(row["task_id"])

@@ -383,6 +383,11 @@ export const esOverrides = {
     on: 'Activado',
     off: 'Desactivado'
   },
+  chatAgentChip: {
+    hideAgentName: 'Ocultar nombre del agente',
+    showAgentName: 'Mostrar nombre del agente'
+  },
+
   fileMenu: {
     revealFinder: 'Mostrar en Finder',
     revealExplorer: 'Mostrar en el Explorador de archivos',

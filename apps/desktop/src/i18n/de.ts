@@ -380,6 +380,11 @@ export const deOverrides = {
     on: 'An',
     off: 'Aus'
   },
+  chatAgentChip: {
+    hideAgentName: 'Agentennamen ausblenden',
+    showAgentName: 'Agentennamen einblenden'
+  },
+
   fileMenu: {
     revealFinder: 'Im Finder anzeigen',
     revealExplorer: 'Im Datei-Explorer anzeigen',

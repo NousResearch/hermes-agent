@@ -9,12 +9,16 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import partial
+from itertools import chain
 from typing import Any
 
-from persistence.gateway.hosted_rooms import AuthorityHistoryError, HostedRoomError, ReplicaError, ReplicaGapError
+from persistence.gateway.hosted_rooms import (
+    AuthorityHistoryError, HostedRoomError, ReplicaError, ReplicaGapError, RoomMembershipIdentityError,
+    RoomMembershipLeadError, RoomMembershipPeerError,
+)
 
 
 IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
@@ -206,6 +210,36 @@ def _legacy_members_match(existing_json: str, proposed: list[dict[str, Any]]) ->
         if previous != current or (previous_target not in (None, {}) and previous_target != current_target):
             return False
     return True
+
+
+def check_member_edit(members: list[dict[str, Any]], previous: list[dict[str, Any]],
+                      former_rosters: Iterable[list[dict[str, Any]]], context: Mapping[str, str]) -> None:
+    """Refuse a roster edit that changes a kept seat, adds or drops a peer seat, gives a former
+    member's handle or id to a different Bot, or removes the lead. ``former_rosters`` is each
+    earlier ``room.members_changed`` event's ``previous_members``."""
+    proposed = {member["member_id"].casefold(): member for member in members}
+    retained = {member["member_id"].casefold(): member for member in previous}
+    for member_id, member in proposed.items():
+        old = retained.get(member_id)
+        if old is not None and old != member and not _legacy_members_match(json.dumps([old]), [member]):
+            raise RoomMembershipIdentityError("Existing member identities must be kept unchanged.")
+        if old is None and (member.get("target") or {}).get("kind") == "peer":
+            raise RoomMembershipPeerError("Adding a Bot from another gateway is only available when creating a room.")
+    if any((member.get("target") or {}).get("kind") == "peer" and member_id not in proposed
+           for member_id, member in retained.items()):
+        raise RoomMembershipPeerError("A Bot from another gateway cannot be removed from this room yet.")
+    added = {key: member for key, member in proposed.items() if key not in retained}
+    added_handles = {member["handle"].casefold(): member["member_id"] for member in added.values()}
+    for old in chain(previous, *former_rosters) if added else ():
+        owner = added_handles.get(old["handle"].casefold())
+        if owner is not None and owner != old["member_id"]:
+            raise RoomMembershipIdentityError("A former member's handle cannot be reused for a different Bot.")
+        if (member := added.get(old["member_id"].casefold())) is not None and (
+                old["member_id"] != member["member_id"] or old["profile"] != member["profile"]
+                or (old.get("target") and old["target"] != member.get("target")) or old["handle"] != member["handle"]):
+            raise RoomMembershipIdentityError("A former member's identity cannot be reused for a different Bot.")
+    if context["routing"] == "lead" and context["lead_member_id"] not in {member["member_id"] for member in members}:
+        raise RoomMembershipLeadError("Change the room's lead before removing it.")
 
 
 def room_tool_name(name: str) -> str:

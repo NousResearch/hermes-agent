@@ -153,6 +153,26 @@ def handle_api_error(
         messages=messages, api_messages=api_messages,
     )
     if _recovered:
+        # A cooldown-gated refresh records its wait on the retry state: sleep it out here
+        # (interruptibly) before retrying. The recovered path short-circuits compute_error_backoff,
+        # so delegating the wait to the Retry-After backoff would never run — the turn would
+        # hot-spin 401 re-fires for the whole cooldown. Other providers record no wait (0.0).
+        _cooldown_wait = getattr(_retry, "refresh_cooldown_wait_s", 0.0) or 0.0
+        if _cooldown_wait > 0:
+            _retry.refresh_cooldown_wait_s = 0.0
+            _cooldown_interrupted = interruptible_backoff_sleep(
+                agent, _cooldown_wait, _retry, messages=messages,
+                conversation_history=conversation_history, api_call_count=api_call_count,
+                abort_message="Interrupt detected during the refresh cooldown wait, aborting.",
+                interrupt_text="Operation interrupted: retrying API call after the refresh cooldown.",
+                activity_label="Waiting out the provider refresh cooldown",
+            )
+            if _cooldown_interrupted is not None:
+                return _verdict("return", _cooldown_interrupted)
+            # Count the cooldown wait-and-retry cycle so max_retries bounds it: a persistent
+            # (e.g. corrupt huge) cooldown otherwise re-arms the one-shot refresh forever and
+            # the recovered continue never advances retry_count.
+            retry_count += 1
         return _verdict("continue")
 
     retry_count += 1

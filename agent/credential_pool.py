@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- growth is only the qwen-subscription seed registration; the seed logic lives in hermes_cli/auth_qwen_subscription.py
 """Persistent multi-credential pool for same-provider failover."""
 
 from __future__ import annotations
@@ -2490,6 +2491,14 @@ def _seed_qwen_singleton(seed: _Seeder) -> None:
         logger.debug("Qwen OAuth token seed failed: %s", exc)
 
 
+def _seed_qwen_subscription_singleton(seed: _Seeder) -> None:
+    # Seed logic lives in hermes_cli/auth_qwen_subscription.py (offline read, boundary logging).
+    from hermes_cli.auth import qwen_subscription_pool_seed
+    entry = qwen_subscription_pool_seed()
+    if entry:
+        seed.upsert(entry[0], {"auth_type": AUTH_TYPE_OAUTH, **entry[1]})
+
+
 def _seed_minimax_singleton(seed: _Seeder) -> None:
     # Read the raw auth.json state rather than resolve_minimax_oauth_runtime_credentials,
     # which always refreshes on expiry (surprise network calls during discovery).
@@ -2556,6 +2565,8 @@ def _seed_from_singletons(provider: str, entries: list[PooledCredential]) -> tup
         _seed_nous_singleton(seed, auth_store)
     elif provider == "qwen-oauth":
         _seed_qwen_singleton(seed)
+    elif provider == "qwen-subscription":
+        _seed_qwen_subscription_singleton(seed)
     elif provider == "minimax-oauth":
         _seed_minimax_singleton(seed)
     elif provider in _TOKENS_SINGLETON_PROVIDERS:

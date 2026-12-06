@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# health: allow FILE_LINES -- growth is only the qwen-subscription model-flow import and table row
 """Hermes CLI - Main entry point.
 
 Usage:
@@ -618,6 +619,7 @@ from hermes_cli.model_setup_flows import (
     _model_flow_openai_codex,
     _model_flow_xai_oauth,
     _model_flow_qwen_oauth,
+    _model_flow_qwen_subscription,
     _model_flow_minimax_oauth,
     _model_flow_custom,
     _model_flow_azure_foundry,
@@ -1664,7 +1666,8 @@ _PROVIDER_MODEL_FLOWS = {
     "nous": lambda c, m, a: _model_flow_nous(c, m, args=a),
     "openai-codex": lambda c, m, a: _model_flow_openai_codex(c, m),
     "xai-oauth": lambda c, m, a: _model_flow_xai_oauth(c, m, args=a),
-    "qwen-oauth": lambda c, m, a: _model_flow_qwen_oauth(c, m),
+    "qwen-oauth": lambda c, m, a: _model_flow_qwen_oauth(c, m, args=a),
+    "qwen-subscription": lambda c, m, a: _model_flow_qwen_subscription(c, m, args=a),
     "minimax-oauth": lambda c, m, a: _model_flow_minimax_oauth(c, m, args=a),
     "custom": lambda c, m, a: _model_flow_custom(c),
     "llamacpp": lambda c, m, a: _model_flow_local(c, m),

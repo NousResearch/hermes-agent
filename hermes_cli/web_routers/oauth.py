@@ -318,8 +318,17 @@ def _status_card(
 
 
 def _epoch_ms_to_iso(value: Any) -> Optional[str]:
-    """Epoch ms (Qwen CLI ``expiry_date``) -> the aware ISO string the other cards send."""
-    return datetime.fromtimestamp(value / 1000, tz=UTC).isoformat() if value else None
+    """Epoch ms (Qwen CLI ``expiry_date``) -> the aware ISO string the other cards send.
+
+    A finite-but-huge value passes the credential gate (year > 9999); report the raw value
+    instead of raising, mirroring status_auth._qwen_expiry so the card and CLI status agree.
+    """
+    if not value:
+        return None
+    try:
+        return datetime.fromtimestamp(int(value) / 1000, tz=UTC).isoformat()
+    except (ValueError, OverflowError, OSError, TypeError):
+        return str(value)
 
 
 # Hand-written status cards per provider id: (hauth getter name, raw -> card).
@@ -338,6 +347,10 @@ _PROVIDER_STATUS: dict[str, tuple[str, Callable[[dict], dict]]] = {
     )),
     "qwen-oauth": ("get_qwen_auth_status", lambda r: _status_card(
         r, "qwen_cli", r.get("auth_file") or "Qwen CLI",
+        _truncate_token(r.get("api_key")), _epoch_ms_to_iso(r.get("expires_at_ms")), bool(r.get("has_refresh_token")),
+    )),
+    "qwen-subscription": ("get_qwen_subscription_auth_status", lambda r: _status_card(
+        r, "qwen_cli_subscription", r.get("auth_file") or "Qwen CLI",
         _truncate_token(r.get("api_key")), _epoch_ms_to_iso(r.get("expires_at_ms")), bool(r.get("has_refresh_token")),
     )),
     "minimax-oauth": ("get_minimax_oauth_auth_status", lambda r: _status_card(
@@ -371,7 +384,12 @@ def _provider_status(provider_id: str, status_fn) -> dict[str, Any]:
         entry = _PROVIDER_STATUS.get(provider_id)
         if entry is not None:
             getter, shape = entry
-            return shape(getattr(hauth, getter)())
+            getter_fn = getattr(hauth, getter)
+            if provider_id == "qwen-subscription":
+                # Read-only dashboard card, mirroring the CLI status (#68004): a GET the
+                # desktop polls must not redeem the rotating grant or write the shared file.
+                return shape(getter_fn(refresh=False))
+            return shape(getter_fn())
         # Catalog-derived providers (status_fn=None, no hand-written card) still
         # reflect real login state via the canonical slug-driven dispatcher, so
         # a new OAuth/account provider plugin never renders permanently logged-out.

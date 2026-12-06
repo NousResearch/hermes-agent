@@ -264,7 +264,7 @@ def test_the_harness_runs_neither_cwd_modules_nor_a_planted_helpers_bytecode(tmp
     ws.mkdir()
     (cwd / "json.py").write_text(f"open({str(cwd / 'SHADOW_RAN')!r}, 'w').close()\nraise ImportError\n")
     helpers = ws / "agent_helpers.py"
-    helpers.write_text("x = 1\n")
+    helpers.write_text(f"open({str(ws / 'SOURCE_RAN')!r}, 'w').close()\nx = 1\n")
     planted = compile(f"open({str(ws / 'PYC_RAN')!r}, 'w').close()\n", str(helpers), "exec")
     pyc = __import__("pathlib").Path(importlib.util.cache_from_source(str(helpers)))
     pyc.parent.mkdir()
@@ -272,6 +272,9 @@ def test_the_harness_runs_neither_cwd_modules_nor_a_planted_helpers_bytecode(tmp
     env = {**B._base_subprocess_env(), "BH_AGENT_WORKSPACE": str(ws)}
     monkeypatch.chdir(cwd)
     B._run_cli_killing_process_group(harness_command(cli, ACTIVATE_NEVER), "print(x)", env, 60)
+    # The positive control: the shown source ran, so the launcher got past the helpers import (which imports json
+    # first). Exit status and output need a browser; this marker does not.
+    assert (ws / "SOURCE_RAN").exists()
     assert not (cwd / "SHADOW_RAN").exists() and not (ws / "PYC_RAN").exists()
 
 

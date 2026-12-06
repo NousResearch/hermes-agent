@@ -359,6 +359,7 @@ export function ChatBar({
   onAttachPastedText,
   onPasteClipboardImage,
   onPickFiles,
+  onPickFilesOrPhotos,
   onPickFolders,
   onPickImages,
   onRemoveAttachment,
@@ -1638,6 +1639,7 @@ export function ChatBar({
                       onInsertText={insertText}
                       onOpenUrlDialog={openUrlDialog}
                       onPickFiles={onPickFiles}
+                      onPickFilesOrPhotos={onPickFilesOrPhotos}
                       onPickFolders={onPickFolders}
                       onPickImages={onPickImages}
                       onQueue={() => {

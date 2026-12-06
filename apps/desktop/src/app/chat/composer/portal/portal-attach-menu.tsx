@@ -27,6 +27,7 @@ interface PortalAttachMenuProps {
   onInsertText: (text: string) => void
   onOpenUrlDialog: () => void
   onPickFiles?: () => void
+  onPickFilesOrPhotos?: () => void
   onPickFolders?: () => void
   onPickImages?: () => void
 }
@@ -42,13 +43,14 @@ export function PortalAttachMenu({
   onInsertText,
   onOpenUrlDialog,
   onPickFiles,
+  onPickFilesOrPhotos,
   onPickFolders,
   onPickImages
 }: PortalAttachMenuProps) {
   const { t } = useI18n()
   const c = t.composer
   const providers = useComposerAttachmentProviders()
-  const pickFilesOrPhotos = onPickFiles ?? onPickImages
+  const pickFilesOrPhotos = onPickFilesOrPhotos ?? onPickFiles ?? onPickImages
   // Any row that can still do something keeps the menu open: Link never needs the OS picker, and
   // plugin providers and Advanced's Folder do not either, so a missing picker must not lock them.
   const anyAction = Boolean(pickFilesOrPhotos || onOpenUrlDialog || (advanced && onPickFolders) || providers.length)

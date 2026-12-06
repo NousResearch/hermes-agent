@@ -41,6 +41,7 @@ interface PortalComposerHostProps {
   onInsertText: (text: string) => void
   onOpenUrlDialog: () => void
   onPickFiles?: () => void
+  onPickFilesOrPhotos?: () => void
   onPickFolders?: () => void
   onPickImages?: () => void
   onQueue: () => void
@@ -96,6 +97,7 @@ export function PortalComposerHost(props: PortalComposerHostProps) {
       onInsertText={props.onInsertText}
       onOpenUrlDialog={props.onOpenUrlDialog}
       onPickFiles={props.onPickFiles}
+      onPickFilesOrPhotos={props.onPickFilesOrPhotos}
       onPickFolders={props.onPickFolders}
       onPickImages={props.onPickImages}
       onQueue={props.onQueue}

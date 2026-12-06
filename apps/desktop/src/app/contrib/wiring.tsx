@@ -1195,6 +1195,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
       }),
     onPasteClipboardImage: opts => composer.pasteClipboardImage(opts),
     onPickFiles: () => void composer.pickContextPaths('file'),
+    onPickFilesOrPhotos: () => void composer.pickContextPaths('file', { attachImages: true }),
     onPickFolders: () => void composer.pickContextPaths('folder'),
     onPickImages: () => void composer.pickImages(),
     onReload: reloadFromMessage,

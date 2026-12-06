@@ -62,6 +62,7 @@ export function PortalComposer(props: PortalComposerProps) {
     onInsertText,
     onOpenUrlDialog,
     onPickFiles,
+    onPickFilesOrPhotos,
     onPickFolders,
     onPickImages,
     onQueue,
@@ -156,6 +157,7 @@ export function PortalComposer(props: PortalComposerProps) {
             onInsertText={onInsertText}
             onOpenUrlDialog={onOpenUrlDialog}
             onPickFiles={onPickFiles}
+            onPickFilesOrPhotos={onPickFilesOrPhotos}
             onPickFolders={onPickFolders}
             onPickImages={onPickImages}
           />

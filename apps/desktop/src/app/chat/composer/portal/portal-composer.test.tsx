@@ -7,8 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { I18nProvider } from '@/i18n'
 import { formatCombo } from '@/lib/keybinds/combo'
+import { $composerAttachments } from '@/store/composer'
 import { $voiceLiveStatus } from '@/store/voice-live'
 import { $wakeWord } from '@/store/wake-word'
+
+import { useComposerActions } from '../../hooks/use-composer-actions'
 
 import { PortalAttachMenu } from './portal-attach-menu'
 import { PortalComposerBelowCard } from './portal-composer-below-card'
@@ -47,6 +50,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $composerAttachments.set([])
+  Reflect.deleteProperty(window, 'hermesDesktop')
   vi.restoreAllMocks()
 })
 
@@ -93,6 +98,47 @@ describe('simplified composer (HADESK-378)', () => {
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Add files or links' }))
     await screen.findByRole('menuitem', { name: /Folder/ })
     expect(screen.getByText('@ for files, / for commands')).toBeTruthy()
+  })
+
+  it('attaches picked photos from Files and photos as images and non-images as @file: refs', async () => {
+    const selectPaths = vi.fn(async () => ['/client/photo.png', '/workspace/readme.md'])
+    const readFileDataUrl = vi.fn(async () => 'data:image/png;base64,cGhvdG8=')
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { readFileDataUrl, selectPaths }
+    })
+
+    function Harness() {
+      const composer = useComposerActions({
+        activeSessionId: null,
+        currentCwd: '/workspace',
+        requestGateway: vi.fn()
+      })
+
+      return (
+        <PortalAttachMenu
+          advanced={false}
+          disabled={false}
+          onInsertText={() => {}}
+          onOpenUrlDialog={() => {}}
+          onPickFiles={() => void composer.pickContextPaths('file')}
+          onPickFilesOrPhotos={() => void composer.pickContextPaths('file', { attachImages: true })}
+          onPickFolders={() => void composer.pickContextPaths('folder')}
+          onPickImages={() => void composer.pickImages()}
+        />
+      )
+    }
+
+    wrap(<Harness />)
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Add files or links' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Files and photos/ }))
+
+    await waitFor(() => expect($composerAttachments.get()).toHaveLength(2))
+    expect($composerAttachments.get()).toEqual([
+      expect.objectContaining({ kind: 'image', label: 'photo.png', path: '/client/photo.png' }),
+      expect.objectContaining({ kind: 'file', label: 'readme.md', refText: '@file:readme.md' })
+    ])
   })
 
   it('one-click dictation strip cancels on × and Escape and exposes stop / stop-and-send', async () => {

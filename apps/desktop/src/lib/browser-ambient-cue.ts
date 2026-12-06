@@ -33,7 +33,6 @@ const DEFAULT_CONTENTION_WINDOW_MS = 35
 const IDB_NAME = 'hermes-browser-ambient-cues'
 const IDB_STORE_NAME = 'ledgers'
 const IDB_VERSION = 1
-const MAX_COMMIT_WAIT_ROUNDS = 20
 const STORAGE_KEY_PREFIX = 'hermes:browser:ambient-cues:'
 
 type AmbientCueMessage =
@@ -686,10 +685,17 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
     }
 
     pendingContenders.set(normalizedKey, contender)
+    const maxWaitMs = ttlFor(normalizedKey)
+    let waitedMs = 0
 
-    for (let round = 0; round <= MAX_COMMIT_WAIT_ROUNDS; round += 1) {
+    for (let round = 0; !disposed; round += 1) {
       if (round > 0) {
         const retryAt = now()
+
+        if (retryAt - startAt >= maxWaitMs || waitedMs >= maxWaitMs) {
+          break
+        }
+
         pruneLedger(memoryClaims, retryAt, ttlFor)
 
         if (memoryClaims.has(normalizedKey)) {
@@ -744,6 +750,8 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
 
         return { activeChannel, contender }
       }
+
+      waitedMs += Math.max(1, contentionWindowMs)
     }
 
     pendingContenders.delete(normalizedKey)

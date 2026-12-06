@@ -35,6 +35,10 @@ from agent.credential_pool_model_cooldowns import first_429_rotates, record_plan
 from agent.provider_error_resets import (
     metadata_header, set_reset_from_retry_after, set_reset_from_unified_headers, set_reset_from_vendor_headers,
 )
+from agent.usage_admission.restore import (
+    primary_excluded_by_usage_policy, snapshot_key_came_from_pool,
+)
+from agent.usage_admission.restore import primary_reset_gate_blocks as _primary_reset_gate_blocks
 from agent.retry_utils import reset_delay_from_message
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
 from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot
@@ -830,33 +834,6 @@ def drop_thinking_only_and_merge_users(
     return merged
 
 
-def _primary_reset_gate_blocks(agent, rt, primary_provider, primary_runtime_base_url, matches_primary, load_primary_pool):
-    """Reset-aware gate: skip a guaranteed-to-fail restore while the primary pool reports a
-    future reset; fails open on any error/None. Returns ``(blocked, prefetched_pool, prefetched)``
-    so the rebind step reuses the loaded pool (one auth.json read at most)."""
-    prefetched_pool, prefetched = None, False
-    try:
-        pool = getattr(agent, "_credential_pool", None)
-        if not matches_primary(pool):
-            prefetched_pool = pool = load_primary_pool()
-            prefetched = True
-        primary_model = str(rt.get("model") or "").strip()
-        next_at = getattr(pool, "next_available_at", lambda **_kwargs: None)(model=primary_model or None)
-        if next_at is not None and next_at > time.time():
-            if not getattr(agent, "_restore_wait_logged", False):
-                agent._restore_wait_logged = True
-                logger.info(
-                    "Primary %s rate-limited until %s; staying on fallback "
-                    "%s/%s until the reset elapses", primary_provider or "?",
-                    datetime.fromtimestamp(next_at).isoformat(timespec="seconds"), agent.provider,
-                    agent.model,
-                )
-            return True, prefetched_pool, prefetched
-    except Exception:
-        logger.debug("Reset-aware restore gate failed; falling back to per-turn retry", exc_info=True)
-    return False, prefetched_pool, prefetched
-
-
 def _restore_runtime_capabilities(agent, rt: dict[str, Any]) -> None:
     # ``capabilities`` is the legacy key from the initial capability propagation patch.
     raw = rt["runtime_capabilities"] if "runtime_capabilities" in rt else rt.get("capabilities")
@@ -873,7 +850,7 @@ def _rebind_primary_credential_pool(agent, primary_provider, primary_model, matc
     rotation; re-select the pool's best entry, keeping the snapshot key when none is usable."""
     pool = getattr(agent, "_credential_pool", None)
     pool_provider = str(getattr(pool, "provider", "") or "").strip().lower()
-    if pool is not None and pool_provider and not matches_primary(pool):
+    if (pool is not None and pool_provider and not matches_primary(pool)) or (pool is None and prefetched_pool is not None):
         agent._credential_pool = None
         agent._credential_pool_entry_id = None
         try:

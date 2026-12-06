@@ -1,4 +1,4 @@
-import { fileUrlToNativePath } from '@hermes/shared'
+import { fileUrlToNativePath, pathToFileUrl } from '@hermes/shared'
 
 import type {
   HermesApiRequest,
@@ -53,22 +53,6 @@ export interface BrowserPreviewWatchController {
 }
 
 type StatErrorKind = 'forbidden' | 'invalid' | 'missing' | 'transient' | 'unsupported'
-
-function fileUrlForPath(filePath: string): string {
-  const isWindowsUnc = filePath.startsWith('\\\\')
-  const normalized = isWindowsUnc || /^[a-z]:[\\/]/i.test(filePath) ? filePath.replace(/\\/g, '/') : filePath
-
-  const encoded = normalized
-    .split('/')
-    .map(part => encodeURIComponent(part))
-    .join('/')
-
-  if (isWindowsUnc) {
-    return `file://${encoded.slice(2)}`
-  }
-
-  return `file://${encoded.startsWith('/') ? encoded : `/${encoded}`}`
-}
 
 function normalizeWatchTarget(rawUrl: string): { ok: true; path: string } | HermesReadFileErrorResult {
   const raw = String(rawUrl || '').trim()
@@ -233,7 +217,7 @@ export function createBrowserPreviewWatchBridge({
     const payload: HermesPreviewFileChanged = {
       id: entry.id,
       path: entry.path,
-      url: fileUrlForPath(entry.path)
+      url: pathToFileUrl(entry.path)
     }
 
     for (const listener of [...listeners]) {

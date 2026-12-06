@@ -1438,6 +1438,15 @@ def _fs_etag(target: Path, st: os.stat_result) -> str:
     return f'"{_fs_stat_stamp(target, st)}"'
 
 
+def _guard_remote_target_path(backend, path: str, target: str) -> None:
+    """Enforce sensitive-path checks across requested, normalized, and realpath-resolved SSH targets."""
+    # SSH probe realpaths symlinks; guard the requested name too, so ~/.ssh -> ~/keys
+    # cannot make a requested ~/.ssh/id_ed25519 readable, and judge normalize's spelling too.
+    requested = (PurePosixPath(path), PurePosixPath(backend.normalize(path)))
+    if any(_is_sensitive_path(p) for p in (*requested, PurePosixPath(target))):
+        raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
+
+
 def _remote_stat_target(backend, path: str) -> tuple[str, int, str]:
     """*path* resolved on the SSH workspace to a regular file with its size and change stamp."""
     from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError
@@ -1446,9 +1455,7 @@ def _remote_stat_target(backend, path: str) -> tuple[str, int, str]:
         target, size, raw_meta = backend.stat_file(path)
     except SshWorkspaceFsError as exc:
         _raise_fs_backend_error(exc)
-    requested = (PurePosixPath(path), PurePosixPath(backend.normalize(path)))
-    if any(_is_sensitive_path(p) for p in (*requested, PurePosixPath(target))):
-        raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
+    _guard_remote_target_path(backend, path, target)
     stamp = hashlib.sha256(f"{target}\0{size}\0{raw_meta}".encode("utf-8", "surrogateescape")).hexdigest()[:32]
     return target, size, stamp
 
@@ -1494,12 +1501,7 @@ def _remote_download_target(backend, path: str) -> tuple[str, int]:
         target, size = backend.inspect_file(path)
     except SshWorkspaceFsError as exc:
         _raise_fs_backend_error(exc)
-    # SSH inspect_file realpaths symlinks; guard the requested name too, so
-    # ~/.ssh -> ~/keys cannot make a requested ~/.ssh/id_ed25519 readable.
-    # Judge the spelling inspect_file resolved too: normalize strips whitespace and joins a relative path to the cwd.
-    requested = (PurePosixPath(path), PurePosixPath(backend.normalize(path)))
-    if any(_is_sensitive_path(p) for p in (*requested, PurePosixPath(target))):
-        raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
+    _guard_remote_target_path(backend, path, target)
     return target, size
 
 

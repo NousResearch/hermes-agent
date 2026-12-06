@@ -60,6 +60,8 @@ class DisplayStatus(Result):
     memory_available_mb: int | None = None
     memory_limit_mb: int | None = None
     placement: str = "gateway"  # "gateway" | "terminal:<backend>" — where Xvnc runs (bot_desktop.placement)
+    transport: str = "rfb"
+    transport_negotiation: bool = False  # client may send supported_transports to display.observe
     image_switch: DisplayImageSwitch | None = None  # a default-image switch the pane may approve (docker placement)
     lease: DisplayLease
     profile_key: str
@@ -100,6 +102,7 @@ method("display.stop", params=DisplayStopParams, result=DisplayStopResult,
 
 
 class DisplayObserveParams(ProfileParams):
+    supported_transports: list[str] | None = None
     viewer_id: str | None = None  # an id THIS connection minted earlier keeps its identity across a reconnect
 
 

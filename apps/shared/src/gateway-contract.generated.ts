@@ -1422,6 +1422,8 @@ export interface DisplayStatus {
   memory_available_mb?: number | null
   memory_limit_mb?: number | null
   placement?: string
+  transport?: string
+  transport_negotiation?: boolean
   image_switch?: DisplayImageSwitch | null
   lease: DisplayLease
   profile_key: string
@@ -1467,6 +1469,8 @@ export interface DisplayStopResult {
   memory_available_mb?: number | null
   memory_limit_mb?: number | null
   placement?: string
+  transport?: string
+  transport_negotiation?: boolean
   image_switch?: DisplayImageSwitch | null
   lease: DisplayLease
   profile_key: string
@@ -1474,6 +1478,7 @@ export interface DisplayStopResult {
 }
 export interface DisplayObserveParams {
   profile?: string | null
+  supported_transports?: string[] | null
   viewer_id?: string | null
 }
 export interface DisplayObserveResult {
@@ -1492,6 +1497,8 @@ export interface DisplayObserveResult {
   memory_available_mb?: number | null
   memory_limit_mb?: number | null
   placement?: string
+  transport?: string
+  transport_negotiation?: boolean
   image_switch?: DisplayImageSwitch | null
   lease: DisplayLease
   profile_key: string
@@ -1519,6 +1526,8 @@ export interface DisplaySwitchSandboxImageResult {
   memory_available_mb?: number | null
   memory_limit_mb?: number | null
   placement?: string
+  transport?: string
+  transport_negotiation?: boolean
   image_switch?: DisplayImageSwitch | null
   lease: DisplayLease
   profile_key: string
@@ -6065,6 +6074,8 @@ export interface DisplayStatusPayload {
   memory_available_mb?: number | null
   memory_limit_mb?: number | null
   placement?: string
+  transport?: string
+  transport_negotiation?: boolean
   image_switch?: DisplayImageSwitch | null
   lease: DisplayLease
   profile_key: string

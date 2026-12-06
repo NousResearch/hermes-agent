@@ -18132,6 +18132,21 @@
             "default": null,
             "title": "Profile"
           },
+          "supported_transports": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supported Transports"
+          },
           "viewer_id": {
             "anyOf": [
               {
@@ -18278,6 +18293,16 @@
             "default": "gateway",
             "title": "Placement",
             "type": "string"
+          },
+          "transport": {
+            "default": "rfb",
+            "title": "Transport",
+            "type": "string"
+          },
+          "transport_negotiation": {
+            "default": false,
+            "title": "Transport Negotiation",
+            "type": "boolean"
           },
           "image_switch": {
             "anyOf": [
@@ -18458,6 +18483,16 @@
             "title": "Placement",
             "type": "string"
           },
+          "transport": {
+            "default": "rfb",
+            "title": "Transport",
+            "type": "string"
+          },
+          "transport_negotiation": {
+            "default": false,
+            "title": "Transport Negotiation",
+            "type": "boolean"
+          },
           "image_switch": {
             "anyOf": [
               {
@@ -18620,6 +18655,16 @@
             "default": "gateway",
             "title": "Placement",
             "type": "string"
+          },
+          "transport": {
+            "default": "rfb",
+            "title": "Transport",
+            "type": "string"
+          },
+          "transport_negotiation": {
+            "default": false,
+            "title": "Transport Negotiation",
+            "type": "boolean"
           },
           "image_switch": {
             "anyOf": [
@@ -18815,6 +18860,16 @@
             "title": "Placement",
             "type": "string"
           },
+          "transport": {
+            "default": "rfb",
+            "title": "Transport",
+            "type": "string"
+          },
+          "transport_negotiation": {
+            "default": false,
+            "title": "Transport Negotiation",
+            "type": "boolean"
+          },
           "image_switch": {
             "anyOf": [
               {
@@ -19006,6 +19061,16 @@
             "default": "gateway",
             "title": "Placement",
             "type": "string"
+          },
+          "transport": {
+            "default": "rfb",
+            "title": "Transport",
+            "type": "string"
+          },
+          "transport_negotiation": {
+            "default": false,
+            "title": "Transport Negotiation",
+            "type": "boolean"
           },
           "image_switch": {
             "anyOf": [

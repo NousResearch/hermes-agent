@@ -20,6 +20,10 @@ _grab_lock = threading.Lock()
 
 def thumbnail_data_url(max_size: tuple[int, int] = THUMB_MAX, quality: int = 72) -> Optional[str]:
     """``data:image/jpeg;base64,...`` of the running screen, or ``None`` when no screen is up."""
+    from bots.desktop import native
+    if native.enabled() and native.desktop_mode():
+        from bots.desktop.native_preview import thumbnail
+        return thumbnail(max_size, quality) if native.running() else None
     env = runtime.published_env()
     display = env.get("DISPLAY")
     if not display:

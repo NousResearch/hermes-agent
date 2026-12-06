@@ -259,3 +259,20 @@ it('re-attaches in watch mode after the bridge evicts us with 4000, with a bound
   expect(view.getByLabelText('Reconnect').closest('button')?.disabled).toBe(false)
   view.unmount()
 })
+
+it('negotiates current server capabilities after an older cached status', async () => {
+  let statusReads = 0
+  vi.mocked(displayRequest).mockImplementation(async (_bot, method) => {
+    if (method === 'display.status') {
+      return { ...status, transport_negotiation: ++statusReads > 1 }
+    }
+
+    return { ...status, ticket: 'test-ticket', viewer_id: 'this-viewer' }
+  })
+  const view = render(<BotScreenPane bot={bot} />)
+  await waitFor(() => expect(sockets).toHaveLength(1))
+  expect(displayRequest).toHaveBeenCalledWith(bot, 'display.observe', {
+    supported_transports: ['rfb', 'native-window-v1']
+  })
+  view.unmount()
+})

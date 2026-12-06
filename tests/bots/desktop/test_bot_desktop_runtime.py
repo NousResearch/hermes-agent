@@ -410,6 +410,8 @@ def test_allocation_lock_is_released_once_xvnc_claims_the_number(in_process_runt
 def _startable_host(monkeypatch, tmp_path, *, running=False):
     """A Linux host with the packages present, so only the check under test can block a start."""
     from bots.desktop import resources
+    from browser import desktop_profile
+    monkeypatch.setattr(desktop_profile, "executable", lambda: None)  # no live PM store reads in this synthetic runtime
     monkeypatch.setattr(runtime, "is_supported_host", lambda: True)
     monkeypatch.setattr(runtime, "missing_binaries", list)
     monkeypatch.setattr(runtime, "state_dir", lambda: tmp_path / "bd")

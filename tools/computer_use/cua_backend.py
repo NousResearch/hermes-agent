@@ -358,7 +358,10 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
 
     def _clear_active_target(self) -> None:
         """Forget a capture/focus target so a failed lookup cannot misroute input."""
+        self._desktop_capture = None
+        self._finder_snapshot = None
         self._active_pid = self._active_window_id = self._last_app = self._last_target = None
+        self._background_address_target = None
         # Surface 6 of NousResearch/hermes-agent#47072: per-snapshot `element_index -> element_token` map
         # populated on capture(). Action tools (click/scroll/set_value/...) attach the matching token
         # alongside `element_index` so cua-driver detects "stale" explicitly instead of silently
@@ -367,8 +370,14 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         self._snapshot_tokens: dict[int, str] = {}
 
     def _set_active_target(self, target: dict[str, Any]) -> None:
+        self._desktop_capture = None
+        from bots.desktop.native import record_agent_target
+        record_agent_target(target)
+        if (self._active_pid, self._active_window_id) != (target["pid"], target["window_id"]):
+            self._background_address_target = None
         self._active_pid = target["pid"]
         self._active_window_id = target["window_id"]
+        self._finder_snapshot = None
         self._snapshot_tokens = {}  # prior snapshot's tokens: disarm before any capture so an exception can't pair them
         self._last_target = {"pid": self._active_pid, "window_id": self._active_window_id}
 
@@ -395,6 +404,9 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         return self._session.call_tool(name, payload, timeout=timeout)
 
     def _action(self, name: str, args: dict[str, Any], *, inject_session: bool = True) -> ActionResult:
+        from tools.computer_use.cua_background import refuse_foreground
+        if refused := refuse_foreground(name, args):
+            return refused
         # Attach the snapshot's `element_token` to an `element_index` call so a superseded snapshot yields an explicit
         # 'stale' error. Two ways to establish support, the live input schema first: cua-driver 0.21+ stopped
         # publishing per-tool `capabilities[]` while still accepting `element_token` in its schema, and it REFUSES a

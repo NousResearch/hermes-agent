@@ -31,6 +31,7 @@ import {
   viewerHash
 } from './screen-connection'
 import { ScreenNotInstalled } from './screen-install'
+import { screenObserveParams } from './screen-transport'
 import {
   $screenState,
   beginScreenStatusRequest,
@@ -241,6 +242,7 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
         // Load the client BEFORE dialing: noVNC's Websock installs its own `onopen`, so a socket that
         // opened while the dynamic import was still in flight never hands it the open event.
         const Rfb = await loadRfb()
+        const { default: NativeWindowClient } = await import('./screen-native-client')
         const retain = await retainBotScreen(bot)
 
         if (generation !== attachGeneration.current) {
@@ -256,10 +258,18 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
         // that minted it; a foreign or stale id is silently replaced.
         const priorViewer = screenStateFor($screenState.get(), bot)?.viewer?.id
 
+        // Negotiate against this connection's current server, not a render closure
+        // or a cached status from before a gateway update/reconnect.
+        const currentStatus = await displayRequest<DisplayStatus>(bot, 'display.status')
+
+        if (generation !== attachGeneration.current) {
+          return
+        }
+
         const observe = await displayRequest<DisplayObserveResult>(
           bot,
           'display.observe',
-          priorViewer ? { viewer_id: priorViewer } : {}
+          screenObserveParams(currentStatus, priorViewer)
         )
 
         const minted = { id: observe.viewer_id, hash: await viewerHash(observe.viewer_id) }
@@ -282,7 +292,10 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
         ws.addEventListener('close', event => {
           closeCode = event.code
         })
-        const client = new Rfb(canvasHost.current, ws, { shared: true })
+        const client =
+          observe.transport === 'native-window-v1'
+            ? new NativeWindowClient(canvasHost.current, ws, t.nativeScreen)
+            : new Rfb(canvasHost.current, ws, { shared: true })
         client.scaleViewport = true
         client.resizeSession = false
         client.focusOnClick = true

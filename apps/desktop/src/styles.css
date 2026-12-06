@@ -1997,11 +1997,15 @@ body.guest-pointer-lock :is(webview, iframe) {
 /* Sticky human bubbles clamp to ~2 lines with a soft bottom fade so a long
    prompt doesn't dominate the viewport. The clamp lifts only in the edit
    composer; expanding on read-only :focus-within ran on mousedown (before the
-   swap) and fought stick-to-bottom when parked at the bottom. */
+   swap) and fought stick-to-bottom when parked at the bottom. The rest of the
+   prompt scrolls inside the clamp instead: the bubble keeps its height, so the
+   transcript below it never moves. */
 .sticky-human-clamp {
   cursor: pointer;
   max-height: calc(4 * var(--human-msg-line-height) * var(--conversation-text-font-size) + 0.15rem);
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 .sticky-human-clamp[data-clamped='true'] {
@@ -2038,6 +2042,14 @@ body.guest-pointer-lock :is(webview, iframe) {
     margin-top: 0;
     padding-top: 0.25rem;
   }
+}
+
+/* The fade would hide the last lines of a prompt scrolled to its end, so it
+   lifts while the pointer is over the clamp. !important because the compact
+   RTL fade selectors outrank a plain :hover. */
+.sticky-human-clamp[data-clamped='true']:hover {
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
 }
 
 /* Stick-to-bottom owns scrollTop while following. Once escaped, native anchoring

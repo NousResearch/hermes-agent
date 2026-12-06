@@ -9,8 +9,16 @@ import { Component, type ReactNode } from 'react'
 // The throw is transient and self-heals on the next consistent snapshot, but
 // without a local boundary it unwinds to the root and blanks the whole app.
 // Upstream-tracked: assistant-ui/assistant-ui#4051, #3652.
+//
+// The same store also throws `useClientLookup: Key "<key>" not found` when the
+// message list re-keys an assistant stream onto a new id (`assistant-stream-…`)
+// while a subscriber still holds the previous one. That wording does not match
+// `out of bounds`, so the boundary neither retried nor swallowed it: the throw
+// escaped to the surrounding contrib boundary and blanked the whole pane
+// (observed: `error-boundary:contrib:workspace`, 3x in one session).
 const isTransientLookupError = (error: unknown): boolean =>
-  error instanceof Error && /(useClientLookup|tapClient(Lookup|Resource)).*out of bounds/.test(error.message)
+  error instanceof Error &&
+  /(useClientLookup|tapClient(Lookup|Resource)).*(out of bounds|not found)/.test(error.message)
 
 // Consecutive transient retries before giving up and waiting for a structural
 // resetKey change (the pre-retry behavior). The race heals on the next

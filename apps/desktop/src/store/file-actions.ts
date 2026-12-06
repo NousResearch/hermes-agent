@@ -137,14 +137,22 @@ export async function executeFileRename(
   const renamedPath = await renameDesktopPath(path, newName, scope)
   const activeConnection = $connection.get()
   const activeKey = desktopFsCacheKey(activeConnection)
+  const isActiveScope = resolvedScope.cacheKey === activeKey
+  const remote = resolvedScope.mode === 'remote'
 
-  if (!scope || scope.cacheKey === activeKey) {
-    const remote = isDesktopFsRemoteMode()
-    const pendingHtmlTabs = retargetPreviewTabsForRename(path, renamedPath, {
-      connectionId: resolvedScope.connectionId ?? activeConnection?.connectionId,
-      profile: resolvedScope.profile ?? activeConnection?.profile,
-      remote
-    })
+  // Always retarget the original owner's stored preview tabs after the server
+  // rename succeeds — even if the user switched connections/profiles while the
+  // request was in flight — so returning to that profile never restores stale
+  // pre-rename paths. Only foreground refresh and HTML preparation depend on
+  // the currently active connection/profile.
+  const pendingHtmlTabs = retargetPreviewTabsForRename(path, renamedPath, {
+    connectionId: resolvedScope.connectionId ?? (isActiveScope ? activeConnection?.connectionId : undefined),
+    isActiveScope,
+    profile: resolvedScope.profile ?? (isActiveScope ? activeConnection?.profile : undefined),
+    remote
+  })
+
+  if (isActiveScope) {
     notifyWorkspaceChanged()
 
     if (remote && pendingHtmlTabs.length > 0) {

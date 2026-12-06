@@ -958,6 +958,12 @@ export function setPreviewRenderMode(tabId: string, renderMode: PreviewRenderMod
 
 export interface PreviewRenameOwnerScope {
   connectionId?: string
+  /** True only when the renamed connection/profile is still the window's active
+   *  foreground scope. When false (the user switched away while the rename was
+   *  in flight), retargeting updates the original owner's stored tabs silently
+   *  and fails closed on unstamped tabs so the new foreground connection is
+   *  never touched. */
+  isActiveScope?: boolean
   profile?: string
   remote?: boolean
 }
@@ -1019,7 +1025,11 @@ function sessionConnectionId(sessionId: null | string | undefined): string | und
   return getSessionOwnerHint(sid)?.connectionId?.trim() || undefined
 }
 
-function tabMatchesRenameConnection(tab: PreviewTab, targetConnectionId: string | undefined): boolean {
+function tabMatchesRenameConnection(
+  tab: PreviewTab,
+  targetConnectionId: string | undefined,
+  allowUnownedForeground: boolean
+): boolean {
   if (!targetConnectionId) {
     return true
   }
@@ -1034,6 +1044,12 @@ function tabMatchesRenameConnection(tab: PreviewTab, targetConnectionId: string 
 
   if (stamped) {
     return stamped === targetConnectionId
+  }
+
+  // Switched-away rename: fail closed on unstamped tabs so a background
+  // gateway's completion never retargets the new foreground connection's tabs.
+  if (!allowUnownedForeground) {
+    return false
   }
 
   // Unresolved background session or pending background runtime tab: fail closed so
@@ -1186,10 +1202,6 @@ export function retargetPreviewTabsForRename(
   newPath: string,
   ownerScope?: PreviewRenameOwnerScope
 ): RetargetedHtmlTab[] {
-  if (ownerScope?.profile && (normalizeProfileKey(ownerScope.profile) || 'default') !== viewKey) {
-    return []
-  }
-
   const oldNorm = stripTrailingRenameSeparator(oldPath)
   const newNorm = stripTrailingRenameSeparator(newPath)
 
@@ -1197,15 +1209,19 @@ export function retargetPreviewTabsForRename(
     return []
   }
 
+  const targetProfileKey = ownerScope?.profile ? normalizeProfileKey(ownerScope.profile) || 'default' : viewKey
+  const isViewBucket = targetProfileKey === viewKey
+  const isActiveScope = ownerScope?.isActiveScope ?? isViewBucket
+  const allowUnownedForeground = isViewBucket && isActiveScope
   const targetConnectionId = ownerScope?.connectionId?.trim() || undefined
-  const dirtyUrls = $dirtyPreviewUrls.get()
+  const dirtyUrls = isViewBucket ? $dirtyPreviewUrls.get() : {}
   const remote = Boolean(ownerScope?.remote)
-  const current = $previewTabs.get()
+  const current = isViewBucket ? $previewTabs.get() : (tabsByProfile[targetProfileKey] ?? [])
   const pendingHtml: RetargetedHtmlTab[] = []
   let changed = false
 
   const next = current.map(tab => {
-    if (tab.target.kind !== 'file' || !tabMatchesRenameConnection(tab, targetConnectionId)) {
+    if (tab.target.kind !== 'file' || !tabMatchesRenameConnection(tab, targetConnectionId, allowUnownedForeground)) {
       return tab
     }
 
@@ -1217,7 +1233,7 @@ export function retargetPreviewTabsForRename(
 
     changed = true
 
-    if (retargeted.pendingHtml) {
+    if (allowUnownedForeground && retargeted.pendingHtml) {
       pendingHtml.push(retargeted.pendingHtml)
     }
 
@@ -1225,12 +1241,17 @@ export function retargetPreviewTabsForRename(
   })
 
   if (changed) {
-    silentPreviewTabUpdate = true
+    if (isViewBucket) {
+      silentPreviewTabUpdate = true
 
-    try {
-      $previewTabs.set(next)
-    } finally {
-      silentPreviewTabUpdate = false
+      try {
+        $previewTabs.set(next)
+      } finally {
+        silentPreviewTabUpdate = false
+      }
+    } else {
+      tabsByProfile[targetProfileKey] = next
+      persistTabs()
     }
   }
 

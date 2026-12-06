@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $notifications, clearNotifications } from '@/store/notifications'
-import { $previewTabs, openPreview } from '@/store/preview'
+import { $previewTabs, openPreview, setPreviewScope } from '@/store/preview'
 import { $connection } from '@/store/session'
 import { $workspaceChangeTick } from '@/store/workspace-events'
 
@@ -393,5 +393,163 @@ describe('executeFileRename and inline rename lifecycle', () => {
 
     $connection.set({ connectionId: 'gw-2', mode: 'remote', profile: 'default' } as never)
     expect($renamingPath.get()).toBeNull()
+  })
+
+  it('retargets original profile and connection tabs when switching away while rename is in flight', async () => {
+    const { captureDesktopFsOperationScope } = await import('@/lib/desktop-fs')
+    let resolveProfileRename!: (value: { ok: boolean; path: string }) => void
+    let resolveConnectionRename!: (value: { ok: boolean; path: string }) => void
+    let htmlReadCalls = 0
+    const api = vi.fn(({ body, path }: { body?: { path?: string }; path?: string }) => {
+      if (path?.startsWith('/api/fs/read-data-url')) {
+        htmlReadCalls += 1
+
+        return Promise.resolve({ dataUrl: 'data:text/html;base64,PGgxPkJhZDwvaDE+' })
+      }
+
+      if (body?.path === '/srv/report.txt') {
+        return new Promise<{ ok: boolean; path: string }>(resolve => {
+          resolveProfileRename = resolve
+        })
+      }
+
+      return new Promise<{ ok: boolean; path: string }>(resolve => {
+        resolveConnectionRename = resolve
+      })
+    })
+    vi.stubGlobal('hermesDesktop', { api })
+
+    try {
+      // Case 1: switch profile while rename is in flight (`work` -> `personal`).
+      setPreviewScope('work')
+      $previewTabs.set([])
+      $connection.set({ connectionId: 'gw-a', mode: 'remote', profile: 'work' } as never)
+      openPreview({
+        kind: 'file',
+        label: 'report.txt',
+        language: 'text',
+        path: '/srv/report.txt',
+        previewKind: 'text',
+        source: '/srv/report.txt',
+        url: 'file:///srv/report.txt'
+      })
+      const workScope = captureDesktopFsOperationScope()
+      const profileRenamePromise = executeFileRename('/srv/report.txt', 'report.html', workScope)
+
+      // User switches to `personal` before the server answers.
+      $connection.set({ connectionId: 'gw-a', mode: 'remote', profile: 'personal' } as never)
+      setPreviewScope('personal')
+      $previewTabs.set([
+        {
+          connectionId: 'gw-a',
+          id: 'file:/srv/report.txt',
+          target: {
+            kind: 'file',
+            label: 'report.txt',
+            language: 'text',
+            path: '/srv/report.txt',
+            previewKind: 'text',
+            source: '/srv/report.txt',
+            url: 'file:///srv/report.txt'
+          }
+        }
+      ])
+
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 20_000)
+      try {
+        const tickBefore = $workspaceChangeTick.get()
+        resolveProfileRename({ ok: true, path: '/srv/report.html' })
+        await expect(profileRenamePromise).resolves.toBe('/srv/report.html')
+
+        // Foreground `personal` tab, workspace tick, and HTML dataUrl fetch must stay untouched.
+        expect($workspaceChangeTick.get()).toBe(tickBefore)
+        expect(htmlReadCalls).toBe(0)
+        expect($previewTabs.get()[0]?.target.path).toBe('/srv/report.txt')
+      } finally {
+        nowSpy.mockRestore()
+      }
+
+      // Returning to `work` restores the renamed tab path (with safe transient source fallback for HTML).
+      setPreviewScope('work')
+      expect($previewTabs.get()[0]?.target).toMatchObject({
+        label: 'report.html',
+        path: '/srv/report.html',
+        previewKind: 'html',
+        renderMode: 'source',
+        transient: true
+      })
+
+      // Case 2: switch connection on the same profile (`gw-a:default` -> `gw-b:default`) while rename is in flight.
+      setPreviewScope('default')
+      $previewTabs.set([])
+      $connection.set({ connectionId: 'gw-a', mode: 'remote', profile: 'default' } as never)
+      openPreview({
+        kind: 'file',
+        label: 'shared.txt',
+        language: 'text',
+        path: '/srv/shared.txt',
+        previewKind: 'text',
+        source: '/srv/shared.txt',
+        url: 'file:///srv/shared.txt'
+      })
+      const gwAScope = captureDesktopFsOperationScope()
+      const connRenamePromise = executeFileRename('/srv/shared.txt', 'renamed.txt', gwAScope)
+
+      // Switch to `gw-b` (same profile `default`) with both a stamped `gw-b` tab and an unstamped foreground tab.
+      $connection.set({ connectionId: 'gw-b', mode: 'remote', profile: 'default' } as never)
+      $previewTabs.set([
+        ...$previewTabs.get(),
+        {
+          connectionId: 'gw-b',
+          id: 'file:/srv/shared.txt#b',
+          target: {
+            kind: 'file',
+            label: 'shared.txt',
+            language: 'text',
+            path: '/srv/shared.txt',
+            previewKind: 'text',
+            source: '/srv/shared.txt',
+            url: 'file:///srv/shared.txt'
+          }
+        },
+        {
+          id: 'file:/srv/shared.txt#unstamped',
+          target: {
+            kind: 'file',
+            label: 'shared.txt',
+            language: 'text',
+            path: '/srv/shared.txt',
+            previewKind: 'text',
+            source: '/srv/shared.txt',
+            url: 'file:///srv/shared.txt'
+          }
+        }
+      ])
+
+      const nowSpy2 = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 40_000)
+      try {
+        const tickBefore = $workspaceChangeTick.get()
+        resolveConnectionRename({ ok: true, path: '/srv/renamed.txt' })
+        await expect(connRenamePromise).resolves.toBe('/srv/renamed.txt')
+
+        expect($workspaceChangeTick.get()).toBe(tickBefore)
+      } finally {
+        nowSpy2.mockRestore()
+      }
+
+      // Gateway A's tab updated; Gateway B's stamped and unstamped foreground tabs stayed untouched.
+      expect($previewTabs.get().find(tab => tab.connectionId === 'gw-a')?.target.path).toBe('/srv/renamed.txt')
+      expect($previewTabs.get().find(tab => tab.id === 'file:/srv/shared.txt#b')?.target.path).toBe('/srv/shared.txt')
+      expect($previewTabs.get().find(tab => tab.id === 'file:/srv/shared.txt#unstamped')?.target.path).toBe(
+        '/srv/shared.txt'
+      )
+    } finally {
+      setPreviewScope('work')
+      $previewTabs.set([])
+      setPreviewScope('personal')
+      $previewTabs.set([])
+      setPreviewScope('default')
+      $previewTabs.set([])
+    }
   })
 })

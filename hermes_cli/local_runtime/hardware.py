@@ -262,17 +262,37 @@ def _cached_nvidia_gpu_query(ttl_s: float = _GPU_QUERY_TTL_S) -> dict | None:
         if out.returncode != 0 or not out.stdout.strip():
             _gpu_query_cache = (now, None)
             return None
-        total_mib, free_mib, name, raw_id, used_mib, util = next(
-            csv.reader(out.stdout.strip().splitlines(), skipinitialspace=True))
+        # Multi-GPU hosts: nvidia-smi lists every card and llama.cpp splits layers across all
+        # of them, so the budget must see the SUMMED memory — reading only the first row hides
+        # the other cards and forces needless spills. Name/pci/util stay on the primary row:
+        # they are display and identification fields.
+        total_mib = free_mib = used_mib = 0
+        name = raw_id = util = ""
+        rows = 0
+        for row in csv.reader(out.stdout.strip().splitlines(), skipinitialspace=True):
+            if len(row) < 6:
+                continue
+            rows += 1
+            if rows == 1:
+                name, raw_id, util = row[2], row[3], row[5]
+            with suppress(ValueError):  # N/A fields must not lose the other cards' memory data.
+                total_mib += int(row[0])
+            with suppress(ValueError):
+                free_mib += int(row[1])
+            with suppress(ValueError):
+                used_mib += int(row[4])
+        if rows == 0:
+            _gpu_query_cache = (now, None)
+            return None
         pci_id = None
         with suppress(ValueError):  # N/A or unsupported identity must not lose memory data.
             pci_id = int(raw_id, 16)
         data = {
             "gpu_name": name.strip(),
-            "total_bytes": int(total_mib) << 20,
-            "free_bytes": int(free_mib) << 20,
-            "used_bytes": int(used_mib) << 20,
-            "gpu_util_percent": int(util),
+            "total_bytes": total_mib << 20,
+            "free_bytes": free_mib << 20,
+            "used_bytes": used_mib << 20,
+            "gpu_util_percent": int(util) if util.isdigit() else 0,
             "gpu_pci_id": pci_id,
         }
         _gpu_query_cache = (now, data)

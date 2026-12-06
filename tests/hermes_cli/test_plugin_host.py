@@ -339,7 +339,7 @@ def test_a_hosted_memory_provider_can_call_its_notice_callback(tmp_path, monkeyp
         del first  # the old callback's receiver is gone, like a superseded turn's agent
         gc.collect()
         provider.emit_stale("old")  # released ref → the child no-ops instead of raising
-        assert sink2.seen == ["init", "third"]
+        assert [n.text for n in sink2.seen] == ["init", "third"]
     finally:
         host.shutdown()
 

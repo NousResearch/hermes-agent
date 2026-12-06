@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
 from agent.proxy_bypass import is_loopback_host
 from agent.bedrock_service_tiers import BEDROCK_ULTRAFAST_ROUTES, bedrock_fast_mode_overrides
+from hermes_cli.providers import user_provider_label
 from hermes_cli.route_identity import normalize_route_base_url
 from hermes_cli.urllib_security import open_credentialed_url
 from hermes_cli.version_info import hermes_user_agent
@@ -1200,13 +1201,12 @@ def normalize_provider(provider: Optional[str]) -> str:
 
 
 def provider_label(provider: Optional[str]) -> str:
-    """Return a human-friendly label for a provider id or alias."""
+    """Human-friendly label for a provider id or alias; ``display.provider_labels`` wins."""
     original = (provider or "openrouter").strip()
-    normalized = original.lower()
-    if normalized == "auto":
+    if original.lower() == "auto":
         return "Auto"
-    normalized = normalize_provider(normalized)
-    return _PROVIDER_LABELS.get(normalized, original or "OpenRouter")
+    normalized = normalize_provider(original)
+    return user_provider_label(normalized) or _PROVIDER_LABELS.get(normalized, original or "OpenRouter")
 
 
 def _is_openai_fast_model(model_id: Optional[str]) -> bool:

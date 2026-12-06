@@ -547,6 +547,8 @@ export interface HermesConfig {
     skin?: string
     interim_assistant_messages?: boolean
     busy_input_mode?: string
+    /** Provider id → this profile's display name for it (`display.provider_labels`). */
+    provider_labels?: Record<string, unknown>
     timestamps?: boolean
     tool_progress?: boolean | string
   }

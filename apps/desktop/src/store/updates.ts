@@ -27,6 +27,7 @@ import {
   awaitPendingBackendCancel,
   type BackendUpdateOwnerMode,
   backendWaitCancelGeneration,
+  buildEverythingExcludeIds,
   bumpBackendWaitCancelGeneration,
   clearBackendCancelPendingExit,
   clearBackendUpdatePreflight,
@@ -1499,6 +1500,7 @@ export function applyBackendUpdate(options?: ApplyBackendUpdateOptions): Promise
 
   const owner = options?.owner ?? resolveOwnerNow()
   const ownerMode = options?.ownerMode ?? $connection.get()?.mode ?? null
+  const startedConnectionId = owner.connectionId ?? $connection.get()?.connectionId ?? null
   backendUpdateOwner = owner
 
   const run = runBackendUpdate(owner, ownerMode, options).finally(() => {
@@ -1508,7 +1510,7 @@ export function applyBackendUpdate(options?: ApplyBackendUpdateOptions): Promise
   backendUpdateInFlight = run
 
   if (runEverythingAfter) {
-    void applyEverythingUpdate({ afterBackendLeg: run })
+    void applyEverythingUpdate({ afterBackendLeg: run, backendConnectionId: startedConnectionId, owner, ownerMode })
   }
 
   return run
@@ -1710,6 +1712,7 @@ let pendingEverythingAfterBackend = false
 interface ApplyEverythingOptions {
   owner?: ResolvedOwner
   ownerMode?: BackendUpdateOwnerMode
+  backendConnectionId?: string | null
   afterBackendLeg?: Promise<DesktopUpdateApplyResult>
   skipCurrentBackend?: boolean
 }
@@ -1765,36 +1768,29 @@ async function runEverythingBackendLeg(options?: ApplyEverythingOptions): Promis
   return backendWaitCancelGeneration() === cancelGenAtStart
 }
 
+function resolveEverythingBackendTarget(options?: ApplyEverythingOptions): ApplyEverythingOptions {
+  const owner = options?.owner ?? resolveOwnerNow()
+  const ownerMode = options?.ownerMode ?? $connection.get()?.mode ?? null
+  const backendConnectionId = options?.backendConnectionId ?? owner.connectionId ?? $connection.get()?.connectionId ?? null
+  return { ...options, backendConnectionId, owner, ownerMode }
+}
+
 async function runEverythingUpdate(options?: ApplyEverythingOptions): Promise<void> {
   $updateEverything.set({ running: true })
-
-  // Snapshot the client status before any leg runs: the backend leg's own
-  // post-update nudge re-checks the client and overwrites `$updateStatus`,
-  // including with an error row when the bridge is unreachable. Step 3 needs a
-  // pre-flow value to fall back on when its own live check can't answer.
   const cachedClientStatus = $updateStatus.get()
+  const pinned = resolveEverythingBackendTarget(options)
 
   try {
-    // 1. Active backend first (remote mode), with the detailed overlay flow.
-    //    Its own finish path re-checks and nudges, but the everything-flow
-    //    continues regardless of the outcome: one unreachable backend must
-    //    not strand the other machines or the client (except an explicit
-    //    user cancellation from the waiting view).
-    if (!(await runEverythingBackendLeg(options))) {
+    // 1. Active backend first (remote mode), pinned to the connection that started this flow.
+    if (!(await runEverythingBackendLeg(pinned))) {
       return
     }
 
-    // 2. Fan out to every OTHER eligible registered connection. The active
-    //    backend was just updated (excluded), and the local runtime updates
-    //    with the client in step 3 (excluded). No registry/bridge → skip.
+    // 2. Fan out to every OTHER eligible registered connection. Exclude the backend leg's pinned
+    //    connection (not whatever foreground connection the user later focused) plus local.
     const bridge = window.hermesDesktop?.connections
     const registry = $connectionsRegistry.get() ?? (await refreshConnectionsRegistry().catch(() => null))
-    const excludeIds = ['local']
-    const activeConnectionId = $connection.get()?.connectionId
-
-    if (isRemoteMode() && activeConnectionId && !excludeIds.includes(activeConnectionId)) {
-      excludeIds.push(activeConnectionId)
-    }
+    const excludeIds = buildEverythingExcludeIds(pinned.backendConnectionId, pinned.ownerMode ?? null)
 
     const remaining = (registry?.connections ?? []).filter(connection => !excludeIds.includes(connection.id))
 

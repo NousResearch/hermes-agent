@@ -158,4 +158,98 @@ describe('backend update wait multi-owner & dialog scoping (HADESK-425)', () => 
     await run
   })
 
+  it('Update Everything excludes the completed backend leg machine instead of the newly focused machine after switching', async () => {
+    const updateAll = vi.fn().mockResolvedValue({ results: [] })
+    const prevDesktop = window.hermesDesktop
+    const prevRegistry = $connectionsRegistry.get()
+    window.hermesDesktop = {
+      ...prevDesktop,
+      connections: {
+        ...prevDesktop?.connections,
+        updateAll
+      }
+    } as typeof window.hermesDesktop
+
+    try {
+      $connectionsRegistry.set({
+        activeId: 'conn-a',
+        connections: [
+          { id: 'local', label: 'Local', mode: 'local', url: '' },
+          { id: 'conn-a', label: 'Machine A', mode: 'remote', url: 'http://machine-a:8443' },
+          { id: 'conn-b', label: 'Machine B', mode: 'remote', url: 'http://machine-b:8443' }
+        ]
+      } as unknown as ReturnType<typeof $connectionsRegistry.get>)
+      $connection.set({
+        baseUrl: 'http://machine-a:8443',
+        connectionId: 'conn-a',
+        isFullscreen: false,
+        logs: [],
+        mode: 'remote',
+        nativeOverlayWidth: 0,
+        profile: 'default',
+        token: 'tok-a',
+        windowButtonPosition: { x: 0, y: 0 },
+        wsUrl: 'ws://machine-a:8443/api/ws'
+      })
+      $backendUpdateStatus.set({ behind: 1, commits: [], fetchedAt: Date.now(), supported: true, updateAvailable: true })
+
+      getUpdateActiveWorkMock.mockResolvedValueOnce({
+        active_work: [{ kind: 'chat', profile: 'default', session_id: 's-a', title: 'Task on A' }],
+        count: 1
+      })
+      startActiveUpdate()
+      await vi.waitFor(() => expect($backendUpdateWait.get().preflightWork).toHaveLength(1))
+
+      updateHermesMock.mockResolvedValueOnce({ action_id: 'act-a', name: 'hermes-update', ok: true, pid: 601 })
+      getActionStatusMock
+        .mockResolvedValueOnce({
+          action_id: 'act-a',
+          active_work: [{ kind: 'chat', profile: 'default', session_id: 's-a', title: 'Task on A' }],
+          can_cancel: true,
+          exit_code: null,
+          lines: ['  ⏳ still waiting for idle — 800s left'],
+          name: 'hermes-update',
+          pid: 601,
+          running: true,
+          wait_remaining_s: 800,
+          waiting_for_idle: true
+        })
+        .mockResolvedValueOnce({
+          action_id: 'act-a',
+          exit_code: 0,
+          lines: ['=== hermes-update completed act-a ==='],
+          name: 'hermes-update',
+          pid: null,
+          running: false
+        })
+
+      const runA = applyBackendUpdate({
+        owner: $backendUpdateWait.get().preflightOwner ?? undefined,
+        ownerMode: $backendUpdateWait.get().preflightOwnerMode
+      })
+      await vi.advanceTimersByTimeAsync(1500)
+
+      $connection.set({
+        baseUrl: 'http://machine-b:8443',
+        connectionId: 'conn-b',
+        isFullscreen: false,
+        logs: [],
+        mode: 'remote',
+        nativeOverlayWidth: 0,
+        profile: 'default',
+        token: 'tok-b',
+        windowButtonPosition: { x: 0, y: 0 },
+        wsUrl: 'ws://machine-b:8443/api/ws'
+      })
+
+      await vi.advanceTimersByTimeAsync(1500)
+      await runA
+      await vi.waitFor(() => expect(updateAll).toHaveBeenCalledTimes(1))
+
+      expect(updateAll).toHaveBeenCalledWith({ excludeIds: ['local', 'conn-a'] })
+    } finally {
+      $connectionsRegistry.set(prevRegistry)
+      window.hermesDesktop = prevDesktop
+    }
+  })
 })

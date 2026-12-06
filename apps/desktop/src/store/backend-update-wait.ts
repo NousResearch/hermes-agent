@@ -235,6 +235,17 @@ export interface BackendPreflightResult {
   error?: string
 }
 
+export function buildEverythingExcludeIds(
+  connectionId: string | null | undefined,
+  ownerMode: BackendUpdateOwnerMode
+): string[] {
+  const excludeIds = ['local']
+  if (ownerMode === 'remote' && connectionId && !excludeIds.includes(connectionId)) {
+    excludeIds.push(connectionId)
+  }
+  return excludeIds
+}
+
 export async function refreshBackendUpdatePreflight(
   owner?: ResolvedOwner,
   ownerMode?: BackendUpdateOwnerMode

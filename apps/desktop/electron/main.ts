@@ -15239,6 +15239,16 @@ async function dispatchRegistryApiRequest(
   // OUT of the claim: an interactive open coalescing onto an in-flight
   // passive read would otherwise inherit its "no warm backend" rejection.
   // A local descriptor a gateway restart retired re-ensures once (sendRegistryApiRequest).
+  // A passive read is background contact: it never reaches a Cloud machine the listing has not
+  // confirmed awake (same rule as the roster), before any health probe or request is sent.
+  if (request?.passive) {
+    const row = readDesktopConnectionsRegistry().connections.find(c => c.id === registryConnectionId)
+
+    if (row && (await hermesCloud.machines.shouldDeferRoster(row))) {
+      throw new Error(`Passive read: Cloud machine "${registryConnectionId}" is not confirmed awake`)
+    }
+  }
+
   const { connection, requestPath, response } = await sendRegistryApiRequest<any, any>({
     ensure: () => request?.passive
       ? ensureRegistryBackend(registryConnectionId, routeProfile, '', { passive: true })

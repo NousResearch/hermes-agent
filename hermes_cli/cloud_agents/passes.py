@@ -70,8 +70,8 @@ def _listed(account: accounts.Account, session: portal.Session, machine_id: str,
             is_self: SelfIdentity) -> Optional[dict]:
     """The machine as a listing no older than ``STALE_AFTER_S`` names it (re-listed once if needed):
     a machine that fell asleep after an older listing must not be polled awake."""
-    found = _find(account.id, machine_id)
-    listed_at = machines.listing(account.id).listed_at
+    found = _find(accounts.listed_id(account), machine_id)
+    listed_at = machines.listing(accounts.listed_id(account)).listed_at
     if found is None or listed_at is None or time.time() - listed_at > machines.STALE_AFTER_S:
         machines.relist_now(account, session, is_self)
         found = _find(accounts.listed_id(account), machine_id)
@@ -158,13 +158,20 @@ def check_dialable(entry: dict, background: bool = False) -> None:
 
 def _checked(entry: dict, background: bool) -> Optional[tuple[accounts.Account, portal.Session, str, str]]:
     """``(account, session, machine id, listed URL)`` for a row of an account here that may be
-    dialled now; None for a row no account here owns. Raises :class:`PassRefused`."""
+    dialled now; None for a row no account here owns. Raises :class:`PassRefused`.
+
+    One rule for *background*: it proceeds only when a current listing (no older than
+    ``STALE_AFTER_S``) names the machine awake. Anything unknown (no account here resolves the row's
+    yet, no listing, a failed re-list) refuses it (:class:`MachineAsleep`); a user's request is never
+    refused for that."""
     link = sync.machine_link(entry)
     if link is None:
         return None
     account_id, machine_id = link
     held = _account(account_id)
     if held is None:
+        if background:
+            raise MachineAsleep(f'"{entry.get("label")}" could not be confirmed awake; open it to wake it.')
         return None
     account, session = held
     is_self = own_identity()
@@ -175,7 +182,7 @@ def _checked(entry: dict, background: bool) -> Optional[tuple[accounts.Account, 
         raise PassRefused(f'"{entry.get("label")}" is not in {account.label or account.id}\'s machines any more.')
     if is_self.matches(machine):
         raise PassRefused(f'"{entry.get("label")}" is this gateway itself; it is not relayed.')
-    listed_at = machines.listing(account.id).listed_at
+    listed_at = machines.listing(accounts.listed_id(account)).listed_at
     if background and (listed_at is None or time.time() - listed_at > machines.STALE_AFTER_S):
         # The re-list failed: a background read never wakes a machine it cannot confirm is awake.
         raise MachineAsleep(f'"{entry.get("label")}" could not be confirmed awake; open it to wake it.')

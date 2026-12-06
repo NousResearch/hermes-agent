@@ -42,18 +42,15 @@ it('reads a synced Cloud row the roster defers as asleep, refuses only its backg
   }
 
   $connectionsRegistry.set(registry)
-  // Not reported yet: asleep only for a caller that waits for the listing.
-  expect(cloudMachineAsleep('night-owl')).toBe(false)
-  expect(cloudMachineAsleep('night-owl', { untilListed: true })).toBe(true)
 
   $fleetRoster.set({
     agents: [],
     sources: [source('night-owl', 'connect-on-demand'), source('studio'), source('manual', 'connect-on-demand')]
   })
   expect(cloudMachineAsleep('night-owl')).toBe(true)
-  expect(cloudMachineAsleep('studio', { untilListed: true })).toBe(false)
-  expect(cloudMachineAsleep('manual', { untilListed: true })).toBe(false)
-  expect(cloudMachineAsleep('vps', { untilListed: true })).toBe(false)
+  expect(cloudMachineAsleep('studio')).toBe(false)
+  expect(cloudMachineAsleep('manual')).toBe(false)
+  expect(cloudMachineAsleep('vps')).toBe(false)
 
   expect(() => assertCloudMachineAwake('night-owl', false)).toThrow(/asleep/)
   expect(() => assertCloudMachineAwake('night-owl', true)).not.toThrow()
@@ -71,4 +68,26 @@ it('treats a hand-saved remote row the sync adopted (machine link, kind kept) as
 
   expect(cloudMachineAsleep('mine')).toBe(true)
   expect(() => assertCloudMachineAwake('mine', false)).toThrow(/asleep/)
+})
+
+it('never lets a background dial reach a Cloud machine the roster has not confirmed awake (boot, failed enumeration)', () => {
+  $connectionsRegistry.set({
+    connections: [row('night-owl', 'cloud', 'm-sleep'), row('studio', 'cloud', 'm-run')],
+    primary: 'local',
+    secureTokenStorage: true,
+    version: 2
+  })
+
+  // Boot: no roster yet. Unknown is asleep for background, a user's open still dials.
+  expect(cloudMachineAsleep('night-owl')).toBe(true)
+  expect(() => assertCloudMachineAwake('night-owl', false)).toThrow(/asleep/)
+  expect(() => assertCloudMachineAwake('night-owl', true)).not.toThrow()
+
+  // A roster that reported only some sources, or whose enumeration of this one failed.
+  $fleetRoster.set({ agents: [], sources: [source('night-owl', 'roster enumeration timed out')] })
+  expect(cloudMachineAsleep('night-owl')).toBe(true)
+  expect(cloudMachineAsleep('studio')).toBe(true)
+
+  $fleetRoster.set({ agents: [], sources: [source('studio')] })
+  expect(cloudMachineAsleep('studio')).toBe(false)
 })

@@ -782,3 +782,37 @@ def test_the_token_route_never_calls_a_machine_gone_when_the_portal_cannot_list(
     refused = http.post("/api/cloud/agents/m1/token")
     assert refused.status_code == 502 and refused.json()["detail"]["code"] != "invalid_target"
     assert [s for s in server.seen if s["form"].get("audience")] == []
+
+
+@pytest.mark.parametrize("install_claims", [{}, {"org_id": "o2"}], ids=["no-org-claim", "org-claim"])
+def test_a_background_read_never_reaches_a_cloud_row_whose_account_is_not_resolved_yet(
+        gateway, portal, install_claims):
+    """Boot before any listing names the row's team (no org claim and no recorded team, or a login
+    for another team): its sleep state is unknown, so a background read is refused, not sent with
+    the row's own sign-in; the user's request still goes through and wakes the machine."""
+    from hermes_cli import gateway_connections as store
+    from hermes_cli import gateway_connections_reach as reach
+    from hermes_cli.cloud_agents import accounts, machines, passes
+    from hermes_cli.cloud_agents.passes import MachineAsleep
+
+    (http, home), (server, _url) = gateway, portal
+    saved = store.save_connection({"kind": "remote", "label": "Mine", "url": "https://two.example.test",
+                                   "authMode": "token", "token": "hand-saved-session-token"})[0]
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m2", "https://two.example.test", isSleeping=True)]})
+    _refresh(http)
+    assert _rows(home)[saved["id"]]["cloudAccountId"] == "user-1:o1"
+
+    # A fresh gateway whose install login does not (yet) resolve to the row's account.
+    for cache in (accounts._install_orgs, accounts._install_logins, machines._listings, machines._landed,
+                  passes._passes):
+        cache.clear()
+    accounts.store_path().unlink()
+    _install_login(home, _jwt({"sub": "user-1", "email": "me@example.test", **install_claims}))
+    server.seen.clear()
+
+    with pytest.raises(MachineAsleep):
+        reach.resolve_target(saved["id"], background=True)
+    url, headers = reach.resolve_target(saved["id"])
+    assert url == "https://two.example.test"
+    assert headers[reach.SESSION_TOKEN_HEADER] == "hand-saved-session-token"

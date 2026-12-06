@@ -1,6 +1,7 @@
 """Credential selection for ``CredentialPool``: ``select`` (rotates and counts), ``choose`` plus
-``commit`` (the same choice, recorded only once the key is used), ``peek`` (reads only), and the Codex
-early-reopen quota probe that may lift a cooldown during selection."""
+``commit`` (the same choice, recorded only once the key is used), ``peek`` (reads only),
+the Codex early-reopen quota probe, and refresh transactions that revalidate a selection
+against its owning store."""
 from __future__ import annotations
 
 import contextlib
@@ -11,6 +12,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional, TYPE_CHECKING, TypeVar
 
+from agent.credential_pool_timestamps import singleton_predates_entry
+from hermes_cli.auth_oauth_grants import _pool_rows, root_supplies_pool_grant
 from hermes_constants import get_hermes_home
 from utils.files import probe_atomic_write
 
@@ -25,6 +28,7 @@ _Rotated = TypeVar("_Rotated", "PooledCredential", "Optional[PooledCredential]")
 # Maps a row's stored base URL to the URL a client built from it calls (MiniMax rows store
 # ``/anthropic``; a chat-completions client calls the ``/v1`` sibling).
 AsCalled = Optional[Callable[[str], str]]
+_POOL_ROW_SYNC_DISPLAY = {"anthropic": "Anthropic", "openai-codex": "Codex", "xai-oauth": "xAI"}
 
 
 def _serving(entries: list, endpoint_url: Optional[str], as_called: AsCalled = None) -> list:
@@ -50,6 +54,15 @@ def borrowed_pool_root(provider: str) -> Optional[Path]:
 
 
 class CredentialPoolSelectionMixin:
+    if TYPE_CHECKING:
+        provider: str
+        _entries: list[PooledCredential]
+        _current_id: Optional[str]
+        _persisted_token_pairs: dict[str, tuple[Any, Any]]
+
+        def _find(self, predicate: Callable[[PooledCredential], bool]) -> Optional[PooledCredential]: ...
+        def _replace_entry(self, old: PooledCredential, new: PooledCredential) -> None: ...
+
     # The store's view of each row this pool owns, as last read or written (id -> health stamp), or None while it holds
     # rows it does not own (a profile reading the root's pool through the fallback), whose membership it never decides.
     _store_seen: Optional[dict] = None
@@ -203,6 +216,100 @@ class CredentialPoolSelectionMixin:
         self._lock.acquire()
         state.stores = self._enter_store_locks(state.timeout)
 
+    def _borrowed_root_for_entry(self, entry: PooledCredential) -> Optional[Path]:
+        from agent.credential_pool import _borrowed_single_use_pool_root
+
+        return _borrowed_single_use_pool_root() if entry.id in getattr(self, "_borrowed_root_ids", ()) else None
+
+    def _rows_for_entry(self, entry: PooledCredential) -> list[Any]:
+        from agent.credential_pool import _load_auth_store, read_credential_pool
+
+        root = self._borrowed_root_for_entry(entry)
+        if root is None:
+            return [] if entry.id in getattr(self, "_borrowed_root_ids", ()) else read_credential_pool(self.provider)
+        return _pool_rows(_load_auth_store(root), self.provider)[1]
+
+    def _refresh_selection_is_current(self, entry: PooledCredential) -> bool:
+        """Check live membership and revalidate a borrowed grant before the POST."""
+        from agent.credential_pool import _TOKENS_SINGLETON_PROVIDERS, _load_auth_store, _store_owns_pool_provider
+        from hermes_cli.auth import _provider_state_in
+
+        live = self._find(lambda row: row.id == entry.id)
+        if live is None:
+            return False  # e.g. add_entry replaced this borrowed pool while a deferred refresh waited
+        if entry.id not in getattr(self, "_borrowed_root_ids", ()):
+            return True
+        store = _load_auth_store()
+        tokens = (_provider_state_in(store, self.provider) or {}).get("tokens")
+        shadowed = _store_owns_pool_provider(store, self.provider) or (
+            entry.source == "device_code" and self.provider in _TOKENS_SINGLETON_PROVIDERS
+            and isinstance(tokens, dict) and bool(tokens.get("access_token") and tokens.get("refresh_token"))
+        )
+        root = self._borrowed_root_for_entry(entry)
+        file_backed = self.provider == "anthropic" and entry.source == "claude_code"
+        if not shadowed and root is not None and (file_backed or root_supplies_pool_grant(
+                root, self.provider, entry.id, entry.source)):
+            return True
+        # A request counter can rebuild the row without changing its grant. Don't discard
+        # a replacement login with a different pair just because it reused the row ID.
+        if (live.source, live.access_token, live.refresh_token) == (entry.source, entry.access_token, entry.refresh_token):
+            self._entries[:] = [row for row in self._entries if row is not live]
+            if self._current_id == entry.id:
+                self._current_id = None
+        return False
+
+    def _sync_entry_from_pool_store(self, entry: PooledCredential) -> PooledCredential:
+        """Adopt a token pair rotated by another pool instance (anthropic, openai-codex, xai-oauth).
+
+        Re-reads the exact persisted row while the shared cross-process auth-store lock is held: direct
+        integrations load a fresh pool per request, so their in-memory locks cannot protect a refresh token
+        across instances. Manual Codex rows never write back to the singleton (#39236, #139727).
+        Anthropic's Claude Code rows keep secrets out of the store; don't adopt their blank pairs.
+        """
+        from agent.credential_pool import (
+            PooledCredential, STATUS_DEAD, STATUS_EXHAUSTED,
+            is_borrowed_credential_source, plugin_refresh_hook,
+        )
+        from hermes_cli.auth import AuthError, _credential_token_pair
+
+        if self.provider not in _POOL_ROW_SYNC_DISPLAY and plugin_refresh_hook(self.provider) is None:
+            return entry
+        is_xai = self.provider == "xai-oauth"
+        display = _POOL_ROW_SYNC_DISPLAY.get(self.provider, self.provider)
+        if self.provider == "anthropic" and is_borrowed_credential_source(entry.source, self.provider):
+            return entry
+        try:
+            persisted = persisted_row(self._rows_for_entry(entry), entry.id)
+            if not persisted:
+                return entry
+            disk_pair = _credential_token_pair(persisted)
+            live = self._find(lambda e: e.id == entry.id) or entry
+            # Our failed save can leave the spent generation on disk; don't adopt it as a peer's rotation.
+            if self._persisted_token_pairs.get(entry.id) == disk_pair != (live.access_token, live.refresh_token):
+                return live
+            # A blank disk pair is still a known generation, even if we don't adopt it.
+            self._persisted_token_pairs[entry.id] = disk_pair
+            stored = PooledCredential.from_dict(self.provider, persisted)
+            if (self.provider == "openai-codex" and entry.id in getattr(self, "_borrowed_root_ids", ())
+                    and singleton_predates_entry(persisted, live)):
+                return live
+            if not is_xai and not (stored.access_token or "").strip() and not (stored.refresh_token or "").strip():
+                return entry
+            tokens_changed = (stored.access_token, stored.refresh_token) != (entry.access_token, entry.refresh_token)
+            if tokens_changed or (entry.last_status != STATUS_DEAD  # a status-only sync keeps our DEAD verdict
+                                  and stored.last_status in {STATUS_DEAD, STATUS_EXHAUSTED} - {entry.last_status}):
+                logger.debug(
+                    "Pool entry %s: adopting the %s row %s by another pool instance",
+                    entry.id, display, "rotated" if tokens_changed else f"marked {stored.last_status}",
+                )
+                self._replace_entry(entry, stored)
+                return stored
+        except (AuthError, OSError, TypeError, ValueError) as exc:
+            logger.debug("Failed to sync %s OAuth entry from credential pool: %s", display, exc)
+        return entry
+
+    _sync_anthropic_entry_from_pool_store = _sync_entry_from_pool_store
+
     # ---- the Codex early-reopen quota probe (#43747) ----------------------
 
     def _codex_quota_probe_eligible(self, entry: PooledCredential) -> bool:
@@ -254,6 +361,8 @@ class CredentialPoolSelectionMixin:
         from hermes_cli.auth_codex import _codex_probe_refresh_due
         try:
             with self._refresh_locked(self._single_use_refresh_lock_timeout()):
+                if not self._refresh_selection_is_current(entry):
+                    return
                 synced = self._sync_entry_from_pool_store(self._sync_entry_from_auth_store(entry))
                 if synced.last_status != STATUS_EXHAUSTED or not _codex_probe_refresh_due(
                         synced.access_token, synced.refresh_token):

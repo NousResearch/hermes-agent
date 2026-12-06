@@ -1,6 +1,9 @@
-import { act, cleanup, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type * as PeleLazy from 'pele/lazy'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { I18nProvider } from '@/i18n'
+import { zhHant } from '@/i18n/zh-hant'
 
 // Real Pele, spied: the assertions below are about what it actually emits.
 const { renderAsync } = vi.hoisted(() => ({ renderAsync: vi.fn() }))
@@ -22,6 +25,7 @@ const parseXml = (svg: string) => new DOMParser().parseFromString(svg, 'image/sv
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+  vi.unstubAllGlobals()
   window.document.documentElement.removeAttribute('style')
 })
 
@@ -47,6 +51,21 @@ describe('MermaidRenderer', () => {
       'Request flow — A sends data to B',
       'Request flow — A sends data to B'
     ])
+  })
+
+  it('copies the original Mermaid source using the localized action', async () => {
+    const code = 'flowchart TD\n  Start --> End'
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+
+    render(
+      <I18nProvider configClient={null} initialLocale="zh-hant">
+        <MermaidRenderer code={code} />
+      </I18nProvider>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: zhHant.assistant.tool.copyCode }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(code))
   })
 
   it('names a diagram without accTitle/accDescr generically', async () => {

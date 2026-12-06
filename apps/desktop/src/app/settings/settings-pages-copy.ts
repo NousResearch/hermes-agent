@@ -32,7 +32,14 @@ export interface SettingsPagesCopy {
     /** A saved connection's agent count, after its address (18563:12580 "[host] · [n] agents"). */
     agents: (count: number) => string
   }
-  about: { whatsNew: string; checkForUpdates: string; gateway: string; detailsDesc: string }
+  about: {
+    app: string
+    agentThisComputer: string
+    connectedMachine: string
+    whatsNew: string
+    checkForUpdates: string
+    detailsDesc: string
+  }
   keybinds: { bindings: string; all: string; allDesc: string; reset: string }
   /** `browserAlerts` names the alerts group in a browser tab (856:4096); the app keeps its own. */
   notifications: { advancedDesc: string; browserAlerts: string; completionSound: string }
@@ -107,9 +114,11 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       agents: count => (count === 1 ? '1 agent' : `${count} agents`)
     },
     about: {
+      app: 'Desktop app',
+      agentThisComputer: 'Hermes agent (this computer)',
+      connectedMachine: 'Connected machine',
       whatsNew: 'What’s new',
       checkForUpdates: 'Check for updates',
-      gateway: 'Machine',
       detailsDesc: 'Build, runtime and install details'
     },
     keybinds: {
@@ -193,9 +202,11 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       agents: count => (count < 2 ? `${count} agent` : `${count} agents`)
     },
     about: {
+      app: 'Application de bureau',
+      agentThisComputer: 'Agent Hermes (cet ordinateur)',
+      connectedMachine: 'Machine connectée',
       whatsNew: 'Nouveautés',
       checkForUpdates: 'Rechercher des mises à jour',
-      gateway: 'Machine',
       detailsDesc: 'Détails de build, d’exécution et d’installation'
     },
     keybinds: {
@@ -281,9 +292,11 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       agents: count => `${count} ${count === 1 ? 'Agent' : 'Agents'}`
     },
     about: {
+      app: 'Desktop-App',
+      agentThisComputer: 'Hermes-Agent (dieser Computer)',
+      connectedMachine: 'Verbundener Rechner',
       whatsNew: 'Neuigkeiten',
       checkForUpdates: 'Nach Updates suchen',
-      gateway: 'Rechner',
       detailsDesc: 'Build-, Laufzeit- und Installationsdetails'
     },
     keybinds: {
@@ -366,9 +379,11 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       agents: count => (count === 1 ? '1 agente' : `${count} agentes`)
     },
     about: {
+      app: 'Aplicación de escritorio',
+      agentThisComputer: 'Agente Hermes (este equipo)',
+      connectedMachine: 'Máquina conectada',
       whatsNew: 'Novedades',
       checkForUpdates: 'Buscar actualizaciones',
-      gateway: 'Máquina',
       detailsDesc: 'Detalles de compilación, ejecución e instalación'
     },
     keybinds: {
@@ -451,9 +466,11 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       agents: count => `${count} エージェント`
     },
     about: {
+      app: 'デスクトップアプリ',
+      agentThisComputer: 'Hermes エージェント（このコンピューター）',
+      connectedMachine: '接続先マシン',
       whatsNew: '新機能',
       checkForUpdates: 'アップデートを確認',
-      gateway: 'マシン',
       detailsDesc: 'ビルド、ランタイム、インストールの詳細'
     },
     keybinds: {
@@ -531,9 +548,11 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       agents: count => `${count} 个代理`
     },
     about: {
+      app: '桌面应用',
+      agentThisComputer: 'Hermes 智能体（本机）',
+      connectedMachine: '已连接的机器',
       whatsNew: '新功能',
       checkForUpdates: '检查更新',
-      gateway: '机器',
       detailsDesc: '构建、运行时和安装详情'
     },
     keybinds: {
@@ -611,9 +630,11 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       agents: count => `${count} 個代理`
     },
     about: {
+      app: '桌面應用程式',
+      agentThisComputer: 'Hermes 代理程式（本機）',
+      connectedMachine: '已連線的機器',
       whatsNew: '新功能',
       checkForUpdates: '檢查更新',
-      gateway: '機器',
       detailsDesc: '建置、執行環境與安裝詳細資料'
     },
     keybinds: {
@@ -691,9 +712,11 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       agents: count => `${count} ${RU_PLURAL(count, 'агент', 'агента', 'агентов')}`
     },
     about: {
+      app: 'Настольное приложение',
+      agentThisComputer: 'Агент Hermes (этот компьютер)',
+      connectedMachine: 'Подключённый компьютер',
       whatsNew: 'Что нового',
       checkForUpdates: 'Проверить обновления',
-      gateway: 'Компьютер',
       detailsDesc: 'Сборка, среда выполнения и установка'
     },
     keybinds: {
@@ -778,9 +801,11 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       agents: count => `${count} ${count === 1 ? 'وكيل' : 'وكلاء'}`
     },
     about: {
+      app: 'تطبيق سطح المكتب',
+      agentThisComputer: 'وكيل Hermes (هذا الكمبيوتر)',
+      connectedMachine: 'الجهاز المتصل',
       whatsNew: 'الجديد',
       checkForUpdates: 'التحقق من التحديثات',
-      gateway: 'الجهاز',
       detailsDesc: 'تفاصيل البناء وبيئة التشغيل والتثبيت'
     },
     keybinds: {

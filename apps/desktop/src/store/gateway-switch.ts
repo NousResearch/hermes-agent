@@ -1,5 +1,6 @@
 import { atom } from 'nanostores'
 
+import { clearLatestSessionMessagesPrefetch } from '@/api/sessions'
 import { resetLiveRuntimeTracking } from '@/app/contrib/hooks/use-background-sync'
 import { resetSidebarBatchCapability } from '@/hermes'
 import { invalidateProfileScopedQueries } from '@/lib/query-client'
@@ -304,6 +305,7 @@ export function wipeSessionListsForGatewaySwitch(): void {
   // owner, so a survivor from the old backend would sit beside the new one and
   // fail the unique-match lookup that shows "Show earlier".
   clearTranscriptTails()
+  clearLatestSessionMessagesPrefetch()
   clearTranscriptTailPaging()
   clearToolOutputExpansions()
 

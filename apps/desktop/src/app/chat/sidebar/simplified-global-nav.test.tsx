@@ -134,24 +134,14 @@ it.each([
   expect(screen.getByRole('button', { current: 'page' }).getAttribute('aria-label')).toBe(label)
 })
 
-it('opens the Settings popover menu with sections, Agent settings and Documentation (HADESK-265)', () => {
-  render(
-    <MemoryRouter initialEntries={['/']}>
-      <RootTooltipProvider>
-        <SimplifiedGlobalNav onNavigate={vi.fn()} />
-      </RootTooltipProvider>
-    </MemoryRouter>
-  )
-  fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
-  const menu = screen.getByRole('menu', { name: 'Settings' })
-  expect(within(menu).getByRole('menuitem', { name: /Account & Plan/i })).toBeTruthy()
-  expect(within(menu).getByRole('menuitem', { name: /Agent settings/i })).toBeTruthy()
-  expect(within(menu).getByRole('menuitem', { name: /System/i })).toBeTruthy()
-  expect(within(menu).getByRole('menuitem', { name: /Documentation/i })).toBeTruthy()
+it('keeps the Settings rail row a plain navigation control, never a popover (HADESK-440)', () => {
+  mount('/')
 
-  // HADESK-388: System is a Settings page now — the menu no longer swaps in a status popover.
-  fireEvent.click(within(menu).getByRole('menuitem', { name: /System/i }))
-  expect(screen.queryByText('System status body')).toBeNull()
+  const settings = screen.getByRole('button', { name: 'Settings' })
+
+  expect(settings.getAttribute('aria-haspopup')).toBeNull()
+  fireEvent.click(settings)
+  expect(screen.queryByRole('menu')).toBeNull()
 })
 
 it('collapses to 80px and expands back to remembered width via `[` shortcut (HADESK-265)', () => {
@@ -168,6 +158,49 @@ it('collapses to 80px and expands back to remembered width via `[` shortcut (HAD
   fireEvent.keyDown(window, { key: '[' })
   expect(nav.getAttribute('data-collapsed')).toBe('false')
   expect(nav.style.width).toBe('200px')
+})
+
+it('toggles the rail from the wing badge, which names and announces its state', () => {
+  globalThis.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+  mount('/')
+  const nav = screen.getByRole('navigation')
+  const badge = screen.getByRole('button', { name: 'Collapse sidebar' })
+
+  expect(badge.getAttribute('aria-expanded')).toBe('true')
+  expect(badge.getAttribute('aria-controls')).toBe(nav.id)
+
+  fireEvent.click(badge)
+  expect(nav.getAttribute('data-collapsed')).toBe('true')
+  expect(nav.style.width).toBe('80px')
+  expect(screen.getByRole('button', { name: 'Expand sidebar' }).getAttribute('aria-expanded')).toBe('false')
+
+  fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }))
+  expect(nav.getAttribute('data-collapsed')).toBe('false')
+  expect(nav.style.width).toBe('200px')
+  expect(screen.getByRole('button', { name: 'Collapse sidebar' }).getAttribute('aria-expanded')).toBe('true')
+})
+
+it('leaves the wing badge decorative in compact, where there is no remembered width to open', () => {
+  $widthClass.set('compact')
+  globalThis.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+
+  try {
+    mount('/')
+    const nav = screen.getByRole('navigation')
+    const badge = nav.querySelector<HTMLElement>('[data-slot="global-nav-badge"]')!
+
+    expect(nav.getAttribute('data-collapsed')).toBe('true')
+    expect(badge.tagName).toBe('SPAN')
+    expect(badge.getAttribute('aria-hidden')).toBe('true')
+    expect(screen.queryByRole('button', { name: 'Collapse sidebar' })).toBeNull()
+
+    fireEvent.click(badge)
+    fireEvent.keyDown(window, { key: '[' })
+    expect($globalNavCollapsed.get()).toBe(false)
+    expect(screen.queryByText('Sidebar expanded')).toBeNull()
+  } finally {
+    $widthClass.set('wide')
+  }
 })
 
 it('follows the focused chat tile instead of the workspace page underneath it', () => {

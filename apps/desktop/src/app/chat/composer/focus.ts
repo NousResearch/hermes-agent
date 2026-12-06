@@ -770,6 +770,9 @@ export const requestModelMenuToggle = (): boolean => {
 export const onComposerModelMenuRequest = (handler: (target: ComposerTarget) => void) =>
   subscribe<{ target: ComposerTarget }>(MODEL_MENU_EVENT, ({ target }) => handler(target))
 
+// Bumped whenever a composer gives the keyboard away, so focus retries queued before it stand down.
+let focusYields = 0
+
 /**
  * Focus a composer input across React commit + browser focus restore.
  *
@@ -782,6 +785,8 @@ export const focusComposerInput = (el: HTMLElement | null) => {
   if (!el) {
     return
   }
+
+  const yieldsSeen = focusYields
 
   // Skip when already focused: focus() runs the full focusing steps (forcing
   // layout) even on the active element, and during a session switch the DOM is
@@ -828,11 +833,12 @@ export const focusComposerInput = (el: HTMLElement | null) => {
   }
 
   const retry = () => {
-    // Newer native-control or tab navigation wins over queued retries. A fresh
-    // explicit composer request still gets the synchronous focus call below.
+    // Newer native-control or tab navigation, or a composer that gave the
+    // keyboard away since, wins over queued retries. A fresh explicit composer
+    // request still gets the synchronous focus call below.
     const active = document.activeElement
 
-    if (active instanceof HTMLMediaElement || active?.closest('[role="tab"]')) {
+    if (focusYields !== yieldsSeen || active instanceof HTMLMediaElement || active?.closest('[role="tab"]')) {
       return
     }
 
@@ -844,6 +850,13 @@ export const focusComposerInput = (el: HTMLElement | null) => {
   window.setTimeout(retry, 0)
 }
 
+/** Take focus off a composer editor on purpose (another surface takes the keyboard): retries queued by
+ *  an earlier {@link focusComposerInput} must not hand it back. */
+export const yieldComposerFocus = (el: HTMLElement | null) => {
+  focusYields += 1
+  el?.blur()
+}
+
 /** Drop focus from the main composer input (status-stack chrome, sidebar, etc.).
  *  Skips inactive tabs — they stay mounted, so an unscoped lookup can land on a
  *  background composer and leave the visible one focused. */
@@ -851,6 +864,6 @@ export const blurComposerInput = () => {
   const el = queryVisible(`[data-slot="${RICH_INPUT_SLOT}"]`)
 
   if (el && document.activeElement === el) {
-    el.blur()
+    yieldComposerFocus(el)
   }
 }

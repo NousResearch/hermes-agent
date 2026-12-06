@@ -194,7 +194,16 @@ def retire_prunable(conn, session_ids, *, media_root, filter_quiet=None):
         return swept.issuperset(whole) and not any(conn.execute(_LIVE_LEDGER_SQL, (x, x)).fetchone() for x in whole)
     quiet = [sid for sid in session_ids if removable(sid)]
     if filter_quiet is not None and quiet:
-        quiet = filter_quiet(conn, quiet)
+        # Iterate to fixed point so compression-parent retention and whole-conversation
+        # retention both hold before retire_sessions mutates tombstones/routes.
+        while quiet:
+            filtered = filter_quiet(conn, quiet)
+            kept_set = set(filtered)
+            whole_ok = [sid for sid in filtered if kept_set.issuperset(conversations.get(sid, (sid,)))]
+            if len(whole_ok) == len(quiet):
+                quiet = whole_ok
+                break
+            quiet = whole_ok
     derived |= _derived_api_sessions(conn, quiet)
     retire_sessions(conn, quiet, expiring=[sid for sid in quiet if sid not in derived], media_root=media_root)
     return quiet

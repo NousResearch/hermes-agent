@@ -15,13 +15,18 @@ export interface HostSupport {
   realBrowserProfile: boolean
   /** Why it does not, when the backend says. */
   realBrowserProfileBlocker?: StatusResponse['real_browser_profile_blocker']
+  /** Config blocks whose entries a save can remove. Empty until the backend says, on one too old
+   *  to know (its merge keeps a removed entry) and on a package-managed config it never writes. */
+  configUnset: readonly string[]
 }
 
 /** Only an explicit `false` turns a feature off: an older backend that does not report a field keeps
- *  every control it always had, and so does a status read that has not answered yet. */
+ *  every control it always had, and so does a status read that has not answered yet. `configUnset`
+ *  is the exception: it gates a control that only this field's backend can honour. */
 export function hostSupportFromStatus(status: null | Partial<StatusResponse> | undefined): HostSupport {
   return {
     configFile: status?.config_file_tooling !== false,
+    configUnset: status?.config_unset ?? [],
     realBrowserProfile: status?.real_browser_profile !== false,
     realBrowserProfileBlocker: status?.real_browser_profile_blocker
   }

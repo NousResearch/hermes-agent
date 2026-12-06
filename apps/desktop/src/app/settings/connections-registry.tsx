@@ -20,10 +20,13 @@ import {
 } from '@/lib/connection-display'
 import { triggerHaptic } from '@/lib/haptics'
 import { Globe, Loader2, Plus, RefreshCw, SearchIcon } from '@/lib/icons'
+import { confirm } from '@/store/confirm'
 import { $activeConnectionId, setConnectionsRegistry } from '@/store/connections'
 import { refreshFleetRoster } from '@/store/fleet-roster'
 import { notify, notifyError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
+
+import { connectionTargetKey } from '../../../electron/connection-target'
 
 import { ConnectionEditorFields } from './connection-editor'
 import { type ConnectionKindMeta, ConnectionRow, ConnectionsEmpty } from './connection-row'
@@ -496,23 +499,65 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
     [bridge, s.testFailed, s.testOk]
   )
 
+  const kindMeta = useMemo<ConnectionKindMeta>(
+    () => ({
+      cloud: { desc: s.kindCloudDesc, label: s.kindCloud },
+      local: { desc: s.kindLocalDesc, label: s.kindLocal },
+      remote: { desc: s.kindRemoteDesc, label: s.kindRemote },
+      ssh: { desc: s.kindSshDesc, label: s.kindSsh }
+    }),
+    [s]
+  )
+
   // Fan out `hermes update` to every eligible source; per-connection results
-  // land as individual toasts so one dead box doesn't hide the others.
+  // land as individual toasts so one dead box doesn't hide the others. Every
+  // listed machine updates and restarts, so ask first and name them; Hermes
+  // Cloud updates its own agents and is skipped by the fan-out.
   const updateAll = useCallback(async () => {
     if (!bridge?.updateAll) {
+      return
+    }
+
+    // The plan the dialog names is the plan Electron runs: each listed id rides with the endpoint it
+    // led to when the dialog drew. A machine added meanwhile is not in the plan, and a listed id
+    // pointed elsewhere meanwhile is refused, so nothing is updated without being named.
+    const listed = registry?.connections ?? []
+    const targets = listed.filter(connection => connection.kind !== 'cloud')
+
+    const confirmed = await confirm({
+      cancelLabel: t.common.cancel,
+      confirmLabel: s.updateAll,
+      description: s.updateAllConfirmDesc,
+      destructive: true,
+      // One row per kind, its machines one per line (the dialog keys rows by label).
+      details: [...new Set(targets.map(connection => connection.kind))].map(kind => ({
+        label: kindMeta[kind].label,
+        value: targets
+          .filter(connection => connection.kind === kind)
+          .map(connection => connection.label)
+          .join('\n')
+      })),
+      title: s.updateAllConfirmTitle
+    })
+
+    if (!confirmed) {
       return
     }
 
     setUpdatingAll(true)
 
     try {
-      const { results } = await bridge.updateAll()
+      const { results } = await bridge.updateAll({
+        onlyTargets: listed.map(connection => ({ id: connection.id, target: connectionTargetKey(connection) }))
+      })
 
       for (const row of results) {
         if (row.ok) {
           notify({ title: row.label, message: row.detail || s.updateAllDone })
         } else if (row.skipped && row.reason === 'cloud-managed') {
           notify({ title: row.label, message: s.updateSkippedCloud })
+        } else if (row.skipped && row.reason === 'target-changed') {
+          notify({ kind: 'warning', title: row.label, message: s.updateSkippedTargetChanged })
         } else if (
           row.skipped &&
           (row.reason === 'darwin-drain-unsupported' || row.reason === 'remote-gateway-attached') &&
@@ -531,14 +576,7 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
     } finally {
       setUpdatingAll(false)
     }
-  }, [bridge, s.updateAllDone, s.updateAllFailed, s.updateSkippedCloud])
-
-  const kindMeta: ConnectionKindMeta = {
-    cloud: { desc: s.kindCloudDesc, label: s.kindCloud },
-    local: { desc: s.kindLocalDesc, label: s.kindLocal },
-    remote: { desc: s.kindRemoteDesc, label: s.kindRemote },
-    ssh: { desc: s.kindSshDesc, label: s.kindSsh }
-  }
+  }, [bridge, kindMeta, registry?.connections, s, t.common.cancel])
 
   const sortedConnections = useMemo(
     () => sortConnectionsForDisplay(registry?.connections ?? []),

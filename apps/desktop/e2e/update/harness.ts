@@ -469,7 +469,9 @@ export async function openAbout(page: Page): Promise<void> {
   await page.evaluate(() => {
     location.hash = '#/settings?tab=about'
   })
-  await expect(page.getByRole('button', { name: /check now|update now/i }).first()).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByRole('button', { name: /check now|check for updates|update now/i }).first()).toBeVisible({
+    timeout: 60_000
+  })
 }
 
 /** Force a check against the (local) origin and wait until the About panel offers "Update now". */

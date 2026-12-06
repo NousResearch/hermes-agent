@@ -1378,4 +1378,50 @@ describe('the drain loop does not let one delivery hold every other gateway’s 
 
     stopBotRelay()
   })
+
+  it('does not start the cross-connection relay inside a relayed browser pop-out window', async () => {
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    window.history.replaceState(null, '', '/?win=secondary&connectionId=mini&profile=default#/m1')
+    hostMock.profileRoutes = vi.fn(async () => [
+      { connectionId: 'local', profile: 'default' },
+      { connectionId: 'mini', profile: 'default' }
+    ])
+    hostMock.requestProfile = vi.fn(async () => ({}))
+
+    try {
+      const { startBotRelay, stopBotRelay } = await loadRelay()
+      startBotRelay()
+      await vi.advanceTimersByTimeAsync(1_000)
+
+      expect(hostMock.profileRoutes).not.toHaveBeenCalled()
+      expect(hostMock.requestProfile).not.toHaveBeenCalled()
+      expect(hostMock.onEvent).not.toHaveBeenCalled()
+      stopBotRelay()
+    } finally {
+      delete document.documentElement.dataset.hermesDesktopHost
+      window.history.replaceState(null, '', '/#/')
+    }
+  })
+
+  it('keeps the cross-connection relay running in native Electron secondary session windows', async () => {
+    delete document.documentElement.dataset.hermesDesktopHost
+    window.history.replaceState(null, '', '/?win=secondary&connectionId=mini&profile=default#/m1')
+    hostMock.profileRoutes = vi.fn(async () => [
+      { connectionId: 'local', profile: 'default' },
+      { connectionId: 'mini', profile: 'default' }
+    ])
+    hostMock.requestProfile = vi.fn(async () => ({}))
+
+    try {
+      const { startBotRelay, stopBotRelay } = await loadRelay()
+      startBotRelay()
+      await vi.advanceTimersByTimeAsync(1_000)
+
+      expect(hostMock.profileRoutes).toHaveBeenCalled()
+      expect(hostMock.onEvent).toHaveBeenCalledWith('bot_relay.outbox.pending', expect.any(Function))
+      stopBotRelay()
+    } finally {
+      window.history.replaceState(null, '', '/#/')
+    }
+  })
 })

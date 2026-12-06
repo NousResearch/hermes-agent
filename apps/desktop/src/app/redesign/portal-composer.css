@@ -6,10 +6,15 @@
 :root[data-shell='portal'] [data-redesigned-composer] {
   /* The editor's cap where room is scarce (a phone, or a window shorter than 30rem): ~150px. */
   --composer-input-max-height-tight: min(9.375rem, 25dvh);
+  /* Opaque across the whole dock: status stack, billing strip, above-strips and
+     the composer card are siblings inside the dock and must share one fill so
+     none fall back to `:root`'s classic mix. */
+  --composer-fill: var(--portal-composer-fill);
 }
 
-:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-root'] {
-  /* Opaque: the transcript scrolls underneath the docked card. */
+:root[data-shell='portal'] [data-slot='composer-dock'][data-redesigned-composer] [data-slot='composer-root'] {
+  /* Outranks styles.css's `(0, 4, 0)` scrolled/hover translucent ladder on
+     `composer-root` regardless of stylesheet order. */
   --composer-fill: var(--portal-composer-fill);
 }
 
@@ -93,6 +98,15 @@
 
 :root[data-shell='portal'] .portal-composer-edge + [aria-hidden] {
   bottom: 2px;
+}
+
+/* Portal's composer card is opaque (`--portal-composer-fill`): drop classic's
+   `backdrop-filter` readback pass and background transition on its backing layer
+   so scrolling and placeholder animation never trigger backdrop re-sampling in
+   the shared composer dock stacking context. */
+:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-surface'] > div[aria-hidden] {
+  backdrop-filter: none;
+  transition: none;
 }
 
 :root.dark[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-surface'] {
@@ -394,11 +408,40 @@
   min-height: 0;
 }
 
-/* The status/queue stack docked above the card shares its fill and corners. */
+/* The status/queue stack docked above the card shares its opaque fill,
+   hairline frame, and top corners — no backdrop-filter or background-color
+   transition over an opaque fill, and its own stacking isolation so GPU
+   layer churn in the dock (cycling placeholder, scroll, fixed artwork
+   floor) cannot drop its background paint. */
 :root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-status-stack'] > div {
-  border-color: transparent;
-  border-radius: var(--portal-radius-panel) var(--portal-radius-panel) 0 0;
+  position: relative;
+  isolation: isolate;
+  background-color: var(--portal-composer-fill);
+  border-color: var(--portal-stroke-control);
+  border-bottom-color: transparent;
+  border-radius: var(--portal-radius-composer) var(--portal-radius-composer) 0 0;
   backdrop-filter: none;
+  transition: none;
+}
+
+:root[data-shell='portal'].dark [data-redesigned-composer] [data-slot='composer-status-stack'] > div {
+  border-color: var(--portal-stroke-hairline);
+  border-bottom-color: transparent;
+}
+
+:root[data-shell='portal']
+  [data-redesigned-composer]:has([data-portal-composer] [data-slot='composer-surface']:focus-within)
+  [data-slot='composer-status-stack']
+  > div {
+  border-color: var(--portal-stroke-field);
+  border-bottom-color: transparent;
+}
+
+/* Open Portal status drawers need no idle transform layer; collapse still
+   transitions smoothly from `none` to `translateY(0.5rem)`. Classic keeps its
+   shared drawer.css rule untouched. */
+:root[data-shell='portal'] [data-redesigned-composer] .status-drawer:not([data-collapsed]) .status-drawer-content {
+  transform: none;
 }
 
 /* Attachments (file chip 491:40665): brand-blue 6px chips with the glyph
@@ -875,8 +918,8 @@
 :root[data-shell='portal'] [data-portal-composer] [data-slot='composer-rich-input'] {
   min-height: var(--composer-input-min-height, 2.25rem);
   padding: 7px 4px;
-  font-size: var(--portal-type-composer-size);
-  line-height: var(--portal-type-composer-line);
+  font-size: calc(var(--portal-type-composer-size) * var(--chat-text-scale-relative, 1));
+  line-height: calc(var(--portal-type-composer-line) * var(--chat-text-scale-relative, 1));
   overflow-y: hidden;
   scrollbar-width: thin;
 }
@@ -995,14 +1038,14 @@
   right: 4px;
   top: 50%;
   display: flex;
-  height: 22px;
+  height: calc(var(--portal-type-composer-line) * var(--chat-text-scale-relative, 1));
   align-items: center;
-  margin-top: -11px;
+  margin-top: calc(var(--portal-type-composer-line) * var(--chat-text-scale-relative, 1) * -0.5);
   overflow: hidden;
   pointer-events: none;
   color: var(--portal-composer-prompt-ink) !important;
-  font-size: var(--portal-type-composer-size);
-  line-height: var(--portal-type-composer-line);
+  font-size: calc(var(--portal-type-composer-size) * var(--chat-text-scale-relative, 1));
+  line-height: calc(var(--portal-type-composer-line) * var(--chat-text-scale-relative, 1));
   white-space: nowrap;
 }
 

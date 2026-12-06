@@ -1487,6 +1487,8 @@ class SessionAuthority:
                         raise
                     if claimed.request_id in live.held_requests:
                         await self._return_claim(store, claimed)
+                        # The Stop's hold may have published this row as started: show it queued (held).
+                        self._publish_pending(ref)
                         return 'held'
                 return self._stamp_claim(ref, live, admission_row(claimed) if claimed else claimed)
             row = await tracked_write(self, lambda: store.admissions.claim(

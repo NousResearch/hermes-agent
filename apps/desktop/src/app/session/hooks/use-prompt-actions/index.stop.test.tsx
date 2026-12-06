@@ -166,4 +166,33 @@ describe('main chat Stop', () => {
 
     expect(interrupts().map(([, params]) => params?.session_id)).toEqual([RUNTIME_SESSION_ID, RUNTIME_SESSION_ID])
   })
+
+  it('leaves a turn sent while the Stop was pending alone when that Stop is accepted', async () => {
+    let accept: (value: never) => void = () => undefined
+    let pending = true
+
+    const requestGateway = vi.fn((method: string) => {
+      if (method === 'session.interrupt' && pending) {
+        pending = false
+
+        return new Promise<never>(resolve => (accept = resolve))
+      }
+
+      return Promise.resolve({} as never)
+    })
+
+    const handle = await mountRunning(requestGateway)
+    const stopping = handle.cancelRun()
+
+    await handle.submitText('a new question')
+    handle.handleEvent({ type: 'message.start', session_id: RUNTIME_SESSION_ID, payload: {} })
+    expect($busy.get()).toBe(true)
+
+    accept({} as never)
+    await stopping
+
+    // The old Stop's answer is not about this turn: it must not read it idle.
+    expect($busy.get()).toBe(true)
+    expect(handle.state()).toMatchObject({ busy: true })
+  })
 })

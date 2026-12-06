@@ -770,6 +770,7 @@ export function usePromptActions({
   const stopSession = useCallback(
     async (sessionId: string, storedSessionId: null | string) => {
       const inFront = () => activeSessionIdRef.current === sessionId
+      const currentState = () => updateSessionState(sessionId, state => state)
 
       // Frontend busy clears immediately; gateway wind-down can lag. Mark so a
       // fast edit/resend still interrupt-first instead of racing 4009 (#83855).
@@ -797,19 +798,21 @@ export function usePromptActions({
             }
           }
         )
-        finishStop(attempt)
-        clearStoppedTurnPanels(sessionId)
+        // A new send while the Stop was pending owns the chat now: leave its panels and busy flag.
+        if (finishStop(attempt, currentState())) {
+          clearStoppedTurnPanels(sessionId)
 
-        if (inFront()) {
-          setMutableRef(busyRef, false)
-          setBusy(false)
+          if (inFront()) {
+            setMutableRef(busyRef, false)
+            setBusy(false)
+          }
         }
       } catch (err) {
         // The agent is still working: the turn reads running again, with a Retry. Not when the turn
         // settled (or another Stop began) meanwhile: that state is newer than this Stop's.
         const { before, stopped } = attempt
 
-        if (finishStop(attempt) && before && stopped) {
+        if (finishStop(attempt, currentState()) && before && stopped) {
           const reverted = updateSessionState(sessionId, current => revertStoppedTurn(current, before, stopped))
 
           if (inFront()) {

@@ -915,6 +915,11 @@ plugins:
     launcher: []         # optional argv prefix for the host, e.g. a sandbox runner
 ```
 
+The value is `in_process` or `host` (case and `-`/`_` don't matter). Any other value, such as a typo
+like `hos`, counts as `host`, so a mistake never moves plugin code back into the Hermes process. Hermes
+logs an error naming the value, and `hermes doctor` and the startup config check report it until it is
+fixed.
+
 Plugins do not change. They receive the same `ctx` and register tools, hooks, slash commands, skills and
 provider objects (image/video generation, web search, browser, TTS/STT, memory, context engines,
 secret sources, `@` context references, model-provider profiles) exactly as before; Hermes registers

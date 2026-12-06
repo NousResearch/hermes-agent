@@ -1673,7 +1673,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # host: one plugin-host process per profile runs them and they reach Hermes only through
         # ctx (a crashing or hanging plugin takes down its host, which restarts; Hermes keeps
         # running). Bundled plugins stay in-process; `hermes plugins validate` says whether a
-        # plugin can run in the host.
+        # plugin can run in the host. Any other value counts as host (fails closed) and doctor reports it.
         "isolation": "in_process",
         "host": {
             # argv prefix the plugin host runs under, e.g. a sandbox runner. [] = plain subprocess.

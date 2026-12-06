@@ -144,6 +144,25 @@ class TestTimezoneValidation:
         assert _tz_issues({"timezone": "Asia/Tokio", "model": {"provider": "nous"}}) == []
 
 
+def _isolation_issues(config):
+    return [i for i in validate_config_structure(config) if "plugins.isolation" in i.message]
+
+
+class TestPluginIsolationValidation:
+    """An unknown ``plugins.isolation`` runs plugins in the host; doctor must name the bad value."""
+
+    def test_a_typo_is_an_error_naming_the_value_and_the_valid_ones(self):
+        [issue] = _isolation_issues({"plugins": {"isolation": "hos"}})
+        assert issue.severity == "error"
+        assert "'hos'" in issue.message
+        assert "in_process" in issue.message and "host" in issue.message
+
+    def test_valid_and_unset_values_are_quiet(self):
+        for cfg in ({}, {"plugins": {}}, {"plugins": {"isolation": None}}, {"plugins": {"isolation": "host"}},
+                    {"plugins": {"isolation": "in-process"}}, {"plugins": {"isolation": "IN_PROCESS"}}):
+            assert _isolation_issues(cfg) == [], cfg
+
+
 class TestUnknownTopLevelKeys:
     """Arbitrary top-level keys must NOT warn — they are bridged to os.environ.
 

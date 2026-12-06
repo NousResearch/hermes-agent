@@ -202,17 +202,41 @@ class GatewayConfigLoadersMixin:
     def _idle_compact_after_for_source(self, source: SessionSource, user_config: dict) -> int:
         """``compression.idle_compact_after_seconds`` for *source*'s chat: the first ``channel_overrides``
         entry along chat -> thread -> parent that sets it (0 = off in that channel), else the global
-        value from the turn's *user_config*. A channel policy, so it outlives ``/new``."""
+        value: the profile's current config for a chat bound to a launch policy (whose frozen config
+        would pin the value it was created under), else the turn's *user_config*. A channel policy,
+        so it outlives ``/new``."""
         override = self._channel_override(source.platform, source.chat_id or "", source.thread_id,
                                           source.parent_chat_id, source)
         value = getattr(override, "idle_compact_after_seconds", None)
         if value is not None:
             return value
+        live = self._live_policy_config(source)
+        if live is not None:
+            user_config = live
         configured = cfg_get(user_config or {}, "compression", "idle_compact_after_seconds", default=0)
         try:
             return max(0, int(configured or 0))
         except (TypeError, ValueError):
             return 0
+
+    def _live_policy_config(self, source: SessionSource) -> Optional[dict]:
+        """The owning profile's current config.yaml for a chat bound to a launch policy, else None.
+
+        A policy freezes its whole config at creation, and only the model/toolset sections follow the
+        profile, so the *user_config* such a turn carries holds the ``compression`` values of the day the
+        chat was made. The idle policy belongs to the gateway (like its channel override), so it reads the
+        file; a chat that bypasses user config (``ignore_user_config``) keeps its own.
+        """
+        from gateway.session_authorities import active_authority
+        from gateway.session_policy import policy_for_source, profile_config
+        try:
+            policy = policy_for_source(self, source)
+            if policy is None or policy.ignore_user_config:
+                return None
+            return profile_config(active_authority(self))
+        except Exception:  # health: allow BLE001 -- an unreadable profile keeps the turn's own config
+            logger.debug("Live idle policy read failed for chat %s", source.chat_id, exc_info=True)
+            return None
 
     def _serving_channel_config(self, source: SessionSource, *, unbound_reads_home: bool = False):
         """The config whose ``channel_overrides`` serve *source*.

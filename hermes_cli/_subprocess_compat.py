@@ -1039,9 +1039,21 @@ def bounded_git_probe(argv: Sequence[str], *, timeout: float, env: Mapping[str, 
     openai/codex#36793). ``process_group`` only changes which group the child belongs to; it does not detach
     the terminal or alter the fast path.
     """
-    if _git_argv0_unusable(argv, env):
-        return ""
-    result = bounded_probe_run(argv, timeout=timeout, env={**(env or noninteractive_git_env()), **NO_LAZY_FETCH_ENV})
+    result = bounded_git_run(argv, timeout=timeout, env=env)
     if result is None or result.returncode != 0:
         return ""
     return (result.stdout or "").strip()
+
+
+def bounded_git_run(
+    argv: Sequence[str], *, timeout: float, env: Mapping[str, str] | None = None,
+) -> subprocess.CompletedProcess[str] | None:
+    """:func:`bounded_git_probe` that keeps the finished process, whatever its exit status.
+
+    None when git is unusable or the probe never finished (spawn failure, timeout). Same guards,
+    environment and bounded cleanup as :func:`bounded_git_probe`, for a caller that tells git's
+    exit statuses apart instead of treating every failure as ``""``.
+    """
+    if _git_argv0_unusable(argv, env):
+        return None
+    return bounded_probe_run(argv, timeout=timeout, env={**(env or noninteractive_git_env()), **NO_LAZY_FETCH_ENV})

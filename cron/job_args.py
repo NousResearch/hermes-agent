@@ -146,6 +146,46 @@ def _local_delivery_notice(job: dict[str, Any], user_deliver: Optional[str]) -> 
         "a gateway-connected platform, e.g. deliver='telegram' or deliver='all'.")
 
 
+# Delivery surfaces a machine reads, not a human chat that gets pinged: another profile's Bot
+# Chat, the Desktop/Web Inbox (pulled, never pushed), and hosted bot rooms. Anything else a
+# deliver value resolves to reaches a human's chat app.
+_MACHINE_DELIVERY_PLATFORMS = frozenset({"bot-chat", "inbox", "room", "bot_room"})
+
+
+def _forever_interval_human_delivery_notice(job: dict[str, Any]) -> Optional[str]:
+    """Lifetime warning for the receipt shape an intended one-shot mistyped as a bare duration
+    produces: an interval schedule with no finite repeat delivering into a human chat (``'8m'``
+    means every 8 minutes forever; ``'in 8m'`` is the one-shot). Echoed once in the create/update
+    response like the other guidance notes; fires on the shape only and never rewrites the job.
+    Silent for one-shots, finite repeats, local-only jobs, and machine-delivered jobs (bot-chat,
+    inbox, room) — a job nobody is watching cannot spam a person."""
+    schedule = job.get("schedule")
+    if not isinstance(schedule, dict) or schedule.get("kind") != "interval":
+        return None
+    if (job.get("repeat") or {}).get("times") is not None:
+        return None
+    try:
+        from cron.scheduler import _resolve_delivery_targets
+        targets = _resolve_delivery_targets(job)
+    except Exception:
+        # Optional guidance must never fail the create; resolution can break on anything
+        # (config backend, secret scope, a moved platform's plugin) — log and stay silent.
+        logger.debug("cron lifetime notice: delivery resolution failed for job '%s'",
+                     job.get("id", "?"), exc_info=True)
+        return None
+    human = [t for t in targets
+             if str(t.get("platform", "")).lower() not in _MACHINE_DELIVERY_PLATFORMS]
+    if not human:
+        return None
+    shown = ", ".join(f"{t['platform']}:{t.get('chat_id') or ''}" for t in human)
+    return (
+        f"⚠ Lifetime check: this job repeats forever — {schedule.get('display') or 'a bare interval'} "
+        f"to {shown} — and will keep messaging that chat until it is removed. "
+        "If this was meant as a finite check (a reminder, verifier, or delayed retry), recreate it "
+        "as a one-shot with an 'in <duration>' schedule (e.g. 'in 30m') or an absolute timestamp, "
+        "or set a finite repeat; a bare duration like '30m' recurs forever.")
+
+
 def _mode_guidance_notes(job: dict[str, Any], user_deliver: Optional[str]) -> list[str]:
     """Mode guidance echoed once in the create/update response (not in the schema, which is
     paid for on every API call)."""

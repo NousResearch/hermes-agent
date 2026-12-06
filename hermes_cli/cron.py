@@ -809,6 +809,14 @@ def _print_job_details(job_data: dict[str, Any]) -> None:
             print(template.format(job_data[key]))
 
 
+def _print_guidance_notes(result: dict[str, Any]) -> None:
+    """Echo the create/update guidance notes (lifetime warning, monitor/no-agent/deliver
+    guidance). The tool response always carried them; without this the text CLI silently
+    dropped them, so a terminal user never saw the warnings an agent sees."""
+    for note in result.get("guidance") or []:
+        print(color(f"Note: {note}", Colors.YELLOW))
+
+
 def cron_create(args):
     # The gateway-lifecycle guard lives in cron.jobs.create_job (every creation path); a block
     # surfaces as result["error"].
@@ -832,6 +840,7 @@ def cron_create(args):
         print("  Created PAUSED — resume to schedule, or explicitly run now.")
     else:
         print(f"  Next run: {result['next_run_at']}")
+    _print_guidance_notes(result)
     _warn_if_gateway_not_running()
     return 0
 
@@ -874,6 +883,7 @@ def cron_edit(args):
     print(f"  Skills: {', '.join(updated['skills'])}" if updated.get("skills") else
           "  Skills: none")
     _print_job_details(updated)
+    _print_guidance_notes(result)
     return 0
 
 

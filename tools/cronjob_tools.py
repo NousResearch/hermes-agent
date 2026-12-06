@@ -49,6 +49,7 @@ from cron.job_args import (
     _canonical_skills,
     _clean_str_list,
     _format_job,
+    _forever_interval_human_delivery_notice,
     _gateway_liveness_notice,
     _local_delivery_notice,
     _mode_guidance_notes,
@@ -672,8 +673,11 @@ def _try_dispatch_background_run(
 # ---------------------------------------------------------------------------
 
 def _with_guidance(result: dict[str, Any], job: dict[str, Any], deliver: Optional[str]) -> dict[str, Any]:
-    """Attach mode/delivery guidance (create and update echo the same notes)."""
+    """Attach mode/delivery/lifetime guidance (create and update echo the same notes)."""
     _notes = _mode_guidance_notes(job, deliver)
+    _lifetime = _forever_interval_human_delivery_notice(job)
+    if _lifetime:
+        _notes.append(_lifetime)
     if _notes:
         result["guidance"] = _notes
     return result

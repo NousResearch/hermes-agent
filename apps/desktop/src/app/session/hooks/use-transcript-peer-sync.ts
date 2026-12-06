@@ -18,12 +18,17 @@ function resolvePeerSyncScope(
   runtimeId: string,
   fallbackProfile?: null | string
 ): ReturnType<typeof profileScopeForTranscriptSession> {
-  const resolved = resolveActiveTranscriptSession(storedSessionId, runtimeId)
+  const verifiedTileOwner = $sessionTiles
+    .get()
+    .find(tile => tile.storedSessionId === storedSessionId && tile.runtimeId === runtimeId)?.ownerRoute
 
-  if (resolved?.ownerRoute) {
-    return profileScopeForTranscriptSession(resolved)
+  if (verifiedTileOwner) {
+    return profileScopeForTranscriptSession({ ownerRoute: verifiedTileOwner, profile: verifiedTileOwner.profile })
   }
 
+  // Prefer the socket-proven runtime owner over any stored-ID hint so an
+  // unlisted remote runtime cannot be hijacked by a stale hint for the same id
+  // on another gateway.
   const runtimeOwner = runtimeSessionOwner(runtimeId)
 
   if (runtimeOwner && typeof runtimeOwner === 'object') {
@@ -43,6 +48,12 @@ function resolvePeerSyncScope(
         (typeof runtimeOwner === 'string' ? runtimeOwner : undefined) ??
         'default'
     }
+  }
+
+  const resolved = resolveActiveTranscriptSession(storedSessionId, runtimeId)
+
+  if (resolved?.ownerRoute) {
+    return profileScopeForTranscriptSession(resolved)
   }
 
   return (

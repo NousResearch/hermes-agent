@@ -329,4 +329,65 @@ describe('useTranscriptPeerSync (#65047)', () => {
       setConnection(null)
     }
   })
+
+  it('prefers the runtime-proven owner over a conflicting remembered hint when no row or tile exists', async () => {
+    const local = createClientSessionState(STORED, [{ id: 'u1', role: 'user', parts: [textPart('mini-unlisted')] }])
+    publishSessionState(RUNTIME, local)
+
+    const { getLatestSessionMessages } = await import('@/hermes')
+    vi.mocked(getLatestSessionMessages).mockClear()
+    const { _resetSessionOwnerHintsForTests, setConnection, setSessionOwnerHint, setSessions } = await import(
+      '@/store/session'
+    )
+    const { recordSessionEventScope } = await import('@/store/session-states')
+    setConnection({ connectionId: 'local', mode: 'remote', profile: 'default' } as never)
+    setSessions([])
+    setSessionOwnerHint(STORED, { connectionId: 'local', mode: 'local', profile: 'default' })
+    recordSessionEventScope({ connectionId: 'mini', profile: 'default', session_id: RUNTIME })
+
+    const { useTranscriptPeerSync } = await import('./use-transcript-peer-sync')
+
+    function Harness() {
+      const activeSessionIdRef = useRef<string | null>(RUNTIME)
+      const busyRef = useRef(false)
+      const selectedStoredSessionIdRef = useRef<string | null>(STORED)
+
+      useTranscriptPeerSync({
+        activeSessionIdRef,
+        busyRef,
+        selectedStoredSessionIdRef,
+        updateSessionState: (_sessionId, updater) => updater(local)
+      })
+
+      return null
+    }
+
+    try {
+      await act(async () => {
+        render(<Harness />)
+      })
+
+      const peer = new FakeBroadcastChannel('hermes:transcript')
+
+      await act(async () => {
+        peer.postMessage({ connectionId: 'local', messageCount: 4, profile: 'default', sessionId: STORED })
+      })
+
+      expect(getLatestSessionMessages).not.toHaveBeenCalled()
+
+      await act(async () => {
+        peer.postMessage({ connectionId: 'mini', messageCount: 4, profile: 'default', sessionId: STORED })
+      })
+
+      expect(getLatestSessionMessages).toHaveBeenCalledWith(
+        STORED,
+        { connectionId: 'mini', profile: 'default' },
+        expect.objectContaining({ tailCapture: expect.objectContaining({ capture: expect.any(Function) }) })
+      )
+    } finally {
+      _resetSessionOwnerHintsForTests()
+      setSessions([])
+      setConnection(null)
+    }
+  })
 })

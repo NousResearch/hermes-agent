@@ -12,7 +12,9 @@ from agent.local_engine import EngineAvailability, EngineEndpoint, EngineModel, 
 class FakeEngine(LocalEngine):
     """Serves ``models`` (default: one model ``q``) at ``http://127.0.0.1:9``; ``ensure_ready`` records
     ``(model_id, budget_s)`` and raises ``error`` when set; ``eject`` records the id in ``ejected`` and
-    raises ``eject_error`` when set; ``list_calls`` counts ``list_models`` calls."""
+    raises ``eject_error`` when set; ``list_calls`` counts ``list_models`` calls; ``list_error`` makes
+    ``list_models`` raise; ``actions`` records ``("start",)``, ``("stop",)``, ``("load", id)``;
+    ``form`` is what ``add_model_form`` returns (``add_model`` then records into ``added``)."""
 
     def __init__(self, name="strata", api_key="k", models=None):
         self._name, self._api_key = name, api_key
@@ -22,6 +24,10 @@ class FakeEngine(LocalEngine):
         self.ejected = []
         self.eject_error = None
         self.list_calls = 0
+        self.list_error = None
+        self.actions = []
+        self.form = None
+        self.added = []
 
     @property
     def name(self):
@@ -39,6 +45,8 @@ class FakeEngine(LocalEngine):
 
     def list_models(self):
         self.list_calls += 1
+        if self.list_error is not None:
+            raise self.list_error
         return list(self._models)
 
     def ensure_ready(self, model_id, budget_s):
@@ -48,6 +56,7 @@ class FakeEngine(LocalEngine):
         return EngineEndpoint("http://127.0.0.1:9", self._api_key)
 
     def load(self, model_id):
+        self.actions.append(("load", model_id))
         return ""
 
     def eject(self, model_id):
@@ -57,10 +66,23 @@ class FakeEngine(LocalEngine):
         return ""
 
     def start(self):
+        self.actions.append(("start",))
         return ""
 
     def stop(self):
+        self.actions.append(("stop",))
         return ""
+
+    def add_model_form(self):
+        return self.form
+
+    def add_model(self, values):
+        if self.form is None:
+            return super().add_model(values)
+        model = EngineModel(id=values["id"], display_name=values["id"])
+        self.added.append(values)
+        self._models.append(model)
+        return model
 
 
 @pytest.fixture

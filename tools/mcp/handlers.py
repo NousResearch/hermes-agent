@@ -1407,43 +1407,63 @@ def _same_server_route(server: Any, config: dict, *, cross_profile: bool = False
             and resolved_identity is not None and recorded == resolved_identity)
 
 
-def adopter_pre_wake_grant_status(key: Any, name: str, server: Any, config: Optional[dict], scope: str) -> tuple[str, Optional[str]]:
-    """Pre-wake check for an adopting profile before waking a parked owner transport.
-
-    Returns ``(status, recorded_admission)`` where status is:
-    - ``"allow"``: enabled, non-OAuth, static route matches, and current digest matches recorded admission;
-    - ``"unavailable"``: identity could not be resolved right now (do NOT detach admission);
-    - ``"revoke"``: config missing/disabled/OAuth/static route changed or digest genuinely mismatched.
-    """
-    with _store.lock:
-        recorded = _store.adopted_identities.get(key, {}).get(scope)
-    if config is None or not mcp_server_enabled(config) or _auth_type(config) == "oauth":
-        return "revoke", recorded
-    if not _same_server_route(server, config, cross_profile=False):
-        return "revoke", recorded
-    if recorded is None:
-        return "revoke", None
-    from tools.mcp.manager import _owner_secret_scope  # health: allow PLC0415 -- avoid handlers<->manager cycle
-    with _owner_secret_scope():
-        current_digest = _adopter_identity_digest(name, config)
-    if current_digest is None:
-        return "unavailable", recorded
-    return ("allow" if current_digest == recorded else "revoke"), recorded
-
-
-def _remove_adopter_scope_if_owned_free(key: Any, name: str, scope: str) -> None:
+def _remove_adopter_scope_if_owned_free(
+    key: Any,
+    name: str,
+    scope: str,
+    *,
+    expected_admitted: Any = None,
+    check_admitted: bool = False,
+) -> None:
     """Drop *scope*'s adoption of *key* (caller holds ``_SCOPE_REFRESH_LOCKS``) unless *scope* now
-    has its own connection for *name*."""
+    has its own connection for *name* or its recorded admission changed."""
     own = _server_key(name, scope, current=False)
     with _store.lock:
         can_remove = (
             scope in _store.tool_scopes.get(key, ())
+            and (not check_admitted or _store.adopted_identities.get(key, {}).get(scope) == expected_admitted)
             and own not in _store.servers
             and own not in _store.lazy_configs
             and own not in _store.connecting
         )
     if can_remove:
         _remove_server_scope(key, scope)
+
+
+def check_adopter_pre_wake_grant(key: Any, name: str, server: Any, scope: str) -> str:
+    """Atomically (under the scope refresh lock) verify an adopting profile's pre-wake grant
+    against its current config and recorded admission, detaching only on a confirmed mismatch.
+    The scope lock is released before the caller waits on reconnect.
+
+    Returns ``"allow"``, ``"unavailable"``, or ``"revoked"``.
+    """
+    from tools.mcp.manager import _owner_secret_scope  # health: allow PLC0415 -- avoid handlers<->manager cycle
+
+    with _SCOPE_REFRESH_LOCKS[hash(scope) % len(_SCOPE_REFRESH_LOCKS)]:
+        with _store.lock:
+            if _store.servers.get(key) is not server or scope not in _store.tool_scopes.get(key, ()):
+                return "revoked"
+            recorded = _store.adopted_identities.get(key, {}).get(scope)
+        with _owner_secret_scope():
+            config = _transport._load_mcp_config().get(name)
+        if config is None or not mcp_server_enabled(config) or _auth_type(config) == "oauth":
+            _remove_adopter_scope_if_owned_free(key, name, scope, expected_admitted=recorded, check_admitted=True)
+            return "revoked"
+        try:
+            _transport._require_rendered_remote(name, config)
+        except _transport._UnresolvedMcpEnvError:
+            return "unavailable"
+        if not _same_server_route(server, config, cross_profile=False) or recorded is None:
+            _remove_adopter_scope_if_owned_free(key, name, scope, expected_admitted=recorded, check_admitted=True)
+            return "revoked"
+        with _owner_secret_scope():
+            current_digest = _adopter_identity_digest(name, config)
+        if current_digest is None:
+            return "unavailable"
+        if current_digest != recorded:
+            _remove_adopter_scope_if_owned_free(key, name, scope, expected_admitted=recorded, check_admitted=True)
+            return "revoked"
+        return "allow"
 
 
 def restore_adopter_overlay_for_server(key: Any, name: str, server: Any, scope: str) -> bool:
@@ -1459,6 +1479,10 @@ def restore_adopter_overlay_for_server(key: Any, name: str, server: Any, scope: 
             config = _transport._load_mcp_config().get(name)
         if config is None or not mcp_server_enabled(config):
             _remove_adopter_scope_if_owned_free(key, name, scope)
+            return False
+        try:
+            _transport._require_rendered_remote(name, config)
+        except _transport._UnresolvedMcpEnvError:
             return False
         expected_session = getattr(server, "session", None)
         if expected_session is None or not _loop._server_is_ready(server):

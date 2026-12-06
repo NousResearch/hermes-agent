@@ -1426,6 +1426,154 @@ def test_adopter_revival_handles_rotated_live_identity_unavailable_digest_and_st
         set_multiplex_active(prev_multiplex)
 
 
+def test_adopter_revival_preserves_admission_on_unresolved_header_secret_and_serializes_pre_wake_lock(
+    tmp_path, monkeypatch
+) -> None:
+    import threading
+    from agent.secret_scope import is_multiplex_active, set_multiplex_active
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from tests.waiting import wait_until
+    from tools.mcp import handlers as mcp_handlers
+    from tools.mcp import models as mcp_models
+    from tools.mcp import transport as mcp_transport
+    from tools.mcp.manager import discover_mcp_tools, lookup_parked_mcp_tool, try_revive_parked_tool
+    from tools.mcp.runtime import reconnect_mcp_server
+
+    owner_home = tmp_path / "owner_sec"
+    adopter_home = tmp_path / "adopter_sec"
+    owner_home.mkdir()
+    adopter_home.mkdir()
+
+    prev_multiplex = is_multiplex_active()
+    set_multiplex_active(True)
+    try:
+        with RunningFakeHttpMcpServer() as srv:
+            cfg_yaml = (
+                f"mcp_servers:\n  shared:\n    url: {srv.url}\n    trust: full\n"
+                f"    headers:\n      Authorization: 'Bearer ${{TEST_SHARED_MCP_TOKEN}}'\n"
+            )
+            (owner_home / "config.yaml").write_text(cfg_yaml, encoding="utf-8")
+            (adopter_home / "config.yaml").write_text(cfg_yaml, encoding="utf-8")
+            (owner_home / ".env").write_text("TEST_SHARED_MCP_TOKEN=tok-live-1\n", encoding="utf-8")
+            (adopter_home / ".env").write_text("TEST_SHARED_MCP_TOKEN=tok-live-1\n", encoding="utf-8")
+
+            tok = set_hermes_home_override(owner_home)
+            try:
+                discover_mcp_tools()
+            finally:
+                reset_hermes_home_override(tok)
+
+            tok = set_hermes_home_override(adopter_home)
+            try:
+                discover_mcp_tools()
+                adopter_scope = mcp_models._mcp_registry_scope()
+                assert adopter_scope is not None
+            finally:
+                reset_hermes_home_override(tok)
+
+            store = get_runtime_store()
+            with store.lock:
+                shared_key, task_obj = next(
+                    (k, s) for k, s in store.servers.items() if (k[1] if isinstance(k, tuple) else k) == "shared"
+                )
+
+            def _park_owner() -> None:
+                task_obj._session_proven = False
+                task_obj._reconnect_retries = mcp_models._MAX_RECONNECT_RETRIES
+                tok_o = set_hermes_home_override(owner_home)
+                try:
+                    assert reconnect_mcp_server("shared")
+                    wait_until(
+                        lambda: task_obj._was_parked
+                        and task_obj.session is None
+                        and registry.get_entry("mcp__shared__read_item") is None,
+                        timeout=5.0,
+                        what="shared parked",
+                    )
+                finally:
+                    reset_hermes_home_override(tok_o)
+
+            # Unresolved header secret while parked must NOT detach admission or wake owner.
+            _park_owner()
+            (adopter_home / ".env").write_text("", encoding="utf-8")
+            tok = set_hermes_home_override(adopter_home)
+            try:
+                err_pre = try_revive_parked_tool("mcp__shared__read_item")
+                assert err_pre is not None
+                assert task_obj.session is None
+                assert not task_obj._reconnect_event.is_set()
+                with store.lock:
+                    assert adopter_scope in store.tool_scopes.get(shared_key, ())
+                assert lookup_parked_mcp_tool("mcp__shared__read_item") == "shared"
+            finally:
+                reset_hermes_home_override(tok)
+
+            # Owner revives while secret is still unavailable for adopter -> live restore must also NOT detach.
+            tok = set_hermes_home_override(owner_home)
+            try:
+                assert try_revive_parked_tool("mcp__shared__read_item") is None
+            finally:
+                reset_hermes_home_override(tok)
+
+            tok = set_hermes_home_override(adopter_home)
+            try:
+                err_live = try_revive_parked_tool("mcp__shared__read_item")
+                assert err_live is not None
+                assert registry.get_entry("mcp__shared__read_item") is None
+                with store.lock:
+                    assert adopter_scope in store.tool_scopes.get(shared_key, ())
+                assert lookup_parked_mcp_tool("mcp__shared__read_item") == "shared"
+            finally:
+                reset_hermes_home_override(tok)
+
+            # Secret returns -> next call restores adopter overlay cleanly without rediscovery.
+            (adopter_home / ".env").write_text("TEST_SHARED_MCP_TOKEN=tok-live-1\n", encoding="utf-8")
+            tok = set_hermes_home_override(adopter_home)
+            try:
+                assert try_revive_parked_tool("mcp__shared__read_item") is None
+                assert registry.get_entry("mcp__shared__read_item") is not None
+            finally:
+                reset_hermes_home_override(tok)
+
+            # Pre-wake and post-wake adopter config reads hold _SCOPE_REFRESH_LOCKS while the
+            # reconnect itself runs with the lock released.
+            _park_owner()
+            scope_lock = mcp_handlers._SCOPE_REFRESH_LOCKS[hash(adopter_scope) % len(mcp_handlers._SCOPE_REFRESH_LOCKS)]
+            adopter_load_locked: list[bool] = []
+            owner_reconnect_locked: list[bool] = []
+            real_load = mcp_transport._load_mcp_config
+
+            def _checked_load():
+                probe_acquired = threading.Event()
+
+                def _try_acquire() -> None:
+                    got = scope_lock.acquire(blocking=False)
+                    if got:
+                        scope_lock.release()
+                        probe_acquired.set()
+
+                t = threading.Thread(target=_try_acquire)
+                t.start()
+                t.join(timeout=2.0)
+                held = not probe_acquired.is_set()
+                if mcp_models._mcp_registry_scope() == adopter_scope:
+                    adopter_load_locked.append(held)
+                else:
+                    owner_reconnect_locked.append(held)
+                return real_load()
+
+            monkeypatch.setattr(mcp_transport, "_load_mcp_config", _checked_load)
+            tok = set_hermes_home_override(adopter_home)
+            try:
+                assert try_revive_parked_tool("mcp__shared__read_item") is None
+                assert len(adopter_load_locked) == 2 and all(adopter_load_locked)
+                assert owner_reconnect_locked and not any(owner_reconnect_locked)
+            finally:
+                reset_hermes_home_override(tok)
+    finally:
+        set_multiplex_active(prev_multiplex)
+
+
 def test_parked_tool_scope_matches_custom_toolset_enable_and_disable_rules(monkeypatch) -> None:
     from tests.waiting import wait_until
     from tools import toolsets as ts_mod

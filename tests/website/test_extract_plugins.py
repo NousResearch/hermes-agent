@@ -185,6 +185,59 @@ def test_page_fields_screenshots_readme_url_and_maintainer_slug(mod, tmp_path):
     assert entries["optout"]["readme"] is False and entries["optout"]["readmeUrl"] == ""
 
 
+def test_readme_cache_root_fallback_when_subdir_readme_404s(mod, tmp_path):
+    """Cache says the subdir README 404s at the pin but the root README is 200: the emitted
+    ``readmeUrl`` must be the root URL (which exists) and ``readmeSource`` must say ``root``,
+    so the fallback backlog is queryable from plugins.json alone. A subdir-200 cache entry and
+    a both-404 entry keep today's subdir URL; no cache entry at all keeps today's URL too
+    (fail-open, never guess)."""
+    catalog = tmp_path / "plugin-catalog"
+    catalog.mkdir()
+    sha = "38fe0fb53eff98d477f807432e965429e665ca33"
+    _write_entry(catalog, "fallback", subdir="desktop-plugin")
+    _write_entry(catalog, "subok", subdir="desktop-plugin")
+    _write_entry(catalog, "bothgone", subdir="desktop-plugin")
+    _write_entry(catalog, "unprobed", subdir="desktop-plugin")
+    _write_entry(catalog, "optout", subdir="desktop-plugin", readme=False)
+    cache = {
+        f"example/fallback@{sha}|desktop-plugin": {"subdir_readme": 404, "root_readme": 200},
+        f"example/subok@{sha}|desktop-plugin": {"subdir_readme": 200, "root_readme": 404},
+        f"example/bothgone@{sha}|desktop-plugin": {"subdir_readme": 404, "root_readme": 404},
+        f"example/optout@{sha}|desktop-plugin": {"subdir_readme": 404, "root_readme": 200},
+    }
+
+    entries = {e["name"]: e for e in mod.load_catalog_entries(catalog, readme_cache=cache)}
+
+    assert entries["fallback"]["readme"] is True
+    assert entries["fallback"]["readmeUrl"] == (
+        f"https://raw.githubusercontent.com/example/fallback/{sha}/README.md")
+    assert entries["fallback"]["readmeSource"] == "root"
+    assert entries["subok"]["readmeUrl"] == (
+        f"https://raw.githubusercontent.com/example/subok/{sha}/desktop-plugin/README.md")
+    assert entries["subok"]["readmeSource"] == "subdir"
+    # Both missing: today's URL untouched (the pane's fallback text stays honest there).
+    assert entries["bothgone"]["readmeUrl"] == (
+        f"https://raw.githubusercontent.com/example/bothgone/{sha}/desktop-plugin/README.md")
+    assert entries["bothgone"]["readmeSource"] == "subdir"
+    # No cache entry: fail-open to today's URL.
+    assert entries["unprobed"]["readmeUrl"] == (
+        f"https://raw.githubusercontent.com/example/unprobed/{sha}/desktop-plugin/README.md")
+    assert entries["unprobed"]["readmeSource"] == "subdir"
+    # readme: false still opts out entirely, cache or not.
+    assert entries["optout"]["readme"] is False and entries["optout"]["readmeUrl"] == ""
+    assert entries["optout"]["readmeSource"] is None
+
+
+def test_readme_cache_loads_missing_or_malformed_file_as_empty(mod, tmp_path):
+    """The build stays network-free and deterministic: a missing/unreadable cache is just
+    fail-open (empty), never a build failure."""
+    assert mod.load_readme_cache(tmp_path / "absent.json") == {}
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    assert mod.load_readme_cache(bad) == {}
+    assert mod.load_readme_cache(bad) == {}
+
+
 # --------------------------------------------------------------------------
 # Full run: outputs + graceful degradation
 # --------------------------------------------------------------------------

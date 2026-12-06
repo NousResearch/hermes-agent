@@ -229,6 +229,7 @@ def _make_origin(tmp_path: Path, pyproject: str) -> tuple[Path, str]:
     repo = tmp_path / "origin"
     (repo / "plugin").mkdir(parents=True)
     (repo / "plugin" / "plugin.yaml").write_text("name: fixture\n", encoding="utf-8")
+    (repo / "plugin" / "README.md").write_text("# fixture\n", encoding="utf-8")  # README gate: subdir README present
     (repo / "plugin" / "pyproject.toml").write_text(pyproject, encoding="utf-8")
     _git(repo, "init", "-q")
     return repo, _commit(repo)

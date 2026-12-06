@@ -65,6 +65,7 @@ def origin(tmp_path):
     repo = tmp_path / "origin"
     (repo / "plugin").mkdir(parents=True)
     (repo / "plugin" / "plugin.yaml").write_text("name: fixture\n", encoding="utf-8")
+    (repo / "plugin" / "README.md").write_text("# fixture\n", encoding="utf-8")  # README gate: subdir README present
     (repo / "plugin.yaml").write_text("name: root-fixture\n", encoding="utf-8")
     _git(repo, "init", "-q")
     _commit(repo)

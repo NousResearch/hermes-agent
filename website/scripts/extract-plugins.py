@@ -6,7 +6,11 @@ Feeds /docs/api/plugins.json, which the Hermes Marketplace, Desktop and the CLI 
 Data source: ``plugin-catalog/*.yaml`` at the repo root — one YAML file per
 catalog entry (see plugin-catalog/README.md for the entry schema), plus
 ``plugin-catalog/removed.yaml`` listing plugins pulled from the catalog.
-No network, no crawling: the catalog is human-merged data in the checkout.
+No network, no crawling: the catalog is human-merged data in the checkout. The one input that
+is probed elsewhere is ``plugin-readmes.json`` (written by fetch-plugin-readmes.py's scheduled
+run): per subdir entry, whether the README at ``<subdir>/README.md`` or at the repo root exists
+at the pin, so a root-only README resolves instead of a 404. Absent cache → today's subdir URL
+unchanged (fail-open); the build itself never touches the network.
 
 Graceful degradation: when ``plugin-catalog/`` does not exist yet (the
 catalog PR may not have merged), we emit an EMPTY catalog list and zeroed
@@ -43,6 +47,8 @@ DEFAULT_CATALOG_DIR = REPO_ROOT / "plugin-catalog"
 DEFAULT_OUTPUT_DIR = REPO_ROOT / "website" / "static" / "api"
 # Written by fetch-plugin-stars.py (at most one GitHub probe per day); absent → no ranking data.
 DEFAULT_STARS_FILE = DEFAULT_OUTPUT_DIR / "plugin-stars.json"
+# Written by fetch-plugin-readmes.py (scheduled probe only); absent → no root-README fallback.
+DEFAULT_README_CACHE_FILE = DEFAULT_OUTPUT_DIR / "plugin-readmes.json"
 _GITHUB_REPO_RE = re.compile(r"^https://github\.com/([^/\s]+)/([^/\s#?]+?)(?:\.git)?/?$")
 
 CATALOG_TIERS = ("official", "verified", "community")
@@ -102,6 +108,65 @@ def readme_url(repo: str, sha: str, subdir: str) -> str:
     if host == "github.com":
         return f"https://raw.githubusercontent.com/{owner}/{name}/{sha}/{path}"
     return f"https://gitlab.com/{owner}/{name}/-/raw/{sha}/{path}"
+
+
+def readme_cache_key(repo: str, sha: str, subdir: str) -> str | None:
+    """``owner/repo@<sha>|<subdir>`` — the fetch-plugin-readmes.py cache key (keep in sync).
+
+    The sha is part of the key and pins are immutable commits, so a cached 200/404 answer can
+    never go stale: a re-pin is simply a new key that misses until the next scheduled probe.
+    """
+    m = _FORGE_REPO_RE.match(repo)
+    if not m:
+        return None
+    _host, owner, name = m.groups()
+    return f"{owner}/{name}@{sha}|{subdir.strip('/')}"
+
+
+def load_readme_cache(cache_file: Path) -> dict[str, dict]:
+    """``{key: {"subdir_readme": 200|404, "root_readme": 200|404|None}}``; empty when missing/bad.
+
+    Malformed rows are dropped, never fatal: the docs build must stay green and deterministic
+    on whatever the scheduled probe left behind (fail-open to today's subdir URL).
+    """
+    try:
+        data = json.loads(cache_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    raw = data.get("entries") if isinstance(data, dict) else None
+    if not isinstance(raw, dict):
+        return {}
+    cache: dict[str, dict] = {}
+    for key, probe in raw.items():
+        if not isinstance(probe, dict):
+            continue
+        row = {
+            field: probe.get(field) if isinstance(probe.get(field), int) or probe.get(field) is None else 404
+            for field in ("subdir_readme", "root_readme")
+        }
+        cache[str(key)] = row
+    return cache
+
+
+def resolved_readme(repo: str, sha: str, subdir: str,
+                    cache: dict[str, dict] | None) -> tuple[str, str | None]:
+    """``(readmeUrl, readmeSource)`` for one entry, from the probe cache alone (no network).
+
+    Subdir README confirmed 200 — or unprobed, or both 404 — keeps today's subdir URL
+    (``readmeSource`` ``"subdir"``: the path the URL points at). Only a cached
+    subdir-404 + root-200 switches to the root README (``"root"``), so the entries still
+    relying on the fallback are exactly the ``readmeSource == "root"`` rows in plugins.json.
+    No subdir means the root README is the only candidate, cache or not.
+    """
+    default_url = readme_url(repo, sha, subdir)
+    if not default_url:
+        return "", None
+    if not subdir.strip("/"):
+        return default_url, "root"
+    probe = (cache or {}).get(readme_cache_key(repo, sha, subdir) or "")
+    if probe and probe.get("subdir_readme") != 200 and probe.get("root_readme") == 200:
+        return readme_url(repo, sha, ""), "root"
+    return default_url, "subdir"
 
 
 def _screenshots(raw, file_name: str, entry: str) -> list[str]:
@@ -204,7 +269,8 @@ def load_git_dates(catalog_dir: Path) -> dict[str, dict[str, str]]:
 
 
 def load_catalog_entries(catalog_dir: Path, stars: dict[str, int] | None = None,
-                         dates: dict[str, dict[str, str]] | None = None) -> list[dict]:
+                         dates: dict[str, dict[str, str]] | None = None,
+                         readme_cache: dict[str, dict] | None = None) -> list[dict]:
     """Parse all ``*.yaml`` files (except removed.yaml) into page entries.
 
     Entries missing any of name/repo/sha are skipped with a stderr log —
@@ -254,6 +320,9 @@ def load_catalog_entries(catalog_dir: Path, stars: dict[str, int] | None = None,
             category = "general"
 
         subdir = str(raw.get("subdir") or "").strip()
+        readme_opt_out = raw.get("readme") is False
+        readme_url_final, readme_source = (
+            ("", None) if readme_opt_out else resolved_readme(repo, sha, subdir, readme_cache))
         entries.append({
             "name": name,
             "description": str(raw.get("description") or "").strip(),
@@ -272,8 +341,10 @@ def load_catalog_entries(catalog_dir: Path, stars: dict[str, int] | None = None,
             "image": _cosmetic(raw.get("image"), _is_allowed_image_url, path.name, name, "image"),
             "screenshots": _screenshots(raw.get("screenshots"), path.name, name),
             # README renders by default from the pinned commit; `readme: false` opts an entry out.
-            "readme": raw.get("readme") is not False and bool(readme_url(repo, sha, subdir)),
-            "readmeUrl": readme_url(repo, sha, subdir) if raw.get("readme") is not False else "",
+            # A probed subdir-404 falls back to the repo-root README (see resolved_readme).
+            "readme": not readme_opt_out and bool(readme_url_final),
+            "readmeUrl": readme_url_final,
+            "readmeSource": readme_source,
             "maintainerSlug": maintainer_slug(str(raw.get("maintainer") or "")),
             "installCommand": f"hermes plugins install {name}",
             "stars": _repo_stars(repo, stars),
@@ -286,12 +357,16 @@ def load_catalog_entries(catalog_dir: Path, stars: dict[str, int] | None = None,
     return entries
 
 
-def _stars_fetched_at(stars_file: Path) -> str | None:
+def _fetched_at(cache_file: Path) -> str | None:
     try:
-        data = json.loads(stars_file.read_text(encoding="utf-8"))
+        data = json.loads(cache_file.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return str(data.get("fetched_at")) if isinstance(data, dict) and data.get("fetched_at") else None
+
+
+def _stars_fetched_at(stars_file: Path) -> str | None:
+    return _fetched_at(stars_file)
 
 
 def load_removed(catalog_dir: Path) -> list[dict]:
@@ -341,7 +416,7 @@ def load_featured(curation_file: Path | None = None) -> list[str]:
 
 
 def main(catalog_dir: Path = DEFAULT_CATALOG_DIR, output_dir: Path = DEFAULT_OUTPUT_DIR,
-         stars_file: Path | None = None) -> int:
+         stars_file: Path | None = None, readme_cache_file: Path | None = None) -> int:
     if not catalog_dir.is_dir():
         _log(
             f"plugin-catalog directory not found at {catalog_dir}; "
@@ -349,8 +424,10 @@ def main(catalog_dir: Path = DEFAULT_CATALOG_DIR, output_dir: Path = DEFAULT_OUT
         )
 
     stars_path = stars_file if stars_file is not None else output_dir / "plugin-stars.json"
+    readmes_path = readme_cache_file if readme_cache_file is not None else output_dir / "plugin-readmes.json"
     stars = load_stars(stars_path)
-    entries = load_catalog_entries(catalog_dir, stars, load_git_dates(catalog_dir))
+    entries = load_catalog_entries(catalog_dir, stars, load_git_dates(catalog_dir),
+                                   readme_cache=load_readme_cache(readmes_path))
     featured = load_featured()
     for entry in entries:
         # 1-based curated hero rank; the site and the app rotate through these.
@@ -366,6 +443,7 @@ def main(catalog_dir: Path = DEFAULT_CATALOG_DIR, output_dir: Path = DEFAULT_OUT
         "byTier": {tier: by_tier.get(tier, 0) for tier in CATALOG_TIERS},
         "byCategory": {c: by_category.get(c, 0) for c in CATALOG_CATEGORIES if by_category.get(c)},
         "starsFetchedAt": _stars_fetched_at(stars_path),
+        "readmesFetchedAt": _fetched_at(readmes_path),
         "removedCount": removed_count,
     }
 
@@ -392,5 +470,8 @@ if __name__ == "__main__":
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     parser.add_argument("--stars-file", type=Path, default=None,
                         help="plugin-stars.json from fetch-plugin-stars.py (default: <output-dir>/plugin-stars.json)")
+    parser.add_argument("--readme-cache-file", type=Path, default=None,
+                        help="plugin-readmes.json from fetch-plugin-readmes.py (default: <output-dir>/plugin-readmes.json)")
     args = parser.parse_args()
-    sys.exit(main(catalog_dir=args.catalog_dir, output_dir=args.output_dir, stars_file=args.stars_file))
+    sys.exit(main(catalog_dir=args.catalog_dir, output_dir=args.output_dir, stars_file=args.stars_file,
+                  readme_cache_file=args.readme_cache_file))

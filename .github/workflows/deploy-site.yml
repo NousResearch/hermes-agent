@@ -140,6 +140,8 @@ jobs:
               candidate="$(find "$tmpdir" -name skills-index.json -type f | head -n 1 || true)"
               stars="$(find "$tmpdir" -name plugin-stars.json -type f | head -n 1 || true)"
               [ -n "$stars" ] && cp "$stars" website/static/api/plugin-stars.json
+              readmes="$(find "$tmpdir" -name plugin-readmes.json -type f | head -n 1 || true)"
+              [ -n "$readmes" ] && cp "$readmes" website/static/api/plugin-readmes.json
               if [ -n "$candidate" ]; then
                 cp "$candidate" "$INDEX_PATH"
                 if validate_index; then
@@ -172,6 +174,12 @@ jobs:
       # Never calls the GitHub API.
       - name: Reuse plugin GitHub stars (no API calls)
         run: python3 website/scripts/fetch-plugin-stars.py
+
+      # README existence cache: same rule as the stars — probed by the scheduled
+      # skills-index run, reused here (artifact, else live copy, else on-disk, else
+      # empty). Never probes.
+      - name: Reuse plugin README cache (no probes)
+        run: python3 website/scripts/fetch-plugin-readmes.py
 
       - name: Extract plugin catalog for the Plugins page
         run: python3 website/scripts/extract-plugins.py

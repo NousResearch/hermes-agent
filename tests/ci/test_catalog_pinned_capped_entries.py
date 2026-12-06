@@ -45,6 +45,7 @@ def pinned(tmp_path, monkeypatch):
     origin = tmp_path / "origin"
     (origin / "plugin").mkdir(parents=True)
     (origin / "plugin" / "plugin.yaml").write_text("name: fixture\n", encoding="utf-8")
+    (origin / "plugin" / "README.md").write_text("# fixture\n", encoding="utf-8")  # README gate: subdir README present
     _git(origin, "init", "-q")
     _git(origin, "add", "-A")
     _git(origin, "commit", "-qm", "x")

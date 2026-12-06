@@ -12,10 +12,13 @@ helpers shared by ``bot_mode_dm`` and ``bot_relay``.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
+import sys
 import threading
 from collections.abc import Collection
+from functools import cache
 from pathlib import Path
 
 _PROTOCOL_HEADING = "## Messaging other agents"
@@ -104,6 +107,15 @@ def _roster(root: Path) -> list[tuple[str, Path]]:
     return [("default", root), *named]
 
 
+@cache
+def _warn_yaml_import_error(reason: str) -> None:
+    # A prompt build can probe several profiles, and later turns probe again.
+    logging.getLogger(__name__).warning(
+        "Bot Mode could not load its YAML parser with %s (%s). Use the Hermes Python environment.",
+        sys.executable, reason,
+    )
+
+
 def _read_yaml_dict(path: Path, needle: str | None = None) -> dict | None:
     """YAML mapping at ``path``, or None when missing / not a mapping / unreadable. ``needle``:
     cheap substring precheck that skips the YAML parse on the dominant (unmanaged) path."""
@@ -113,7 +125,11 @@ def _read_yaml_dict(path: Path, needle: str | None = None) -> dict | None:
         raw = path.read_text(encoding="utf-8-sig", errors="replace")
         if needle is not None and needle not in raw:
             return None
-        import hermes_yaml as yaml
+        try:
+            import hermes_yaml as yaml
+        except ImportError as exc:
+            _warn_yaml_import_error(str(exc))
+            return None
 
         data = yaml.safe_load(raw)
         return data if isinstance(data, dict) else None

@@ -1,5 +1,7 @@
 """Tests for bots/roster_probe.py — the Bot Mode teammate-protocol section."""
 
+import subprocess
+import sys
 import textwrap
 
 import pytest
@@ -32,6 +34,25 @@ def _make_bot_profile(root, name, *, managed=True, soul=None):
     if soul is not None:
         (d / "SOUL.md").write_text(soul, encoding="utf-8")
     return d
+
+
+def test_missing_yaml_dependency_warns_once_for_managed_profile(tmp_path):
+    _make_bot_profile(tmp_path, "researcher")
+    # -S models an interpreter outside the Hermes environment with no YAML package.
+    run = subprocess.run(
+        [
+            sys.executable, "-S", "-c",
+            "from bots.roster_probe import is_bot_mode_managed as managed; "
+            "import sys; print(managed(sys.argv[1]), managed(sys.argv[1]))",
+            str(tmp_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert run.stdout.strip() == "False False"
+    assert run.stderr.count("Bot Mode could not load its YAML parser") == 1
+    assert "ruamel" in run.stderr
 
 
 def test_roster_excludes_infra_dirs_and_tombstones(tmp_path):

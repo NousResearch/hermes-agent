@@ -80,6 +80,37 @@ def _bound_json_error_result(result: str) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
+def _normalize_tool_schema_keys(schema: dict) -> tuple[dict, bool]:
+    """Adopt a tool's ``input_schema`` as ``parameters`` when only the former is set.
+
+    The OpenAI tool format — and therefore everything downstream of the
+    registry (the ``{"type": "function", ...}`` wrap in
+    :meth:`ToolRegistry.get_definitions`, the schema sanitizer, every
+    transport) — reads a tool's JSON Schema from the ``parameters`` key.
+    Anthropic and MCP tool definitions instead carry it under
+    ``input_schema``. A plugin author who copies an Anthropic-shaped tool spec
+    therefore registers a schema the registry silently ignores: ``parameters``
+    is absent, ``schema_sanitizer`` substitutes an empty object, and the model
+    ends up calling the tool with no arguments — a silent failure with no
+    error anywhere.
+
+    When a schema carries ``input_schema`` but no ``parameters``, alias it and
+    report that normalization occurred so the registry can warn once. A schema
+    that already has ``parameters`` is left untouched (it wins over any stray
+    ``input_schema``).
+    """
+    if (
+        isinstance(schema, dict)
+        and "parameters" not in schema
+        and isinstance(schema.get("input_schema"), dict)
+    ):
+        params = schema["input_schema"]
+        schema = {k: v for k, v in schema.items() if k != "input_schema"}
+        schema["parameters"] = params
+        return schema, True
+    return schema, False
+
+
 # Every built-in module that registers a tool when it is imported, in import order: ``register()`` lets
 # a same-name, same-toolset duplicate overwrite silently, so the order is fixed here. A tool that is a
 # package registers from ``<pkg>/tool.py``. ``scripts/check_tool_discovery.py`` (in ``just check``) fails
@@ -541,6 +572,7 @@ class ToolRegistry:
         self._plugin_override_policy: dict[tuple[Optional[str], str], _PluginOverridePolicy] = {}
         self._plugin_module_scopes: dict[str, set[Optional[str]]] = {}
         self._toolset_aliases: dict[str, str] = {}
+        self._warned_input_schema_aliases: set[str] = set()
         # MCP refresh mutates while other threads read: serialize writes, snapshot reads.
         self._lock = threading.RLock()
         # Bumped on every mutation; get_tool_definitions memoizes against it.
@@ -792,6 +824,7 @@ class ToolRegistry:
         if not isinstance(schema, dict):
             raise ValueError(
                 f"Tool {name!r}: schema must be a dict, got {type(schema).__name__}")
+        schema, aliased_input_schema = _normalize_tool_schema_keys(schema)
         params = schema.get("parameters")
         if params is not None and not isinstance(params, dict):
             raise ValueError(
@@ -804,6 +837,17 @@ class ToolRegistry:
             scope = self._plugin_scope_of(owner)
         scope = normalize_scope(scope)
         with self._lock:
+            if aliased_input_schema and name not in self._warned_input_schema_aliases:
+                self._warned_input_schema_aliases.add(name)
+                logger.warning(
+                    "Tool %r declares its JSON Schema under 'input_schema'; the tool "
+                    "registry and OpenAI tool format read it from 'parameters'. "
+                    "Aliasing it automatically, but rename the key to 'parameters' in "
+                    "the tool's schema — otherwise a tool that gets this wrong is "
+                    "exposed to the model with no parameters and called with no "
+                    "arguments, silently.",
+                    name,
+                )
             target = self._slot(scope, create=True)
             existing = self._lookup(name, scope)
             plugin_override_denied = (

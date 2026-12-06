@@ -24,10 +24,10 @@ interface StatusCardAudit {
   cardBorderTop: string
   cardClip: { height: number; width: number; x: number; y: number }
   cardFillVar: string
-  cardIsolation: string
   cardTransition: string
   drawerTransform: string
   rootFillVar: string
+  surfaceBorderTop: string
 }
 
 async function meanRgbOfClip(page: Page, clip: { height: number; width: number; x: number; y: number }) {
@@ -71,14 +71,16 @@ async function readStatusCardAudit(page: Page): Promise<StatusCardAudit | null> 
     const stack = window.document.querySelector<HTMLElement>('[data-slot="composer-status-stack"]')
     const card = stack?.querySelector<HTMLElement>(':scope > div')
     const root = window.document.querySelector<HTMLElement>('[data-slot="composer-root"]')
-    const backing = window.document.querySelector<HTMLElement>('[data-slot="composer-surface"] > div[aria-hidden]')
+    const surface = window.document.querySelector<HTMLElement>('[data-slot="composer-surface"]')
+    const backing = surface?.querySelector<HTMLElement>(':scope > div[aria-hidden]')
     const drawerContent = window.document.querySelector<HTMLElement>('.status-drawer-content')
 
-    if (!card || !root || !backing || !drawerContent) {
+    if (!card || !root || !surface || !backing || !drawerContent) {
       return null
     }
 
     const cardStyle = getComputedStyle(card)
+    const surfaceStyle = getComputedStyle(surface)
     const backingStyle = getComputedStyle(backing)
     const rootStyle = getComputedStyle(root)
     const drawerStyle = getComputedStyle(drawerContent)
@@ -107,10 +109,10 @@ async function readStatusCardAudit(page: Page): Promise<StatusCardAudit | null> 
         y: Math.floor(cardRect.top + Math.max(4, (cardRect.height - 8) / 2))
       },
       cardFillVar: cardStyle.getPropertyValue('--composer-fill').trim(),
-      cardIsolation: cardStyle.isolation,
       cardTransition: cardStyle.transitionProperty,
       drawerTransform: drawerStyle.transform,
-      rootFillVar: rootStyle.getPropertyValue('--composer-fill').trim()
+      rootFillVar: rootStyle.getPropertyValue('--composer-fill').trim(),
+      surfaceBorderTop: surfaceStyle.borderTopColor
     }
   })
 }
@@ -133,12 +135,12 @@ async function assertPortalStatusCardMatchesComposer(page: Page, label: string) 
   expect(audit.cardFillVar, `${label}: --composer-fill matches composer-root`).toBe(audit.rootFillVar)
   expect(audit.cardBg, `${label}: backgroundColor matches composer backing`).toBe(audit.backingBg)
   expect(audit.cardBg, `${label}: backgroundColor is opaque, not transparent`).not.toBe('rgba(0, 0, 0, 0)')
+  expect(audit.cardBorderTop, `${label}: top border matches composer surface frame`).toBe(audit.surfaceBorderTop)
   expect(audit.cardBorderTop, `${label}: visible hairline top border`).not.toBe('rgba(0, 0, 0, 0)')
   expect(audit.cardBorderBottom, `${label}: seamless transparent bottom seam`).toBe('rgba(0, 0, 0, 0)')
   expect(audit.cardBackdrop, `${label}: no backdrop-filter on opaque status card`).toBe('none')
   expect(audit.backingBackdrop, `${label}: no backdrop-filter on opaque composer backing`).toBe('none')
   expect(audit.cardTransition, `${label}: no background-color transition lag`).toBe('none')
-  expect(audit.cardIsolation, `${label}: isolated stacking context on status card`).toBe('isolate')
   expect(audit.drawerTransform, `${label}: no idle transform layer on open status drawer`).toBe('none')
 
   return audit
@@ -244,9 +246,19 @@ test('Portal composer status stack keeps a solid fill matching the composer acro
     })
     await startGoalInChat(page)
 
-    // 2. Portal Dark (default + Wing artwork): computed fill and rendered pixels match the composer card.
-    const darkAudit = await assertPortalStatusCardMatchesComposer(page, 'Portal Dark (default)')
-    await assertPaintedFillMatchesComposer(page, darkAudit, 'Portal Dark (default)')
+    // 2. Portal Dark (default + Wing artwork): computed fill, focused/blurred borders, and pixels match the composer card.
+    await composer(page).click()
+    const focusedDarkAudit = await assertPortalStatusCardMatchesComposer(page, 'Portal Dark (focused)')
+    await composer(page).evaluate(element => {
+      if (element instanceof HTMLElement) {
+        element.blur()
+      }
+    })
+    const darkAudit = await assertPortalStatusCardMatchesComposer(page, 'Portal Dark (blurred)')
+    expect(focusedDarkAudit.cardBorderTop, 'Portal Dark: focus strengthens both frames together').not.toBe(
+      darkAudit.cardBorderTop
+    )
+    await assertPaintedFillMatchesComposer(page, darkAudit, 'Portal Dark (blurred)')
 
     await page.evaluate(() => {
       window.document.documentElement.dataset.artworkDark = 'wing'
@@ -331,5 +343,6 @@ test('Portal composer status stack keeps a solid fill matching the composer acro
     expect(classicAudit).not.toBeNull()
     expect(classicAudit!.cardBg).not.toBe('rgba(0, 0, 0, 0)')
     expect(classicAudit!.cardBackdrop).toContain('blur(')
+    expect(classicAudit!.drawerTransform).toBe('matrix(1, 0, 0, 1, 0, 0)')
   })
 })

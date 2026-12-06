@@ -169,8 +169,9 @@ def test_wall_and_memory_gates_for_adversarial_fixtures_at_the_budget(tmp_path):
     """A10 gates: 5 s wall and 96 MiB incremental Python peak per evaluation; two concurrent evaluations
     within 192 MiB aggregate, each <= 5 s; over-limit fixtures end within the same ceiling. RSS delta is
     reported to catch native parser allocation (planned gate, not a kernel limit)."""
-    out = subprocess.run([sys.executable, "-c", _GATE, str(tmp_path)], capture_output=True, text=True,
-                         encoding="utf-8", errors="replace", timeout=300, check=True)
+    argv = [sys.executable, "-c", _GATE, str(tmp_path)]
+    out = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
+                         check=True)
     data = json.loads(out.stdout.strip().splitlines()[-1])
     mib = 1024 * 1024
     for name, row in data["results"].items():

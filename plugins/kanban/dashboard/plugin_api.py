@@ -1149,15 +1149,43 @@ def _load_config_or_empty() -> dict:
         return {}
 
 
+def _notify_kinds(value) -> list[str] | None:
+    """A configured list of notify kinds, or None when the value is not a list.
+
+    An empty list is a real choice (silence), so it is returned as ``[]`` — only a
+    missing or malformed value means "unset".
+    """
+    return [str(k) for k in value] if isinstance(value, list) else None
+
+
 @router.get("/config")
 def get_config():
     """Kanban dashboard preferences from the ``dashboard.kanban`` config section."""
     k_cfg = (_load_config_or_empty().get("dashboard") or {}).get("kanban") or {}
+    notify_kinds = k_cfg.get("desktop_notify_kinds")
+    notify_kinds_by_board = {}
+    boards_cfg = k_cfg.get("boards")
+
+    if isinstance(boards_cfg, dict):
+        for slug, board_cfg in boards_cfg.items():
+            if not isinstance(board_cfg, dict):
+                continue
+
+            kinds = _notify_kinds(board_cfg.get("desktop_notify_kinds"))
+
+            if kinds is not None:
+                notify_kinds_by_board[str(slug)] = kinds
     return {
         "default_tenant": k_cfg.get("default_tenant") or "",
         "lane_by_profile": bool(k_cfg.get("lane_by_profile", True)),
         "include_archived_by_default": bool(k_cfg.get("include_archived_by_default", False)),
-        "render_markdown": bool(k_cfg.get("render_markdown", True))}
+        "render_markdown": bool(k_cfg.get("render_markdown", True)),
+        # None = unset: the Desktop notifier keeps every terminal kind. A list (even empty) is the
+        # exact set of kinds that may raise a Desktop toast / OS notification.
+        "desktop_notify_kinds": _notify_kinds(notify_kinds),
+        # Board overrides: a slug listed here ignores the dashboard-wide list and uses its own
+        # (an empty list silences that board only). A slug absent falls back to the list above.
+        "desktop_notify_kinds_by_board": notify_kinds_by_board}
 
 
 # --- Home-channel subscriptions (per-task, per-platform toggles) -------------

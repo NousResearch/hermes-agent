@@ -829,6 +829,51 @@ def test_config_reads_dashboard_kanban_section(tmp_path, monkeypatch, client):
     assert data["lane_by_profile"] is False
     assert data["include_archived_by_default"] is True
     assert data["render_markdown"] is False
+    assert data["desktop_notify_kinds"] is None  # unset: Desktop keeps every terminal kind
+
+
+def test_config_desktop_notify_kinds_is_passed_through(client):
+    home = Path(os.environ["HERMES_HOME"])
+    (home / "config.yaml").write_text(
+        "dashboard:\n"
+        "  kanban:\n"
+        "    desktop_notify_kinds: [blocked, gave_up]\n"
+    )
+    assert client.get("/api/plugins/kanban/config").json()["desktop_notify_kinds"] == ["blocked", "gave_up"]
+
+    (home / "config.yaml").write_text("dashboard:\n  kanban:\n    desktop_notify_kinds: []\n")
+    assert client.get("/api/plugins/kanban/config").json()["desktop_notify_kinds"] == []
+
+    # A scalar is not a kind list: treated as unset rather than silencing everything.
+    (home / "config.yaml").write_text("dashboard:\n  kanban:\n    desktop_notify_kinds: blocked\n")
+    assert client.get("/api/plugins/kanban/config").json()["desktop_notify_kinds"] is None
+
+def test_config_desktop_notify_kinds_by_board(client):
+    """A board's own list wins over the dashboard-wide one; [] silences that board."""
+    home = Path(os.environ["HERMES_HOME"])
+    (home / "config.yaml").write_text(
+        "dashboard:\n"
+        "  kanban:\n"
+        "    desktop_notify_kinds: [blocked]\n"
+        "    boards:\n"
+        "      quiet:\n"
+        "        desktop_notify_kinds: []\n"
+        "      loud:\n"
+        "        desktop_notify_kinds: [completed, crashed]\n"
+        "      malformed:\n"
+        "        desktop_notify_kinds: blocked\n"
+    )
+    data = client.get("/api/plugins/kanban/config").json()
+
+    assert data["desktop_notify_kinds"] == ["blocked"]
+    # Only a real list overrides: a scalar leaves the board on the dashboard-wide list.
+    assert data["desktop_notify_kinds_by_board"] == {"quiet": [], "loud": ["completed", "crashed"]}
+
+
+def test_config_without_boards_keeps_an_empty_override_map(client):
+    home = Path(os.environ["HERMES_HOME"])
+    (home / "config.yaml").write_text("dashboard:\n  kanban:\n    desktop_notify_kinds: [blocked]\n")
+    assert client.get("/api/plugins/kanban/config").json()["desktop_notify_kinds_by_board"] == {}
 
 # ---------------------------------------------------------------------------
 # Runs surfacing (vulcan-artivus RFC feedback)

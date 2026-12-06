@@ -551,3 +551,138 @@ describe('i18n routing', () => {
     expect(lastNotify().title).not.toMatch(/^notify\./)
   })
 })
+
+describe('desktop_notify_kinds preference (GET /config)', () => {
+  /** Rest stub: /board baselines at 100, /config answers with `config()` (or throws). */
+  function restWithConfig(config: () => unknown) {
+    return vi.fn(async (path: string) => {
+      if (path.startsWith('/board')) {
+        return { latest_event_id: 100 }
+      }
+
+      if (path === '/config') {
+        return config()
+      }
+
+      throw new Error(`unexpected rest call: ${path}`)
+    })
+  }
+
+  it('a configured list silences the kinds it leaves out and keeps the rest', async () => {
+    const m = await loadModule()
+    const os = { notify: vi.fn() }
+    m.bindCompletionNotify(restWithConfig(() => ({ desktop_notify_kinds: ['blocked', 'gave_up'] })) as never, undefined, os)
+
+    const fired = await m.onKanbanEventsFrame('smoke', [ev(101, 'completed', { summary: 'Done' })])
+
+    expect(fired).toBe(false)
+    expect(hostMock.notify).not.toHaveBeenCalled()
+    expect(os.notify).not.toHaveBeenCalled()
+
+    await m.onKanbanEventsFrame('smoke', [ev(102, 'blocked', { reason: 'needs a decision' })])
+
+    expect(hostMock.notify).toHaveBeenCalledTimes(1)
+    expect(lastNotify()).toMatchObject({ kind: 'warning', message: 'needs a decision' })
+    expect(os.notify).toHaveBeenCalledTimes(1)
+  })
+
+  it('a filtered event still advances the cursor, so a replay never raises it', async () => {
+    const m = await loadModule()
+    let kinds: unknown = ['blocked']
+    const rest = restWithConfig(() => ({ desktop_notify_kinds: kinds }))
+    m.bindCompletionNotify(rest as never)
+
+    await m.onKanbanEventsFrame('smoke', [ev(101, 'completed')])
+    kinds = null
+    // Re-bind (new connection) drops the cached preference: completions notify again,
+    // but the already-seen 101 stays history.
+    m.bindCompletionNotify(rest as never)
+    await m.onKanbanEventsFrame('smoke', [ev(101, 'completed'), ev(102, 'completed')])
+
+    expect(hostMock.notify).toHaveBeenCalledTimes(1)
+    expect(lastNotify()).toMatchObject({ message: 't102' })
+  })
+
+  it('an empty list silences every kind', async () => {
+    const m = await loadModule()
+    m.bindCompletionNotify(restWithConfig(() => ({ desktop_notify_kinds: [] })) as never)
+
+    await m.onKanbanEventsFrame('smoke', [ev(101, 'completed'), ev(102, 'blocked'), ev(103, 'crashed')])
+
+    expect(hostMock.notify).not.toHaveBeenCalled()
+  })
+
+  it('unset, an older backend, or a failed read keeps every terminal kind', async () => {
+    for (const config of [
+      () => ({ desktop_notify_kinds: null }),
+      () => ({ render_markdown: true }),
+      () => {
+        throw new Error('404')
+      }
+    ]) {
+      vi.clearAllMocks()
+      const m = await loadModule()
+      m.bindCompletionNotify(restWithConfig(config) as never)
+
+      await m.onKanbanEventsFrame('smoke', [ev(101, 'completed'), ev(102, 'blocked')])
+
+      expect(hostMock.notify).toHaveBeenCalledTimes(2)
+    }
+  })
+
+  it('a board override wins over the dashboard-wide list, and [] silences only that board', async () => {
+    const m = await loadModule()
+    m.bindCompletionNotify(
+      restWithConfig(() => ({
+        desktop_notify_kinds: ['blocked'],
+        desktop_notify_kinds_by_board: { loud: ['completed'], quiet: [] }
+      })) as never
+    )
+
+    // The board's own list replaces the dashboard-wide one rather than adding to it.
+    await m.onKanbanEventsFrame('loud', [ev(101, 'completed'), ev(102, 'blocked')])
+
+    expect(hostMock.notify).toHaveBeenCalledTimes(1)
+    expect(lastNotify()).toMatchObject({ message: 't101' })
+
+    // A board that chose silence stays silent, even where the dashboard-wide list would notify.
+    await m.onKanbanEventsFrame('quiet', [ev(101, 'completed'), ev(102, 'blocked')])
+
+    expect(hostMock.notify).toHaveBeenCalledTimes(1)
+
+    // No override for this slug: the dashboard-wide list applies.
+    await m.onKanbanEventsFrame('other', [ev(101, 'blocked')])
+
+    expect(hostMock.notify).toHaveBeenCalledTimes(2)
+  })
+
+  it('a malformed per-board value falls back to the dashboard-wide list', async () => {
+    const m = await loadModule()
+    m.bindCompletionNotify(
+      restWithConfig(() => ({
+        desktop_notify_kinds: ['blocked'],
+        desktop_notify_kinds_by_board: { loud: 'completed', alsoBad: null }
+      })) as never
+    )
+
+    await m.onKanbanEventsFrame('loud', [
+      ev(101, 'completed'),
+      ev(102, 'blocked', { reason: 'needs a decision' })
+    ])
+
+    expect(hostMock.notify).toHaveBeenCalledTimes(1)
+    expect(lastNotify()).toMatchObject({ kind: 'warning', message: 'needs a decision' })
+  })
+
+  it('reads the preference once per bind', async () => {
+    const m = await loadModule()
+    const rest = restWithConfig(() => ({ desktop_notify_kinds: ['completed'] }))
+    m.bindCompletionNotify(rest as never)
+
+    await m.onKanbanEventsFrame('smoke', [ev(101, 'completed')])
+    await m.onKanbanEventsFrame('smoke', [ev(102, 'completed')])
+
+    expect(rest.mock.calls.filter(call => call[0] === '/config')).toHaveLength(1)
+    expect(hostMock.notify).toHaveBeenCalledTimes(2)
+  })
+})

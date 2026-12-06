@@ -723,8 +723,6 @@ class _PickerBuild:
     non_blocking_catalogs: bool = False
     results: list = field(default_factory=list)
     seen_slugs: set = field(default_factory=set)  # lowercase-normalized to catch case variants
-    # Effective base URLs of every built-in row: section 4 hides ``custom_providers`` duplicates.
-    builtin_endpoints: set = field(default_factory=set)
     # (display_name, base_url) pairs from section 3 so section 4 skips overlapping rows.
     section3_pairs: set = field(default_factory=set)
 
@@ -744,19 +742,6 @@ class _PickerBuild:
     def can_probe_custom(self, *, row_is_current: bool) -> bool:
         return bool(self.probe_custom_providers or (self.probe_current_custom_provider and row_is_current))
 
-    def record_builtin_endpoint(self, slug: str) -> None:
-        """Prefer the live env override (e.g. DASHSCOPE_BASE_URL) over the static inference_base_url
-        so dedup matches what a user typing that URL into custom_providers would actually hit."""
-        from hermes_cli.auth import PROVIDER_REGISTRY
-        pcfg = PROVIDER_REGISTRY.get(slug)
-        if not pcfg:
-            return
-        from hermes_cli.model_switch import _scoped_key_env
-        url = _scoped_key_env(getattr(pcfg, "base_url_env_var", "") or "")
-        normed = _norm_url(url or getattr(pcfg, "inference_base_url", "") or "")
-        if normed:
-            self.builtin_endpoints.add(normed)
-
     def add_builtin_row(
         self, slug: str, name: str, is_current: bool, model_ids: list, source: str, *, uncapped_ok: bool = True,
     ) -> None:
@@ -771,7 +756,6 @@ class _PickerBuild:
         if row is not None:
             self.results.append(row)
         self.seen_slugs.add(slug.lower())
-        self.record_builtin_endpoint(slug)
 
     def add_endpoint_row(
         self, slug: str, name: str, api_url: str, models: list, is_current: bool, native_catalog_empty: bool,
@@ -1162,10 +1146,9 @@ def _lap_custom_provider_rows(b: _PickerBuild, custom_providers: list) -> None:
         pair_key = (str(grp["name"]).strip().lower(), grp_url_norm)
         if pair_key[0] and pair_key[1] and pair_key in b.section3_pairs:
             continue
-        # A built-in row already represents this endpoint (e.g. "my-dashscope" vs the
-        # alibaba-coding-plan row): keep the built-in, hide the shadow.
-        if grp_url_norm and grp_url_norm in b.builtin_endpoints:
-            continue
+        # No URL-based shadow skip against built-in rows: a built-in row serves the static/curated
+        # catalog, so hiding an explicitly named custom_providers entry would swap the user's
+        # declared models for a catalog (#149233). Both rows stay listed.
         is_current = b.endpoint_is_current(
             slug, {str(alias).lower() for alias in grp["aliases"]}, grp_url_norm,
             url_match_ok=current_url_group_count == 1)

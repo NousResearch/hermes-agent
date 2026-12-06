@@ -173,7 +173,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
         conversationBar: false,
         conversationHeader: <PortalSimpleFloatingToggle groupId={node.id} paneId={options.active} />,
         hideNewTab: true,
-        stripless: !stacked,
+        stripless: true,
         stripVisible: stacked
       }
     }

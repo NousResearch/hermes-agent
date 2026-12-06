@@ -1708,4 +1708,112 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     expect($projectTree.get()[0]?.totalTokens).toBe(250)
     expect($projectTree.get()[0]?.totalCostUsd).toBeCloseTo(0.05, 6)
   })
+
+  it('requests a project-tree refresh when totals cannot be delta-adjusted for an uncached sessionIds-only row, while keeping zero-count fast path', async () => {
+    $projectTree.set([
+      {
+        id: 'proj-uncached',
+        label: 'Uncached Totals',
+        lastActive: 1000,
+        path: '/u',
+        previewSessions: [],
+        repos: [
+          {
+            groups: [{ id: 'g1', label: 'main', path: '/u', sessionCount: 2, sessions: [] }],
+            id: 'r1',
+            label: 'repo-u',
+            path: '/u',
+            sessionCount: 2
+          }
+        ],
+        sessionCount: 2,
+        sessionIds: ['s-uncached-1', 's-uncached-2'],
+        totalCostUsd: 0.4,
+        totalTokens: 1000
+      }
+    ])
+
+    // Reply for an uncached row listed in sessionIds -> cannot compute old-vs-new totals locally -> requests tree refresh.
+    getSessionMock.mockResolvedValueOnce(
+      makeSession({
+        actual_cost_usd: 0.25,
+        id: 's-uncached-1',
+        input_tokens: 400,
+        last_active: 2000,
+        output_tokens: 200,
+        project_id: 'proj-uncached',
+        title: 'Uncached reply'
+      })
+    )
+    const replyRes = await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-uncached-1']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+    expect(replyRes.needsProjectTreeRefresh).toBe(true)
+
+    // Deleting an uncached row from a non-empty single-lane project -> cannot subtract unknown contribution -> requests tree refresh.
+    const delOne = await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(['s-uncached-2']),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+    expect(delOne.needsProjectTreeRefresh).toBe(true)
+
+    // Deleting the last remaining row -> count reaches 0 -> zeroes totals cleanly without needing a refresh.
+    $projectTree.set([
+      {
+        id: 'proj-last',
+        label: 'Last Row',
+        lastActive: 1000,
+        path: '/last',
+        previewSessions: [],
+        repos: [
+          {
+            groups: [{ id: 'g1', label: 'main', path: '/last', sessionCount: 1, sessions: [] }],
+            id: 'r1',
+            label: 'repo-last',
+            path: '/last',
+            sessionCount: 1
+          }
+        ],
+        sessionCount: 1,
+        sessionIds: ['s-only'],
+        totalCostUsd: 0.3,
+        totalTokens: 500
+      }
+    ])
+    const delLast = await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(['s-only']),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+    expect(delLast.needsProjectTreeRefresh).toBe(false)
+    expect($projectTree.get()[0]?.totalTokens).toBe(0)
+    expect($projectTree.get()[0]?.totalCostUsd).toBe(0)
+  })
 })

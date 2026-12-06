@@ -744,9 +744,31 @@ function mergePagedPortalProjectHead(
   const contiguous = !input.hasMore || overlapsPrev
   const unexpectedShrink =
     prev !== undefined && input.freshSessionCount < Math.max(0, prev.sessionCount - locallyRemovedCount)
+  const freshShelfByIdentity = new Map<string, SessionInfo>()
+
+  for (const row of shelfSessions) {
+    for (const id of tombstoneRowIds(row)) {
+      if (id) {
+        freshShelfByIdentity.set(id, row)
+      }
+    }
+  }
+
   const olderTail =
     hadLoadedTail && contiguous && !unexpectedShrink
-      ? survivingPrev.filter(row => !freshIds.has(row.id))
+      ? survivingPrev
+          .filter(row => !freshIds.has(row.id))
+          .map(row => {
+            for (const id of tombstoneRowIds(row)) {
+              const refreshed = freshShelfByIdentity.get(id)
+
+              if (refreshed) {
+                return refreshed
+              }
+            }
+
+            return row
+          })
       : []
   const keptOlderTail = olderTail.length > 0
   const mergedSessions = keptOlderTail ? dedupeSessionsById([...freshRows, ...olderTail]) : freshRows

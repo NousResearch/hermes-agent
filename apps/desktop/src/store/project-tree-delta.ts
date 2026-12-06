@@ -62,6 +62,13 @@ function findCachedProjectRow(
   return undefined
 }
 
+function hasFiniteTotals(project: SidebarProjectTree): boolean {
+  return (
+    (typeof project.totalTokens === 'number' && Number.isFinite(project.totalTokens)) ||
+    (typeof project.totalCostUsd === 'number' && Number.isFinite(project.totalCostUsd))
+  )
+}
+
 function applyProjectTotalsDelta(
   project: SidebarProjectTree,
   previousRow: SessionInfo | undefined,
@@ -306,7 +313,7 @@ function patchProjectTreeNode(
   owner: { connectionId: null | string; profile: string },
   updated: SessionInfo,
   bumpedLastActive: number
-): { matched: boolean; project: SidebarProjectTree; truncatedOwner: boolean } {
+): { matched: boolean; needsRefresh: boolean; project: SidebarProjectTree; truncatedOwner: boolean } {
   const ownerMatches = projectNodeMatchesOwner(project, owner)
   const truncatedOwner = ownerMatches && isProjectNodeTruncated(project)
   const { claimed, explicitClaim } = projectNodeClaim(project, ownerMatches, updated)
@@ -318,6 +325,7 @@ function patchProjectTreeNode(
   const matched = claimed || previewChanged || shelf.matched || mapped.changed
   const nextSessionIds = nextProjectSessionIds(project, updated, explicitClaim)
   const touched = previewChanged || shelf.changed || mapped.changed || claimed
+  const needsRefresh = touched && !previousRow && hasFiniteTotals(project)
   const nextLastActive = bumpedLastActive && touched ? Math.max(project.lastActive ?? 0, bumpedLastActive) : project.lastActive
   const totals = touched ? applyProjectTotalsDelta(project, previousRow, updated) : {}
   const changed =
@@ -328,11 +336,12 @@ function patchProjectTreeNode(
     nextLastActive !== project.lastActive
 
   if (!changed) {
-    return { matched, project, truncatedOwner }
+    return { matched, needsRefresh, project, truncatedOwner }
   }
 
   return {
     matched,
+    needsRefresh,
     project: buildPatchedProjectNode(project, {
       lastActive: nextLastActive,
       previewSessions,
@@ -347,8 +356,8 @@ function patchProjectTreeNode(
 
 /** Patch one updated session row across `owner`'s `$projectTree` preview, shelf,
  *  and hydrated repo lanes in place without triggering a `projects.tree` rebuild.
- *  When a paged/truncated owner project cannot claim the row (e.g. an older page-2+
- *  ACP or folder-inferred chat whose `project_id` is null), signals `needsProjectTreeRefresh`. */
+ *  When a paged/truncated owner project cannot claim the row (or a claimed row has
+ *  no cached baseline to delta-adjust finite project totals), signals `needsProjectTreeRefresh`. */
 export function patchProjectTreeSessionRow(
   owner: { connectionId: null | string; profile: string },
   updated: SessionInfo
@@ -356,6 +365,7 @@ export function patchProjectTreeSessionRow(
   const bumpedLastActive = recencyOf(updated)
   let matchedAny = false
   let hasTruncatedOwnerProject = false
+  let needsTotalsRefresh = false
 
   updateProjectTreeForOwner(owner, current => {
     let changedAny = false
@@ -370,6 +380,10 @@ export function patchProjectTreeSessionRow(
         hasTruncatedOwnerProject = true
       }
 
+      if (result.needsRefresh) {
+        needsTotalsRefresh = true
+      }
+
       if (result.project !== project) {
         changedAny = true
       }
@@ -382,7 +396,7 @@ export function patchProjectTreeSessionRow(
 
   return {
     matched: matchedAny,
-    needsProjectTreeRefresh: !matchedAny && hasTruncatedOwnerProject
+    needsProjectTreeRefresh: needsTotalsRefresh || (!matchedAny && hasTruncatedOwnerProject)
   }
 }
 
@@ -533,6 +547,20 @@ function stripSessionFromProjectRepos(
   return { changed: reposChanged, repos: reposChanged ? nextRepos : repos }
 }
 
+function filterProjectSessionIds(
+  project: SidebarProjectTree,
+  owner: { connectionId: null | string; profile: string },
+  sessionId: string
+): { idsChanged: boolean; nextSessionIds: string[] | undefined } {
+  if (!project.sessionIds?.length || !projectNodeMatchesOwner(project, owner)) {
+    return { idsChanged: false, nextSessionIds: project.sessionIds }
+  }
+
+  const nextSessionIds = project.sessionIds.filter(id => id !== sessionId)
+
+  return { idsChanged: nextSessionIds.length !== project.sessionIds.length, nextSessionIds }
+}
+
 function removeSessionFromProjectNode(
   project: SidebarProjectTree,
   owner: { connectionId: null | string; profile: string },
@@ -547,11 +575,7 @@ function removeSessionFromProjectNode(
     ? stripMatchingRows(project.shelfSessions, owner, sessionId, removedInProject)
     : project.shelfSessions
   const strippedRepos = stripSessionFromProjectRepos(project.repos, owner, sessionId, removedInProject)
-  const nextSessionIds =
-    project.sessionIds?.length && projectNodeMatchesOwner(project, owner)
-      ? project.sessionIds.filter(id => id !== sessionId)
-      : project.sessionIds
-  const idsChanged = nextSessionIds !== project.sessionIds && nextSessionIds?.length !== project.sessionIds?.length
+  const { idsChanged, nextSessionIds } = filterProjectSessionIds(project, owner, sessionId)
 
   if (
     previewSessions === project.previewSessions &&
@@ -565,12 +589,12 @@ function removeSessionFromProjectNode(
   const projectRemovedCount = removedInProject.size > 0 ? removedInProject.size : idsChanged ? 1 : 0
   const nextProjectCount = Math.max(0, project.sessionCount - projectRemovedCount)
   let nextRepos = strippedRepos.repos
-  let ambiguous = false
+  let ambiguous = !previousRow && nextProjectCount > 0 && hasFiniteTotals(project)
 
   if (!strippedRepos.changed && projectRemovedCount > 0 && project.repos.length > 0) {
     const overview = reconcileUnhydratedOverviewCounts(project.repos, nextProjectCount, projectRemovedCount)
     nextRepos = overview.repos
-    ambiguous = overview.ambiguous
+    ambiguous ||= overview.ambiguous
   }
 
   const totals = applyProjectTotalsDelta(project, previousRow, undefined, nextProjectCount)

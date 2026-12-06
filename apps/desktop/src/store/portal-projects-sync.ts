@@ -119,11 +119,17 @@ const landedMemberships = new Map<
 
 type MembershipWriteIdentity = NonNullable<Parameters<typeof setSessionProjectMembershipRemote>[3]>['identity']
 
+type RowIdentityShape = {
+  _lineage_ids?: null | string[]
+  _lineage_root_id?: null | string
+  id: string
+}
+
 function carriedPortalProjectSessionKeys(
   owner: AgentSidebarOwner,
   projectId: string,
-  freshRows: readonly { id: string }[],
-  freshShelfRows: readonly { id: string }[]
+  freshRows: readonly RowIdentityShape[],
+  freshShelfRows: readonly RowIdentityShape[]
 ): string[] {
   const committed = $portalProjectSessions.get()[portalProjectCacheKey(owner, projectId)]?.sessions
 
@@ -133,35 +139,37 @@ function carriedPortalProjectSessionKeys(
 
   const freshIds = new Set<string>()
 
-  for (const row of freshRows) {
-    if (row.id) {
-      freshIds.add(row.id)
+  for (const row of [...freshRows, ...freshShelfRows]) {
+    for (const id of tombstoneRowIds(row)) {
+      if (id) {
+        freshIds.add(id)
+      }
     }
   }
 
-  for (const row of freshShelfRows) {
-    if (row.id) {
-      freshIds.add(row.id)
-    }
-  }
-
-  const excluded: string[] = []
+  const excluded = new Set<string>()
 
   for (const row of committed) {
-    if (row.id && !freshIds.has(row.id)) {
-      excluded.push(deltaSessionExclusionKey(owner, row.id))
+    const ids = tombstoneRowIds(row).filter(Boolean)
+
+    if (ids.length === 0 || ids.some(id => freshIds.has(id))) {
+      continue
+    }
+
+    for (const id of ids) {
+      excluded.add(deltaSessionExclusionKey(owner, id))
     }
   }
 
-  return excluded
+  return [...excluded]
 }
 
 function recordPortalProjectHeadCommit(
   owner: AgentSidebarOwner,
   projectId: string,
   startedAt: number,
-  freshRows: readonly { id: string }[],
-  freshShelfRows: readonly { id: string }[]
+  freshRows: readonly RowIdentityShape[],
+  freshShelfRows: readonly RowIdentityShape[]
 ): void {
   recordDeltaRefreshCommit({
     connectionId: owner.connectionId,

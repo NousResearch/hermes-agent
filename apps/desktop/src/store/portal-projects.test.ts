@@ -724,12 +724,24 @@ describe('portal-projects store', () => {
     expect(isDeltaTargetCurrent('portalProjects', owner, olderTick, 'proj-b')).toBe(true)
   })
 
-  it('fences paged head rows on syncPortalAgentProjects and fetchPortalProjectSessions while leaving carried older-page rows eligible', async () => {
+  it('fences paged head rows on syncPortalAgentProjects and fetchPortalProjectSessions while leaving carried older-page rows (and lineage roots) eligible and refreshing shelf-returned tail copies', async () => {
     resetLiveSync()
     const headRow = makeSessionInfo({ id: 's-head', last_active: 300, title: 'Head row' })
-    const tailRow = makeSessionInfo({ id: 's-tail', last_active: 100, title: 'Older page-2 row' })
+    const pinnedTailRow = makeSessionInfo({
+      id: 's-pinned-tail',
+      last_active: 150,
+      pinned: true,
+      title: 'Stale pinned tail'
+    })
+    const tailRow = makeSessionInfo({
+      _lineage_ids: ['s-tail-root', 's-tail-tip'],
+      _lineage_root_id: 's-tail-root',
+      id: 's-tail-tip',
+      last_active: 100,
+      title: 'Older page-2 row'
+    })
 
-    // Pre-seed a paged project that already loaded older page-2 row `s-tail`.
+    // Pre-seed a paged project that already loaded older page-2 rows (`s-pinned-tail` + lineage `s-tail-tip`).
     $portalProjectSessions.set({
       [portalProjectCacheKey(owner, 'proj-paged')]: {
         failed: false,
@@ -738,8 +750,8 @@ describe('portal-projects store', () => {
         nextCursor: 'cur-2',
         paged: true,
         sessionCount: 5,
-        sessionIds: ['s-head', 's-tail'],
-        sessions: [headRow, tailRow]
+        sessionIds: ['s-head', 's-pinned-tail', 's-tail-tip'],
+        sessions: [headRow, pinnedTailRow, tailRow]
       }
     })
 
@@ -761,7 +773,14 @@ describe('portal-projects store', () => {
               repos: [],
               sessionCount: 5,
               sessionIds: ['s-head'],
-              shelfSessions: []
+              shelfSessions: [
+                makeSessionInfo({
+                  id: 's-pinned-tail',
+                  last_active: 160,
+                  pinned: true,
+                  title: 'Fresh pinned shelf title'
+                })
+              ]
             }
           ]
         }
@@ -771,12 +790,31 @@ describe('portal-projects store', () => {
     })
     await syncPortalAgentProjects(owner)
 
-    // Paged syncPortalAgentProjects fences fresh page-1 row `s-head` but keeps carried `s-tail` eligible.
+    // Paged syncPortalAgentProjects fences fresh page-1 row `s-head` and shelf-refreshed `s-pinned-tail`
+    // (whose list copy in `sessions` is replaced with the fresh shelf row), while keeping carried
+    // `s-tail-tip` AND its lineage root `s-tail-root` eligible.
+    const afterTree = $portalProjectSessions.get()[portalProjectCacheKey(owner, 'proj-paged')]
+    expect(afterTree?.sessions?.find(row => row.id === 's-pinned-tail')?.title).toBe('Fresh pinned shelf title')
     expect(
       isDeltaTargetCurrent('portalProjects', owner, beforeTreeDelta, { projectId: 'proj-paged', sessionId: 's-head' })
     ).toBe(false)
     expect(
-      isDeltaTargetCurrent('portalProjects', owner, beforeTreeDelta, { projectId: 'proj-paged', sessionId: 's-tail' })
+      isDeltaTargetCurrent('portalProjects', owner, beforeTreeDelta, {
+        projectId: 'proj-paged',
+        sessionId: 's-pinned-tail'
+      })
+    ).toBe(false)
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeTreeDelta, {
+        projectId: 'proj-paged',
+        sessionId: 's-tail-tip'
+      })
+    ).toBe(true)
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeTreeDelta, {
+        projectId: 'proj-paged',
+        sessionId: 's-tail-root'
+      })
     ).toBe(true)
 
     const beforeFetchDelta = nextDeltaFenceTick()
@@ -799,12 +837,21 @@ describe('portal-projects store', () => {
     })
     await fetchPortalProjectSessions(owner, 'proj-paged', { force: true })
 
-    // Paged fetchPortalProjectSessions likewise fences `s-head` while preserving carried `s-tail` eligibility.
+    // Paged fetchPortalProjectSessions likewise fences `s-head` while preserving carried `s-tail-tip`/`s-tail-root`.
     expect(
       isDeltaTargetCurrent('portalProjects', owner, beforeFetchDelta, { projectId: 'proj-paged', sessionId: 's-head' })
     ).toBe(false)
     expect(
-      isDeltaTargetCurrent('portalProjects', owner, beforeFetchDelta, { projectId: 'proj-paged', sessionId: 's-tail' })
+      isDeltaTargetCurrent('portalProjects', owner, beforeFetchDelta, {
+        projectId: 'proj-paged',
+        sessionId: 's-tail-tip'
+      })
+    ).toBe(true)
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeFetchDelta, {
+        projectId: 'proj-paged',
+        sessionId: 's-tail-root'
+      })
     ).toBe(true)
   })
 })

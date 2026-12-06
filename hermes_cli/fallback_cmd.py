@@ -8,7 +8,7 @@ from __future__ import annotations
 import copy
 from typing import Any, Dict, List, Optional
 
-from hermes_cli.fallback_check import cmd_fallback_check
+from hermes_cli.fallback_check import cmd_fallback_check, print_dropped_entries
 from hermes_cli.fallback_config import describe_dropped_fallback_entries, get_fallback_chain
 
 # Normalized fallback chain (merges legacy ``fallback_model``); always a fresh copy.
@@ -106,16 +106,6 @@ def _print_chain(heading: str, chain: list[dict[str, Any]]) -> None:
     print("".join(f"    {i}. {_format_entry(entry)}\n" for i, entry in enumerate(chain, 1)))
 
 
-def _print_dropped_entries(dropped: list[str]) -> None:
-    """State 3: entries are declared but none is usable — name them instead of claiming
-    nothing is configured. Descriptions are redacted (see ``describe_dropped_fallback_entries``)."""
-    print(f"\n  Fallback providers are configured but none are usable ({len(dropped)} declared, 0 usable):")
-    for description in dropped:
-        print(f"    - {description}")
-    print("  Each entry must be a mapping with non-empty 'provider' and 'model' keys;")
-    print("  a string entry must be a {provider, model} mapping.")
-
-
 def _load_chain(empty_message: str):
     """Load config + chain; print ``empty_message`` block and return ``(config, None)`` when empty.
 
@@ -126,7 +116,7 @@ def _load_chain(empty_message: str):
     chain = _read_chain(config)
     if not chain:
         if dropped := describe_dropped_fallback_entries(config):
-            _print_dropped_entries(dropped)
+            print_dropped_entries(dropped, 0)
         else:
             print(f"\n{empty_message}\n")
     return config, chain or None
@@ -152,6 +142,8 @@ def cmd_fallback_list(args) -> None:
     if primary := _describe_primary(config):
         print(f"  Primary:   {primary}\n")
     _print_chain("Fallback chain", chain)
+    if dropped := describe_dropped_fallback_entries(config):
+        print_dropped_entries(dropped, len(chain))
     print("  Tried in order when the primary fails (rate-limit, 5xx, connection errors).")
     print("  Docs: https://hermes-agent.nousresearch.com/docs/user-guide/features/fallback-providers\n")
 

@@ -19,6 +19,7 @@ import { ruModelSettings } from './ru_model_settings'
 import { ruNotices } from './ru_notices'
 import { ruNotifications } from './ru_notifications'
 import { ruOnboarding } from './ru_onboarding'
+import { ruPersonalities } from './ru_personalities'
 import { ruPluginPreviewAccess } from './ru_plugin_preview_access'
 import { ruPluginUpdateAll } from './ru_plugin_update_all'
 import { ruPluginSettings, ruPluginsTab } from './ru_plugins'
@@ -367,6 +368,7 @@ export const ruOverrides = {
   },
   settings: {
     memoryLayers: ruMemoryLayers,
+    personalities: ruPersonalities,
     // Window plans (Nous subscription with included usage). Other billing strings: overlay-gaps.json.
     billing: {
       keepGoingOnCredits: {

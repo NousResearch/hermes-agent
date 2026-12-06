@@ -9,6 +9,8 @@ export interface ConfigSettingsDraft {
   writeScope: ProfileScope | undefined
   version: number
   savedVersion: number
+  /** Key paths to remove on the next save: the backend deep-merges the diff, which never drops a key. */
+  unset: string[][]
   queue: Promise<void>
 }
 

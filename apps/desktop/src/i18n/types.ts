@@ -31,6 +31,7 @@ import type { ModelSettingsTranslations } from './types_model_settings'
 import type { NoticeTranslations } from './types_notices'
 import type { NotificationSettingsTranslations } from './types_notifications'
 import type { OnboardingTranslations } from './types_onboarding'
+import type { PersonalitiesTranslations } from './types_personalities'
 import type { PluginPreviewAccessTranslations } from './types_plugin_preview_access'
 import type { PluginUpdateAllTranslations, PluginUpdateTranslations } from './types_plugin_update'
 import type { SidebarProjectsTranslations } from './types_projects'
@@ -948,6 +949,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     uninstallSection: UninstallSectionTranslations
     backup: BackupTransferTranslations
     memoryLayers: MemoryLayersTranslations
+    personalities: PersonalitiesTranslations
     customEndpoints: {
       active: string
       apiKeySet: string

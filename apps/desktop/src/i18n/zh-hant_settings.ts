@@ -3,6 +3,7 @@ import { defineFieldCopy } from '@/app/settings/field-copy'
 import type { TranslationOverrides } from './define-locale'
 import { zhHantDelegationRouting } from './zh-hant_delegation_routing'
 import { zhHantMemoryLayers } from './zh-hant_memory_layers'
+import { zhHantPersonalities } from './zh-hant_personalities'
 import { zhHantUpdateChannel } from './zh-hant_update_channel'
 
 export const zhHantSettings = {
@@ -23,6 +24,7 @@ export const zhHantSettings = {
       updateSkippedTargetChanged: '未更新：它現在指向的位址與你確認的不同'
     },
     memoryLayers: zhHantMemoryLayers,
+    personalities: zhHantPersonalities,
     subpages: {
       appearanceTheme: '主題',
       appearanceTypography: '字體與縮放',

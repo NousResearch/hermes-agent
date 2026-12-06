@@ -22,6 +22,7 @@ import { zhModelSettings } from './zh_model_settings'
 import { zhNotices } from './zh_notices'
 import { zhNotifications } from './zh_notifications'
 import { zhOnboarding } from './zh_onboarding'
+import { zhPersonalities } from './zh_personalities'
 import { zhPluginPreviewAccess } from './zh_plugin_preview_access'
 import { zhPluginUpdate } from './zh_plugin_update'
 import { zhPluginUpdateAll } from './zh_plugin_update_all'
@@ -493,6 +494,7 @@ export const zhOverrides = {
 
   settings: {
     memoryLayers: zhMemoryLayers,
+    personalities: zhPersonalities,
     subpages: {
       appearanceTheme: '主题',
       appearanceTypography: '字体与缩放',

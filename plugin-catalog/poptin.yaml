@@ -1,0 +1,21 @@
+name: poptin
+title: Poptin - Email Marketing & Pop Ups
+repo: https://github.com/Poptin-LTD/Poptin-MCP
+sha: fcf9aa06f72c7c4b3288387803e53c6f32580925
+subdir: plugins/hermes
+version: "1.0.0"
+description: "Draft email marketing campaigns, compare popup and signup form performance, and build audience segments with Poptin's hosted OAuth MCP. The configuration-only package connects to mcp.popt.in and ships no credentials, code, dependencies, telemetry, or background jobs. Live tools can read account data or change account state, including campaign sends when permitted; use the documented native OAuth setup with trust: untrusted to retain Hermes approvals. Disclosure — connects to Poptin's hosted MCP server at mcp.popt.in, which receives your tool arguments and returns your Poptin account data (campaign content, contacts, audience segments); some tools change account state, including sending or scheduling email campaigns, and run only after Hermes approval because the package marks the server untrusted; the server's live tool list is controlled by Poptin and can change without a new catalog pin."
+maintainer: poptins
+tier: community
+category: tools
+requires_hermes: ">=0.23.0"
+docs_url: https://developers.poptin.com/docs/mcp
+readme: true
+platforms: []
+known_issues:
+  - "Portable MCP does not start OAuth by itself (Hermes #87253). Configure native OAuth and keep trust: untrusted as shown in the README."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

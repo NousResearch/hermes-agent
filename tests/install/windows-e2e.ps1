@@ -432,7 +432,13 @@ function Test-HermesRuns([string]$Label) {
         $hermesExe = Get-SourceHermes $InstallDir
     }
     & $DriverPython -B (Join-Path $AssetsDir 'source_driver.py') --root $InstallDir --launcher $hermesExe --desktop $script:ExpectedDesktop
-    Assert-True ($LASTEXITCODE -eq 0) "$Label -- read-only install verification (no repair)"
+    $verifyExit = $LASTEXITCODE
+    # Stale desktop output is the symptom; an owed build's cause is in the update's own logs.
+    # Diagnostics only: their own error must not replace the verification's.
+    if ($verifyExit -ne 0) {
+        try { Show-OwedUpdateBuild ([datetime]::MinValue) } catch { Write-Host "  (could not read the update's logs: $($_.Exception.Message))" }
+    }
+    Assert-True ($verifyExit -eq 0) "$Label -- read-only install verification (no repair)"
     $prevLazy = $env:HERMES_DISABLE_LAZY_INSTALLS
     $prevBytecode = $env:PYTHONDONTWRITEBYTECODE
     $prevEap = $ErrorActionPreference
@@ -464,6 +470,62 @@ function Write-LogGroup([string]$Title, [string]$LogPath) {
     Write-Host "::group::$Title"
     if (Test-Path -LiteralPath $LogPath) { Get-Content -LiteralPath $LogPath | Write-Host }
     Write-Host "::endgroup::"
+}
+
+# A download the leg needs, fetched again on failure. Each try is a new request: GitHub's release
+# CDN answers a stale cached redirect with 618 (jwt:expired), and only a fresh one gets a new token.
+function Invoke-DownloadWithRetry([string]$Uri, [string]$OutFile) {
+    $delays = @(10, 30)
+    for ($try = 1; ; $try++) {
+        try {
+            Invoke-WebRequest -Uri $Uri -OutFile $OutFile
+            return
+        } catch {
+            Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+            if ($try -gt $delays.Count) { throw }
+            Write-Host "::warning::download of $Uri failed ($($_.Exception.Message)); retrying in $($delays[$try - 1])s"
+            Start-Sleep -Seconds $delays[$try - 1]
+        }
+    }
+}
+
+# The build an update owes, as its latest receipt records it: the follow-up reason when the
+# receipt was written at or after $SinceUtc and marks the build stage failed, else $null.
+function Get-OwedUpdateBuild([datetime]$SinceUtc) {
+    $receipt = Join-Path $HermesHome 'logs\update_receipts\latest.json'
+    if (-not (Test-Path -LiteralPath $receipt)) { return $null }
+    if ((Get-Item -LiteralPath $receipt).LastWriteTimeUtc -lt $SinceUtc) { return $null }
+    try { $record = Get-Content -LiteralPath $receipt -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return $null }
+    # Stages are appended as they run: the last entry stands. A failed dependency sync owes the
+    # build too: the tail that builds never ran (`deps`, then `build`).
+    $build = @($record.stages | Where-Object { $_.name -in @('deps', 'build') }) | Select-Object -Last 1
+    if (-not $build -or $build.outcome -ne 'failed') { return $null }
+    # A later launch that finished the owed tail leaves this receipt as it was, but writes a fresh
+    # install stamp (an adoption's stamp builds nothing).
+    try {
+        $stamp = Get-Content -LiteralPath (Join-Path $InstallDir 'install-stamp.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        if (-not $stamp.adoptedAt -and [datetimeoffset]$stamp.builtAt -gt [datetimeoffset]$record.finished_at) { return $null }
+    } catch {}
+    $reasons = @($record.followups | Where-Object { $_.step -in @('dependencies', 'build', 'launchers', 'completion') } |
+        ForEach-Object { $reason = "$($_.reason)"; if ($reason.Length -gt 300) { $reason = $reason.Substring(0, 300) + '...' }; "$($_.step): $reason" })
+    $what = if ($reasons) { $reasons -join '; ' } else { "the $($build.name) stage failed" }
+    return "update $($record.update_id) finished $($record.finished_at): $what"
+}
+
+# Print why an update's desktop build is owed: the receipt's follow-up and the end of the
+# handoff log, where the build's own error is (in-app updates stream it nowhere else). Only
+# when one is owed: the log also keeps faults of attempts that then succeeded, and those must
+# not make an unrelated failure look like a network fault worth a rerun.
+function Show-OwedUpdateBuild([datetime]$SinceUtc) {
+    $owed = Get-OwedUpdateBuild $SinceUtc
+    if (-not $owed) { return }
+    Write-Host "  update receipt: the desktop build is owed -- $owed"
+    $handoffLog = Join-Path $HermesHome 'logs\desktop-update-handoff.log'
+    if (Test-Path -LiteralPath $handoffLog) {
+        Write-Host "::group::desktop-update-handoff.log (last 150 lines)"
+        Get-Content -LiteralPath $handoffLog -Tail 150 -Encoding UTF8 | Write-Host
+        Write-Host "::endgroup::"
+    }
 }
 
 function Invoke-RefInstaller {
@@ -621,28 +683,6 @@ function Invoke-ManualCardUpdate([string]$ReceiptPath, [string]$TargetSha) {
 }
 
 function Clear-HistoricalInstallerChurn {
-    # The GUI driver refuses a dirty source tree. v2026.7.1's installer leaves
-    # its own state there: `npm install` rewrites package-lock.json on Windows
-    # (later installers use `npm ci`, #112378) and v2026.6.19-era installers
-    # write an unignored .install_method. Installers through v2026.9.24 also
-    # clone under Git for Windows' system core.autocrlf=true and pin false only
-    # afterwards, leaving CRLF copies of every text file .gitattributes does not
-    # pin to LF (*.mdx, LICENSE, ...). The stat cache hides them except the few
-    # written in the index's racy timestamp window, which read as modified with
-    # identical index/HEAD blobs. Undo only that installer-generated state in
-    # this disposable clone; any other change still fails, listed.
-    # porcelain=v2: Invoke-Git trims output, which would eat v1's leading " M".
-    $lines = @((Invoke-Git @("-C", $InstallDir, "-c", "core.quotepath=false", "status", "--porcelain=v2", "--untracked-files=all")) -split "\r?\n" |
-        Where-Object { $_ })
-    if ($lines.Count -eq 0) { return }
-    Write-Host "  source status before GUI update:"
-    $lines | ForEach-Object { Write-Host "    $_" }
-    # --numstat honours --ignore-cr-at-eol (--name-only does not): a modified
-    # path with no record and an unchanged mode differs from its index blob
-    # only by CRs.
-    $content = @{}
-    (Invoke-Git @("-C", $InstallDir, "-c", "core.quotepath=false", "diff", "--numstat", "--ignore-cr-at-eol")) -split "\r?\n" |
-        Where-Object { $_ } | ForEach-Object { $content[($_ -split "`t", 3)[2]] = $true }
     # Installers before 679e9cd2943d ("stage hermes launchers in the managed
     # binary dir, not the git checkout") copied the hermes/hermes-acp
     # launchers into the checkout's bin\, untracked and unignored. That
@@ -656,34 +696,10 @@ function Clear-HistoricalInstallerChurn {
     $ErrorActionPreference = $prevEap
     Assert-True ($ancestorExit -in 0, 1) "git merge-base --is-ancestor answered for the launcher-layout commit (exit $ancestorExit)"
     $legacyLaunchers = if ($ancestorExit -eq 1) { @("? bin/hermes.exe", "? bin/hermes-acp.exe") } else { @() }
-    $locks = @(); $other = @()
-    foreach ($line in $lines) {
-        $fields = $line -split " ", 9
-        if ($fields[0] -eq "1" -and $fields[1] -eq ".M" -and $fields.Count -eq 9 -and
-            ($fields[8] -eq "package-lock.json" -or $fields[8] -like "*/package-lock.json" -or
-             ($fields[4] -eq $fields[5] -and -not $content.ContainsKey($fields[8])))) {
-            $locks += $fields[8]
-        } elseif ($line -eq "? .install_method") {
-            Add-Content -LiteralPath (Join-Path $InstallDir ".git\info\exclude") -Value "/.install_method"
-        } elseif ($line -cin $legacyLaunchers) {
-            Add-Content -LiteralPath (Join-Path $InstallDir ".git\info\exclude") -Value ("/" + $line.Substring(2))
-        } else {
-            $other += $line
-        }
-    }
-    Assert-True ($other.Count -eq 0) "installed source has only installer-generated changes (other: $($other -join '; '))"
-    if ($locks.Count) {
-        # From a file: a v2026.7.1 clone churns hundreds of paths, and passing
-        # them as arguments overflows the Windows command line ("The filename
-        # or extension is too long"). NUL-separated, literal: no quoting or
-        # glob magic applies to a path.
-        $pathspecs = Join-Path $WorkRoot "installer-churn.pathspec"
-        [System.IO.File]::WriteAllText($pathspecs, (($locks -join "`0") + "`0"), (New-Object System.Text.UTF8Encoding $false))
-        Invoke-Git @("--literal-pathspecs", "-C", $InstallDir, "checkout", "--pathspec-from-file=$pathspecs", "--pathspec-file-nul") | Out-Null
-    }
-    $left = @((Invoke-Git @("-C", $InstallDir, "status", "--porcelain", "--untracked-files=all")) -split "\r?\n" |
-        Where-Object { $_ })
-    Assert-True ($left.Count -eq 0) "undid only installer-generated source churn before the GUI update"
+    Clear-SourceInstallerChurn `
+        -InstallDir $InstallDir -WorkRoot $WorkRoot `
+        -RealGitExe $script:RealGitExe -DriverNode $DriverNode -AssetsDir $AssetsDir `
+        -LegacyLaunchers $legacyLaunchers
 }
 
 function Invoke-HermesDesktopAppUpdate([string]$TargetSha) {
@@ -1006,7 +1022,7 @@ function Invoke-PhaseInstallGui {
     $setupExe = Join-Path $WorkRoot "Hermes-Setup.exe"
     if (-not (Test-Path -LiteralPath $setupExe)) {
         Write-Host "  downloading $SetupExeUrl"
-        Invoke-WebRequest -Uri $SetupExeUrl -OutFile $setupExe
+        Invoke-DownloadWithRetry $SetupExeUrl $setupExe
     }
     Assert-True ((Get-Item $setupExe).Length -gt 1MB) "Hermes-Setup.exe downloaded ($([math]::Round((Get-Item $setupExe).Length / 1MB, 1)) MB)"
 
@@ -1014,7 +1030,7 @@ function Invoke-PhaseInstallGui {
     $ahkExe = Join-Path $AhkDir "AutoHotkey64.exe"
     if (-not (Test-Path -LiteralPath $ahkExe)) {
         $zip = Join-Path $WorkRoot "ahk.zip"
-        Invoke-WebRequest -Uri "https://github.com/AutoHotkey/AutoHotkey/releases/download/v2.0.19/AutoHotkey_2.0.19.zip" -OutFile $zip
+        Invoke-DownloadWithRetry "https://github.com/AutoHotkey/AutoHotkey/releases/download/v2.0.19/AutoHotkey_2.0.19.zip" $zip
         Expand-Archive -Path $zip -DestinationPath $AhkDir -Force
     }
     Assert-True (Test-Path -LiteralPath $ahkExe) "AutoHotkey64.exe available"
@@ -1204,24 +1220,43 @@ function Invoke-GuiUpdateDesktopRoute([string]$TargetSha) {
         $updateLog = Join-Path $HermesHome "logs\update.log"
         $updateLogPos = 0
         $deadline = (Get-Date).AddMinutes(35)
-        while ((Get-Date) -lt $deadline) {
-            if (Test-Path -LiteralPath $resultPath) { break }
-            $head = ""
-            try { $head = Get-InstalledHead } catch {}
-            if ($head -eq $TargetSha -and -not (Test-Path -LiteralPath $markerPath)) { break }
-            # Tail any new update.log lines so the desktop-rebuild phase is
-            # visible in the CI step output.
+        $waitStartUtc = (Get-Date).ToUniversalTime()
+        $owedBuild = $null
+        # Tail any new update.log lines so the desktop-rebuild phase is visible in the CI step
+        # output. Dot-sourced, so it advances this scope's position.
+        $tailUpdateLog = {
             if (Test-Path -LiteralPath $updateLog) {
                 try {
-                    $lines = Get-Content -LiteralPath $updateLog -ErrorAction SilentlyContinue
+                    $lines = @(Get-Content -LiteralPath $updateLog -ErrorAction SilentlyContinue)
                     if ($lines.Count -gt $updateLogPos) {
                         $lines[$updateLogPos..($lines.Count - 1)] | ForEach-Object { Write-Host "    update.log| $_" }
                         $updateLogPos = $lines.Count
                     }
                 } catch {}
             }
+        }
+        while ((Get-Date) -lt $deadline) {
+            if (Test-Path -LiteralPath $resultPath) { break }
+            # A receipt that owes the desktop build caps the wait at 10 more minutes instead of
+            # the 35-min bound: where the relaunched app retries the build while holding the
+            # marker (~4 min on a healthy runner), that is room to heal. The script path writes
+            # its result before it relaunches, so it still goes straight to verification.
+            if (-not $owedBuild) {
+                $owedBuild = Get-OwedUpdateBuild $waitStartUtc
+                if ($owedBuild) {
+                    Write-Host "  update receipt owes the desktop build ($owedBuild); waiting 10 more minutes for the relaunch to retry it"
+                    $deadline = @($deadline, (Get-Date).AddMinutes(10)) | Sort-Object | Select-Object -First 1
+                }
+            }
+            $head = ""
+            try { $head = Get-InstalledHead } catch {}
+            if ($head -eq $TargetSha -and -not (Test-Path -LiteralPath $markerPath)) { break }
+            . $tailUpdateLog
             Start-Sleep -Seconds 20
         }
+        # The update can finish between polls: its last lines (a failed fetch's error, which
+        # leg_retry judges) are printed before the result is asserted.
+        . $tailUpdateLog
         if (Test-Path -LiteralPath $resultPath) {
             $result = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
             Write-Host "  updater result: ok=$($result.ok) code=$($result.exit_code) msg=$($result.message)"
@@ -1233,7 +1268,8 @@ function Invoke-GuiUpdateDesktopRoute([string]$TargetSha) {
         # Marker may briefly outlive the result write; allow it a moment.
         $mDeadline = (Get-Date).AddMinutes(2)
         while ((Get-Date) -lt $mDeadline -and (Test-Path -LiteralPath $markerPath)) { Start-Sleep -Seconds 5 }
-        Assert-True (-not (Test-Path -LiteralPath $markerPath)) "update marker cleaned up"
+        $markerLabel = if ($owedBuild) { "update marker cleaned up (the update owes the desktop build: $owedBuild)" } else { "update marker cleaned up" }
+        Assert-True (-not (Test-Path -LiteralPath $markerPath)) $markerLabel
 
         Assert-True ((Get-InstalledHead) -eq $TargetSha) "checkout landed on target commit"
         Test-HermesRuns "post-update"
@@ -1281,11 +1317,10 @@ function Invoke-GuiUpdateDesktopRoute([string]$TargetSha) {
         Stop-DesktopRecorder $recorder (Join-Path $proof "desktop-frames")
         $handoffLog = Join-Path $HermesHome "logs\desktop-update-handoff.log"
         if (Test-Path -LiteralPath $handoffLog) {
-            Write-Host "::group::desktop-update-handoff.log"
-            Get-Content -LiteralPath $handoffLog | Write-Host
-            Write-Host "::endgroup::"
             Copy-Item $handoffLog (Join-Path $proof "desktop-update-handoff.log") -Force -ErrorAction SilentlyContinue
         }
+        # The whole log keeps faults of attempts that recovered: print it only for a build still owed.
+        try { Show-OwedUpdateBuild ([datetime]::MinValue) } catch { Write-Host "  (could not read the update's logs: $($_.Exception.Message))" }
 
         # Quit the relaunched app so job teardown is clean.
         Stop-HermesAppProcesses "post-update"

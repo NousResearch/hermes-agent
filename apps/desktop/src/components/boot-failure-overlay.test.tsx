@@ -107,10 +107,12 @@ describe('BootFailureOverlay', () => {
   it('swaps to the in-place gateway settings view (no route nav) and back', async () => {
     render(<BootFailureOverlay />)
 
-    fireEvent.click(screen.getByRole('button', { name: /gateway settings/i }))
+    fireEvent.click(screen.getByRole('button', { name: en.boot.failure.gatewaySettings }))
     // Recovery actions give way to the embedded panel (behind a Back control).
     expect(await screen.findByRole('button', { name: /back/i })).toBeTruthy()
-    expect(screen.getByRole('dialog', { name: /gateway settings/i }).getAttribute('aria-modal')).toBe('true')
+    expect(screen.getByRole('dialog', { name: en.boot.failure.gatewaySettings }).getAttribute('aria-modal')).toBe(
+      'true'
+    )
     expect(screen.queryByRole('button', { name: /retry/i })).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: /back/i }))
@@ -156,8 +158,8 @@ describe('BootFailureOverlay', () => {
   it('dismisses from the embedded gateway settings view', async () => {
     render(<BootFailureOverlay />)
 
-    fireEvent.click(screen.getByRole('button', { name: /gateway settings/i }))
-    expect(await screen.findByRole('dialog', { name: /gateway settings/i })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: en.boot.failure.gatewaySettings }))
+    expect(await screen.findByRole('dialog', { name: en.boot.failure.gatewaySettings })).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: /^close$/i }))
 
@@ -183,7 +185,7 @@ describe('BootFailureOverlay', () => {
     // No connection config stub → treated as a local failure.
     expect(screen.getByRole('button', { name: /retry/i })).toBeTruthy()
     expect(screen.getByRole('button', { name: /repair/i })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: /use local gateway/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: en.boot.failure.useLocalGateway })).toBeNull()
   })
 
   it('leads with Gateway settings and drops Repair for a remote (token) failure', async () => {
@@ -192,8 +194,8 @@ describe('BootFailureOverlay', () => {
     try {
       render(<BootFailureOverlay />)
       await waitFor(() => expect(screen.queryByRole('button', { name: /repair/i })).toBeNull())
-      expect(screen.getByRole('button', { name: /gateway settings/i })).toBeTruthy()
-      expect(screen.getByRole('button', { name: /use local gateway/i })).toBeTruthy()
+      expect(screen.getByRole('button', { name: en.boot.failure.gatewaySettings })).toBeTruthy()
+      expect(screen.getByRole('button', { name: en.boot.failure.useLocalGateway })).toBeTruthy()
     } finally {
       restore()
     }
@@ -204,7 +206,7 @@ describe('BootFailureOverlay', () => {
 
     try {
       render(<BootFailureOverlay />)
-      fireEvent.click(screen.getByRole('button', { name: /gateway settings/i }))
+      fireEvent.click(screen.getByRole('button', { name: en.boot.failure.gatewaySettings }))
 
       expect(await screen.findByRole('button', { name: /back/i })).toBeTruthy()
       expect(screen.queryByRole('button', { name: /retry/i })).toBeNull()
@@ -358,8 +360,8 @@ describe('BootFailureOverlay', () => {
       // Cloud-down is a remote failure: local-only Repair is dropped; the
       // actionable paths are Gateway settings + Use local gateway.
       expect(screen.queryByRole('button', { name: /repair/i })).toBeNull()
-      expect(screen.getByRole('button', { name: /gateway settings/i })).toBeTruthy()
-      expect(screen.getByRole('button', { name: /use local gateway/i })).toBeTruthy()
+      expect(screen.getByRole('button', { name: en.boot.failure.gatewaySettings })).toBeTruthy()
+      expect(screen.getByRole('button', { name: en.boot.failure.useLocalGateway })).toBeTruthy()
       // The electron-built error message (portal / local mode / Discord) is
       // still surfaced in the error box.
       expect(screen.getByText(/ares-3009\.agents\.nousresearch\.com/i)).toBeTruthy()
@@ -491,6 +493,120 @@ describe('BootFailureOverlay', () => {
       restore()
       Object.defineProperty(window, 'location', originalLocation)
       $notifications.set([])
+    }
+  })
+
+  it('hides Gateway settings and Use local gateway on browser-hosted Webapp remote failures', async () => {
+    const restore = stubDesktop({ ...remoteToken, remoteUrl: window.location.origin })
+    globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    try {
+      render(<BootFailureOverlay />)
+      await waitFor(() => expect(screen.queryByRole('button', { name: /repair/i })).toBeNull())
+      expect(screen.getByRole('button', { name: /retry/i })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /gateway settings/i })).toBeNull()
+      expect(screen.queryByRole('button', { name: /use local gateway/i })).toBeNull()
+      expect(screen.queryByText(en.boot.failure.remoteFailureHint)).toBeNull()
+    } finally {
+      globalThis.document.documentElement.removeAttribute('data-hermes-desktop-host')
+      restore()
+    }
+  })
+
+  it('hides Gateway settings and Use local gateway on browser-hosted Webapp reauth and cloud-down failures', async () => {
+    const restore = stubDesktop({
+      ...remoteToken,
+      remoteAuthMode: 'oauth',
+      remoteOauthConnected: false,
+      remoteTokenSet: false,
+      remoteUrl: window.location.origin
+    })
+
+    globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    try {
+      render(<BootFailureOverlay />)
+      expect(await screen.findByRole('button', { name: /sign out & sign in/i })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /gateway settings/i })).toBeNull()
+      expect(screen.queryByRole('button', { name: /use local gateway/i })).toBeNull()
+    } finally {
+      cleanup()
+      restore()
+    }
+
+    const restoreCloud = stubDesktop({ ...remoteToken, remoteUrl: window.location.origin })
+    $desktopBoot.set({
+      ...$desktopBoot.get(),
+      error: 'Nous Cloud agent is down (HTTP 503).',
+      isCloudBackendDown: true,
+      statusCode: 503
+    })
+
+    try {
+      render(<BootFailureOverlay />)
+      expect(await screen.findByRole('heading', { name: /Nous Cloud agent is down/i })).toBeTruthy()
+      expect(screen.getByRole('button', { name: /retry/i })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /gateway settings/i })).toBeNull()
+      expect(screen.queryByRole('button', { name: /use local gateway/i })).toBeNull()
+    } finally {
+      globalThis.document.documentElement.removeAttribute('data-hermes-desktop-host')
+      restoreCloud()
+    }
+  })
+
+  it('falls back to window.location.reload() on Webapp Retry when no in-place boot handler is registered', async () => {
+    const reload = vi.fn()
+    const resetBootstrap = vi.fn(async () => ({ ok: true }))
+    const originalLocation = Object.getOwnPropertyDescriptor(window, 'location')!
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...window.location, reload }
+    })
+
+    const restore = stubDesktop({ ...remoteToken, remoteUrl: window.location.origin }, { resetBootstrap })
+    globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    try {
+      render(<BootFailureOverlay />)
+      fireEvent.click(screen.getByRole('button', { name: /retry/i }))
+
+      await waitFor(() => expect(reload).toHaveBeenCalledTimes(1))
+      expect(resetBootstrap).not.toHaveBeenCalled()
+    } finally {
+      globalThis.document.documentElement.removeAttribute('data-hermes-desktop-host')
+      Object.defineProperty(window, 'location', originalLocation)
+      restore()
+    }
+  })
+
+  it('renders captured recent logs on separate lines when expanded', async () => {
+    const restore = stubDesktop(
+      { ...remoteToken, remoteUrl: window.location.origin },
+      {
+        getRecentLogs: async () => ({
+          lines: [
+            '2026-12-06 01:02:03,001 [browser warn] first warning',
+            '2026-12-06 01:02:03,002 [browser error] second error'
+          ],
+          path: ''
+        })
+      }
+    )
+
+    globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    try {
+      render(<BootFailureOverlay />)
+      const toggle = await screen.findByRole('button', { name: en.boot.failure.showRecentLogs })
+      fireEvent.click(toggle)
+
+      const logContent = screen.getByText(/first warning/)
+      expect(logContent.textContent).toBe(
+        '2026-12-06 01:02:03,001 [browser warn] first warning\n2026-12-06 01:02:03,002 [browser error] second error'
+      )
+    } finally {
+      globalThis.document.documentElement.removeAttribute('data-hermes-desktop-host')
+      restore()
     }
   })
 })

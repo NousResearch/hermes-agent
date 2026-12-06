@@ -67,7 +67,7 @@ def show_reasoning(turn) -> bool:
     owner = getattr(turn, "_approval_owner", None)
     live = owner[0].sessions.get(owner[1]) if owner is not None else None
     flag = getattr(live, "show_reasoning", None)
-    if flag is not None or live is None:
+    if flag is not None or live is None or owner is None:
         return flag is True
     from gateway.session_policy import active_policy
     return launch_shows_reasoning(active_policy(), owner[0])
@@ -92,7 +92,7 @@ def _is_active_session_subagent(turn, payload: dict, event_type: str = "") -> bo
     if not isinstance(subagent_id, str) or not subagent_id:
         return False
     import sys
-    registry = sys.modules.get("tools.delegate_tool_registry")
+    registry = sys.modules.get("agent.subagents.registry")
     holder = getattr(getattr(turn, "_ctx", None), "agent_holder", None)
     turn_agent = holder[0] if isinstance(holder, list) and holder else None
     if registry is None or turn_agent is None:
@@ -136,7 +136,7 @@ def publish_progress(turn, event_type, name, preview, kwargs) -> None:
             event_type, name, preview, kwargs, show_reasoning=show_reasoning(turn)))
         return
     if event_type == "tool.progress":
-        from agent.tool_progress_relay import tool_progress_payload
+        from tools.context import tool_progress_payload
         turn._publish_execution(event_type, tool_progress_payload(name, preview, kwargs))
         return
     if event_type != "reasoning.available" and event_type not in _MOA_KEYS:
@@ -255,9 +255,9 @@ def prompt_timeout_s(turn, kind) -> int | None:
         return None
     # Both readers fall back to their defaults themselves; they never raise.
     if kind == "approval":
-        from tools.approval_context import _get_approval_timeout
+        from approval.context import _get_approval_timeout
         seconds = int(_get_approval_timeout())
     else:
-        from tools.clarify_gateway import get_clarify_timeout
+        from approval.clarify_gateway import get_clarify_timeout
         seconds = int(get_clarify_timeout())
     return seconds if seconds > 0 else None

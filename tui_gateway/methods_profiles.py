@@ -368,10 +368,10 @@ def _(rid, params: dict) -> dict:
         soul_path = profile_dir / "SOUL.md"
         soul = _try(lambda: soul_path.read_text(encoding="utf-8", errors="replace") if soul_path.is_file() else "", "")
         mcp_cfg = cfg.get("mcp_servers")
-        mcp_out = _try(lambda: [
+        mcp_out = _try(lambda m=mcp_cfg: [
             {"name": str(srv_name), "enabled": _mcp_entry_enabled(entry),
              "transport": str(entry.get("transport") or "http") if entry.get("url") else "stdio"}
-            for srv_name in sorted(mcp_cfg.keys()) for entry in (mcp_cfg[srv_name],)
+            for srv_name in sorted(m.keys()) for entry in (m[srv_name],)
             if isinstance(entry, dict)
         ], []) if isinstance(mcp_cfg, dict) else []
         model_cfg = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
@@ -392,6 +392,8 @@ def _(rid, params: dict) -> dict:
     _name, profile_dir, err = _resolve_profile(rid, params)
     if err is not None:
         return err
+    if _lazy("hermes_cli.config_backend", "user_config_ignored")():  # before SOUL.md or profile.yaml
+        return _err(rid, 5064, str(_lazy("hermes_cli.config_backend", "ConfigIgnoredError")()))
     applied = {}
     if isinstance(params.get("ui_meta"), dict):
         _configure_ui_meta(profile_dir, params, applied)
@@ -468,10 +470,9 @@ def _(rid, params: dict) -> dict:
 def _describe_toolsets(cfg):
     """``(toolsets, pinned_set)`` as the `hermes tools` checklist presents them (the raw registry
     leaks platform composites and reports everything enabled without a pin)."""
-    from hermes_cli.tools_config import (
-        _coerce_platform_toolsets_value, _get_effective_configurable_toolsets, _get_platform_tools,
-        _toolset_allowed_for_platform)
-    from toolsets import resolve_toolset
+    from hermes_cli.tools_config import _get_effective_configurable_toolsets, _toolset_allowed_for_platform
+    from tools.toolsets import _coerce_platform_toolsets_value, _get_platform_tools
+    from tools.toolsets import resolve_toolset
     pinned = _coerce_platform_toolsets_value((cfg.get("platform_toolsets") or {}).get("cli"), "cli")
     pinned_set = _clean_names(pinned) if isinstance(pinned, list) else None
     platform_enabled = _try(lambda: set(_get_platform_tools(cfg, "cli", include_default_mcp_servers=False)), set())
@@ -624,14 +625,14 @@ def _save_toolset_pin(cfg, enabled, save_config) -> None:
 def _mcp_entry_enabled(entry: dict) -> bool:
     """The runtime's ``enabled`` reader; a legacy ``disabled: true`` (what older editors wrote,
     migrated by config v46) still reads as off."""
-    from tools.mcp_tool_common import mcp_server_enabled
+    from tools.mcp.models import mcp_server_enabled
     return mcp_server_enabled(entry)
 
 
 def _save_mcp_toggles(cfg, enabled, launch_mcp, save_config) -> None:
     """Write the ``enabled`` flag every runtime resolver reads (``enabled_mcp_server_names``,
     coding_context, oneshot); the legacy ``disabled`` key is dropped so old configs migrate."""
-    from tools.mcp_tool_common import write_mcp_server_enabled
+    from tools.mcp.models import write_mcp_server_enabled
     wanted = _clean_names(enabled)
     mcp_cfg = cfg.get("mcp_servers") if isinstance(cfg.get("mcp_servers"), dict) else {}
     for srv in wanted:

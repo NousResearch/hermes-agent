@@ -2352,12 +2352,12 @@ CONFIG_SCHEMA = ProviderConfigSchema(
         resp = self.client.get("/api/sessions/default-limit-messages/messages")
         assert resp.status_code == 200
         payload = resp.json()
-        assert payload["pagination"] == {
-            "limit": 500,
-            "offset": 0,
-            "order": "latest",
-            "returned": 500,
-        }
+        assert payload["pagination"]["limit"] == 500
+        assert payload["pagination"]["offset"] == 0
+        assert payload["pagination"]["order"] == "latest"
+        assert payload["pagination"]["returned"] == 500
+        assert payload["pagination"]["has_more"] is True
+        assert isinstance(payload["pagination"]["next_cursor"], str) and payload["pagination"]["next_cursor"]
         assert len(payload["messages"]) == 500
         assert payload["messages"][0]["content"] == "msg 1"
         assert payload["messages"][-1]["content"] == "msg 500"
@@ -2811,7 +2811,7 @@ class TestNewEndpoints:
         # No xAI credentials → the Grok OAuth-backed row needs sign-in.
         from hermes_cli import tools_config_post_setup
 
-        monkeypatch.setattr(tools_config, "_xai_credentials_present", lambda: False)
+        monkeypatch.setattr("tools.toolsets._xai_credentials_present", lambda: False)
         # Local TTS engines not installed → their rows need setup.
         monkeypatch.setattr(tools_config_post_setup, "_module_installed", lambda name: False)
         monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)

@@ -317,12 +317,19 @@ def reanchor_current_turn_user_idx(messages: list[Any], user_message: Any) -> in
     Compaction handoffs must never become the fallback anchor (#80622) — they are reference-only
     scaffolding, not the active ask.
     """
-    from session_rules.turns import user_originated_turn_view
+    from session_rules.turns import STEER_DISPLAY_KIND, user_originated_turn_view
 
     fallback = -1
     for i in range(len(messages) - 1, -1, -1):
         msg = messages[i]
         if not (isinstance(msg, dict) and msg.get("role") == "user"):
+            continue
+        # A typed /steer row is a mid-turn correction, never this turn's opening
+        # ask. When no exact match survives (e.g. alternation repair merged a
+        # model_switch marker into the prompt row after a model change), the
+        # fallback must not anchor on it or the #48677 persist override
+        # overwrites the correction's content with the opening prompt (#132165).
+        if msg.get("display_kind") == STEER_DISPLAY_KIND:
             continue
         # Typed synthetic current events keep their persistence anchor when raw
         # content is unchanged; not eligible for the human-only fallback below.
@@ -433,22 +440,32 @@ class PreflightCompressionTimedOut(RuntimeError):
     """Raised when an oversized turn cannot safely finish preflight."""
 
 
+def timed_out_request_fits_window(agent, request_tokens: int) -> bool:
+    """True (and log the uncompressed send) when the estimated request fits the model window;
+    an unknown window is not a fit."""
+    from agent.conversation_compression import request_exceeds_model_window
+
+    if request_exceeds_model_window(agent, request_tokens) is not False:
+        return False
+    logger.warning(
+        "Compression timed out but the request (~%s tokens) fits the model window (%s); "
+        "sending it uncompressed this turn",
+        f"{request_tokens:,}", f"{agent.context_compressor.context_length:,}",
+    )
+    return True
+
+
 def _fail_closed_after_preflight_timeout(agent, request_tokens: int) -> None:
     """Stop an oversized turn instead of sending its unchanged provider payload.
     Only a request the model cannot accept (above its context window, or of unknown fit) is stopped: a
     request that merely sits above the compression threshold is sent unchanged, exactly as the
     cooldown-blocked path sends it every turn — otherwise a slow summariser turns a session that still
     fits its window into a turn that can never run (#113646, #114594)."""
-    from agent.conversation_compression import context_compression_timed_out, request_exceeds_model_window
+    from agent.conversation_compression import context_compression_timed_out
 
     if not context_compression_timed_out(agent):
         return
-    if request_exceeds_model_window(agent, request_tokens) is False:
-        logger.warning(
-            "Preflight compression timed out but the request (~%s tokens) fits the model window (%s); "
-            "sending it uncompressed this turn",
-            f"{request_tokens:,}", f"{agent.context_compressor.context_length:,}",
-        )
+    if timed_out_request_fits_window(agent, request_tokens):
         return
     raise PreflightCompressionTimedOut(
         "Context compression timed out before it could commit while the request "
@@ -616,10 +633,10 @@ def _refresh_mcp_tools_between_turns(agent: Any) -> None:
             from tools.connectors.mcp import adopt_late_connections
             adopt_late_connections(agent)
         # Import-cost gate: MCP tools are only registered by code that already imported
-        # ``tools.mcp_tool`` (~0.4s); not in sys.modules => nothing to do.
-        if not getattr(agent, "_skip_mcp_refresh", False) and "tools.mcp_tool" in sys.modules:
-            from tools.mcp_tool_discovery import has_registered_mcp_tools
-            from tools.mcp_tool_agent import refresh_agent_mcp_tools
+        # ``tools.mcp.manager``; not in sys.modules => nothing to do.
+        if not getattr(agent, "_skip_mcp_refresh", False) and "tools.mcp.manager" in sys.modules:
+            from tools.mcp.manager import has_registered_mcp_tools
+            from agent.tool_snapshot import refresh_agent_mcp_tools
             if has_registered_mcp_tools():
                 refresh_agent_mcp_tools(agent, quiet_mode=True, preserve_prefix=True)
     except Exception:
@@ -662,7 +679,7 @@ _PER_TURN_RESET_STATE: tuple[tuple[str, Any], ...] = (
     # Consecutive Codex reasoning-only (no answer, no tool call) responses, kept apart from
     # the aggregate incomplete count so a visible partial resets it (#67321).
     ("_codex_reasoning_only_streak", 0),
-    ("_thinking_prefill_retries", 0), ("_post_tool_empty_retried", False),
+    ("_thinking_prefill_retries", 0), ("_post_tool_empty_retried", False), ("_handoff_echo_retried", False),
     ("_empty_response_retry_hint", None),
     ("_last_content_with_tools", None), ("_last_content_tools_all_housekeeping", False),
     ("_reused_response_text", None),
@@ -720,7 +737,7 @@ def _reset_per_turn_agent_state(agent: Any) -> None:
         time.time() if getattr(agent, "run_budget_seconds", None) else None
     )
     # Reset the streaming context / think scrubbers at the top of each turn.
-    for name in ("_stream_context_scrubber", "_stream_think_scrubber"):
+    for name in ("_stream_context_scrubber", "_stream_think_scrubber", "_stream_handoff_hold"):
         scrubber = getattr(agent, name, None)
         if scrubber is not None:
             scrubber.reset()
@@ -938,7 +955,7 @@ def _collect_pre_llm_call_context(
         try:
             # Spill oversized per-hook context to disk so a runaway plugin can't inflate every subsequent
             # turn's prompt. Ported from openai/codex PR #21069 ("Spill large hook outputs from context").
-            from tools.hook_output_spill import (
+            from agent.hook_output_spill import (
                 get_spill_config as _spill_cfg, spill_if_oversized as _spill_if_oversized
             )
             _spill_config_cached = _spill_cfg()
@@ -1307,7 +1324,7 @@ def build_turn_context(
     agent._persist_user_message_idx = current_turn_user_idx
 
     agent._user_turn_count += 1
-    # cache_ttl auto: a person's chat moves from 5m to 1h once this message ends its first pause past 5m.
+    # cache_ttl auto: a person's chat moves from 5m to 1h once this message finds its 5m entry expired.
     maybe_upgrade_cache_tier(agent)
     # Turn-initiator state for per-request provider headers: the first API call of this
     # user turn is user-initiated; tool-loop follow-ups are agent-initiated.
@@ -1337,7 +1354,7 @@ def build_turn_context(
     # Bot Mode DM tool — injected ONLY into a bot's canonical "Bot Chat" session (same
     # gate as the protocol section); gate is session-stable, so cache-safe.
     try:
-        from tools.bot_mode_dm import ensure_message_agent_tool
+        from tools.message_agent_tool import ensure_message_agent_tool
 
         ensure_message_agent_tool(agent)
     except Exception:

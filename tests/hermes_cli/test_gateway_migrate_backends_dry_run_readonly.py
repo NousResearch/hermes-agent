@@ -13,17 +13,19 @@ own temporary files in its home while it runs, dry run or not.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import urllib.request
 from pathlib import Path
 
-import psutil
 import pytest
 
+from gateway.status import get_process_start_time
 from tests.hermes_cli.live_gateway import REPO_ROOT, free_port, home_env, write_config
 from tests.waiting import wait_until
 
@@ -41,16 +43,32 @@ WantedBy=default.target
 """
 
 
-# Not compared: main's passive update-check cache. ``hermes serve`` imports ``tui_gateway.server``, whose
-# import starts ``hermes_cli.banner.prefetch_update_check()`` on a daemon thread; that thread writes
-# ``<home>/source-checks/<install id>.json`` once its git/GitHub lookup returns, which can be after the
-# snapshot. The old backend writes it on its own startup, dry run or not, so it says nothing about the dry run.
-_NOT_COMPARED = (Path("hermes-home", "source-checks"),)
+# Not compared: main's passive update-check cache (written asynchronously on serve startup) and
+# SQLite WAL sidecars for ``shared-state.db`` (created and unlinked by the live serve process while
+# reading the shared store; ``shared-state.db`` itself remains strictly compared).
+_NOT_COMPARED = (
+    Path("hermes-home", "source-checks"),
+    Path("hermes-home", "shared-state.db-wal"),
+    Path("hermes-home", "shared-state.db-shm"),
+)
+
+
+def _sqlite_logical_snapshot(path: Path) -> tuple:
+    """Schema and every table's rows in *path*, read through SQLite (includes uncheckpointed WAL frames).
+    ``rootpage`` is left out of the schema: SQLite may move b-trees without a logical change."""
+    with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5.0)) as conn:
+        schema = sorted(conn.execute("SELECT type, name, tbl_name, sql FROM sqlite_master").fetchall(), key=repr)
+        tables = sorted(name for kind, name, _tbl, _sql in schema if kind == "table")
+        rows = tuple(
+            (name, sorted(conn.execute(f'SELECT * FROM "{name}"').fetchall(), key=repr))
+            for name in tables
+        )
+        return tuple(schema), rows
 
 
 def _snapshot(root: Path) -> dict:
     """Every path under *root* except ``_NOT_COMPARED``: files (and links) by mode, size, mtime and content;
-    directories by mode."""
+    directories by mode; ``shared-state.db`` also by its logical SQLite schema and rows so WAL writes cannot hide."""
     seen = {}
     for path in sorted(root.rglob("*")):
         rel = path.relative_to(root)
@@ -58,10 +76,11 @@ def _snapshot(root: Path) -> dict:
             continue
         st = path.lstat()
         if path.is_dir() and not path.is_symlink():
-            seen[str(path.relative_to(root))] = ("dir", st.st_mode)
+            seen[str(rel)] = ("dir", st.st_mode)
         else:
             content = os.readlink(path) if path.is_symlink() else hashlib.sha256(path.read_bytes()).hexdigest()
-            seen[str(path.relative_to(root))] = (st.st_mode, st.st_size, st.st_mtime_ns, content)
+            extra = _sqlite_logical_snapshot(path) if rel == Path("hermes-home", "shared-state.db") else None
+            seen[str(rel)] = (st.st_mode, st.st_size, st.st_mtime_ns, content, extra)
     return seen
 
 
@@ -86,7 +105,10 @@ def scratch(tmp_path, request):
     # counts as a backend of the default home, and this test must see only its own scratch backend.
     home = user / "hermes-home"
     home.mkdir(parents=True, mode=0o700)
-    write_config(home)
+    # The old backend the migration is for runs its chats in its own process. Under the default
+    # (``dashboard.sessions: gateway``) this serve would start the home's gateway, which keeps writing its
+    # own state, log and cron files while the snapshots are compared: none of that is the dry run's doing.
+    write_config(home, {"dashboard": {"sessions": "legacy"}})
     (home / ".env").write_text("HERMES_DASHBOARD_BASIC_AUTH_USERNAME=scratch-user\n", encoding="utf-8")
     os.chmod(home / ".env", 0o600)
     if request.param:  # a unit file copied from the docs; systemctl may list it from the scratch config dir
@@ -122,8 +144,8 @@ def test_the_dry_run_changes_no_file_unit_config_or_process(scratch):
     report = _settled(env)
     assert report.returncode == 0, report.stdout + report.stderr
     assert f"--port {port}" in report.stdout
-    born, answer = psutil.Process(old.pid).create_time(), _status(port)
-    assert answer is not None and answer.get("ok")
+    born, answer = get_process_start_time(old.pid), _status(port)
+    assert born is not None and answer is not None and answer.get("ok")
     home = Path(env["HERMES_HOME"])
     # CLI startup can already have minted install_id. Preserve its observed state, not an assumed one.
     (home / "gateway.pid").write_text('{"pid":0}', encoding="utf-8")
@@ -135,7 +157,7 @@ def test_the_dry_run_changes_no_file_unit_config_or_process(scratch):
     every = [_hermes(env, "--apply", "--dry-run"), _hermes(env, "--apply", "--dry-run", "--json")]
 
     assert _snapshot(user) == before
-    assert old.poll() is None and psutil.Process(old.pid).create_time() == born
+    assert old.poll() is None and get_process_start_time(old.pid) == born
     assert (_status(port) or {}).get("ok")
     assert text.stdout.startswith("Backend migration plan (dry run — nothing changed)"), text.stdout + text.stderr
     assert f"a process started by hand, pid {old.pid} on 127.0.0.1:{port}" in text.stdout
@@ -144,6 +166,29 @@ def test_the_dry_run_changes_no_file_unit_config_or_process(scratch):
     # 0, or 3 where this host's own user systemd cannot be driven from a test child (a gateway preflight blocker)
     assert text.returncode == as_json.returncode and text.returncode in (0, 3)
     assert all(r.returncode in (0, 3, 6) for r in every), [r.stdout + r.stderr for r in every]
+
+
+@pytest.mark.parametrize("write", [
+    "CREATE INDEX kv_v ON kv(v)",
+    "INSERT INTO kv VALUES ('b', '2')",
+], ids=["schema-only", "row"])
+def test_snapshot_sees_a_write_still_in_the_wal(tmp_path, write):
+    """The excluded WAL sidecar cannot hide a committed, uncheckpointed write to ``shared-state.db``."""
+    home = tmp_path / "hermes-home"
+    home.mkdir()
+    db = home / "shared-state.db"
+    with contextlib.closing(sqlite3.connect(db, isolation_level=None)) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)")
+        writer.execute("INSERT INTO kv VALUES ('a', '1')")
+        writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        before, main_bytes = _snapshot(tmp_path), db.read_bytes()
+
+        writer.execute(write)  # the open writer keeps the frame in the WAL, out of the main file
+
+        assert db.read_bytes() == main_bytes
+        assert _snapshot(tmp_path) != before
 
 
 @pytest.mark.parametrize("scratch", [False], indirect=True, ids=["serve-by-hand"])

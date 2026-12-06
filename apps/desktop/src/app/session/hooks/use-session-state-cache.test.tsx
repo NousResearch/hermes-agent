@@ -38,10 +38,12 @@ import {
   closeSessionTile,
   openSessionTile,
   reconcileBusyStatesOnReconnect,
+  recordSessionEventScope,
   type SessionTileDelegate,
   setSessionTileDelegate,
   setZoneParkedTiles
 } from '@/store/session-states'
+import { clearTranscriptTails, loadTranscriptTail } from '@/store/transcript-tail-cache'
 
 import { useSessionActions } from './use-session-actions'
 import { cachedSessionRow } from './use-session-actions/utils'
@@ -1015,6 +1017,37 @@ describe('useSessionStateCache — cross-thread error isolation', () => {
     expect($sessionStates.get()['runtime-0']).toMatchObject({ storedSessionId: 'stored-0', busy: false })
     expect($sessionStates.get()['runtime-0']?.messages).toEqual([])
     expect(cache.getRuntimeIdForStoredSession('stored-24')).toBe('runtime-24')
+  })
+
+  it('flushes a settled evicted transcript into the durable scoped tail cache', () => {
+    clearTranscriptTails()
+    $activeGatewayProfile.set('default')
+    let cache!: Cache
+    render(<Harness activeSessionId={null} onReady={value => (cache = value)} selectedStoredSessionId={null} />)
+
+    recordSessionEventScope({ connectionId: 'local', profile: 'default', session_id: 'tail-runtime-0' })
+    const settledTail = transcriptForCache('flushed')
+
+    act(() => {
+      for (let index = 0; index < 25; index += 1) {
+        cache.updateSessionState(
+          `tail-runtime-${index}`,
+          state => ({
+            ...state,
+            awaitingResponse: false,
+            busy: false,
+            messages: index === 0 ? settledTail : transcriptForCache(`tail-${index}`)
+          }),
+          `tail-stored-${index}`
+        )
+      }
+    })
+
+    expect(cache.sessionStateByRuntimeIdRef.current.has('tail-runtime-0')).toBe(false)
+    expect(loadTranscriptTail('tail-stored-0', { profile: 'default' })).toBeNull()
+    expect(
+      loadTranscriptTail('tail-stored-0', { connectionId: 'local', profile: 'default' })?.map(message => message.id)
+    ).toEqual(settledTail.map(message => message.id))
   })
 
   it('only returns a runtime whose cached state owns the requested stored session', () => {

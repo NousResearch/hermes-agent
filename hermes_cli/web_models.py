@@ -5,12 +5,32 @@ from __future__ import annotations
 import math
 from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, Field, SecretStr, StrictBool, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, StrictInt, field_validator
+
+
+#: Blocks whose named entries ``PUT /api/config`` may remove (``unset``): the user-defined
+#: personalities. Advertised on ``/api/status`` as ``config_unset`` so a client offers a removal only
+#: where the backend performs it. Widen deliberately: every other key is a setting, cleared by value.
+UNSETTABLE_CONFIG_BLOCKS: tuple[tuple[str, ...], ...] = (("personalities",), ("agent", "personalities"))
 
 
 class ConfigUpdate(BaseModel):
     config: dict
     profile: Optional[str] = None
+    # Keys to remove after the merge, each a path of segments (``["personalities", "poet"]``):
+    # the deep merge can add and change entries but never drop one.
+    unset: list[list[str]] = Field(default_factory=list)
+
+    @field_validator("unset")
+    @classmethod
+    def _only_unsettable_entries(cls, paths: list[list[str]]) -> list[list[str]]:
+        """One named entry of an allowed block per path; anything else (a whole section, a setting)
+        refuses the request before anything is written."""
+        for path in paths:
+            if not path or tuple(path[:-1]) not in UNSETTABLE_CONFIG_BLOCKS or not path[-1].strip():
+                raise ValueError(f"cannot unset {'.'.join(path) or '(empty path)'}: only an entry of "
+                                 + ", ".join(".".join(block) for block in UNSETTABLE_CONFIG_BLOCKS))
+        return paths
 
 class EnvVarUpdate(BaseModel):
     key: str
@@ -63,6 +83,9 @@ class MessagingPlatformUpdate(BaseModel):
     env: dict[str, str] = {}
     clear_env: list[str] = []
     # Explicit body profile beats the switcher's query param (same as other scoped writes).
+    profile: Optional[str] = None
+
+class MessagingCatalogInstall(BaseModel):
     profile: Optional[str] = None
 
 class TelegramOnboardingStart(BaseModel):
@@ -187,6 +210,11 @@ class FsWriteText(BaseModel):
     #: The session the file was read for: its /workspace is that session's sandbox.
     session_id: Optional[str] = None
 
+
+class FsRename(BaseModel):
+    path: str
+    name: str
+
 class GitPathBody(BaseModel):
     path: str
 
@@ -280,6 +308,12 @@ class SessionImport(BaseModel):
     sessions: list[dict[str, Any]]
     profile: Optional[str] = None
 
+class ProjectMembershipEdit(BaseModel):
+    """Explicit tri-state project membership update on ``PATCH /api/sessions/{id}``."""
+    model_config = ConfigDict(extra="forbid")
+    state: Literal["assigned", "detached", "auto"]
+    project_id: Optional[str] = None
+
 class SessionRename(BaseModel):
     request_id: Optional[str] = None
     expected_revision: Optional[StrictInt] = Field(None, ge=0)
@@ -290,6 +324,7 @@ class SessionRename(BaseModel):
     pinned: Optional[StrictBool] = None  # durable "keep" (Desktop pins); exempt from auto_archive
     # Read-state watermark (sessions.last_read_at): True = unread, False = read now, None = leave.
     unread: Optional[StrictBool] = None
+    project_membership: Optional[ProjectMembershipEdit] = None
     profile: Optional[str] = None  # session owned by another profile (opens its state.db)
 
 class SessionOwnerBackfill(BaseModel):
@@ -381,10 +416,9 @@ class MCPEnabledToggle(BaseModel):
     enabled: bool
     profile: Optional[str] = None
 
-class MCPCatalogInstall(BaseModel):
-    name: str
-    env: dict[str, str] = {}  # KEY=VALUE for entries declaring required env vars
-    enable: bool = True
+class MCPServerToolsUpdate(BaseModel):
+    include: Optional[list[str]] = None
+    exclude: Optional[list[str]] = None
     profile: Optional[str] = None
 
 class PairingApprove(BaseModel):

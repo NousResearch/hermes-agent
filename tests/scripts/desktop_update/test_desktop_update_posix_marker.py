@@ -62,6 +62,13 @@ if receipt and sys.argv[1:2] == ['update']:
         open_copy.update(outcome='running', finished_at=None)
         (receipt_dir / 'latest-update.json').write_text(json.dumps(open_copy, indent=2) + '\\n', encoding='utf-8')
         (receipt_dir / 'latest.json').write_text(record, encoding='utf-8')
+    elif os.environ.get('HANDOFF_TRUNCATED_UPDATE_POINTER'):  # latest-update.json cut off before its outcome
+        cid = correlation or os.environ.get('HERMES_UPDATE_CORRELATION_ID')
+        (receipt_dir / 'latest-update.json').write_text(
+            '{\\n  "correlation_id": "%s",\\n  "finished_at": "2026-10-05T12:00:00.000001+00:00",\\n  "outc' % cid,
+            encoding='utf-8',
+        )
+        (receipt_dir / 'latest.json').write_text(record, encoding='utf-8')
     else:
         (receipt_dir / 'latest.json').write_text(record, encoding='utf-8')
 hold = os.environ.get('HANDOFF_HOLD')
@@ -303,6 +310,21 @@ def test_run_left_open_in_latest_update_but_closed_by_pre_pmf01_parent_is_commit
     receipt = json.loads((home / ".hermes-update-result.json").read_text(encoding="utf-8-sig"))
     assert (receipt["ok"], receipt["exit_code"], receipt["manual"]) == (True, 0, True), receipt
     assert receipt["message"].startswith("Hermes was updated, but"), receipt
+
+
+def test_update_pointer_cut_off_before_its_outcome_falls_to_latest_json(tmp_path):
+    """A ``latest-update.json`` whose outcome cannot be read is not this run's verdict: the
+    hand-off reads ``latest.json`` next instead of reporting a committed update as failed."""
+    home, install = _install(tmp_path)
+
+    result = _run(
+        tmp_path, home, install, HANDOFF_EXIT="130", HANDOFF_RECEIPT="interrupted",
+        HANDOFF_TRUNCATED_UPDATE_POINTER="1",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    receipt = json.loads((home / ".hermes-update-result.json").read_text(encoding="utf-8-sig"))
+    assert (receipt["ok"], receipt["exit_code"], receipt["manual"]) == (True, 0, True), receipt
 
 
 def test_handoff_interrupted_while_a_committed_update_finishes_is_still_installed(tmp_path):

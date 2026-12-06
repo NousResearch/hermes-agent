@@ -188,3 +188,75 @@ class TestCreateRouting:
         }]))
         assert res.get("success"), res
         assert "Patched." in (brain / "patchable-skill" / "SKILL.md").read_text()
+
+
+class TestManagedScopeSkillsConfig:
+    """Issue #161470: skills.index_desc_limit and skills.create_dir set in the
+    managed scope must be honored by agent/skill_utils.py even when absent from
+    (or overridden in) the active profile's config.yaml."""
+
+    def test_managed_scope_applies_when_profile_config_omits_keys(
+        self, isolated_home, tmp_path, monkeypatch
+    ):
+        from agent import skill_utils as su
+        from hermes_cli import managed_scope
+
+        managed_dir = tmp_path / "managed"
+        managed_dir.mkdir()
+        shared_dir = tmp_path / "shared-skills"
+        (managed_dir / "config.yaml").write_text(
+            f"skills:\n  index_desc_limit: 240\n  create_dir: {shared_dir}\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed_dir))
+        managed_scope.invalidate_managed_cache()
+        _write_config(isolated_home, "skills: {}\n")
+
+        assert su.get_skill_desc_limit() == 240
+        assert su.get_skill_create_dir() == shared_dir.resolve()
+
+    def test_managed_scope_applies_when_profile_config_file_is_absent(
+        self, isolated_home, tmp_path, monkeypatch
+    ):
+        from agent import skill_utils as su
+        from hermes_cli import managed_scope
+
+        managed_dir = tmp_path / "managed"
+        managed_dir.mkdir()
+        shared_dir = tmp_path / "shared-skills"
+        (managed_dir / "config.yaml").write_text(
+            f"skills:\n  index_desc_limit: 240\n  create_dir: {shared_dir}\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed_dir))
+        managed_scope.invalidate_managed_cache()
+        su._raw_config_cache_clear()
+        su._external_dirs_cache_clear()
+
+        assert not (isolated_home / "config.yaml").exists()
+        assert su.get_skill_desc_limit() == 240
+        assert su.get_skill_create_dir() == shared_dir.resolve()
+
+    def test_managed_scope_wins_over_profile_value_while_preserving_siblings(
+        self, isolated_home, tmp_path, monkeypatch
+    ):
+        from agent import skill_utils as su
+        from hermes_cli import managed_scope
+
+        managed_dir = tmp_path / "managed"
+        managed_dir.mkdir()
+        shared_dir = tmp_path / "managed-skills"
+        (managed_dir / "config.yaml").write_text(
+            "skills:\n  index_desc_limit: 240\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed_dir))
+        managed_scope.invalidate_managed_cache()
+        _write_config(
+            isolated_home,
+            f"skills:\n  index_desc_limit: 80\n  create_dir: {shared_dir}\n",
+        )
+
+        # Managed leaf wins for index_desc_limit; profile sibling create_dir stays intact.
+        assert su.get_skill_desc_limit() == 240
+        assert su.get_skill_create_dir() == shared_dir.resolve()

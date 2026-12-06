@@ -7,9 +7,9 @@
  * server-side and would otherwise hide a pinned chat, and a second Desktop app
  * pointed at the same gateway has its own, separate localStorage.
  *
- * Push: PATCH `pinned` whenever the local set changes, and re-assert the whole
- * set at boot — which transparently migrates pre-existing pins with no user
- * action.
+ * Push: PATCH `pinned` for local membership changes. A cached pin from disk
+ * is not a new click and must not overwrite a different client's unpin.
+ * Older backends without the `pinned` field retain legacy pin migration.
  *
  * Pull: session rows now carry `pinned`, and the list endpoints back-fill
  * pinned conversations past their LIMIT, so a row's absence from a page no
@@ -47,6 +47,15 @@ import type { SessionInfo } from '@/types/hermes'
 const mirrored = new Set<string>()
 // pin ids awaiting their row so we can resolve the owning profile before PATCH.
 const pending = new Set<string>()
+// Pin ids read from localStorage (at boot, or reloaded by a connection
+// rescope) that no server row has answered for yet. They are a cache, not a
+// click: pushing them would overwrite an unpin another client made while this
+// one was closed (#152798). The first row carrying a boolean `pinned` settles
+// each one; a row without the flag (older backend) migrates it as before.
+const unverified = new Set<string>()
+// The next reconcile marks the pin set it reads as unverified. True at boot;
+// resetSessionPinMirror sets it again for the rescope reload that follows it.
+let reseed = true
 // Writes we've issued, id -> the value we wrote and when. A list page already
 // in flight when we PATCH still carries the OLD value, and it can land after
 // our ack — so the ack is not proof the page we're reading is newer than the
@@ -318,6 +327,18 @@ function pullRemotePins(): void {
       continue
     }
 
+    // A cached pin is settled by the first row that answers for it. Drop it
+    // before the unpin below, so the nested reconcile does not PATCH false.
+    const cachedId = unverified.has(pinId) ? pinId : unverified.has(row.id) ? row.id : null
+
+    if (cachedId) {
+      unverified.delete(cachedId)
+
+      if (row.pinned) {
+        mirrored.add(cachedId)
+      }
+    }
+
     if (row.pinned && !heldLocally) {
       // Mark mirrored first: pinSession fires the pin listener synchronously,
       // and the nested reconcile must not see this as a new pin to PATCH.
@@ -361,6 +382,14 @@ function reconcile(): void {
 }
 
 function reconcileInner(): void {
+  if (reseed) {
+    reseed = false
+
+    for (const id of $pinnedSessionIds.get()) {
+      unverified.add(id)
+    }
+  }
+
   // Config/session REST is only reachable through the Electron bridge.
   if (!window.hermesDesktop) {
     return
@@ -374,10 +403,11 @@ function reconcileInner(): void {
   const current = new Set($pinnedSessionIds.get())
 
   // Unpinned: anything we were tracking that's no longer in the set.
-  for (const id of [...mirrored, ...pending]) {
+  for (const id of [...mirrored, ...pending, ...unverified]) {
     if (!current.has(id)) {
       mirrored.delete(id)
       pending.delete(id)
+      unverified.delete(id)
 
       // Removal owns the durable write; a separate unpin would race its
       // revision snapshot. Archive clears the pin in the same PATCH.
@@ -387,9 +417,24 @@ function reconcileInner(): void {
     }
   }
 
-  // Newly pinned: hold until we can resolve the row (for its profile).
+  // Newly pinned: hold until we can resolve the row (for its profile). A
+  // cached pin waits for its row instead; only a backend predating the flag
+  // gets it pushed (legacy migration), otherwise pullRemotePins settles it.
   for (const id of current) {
-    if (!mirrored.has(id)) {
+    if (mirrored.has(id) || pending.has(id)) {
+      continue
+    }
+
+    if (!unverified.has(id)) {
+      pending.add(id)
+
+      continue
+    }
+
+    const row = loadedRowFor(id)
+
+    if (row && typeof row.pinned !== 'boolean') {
+      unverified.delete(id)
       pending.add(id)
     }
   }
@@ -432,18 +477,26 @@ export function watchSessionPins(): void {
  * Forget what we've mirrored, because the backend we mirrored it TO is gone.
  *
  * `mirrored` / `pending` / `unconfirmed` all mean "relative to the gateway we
- * are talking to". After a soft switch the next backend has its own state.db
- * and has never seen these pins, but `mirrored` would report them as already
- * pushed and suppress the PATCHes — so the user's pins silently fail to reach
- * the new gateway (and its auto-archive sweep is free to hide them). Dropping
- * the bookkeeping makes the next reconcile re-assert the whole set, which is
- * the same path that migrates pre-existing pins at boot.
+ * are talking to", so they are dropped on a soft switch. The pin set the next
+ * reconcile reads is treated like the boot set: a cache, settled by the new
+ * backend's rows (#152798), and pushed only to a backend predating the flag.
  */
 export function resetSessionPinMirror(): void {
   mirrored.clear()
   pending.clear()
+  unverified.clear()
   unconfirmed.clear()
   publishUnconfirmed()
+  reseed = true
+  // A rescope reloads the pin set synchronously right after this, and that
+  // reload's reconcile takes the reseed. If nothing reconciles (the reload was
+  // a no-op), take it before user input can land, or a click would be
+  // mistaken for a cached pin.
+  queueMicrotask(() => {
+    if (reseed) {
+      reconcile()
+    }
+  })
 }
 
 /**
@@ -455,5 +508,6 @@ export function resetSessionPinMirror(): void {
 export function forgetPinSyncState(id: string): void {
   mirrored.delete(id)
   pending.delete(id)
+  unverified.delete(id)
   unconfirmed.delete(id)
 }

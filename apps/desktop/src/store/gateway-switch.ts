@@ -221,9 +221,8 @@ export function wipeSessionListsForGatewaySwitch(): void {
   // overwrite what the new backend reports — that stale write is how a
   // remote/Cloud connection apply made the profile rail vanish (#85731).
   invalidateProfileListFetches()
-  // Pins are mirrored per-backend. The next gateway has its own state.db and
-  // has never seen them, so drop the "already pushed" bookkeeping and let the
-  // next reconcile re-assert the whole set against the new backend.
+  // Pins are mirrored per-backend: drop the previous backend's bookkeeping so
+  // the next backend's own rows decide which cached pins it still has.
   resetSessionPinMirror()
   // Project ids belong to the outgoing backend's projects.db; a scope left
   // entered would root the next draft's cwd in the old source's project.

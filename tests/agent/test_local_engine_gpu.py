@@ -9,6 +9,7 @@ import pytest
 from agent import local_engine_gpu as gpu
 from agent.local_engine import EngineModel
 from tests._fixtures.local_engine import FakeEngine
+from tests.waiting import wait_until
 
 MIB = 2**20
 
@@ -208,12 +209,30 @@ def test_a_nested_make_room_returns_at_once(hermes_home, register_local_engine):
     assert gpu.make_room("requester", 1000, free_mib=Gpu(free_mib=0).free) == ["aaa:x"]  # flag was cleared
 
 
-def test_concurrent_make_room_calls_never_overlap_while_ejecting(hermes_home, register_local_engine):
+def test_concurrent_make_room_calls_never_overlap_while_ejecting(hermes_home, register_local_engine, monkeypatch):
     engine = register_local_engine(FakeEngine("aaa", models=_loaded("x")))
     record = engine.eject
     counter_lock = threading.Lock()
-    inside = peak = 0
-    both_started = threading.Barrier(2)
+    inside = peak = acquires = 0
+    first_inside = threading.Event()
+    release_first = threading.Event()
+
+    class CountingLock:
+        """The module lock, plus a count of the calls that tried to take it."""
+
+        def __init__(self, real):
+            self.real = real
+
+        def acquire(self, *args, **kwargs):
+            nonlocal acquires
+            with counter_lock:
+                acquires += 1
+            return self.real.acquire(*args, **kwargs)
+
+        def release(self):
+            self.real.release()
+
+    monkeypatch.setattr(gpu, "_lock", CountingLock(gpu._lock))
 
     def eject(model_id):
         nonlocal inside, peak
@@ -221,8 +240,9 @@ def test_concurrent_make_room_calls_never_overlap_while_ejecting(hermes_home, re
             inside += 1
             peak = max(peak, inside)
         try:
-            # Gives the other thread every chance to enter while this one is mid-eject.
-            threading.Event().wait(0.05)
+            first_inside.set()
+            # Held mid-eject until the other call has tried to enter (or entered, if the lock is gone).
+            release_first.wait(10)
             return record(model_id)
         finally:
             with counter_lock:
@@ -231,14 +251,18 @@ def test_concurrent_make_room_calls_never_overlap_while_ejecting(hermes_home, re
     engine.eject = eject
 
     def call():
-        both_started.wait(5)
         gpu.make_room("requester", 1000, free_mib=Gpu(free_mib=0).free)
 
     threads = [threading.Thread(target=call) for _ in range(2)]
     for t in threads:
         t.start()
-    for t in threads:
-        t.join(10)
+    assert first_inside.wait(10)
+    try:
+        wait_until(lambda: acquires >= 2 or peak > 1, what="the second make_room call to try to enter")
+    finally:
+        release_first.set()
+        for t in threads:
+            t.join(10)
     assert peak == 1 and engine.ejected == ["x", "x"]
 
 

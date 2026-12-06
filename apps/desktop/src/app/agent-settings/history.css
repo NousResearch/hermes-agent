@@ -7,30 +7,14 @@
   color: var(--ui-text-primary);
   container: agent-history / inline-size;
 }
-/* Summary card (18563:12882): the counts over what History holds, Clean up at the end; the settings
-   card's lift (no stroke) at the frame radius. */
-.agent-history-heading {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  margin-bottom: 24px;
-  padding: 24px 32px;
-  border-radius: var(--portal-radius-settings-card);
-  background: var(--portal-settings-card);
-  color: var(--ui-text-primary);
-  font-size: var(--portal-type-ui-size);
-  line-height: 1.4;
-}
+/* Summary (18563:12882): the counts over what History holds, Clean up at the end. The live card is
+   the shared PageCard; the old hand-built header surface is gone. */
 .agent-history-summary {
   display: grid;
   min-width: 0;
   flex: 1;
   justify-items: start;
   gap: 6px;
-}
-.agent-history-heading > button {
-  flex-shrink: 0;
-  min-height: 36px;
 }
 /* "11 items / 375 messages / 1 archived": 15 Medium, the slashes at the quiet ink. */
 .agent-history-stats {
@@ -59,68 +43,6 @@
   border-radius: var(--portal-radius-chip);
   outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
   outline-offset: var(--portal-focus-ring-offset);
-}
-/* The agent's group chats: its rooms beside its conversations, one quiet row each with the same
-   facts its roster row carries (rooms are not sessions — see HistoryGroupChats). */
-.agent-history-groups {
-  margin-bottom: 24px;
-  padding: 20px 32px;
-  border-radius: var(--portal-radius-panel);
-  background: var(--portal-settings-card);
-}
-.agent-history-groups-title {
-  margin-bottom: 8px;
-  color: var(--ui-text-tertiary);
-  font-size: var(--portal-type-caption-size);
-  letter-spacing: var(--portal-tracking-caption);
-  text-transform: uppercase;
-}
-.agent-history-groups-list {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-.agent-history-groups-row {
-  display: flex;
-  width: 100%;
-  min-width: 0;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 8px;
-  border-bottom: 1px solid var(--portal-settings-divider);
-  text-align: start;
-  cursor: pointer;
-}
-.agent-history-groups-list > li:last-child .agent-history-groups-row {
-  border-bottom: 0;
-}
-.agent-history-groups-row:hover {
-  background: var(--portal-surface-row-hover);
-}
-.agent-history-groups-row:focus-visible {
-  border-radius: var(--portal-radius-control);
-  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
-  outline-offset: var(--portal-focus-ring-offset);
-}
-.agent-history-groups-row > .codicon {
-  flex-shrink: 0;
-  color: var(--ui-text-quaternary);
-}
-.agent-history-groups-name {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  color: var(--ui-text-primary);
-  font-size: var(--portal-type-body-size);
-  font-weight: var(--portal-weight-semibold);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.agent-history-groups-row > small,
-.agent-history-groups-row > time {
-  flex-shrink: 0;
-  color: var(--ui-text-tertiary);
-  font-size: var(--portal-type-meta-size);
 }
 .agent-history-toolbar,
 .agent-history-selection,
@@ -184,7 +106,7 @@
   gap: 8px;
   padding: 6px 8px 6px 16px;
   border-radius: var(--portal-radius-card);
-  background: var(--portal-raw-brand-10);
+  background: var(--portal-surface-brand-selected);
   /* A true half-pixel hairline (a 0.5px border paints a full device pixel at 1x). */
   box-shadow: inset 0 0 0 0.5px var(--portal-surface-brand);
   justify-content: flex-start;
@@ -217,18 +139,6 @@
   align-items: center;
   gap: 8px;
   font-size: var(--portal-type-ui-size);
-}
-.agent-history-body,
-.agent-history-list {
-  min-width: 0;
-  width: 100%;
-}
-/* Table card (18563:12889): the same lift as the summary, at the panel radius; it holds the search,
-   the rows and the paging, so the table itself draws no frame. */
-.agent-history-list {
-  padding: 24px 32px;
-  border-radius: var(--portal-radius-panel);
-  background: var(--portal-settings-card);
 }
 .agent-history-table-scroll {
   overflow-x: auto;
@@ -345,7 +255,7 @@
   background: var(--portal-surface-row-hover);
 }
 .agent-history-row[data-selected='true'] {
-  background: var(--portal-raw-brand-8);
+  background: var(--portal-surface-brand-selected);
 }
 .agent-history-row-main {
   display: flex;
@@ -449,7 +359,7 @@
   padding: 8px 12px;
 }
 .agent-history-filter-options + .agent-history-filter-options {
-  border-top: 1px solid var(--ui-stroke-tertiary);
+  border-top: 1px solid var(--portal-stroke-divider);
 }
 .agent-history-filter-options legend {
   float: left;
@@ -475,7 +385,7 @@
   height: 14px;
   margin: 1px;
   place-content: center;
-  border: 1px solid var(--ui-stroke-primary);
+  border: 1px solid var(--portal-stroke-strong);
   border-radius: 50%;
   appearance: none;
 }
@@ -500,7 +410,7 @@
 }
 .agent-history-filter-popover > footer {
   padding: 8px 12px;
-  border-top: 1px solid var(--ui-stroke-tertiary);
+  border-top: 1px solid var(--portal-stroke-divider);
 }
 /* The clean-up choices (18563:13123) in the body-portalled panel: the agent page's segmented track
    (control fill, r6, 3px inset) with the selected choice filled in the brand colour. */
@@ -604,6 +514,7 @@
   max-width: none;
   max-height: calc(100dvh - var(--titlebar-height));
   transform: none;
+  /* Flush to the window edge: a docked full-bleed sheet, never a floating card. */
   border-radius: 0;
   border-width: 0 0 0 1px;
 }
@@ -709,9 +620,9 @@
 }
 .agent-history-message-user {
   padding-inline: 14px;
-  border: 1px solid var(--portal-raw-ink-10);
+  border: 1px solid var(--portal-stroke-hairline);
   border-radius: var(--portal-radius-card);
-  background: var(--portal-raw-ink-4);
+  background: var(--portal-surface-field);
 }
 .agent-history-message p {
   color: var(--portal-text-primary);
@@ -824,7 +735,7 @@
 .agent-history-error {
   margin-block: 12px;
   padding: 12px;
-  border: 1px solid var(--ui-stroke-tertiary);
+  border: 1px solid var(--portal-stroke-hairline);
   border-radius: var(--portal-radius-card);
   color: var(--portal-status-error-ink);
   font-size: var(--portal-type-ui-size);
@@ -890,14 +801,6 @@
   .agent-history-table {
     min-width: 440px;
   }
-  /* A phone column: the cards keep the page's 16px inset and Clean up wraps under the summary. */
-  .agent-history-heading,
-  .agent-history-list {
-    padding: 16px;
-  }
-  .agent-history-heading {
-    flex-wrap: wrap;
-  }
 }
 
 /* Row ⋯ menu (878:6044): 220 wide. */
@@ -912,7 +815,7 @@
   max-width: 100%;
   height: 9px;
   border-radius: var(--portal-radius-chip);
-  background: var(--portal-raw-ink-8);
+  background: var(--portal-surface-skeleton);
   vertical-align: middle;
 }
 

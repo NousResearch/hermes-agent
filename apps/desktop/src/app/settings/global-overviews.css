@@ -174,7 +174,7 @@
   min-width: 1.375rem;
   padding: 0 0.375rem;
   border-radius: var(--portal-radius-chip);
-  background: var(--portal-raw-ink-10);
+  background: var(--portal-surface-selected);
   font-size: var(--portal-type-caption-size);
   font-weight: var(--portal-weight-medium);
   line-height: 1.4;
@@ -222,7 +222,7 @@
   display: flex;
   justify-content: flex-end;
   padding-top: 1rem;
-  border-top: 1px solid var(--ui-stroke-tertiary);
+  border-top: 1px solid var(--portal-stroke-hairline);
 }
 
 /* Outside an overview grid the footer brings its own section break. */
@@ -458,7 +458,7 @@
 }
 
 .global-settings-add-row:disabled {
-  opacity: 0.5;
+  opacity: var(--portal-opacity-disabled);
 }
 
 .global-settings-add-row > .codicon {
@@ -512,7 +512,7 @@
 }
 
 .gateway-connections-card > .global-settings-add-row > :is(.codicon, .global-settings-add-label) {
-  border-radius: var(--portal-radius-surface);
+  border-radius: var(--portal-radius-control);
   background: var(--portal-surface-control);
 }
 
@@ -661,7 +661,7 @@
 
 .gateway-mode-card:disabled {
   cursor: not-allowed;
-  opacity: 0.5;
+  opacity: var(--portal-opacity-disabled);
 }
 
 /* Account & Plan (856:1835): usage rows keep classic's label | gauge | value columns at card width. */
@@ -707,11 +707,45 @@
 }
 
 /* Key lists (895:21016 API keys, 895:23456 tool keys): credential rows sit on the text edge inside
-   the shared bleeding card, divided by hairlines. */
-:is(.provider-keys-card, .credential-keys-card) > div:not(.global-settings-add-row) > div,
-.provider-keys-card > button:first-child {
-  border-radius: 0;
+   the shared bleeding card, divided by hairlines. A row is a row of that card, never a card of its
+   own: it draws no radius and no fill, and its expanded tint is the same full-bleed band every
+   other expanded row in a card uses (the card clips it to its own corners). Rows keep
+   `padding-inline: 0` so their text lands on the card's one text edge. */
+:root[data-shell='portal'] .portal-credential-row {
+  position: relative;
+  isolation: isolate;
+  padding-block: var(--portal-settings-row-pad);
   padding-inline: 0;
+}
+
+:root[data-shell='portal'] .portal-credential-row::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset-block: 0;
+  inset-inline: calc(-1 * var(--portal-settings-inset));
+  background: transparent;
+}
+
+:root[data-shell='portal'] .portal-credential-row[data-expanded]::before {
+  background: var(--portal-surface-selected);
+}
+
+/* The API-keys list's own entry point ("Local / custom endpoint"), a row of the same card. */
+:root[data-shell='portal'] .provider-keys-card > button:first-child {
+  margin-inline: calc(-1 * var(--portal-settings-inset));
+  padding-inline: var(--portal-settings-inset);
+  border-radius: 0;
+}
+
+/* Providers ▸ Accounts (895:21016): every row is a full-bleed band, so the featured Nous tint and a
+   row's hover reach the card's edges and take the card's own corners instead of drawing an inset
+   rounded rectangle on the card's text edge. Text stays on that edge: the band pads back in by the
+   same inset it bleeds by. */
+:root[data-shell='portal'] .portal-provider-list > .portal-provider-row > :is(button, a) {
+  margin-inline: calc(-1 * var(--portal-settings-inset));
+  padding-inline: var(--portal-settings-inset);
+  border-radius: 0;
 }
 
 @container (min-width: 32rem) {
@@ -1020,9 +1054,9 @@
   align-items: center;
   gap: 0.5rem;
   padding-inline: 0.75rem;
-  border: 1px solid var(--portal-stroke-control);
-  border-radius: var(--portal-radius-floating);
-  background: var(--portal-settings-link);
+  border: 1px solid var(--portal-stroke-field);
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-surface-field);
   color: var(--portal-text-secondary);
   font-family: var(--portal-font-body);
   font-size: var(--portal-type-body-size);

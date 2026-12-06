@@ -1808,8 +1808,8 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
 }
 :root[data-shell='portal'] [data-slot='bot-screen-state-card'] {
   padding: 1.25rem;
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-frame);
+  border: 0;
+  border-radius: var(--portal-radius-card);
   background-color: var(--portal-surface-card);
 }
 

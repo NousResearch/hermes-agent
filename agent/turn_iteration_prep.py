@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Tuple
 
 from agent.display import KawaiiSpinner
 from agent.interrupt_control import interrupt_issuer, interrupted_during_api_call_reason
+from agent.kanban_stop import owned_kanban_task, terminal_board_success_done
 from agent.turn_context_compaction import _reanchor
 from agent.turn_truncation import boosted_output_cap
 
@@ -349,15 +350,19 @@ class IterationStart:
     api_call_count: Any
     interrupted: Any
     _turn_exit_reason: Any
+    # Pass-through of the loop's current final answer (the verdict round-trips it so the
+    # terminal-tool stop below can supply one when the loop breaks right after a tool round).
+    final_response: Any = None
 
 
 def begin_iteration(
     agent: Any, *, messages: Any, conversation_history: Any, original_user_message: Any,
-    api_call_count: Any, interrupted: Any, _turn_exit_reason: Any,
+    api_call_count: Any, interrupted: Any, _turn_exit_reason: Any, final_response: Any = None,
 ) -> IterationStart:
     """Iteration entry in the original order: apply a pending redirect, reset the checkpoint
-    dedup, then the interrupt / review-budget / iteration-budget exits. ``api_call_count`` is
-    incremented here (the grace call consumes its flag instead of the budget)."""
+    dedup, then the interrupt / terminal-tool / review-budget / iteration-budget exits.
+    ``api_call_count`` is incremented here (the grace call consumes its flag instead of the
+    budget)."""
     from agent.conversation_loop import (
         _apply_active_turn_redirect, _review_input_budget_exhausted
     )
@@ -366,7 +371,7 @@ def begin_iteration(
         return IterationStart(
             action=action, original_user_message=original_user_message,
             api_call_count=api_call_count, interrupted=interrupted,
-            _turn_exit_reason=_turn_exit_reason,
+            _turn_exit_reason=_turn_exit_reason, final_response=final_response,
         )
 
     _redirect_text = agent._drain_pending_redirect()
@@ -390,6 +395,22 @@ def begin_iteration(
         _turn_exit_reason = f"interrupted_by_system({_issuer})" if _issuer else "interrupted_by_user"
         if not agent.quiet_mode:
             agent._safe_print("\n⚡ Breaking out of tool loop due to interrupt...")
+        return _verdict("break")
+
+    # F2 (t_1f90d09f): a worker whose terminal board tool already SUCCEEDED for its own card
+    # is done — the card reached its next owner and every further model turn is inference
+    # spent on an interpreter that must not touch the board again (this is what kept a zombie
+    # conversing 78 minutes past a successful kanban_block). The latch is set by the kanban
+    # tool layer when the handler's success payload lands.
+    if terminal_board_success_done():
+        _turn_exit_reason = "kanban_terminal_tool_succeeded"
+        if not final_response:
+            final_response = (
+                f"Kanban worker turn ended: the terminal board tool for {owned_kanban_task()} "
+                "succeeded; the card has moved on and further tool calls are stopped by policy."
+            )
+        if not agent.quiet_mode:
+            agent._safe_print("\n✅ Kanban terminal tool succeeded — ending the worker turn.")
         return _verdict("break")
 
     # Aggregate input budget for detached auxiliary forks bounds the whole review, not

@@ -6,7 +6,8 @@ export const frPersonalities: PersonalitiesTranslations = {
   delete: 'Supprimer',
   createTitle: 'Nouvelle personnalité',
   editTitle: name => `Modifier ${name}`,
-  dialogDescription: 'Enregistrée pour l’agent auquel s’appliquent ces réglages. Les nouvelles discussions l’utilisent tant qu’elle est sélectionnée.',
+  dialogDescription:
+    'Enregistrée pour l’agent auquel s’appliquent ces réglages. Les nouvelles discussions l’utilisent tant qu’elle est sélectionnée.',
   name: 'Nom',
   namePlaceholder: 'ex. poet',
   nameHint: 'Un seul mot : lettres, chiffres, - ou _. Activez-la dans n’importe quelle discussion avec /personality.',
@@ -26,5 +27,6 @@ export const frPersonalities: PersonalitiesTranslations = {
   save: 'Enregistrer',
   deleteTitle: name => `Supprimer la personnalité ${name} ?`,
   deleteDescription: 'Si elle est sélectionnée, les nouvelles discussions repartent sans personnalité.',
-  deleteUnsupported: 'La suppression demande un Hermes plus récent sur cet agent. Mettez-le à jour ou retirez l’entrée de son config.yaml.'
+  deleteUnsupported:
+    'Cet agent ne peut pas supprimer de personnalités ici : son Hermes est plus ancien, ou un gestionnaire de paquets gère sa configuration. Retirez l’entrée là où sa configuration est conservée.'
 }

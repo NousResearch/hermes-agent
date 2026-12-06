@@ -53,8 +53,9 @@ export function PersonalityField({ config, onConfigChange, profile, ...props }: 
   const support = useHostSupport(profile)
   const selected = findCustomPersonality(config, props.value)
 
-  // A backend that cannot unset keeps the entry its merge never drops, so the Delete would only
-  // look done: offer it only where every block holding the name is removable.
+  // A backend that cannot unset (an older one, or a package-managed config it never writes) keeps
+  // the entry, so the Delete would only look done: offer it only where every block holding the
+  // name is removable.
   const deletable =
     selected !== undefined &&
     withoutPersonality(config, selected.name).unset.every(path =>
@@ -85,15 +86,12 @@ export function PersonalityField({ config, onConfigChange, profile, ...props }: 
               <Button onClick={() => setDialog({ editing: selected })} size="inline" variant="textStrong">
                 {p.edit}
               </Button>
-              <Button
-                disabled={!deletable}
-                onClick={() => void remove(selected)}
-                size="inline"
-                variant="textStrong"
-              >
+              <Button disabled={!deletable} onClick={() => void remove(selected)} size="inline" variant="textStrong">
                 {p.delete}
               </Button>
-              {!deletable && !support.pending && <span data-slot="personality-delete-reason">{p.deleteUnsupported}</span>}
+              {!deletable && !support.pending && (
+                <span data-slot="personality-delete-reason">{p.deleteUnsupported}</span>
+              )}
             </span>
           ) : undefined
         }

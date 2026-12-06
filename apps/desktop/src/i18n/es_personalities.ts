@@ -6,7 +6,8 @@ export const esPersonalities: PersonalitiesTranslations = {
   delete: 'Eliminar',
   createTitle: 'Nueva personalidad',
   editTitle: name => `Editar ${name}`,
-  dialogDescription: 'Se guarda en el agente al que se aplican estos ajustes. Los chats nuevos la usan mientras esté seleccionada.',
+  dialogDescription:
+    'Se guarda en el agente al que se aplican estos ajustes. Los chats nuevos la usan mientras esté seleccionada.',
   name: 'Nombre',
   namePlaceholder: 'p. ej. poet',
   nameHint: 'Una palabra: letras, números, - o _. Cámbiala en cualquier chat con /personality.',
@@ -26,5 +27,6 @@ export const esPersonalities: PersonalitiesTranslations = {
   save: 'Guardar',
   deleteTitle: name => `¿Eliminar la personalidad ${name}?`,
   deleteDescription: 'Si está seleccionada, los chats nuevos vuelven a no tener personalidad.',
-  deleteUnsupported: 'Para eliminarla, este agente necesita un Hermes más reciente. Actualízalo o quita la entrada de su config.yaml.'
+  deleteUnsupported:
+    'Este agente no puede eliminar personalidades desde aquí: su Hermes es más antiguo o un gestor de paquetes administra su configuración. Quita la entrada donde se guarda su configuración.'
 }

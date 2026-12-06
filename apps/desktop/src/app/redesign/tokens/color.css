@@ -281,6 +281,19 @@
   --portal-status-pending: var(--portal-raw-orange);
   --portal-status-attention: var(--portal-raw-amber);
   --portal-status-error-ink: var(--portal-raw-danger-soft);
+  /* Messaging platform status chips (HADESK-411, Figma 2937:10668). */
+  --msg-chip-good-fill: var(--portal-raw-msg-chip-good-fill);
+  --msg-chip-good-ink: var(--portal-raw-msg-chip-good-ink);
+  --msg-chip-warn-fill: var(--portal-raw-msg-chip-warn-fill);
+  --msg-chip-warn-ink: var(--portal-raw-msg-chip-warn-ink);
+  --msg-chip-attention-fill: var(--portal-raw-msg-chip-attention-fill);
+  --msg-chip-attention-ink: var(--portal-raw-msg-chip-attention-ink);
+  --msg-chip-danger-fill: var(--portal-raw-msg-chip-danger-fill);
+  --msg-chip-danger-ink: var(--portal-raw-msg-chip-danger-ink);
+  --msg-chip-neutral-fill: var(--portal-raw-msg-chip-neutral-fill);
+  --msg-chip-neutral-ink: var(--portal-raw-msg-chip-neutral-ink);
+  --msg-chip-brand-fill: var(--portal-surface-brand);
+  --msg-chip-brand-ink: var(--portal-text-on-brand);
   --portal-focus-ring-color: var(--portal-text-brand);
   /* Interactive control state fills and strokes. */
   --portal-surface-brand-pressed: color-mix(in srgb, var(--portal-surface-brand) 80%, var(--portal-raw-black));
@@ -330,6 +343,7 @@
 /* Light: Brand rev 491 + AA. The same alphas over #f2f2f2; strokes take one step more to stay visible. */
 :root[data-shell='portal']:not(.dark) {
   --portal-text-brand: var(--portal-raw-accent-ink-light);
+  --portal-text-danger: var(--portal-raw-danger);
   --portal-surface-brand-selected: var(--portal-raw-brand-12);
   --portal-text-secondary: color-mix(in srgb, var(--ui-base) 80%, transparent);
   --portal-text-tertiary: color-mix(in srgb, var(--ui-base) 72%, transparent);
@@ -401,6 +415,19 @@
   --portal-status-pending: color-mix(in srgb, var(--portal-raw-orange) 70%, var(--portal-raw-black));
   --portal-status-attention: var(--portal-raw-badge-amber);
   --portal-status-error-ink: var(--portal-raw-danger);
+  /* Messaging chips on light: the same roles at tint strength, ink deepened for AA. */
+  --msg-chip-good-fill: var(--portal-raw-badge-green-tint);
+  --msg-chip-good-ink: var(--portal-raw-badge-green);
+  --msg-chip-warn-fill: var(--portal-raw-badge-amber-tint);
+  --msg-chip-warn-ink: var(--portal-raw-badge-amber);
+  --msg-chip-attention-fill: var(--portal-raw-badge-amber-tint);
+  --msg-chip-attention-ink: var(--portal-raw-badge-amber);
+  --msg-chip-danger-fill: var(--portal-raw-badge-red-tint);
+  --msg-chip-danger-ink: var(--portal-raw-badge-red);
+  --msg-chip-neutral-fill: var(--portal-raw-badge-neutral-tint);
+  --msg-chip-neutral-ink: var(--portal-raw-badge-neutral-ink-strong);
+  --msg-chip-brand-fill: var(--portal-raw-brand-12);
+  --msg-chip-brand-ink: var(--portal-raw-accent-ink-light);
   --portal-surface-card-inline: color-mix(in srgb, var(--ui-base) 2%, var(--ui-chat-surface-background));
   /* High-contrast light-mode orb masks & swatches for yellow, green, and cyan (HADESK-233). */
   --portal-orb-mask-yellow: var(--portal-raw-orb-yellow-light);

@@ -140,7 +140,13 @@ def _get_provider(tts_config: dict[str, Any]) -> str:
 
 
 # Platforms whose native voice-bubble delivery requires Ogg/Opus (MP3 renders broken there).
-OPUS_VOICE_PLATFORMS = frozenset({"telegram", "matrix", "whatsapp", "signal"})
+# Discord is included: its native voice-message send (flags=8192, see
+# plugins/platforms/discord/adapter_media.py::_post_voice_message) requires Ogg/Opus bytes,
+# but the adapter's own platform registration never declared the `opus_voice` trait, so this
+# frozenset -- the other path `wants_opus_voice()` checks -- never caught it either. Every
+# Discord TTS reply silently fell back to a plain .mp3 file attachment instead of a native
+# voice bubble, on every build, for every provider. See #51282.
+OPUS_VOICE_PLATFORMS = frozenset({"telegram", "matrix", "whatsapp", "signal", "discord"})
 
 
 def wants_opus_voice(platform: str) -> bool:

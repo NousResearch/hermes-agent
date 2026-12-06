@@ -54,6 +54,7 @@ import {
   mergeSessionPage,
   rememberedSessionProfile,
   resolveComposerSessionKey,
+  resolveSessionOwnerRoute,
   rotateFreshDraftKey,
   sessionBelongsToProfile,
   sessionMatchesStoredId,
@@ -201,6 +202,26 @@ describe('session owner hints', () => {
     expect(getSessionOwnerHint('same-session', sourceA)).toEqual(sourceA)
     expect(getSessionOwnerHint('same-session', sourceB)).toEqual(sourceB)
     expect(getSessionOwnerHint('same-session')).toBeUndefined()
+  })
+
+  it('resolves the owner route for an in-place Bot chat whose tab sits on another profile', () => {
+    const bot = { connectionId: 'local', mode: 'local' as const, profile: 'bot-two', targetProfile: 'bot-two' }
+
+    setSessionOwnerHint('bot-chat', bot)
+
+    expect(resolveSessionOwnerRoute('bot-chat', { connectionId: 'local', profile: 'bot-one' })).toEqual(bot)
+    expect(resolveSessionOwnerRoute('bot-chat', { connectionId: 'local', profile: 'bot-two' })).toEqual(bot)
+  })
+
+  it('does not infer an owner from ambiguous hints or a different connection', () => {
+    setSessionOwnerHint('bot-chat', { connectionId: 'local', mode: 'local', profile: 'bot-two' })
+    setSessionOwnerHint('bot-chat', { connectionId: 'local', mode: 'remote' as const, profile: 'bot-three' })
+
+    expect(resolveSessionOwnerRoute('bot-chat', { connectionId: 'local', profile: 'bot-one' })).toBeUndefined()
+
+    setSessionOwnerHint('other-connection-chat', { connectionId: 'other', mode: 'remote' as const, profile: 'bot-four' })
+
+    expect(resolveSessionOwnerRoute('other-connection-chat', { connectionId: 'local', profile: 'bot-one' })).toBeUndefined()
   })
 
   it('bounds owner hints and evicts the oldest scoped identity', () => {

@@ -542,3 +542,89 @@ class TestFields:
         footers = "".join(z.read(n).decode("utf-8") for n in z.namelist()
                           if n.startswith("word/footer"))
         assert "NUMPAGES" in footers
+
+
+@pytest.mark.parametrize(("args", "error_field"), [
+    (["delete", "--index", "-1"], "paragraph index"),
+    (["delete", "--index", "1"], "paragraph index"),
+    (["insert", "--index", "2", "--text", "New"], "paragraph index"),
+    (["toc", "--index", "2"], "paragraph index"),
+    (["set-cell", "--table", "-1", "--row", "0", "--col", "0", "--text", "New"], "table index"),
+    (["set-cell", "--table", "0", "--row", "2", "--col", "0", "--text", "New"], "row index"),
+    (["set-cell", "--table", "0", "--row", "0", "--col", "1", "--text", "New"], "column index"),
+    (["style", "--index", "0", "--style", "Missing Style"], "paragraph style"),
+    (["insert", "--index", "1", "--text", "New", "--style", "Default Paragraph Font"], "paragraph style"),
+])
+def test_edit_rejects_invalid_index_or_style(tmp_path, args, error_field):
+    source = tmp_path / "input.docx"
+    output = tmp_path / "output.docx"
+    doc = Document()
+    doc.add_paragraph("Original")
+    doc.add_table(rows=2, cols=1)
+    doc.save(source)
+    original = source.read_bytes()
+    output.write_bytes(original)
+
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPTS / "docx_edit.py"), args[0], str(source),
+         *args[1:], "-o", str(output)],
+        capture_output=True, text=True, encoding="utf-8", check=False, timeout=30,
+    )
+    assert source.read_bytes() == original
+    assert output.read_bytes() == original
+    assert proc.returncode != 0
+    assert "Traceback" not in proc.stderr
+    result = json.loads(proc.stdout)
+    assert result["ok"] is False
+    assert error_field in result["error"]
+
+
+def test_edit_insert_accepts_index_at_end(tmp_path):
+    source = tmp_path / "input.docx"
+    doc = Document()
+    doc.add_paragraph("Original")
+    doc.save(source)
+
+    result = run("docx_edit.py", "insert", source, "--index", "1", "--text", "New")
+    assert result["inserted_at"] == 1
+    assert [p.text for p in Document(source).paragraphs] == ["Original", "New"]
+
+
+def test_set_cell_respects_omitted_grid_columns(tmp_path):
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    source = tmp_path / "input.docx"
+    doc = Document()
+    table = doc.add_table(rows=3, cols=2)
+    for row_index, row in enumerate(table.rows):
+        for col_index, cell in enumerate(row.cells):
+            cell.text = f"{row_index},{col_index}"
+
+    for row_index, col_index, marker in [(0, 1, "gridAfter"), (2, 0, "gridBefore")]:
+        row = table.rows[row_index]
+        cell = row.cells[col_index]._tc
+        cell.getparent().remove(cell)
+        omitted = OxmlElement(f"w:{marker}")
+        omitted.set(qn("w:val"), "1")
+        row._tr.get_or_add_trPr().append(omitted)
+    doc.save(source)
+    original = source.read_bytes()
+
+    for row_index, col_index in [(0, 1), (2, 0)]:
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS / "docx_edit.py"), "set-cell", str(source),
+             "--table", "0", "--row", str(row_index), "--col", str(col_index),
+             "--text", "Unexpected edit"],
+            capture_output=True, text=True, encoding="utf-8", check=False, timeout=30,
+        )
+        assert source.read_bytes() == original
+        assert proc.returncode != 0
+        assert json.loads(proc.stdout)["ok"] is False
+
+    run("docx_edit.py", "set-cell", source, "--table", "0", "--row", "2", "--col", "1",
+        "--text", "Updated")
+    rows = Document(source).tables[0].rows
+    assert [[cell.text for cell in row.cells] for row in rows] == [
+        ["0,0"], ["1,0", "1,1"], ["Updated"],
+    ]

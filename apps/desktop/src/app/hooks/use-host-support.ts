@@ -15,8 +15,8 @@ export interface HostSupport {
   realBrowserProfile: boolean
   /** Why it does not, when the backend says. */
   realBrowserProfileBlocker?: StatusResponse['real_browser_profile_blocker']
-  /** Config blocks whose entries a save can remove. Empty until the backend says, and on one too
-   *  old to know: its merge keeps a removed entry, so a removal there would only look done. */
+  /** Config blocks whose entries a save can remove. Empty until the backend says, on one too old
+   *  to know (its merge keeps a removed entry) and on a package-managed config it never writes. */
   configUnset: readonly string[]
 }
 

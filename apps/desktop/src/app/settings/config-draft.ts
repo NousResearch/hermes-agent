@@ -69,11 +69,14 @@ export async function saveDraftSnapshot(
   const asked = pending.removals.filter(removal => removal.version <= v)
   const unset = [...new Map(asked.map(removal => [JSON.stringify(removal.path), [...removal.path]])).values()]
 
-  const patch = unset.reduce((next, path) => {
-    const recreated = entryAt(snapshot, path)
+  const patch = unset.reduce(
+    (next, path) => {
+      const recreated = entryAt(snapshot, path)
 
-    return recreated ? withEntry(next, path, recreated.value) : next
-  }, diffConfig(pending.baseline, snapshot))
+      return recreated ? withEntry(next, path, recreated.value) : next
+    },
+    diffConfig(pending.baseline, snapshot)
+  )
 
   const result = await saveHermesConfig(patch, pending.writeScope, { unset })
 

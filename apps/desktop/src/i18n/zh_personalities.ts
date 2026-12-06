@@ -26,5 +26,6 @@ export const zhPersonalities: PersonalitiesTranslations = {
   save: '保存',
   deleteTitle: name => `删除个性 ${name}？`,
   deleteDescription: '如果它已被选中，新对话将恢复为无个性。',
-  deleteUnsupported: '删除需要此智能体使用更新版本的 Hermes。请更新，或从其 config.yaml 中移除该条目。'
+  deleteUnsupported:
+    '此智能体无法在这里删除个性：它的 Hermes 版本较旧，或其配置由包管理器管理。请在保存其配置的位置移除该条目。'
 }

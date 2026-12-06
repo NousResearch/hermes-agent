@@ -344,7 +344,7 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
     try {
       renderConfigSettings('chat')
 
-      expect(await screen.findByText(/Deleting needs a newer Hermes/)).toBeTruthy()
+      expect(await screen.findByText(/can’t delete personalities from here/)).toBeTruthy()
       const del = screen.getByRole('button', { name: 'Delete' })
       expect(del.hasAttribute('disabled')).toBe(true)
       fireEvent.click(del)

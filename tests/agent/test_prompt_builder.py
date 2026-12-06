@@ -1121,3 +1121,19 @@ class TestContextFileReadTimeout:
 
         with pytest.raises(FileNotFoundError):
             _read_text_with_timeout(tmp_path / "missing.md", timeout=1.0)
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes are POSIX-only")
+    def test_named_pipe_agents_md_is_refused_without_a_stuck_reader(self, tmp_path):
+        """A FIFO at AGENTS.md must be skipped at once, not after the timeout with a reader parked on it forever."""
+        import threading
+
+        (tmp_path / ".git").mkdir()
+        os.mkfifo(tmp_path / "AGENTS.md")
+        (tmp_path / "CLAUDE.md").write_text("Claude fallback rules.")
+
+        start = time.monotonic()
+        result = build_context_files_prompt(cwd=str(tmp_path))
+
+        assert time.monotonic() - start < 2.0
+        assert "Claude fallback rules" in result
+        assert not [t for t in threading.enumerate() if t.name == "context-read:AGENTS.md" and t.is_alive()]

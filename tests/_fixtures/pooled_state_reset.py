@@ -394,11 +394,14 @@ def _reset_truststore_injection() -> None:
     """Undo a mid-run ``truststore.inject_into_ssl()`` so the next file starts on the
     ``ssl.SSLContext`` the session started with, as it would solo.
 
-    Production injects once at process start (pm/launch.py, hermes_cli.main), before any HTTPS
-    library binds the class. Here the first test that builds a provider client reaches
+    Production injects once at process start (pm/launch.py, pm/worker.py, hermes_cli.main), before
+    any HTTPS library binds the class. Here the first test that builds a provider client reaches
     ``agent.ssl_verify.install_truststore()`` mid-process, after ``botocore.httpsession`` bound
     the stdlib class at import; ssl.py's ``options`` setter resolves ``SSLContext`` through the
     module global, so every context botocore builds afterwards recurses into RecursionError.
+
+    Cross-file only: this runs at a file boundary, so a file that injects and then builds a boto3
+    client in the *same* module still recurses — the reset cannot see inside a batch member.
     """
     api = sys.modules.get("truststore._api")
     if api is None or ssl.SSLContext is _SESSION_SSL_CONTEXT or _SESSION_SSL_CONTEXT is not api._original_SSLContext:

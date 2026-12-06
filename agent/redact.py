@@ -728,8 +728,9 @@ _WEBHOOK_URL_RE = re.compile(
 )
 
 
-# JWTs always start with "eyJ" (base64 "{"); 1-, 2- and 3-part forms.
-_JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_=-]{4,}){0,2}")
+# JWTs start with "eyJ" (base64 "{") and have dot-separated parts (2- and 3-part forms;
+# requiring >=1 dot avoids masking dotless base64-encoded JSON such as URL query params).
+_JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_=-]{4,}){1,2}")
 
 # Links ``hermes webapp`` prints that sign a browser in as the user: the gateway's browser credential
 # after ``hermes-session=`` and the one-use ticket of a ``/webapp/launch`` link. Both values are

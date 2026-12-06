@@ -4,7 +4,7 @@ import { useEffect, useRef } from 'react'
 import { resumeAccountConnect } from '@/app/capabilities/connectors/data/deep-link'
 import { closeActiveTab } from '@/app/chat/close-tab'
 import { commandFocusedPreview } from '@/app/chat/right-rail/preview-nav'
-import { openSession, type OpenSessionWorkspaceScope } from '@/app/open-session'
+import { mainChatOccupied, openSession, type OpenSessionWorkspaceScope } from '@/app/open-session'
 import { commandFocusedTerminal, wordEraseFocusedTerminal } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { openConnectionDoneLink } from '@/components/assistant-ui/connector-tool'
 import { $diskPluginsScanPending } from '@/contrib/runtime-loader'
@@ -35,11 +35,13 @@ import { requestPluginCatalogInstallFromDeepLink } from '@/store/plugin-catalog-
 import { openPluginInstallRequest } from '@/store/plugin-install-request'
 import { openFolderAsProject } from '@/store/projects'
 import {
+  $activeSessionId,
   $connection,
   $selectedStoredSessionId,
   forgetSessionOwnerHintsForSession,
   getRememberedRoute,
   getRememberedSessionId,
+  requestSessionResume,
   resolveComposerSessionKey,
   sessionBelongsToProfile,
   sessionMatchesStoredId,
@@ -48,12 +50,24 @@ import {
   setRememberedSessionId,
   setSessionOwnerHint
 } from '@/store/session'
-import { isSessionOwnerRoute } from '@/store/session-request-router'
-import { $botChatScopes, $sessionTiles, type SessionTile, storedSessionIdForRuntimeId } from '@/store/session-states'
+import { isSessionOwnerRoute, type SessionOwnerRoute } from '@/store/session-request-router'
+import {
+  $botChatScopes,
+  $sessionTiles,
+  runtimeSessionOwner,
+  type SessionTile,
+  storedSessionIdForRuntimeId
+} from '@/store/session-states'
 import { onSessionsChanged } from '@/store/session-sync'
 import { requestSkillInstallFromDeepLink } from '@/store/skill-deeplink-install'
 import { openUpdatesWindow, startUpdatePoller, stopUpdatePoller } from '@/store/updates'
-import { isBrowserWindow, isHudWindow, isPeerInstanceWindow, isSecondaryWindow } from '@/store/windows'
+import {
+  isBrowserWindow,
+  isHudWindow,
+  isPeerInstanceWindow,
+  isSecondaryWindow,
+  openSessionInNewWindow
+} from '@/store/windows'
 import type { SessionInfo } from '@/types/hermes'
 
 import { requestComposerFocus, requestComposerInsert } from '../../chat/composer/focus'
@@ -357,15 +371,81 @@ function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
   return true
 }
 
-function resolveNotificationFocusScope(
+type NotificationFocusAction =
+  | { kind: 'open'; queueMainResumeOwner?: SessionOwnerRoute; scope: OpenSessionWorkspaceScope | undefined }
+  | { kind: 'popout'; ownerRoute?: SessionOwnerRoute }
+
+function tileOwnerWindowKey(
+  tile: SessionTile,
+  storedId: string,
+  ambientConnectionId: null | string,
+  ambientProfile: string
+): string {
+  return sessionWindowKey({
+    connectionId: tile.ownerRoute?.connectionId ?? ambientConnectionId,
+    profile: tile.ownerRoute?.targetProfile ?? tile.ownerRoute?.profile ?? tile.ownerProfile ?? ambientProfile,
+    sessionId: storedId
+  })
+}
+
+function mainOwnerWindowKey(
+  storedId: string,
+  ambientConnectionId: null | string,
+  ambientProfile: string
+): string {
+  const runtimeOwner = runtimeSessionOwner($activeSessionId.get())
+
+  if (runtimeOwner && typeof runtimeOwner === 'object') {
+    return sessionWindowKey({
+      connectionId: runtimeOwner.connectionId,
+      profile: runtimeOwner.profile,
+      sessionId: storedId
+    })
+  }
+
+  return sessionWindowKey({
+    connectionId: ambientConnectionId,
+    profile: typeof runtimeOwner === 'string' ? runtimeOwner : ambientProfile,
+    sessionId: storedId
+  })
+}
+
+function botScopeOwnerWindowKey(
+  ownerRoute: OpenSessionWorkspaceScope['ownerRoute'],
+  storedId: string,
+  ambientConnectionId: null | string,
+  ambientProfile: string
+): string {
+  const connectionId = isSessionOwnerRoute(ownerRoute) ? ownerRoute.connectionId : ambientConnectionId
+  const profile = isSessionOwnerRoute(ownerRoute)
+    ? (ownerRoute.targetProfile ?? ownerRoute.profile)
+    : (ownerRoute ?? ambientProfile)
+
+  return sessionWindowKey({ connectionId, profile, sessionId: storedId })
+}
+
+function explicitNotificationOwnerRoute(
+  focusOwner: { connectionId?: null | string; profile?: null | string },
+  ambientConnectionId: null | string
+): SessionOwnerRoute | undefined {
+  const connectionId = focusOwner.connectionId?.trim() || ambientConnectionId
+
+  if (!connectionId) {
+    return undefined
+  }
+
+  return { connectionId, profile: focusOwner.profile?.trim() || 'default' }
+}
+
+function resolveNotificationFocusAction(
   storedId: string,
   focusOwner: { connectionId?: null | string; profile?: null | string } | undefined,
   activeProfile: string
-): OpenSessionWorkspaceScope | undefined {
+): NotificationFocusAction {
   if (!focusOwner) {
     const scope = $sessionTiles.get().find(tile => tile.storedSessionId === storedId) ?? $botChatScopes.get()[storedId]
 
-    return scope ? { ...scope, workspaceMode: scope.workspaceMode ?? 'sessions' } : undefined
+    return { kind: 'open', scope: scope ? { ...scope, workspaceMode: scope.workspaceMode ?? 'sessions' } : undefined }
   }
 
   const ambientConnectionId = $connection.get()?.connectionId ?? null
@@ -375,51 +455,46 @@ function resolveNotificationFocusScope(
     profile: focusOwner.profile,
     sessionId: storedId
   })
+  const explicitOwnerRoute = explicitNotificationOwnerRoute(focusOwner, ambientConnectionId)
 
-  const matchingTile = $sessionTiles.get().find((tile: SessionTile) => {
-    if (tile.storedSessionId !== storedId) {
-      return false
-    }
-
-    return (
-      sessionWindowKey({
-        connectionId: tile.ownerRoute?.connectionId ?? ambientConnectionId,
-        profile: tile.ownerRoute?.targetProfile ?? tile.ownerRoute?.profile ?? tile.ownerProfile ?? ambientProfile,
-        sessionId: storedId
-      }) === targetKey
-    )
-  })
+  const sameIdTiles = $sessionTiles.get().filter((tile: SessionTile) => tile.storedSessionId === storedId)
+  const matchingTile = sameIdTiles.find(
+    tile => tileOwnerWindowKey(tile, storedId, ambientConnectionId, ambientProfile) === targetKey
+  )
 
   if (matchingTile) {
-    return { ...matchingTile, workspaceMode: matchingTile.workspaceMode ?? 'sessions' }
+    return { kind: 'open', scope: { ...matchingTile, workspaceMode: matchingTile.workspaceMode ?? 'sessions' } }
+  }
+
+  // Another gateway already owns this stored id in a tile or in main: pop out
+  // the notified owner in its own tab without touching or clobbering the open
+  // surface (works identically in Portal and Classic modes).
+  const mainCollides =
+    $selectedStoredSessionId.get() === storedId &&
+    mainOwnerWindowKey(storedId, ambientConnectionId, ambientProfile) !== targetKey
+
+  if (sameIdTiles.length > 0 || mainCollides) {
+    return { kind: 'popout', ownerRoute: explicitOwnerRoute }
   }
 
   const botScope = $botChatScopes.get()[storedId]
 
-  if (
-    botScope &&
-    sessionWindowKey({
-      connectionId: isSessionOwnerRoute(botScope.ownerRoute) ? botScope.ownerRoute.connectionId : ambientConnectionId,
-      profile: isSessionOwnerRoute(botScope.ownerRoute)
-        ? (botScope.ownerRoute.targetProfile ?? botScope.ownerRoute.profile)
-        : (botScope.ownerRoute ?? ambientProfile),
-      sessionId: storedId
-    }) === targetKey
-  ) {
-    return { ...botScope, workspaceMode: botScope.workspaceMode ?? 'sessions' }
+  if (botScope && botScopeOwnerWindowKey(botScope.ownerRoute, storedId, ambientConnectionId, ambientProfile) === targetKey) {
+    return { kind: 'open', scope: { ...botScope, workspaceMode: botScope.workspaceMode ?? 'sessions' } }
   }
 
-  const normalizedConnectionId = focusOwner.connectionId?.trim() || ambientConnectionId
-  const normalizedProfile = focusOwner.profile?.trim() || ''
+  // When main is a blank draft and no tile exists, openSession(..., 'stack')
+  // routes into main by stored id alone; seed requestSessionResume so route
+  // resume keeps the captured notification owner over any same-id Hub row/hint.
+  const queueMainResumeOwner =
+    explicitOwnerRoute && !mainChatOccupied($activeSessionId.get(), $selectedStoredSessionId.get())
+      ? explicitOwnerRoute
+      : undefined
 
   return {
-    ownerRoute: normalizedConnectionId
-      ? {
-          connectionId: normalizedConnectionId,
-          profile: normalizedProfile || 'default'
-        }
-      : undefined,
-    workspaceMode: 'sessions'
+    kind: 'open',
+    queueMainResumeOwner,
+    scope: { ownerRoute: explicitOwnerRoute, workspaceMode: 'sessions' }
   }
 }
 
@@ -583,13 +658,23 @@ export function useDesktopIntegrations({
         const storedId = viaLocalMap !== sessionId ? viaLocalMap : (storedSessionIdForRuntimeId(sessionId) ?? sessionId)
 
         // A notification reveals a tab; it must not reclassify a Bot chat.
-        const scope = resolveNotificationFocusScope(storedId, focusOwner, activeProfile)
+        const action = resolveNotificationFocusAction(storedId, focusOwner, activeProfile)
+
+        if (action.kind === 'popout') {
+          void openSessionInNewWindow(storedId, { ownerRoute: action.ownerRoute })
+
+          return
+        }
+
+        if (action.queueMainResumeOwner) {
+          requestSessionResume(storedId, action.queueMainResumeOwner)
+        }
 
         if (isOverlayView(appViewForPath(locationPathname))) {
           navigate(sessionRoute($selectedStoredSessionId.get() ?? ''), { replace: true })
         }
 
-        openSession(storedId, navigate, 'stack', scope)
+        openSession(storedId, navigate, 'stack', action.scope)
       }
     })
 

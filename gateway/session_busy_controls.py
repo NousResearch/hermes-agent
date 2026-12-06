@@ -38,6 +38,13 @@ async def busy_config(connection, ref, params, *, write=False):
         return verbose_config(connection, ref, params, write)
     if params.get('key') == 'show_reasoning' and not set(params) - allowed and ref.session_id:
         return show_reasoning_config(connection, ref, params, write)
+    if params.get('key') == 'cli_reasoning_peek' and write and not set(params) - allowed and ref.session_id:
+        word = str(params.get('value')).strip().lower()
+        if word not in _YOLO_WORDS:
+            raise AuthorityRefusal('invalid_params')
+        authorize(connection, ref, params, 'session:control')
+        connection.transport.cli_reasoning_peek = _YOLO_WORDS[word]
+        return {'key': 'cli_reasoning_peek', 'value': '1' if _YOLO_WORDS[word] else '0', 'scope': 'connection'}
     if params.get('key') == 'service_tier' and write and not set(params) - allowed and ref.session_id:
         return service_tier_config(connection, ref, params)
     if params.get('key') == 'yolo' and not set(params) - allowed and ref.session_id:

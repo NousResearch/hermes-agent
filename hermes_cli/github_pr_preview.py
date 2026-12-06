@@ -6,8 +6,10 @@ lookup for that: validated owner/repo/number in, a small normalized payload out.
 
 Credentials, in order, so private repositories the user can see resolve too:
 
-1. ``GH_TOKEN`` / ``GITHUB_TOKEN`` from the environment;
-2. ``gh auth token`` (cached briefly, so a transcript full of links never spawns ``gh`` per link);
+1. ``GH_TOKEN`` / ``GITHUB_TOKEN`` of the requesting profile (``get_secret``, so the route's profile
+   scope decides; another profile's launch environment never answers);
+2. ``gh auth token`` (cached briefly per profile, so a transcript full of links never spawns ``gh``
+   per link);
 3. the unauthenticated REST API (public repositories);
 4. ``gh api`` itself when no token could be read but ``gh`` is installed (its own credential
    store may still work, e.g. a keyring ``gh auth token`` cannot print).
@@ -16,7 +18,8 @@ A token is only ever placed in the ``Authorization`` header of the request to ap
 never logged, cached in a payload, or included in an error message.
 
 Answers are cached in memory (bounded, TTL by state) and concurrent lookups of one PR share a
-single upstream request.
+single upstream request. Cache, in-flight and token keys carry the requesting profile, so one
+profile's answer (or failure) never masks another's.
 """
 
 from __future__ import annotations
@@ -25,7 +28,6 @@ import json
 import logging
 import os
 import re
-import shutil
 import subprocess
 import threading
 import time
@@ -36,6 +38,7 @@ from concurrent.futures import CancelledError, Future, TimeoutError as FuturesTi
 from typing import Any, Callable, Optional
 
 from hermes_cli._subprocess_compat import bounded_probe_run
+from hermes_platform.resolver import locate_command
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +52,8 @@ _OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
 # Repository names: letters, digits, '.', '-', '_' (never '.' or '..').
 _REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 _MAX_NUMBER = 2**31 - 1
+# ASCII digits only: ``str.isdigit`` also accepts characters ``int`` rejects (``²``).
+_NUMBER_RE = re.compile(r"[1-9][0-9]{0,9}")
 
 # TTLs (seconds). Open/draft PRs move; merged/closed ones settle. Failures retry soon.
 TTL_ACTIVE_S = 300.0
@@ -83,7 +88,7 @@ def validate_pr_ref(owner: Any, repo: Any, number: Any) -> tuple[str, str, int]:
         raise PrPreviewError(400, "invalid owner")
     if not _REPO_RE.match(repo_s) or repo_s in {".", ".."}:
         raise PrPreviewError(400, "invalid repo")
-    if not number_s.isdigit() or number_s.startswith("0"):
+    if not _NUMBER_RE.fullmatch(number_s):
         raise PrPreviewError(400, "invalid pull request number")
     value = int(number_s)
     if value < 1 or value > _MAX_NUMBER:
@@ -94,19 +99,45 @@ def validate_pr_ref(owner: Any, repo: Any, number: Any) -> tuple[str, str, int]:
 # ── token ladder ──────────────────────────────────────────────────────────────────────────────────
 
 _token_lock = threading.Lock()
-_token_cache: Optional[tuple[float, Optional[str]]] = None  # (monotonic_ts, token or None)
+# Per profile scope: (monotonic_ts, token or None).
+_token_cache: dict[tuple[str, str], tuple[float, Optional[str]]] = {}
+
+
+def _scope_id() -> tuple[str, str]:
+    """The requesting profile: its bound secret scope's home and the effective Hermes home."""
+    from agent.secret_scope import current_secret_scope_home
+    from hermes_constants import get_hermes_home
+
+    return (current_secret_scope_home() or "", str(get_hermes_home()))
+
+
+def _profile_secret(name: str) -> Optional[str]:
+    """A credential of the requesting profile; ``None`` when unset or no scope may answer."""
+    from agent.secret_scope import UnscopedSecretError, get_secret
+
+    try:
+        return (get_secret(name) or "").strip() or None
+    except UnscopedSecretError:
+        return None
 
 
 def _env_token() -> Optional[str]:
     for name in ("GH_TOKEN", "GITHUB_TOKEN"):
-        value = (os.environ.get(name) or "").strip()
+        value = _profile_secret(name)
         if value:
             return value
     return None
 
 
 def _gh_path() -> Optional[str]:
-    return shutil.which("gh")
+    found = locate_command("gh").command
+    return found[0] if found else None
+
+
+def _gh_env() -> Optional[dict[str, str]]:
+    """The ``gh`` child's environment: the profile's own ``GH_CONFIG_DIR`` when it sets one."""
+    config_dir = _profile_secret("GH_CONFIG_DIR")
+    return {**os.environ, "GH_CONFIG_DIR": config_dir} if config_dir else None
 
 
 def _read_gh_token() -> Optional[str]:
@@ -114,7 +145,9 @@ def _read_gh_token() -> Optional[str]:
     if not gh:
         return None
     try:
-        proc = bounded_probe_run([gh, "auth", "token", "--hostname", "github.com"], timeout=GH_TIMEOUT_S)
+        proc = bounded_probe_run(
+            [gh, "auth", "token", "--hostname", "github.com"], timeout=GH_TIMEOUT_S, env=_gh_env()
+        )
     except (OSError, subprocess.SubprocessError):
         return None
     if not proc or proc.returncode != 0:
@@ -125,23 +158,23 @@ def _read_gh_token() -> Optional[str]:
 
 def resolve_token() -> Optional[str]:
     """``GH_TOKEN``/``GITHUB_TOKEN``, else a briefly cached ``gh auth token``, else ``None``."""
-    global _token_cache
     env = _env_token()
     if env:
         return env
+    scope = _scope_id()
     with _token_lock:
         now = time.monotonic()
-        if _token_cache and now - _token_cache[0] < TOKEN_TTL_S:
-            return _token_cache[1]
+        hit = _token_cache.get(scope)
+        if hit and now - hit[0] < TOKEN_TTL_S:
+            return hit[1]
         token = _read_gh_token()
-        _token_cache = (time.monotonic(), token)
+        _token_cache[scope] = (time.monotonic(), token)
         return token
 
 
 def _forget_gh_token() -> None:
-    global _token_cache
     with _token_lock:
-        _token_cache = None
+        _token_cache.pop(_scope_id(), None)
 
 
 # ── upstream fetchers (module-level so tests can replace them) ─────────────────────────────────────
@@ -170,7 +203,7 @@ def _gh_fetch(owner: str, repo: str, number: int) -> dict:
     gh = _gh_path()
     if not gh:
         raise _UpstreamError(0)
-    proc = bounded_probe_run([gh, "api", f"repos/{owner}/{repo}/pulls/{number}"], timeout=GH_TIMEOUT_S)
+    proc = bounded_probe_run([gh, "api", f"repos/{owner}/{repo}/pulls/{number}"], timeout=GH_TIMEOUT_S, env=_gh_env())
     if not proc:
         raise _UpstreamError(0)
     if proc.returncode != 0:
@@ -297,8 +330,10 @@ def _error_for(exc: _UpstreamError) -> PrPreviewError:
 # ── cache + coalescing ────────────────────────────────────────────────────────────────────────────
 
 _cache_lock = threading.Lock()
-_cache: OrderedDict[tuple[str, str, int], tuple[float, Any]] = OrderedDict()
-_inflight: dict[tuple[str, str, int], Future] = {}
+# Keys: (scope home, Hermes home, owner, repo, number) — see ``_scope_id``.
+_CacheKey = tuple[str, str, str, str, int]
+_cache: OrderedDict[_CacheKey, tuple[float, Any]] = OrderedDict()
+_inflight: dict[_CacheKey, Future] = {}
 _clock: Callable[[], float] = time.monotonic
 
 
@@ -306,7 +341,7 @@ def _ttl_for(payload: dict) -> float:
     return TTL_SETTLED_S if payload.get("state") in ("merged", "closed") else TTL_ACTIVE_S
 
 
-def _store(key: tuple[str, str, int], value: Any, ttl: float) -> None:
+def _store(key: _CacheKey, value: Any, ttl: float) -> None:
     with _cache_lock:
         _cache[key] = (_clock() + ttl, value)
         _cache.move_to_end(key)
@@ -315,18 +350,18 @@ def _store(key: tuple[str, str, int], value: Any, ttl: float) -> None:
 
 
 def clear_cache() -> None:
-    global _token_cache
     with _cache_lock:
         _cache.clear()
         _inflight.clear()
     with _token_lock:
-        _token_cache = None
+        _token_cache.clear()
 
 
 def get_pr_preview(owner: Any, repo: Any, number: Any) -> dict:
-    """Validated, cached, coalesced PR preview. Raises ``PrPreviewError`` on failure."""
+    """Validated, cached, coalesced PR preview for the requesting profile (run it inside that
+    profile's scope). Raises ``PrPreviewError`` on failure."""
     owner_s, repo_s, num = validate_pr_ref(owner, repo, number)
-    key = (owner_s.lower(), repo_s.lower(), num)
+    key = (*_scope_id(), owner_s.lower(), repo_s.lower(), num)
 
     with _cache_lock:
         hit = _cache.get(key)

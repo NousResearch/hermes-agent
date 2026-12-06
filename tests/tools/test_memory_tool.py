@@ -985,7 +985,7 @@ class TestBackgroundReviewDeleteGate:
         # Fail-closed: the standing rule is still on disk.
         assert "never create records without permission" in store._entries_for("memory")
         # The proposal itself landed in the pending store for the user to approve or discard.
-        from tools.write_approval import MEMORY, get_pending
+        from approval.write_approval import MEMORY, get_pending
         record = get_pending(MEMORY, result["pending_id"])
         assert record["payload"]["action"] == "remove"
         assert record["origin"] == "background_review"

@@ -414,9 +414,15 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
     def webapp_status(_params, _peer):
         # Serving only while the bundle is built; the listener serves one as soon as it appears.
         status = dict(runner.webapp_status)
-        missing = _bundle_missing(getattr(getattr(getattr(runner, "session_api", None), "app", None), "web", None))
+        web = getattr(getattr(getattr(runner, "session_api", None), "app", None), "web", None)
+        missing = _bundle_missing(web)
         if status["state"] == "serving" and missing:
             return {"state": "unavailable", "url": None, "reason": missing}
+        if status["state"] == "serving" and web is not None and getattr(web.app.state, "auth_required", False):
+            # Web Access warns when the sign-in this gateway serves can admit more than one account.
+            from hermes_cli.dashboard_auth.single_owner import multi_account_providers
+            if multi_account := multi_account_providers():
+                status["multi_account_sign_in"] = multi_account
         return status
 
     def webapp_launch(params, _peer):

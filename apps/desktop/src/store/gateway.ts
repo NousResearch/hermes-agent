@@ -39,9 +39,15 @@ import {
   sharedPrimaryConnection,
   sharedPrimaryRoute
 } from '@/store/gateway-shared-route'
-import type { Secondary } from '@/store/gateway-socket-entry'
+import {
+  clearSecondaryLivenessReprobe,
+  clearTimer,
+  isLegacySecondary,
+  type Secondary
+} from '@/store/gateway-socket-entry'
 import { notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
 import { markNativeNotifyBaseline } from '@/store/notify-baseline'
+import { refreshServedAgent } from '@/store/served-agent-refresh'
 import { setConnection, setGatewayState } from '@/store/session'
 import { stampSecondaryProfileOwner } from '@/store/session-event-provenance'
 export { useGatewayActivationEpoch } from '@/store/gateway-activation-epoch'
@@ -520,13 +526,6 @@ function publishActiveConnection(connection: HermesConnection): void {
   }
 }
 
-function clearTimer(entry: Secondary): void {
-  if (entry.reconnectTimer !== null) {
-    clearTimeout(entry.reconnectTimer)
-    entry.reconnectTimer = null
-  }
-}
-
 async function openSecondary(entry: Secondary): Promise<void> {
   const desktop = window.hermesDesktop
 
@@ -948,6 +947,7 @@ async function gatewayForProfile(
   // sharedPrimaryRoute is itself a dial into main (it joins the primary's boot), so a
   // cooling-down scope has to be held back before it, not just before openSecondary.
   const existing = g.secondaries.get(key)
+  await refreshServedAgent(null, key, spawnPriority)
 
   if (spawnPriority !== 'foreground' && !(existing && isOpen(existing.gateway)) && backgroundDialCoolingDown(key)) {
     throw new Error(`Backend for "${key}" is reconnecting; retry after it settles.`)
@@ -1114,6 +1114,8 @@ export async function requestGatewayForAgent<T>(
 
     return requestGatewayForProfile<T>(key, method, params, timeoutMs, signal, { spawnPriority })
   }
+
+  await refreshServedAgent(connectionId, key, spawnPriority)
 
   if (await probePrimaryRider(connectionId, key, scope, spawnPriority)) {
     traceAgentRoute(scope, 'primary-shared')
@@ -1338,6 +1340,8 @@ export async function retainGatewayForAgent(
 
     return route.release
   }
+
+  await refreshServedAgent(connectionId, key, spawnPriority)
 
   if (isPrimaryRegistryRoute(connectionId, key) || (await ridesPrimaryBackend(connectionId, key))) {
     // Primary socket stays open for the window lifetime — no secondary to hold.
@@ -1606,6 +1610,8 @@ export async function openGatewayForAgent(
     return openGatewayForProfile(profile, { spawnPriority })
   }
 
+  await refreshServedAgent(connectionId, profile, spawnPriority)
+
   if (await ridesPrimaryBackend(connectionId, profile)) {
     if (!isOpen(g.primaryGateway)) {
       throw new Error('Hermes gateway unavailable')
@@ -1861,15 +1867,6 @@ const ACTIVE_GATEWAY_OPEN_WAIT_MS = 8_000
 // (#94769 prune ↔ redial race). Exported for the tests that age a socket past it.
 export const SECONDARY_MIN_LIFETIME_MS = 30_000
 
-// A deferred liveness re-probe for one entry: cleared when the probe is
-// answered, the socket is redialed (fresh streak), or the entry is disposed.
-function clearSecondaryLivenessReprobe(entry: Secondary): void {
-  if (entry.livenessReprobeTimer !== null) {
-    clearTimeout(entry.livenessReprobeTimer)
-    entry.livenessReprobeTimer = null
-  }
-}
-
 // Probe a live-in-use secondary instead of blind-closing it on a forced wake,
 // and close it only when the probe proves it not alive. A half-open TCP
 // connection (sleep/wake, silent network drop) reports connectionState
@@ -2121,15 +2118,6 @@ function closeSecondariesWhere(shouldClose: (entry: Secondary) => boolean): void
   }
 
   restoreActiveToPrimaryIfEvicted()
-}
-
-function isLegacySecondary(entry: Secondary): boolean {
-  // Every v2 registry route is created with an explicit connection id,
-  // including the registry's `local` source. A missing id is reserved for the
-  // old profile-only pool; the loose null check also retires HMR entries from
-  // builds that predate the field instead of leaving an old legacy socket
-  // behind during a mode apply.
-  return entry.connectionId == null
 }
 
 /**

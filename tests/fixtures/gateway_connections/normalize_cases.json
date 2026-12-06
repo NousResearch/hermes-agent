@@ -200,6 +200,51 @@
           "url": "http://b"
         }
       ]
+    },
+    "ssh-owner-tokens": {
+      "version": 2,
+      "primary": "local",
+      "connections": [
+        {
+          "id": "local",
+          "kind": "local",
+          "label": "This device"
+        },
+        {
+          "id": "box",
+          "kind": "ssh",
+          "label": "Box",
+          "host": "box.lan",
+          "token": {
+            "encoding": "plain",
+            "value": "latest"
+          },
+          "ownerTokens": {
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+              "encoding": "plain",
+              "value": "tok-a"
+            },
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
+              "encoding": "safeStorage",
+              "value": "YmxvYg=="
+            },
+            "conn:box::default": "bad-key",
+            "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC": "upper",
+            "cccccccccccccccccccccccccccccccc": null
+          }
+        },
+        {
+          "id": "box2",
+          "kind": "ssh",
+          "label": "Box2",
+          "host": "box2.lan",
+          "ownerTokens": [
+            "not",
+            "a",
+            "map"
+          ]
+        }
+      ]
     }
   },
   "saveRegistry": {
@@ -633,6 +678,45 @@
           "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL 2",
           "url": "http://b",
           "authMode": "token"
+        }
+      ]
+    },
+    "ssh-owner-tokens": {
+      "version": 2,
+      "primary": "local",
+      "launchMode": "primary",
+      "lastUsed": "local",
+      "connections": [
+        {
+          "id": "local",
+          "kind": "local",
+          "label": "This device"
+        },
+        {
+          "id": "box",
+          "kind": "ssh",
+          "label": "Box",
+          "host": "box.lan",
+          "token": {
+            "encoding": "plain",
+            "value": "latest"
+          },
+          "ownerTokens": {
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+              "encoding": "plain",
+              "value": "tok-a"
+            },
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
+              "encoding": "safeStorage",
+              "value": "YmxvYg=="
+            }
+          }
+        },
+        {
+          "id": "box2",
+          "kind": "ssh",
+          "label": "Box2",
+          "host": "box2.lan"
         }
       ]
     }

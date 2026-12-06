@@ -7,6 +7,7 @@ that places the plugin directory (the live install is exercised end to end outsi
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -311,7 +312,12 @@ def test_a_new_home_or_a_failed_pass_unsettles_the_revision(tmp_path, monkeypatc
         return install
     monkeypatch.setattr(lcm_migrate, "_install_into", install_into)
     children: list = []
-    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kwargs: children.append(argv))
+
+    def fake_popen(argv, **kwargs):
+        children.append(argv)
+        return SimpleNamespace(pid=0, wait=lambda: 0)  # spawn_install hands the child to a reaper thread
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
 
     # Offline: the in-tree default installs, but the pass stays owed until the live catalog is read.
     assert default_plugins.install_and_record(wait=1.0)["owed"] == ["live catalog"]
@@ -431,3 +437,39 @@ def test_a_retry_that_removed_our_leftover_and_then_failed_stays_owed(tmp_path, 
     assert default_plugins.install_defaults(home, entries=entries)["owed"] == ["accent-picker"]
     assert attempts == ["accent-picker"] * 3, "a tree we removed was read as the user's removal"
 
+
+@pytest.mark.parametrize("running, is_default", [("0.23.6", True), ("0.24.0", True), ("0.23.5", False),
+                                                 ("unknown", True)])
+def test_a_version_spec_default_is_a_default_only_on_the_hermes_it_names(monkeypatch, running, is_default):
+    """``default: ">=0.23.6"``: a plugin that becomes a default on the first release without its core copy. Cores
+    before this field read only ``default: true``, so they skip it too (the reason the field is a spec, not a second
+    key those cores would ignore). The verdict is requires_hermes's: an unknown version (a local build) passes."""
+    from hermes_cli import plugins_manifest
+    monkeypatch.setattr(plugins_manifest, "running_hermes_version", lambda: running)
+    entry = entry_from_mapping({"name": "weixin", "repo": "https://github.com/NousResearch/hermes-official-plugins",
+                                "sha": "a" * 40, "description": "d", "maintainer": "NousResearch",
+                                "tier": "official", "default": ">=0.23.6"}, "weixin")
+    assert entry.default is is_default
+    assert default_plugins._filter_defaults([entry]) == ([entry] if is_default else [])
+
+
+def test_the_validator_takes_a_version_spec_default_and_refuses_any_other_string():
+    import importlib.util
+    path = Path(__file__).resolve().parents[2] / "scripts" / "validate_plugin_catalog.py"
+    spec = importlib.util.spec_from_file_location("validate_plugin_catalog", path)
+    validator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(validator)
+    base = {"name": "o", "repo": "https://github.com/a/b", "sha": "a" * 40, "description": "d", "maintainer": "m",
+            "tier": "official"}
+
+    assert validator.validate_entry({**base, "default": ">=0.23.6"})[0] == []
+    assert any("default" in error for error in validator.validate_entry({**base, "default": "soon"})[0])
+    assert any("default" in error for error in validator.validate_entry({**base, "tier": "community",
+                                                                          "default": ">=0.23.6"})[0])
+    assert entry_from_mapping({**base, "default": "soon"}, "o").default is False
+    # The catalog CI's default-plugin venv-rebuild lint runs on a spec default too.
+    fields_path = Path(__file__).resolve().parents[2] / "scripts" / "ci" / "catalog_entry_fields.py"
+    fields_spec = importlib.util.spec_from_file_location("catalog_entry_fields", fields_path)
+    fields = importlib.util.module_from_spec(fields_spec)
+    fields_spec.loader.exec_module(fields)
+    assert fields.source_fields({**base, "default": ">=0.23.6"})["DEFAULT"] == "true"

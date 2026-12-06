@@ -43,7 +43,7 @@ class LeftCoreFeature:
     in_use: Callable[..., bool]               # (home, *, process_env=False) -> bool, read-only
     unchanged: str                            # what migrated users keep, shown on success
     # Credentials core stripped from every child process while it shipped the feature. Core keeps
-    # stripping them (tools/environments/local_env_policy.py): with the plugin absent (migration
+    # stripping them (terminal_backends/local_env_policy.py): with the plugin absent (migration
     # pending, declined or failed) no manifest declares them, and they would reach every child.
     secret_env: tuple[str, ...] = ()
     # Non-secret settings core kept out of children by default (provider blocklist, Tier 2).

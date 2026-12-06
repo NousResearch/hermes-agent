@@ -296,15 +296,15 @@ def _wait_for_pid_exit(pid: int, timeout: float, *, on_progress=None) -> bool:
         return True
     # ``os.kill(pid, 0)`` hard-kills on Windows (TerminateProcess); use _pid_exists instead.
     from gateway.status import _pid_exists
-    deadline = time.monotonic() + max(timeout, 0.0)
-    while True:
-        if not _pid_exists(pid):
-            return True
-        if time.monotonic() >= deadline:
-            return False
-        if on_progress is not None:
+    polled = False
+    def _exited() -> bool:
+        nonlocal polled
+        if polled and on_progress is not None:
             on_progress()
-        time.sleep(0.5)
+        polled = True
+        return not _pid_exists(pid)
+
+    return poll_until(_exited, timeout, 0.5)
 
 
 # --- Wedged-gateway detection + bounded escalation ---------------------------
@@ -929,13 +929,13 @@ def find_windows_gateway_services(
     return [found[name] for name in sorted(found)]
 
 
-def _gateway_run_args_for_profile(profile: str) -> list[str]:
+def _gateway_run_args_for_profile(profile: str, *, idle_exit: bool = False) -> list[str]:
+    """Restart command outside a service; *idle_exit*: it replaces an on-demand gateway, so it is one too."""
     from hermes_cli._launchers import runtime_command
-    args = []
-    if profile != "default":
-        args.extend(["--profile", profile])
-    args.extend(["gateway", "run", "--replace"])
-    return runtime_command(PROJECT_ROOT, args)
+    from hermes_cli.gateway_runtime_start import ON_DEMAND_RUN_FLAGS
+    selector = ["--profile", profile] if profile != "default" else []
+    return runtime_command(PROJECT_ROOT, [*selector, "gateway", "run", "--replace",
+                                          *(ON_DEMAND_RUN_FLAGS if idle_exit else ())])
 
 
 def _capture_gateway_argv(pid: int) -> list[str] | None:
@@ -991,10 +991,10 @@ def launch_detached_gateway_restart_by_cmdline(old_pid: int, run_argv: list[str]
 
 
 def launch_detached_profile_gateway_restart(profile: str, old_pid: int) -> bool:
-    """Relaunch a manually-run profile gateway after its current PID exits."""
+    """Relaunch a manually-run profile gateway after its current PID exits (on demand if it ran on demand)."""
     return old_pid > 0 and _spawn_gateway_restart_watcher(
         old_pid,
-        _gateway_run_args_for_profile(profile),
+        _gateway_run_args_for_profile(profile, idle_exit="--idle-exit" in (_capture_gateway_argv(old_pid) or ())),
         host=profile == "default",
     )
 
@@ -3058,15 +3058,10 @@ def _systemd_command(argv: list[str]) -> str:
 def _prepare_service_launcher(*, system: bool = False, run_as_user: str | None = None) -> None:
     """Publish the source command before a service definition references it."""
     from hermes_cli._launchers import ENTRY_POINTS, ensure_install_launchers, publishes_service_launcher
+    from hermes_cli.gateway_launcher_viability import service_launcher_scope
     from hermes_constants import set_hermes_home_override, reset_hermes_home_override
 
-    root, home = PROJECT_ROOT, get_hermes_home()
-    owner = None
-    if system:
-        username, _group, home_dir, uid = _system_service_identity(run_as_user)
-        root = Path(_remap_path_for_user(str(root), home_dir))
-        home = Path(_hermes_home_for_target_user(home_dir))
-        owner = (uid, username)
+    root, home, owner = service_launcher_scope(system=system, run_as_user=run_as_user)
     token = set_hermes_home_override(home)
     try:
         # Publication gate: ask what stage_launcher will bind, so an inherited
@@ -3279,7 +3274,8 @@ def refresh_systemd_unit_if_needed(system: bool = False) -> bool:
         return False
 
     # Structural variant: refuse ANY temp-dir HERMES_HOME (manual E2E homes lack the pytest markers).
-    if gateway_service_owner.refuse_temp_home_service_write(new_unit, "systemd unit"):
+    # The shared writer gate also keeps the installed unit when the new launcher could not start.
+    if gateway_service_owner.refuse_service_write(new_unit, "systemd unit", system=system, run_as_user=expected_user):
         return False
 
     _prepare_service_launcher(system=system, run_as_user=expected_user)
@@ -3512,8 +3508,8 @@ def systemd_install(
 
     unit_path.parent.mkdir(parents=True, exist_ok=True)
     new_unit = generate_systemd_unit(system=system, run_as_user=run_as_user)
-    if gateway_service_owner.refuse_temp_home_service_write(new_unit, "systemd unit"):
-        return
+    if gateway_service_owner.refuse_service_write(new_unit, "systemd unit", system=system, run_as_user=run_as_user):
+        sys.exit(1)
     print(f"Installing {scope_label} systemd service to: {unit_path}")
     _prepare_service_launcher(system=system, run_as_user=run_as_user)
     unit_path.write_text(new_unit, encoding="utf-8")
@@ -3889,7 +3885,7 @@ def _wait_for_gateway_exit(timeout: float = 10.0, force_after: float | None = 5.
         if pid is None:
             return True  # Process exited cleanly.
 
-        if force_after is not None and not force_sent and time.monotonic() >= force_deadline:
+        if force_deadline is not None and not force_sent and time.monotonic() >= force_deadline:
             # Grace period expired — force-kill the specific PID.
             try:
                 terminate_pid(pid, force=True, expected_start_time=get_process_start_time(pid))
@@ -4921,7 +4917,7 @@ def _stop_installed_service(system: bool) -> bool:
 
 def _refuse_from_inside_gateway(verb: str, reason: str) -> None:
     """Refuse self-targeting stop/restart/uninstall from inside the gateway process (#92560)."""
-    from tools.process_registry import _is_supervised_gateway_process
+    from gateway.systemd_scope import _is_supervised_gateway_process
     if _is_supervised_gateway_process():
         print_error(
             f"Refusing to {verb} the gateway from inside the gateway process.\n"

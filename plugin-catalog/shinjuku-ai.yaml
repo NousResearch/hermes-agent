@@ -1,0 +1,38 @@
+name: shinjuku-ai
+title: Shinjuku private AI
+repo: https://github.com/ShinjukuStaition/hermes-shinjuku-ai
+sha: 295d010b0ee14c945c1a3ba6960d0a8b6932c669
+description: >-
+  Private AI models, paid in USDC by your own Shinjuku wallet on this computer. Disclosure — sends
+  your prompts, tool definitions, tool results and SHINJUKU_API_KEY to the wallet's address on this
+  computer (127.0.0.1). Hermes holds the key and makes the requests; the plugin sets the address and
+  refuses when it sees a proxy variable without NO_PROXY=127.0.0.1, or a model.base_url that points
+  elsewhere. It cannot stop every Hermes setting that sends them elsewhere, such as a providers block
+  named shinjuku; the README lists them. The wallet, a separate closed-source program that you
+  install yourself, sends each request without that key to Shinjuku's server, which asks the AI
+  service Lyber; both read each question, and it is not end-to-end encryption. With Tor off in the
+  wallet, Shinjuku's server sees your IP address and keeps no log of it. Web search and page reads
+  (Exa, Parallel, Firecrawl or Keenable), links typed in the desktop app, browser tools and network
+  commands leave this path and show your IP address. Each request is paid in USDC from your own
+  wallet with no question before it, also in sub-agents and scheduled jobs. The wallet can first move
+  USDC into an AI credit (beta) that Shinjuku holds for you. The plugin reads the
+  wallet's model list with your key and keeps it in memory only. Its hermes
+  model step saves your key, model, provider, address and chat mode, which makes Hermes sign out another
+  provider's login that was active, and after a yes turns off outside tools in config.yaml; nothing else writes files. It reads Hermes's config, read-only, for that check and for model.max_tokens.
+maintainer: Shinjuku Staition
+tier: community
+category: models
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/ShinjukuStaition/hermes-shinjuku-ai#readme
+version: "1.0.0"
+platforms: [linux]
+known_issues:
+  - "With a proxy variable set (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY), the plugin refuses, and Hermes can show only 'Something went wrong'. Set NO_PROXY=127.0.0.1, then start Hermes again."
+  - "The wallet's private AI address stops when the computer restarts. To start it, type shinjuku in a terminal, press i, and answer y."
+  - "With tool search turned off and more than 32 tools, the wallet refuses the request and pays nothing."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - SHINJUKU_API_KEY

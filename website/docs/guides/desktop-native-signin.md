@@ -77,13 +77,14 @@ an `auth_flows` array:
 
 | `auth_flows` value | Meaning |
 |--------------------|---------|
-| `["cookie", "native_pkce"]` | Gateway supports native sign-in → the app uses it |
+| `["cookie", "native_pkce"]` | Gateway supports native sign-in → the app uses it when at least one advertised provider is not password-only |
 | `["cookie"]` | Gateway supports only the legacy flow → the app uses the embedded webview |
 | *(field absent)* | Older gateway → the app uses the embedded webview |
 
 If native sign-in is advertised but fails for a local reason — e.g. a security
 tool blocks the loopback listener, or you close the browser tab — the app
-**falls back to the embedded flow automatically** so you can still sign in.
+reports the error instead of opening a second, embedded sign-in window; one
+sign-in click opens at most one window.
 
 ## Token lifecycle
 
@@ -105,11 +106,20 @@ interactive session provider registered. No configuration is required — the
 `/auth/native/*` routes and the `auth_flows` advertisement are part of the
 dashboard-auth subsystem. OAuth providers (e.g. the bundled **Nous** provider)
 broker the upstream IDP redirect; password providers (e.g. the bundled
-**basic-auth** plugin) land the system browser on the gateway's `/login`
-credential form instead — which is what lets OS password managers (macOS
-Passwords, etc.) autofill the form, something no embedded desktop webview can
-offer. Token-only credentials (e.g. drain) are not interactive sign-ins and do
+**basic-auth** plugin) can land a native client's system browser on the
+gateway's `/login` credential form instead, where OS password managers (macOS
+Passwords, etc.) can autofill it. Hermes Desktop itself currently chooses its
+embedded login window when every advertised provider is password-only (see
+below). Token-only credentials (e.g. drain) are not interactive sign-ins and do
 not advertise `native_pkce`.
+
+From the desktop app, the sign-in button on a Remote gateway form
+(**Sign in with `<provider>`**, or the generic **Sign in** on a password-only
+gateway) picks the flow by capability probe: a gateway that advertises
+`native_pkce` **and** offers a non-password provider runs this system-browser
+PKCE flow, while for a password-only backend Desktop chooses its embedded login
+window rendering the same `/login` form. See [Connecting to a remote
+backend](../user-guide/desktop.md#connecting-to-a-remote-backend).
 
 The relevant endpoints (all public, pre-auth bootstrap, same as the existing
 `/auth/*` OAuth routes):

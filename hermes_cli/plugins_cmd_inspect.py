@@ -117,10 +117,11 @@ def inspect_plugin_source(identifier: str, *, catalog_name: Optional[str] = None
         for stale in [k for k, (_, done) in _inspections.items()
                       if done is not None and now - done > _RESULT_TTL_SECONDS]:
             del _inspections[stale]
-        slot = _inspections.get(key)
+        slot: list[Any] | None = _inspections.get(key)
         owner = slot is None
-        if owner:
-            slot = _inspections[key] = [Future(), None]
+        if slot is None:
+            slot = [Future(), None]
+            _inspections[key] = slot
     future: Future = slot[0]
     if not owner:
         return _copy(future.result())

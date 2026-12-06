@@ -336,6 +336,7 @@ function projectTreeRow(storedSessionId: string, profile?: string): SessionInfo 
     .get()
     .flatMap(project => [
       ...(project.previewSessions ?? []),
+      ...(project.shelfSessions ?? []),
       ...project.repos.flatMap(repo => repo.groups.flatMap(group => group.sessions))
     ])
     .find(row => sessionMatchesStoredId(row, storedSessionId) && profileKeyForRow(row) === owner)

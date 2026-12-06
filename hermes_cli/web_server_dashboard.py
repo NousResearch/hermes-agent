@@ -464,7 +464,7 @@ def _normalise_theme_definition(data: dict[str, Any]) -> Optional[dict[str, Any]
         assets_out["custom"] = custom_assets
 
     custom_css_val = data.get("customCSS")
-    custom_css = custom_css_val[:_THEME_CUSTOM_CSS_MAX] if _nonempty_str(custom_css_val) else None
+    custom_css = custom_css_val[:_THEME_CUSTOM_CSS_MAX] if isinstance(custom_css_val, str) and _nonempty_str(custom_css_val) else None
 
     component_styles: dict[str, dict[str, str]] = {}
     for bucket, props in _dict_field(data, "componentStyles").items():

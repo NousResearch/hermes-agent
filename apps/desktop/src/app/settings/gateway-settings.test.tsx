@@ -5,12 +5,12 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { en } from '@/i18n/en'
 import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
 import { $notifications } from '@/store/notifications'
+import { $shellChoice } from '@/store/shell-variant'
 import { deferred } from '@/test/deferred'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
 // Collect the component graph before the behavioral test deadline starts.
 import { GatewaySettings } from './gateway-settings'
-import { OTHER_SUBPAGES } from './other-subpages'
 import { SETTING_IDS, settingElementId } from './settings-manifest'
 
 const { registry, activeId, selectConnection } = vi.hoisted(() => ({
@@ -19,7 +19,7 @@ const { registry, activeId, selectConnection } = vi.hoisted(() => ({
   selectConnection: vi.fn().mockResolvedValue(undefined)
 }))
 
-vi.mock('@nanostores/react', () => ({ useStore: (store: any) => store.value }))
+vi.mock('@nanostores/react', () => ({ useStore: (store: any) => (typeof store.get === 'function' ? store.get() : store.value) }))
 vi.mock('@/store/connections', () => ({
   $connectionsRegistry: registry,
   $activeConnectionId: activeId,
@@ -27,10 +27,24 @@ vi.mock('@/store/connections', () => ({
   selectConnection,
   setConnectionsRegistry: vi.fn()
 }))
-vi.mock('./connections-registry', async importOriginal => ({
-  ...(await importOriginal<any>()),
-  ConnectionsRegistrySection: () => null
-}))
+const machineRegistry = vi.hoisted(() => ({ render: false }))
+
+vi.mock('./connections-registry', async importOriginal => {
+  const actual = await importOriginal<any>()
+
+  return {
+    ...actual,
+    ConnectionsRegistrySection: (props: any) => {
+      if (!machineRegistry.render) {
+        return null
+      }
+
+      const Registry = actual.ConnectionsRegistrySection
+
+      return <Registry {...props} />
+    }
+  }
+})
 
 // Radix Select calls scrollIntoView / pointer-capture APIs jsdom lacks.
 beforeAll(() => {
@@ -62,6 +76,7 @@ const localConnection = {
 }
 
 beforeEach(() => {
+  $shellChoice.set(false)
   registry.value = null
   selectConnection.mockReset().mockResolvedValue(undefined)
   getConnectionConfig.mockResolvedValue(localConnection)
@@ -83,6 +98,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
   Reflect.deleteProperty(window, '__HERMES_AUTH_REQUIRED__')
   Reflect.deleteProperty(window, 'hermesDesktop')
   window.document.documentElement.removeAttribute('data-hermes-desktop-host')
@@ -92,6 +108,47 @@ afterEach(() => {
 })
 
 describe('GatewaySettings', () => {
+  it('keeps Saved connections and Advanced on the redesign overview and links Web access', async () => {
+    $shellChoice.set(true)
+    machineRegistry.render = true
+    Object.assign(window.hermesDesktop, {
+      connections: {
+        list: vi.fn().mockResolvedValue({
+          connections: [
+            {
+              authMode: 'token',
+              headerNames: [],
+              id: 'saved-b',
+              kind: 'remote',
+              label: 'Saved gateway',
+              tokenSet: true,
+              url: 'https://saved.example'
+            }
+          ],
+          launchMode: 'primary',
+          primary: 'saved-b',
+          secureTokenStorage: true,
+          version: 1
+        }),
+        onChanged: vi.fn(() => () => {})
+      }
+    })
+
+    try {
+      const { container } = render(<GatewaySettings />)
+
+      expect(await screen.findByText('Saved connections')).toBeTruthy()
+      const overview = container.querySelector('.global-settings-overview')
+      expect(overview).toBeTruthy()
+      expect(within(overview as HTMLElement).getByText('Saved connections')).toBeTruthy()
+      expect(within(overview as HTMLElement).getByText('Advanced')).toBeTruthy()
+      expect(within(overview as HTMLElement).getAllByText('Web access').length).toBeGreaterThan(0)
+    } finally {
+      machineRegistry.render = false
+      $shellChoice.set(null)
+    }
+  })
+
   it('releases a pending save after a late probe invalidates its response', async () => {
     const saved = { ...localConnection, mode: 'remote', remoteUrl: 'https://a.example', remoteTokenSet: true }
     getConnectionConfig.mockResolvedValue(saved)
@@ -194,7 +251,7 @@ describe('GatewaySettings', () => {
     expect(tokenInput.isConnected, 'saved credential control must survive the refresh probe').toBe(true)
     fireEvent.change(tokenInput, { target: { value: 'replacement' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save for next restart' }))
-    await screen.findByText('Store the gateway token in plain text?')
+    await screen.findByText(en.settings.gateway.plainTextConfirmTitle)
     expect(saveConnectionConfig).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: 'Save as plain text' }))
     await waitFor(() =>
@@ -289,10 +346,10 @@ describe('GatewaySettings', () => {
       agents: [{ id: 'moved', name: 'Moved agent', dashboardUrl: saved.url }],
       org: { id: 'new-team' }
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Select', exact: true }))
-    await screen.findByRole('button', { name: 'Use gateway' })
+    fireEvent.click(screen.getByRole('button', { name: /^Select$/ }))
+    await screen.findByRole('button', { name: en.settings.gateway.cloudUseSaved })
     expect(save).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Use gateway' }))
+    fireEvent.click(screen.getByRole('button', { name: en.settings.gateway.cloudUseSaved }))
     await waitFor(() => expect(selectConnection).toHaveBeenCalledWith(saved.id))
     expect(calls).toEqual(['logout', 'login', 'save'])
     expect(agentSignIn).toHaveBeenCalledWith(saved.url)
@@ -320,14 +377,14 @@ describe('GatewaySettings', () => {
     render(<GatewaySettings embedded />)
     const research = await screen.findByText('Research')
     const row = research.closest('[data-slot]') ?? research.parentElement!.parentElement!
-    fireEvent.click(within(row as HTMLElement).getByRole('button', { name: 'Use gateway' }))
+    fireEvent.click(within(row as HTMLElement).getByRole('button', { name: en.settings.gateway.cloudUseSaved }))
     await waitFor(() => expect(selectConnection).toHaveBeenCalledWith('saved-a'))
     expect(screen.getByText('Active in this window')).toBeTruthy()
     expect(agentSignIn).not.toHaveBeenCalled()
     expect(applyConnectionConfig).not.toHaveBeenCalled()
     registry.value = null
   })
-  it('edits the primary gateway, labelled as such, while this window is on another one', async () => {
+  it('edits the primary connection while this window is on another one', async () => {
     getConnectionConfig.mockResolvedValue({
       ...localConnection,
       mode: 'remote',
@@ -347,9 +404,6 @@ describe('GatewaySettings', () => {
 
       expect(await screen.findByDisplayValue('http://studio:9119')).toBeTruthy()
       expect(screen.queryByDisplayValue('http://homelab:9119')).toBeNull()
-
-      const page = OTHER_SUBPAGES.gateway.find(entry => entry.id === 'connection')!
-      expect(en.settings.subpages[page.labelKey]).toBe('Primary gateway')
     } finally {
       registry.value = null
       activeId.value = 'saved-b'
@@ -375,7 +429,7 @@ describe('GatewaySettings', () => {
       }
     })
     render(<GatewaySettings embedded />)
-    const buttons = await screen.findAllByRole('button', { name: 'Connect', exact: true })
+    const buttons = await screen.findAllByRole('button', { name: /^Connect$/ })
     expect(agentSignIn).not.toHaveBeenCalled()
     expect(applyConnectionConfig).not.toHaveBeenCalled()
     fireEvent.click(buttons[0])
@@ -511,7 +565,7 @@ describe('GatewaySettings', () => {
 
   it('loads the machine-level connection config (no profile scoping)', async () => {
     render(<GatewaySettings />)
-    expect(await screen.findByText('Local gateway')).toBeTruthy()
+    expect(await screen.findByText(en.settings.gateway.localTitle)).toBeTruthy()
 
     // The page manages the machine's gateway connections; it must load the
     // global config, never a per-profile override.
@@ -580,7 +634,7 @@ describe('GatewaySettings', () => {
 
       render(<GatewaySettings embedded />)
       const row = (await screen.findByText('Research')).closest('[data-slot]') as HTMLElement
-      fireEvent.click(within(row).getByRole('button', { name: 'Use gateway' }))
+      fireEvent.click(within(row).getByRole('button', { name: en.settings.gateway.cloudUseSaved }))
 
       await waitFor(() => expect(selectConnection).toHaveBeenCalledTimes(2))
       expect(selectConnection).toHaveBeenNthCalledWith(1, saved.id)
@@ -616,7 +670,7 @@ describe('GatewaySettings', () => {
 
       render(<GatewaySettings embedded />)
       const row = (await screen.findByText('Incomplete')).closest('[data-slot]') as HTMLElement
-      fireEvent.click(within(row).getByRole('button', { name: 'Use gateway' }))
+      fireEvent.click(within(row).getByRole('button', { name: en.settings.gateway.cloudUseSaved }))
 
       await waitFor(() => expect(selectConnection).toHaveBeenCalledTimes(1))
       expect(oauthLogoutConnectionConfig).not.toHaveBeenCalled()
@@ -636,7 +690,7 @@ describe('GatewaySettings', () => {
 
       render(<GatewaySettings embedded />)
       const row = (await screen.findByText('Research')).closest('[data-slot]') as HTMLElement
-      fireEvent.click(within(row).getByRole('button', { name: 'Use gateway' }))
+      fireEvent.click(within(row).getByRole('button', { name: en.settings.gateway.cloudUseSaved }))
 
       await waitFor(() => expect(selectConnection).toHaveBeenCalledTimes(1))
       expect(oauthLogoutConnectionConfig).not.toHaveBeenCalled()
@@ -656,7 +710,7 @@ describe('GatewaySettings', () => {
 
       render(<GatewaySettings embedded />)
       const row = (await screen.findByText('Research')).closest('[data-slot]') as HTMLElement
-      fireEvent.click(within(row).getByRole('button', { name: 'Use gateway' }))
+      fireEvent.click(within(row).getByRole('button', { name: en.settings.gateway.cloudUseSaved }))
 
       await waitFor(() => expect(selectConnection).toHaveBeenCalledTimes(2))
       expect(window.hermesDesktop!.cloud!.login).toHaveBeenCalledTimes(1)

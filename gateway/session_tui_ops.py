@@ -177,7 +177,7 @@ async def pause_delegation(connection, ref, params):
     """``/agents pause|resume`` and the overlay's ``p``: main's ``delegation.pause`` — block or
     unblock NEW ``delegate_task`` spawns; running children keep going.
 
-    The gate (``tools.delegate_tool_registry``) is process-wide, as it was in main's sidecar (a
+    The gate (``agent.subagents.registry``) is process-wide, as it was in main's sidecar (a
     TUI's sidecar served one TUI, but its gate covered every agent in that process). On the shared
     owner it therefore covers every chat this gateway runs, which is what an operator's kill switch
     is for; ``delegation.status`` reports the same flag to every client."""
@@ -196,7 +196,7 @@ async def pause_delegation(connection, ref, params):
             from hermes_cli.profiles import profile_matches_home
             if not profile_matches_home(profile, Path(connection.authority.profile_id)):
                 raise AuthorityRefusal('profile_mismatch')
-    from tools.delegate_tool_registry import set_spawn_paused
+    from agent.subagents.registry import set_spawn_paused
     return {'paused': set_spawn_paused(paused)}
 
 
@@ -253,7 +253,7 @@ async def rollback(connection, ref, params, *, kind):
         # Host checkpoints are not a container-backed session's tree (main's _container_checkpoint_refusal),
         # classified under the session's frozen terminal policy, not the owner's ambient one.
         from agent.runtime_scope import bind_terminal_policy
-        from tools.terminal_scope import reset_terminal_scope
+        from terminal_backends.terminal_scope import reset_terminal_scope
         token = bind_terminal_policy(terminal, profile_home=authority.profile_id)
         try:
             refusal = mgr.unsupported_backend_reason(task_id)

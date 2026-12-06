@@ -39,6 +39,7 @@ from __future__ import annotations
 import ast
 import subprocess
 import sys
+from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 
 _STUB_MODULE = "tools.lazy_deps"
@@ -142,44 +143,88 @@ def _import_sites(tree: ast.AST, relpath: str) -> list[str]:
     return sites
 
 
+def _scan_files(
+    root: Path,
+    *,
+    paths: Iterable[str] | None = None,
+    read_text=None,
+    parse_ast=None,
+) -> tuple[list[str], list[str]]:
+    if paths is not None:
+        relpaths = [
+            rel
+            for raw in sorted({p.replace("\\", "/") for p in paths})
+            if (rel := raw).endswith(".py")
+            and not (PurePosixPath(rel).parts and PurePosixPath(rel).parts[0] == "tests")
+            and (root / rel).is_file()
+        ]
+    else:
+        relpaths = _tracked_python_files(root)
+
+    offenders: list[str] = []
+    errors: list[str] = []
+    for relpath in relpaths:
+        path = root / relpath
+        try:
+            if parse_ast is not None:
+                tree = parse_ast(path)
+            else:
+                source = read_text(path) if read_text is not None else path.read_bytes()
+                tree = ast.parse(source, filename=str(path))
+        except (OSError, UnicodeDecodeError, SyntaxError, ValueError) as exc:
+            errors.append(f"{relpath}: inventory/read/parse failed: {exc}")
+            continue
+        offenders.extend(_import_sites(tree, relpath))
+    return offenders, errors
+
+
+def _format_summary(offenders: list[str], errors: list[str]) -> tuple[int, str, str]:
+    """Return ``(exit_code, stdout_text, stderr_text)`` for CLI and in-process callers."""
+    if errors:
+        err_lines = [
+            *(f"inventory error: {err}" for err in errors),
+            f"{len(errors)} tracked file(s) could not be analyzed — "
+            "failing the check rather than scanning a partial inventory",
+        ]
+        return 2, "", "\n".join(err_lines)
+    if offenders:
+        out_text = "\n".join(sorted(offenders))
+        err_text = (
+            f"{len(offenders)} import(s) of '{_STUB_MODULE}' (old-updater stub — "
+            "it never provides dependencies). Migrate to pm.extras "
+            "(available / ensure_import / ensure_and_bind)."
+        )
+        return 1, out_text, err_text
+    return 0, "", ""
+
+
+def run_check(
+    root: Path,
+    *,
+    paths: Iterable[str] | None = None,
+    read_text=None,
+    parse_ast=None,
+) -> tuple[int, str]:
+    if not root.is_dir():
+        return 2, f"no such directory: {root}"
+    offenders, errors = _scan_files(root, paths=paths, read_text=read_text, parse_ast=parse_ast)
+    rc, out_text, err_text = _format_summary(offenders, errors)
+    combined = "\n".join(part for part in (out_text, err_text) if part)
+    return rc, combined
+
+
 def main(argv: list[str]) -> int:
     root = Path(argv[1]) if len(argv) > 1 else Path.cwd()
     if not root.is_dir():
         print(f"no such directory: {root}", file=sys.stderr)
         return 2
-
-    offenders: list[str] = []
-    errors: list[str] = []
-    for relpath in _tracked_python_files(root):
-        path = root / relpath
-        try:
-            source = path.read_bytes()
-            tree = ast.parse(source, filename=str(path))
-        except (OSError, SyntaxError, ValueError) as exc:
-            errors.append(f"{relpath}: inventory/read/parse failed: {exc}")
-            continue
-        offenders.extend(_import_sites(tree, relpath))
-
-    if errors:
-        for err in errors:
-            print(f"inventory error: {err}", file=sys.stderr)
-        print(
-            f"{len(errors)} tracked file(s) could not be analyzed — "
-            "failing the check rather than scanning a partial inventory",
-            file=sys.stderr,
-        )
-        return 2
-    if offenders:
-        for site in sorted(offenders):
-            print(site)
-        print(
-            f"{len(offenders)} import(s) of '{_STUB_MODULE}' (old-updater stub — "
-            "it never provides dependencies). Migrate to pm.extras "
-            "(available / ensure_import / ensure_and_bind).",
-            file=sys.stderr,
-        )
-        return 1
-    return 0
+    offenders, errors = _scan_files(root)
+    rc, out_text, err_text = _format_summary(offenders, errors)
+    if out_text:
+        print(out_text)
+    if err_text:
+        print(err_text, file=sys.stderr)
+    return rc
 
 
 if __name__ == "__main__":

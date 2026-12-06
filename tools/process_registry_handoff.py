@@ -12,22 +12,23 @@ def handoff_process(session_id: str, args: dict, task_id: Optional[str]) -> dict
     (child-owned process notices are suppressed and child teardown kills what it owns). Validated against the live spawn
     tree: the caller must be a registered child and must own the process; anything else is an error, never a silent
     no-op, so a PID mentioned in prose can't masquerade as a transfer."""
-    from tools.process_registry import process_registry
-    from tools.delegate_tool_registry import _active_subagents, _active_subagents_lock
+    from terminal_backends.process_registry import process_registry
+    from agent.subagents.registry import _active_subagents, _active_subagents_lock
     from tools.terminal_tool import _resolve_container_task_id
     with _active_subagents_lock:
         record = _active_subagents.get(str(task_id or ""))
     child = record.get("agent") if record else None
     parent_ref = getattr(child, "_delegate_parent_ref", None)
     parent = parent_ref() if callable(parent_ref) else None
-    if parent is None:
+    if child is None or parent is None:
         return {"error": "handoff is only available to a running subagent with a live parent; you are not one."}
     parent_owner = str(getattr(parent, "_current_task_id", "") or getattr(parent, "session_id", "") or "")
     if not parent_owner:
         return {"error": "parent has no process owner id yet; retry after the parent's turn has started."}
     handed = getattr(child, "_handed_off_processes", None)
     if handed is None:
-        handed = child._handed_off_processes = []
+        handed = []
+        child._handed_off_processes = handed
     if len(handed) >= _MAX_HANDOFFS_PER_CHILD:
         return {"error": f"handoff cap reached ({_MAX_HANDOFFS_PER_CHILD} per subagent); wait on or kill the rest yourself."}
     note = str(args.get("data") or "").strip()

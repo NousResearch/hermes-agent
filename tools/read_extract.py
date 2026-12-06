@@ -21,7 +21,7 @@ import threading
 import time
 import zipfile
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Generator, Optional
 from xml.etree import ElementTree as ET
 
 __all__ = ["EXTRACTABLE_EXTENSIONS", "ExtractionError", "extract_document_bytes",
@@ -100,7 +100,7 @@ def _check_size(size: int, limit: int) -> None:
 
 
 @contextlib.contextmanager
-def _temp_copy(data: bytes, suffix: str) -> Iterator[str]:
+def _temp_copy(data: bytes, suffix: str) -> Generator[str, None, None]:
     """Materialize backend bytes in a private host temp file; removed even when parsing fails."""
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as fh:
         fh.write(data)
@@ -165,11 +165,6 @@ def _hosted_ocr_config() -> tuple:
         if isinstance(section, dict) and section.get("hosted_ocr") is False:
             enabled = False
     return enabled, api_key, None
-
-
-def hosted_ocr_available() -> bool:
-    """Probe for read_file's schema line; a key failing at conversion time surfaces in NEEDS-OCR."""
-    return _hosted_ocr_config()[0]
 
 
 def _needs_ocr_warning(path: str, pages, hosted_error: str = "") -> str:
@@ -351,7 +346,7 @@ def _base64_bytes(payload: str) -> int:
 
 def _clean_stream_text(text: str) -> str:
     """Strip ANSI escapes; keep only the final ``\\r`` frame of each line (tqdm redraws)."""
-    from tools.ansi_strip import strip_ansi
+    from utils.text import strip_ansi
     return "\n".join(([f for f in line.split("\r") if f] or [""])[-1]
                      for line in strip_ansi(text).replace("\r\n", "\n").split("\n"))
 
@@ -449,7 +444,7 @@ def _extract_notebook(path: str, *, display_path: Optional[str] = None) -> str:
 
 
 @contextlib.contextmanager
-def _open_zip(path: str, kind: str) -> Iterator[zipfile.ZipFile]:
+def _open_zip(path: str, kind: str) -> Generator[zipfile.ZipFile, None, None]:
     """Open an OOXML package; bad-zip/OS failures (body included) become ExtractionError."""
     try:
         with zipfile.ZipFile(path) as zf:

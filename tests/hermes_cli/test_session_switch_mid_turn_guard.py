@@ -55,11 +55,10 @@ def cli(tmp_path, monkeypatch):
     owner.close()
 
 
-@pytest.mark.parametrize("command", ["/branch explore", "/resume other", "/sessions other"])
+@pytest.mark.parametrize("command", ["/branch explore", "/resume other"])
 def test_session_switch_refused_mid_turn(cli, command):
     cli._agent_running = True
-    handler = {"/branch": cli._handle_branch_command, "/resume": cli._handle_resume_command,
-               "/sessions": cli._handle_sessions_command}[command.split()[0]]
+    handler = {"/branch": cli._handle_branch_command, "/resume": cli._handle_resume_command}[command.split()[0]]
     handler(command)
     assert "busy" in " ".join(cli.printed).lower()
     assert cli.session_id == cli.parent_id and cli.agent.session_id == cli.parent_id

@@ -1,0 +1,23 @@
+name: stream-platform
+title: Stream
+repo: https://github.com/elide-interfacees/hermes-stream-plugin
+sha: 717ca4859cd46b3930472b2ee0e6a42b38f35dfc
+description: "Talk to Hermes from a Stream voice ring. Stream's iPhone app posts what you say to a signed webhook on your machine; Hermes answers when you address it (\"Hermes, …\" or \"ask Hermes …\"), and the answer is saved as a note in your Stream \"Hermes\" folder, where Stream reads it back when you ask. Setup is guided in chat (\"Connect my Stream ring\"), with `hermes stream setup`, `status` and `watch` commands and a settings page in Hermes Desktop. Disclosure — opens an HTTP listener on 127.0.0.1 only (port 8655); you choose how it is reached from the internet (Tailscale Funnel, a Cloudflare named tunnel, a reverse proxy) and the plugin starts no tunnel itself; every request must carry Stream's HMAC-SHA256 signature, checked against a signing secret stored through Hermes as STREAM_WEBHOOK_SECRET; the platform is trusted_inbound, so signed requests skip user allowlists and pairing, and spoken text is never read as a gateway command; with the default STREAM_FILTER=instruction every utterance you say to your ring is sent to your configured model, which decides whether it was meant for Hermes (prefix or mention filters it on your machine first); talks to Stream only through your own Stream MCP connection in Hermes, after you add it to the plugin's mcp_allowlist: it lists folders, creates or updates the Hermes folder, saves notes there, and reads your last few interactions to see what Stream answered; during setup it posts one empty request to the public address you give it and checks local ports 20241-20245 for a Cloudflare quick tunnel so it can warn you; keeps your webhook address and last-request times in stream_session.json and a log of the ring conversation (about 1 MB) in logs/stream-ring.jsonl under the Hermes home; one Python dependency (aiohttp>=3.10,<4); no shell commands, child processes, telemetry or self-update."
+maintainer: Sandbar
+tier: verified
+category: platform
+requires_hermes: ">=0.23.1"
+version: "0.11.2"
+docs_url: https://github.com/elide-interfacees/hermes-stream-plugin#readme
+platforms: []
+known_issues:
+  - Needs a Stream ring, the Stream iPhone app and Stream's Upstream plan (webhooks and the Stream connector are part of it).
+  - Needs a public HTTPS address for your machine that stays the same across restarts; a Cloudflare quick tunnel will not work.
+capabilities:
+  provides_tools:
+    - stream_setup_status
+    - stream_setup_folder
+    - stream_check_address
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

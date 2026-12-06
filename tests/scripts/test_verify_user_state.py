@@ -139,6 +139,33 @@ def test_a_rebuilt_profile_cache_is_advisory_but_its_kept_subdirs_stay_judged(tm
     assert "profiles/second/cache/citations/ledger.json" in report["deleted"]
 
 
+@pytest.mark.parametrize("name", ["second", "profiles"])
+@pytest.mark.parametrize("external", [False, True], ids=["home-profiles", "profiles-dir"])
+def test_a_profile_log_the_gateway_appends_to_is_advisory(tmp_path, external, name):
+    # A gateway serving every profile appends to profiles/<p>/logs/agent.log on its own
+    # schedule, so a line landing inside the verified window must not fail the upgrade
+    # (observed on a Windows desktop-installer leg). Its sibling state stays judged.
+    home = _home(tmp_path)
+    profiles_dir = str(tmp_path / "ext-profiles") if external else None
+    base = profiles_dir or os.path.join(home, "profiles")
+    log = os.path.join(base, name, "logs", "agent.log")
+    soul = os.path.join(base, name, "SOUL.md")
+    _write(log, "boot\n")
+    _write(soul, "me\n")
+    snap = vus.snapshot_home(str(home), profiles_dir)
+    if profiles_dir:
+        snap["_profiles_dir"] = profiles_dir
+    assert f"profiles/{name}/logs/agent.log" in snap["advisory"]
+
+    _write(log, "boot\nanother line\n")
+    report = _verify(home, snap)
+    assert report["ok"], report
+    assert f"profiles/{name}/logs/agent.log" in report["advisory"]["modified"]
+
+    _write(soul, "someone else\n")
+    assert not _verify(home, snap)["ok"]
+
+
 # --- the contract -----------------------------------------------------------
 
 def test_verify_passes_when_nothing_changed(tmp_path):

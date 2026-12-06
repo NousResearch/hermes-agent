@@ -320,6 +320,8 @@ def _micro_compact_after_turn(agent, messages, final_response, logger, task_id) 
             and not getattr(agent, "_persist_disabled", False)
         ):
             _before = len(messages)
+            if callable(_adopt := getattr(_compressor, "adopt_main_credential", None)):
+                _adopt(agent)  # this turn may have rotated the agent's key; never summarize on the old copy
             # A rotating compaction earlier in this turn may have moved the agent to a child session.
             _compacted = _compressor._micro_compact(
                 messages, turn_session_id=getattr(agent, "_inflight_turn_session_id", None),

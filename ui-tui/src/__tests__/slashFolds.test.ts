@@ -1,6 +1,8 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 
 import { createSlashHandler } from '../app/createSlashHandler.js'
+import { batteryCommand, indicatorCommand } from '../app/slash/commands/display.js'
+import type { SlashCommand } from '../app/slash/types.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 
 const flush = () => new Promise(resolve => setImmediate(resolve))
@@ -12,7 +14,7 @@ function harness() {
 
   const sys = vi.fn()
 
-  const slash = createSlashHandler({
+  const ctx = {
     composer: { enqueue: vi.fn() },
     gateway: { gw: { isCanonical: false, request }, rpc: request },
     local: { getHistoryItems: () => [], getLastUserMsg: () => '', maybeWarn: vi.fn() },
@@ -26,9 +28,33 @@ function harness() {
       sys,
       trimLastExchange: (x: unknown[]) => x
     }
-  } as any)
+  } as any
 
-  return { notices: () => sys.mock.calls.map(([text]) => String(text)), request, slash }
+  const guarded = (fn: (r: unknown) => void) => (r: unknown) => r && fn(r)
+
+  // The bare /battery and /indicator names are retired: their display.ts handlers run directly.
+  const runEntry = (entry: SlashCommand, arg: string) =>
+    entry.run(
+      arg,
+      {
+        ...ctx,
+        flight: 1,
+        guarded,
+        guardedErr: vi.fn(),
+        offers: () => true,
+        sid: 'owner',
+        stale: () => false,
+        ui: getUiState()
+      } as any,
+      `/${entry.name} ${arg}`
+    )
+
+  return {
+    notices: () => sys.mock.calls.map(([text]) => String(text)),
+    request,
+    runEntry,
+    slash: createSlashHandler(ctx)
+  }
 }
 
 beforeEach(() => {
@@ -36,7 +62,7 @@ beforeEach(() => {
   patchUiState({ sid: 'owner' })
 })
 
-it('/statusbar battery and /statusbar indicator do what /battery and /indicator do', async () => {
+it('/statusbar battery and /statusbar indicator do what the battery and indicator handlers do', async () => {
   const folded = harness()
   folded.slash('/statusbar battery on')
   folded.slash('/statusbar indicator emoji')
@@ -46,8 +72,8 @@ it('/statusbar battery and /statusbar indicator do what /battery and /indicator 
   resetUiState()
   patchUiState({ sid: 'owner' })
   const plain = harness()
-  plain.slash('/battery on')
-  plain.slash('/indicator emoji')
+  plain.runEntry(batteryCommand, 'on')
+  plain.runEntry(indicatorCommand, 'emoji')
   await flush()
 
   const sets = (h: ReturnType<typeof harness>) => h.request.mock.calls.filter(([m]) => m === 'config.set')

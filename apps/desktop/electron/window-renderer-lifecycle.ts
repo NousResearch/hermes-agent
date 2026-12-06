@@ -122,11 +122,11 @@ export interface WindowRendererLifecycleOptions {
 
 /** Minimal structural surface of BrowserWindow / webContents used here. */
 export interface LifecycleWindowLike {
-  isDestroyed: () => boolean
+  isDestroyed(): boolean
   webContents: {
-    on: (event: string, listener: (...args: any[]) => void) => unknown
-    reload?: () => void
-    removeListener?: (event: string, listener: (...args: any[]) => void) => unknown
+    on(event: string, listener: (...args: any[]) => void): unknown
+    reload?(): void
+    removeListener?(event: string, listener: (...args: any[]) => void): unknown
   }
 }
 

@@ -2,18 +2,13 @@
 Split out of ``hermes_cli/doctor.py``."""
 
 from __future__ import annotations
+from typing import Any, Callable, Optional
 
 import os
 from hermes_cli.doctor_report import (
     Finding, _fail_and_issue, _section, check_bool, check_fail, check_info, check_ok, check_warn, doctor_check,
     warn_on_error,
 )
-
-
-def _has_provider_env_config(content: str) -> bool:
-    """Return True when ~/.hermes/.env contains provider auth/base URL settings."""
-    from hermes_cli.doctor import _PROVIDER_ENV_HINTS
-    return any(key in content for key in _PROVIDER_ENV_HINTS)
 
 
 # Legacy config keys still read for back-compat: warn-only with the modern replacement, never auto-migrated
@@ -170,17 +165,16 @@ def _check_mcp_security(should_fix: bool, f: Finding) -> None:
 @doctor_check()
 def _check_env_file(should_fix: bool, f: Finding) -> None:
     """Managed scope plus ~/.hermes/.env presence and provider credentials."""
+    from hermes_cli.config_effective import load_user_config_effective
     from hermes_cli.doctor import HERMES_HOME, PROJECT_ROOT, _DHH
     managed_scope_check()
     env_path = HERMES_HOME / '.env'
     if env_path.exists():
         check_ok(f"{_DHH}/.env file exists")
-        # UTF-8 first; latin-1 fallback for Windows Notepad/cp1252 files (matches env_loader._load_dotenv_with_fallback).
-        try:
-            content = env_path.read_text(encoding="utf-8-sig")
-        except UnicodeDecodeError:
-            content = env_path.read_text(encoding="latin-1")
-        if not check_bool(_has_provider_env_config(content), "API key or custom endpoint configured", f"No API key found in {_DHH}/.env"):
+        if source := _config_credential_source(load_user_config_effective(HERMES_HOME / "config.yaml")):
+            check_ok("API key or custom endpoint configured", f"({source})")
+        else:
+            check_warn(f"No API key found in {_DHH}/.env, config.yaml or the credential pool")
             f.issues.append("Run 'hermes setup' to configure API keys")
     elif (PROJECT_ROOT / '.env').exists():  # project root as fallback
         check_ok(".env file exists (in project directory)")
@@ -200,7 +194,7 @@ def _check_env_file(should_fix: bool, f: Finding) -> None:
             f.issues.append("Run 'hermes setup' to create .env")
 
 
-def _known_provider_ids(cfg: dict) -> tuple[set, list, object, object, object]:
+def _known_provider_ids(cfg: dict) -> tuple[set, list, Optional[Callable[..., Any]], Optional[Callable[..., Any]], Optional[Callable[..., Any]]]:
     """Return (known ids, custom providers, resolve_auth, normalize, resolve_full); any import failure leaves
     the matching resolver as None so validation degrades to "unavailable" rather than crashing doctor."""
     known: set = set()
@@ -234,17 +228,170 @@ _VENDOR_SLUG_PROVIDERS = {
 }
 
 
+def _custom_entry_field_reader(cfg: dict, provider: str):
+    """``field(name) -> str`` over the raw config entry the runtime routes ``model.provider`` through
+    (``named_custom_provider_config_path``: ``providers:`` first, then the legacy list), else None."""
+    if provider.strip().lower() in {"", "auto", "custom"}:
+        return None
+    from hermes_cli.runtime_provider_custom import named_custom_provider_config_path
+    path = named_custom_provider_config_path(provider, cfg)
+    if not path:
+        return None
+    entry = (cfg.get(path[0]) or {})[path[1]]
+    if not isinstance(entry, dict):
+        return None
+    if path[0] == "custom_providers":  # legacy camelCase spellings (apiKey, keyEnv) normalize as the runtime reads them
+        from hermes_cli.config_providers import _normalize_custom_provider_entry
+        entry = {**entry, **(_normalize_custom_provider_entry(entry) or {})}
+    return lambda name: str(entry.get(name) or "").strip()
+
+
+# Refresh-free login snapshots (the ones the "Auth Providers" section prints): doctor never refreshes a token.
+_OAUTH_STATUS_GETTERS = {
+    "nous": "get_nous_auth_status_local", "openai-codex": "get_codex_auth_status",
+    "minimax-oauth": "get_minimax_oauth_auth_status", "xai-oauth": "get_xai_oauth_auth_status",
+}
+
+
+def _env_set(name: str) -> bool:
+    from hermes_cli.config import get_env_value
+    return bool(str(get_env_value(name) or "").strip())
+
+
+def _provider_credential_present(provider: str) -> bool:
+    """The provider's own credential lookup, read-only: an API-key provider through
+    ``_provider_has_credentials``, an OAuth provider through its refresh-free login snapshot."""
+    from hermes_cli import auth
+    getter = _OAUTH_STATUS_GETTERS.get(provider)
+    if getter is None:
+        pconfig = auth.PROVIDER_REGISTRY.get(provider)
+        if provider == "openrouter" or (pconfig and pconfig.auth_type == "api_key"):
+            return _provider_has_credentials(provider)
+        if provider == "qwen-oauth":
+            # get_qwen_auth_status refreshes an expiring token over HTTP and saves it; read it as stored.
+            from hermes_cli.auth_constants import AuthError
+            from hermes_cli.auth_qwen import resolve_qwen_runtime_credentials
+            try:
+                return bool(resolve_qwen_runtime_credentials(refresh_if_expiring=False).get("api_key"))
+            except AuthError:
+                return False
+        return bool((auth.get_auth_status(provider) or {}).get("logged_in"))
+    if (getattr(auth, getter)() or {}).get("logged_in"):
+        return True
+    # MiniMax's ~15 min access token lapses between sessions; a turn renews it from the refresh token.
+    return provider == "minimax-oauth" and bool(
+        str((auth.get_provider_auth_state("minimax-oauth") or {}).get("refresh_token") or "").strip())
+
+
+def _config_credential_source(cfg: dict) -> str:
+    """Where a turn of the configured provider finds its credential, else ``""``.
+
+    Asked of the runtime's own resolution instead of a list of key names: ``resolve_provider``
+    names the provider a turn would use (an ``auto`` config picks it from env keys, the credential
+    pool or a signed-in OAuth provider), then that provider's own credential lookup answers, so
+    every registry provider's ``api_key_env_vars``, a ``hermes auth add`` pool key and an OAuth
+    login all count. A custom endpoint is a working setup without a key (a local llama.cpp or
+    ollama server); a remote base URL under ``auto`` with no key is not (#119105).
+    """
+    from hermes_cli.auth import resolve_provider
+    from hermes_cli.auth_constants import AuthError
+    from hermes_cli.runtime_provider import _config_base_url_trustworthy_for_bare_custom
+    model_cfg = cfg.get("model")
+    if not isinstance(model_cfg, dict):
+        model_cfg = {}
+    provider_raw = str(model_cfg.get("provider") or "").strip()
+    # A named entry's route reads the entry's own credential, never model.api_key / model.key_env.
+    field = _custom_entry_field_reader(cfg, provider_raw)
+    if field is not None:
+        key_env = field("key_env") or field("api_key_env")
+        if field("api_key") or field("key_cmd") or (key_env and _env_set(key_env)):
+            return f"from provider '{provider_raw}' in config.yaml"
+        return f"custom endpoint '{provider_raw}', no key"
+    key_env = str(model_cfg.get("key_env") or "").strip()
+    if str(model_cfg.get("api_key") or "").strip() or (key_env and _env_set(key_env)):
+        return "from model in config.yaml"
+    base_url = str(model_cfg.get("base_url") or "").strip()
+    if provider_raw.lower() in {"", "auto", "custom"} and _config_base_url_trustworthy_for_bare_custom(base_url, provider_raw):
+        return f"custom endpoint {base_url}"
+    if source := _direct_alias_credential_source(provider_raw):
+        return source
+    try:
+        provider = resolve_provider(provider_raw or "auto")
+    except AuthError:  # no provider configured, or an unknown name (_validate_model_config reports that)
+        return ""
+    # Local-server aliases (ollama, vllm, llamacpp, local) resolve to custom, and LM Studio runs
+    # keyless on loopback: the runtime accepts both without a key.
+    if provider in {"custom", "lmstudio"} and _keyless_local_endpoint_ok(provider, base_url, provider_raw):
+        return f"custom endpoint {base_url}" if base_url else f"local {provider} endpoint"
+    if provider != "custom" and _provider_credential_present(provider):
+        return f"for provider '{provider}'"
+    return ""
+
+
+def _direct_alias_credential_source(provider_raw: str) -> str:
+    """A direct REST alias (``provider: openai``, no ``providers.openai`` entry) is not in the registry:
+    the runtime expands it to ``custom`` at the alias's endpoint (``expand_direct_api_alias``) and sends
+    the pool row, owning entry's key or host-gated env key found there. Read through the runtime's
+    refresh-free probe of that endpoint, so no pool row is counted and no ``key_cmd`` is run."""
+    from hermes_cli.runtime_provider_custom import expand_direct_api_alias, main_endpoint_key_for
+    if provider_raw.strip().lower() in {"", "auto", "custom"}:
+        return ""
+    expanded, alias_base = expand_direct_api_alias(provider_raw, None)
+    if expanded != "custom" or not alias_base:
+        return ""
+    if main_endpoint_key_for({"provider": "custom", "base_url": alias_base}, alias_base):
+        return f"for provider '{provider_raw}'"
+    return ""
+
+
+def _keyless_local_endpoint_ok(provider: str, base_url: str, provider_raw: str) -> bool:
+    from hermes_cli.runtime_provider import _config_base_url_trustworthy_for_bare_custom, _loopback_hostname
+    from utils import base_url_hostname
+    if provider == "custom":
+        return _config_base_url_trustworthy_for_bare_custom(base_url, provider_raw)
+    return not base_url or _loopback_hostname(base_url_hostname(base_url))
+
+
+def _check_custom_provider_key_env(cfg: dict, provider_raw: str, issues: list) -> None:
+    """A named custom provider whose ``key_env`` names an unset variable.
+
+    Named providers are not in PROVIDER_REGISTRY, so ``_provider_has_credentials`` skips them
+    entirely. The runtime resolves their key as key_env, then inline api_key, then key_cmd
+    (``hermes_cli/runtime_provider.py``), so an unset key_env passed doctor and only failed at
+    the first request with an auth error.
+    """
+    from hermes_cli.config import get_env_value
+    from hermes_cli.doctor import _DHH
+    _field = _custom_entry_field_reader(cfg, provider_raw)
+    if _field is None:
+        return
+    key_env = _field("key_env") or _field("api_key_env")
+    if not key_env or _field("api_key") or _field("key_cmd"):
+        return
+    if str(get_env_value(key_env) or "").strip():
+        return
+    _fail_and_issue(
+        f"model.provider '{provider_raw}' reads its API key from {key_env}, which is not set",
+        f"(set {key_env} in {_DHH}/.env)",
+        f"Custom provider '{provider_raw}' declares key_env: {key_env} but that variable is unset "
+        f"and the entry has no inline api_key or key_cmd, so every request will fail with an auth "
+        f"error. Set {key_env} in {_DHH}/.env or add api_key to the provider entry.", issues)
+
+
 def _provider_has_credentials(runtime_provider: str) -> bool:
-    """Only API-key providers in PROVIDER_REGISTRY are checked — OAuth/SDK/custom providers have their own
-    checks elsewhere, and get_auth_status() returns a bare {logged_in: False} for anything it doesn't dispatch."""
+    """Only API-key providers in PROVIDER_REGISTRY, plus openrouter, are checked; OAuth/SDK/custom providers have
+    their own checks elsewhere. Each answer is the runtime's own lookup: openrouter (absent from the registry)
+    through auto-detection's env-key / sk-or- OPENAI_API_KEY / credential-pool check, the rest through
+    ``provider_has_credentials`` (env and .env keys, auth status, credential pool), so a ``hermes auth add``
+    key counts."""
+    from hermes_cli.auth import PROVIDER_REGISTRY, _openrouter_auto_detected
+    from hermes_cli.config import get_env_value
+    from hermes_cli.models_detect import provider_has_credentials
     if runtime_provider == "openrouter":
-        from hermes_cli.config import get_env_value
-        return any(str(get_env_value(k) or "").strip() for k in ("OPENROUTER_API_KEY", "OPENAI_API_KEY"))
-    from hermes_cli.auth import PROVIDER_REGISTRY, get_auth_status
+        return _openrouter_auto_detected(lambda name: str(get_env_value(name) or ""))
     pconfig = PROVIDER_REGISTRY.get(runtime_provider)
     if pconfig and getattr(pconfig, "auth_type", "") == "api_key":
-        status = get_auth_status(runtime_provider) or {}
-        return bool(status.get("configured") or status.get("logged_in") or status.get("api_key"))
+        return provider_has_credentials(runtime_provider)
     return True
 
 
@@ -260,11 +407,12 @@ def _validate_model_config(config_path, issues: list) -> None:
     known_providers, custom_providers, resolve_auth, normalize, resolve_full = _known_provider_ids(cfg)
     valid_provider_ids = set(known_providers)
     accept = {provider} if provider else set()
-    for known_provider in known_providers if normalize is not None else ():
-        try:
-            valid_provider_ids.add(normalize(known_provider))
-        except Exception:
-            continue
+    if normalize is not None:
+        for known_provider in known_providers:
+            try:
+                valid_provider_ids.add(normalize(known_provider))
+            except Exception:
+                continue
     runtime_provider = catalog_provider = provider
     if provider and provider not in {"auto", "custom"}:
         if resolve_auth is not None:
@@ -304,6 +452,10 @@ def _validate_model_config(config_path, issues: list) -> None:
                                 f"(add it to {_DHH}/.env or run 'hermes setup')",
                                 f"No credentials found for provider '{runtime_provider}'. Run 'hermes setup' or set the provider's "
                                 f"API key in {_DHH}/.env, or switch providers with 'hermes config set model.provider <name>'", issues)
+    with warn_on_error(""):
+        # Presence-sensitive: the key must be read where a turn reads it (managed overlay, ${VAR}).
+        from hermes_cli.config_effective import load_user_config_effective
+        _check_custom_provider_key_env(load_user_config_effective(config_path), provider_raw, issues)
 
 
 def _warn_builtin_name_owned_by_entry(provider_raw: str, providers, issues: list) -> None:
@@ -555,26 +707,72 @@ _CONFIG_DRIFT_STEPS = (
 )
 
 
+def _warn_ignored_profile_channel_records() -> None:
+    """Warn (read-only) when a named profile's config.yaml contains ignored ``update.installs``.
+
+    A warning, never an issue: clones made before channels moved to the root copied its records
+    verbatim, so most hits are harmless duplicates that must not turn doctor's exit status red."""
+    from hermes_cli.config import require_readable_config_before_write
+    from hermes_cli.config_backend import supports_file_tooling
+    from hermes_cli.update_channel import _install_records, channel_config_path, install_id
+    from hermes_constants import get_hermes_home
+
+    if not supports_file_tooling():
+        return  # an effective remote document can't say which records the profile itself holds
+    active_home = get_hermes_home()
+    root_cfg_path = channel_config_path(active_home)
+    profile_cfg_path = active_home / "config.yaml"
+    try:  # resolve() raises RuntimeError on a symlink loop before Python 3.13
+        if profile_cfg_path.resolve() == root_cfg_path.resolve():
+            return  # the root itself, or a profile config linked to the root's: its records are the root's
+        profile_cfg = require_readable_config_before_write(profile_cfg_path)
+    except (OSError, RuntimeError, ValueError):
+        return
+    records = _install_records(profile_cfg)
+    if not records:
+        return
+    here = install_id()
+    for sha16, record in records.items():
+        record = record if isinstance(record, dict) else {}
+        channel = record.get("channel")
+        named = isinstance(channel, str) and channel.strip()
+        if sha16 != here:  # --set-channel sets the checkout it runs from: a bare command would retarget this one
+            reapply = f"It names the checkout at {record.get('path') or '<no path>'}" + (
+                f" on channel {channel}; set it there with that checkout's own `hermes update --set-channel` "
+                "if intended, and " if named else "; ")
+        elif named:
+            reapply = f"Run `hermes update --set-channel {channel}` to apply it at the root if intended, and "
+        else:
+            reapply = ""
+        detail = (
+            f"(update.installs.{sha16} in {profile_cfg_path} is ignored; update channels are "
+            f"install-wide in {root_cfg_path}. {reapply}"
+            f"Remove `update.installs` (or `update:`) from {profile_cfg_path} to clear this warning.)"
+        )
+        check_warn(f"Ignored profile channel record: {sha16}", detail)
+
+
 def _check_channel_record_hygiene() -> None:
-    """Stale per-install channel records (``update.installs.<sha16>``).
+    """Report stale ``update.installs.<sha16>`` records in root config.yaml.
 
     Same report-don't-delete posture as the state sweep. Three shapes
     (hermes_cli.update_channel.stale_channel_records): a record whose path
     holds a DIFFERENT install now (``replaced``), a record whose path is
     gone (``missing``), and a record no live install-state folder claims
     (``unclaimed``). Keep-on-doubt: doctor names the config key, the user
-    removes it.
+    removes it. The ``unclaimed`` hint never says "safe to remove":
+    the record it names can hold a non-default channel, and dropping it
+    makes ``resolve_update_channel()`` fall back to the default channel.
     """
-    try:
-        from hermes_cli.config import load_config
-        from hermes_cli.update_channel import stale_channel_records
+    from hermes_cli.config_backend import ConfigBackendUnavailable
 
-        stale = stale_channel_records(load_config() or {})
-    except Exception as exc:
+    try:
+        from hermes_cli.update_channel import read_channel_config, stale_channel_records
+
+        stale = stale_channel_records(read_channel_config())
+    except (Exception, ConfigBackendUnavailable) as exc:  # health: allow BLE001 -- a report line, never the end of doctor (the outage is a SystemExit)
         check_warn("Channel-record hygiene unreadable", f"({exc})")
-        return
-    if not stale:
-        return
+        stale = []
     for sha16, record, reason in stale:
         recorded = record.get("path") or "<no path>"
         if reason == "replaced":
@@ -582,8 +780,12 @@ def _check_channel_record_hygiene() -> None:
         elif reason == "missing":
             detail = f"(nothing at {recorded} — safe to remove update.installs.{sha16})"
         else:  # unclaimed
-            detail = f"(no live install claims {sha16} — safe to remove update.installs.{sha16})"
+            detail = (
+                f"(no live install claims {sha16} — removing update.installs.{sha16} "
+                f"also drops its recorded channel; the install then follows the default channel)"
+            )
         check_warn(f"Stale channel record: {sha16}", detail)
+    _warn_ignored_profile_channel_records()
 
 
 @doctor_check()
@@ -619,6 +821,19 @@ def _check_xai_retirement(should_fix: bool, f: Finding) -> None:
     f.manual_issues.append(f"Update {len(retired_refs)} retired xAI model reference(s) in config.yaml — see {MIGRATION_GUIDE_URL}")
 
 
+@doctor_check("Retired-model check skipped", "({e})")
+def _check_retired_primary_model(should_fix: bool, f: Finding) -> None:
+    """Report a retired configured primary; the replacement is the user's pick, never auto-applied."""
+    from hermes_cli.config import load_config
+    from hermes_cli.model_retirement import find_retired_primary_model, format_retirement_notice
+    issue = find_retired_primary_model(load_config())
+    if issue is None:
+        check_ok("Configured model is not a retired model")
+        return
+    check_warn(format_retirement_notice(issue))
+    f.manual_issues.append(format_retirement_notice(issue))
+
+
 @doctor_check("Session reset check skipped", "({e})")
 def _check_retired_session_reset(should_fix: bool, f: Finding) -> None:
     from hermes_cli.config_effective import load_user_config_effective
@@ -631,3 +846,20 @@ def _check_retired_session_reset(should_fix: bool, f: Finding) -> None:
     else:
         check_warn(format_notice(*found))
         f.manual_issues.append(format_notice(*found))
+
+
+@doctor_check("Dashboard sign-in", "(could not check: {e})")
+def _check_dashboard_sign_in(should_fix: bool, f: Finding) -> None:
+    """Warn when a configured dashboard sign-in can admit more than one account: each one acts as the owner.
+    A warning, not an issue: who may sign in is the operator's call, and nothing here can fix it."""
+    from hermes_cli.dashboard_auth.single_owner import DOCS_URL, multi_account_providers
+    from hermes_cli.plugins import discover_plugins
+    discover_plugins()  # the dashboard-auth plugins register a provider only when it is configured
+    names = multi_account_providers()
+    if not names:
+        check_ok("Dashboard sign-in admits one account at most", "(or none is configured)")
+        return
+    check_warn("Dashboard sign-in can admit more than one account", f"({', '.join(names)})")
+    check_info("Everyone who signs in acts as you: the same chats, memory, agent and terminal.")
+    check_info("Give each person their own Hermes profile or instance, or limit the login app to your account.")
+    check_info(DOCS_URL)

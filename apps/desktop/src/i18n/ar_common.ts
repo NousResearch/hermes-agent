@@ -68,6 +68,18 @@ export const arCommon = {
     on: 'مفعل',
     off: 'معطل'
   },
+  freePlanLimit: {
+    title: 'لقد استنفدت حصتك المجانية',
+    body: time =>
+      (time ? `تتجدد حصتك المجانية الساعة ${time}. ` : '') +
+      'تبدأ الخطط من 20 دولارًا أمريكيًا شهريًا وتشمل حصة يمكنك استخدامها مع أي نموذج. ويواصل Hermes العمل في السحابة حتى عندما يكون جهازك مطفأً.',
+    status: time => (time ? `نفدت الحصة المجانية · تتجدد الساعة ${time}` : 'نفدت الحصة المجانية'),
+    viewPlans: 'عرض الخطط',
+    sendWhenResets: 'الإرسال عند تجدد الحصة',
+    sendsAt: time => `سيُرسل الطلب الساعة ${time}`,
+    welcomeBack: 'مرحبًا بعودتك! هل تودّ أن أرسل طلبك السابق؟',
+    sendPrompt: 'إرسال الطلب السابق'
+  },
   ui: {
     search: {
       clear: 'مسح البحث'
@@ -90,4 +102,4 @@ export const arCommon = {
       toggle: open => `${open ? 'إظهار' : 'إخفاء'} الشريط الجانبي`
     }
   }
-} satisfies Pick<TranslationOverrides, 'sharedMetrics' | 'common' | 'ui'>
+} satisfies Pick<TranslationOverrides, 'sharedMetrics' | 'common' | 'freePlanLimit' | 'ui'>

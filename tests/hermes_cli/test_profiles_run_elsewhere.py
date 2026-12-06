@@ -199,7 +199,7 @@ def test_worktree_sweep_reads_the_pins_of_a_marked_profile(root, tmp_path):
     import sqlite3
     import time
 
-    from tools import delegate_tool_resumable as resumable
+    from agent.subagents import resumable
 
     def record(db, sid, document, *, state, pinned):
         assert resumable._write(db, lambda ledger: resumable._upsert(

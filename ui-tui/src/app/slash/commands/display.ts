@@ -6,13 +6,14 @@ import { DEFAULT_INDICATOR_STYLE, INDICATOR_STYLES, type IndicatorStyle } from '
 import { patchUiState } from '../../uiStore.js'
 import type { SlashCommand, SlashRunCtx } from '../types.js'
 
-// Display-preference commands listed in core.ts (/density /details /focus /battery) and session.ts
-// (/indicator) and run by the umbrella commands there (/verbose in session.ts, /statusbar in
-// core.ts). Living below both keeps core.ts and session.ts from importing each other. The entries
-// stay literal array blocks: scripts/gen_gateway_command_parity.py reads each block's RPC calls.
+// Display-preference handlers run only through their umbrella commands: `/verbose
+// focus|details|density` (session.ts) and `/statusbar battery|indicator` (core.ts). Their old bare
+// names are retired (`retiredSlashNotice`), so no slash table lists these entries. Living below both
+// keeps core.ts and session.ts from importing each other. The entries stay literal array blocks:
+// scripts/gen_gateway_command_parity.py reads each block's RPC calls.
 
 // Client display preferences: written to the profile's config.yaml by either backend (the shared
-// owner's config.set serves them profile-wide, like the sidecar). `/focus` names the session on the
+// owner's config.set serves them profile-wide, like the sidecar). `/verbose focus` names the session on the
 // shared owner so its tool-progress mode follows at once (the sidecar's session read it from config).
 export const saveDisplayPref = (ctx: SlashRunCtx, key: string, value: string) => {
   const session = key === 'focus' && ctx.gateway.gw?.isCanonical && ctx.sid ? { session_id: ctx.sid } : {}
@@ -131,7 +132,7 @@ export const [densityCommand, detailsCommand, focusCommand, batteryCommand, indi
       const mode = arg.trim().toLowerCase()
       const current = ctx.ui.focusView
 
-      // `/focus status` reports without writing, matching the CLI surface.
+      // `/verbose focus status` reports without writing, matching the CLI surface.
       if (mode === 'status' || mode === 'show' || mode === '?') {
         return ctx.transcript.sys(current ? t('slashCmd.core.focus.statusOn') : t('slashCmd.core.focus.statusOff'))
       }
@@ -142,7 +143,7 @@ export const [densityCommand, detailsCommand, focusCommand, batteryCommand, indi
         return ctx.transcript.sys(t('slashCmd.core.focus.usage'))
       }
 
-      // Display-only: Python owns the tool_progress stash/restore so /focus off
+      // Display-only: Python owns the tool_progress stash/restore so focus off
       // returns to whatever /verbose mode the user had. Optimistically patch the
       // badge so the status bar flips on the same frame.
       patchUiState({ focusView: next })
@@ -159,7 +160,7 @@ export const [densityCommand, detailsCommand, focusCommand, batteryCommand, indi
     run: (arg, ctx) => {
       const mode = arg.trim().toLowerCase()
 
-      // `/battery status` reports the current setting plus a live reading,
+      // `/statusbar battery status` reports the current setting plus a live reading,
       // matching the CLI surface. Fetch on demand so it works even while the
       // indicator (and its poller) is off.
       if (mode === 'status' || mode === 'show') {
@@ -196,7 +197,7 @@ export const [densityCommand, detailsCommand, focusCommand, batteryCommand, indi
   {
     help: 'pick the busy indicator: kaomoji (default), emoji, unicode (braille), or ascii',
     name: 'indicator',
-    usage: `/indicator [${INDICATOR_STYLES.join('|')}]`,
+    usage: `/statusbar indicator [${INDICATOR_STYLES.join('|')}]`,
     run: (arg, ctx) => {
       const value = arg.trim().toLowerCase()
 

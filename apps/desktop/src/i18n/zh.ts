@@ -1406,7 +1406,7 @@ export const zhOverrides = {
       kindSsh: 'SSH',
       kindLocalDesc: '由本应用管理的 Hermes 运行时。',
       kindRemoteDesc: '可通过 HTTP(S) 访问的 Hermes 网关——局域网、Tailscale 或互联网。',
-      kindCloudDesc: '通过你的 Hermes Cloud 账户发现的托管实例。',
+      kindCloudDesc: 'Hermes Cloud 机器，登录后自动保存。',
       kindSshDesc: '通过 SSH 访问的 Hermes 安装。',
       labelTitle: '名称',
       labelDesc: '必填。此实例出现的所有位置都会显示该名称；必须唯一（例如“家庭服务器”、“工作笔记本”）。',
@@ -1425,7 +1425,8 @@ export const zhOverrides = {
       duplicateSsh: (label: string) => `已存在指向此 SSH 主机的连接（“${label}”）。`,
       sameBackendHint: (label: string) => `与“${label}”是同一后端`,
       localAddHint: '“本地”不可用：应用管理的本地连接已存在（永远只有一个）。',
-      cloudAddHint: '提示：在上方登录 Hermes Cloud 可自动发现你的智能体——此表单仅用于手动注册已知的实例 URL。',
+      cloudAddHint:
+        '提示：在上方登录 Hermes Cloud 可自动添加你的机器——此表单仅用于手动注册已知的机器 URL。',
       save: '保存连接',
       saving: '保存中…',
       cancel: '取消',

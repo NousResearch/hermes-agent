@@ -344,7 +344,7 @@ export const enRedesign: RedesignOverlay = {
       remoteAuthHint: 'Hosted machines use OAuth or a username and password; self-hosted ones may use a session token.',
       cloudSavedTitle: 'Saved Cloud machines',
       cloudSavedDesc:
-        'Use a saved machine without changing your default. Sign in below to add instances. Manage names and sign-in in the saved connections list.',
+        'Use a saved machine without changing your default. Sign in below to add machines. Manage names and sign-in in the saved connections list.',
       cloudUseSaved: 'Use machine',
       probing: 'Checking how this machine authenticates…',
       authSignedInPassword:

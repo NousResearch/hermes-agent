@@ -25,6 +25,9 @@ import { refreshFleetRoster } from '@/store/fleet-roster'
 import { notify, notifyError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
 
+import { useCloudMachinesCopy } from './cloud-machines-copy'
+import { CloudMachinesSection } from './cloud-machines-panel'
+import { accountTeamName, cloudConnectionOrigins, cloudMachinesBridge, useCloudMachines } from './cloud-machines-state'
 import { ConnectionEditorFields } from './connection-editor'
 import { type ConnectionKindMeta, ConnectionRow, ConnectionsEmpty } from './connection-row'
 import { SectionHeading, SettingsBreadcrumbContext, ToggleRow } from './primitives'
@@ -199,7 +202,7 @@ function useRegistryChanges(
 /**
  * The connections registry section of Settings → Gateways: manage the named
  * agent sources (local runtime + any number of remote gateways / Hermes Cloud
- * instances / SSH hosts). Storage-level management — the active/primary
+ * machines / SSH hosts). Storage-level management — the active/primary
  * switchover UX is the connection-mode controls above this section.
  */
 interface ConnectionsRegistrySectionProps {
@@ -263,6 +266,11 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
   remoteAuthModeRef.current = remote.credentials.authMode
 
   const bridge = window.hermesDesktop?.connections
+  const cloudCopy = useCloudMachinesCopy()
+  const machinesBridge = cloudMachinesBridge()
+  const cloudMachines = useCloudMachines(machinesBridge)
+  const cloudSnapshot = cloudMachines.load.state === 'ready' ? cloudMachines.load.snapshot : null
+  const cloudOrigins = useMemo(() => cloudConnectionOrigins(cloudSnapshot), [cloudSnapshot])
   const hasLocal = Boolean(registry?.connections.some(c => c.kind === 'local'))
 
   const publishRegistry = useCallback((next: DesktopConnectionsRegistry) => {
@@ -610,6 +618,7 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
     displayedConnections.map(conn => (
       <ConnectionRow
         busy={busyId === conn.id}
+        cloudOrigin={cloudOrigins.get(conn.id)}
         conn={conn}
         isCurrent={activeConnectionId === conn.id}
         isPrimary={registry.primary === conn.id}
@@ -627,6 +636,16 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
 
   const editorFields = editor && (
     <ConnectionEditorFields
+      cloud={
+        machinesBridge
+          ? {
+              autoSaved: Boolean(editor.id && cloudOrigins.has(editor.id)),
+              bridge: machinesBridge,
+              load: cloudMachines.load,
+              publish: cloudMachines.publish
+            }
+          : undefined
+      }
       dupeError={dupeError}
       editor={editor}
       hasLocal={hasLocal}
@@ -650,11 +669,30 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
     />
   )
 
+  // An auto-saved machine comes back with its account's next listing; say so rather than hide Remove.
+  const removeDescription = (target: DesktopRegistryConnection): string => {
+    const origin = cloudOrigins.get(target.id)
+
+    return origin
+      ? cloudCopy.removeAutoDesc(target.label, accountTeamName(origin.account))
+      : s.removeConfirmDesc(target.label)
+  }
+
+  // The Cloud tab of an open add editor already offers the sign-in; one place at a time.
+  const cloudSection = machinesBridge && !(editor?.kind === 'cloud' && !editor.id) && (
+    <CloudMachinesSection
+      bridge={machinesBridge}
+      load={cloudMachines.load}
+      publish={cloudMachines.publish}
+      retry={cloudMachines.retry}
+    />
+  )
+
   const dialogs = (
     <>
       <ConfirmDialog
         confirmLabel={s.removeConnection}
-        description={removeTarget ? s.removeConfirmDesc(removeTarget.label) : ''}
+        description={removeTarget ? removeDescription(removeTarget) : ''}
         destructive
         onClose={() => setRemoveTarget(null)}
         onConfirm={() => remove()}
@@ -728,6 +766,8 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
           </div>
         )}
 
+        {cloudSection}
+
         {launchPolicy}
 
         {dialogs}
@@ -770,6 +810,7 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
         </SettingsCard>
         {editor && <SettingsCard className="gateway-connection-editor">{editorFields}</SettingsCard>}
       </SettingsGroup>
+      {cloudSection}
       <SettingsDisclosure
         count={advancedCount + 1}
         description={pages.gateway.advancedDesc}

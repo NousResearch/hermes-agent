@@ -1,0 +1,448 @@
+import { type ReactNode, useState } from 'react'
+
+import { Button } from '@/components/ui/button'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
+import { EmptyState } from '@/components/ui/empty-state'
+import { Loader } from '@/components/ui/loader'
+import { useI18n } from '@/i18n'
+import { triggerHaptic } from '@/lib/haptics'
+import { Cloud, Loader2, MoreHorizontal, Plus, RefreshCw } from '@/lib/icons'
+import { notifyError } from '@/store/notifications'
+import { usePortalShell } from '@/store/shell-variant'
+
+import type {
+  CloudAccount,
+  CloudAccountSnapshot,
+  CloudMachine,
+  CloudMachinesBridge,
+  CloudMachinesSnapshot
+} from '../../../electron/cloud-machines-types'
+
+import { CreateMachineDialog } from './cloud-create-machine-dialog'
+import { type CloudMachinesCopy, useCloudMachinesCopy } from './cloud-machines-copy'
+import {
+  accountTeamName,
+  actionErrorMessage,
+  type CloudMachinesLoad,
+  machineHealthLabel,
+  machineStatusKind,
+  machineStatusLabel,
+  STATUS_TONE
+} from './cloud-machines-state'
+import { ListRow, Pill, SectionHeading } from './primitives'
+import { SettingsAddRow, SettingsCard, SettingsGroup } from './settings-card'
+
+interface CloudMachinesSectionProps {
+  bridge: CloudMachinesBridge
+  load: CloudMachinesLoad
+  publish: (snapshot: CloudMachinesSnapshot) => void
+  retry: () => void
+}
+
+/** Sign one more account in through the browser; the main process lists and saves its machines. */
+export function useAddCloudAccount(bridge: CloudMachinesBridge, publish: (snapshot: CloudMachinesSnapshot) => void) {
+  const copy = useCloudMachinesCopy()
+  const [pending, setPending] = useState<null | string>(null)
+
+  const add = async (upgradeAccountId?: string): Promise<boolean> => {
+    const key = upgradeAccountId ?? ''
+    setPending(key)
+
+    try {
+      const result = await bridge.addAccount(upgradeAccountId ? { upgradeAccountId } : undefined)
+
+      if (result.cancelled || !result.account) {
+        return false
+      }
+
+      publish(await bridge.snapshot())
+
+      return true
+    } catch (err) {
+      notifyError(err, copy.signInFailed)
+
+      return false
+    } finally {
+      setPending(null)
+    }
+  }
+
+  return { add, pending }
+}
+
+/**
+ * The Machines page's Hermes Cloud section: one sign-in button with no account, else every
+ * signed-in account (a person in a team) with its machines, a Create machine flow per account and
+ * a way to add another account. Machines are saved as connections by the main process.
+ */
+export function CloudMachinesSection({ bridge, load, publish, retry }: CloudMachinesSectionProps) {
+  const copy = useCloudMachinesCopy()
+  const redesign = usePortalShell()
+  const { add, pending } = useAddCloudAccount(bridge, publish)
+  const [createFor, setCreateFor] = useState<CloudAccountSnapshot | null>(null)
+  const [signOutTarget, setSignOutTarget] = useState<CloudAccount | null>(null)
+
+  const body: ReactNode =
+    load.state === 'loading' ? (
+      <SettingsCard classicClassName="">
+        <div className="flex justify-center py-4">
+          <Loader className="size-6 text-(--ui-text-tertiary)" label={copy.loading} type="rose-curve" />
+        </div>
+      </SettingsCard>
+    ) : load.state === 'error' ? (
+      <SettingsCard classicClassName="">
+        <EmptyState
+          action={
+            <Button onClick={retry} size="sm" variant="outline">
+              {copy.retry}
+            </Button>
+          }
+          title={copy.loadFailed}
+        />
+      </SettingsCard>
+    ) : load.snapshot.accounts.length === 0 ? (
+      <SettingsCard classicClassName="">
+        <ListRow
+          action={
+            <Button disabled={pending !== null} onClick={() => void add()} size="sm">
+              {pending !== null ? <Loader2 className="animate-spin" /> : null}
+              {pending !== null ? copy.signingIn : copy.signIn}
+            </Button>
+          }
+          description={copy.signInHint}
+          title={copy.title}
+        />
+      </SettingsCard>
+    ) : (
+      <>
+        {load.snapshot.accounts.map(entry => (
+          <CloudAccountCard
+            bridge={bridge}
+            connecting={pending === entry.account.id}
+            entry={entry}
+            key={entry.account.id}
+            onConnect={() => void add(entry.account.id)}
+            onCreate={() => setCreateFor(entry)}
+            onSignOut={() => setSignOutTarget(entry.account)}
+            publish={publish}
+          />
+        ))}
+        <SettingsCard classicClassName="mt-3">
+          <AddAction disabled={pending !== null} onClick={() => void add()}>
+            {pending === '' ? copy.signingIn : copy.addAccount}
+          </AddAction>
+        </SettingsCard>
+      </>
+    )
+
+  const dialogs = (
+    <>
+      {createFor && <CreateMachineDialog bridge={bridge} entry={createFor} onClose={() => setCreateFor(null)} open />}
+      <ConfirmDialog
+        confirmLabel={copy.signOut}
+        description={signOutTarget ? copy.signOutDesc(accountTeamName(signOutTarget)) : ''}
+        destructive
+        onClose={() => setSignOutTarget(null)}
+        onConfirm={async () => {
+          if (!signOutTarget) {
+            return
+          }
+
+          try {
+            publish(await bridge.removeAccount(signOutTarget.id))
+          } catch (err) {
+            notifyError(err, copy.signOutFailed)
+          }
+        }}
+        open={Boolean(signOutTarget)}
+        title={copy.signOutTitle}
+      />
+    </>
+  )
+
+  if (!redesign) {
+    return (
+      <div className="mt-8 border-t border-border/60 pt-6" data-slot="cloud-machines">
+        <SectionHeading icon={Cloud} page title={copy.title} />
+        <p className="mb-3 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
+          {copy.desc}
+        </p>
+        {body}
+        {dialogs}
+      </div>
+    )
+  }
+
+  return (
+    <SettingsGroup description={copy.desc} title={copy.title}>
+      <div className="grid gap-3" data-slot="cloud-machines">
+        {body}
+      </div>
+      {dialogs}
+    </SettingsGroup>
+  )
+}
+
+/** A list card's trailing "+ action" row in the redesign, an outline button in classic. */
+function AddAction({ children, disabled, onClick }: { children: ReactNode; disabled?: boolean; onClick: () => void }) {
+  const redesign = usePortalShell()
+
+  const handle = () => {
+    triggerHaptic('selection')
+    onClick()
+  }
+
+  return redesign ? (
+    <SettingsAddRow disabled={disabled} onClick={handle}>
+      {children}
+    </SettingsAddRow>
+  ) : (
+    <Button disabled={disabled} onClick={handle} size="sm" variant="outline">
+      <Plus className="size-3.5" /> {children}
+    </Button>
+  )
+}
+
+interface CloudAccountCardProps {
+  bridge: CloudMachinesBridge
+  connecting: boolean
+  entry: CloudAccountSnapshot
+  onConnect: () => void
+  onCreate: () => void
+  onSignOut: () => void
+  publish: (snapshot: CloudMachinesSnapshot) => void
+}
+
+function CloudAccountCard({
+  bridge,
+  connecting,
+  entry,
+  onConnect,
+  onCreate,
+  onSignOut,
+  publish
+}: CloudAccountCardProps) {
+  const copy = useCloudMachinesCopy()
+  const { account } = entry
+  const team = accountTeamName(account)
+  const [refreshing, setRefreshing] = useState(false)
+
+  const refresh = async () => {
+    setRefreshing(true)
+
+    try {
+      publish(await bridge.refresh(account.id))
+    } catch (err) {
+      notifyError(err, copy.refreshFailed)
+    } finally {
+      setRefreshing(false)
+    }
+  }
+
+  const source = account.source === 'provider' ? copy.accountProvider : copy.accountDesktop
+
+  return (
+    <SettingsCard classicClassName="mt-3 rounded-lg border border-border/60 px-3 pb-3" data-account={account.id}>
+      <ListRow
+        action={
+          <AccountMenu
+            account={account}
+            copy={copy}
+            onRefresh={() => void refresh()}
+            onSignOut={onSignOut}
+            refreshing={refreshing}
+            team={team}
+          />
+        }
+        description={[account.label, source].filter(Boolean).join(' · ')}
+        title={
+          <span className="flex items-center gap-2">
+            <Cloud aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+            <span className="truncate">{team}</span>
+          </span>
+        }
+      />
+      <AccountMachines bridge={bridge} copy={copy} entry={entry} publish={publish} />
+      {!account.canConnect && (
+        <ListRow
+          action={
+            <Button disabled={connecting} onClick={onConnect} size="sm" variant="outline">
+              {connecting ? <Loader2 className="animate-spin" /> : null}
+              {copy.connect}
+            </Button>
+          }
+          description={copy.connectHint}
+          title={copy.connect}
+        />
+      )}
+      <AddAction disabled={!account.canCreate} onClick={onCreate}>
+        {copy.createMachine}
+      </AddAction>
+      {!account.canCreate && (
+        <p className="pb-2 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
+          {copy.createNeedsPermission}
+        </p>
+      )}
+    </SettingsCard>
+  )
+}
+
+function AccountMenu({
+  account,
+  copy,
+  onRefresh,
+  onSignOut,
+  refreshing,
+  team
+}: {
+  account: CloudAccount
+  copy: CloudMachinesCopy
+  onRefresh: () => void
+  onSignOut: () => void
+  refreshing: boolean
+  team: string
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button aria-label={copy.accountMenu(team)} size="icon-sm" variant="ghost">
+          {refreshing ? <Loader2 className="animate-spin" /> : <MoreHorizontal />}
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem disabled={refreshing} onSelect={onRefresh}>
+          <RefreshCw />
+          {copy.refresh}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        {account.source === 'desktop' ? (
+          <DropdownMenuItem onSelect={onSignOut} variant="destructive">
+            {copy.signOut}
+          </DropdownMenuItem>
+        ) : (
+          <DropdownMenuLabel className="max-w-64 font-normal whitespace-normal">
+            {copy.providerSignOutHint}
+          </DropdownMenuLabel>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+function AccountMachines({
+  bridge,
+  copy,
+  entry,
+  publish
+}: {
+  bridge: CloudMachinesBridge
+  copy: CloudMachinesCopy
+  entry: CloudAccountSnapshot
+  publish: (snapshot: CloudMachinesSnapshot) => void
+}) {
+  const { account, error, machines, state } = entry
+
+  if (machines.length === 0) {
+    if (state === 'idle' || state === 'loading') {
+      return (
+        <div className="flex justify-center py-3">
+          <Loader className="size-5 text-(--ui-text-tertiary)" label={copy.loading} type="rose-curve" />
+        </div>
+      )
+    }
+
+    return <EmptyState title={state === 'error' ? copy.listStale(error ?? '') : copy.noMachines} />
+  }
+
+  return (
+    <>
+      {state === 'error' && (
+        <p className="pt-2 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)" role="status">
+          {copy.listStale(error ?? '')}
+        </p>
+      )}
+      {machines.map(machine => (
+        <CloudMachineRow
+          account={account}
+          bridge={bridge}
+          copy={copy}
+          key={machine.id}
+          machine={machine}
+          publish={publish}
+        />
+      ))}
+    </>
+  )
+}
+
+function CloudMachineRow({
+  account,
+  bridge,
+  copy,
+  machine,
+  publish
+}: {
+  account: CloudAccount
+  bridge: CloudMachinesBridge
+  copy: CloudMachinesCopy
+  machine: CloudMachine
+  publish: (snapshot: CloudMachinesSnapshot) => void
+}) {
+  const { locale } = useI18n()
+  const [starting, setStarting] = useState(false)
+  const kind = machineStatusKind(machine)
+  const health = machineHealthLabel(machine, copy)
+
+  const start = async () => {
+    setStarting(true)
+
+    try {
+      await bridge.startMachine(account.id, machine.id)
+      publish(await bridge.refresh(account.id))
+    } catch (err) {
+      notifyError(new Error(actionErrorMessage(err, copy, locale)), copy.startFailed)
+    } finally {
+      setStarting(false)
+    }
+  }
+
+  return (
+    <div data-machine={machine.id}>
+      <ListRow
+        action={
+          kind === 'stopped' && account.canCreate && !machine.missing ? (
+            <Button disabled={starting} onClick={() => void start()} size="sm" variant="outline">
+              {starting ? <Loader2 className="animate-spin" /> : null}
+              {copy.start}
+            </Button>
+          ) : undefined
+        }
+        description={machine.missing ? copy.missing : machine.dashboardUrl ? hostOf(machine.dashboardUrl) : undefined}
+        title={
+          <span className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="truncate">{machine.name}</span>
+            {!machine.missing && <Pill tone={STATUS_TONE[kind]}>{machineStatusLabel(machine, copy)}</Pill>}
+            {health && <Pill tone="warn">{health}</Pill>}
+            {machine.connectionId && !machine.missing && <Pill tone="primary">{copy.saved}</Pill>}
+          </span>
+        }
+      />
+    </div>
+  )
+}
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host
+  } catch {
+    return url
+  }
+}

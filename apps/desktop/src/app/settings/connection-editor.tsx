@@ -5,6 +5,11 @@ import { Input } from '@/components/ui/input'
 import { useI18n } from '@/i18n'
 import { Loader2 } from '@/lib/icons'
 
+import type { CloudMachinesBridge, CloudMachinesSnapshot } from '../../../electron/cloud-machines-types'
+
+import { useCloudMachinesCopy } from './cloud-machines-copy'
+import { useAddCloudAccount } from './cloud-machines-panel'
+import type { CloudMachinesLoad } from './cloud-machines-state'
 import type { ConnectionKindMeta } from './connection-row'
 import type { EditorState } from './connections-registry'
 import { ListRow, Pill } from './primitives'
@@ -20,6 +25,14 @@ interface ConnectionEditorFieldsProps {
   onDupeErrorChange: (error: null | string) => void
   onCancel: () => void
   onSave: () => void
+  /** The Hermes Cloud machines bridge and its listing; present, the Cloud tab is a sign-in
+   *  instead of a URL form, and an auto-saved machine's row edits only its name. */
+  cloud?: {
+    autoSaved: boolean
+    bridge: CloudMachinesBridge
+    load: CloudMachinesLoad
+    publish: (snapshot: CloudMachinesSnapshot) => void
+  }
 }
 
 /** The add/edit form for one saved connection: kind, name, endpoint and auth, headers, SSH host. */
@@ -33,10 +46,16 @@ export function ConnectionEditorFields({
   onEditorChange,
   onDupeErrorChange,
   onCancel,
-  onSave
+  onSave,
+  cloud
 }: ConnectionEditorFieldsProps) {
   const { t } = useI18n()
   const s = t.settings.connections
+  // Hermes Cloud machines are discovered and saved by the main process: a new Cloud entry is a
+  // sign-in, and an auto-saved one keeps only its name editable (its address is the portal's).
+  const cloudSignIn = Boolean(cloud) && editor.kind === 'cloud' && !editor.id
+  const cloudAuto = Boolean(cloud?.autoSaved) && editor.kind === 'cloud'
+  const urlForm = (editor.kind === 'remote' || editor.kind === 'cloud') && !cloudSignIn && !cloudAuto
 
   return (
     <>
@@ -67,8 +86,52 @@ export function ConnectionEditorFields({
       </div>
       <p className="text-xs text-muted-foreground">{kindMeta[editor.kind].desc}</p>
       {!editor.id && hasLocal ? <p className="text-xs text-muted-foreground">{s.localAddHint}</p> : null}
-      {!editor.id && editor.kind === 'cloud' ? <p className="text-xs text-muted-foreground">{s.cloudAddHint}</p> : null}
+      {!editor.id && editor.kind === 'cloud' && !cloud ? (
+        <p className="text-xs text-muted-foreground">{s.cloudAddHint}</p>
+      ) : null}
 
+      {cloudSignIn && cloud ? (
+        <CloudEditorSignIn bridge={cloud.bridge} load={cloud.load} onCancel={onCancel} publish={cloud.publish} />
+      ) : (
+        <ConnectionEditorForm
+          dupeError={dupeError}
+          editor={editor}
+          onCancel={onCancel}
+          onDupeErrorChange={onDupeErrorChange}
+          onEditorChange={onEditorChange}
+          onSave={onSave}
+          remote={remote}
+          saving={saving}
+          urlForm={urlForm}
+        />
+      )}
+    </>
+  )
+}
+
+interface ConnectionEditorFormProps extends Pick<
+  ConnectionEditorFieldsProps,
+  'dupeError' | 'editor' | 'onCancel' | 'onDupeErrorChange' | 'onEditorChange' | 'onSave' | 'remote' | 'saving'
+> {
+  urlForm: boolean
+}
+
+function ConnectionEditorForm({
+  dupeError,
+  editor,
+  onCancel,
+  onDupeErrorChange,
+  onEditorChange,
+  onSave,
+  remote,
+  saving,
+  urlForm
+}: ConnectionEditorFormProps) {
+  const { t } = useI18n()
+  const s = t.settings.connections
+
+  return (
+    <>
       <ListRow
         action={
           <Input
@@ -81,7 +144,7 @@ export function ConnectionEditorFields({
         title={s.labelTitle}
       />
 
-      {(editor.kind === 'remote' || editor.kind === 'cloud') && (
+      {urlForm && (
         <RemoteSetupFields
           disabled={saving}
           onUrlChange={() => onDupeErrorChange(null)}
@@ -90,9 +153,9 @@ export function ConnectionEditorFields({
         />
       )}
 
-      {editor.kind === 'cloud' && <CloudSignInRow remote={remote} saving={saving} />}
+      {urlForm && editor.kind === 'cloud' && <CloudSignInRow remote={remote} saving={saving} />}
 
-      {(editor.kind === 'remote' || editor.kind === 'cloud') && (
+      {urlForm && (
         <ConnectionHeadersField headers={editor.headers} onChange={headers => onEditorChange({ ...editor, headers })} />
       )}
 
@@ -133,6 +196,50 @@ export function ConnectionEditorFields({
         </Button>
         <Button disabled={saving || !editor.label.trim()} onClick={onSave} size="sm">
           {saving ? s.saving : s.save}
+        </Button>
+      </div>
+    </>
+  )
+}
+
+/** The Cloud tab of the add editor: sign in (every machine is then saved automatically), or, once
+ *  signed in, a pointer to the Hermes Cloud section and a way to add another account. */
+function CloudEditorSignIn({
+  bridge,
+  load,
+  onCancel,
+  publish
+}: {
+  bridge: CloudMachinesBridge
+  load: CloudMachinesLoad
+  onCancel: () => void
+  publish: (snapshot: CloudMachinesSnapshot) => void
+}) {
+  const { t } = useI18n()
+  const copy = useCloudMachinesCopy()
+  const { add, pending } = useAddCloudAccount(bridge, publish)
+  const signedIn = load.state === 'ready' && load.snapshot.accounts.length > 0
+
+  return (
+    <>
+      <ListRow
+        action={
+          <Button
+            disabled={pending !== null || load.state === 'loading'}
+            onClick={() => void add().then(added => added && onCancel())}
+            size="sm"
+            variant={signedIn ? 'outline' : 'default'}
+          >
+            {pending !== null ? <Loader2 className="animate-spin" /> : null}
+            {pending !== null ? copy.signingIn : signedIn ? copy.addAccount : copy.signIn}
+          </Button>
+        }
+        description={signedIn ? copy.editorSignedIn : copy.signInHint}
+        title={copy.title}
+      />
+      <div className="flex justify-end gap-2">
+        <Button onClick={onCancel} size="sm" variant="ghost">
+          {t.settings.connections.cancel}
         </Button>
       </div>
     </>

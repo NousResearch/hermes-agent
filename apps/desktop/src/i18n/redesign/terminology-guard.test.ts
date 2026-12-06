@@ -268,6 +268,12 @@ const CLASSIC_KEEPS: Record<string, string> = {
     'preview.web.remoteLoopback',
     'prompts.vaultUnlockDesc',
     'prompts.vaultSaveDesc'
+  ),
+  // Hermes Cloud calls what it hosts "machines" in both shells: the product's own noun.
+  ...keep(
+    'a Hermes Cloud machine, the product noun',
+    'settings.connections.kindCloudDesc',
+    'settings.connections.cloudAddHint'
   )
 }
 

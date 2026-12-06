@@ -1,0 +1,185 @@
+import { useCallback, useEffect, useState } from 'react'
+
+import type {
+  CloudAccountSnapshot,
+  CloudMachine,
+  CloudMachineActionError,
+  CloudMachinesBridge,
+  CloudMachinesSnapshot
+} from '../../../electron/cloud-machines-types'
+
+import type { CloudMachinesCopy } from './cloud-machines-copy'
+
+/** The main process's machines bridge, absent on an older main or the Webapp's browser bridge. */
+export function cloudMachinesBridge(): CloudMachinesBridge | undefined {
+  return window.hermesDesktop?.cloud?.machines
+}
+
+export type CloudMachinesLoad =
+  | { state: 'error' }
+  | { state: 'loading' }
+  | { snapshot: CloudMachinesSnapshot; state: 'ready' }
+
+/**
+ * Every signed-in Hermes Cloud account and its machines. The first read is the main process's
+ * snapshot (never the network); after that `onChanged` replaces it in place, without a spinner.
+ */
+export function useCloudMachines(bridge: CloudMachinesBridge | undefined) {
+  const [load, setLoad] = useState<CloudMachinesLoad>({ state: 'loading' })
+
+  const read = useCallback(() => {
+    if (!bridge) {
+      return () => undefined
+    }
+
+    let live = true
+    setLoad(current => (current.state === 'ready' ? current : { state: 'loading' }))
+    bridge
+      .snapshot()
+      .then(snapshot => live && setLoad({ snapshot, state: 'ready' }))
+      .catch(() => live && setLoad(current => (current.state === 'ready' ? current : { state: 'error' })))
+
+    return () => void (live = false)
+  }, [bridge])
+
+  useEffect(() => read(), [read])
+
+  useEffect(() => bridge?.onChanged(snapshot => setLoad({ snapshot, state: 'ready' })), [bridge])
+
+  const publish = useCallback((snapshot: CloudMachinesSnapshot) => setLoad({ snapshot, state: 'ready' }), [])
+
+  return { load, publish, retry: read }
+}
+
+export type MachineStatusKind = 'error' | 'running' | 'sleeping' | 'starting' | 'stopped' | 'unknown'
+
+const STATUS_KINDS: Record<string, MachineStatusKind> = {
+  CREATING: 'starting',
+  ERROR: 'error',
+  FAILED: 'error',
+  PENDING: 'starting',
+  PROVISIONING: 'starting',
+  RUNNING: 'running',
+  STARTING: 'starting',
+  STOPPED: 'stopped',
+  STOPPING: 'stopped'
+}
+
+export function machineStatusKind(machine: Pick<CloudMachine, 'isSleeping' | 'status'>): MachineStatusKind {
+  const kind = STATUS_KINDS[machine.status.toUpperCase()] ?? 'unknown'
+
+  return kind === 'running' && machine.isSleeping ? 'sleeping' : kind
+}
+
+export const STATUS_TONE: Record<MachineStatusKind, 'destructive' | 'muted' | 'success' | 'warn'> = {
+  error: 'destructive',
+  running: 'success',
+  sleeping: 'muted',
+  starting: 'warn',
+  stopped: 'muted',
+  unknown: 'muted'
+}
+
+export function machineStatusLabel(
+  machine: Pick<CloudMachine, 'isSleeping' | 'status'>,
+  copy: CloudMachinesCopy
+): string {
+  const kind = machineStatusKind(machine)
+
+  return kind === 'unknown' ? machine.status : copy.status[kind]
+}
+
+/** DEGRADED / UNHEALTHY as a warning label; healthy and unknown say nothing. */
+export function machineHealthLabel(machine: Pick<CloudMachine, 'health'>, copy: CloudMachinesCopy): null | string {
+  const health = machine.health.toUpperCase()
+
+  return health === 'DEGRADED' ? copy.health.degraded : health === 'UNHEALTHY' ? copy.health.unhealthy : null
+}
+
+/** A ready machine: provisioned dashboard and RUNNING (the mobile app's "addable" rule). */
+export function machineReady(machine: Pick<CloudMachine, 'dashboardUrl' | 'status'>): boolean {
+  return machine.status.toUpperCase() === 'RUNNING' && Boolean(machine.dashboardUrl)
+}
+
+/** The team an account belongs to, as its header names it. */
+export function accountTeamName(account: CloudAccountSnapshot['account']): string {
+  return account.org.name || account.org.slug || account.org.id
+}
+
+/** "Hermes n" for the next machine: one past the count, then the first number nobody uses. */
+export function suggestedMachineName(machines: Pick<CloudMachine, 'name'>[], copy: CloudMachinesCopy): string {
+  const taken = new Set(machines.map(machine => machine.name.trim().toLowerCase()))
+  let n = machines.length + 1
+
+  while (taken.has(copy.create.defaultName(n).toLowerCase())) {
+    n += 1
+  }
+
+  return copy.create.defaultName(n)
+}
+
+/** Which account and machine a saved connection came from, when Hermes saved it automatically. */
+export interface CloudConnectionOrigin {
+  account: CloudAccountSnapshot['account']
+  machine: CloudMachine
+}
+
+export function cloudConnectionOrigins(snapshot: CloudMachinesSnapshot | null): Map<string, CloudConnectionOrigin> {
+  const origins = new Map<string, CloudConnectionOrigin>()
+
+  for (const { account, machines } of snapshot?.accounts ?? []) {
+    for (const machine of machines) {
+      if (machine.connectionId) {
+        origins.set(machine.connectionId, { account, machine })
+      }
+    }
+  }
+
+  return origins
+}
+
+export function formatUsd(amount: number, locale: string): string {
+  return new Intl.NumberFormat(locale, { currency: 'USD', style: 'currency' }).format(amount)
+}
+
+function isActionError(error: unknown): error is CloudMachineActionError {
+  return typeof error === 'object' && error !== null && typeof (error as { code?: unknown }).code === 'string'
+}
+
+/** Plain copy for a refused create/start, by the portal's code. IPC rejections arrive as an Error
+ *  whose message may carry the JSON payload, so both shapes are read. */
+export function actionErrorMessage(error: unknown, copy: CloudMachinesCopy, locale: string): string {
+  const parsed = isActionError(error) ? error : parseActionError(error)
+
+  if (!parsed) {
+    return copy.create.errors.unknown
+  }
+
+  const errors = copy.create.errors
+  const min = parsed.minBalanceUsd == null ? null : formatUsd(parsed.minBalanceUsd, locale)
+
+  if (parsed.code === 'insufficient_balance') {
+    return errors.insufficient_balance(min)
+  }
+
+  const known = errors[parsed.code as Exclude<keyof typeof errors, 'insufficient_balance'>]
+
+  return typeof known === 'string' ? known : errors.unknown
+}
+
+function parseActionError(error: unknown): CloudMachineActionError | null {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  const start = message.indexOf('{')
+
+  if (start < 0) {
+    return null
+  }
+
+  try {
+    const value: unknown = JSON.parse(message.slice(start))
+
+    return isActionError(value) ? value : null
+  } catch {
+    return null
+  }
+}

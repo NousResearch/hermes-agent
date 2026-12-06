@@ -61,3 +61,31 @@ def test_a_machine_pass_works_on_its_own_and_a_browser_logins_token_does_not(gat
 def test_a_machine_pass_opens_the_gateway_socket_and_a_browser_logins_token_does_not(gated, portal, rsa_keypair):
     assert _gateway_socket_with(gated, _mint_token(rsa_keypair, extra_claims=PASSES["desktop"])) is None
     assert _gateway_socket_with(gated, _mint_token(rsa_keypair, extra_claims={"sid": "acg_browserlogin1"})) == 4401
+
+
+def test_a_native_app_answer_counts_only_from_the_provider_that_verifies_the_token(gated, portal, rsa_keypair):
+    from hermes_cli.dashboard_auth import register_provider
+
+    class Vouches(nous_plugin.NousDashboardAuthProvider):
+        """Says yes to every token but verifies none: it may not vouch for the Nous provider's tokens."""
+        name = "vouches"
+
+        def issued_to_native_app(self, *, token):
+            return True
+
+        def verify_session(self, *, access_token):
+            return None
+
+    class Breaks(Vouches):
+        name = "breaks"
+
+        def issued_to_native_app(self, *, token):
+            raise ValueError("buggy plugin")
+
+    register_provider(Vouches(client_id="agent:inst123", portal_url="https://portal.example.com"))
+    register_provider(Breaks(client_id="agent:inst123", portal_url="https://portal.example.com"))
+    browser_login = _mint_token(rsa_keypair, extra_claims={"sid": "acg_browserlogin1"})
+    _refused(gated.browser().get("/api/auth/me", headers=_bearer(browser_login)))  # a 401, not a 500
+    assert _gateway_socket_with(gated, browser_login) == 4401
+    machine_pass = _mint_token(rsa_keypair, extra_claims=PASSES["desktop"])
+    assert gated.browser().get("/api/auth/me", headers=_bearer(machine_pass)).status_code == 200

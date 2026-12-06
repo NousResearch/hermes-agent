@@ -138,10 +138,24 @@ def access_token_works_alone(request: Request, token: str) -> bool:
 
 def _issued_to_native_app(token: str) -> bool:
     """Whether a registered session provider says its IdP issued *token* to a native app, outside
-    any browser login (``DashboardAuthProvider.issued_to_native_app``)."""
+    any browser login (``DashboardAuthProvider.issued_to_native_app``), AND that same provider
+    verifies it: the admission is the admitting provider's own, never one provider vouching for a
+    token another provider then accepts. A hook that raises answers no for its provider; a
+    ``ProviderError`` (IdP unreachable) propagates like every other verify, so callers answer 503."""
     from hermes_cli.dashboard_auth import list_session_providers
+    from hermes_cli.dashboard_auth.base import ProviderError
 
-    return bool(token) and any(p.issued_to_native_app(token=token) for p in list_session_providers())
+    if not token:
+        return False
+    for provider in list_session_providers():
+        try:
+            if provider.issued_to_native_app(token=token) and provider.verify_session(access_token=token) is not None:
+                return True
+        except ProviderError:
+            raise
+        except Exception:  # health: allow BLE001 -- a third-party hook must not turn a 401 into a 500
+            _log.warning("dashboard auth provider %s failed its native-app check", provider.name, exc_info=True)
+    return False
 
 
 def _is_deployment_token(token: str) -> bool:

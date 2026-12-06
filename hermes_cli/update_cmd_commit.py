@@ -37,6 +37,7 @@ from hermes_cli._early_recovery import (
     write_durable_text,
 )
 from hermes_cli.update_cmd_common import _record_stop
+from hermes_cli.update_cmd_stash import _clear_pending_autostash
 from hermes_cli.update_custody import run_git
 
 logger = logging.getLogger("hermes_cli.update_cmd")
@@ -692,9 +693,12 @@ def begin_update_attempt() -> None:
 
     The state above is per attempt, not per process: a second update in one interpreter (a
     long-lived caller) that inherited the first one's snapshot and owner would hand back the
-    first update's committed debt as its own undo when its move is refused (review O5).
+    first update's committed debt as its own undo when its move is refused (review O5). The
+    same holds for the autostash: an earlier attempt's unsettled stash is not this one's to
+    report, or an update that never stashed ends partial naming someone else's stash.
     """
     global _armed_snapshot, _run_start, _obligation_root, _owner
+    _clear_pending_autostash()
     _owner = ""
     _armed_snapshot = None
     _armed_bytes.clear()

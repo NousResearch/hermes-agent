@@ -100,3 +100,22 @@ def test_cross_file_teardown_undoes_a_mid_run_truststore_injection(monkeypatch):
     assert httpsession.create_urllib3_context() is not None
     assert ssl_verify._installed is None  # the next file's first client injects afresh
     assert ssl_verify._CA_CONTEXTS == {}  # no truststore-backed context survives either
+
+
+def test_cross_file_teardown_drops_check_fn_verdicts_incl_the_last_good_grace():
+    """A tool probe that said True in one file (real plugin discovery found a provider) must not
+    keep that tool live in the next file, whose own probe says False."""
+    from tools import registry
+
+    available = [True]
+
+    def probe():
+        return available[0]
+
+    this_test = types.SimpleNamespace(path=Path("tests/agent/test_a.py"))
+    next_file = types.SimpleNamespace(path=Path("tests/agent/test_b.py"))
+    assert registry._check_fn_cached(probe) is True
+    available[0] = False
+
+    reset_test_state_after_teardown(this_test, next_file)
+    assert registry._check_fn_cached(probe) is False

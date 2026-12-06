@@ -258,8 +258,11 @@ def _incoming_headers(raw: dict, existing: Any) -> dict:
 
 
 def _server_fields(entry: dict, existing: Optional[dict]) -> dict:
-    """*entry* with the machine-sync fields of the row it edits (none for a new row)."""
-    kept = {k: existing[k] for k in SERVER_FIELDS if existing and k in existing}
+    """*entry* with the machine-sync fields of the row it edits: none for a new row, and none when
+    the edit moves the row to another address (it is no longer that machine's: the next listing
+    must not move it back)."""
+    moved = existing is not None and entry.get("url") != existing.get("url")
+    kept = {} if moved else {k: existing[k] for k in SERVER_FIELDS if existing and k in existing}
     return {**{k: v for k, v in entry.items() if k not in SERVER_FIELDS}, **kept}
 
 

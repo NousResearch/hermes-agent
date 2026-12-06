@@ -157,6 +157,11 @@ export function createCloudMachinesClient(options: CloudMachinesClientOptions): 
   const listeners = new Set<(snapshot: CloudMachinesSnapshot) => void>()
   let last = ''
   let timer: null | ReturnType<typeof setInterval> = null
+  // Reads are numbered as they start; one that started before the newest published read is
+  // stale (it may predate a refresh or a start) and answers with that newer snapshot instead.
+  let issued = 0
+  let publishedSeq = 0
+  let latest: CloudMachinesSnapshot | null = null
 
   const call = async <T>(request: HermesApiRequest): Promise<T> => {
     try {
@@ -168,7 +173,13 @@ export function createCloudMachinesClient(options: CloudMachinesClientOptions): 
 
   const accountQuery = (accountId: string) => `account=${encodeURIComponent(accountId)}`
 
-  const publish = (snapshot: CloudMachinesSnapshot): CloudMachinesSnapshot => {
+  const publish = (seq: number, snapshot: CloudMachinesSnapshot): CloudMachinesSnapshot => {
+    if (latest && seq < publishedSeq) {
+      return latest
+    }
+
+    publishedSeq = seq
+    latest = snapshot
     const key = JSON.stringify(snapshot)
 
     if (key !== last) {
@@ -179,19 +190,21 @@ export function createCloudMachinesClient(options: CloudMachinesClientOptions): 
     return snapshot
   }
 
-  const snapshot = async () => publish(trimSnapshot(await call({ path: '/api/cloud/machines', timeoutMs: 15_000 })))
+  const read = async (request: HermesApiRequest) => {
+    const seq = ++issued
 
-  const refresh = async (accountId?: string) =>
-    publish(
-      trimSnapshot(
-        await call({
-          body: accountId ? { accountId } : {},
-          method: 'POST',
-          path: '/api/cloud/machines/refresh',
-          timeoutMs: 30_000
-        })
-      )
-    )
+    return publish(seq, trimSnapshot(await call(request)))
+  }
+
+  const snapshot = () => read({ path: '/api/cloud/machines', timeoutMs: 15_000 })
+
+  const refresh = (accountId?: string) =>
+    read({
+      body: accountId ? { accountId } : {},
+      method: 'POST',
+      path: '/api/cloud/machines/refresh',
+      timeoutMs: 30_000
+    })
 
   const poll = () => {
     if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {

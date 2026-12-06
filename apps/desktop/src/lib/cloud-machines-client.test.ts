@@ -90,4 +90,24 @@ describe('createCloudMachinesClient', () => {
     expect(seen).toHaveBeenCalledTimes(1)
     stop()
   })
+
+  it('never lets a read that started before a newer one overwrite it', async () => {
+    const answers: ((value: unknown) => void)[] = []
+    const api = fakeApi(() => new Promise(resolve => answers.push(resolve)))
+    const client = createCloudMachinesClient({ api, pollMs: 60_000 })
+    const seen = vi.fn()
+    const stop = client.onChanged(seen)
+    const newer = { ...wireSnapshot, accounts: [] }
+
+    const older = client.snapshot()
+    const refreshed = client.refresh()
+    answers[1](newer)
+    await expect(refreshed).resolves.toMatchObject({ accounts: [] })
+    // The older read lands last: it answers with the newer view and tells nobody.
+    answers[0](wireSnapshot)
+    await expect(older).resolves.toMatchObject({ accounts: [] })
+    expect(seen).toHaveBeenCalledTimes(1)
+    expect(seen.mock.calls[0][0]).toMatchObject({ accounts: [] })
+    stop()
+  })
 })

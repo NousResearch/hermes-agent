@@ -87,7 +87,7 @@ def gateway(tmp_path, monkeypatch, portal):
     from hermes_cli.web_routers import cloud
 
     # Process-lifetime caches of the gateway: each test is a fresh gateway.
-    for cache in (machines._listings, machines._relisting, machines.no_exchange, machines.no_scope,
+    for cache in (machines._listings, machines._relisting, machines._landed, machines.no_exchange, machines.no_scope,
                   accounts._install_orgs, passes._passes):
         cache.clear()
     home = tmp_path / "hermes"
@@ -371,3 +371,77 @@ def test_an_install_listing_started_before_the_login_changed_saves_nothing(gatew
     assert rows == [("user-3:o2", "m2")]
     assert json.loads((home / "cloud_install_accounts.json").read_text())["installs"] == {str(home): "user-3:o2"}
     assert machines.listing(install.id).listed_at is None
+
+
+def test_an_older_listing_that_finishes_last_changes_nothing(gateway, portal, monkeypatch):
+    from hermes_cli.cloud_agents import accounts, machines, portal as nous
+    from hermes_cli.cloud_agents.self_id import own_identity
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://old.example.test")]})
+    install, session = accounts.session_for(None)
+    real = nous.discover
+    answered, release = threading.Event(), threading.Event()
+
+    def old_answer_arrives_late(listed_session, org=None):
+        body = real(listed_session, org)
+        if threading.current_thread().name == "older-listing":
+            answered.set()
+            release.wait(5)
+        return body
+
+    monkeypatch.setattr(nous, "discover", old_answer_arrives_late)
+    older = threading.Thread(target=machines.relist, args=(install, session, own_identity()), name="older-listing")
+    older.start()
+    assert answered.wait(5)
+    # Meanwhile the machine moved and fell asleep; a refresh started after it lands first.
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://new.example.test", isSleeping=True)]})
+    http.post("/api/cloud/machines/refresh", json={})
+    release.set()
+    older.join(5)
+
+    [row] = _rows(home).values()
+    assert row["url"] == "https://new.example.test"
+    [listed] = machines.listing("user-1:o1").machines
+    assert listed["isSleeping"] is True and listed["dashboardUrl"] == "https://new.example.test"
+
+
+def test_a_gateway_known_only_by_its_webapp_url_never_saves_or_relays_to_itself(gateway, portal):
+    from hermes_cli import gateway_connections as store
+    from hermes_cli import gateway_connections_reach as reach
+    from hermes_cli.cloud_agents.passes import PassRefused
+
+    (http, home), (server, _url) = gateway, portal
+    (home / "config.yaml").write_text("webapp:\n  public_url: https://two.example.test/\n")
+    stopped = _machine("m1", "https://one.example.test", status="STOPPED")
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agent": stopped, "agents": [
+        stopped, _machine("m2", "https://two.example.test")]})
+    # Starting another machine re-lists the account: this gateway (m2, by its Webapp URL) is not saved.
+    assert http.post("/api/cloud/agents/m1/start").status_code == 200
+    assert {r["cloudMachineId"] for r in _rows(home).values()} == {"m1"}
+
+    own = {"id": "me", "kind": "cloud", "label": "Me", "url": "https://two.example.test", "authMode": "oauth",
+           "cloudAccountId": "user-1:o1", "cloudMachineId": "m2"}
+    store.mutate_registry(lambda reg: ({**reg, "connections": [*reg["connections"], own]}, None))
+    minted = len([s for s in server.seen if s["form"].get("audience")])
+    with pytest.raises(PassRefused, match="this gateway itself"):
+        reach.resolve_target("me")
+    assert len([s for s in server.seen if s["form"].get("audience")]) == minted
+
+
+def test_moving_an_adopted_row_to_another_address_lets_go_of_the_machine(gateway, portal):
+    from hermes_cli import gateway_connections as store
+
+    (http, home), (server, _url) = gateway, portal
+    store.save_connection({"kind": "remote", "label": "Mine", "url": "https://two.example.test", "authMode": "oauth"})
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m2", "https://two.example.test")]})
+    http.post("/api/cloud/machines/refresh", json={})
+    [row] = _rows(home).values()
+    assert row["cloudMachineId"] == "m2"
+
+    store.save_connection({**{k: row[k] for k in ("id", "kind", "label", "authMode")},
+                           "url": "https://elsewhere.example.test"})
+    assert "cloudMachineId" not in _rows(home)[row["id"]]
+    http.post("/api/cloud/machines/refresh", json={})
+    assert _rows(home)[row["id"]]["url"] == "https://elsewhere.example.test"

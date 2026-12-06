@@ -24,11 +24,7 @@
 import type http from 'node:http'
 
 import { readStatusCode } from './api-transport'
-import {
-  cloudAgentAccessLostError,
-  cloudExchangeRateLimitedError,
-  cloudLoginRequiredError
-} from './cloud-auth-errors'
+import { cloudAgentAccessLostError, cloudExchangeRateLimitedError, cloudLoginRequiredError } from './cloud-auth-errors'
 import {
   createNativeAccessTokenCoordinator,
   type NativeAccessTokenOptions,
@@ -220,6 +216,14 @@ export function createPortalSession(deps: PortalSessionDependencies) {
     // open: never let the older one overwrite it.
     if (!isCurrent()) {
       throw new NativeAuthChangedError()
+    }
+
+    // Cancel stays effective while the browser's code is being redeemed: a
+    // reply that lands after it stores nothing.
+    if (flow.controller.signal.aborted) {
+      log('[cloud] Hermes Cloud sign-in was cancelled')
+
+      return { signedIn: hasLivePortalSession(), cancelled: true }
     }
 
     coordinator.storeTokens(portalBaseUrl, tokens)

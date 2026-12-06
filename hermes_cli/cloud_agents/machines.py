@@ -7,6 +7,11 @@ it); ``POST /api/cloud/machines/refresh`` re-lists before answering. Every succe
 no row. The re-list thread runs with the caller's context copied (profile scope bound): it reads
 only the install bearer it was handed and the root connections store.
 
+Every caller (snapshot, refresh, start, the relay) lists through :func:`relist`, and listings are
+ordered by when they STARTED: a listing lands (rows, cached machines, error) only while no listing
+that started after it has landed for the account, checked under the registry lock its rows are
+written under. An older listing that finishes last changes nothing.
+
 An install account that disappears (``accounts.settle_install``: the profile signed out, or its login
 is now another person or team) is detached (``sync.detach_account``): its auto rows go and rows it
 adopted lose the ids, so the next account that lists the same machine adopts them again. Every read
@@ -46,6 +51,10 @@ class AccountListing:
 _listings: dict[str, AccountListing] = {}
 _relisting: dict[str, threading.Thread] = {}
 _lock = threading.Lock()
+#: Listings are numbered as they start (one counter for every account: an install account's id
+#: may change once its listing names its team); the newest number landed per account id.
+_started = 0
+_landed: dict[str, int] = {}
 #: Accounts whose portal refused the machine-pass exchange (``exchange_unsupported``).
 no_exchange: set[str] = set()
 #: Accounts whose token lacks ``cloud_agents:manage`` (the portal's 403 ``insufficient_scope``; a
@@ -77,6 +86,29 @@ def _store(account_id: str, value: AccountListing) -> None:
         _listings[account_id] = value
 
 
+def _next_listing() -> int:
+    global _started
+    with _lock:
+        _started += 1
+        return _started
+
+
+def _land(account_id: str, seq: int) -> bool:
+    """Claim *account_id* for listing *seq*: False when a listing that started later has landed."""
+    with _lock:
+        if _landed.get(account_id, 0) > seq:
+            return False
+        _landed[account_id] = seq
+        return True
+
+
+def _store_if_newest(account_id: str, seq: int, value: AccountListing) -> None:
+    with _lock:
+        if _landed.get(account_id, 0) <= seq:
+            _landed[account_id] = seq
+            _listings[account_id] = value
+
+
 def _rekeyed(account: Account, org: Optional[dict]) -> Account:
     """The install account once its listing names its team (its token may carry no org claim)."""
     if not org:
@@ -92,39 +124,44 @@ def _settle_install(install: Optional[Account]) -> None:
         forget(gone)
 
 
-def ingest(account: Account, body: dict[str, Any], is_self: SelfIdentity) -> Account:
-    """Record one successful ``discover`` answer and sync its machines; the (re-keyed) account."""
+def ingest(account: Account, body: dict[str, Any], is_self: SelfIdentity, seq: int) -> Account:
+    """Record successful ``discover`` answer *seq* and sync its machines; the (re-keyed) account."""
     account = _rekeyed(account, body.get("org"))
     _settle_install(account)  # the account this login replaces lets go of its rows first
     machines = tuple(body.get("agents") or ())
     team = ((body.get("org") or account.org or {}).get("name")) or ""
-    # Signed out while this listing was in flight: its answer saves no row and no listing.
-    sync.reconcile(sync.Listing(account.id, team, machines), is_self.matches, lambda: accounts.is_held(account))
+    # Signed out while this listing was in flight, or a newer listing landed first: its answer
+    # saves no row and no listing.
+    sync.reconcile(sync.Listing(account.id, team, machines), is_self.matches,
+                   lambda: accounts.is_held(account) and _land(account.id, seq))
     if accounts.is_held(account):
         no_scope.pop(account.id, None)
-        _store(account.id, AccountListing(machines=machines, org=body.get("org") or account.org, listed_at=time.time()))
+        _store_if_newest(account.id, seq, AccountListing(machines=machines, org=body.get("org") or account.org,
+                                                         listed_at=time.time()))
     return account
 
 
 def relist(account: Account, session: Session, is_self: SelfIdentity) -> Account:
-    """List *account*'s machines now. A failure is recorded on its listing, never raised."""
-    previous = listing(account.id)
-    _store(account.id, replace(previous, loading=True))
+    """List *account*'s machines now. A failure is recorded on its listing, never raised; a listing
+    that a later-started one has overtaken changes nothing."""
+    seq = _next_listing()
+    _store(account.id, replace(listing(account.id), loading=True))
     try:
         body = portal.discover(session)
         if body.get("needsOrgSelection"):
             raise CloudAgentsError("This sign-in is not pinned to one team. Sign in again.", 409,
                                    "org_selection_required")
-        return ingest(account, body, is_self)
+        return ingest(account, body, is_self, seq)
     except CloudAgentsError as exc:
         note_refusal(account.id, exc)
         scope = exc.code == SCOPE_REFUSED
         if accounts.is_held(account):
-            _store(account.id, replace(previous, loading=False, error=_SCOPE_MESSAGE if scope else str(exc),
-                                       error_code=SCOPE_REQUIRED if scope else exc.code))
+            _store_if_newest(account.id, seq, replace(
+                listing(account.id), loading=False, error=_SCOPE_MESSAGE if scope else str(exc),
+                error_code=SCOPE_REQUIRED if scope else exc.code))
         return account
     except (store.ConnectionStoreError, store.ConnectionStoreBusy) as exc:
-        _store(account.id, replace(previous, loading=False, error=str(exc), error_code=None))
+        _store_if_newest(account.id, seq, replace(listing(account.id), loading=False, error=str(exc), error_code=None))
         return account
 
 
@@ -229,5 +266,6 @@ def build(is_self: SelfIdentity) -> dict[str, Any]:
 def forget(account_id: str) -> None:
     with _lock:
         _listings.pop(account_id, None)
+        _landed.pop(account_id, None)
     no_exchange.discard(account_id)
     no_scope.pop(account_id, None)

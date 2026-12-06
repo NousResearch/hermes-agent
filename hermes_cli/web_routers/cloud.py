@@ -54,10 +54,11 @@ async def list_cloud_agents(org: Optional[str] = None, account: Optional[str] = 
 
 
 @router.post("/api/cloud/agents/{agent_id}/start")
-async def start_cloud_agent(agent_id: str, account: Optional[str] = None,
+async def start_cloud_agent(agent_id: str, request: Request, account: Optional[str] = None,
                             profile: Optional[str] = None):
+    state = request.app.state
     status, body = await _cloud(profile, lambda: cloud_agents.start_agent(
-        cloud_agents.checked_agent_id(agent_id), account))
+        cloud_agents.checked_agent_id(agent_id), account, own_identity(state)))
     return JSONResponse(body, status_code=status)
 
 

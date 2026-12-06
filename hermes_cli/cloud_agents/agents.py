@@ -11,22 +11,24 @@ from typing import Any, Optional
 
 from hermes_cli.cloud_agents import accounts, machines, portal
 from hermes_cli.cloud_agents.portal import CloudAgentsError
-from hermes_cli.cloud_agents.self_id import own_identity
+from hermes_cli.cloud_agents.self_id import SelfIdentity, own_identity
 
 
 def discover(org: Optional[str] = None, account: Optional[str] = None) -> dict[str, Any]:
     return portal.discover(accounts.session_for(account)[1], org)
 
 
-def start_agent(agent_id: str, account: Optional[str] = None) -> tuple[int, dict[str, Any]]:
-    """Start a machine, then re-list its account so the relay dials it again once it is awake."""
+def start_agent(agent_id: str, account: Optional[str] = None,
+                is_self: Optional[SelfIdentity] = None) -> tuple[int, dict[str, Any]]:
+    """Start a machine, then re-list its account so the relay dials it again once it is awake. The
+    re-list knows this gateway as the request saw it (*is_self*, else :func:`own_identity`)."""
     owner, session = accounts.session_for(account)
     try:
         started = portal.start_agent(session, agent_id)
     except CloudAgentsError as exc:
         machines.note_refusal(owner.id, exc)
         raise
-    machines.relist(owner, session, own_identity())
+    machines.relist(owner, session, is_self or own_identity())
     return started
 
 

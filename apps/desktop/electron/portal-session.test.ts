@@ -484,6 +484,35 @@ test('cancelLogin aborts the pending browser flow as a clean cancel and exposes 
   expect(session.cancelLogin()).toBe(false)
 })
 
+test('cancelLogin while the browser code is being redeemed stores nothing', async () => {
+  const { createServer, state } = makeFakeServerFactory()
+  let answer: (value: unknown) => void = () => undefined
+  const redeemed = new Promise(resolve => (answer = resolve))
+  let redeeming = false
+
+  const { session, store, opened } = makeSession({
+    createServer,
+    postJson: async () => {
+      redeeming = true
+
+      return redeemed
+    }
+  })
+
+  const pending = session.login()
+  await tick()
+  state.hit(`code=C&state=${authorizeState(opened[0])}`)
+  await tick()
+  expect(redeeming).toBe(true)
+
+  // The user presses Cancel while the token reply is still on its way.
+  expect(session.cancelLogin()).toBe(true)
+  answer({ access_token: 'AT-late', expires_in: 900, refresh_token: 'RT-late' })
+
+  await expect(pending).resolves.toEqual({ signedIn: false, cancelled: true })
+  expect(store.map.size).toBe(0)
+})
+
 test("N2: every sign-in reports the new token's org — even with no previous token (after a sign-out)", async () => {
   const jwt = (org: string) =>
     `${Buffer.from('{}').toString('base64url')}.${Buffer.from(JSON.stringify({ org_id: org })).toString('base64url')}.s`

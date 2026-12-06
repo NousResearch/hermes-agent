@@ -11,7 +11,8 @@ is trusted to say a machine is awake. Only the user wakes one: Use machine on a 
 it through the portal first (``POST /api/cloud/agents/{id}/start``), which re-lists, so it is
 dialled. A row whose account is not this install's (a previous login) reads as one no account here
 owns. A pass is cached until ~60 s before expiry; the one a remote just rejected (401) is
-re-minted. The machine this gateway IS is never relayed to.
+re-minted. The machine this gateway IS (by id, or by the row's or the listing's URL being one of
+this gateway's own public URLs) is never relayed to.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from typing import Optional
 from hermes_cli import gateway_connections as store
 from hermes_cli.cloud_agents import accounts, machines, portal, sync
 from hermes_cli.cloud_agents.portal import CloudAgentsError
-from hermes_cli.cloud_agents.self_id import own_identity
+from hermes_cli.cloud_agents.self_id import SelfIdentity, own_identity
 
 _EARLY_S = 60.0
 _DEFAULT_TTL_S = 300.0
@@ -48,13 +49,19 @@ def _find(account_id: str, machine_id: str) -> Optional[dict]:
     return next((m for m in machines.listing(account_id).machines if m["id"] == machine_id), None)
 
 
-def _listed(account: accounts.Account, session: portal.Session, machine_id: str) -> Optional[dict]:
+def url_key_in(url: object, is_self: SelfIdentity) -> bool:
+    key = sync.url_key(url)
+    return bool(key) and key in is_self.urls
+
+
+def _listed(account: accounts.Account, session: portal.Session, machine_id: str,
+            is_self: SelfIdentity) -> Optional[dict]:
     """The machine as a listing no older than ``STALE_AFTER_S`` names it (re-listed once if needed):
     a machine that fell asleep after an older listing must not be dialled awake."""
     found = _find(account.id, machine_id)
     listed_at = machines.listing(account.id).listed_at
     if found is None or listed_at is None or time.time() - listed_at > machines.STALE_AFTER_S:
-        machines.relist_now(account, session, own_identity())
+        machines.relist_now(account, session, is_self)
         found = _find(account.id, machine_id)
     return found
 
@@ -96,11 +103,14 @@ def target(entry: dict, rejected_token: str = "") -> Optional[tuple[str, dict[st
     if held is None:
         return None
     account, session = held
-    if own_identity().machine_id == machine_id:
+    is_self = own_identity()
+    if is_self.machine_id == machine_id or url_key_in(entry.get("url"), is_self):
         raise PassRefused(f'"{entry.get("label")}" is this gateway itself; it is not relayed.')
-    machine = _listed(account, session, machine_id)
+    machine = _listed(account, session, machine_id, is_self)
     if machine is None:
         raise PassRefused(f'"{entry.get("label")}" is not in {account.label or account.id}\'s machines any more.')
+    if is_self.matches(machine):
+        raise PassRefused(f'"{entry.get("label")}" is this gateway itself; it is not relayed.')
     if machine.get("isSleeping") is True or machine.get("status") != "RUNNING":
         raise PassRefused(f'"{entry.get("label")}" is sleeping; choose Use machine in Machines to wake it.')
     url = sync.url_key(machine.get("dashboardUrl"))

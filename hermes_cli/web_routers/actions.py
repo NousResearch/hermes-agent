@@ -731,8 +731,6 @@ async def get_action_status(name: str, lines: int = 200, action_id: Optional[str
                 log_dir / log_file_name,
                 action_log_tail,
             )
-    elif durable_update_action_id:
-        response["action_id"] = durable_update_action_id
     if update_receipt_summary is not None:
         response["receipt"] = update_receipt_summary
     return response

@@ -999,6 +999,13 @@ class SearchMixin:
         rg = self._quote_executable(rg_executable)
         has_meta = bool(re.search(r"[.\[\](){}?*+^$\\|]", pattern))
         glob_expr = f" --glob {self._escape_shell_arg(file_glob)}" if file_glob else ""
+        # The probes re-scan the root (the hidden probe with --hidden --no-ignore), so they
+        # need the same macOS protected exclusions as the primary search; otherwise a
+        # zero-result broad search still descends into protected folders and triggers the
+        # privacy prompt the primary exclusion avoided.
+        protected = " ".join(self._rg_exclusion_globs(path))
+        if protected:
+            glob_expr = f"{glob_expr} {protected}"
         for flags, template in self._ZERO_MATCH_PROBES:
             if flags == "-F" and not has_meta:
                 continue
@@ -1033,6 +1040,9 @@ class SearchMixin:
             return None
         path = self._expand_path(path)  # the same backend root the primary search used (~ included)
         glob_expr = f" --glob {self._escape_shell_arg(file_glob)}" if file_glob else ""
+        protected = " ".join(self._rg_exclusion_globs(path))  # same macOS exclusions as the primary search
+        if protected:
+            glob_expr = f"{glob_expr} {protected}"
         words = [self._quote_executable(rg_executable), "--hidden --no-ignore --count --with-filename",
                  f"{glob_expr} {self._search_prune_glob_args()}",
                  "-e", self._escape_shell_arg(pattern, translate_path=False), "--", self._escape_native_tool_arg(path)]

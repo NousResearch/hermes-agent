@@ -25,6 +25,7 @@ import { agentMatches, PortalAgentGroups } from './portal/portal-agent-groups'
 import { PortalSectionHeader } from './portal/portal-section-header'
 import { useFleetRoster } from './use-fleet-roster'
 import { agentKey, type SimplifiedAgent, type useSimplifiedAgents } from './use-simplified-agents'
+import { RevealRowContext } from './windowed-rows'
 
 // Loaded when first opened: the dialog belongs to the Agents page's chunk.
 const NewAgentDialog = lazy(() => import('@/app/agent-settings/new-agent-dialog'))
@@ -309,14 +310,16 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
       />
       {/* Hidden, not unmounted: the scroller owns restored position and reveal listeners. */}
       <div className="portal-section-body" hidden={!open}>
-        <PortalAgentGroups
-          {...props}
-          newAgent={offers}
-          onNewAgent={setCreating}
-          onOpenAgent={agent => void openAgent(agent)}
-          pending={pending}
-          scrollRef={scroll}
-        />
+        <RevealRowContext.Provider value={props.revealSession ?? null}>
+          <PortalAgentGroups
+            {...props}
+            newAgent={offers}
+            onNewAgent={setCreating}
+            onOpenAgent={agent => void openAgent(agent)}
+            pending={pending}
+            scrollRef={scroll}
+          />
+        </RevealRowContext.Provider>
       </div>
       {creating && (
         <Suspense fallback={null}>

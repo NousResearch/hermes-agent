@@ -6,6 +6,7 @@ Desktop (``hdk_``) or mobile (``hmb_``) session, or, derived from a Hermes insta
 the ``act`` claim. Such a pass works as a bearer and as a socket's ``?token=``, while a browser login's
 own access token (``acg_``, the auth-code grant) stays refused there, keeping the sign-out binding.
 """
+
 import pytest
 
 import plugins.dashboard_auth.nous as nous_plugin
@@ -89,3 +90,62 @@ def test_a_native_app_answer_counts_only_from_the_provider_that_verifies_the_tok
     assert _gateway_socket_with(gated, browser_login) == 4401
     machine_pass = _mint_token(rsa_keypair, extra_claims=PASSES["desktop"])
     assert gated.browser().get("/api/auth/me", headers=_bearer(machine_pass)).status_code == 200
+
+
+def test_an_unreachable_provider_hides_no_later_provider_and_names_only_itself(gated, rsa_keypair):
+    """An IdP outage at one stacked provider is that provider's: a later provider that verifies the
+    pass still admits it, and when none does the 503 names the provider, never the error's text."""
+    from hermes_cli.dashboard_auth import ProviderError, register_provider
+
+    class Unreachable(nous_plugin.NousDashboardAuthProvider):
+        name = "unreachable-idp"
+
+        def issued_to_native_app(self, *, token):
+            return True
+
+        def verify_session(self, *, access_token):
+            raise ProviderError("JWKS fetch failed for https://internal-idp.example/jwks: refused")
+
+    register_provider(Unreachable(client_id="agent:inst123", portal_url="https://portal.example.com"))
+    machine_pass = _mint_token(rsa_keypair, extra_claims=PASSES["desktop"])
+    outage = gated.browser().get("/api/auth/me", headers=_bearer(machine_pass))
+    assert outage.status_code == 503, outage.text
+    assert outage.json() == {"detail": "Auth provider 'unreachable-idp' unreachable"}
+
+    healthy = nous_plugin.NousDashboardAuthProvider(client_id="agent:inst123", portal_url="https://portal.example.com")
+    _patched_jwks(healthy, rsa_keypair)
+    register_provider(healthy)
+    recovered = gated.browser().get("/api/auth/me", headers=_bearer(machine_pass))
+    assert recovered.status_code == 200, recovered.text
+    assert recovered.json()["provider"] == "nous"
+    assert _gateway_socket_with(gated, machine_pass) is None
+
+
+def test_a_provider_hook_that_raises_an_outage_answers_no(gated, portal, rsa_keypair):
+    """The admission hook is a question, not a verify: one that raises ``ProviderError`` answers no
+    for its provider (a 401 for a non-pass), never a 503."""
+    from hermes_cli.dashboard_auth import ProviderError, register_provider
+
+    class HookOutage(nous_plugin.NousDashboardAuthProvider):
+        name = "hook-outage"
+
+        def issued_to_native_app(self, *, token):
+            raise ProviderError("hook-outage")
+
+    register_provider(HookOutage(client_id="agent:inst123", portal_url="https://portal.example.com"))
+    _refused(gated.browser().get("/api/auth/me", headers=_bearer(_mint_token(rsa_keypair, extra_claims={"sid": "acg_x"}))))
+    machine_pass = _mint_token(rsa_keypair, extra_claims=PASSES["desktop"])
+    assert gated.browser().get("/api/auth/me", headers=_bearer(machine_pass)).status_code == 200
+
+
+def test_a_machine_pass_is_verified_once_per_request(gated, portal, rsa_keypair, monkeypatch):
+    calls = []
+    verify = portal.verify_session
+    monkeypatch.setattr(portal, "verify_session", lambda *, access_token: calls.append(1) or verify(access_token=access_token))
+    machine_pass = _mint_token(rsa_keypair, extra_claims=PASSES["desktop"])
+
+    assert gated.browser().get("/api/auth/me", headers=_bearer(machine_pass)).status_code == 200
+    assert len(calls) == 1
+    assert _gateway_socket_with(gated, machine_pass) is None
+    assert len(calls) == 2
+

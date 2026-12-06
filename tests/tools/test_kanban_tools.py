@@ -197,6 +197,111 @@ def test_complete_happy_path(worker_env):
         conn.close()
 
 
+def test_complete_accepts_json_object_string_metadata(worker_env):
+    """#157209: flat key/value tool-call formats send ``metadata`` as a JSON
+    object string; the transition must store the parsed object, not reject it."""
+    from tools import kanban_tools as kt
+
+    out = json.loads(kt._handle_complete({
+        "summary": "shipped the metadata coercion",
+        "metadata": '{"files": 2, "area": "kanban"}',
+    }))
+
+    assert out["ok"] is True, out
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    with kbc.connect() as conn:
+        run = kb.latest_run(conn, worker_env)
+        assert run.metadata == {"files": 2, "area": "kanban"}
+
+
+def test_request_review_accepts_json_object_string_metadata(monkeypatch, worker_env, tmp_path):
+    """Same shape on the review hand-off, where the rejection used to cost the
+    real summary and leave the worker experimenting with the transition tool."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+
+    (tmp_path / ".hermes" / "profiles" / "verifier").mkdir(parents=True)
+    (tmp_path / ".hermes" / "profiles" / "verifier" / "config.yaml").write_text("{}\n", encoding="utf-8")  # identity marker
+    with kbc.connect() as conn:
+        monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(kb.get_task(conn, worker_env).current_run_id))
+
+    out = json.loads(kt._handle_request_review({
+        "summary": "ready for review",
+        "reviewer": "verifier",
+        "metadata": '{"files": 3}',
+    }))
+
+    assert out["ok"] is True, out
+    with kbc.connect() as conn:
+        task = kb.get_task(conn, worker_env)
+        assert (task.status, task.assignee) == ("review", "verifier")
+
+
+@pytest.mark.parametrize("bad", ['["not", "an", "object"]', "not json at all", "null", "7"])
+def test_metadata_json_string_non_object_still_rejected(worker_env, bad):
+    """Only a JSON *object* is accepted; every other shape keeps the old error."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+
+    out = json.loads(kt._handle_complete({"summary": "done", "metadata": bad}))
+
+    assert "metadata must be an object/dict" in out.get("error", ""), out
+    with kbc.connect() as conn:
+        assert kb.get_task(conn, worker_env).status == "running"
+
+
+def test_complete_stages_string_metadata_artifact(worker_env):
+    """``metadata["artifacts"]`` as a bare string is a one-path declaration:
+    the shape accepted for the top-level ``artifacts`` argument must stage the
+    same way, instead of silently staging nothing and dropping the file from
+    the completed-event payload."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_workspace as kbw
+    from tools import kanban_tools as kt
+
+    with kbc.connect() as conn:
+        task = kb.get_task(conn, worker_env)
+        ws = kbw.resolve_workspace(task)
+        kbw.set_workspace_path(conn, worker_env, ws)
+    artifact = ws / "report.md"
+    artifact.write_text("hi", encoding="utf-8")
+
+    out = kt._handle_complete({
+        "summary": "done",
+        "metadata": {"artifacts": str(artifact)},
+    })
+    d = json.loads(out)
+    assert d["ok"] is True, d
+    assert [(a["filename"], a["uploaded_by"]) for a in d["attachments"]] == [
+        ("report.md", "kanban_complete")]
+
+
+def test_merge_artifacts_folds_string_metadata_into_argument_paths():
+    """Both shapes at once: the string declared in metadata must merge with the
+    argument list, not be overwritten by it — the sibling case, one level down,
+    of the loose-metadata coercion this module accepts above."""
+    from tools import kanban_tools as kt
+
+    merged = kt._merge_artifacts({"artifacts": "from-metadata.md"}, ["from-argument.md"])
+    assert merged["artifacts"] == ["from-metadata.md", "from-argument.md"]
+
+    deduped = kt._merge_artifacts({"artifacts": "same.md"}, ["same.md"])
+    assert deduped["artifacts"] == ["same.md"]
+
+
+def test_completed_event_payload_promotes_string_metadata_artifact():
+    """The notifier uploads from the event payload, so a string declaration has
+    to survive the promotion step as well."""
+    from hermes_cli import kanban_db as kb
+
+    payload = kb._completed_event_payload(None, "done", [], {"artifacts": "logs/out.txt"})
+    assert payload["artifacts"] == ["logs/out.txt"]
+
+
 def test_complete_retry_with_empty_created_cards_succeeds(worker_env):
     """After a phantom rejection, retrying kanban_complete with
     created_cards=[] (the documented escape hatch) must complete the

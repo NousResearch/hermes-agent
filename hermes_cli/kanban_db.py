@@ -2789,6 +2789,10 @@ def _cleaned_artifact_paths(metadata: Any) -> list[str]:
     if not isinstance(metadata, dict):
         return []
     raw = metadata.get("artifacts")
+    if isinstance(raw, str):
+        # One path declared as a bare string, not a list — same shape the
+        # ``artifacts`` tool argument accepts for a single deliverable.
+        raw = [raw]
     if not isinstance(raw, (list, tuple)):
         return []
     return [str(p).strip() for p in raw if isinstance(p, str) and str(p).strip()]
@@ -2879,6 +2883,10 @@ def _persist_scratch_completion_artifacts(
 ) -> None:
     """Copy scratch-workspace completion artifacts before cleanup removes them."""
     raw_artifacts = metadata.get("artifacts")
+    if isinstance(raw_artifacts, str):
+        # Same widening as ``_cleaned_artifact_paths``: without it a single
+        # string path silently stages nothing and the completion loses it.
+        raw_artifacts = [raw_artifacts]
     if not isinstance(raw_artifacts, (list, tuple)):
         return
 

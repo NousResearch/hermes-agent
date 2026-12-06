@@ -55,7 +55,9 @@ export function isAllProfilesSessionListRequest(method: string | undefined, path
  *  edit reads `/mutation-snapshot` before its PATCH; both must reach the backend that
  *  owns the row, or the revision fence compares against the wrong store (#138905). */
 export function isRemoteSessionRequestPath(pathname: string): boolean {
-  return /^\/api\/sessions\/[^/]+(?:\/(?:messages|messages\/around|mutation-snapshot|timeline))?$/.test(pathname)
+  return /^\/api\/sessions\/[^/]+(?:\/(?:messages|messages\/around|messages\/\d+|mutation-snapshot|timeline))?$/.test(
+    pathname
+  )
 }
 
 function rowsOf(data: unknown): unknown[] {
@@ -249,6 +251,27 @@ export function buildSidebarSessionSliceParams(searchParams: URLSearchParams): S
   }
 }
 
+export type ProfileSessionAggregateRoute = 'global-remote' | 'primary'
+
+export interface ProfileSessionAggregateRouteOptions {
+  globalRemote: boolean
+  primaryProfileRemoteOverride: boolean
+}
+
+export interface ProfileSessionAggregateFetchOptions extends ProfileSessionAggregateRouteOptions {
+  fetchJsonForGlobalRemote: FetchJsonForProfile
+}
+
+// The primary backend normally owns aggregate profile reads. In mixed remote
+// mode, however, the active profile's explicit override owns that backend while
+// the app-global remote remains the authority for inherited/default profiles.
+export function resolveProfileSessionAggregateRoute({
+  globalRemote,
+  primaryProfileRemoteOverride
+}: ProfileSessionAggregateRouteOptions): ProfileSessionAggregateRoute {
+  return globalRemote && primaryProfileRemoteOverride ? 'global-remote' : 'primary'
+}
+
 interface SessionScanError {
   profile: string
   error: string
@@ -267,8 +290,14 @@ function errorsOf(data: unknown): SessionScanError[] | undefined {
 export async function fetchPrimaryProfileSessions(
   searchParams: URLSearchParams,
   fetchJsonForProfile: FetchJsonForProfile,
-  options: { prefixForMerge?: boolean } = {}
+  options: { prefixForMerge?: boolean; aggregate?: ProfileSessionAggregateFetchOptions } = {}
 ): Promise<ProfileSessionsResponse> {
+  const aggregate = options.aggregate
+  const fetchJson =
+    aggregate && resolveProfileSessionAggregateRoute(aggregate) === 'global-remote'
+      ? aggregate.fetchJsonForGlobalRemote
+      : fetchJsonForProfile
+
   try {
     if (options.prefixForMerge) {
       const url = new URL(`/api/profiles/sessions?${searchParams}`, 'http://desktop.local')
@@ -277,11 +306,11 @@ export async function fetchPrimaryProfileSessions(
       const profile = (searchParams.get('profile') || 'all').trim() || 'all'
 
       return (await readProfileSessionRows(url, profile, limit + offset, (_profile, path) =>
-        fetchJsonForProfile(null, path)
+        fetchJson(null, path)
       )) as ProfileSessionsResponse
     }
 
-    return (await fetchJsonForProfile(null, `/api/profiles/sessions?${searchParams}`)) as ProfileSessionsResponse
+    return (await fetchJson(null, `/api/profiles/sessions?${searchParams}`)) as ProfileSessionsResponse
   } catch (error) {
     const profile = (searchParams.get('profile') || '').trim() || 'all'
 
@@ -300,8 +329,9 @@ export async function fetchPrimaryProfileSessions(
 export function assembleSidebarSessionSlices(recents: unknown, cron: unknown, messaging: unknown) {
   const slice = (data: unknown) => {
     const errors = errorsOf(data)
+    const uncovered = (data as { uncovered_connections?: string[] } | undefined)?.uncovered_connections
 
-    return { sessions: rowsOf(data), ...(errors ? { errors } : {}) }
+    return { sessions: rowsOf(data), ...(errors ? { errors } : {}), ...(uncovered ? { uncovered_connections: uncovered } : {}) }
   }
 
   const recentsSlice = recents as Partial<ProfileSessionsResponse> | undefined
@@ -524,7 +554,8 @@ export async function fetchRegistrySessionRows(
   sources: RegistrySessionSource[],
   searchParams: URLSearchParams,
   getJson: GetJsonForDescriptor,
-  reportedTotals?: Map<string, number>
+  reportedTotals?: Map<string, number>,
+  answered?: Set<string>
 ): Promise<unknown[]> {
   const rows: unknown[] = []
 
@@ -577,6 +608,8 @@ export async function fetchRegistrySessionRows(
       session.connection_id = connectionId
       rows.push(session)
     }
+
+    answered?.add(connectionId)
   }
 
   // Each backend's own list, labelled with the profile it runs as.
@@ -684,6 +717,50 @@ export function spliceRegistrySessionRows(
   }
 
   return { added }
+}
+
+/**
+ * The saved gateways a unified session answer holds no rows from: every saved connection other than
+ * this machine that did not answer, because it is not connected (a sidebar refresh never dials) or
+ * its read failed. The renderer keeps those gateways' rows until an answer covers them. A gateway
+ * that answered with no rows is covered; a removed one is not saved, so its rows go.
+ */
+export function uncoveredRegistryConnections(
+  saved: readonly { id: string; kind?: string }[] | undefined,
+  answered: ReadonlySet<string>
+): string[] {
+  return (saved ?? []).filter(({ id, kind }) => kind !== 'local' && id !== 'local' && !answered.has(id)).map(({ id }) => id)
+}
+
+/** An all-profiles session answer that read no saved gateway itself (the local fast path, a pinned
+ *  gateway's own route) names the saved gateways it did not read, besides the pinned one; an answer
+ *  that already names them, any other request, and a machine with none saved are left untouched. */
+export function withUncoveredConnections(
+  request: { method?: string; path?: string } | undefined,
+  response: unknown,
+  saved: readonly { id: string; kind?: string }[] | undefined,
+  pinned: null | string | undefined
+): unknown {
+  const others = uncoveredRegistryConnections(saved, new Set())
+
+  if (!others.length || !isAllProfilesSessionListRequest(request?.method, request?.path) || !response || typeof response !== 'object') {
+    return response
+  }
+
+  // A pinned gateway that is the only one saved still names its coverage (an empty list), so the
+  // renderer records the rows it just answered with.
+  const uncovered = others.filter(id => id !== pinned)
+
+  const answer = response as Record<string, { uncovered_connections?: string[] } | undefined>
+  const slices = 'recents' in answer ? [answer.recents, answer.cron, answer.messaging] : [answer]
+
+  for (const slice of slices) {
+    if (slice && typeof slice === 'object' && slice.uncovered_connections === undefined) {
+      slice.uncovered_connections = uncovered
+    }
+  }
+
+  return response
 }
 
 /** Which backend each side of a unified session list read, for counting each backend once.
@@ -818,10 +895,11 @@ export async function mergeRegistrySessionRows(
   getJson: GetJsonForDescriptor,
   merged: unknown[],
   profileTotals: Record<string, number>,
-  identity: Omit<RegistryBackendIdentity, 'backendIds'> = {}
+  identity: Omit<RegistryBackendIdentity, 'backendIds'> = {},
+  answered?: Set<string>
 ): Promise<number> {
   const reportedTotals = new Map<string, number>()
-  const registryRows = await fetchRegistrySessionRows(sources, searchParams, getJson, reportedTotals)
+  const registryRows = await fetchRegistrySessionRows(sources, searchParams, getJson, reportedTotals, answered)
   const before = merged.length
   spliceRegistrySessionRows(merged, registryRows, profileTotals)
 
@@ -1736,17 +1814,19 @@ export async function primaryAggregateConnectionId(resolve: () => Promise<unknow
 }
 
 /** Tag the primary aggregate's rows for a window pinned to another gateway, when the primary's
- *  owner is known (see `primaryAggregateConnectionId`). */
+ *  owner is known (see `primaryAggregateConnectionId`). Returns that owner. */
 export async function tagPrimaryAggregateRows(
   data: unknown,
   resolve: () => Promise<unknown>,
   pinnedConnectionId: string
-): Promise<void> {
+): Promise<null | string> {
   const owner = await primaryAggregateConnectionId(resolve)
 
   if (owner) {
     tagPrimarySessionRows(data, owner, pinnedConnectionId)
   }
+
+  return owner
 }
 
 /** A 404 raised by `fetchJson` — the shape is `404: <body>` (see fetchJson). Session lookups are a

@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+import { pathToFileUrl } from '@hermes/shared'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { readDesktopFileDataUrl } = vi.hoisted(() => ({ readDesktopFileDataUrl: vi.fn() }))
@@ -13,7 +15,6 @@ import {
   localPreviewTarget,
   normalizeOrLocalPreviewTarget,
   openPreviewTargetInBrowser,
-  pathToFileUrl,
   remoteHtmlPreviewDocument,
   validatedRemoteHtmlDataUrl
 } from './local-preview'
@@ -134,6 +135,18 @@ describe('remote HTML previews', () => {
     expect(new TextDecoder().decode(saveImageBuffer.mock.calls[0]?.[0])).toBe('<h1>remote</h1>')
     expect(saveImageBuffer).toHaveBeenCalledWith(expect.any(Uint8Array), '.html')
     expect(openPreviewInBrowser).toHaveBeenCalledWith('file:///tmp/report%20%231%3F.html')
+  })
+
+  // saveImageBuffer rejects an empty buffer; an empty remote document still opens, as a blank page.
+  it('stages an empty remote HTML document as a blank page', async () => {
+    const saveImageBuffer = vi.fn(async (_data: ArrayBuffer | Uint8Array, _ext: string) => '/tmp/empty.html')
+    const openPreviewInBrowser = vi.fn(async () => undefined)
+    window.hermesDesktop = { openPreviewInBrowser, saveImageBuffer } as never
+
+    await openPreviewTargetInBrowser({ ...remoteTarget, dataUrl: 'data:text/html;base64,' })
+
+    expect(new TextDecoder().decode(saveImageBuffer.mock.calls[0]?.[0])).toBe('<!doctype html>')
+    expect(openPreviewInBrowser).toHaveBeenCalledWith('file:///tmp/empty.html')
   })
 
   it('passes browser blob staging URLs through unchanged', async () => {

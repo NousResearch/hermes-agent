@@ -25,6 +25,8 @@ export const HOST_CAPABILITIES = Object.freeze({
   browserContextMenu: 'browser',
   /** Shortcuts whose native chord the browser takes first (new tab, close tab) default to another chord. */
   browserShortcutDefaults: 'browser',
+  /** Hermes Cloud sign-in runs here (a portal window); the Webapp signs in from Settings ▸ Providers. */
+  cloudPortalLogin: 'native',
   /** Writes go through Electron's clipboard IPC before `navigator.clipboard`. */
   clipboardIpc: 'native',
   /** Gateway connection management (switch, connect, recover) lives on this host. */
@@ -49,6 +51,8 @@ export const HOST_CAPABILITIES = Object.freeze({
   profileRailSquares: 'native',
   /** A failed terminal spawn arms a retry (the shell runs on the server). */
   retryTerminalSpawn: 'browser',
+  /** Preview file watches poll the gateway host instead of the local OS filesystem. */
+  serverBackedPreviewWatch: 'browser',
   /** The roster names profiles this one gateway does not serve. */
   servedProfileRoster: 'browser',
   /** The connection is the serving origin's, and its primary is the profile it launched as. */

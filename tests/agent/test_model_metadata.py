@@ -610,13 +610,12 @@ class TestCodexOAuthContextLength:
             )
         assert ctx == 272_000
 
-    def test_non_272k_advertisement_is_trusted_verbatim(self):
-        """Any advertised value other than the known-stale 272,000 — higher or
-        lower — is a real server-side change and must NOT be overridden, even
-        for an explicit ``-900k`` opt-in variant."""
+    def test_advertisement_outside_the_stale_band_is_trusted_verbatim(self):
+        """Below the 272K floor (a real downgrade) or at/above the verified cap (a real upgrade),
+        an advertisement is trusted as-is, even for an explicit ``-900k`` opt-in variant."""
         from agent.model_metadata import get_model_context_length
 
-        for advertised in (372_000, 200_000, 1_050_000):
+        for advertised in (200_000, 1_050_000):
             fake_response = MagicMock()
             fake_response.status_code = 200
             fake_response.json.return_value = {
@@ -635,15 +634,15 @@ class TestCodexOAuthContextLength:
                 )
             assert ctx == advertised, f"advertised {advertised} must be trusted"
 
-    @pytest.mark.parametrize("base", ["gpt-5.6-luna", "gpt-6.1-sol"])
+    @pytest.mark.parametrize("base,advertised", [("gpt-5.6-luna", 272_000), ("gpt-6.1-sol", 500_000), ("gpt-6.2-astra", 272_000), ("gpt-6.2-sol", 500_000)])
     @pytest.mark.parametrize("catalog_max,expected", [(872_000, 872_000), (None, 900_000), (1_050_000, 900_000)])
-    def test_opted_in_variant_capped_at_live_catalog_max(self, base, catalog_max, expected):
+    def test_opted_in_variant_capped_at_live_catalog_max(self, base, advertised, catalog_max, expected):
         """An explicit ``-900k`` opt-in resolves to min(900K, catalog ``max_context_window``):
         gpt-5.6 advertises 272K with an 872K max (#105443); a catalog without the field or one
-        above the live-verified cap keeps 900K. The 900K table entry is only the fallback."""
+        above the live-verified cap keeps 900K; so does a raised 500K advertisement (6.1/6.2 Sol)."""
         from agent.model_metadata import get_model_context_length
 
-        item = {"slug": base, "context_window": 272_000}
+        item = {"slug": base, "context_window": advertised}
         if catalog_max is not None:
             item["max_context_window"] = catalog_max
         fake_response = MagicMock()
@@ -784,9 +783,9 @@ class TestCodexOAuthContextLength:
             )
         assert ctx == 272_000
 
-    # Table-driven eligibility contract (#92797 review): one predicate
-    # (is_codex_900k_base) drives picker synthesis, context resolution,
-    # validation, and wire stripping — this table pins all of them.
+    # Table-driven contract (#92797 review): the offline allowlist answers
+    # validity (is_codex_context_variant) and the budget without a catalog
+    # window; the wire strips the suffix syntactically for every row.
     # (model_id, is_valid_variant, expected_ctx, expected_wire_model)
     _900K_TABLE = [
         ("gpt-5.6-sol-900k",              True,  900_000, "gpt-5.6-sol"),
@@ -794,13 +793,14 @@ class TestCodexOAuthContextLength:
         ("gpt-5.6-sol-2026-07-09-900k",   True,  900_000, "gpt-5.6-sol-2026-07-09"),
         # vendor-namespaced variant (display/aux callers) resolves too
         ("openai/gpt-5.6-sol-900k",       True,  900_000, "openai/gpt-5.6-sol"),
-        # -pro slugs are not routable on Codex OAuth: never a valid variant,
-        # never stripped (fails honestly at the API instead)
-        ("gpt-5.6-sol-pro-900k",          False, 272_000, "gpt-5.6-sol-pro-900k"),
+        # -pro slugs are not routable on Codex OAuth: never a valid variant; the wire
+        # still strips the Hermes-only suffix syntactically (no catalog read on the wire)
+        ("gpt-5.6-sol-pro-900k",          False, 272_000, "gpt-5.6-sol-pro"),
         # genuine 272K enforcers get no variant
-        ("gpt-5.5-900k",                  False, 272_000, "gpt-5.5-900k"),
+        ("gpt-5.5-900k",                  False, 272_000, "gpt-5.5"),
         # arbitrary future family descendants are not auto-eligible
-        ("gpt-5.6-nova-900k",             False, 272_000, "gpt-5.6-nova-900k"),
+        ("gpt-5.6-nova-900k",             False, 272_000, "gpt-5.6-nova"),
+        *((f"{b}-900k", True, 900_000, b) for b in ("gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra")),  # 860K accepted live
     ]
 
     @pytest.mark.parametrize("model_id,valid,expected_ctx,wire", _900K_TABLE)
@@ -1705,7 +1705,7 @@ class TestContextLengthCache:
         ``os.replace`` write leaves the previous file byte-for-byte intact
         when the swap fails.
         """
-        import utils
+        import utils.files
         import agent.model_metadata as mm
 
         cache_file = tmp_path / "cache.yaml"
@@ -1719,7 +1719,7 @@ class TestContextLengthCache:
         def _boom(*_args, **_kwargs):
             raise OSError("simulated crash during atomic replace")
 
-        monkeypatch.setattr(utils, "atomic_replace", _boom)
+        monkeypatch.setattr(utils.files, "atomic_replace", _boom)
 
         # save_context_length is best-effort and swallows the error.
         save_context_length("model-b", "http://b", 128000)

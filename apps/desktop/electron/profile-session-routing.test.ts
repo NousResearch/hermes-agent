@@ -26,9 +26,12 @@ import {
   settleRemoteProfileSessions,
   shouldIncludeLocalRegistrySessionSource,
   spliceRegistrySessionRows,
+  tagPrimaryAggregateRows,
   tagPrimarySessionRows,
   tagRegistrySessionResponse,
-  tagRemoteSessionRows
+  tagRemoteSessionRows,
+  uncoveredRegistryConnections,
+  withUncoveredConnections
 } from './profile-session-routing'
 
 test('remote session routing includes the mutation snapshot and session reads, no other child route', () => {
@@ -37,6 +40,7 @@ test('remote session routing includes the mutation snapshot and session reads, n
   assert.equal(isRemoteSessionRequestPath('/api/sessions/stored-session/mutation-snapshot'), true)
   assert.equal(isRemoteSessionRequestPath('/api/sessions/stored-session/timeline'), true)
   assert.equal(isRemoteSessionRequestPath('/api/sessions/stored-session/messages/around'), true)
+  assert.equal(isRemoteSessionRequestPath('/api/sessions/stored-session/messages/42'), true)
   assert.equal(isRemoteSessionRequestPath('/api/sessions/stored-session/export'), false)
   assert.equal(isRemoteSessionRequestPath('/api/sessions/stored-session/messages/extra'), false)
   assert.equal(isRemoteSessionRequestPath('/api/sessions/stored-session/mutation-snapshot/extra'), false)
@@ -275,7 +279,7 @@ test('settleRemoteProfileSessions returns healthy rows while a dead remote hits 
   assert.equal(result.length, 2)
   assert.deepEqual(result[0], { profile: 'taro', list: healthy, error: null })
   assert.equal(result[1].list, null)
-  assert.match(result[1].error, /did not respond within 10ms/)
+  assert.match(result[1].error ?? '', /did not respond within 10ms/)
 })
 
 test('settleRemoteProfileSessions settles a rejecting remote as an error entry', async () => {
@@ -916,6 +920,73 @@ test('registry sources: ssh backends use the shared cross-profile aggregate', as
     ]
   )
   assert.ok(rows.every(row => (row as any).is_default_profile === false))
+})
+
+test('a unified read names the saved gateways it holds no rows from, and only those', async () => {
+  const answered = new Set<string>()
+  const source = (connectionId: string) => ({ connectionId, kind: 'remote', backends: [{ descriptor: connectionId, profileLabel: null }] })
+
+  await fetchRegistrySessionRows(
+    [source('studio'), source('quiet'), source('broken')],
+    new URLSearchParams({ limit: '20', offset: '0' }),
+    async descriptor => {
+      if (descriptor === 'broken') {
+        throw new Error('gateway went away')
+      }
+
+      return { sessions: descriptor === 'studio' ? [{ id: 's1', profile: 'default' }] : [], total: 0 }
+    },
+    undefined,
+    answered
+  )
+
+  const saved = ['local', 'studio', 'quiet', 'broken', 'office'].map(id => ({ id, kind: id === 'local' ? 'local' : 'remote' }))
+  // Answered with rows or with none: covered. Failed, or not connected (never read): not covered.
+  assert.deepEqual(uncoveredRegistryConnections(saved, answered), ['broken', 'office'])
+  // A gateway the user removed is no longer saved, so nothing keeps its rows.
+  assert.deepEqual(uncoveredRegistryConnections(saved.filter(({ id }) => id !== 'office'), answered), ['broken'])
+  // The batched sidebar slices carry the same answer to the renderer.
+  const slice = { sessions: [], uncovered_connections: ['office'] }
+  assert.deepEqual(assembleSidebarSessionSlices(slice, slice, slice).messaging.uncovered_connections, ['office'])
+})
+
+test('a gateway the primary backend serves is answered by the primary aggregate, not named uncovered', async () => {
+  // The registry primary "cloud" is a URL gateway the primary backend serves, so it is never a pooled
+  // registry source; the window is on "studio", the one registry source read.
+  const base = { sessions: [{ id: 'c1', profile: 'default' }] }
+  const owner = await tagPrimaryAggregateRows(base, async () => ({ connectionId: 'cloud', mode: 'remote' }), 'studio')
+  const answered = new Set(owner ? [owner] : [])
+  const studio = { connectionId: 'studio', kind: 'remote', backends: [{ descriptor: 'studio', profileLabel: null }] }
+
+  await fetchRegistrySessionRows([studio], new URLSearchParams({ limit: '20', offset: '0' }), async () => ({ sessions: [], total: 0 }), undefined, answered)
+
+  assert.equal((base.sessions[0] as { connection_id?: string }).connection_id, 'cloud')
+  assert.deepEqual(uncoveredRegistryConnections([{ id: 'local', kind: 'local' }, { id: 'cloud', kind: 'remote' }, { id: 'studio', kind: 'remote' }], answered), [])
+})
+
+test('the local batched sidebar answer stays whole and names a saved gateway that is not connected', () => {
+  const path = '/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=50'
+  const rows = Array.from({ length: 50 }, (_, i) => ({ id: `s${i}`, profile: 'default' }))
+  const batched = () => ({
+    recents: { sessions: rows, profiles_truncated: { default: true }, profiles_usage: { default: { sessions: 70, tokens: 900 } } },
+    cron: { sessions: [] },
+    messaging: { sessions: [] }
+  })
+
+  // The base's one batched answer, untouched but for the gateway it did not read.
+  const office = withUncoveredConnections({ path }, batched(), [{ id: 'local', kind: 'local' }, { id: 'office', kind: 'remote' }], null) as any
+  assert.deepEqual({ ...office.recents, uncovered_connections: undefined }, { ...batched().recents, uncovered_connections: undefined })
+  assert.deepEqual([office.recents, office.cron, office.messaging].map(slice => slice.uncovered_connections), [['office'], ['office'], ['office']])
+  assert.equal(office.recents.profiles_truncated.default, true)
+  assert.equal(office.recents.profiles_usage.default.sessions, 70)
+  // No saved gateway, a scoped read, a write: exactly the answer as it came.
+  assert.deepEqual(withUncoveredConnections({ path }, batched(), [{ id: 'local', kind: 'local' }], null), batched())
+  assert.deepEqual(withUncoveredConnections({ path: '/api/profiles/sessions/sidebar?recents_profile=work' }, batched(), [{ id: 'office' }], null), batched())
+  // A pinned gateway's own answer names the others, not itself; an aggregate's own list stands.
+  assert.deepEqual((withUncoveredConnections({ path: '/api/profiles/sessions?profile=all' }, { sessions: [] }, [{ id: 'office' }, { id: 'studio' }], 'studio') as any).uncovered_connections, ['office'])
+  // The only saved gateway, pinned: covered, and the answer says so.
+  assert.deepEqual((withUncoveredConnections({ path: '/api/profiles/sessions?profile=all' }, { sessions: [] }, [{ id: 'local', kind: 'local' }, { id: 'studio' }], 'studio') as any).uncovered_connections, [])
+  assert.deepEqual((withUncoveredConnections({ path: '/api/profiles/sessions' }, { sessions: [], uncovered_connections: [] }, [{ id: 'office' }], null) as any).uncovered_connections, [])
 })
 
 test('registry sources: an older ssh runtime without the aggregate reads each pooled profile backend', async () => {
@@ -1845,4 +1916,65 @@ test('the primary aggregate names this device only for a local backend', async (
     }),
     null
   )
+})
+
+test('mixed global remote and primary override reads the aggregate from the global backend', async () => {
+  const expected = { sessions: [{ id: 'default-telegram' }], total: 1, profile_totals: { default: 1 } }
+  const calls: string[] = []
+
+  for (const prefixForMerge of [false, true]) {
+    const result = await fetchPrimaryProfileSessions(
+      new URLSearchParams({ profile: 'all' }),
+      async () => {
+        calls.push('primary')
+        throw new Error('the active profile override does not serve default')
+      },
+      {
+        prefixForMerge,
+        aggregate: {
+          globalRemote: true,
+          primaryProfileRemoteOverride: true,
+          fetchJsonForGlobalRemote: async () => {
+            calls.push('global-remote')
+
+            return expected
+          }
+        }
+      }
+    )
+
+    assert.deepEqual(
+      result.sessions.map(s => (s as { id: string }).id),
+      ['default-telegram']
+    )
+  }
+
+  assert.ok(!calls.includes('primary'), calls.join(','))
+})
+
+test('global remote without a primary override reuses the primary backend', async () => {
+  const calls: string[] = []
+  const empty = { sessions: [], total: 0, profile_totals: {} }
+
+  await fetchPrimaryProfileSessions(
+    new URLSearchParams({ profile: 'all' }),
+    async () => {
+      calls.push('primary')
+
+      return empty
+    },
+    {
+      aggregate: {
+        globalRemote: true,
+        primaryProfileRemoteOverride: false,
+        fetchJsonForGlobalRemote: async () => {
+          calls.push('global-remote')
+
+          return empty
+        }
+      }
+    }
+  )
+
+  assert.deepEqual(calls, ['primary'])
 })

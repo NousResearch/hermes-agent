@@ -14,6 +14,8 @@ from pathlib import Path
 import hermes_yaml as yaml
 import pytest
 
+from hermes_cli.plugin_catalog import load_catalog
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "validate_plugin_catalog.py"
 
@@ -110,6 +112,20 @@ def test_version_and_image_are_validated_when_present(tmp_path):
     assert run_validator(str(path)).returncode == 0
 
 
+def test_docs_url_must_be_https_when_present(tmp_path):
+    """docs_url lands verbatim in an <a href> on the docs site, so admission rejects
+    script-executing schemes outright instead of relying on the site to sanitize."""
+    _expect_error(tmp_path, {"docs_url": "javascript:alert(document.domain)"}, "docs_url")
+    _expect_error(tmp_path, {"docs_url": "https://example.com/docs\r\njavascript:x"}, "docs_url")
+    _expect_error(tmp_path, {"docs_url": "http://example.com/docs"}, "docs_url")
+    _expect_error(tmp_path, {"docs_url": "https:///docs"}, "docs_url")
+    _expect_error(tmp_path, {"docs_url": "https://:443/docs"}, "docs_url")
+    _expect_error(tmp_path, {"docs_url": "https://user@/docs"}, "docs_url")
+    _expect_error(tmp_path, {"docs_url": "https://["}, "docs_url")
+    path = write_entry(tmp_path, {**VALID_ENTRY, "docs_url": "https://example.com/docs"}, "ok.yaml")
+    assert run_validator(str(path)).returncode == 0
+
+
 def test_screenshots_and_readme_are_validated_when_present(tmp_path):
     """Page fields: screenshots follow the image host rule and are capped; readme is a bool and needs a
     forge the site can fetch raw files from at the pinned commit."""
@@ -161,6 +177,34 @@ def test_source_fields_the_pinned_gate_joins_or_echoes(tmp_path, field, value, o
         assert run_validator(str(write_entry(tmp_path, {**VALID_ENTRY, field: value}))).returncode == 0
     else:
         _expect_error(tmp_path, {field: value}, field)
+
+
+_REVIEWED = {"pattern_id": "env_exfil_curl", "file": "skills/msa/SKILL.md", "lines": [78, 222],
+             "reason": "vendor key to vendor API"}
+
+
+@pytest.mark.parametrize("value, ok", [
+    ([_REVIEWED], True),
+    ([{**_REVIEWED, "reason": ""}], False),            # the reason is the review: required
+    ([{k: v for k, v in _REVIEWED.items() if k != "reason"}], False),
+    ([{**_REVIEWED, "file": "skills/*/SKILL.md"}], False),   # exact paths only, never a pattern
+    ([{**_REVIEWED, "file": "../SKILL.md"}], False),
+    ([{**_REVIEWED, "pattern_id": "*"}], False),
+    ([{**_REVIEWED, "line": 78}], False),              # unknown keys are not silently ignored
+    ([{k: v for k, v in _REVIEWED.items() if k != "lines"}], False),  # the reviewed lines: required
+    ([{**_REVIEWED, "lines": []}], False),
+    ([{**_REVIEWED, "lines": [0]}], False),
+    ([{**_REVIEWED, "lines": [78, 78]}], False),
+    ([{**_REVIEWED, "lines": [True]}], False),
+    ([{**_REVIEWED, "lines": 78}], False),
+    ([_REVIEWED, _REVIEWED], False),
+    (_REVIEWED, False),
+])
+def test_reviewed_scan_findings_shape(tmp_path, value, ok):
+    result = run_validator(str(write_entry(tmp_path, {**VALID_ENTRY, "reviewed_scan_findings": value})))
+    assert (result.returncode == 0) is ok, result.stdout + result.stderr
+    if not ok:
+        assert "reviewed_scan_findings" in result.stdout + result.stderr
 
 
 def test_bad_tier_fails(tmp_path):
@@ -306,6 +350,29 @@ def test_json_output_shape_on_success_with_warning(tmp_path):
 
 
 # ── directory mode ─────────────────────────────────────────────────────
+
+
+def test_directory_with_stray_yml_entry_fails_admission(tmp_path):
+    """Regression for #160206: runtime ignores *.yml, so the directory gate must fail on one."""
+    write_entry(tmp_path, VALID_ENTRY)
+    write_entry(tmp_path, {**VALID_ENTRY, "name": "ignored-plugin"}, "ignored.yml")
+
+    result = run_validator("--json", str(tmp_path))
+    assert [entry.name for entry in load_catalog(tmp_path)] == [VALID_ENTRY["name"]]
+    assert result.returncode == 1, result.stdout + result.stderr
+    rows = {Path(row["path"]).name: row for row in json.loads(result.stdout)["files"]}
+    assert rows[f"{VALID_ENTRY['name']}.yaml"]["ok"] is True
+    assert any(".yaml" in error for error in rows["ignored.yml"]["errors"])
+
+
+def test_explicit_yml_entry_is_rejected(tmp_path):
+    """An explicit path must not bypass the runtime's .yaml-only contract."""
+    path = write_entry(tmp_path, VALID_ENTRY, "entry.yml")
+    result = run_validator("--json", str(path))
+    assert result.returncode == 1, result.stdout + result.stderr
+    report = json.loads(result.stdout)
+    assert report["ok"] is False
+    assert any(".yaml" in error for error in report["files"][0]["errors"])
 
 
 def test_directory_mode_validates_all_entries_and_removed(tmp_path):

@@ -117,7 +117,31 @@ def _socket_credential(target: Target, path: str) -> tuple[str, str]:
     return "token", target.headers.get(reach.SESSION_TOKEN_HEADER, "")
 
 
+def _plugin_socket_credential(target: Target, plugin_name: str, profile: Optional[str] = None) -> tuple[str, str]:
+    """Mint a scoped plugin WebSocket ticket on *target* when it supports ``socket=plugin``
+    (preserving :func:`reach.mint_plugin_ws_ticket`'s OAuth 401 refresh-and-retry and gateway
+    address check), else fall back to the remote's existing socket credential."""
+    try:
+        ticket = reach.mint_plugin_ws_ticket(
+            target.connection_id,
+            plugin_name,
+            profile=profile,
+            for_base_url=target.base_url,
+        )
+    except (store.NoSuchConnection, *_REACH_ERRORS) as exc:
+        raise Unreachable(str(exc)) from exc
+    if ticket:
+        return "subprotocol", ticket
+    return _socket_credential(target, f"/api/plugins/{plugin_name}/")
+
+
 async def socket_credential(target: Target, path: str) -> tuple[str, str]:
     """The ``(query name, value)`` that opens *path*'s socket on *target* for one dial: the session
     token (token mode, SSH), or a one-use ticket (oauth mode, and the host terminal everywhere)."""
     return await asyncio.wrap_future(_submit(_socket_credential, target, path))
+
+
+async def plugin_socket_credential(target: Target, plugin_name: str, profile: Optional[str] = None) -> tuple[str, str]:
+    """The ``("subprotocol" | "ticket" | "token", value)`` credential that opens a relayed plugin
+    WebSocket on *target* for *plugin_name*."""
+    return await asyncio.wrap_future(_submit(_plugin_socket_credential, target, plugin_name, profile))

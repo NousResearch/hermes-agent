@@ -226,12 +226,12 @@ def debt_sha_for_move(pre: str, target: str) -> str:
     return pre if start and pre != start else target
 
 
-def arm_commit_point(git_cmd, root: Path, expected_sha: str, **move) -> str | None:
-    """Arm the obligations, then the tree-move marker (``arm_tree_move(**move)``): no marker, no move.
+def claim_commit_gate_or_refuse() -> str | None:
+    """Pause POSIX gateways and atomically claim the pre-commit cancel gate.
 
-    ``None`` when both are durable; otherwise why not, with the obligations handed back
-    (``disarm_commit_obligations``), and the caller must stop before git writes a file.
-    Linux/macOS gateways are paused first: this is every route's first checkout move.
+    Returns ``None`` when the update won commit admission; otherwise rolls back any
+    paused gateways and returns the human-readable refusal message. Shared by both the
+    git commit boundary (``arm_commit_point``) and the Windows ZIP fallback swap.
     """
     from hermes_cli.update_cancel_gate import CancelGateError, claim_commit
     from hermes_cli.update_cmd_posix_pause import pause_at_commit_point, rollback_cancelled_pause
@@ -245,6 +245,18 @@ def arm_commit_point(git_cmd, root: Path, expected_sha: str, **move) -> str | No
     if not committed:
         rollback_cancelled_pause()
         return "Update cancelled before modifying files"
+    return None
+
+
+def arm_commit_point(git_cmd, root: Path, expected_sha: str, **move) -> str | None:
+    """Arm the obligations, then the tree-move marker (``arm_tree_move(**move)``): no marker, no move.
+
+    ``None`` when both are durable; otherwise why not, with the obligations handed back
+    (``disarm_commit_obligations``), and the caller must stop before git writes a file.
+    Linux/macOS gateways are paused first: this is every route's first checkout move.
+    """
+    if refused := claim_commit_gate_or_refuse():
+        return refused
     try:
         arm_commit_obligations(root, expected_sha)
         arm_tree_move(git_cmd, root, **move)

@@ -1495,3 +1495,45 @@ async def test_concurrent_update_retries_after_exit_serialize_and_spawn_once(
     assert {r1["action_id"], r2["action_id"]} == {live_aid}
     assert sorted([bool(r1.get("already_running")), bool(r2.get("already_running"))]) == [False, True]
 
+
+def test_zip_fallback_aborts_cleanly_when_cancel_won_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ZIP fallback must claim the cancel gate before arming obligations or swapping live files."""
+    from hermes_cli import update_cancel_gate, update_cmd_commit, update_cmd_posix_pause, update_cmd_zip
+
+    monkeypatch.setattr(update_cancel_gate, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(update_cancel_gate, "get_default_hermes_root", lambda home=None: tmp_path)
+    aid = "5" * 32
+    monkeypatch.setenv("HERMES_ACTION_ID", aid)
+    assert update_cancel_gate.request_cancel(aid) is True
+
+    root = tmp_path / "checkout"
+    root.mkdir()
+    (root / "sample.py").write_text("OLD_CONTENT = 1\n", encoding="utf-8")
+
+    extracted = tmp_path / "extracted"
+    extracted.mkdir()
+    (extracted / "sample.py").write_text("NEW_CONTENT = 2\n", encoding="utf-8")
+
+    monkeypatch.setattr(update_cmd_zip, "_zip_overlay_block_reason", lambda *_a, **_kw: None)
+    monkeypatch.setattr(update_cmd_commit, "tree_syntax_error", lambda *_a, **_kw: None)
+    monkeypatch.setattr(update_cmd_posix_pause, "pause_at_commit_point", lambda: None)
+
+    rolled_back: list[bool] = []
+    monkeypatch.setattr(update_cmd_posix_pause, "rollback_cancelled_pause", lambda: rolled_back.append(True))
+
+    armed: list[str] = []
+    monkeypatch.setattr(update_cmd_commit, "arm_commit_obligations", lambda _r, sha: armed.append(sha))
+    stops: list[str] = []
+    monkeypatch.setattr(update_cmd_zip, "_record_stop", lambda reason: stops.append(reason))
+
+    with pytest.raises(SystemExit) as exc_info:
+        update_cmd_zip._journaled_stage_and_swap(str(extracted), ["sample.py"], root, "a" * 40)
+
+    assert exc_info.value.code == 1
+    assert (root / "sample.py").read_text(encoding="utf-8") == "OLD_CONTENT = 1\n"
+    assert armed == []
+    assert rolled_back == [True]
+    assert stops == ["commit_point_refused"]
+    assert not list(root.glob("*.hermes-update-staging*"))

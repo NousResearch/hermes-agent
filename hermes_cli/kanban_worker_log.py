@@ -96,3 +96,15 @@ def open_task_worker_log(task, board: Optional[str]):
     log_path = _kb.worker_log_path(task.id, board=board)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     return open_worker_log(log_path)
+
+
+def exit_summary_marker() -> str:
+    """The CLI exit-summary header (``cli_session_mixin.show_exit_summary``), in the active language."""
+    from agent.i18n import t
+    return t("cli.session.exit_resume_hint")
+
+
+def log_noise_prefixes() -> tuple[str, ...]:
+    """CLI preamble lines stripped from a worker's final output."""
+    from agent.i18n import t
+    return ("session_id:", "Query:", t("cli.chat.initializing_agent"))

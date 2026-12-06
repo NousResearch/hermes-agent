@@ -206,10 +206,15 @@ KANBAN_BLOCK_SCHEMA = _schema(
 KANBAN_SCHEDULE_SCHEMA = _schema(
     "kanban_schedule",
     (
-        "Park your task as 'scheduled' while it waits for a time or external event. This ends the current run and makes the "
-        "task non-dispatchable until an orchestrator unblocks it; it does not "
-        "create a timer. Put any wake-up marker such as "
-        "``SCHEDULED_UNTIL=<ISO8601>`` in ``reason``."
+        "Park your current task in the 'scheduled' state while it waits for "
+        "time or an external event. This ends the current run and makes the "
+        "task non-dispatchable. A wake-up marker ``SCHEDULED_UNTIL=<ISO8601>`` "
+        "in ``reason`` is honoured by the dispatcher: once that instant has "
+        "passed the card is promoted to ready (or todo while a parent is "
+        "open) on the next dispatch tick, with a ``scheduled_marker_passed`` "
+        "event. A park WITHOUT a marker is woken only by ``kanban_unblock``; "
+        "an unparseable marker stays parked and is flagged "
+        "(``scheduled_marker_invalid`` + a board diagnostic)."
     ),
     {
         "task_id": _prop("string", _DESC_TASK_ID_DEFAULT),

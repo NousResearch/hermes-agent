@@ -1088,6 +1088,7 @@ export const ruOverrides = {
       updateAllConfirmDesc:
         'Hermes обновится и перезапустится на каждом из них. Текущие ходы остановятся, пока он не вернётся.',
       updateSkippedCloud: 'Управляется Hermes Cloud',
+      updateSkippedTargetChanged: 'Не обновлено: подключение теперь указывает на другой адрес, а не на подтверждённый',
       kindLocal: 'Локальный',
       kindRemote: 'Удалённый шлюз',
       kindCloud: 'Hermes Cloud',

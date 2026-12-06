@@ -1690,6 +1690,7 @@ export const esOverrides = {
       updateAllConfirmDesc:
         'Hermes se actualiza y reinicia en cada uno de estos. Los turnos en curso se detienen hasta que vuelva.',
       updateSkippedCloud: 'Administrado por Hermes Cloud',
+      updateSkippedTargetChanged: 'No actualizado: ahora apunta a una dirección distinta de la que confirmaste',
       kindLocal: 'Local',
       kindRemote: 'Gateway remoto',
       kindCloud: 'Hermes Cloud',

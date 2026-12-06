@@ -26,6 +26,8 @@ import { refreshFleetRoster } from '@/store/fleet-roster'
 import { notify, notifyError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
 
+import { connectionTargetKey } from '../../../electron/connection-target'
+
 import { ConnectionEditorFields } from './connection-editor'
 import { type ConnectionKindMeta, ConnectionRow, ConnectionsEmpty } from './connection-row'
 import { SectionHeading, SettingsBreadcrumbContext, ToggleRow } from './primitives'
@@ -516,8 +518,9 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
       return
     }
 
-    // The plan the dialog names is the plan Electron runs: a machine another window adds while the
-    // dialog is open is not in `onlyIds`, so it is never updated without being listed.
+    // The plan the dialog names is the plan Electron runs: each listed id rides with the endpoint it
+    // led to when the dialog drew. A machine added meanwhile is not in the plan, and a listed id
+    // pointed elsewhere meanwhile is refused, so nothing is updated without being named.
     const listed = registry?.connections ?? []
     const targets = listed.filter(connection => connection.kind !== 'cloud')
 
@@ -544,13 +547,17 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
     setUpdatingAll(true)
 
     try {
-      const { results } = await bridge.updateAll({ onlyIds: listed.map(connection => connection.id) })
+      const { results } = await bridge.updateAll({
+        onlyTargets: listed.map(connection => ({ id: connection.id, target: connectionTargetKey(connection) }))
+      })
 
       for (const row of results) {
         if (row.ok) {
           notify({ title: row.label, message: row.detail || s.updateAllDone })
         } else if (row.skipped && row.reason === 'cloud-managed') {
           notify({ title: row.label, message: s.updateSkippedCloud })
+        } else if (row.skipped && row.reason === 'target-changed') {
+          notify({ kind: 'warning', title: row.label, message: s.updateSkippedTargetChanged })
         } else if (
           row.skipped &&
           (row.reason === 'darwin-drain-unsupported' || row.reason === 'remote-gateway-attached') &&

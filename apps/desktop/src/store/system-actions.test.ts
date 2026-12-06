@@ -10,6 +10,7 @@ import {
 } from '@/store/agent-plugin-restart'
 import { type GatewayRequest, toggleAgentPlugin } from '@/store/agent-plugins'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 
 // The REST layer is the only seam these flows own; the confirm dialog and
@@ -240,8 +241,9 @@ describe('a confirmed restart clears only the plugin restarts its gateway covere
     }
   })
 
-  // An unscoped restart's status polls follow the active profile (#71352): after a switch they ask another
-  // gateway, whose answer confirms nothing about the restarted one, so no badge is cleared on it.
+  // An unscoped restart's status polls follow the active profile (#71352): after a switch they would ask
+  // another gateway, whose answer confirms nothing about the restarted one. None is sent, the restart is
+  // not reported complete (so no caller clears its warning) and no badge is cleared on it.
   it('clears nothing when the active profile changes while an unscoped restart is polled', async () => {
     const outcome = runGatewayRestart()
 
@@ -251,7 +253,8 @@ describe('a confirmed restart clears only the plugin restarts its gateway covere
 
     try {
       await settlePollWindow()
-      await expect(outcome).resolves.toBe(true)
+      await expect(outcome).resolves.toBe(false)
+      expect(getActionStatus).not.toHaveBeenCalled()
       expect(stillPending()).toEqual([true, true, true, true])
     } finally {
       setApiRequestProfile(null)
@@ -277,24 +280,22 @@ describe('a confirmed restart clears only the plugin restarts its gateway covere
     }
   })
 
-  it('clears nothing when another profile’s answer lands after a switch back', async () => {
+  // Away, no poll is sent; back on the restarted gateway, its own answer completes the restart.
+  it('completes on the restarted gateway’s own answer after a switch away and back', async () => {
+    getActionStatus.mockResolvedValue({ name: 'gateway-restart', running: false, exit_code: 0, pid: null, lines: [] })
+
     const outcome = runGatewayRestart()
 
     await vi.advanceTimersByTimeAsync(0)
     setApiRequestProfile('research')
-    getActionStatus.mockImplementationOnce(async () => {
-      setApiRequestProfile(null)
+    await vi.advanceTimersByTimeAsync(1_300)
+    expect(getActionStatus).not.toHaveBeenCalled()
+    setApiRequestProfile(null)
 
-      return { name: 'gateway-restart', running: false, exit_code: 0, pid: null, lines: [] }
-    })
-
-    try {
-      await settlePollWindow()
-      await expect(outcome).resolves.toBe(true)
-      expect(stillPending()).toEqual([true, true, true, true])
-    } finally {
-      setApiRequestProfile(null)
-    }
+    await settlePollWindow()
+    await expect(outcome).resolves.toBe(true)
+    expect(getActionStatus).toHaveBeenCalledOnce()
+    expect(stillPending()).toEqual([false, true, true, true])
   })
 
   it('clears nothing when the active profile changes while a backend-spawned restart is watched', async () => {
@@ -304,7 +305,7 @@ describe('a confirmed restart clears only the plugin restarts its gateway covere
 
     try {
       await settlePollWindow()
-      await expect(outcome).resolves.toBe(true)
+      await expect(outcome).resolves.toBe(false)
       expect(stillPending()).toEqual([true, true, true, true])
     } finally {
       setApiRequestProfile(null)
@@ -421,5 +422,90 @@ describe('a user-picked restart asks first', () => {
     await expect(outcome).resolves.toBe(false)
     expect(restartGateway).not.toHaveBeenCalled()
     setApiRequestConnection(null)
+  })
+})
+
+// One rule (HADESK-57 review): the status read, the dialog, the POST and the polls that complete a
+// restart all belong to the gateway captured when it started — connection id, its endpoint, profile.
+describe('a restart stays on the gateway it started on', () => {
+  const machine = (id: string, url: string) => ({
+    authMode: 'token' as const,
+    id,
+    kind: 'remote' as const,
+    label: id === 'one' ? 'One' : 'Two',
+    tokenPreview: null,
+    tokenSet: true,
+    url
+  })
+
+  const registryWith = (oneUrl: string) =>
+    $connectionsRegistry.set({
+      connections: [machine('one', oneUrl), machine('two', 'http://two.lan:9119')],
+      primary: 'one',
+      secureTokenStorage: true,
+      version: 2
+    })
+
+  beforeEach(() => {
+    registryWith('http://one.lan:9119')
+    setApiRequestConnection('one')
+  })
+
+  afterEach(() => {
+    setApiRequestConnection(null)
+    $connectionsRegistry.set(null)
+    settleConfirm(false)
+  })
+
+  it('asks nothing and sends nothing when the machine changes before its status answers', async () => {
+    freshProcess()
+    let answerStatus: (status: Record<string, unknown>) => void = () => {}
+    getStatus.mockImplementationOnce(() => new Promise(resolve => (answerStatus = resolve)))
+
+    const outcome = runGatewayRestart(undefined, { confirm: true })
+
+    await vi.advanceTimersByTimeAsync(0)
+    setApiRequestConnection('two')
+    answerStatus({ gateway_shared_with: ['default', 'only-on-one'] })
+    await vi.advanceTimersByTimeAsync(0)
+
+    // One's served profiles under Two's name would be a dialog about a machine nobody picked.
+    expect($confirmRequest.get()).toBeNull()
+    await expect(outcome).resolves.toBe(false)
+    expect(restartGateway).not.toHaveBeenCalled()
+  })
+
+  it('sends nothing when the entry is pointed at another endpoint while the dialog is open', async () => {
+    freshProcess()
+
+    const outcome = runGatewayRestart(undefined, { confirm: true })
+
+    await vi.advanceTimersByTimeAsync(0)
+    expect($confirmRequest.get()).not.toBeNull()
+    registryWith('http://elsewhere.lan:9119')
+    settleConfirm(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(restartGateway).not.toHaveBeenCalled()
+    await expect(outcome).resolves.toBe(false)
+  })
+
+  it('is not completed by another machine answering after a switch mid-poll', async () => {
+    getActionStatus.mockResolvedValue({ name: 'gateway-restart', running: false, exit_code: 0, pid: null, lines: [] })
+    const onSharedRestart = vi.fn()
+    getStatus.mockResolvedValueOnce({ gateway_shared_with: ['default', 'only-on-one'] })
+
+    const outcome = runGatewayRestart(undefined, { onSharedRestart })
+
+    await vi.advanceTimersByTimeAsync(0)
+    settleConfirm(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(restartGateway).toHaveBeenCalledOnce()
+    setApiRequestConnection('two')
+    await settlePollWindow()
+
+    // Two's healthy answer says nothing about One: One's "restart needed" warning must stay.
+    await expect(outcome).resolves.toBe(false)
+    expect(getActionStatus).not.toHaveBeenCalled()
+    expect(onSharedRestart).not.toHaveBeenCalled()
   })
 })

@@ -1128,6 +1128,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       updateAllConfirmTitle: string
       updateAllConfirmDesc: string
       updateSkippedCloud: string
+      updateSkippedTargetChanged: string
       kindLocal: string
       kindRemote: string
       kindCloud: string

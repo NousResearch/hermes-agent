@@ -5,9 +5,12 @@ import { ConfirmHost } from '@/components/confirm-host'
 import type { DesktopConnectionsRegistry } from '@/global'
 import { en } from '@/i18n/en'
 import { _resetFleetRosterForTests, refreshFleetRoster } from '@/store/fleet-roster'
+import { $notifications } from '@/store/notifications'
 import { $connection, setGatewayState } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import { deferred } from '@/test/deferred'
+
+import { connectionTargetKey } from '../../../electron/connection-target'
 
 import {
   ConnectionsRegistrySection,
@@ -509,9 +512,43 @@ describe.each([
     dialog = await screen.findByRole('dialog')
     expect(updateAll).not.toHaveBeenCalled()
     fireEvent.click(within(dialog).getByRole('button', { name: en.settings.connections.updateAll }))
-    // Only the machines the dialog listed: a row another window adds meanwhile is not in the plan.
+    // Only the machines the dialog listed, each bound to the endpoint it named: a row another window
+    // adds meanwhile is not in the plan, and Electron refuses a listed id since pointed elsewhere.
     await waitFor(() =>
-      expect(updateAll).toHaveBeenCalledExactlyOnceWith({ onlyIds: registry.connections.map(row => row.id) })
+      expect(updateAll).toHaveBeenCalledExactlyOnceWith({
+        onlyTargets: registry.connections.map(row => ({ id: row.id, target: connectionTargetKey(row) }))
+      })
+    )
+  })
+
+  it('says a machine pointed elsewhere after the dialog was not updated', async () => {
+    $shellChoice.set(redesign)
+    const updateAll = vi.fn().mockResolvedValue({
+      ok: true,
+      results: [
+        { connectionId: 'homelab', kind: 'remote', label: 'Homelab', ok: false, reason: 'target-changed', skipped: true }
+      ]
+    })
+    Object.assign(window.hermesDesktop.connections!, { updateAll })
+    render(
+      <>
+        <ConnectionsRegistrySection />
+        <ConfirmHost />
+      </>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: en.settings.connections.updateAll }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: en.settings.connections.updateAll }))
+
+    await waitFor(() =>
+      expect($notifications.get()).toContainEqual(
+        expect.objectContaining({
+          kind: 'warning',
+          message: en.settings.connections.updateSkippedTargetChanged,
+          title: 'Homelab'
+        })
+      )
     )
   })
 

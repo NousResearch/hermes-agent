@@ -380,6 +380,12 @@ describe('browser ambient cue deduplication (fallback & restricted environments)
 
       clock += 1_000
       expect(await solo.claim('sound:s1')).toBe(true)
+
+      // No extra microtask before synchronous fallback when IndexedDB and BroadcastChannel are absent.
+      const quickDispose = createArbiter({ basePath: '/quick-dispose', now: () => clock })
+      const pending = quickDispose.claim('sound:sync-fallback')
+      queueMicrotask(() => queueMicrotask(() => quickDispose.dispose()))
+      expect(await pending).toBe(true)
     })
   })
 })

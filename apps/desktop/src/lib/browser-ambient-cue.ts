@@ -457,7 +457,13 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
     activeChannel: BroadcastChannel | null,
     contender: Contender | null
   ): Promise<boolean | null> => {
-    const result = await claimStore.claimIndexedDb(normalizedKey)
+    const pending = claimStore.claimIndexedDb(normalizedKey)
+
+    if (!pending) {
+      return null
+    }
+
+    const result = await pending
 
     if (!result) {
       return null

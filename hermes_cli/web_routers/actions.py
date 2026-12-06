@@ -312,7 +312,7 @@ async def update_hermes(request: Request):
         if not wait_state["waiting_for_idle"]:
             raise HTTPException(status_code=409, detail="Update is no longer waiting for active work.")
         from hermes_cli.web_routers.update_wait import escalate_running_update_force
-        escalated = await asyncio.to_thread(escalate_running_update_force)
+        escalated = await asyncio.to_thread(escalate_running_update_force, current_id)
         response: dict[str, Any] = {
             "ok": True, "pid": existing.pid, "name": "hermes-update",
             "already_running": True, "forced": escalated,
@@ -329,7 +329,7 @@ async def update_hermes(request: Request):
         escalated = False
         if force and wait_state["waiting_for_idle"]:
             from hermes_cli.web_routers.update_wait import escalate_running_update_force
-            escalated = await asyncio.to_thread(escalate_running_update_force)
+            escalated = await asyncio.to_thread(escalate_running_update_force, current_id)
         response = {
             "ok": True, "pid": existing.pid, "name": "hermes-update", "already_running": True,
         }
@@ -354,7 +354,7 @@ async def cancel_hermes_update(request: Request):
     """Cancel an in-flight ``hermes update`` through the atomic pre-commit cancel gate."""
     import signal
 
-    from hermes_cli.update_cancel_gate import is_commit_claimed, request_cancel
+    from hermes_cli.update_cancel_gate import CancelGateError, is_commit_claimed, request_cancel
     from hermes_cli.web_routers.update_wait import append_cancel_log, cancel_gateway_pauses
 
     body = await _read_json_dict(request)
@@ -375,14 +375,17 @@ async def cancel_hermes_update(request: Request):
             detail="Update has already begun modifying files and can no longer be cancelled safely.",
         )
 
-    claimed = await asyncio.to_thread(request_cancel, action_id)
+    try:
+        claimed = await asyncio.to_thread(request_cancel, action_id)
+    except CancelGateError as exc:
+        raise HTTPException(status_code=500, detail=f"Could not persist cancel request: {exc}") from None
     if not claimed:
         raise HTTPException(
             status_code=409,
             detail="Update has already committed and can no longer be cancelled safely.",
         )
 
-    gateway_cancelled = await asyncio.to_thread(cancel_gateway_pauses)
+    gateway_cancelled = await asyncio.to_thread(cancel_gateway_pauses, action_id)
     pid = proc.pid
     # Wait for the updater to observe the cancel gate, roll back any paused gateways itself, and exit.
     try:

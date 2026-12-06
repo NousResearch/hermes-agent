@@ -420,12 +420,28 @@ def detect_update_wait_state(
     }
 
 
-def escalate_running_update_force() -> bool:
-    """Force-stop only install gateways currently participating in a pending update drain wait."""
+def _verified_pause_targets(action_id: Optional[str]) -> list[Path]:
+    """Return homes of gateways recorded by *action_id* whose live PID still matches."""
+    from gateway.control_socket import identify_gateway
+    from hermes_cli.update_cancel_gate import read_pause_targets
+
+    verified: list[Path] = []
+    for target in read_pause_targets(action_id):
+        home = Path(target["home"])
+        expected_pid = target["pid"]
+        with contextlib.suppress(Exception):
+            ident = identify_gateway(home, timeout=2.0)
+            if isinstance(ident, dict) and ident.get("pid") == expected_pid:
+                verified.append(home)
+    return verified
+
+
+def escalate_running_update_force(action_id: Optional[str] = None) -> bool:
+    """Force-stop only gateway identities this updater run actually asked to pause."""
     from gateway.control_socket import pause_gateway_for_update
 
     escalated = False
-    for home in _candidate_gateway_homes():
+    for home in _verified_pause_targets(action_id):
         with contextlib.suppress(Exception):
             ack = pause_gateway_for_update(home, force=True, only_if_draining=True, timeout=5.0)
             if isinstance(ack, dict) and not ack.get("not_draining") and (ack.get("pausing") or ack.get("force")):
@@ -433,12 +449,12 @@ def escalate_running_update_force() -> bool:
     return escalated
 
 
-def cancel_gateway_pauses() -> bool:
-    """Ask every live gateway on this install to clear a pending restart-when-idle wait."""
+def cancel_gateway_pauses(action_id: Optional[str] = None) -> bool:
+    """Clear pending restart-when-idle waits only on gateways this updater run asked to pause."""
     from gateway.control_socket import cancel_gateway_update_pause
 
     cancelled = False
-    for home in _candidate_gateway_homes():
+    for home in _verified_pause_targets(action_id):
         with contextlib.suppress(Exception):
             ack = cancel_gateway_update_pause(home, timeout=5.0)
             if isinstance(ack, dict) and ack.get("cancelled"):

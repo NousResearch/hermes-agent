@@ -15,16 +15,21 @@ Both sides race on a single per-action gate file created with ``O_CREAT | O_EXCL
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from hermes_constants import get_default_hermes_root, get_hermes_home
 
 _ACTION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
 _CANCEL = "cancel"
 _COMMITTED = "committed"
+
+
+class CancelGateError(OSError):
+    """Raised when a dashboard action's cancel/commit gate cannot be persisted."""
 
 
 def _resolve_action_id(action_id: Optional[str]) -> Optional[str]:
@@ -34,13 +39,68 @@ def _resolve_action_id(action_id: Optional[str]) -> Optional[str]:
     return raw
 
 
+def _gate_base(log_dir: Optional[Path] = None) -> Path:
+    return log_dir if log_dir is not None else (get_default_hermes_root(home=get_hermes_home()) / "logs")
+
+
 def gate_path(action_id: Optional[str] = None, *, log_dir: Optional[Path] = None) -> Optional[Path]:
     """Return the per-action gate file path, or ``None`` when no valid action id is present."""
     aid = _resolve_action_id(action_id)
     if not aid:
         return None
-    base = log_dir if log_dir is not None else (get_default_hermes_root(home=get_hermes_home()) / "logs")
-    return base / f".update-gate-{aid}"
+    return _gate_base(log_dir) / f".update-gate-{aid}"
+
+
+def targets_path(action_id: Optional[str] = None, *, log_dir: Optional[Path] = None) -> Optional[Path]:
+    """Return the per-action paused-gateway targets file path, or ``None`` without an action id."""
+    aid = _resolve_action_id(action_id)
+    if not aid:
+        return None
+    return _gate_base(log_dir) / f".update-targets-{aid}.json"
+
+
+def record_pause_targets(
+    targets: list[dict[str, Any]],
+    action_id: Optional[str] = None,
+    *,
+    log_dir: Optional[Path] = None,
+) -> None:
+    """Persist the exact gateway ``(home, pid)`` identities this updater run asked to pause."""
+    path = targets_path(action_id, log_dir=log_dir)
+    if path is None:
+        return
+    clean = [
+        {"home": str(t["home"]), "pid": int(t["pid"])}
+        for t in targets
+        if isinstance(t, dict) and t.get("home") and isinstance(t.get("pid"), int)
+    ]
+    with contextlib.suppress(OSError):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(clean), encoding="utf-8")
+        os.replace(tmp, path)
+
+
+def read_pause_targets(
+    action_id: Optional[str] = None,
+    *,
+    log_dir: Optional[Path] = None,
+) -> list[dict[str, Any]]:
+    """Return the gateway ``(home, pid)`` targets recorded by *action_id*'s updater, or ``[]``."""
+    path = targets_path(action_id, log_dir=log_dir)
+    if path is None:
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, list):
+        return []
+    return [
+        {"home": str(t["home"]), "pid": int(t["pid"])}
+        for t in data
+        if isinstance(t, dict) and t.get("home") and isinstance(t.get("pid"), int)
+    ]
 
 
 def read_gate_state(action_id: Optional[str] = None, *, log_dir: Optional[Path] = None) -> Optional[str]:
@@ -64,14 +124,16 @@ def _atomic_claim(action_id: Optional[str], state: str, *, log_dir: Optional[Pat
         fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     except FileExistsError:
         return read_gate_state(action_id, log_dir=log_dir) == state
-    except OSError:
-        # Fail closed when a dashboard action's gate cannot be created so the updater never
-        # mutates the checkout without a durable commit claim.
-        return False
+    except OSError as exc:
+        # Fail closed with a distinct error so operators see the filesystem failure rather than
+        # a misleading "cancelled" message.
+        raise CancelGateError(f"Could not record update cancel gate ({path}): {exc}") from exc
     try:
         os.write(fd, state.encode("utf-8"))
         with contextlib.suppress(OSError):
             os.fsync(fd)
+    except OSError as exc:
+        raise CancelGateError(f"Could not write update cancel gate ({path}): {exc}") from exc
     finally:
         os.close(fd)
     return True
@@ -98,7 +160,7 @@ def is_commit_claimed(action_id: Optional[str] = None, *, log_dir: Optional[Path
 
 
 def clear_gate(action_id: Optional[str] = None, *, log_dir: Optional[Path] = None) -> None:
-    path = gate_path(action_id, log_dir=log_dir)
-    if path is not None:
-        with contextlib.suppress(OSError):
-            path.unlink()
+    for path in (gate_path(action_id, log_dir=log_dir), targets_path(action_id, log_dir=log_dir)):
+        if path is not None:
+            with contextlib.suppress(OSError):
+                path.unlink()

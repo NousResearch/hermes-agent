@@ -213,12 +213,16 @@ async def test_update_force_and_cancel_endpoints_respect_wait_and_commit_boundar
     assert status["active_work"] == [{"kind": "chat", "session_id": "local-1"}]
 
     # 3) Force on an already-running update escalates the waiting gateway instead of spawning twice.
-    escalated_calls: list[bool] = []
-    monkeypatch.setattr(update_wait, "escalate_running_update_force", lambda: (escalated_calls.append(True) or True))
+    escalated_calls: list[str | None] = []
+    monkeypatch.setattr(
+        update_wait,
+        "escalate_running_update_force",
+        lambda aid=None: (escalated_calls.append(aid) or True),
+    )
     already = await actions.update_hermes(_FakeRequest({"force": True}))
     assert already["already_running"] is True
     assert already["forced"] is True
-    assert len(escalated_calls) == 1
+    assert escalated_calls == [action_id]
     assert len(spawned) == 1
 
     # 4) Cancel while still in pre-pause wait claims the atomic cancel gate and lets the updater exit cleanly.
@@ -226,8 +230,12 @@ async def test_update_force_and_cancel_endpoints_respect_wait_and_commit_boundar
 
     monkeypatch.setattr(update_cancel_gate, "get_hermes_home", lambda: tmp_path)
     monkeypatch.setattr(update_cancel_gate, "get_default_hermes_root", lambda home=None: tmp_path)
-    gw_cancel_calls: list[bool] = []
-    monkeypatch.setattr(update_wait, "cancel_gateway_pauses", lambda: (gw_cancel_calls.append(True) or True))
+    gw_cancel_calls: list[str | None] = []
+    monkeypatch.setattr(
+        update_wait,
+        "cancel_gateway_pauses",
+        lambda aid=None: (gw_cancel_calls.append(aid) or True),
+    )
     proc = procs["hermes-update"]
     # Wrong action_id is rejected with 409 before touching gate or proc.
     with pytest.raises(HTTPException) as stale_cancel:
@@ -433,29 +441,54 @@ def test_stop_gateways_cancels_pending_pause_and_raises_when_cancel_requested(
         lambda home, timeout=2.0: cancelled_homes.append(home) or {"cancelled": True},
     )
 
-    gw_home = tmp_path / "gw"
+    gw_cancelled = tmp_path / "gw-cancelled"
+    gw_teardown = tmp_path / "gw-teardown"
     token = {
         "posix_stopped": True,
-        "posix_units": [{"pid": 99999, "home": str(gw_home), "unit": "hermes-gateway"}],
+        "posix_units": [
+            {"pid": 99999, "home": str(gw_cancelled), "unit": "hermes-gateway-a"},
+            {"pid": 88888, "home": str(gw_teardown), "unit": "hermes-gateway-b"},
+        ],
         "unmapped": [],
         "unmapped_pids": [],
     }
-    monkeypatch.setattr(update_cmd_posix_pause, "_alive", lambda pid, _ct=None: pid == 99999)
+    monkeypatch.setattr(update_cmd_posix_pause, "_alive", lambda pid, _ct=None: pid in (99999, 88888))
+    monkeypatch.setattr(
+        "gateway.control_socket.cancel_gateway_update_pause",
+        lambda home, timeout=2.0: (
+            cancelled_homes.append(home)
+            or {"cancelled": home == gw_cancelled}
+        ),
+    )
     with pytest.raises(update_cmd_posix_pause.UpdateCancelled):
-        update_cmd_posix_pause._stop_gateways(token, [{"pid": 99999, "home": str(gw_home), "unit": "hermes-gateway"}])
-    assert cancelled_homes == [gw_home]
-    assert token["posix_units"] == []
+        update_cmd_posix_pause._stop_gateways(
+            token,
+            [
+                {"pid": 99999, "home": str(gw_cancelled), "unit": "hermes-gateway-a"},
+                {"pid": 88888, "home": str(gw_teardown), "unit": "hermes-gateway-b"},
+            ],
+        )
+    assert cancelled_homes == [gw_cancelled, gw_teardown]
+    # Verified-cancelled gateway dropped; tearing-down gateway kept in token for rollback.
+    assert [u["pid"] for u in token["posix_units"]] == [88888]
+    # Exact pause targets persisted for dashboard live Force/Cancel (A6).
+    assert update_cancel_gate.read_pause_targets(action_id) == [
+        {"home": str(gw_cancelled), "pid": 99999},
+        {"home": str(gw_teardown), "pid": 88888},
+    ]
 
 
-def test_rollback_cancelled_pause_skips_still_serving_gateways_and_resumes_exited(
+def test_rollback_cancelled_pause_retains_tearing_down_gateways_and_resumes_exited(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A2: cancel rollback must never relaunch/kickstart a gateway still serving turns."""
+    """A2: tearing-down gateways are waited on and resumed after exit, or kept in pause debt if still stopping."""
     from hermes_cli import update_cmd_posix_pause, update_pause_record
 
+    # Case 1: gateway already tearing down exits during wait -> resumed cleanly alongside exited peer.
     resumed_units: list[dict] = []
     discharged: list[dict] = []
     monkeypatch.setattr(update_cmd_posix_pause, "_alive", lambda pid, _ct=None: pid == 101)
+    monkeypatch.setattr(update_cmd_posix_pause, "_wait_gone", lambda pids, _t, _cts: set())
     monkeypatch.setattr(
         update_cmd_posix_pause,
         "resume_paused_set",
@@ -466,34 +499,70 @@ def test_rollback_cancelled_pause_skips_still_serving_gateways_and_resumes_exite
     token = {
         "posix_stopped": True,
         "posix_units": [
-            {"pid": 101, "ct": 1, "unit": "still-serving"},
+            {"pid": 101, "ct": 1, "unit": "tearing-down-now-exited"},
             {"pid": 202, "ct": 2, "unit": "already-exited"},
         ],
-        "unmapped": [{"pid": 101, "ct": 1, "home": "/tmp/live"}],
-        "unmapped_pids": [101],
+        "unmapped": [],
+        "unmapped_pids": [],
     }
     update_cmd_posix_pause.rollback_cancelled_pause(token)
-    assert [u["pid"] for u in resumed_units] == [202]
+    assert sorted(u["pid"] for u in resumed_units) == [101, 202]
     assert token["posix_stopped"] is False
     assert len(discharged) == 1
 
+    # Case 2: gateway still tearing down past wait -> exited peer resumed, still-stopping debt synced (not discharged).
+    resumed_units.clear()
+    discharged.clear()
+    synced: list[dict] = []
+    monkeypatch.setattr(update_cmd_posix_pause, "_wait_gone", lambda pids, _t, _cts: {101})
+    monkeypatch.setattr(update_pause_record, "sync", lambda active: synced.append(dict(active)))
+    token2 = {
+        "posix_stopped": True,
+        "posix_units": [
+            {"pid": 101, "ct": 1, "unit": "still-stopping"},
+            {"pid": 202, "ct": 2, "unit": "already-exited"},
+        ],
+        "unmapped": [],
+        "unmapped_pids": [],
+    }
+    update_cmd_posix_pause.rollback_cancelled_pause(token2)
+    assert [u["pid"] for u in resumed_units] == [202]
+    assert [u["pid"] for u in token2["posix_units"]] == [101]
+    assert len(synced) == 1
+    assert discharged == []
 
-def test_update_cancel_gate_fails_closed_on_io_error_for_dashboard_action(
+
+def test_update_cancel_gate_raises_distinct_error_on_io_failure_and_aborts_arm_commit_point(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A3: gate creation I/O errors fail closed when action_id is set; no-action CLI runs stay open."""
-    from hermes_cli import update_cancel_gate
+    """A3 & A13: gate I/O failures fail closed with CancelGateError, never misreported as cancellation."""
+    from hermes_cli import update_cancel_gate, update_cmd_commit, update_cmd_posix_pause
 
+    action_id = "a" * 32
+    monkeypatch.setenv("HERMES_ACTION_ID", action_id)
     monkeypatch.setattr(update_cancel_gate, "get_hermes_home", lambda: tmp_path)
     monkeypatch.setattr(update_cancel_gate, "get_default_hermes_root", lambda home=None: tmp_path)
 
     def _boom(*_a, **_kw):
-        raise OSError("EMFILE")
+        raise OSError("EROFS")
 
     monkeypatch.setattr("os.open", _boom)
-    assert update_cancel_gate.claim_commit("a" * 32) is False
-    assert update_cancel_gate.request_cancel("a" * 32) is False
+    with pytest.raises(update_cancel_gate.CancelGateError):
+        update_cancel_gate.claim_commit(action_id)
+    with pytest.raises(update_cancel_gate.CancelGateError):
+        update_cancel_gate.request_cancel(action_id)
     assert update_cancel_gate.claim_commit("") is True
+
+    rolled_back: list[bool] = []
+    monkeypatch.setattr(update_cmd_posix_pause, "pause_at_commit_point", lambda: None)
+    monkeypatch.setattr(update_cmd_posix_pause, "rollback_cancelled_pause", lambda: rolled_back.append(True))
+    refused = update_cmd_commit.arm_commit_point(
+        ["git"], tmp_path, "deadbeef", pre="cafebabe", target="deadbeef", stash=None,
+    )
+    assert refused is not None
+    assert "Update aborted before modifying files" in refused
+    assert "cancelled" not in refused.lower()
+    assert rolled_back == [True]
 
 
 @pytest.mark.asyncio
@@ -546,8 +615,12 @@ async def test_live_escalate_and_cancel_reject_stale_actions_and_never_clobber_r
 
     procs["hermes-update"] = _AliveProc(111)
     ids["hermes-update"] = action_id
-    escalated: list[bool] = []
-    monkeypatch.setattr(update_wait, "escalate_running_update_force", lambda: escalated.append(True) or True)
+    escalated: list[str | None] = []
+    monkeypatch.setattr(
+        update_wait,
+        "escalate_running_update_force",
+        lambda aid=None: escalated.append(aid) or True,
+    )
     with pytest.raises(HTTPException) as wrong_id:
         await actions.update_hermes(_FakeRequest({"force": True, "escalate": True, "action_id": "2" * 32}))
     assert wrong_id.value.status_code == 409
@@ -589,7 +662,7 @@ async def test_live_escalate_and_cancel_reject_stale_actions_and_never_clobber_r
 
     procs["hermes-update"] = _StuckProc()
     ids["hermes-update"] = stuck_id
-    monkeypatch.setattr(update_wait, "cancel_gateway_pauses", lambda: True)
+    monkeypatch.setattr(update_wait, "cancel_gateway_pauses", lambda aid=None: True)
     with pytest.raises(HTTPException) as still_alive:
         await actions.cancel_hermes_update(_FakeRequest({"action_id": stuck_id}))
     assert still_alive.value.status_code == 500
@@ -646,3 +719,44 @@ def test_candidate_gateway_homes_includes_named_profiles_and_authority_profile_r
     runner = SimpleNamespace(session_authorities=SimpleNamespace(profile_name=lambda _auth: None))
     assert _authority_profile_name(runner, SimpleNamespace(profile_id=str(dev_home))) == "dev"
     assert _authority_profile_name(runner, SimpleNamespace(profile_id=str(root))) == "default"
+
+    # A6: live Force and Cancel only target recorded (home, pid) identities, never unrelated profiles or new PIDs.
+    from hermes_cli import update_cancel_gate
+
+    other_home = root / "profiles" / "unrelated"
+    other_home.mkdir(parents=True)
+    (other_home / "config.yaml").write_text("model: test\n", encoding="utf-8")
+
+    monkeypatch.setattr(update_cancel_gate, "get_hermes_home", lambda: root)
+    monkeypatch.setattr(update_cancel_gate, "get_default_hermes_root", lambda home=None: root)
+    act = "7" * 32
+    update_cancel_gate.record_pause_targets(
+        [
+            {"home": str(dev_home), "pid": 5001},
+            {"home": str(root), "pid": 5002},
+        ],
+        action_id=act,
+    )
+
+    # root restarted with a brand-new PID (9999); unrelated was never paused by this updater.
+    ident_map = {
+        dev_home: {"pid": 5001},
+        root: {"pid": 9999},
+        other_home: {"pid": 7777},
+    }
+    forced_homes: list[Path] = []
+    cancelled_homes: list[Path] = []
+    monkeypatch.setattr("gateway.control_socket.identify_gateway", lambda h, timeout=2.0: ident_map.get(h))
+    monkeypatch.setattr(
+        "gateway.control_socket.pause_gateway_for_update",
+        lambda h, **_kw: forced_homes.append(h) or {"pausing": True, "force": True},
+    )
+    monkeypatch.setattr(
+        "gateway.control_socket.cancel_gateway_update_pause",
+        lambda h, **_kw: cancelled_homes.append(h) or {"cancelled": True},
+    )
+
+    assert update_wait.escalate_running_update_force(act) is True
+    assert forced_homes == [dev_home]
+    assert update_wait.cancel_gateway_pauses(act) is True
+    assert cancelled_homes == [dev_home]

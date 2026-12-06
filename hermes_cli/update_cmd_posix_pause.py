@@ -506,22 +506,29 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
                 waiting.append(entry)  # a SIGTERMed bare gateway is waited for like a drained one
     if not waiting:
         return
+    from hermes_cli.update_cancel_gate import is_cancel_requested, record_pause_targets
+    record_pause_targets(
+        [{"home": str(e["home"]), "pid": int(e["pid"])} for e in waiting if e.get("home") and e.get("pid") is not None],
+    )
     print(f"  ⏳ Waiting up to {budget:.0f}s for in-flight turns on {_names(waiting)} to finish before the update...")
     ticks = [drain_progress_reporter(Path(e["home"]) if e.get("home") else None, budget_s=budget) for e in waiting]
-    from hermes_cli.update_cancel_gate import is_cancel_requested
     deadline = time.monotonic() + budget
     while waiting and time.monotonic() < deadline:
         if is_cancel_requested():
             from gateway.control_socket import cancel_gateway_update_pause
-            still_serving_pids: set[str] = set()
+            verified_still_serving: set[str] = set()
             for entry in waiting:
+                ack = None
                 if entry.get("home"):
                     with suppress(Exception):
-                        cancel_gateway_update_pause(Path(entry["home"]), timeout=2.0)
-                if _alive(entry["pid"], entry.get("ct")):
-                    still_serving_pids.add(str(entry["pid"]))
-            if still_serving_pids:
-                _drop_pids_from_token(token, still_serving_pids)
+                        ack = cancel_gateway_update_pause(Path(entry["home"]), timeout=2.0)
+                # Drop restart debt ONLY when the gateway explicitly acknowledged cancellation
+                # and is still alive; a gateway already tearing down (cancelled=False) keeps its
+                # restart obligation so rollback resumes it once teardown finishes.
+                if isinstance(ack, dict) and ack.get("cancelled") is True and _alive(entry["pid"], entry.get("ct")):
+                    verified_still_serving.add(str(entry["pid"]))
+            if verified_still_serving:
+                _drop_pids_from_token(token, verified_still_serving)
             raise UpdateCancelled("Update cancelled before modifying files")
         for entry in [e for e in waiting if not _alive(e["pid"], e.get("ct"))]:
             waiting.remove(entry)
@@ -676,19 +683,41 @@ def _drop_pids_from_token(token: dict, pids: set[str]) -> None:
 
 
 def rollback_cancelled_pause(token: dict | None = None) -> None:
-    """Resume any gateways that actually exited during this run and clear pause debt after cancel."""
+    """Resume gateways whose stop could not be cancelled (once exited) and sync/discharge pause debt."""
     from hermes_cli import update_pause_record as pause_record
     active = token if token is not None else _RUN
     if active is None or not active.get("posix_stopped"):
         return
-    # Never relaunch/kickstart a gateway whose original PID is still alive and serving turns.
-    live_pids = {
-        str(entry["pid"])
-        for entry in [*(active.get("posix_units") or []), *(active.get("unmapped") or [])]
-        if entry.get("pid") is not None and _alive(entry["pid"], entry.get("ct"))
-    }
-    if live_pids:
-        _drop_pids_from_token(active, live_pids)
+    remaining = [*(active.get("posix_units") or []), *(active.get("unmapped") or [])]
+    live = [e for e in remaining if e.get("pid") is not None and _alive(e["pid"], e.get("ct"))]
+    still_stopping: set[str] = set()
+    if live:
+        # Gateways still in token were NOT verified-cancelled (teardown was already underway):
+        # wait briefly for them to finish exiting so we resume them cleanly without double-spawning.
+        still_stopping = {
+            str(pid)
+            for pid in _wait_gone(
+                [int(e["pid"]) for e in live],
+                15.0,
+                {int(e["pid"]): e.get("ct") for e in live},
+            )
+        }
+    if still_stopping:
+        # Resume any already-exited entries right away, but keep still-tearing-down entries in the
+        # durable pause record so recovery restarts them once their stop completes.
+        exited_subset = {
+            **active,
+            "posix_units": [u for u in active.get("posix_units") or [] if str(u.get("pid")) not in still_stopping],
+            "unmapped": [u for u in active.get("unmapped") or [] if str(u.get("pid")) not in still_stopping],
+        }
+        if exited_subset["posix_units"] or exited_subset["unmapped"]:
+            with suppress(Exception):
+                resume_paused_set(exited_subset)
+        active["posix_units"] = [u for u in active.get("posix_units") or [] if str(u.get("pid")) in still_stopping]
+        active["unmapped"] = [u for u in active.get("unmapped") or [] if str(u.get("pid")) in still_stopping]
+        active["unmapped_pids"] = [p for p in active.get("unmapped_pids") or [] if str(p) in still_stopping]
+        pause_record.sync(active)
+        return
     if active.get("posix_units") or active.get("unmapped"):
         try:
             resume_paused_set(active)

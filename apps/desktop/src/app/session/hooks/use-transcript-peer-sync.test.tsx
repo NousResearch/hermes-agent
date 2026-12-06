@@ -220,4 +220,113 @@ describe('useTranscriptPeerSync (#65047)', () => {
     expect(getLatestSessionMessages).toHaveBeenCalledTimes(1)
     setConnection(null)
   })
+
+  it('refreshes a main-pane listed remote chat even when $connection stays on the local hub', async () => {
+    const local = createClientSessionState(STORED, [{ id: 'u1', role: 'user', parts: [textPart('mini-q')] }])
+    publishSessionState(RUNTIME, local)
+
+    const { getLatestSessionMessages } = await import('@/hermes')
+    vi.mocked(getLatestSessionMessages).mockClear()
+    const { setConnection, setSessions } = await import('@/store/session')
+    setConnection({ connectionId: 'local', mode: 'remote', profile: 'default' } as never)
+    setSessions([{ connection_id: 'mini', id: STORED, profile: 'default', source: 'desktop' } as never])
+
+    const { useTranscriptPeerSync } = await import('./use-transcript-peer-sync')
+
+    function Harness() {
+      const activeSessionIdRef = useRef<string | null>(RUNTIME)
+      const busyRef = useRef(false)
+      const selectedStoredSessionIdRef = useRef<string | null>(STORED)
+
+      useTranscriptPeerSync({
+        activeSessionIdRef,
+        busyRef,
+        selectedStoredSessionIdRef,
+        updateSessionState: (_sessionId, updater) => updater(local)
+      })
+
+      return null
+    }
+
+    try {
+      await act(async () => {
+        render(<Harness />)
+      })
+
+      const peer = new FakeBroadcastChannel('hermes:transcript')
+
+      await act(async () => {
+        peer.postMessage({ connectionId: 'mini', messageCount: 4, profile: 'default', sessionId: STORED })
+      })
+
+      expect(getLatestSessionMessages).toHaveBeenCalledWith(
+        STORED,
+        { connectionId: 'mini', profile: 'default' },
+        expect.objectContaining({ tailCapture: expect.objectContaining({ capture: expect.any(Function) }) })
+      )
+    } finally {
+      setSessions([])
+      setConnection(null)
+    }
+  })
+
+  it('prefers the runtime-proven remote owner when local and remote rows share a sessionId', async () => {
+    const local = createClientSessionState(STORED, [{ id: 'u1', role: 'user', parts: [textPart('mini-q')] }])
+    publishSessionState(RUNTIME, local)
+
+    const { getLatestSessionMessages } = await import('@/hermes')
+    vi.mocked(getLatestSessionMessages).mockClear()
+    const { setConnection, setSessions } = await import('@/store/session')
+    const { recordSessionEventScope } = await import('@/store/session-states')
+    setConnection({ connectionId: 'local', mode: 'remote', profile: 'default' } as never)
+    setSessions([
+      { connection_id: 'local', id: STORED, profile: 'default', source: 'desktop' } as never,
+      { connection_id: 'mini', id: STORED, profile: 'default', source: 'desktop' } as never
+    ])
+    recordSessionEventScope({ connectionId: 'mini', profile: 'default', session_id: RUNTIME })
+
+    const { useTranscriptPeerSync } = await import('./use-transcript-peer-sync')
+
+    function Harness() {
+      const activeSessionIdRef = useRef<string | null>(RUNTIME)
+      const busyRef = useRef(false)
+      const selectedStoredSessionIdRef = useRef<string | null>(STORED)
+
+      useTranscriptPeerSync({
+        activeSessionIdRef,
+        busyRef,
+        selectedStoredSessionIdRef,
+        updateSessionState: (_sessionId, updater) => updater(local)
+      })
+
+      return null
+    }
+
+    try {
+      await act(async () => {
+        render(<Harness />)
+      })
+
+      const peer = new FakeBroadcastChannel('hermes:transcript')
+
+      await act(async () => {
+        peer.postMessage({ connectionId: 'local', messageCount: 4, profile: 'default', sessionId: STORED })
+      })
+
+      expect(getLatestSessionMessages).not.toHaveBeenCalled()
+
+      await act(async () => {
+        peer.postMessage({ connectionId: 'mini', messageCount: 4, profile: 'default', sessionId: STORED })
+      })
+
+      expect(getLatestSessionMessages).toHaveBeenCalledWith(
+        STORED,
+        { connectionId: 'mini', profile: 'default' },
+        expect.objectContaining({ tailCapture: expect.objectContaining({ capture: expect.any(Function) }) })
+      )
+    } finally {
+      setSessions([])
+      setConnection(null)
+    }
+  })
 })

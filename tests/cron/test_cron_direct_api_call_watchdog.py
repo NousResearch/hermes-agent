@@ -100,6 +100,45 @@ def test_inline_cron_openai_codex_keeps_large_context_stale_floor(monkeypatch):
     assert _resolve_direct_stale_timeout(agent, api_kwargs) >= 600.0
 
 
+def test_inline_cron_openai_codex_large_context_respects_run_budget(tmp_path, monkeypatch):
+    """Issue #162947: inline cron Codex calls must cap the large-context floor to run_budget_seconds."""
+    from agent.chat_completion_helpers import _resolve_direct_stale_timeout, should_use_direct_api_call
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    (tmp_path / "config.yaml").write_text("{}\n", encoding="utf-8")
+    for key in ("HERMES_API_CALL_STALE_TIMEOUT", "HERMES_STREAM_STALE_TIMEOUT", "HERMES_CODEX_HARD_TIMEOUT_SECONDS"):
+        monkeypatch.delenv(key, raising=False)
+    agent = run_agent.AIAgent(
+        model="gpt-5.5", provider="openai-codex", api_mode="codex_responses",
+        base_url="https://chatgpt.com/backend-api/codex", api_key="x", quiet_mode=True,
+        skip_context_files=True, skip_memory=True, platform="cron", run_budget_seconds=160,
+    )
+    agent._run_budget_started_at = time.time() - 5
+    api_kwargs = {"model": "gpt-5.5", "input": [{"role": "user", "content": "x " * 60000}]}
+    assert should_use_direct_api_call(agent) is True
+    assert 60.0 <= _resolve_direct_stale_timeout(agent, api_kwargs) <= 80.0
+
+
+def test_inline_cron_openai_codex_explicit_timeout_wins_over_run_budget(tmp_path, monkeypatch):
+    """Explicit HERMES_API_CALL_STALE_TIMEOUT stays uncapped on inline cron Codex calls."""
+    from agent.chat_completion_helpers import _resolve_direct_stale_timeout
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    (tmp_path / "config.yaml").write_text("{}\n", encoding="utf-8")
+    monkeypatch.delenv("HERMES_CODEX_HARD_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.setenv("HERMES_API_CALL_STALE_TIMEOUT", "1200")
+    agent = run_agent.AIAgent(
+        model="gpt-5.5", provider="openai-codex", api_mode="codex_responses",
+        base_url="https://chatgpt.com/backend-api/codex", api_key="x", quiet_mode=True,
+        skip_context_files=True, skip_memory=True, platform="cron", run_budget_seconds=160,
+    )
+    agent._run_budget_started_at = time.time() - 5
+    api_kwargs = {"model": "gpt-5.5", "input": [{"role": "user", "content": "x " * 60000}]}
+    assert _resolve_direct_stale_timeout(agent, api_kwargs) == 1200.0
+
+
 def test_inline_local_responses_endpoint_keeps_its_configured_stale_budget(monkeypatch):
     """The hosted Codex floor/hard cap must not clamp a local Responses server's
     configured stale budget on the inline path either (same rule as the worker path)."""

@@ -2654,8 +2654,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 await sessions.set_title(session_id, "" if body["title"] is None else str(body["title"]))
             except ValueError as exc:
                 return _error_response(str(exc), 400, code="invalid_title")
-        # Pinned last: set_pinned clears hidden, so a pin in the same request
-        # wins over an explicit hidden (same order as the dashboard's _RENAME_FLAG_SETTERS).
+        # Pinned last: set_pinned clears hidden and archived, so a pin wins over an
+        # explicit hidden or archived (same order as the dashboard's _RENAME_FLAG_SETTERS).
         if "archived" in body:
             change = await sessions.set_archived(session_id, body["archived"])
             from session_retention import emit_session_deleted

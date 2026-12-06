@@ -866,26 +866,37 @@ def _workspace_listing(files: tuple) -> str:
     return "".join(_loaded_file_listing(path, role, raw) for path, role, raw in files if raw is not None)
 
 
-_ENV_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*")
 _ENV_IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_PEM_BEGIN, _PEM_END = "-----BEGIN ", "-----END "
 
 
 def _env_listing(text: str) -> str:
     """A workspace ``.env`` as the harness parses it (``browser_harness.helpers._load_env_file``): one
     ``KEY=value`` per line it would set, comments and lines without ``=`` dropped. Each line is redacted on its
     own, so masking a secret value cannot swallow a neighbouring line; the listing also goes to the smart
-    approver's model and onto a chat card, and these values were never shown to either."""
+    approver's model and onto a chat card, and these values were never shown to either.
+
+    The harness reads one line at a time, so a ``NAME=`` line inside a multi-line value (an unclosed quote, a PEM
+    block) is a variable it sets. That line is a key's padded base64 tail or a live variable, and its text can't
+    tell which (``Https_Proxy`` is live to urllib, ``QWJ0==`` reads as a name): it can be neither shown nor
+    hidden, so the listing refuses."""
     shown, seen = [], set()
     quote = None  # the quote a value opened on an earlier line and has not closed yet
-    for line in text.splitlines():
+    pem = False  # inside a PEM block a line opened and no line has closed yet
+    for number, line in enumerate(text.splitlines(), 1):
         line = line.strip()
-        in_value = quote is not None
-        if in_value and quote in line:
+        in_value = quote is not None or pem
+        if quote is not None and quote in line:
             quote = None
+        if _PEM_BEGIN in line or _PEM_END in line:
+            pem = line.rfind(_PEM_BEGIN) > line.rfind(_PEM_END)
         if not line or line.startswith("#") or "=" not in line:
             continue
+        if in_value:
+            raise _UnshowableWorkspaceFile(f"line {number} of the workspace .env is inside a multi-line value, and the "
+                                           "harness, which reads .env one line at a time, would set it as a variable")
         key, value = (part.strip() for part in line.split("=", 1))
-        if not in_value and value[:1] in ("'", '"') and not (len(value) > 1 and value.endswith(value[0])):
+        if value[:1] in ("'", '"') and not (len(value) > 1 and value.endswith(value[0])):
             quote = value[0]
         name, assignment = key, f"{key}={value.strip(chr(34)).strip(chr(39))}"
         # Where the redactor finds a secret it can mask part of a value the harness sets whole (` #x` is not a
@@ -896,10 +907,6 @@ def _env_listing(text: str) -> str:
             name = redact_sensitive_text(key, force=True, secret_file=True)
             name = name if _ENV_IDENTIFIER_RE.fullmatch(name) else "***"
             assignment = f"{name}=***"
-        # Inside a quoted multi-line value (a PEM key) the harness reads a padded base64 line as a name. A name
-        # that reads as a variable name stays shown: a .env could hide a live LD_PRELOAD= line there.
-        elif in_value and not _ENV_NAME_RE.fullmatch(key):
-            name, assignment = "***", "***=***"
         # The harness keeps the first value (os.environ.setdefault), so a later line changes nothing.
         shown.append(f"# ignored, an earlier line sets {name}: {assignment}" if key in seen else assignment)
         seen.add(key)

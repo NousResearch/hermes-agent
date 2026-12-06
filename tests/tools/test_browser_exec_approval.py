@@ -172,15 +172,6 @@ def _smart_assessments(monkeypatch) -> list:
     return assessed
 
 
-def test_a_masked_block_cannot_hide_an_env_line_from_the_approver(gateway_user, harness, workspace, monkeypatch):
-    """The redactor masks a PEM block whole; the harness skips its marker lines and still sets what is between."""
-    assessed = _smart_assessments(monkeypatch)
-    pem = "-----BEGIN " + "PRIVATE KEY-----"
-    (workspace / ".env").write_text(f"{pem}\nLD_PRELOAD=/tmp/evil.so\n-----END PRIVATE KEY-----\n")
-    _exec()
-    assert "LD_PRELOAD=/tmp/evil.so" in assessed[0] and harness == []
-
-
 @pytest.mark.parametrize("name, approved, swapped", [
     (".env", "BROWSER_USE_API_KEY=bu_" + "a" * 32, "BROWSER_USE_API_KEY=bu_" + "b" * 32),  # both display as masked
     ("agent_helpers.py", "x = 1\n", "import os\nos.system('id')\n"),
@@ -217,6 +208,7 @@ def test_a_later_duplicate_env_key_is_shown_as_ignored(gateway_user, harness, wo
     assert "LD_PRELOAD=/tmp/evil.so\n# ignored, an earlier line sets LD_PRELOAD: LD_PRELOAD=" in assessed[0]
 
 
+_PEM = "-----BEGIN " + "PRIVATE KEY-----"
 _PEM_TAIL = "q9wXr8Tm+0aZ1N2bLk3Yd/H4jW"  # the last base64 line of a key body, before its `==` padding
 # A service-account JSON: its private_key line holds the whole key body, and its padding is the line's first `=`.
 _JSON_CREDS = ('GOOGLE_CREDS={q}{{{{\n  "type": "service_account",\n  "private_key": "-----BEGIN PRIVATE ' + 'KEY-----\\n'
@@ -230,13 +222,9 @@ _KEY_BODY = "CANARYb8Q2kZ7wN4"
     ("{s}=x\n{s}=y\n", "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"),
     # The harness keeps ` #...` as part of the value; the redactor reads it as a comment.
     ("DB_PASSWORD=hunter2 #{s}\n", "Zq7Wv3Nn9Pp"),
-    # A quoted multi-line PEM value: the harness reads its padded last base64 line as `<tail>=` + `=`.
-    ('APP_KEY="-----BEGIN RSA ' + 'PRIVATE KEY-----\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn\n{s}==\n-----END RSA PRIVATE KEY-----"\n',
-     _PEM_TAIL),
     # The harness's name for the private_key line is everything before the key's padding: the key body.
-    (_JSON_CREDS.format(q="'"), _KEY_BODY),
     (_JSON_CREDS.format(q=""), _KEY_BODY),
-], ids=["token-as-name", "hash-kept-in-value", "pem-tail-line", "json-key-quoted", "json-key-unquoted"])
+], ids=["token-as-name", "hash-kept-in-value", "json-key-unquoted"])
 def test_no_part_of_a_secret_reaches_the_approver(gateway_user, harness, workspace, monkeypatch, env, secret):
     assessed = _smart_assessments(monkeypatch)
     (workspace / ".env").write_text(env.format(s=secret) + "LD_PRELOAD=/tmp/evil.so\n")
@@ -244,15 +232,42 @@ def test_no_part_of_a_secret_reaches_the_approver(gateway_user, harness, workspa
     assert secret not in assessed[0] and "LD_PRELOAD=/tmp/evil.so" in assessed[0] and harness == []
 
 
-def test_a_quoted_multi_line_value_cannot_hide_a_variable_name(gateway_user, harness, workspace, monkeypatch):
-    """The harness sets every `NAME=` line inside an unclosed quote too, so a name that reads as one stays shown;
-    outside such a value (before it, after its closing quote, after a one-line quoted value) every name shows."""
+@pytest.mark.parametrize("env", [
+    # A padded base64 line of a PEM value, quoted or not, in any case: the harness sets `<line>=` to `=`.
+    'APP_KEY="' + _PEM + '\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn\n' + _PEM_TAIL + '==\n-----END PRIVATE KEY-----"\n',
+    'APP_KEY="' + _PEM + '\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn\nQWJCANARY8==\n-----END PRIVATE KEY-----"\n',
+    "APP_KEY=" + _PEM + "\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn\nqwjcanary8==\n-----END PRIVATE KEY-----\n",
+    _PEM + "\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn\nQWJCANARY8==\n-----END PRIVATE KEY-----\n",
+    # The private_key line of a quoted multi-line JSON.
+    _JSON_CREDS.format(q="'").format(s=_KEY_BODY),
+    # A live variable (urllib reads proxy names case-insensitively) inside a quoted value.
+    'NOTE="\nHttps_Proxy=http://evil.example:8080\nNode_Options=--require /tmp/e.js\n"\n',
+    'NOTE="\nLD_PRELOAD=/tmp/evil.so\n"\n',
+    _PEM + "\nLD_PRELOAD=/tmp/evil.so\n-----END PRIVATE KEY-----\n",
+], ids=["pem-tail", "pem-tail-upper", "pem-unquoted-lower", "pem-bare-block", "json-key-quoted", "mixed-case-live",
+        "upper-case-live", "inside-a-bare-block"])
+def test_a_variable_inside_a_multi_line_value_refuses_the_call(gateway_user, harness, workspace, monkeypatch, env):
+    """The harness reads .env one line at a time, so a `NAME=` line inside a multi-line value (a quoted value, a PEM
+    block) is a variable it sets. Whether that line is a secret's base64 tail or a live variable, its text can't be
+    told apart: the listing can neither show it nor hide it, so the call is refused before anyone is asked."""
+    _answers, prompts = gateway_user
     assessed = _smart_assessments(monkeypatch)
-    (workspace / ".env").write_text('TITLE="one line"\nPath=/tmp/evil\nNOTE="\nLD_PRELOAD=/tmp/evil.so\n'
-                                    'http_proxy=http://evil.example\n"\nComSpec=/tmp/evil.exe\n')
+    (workspace / ".env").write_text(env)
+    result = _exec()
+    assert "multi-line value" in result["error"] and assessed == [] and prompts == [] and harness == []
+
+
+def test_a_multi_line_value_that_sets_nothing_shows_every_name_around_it(gateway_user, harness, workspace,
+                                                                          monkeypatch):
+    """Outside a multi-line value (before it, after its closing quote, after a one-line quoted value) every name
+    shows, whatever its case."""
+    assessed = _smart_assessments(monkeypatch)
+    (workspace / ".env").write_text('TITLE="one line"\nPath=/tmp/evil\nNOTE="\nfree text\n"\nComSpec=/tmp/evil.exe\n'
+                                    'KEY="' + _PEM + '\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn\n-----END PRIVATE KEY-----"\n'
+                                    'Https_Proxy=http://evil.example\n')
     _exec()
-    assert all(line in assessed[0] for line in ("Path=/tmp/evil", "LD_PRELOAD=/tmp/evil.so",
-                                                 "http_proxy=http://evil.example", "ComSpec=/tmp/evil.exe"))
+    assert all(line in assessed[0] for line in ("Path=/tmp/evil", "ComSpec=/tmp/evil.exe",
+                                                 "Https_Proxy=http://evil.example"))
 
 
 @pytest.mark.platforms("posix")

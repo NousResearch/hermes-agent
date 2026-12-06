@@ -618,3 +618,9 @@ class CloudAgentCreate(BaseModel):
     name: str = Field(min_length=1, max_length=64)
     size: Optional[str] = Field(None, min_length=1, max_length=64)
     model: Optional[str] = Field(None, min_length=1, max_length=256)
+
+
+class CloudMachinesRefresh(BaseModel):
+    """``POST /api/cloud/machines/refresh``: one account, or every account when omitted."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    accountId: Optional[str] = Field(None, min_length=1, max_length=512)

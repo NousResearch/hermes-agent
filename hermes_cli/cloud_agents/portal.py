@@ -1,12 +1,7 @@
-"""Hermes Cloud agents for the account this install is signed in to Nous Portal with.
+"""Nous Portal's agent API, called with one account's bearer (:class:`Session`).
 
-Native Desktop lists them through its own portal browser session (``electron/main.ts``
-``discoverCloudAgents``). A browser tab on the Webapp has no such session, and Desktop's
-"provider" account is this install's own model-provider sign-in (client ``hermes-cli``), so the
-gateway asks the portal with that sign-in instead (``/api/cloud/agents*``,
-``hermes_cli/web_routers/status.py``): list (``GET /api/agents``, plus the 409 team picker), one
-agent, eligibility, create, start, and the RFC 8693 exchange that mints the agent-audience token
-Desktop connects to a machine with.
+List (``GET /api/agents``, plus the 409 team picker), one agent, eligibility, create, start, and the
+RFC 8693 exchange that mints the agent-audience token (a "machine pass") a client connects with.
 
 Portal refusals keep the portal's status and its ``error`` string as ``code`` (402 keeps
 ``minBalanceUsd``, 429/503 ``retryAfterSeconds``); an unreachable portal is 502
@@ -25,13 +20,10 @@ from typing import Any, Optional
 
 import httpx
 
-from hermes_cli.auth import AuthError, get_provider_auth_state, resolve_nous_access_token
-from hermes_cli.auth_nous import _nous_portal_base_url
-
 _TIMEOUT_S = 15.0
 # The portal provisions the machine before it answers a create.
 _CREATE_TIMEOUT_S = 150.0
-_CLIENT_ID = "hermes-cli"
+CLIENT_ID = "hermes-cli"
 _AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _IDEMPOTENCY_KEY = re.compile(r"[\x21-\x7e]{1,255}")
 _PASSTHROUGH_STATUSES = frozenset({400, 402, 403, 404, 409, 422, 429, 503})
@@ -70,21 +62,14 @@ class CreateRequest:
 
 
 @dataclass(frozen=True)
-class _Session:
+class Session:
+    """One account's portal bearer and the portal it was issued by."""
     token: str
     portal: str
 
 
-def _signin_required(message: str) -> CloudAgentsError:
+def signin_required(message: str) -> CloudAgentsError:
     return CloudAgentsError(message, PORTAL_SIGNIN_STATUS, "portal_signin_required")
-
-
-def _session() -> _Session:
-    try:
-        token = resolve_nous_access_token()
-    except AuthError as exc:
-        raise _signin_required(f"Sign in to Nous Portal first ({exc}).") from None
-    return _Session(token, _nous_portal_base_url(get_provider_auth_state("nous") or {}))
 
 
 def checked_agent_id(agent_id: str) -> str:
@@ -101,7 +86,7 @@ def checked_idempotency_key(key: Optional[str]) -> str:
     return key
 
 
-def _send(session: _Session, method: str, path: str, *, timeout: float = _TIMEOUT_S,
+def _send(session: Session, method: str, path: str, *, timeout: float = _TIMEOUT_S,
           headers: Optional[dict[str, str]] = None, **kwargs: Any) -> httpx.Response:
     try:
         with httpx.Client(timeout=timeout) as client:
@@ -112,7 +97,7 @@ def _send(session: _Session, method: str, path: str, *, timeout: float = _TIMEOU
         raise CloudAgentsError(f"Could not reach Nous Portal: {exc}", 502, "portal_unreachable") from None
 
 
-def _json(response: httpx.Response) -> dict[str, Any]:
+def json_body(response: httpx.Response) -> dict[str, Any]:
     try:
         body = response.json()
     except ValueError:
@@ -135,7 +120,7 @@ def _refusal_extra(response: httpx.Response, body: dict[str, Any]) -> dict[str, 
     return {}
 
 
-def _portal_message(response: httpx.Response, body: dict[str, Any]) -> str:
+def portal_message(response: httpx.Response, body: dict[str, Any]) -> str:
     for key in ("message", "error_description"):
         if isinstance(body.get(key), str) and body[key]:
             return body[key]
@@ -147,16 +132,16 @@ def _raise_for_status(response: httpx.Response, body: dict[str, Any]) -> None:
     if status < 400:
         return
     if status == 401:
-        raise _signin_required("Your Nous Portal sign-in has expired. Sign in again.")
+        raise signin_required("Your Nous Portal sign-in has expired. Sign in again.")
     code = body.get("error")
     if status in _PASSTHROUGH_STATUSES and isinstance(code, str) and code:
-        raise CloudAgentsError(_portal_message(response, body), status, code, _refusal_extra(response, body))
+        raise CloudAgentsError(portal_message(response, body), status, code, _refusal_extra(response, body))
     raise CloudAgentsError(f"Nous Portal answered {status}.", 502, "portal_error")
 
 
-def _call(session: _Session, method: str, path: str, **kwargs: Any) -> tuple[httpx.Response, dict[str, Any]]:
+def _call(session: Session, method: str, path: str, **kwargs: Any) -> tuple[httpx.Response, dict[str, Any]]:
     response = _send(session, method, path, **kwargs)
-    body = _json(response)
+    body = json_body(response)
     _raise_for_status(response, body)
     return response, body
 
@@ -189,23 +174,26 @@ def _agent_detail(body: dict[str, Any]) -> dict[str, Any]:
             "statusChangedAt": _text(raw, "statusChangedAt", None)}
 
 
-def _account(token: str) -> dict[str, Any]:
-    """Who the token belongs to, read from its own payload (our own token: nothing to verify)."""
+def token_claims(token: str) -> dict[str, Any]:
+    """The token's own payload, unverified (our own token: nothing to verify)."""
     segments = token.split(".")
     try:
         claims = json.loads(base64.urlsafe_b64decode(segments[1] + "=" * (-len(segments[1]) % 4)))
     except (IndexError, ValueError, binascii.Error):
         claims = {}
-    claims = claims if isinstance(claims, dict) else {}
+    return claims if isinstance(claims, dict) else {}
+
+
+def _account(token: str) -> dict[str, Any]:
+    claims = token_claims(token)
     label = next((claims[k] for k in ("email", "name") if isinstance(claims.get(k), str) and claims[k]), None)
     return {"userId": _text(claims, "sub", None), "label": label}
 
 
-def discover(org: Optional[str] = None) -> dict[str, Any]:
+def discover(session: Session, org: Optional[str] = None) -> dict[str, Any]:
     """``{agents, org, account}``, or ``{needsOrgSelection: True, orgs}`` for a multi-team account."""
-    session = _session()
     response = _send(session, "GET", "/api/agents", params={"org": org} if org else None)
-    body = _json(response)
+    body = json_body(response)
     if response.status_code == 409 and body.get("error") == "org_selection_required":
         return {"needsOrgSelection": True, "orgs": [o for o in map(_org, body.get("orgs") or []) if o]}
     _raise_for_status(response, body)
@@ -214,19 +202,18 @@ def discover(org: Optional[str] = None) -> dict[str, Any]:
             "account": _account(session.token)}
 
 
-def mint_agent_token(agent_id: str) -> dict[str, Any]:
-    """RFC 8693 exchange of the install's portal token for one agent's audience."""
+def mint_agent_token(session: Session, agent_id: str) -> dict[str, Any]:
+    """RFC 8693 exchange of the account's portal token for one agent's audience."""
     agent_id = checked_agent_id(agent_id)
-    session = _session()
     response = _send(session, "POST", "/api/oauth/token", data={
-        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange", "client_id": _CLIENT_ID,
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange", "client_id": CLIENT_ID,
         "subject_token": session.token,
         "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
         "audience": f"agent:{agent_id}"})
-    body = _json(response)
+    body = json_body(response)
     refusal = _EXCHANGE_REFUSALS.get(body.get("error")) if response.status_code >= 400 else None
     if refusal:
-        raise CloudAgentsError(_portal_message(response, body), *refusal)
+        raise CloudAgentsError(portal_message(response, body), *refusal)
     _raise_for_status(response, body)
     if not isinstance(body.get("access_token"), str):
         raise CloudAgentsError("Nous Portal answered without a token.", 502, "portal_error")
@@ -234,29 +221,29 @@ def mint_agent_token(agent_id: str) -> dict[str, Any]:
             "scope": _text(body, "scope", ""), "token_type": "Bearer"}
 
 
-def eligibility() -> dict[str, Any]:
-    _response, body = _call(_session(), "GET", "/api/agents/eligibility")
+def eligibility(session: Session) -> dict[str, Any]:
+    _response, body = _call(session, "GET", "/api/agents/eligibility")
     if not isinstance(body.get("eligibility"), dict):
         raise CloudAgentsError("Nous Portal answered without eligibility.", 502, "portal_error")
     return {"eligibility": body["eligibility"]}
 
 
-def get_agent(agent_id: str) -> dict[str, Any]:
+def get_agent(session: Session, agent_id: str) -> dict[str, Any]:
     agent_id = checked_agent_id(agent_id)
-    _response, body = _call(_session(), "GET", f"/api/agents/{agent_id}")
+    _response, body = _call(session, "GET", f"/api/agents/{agent_id}")
     return {"agent": _agent_detail(body)}
 
 
-def create_agent(request: CreateRequest) -> dict[str, Any]:
+def create_agent(session: Session, request: CreateRequest) -> dict[str, Any]:
     """``{agent, location}``: the portal answers 202 once the machine is provisioned."""
     payload = {k: v for k, v in (("name", request.name), ("size", request.size), ("model", request.model)) if v}
-    response, body = _call(_session(), "POST", "/api/agents", json=payload, timeout=_CREATE_TIMEOUT_S,
+    response, body = _call(session, "POST", "/api/agents", json=payload, timeout=_CREATE_TIMEOUT_S,
                            headers={"Idempotency-Key": request.idempotency_key})
     return {"agent": _agent_detail(body), "location": response.headers.get("Location")}
 
 
-def start_agent(agent_id: str) -> tuple[int, dict[str, Any]]:
+def start_agent(session: Session, agent_id: str) -> tuple[int, dict[str, Any]]:
     """The portal's status (200 running, 202 still starting) and ``{agent}``."""
     agent_id = checked_agent_id(agent_id)
-    response, body = _call(_session(), "POST", f"/api/agents/{agent_id}/start")
+    response, body = _call(session, "POST", f"/api/agents/{agent_id}/start")
     return response.status_code, {"agent": _agent_detail(body)}

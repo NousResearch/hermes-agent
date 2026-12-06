@@ -5,7 +5,9 @@ registry entry, exactly the credentials native Desktop sends for that auth mode:
 
 - token-mode remote/cloud: ``X-Hermes-Session-Token`` (``electron/main.ts`` fetchJson), plus the
   entry's extra headers (Cloudflare Access and the like);
-- oauth-mode remote/cloud: ``Authorization: Bearer <access token>``, refreshed through the remote's
+- a cloud row carrying ``cloudAccountId``/``cloudMachineId`` of an account this gateway holds:
+  ``Authorization: Bearer <machine pass>`` (:mod:`hermes_cli.cloud_agents.passes`);
+- other oauth-mode remote/cloud: ``Authorization: Bearer <access token>``, refreshed through the remote's
   ``/auth/native/refresh`` when at/near expiry (:mod:`hermes_cli.gateway_connections_oauth`), plus
   the extra headers. After the remote answers 401, call again with ``rejected_token`` to force one
   rotation (``oauth-rest-request.ts``: only a structured 401 earns it);
@@ -25,6 +27,7 @@ import httpx
 
 from hermes_cli import gateway_connections as store
 from hermes_cli import gateway_connections_oauth as oauth
+from hermes_cli.cloud_agents import passes
 
 SESSION_TOKEN_HEADER = "X-Hermes-Session-Token"
 _TICKET_TIMEOUT_S = 8.0
@@ -39,6 +42,10 @@ def _entry(connection_id: str) -> dict:
 
 def _remote_target(entry: dict, rejected_token: str) -> tuple[str, dict[str, str]]:
     if entry.get("authMode") == "oauth":
+        # A Cloud row of an account this gateway holds: a machine pass minted for that account.
+        machine_pass = passes.target(entry, rejected_token)
+        if machine_pass is not None:
+            return machine_pass
         # The token comes back with the address it was issued by and that read's extra headers:
         # one snapshot, never this entry's (possibly older) URL paired with a newer sign-in.
         grant = oauth.ensure_access_token(entry["id"], rejected_token=rejected_token)

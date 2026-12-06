@@ -108,6 +108,98 @@ file; they never create it, and a session that has not yet been started by the
 gateway reports `No WhatsApp bridge token`. A bridge launched by hand without
 `HERMES_WHATSAPP_BRIDGE_TOKEN` refuses to serve.
 
+## Custom bridges
+
+The gateway normally runs the bundled Baileys bridge, but
+`platforms.whatsapp.extra` can point it at a bridge you maintain:
+
+```yaml
+platforms:
+  whatsapp:
+    extra:
+      bridge_script: /opt/my-bridge/bridge.js             # default: the bundled scripts/whatsapp-bridge/bridge.js
+      bridge_port: 3000                                   # default: 3000, see Multiple profiles
+      session_path: ~/.hermes/platforms/whatsapp/session  # default: this profile's session dir
+```
+
+The gateway launches the script as
+`node <bridge_script> --port <bridge_port> --session <session_path> --mode <WHATSAPP_MODE>`
+(`WHATSAPP_MODE` defaults to `self-chat`), runs `npm install` in the script's
+directory whenever `node_modules` is missing or `package.json` has changed, and
+verifies the running bridge against the contract below before it uses it. A
+listener that fails the identity proof is never used; see Bridge API
+authentication above for what happens to the port holder then.
+
+### The bridge contract
+
+A custom bridge must:
+
+1. **Prove identity.** Read the session secret from `HERMES_WHATSAPP_BRIDGE_TOKEN`
+   (fresh for every bridge the gateway spawns; owner-only at
+   `<session_path>/.bridge-token`), bind to loopback only, and refuse to start
+   without it. Every route except `GET /auth-proof` must require
+   `Authorization: Bearer <token>` and answer `401` without it. `GET /auth-proof`
+   takes the nonce in the `X-Hermes-Bridge-Challenge` header and no credential,
+   and answers:
+
+   ```json
+   { "authProof": "<hex of HMAC-SHA256(key: token, message: nonce)>" }
+   ```
+
+2. **Report health.** `GET /health` (bearer) reports at least:
+   - `status`: `"connected"` once the WhatsApp session is linked
+   - `session`: the absolute `--session` directory (a bridge reporting another
+     profile's directory is treated as foreign and not adopted)
+   - `scriptHash`: the first 16 hex characters of `SHA-256` over the entry file
+     and a `bridge_auth.js` next to it, each contributing `name NUL bytes NUL`
+     in that order. The gateway recomputes the same digest from disk when
+     adopting a running bridge and restarts it when the reported value differs;
+     with no `bridge_auth.js` in the directory the gateway's digest is empty, so
+     the bridge is restarted on every connect. Ship both files and report the
+     digest of the files on disk
+   - `sendReadReceipts`: boolean, must equal `whatsapp.send_read_receipts`
+   - `uptime`: seconds since start (display only)
+   - `capabilities.outboundMentions`: required when `hermes send` carries mentions
+3. **Keep the session.** The WhatsApp Web session, including `creds.json`, lives
+   in `session_path`; the gateway refuses to start without `creds.json` there.
+4. **Serve the routes** the gateway calls (bearer except `GET /auth-proof`; a
+   non-200 on the POST routes surfaces as a send error):
+
+   | Route | Request | Response the gateway reads |
+   |---|---|---|
+   | `GET /auth-proof` | header `X-Hermes-Bridge-Challenge: <nonce>`, no credential | `{ "authProof": ... }` |
+   | `GET /health` | — | the fields above |
+   | `GET /messages` | — | JSON array of inbound messages, drained; `[]` when idle |
+   | `GET /chat/<chatId>` | — | `{ "name", "isGroup", "participants" }` |
+   | `POST /send` | `{ "chatId", "message", "replyTo?" }` | `{ "messageId" }` |
+   | `POST /edit` | `{ "chatId", "messageId", "message" }` | 200 |
+   | `POST /typing` | `{ "chatId" }` | 200 |
+   | `POST /send-media` | `{ "chatId", "filePath", "mediaType", "caption?", "fileName?" }` | `{ "messageId" }` |
+   | `POST /send-poll` | `{ "chatId", "question", "options", "selectableCount" }` | `{ "messageId" }` |
+   | `POST /send-location` | `{ "chatId", "latitude", "longitude", "name?", "address?" }` | `{ "messageId" }` |
+   | `POST /read` | `{ "key": <inbound message's readReceiptKey> }` | 200 |
+
+   The gateway polls `GET /messages` about once per second. Standalone sends
+   (`hermes send`, cron) add a `mentions` array of JIDs to the first
+   `POST /send` or `POST /send-media` payload.
+
+**Inbound messages** are the objects of the `GET /messages` array. The gateway
+reads `chatId`, `messageId`, `senderId`, `senderName`, `chatName`, `body`,
+`isGroup`; media as `hasMedia`, `mediaType` (`image`, `video`, `ptt` for voice
+notes, `audio`, `document`, `location` or `live_location`, `sticker`; anything
+else is treated as a document), `mediaUrls`, and `mime`;
+quotes as `hasQuotedMessage`, `quotedMessageId`, `quotedText`,
+`quotedParticipant`, `quotedMediaType`, `quotedMediaUrls`; plus `nativeType`,
+`nativeMetadata` (the raw Baileys payload), `fromOwner` (typed on the linked
+phone), and `readReceiptKey`, which the gateway posts back to `POST /read` when
+`send_read_receipts` is on. `mediaUrls` entries are http(s) URLs (images and
+audio are downloaded by the gateway) or absolute paths inside the media cache
+dirs (`HERMES_IMAGE_CACHE_DIR`, `HERMES_AUDIO_CACHE_DIR`,
+`HERMES_DOCUMENT_CACHE_DIR`); paths outside those dirs are rejected. Delivery
+status of sent messages arrives in the same array as
+`{ "event": "delivery_status", "messageId", "chatId", "status",
+"recipientId?", "timestamp", "error?" }` entries and is logged to `gateway.log`.
+
 ## Two Modes
 
 | Mode | How it works | Best for |

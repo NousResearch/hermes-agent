@@ -1285,13 +1285,12 @@ def _build_gateway_agent_history(
             entry = _build_replay_entry(role, content, msg, preserve_timestamp=(role == "user"))
             if inject_timestamps and role == "user" and isinstance(content, str) and not is_compaction_scaffolding(msg):
                 rendered = _render_msg_ts(content, replay_timestamp, tz=_msg_tz)
-                # Preserve only a sidecar matching the complete rendered message,
-                # optionally followed by the normal context separator. Cleanup
-                # above already invalidated sidecars containing stripped content.
-                sidecar = entry.get("api_content")
-                if rendered != content and sidecar and not (
-                    sidecar == rendered or sidecar.startswith(rendered + "\n\n")
-                ):
+                # Keep a sidecar sent under this same stamp (the full rendered text plus context, or a model-only
+                # note ahead of the authored text); a toggle, zone or format change drops it. Cleanup above
+                # already invalidated sidecars containing stripped content.
+                sidecar, stamp = entry.get("api_content"), rendered.removesuffix(content)
+                if rendered != content and sidecar and not (sidecar == rendered or sidecar.startswith(
+                        rendered + "\n\n") or (stamp != rendered and sidecar.startswith(stamp))):
                     entry.pop("api_content", None)
                 entry["content"] = rendered
             if msg.get("mirror"):

@@ -517,8 +517,9 @@ def _is_ancestor_pid(pid: int) -> bool:
             _MAX_ANCESTRY_DEPTH,
         )
         return False
-    except ImportError:
-        # -I -S -B takeover child: walk the same chain with stdlib probes.
+    except (ImportError, OSError):
+        # -I -S -B takeover child, or a psutil whose /proc/stat is unreadable: walk
+        # the same chain with ppid probes that need no boot time.
         child = os.getpid()
         for _ in range(32):
             parent = _stdlib_parent_pid(child)
@@ -561,11 +562,13 @@ def _runtime_host_below(holder_pid: int) -> bool:
         for _ in range(_MAX_ANCESTRY_DEPTH):
             if proc is None or proc.pid == holder_pid:
                 return False
-            with suppress(psutil.Error):
+            with suppress(psutil.Error, OSError):
                 if _is_runtime_host(proc.cmdline()):
                     return True
             proc = proc.parent()
-    except psutil.Error:
+    # An unreadable process table (a container whose /proc/stat raises ENOTCONN)
+    # must degrade to "not a host", not abort the marker claim as unwritable.
+    except (psutil.Error, OSError):
         return False
     return False
 

@@ -33,13 +33,13 @@ import { memo, useRef } from 'react'
 
 import type { Theme } from '../theme.js'
 
-import { Md } from './markdown.js'
+import { FENCE_CLOSE_RE, FENCE_RE, Md } from './markdown.js'
 
 export interface StreamScanState {
   /** Settled top-level block strings, in order. Append-only. */
   blocks: string[]
-  /** Inside an unclosed ``` / ~~~ fence at the scan position. */
-  codeOpen: boolean
+  /** The unclosed ``` / ~~~ fence at the scan position: its marker character and length. */
+  fence: null | { char: string; len: number }
   /** Non-null inside an unclosed display-math block at the scan position. */
   mathOpener: '$$' | '\\[' | null
   /** Prefix whose complete lines have been scanned (kept as text so the reset
@@ -51,23 +51,34 @@ export interface StreamScanState {
 
 export const createScanState = (): StreamScanState => ({
   blocks: [],
-  codeOpen: false,
+  fence: null,
   mathOpener: null,
   scanned: '',
   settledLen: 0
 })
 
-// Fold one complete line into the fence/math state: ``` / ~~~ toggle the code
-// fence; `$$` / `\[` open display math unless the line also closes it; closers
-// count only against a pending opener; math inside an open code fence is inert.
+// Fold one complete line into the fence/math state. Fences follow <Md>'s own
+// rule (FENCE_RE / FENCE_CLOSE_RE): only a bare marker of the opener's character,
+// at least as long, closes it, so the ``` lines of a ````-fenced markdown example
+// stay code instead of splitting a block mid-fence. `$$` / `\[` open display math
+// unless the line also closes it; closers count only against a pending opener;
+// math inside an open code fence is inert.
 const applyLine = (state: StreamScanState, line: string) => {
-  if (/^(?:`{3,}|~{3,})/.test(line)) {
-    state.codeOpen = !state.codeOpen
+  if (state.fence) {
+    const close = line.match(FENCE_CLOSE_RE)?.[1]
+
+    if (close && close[0] === state.fence.char && close.length >= state.fence.len) {
+      state.fence = null
+    }
 
     return
   }
 
-  if (state.codeOpen) {
+  const open = line.match(FENCE_RE)?.[1]
+
+  if (open) {
+    state.fence = { char: open[0]!, len: open.length }
+
     return
   }
 
@@ -102,7 +113,7 @@ export const advanceScan = (text: string, state: StreamScanState) => {
 
     if (nl === i) {
       // Second half of a "\n\n" outside any fence → prior text is a block.
-      if (i > 0 && !state.codeOpen && !state.mathOpener) {
+      if (i > 0 && !state.fence && !state.mathOpener) {
         const block = text.slice(state.settledLen, nl + 1)
 
         if (/\S/.test(block)) {

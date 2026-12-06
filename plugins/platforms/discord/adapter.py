@@ -3075,6 +3075,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     await self._nonconversational_messages.mark_many(message_ids)
                 elif not _looks_like_nonconversational_history_message(content):
                     self._last_self_message_id[_target_id] = message_ids[-1]
+                await self._mark_outbound_thread(thread_id)
             # Connection-shaped failure (WS drop / closed session): use the ledger's runtime-retryable
             # marker so the reconnect sweep can replay this final response instead of stranding it until a
             # process restart (#95382 silent partial loss).
@@ -3092,6 +3093,17 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             else:
                 result = SendResult(success=False, error=str(e))
             return await self._record_response_async(reply_to, result, content, bool(metadata and metadata.get("notify")), metadata)
+
+    async def _mark_outbound_thread(self, thread_id: Any) -> None:
+        """Record a thread the bot just posted into as participated, so follow-ups there
+        don't need an @mention. Called only after a successful send; a persist failure is
+        logged and never turns that delivered send into a failure."""
+        if not thread_id:
+            return
+        try:
+            await self._threads.mark_async(str(thread_id))
+        except Exception as e:  # pragma: no cover - defensive logging
+            logger.warning("[%s] Failed to record thread participation for %s: %s", self.name, thread_id, e)
 
     @staticmethod
     def _forum_thread_parts(thread: Any) -> tuple:
@@ -3129,6 +3141,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         raw_response: dict[str, Any] = {"message_ids": message_ids, "thread_id": thread_id}
         if warnings:
             raw_response["warnings"] = warnings
+        await self._mark_outbound_thread(thread_id)
         return SendResult(success=True, message_id=message_ids[0], raw_response=raw_response)
 
     async def _forum_post_file(
@@ -3181,6 +3194,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     message_id=message_id or None,
                     raw_response={"thread_id": thread_id},
                 )
+        await self._mark_outbound_thread(thread_id)
         return SendResult(
             success=True, message_id=message_id, raw_response={"thread_id": thread_id},
         )
@@ -5407,6 +5421,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             msg = await channel.send(**send_kwargs)
             if view is not None:
                 view._message = msg
+            await self._mark_outbound_thread((metadata or {}).get("thread_id"))
             return SendResult(success=True, message_id=str(msg.id))
         except Exception as e:
             if fail_log:

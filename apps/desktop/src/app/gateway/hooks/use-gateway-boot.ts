@@ -680,7 +680,8 @@ export function useGatewayBoot({
 
         wakeRecovery.settleReconnectDial(attempt, { connected: true, reauthError: null })
       } catch (err) {
-        wakeRecovery.settleReconnectDial(attempt, { connected: false, reauthError: primaryReauth.recordFailure(err) })
+        const reauthError = wakeRecovery.isRouteCurrent(attempt) ? primaryReauth.recordFailure(err) : null
+        wakeRecovery.settleReconnectDial(attempt, { connected: false, reauthError })
       } finally {
         const retryAction = wakeRecovery.finishReconnectAttempt(attempt)
 

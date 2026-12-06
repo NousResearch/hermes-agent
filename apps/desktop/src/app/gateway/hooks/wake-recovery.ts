@@ -50,7 +50,7 @@ export interface WakeRecoveryCoordinator {
   dispose: () => void
   finishReconnectAttempt: (token: ReconnectAttemptToken) => ReconnectFinishAction
   isReconnecting: () => boolean
-  isRouteCurrent: (token: LivenessProbeToken) => boolean
+  isRouteCurrent: (token: { readonly routeEpoch: number }) => boolean
   noteRouteChange: () => void
   noteSocketClosed: () => void
   noteSocketOpen: () => void
@@ -163,7 +163,7 @@ export function createWakeRecovery(options: WakeRecoveryOptions): WakeRecoveryCo
   const isTokenCurrent = (token: LivenessProbeToken): boolean =>
     token.socketGeneration === socketGeneration && token.routeEpoch === routeEpoch
 
-  const isRouteCurrent = (token: LivenessProbeToken): boolean => token.routeEpoch === routeEpoch
+  const isRouteCurrent = (token: { readonly routeEpoch: number }): boolean => token.routeEpoch === routeEpoch
 
   const clearReprobeTimer = () => {
     if (reprobeTimer !== null) {

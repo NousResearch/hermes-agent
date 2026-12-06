@@ -393,7 +393,6 @@ describe('installBrowserNotifications', () => {
   })
 
   it('retries WindowClient.id capture on a later notification after a synchronous active.postMessage throw', async () => {
-    FakeNotification.permission = 'granted'
     const registration = new FakeRegistration()
     let calls = 0
 
@@ -411,6 +410,7 @@ describe('installBrowserNotifications', () => {
 
     stubServiceWorker(registration)
     notifications.installBrowserNotifications('')
+    FakeNotification.permission = 'granted'
 
     await notifications.showBrowserNotification({ focusSessionId: 's1', kind: 'approval', title: 'First' })
     await notifications.showBrowserNotification({ focusSessionId: 's2', kind: 'approval', title: 'Second' })
@@ -420,6 +420,26 @@ describe('installBrowserNotifications', () => {
       'client-recovered'
     )
     expect(calls).toBe(2)
+  })
+
+  it('announces its sessionStorage notifier id to the active worker on boot when notifications are already granted', async () => {
+    window.sessionStorage.setItem('hermes.webapp.notification-tab.v1', 'tab-reloaded-1')
+    FakeNotification.permission = 'granted'
+    const registration = new FakeRegistration()
+    const posted: unknown[] = []
+
+    Object.assign(registration.active!, {
+      postMessage: (data: unknown, ports: readonly MessagePort[] = []) => {
+        posted.push(data)
+        ports[0]?.postMessage('client-reloaded-1')
+      }
+    })
+
+    stubServiceWorker(registration)
+    notifications.installBrowserNotifications('')
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(posted).toEqual([{ tab: 'tab-reloaded-1', type: 'hermes:client-id' }])
   })
 
   it('retains the tab notifier id in sessionStorage across a page reload', async () => {

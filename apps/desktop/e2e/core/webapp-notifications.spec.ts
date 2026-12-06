@@ -279,6 +279,21 @@ test('a Webapp notification shows through its worker where the constructor throw
     await expect.poll(() => currentSessionId(page)).toBe('')
     await recordNotifyOutcomes(page)
 
+    // Simulate OS tab suspension after reload: block TAB_QUERY answers so the worker must resolve
+    // the reloaded launch-link tab from its boot-time WindowClient.id registration rather than
+    // relying on a 250 ms JS reply (or opening an unauthenticated second window).
+    await page.evaluate(() => {
+      navigator.serviceWorker.addEventListener(
+        'message',
+        event => {
+          if (event.data && typeof event.data === 'object' && event.data.type === 'hermes:tab-query') {
+            event.stopImmediatePropagation()
+          }
+        },
+        true
+      )
+    })
+
     await worker.evaluate(async tag => {
       const scope = globalThis as unknown as {
         dispatchEvent: (event: Event) => boolean

@@ -105,9 +105,9 @@ export async function requestBrowserNotificationPermission(): Promise<BrowserNot
 
   const permission = browserNotificationPermission()
 
-  // Register now, so the first event finds the worker active.
+  // Register now, so the first event finds the worker active and records this tab's client id.
   if (permission === 'granted') {
-    void notificationWorker()
+    void notificationWorker().then(reg => (reg ? resolveClientId(reg) : null))
   }
 
   return permission
@@ -270,7 +270,7 @@ function resolveClientId(registration: ServiceWorkerRegistration): Promise<null 
     port1.onmessage = event => finish(event.data)
 
     try {
-      active.postMessage({ type: CLIENT_ID_QUERY }, [port2])
+      active.postMessage({ tab: thisTab(), type: CLIENT_ID_QUERY }, [port2])
     } catch {
       finish(null)
     }
@@ -300,7 +300,7 @@ export function installBrowserNotifications(base: string, profile: () => null | 
   }
 
   if (browserNotificationPermission() === 'granted') {
-    void notificationWorker()
+    void notificationWorker().then(reg => (reg ? resolveClientId(reg) : null))
   }
 }
 

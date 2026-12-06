@@ -55,7 +55,77 @@ function workerMessage(data: unknown, ports: readonly MessagePort[] = []): Event
 
 type Listener = (event: unknown) => void
 
-async function startWorker(windows: FakeWindowClient[]) {
+/** Minimal in-memory IDBFactory stand-in that survives simulated Service Worker cold restarts. */
+function createFakeIndexedDB() {
+  const stores = new Map<string, Map<string, unknown>>()
+
+  const reqOf = <T>(work: () => T) => {
+    const req: {
+      error: unknown
+      onerror: ((event: unknown) => void) | null
+      onsuccess: ((event: unknown) => void) | null
+      onupgradeneeded: ((event: unknown) => void) | null
+      result: T | undefined
+    } = { error: null, onerror: null, onsuccess: null, onupgradeneeded: null, result: undefined }
+
+    queueMicrotask(() => {
+      try {
+        req.result = work()
+        req.onsuccess?.({ target: req })
+      } catch (error) {
+        req.error = error
+        req.onerror?.({ target: req })
+      }
+    })
+
+    return req
+  }
+
+  return {
+    open(name: string) {
+      const req: {
+        error: unknown
+        onerror: ((event: unknown) => void) | null
+        onsuccess: ((event: unknown) => void) | null
+        onupgradeneeded: ((event: unknown) => void) | null
+        result: unknown
+      } = { error: null, onerror: null, onsuccess: null, onupgradeneeded: null, result: undefined }
+
+      queueMicrotask(() => {
+        const db = {
+          createObjectStore(storeName: string) {
+            if (!stores.has(`${name}:${storeName}`)) {
+              stores.set(`${name}:${storeName}`, new Map())
+            }
+          },
+          objectStoreNames: {
+            contains: (storeName: string) => stores.has(`${name}:${storeName}`)
+          },
+          transaction(storeName: string) {
+            const store = stores.get(`${name}:${storeName}`) ?? new Map<string, unknown>()
+            stores.set(`${name}:${storeName}`, store)
+
+            return {
+              objectStore: () => ({
+                delete: (key: string) => reqOf(() => void store.delete(key)),
+                get: (key: string) => reqOf(() => store.get(key)),
+                getAllKeys: () => reqOf(() => [...store.keys()]),
+                put: (value: unknown, key: string) => reqOf(() => void store.set(key, structuredClone(value)))
+              })
+            }
+          }
+        }
+        req.result = db
+        req.onupgradeneeded?.({ target: req })
+        req.onsuccess?.({ target: req })
+      })
+
+      return req
+    }
+  }
+}
+
+async function startWorker(windows: FakeWindowClient[], indexedDB?: ReturnType<typeof createFakeIndexedDB>) {
   const listeners = new Map<string, Listener>()
 
   const clients = {
@@ -67,6 +137,7 @@ async function startWorker(windows: FakeWindowClient[]) {
   vi.stubGlobal('self', {
     addEventListener: (type: string, listener: Listener) => listeners.set(type, listener),
     clients,
+    ...(indexedDB ? { indexedDB } : {}),
     registration: { scope: SCOPE },
     skipWaiting: vi.fn(async () => undefined)
   })
@@ -86,8 +157,15 @@ async function startWorker(windows: FakeWindowClient[]) {
   }
 
   /** A page-to-worker postMessage with *source* as ExtendableMessageEvent.source. */
-  const postFrom = (source: { id?: string } | null, data: unknown, ports: readonly MessagePort[] = []) => {
-    listeners.get('message')?.({ data, ports, source })
+  const postFrom = async (source: { id?: string } | null, data: unknown, ports: readonly MessagePort[] = []) => {
+    const pending: Promise<unknown>[] = []
+    listeners.get('message')?.({
+      data,
+      ports,
+      source,
+      waitUntil: (promise: Promise<unknown>) => pending.push(promise)
+    })
+    await Promise.all(pending)
   }
 
   return { clients, click, postFrom }
@@ -490,5 +568,65 @@ describe('notification worker', () => {
     expect(opened).toEqual(['stored-suspended'])
     expect([origin.focused, other.focused, other.messages]).toEqual([1, 0, []])
     off()
+  })
+
+  it('returns to a reloaded-then-suspended launch-link tab across a Service Worker cold restart without opening a signed-out window', async () => {
+    const idb = createFakeIndexedDB()
+    const beforeReload = new FakeWindowClient(SCOPE, 'tab-1', 'client-before')
+    const sw1 = await startWorker([beforeReload], idb)
+
+    // Tab registers its notifier id before reload, then reloads (new WindowClient.id, same sessionStorage tab id).
+    const port1 = { postMessage: vi.fn() } as unknown as MessagePort
+    await sw1.postFrom({ id: 'client-before' }, { tab: 'tab-1', type: 'hermes:client-id' }, [port1])
+
+    const reloadedSuspended = new FakeWindowClient(SCOPE, null, 'client-after')
+    const swAfterReload = await startWorker([reloadedSuspended], idb)
+    const port2 = { postMessage: vi.fn() } as unknown as MessagePort
+    await swAfterReload.postFrom({ id: 'client-after' }, { tab: 'tab-1', type: 'hermes:client-id' }, [port2])
+
+    // Now the Service Worker cold-restarts (empty in-memory map) while the reloaded tab is suspended (id === null).
+    const swCold = await startWorker([reloadedSuspended], idb)
+    await swCold.click({
+      clientId: 'client-before',
+      focusSessionId: 'stored-after-reload',
+      profile: 'default',
+      tab: 'tab-1'
+    })
+
+    expect(swCold.clients.openWindow).not.toHaveBeenCalled()
+    expect([reloadedSuspended.focused, reloadedSuspended.queries, reloadedSuspended.messages]).toEqual([
+      1,
+      0,
+      [{ sessionId: 'stored-after-reload', type: 'hermes:focus-session' }]
+    ])
+  })
+
+  it('keeps duplicated suspended tabs ambiguous after reload and opens the captured owner URL instead of guessing', async () => {
+    const idb = createFakeIndexedDB()
+    const duplicate = new FakeWindowClient(SCOPE, null, 'client-dup')
+    const reloaded = new FakeWindowClient(SCOPE, null, 'client-reloaded')
+    const sw1 = await startWorker([duplicate, reloaded], idb)
+
+    await sw1.postFrom({ id: 'client-dup' }, { tab: 'tab-cloned', type: 'hermes:client-id' }, [
+      { postMessage: vi.fn() } as unknown as MessagePort
+    ])
+    await sw1.postFrom({ id: 'client-reloaded' }, { tab: 'tab-cloned', type: 'hermes:client-id' }, [
+      { postMessage: vi.fn() } as unknown as MessagePort
+    ])
+
+    const swCold = await startWorker([duplicate, reloaded], idb)
+    await swCold.click({
+      clientId: 'client-old',
+      connectionId: 'mini',
+      focusOwner: { connectionId: 'mini', profile: 'research' },
+      focusSessionId: 'same-id',
+      profile: 'research',
+      tab: 'tab-cloned'
+    })
+
+    expect(swCold.clients.openWindow).toHaveBeenCalledWith(
+      `${SCOPE}?win=secondary&connectionId=mini&profile=research#/same-id`
+    )
+    expect([duplicate.focused, reloaded.focused]).toEqual([0, 0])
   })
 })

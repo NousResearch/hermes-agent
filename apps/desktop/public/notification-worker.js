@@ -16,13 +16,200 @@ const CLIENT_ID_QUERY = 'hermes:client-id'
 /** How long a tab gets to answer. Firefox lets a click focus a window for one second only, and a tab that
  *  is awake answers within milliseconds. */
 const TAB_ANSWER_MS = 250
+/** Non-secret tab-id -> WindowClient.id map mirrored to IndexedDB so a reloaded launch-link tab
+ *  remains reachable even if suspended and even after a Service Worker restart. */
+const NOTIFIER_DB_NAME = 'hermes-notification-tabs'
+const NOTIFIER_STORE = 'tabs'
+const MAX_TRACKED_NOTIFIERS = 32
+const notifierClients = new Map()
+let notifierDbPromise = null
+let notifierWriteChain = Promise.resolve()
+
+function idbRequest(req) {
+  return new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result)
+    req.onerror = () => reject(req.error)
+  })
+}
+
+function openNotifierDb() {
+  if (typeof self.indexedDB === 'undefined') {
+    return Promise.resolve(null)
+  }
+
+  if (!notifierDbPromise) {
+    notifierDbPromise = new Promise(resolve => {
+      try {
+        const req = self.indexedDB.open(NOTIFIER_DB_NAME, 1)
+        req.onupgradeneeded = () => {
+          const db = req.result
+          if (!db.objectStoreNames.contains(NOTIFIER_STORE)) {
+            db.createObjectStore(NOTIFIER_STORE)
+          }
+        }
+        req.onsuccess = () => resolve(req.result)
+        req.onerror = () => {
+          notifierDbPromise = null
+          resolve(null)
+        }
+      } catch {
+        notifierDbPromise = null
+        resolve(null)
+      }
+    })
+  }
+
+  return notifierDbPromise
+}
+
+async function readStoredClientIds(notifierId) {
+  const db = await openNotifierDb()
+  if (!db) {
+    return []
+  }
+
+  try {
+    const stored = await idbRequest(db.transaction(NOTIFIER_STORE, 'readonly').objectStore(NOTIFIER_STORE).get(notifierId))
+
+    return Array.isArray(stored) ? stored.filter(id => typeof id === 'string' && id) : []
+  } catch {
+    return []
+  }
+}
+
+async function writeStoredClientIds(notifierId, ids) {
+  const db = await openNotifierDb()
+  if (!db) {
+    return
+  }
+
+  try {
+    const store = db.transaction(NOTIFIER_STORE, 'readwrite').objectStore(NOTIFIER_STORE)
+
+    if (ids.length === 0) {
+      await idbRequest(store.delete(notifierId))
+
+      return
+    }
+
+    await idbRequest(store.put(ids, notifierId))
+
+    if (typeof store.getAllKeys === 'function') {
+      const keys = await idbRequest(store.getAllKeys())
+      if (Array.isArray(keys) && keys.length > MAX_TRACKED_NOTIFIERS) {
+        const drop = keys.filter(k => k !== notifierId).slice(0, keys.length - MAX_TRACKED_NOTIFIERS)
+        await Promise.all(drop.map(k => idbRequest(store.delete(k)).catch(() => undefined)))
+      }
+    }
+  } catch {
+    // Private contexts or quota limits fall back to the in-memory map.
+  }
+}
+
+async function liveWebappClients(ids) {
+  if (ids.size === 0 || typeof self.clients.get !== 'function') {
+    return []
+  }
+
+  const idList = [...ids]
+  const resolved = await Promise.all(idList.map(id => self.clients.get(id)))
+  const live = []
+
+  for (let i = 0; i < idList.length; i += 1) {
+    const client = resolved[i]
+    if (client && isWebappPage(client.url)) {
+      live.push({ client, id: idList[i] })
+    }
+  }
+
+  return live
+}
+
+function recordNotifierClient(notifierId, clientId) {
+  const current = notifierClients.get(notifierId) ?? new Set()
+  current.add(clientId)
+  notifierClients.delete(notifierId)
+  notifierClients.set(notifierId, current)
+
+  while (notifierClients.size > MAX_TRACKED_NOTIFIERS) {
+    const oldest = notifierClients.keys().next().value
+    notifierClients.delete(oldest)
+  }
+
+  const task = notifierWriteChain.then(async () => {
+    const merged = new Set([...(await readStoredClientIds(notifierId)), ...(notifierClients.get(notifierId) ?? [])])
+    const live = await liveWebappClients(merged)
+    const kept = live.length > 0 ? live.map(entry => entry.id) : [...merged]
+
+    if (!kept.includes(clientId)) {
+      kept.push(clientId)
+    }
+
+    notifierClients.set(notifierId, new Set(kept))
+    await writeStoredClientIds(notifierId, kept)
+  })
+
+  notifierWriteChain = task.catch(() => undefined)
+
+  return notifierWriteChain
+}
+
+async function recordedNotifierTab(notifierId) {
+  await notifierWriteChain
+  const merged = new Set([...(notifierClients.get(notifierId) ?? []), ...(await readStoredClientIds(notifierId))])
+  if (merged.size === 0 || typeof self.clients.get !== 'function') {
+    return { ambiguous: false, tab: null }
+  }
+
+  const live = await liveWebappClients(merged)
+  const liveIdSet = new Set(live.map(entry => entry.id))
+  const staleIds = [...merged].filter(id => !liveIdSet.has(id))
+
+  if (staleIds.length > 0) {
+    const prune = notifierWriteChain.then(async () => {
+      const latest = new Set([...(await readStoredClientIds(notifierId)), ...(notifierClients.get(notifierId) ?? [])])
+      for (const stale of staleIds) {
+        latest.delete(stale)
+      }
+
+      const next = [...latest]
+      if (next.length === 0) {
+        notifierClients.delete(notifierId)
+      } else {
+        notifierClients.set(notifierId, latest)
+      }
+
+      await writeStoredClientIds(notifierId, next)
+    })
+
+    notifierWriteChain = prune.catch(() => undefined)
+  }
+
+  if (live.length === 1) {
+    return { ambiguous: false, tab: live[0].client }
+  }
+
+  return { ambiguous: live.length > 1, tab: null }
+}
 
 // An update takes over at once: there is no page state to hand over.
 self.addEventListener('install', () => self.skipWaiting())
 
 self.addEventListener('message', event => {
-  if (event.data?.type === CLIENT_ID_QUERY && event.ports?.[0]) {
-    event.ports[0].postMessage(event.source?.id ?? null)
+  if (event.data?.type !== CLIENT_ID_QUERY) {
+    return
+  }
+
+  const sourceId = typeof event.source?.id === 'string' && event.source.id ? event.source.id : null
+  event.ports?.[0]?.postMessage(sourceId)
+
+  const notifierId = typeof event.data?.tab === 'string' ? event.data.tab.trim() : ''
+
+  if (notifierId && sourceId) {
+    const task = recordNotifierClient(notifierId, sourceId)
+    if (typeof event.waitUntil === 'function') {
+      event.waitUntil(task)
+    }
   }
 })
 
@@ -123,13 +310,29 @@ async function openHermes({ clientId, connectionId, focusOwner, focusSessionId, 
     }
   }
 
+  // Second fast path: if the tab reloaded (replacing WindowClient.id) and was then suspended,
+  // its boot-time notifier registration still resolves its unique live WindowClient.id without JS.
+  let ambiguousNotifier = false
+
+  if (notifierId) {
+    const recorded = await recordedNotifierTab(notifierId)
+
+    if (recorded.tab) {
+      await focusTab(recorded.tab, session, focusOwner)
+
+      return
+    }
+
+    ambiguousNotifier = recorded.ambiguous
+  }
+
   // Focused first, then by most recent focus. A tab opened before this worker registered is not
   // controlled by it, and still counts.
   const windows = await self.clients.matchAll({ includeUncontrolled: true, type: 'window' })
   const tabs = windows.filter(client => isWebappPage(client.url))
 
   if (notifierId) {
-    const exact = tabs.length > 0 ? await exactNotifierTab(tabs, notifierId) : null
+    const exact = !ambiguousNotifier && tabs.length > 0 ? await exactNotifierTab(tabs, notifierId) : null
 
     if (exact) {
       await focusTab(exact, session, focusOwner)

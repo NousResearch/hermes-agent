@@ -5,7 +5,6 @@ import { useI18n } from '@/i18n'
 import { Activity, ChevronDown, ChevronUp, Monitor, Power, RefreshCw, Settings, SlidersHorizontal, X } from '@/lib/icons'
 import type { RuntimeReadinessResult } from '@/lib/runtime-readiness'
 import { cn } from '@/lib/utils'
-import { confirm } from '@/store/confirm'
 import { $activeConnectionId, $connectionsRegistry, selectConnection } from '@/store/connections'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
 import { requestGatewayForAgent } from '@/store/gateway'
@@ -82,20 +81,12 @@ export function PortalGatewayMenuPanel({
     ;(onOpenLogs ?? onOpenSystem)()
   }
 
-  // A restart drops every running turn on the machine, so it asks first. The shared helper never
-  // rejects and reports progress in the gateway indicator.
-  const restart = async () => {
-    const confirmed = await confirm({
-      title: copy.restartTitle,
-      description: copy.restartBody,
-      confirmLabel: t.commandCenter.restartGateway,
-      destructive: true
-    })
-
-    if (confirmed) {
-      onClose()
-      void runGatewayRestart()
-    }
+  // A restart drops every running turn on the machine, so the shared helper asks first: one dialog
+  // naming the machine (and every agent on a shared gateway). It never rejects and reports progress
+  // in the gateway indicator.
+  const restart = () => {
+    onClose()
+    void runGatewayRestart(undefined, { confirm: true })
   }
 
   const reconnect = () => {

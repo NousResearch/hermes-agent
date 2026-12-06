@@ -121,7 +121,9 @@ import {
   resetTileRuntimeBindings
 } from '@/store/session-states'
 import { warnIfTerminalBackendUnavailable } from '@/store/terminal-backend-warning'
-import { isPeerInstanceWindow, windowProfileOverride } from '@/store/windows'
+import { isPeerInstanceWindow, secondaryWindowOwnerRoute, windowProfileOverride } from '@/store/windows'
+
+import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway-attach-errors'
 
 import { stashGatewaySurvivor, survivorIsStale, takeGatewaySurvivor } from './gateway-hmr-survivor'
 import { createPrimaryReauthState } from './primary-reauth-notice'
@@ -794,8 +796,19 @@ export function useGatewayBoot({
     // default profile's last session (#82285). The override wins over the
     // stored preference; absent, behavior is unchanged.
     async function getWindowBackend(startup = false): Promise<HermesConnection> {
-      // Webapp: the tab's own socket, whatever profile the tab opens on (openWebappTabProfile).
+      // Webapp: a secondary session pop-out may target a relayed saved gateway;
+      // every other tab uses the serving gateway's own socket (openWebappTabProfile).
       if (hostHas('servingOriginConnection')) {
+        const relayed = secondaryWindowOwnerRoute()
+
+        if (relayed && relayed.connectionId !== LOCAL_CONNECTION_ID) {
+          if (!desktop.getConnectionFor) {
+            throw new Error(`No connection with id "${relayed.connectionId}"`)
+          }
+
+          return desktop.getConnectionFor(relayed)
+        }
+
         return desktop.getConnection()
       }
 
@@ -819,9 +832,10 @@ export function useGatewayBoot({
 
     // The resolved descriptor reflects the explicit startup default. The
     // legacy profile.get preference only remembers the last workspace used.
-    // A Webapp tab's primary is the profile its gateway runs as.
+    // A Webapp tab's primary is the profile its gateway runs as, except when a
+    // secondary pop-out boots directly onto a relayed saved gateway.
     function primaryProfileOverride(connection: HermesConnection): null | string | undefined {
-      return hostHas('servingOriginConnection')
+      return hostHas('servingOriginConnection') && !isOtherGateway(connection)
         ? browserLaunchProfile()
         : (windowProfileOverride() ?? connection.profile)
     }
@@ -842,7 +856,7 @@ export function useGatewayBoot({
       shouldPublish: () => boolean = () => true,
       startup = false
     ): Promise<boolean> {
-      const webapp = hostHas('servingOriginConnection')
+      const webapp = hostHas('servingOriginConnection') && !isOtherGateway(connection)
 
       try {
         const key = await profileLookup
@@ -1083,7 +1097,7 @@ export function useGatewayBoot({
         if (mayPublishFailure) {
           const message = err instanceof Error ? err.message : String(err)
           bootFailed = true
-          failDesktopBoot(message)
+          failDesktopBoot(message, sshGatewayAttachErrorKind(err))
 
           // Only the current owner may lower loading. A failed begin returns no
           // token and cleans its own barrier internally; lower loading only when
@@ -1848,7 +1862,7 @@ export function useGatewayBoot({
           }
 
           bootFailed = true
-          failDesktopBoot(message)
+          failDesktopBoot(message, sshGatewayAttachErrorKind(err))
           notifyError(err, translateNow('boot.errors.desktopBootFailed'))
           setSessionsLoading(false)
         }

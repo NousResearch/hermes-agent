@@ -160,6 +160,62 @@ describe('the device row’s resting and folded states', () => {
     expect(screen.getByText('3 agents')).toBeTruthy()
   })
 
+  it('keeps the status slot compact while the folded count fades out on expand so the name never truncates', async () => {
+    const origAnimate = HTMLElement.prototype.animate
+    const finishes: Array<() => void> = []
+    HTMLElement.prototype.animate = vi.fn(() => {
+      const { promise, resolve } = Promise.withResolvers<void>()
+      finishes.push(resolve)
+      return { cancel: vi.fn(), finished: promise } as unknown as Animation
+    })
+    try {
+      const renderHeader = (open: boolean) => (
+        <MemoryRouter>
+          <StableNavigateProvider>
+            <RootTooltipProvider>
+              <SimplifiedGatewayHeader
+                agentCount={1}
+                machine={{
+                  connectionId: 'local',
+                  label: 'Hermes host',
+                  owner: { connectionId: 'local', profile: 'default' },
+                  selected: true,
+                  state: 'open',
+                  tip: en.profiles.newProfile
+                }}
+                onNewAgent={onNewAgent}
+                onToggle={onToggle}
+                open={open}
+              />
+            </RootTooltipProvider>
+          </StableNavigateProvider>
+        </MemoryRouter>
+      )
+      const { rerender } = render(renderHeader(false))
+      expect(heading().getAttribute('data-collapsed')).toBe('true')
+      expect(screen.getByText('1 agent')).toBeTruthy()
+
+      rerender(renderHeader(true))
+
+      // While the count is still mounted and fading out, data-collapsed stays true so the 88px status slot
+      // and the count text never share the row simultaneously.
+      expect(screen.getByText('1 agent')).toBeTruthy()
+      expect(heading().getAttribute('data-collapsed')).toBe('true')
+
+      await act(async () => {
+        for (const finish of finishes) {
+          finish()
+        }
+        await Promise.resolve()
+      })
+
+      expect(screen.queryByText('1 agent')).toBeNull()
+      expect(heading().getAttribute('data-collapsed')).toBeNull()
+    } finally {
+      HTMLElement.prototype.animate = origAnimate
+    }
+  })
+
   it('points the disclosure up while open and down while folded, and both toggle', () => {
     mount({ open: true })
     const [row, caret] = screen.getAllByRole('button', { name: toggleLabel() })
@@ -355,18 +411,14 @@ describe('the dropdown’s mode-appropriate contents', () => {
     await act(async () => undefined)
   })
 
-  it('keeps the existing Restart confirmation', async () => {
+  it('hands Restart to the shared restart, which asks first', () => {
     setInterfaceMode('advanced')
     mount()
     fireEvent.click(statusButton())
+    // The shared restart owns the one confirm (it names the machine, and every agent on a shared
+    // gateway); store/system-actions.test.ts covers that nothing is sent before a yes.
     fireEvent.click(screen.getByRole('button', { name: en.commandCenter.restartGateway }))
-
-    expect($confirmRequest.get()?.title).toBe(copy.restartTitle)
-    expect($confirmRequest.get()?.description).toBe(copy.restartBody)
-    expect(mocks.restart).not.toHaveBeenCalled()
-
-    await act(async () => $confirmRequest.get()!.resolve(true))
-    expect(mocks.restart).toHaveBeenCalledOnce()
+    expect(mocks.restart).toHaveBeenCalledExactlyOnceWith(undefined, { confirm: true })
   })
 
   it('preserves Move up and Move down with their disabled states', () => {

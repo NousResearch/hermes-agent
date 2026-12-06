@@ -195,6 +195,8 @@ export const arChat = {
     showStack: 'إظهار لوحة الحالة',
     agents: 'الوكلاء',
     background: count => `${count} في الخلفية`,
+    backgroundTask: 'مهمة في الخلفية',
+    subagent: 'وكيل فرعي',
     goalActive: 'الهدف نشط',
     goalBlocked: 'الهدف متعذر',
     goalDone: 'اكتمل الهدف',
@@ -340,6 +342,9 @@ export const arChat = {
       switchTo: branch => `التبديل إلى ${branch}`,
       switchFailed: branch => `تعذّر التبديل إلى ${branch}`,
       branchInFolder: (branch, folder) => `${branch}، مسحوب في ${folder}`,
+      sessionBranches: count => `الفروع: ${count}`,
+      sessionBranchesTitle: 'الفروع التي تعمل عليها هذه المحادثة',
+      mainLane: 'هذه المحادثة',
       worktrees: 'أشجار العمل'
     }
   },
@@ -414,6 +419,7 @@ export const arChat = {
     setProfileFailed: 'فشل ضبط الملف الشخصي',
     sttDisabled: 'تحويل الكلام إلى نص معطل',
     stopFailed: 'فشل الإيقاف',
+    stopRetry: 'إعادة المحاولة',
     regenerateFailed: 'فشلت إعادة التوليد',
     editFailed: 'فشل التحرير',
     editTurnUnavailable: 'هذه الجولة لم تعد في سجل الخادم (ربما أزيلت بالضغط).',

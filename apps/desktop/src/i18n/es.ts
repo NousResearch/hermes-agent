@@ -20,6 +20,7 @@ import { esModelSettings } from './es_model_settings'
 import { esNotices } from './es_notices'
 import { esNotifications } from './es_notifications'
 import { esOnboarding } from './es_onboarding'
+import { esPersonalities } from './es_personalities'
 import { esPluginPreviewAccess } from './es_plugin_preview_access'
 import { esPluginUpdate } from './es_plugin_update'
 import { esPluginUpdateAll } from './es_plugin_update_all'
@@ -28,6 +29,7 @@ import { esProjects } from './es_projects'
 import { esSharedMetrics } from './es_shared_metrics'
 import { esThemePicker } from './es_theme_picker'
 import { esUpdateChannel } from './es_update_channel'
+import { esUpdateWait } from './es_update_wait'
 import { introEs } from './intro-es'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
@@ -383,6 +385,11 @@ export const esOverrides = {
     on: 'Activado',
     off: 'Desactivado'
   },
+  chatAgentChip: {
+    hideAgentName: 'Ocultar nombre del agente',
+    showAgentName: 'Mostrar nombre del agente'
+  },
+
   fileMenu: {
     revealFinder: 'Mostrar en Finder',
     revealExplorer: 'Mostrar en el Explorador de archivos',
@@ -705,6 +712,7 @@ export const esOverrides = {
   },
   settings: {
     memoryLayers: esMemoryLayers,
+    personalities: esPersonalities,
     subpages: {
       appearanceTheme: 'Tema',
       appearanceTypography: 'Tipografía',
@@ -1681,7 +1689,11 @@ export const esOverrides = {
       updateAllRunning: 'Actualizando todas las instancias…',
       updateAllDone: 'Actualizaciones enviadas',
       updateAllFailed: 'Falló el envío de actualizaciones',
+      updateAllConfirmTitle: '¿Actualizar Hermes en todas partes?',
+      updateAllConfirmDesc:
+        'Hermes se actualiza y reinicia en cada uno de estos. Los turnos en curso se detienen hasta que vuelva.',
       updateSkippedCloud: 'Administrado por Hermes Cloud',
+      updateSkippedTargetChanged: 'No actualizado: ahora apunta a una dirección distinta de la que confirmaste',
       kindLocal: 'Local',
       kindRemote: 'Gateway remoto',
       kindCloud: 'Hermes Cloud',
@@ -3049,6 +3061,8 @@ export const esOverrides = {
     replaceValue: 'Reemplazar valor actual',
     openDocs: 'Abrir docs',
     clearField: key => `Limpiar ${key}`,
+    clearConfirmTitle: key => `¿Limpiar ${key}?`,
+    clearConfirmDesc: platform => `${platform} pierde este valor guardado. Pégalo de nuevo para restaurarlo.`,
     addListEntry: 'Añadir otro',
     removeListEntry: 'Quitar',
     listEntryPlaceholder: 'Introduce un ID',
@@ -3102,6 +3116,9 @@ export const esOverrides = {
       linkedAccounts: 'Cuentas vinculadas',
       unlink: 'Desvincular',
       unlinkFailed: 'No se pudo desvincular la cuenta',
+      unlinkConfirmTitle: '¿Desvincular esta cuenta?',
+      unlinkConfirmDesc: (account, platform) =>
+        `${account} ya no podrá escribir a Hermes en ${platform} hasta que se vuelva a vincular.`,
       stepOpen: (platform: string) => `1. Escanea el código con el móvil o abre el bot en ${platform}.`,
       stepSend: '2. Envía al bot este mensaje desde la cuenta que quieres vincular:',
       open: (platform: string) => `Abrir ${platform}`,
@@ -4122,6 +4139,8 @@ export const esOverrides = {
     showStack: 'Mostrar la pila de estado',
     agents: 'Agentes',
     background: count => `${count} en segundo plano`,
+    backgroundTask: 'Tarea en segundo plano',
+    subagent: 'Subagente',
     goalActive: 'Objetivo activo',
     goalBlocked: 'Objetivo bloqueado',
     goalDone: 'Objetivo completado',
@@ -4271,6 +4290,9 @@ export const esOverrides = {
       switchTo: branch => `Cambiar a ${branch}`,
       switchFailed: branch => `No se pudo cambiar a ${branch}`,
       branchInFolder: (branch, folder) => `${branch}, activa en ${folder}`,
+      sessionBranches: count => (count === 1 ? '1 rama' : `${count} ramas`),
+      sessionBranchesTitle: 'Ramas en las que trabaja este chat',
+      mainLane: 'Este chat',
       worktrees: 'Worktrees'
     }
   },
@@ -4434,6 +4456,7 @@ export const esOverrides = {
     changeLogOther: 'Otras mejoras',
     changeLogFallbackLabel: 'En esta actualización',
     changeLogFallbackItem: 'Mejoras y correcciones',
+    wait: esUpdateWait,
     applyStatus: {
       preparing: 'Actualizando backend…',
       pulling: 'Actualizando backend…',
@@ -5628,6 +5651,7 @@ export const esOverrides = {
     setProfileFailed: 'No se pudo definir el perfil',
     sttDisabled: 'Voz a texto está deshabilitado en la configuración.',
     stopFailed: 'No se pudo detener',
+    stopRetry: 'Reintentar',
     regenerateFailed: 'No se pudo regenerar',
     editFailed: 'No se pudo editar',
     editTurnUnavailable: 'Este turno ya no está en el historial del servidor (puede haber sido comprimido).',

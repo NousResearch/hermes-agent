@@ -4,7 +4,7 @@ Reuse upstream authority-only value shapes; these overrides do not widen METHODS
 """
 from typing import Literal
 
-from pydantic import RootModel
+from pydantic import Field, RootModel
 
 from .base import JsonValue, Params, Result
 from .common import CanonicalClientIdentity, ProfileParams, TranscriptMessage
@@ -167,6 +167,9 @@ class CanonicalSnapshot(Result):
     revision: int
     execution_generation: int
     pending: list[CanonicalPendingAdmission]
+    # A person's Stop holds the queued rows (``session.interrupt hold_queue``). Absent from an owner
+    # that predates the hold, whose clients must not send ``hold_queue``.
+    queue_held: bool | None = None
     prompts: list[CanonicalPendingPrompt]
     info: CanonicalSnapshotInfo
     # The open ``manage_connections`` card, so a resume restores it while the tool waits.
@@ -310,6 +313,12 @@ class CanonicalControlParams(CanonicalSessionParams):
     execution_generation: int
 
 
+class CanonicalInterruptParams(CanonicalControlParams):
+    # A person's Stop: the input queued now stays queued until ``prompt.resume_queue`` or their next
+    # ``prompt.submit`` (an interrupt that exists to reach the queue, like send-now, omits it).
+    hold_queue: bool | None = None
+
+
 class CanonicalCorrectionParams(CanonicalControlParams):
     text: str
 
@@ -369,7 +378,7 @@ for _name, _params, _result in (
     ('session.create', CanonicalCreateParams, CanonicalSnapshot),
     ('session.resume', CanonicalResumeParams, CanonicalSnapshot),
     ('session.list', CanonicalListParams, CanonicalListResult),
-    ('session.interrupt', CanonicalControlParams, CanonicalSessionHandle),
+    ('session.interrupt', CanonicalInterruptParams, CanonicalSessionHandle),
     ('session.steer', CanonicalCorrectionParams, CanonicalCorrectionResult),
     ('session.redirect', CanonicalCorrectionParams, CanonicalCorrectionResult),
     ('session.events.since', CanonicalEventsParams, CanonicalEventsResult),
@@ -387,8 +396,33 @@ canonical_method('prompt.steer_queued', params=CanonicalSteerQueuedParams, resul
                      "goes back to its queue place. "
                      "Refusals: admission_started, session_idle, steer_unavailable (no agent to take "
                      "it: the admission stays queued), unsupported_control, not_found.")
+canonical_method('prompt.resume_queue', params=CanonicalSessionParams, result=CanonicalSessionHandle,
+                 doc="Release the queued input a Stop held (session.interrupt hold_queue) and let the "
+                     "FIFO run. A no-op when nothing is held.")
 canonical_method('prompt.replace_queued', params=CanonicalReplaceQueuedParams, result=AdmissionStatus,
                  doc="Cancel a still-queued admission and admit the edited prompt as a new admission "
                      "at the back of the FIFO, in one write bound to the replaced admission. "
                      "Refusals: admission_started, admission_conflict (the submission_id replaced "
                      "another admission), queue_full, unsupported_control, not_found.")
+
+
+class SessionWorktree(Result):
+    """One checkout a lane of the conversation worked in (``agent/session_worktrees.py``)."""
+
+    path: str
+    #: The branch checked out there now; None when HEAD is detached.
+    branch: str | None = None
+    #: The main checkout ``path`` is a linked worktree of (``path`` itself for a main checkout).
+    repo: str
+    #: The delegated child that worked there; None for the conversation itself.
+    subagent_id: str | None = None
+    goal: str | None = None
+
+
+class SessionWorktreesResult(Result):
+    worktrees: list[SessionWorktree] = Field(default_factory=list)
+
+
+canonical_method("session.worktrees", params=CanonicalSessionParams, result=SessionWorktreesResult,
+                 doc="The git checkouts this conversation and its subagents ran commands or edited files in, one row per "
+                     "(folder, lane); folders that no longer exist are omitted.")

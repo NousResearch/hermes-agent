@@ -45,6 +45,7 @@ import { dropQueuedLaunchPicksForProfile, migrateQueuedLaunchPicksForProfile } f
 import { dropStatusDrawersForProfile, migrateStatusDrawersForProfile } from './composer-status-drawer'
 import { registryConnectionKind } from './connection-registry-state'
 import { dropDesktopMetricsForProfile, migrateDesktopMetricsForProfile, recordDislike } from './desktop-metrics'
+import { clearDurableStatusState } from './durable-status-holds'
 import { dialedGatewayModeFor } from './gateway'
 import { dropPortalAgentProjects, rekeyPortalAgentProjects } from './portal-projects'
 import {
@@ -110,6 +111,7 @@ import {
   toStoredTile
 } from './session-tile-identity'
 import { nextWorkspaceSession, orderTilesByTree } from './session-tile-order'
+import { flushSettledTranscriptTail } from './session-transcript-tail-flush'
 import { ackStoredSessionId, isMessagingCompletion, markSessionUnreadFinished } from './session-unread'
 import { $sessionListSpansProfiles } from './shell-policy'
 import { migrateTranscriptTailsForProfile } from './transcript-tail-cache'
@@ -973,11 +975,8 @@ export function releaseSessionTranscript(runtimeId: string, state?: ClientSessio
   if (!retained) {
     return
   }
-
-  const lightweight =
-    Array.isArray(retained.messages) && retained.messages.length === 0 ? retained : { ...retained, messages: [] }
-
-  $sessionStates.set({ ...current, [runtimeId]: lightweight })
+  flushSettledTranscriptTail(retained, runtimeSessionOwner(runtimeId), sessionNeedsInput(retained, runtimeId))
+  $sessionStates.set({ ...current, [runtimeId]: Array.isArray(retained.messages) && retained.messages.length === 0 ? retained : { ...retained, messages: [] } })
 }
 
 export function dropSessionState(runtimeId: string) {
@@ -1030,6 +1029,7 @@ export function clearAllSessionStates() {
   forgetPendingRuntimeTabs()
   $stalledSessionIds.set([])
   $sessionStates.set({})
+  clearDurableStatusState()
 }
 
 /** Downgrade cached busy/awaiting states after a gateway reconnect.

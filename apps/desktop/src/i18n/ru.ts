@@ -24,6 +24,7 @@ import { ruModelSettings } from './ru_model_settings'
 import { ruNotices } from './ru_notices'
 import { ruNotifications } from './ru_notifications'
 import { ruOnboarding } from './ru_onboarding'
+import { ruPersonalities } from './ru_personalities'
 import { ruPluginPreviewAccess } from './ru_plugin_preview_access'
 import { ruPluginUpdateAll } from './ru_plugin_update_all'
 import { ruPluginSettings, ruPluginsTab } from './ru_plugins'
@@ -33,6 +34,7 @@ import { ruProjects } from './ru_projects'
 import { ruSharedMetrics } from './ru_shared_metrics'
 import { ruThemePicker } from './ru_theme_picker'
 import { ruUpdateChannel } from './ru_update_channel'
+import { ruUpdateWait } from './ru_update_wait'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const ruOverrides = {
@@ -402,6 +404,11 @@ export const ruOverrides = {
     on: 'Вкл',
     off: 'Выкл'
   },
+  chatAgentChip: {
+    hideAgentName: 'Скрыть имя агента',
+    showAgentName: 'Показать имя агента'
+  },
+
   fileMenu: {
     revealFinder: 'Показать в Finder',
     revealExplorer: 'Показать в Проводнике',
@@ -778,6 +785,7 @@ export const ruOverrides = {
       screenRecording: 'Запись экрана',
       driverHealth: 'Состояние драйвера'
     },
+    personalities: ruPersonalities,
     // Window plans (Nous subscription with included usage). Other billing strings: overlay-gaps.json.
     billing: {
       perMonth: amount => `${amount}/мес.`,
@@ -1902,7 +1910,11 @@ export const ruOverrides = {
       updateAllRunning: 'Обновление всех экземпляров…',
       updateAllDone: 'Обновления разосланы',
       updateAllFailed: 'Не удалось разослать обновления',
+      updateAllConfirmTitle: 'Обновить Hermes везде?',
+      updateAllConfirmDesc:
+        'Hermes обновится и перезапустится на каждом из них. Текущие ходы остановятся, пока он не вернётся.',
       updateSkippedCloud: 'Управляется Hermes Cloud',
+      updateSkippedTargetChanged: 'Не обновлено: подключение теперь указывает на другой адрес, а не на подтверждённый',
       kindLocal: 'Локальный',
       kindRemote: 'Удалённый шлюз',
       kindCloud: 'Hermes Cloud',
@@ -2917,6 +2929,9 @@ export const ruOverrides = {
     replaceValue: 'Заменить текущее значение',
     openDocs: 'Открыть документацию',
     clearField: key => `Очистить ${key}`,
+    clearConfirmTitle: key => `Очистить ${key}?`,
+    clearConfirmDesc: platform =>
+      `${platform} потеряет это сохранённое значение. Чтобы вернуть его, вставьте его снова.`,
     addListEntry: 'Добавить ещё',
     removeListEntry: 'Удалить',
     listEntryPlaceholder: 'Введите ID',
@@ -2969,6 +2984,9 @@ export const ruOverrides = {
       linkedAccounts: 'Привязанные аккаунты',
       unlink: 'Отвязать',
       unlinkFailed: 'Не удалось отвязать аккаунт',
+      unlinkConfirmTitle: 'Отвязать этот аккаунт?',
+      unlinkConfirmDesc: (account, platform) =>
+        `${account} не сможет писать Hermes в ${platform}, пока снова не привяжется.`,
       stepOpen: (platform: string) => `1. Отсканируйте код телефоном или откройте бота в ${platform}.`,
       stepSend: '2. Отправьте боту это сообщение с аккаунта, который хотите привязать:',
       open: (platform: string) => `Открыть ${platform}`,
@@ -3942,6 +3960,8 @@ export const ruOverrides = {
     showStack: 'Показать панель состояния',
     agents: 'Агенты',
     background: count => `${count} ${RU_NOUN(count, 'фоновая задача', 'фоновые задачи', 'фоновых задач')}`,
+    backgroundTask: 'Фоновая задача',
+    subagent: 'Субагент',
     goalActive: 'Цель активна',
     goalBlocked: 'Цель заблокирована',
     goalDone: 'Цель выполнена',
@@ -4091,6 +4111,9 @@ export const ruOverrides = {
       switchTo: branch => `Переключиться на ${branch}`,
       switchFailed: branch => `Не удалось переключиться на ${branch}`,
       branchInFolder: (branch, folder) => `${branch}, извлечена в ${folder}`,
+      sessionBranches: count => `Ветки: ${count}`,
+      sessionBranchesTitle: 'Ветки, с которыми работает этот чат',
+      mainLane: 'Этот чат',
       worktrees: 'Рабочие деревья'
     }
   },
@@ -4216,6 +4239,7 @@ export const ruOverrides = {
     changeLogOther: 'Другие улучшения',
     changeLogFallbackLabel: 'В этом обновлении',
     changeLogFallbackItem: 'Улучшения и исправления',
+    wait: ruUpdateWait,
     applyStatus: {
       preparing: 'Обновляем бэкенд…',
       pulling: 'Бэкенд обновляется…',
@@ -5172,6 +5196,7 @@ export const ruOverrides = {
     setProfileFailed: 'Не удалось установить профиль',
     sttDisabled: 'Распознавание речи отключено в настройках.',
     stopFailed: 'Остановка не удалась',
+    stopRetry: 'Повторить',
     regenerateFailed: 'Повторная генерация не удалась',
     editFailed: 'Изменение не удалось',
     editTurnUnavailable: 'Этого хода больше нет в истории сервера (возможно, он был сжат).',

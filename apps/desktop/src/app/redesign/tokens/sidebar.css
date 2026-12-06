@@ -130,7 +130,7 @@
   --portal-sidebar-chat-title: calc(
     var(--portal-sidebar-chat-start) + var(--portal-sidebar-dot) + var(--portal-sidebar-chat-dot-gap)
   );
-  /* A settled row's dot: the row's ink, quieter than its title; the open chat's in full ink. */
+  /* A draft row's ring and the project draft chat's dot; a read session row draws no dot. */
   --portal-sidebar-dot-ink: var(--ui-text-quaternary);
   /* Captions, tags, subtitles and ages take the ladder's floor where Figma's .3-.4 fail AA. */
   --portal-sidebar-label: var(--ui-text-quaternary);

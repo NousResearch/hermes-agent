@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import secrets
 
+import jwt
 import pytest
 from fastapi.testclient import TestClient
 
 from hermes_cli import web_server, webapp_sign_in
-from hermes_cli.dashboard_auth import clear_providers, register_provider
+from hermes_cli.dashboard_auth import ProviderError, clear_providers, register_provider
 from hermes_cli.dashboard_auth.ws_tickets import _reset_for_tests
+import plugins.dashboard_auth.nous as nous_plugin
 import plugins.dashboard_auth.session_token as session_token_plugin
 
 _HEADER = "X-Hermes-Session-Token"
@@ -158,3 +160,28 @@ def test_session_header_reads_as_signed_in_on_the_webapps_status(gated, token, t
     header = client.get("/api/status", headers={_HEADER: token}).json()
     assert set(signed_out) < set(bearer)
     assert set(header) == set(bearer)
+
+
+def test_session_header_with_foreign_token_never_calls_unreachable_provider(gated, tmp_path, monkeypatch):
+    """``X-Hermes-Session-Token`` belongs only to the session-token provider: presenting another
+    provider's token shape during an IdP outage does not 500 gated routes or public ``/api/status``."""
+
+    class _UnreachableNous(nous_plugin.NousDashboardAuthProvider):
+        def verify_session(self, *, access_token):
+            raise ProviderError("JWKS fetch failed: connection refused")
+
+    forged_pass = jwt.encode(
+        {"iss": "https://portal.example.com", "aud": "agent:inst123", "sid": "hdk_desktopsession1", "sub": "u1"},
+        "not-the-portal-key-" + "x" * 16,
+        algorithm="HS256",
+    )
+    client = gated()
+    register_provider(_UnreachableNous(client_id="agent:inst123", portal_url="https://portal.example.com"))
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)
+    monkeypatch.setattr(web_server.app.state, "webapp_home", str(tmp_path), raising=False)
+
+    me = client.get("/api/auth/me", headers={_HEADER: forged_pass})
+    assert me.status_code == 401, (me.status_code, me.text)
+    assert me.json()["reason"] == "no_cookie"
+    status = client.get("/api/status", headers={_HEADER: forged_pass})
+    assert status.status_code == 200, (status.status_code, status.text)

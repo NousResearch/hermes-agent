@@ -1758,6 +1758,14 @@ export { type BudgetedLoop, type BudgetedLoopOptions, createBudgetedLoop } from 
 /** The blank transcript as a contribution area: claim the sessions you own and
  *  render what stands in the gap. Core's own splash keeps a fresh draft. */
 export { CHAT_EMPTY_AREA, type ChatEmptyContribution, type ChatEmptyProps } from '@/lib/chat-empty'
+/** Whose chat is open, as a contribution area: replace the stored session
+ *  title with the owner's real name + compact artwork (a bot chat's badge). */
+export {
+  CHAT_HEADER_IDENTITY_AREA,
+  type ChatHeaderIdentity,
+  type ChatHeaderIdentityContribution,
+  type ChatHeaderIdentityProps
+} from '@/lib/chat-header-identity'
 /** THE copy-to-clipboard path (CopyButton's): Electron's IPC first, the Clipboard API, and a
  *  selection copy where an insecure origin has no Clipboard API. Never call
  *  `navigator.clipboard.writeText` directly. */
@@ -1842,6 +1850,11 @@ export {
   defaultAvatarIndexFor, formatOrbShape, parseOrbShape, type PortalAgentAvatarConfig, setPortalAgentAvatar
 } from '@/store/portal-agent-avatar'
 export { setProfileColor } from '@/store/profile'
+/** Bot-mode scope of a chat opened as a bot's canonical forever-chat. A real
+ *  canonical Bot Chat is `hidden` and excluded from `$sessions`, so a surface
+ *  resolves its owner through this scope (or the roster's `canonical_session`),
+ *  never through the stored title alone. */
+export { $botChatScopes, $botChatSessionIds, type SessionTileWorkspaceScope } from '@/store/session-states'
 /** THE unread store behind `SessionStatusDot`'s emerald dot. A plugin that
  *  learns out-of-band that a session produced something the user hasn't seen
  *  (a roster poll's activity watermark, say) writes HERE rather than keeping

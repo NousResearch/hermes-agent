@@ -896,7 +896,7 @@ Returns a schema describing every config field — type, description, category, 
 
 ### PUT /api/config
 
-Saves a new configuration. Body: `{"config": {...}}`.
+Saves a new configuration. Body: `{"config": {...}}`. The body is deep-merged over the saved file, so a key it leaves out is kept; to remove one, add `"unset"` with its key path, e.g. `{"config": {}, "unset": [["personalities", "poet"]]}`. Only one entry of `personalities` or `agent.personalities` can be unset; any other path refuses the whole request (422). Unset paths are removed before the merge, so unsetting an entry and sending it in `config` replaces it. A key path segment matches a YAML key by its text (`"42"` matches an unquoted `42:`). `GET /api/status` lists those blocks as `config_unset` (empty on a package-managed install); a backend without that field cannot remove keys. On a package-managed install (NixOS) every save is refused with 409, as Hermes does not write that `config.yaml`.
 
 ### GET /api/env
 
@@ -1575,6 +1575,8 @@ def register(ctx):
 The login page lists all registered providers; multiple providers can be stacked and the user picks one at `/login`.
 
 Two optional hooks cover logout for providers whose tokens are not revoked at the IdP: override `revoke_access_session(access_token=...)` when an access token can outlive its refresh token (logout passes the access-token cookie too), and set `refresh_reuse_detection = False` when a used refresh token stays valid, so the gate's 30-second refresh replay cache never serves a rotation that a logout has since revoked.
+
+On the gateway's Webapp behind the sign-in gate, a token works on its own (an `Authorization: Bearer` header or a socket's `?token=`) only when no browser login on that listener can hold it, so a browser login's cookie tokens cannot skip the Webapp's sign-out. Three kinds qualify: tokens that listener gave a native app's sign-in, the deployment session token (`HERMES_DASHBOARD_SESSION_TOKEN`, while the session-token provider is registered; it also works in the `X-Hermes-Session-Token` header, which only that provider verifies), and tokens a provider's IdP issued straight to a native app. A provider of the last kind overrides `issued_to_native_app(token=...)` to answer True for those tokens; only that same provider's `verify_session` can then accept the token (another provider's yes vouches for nothing), the refresh route still refuses it, and a hook that raises answers no. The bundled Nous provider answers True for the Portal's machine passes (`sid` of a Hermes Desktop `hdk_` or mobile `hmb_` session, or the `act` claim of a token derived from a Hermes install's login) issued for its own portal URL and `client_id`, and never for a browser login's (`acg_`) token; it logs one warning when it refuses a pass issued for another portal or machine. The default answers False.
 
 Set `single_account = True` only when the provider itself can never admit more than one account (one configured credential, or an IdP that refuses every other account for this client). Left unset, Hermes warns at startup, in `hermes doctor` and in Desktop's Web Access pane that everyone the provider admits acts as the owner ([one owner per Hermes](#one-owner-per-hermes)).
 

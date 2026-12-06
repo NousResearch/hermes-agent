@@ -269,3 +269,61 @@ def test_a_tree_without_the_tokens_folder_has_nothing_to_judge(tmp_path, monkeyp
 
     assert GUARD.main([]) == 0
     assert "nothing to check" in capsys.readouterr().out
+
+
+def _structure(css: str, rel: str = "app/agent-settings/agent-settings.css") -> list[str]:
+    return [f.kind for f in GUARD.structure_findings(rel, css)]
+
+
+PORTAL = ":root[data-shell='portal'] "
+CARD_ROW = f"{PORTAL}.portal-card > .row"
+
+COMPOSITION_OFFENDERS = [
+    ("card-flat-box", f"{CARD_ROW} {{ border-radius: 0; }}"),
+    ("card-flat-corner", f"{CARD_ROW} {{ border-radius: 0 var(--portal-radius-card); }}"),
+    ("card-inset-surface", f"{CARD_ROW} {{ border-radius: var(--portal-radius-card); background: var(--portal-raw-ink-5); }}"),
+    ("card-spacing-literal", f"{CARD_ROW} {{ padding: 8px 0; }}"),
+    ("card-pad-one-sided", f"{CARD_ROW} {{ padding-inline: 0 var(--portal-settings-inset); }}"),
+    # `.portal-machine-agents` pre-#164862: block padding lands on one edge only.
+    ("card-pad-block-one-sided", f"{CARD_ROW} {{ padding-block-end: var(--portal-card-pad-block); }}"),
+    ("card-pad-block-one-sided", f"{CARD_ROW} {{ padding-block: 0 var(--portal-card-pad-block); }}"),
+    ("field-utility-sniff", f"{PORTAL}.field[class~='border-0'] {{ border-width: 0; }}"),
+    ("field-adhoc-radius", f"{PORTAL}[data-slot='input'] {{ border-radius: var(--portal-radius-card); }}"),
+    ("field-contract-scattered", f"{PORTAL}[data-slot='input'] {{ border-radius: var(--portal-radius-control); }}"),
+    ("field-ghost", f"{PORTAL}[data-slot='input'] {{ border-width: 0; background: transparent; }}"),
+    # `:not([data-field='bare'])` excludes the opt-out; it does not grant it.
+    ("field-ghost", f"{PORTAL}[data-slot='input']:not([data-field='bare']) {{ border-width: 0; }}"),
+    # The 48px/32px full-bleed clip: negative outset plus a literal 100% width.
+    ("full-bleed-width", f"{PORTAL}.banner {{ margin-inline: calc(-1 * var(--portal-settings-inset)); width: 100%; }}"),
+]
+
+COMPOSITION_CLEAN = [
+    # A full-bleed band clips itself to the card corners instead of drawing a box.
+    f"{CARD_ROW} {{ margin-inline: calc(-1 * var(--portal-settings-inset)); border-radius: 0; }}",
+    f"{CARD_ROW} {{ border-width: 0; background: transparent; border-radius: 0; }}",
+    f"{CARD_ROW} {{ padding-block: var(--portal-card-pad-block); }}",
+    f"{CARD_ROW} {{ padding-block-start: var(--portal-card-pad-block); padding-block-end: var(--portal-card-pad-block); }}",
+    f"{CARD_ROW} {{ padding-block-end: 0; }}",
+    f"{CARD_ROW} {{ padding-block: var(--portal-space-tight) var(--portal-card-pad-block); }}",
+    f"{PORTAL}.banner {{ margin-inline: calc(-1 * var(--portal-settings-inset)); width: calc(100% + 2 * var(--portal-settings-inset)); }}",
+    f"{PORTAL}.banner {{ margin-inline: calc(-1 * var(--portal-settings-inset)); }}",
+    f"{PORTAL}.banner {{ width: 100%; }}",
+    f"{PORTAL}[data-slot='input'] {{ border-radius: var(--portal-radius-chip); }}",
+    f"{PORTAL}[data-field='bare'][data-slot='input'] {{ border-width: 0; background: transparent; }}",
+]
+
+
+@pytest.mark.parametrize(("kind", "css"), COMPOSITION_OFFENDERS, ids=[kind for kind, _css in COMPOSITION_OFFENDERS])
+def test_every_composition_rule_catches_its_defect(kind, css):
+    assert kind in _structure(css)
+
+
+@pytest.mark.parametrize("css", COMPOSITION_CLEAN)
+def test_composition_rules_accept_their_clean_form(css):
+    assert _structure(css) == []
+
+
+def test_the_field_contract_has_one_source():
+    css = f"{PORTAL}[data-slot='input'] {{ border-radius: var(--portal-radius-control); }}"
+    assert _structure(css) == ["field-contract-scattered"]
+    assert _structure(css, "app/redesign/portal-controls.css") == []

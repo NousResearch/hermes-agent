@@ -31,6 +31,7 @@ import type { ModelSettingsTranslations } from './types_model_settings'
 import type { NoticeTranslations } from './types_notices'
 import type { NotificationSettingsTranslations } from './types_notifications'
 import type { OnboardingTranslations } from './types_onboarding'
+import type { PersonalitiesTranslations } from './types_personalities'
 import type { PluginPreviewAccessTranslations } from './types_plugin_preview_access'
 import type { PluginUpdateAllTranslations, PluginUpdateTranslations } from './types_plugin_update'
 import type { SidebarProjectsTranslations } from './types_projects'
@@ -40,6 +41,7 @@ import type { SharedMetricsTranslations } from './types_shared_metrics'
 import type { ThemePickerCopy } from './types_theme_picker'
 import type { UninstallSectionTranslations } from './types_uninstall_section'
 import type { UpdateChannelCopy } from './types_update_channel'
+import type { UpdateWaitCopy } from './types_update_wait'
 
 /** The locales compiled into the app (`TRANSLATIONS`). */
 export type BundledLocale = 'en' | 'zh' | 'zh-hant' | 'ja' | 'ar' | 'ru' | 'fr' | 'de' | 'es'
@@ -398,6 +400,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     tryHint: (term: string) => string
     on: string
     off: string
+  }
+
+  /** The chat stage's floating agent identity chip (HADESK-397). */
+  chatAgentChip: {
+    hideAgentName: string
+    showAgentName: string
   }
 
   fileMenu: {
@@ -942,6 +950,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     uninstallSection: UninstallSectionTranslations
     backup: BackupTransferTranslations
     memoryLayers: MemoryLayersTranslations
+    personalities: PersonalitiesTranslations
     customEndpoints: {
       active: string
       apiKeySet: string
@@ -1119,7 +1128,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       updateAllRunning: string
       updateAllDone: string
       updateAllFailed: string
+      updateAllConfirmTitle: string
+      updateAllConfirmDesc: string
       updateSkippedCloud: string
+      updateSkippedTargetChanged: string
       kindLocal: string
       kindRemote: string
       kindCloud: string
@@ -2394,6 +2406,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     replaceValue: string
     openDocs: string
     clearField: (key: string) => string
+    clearConfirmTitle: (key: string) => string
+    clearConfirmDesc: (platform: string) => string
     addListEntry: string
     removeListEntry: string
     listEntryPlaceholder: string
@@ -2444,6 +2458,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       linkedAccounts: string
       unlink: string
       unlinkFailed: string
+      unlinkConfirmTitle: string
+      unlinkConfirmDesc: (account: string, platform: string) => string
       stepOpen: (platform: string) => string
       stepSend: string
       open: (platform: string) => string
@@ -3161,6 +3177,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     showStack: string
     agents: string
     background: (count: number) => string
+    backgroundTask: string
+    subagent: string
     goalActive: string
     goalBlocked: string
     goalDone: string
@@ -3307,6 +3325,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       switchTo: (branch: string) => string
       switchFailed: (branch: string) => string
       branchInFolder: (branch: string, folder: string) => string
+      sessionBranches: (count: number) => string
+      sessionBranchesTitle: string
+      mainLane: string
       worktrees: string
     }
   }
@@ -3396,6 +3417,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     changeLogOther: string
     changeLogFallbackLabel: string
     changeLogFallbackItem: string
+    wait: UpdateWaitCopy
     applyStatus: {
       preparing: string
       pulling: string
@@ -4382,6 +4404,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     setProfileFailed: string
     sttDisabled: string
     stopFailed: string
+    stopRetry: string
     regenerateFailed: string
     editFailed: string
     editTurnUnavailable: string

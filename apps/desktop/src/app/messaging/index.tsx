@@ -37,6 +37,7 @@ import { AlertTriangle, ExternalLink, RefreshCw, Save } from '@/lib/icons'
 import { platformStatusTone } from '@/lib/platform-status'
 import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
+import { confirmInScope } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
 import { $changeEventsAvailable, $pairingChangeTick, $platformsChangeTick } from '@/store/live-sync'
 import { notify, notifyError } from '@/store/notifications'
@@ -50,7 +51,7 @@ import { DetailColumn, ListColumn, MasterDetail } from '../master-detail'
 import { usePageFrameCopy } from '../overlays/page-frame-copy'
 import { PageSearchShell, PageStickyControls } from '../page-search-shell'
 import { ListRow } from '../settings/primitives'
-import { SettingsProfileScope, useSettingsOwner } from '../settings/profile-scope'
+import { SettingsProfileScope, useScopeConfirmDetails, useSettingsOwner } from '../settings/profile-scope'
 import { SettingsAddRow, SettingsCard, SettingsGroup } from '../settings/settings-card'
 import { useSettingsPagesCopy } from '../settings/settings-pages-copy'
 import type { SetStatusbarItemGroup } from '../shell/statusbar-controls'
@@ -63,21 +64,14 @@ import {
   catalogRowsWithKept,
   visibleCatalogRows
 } from './catalog-platforms'
-import {
-  appliedLive,
-  hasChanges,
-  needsCredentials,
-  optimisticToggleState,
-  platformChanges,
-  restartPendingAfter,
-  restartReason
-} from './live-apply'
+import { appliedLive, hasChanges, needsCredentials, optimisticToggleState, platformChanges, restartReason } from './live-apply'
 import { fieldCopy, introCopy, pairingKey, pairingLabel } from './platform-copy'
 import { PlatformAvatar } from './platform-icon'
 import { MessagingPortal } from './portal-view'
 import { RelayLinkSetup } from './relay-link'
 import { MessagingField, PlatformHint } from './sheets'
 import { TelegramQrSetup } from './telegram-qr-setup'
+import { usePendingRestart } from './use-pending-restart'
 
 interface MessagingViewProps extends React.ComponentProps<'section'> {
   /** Mounted inside Capabilities' Messaging tab: suppress the duplicate page header. */
@@ -284,8 +278,10 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
   const portal = usePortalShell()
   const agentLayout = portal && Boolean(pinnedOwner) && !embedded
   const scopeProfile = pinnedOwner ?? requestedProfile
-  // An agent page restarts (and watches) its pinned machine + profile owner; classic keeps the active one.
-  const restartScope = pinnedOwner
+  // A save lands in the scoped profile, so its restart (and the watch after it) targets that profile's
+  // gateway too: an agent page's pinned machine + profile owner, else the "Applies to" profile.
+  const restartScope = scopeProfile
+  const scopeDetails = useScopeConfirmDetails()
   const [platforms, setPlatforms] = useState<MessagingPlatformInfo[] | null>(null)
   // Catalog platforms this profile has not installed: picking one installs it, then its card takes over.
   const [available, setAvailable] = useState<MessagingCatalogPlatform[]>([])
@@ -293,12 +289,6 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
   // platforms.changed refresh drops the row) before the install call returns with the card to open. A row
   // installed elsewhere (background default install, another terminal) leaves with the refreshed list.
   const [keptCatalog, setKeptCatalog] = useState<MessagingCatalogPlatform | null>(null)
-  // A saved credential/toggle only takes effect on the next gateway start, so a
-  // vanishing toast is not enough: the page keeps a banner up until a restart
-  // actually happens (dashboard parity). Cleared on a completed restart.
-  const [restartNeeded, setRestartNeeded] = useState(false)
-  // Platforms whose last save the running gateway could not apply (see restartPendingAfter).
-  const [restartPlatforms, setRestartPlatforms] = useState<ReadonlySet<string>>(() => new Set())
   const gatewayRestarting = useStore($gatewayRestarting)
 
   const [pairing, setPairing] = useState<{ approved: PairingUser[]; pending: PairingUser[] }>({
@@ -322,27 +312,18 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
 
   const [selectedId, setSelectedId] = useRouteEnumParam('platform', platformIds, '')
 
-  const restartGatewayNow = useCallback(async () => {
-    // runGatewayRestart never rejects: it toasts the failure and settles the
-    // statusbar indicator; the banner stays if the restart did not complete.
-    const ok = await runGatewayRestart(restartScope)
-
-    if (ok) {
-      setRestartNeeded(false)
-      setRestartPlatforms(new Set())
-      window.setTimeout(() => void refreshPlatformsRef.current(true), 4000)
-    }
-  }, [restartScope])
+  const refreshSoon = useCallback(() => window.setTimeout(() => void refreshPlatformsRef.current(true), 4000), [])
+  const pendingRestart = usePendingRestart(restartScope, refreshSoon)
 
   // The running gateway applied the save itself (any profile): no restart banner; re-read status once
   // the adapter had a moment to connect. Only a gateway that could not (or an older one) needs a restart.
-  const settleAfterUpdate = useCallback((platformId: string, result: MessagingPlatformUpdateResponse) => {
-    setRestartPlatforms(pending => restartPendingAfter(pending, platformId, result))
+  function settleAfterUpdate(platformId: string, result: MessagingPlatformUpdateResponse) {
+    pendingRestart.settleAfterUpdate(platformId, result)
 
     if (appliedLive(result)) {
-      window.setTimeout(() => void refreshPlatformsRef.current(true), 4000)
+      refreshSoon()
     }
-  }, [])
+  }
 
   // The scope each in-flight fetch was issued for. A→B: A's request can resolve
   // AFTER the switch and repaint A's platforms/env snapshot (its redacted
@@ -634,6 +615,20 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
   }
 
   async function handleClear(platform: MessagingPlatformInfo, key: string) {
+    // A cleared token is gone from the profile's .env (no undo), so ask first and name whose it is.
+    const confirmed = await confirmInScope({
+      cancelLabel: t.common.cancel,
+      confirmLabel: t.common.clear,
+      description: m.clearConfirmDesc(platform.name),
+      destructive: true,
+      details: scopeDetails,
+      title: m.clearConfirmTitle(key)
+    })
+
+    if (!confirmed) {
+      return
+    }
+
     setSaving(`clear:${key}`)
 
     try {
@@ -669,11 +664,11 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
         title: m.setupSaved('Telegram'),
         message: [connectedBot, m.telegramQr.savedRestarting].filter(Boolean).join(' · ')
       })
-      setRestartNeeded(false)
+      pendingRestart.setNeeded(false)
       const ok = await watchGatewayRestartOutcome(restartScope)
 
       if (!ok) {
-        setRestartNeeded(true)
+        pendingRestart.setNeeded(true)
         notify({
           kind: 'error',
           title: m.restartFailedManual,
@@ -694,11 +689,11 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
     if (result.needs_restart) {
       // Backend could not spawn the restart (or is too old to try): fall back
       // to the app's own restart action, same as the manual-save path.
-      await restartGatewayNow()
+      await pendingRestart.restartNow()
 
       if (result.restart_error) {
         notifyError(new Error(result.restart_error), m.telegramQr.savedRestartFailed(`: ${result.restart_error}`))
-        setRestartNeeded(true)
+        pendingRestart.setNeeded(true)
       }
     }
   }
@@ -756,8 +751,8 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
 
   const platformActions = classicPlatformActions(selected, edits, saving, handleSave, handleToggle)
 
-  const restartNotice = (restartNeeded || restartPlatforms.size > 0) && (
-    <RestartNotice onRestart={() => void restartGatewayNow()} restarting={gatewayRestarting} />
+  const restartNotice = pendingRestart.shown && (
+    <RestartNotice onRestart={() => void pendingRestart.restartNow()} restarting={gatewayRestarting} />
   )
 
   const platformContent = (

@@ -748,21 +748,29 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 }
 /* Plugin destinations scroll independently under the divider with a subtle design-system thumb and
    edge fade so built-in destinations stay pinned and overflowing plugins remain discoverable.
-   Balanced gutters keep plugin buttons centred on the exact same vertical axis as core buttons. */
+   Keep the inline-start edge locked to the core group's 3px focus-ring bleed and extend only the
+   inline-end edge into the rail's trailing padding for the scrollbar (1px clear of the 6px resize
+   handle's inner half). Rows size from the rail width instead of the scrollport width so plugin
+   icons and pills stay on the exact core axis across classic, thin, overlay, and non-overflowing
+   scrollbars as well as short viewports (HADESK-438). */
 :root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins {
   --scroll-fade-pad: 0.1875rem;
   --scroll-fade-size: 1rem;
-  /* One gutter at every progress: the both-edges reservation is pulled outside the rows with
-     matching negative margins, so plugin icons stay on the same axis as core destinations and the
-     scrollbar never shifts them as the sidebar resizes. */
   inline-size: auto;
   min-block-size: 0;
   flex: 1 1 0;
-  margin-inline: calc(-1 * var(--portal-scrollbar-size));
-  padding-inline: 0;
+  margin-inline: -0.1875rem calc(-0.1875rem - var(--portal-scrollbar-size));
+  padding-inline: 0.1875rem;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable both-edges;
+  scrollbar-gutter: auto;
+}
+
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins .portal-nav-row {
+  flex-shrink: 0;
+  align-self: flex-start;
+  inline-size: calc(max(var(--portal-rail-width), var(--window-native-start, 0px)) - 2.5rem + 1rem * var(--nav-p));
 }
 @supports not selector(::-webkit-scrollbar) {
   :root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins {
@@ -813,6 +821,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   :root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins {
     flex: none;
     gap: var(--portal-space-tight);
+    margin-inline: -0.1875rem;
     overflow: visible;
   }
 }
@@ -834,6 +843,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 :root[data-shell='portal'][data-viewport-short] [data-slot='global-nav'] .portal-rail-plugins {
   flex: none;
   gap: var(--portal-space-tight);
+  margin-inline: -0.1875rem;
   overflow: visible;
 }
 
@@ -1206,16 +1216,21 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   display: flex;
   flex-shrink: 0;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: flex-start;
+  gap: var(--portal-space-tight);
   padding: 0.5rem 0.75rem 0.25rem;
   pointer-events: auto;
   -webkit-app-region: no-drag;
 }
 
-/* Below wide the strip carries the trailing pane button and the leading nav button: the auto margin pins
-   the nav button to the inline start while the pane button stays right-aligned (HADESK-318). */
+/* The chip host leads the band; the nav button follows it, and the pane button keeps the trailing
+   edge (HADESK-318). */
 :root[data-shell='portal'] .portal-simple-panel-toggle-left {
-  margin-inline-end: auto;
+  margin-inline-end: 0;
+}
+
+:root[data-shell='portal'] .portal-simple-panel-toggle:not(.portal-simple-panel-toggle-left) {
+  margin-inline-start: auto;
 }
 
 @media (min-width: 640px) {
@@ -1798,8 +1813,8 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
 }
 :root[data-shell='portal'] [data-slot='bot-screen-state-card'] {
   padding: 1.25rem;
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-frame);
+  border: 0;
+  border-radius: var(--portal-radius-card);
   background-color: var(--portal-surface-card);
 }
 

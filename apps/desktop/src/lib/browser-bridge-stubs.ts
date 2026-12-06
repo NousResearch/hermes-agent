@@ -49,7 +49,6 @@ export const BROWSER_BRIDGE_STUBS = {
   // Rendering an untrusted link must not contact its destination. PrettyLink
   // uses the URL slug when no title is available; Electron keeps its resolver.
   fetchLinkTitle: async () => '',
-  claimAmbientCue: async () => true,
   cloud: {
     agentSignIn: async (dashboardUrl: string) => ({ baseUrl: dashboardUrl, connected: false }),
     discover: async () => ({ agents: [] }),

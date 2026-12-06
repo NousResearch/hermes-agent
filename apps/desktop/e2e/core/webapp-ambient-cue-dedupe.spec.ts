@@ -1,0 +1,288 @@
+/**
+ * Real-build Webapp proof of cross-tab ambient cue deduplication (HADESK-150):
+ *  - Two real Chromium tabs in the same browser context viewing the same live
+ *    session both observe `message.complete`, yet exactly ONE tab wins the
+ *    `sound:<sessionId>` claim while the peer stays quiet;
+ *  - Simultaneous cross-tab `claimAmbientCue` races under real Chromium Web
+ *    Locks + IndexedDB produce sum(winners) === 1 for both instant sound keys
+ *    (1 s TTL) and speech keys (10 min TTL), distinct keys both succeed,
+ *    expired sound keys are pruned from IndexedDB and become re-claimable while
+ *    speech keys remain claimed, and a single tab always succeeds;
+ *  - Without `navigator.locks` (plain-HTTP LAN context), IndexedDB `readwrite`
+ *    transactions still deduplicate concurrent tabs with sum(winners) === 1;
+ *  - When both `navigator.locks` and `indexedDB` are blocked (strict privacy /
+ *    sandbox), the `BroadcastChannel` + `localStorage` fallback still
+ *    deduplicates concurrent tabs, and a single tab with blocked `localStorage`
+ *    still fails open to `true`.
+ */
+
+import { expect, type Page, test } from '@playwright/test'
+
+import { composer, recordWebSockets, send, storedSessionForMarker, webappLaunchLink, withWebapp } from './harness'
+
+const IDB_NAME = 'hermes-browser-ambient-cues'
+const IDB_STORE = 'ledgers'
+const SCOPE_KEY = 'hermes:browser:ambient-cues:/'
+
+interface RecordedClaim {
+  key: string
+  won: boolean
+}
+
+type DesktopBridgeWindow = Window & {
+  __ambientClaims?: RecordedClaim[]
+  hermesDesktop?: { claimAmbientCue: (key: string) => Promise<boolean> }
+}
+
+async function claimCue(page: Page, key: string): Promise<boolean> {
+  return page.evaluate(cueKey => (window as DesktopBridgeWindow).hermesDesktop!.claimAmbientCue(cueKey), key)
+}
+
+async function installClaimRecorder(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const win = window as DesktopBridgeWindow
+    const desktop = win.hermesDesktop!
+    const original = desktop.claimAmbientCue.bind(desktop)
+    win.__ambientClaims = []
+
+    desktop.claimAmbientCue = async (key: string) => {
+      const won = await original(key)
+      win.__ambientClaims!.push({ key, won })
+
+      return won
+    }
+  })
+}
+
+async function readClaims(page: Page): Promise<RecordedClaim[]> {
+  return page.evaluate(() => [...((window as DesktopBridgeWindow).__ambientClaims ?? [])])
+}
+
+async function readIndexedDbLedger(page: Page): Promise<Record<string, number>> {
+  return page.evaluate(
+    ({ dbName, scopeKey, storeName }) =>
+      new Promise<Record<string, number>>((resolve, reject) => {
+        const openReq = window.indexedDB.open(dbName, 1)
+
+        openReq.onerror = () => reject(openReq.error ?? new Error('open failed'))
+        openReq.onsuccess = () => {
+          const db = openReq.result
+          const tx = db.transaction(storeName, 'readonly')
+          const getReq = tx.objectStore(storeName).get(scopeKey)
+          getReq.onerror = () => {
+            db.close()
+            reject(getReq.error ?? new Error('get failed'))
+          }
+          getReq.onsuccess = () => {
+            const value = getReq.result
+            db.close()
+            resolve(value && typeof value === 'object' ? (value as Record<string, number>) : {})
+          }
+        }
+      }),
+    { dbName: IDB_NAME, scopeKey: SCOPE_KEY, storeName: IDB_STORE }
+  )
+}
+
+test('two Webapp tabs deduplicate turn-end sound and ambient cue claims across Web Locks, IndexedDB, and fallback paths', async () => {
+  await withWebapp('ambient-cue-dedupe', async (sandbox, provider, browser) => {
+    const nonce = Math.random()
+      .toString(36)
+      .slice(2, 8)
+      .replace(/[^a-z0-9]/g, 'x')
+      .padEnd(4, 'q')
+
+    // 1. Standard secure Webapp context: Web Locks + IndexedDB + live two-tab turn completion.
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 } })
+
+    try {
+      const tab1 = await context.newPage()
+      const tab2 = await context.newPage()
+      const ws1 = recordWebSockets(tab1)
+
+      await tab1.goto(webappLaunchLink(sandbox))
+      await expect(composer(tab1)).toBeVisible({ timeout: 60_000 })
+
+      await tab2.goto(webappLaunchLink(sandbox))
+      await expect(composer(tab2)).toBeVisible({ timeout: 60_000 })
+
+      // Confirm real Chromium Web Locks + IndexedDB are active on this loopback origin.
+      expect(await tab1.evaluate(() => typeof navigator.locks?.request)).toBe('function')
+      expect(await tab1.evaluate(() => typeof window.indexedDB?.open)).toBe('function')
+
+      // Live turn-end sound deduplication across two tabs observing the same session.
+      const u1 = `U1-cue${nonce}`
+      const a1 = `A1-cue${nonce}`
+      provider.script(u1, [{ text: [a1] }])
+      await send(tab1, `${u1} start shared session`, 'Enter', ws1)
+      await expect(tab1.getByText(a1).first()).toBeVisible({ timeout: 60_000 })
+      await expect.poll(() => storedSessionForMarker(sandbox, 'default', u1), { timeout: 30_000 }).not.toBeNull()
+      const sessionId = storedSessionForMarker(sandbox, 'default', u1)!
+
+      // Open the exact same session in tab2 and wait until both tabs display the shared transcript.
+      await tab2.evaluate(id => {
+        window.location.hash = `#/${encodeURIComponent(id)}`
+      }, sessionId)
+      await expect(tab2.getByText(a1).first()).toBeVisible({ timeout: 60_000 })
+      await expect(composer(tab2)).toBeVisible({ timeout: 30_000 })
+
+      await installClaimRecorder(tab1)
+      await installClaimRecorder(tab2)
+
+      const u2 = `U2-cue${nonce}`
+      const a2 = `A2-cue${nonce}`
+      provider.script(u2, [{ text: [a2] }])
+      await send(tab1, `${u2} complete turn in both tabs`, 'Enter', ws1)
+      await expect(tab1.getByText(a2).first()).toBeVisible({ timeout: 60_000 })
+      await expect(tab2.getByText(a2).first()).toBeVisible({ timeout: 60_000 })
+
+      await expect
+        .poll(
+          async () => {
+            const [c1, c2] = await Promise.all([readClaims(tab1), readClaims(tab2)])
+
+            return {
+              tab1Sound: c1.some(entry => entry.key.startsWith('sound:')),
+              tab2Sound: c2.some(entry => entry.key.startsWith('sound:'))
+            }
+          },
+          { timeout: 15_000, message: 'both tabs observe message.complete and claim the turn-end sound' }
+        )
+        .toEqual({ tab1Sound: true, tab2Sound: true })
+
+      const [live1, live2] = await Promise.all([readClaims(tab1), readClaims(tab2)])
+      const soundClaims = [...live1, ...live2].filter(entry => entry.key.startsWith('sound:'))
+      const sharedSoundKey = soundClaims[0]!.key
+      const matchingClaims = soundClaims.filter(entry => entry.key === sharedSoundKey)
+      expect(matchingClaims.length).toBeGreaterThanOrEqual(2)
+      expect(matchingClaims.filter(entry => entry.won)).toHaveLength(1)
+
+      // Simultaneous two-tab races across 10 rounds under real Chromium Web Locks + IndexedDB.
+      for (let round = 0; round < 10; round += 1) {
+        const soundKey = `sound:race-${nonce}-${round}`
+        const speakKey = `speak:turn:race-${nonce}-${round}`
+        const [soundA, soundB] = await Promise.all([claimCue(tab1, soundKey), claimCue(tab2, soundKey)])
+        expect(Number(soundA) + Number(soundB), `round ${round} sound race`).toBe(1)
+
+        const [speakA, speakB] = await Promise.all([claimCue(tab1, speakKey), claimCue(tab2, speakKey)])
+        expect(Number(speakA) + Number(speakB), `round ${round} speech race`).toBe(1)
+      }
+
+      // Distinct keys succeed independently across both tabs.
+      const [distinct1, distinct2] = await Promise.all([
+        claimCue(tab1, `sound:distinct-a-${nonce}`),
+        claimCue(tab2, `sound:distinct-b-${nonce}`)
+      ])
+      expect([distinct1, distinct2]).toEqual([true, true])
+
+      // Expired 1 s sound key is pruned from IndexedDB and becomes claimable again,
+      // while the 10-minute speech claim stays suppressed.
+      const expiringKey = `sound:ttl-expire-${nonce}`
+      const persistentSpeakKey = `speak:turn:race-${nonce}-0`
+      expect(await claimCue(tab1, expiringKey)).toBe(true)
+      expect(await claimCue(tab2, expiringKey)).toBe(false)
+
+      await expect
+        .poll(
+          async () => {
+            await claimCue(tab1, `sound:prune-${Date.now()}`)
+            const ledger = await readIndexedDbLedger(tab1)
+
+            return Object.prototype.hasOwnProperty.call(ledger, expiringKey)
+          },
+          { timeout: 5_000, intervals: [200], message: 'expired sound key pruned from IndexedDB ledger' }
+        )
+        .toBe(false)
+
+      expect(await claimCue(tab2, expiringKey)).toBe(true)
+      expect(await claimCue(tab2, persistentSpeakKey)).toBe(false)
+
+      // Single-tab always succeeds after peer tab closes.
+      await tab2.close()
+      expect(await claimCue(tab1, `sound:solo-${nonce}`)).toBe(true)
+    } finally {
+      await context.close()
+    }
+
+    // 2. Plain-HTTP LAN simulation (navigator.locks absent, IndexedDB active):
+    // IndexedDB readwrite transactions still deduplicate concurrent tabs cleanly.
+    const lanContext = await browser.newContext({ viewport: { width: 1280, height: 860 } })
+    await lanContext.addInitScript(() => {
+      Object.defineProperty(navigator, 'locks', {
+        configurable: true,
+        value: undefined
+      })
+    })
+
+    try {
+      const tab1 = await lanContext.newPage()
+      const tab2 = await lanContext.newPage()
+
+      await tab1.goto(webappLaunchLink(sandbox))
+      await expect(composer(tab1)).toBeVisible({ timeout: 60_000 })
+
+      await tab2.goto(webappLaunchLink(sandbox))
+      await expect(composer(tab2)).toBeVisible({ timeout: 60_000 })
+
+      expect(await tab1.evaluate(() => typeof navigator.locks)).toBe('undefined')
+
+      for (let round = 0; round < 10; round += 1) {
+        const key = `sound:lan-race-${nonce}-${round}`
+        const [a, b] = await Promise.all([claimCue(tab1, key), claimCue(tab2, key)])
+        expect(Number(a) + Number(b), `plain-HTTP IndexedDB round ${round}`).toBe(1)
+      }
+    } finally {
+      await lanContext.close()
+    }
+
+    // 3. Restricted fallback (both navigator.locks absent AND indexedDB blocked):
+    // BroadcastChannel + localStorage still deduplicate concurrent tabs, and blocked
+    // localStorage still fails open to true for a single tab.
+    const fallbackContext = await browser.newContext({ viewport: { width: 1280, height: 860 } })
+    await fallbackContext.addInitScript(() => {
+      Object.defineProperty(navigator, 'locks', {
+        configurable: true,
+        value: undefined
+      })
+      Object.defineProperty(window, 'indexedDB', {
+        configurable: true,
+        get() {
+          throw new DOMException('IndexedDB disabled', 'SecurityError')
+        }
+      })
+    })
+
+    try {
+      const tab1 = await fallbackContext.newPage()
+      const tab2 = await fallbackContext.newPage()
+
+      await tab1.goto(webappLaunchLink(sandbox))
+      await expect(composer(tab1)).toBeVisible({ timeout: 60_000 })
+
+      await tab2.goto(webappLaunchLink(sandbox))
+      await expect(composer(tab2)).toBeVisible({ timeout: 60_000 })
+
+      for (let round = 0; round < 5; round += 1) {
+        const key = `sound:fallback-race-${nonce}-${round}`
+        const [a, b] = await Promise.all([claimCue(tab1, key), claimCue(tab2, key)])
+        expect(Number(a) + Number(b), `BroadcastChannel fallback round ${round}`).toBe(1)
+      }
+
+      // Single tab fails open to true even when localStorage also throws SecurityError.
+      await tab2.close()
+      const failOpen = await tab1.evaluate(async key => {
+        Object.defineProperty(window, 'localStorage', {
+          configurable: true,
+          get() {
+            throw new DOMException('Storage disabled', 'SecurityError')
+          }
+        })
+
+        return (window as DesktopBridgeWindow).hermesDesktop!.claimAmbientCue(key)
+      }, `sound:fail-open-${nonce}`)
+      expect(failOpen).toBe(true)
+    } finally {
+      await fallbackContext.close()
+    }
+  })
+})

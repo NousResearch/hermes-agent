@@ -111,6 +111,9 @@ def machine_pass(account: accounts.Account, session: portal.Session, machine_id:
     the *rejected* pass (the one the machine just answered 401 to). Only for a machine the account's
     listing names (re-listed once if needed), as the relay requires: 404 ``invalid_target`` else."""
     if _listed(account, session, machine_id, own_identity()) is None:
+        failed = machines.listing(accounts.listed_id(account))
+        if failed.error:  # the re-list failed: an outage proves nothing about the machine
+            raise CloudAgentsError(failed.error, 502, failed.error_code or "portal_error")
         raise CloudAgentsError(f"{machine_id} is not in {account.label or account.id}'s machines any more.",
                                404, "invalid_target")
     held = _cached(session, account.id, machine_id, rejected)

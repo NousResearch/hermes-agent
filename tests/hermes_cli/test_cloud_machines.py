@@ -773,3 +773,12 @@ def test_the_token_route_refuses_a_machine_not_in_the_accounts_listing(gateway, 
     assert refused.status_code == 404 and refused.json()["detail"]["code"] == "invalid_target"
     assert [s for s in server.seen if s["form"].get("audience")] == []
     assert http.post("/api/cloud/agents/m1/token?account=user-1:o1").status_code == 200
+
+
+def test_the_token_route_never_calls_a_machine_gone_when_the_portal_cannot_list(gateway, portal):
+    """A portal outage on the re-list is transient (502), never ``invalid_target`` (access lost)."""
+    (http, _home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (500, {"error": "server_error"})
+    refused = http.post("/api/cloud/agents/m1/token")
+    assert refused.status_code == 502 and refused.json()["detail"]["code"] != "invalid_target"
+    assert [s for s in server.seen if s["form"].get("audience")] == []

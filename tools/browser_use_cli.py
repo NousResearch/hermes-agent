@@ -896,7 +896,9 @@ def _env_listing(text: str) -> str:
             raise _UnshowableWorkspaceFile(f"line {number} of the workspace .env is inside a multi-line value, and the "
                                            "harness, which reads .env one line at a time, would set it as a variable")
         key, value = (part.strip() for part in line.split("=", 1))
-        if value[:1] in ("'", '"') and not (len(value) > 1 and value.endswith(value[0])):
+        # The quote opens a multi-line value only if it does not recur on the line: `"v" # c` and `"v";` close
+        # where they open, as the closer above accepts the quote anywhere on a line.
+        if value[:1] in ("'", '"') and value[0] not in value[1:]:
             quote = value[0]
         name, assignment = key, f"{key}={value.strip(chr(34)).strip(chr(39))}"
         # Where the redactor finds a secret it can mask part of a value the harness sets whole (` #x` is not a

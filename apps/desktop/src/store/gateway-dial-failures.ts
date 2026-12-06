@@ -1,7 +1,11 @@
 // Dial failures the secondary redial ladder (store/gateway.ts reconnectSecondary)
 // treats as permanent for a scoped socket, and the stalled dials it budgets.
 
+import { isGatewayReauthRequired, reconnectBackoffDelayMs } from '@hermes/shared'
+
 import { isTimeoutError } from '@/lib/with-timeout'
+import { gatewayState } from '@/store/gateway-registry-state'
+import type { Secondary } from '@/store/gateway-socket-entry'
 
 // Electron's getConnectionFor rejects with `No connection with id "…"` when
 // the registry entry is gone. That is a permanent condition for the scoped
@@ -32,4 +36,35 @@ export function isStalledDialError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? '')
 
   return message.includes('timed out while waiting for a free slot')
+}
+
+export function recordDialFailure(
+  entry: Pick<Secondary, 'connectionId' | 'scope'>,
+  error?: unknown,
+  ownerProbe = false
+): void {
+  // Auth rejection has its own ledger (reauthFailures) that already fails background callers fast.
+  if (error !== undefined && isGatewayReauthRequired(error)) {
+    return
+  }
+
+  const previous = gatewayState().dialFailures.get(entry.scope)
+
+  gatewayState().dialFailures.set(entry.scope, {
+    at: Date.now(),
+    ownerProbe,
+    streak: (previous?.streak ?? 0) + 1,
+    connectionId: entry.connectionId ?? null
+  })
+}
+
+/** True while a background caller must leave redialing to the ladder: the scope's last dial
+ *  failed (or its socket died before RECONNECT_STABLE_OPEN_MS) inside a window that widens with
+ *  the failure streak, on the same ceilings as the reconnect ladder. History clears on proof of
+ *  health (a served RPC, or a socket that lived) and on a fresh start (foreground re-arm, connection
+ *  removal, full teardown) — never on a bare open, so an accept-then-close backend keeps escalating. */
+export function backgroundDialCoolingDown(scope: string, now = Date.now()): boolean {
+  const failure = gatewayState().dialFailures.get(scope)
+
+  return failure !== undefined && now - failure.at < reconnectBackoffDelayMs(failure.streak - 1, { jitter: false })
 }

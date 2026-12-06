@@ -25,8 +25,15 @@ import { traceIdentityChange } from '@/lib/identity-trace'
 import { isPermanentLocalGatewayEnsureError } from '@/lib/local-gateway-ensure-failure'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import { recordSecondaryWire } from '@/store/connection-wire'
+import { assertCloudMachineAwake, cloudMachineAsleep } from '@/store/cloud-machine-sleep'
 import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
-import { isMissingConnectionError, isMissingProfileError, isStalledDialError } from '@/store/gateway-dial-failures'
+import {
+  backgroundDialCoolingDown,
+  isMissingConnectionError,
+  isMissingProfileError,
+  isStalledDialError,
+  recordDialFailure
+} from '@/store/gateway-dial-failures'
 import { isKeptRoute, keptRouteOpened } from '@/store/gateway-kept-routes'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import type { RegistryConfig } from '@/store/gateway-registry-config'
@@ -165,7 +172,11 @@ function dispatchServerRequest(request: ServerRequest, profile: string, connecti
     return false
   }
 
-  g.config.onServerRequest({ ...request, ...(connectionId ? { connectionId } : {}), profile: canonicalOwnerProfile(request) ?? profile })
+  g.config.onServerRequest({
+    ...request,
+    ...(connectionId ? { connectionId } : {}),
+    profile: canonicalOwnerProfile(request) ?? profile
+  })
 
   return true
 }
@@ -718,33 +729,6 @@ function rearmSecondary(entry: Secondary, priority: SpawnPriority = 'foreground'
   entry.stalledDials = 0
 }
 
-function recordDialFailure(entry: Pick<Secondary, 'connectionId' | 'scope'>, error?: unknown, ownerProbe = false): void {
-  // Auth rejection has its own ledger (reauthFailures) that already fails background callers fast.
-  if (error !== undefined && isGatewayReauthRequired(error)) {
-    return
-  }
-
-  const previous = g.dialFailures.get(entry.scope)
-
-  g.dialFailures.set(entry.scope, {
-    at: Date.now(),
-    ownerProbe,
-    streak: (previous?.streak ?? 0) + 1,
-    connectionId: entry.connectionId ?? null
-  })
-}
-
-/** True while a background caller must leave redialing to the ladder: the scope's last dial
- *  failed (or its socket died before RECONNECT_STABLE_OPEN_MS) inside a window that widens with
- *  the failure streak, on the same ceilings as the reconnect ladder. History clears on proof of
- *  health (a served RPC, or a socket that lived) and on a fresh start (foreground re-arm, connection
- *  removal, full teardown) — never on a bare open, so an accept-then-close backend keeps escalating. */
-function backgroundDialCoolingDown(scope: string, now = Date.now()): boolean {
-  const failure = g.dialFailures.get(scope)
-
-  return failure !== undefined && now - failure.at < reconnectBackoffDelayMs(failure.streak - 1, { jitter: false })
-}
-
 /** Dial a request's secondary if it is down. Both request paths (a plain profile via
  *  gatewayForProfile, a registry route via requestGatewayForAgent) used to dial straight past
  *  the reconnect ladder, and openSecondary only coalesces CONCURRENT dials, so a poller against
@@ -755,6 +739,9 @@ async function openSecondaryForRequest(entry: Secondary, spawnPriority: SpawnPri
   if (isOpen(entry.gateway)) {
     return
   }
+
+  // A sleeping Hermes Cloud machine is dialed only by a user action: a background dial wakes it.
+  assertCloudMachineAwake(entry.connectionId, spawnPriority === 'foreground' || g.activeKey === entry.scope)
 
   if (spawnPriority !== 'foreground' && backgroundDialCoolingDown(entry.scope)) {
     scheduleReconnect(entry)
@@ -785,7 +772,12 @@ function scheduleReconnect(entry: Secondary): void {
 }
 
 async function reconnectSecondary(entry: Secondary): Promise<void> {
-  if (entry.reconnecting || !entry.wantOpen || isOpen(entry.gateway)) {
+  if (
+    entry.reconnecting ||
+    !entry.wantOpen ||
+    isOpen(entry.gateway) ||
+    (g.activeKey !== entry.scope && cloudMachineAsleep(entry.connectionId))
+  ) {
     return
   }
 
@@ -889,8 +881,13 @@ function createSecondary(profile: string, connectionId: null | string = null): S
   // sockets prove it through this closure. Stamp before registry fan-in,
   // never promote an arbitrary wire `profile` field into ownership.
   entry.offEvent = gateway.onEvent(event => {
-    if (event.type === 'gateway.ready') { recordSecondaryWire(connectionId, entry.connection, gateway.sessionWire) }
-    const scopedEvent = stampSecondaryProfileOwner({ ...event, ...(connectionId ? { connectionId } : {}) }, canonicalOwnerProfile(event) ?? profile)
+    if (event.type === 'gateway.ready') {
+      recordSecondaryWire(connectionId, entry.connection, gateway.sessionWire)
+    }
+    const scopedEvent = stampSecondaryProfileOwner(
+      { ...event, ...(connectionId ? { connectionId } : {}) },
+      canonicalOwnerProfile(event) ?? profile
+    )
 
     g.config?.onEvent(scopedEvent)
     releaseTerminalTurnLease(entry.scope, event)

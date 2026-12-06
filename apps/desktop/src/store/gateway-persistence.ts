@@ -1,7 +1,8 @@
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
-import type { DesktopAgentRoster, DesktopConnectionsRegistry, DesktopRegistryConnection } from '@/global'
+import type { DesktopConnectionsRegistry, DesktopRegistryConnection } from '@/global'
 import { localBootstrapNeeded } from '@/lib/local-backend-probe'
+import { cloudMachineAsleep } from '@/store/cloud-machine-sleep'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { gatewayRouteState, openGatewayForAgent } from '@/store/gateway'
@@ -29,27 +30,12 @@ function servedByPrimary(connection: DesktopRegistryConnection, primary: Primary
   return connection.id === LOCAL_CONNECTION_ID && primary.mode !== 'remote'
 }
 
-/** A Hermes Cloud machine the account syncs is kept only once the roster found it awake: Electron
- *  defers a sleeping, stopped or unlisted machine (`connect-on-demand`), and a kept socket would
- *  dial it every tick and wake it. Opening it from the UI still dials it. */
-function cloudMachineAsleep(connection: DesktopRegistryConnection, roster: DesktopAgentRoster | null): boolean {
-  if (connection.kind !== 'cloud' || !connection.cloudMachineId) {
-    return false
-  }
-
-  const source = roster?.sources.find(entry => entry.connectionId === connection.id)
-
-  return !source || source.error === 'connect-on-demand'
-}
-
 /** The registry connections that need their own kept socket. */
-function persistentGatewayIds(
-  registry: DesktopConnectionsRegistry | null,
-  primary: PrimaryGatewayRoute,
-  roster: DesktopAgentRoster | null
-): string[] {
+function persistentGatewayIds(registry: DesktopConnectionsRegistry | null, primary: PrimaryGatewayRoute): string[] {
+  // A synced Hermes Cloud machine is kept only once the roster found it awake: a kept socket to a
+  // sleeping one redials it every tick and wakes it. Opening it from the UI still dials it.
   return (registry?.connections ?? [])
-    .filter(connection => !servedByPrimary(connection, primary) && !cloudMachineAsleep(connection, roster))
+    .filter(c => !servedByPrimary(c, primary) && !cloudMachineAsleep(c.id, { untilListed: true }))
     .map(c => c.id)
 }
 
@@ -139,7 +125,7 @@ export function startPersistentGateways(): () => void {
       return
     }
 
-    const wanted = new Set(persistentGatewayIds($connectionsRegistry.get(), primary, $fleetRoster.get()))
+    const wanted = new Set(persistentGatewayIds($connectionsRegistry.get(), primary))
     const generation = localGeneration
 
     for (const [connectionId, release] of pins) {

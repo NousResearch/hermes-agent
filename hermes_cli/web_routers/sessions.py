@@ -9,15 +9,18 @@ helpers are reached via the late-binding seam so monkeypatching keeps working.
 import asyncio
 import contextlib
 import json
+import os
 import re
 import sqlite3
 import time
 from pathlib import Path
-from typing import Annotated, Callable, List, Optional
+from typing import Annotated, Callable, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
+
+from tui_gateway import git_probe
 
 from hermes_cli.session_listing import subagent_listing_scope
 from hermes_cli.web_deps import late
@@ -31,7 +34,7 @@ from hermes_cli.web_routers._common import (
 )
 from persistence.conversation.messages import TranscriptCursor, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import SessionCountQuery, SessionOrder, SessionQuery, SessionWindow
-from persistence.core.errors import CorruptStoreError, PersistenceError, SearchIndexCorrupt, StoreReplaced
+from persistence.core.errors import AuthorityRefusal, CorruptStoreError, PersistenceError, SearchIndexCorrupt, StoreReplaced
 from persistence.core.health import StorageState
 from persistence.housekeeping.maintenance import PruneCriteria
 from persistence_assembly import profile_scope, storage_health, store_location
@@ -148,9 +151,13 @@ def _csv(value: Optional[str]) -> list[str]:
 
 
 def _is_active(row: dict, now: float) -> bool:
+    if row.get("ended_at") is not None:
+        return False
+    last_active = row["last_active"] if "last_active" in row else row.get("started_at")
     return (
-        row.get("ended_at") is None
-        and (now - row.get("last_active", row.get("started_at", 0))) < _ACTIVE_WINDOW_S)
+        isinstance(last_active, (int, float))
+        and not isinstance(last_active, bool)
+        and (now - last_active) < _ACTIVE_WINDOW_S)
 
 
 @contextlib.contextmanager
@@ -635,10 +642,15 @@ async def get_session_stats(profile: Optional[str] = None):
 async def get_session_detail(session_id: str, profile: Optional[str] = None):
     def _detail(store):
         sid = _resolve_session_id(store, session_id)
-        record = store.sessions.get(sid) if sid else None
-        if record is None:
-            raise HTTPException(status_code=404, detail=_NOT_FOUND)
-        session = record.as_session_row()
+        entry = store.sessions.summary(sid) if sid and hasattr(store.sessions, "summary") else None
+        if entry is not None:
+            session = entry.as_list_row()
+            session["is_active"] = _is_active(session, time.time())
+        else:
+            record = store.sessions.get(sid) if sid else None
+            if record is None:
+                raise HTTPException(status_code=404, detail=_NOT_FOUND)
+            session = record.as_session_row()
         # Always stamp the owner: unowned default-profile rows made multi-profile
         # clients resolve them to whichever gateway happened to be active.
         session["profile"] = _serving_profile(profile)
@@ -655,7 +667,19 @@ async def get_session_detail(session_id: str, profile: Optional[str] = None):
             session["scheduler_owned"] = owned
         return session
 
-    return await asyncio.to_thread(_with_db, profile, _detail, read_only=True)
+    def _detail_with_repo_root():
+        session = _with_db(profile, _detail, read_only=True)
+        cwd = (session.get("cwd") or "").strip()
+        if cwd and "\x00" not in cwd and os.path.isabs(cwd):
+            # Mirror `tui_gateway/project_tree.py:_session_repo_root` outside the
+            # SQLite connection so single-row S5 delta reads on linked worktrees
+            # carry the common repo root even when SQLite `git_repo_root` is NULL.
+            info = git_probe.resolve(cwd)
+            if info and info.get("repo_root"):
+                session["git_repo_root"] = info["repo_root"]
+        return session
+
+    return await asyncio.to_thread(_detail_with_repo_root)
 
 
 @manage_router.get("/api/sessions/{session_id}/mutation-snapshot")
@@ -852,6 +876,40 @@ def _parse_before_cursor(
     return parsed
 
 
+def _bound_local_target(store, sid: str, owner: str) -> Optional[str]:
+    """The validated physical transcript, or None if unbound.
+
+    Reset ends the logical row, so the generic resume resolver does not follow it.
+    An invalid creation receipt must never fall back to that parent's old history.
+    """
+    try:
+        if not store.bindings.binding_marks(sid).policy:
+            return None
+        receipt = store.bindings.receipt(sid)
+        if receipt.session_id != sid:
+            raise AuthorityRefusal("storage_unavailable")
+        target = store.bindings.restorable(receipt).current_target
+    except (AuthorityRefusal, ValueError, KeyError, TypeError) as exc:
+        _log.warning("invalid local-owner receipt for session %s: %s", sid, exc)
+        raise HTTPException(status_code=503, detail="storage_unavailable") from exc
+    for segment in store.lineage.resume_lineage_ids(target):
+        row = store.sessions.get(segment)
+        if row is None or row.profile_name not in (None, owner):
+            raise HTTPException(status_code=404, detail=_NOT_FOUND)
+    return target
+
+
+def _history_session_id(store, sid: str, owner: str) -> tuple[str, str]:
+    row = store.sessions.get(sid)
+    if row is None or row.profile_name not in (None, owner):
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+    target = _bound_local_target(store, sid, owner)
+    if target is not None:
+        return sid, target
+    sid = store.lineage.resolve_resume_target(sid)
+    return sid, sid
+
+
 @manage_router.get("/api/sessions/{session_id}/messages")
 async def get_session_messages(
     session_id: str, profile: Optional[str] = None, limit: Optional[int] = Query(None, ge=0),
@@ -868,7 +926,8 @@ async def get_session_messages(
         sid = _resolve_session_id(store, session_id)
         if not sid:
             return None
-        sid = store.lineage.resolve_resume_target(sid)
+        # Keep the logical owner in responses while reading its current transcript.
+        sid, read_sid = _history_session_id(store, sid, _serving_profile(profile))
         # Always page (an omitted limit used to load whole transcripts). Explicit
         # pagination anchors at the start; the default view is the latest page.
         default_page = limit is None and parsed_cursor is None
@@ -880,7 +939,7 @@ async def get_session_messages(
         # prefetch only shows the child continuation's messages after a
         # compression rotation, hiding the pre-compaction transcript
         # (#51058).
-        page = store.messages.read_transcript_page(sid, TranscriptRead(
+        page = store.messages.read_transcript_page(read_sid, TranscriptRead(
             view=view, limit=_limit, offset=offset, latest=latest_page,
             before_cursor=parsed_cursor, include_lineage=True,
             tool_preview_chars=tool_preview_chars))
@@ -915,7 +974,8 @@ async def get_session_messages(
     }
 
 
-def _timeline_session_id(store, session_id: str, owner: str) -> str:
+def _timeline_session_id(store, session_id: str, owner: str) -> tuple[str, str]:
+    """Return the IDs to report and read, respectively."""
     # Durable jump addresses are exact ids, never title/prefix guesses. A NULL
     # legacy owner belongs to this profile's store, just like /messages pages.
     def owned(sid):
@@ -924,10 +984,15 @@ def _timeline_session_id(store, session_id: str, owner: str) -> str:
 
     if not owned(session_id):
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
+    target = _bound_local_target(store, session_id, owner)
+    if target is not None:
+        if not owned(target):
+            raise HTTPException(status_code=404, detail=_NOT_FOUND)
+        return session_id, target
     sid = store.lineage.resolve_resume_target(session_id)
     if not owned(sid):
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
-    return sid
+    return sid, sid
 
 
 @manage_router.get("/api/sessions/{session_id}/timeline")
@@ -943,8 +1008,8 @@ async def get_session_timeline(
     owner = _serving_profile(profile)
 
     def _read(store):
-        sid = _timeline_session_id(store, session_id, owner)
-        timeline = store.messages.read_session_timeline(sid, limit=limit, after_row_id=after_row_id)
+        sid, read_sid = _timeline_session_id(store, session_id, owner)
+        timeline = store.messages.read_session_timeline(read_sid, limit=limit, after_row_id=after_row_id)
         return {"session_id": sid, "profile": owner,
                 "entries": [{"row_id": e.row_id, "preview": e.preview, "timestamp": e.timestamp}
                             for e in timeline.entries],
@@ -965,9 +1030,9 @@ async def get_session_messages_around(
     owner = _serving_profile(profile)
 
     def _read(store):
-        sid = _timeline_session_id(store, session_id, owner)
+        sid, read_sid = _timeline_session_id(store, session_id, owner)
         page = store.messages.read_prompt_page(
-            sid, row_id, limit=limit, tool_preview_chars=tool_preview_chars)
+            read_sid, row_id, limit=limit, tool_preview_chars=tool_preview_chars)
         if page is None:
             raise HTTPException(status_code=404, detail="Prompt not found")
         return {"session_id": sid, "profile": owner,
@@ -997,8 +1062,8 @@ async def get_session_message(
         sid = _resolve_session_id(store, session_id)
         if not sid:
             return None
-        sid = store.lineage.resolve_resume_target(sid)
-        row = store.messages.read_display_message(sid, message_id, include_lineage=True)
+        sid, read_sid = _history_session_id(store, sid, _serving_profile(profile))
+        row = store.messages.read_display_message(read_sid, message_id, include_lineage=True)
         if row is None:
             return None
         return sid, row.as_wire_row()

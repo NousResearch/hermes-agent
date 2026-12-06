@@ -4,12 +4,24 @@ rebound onto server.py's globals at install time (method_ctx.bind_module)."""
 
 from __future__ import annotations
 
+import contextlib
 import itertools
+import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+from .change_notice_log import ChangeNoticeLog
 from .method_ctx import HandlerRegistry, bind_module
 
+if TYPE_CHECKING:
+    _served_profile_homes: set[Path]
+
+    def profile_name_for_home(home: Path) -> str | None: ...
+
 _registry = HandlerRegistry()
+_change_notice_log = ChangeNoticeLog()
+_sessions_broadcast_count = itertools.count(1)
+_projects_broadcast_count = itertools.count(1)
 
 
 def resolve_skin() -> dict:
@@ -285,8 +297,41 @@ def _watched_homes() -> tuple[Path, ...]:
     return (_watcher_home(), *_served_profile_homes)
 
 
+def _profile_name_for_watched_home(home: Path, launch_home: Path) -> str:
+    """Canonical profile id for one watched home (``'default'`` for the launch home unless
+    it is itself a named profile directory under ``profiles/<name>``)."""
+    name = profile_name_for_home(home)
+    if name:
+        return name
+    with contextlib.suppress(OSError):
+        if home.resolve() == launch_home.resolve():
+            return "default"
+    return home.name or "default"
+
+
+def _watched_profile_homes() -> dict[str, Path]:
+    """``{profile_name: home_path}`` across the launch home and served sibling homes."""
+    launch = _watcher_home()
+    launch_resolved = launch.resolve()
+    homes: dict[str, Path] = {_profile_name_for_watched_home(launch, launch): launch}
+    seen_resolved = {launch_resolved}
+    for root in sorted(_served_profile_homes, key=str):
+        resolved = root.resolve()
+        if resolved in seen_resolved:
+            continue
+        seen_resolved.add(resolved)
+        name = _profile_name_for_watched_home(root, launch)
+        homes.setdefault(name, root)
+    return homes
+
+
+def _reset_change_notice_state() -> None:
+    """Reset per-profile change-notice sequence counters (test isolation)."""
+    _change_notice_log.reset()
+
+
 def _sessions_sig():
-    """Session-table content across the active and served profile stores.
+    """Per-profile session-table signatures across the active and served profile stores.
 
     Messaging-gateway turns and cron runs are written by other processes that
     never touch this gateway's transports, so their session rows are the shared
@@ -294,12 +339,65 @@ def _sessions_sig():
     unrelated state.db writes such as gateway heartbeats.
     """
     from persistence_assembly import profile_scope, store_location
-    locations = (store_location(profile_scope(home=root)) for root in _watched_homes())
-    return tuple(None if location is None else _session_db_content_sig(location) for location in locations)
+    from tui_gateway.change_notice_log import ProfileSessionSig
+
+    sigs: dict[str, ProfileSessionSig] = {}
+    for profile, root in _watched_profile_homes().items():
+        location = store_location(profile_scope(home=root))
+        db_identity = None if location is None else _db_identity(location)
+        content_sig = None if location is None else _session_db_content_sig(location)
+        sigs[profile] = ProfileSessionSig(
+            db_path=location,
+            db_identity=db_identity,
+            sig=content_sig,
+        )
+    return sigs
+
+
+def _seed_sessions_fingerprints(sigs: dict) -> None:
+    """Populate initial row fingerprints once at watcher seed so the first post-boot write
+    attributes exact changed ``session_id``s without scanning on idle or heartbeat ticks."""
+    from tui_gateway.change_notice_log import read_session_fingerprints
+
+    for entry in sigs.values():
+        entry.fingerprints = {} if entry.sig is None else read_session_fingerprints(entry.db_path)
+
+
+def _sessions_changed_payload(before: dict, after: dict) -> dict | None:
+    """Profile- and chat-scoped ``sessions.changed`` payload: names only the profile(s) whose
+    signature moved, assigns monotonic per-profile ``seq`` numbers, and carries changed/deleted
+    ``session_id``s (or ``full_refresh: true`` when rows cannot be attributed individually)."""
+    from tui_gateway.change_notice_log import diff_profile_sessions
+    from tui_gateway.event_replay import replay_epoch
+
+    changes: list[dict] = []
+    for profile in sorted(before.keys() | after.keys()):
+        prev = before.get(profile)
+        curr = after.get(profile)
+        if prev == curr:
+            if prev is not None and curr is not None:
+                curr.fingerprints = prev.fingerprints
+            continue
+        if prev is None and curr is not None and curr.sig is None:
+            curr.fingerprints = {}
+            continue
+        delta = diff_profile_sessions(profile, prev, curr, _change_notice_log)
+        if delta is not None:
+            changes.append(delta)
+    if not changes:
+        return None
+    payload: dict = {
+        "profiles": [entry["profile"] for entry in changes],
+        "changes": changes,
+        "broadcast_id": f"{replay_epoch()}:{next(_sessions_broadcast_count)}",
+    }
+    if all(entry["full_refresh"] for entry in changes):
+        payload["full_refresh"] = True
+    return payload
 
 
 def _projects_sig():
-    """Per-file stat signature of projects.db (+ WAL) for the watcher home and every served
+    """Per-profile stat signature of projects.db (+ WAL) for the watcher home and every served
     sibling profile. The CLI and other windows write projects.db directly — nothing in
     their process touches this gateway's transports — so the file is the only shared
     signal, exactly like state.db (#53046, #56757).
@@ -307,14 +405,32 @@ def _projects_sig():
     An empty WAL is skipped: every WAL-mode reader creates one and the last close deletes it, so
     counting it turned each projects.tree read into a projects.changed that triggered more reads.
     A commit still moves the signature, as WAL frames and then as the checkpointed DB file."""
-    paths = []
-    for root in _watched_homes():
-        paths.append(root / "projects.db")
+    sigs: dict[str, tuple] = {}
+    for profile, root in _watched_profile_homes().items():
+        paths = [root / "projects.db"]
         wal = root / "projects.db-wal"
         with contextlib.suppress(OSError):
             if wal.stat().st_size:
                 paths.append(wal)
-    return _files_sig(paths)
+        fsig = _files_sig(paths)
+        if fsig:
+            sigs[profile] = fsig
+    return sigs
+
+
+def _projects_changed_payload(before: dict, after: dict) -> dict | None:
+    """Profile-scoped ``projects.changed`` payload naming only the profile(s) whose ``projects.db`` moved."""
+    from tui_gateway.event_replay import replay_epoch
+
+    moved = sorted(profile for profile in (before.keys() | after.keys()) if before.get(profile) != after.get(profile))
+    if not moved:
+        return None
+    return {
+        "profiles": moved,
+        "profile_seqs": {profile: _change_notice_log.next_projects_seq(profile) for profile in moved},
+        "full_refresh": True,
+        "broadcast_id": f"{replay_epoch()}:{next(_projects_broadcast_count)}",
+    }
 
 
 def _pairing_sig():
@@ -494,12 +610,12 @@ def _skills_sig():
 _CHANGE_WATCHES: dict[str, tuple[float, Any, Any] | tuple[float, Any, Any, Any]] = {
     "pet.changed": (2.0, _pet_sig, _pet_changed_payload),
     "cron.changed": (1.0, lambda: _home_mtime_ns("cron", "jobs.json"), dict),
-    "sessions.changed": (0.5, _sessions_sig, dict),
+    "sessions.changed": (0.5, _sessions_sig, dict, _sessions_changed_payload),
     # Projects created/switched by CLI or agent tooling write projects.db without any
     # state.db movement, so sessions.changed never fires and the desktop Projects
     # sidebar goes stale until a manual refresh (#56757).
     "platforms.changed": (2.0, _platforms_sig, dict),
-    "projects.changed": (2.0, _projects_sig, dict),
+    "projects.changed": (2.0, _projects_sig, dict, _projects_changed_payload),
     "pairing.changed": (2.0, _pairing_sig, dict),
     "skills.changed": (2.0, _skills_sig, dict),
     # 1s so a queued DM envelope reaches the Desktop's push-triggered drain fast.
@@ -531,6 +647,9 @@ def _broadcast_watched_changes(now: float | None = None) -> None:
         except Exception:
             continue
         if event not in _change_sigs:
+            if event == "sessions.changed" and isinstance(sig, dict):
+                with contextlib.suppress(Exception):  # health: allow BLE001 -- seeding is best-effort; a failed seed falls back to full_refresh on the next move
+                    _seed_sessions_fingerprints(sig)
             _change_sigs[event] = sig
             continue
         floor = _CHANGE_BROADCAST_FLOOR_S.get(event, 0.0)
@@ -538,10 +657,17 @@ def _broadcast_watched_changes(now: float | None = None) -> None:
             continue
         if floor and now - _change_broadcast_at.get(event, -floor) < floor:
             continue  # floored: old signature stays so it re-fires when the window opens
-        before, _change_sigs[event] = _change_sigs[event], sig
+        before = _change_sigs[event]
+        try:
+            payload = diff_fn[0](before, sig) if diff_fn else payload_fn()
+        except Exception:  # health: allow BLE001 -- a failing payload builder must never kill the shared change-watcher thread; leave sig unconsumed so the next tick retries
+            continue
+        _change_sigs[event] = sig
+        if payload is None:
+            continue
         _change_broadcast_at[event] = now
         with contextlib.suppress(Exception):
-            _broadcast_global_event(event, diff_fn[0](before, sig) if diff_fn else payload_fn())
+            _broadcast_global_event(event, payload)
 
 
 _skin_watcher_started = False

@@ -623,7 +623,8 @@ def identify_gateway(home: Path, *, timeout: float = _DEFAULT_CLIENT_TIMEOUT) ->
 
 
 def pause_gateway_for_update(home: Path, *, timeout: float = _DEFAULT_CLIENT_TIMEOUT,
-                             force: bool = False) -> Optional[dict[str, Any]]:
+                             force: bool = False,
+                             only_if_draining: bool = False) -> Optional[dict[str, Any]]:
     """Ask the gateway serving ``home`` to restart for an update. Returns the ACK ``{"pausing",
     "already_stopping", "pid", "drain_timeout", "force", "waiting_on"}`` or None when no gateway
     answers (old gateway without the verb, no/dead socket) — the caller then uses the legacy
@@ -633,8 +634,19 @@ def pause_gateway_for_update(home: Path, *, timeout: float = _DEFAULT_CLIENT_TIM
     stops live work now; a gateway that predates it answers without ``"force": true``.
     Step 2 of the socket migration (#92091).
     """
-    return query_gateway_control(home, "pause-for-update", params={"force": True} if force else None,
+    params: dict[str, Any] = {}
+    if force:
+        params["force"] = True
+    if only_if_draining:
+        params["only_if_draining"] = True
+    return query_gateway_control(home, "pause-for-update", params=params or None,
                                  timeout=timeout)
+
+
+def cancel_gateway_update_pause(home: Path, *,
+                                timeout: float = _DEFAULT_CLIENT_TIMEOUT) -> Optional[dict[str, Any]]:
+    """Cancel a pending ``pause-for-update`` wait if teardown has not begun yet."""
+    return query_gateway_control(home, "cancel-update-pause", timeout=timeout)
 
 
 def rescan_gateway_profiles(home: Path, *, timeout: float = 8.0) -> Optional[dict[str, Any]]:

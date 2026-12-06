@@ -115,7 +115,10 @@ export function AgentOverviewActions({ owner, profile }: AgentOverviewActionsPro
               <span>{t.sidebar.row.newWindow}</span>
             </DropdownMenuItem>
           )}
-          <DropdownMenuItem disabled={!profile} onSelect={() => void runExportProfileFlow(owner.profile)}>
+          <DropdownMenuItem
+            disabled={!profile}
+            onSelect={() => void runExportProfileFlow(owner.profile, { connectionId: owner.connectionId })}
+          >
             <Codicon name="cloud-upload" />
             <span>{t.profiles.exportProfile}</span>
           </DropdownMenuItem>

@@ -375,9 +375,10 @@ no fold width, so its sash never folds.
 Below New chat the sidebar follows the same panel (Centre 16292:15509): sections under sentence-case
 mono captions with the disclosure chevron right after the label (Agents keeps its brand count badge at
 the end), separated by whitespace only, on a 32px text inset with row fills bleeding 12px past it.
-Pinned and group-chat rows are 20px of SemiBold title on a 36px pitch after a 5px leading dot (row ink
-at rest, full ink for the open chat, brand for unread news, the status tones while a turn runs or
-waits), their tags, ages and statuses in the mono font, 10px uppercase. A machine is one radius-12
+Pinned and group-chat rows are 20px of SemiBold title on a 36px pitch after a 5px leading dot slot
+(empty for a read chat, open or not, unless the user picked a session color; brand for unread news;
+the status tones while a turn runs or waits), their tags, ages and statuses in the mono font, 10px
+uppercase. A machine is one radius-12
 card at 2% ink (set 16292:15581) under a 52px header, its dot in the machine's status tone and the status
 label at the end. Closing it folds the card down to that header at the same width and height; open, the
 header sticks to the top of the list while its agents scroll under it. Agents are cards inside it (16292:15592): radius 9, the agent's 32px colour tile (in its
@@ -385,8 +386,8 @@ snapped Figma primary, `lib/portal-profile-color.ts`; Figma's character avatars 
 the name and a mono second line (roster description, else the chat count), the caret at the end and the
 CRT texture dodged into the fill. The open agent is the brand slab (white .10 / black .40 / blue), the
 others a navy card; light draws both as a pale brand card under a 1px brand rule, solid for the open
-one. An agent's chats are 40px rows across the machine card with the dot 30px in; no fill marks the
-open chat, its title and dot take full ink while the agent's other chats sit at the ladder's floor.
+one. An agent's chats are 40px rows across the machine card with the dot slot 30px in; no fill marks the
+open chat, its title takes full ink (no dot when settled) while the agent's other chats sit at the ladder's floor.
 An agent's card lists its three most recent chats (plus the open one and any running or unread)
 over a "Show all (N)" / "Show less" row remembered per agent; search lists every match. A row under
 the pointer or keyboard focus takes a 4% fill. Figma's "Recent" list is not built: it would repeat the
@@ -749,6 +750,16 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-raw-badge-neutral-ink` | `#e8e8f0` | ″ |  |
 | `--portal-raw-badge-neutral-ink-strong` | `#3f3f46` | ″ |  |
 | `--portal-raw-badge-neutral-tint` | `#ececef` | ″ |  |
+| `--portal-raw-msg-chip-good-fill` | `#005a2e` | ″ | Messaging platform status chips (HADESK-411, Figma 2937:10668): the dark-mode solid pills. |
+| `--portal-raw-msg-chip-good-ink` | `#e2f5ea` | ″ |  |
+| `--portal-raw-msg-chip-warn-fill` | `#4d4a00` | ″ |  |
+| `--portal-raw-msg-chip-warn-ink` | `#faf6c8` | ″ |  |
+| `--portal-raw-msg-chip-attention-fill` | `#6b4000` | ″ |  |
+| `--portal-raw-msg-chip-attention-ink` | `#fdf0dc` | ″ |  |
+| `--portal-raw-msg-chip-danger-fill` | `#931a25` | ″ |  |
+| `--portal-raw-msg-chip-danger-ink` | `#fce7e8` | ″ |  |
+| `--portal-raw-msg-chip-neutral-fill` | `#4a4a55` | ″ |  |
+| `--portal-raw-msg-chip-neutral-ink` | `#ededf0` | ″ |  |
 | `--portal-raw-orange` | `#f27900` | ″ | Figma secondary/orange: pending and warning. |
 | `--portal-raw-danger` | `#a22a20` | ″ | Danger fill and stroke (877:4212, 878:7066, 1038:7836) and its soft status text (877:4312). |
 | `--portal-raw-danger-soft` | `#cc8a84` | ″ |  |
@@ -876,7 +887,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-surface-danger-hover` | `var(--portal-raw-danger-14)` | ″ |  |
 | `--portal-surface-danger-pressed` | `var(--portal-raw-danger-20)` | ″ |  |
 | `--portal-stroke-danger` | `var(--portal-raw-danger-50)` | ″ |  |
-| `--portal-text-danger` | `var(--portal-raw-danger-bright)` | ″ |  |
+| `--portal-text-danger` | `var(--portal-raw-danger-bright)` | `var(--portal-raw-danger)` |  |
 | `--portal-stroke-hairline` | `var(--portal-raw-ink-10)` | ″ | Strokes. Card edges, the panel-to-stage edge, page footer rules (1038:7803). |
 | `--portal-stroke-divider` | `var(--portal-raw-ink-10)` | ″ | Between rows inside a card and under the page tabs (877:4229, 1038:7499): one level, 10% (LB-08). |
 | `--portal-stroke-edge` | `var(--portal-raw-ink-10)` | ″ | The chat sidebar's edge and header rule (Var1 147:7470: light/10). |
@@ -889,6 +900,18 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-status-pending` | `var(--portal-raw-orange)` | `color-mix(in srgb, var(--portal-raw-orange) 70%, var(--portal-raw-black))` |  |
 | `--portal-status-attention` | `var(--portal-raw-amber)` | `var(--portal-raw-badge-amber)` |  |
 | `--portal-status-error-ink` | `var(--portal-raw-danger-soft)` | `var(--portal-raw-danger)` |  |
+| `--msg-chip-good-fill` | `var(--portal-raw-msg-chip-good-fill)` | `var(--portal-raw-badge-green-tint)` | Messaging platform status chips (HADESK-411, Figma 2937:10668). |
+| `--msg-chip-good-ink` | `var(--portal-raw-msg-chip-good-ink)` | `var(--portal-raw-badge-green)` |  |
+| `--msg-chip-warn-fill` | `var(--portal-raw-msg-chip-warn-fill)` | `var(--portal-raw-badge-amber-tint)` |  |
+| `--msg-chip-warn-ink` | `var(--portal-raw-msg-chip-warn-ink)` | `var(--portal-raw-badge-amber)` |  |
+| `--msg-chip-attention-fill` | `var(--portal-raw-msg-chip-attention-fill)` | `var(--portal-raw-badge-amber-tint)` |  |
+| `--msg-chip-attention-ink` | `var(--portal-raw-msg-chip-attention-ink)` | `var(--portal-raw-badge-amber)` |  |
+| `--msg-chip-danger-fill` | `var(--portal-raw-msg-chip-danger-fill)` | `var(--portal-raw-badge-red-tint)` |  |
+| `--msg-chip-danger-ink` | `var(--portal-raw-msg-chip-danger-ink)` | `var(--portal-raw-badge-red)` |  |
+| `--msg-chip-neutral-fill` | `var(--portal-raw-msg-chip-neutral-fill)` | `var(--portal-raw-badge-neutral-tint)` |  |
+| `--msg-chip-neutral-ink` | `var(--portal-raw-msg-chip-neutral-ink)` | `var(--portal-raw-badge-neutral-ink-strong)` |  |
+| `--msg-chip-brand-fill` | `var(--portal-surface-brand)` | `var(--portal-raw-brand-12)` |  |
+| `--msg-chip-brand-ink` | `var(--portal-text-on-brand)` | `var(--portal-raw-accent-ink-light)` |  |
 | `--portal-focus-ring-color` | `var(--portal-text-brand)` | ″ |  |
 | `--portal-surface-brand-pressed` | `color-mix(in srgb, var(--portal-surface-brand) 80%, var(--portal-raw-black))` | ″ | Interactive control state fills and strokes. |
 | `--portal-surface-brand-tile-hover` | `color-mix(in srgb, var(--portal-surface-brand) 85%, var(--portal-raw-black))` | ″ |  |
@@ -933,6 +956,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-font-signal` | `var(--dt-font-chosen, var(--dt-font-mono)), var(--dt-font-mono)` | ″ | Signal text drawn in the mono face (Figma's Nous/Uppercase and Nous/Metadata: tags, statuses, eyebrows, keycaps, captions, status-bar chips, an agent's own words). It is read, not parsed, so a chosen font leads it too; without one it is the mono face Figma draws. |
 | `--portal-type-display-xl-size` | `2.5rem` | ″ | Page H1, agent name (1036:7378). |
 | `--portal-type-display-lg-size` | `1.875rem` | ″ | Panel title, sub-page H2, dialog and drawer title (1036:7476, 1038:7797). |
+| `--portal-type-display-md-size` | `2.25rem` | ″ | Messaging platform drawer title (HADESK-411, Figma 2937:10668: Oswald Light 36/44). |
 | `--portal-type-display-sm-size` | `1.25rem` | ″ | Global nav brand mark (HADESK-265 / Figma 2659:20401: Oswald Light 20/24, -1%). |
 | `--portal-type-section-size` | `0.875rem` | ″ | Section heading, stat value (1036:7481). |
 | `--portal-type-body-size` | `0.875rem` | ″ | Row label, button, tab, input value (label 500, body 400); a dialog's body, its field labels and its lists (design review 2026-11-17: 14px body in the redesign). |
@@ -1067,6 +1091,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-radius-control` | `3px` | ″ | Buttons, inputs, selects, checkboxes, keycaps, chrome buttons, page-panel rows (1036:7409). |
 | `--portal-radius-card` | `4px` | ″ | Cards, tables, banners, menus (1036:7576, 878:6044). |
 | `--portal-radius-tile` | `12px` | ″ | Media cards and the collections they sit beside (Library 1163:18113: 12px; its table draws 15, held to the card's step). |
+| `--portal-radius-sheet-tile` | `0.625rem` | ″ | Messaging platform drawer logo (HADESK-411, Figma 2936:10604: 57px tile, 10px radius). |
 | `--portal-radius-surface` | `6px` | ″ | Chat content (bubble, tool row, code card) and chat-sidebar rows (491:40655, 147:7470). |
 | `--portal-radius-floating` | `8px` | ″ | Popovers, dialogs, choice tiles (616:1685). |
 | `--portal-radius-panel` | `9px` | ″ | The outer top corner of panels, the stage and the composer (906:19804). |
@@ -1181,18 +1206,18 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--sessions-pane-min-width` | `17.5rem` | ″ | Below this the New-chat split and the agent cards start to truncate (sash drags); the sash reaches 40px past the default. |
 | `--sessions-pane-max-width` | `23.75rem` | ″ |  |
 | `--sessions-pane-collapse-width` | `calc(var(--sessions-pane-min-width) - 4.5rem)` | ″ | Dragging the sash this far under the minimum folds the sidebar away (1054:22350), as ⌘B does; a drag that stops short of it rests at the minimum. Classic has no such width, so it never folds. |
-| `--portal-sidebar-head-top` | `1.875rem` | ″ | The header (Top 16292:15498): the wordmark and its caption on a 30px inset, 30px under the panel's top edge, the search button 28px from its end edge; 30px over New chat (its own 20 plus the list's 10px top pad). |
-| `--portal-sidebar-head-bottom` | `1.875rem` | ″ |  |
+| `--portal-sidebar-head-top` | `1.875rem` | ″ | The header (Top 16292:15498): the wordmark and its caption on a 30px inset, 30px under the panel's top edge, the search button 28px from its end edge; 24px over New chat (its own 12 plus the list's 12px top pad). |
+| `--portal-sidebar-head-bottom` | `1.5rem` | ″ |  |
 | `--portal-sidebar-head-start` | `1.875rem` | ″ |  |
 | `--portal-sidebar-head-end` | `1.75rem` | ″ |  |
 | `--portal-sidebar-wordmark-size` | `2rem` | ″ | Chats column title (Figma 2659:20401: Oswald Light 32/36, -1px). |
 | `--portal-sidebar-wordmark-line` | `2.25rem` | ″ |  |
 | `--portal-sidebar-wordmark-tracking` | `-1px` | ″ |  |
 | `--portal-sidebar-wordmark-gap` | `0.625rem` | ″ |  |
-| `--portal-sidebar-inset` | `2rem` | ″ | The list (Centre 16292:15509): section captions and row text on a 32px inset; New chat and row fills bleed 12px past it (the 300px New chat in a 340px panel); 16px between the actions and the first section. |
+| `--portal-sidebar-inset` | `2rem` | ″ | The list (Centre 16292:15509): section captions and row text on a 32px inset; New chat and row fills bleed 12px past it (the 300px New chat in a 340px panel); 12px between the actions and the first section. |
 | `--portal-sidebar-bleed` | `0.75rem` | ″ |  |
 | `--portal-sidebar-gutter` | `calc(var(--portal-sidebar-inset) - var(--portal-sidebar-bleed))` | ″ |  |
-| `--portal-sidebar-actions-gap` | `1rem` | ″ |  |
+| `--portal-sidebar-actions-gap` | `0.75rem` | ″ |  |
 | `--portal-sidebar-row` | `2rem` | ″ | A caption sits 10px under what precedes it and 16px over its first row's text; rows are 20px of text 16px apart (36 pitch, 04 · Workspace/Agent); an agent's chats are 40px (16292:15602). |
 | `--portal-sidebar-pin-row` | `2.25rem` | ″ |  |
 | `--portal-sidebar-chat-row` | `2.5rem` | ″ |  |
@@ -1234,7 +1259,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-machine-fill` | `var(--portal-raw-ink-2)` | ″ | An open machine is one card (set 16292:15581): radius 12, light/2, 5px in from the rows on each side, its header 16px over and under its name; its agents 6px inside it. |
 | `--portal-sidebar-machine-radius` | `12px` | ″ |  |
 | `--portal-sidebar-machine-pad` | `0.3125rem` | ″ |  |
-| `--portal-sidebar-machine-head` | `3.25rem` | ″ |  |
+| `--portal-sidebar-machine-head` | `2.5rem` | ″ |  |
 | `--portal-sidebar-agent-inset` | `0.25rem` | ″ | Agent cards (16292:15592): radius 9, 6px leading pad (12 to the name past the 32px tile), 16px trailing, 12px over and under, a soft drop shadow. The open agent is the brand slab, white .10 / black .40 / blue (#2E2EA8); the others white .10 / black .60 / blue .30 (16292:15630). Both carry the CRT texture at 5% colour-dodge. Light draws both as blue .10 on white .80 under a 1px brand rule, the open one solid brand, the others brand .10 (16292:25188, 16292:25226), the texture at 90%. |
 | `--portal-sidebar-agent-radius` | `9px` | ″ |  |
 | `--portal-sidebar-agent-pad-block` | `0.75rem` | ″ |  |
@@ -1258,11 +1283,16 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-chat-end` | `0.625rem` | ″ |  |
 | `--portal-sidebar-chat-dot-gap` | `0.625rem` | ″ |  |
 | `--portal-sidebar-chat-title` | `calc( var(--portal-sidebar-chat-start) + var(--portal-sidebar-dot) + var(--portal-sidebar-chat-dot-gap) )` | ″ |  |
-| `--portal-sidebar-dot-ink` | `var(--ui-text-quaternary)` | ″ | A settled row's dot: the row's ink, quieter than its title; the open chat's in full ink. |
+| `--portal-sidebar-dot-ink` | `var(--ui-text-quaternary)` | ″ | A draft row's ring and the project draft chat's dot; a read session row draws no dot. |
 | `--portal-sidebar-label` | `var(--ui-text-quaternary)` | ″ | Captions, tags, subtitles and ages take the ladder's floor where Figma's .3-.4 fail AA. |
 | `--portal-sidebar-meta` | `var(--ui-text-quaternary)` | ″ |  |
 | `--portal-sidebar-green` | `var(--portal-status-online)` | ″ |  |
 | `--portal-sidebar-orange` | `var(--portal-status-pending)` | ″ |  |
+| `--portal-device-dot` | `0.375rem` | ″ | Device row (HADESK-435): a 6px dot, the name, the folded count, a reserved 88px status slot, New agent, and the disclosure at the far right. The dropdown is 300 wide with 16px insets and 36px detail/action rows; it borrows the sidebar's popover radius and the floating shadow. |
+| `--portal-device-status-slot` | `5.5rem` | ″ |  |
+| `--portal-device-menu-width` | `18.75rem` | ″ |  |
+| `--portal-device-menu-radius` | `var(--portal-sidebar-popover-radius)` | ″ |  |
+| `--portal-device-row` | `2.25rem` | ″ |  |
 | `--portal-sidebar-amber` | `var(--portal-status-attention)` | ″ |  |
 | `--portal-sidebar-popover-radius` | `10px` | ″ |  |
 | `--portal-sidebar-count-fill` | `var(--portal-raw-brand-25)` | `var(--portal-raw-brand-10)` |  |

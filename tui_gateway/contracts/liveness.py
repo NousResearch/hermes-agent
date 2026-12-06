@@ -66,6 +66,10 @@ class ClientCapabilitiesResult(Result):
     #: stdio). An older backend refuses the method, so a client reports only on a connection whose
     #: answer said this is true.
     client_activity: bool = False
+    #: This backend supports opt-in cursor-paged ``projects.tree`` (``per_project_limit``,
+    #: ``pinned_ids``) and ``projects.project_sessions`` (``limit``, ``cursor``, ``pinned_ids``).
+    #: Older backends refuse unknown param keys with ``4000``, so clients opt in only when true.
+    project_sessions_paging: bool = False
 
 
 method("client.capabilities", params=ClientCapabilitiesParams, result=ClientCapabilitiesResult,

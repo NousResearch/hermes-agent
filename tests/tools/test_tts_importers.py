@@ -10,14 +10,31 @@ import pm
 from tools import tts_tool
 
 
+@pytest.fixture
+def sdk_roots(monkeypatch):
+    """Top-level SDK names the test imports from its fixture package.
+
+    Importing the fake package adds ``sys.modules`` entries monkeypatch never recorded, so they
+    would outlive the test and make every later ``pm.extras.available()`` call in the process
+    read the SDK as installed. Purged here, before monkeypatch (set up first, torn down last)
+    restores whatever the real modules were.
+    """
+    roots: list[str] = []
+    yield roots
+    for name in list(sys.modules):
+        if any(name == root or name.startswith(root + ".") for root in roots):
+            del sys.modules[name]
+
+
 @pytest.mark.parametrize("importer,module,attribute,feature", [
     (tts_tool._import_edge_tts, "edge_tts", None, "edge-tts"),
     (tts_tool._import_elevenlabs, "elevenlabs.client", "ElevenLabs", "tts-premium"),
     (tts_tool._import_mistral_client, "mistralai.client", "Mistral", "mistral"),
 ])
 @pytest.mark.parametrize("missing,install_fails", [(False, False), (False, True), (True, True)])
-def test_sdk_import_fallback(tmp_path, monkeypatch, importer, module, attribute, feature, missing, install_fails):
+def test_sdk_import_fallback(tmp_path, monkeypatch, sdk_roots, importer, module, attribute, feature, missing, install_fails):
     parts = module.split(".")
+    sdk_roots.append(parts[0])
     for name in list(sys.modules):
         if name == parts[0] or name.startswith(parts[0] + "."):
             monkeypatch.delitem(sys.modules, name)

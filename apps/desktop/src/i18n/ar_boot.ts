@@ -1,5 +1,6 @@
 import { arDesktopCommands } from './ar_desktop_commands'
 import { arSessionCommands } from './ar_session_commands'
+import { arUpdateWait } from './ar_update_wait'
 import type { TranslationOverrides } from './define-locale'
 
 export const arBoot = {
@@ -235,6 +236,7 @@ export const arBoot = {
     changeLogOther: 'تحسينات أخرى',
     changeLogFallbackLabel: 'في هذا التحديث',
     changeLogFallbackItem: 'تحسينات وإصلاحات',
+    wait: arUpdateWait,
     applyStatus: {
       preparing: 'جار تحديث الواجهة الخلفية...',
       pulling: 'جار تحديث الواجهة الخلفية...',

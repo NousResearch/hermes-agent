@@ -8,6 +8,8 @@ import { isTimeoutError } from '@/lib/with-timeout'
 import { type ErrorToastCategory, recordFriction } from '@/store/desktop-metrics'
 import { requestBackendRestart, requestRoute } from '@/store/recovery-requests'
 
+import { decodeSshGatewayAttachIpcMessage, sshGatewayAttachErrorKind } from '../../../shared/src/ssh-gateway-attach-errors'
+
 export type NotificationKind = 'error' | 'warning' | 'info' | 'success'
 
 export interface NotificationAction {
@@ -321,6 +323,17 @@ export function readableError(
   }
 
   const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : fallback
+  // An SSH gateway attach failure is the host gateway's own reason plus the way out: shown whole,
+  // never summarized, shortened or replaced by a generic SSH sentence.
+  if (sshGatewayAttachErrorKind(error)) {
+    const message =
+      decodeSshGatewayAttachIpcMessage(raw)?.message ??
+      raw.match(/Error invoking remote method '[^']+': Error: (.+)$/s)?.[1] ??
+      raw
+
+    return { message, category: 'other' }
+  }
+
   const unwrapped = raw.match(/Error invoking remote method '[^']+': Error: (.+)$/)?.[1] ?? raw
   const cleaned = cleanErrorText(unwrapped)
   const rawDetail = cleaned.match(/"detail"\s*:\s*"([^"]+)"/)?.[1] ?? cleaned

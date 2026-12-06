@@ -190,7 +190,7 @@
   margin-bottom: 0.75rem;
   padding: 0.25rem 0.25rem 0.25rem 0.75rem;
   border: 0;
-  border-radius: var(--portal-radius-surface);
+  border-radius: var(--portal-radius-card);
   background: color-mix(in srgb, var(--portal-status-online) 14%, transparent);
   color: var(--ui-text-primary);
   font-size: var(--portal-type-ui-size);
@@ -266,7 +266,7 @@
   gap: 1.5rem;
   padding: 1rem 1.5rem;
   border: 1px solid var(--portal-stroke-danger);
-  border-radius: var(--portal-radius-surface);
+  border-radius: var(--portal-radius-card);
   background: var(--portal-surface-card);
 }
 .routines-banner-text {

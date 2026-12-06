@@ -14,6 +14,7 @@ from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, Dict, List, Optional
 from agent.compression_marker import elide
 from agent.interrupt_compat import request_hard_interrupt
+from agent.session_activity import format_iteration_progress
 from dataclasses import dataclass, field
 from tools import file_state
 from agent.subagents.config import _get_child_timeout, _get_subagent_approval_callback, _get_worktree_isolation
@@ -411,9 +412,10 @@ class _Heartbeat:
                 self.settled.set()
                 return False
             if child_tool:
-                desc = f"delegate_task: subagent running {child_tool} (iteration {child_iter}/{child_max})"
+                desc = f"delegate_task: subagent running {child_tool} ({format_iteration_progress(child_iter, child_max)})"
             elif child_summary.get("last_activity_desc", ""):
-                desc = f"delegate_task: subagent {child_summary.get('last_activity_desc', '')} (iteration {child_iter}/{child_max})"
+                desc = (f"delegate_task: subagent {child_summary.get('last_activity_desc', '')} "
+                        f"({format_iteration_progress(child_iter, child_max)})")
         except Exception:
             pass
         with _quiet(None):

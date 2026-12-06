@@ -358,7 +358,7 @@ def upload_file(
         "POST", url + "?uploads=", creds=creds, now=r2.amz_timestamp(),
         content_length=0, content_type=content_type, extra_headers=headers,
     )
-    upload_id = ET.fromstring(response.text()).findtext("{*}UploadId")
+    upload_id = ET.fromstring(response.text()).findtext("{*}UploadId")  # noqa: S314 -- release tooling runs on CI's stdlib-only Python; parses our own R2 bucket's API response
     if not upload_id:
         raise r2.R2RequestError("POST", url, 502, "Missing multipart upload ID")
     upload_url = url + "?" + r2.canonical_query({"uploadId": upload_id})
@@ -406,7 +406,7 @@ def upload_file(
             # either succeeds or reaches the caller's immutable digest check.
             raise r2.R2RequestError("POST", upload_url, 503, str(error)) from error
         # S3 can return an error XML document after sending HTTP 200 headers.
-        result = ET.fromstring(response.text())
+        result = ET.fromstring(response.text())  # noqa: S314 -- release tooling runs on CI's stdlib-only Python; parses our own R2 bucket's API response
         if result.tag.rsplit("}", 1)[-1] != "CompleteMultipartUploadResult":
             code = result.findtext("{*}Code")
             status = 503 if code in {"InternalError", "SlowDown", "ServiceUnavailable", "RequestTimeout"} else 400

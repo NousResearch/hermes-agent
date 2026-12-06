@@ -1084,11 +1084,14 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         )
         if resume_pending and (interruption_is_fresh or mark_is_fresh):
             # Empty message = the startup auto-resume turn; there is no NEW user message.
-            ctx.message, persist_override = _prepare_resume_pending_message(
+            had_text = isinstance(ctx.message, str) and bool(ctx.message.strip())
+            ctx.message, resumed_persist = _prepare_resume_pending_message(
                 resume_reason, ctx.message, interactive=self._resume_note_interactive(), history=agent_history,
             )
+            # Real text keeps the inbound durable form (e.g. image refs, not the vision note).
+            persist_override = persist_override if had_text and persist_override is not None else resumed_persist
         elif agent_history and agent_history[-1].get("role") == "tool" and interruption_is_fresh:
-            persist_override = ctx.message
+            persist_override = persist_override if persist_override is not None else ctx.message
             ctx.message = (
                 "[System note: A new message has arrived. The conversation "
                 "history contains pending tool outputs from an interrupted turn. "
@@ -1375,14 +1378,22 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
 
     def run_sync(self):
         from contextlib import ExitStack
-        from gateway.session_policy import bind_turn_workspace, policy_for_source, policy_scope, refused_turn_result
+        from gateway.session_policy import (bind_turn_workspace, policy_for_source, policy_scope,
+                                            recover_workspace, refused_turn_result)
         from gateway.session_api_turn import api_policy_scope
         from gateway.session_authorities import active_authority
         from persistence.core.errors import AuthorityRefusal
         policy = policy_for_source(self._runner, self._ctx.source)
         with ExitStack() as scope:
             try:
-                scope.enter_context(policy_scope(policy, authority=active_authority(self._runner)))
+                try:
+                    scope.enter_context(policy_scope(policy, authority=active_authority(self._runner)))
+                except AuthorityRefusal as exc:
+                    # A removed worktree is recreated in place (and its viewers warned), then entered again.
+                    if exc.reason != 'workspace_unavailable' or recover_workspace(
+                            active_authority(self._runner), self._ctx.session_id, policy) is None:
+                        raise
+                    scope.enter_context(policy_scope(policy, authority=active_authority(self._runner)))
             except AuthorityRefusal as exc:
                 result = refused_turn_result(policy, exc)
                 if result is None:

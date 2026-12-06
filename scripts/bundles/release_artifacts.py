@@ -365,7 +365,7 @@ def record(platform: str, arch: str, root: Path, tag: str, commit: str, out: Pat
                 raise ValueError("Windows artifact filename differs from release tag")
         version_sidecar = root / f"version-info-{arch}.json"
         with zipfile.ZipFile(package) as archive:
-            manifest = ET.fromstring(archive.read("AppxManifest.xml"))
+            manifest = ET.fromstring(archive.read("AppxManifest.xml"))  # noqa: S314 -- release tooling runs on CI's stdlib-only Python and parses our own build artifact
             identity = manifest.find("{*}Identity")
             application = desktop_application(manifest, channel_request)
             stamp_name = single(n for n in archive.namelist() if n.replace("\\", "/").endswith("/resources/install-stamp.json"))
@@ -447,7 +447,7 @@ def select_windows_bundles(names: Iterable[str]) -> tuple[str, dict[str, str]]:
 def validate_windows_arch_bundle(bundle: Path, row: dict) -> None:
     """Verify a single-architecture ``.msixbundle`` matches its package row and arch."""
     with zipfile.ZipFile(bundle) as archive:
-        manifest = ET.fromstring(archive.read("AppxMetadata/AppxBundleManifest.xml"))
+        manifest = ET.fromstring(archive.read("AppxMetadata/AppxBundleManifest.xml"))  # noqa: S314 -- release tooling runs on CI's stdlib-only Python and parses our own build artifact
     identity = manifest.find("{*}Identity")
     if identity is None or any(identity.get(attr) != row[field] for attr, field in
                                (("Name", "identity"), ("Publisher", "publisher"), ("Version", "version"))):
@@ -466,13 +466,13 @@ def validate_windows_arch_bundle(bundle: Path, row: dict) -> None:
 def validate_windows_bundle(bundle: Path, windows: list[dict]) -> None:
     if sorted(row["arch"] for row in windows) != ["arm64", "x64"]:
         raise ValueError("Windows metadata must include both architectures")
-    for field in ("identity", "publisher", "version", "applicationId"):
-        if not windows[0].get(field) or windows[0][field] != windows[1].get(field):
-            raise ValueError(f"Windows packages disagree on {field}")
+    for key in ("identity", "publisher", "version", "applicationId"):
+        if not windows[0].get(key) or windows[0][key] != windows[1].get(key):
+            raise ValueError(f"Windows packages disagree on {key}")
     with zipfile.ZipFile(bundle) as archive:
-        manifest = ET.fromstring(archive.read("AppxMetadata/AppxBundleManifest.xml"))
+        manifest = ET.fromstring(archive.read("AppxMetadata/AppxBundleManifest.xml"))  # noqa: S314 -- release tooling runs on CI's stdlib-only Python and parses our own build artifact
     identity = manifest.find("{*}Identity")
-    if identity is None or any(identity.get(attr) != windows[0][field] for attr, field in
+    if identity is None or any(identity.get(attr) != windows[0][key] for attr, key in
                                (("Name", "identity"), ("Publisher", "publisher"), ("Version", "version"))):
         raise ValueError("Universal bundle identity does not match its packages")
     if sorted(p.get("Architecture", "") for p in manifest.findall("{*}Packages/{*}Package")
@@ -702,7 +702,7 @@ def publish_canary_appinstaller(root: Path, *, tag: str, variant: str, bundle: P
     if not public_base:
         raise ValueError("Public feed base URL is required")
     with zipfile.ZipFile(bundle) as archive:
-        native = ET.fromstring(archive.read("AppxMetadata/AppxBundleManifest.xml")).find("{*}Identity")
+        native = ET.fromstring(archive.read("AppxMetadata/AppxBundleManifest.xml")).find("{*}Identity")  # noqa: S314 -- release tooling runs on CI's stdlib-only Python and parses our own build artifact
     for attr, expected in (("Name", identity), ("Publisher", publisher), ("Version", version)):
         if native is None or native.get(attr) != expected:
             raise ValueError(f"Universal bundle {attr} does not match its expected identity")

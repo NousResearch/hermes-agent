@@ -465,10 +465,10 @@ class GatewayBusySessionMixin:
         session_store = getattr(self, "session_store", None)
         if not session_key or session_store is None:
             return False
-        def _assume_active(what: str, ident) -> bool:
+        def _assume_active(what: str, ident, exc: Exception) -> bool:
             logger.warning(
                 "Compression in-flight check failed while reading %s %s; treating compression as "
-                "active to avoid interrupting a possible parent-session rotation", what, ident, exc_info=True,
+                "active to avoid interrupting a possible parent-session rotation", what, ident, exc_info=exc,
             )
             return True
 
@@ -478,8 +478,8 @@ class GatewayBusySessionMixin:
             )
         except (AttributeError, TypeError):
             return False
-        except Exception:
-            return _assume_active("session", session_key)
+        except Exception as exc:  # health: allow BLE001 -- fail-safe boundary: any read error means assume compression active; _assume_active logs the traceback
+            return _assume_active("session", session_key, exc)
         store = getattr(self, "persistence", None)
         if not session_id or store is None:
             return False
@@ -491,8 +491,8 @@ class GatewayBusySessionMixin:
             return isinstance(holder, str) and bool(holder)
         except (AttributeError, TypeError):
             return False
-        except Exception:
-            return _assume_active("lock holder for session", session_id)
+        except Exception as exc:  # health: allow BLE001 -- fail-safe boundary: any read error means assume compression active; _assume_active logs the traceback
+            return _assume_active("lock holder for session", session_id, exc)
 
     @staticmethod
     def _lookup_session_id_under_store_lock(session_store, session_key: str):

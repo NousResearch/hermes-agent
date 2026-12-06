@@ -463,6 +463,34 @@ describe('a live v1 marker and the latest failed receipt', () => {
 
     assert.equal(await liveMarkerProbe({ hermesHome: home, reclaim: null })(), false)
   })
+
+  test('an unreadable latest-update.json falls to the failure latest.json recorded', async () => {
+    const home = tmpHome('gate-v1-bad-pointer')
+    const owner = await liveOwner()
+    fs.writeFileSync(markerPath(home), `${owner.pid}\n${minutesAgo(10)}\n`)
+    receipt(home, 'failed', minutesAgo(1))
+    fs.writeFileSync(path.join(home, 'logs', 'update_receipts', 'latest-update.json'), '{"outcome": "fail')
+
+    assert.equal(await liveMarkerProbe({ hermesHome: home, reclaim: null })(), false)
+  })
+
+  test("an earlier update in latest-update.json does not hide the v1 updater's failure in latest.json", async () => {
+    // A v1 marker is a pre-PMF-01 updater's: it records its run in latest.json only.
+    const home = tmpHome('gate-v1-stale-pointer')
+    const owner = await liveOwner()
+    fs.writeFileSync(markerPath(home), `${owner.pid}\n${minutesAgo(10)}\n`)
+    receipt(home, 'failed', minutesAgo(1))
+    fs.writeFileSync(
+      path.join(home, 'logs', 'update_receipts', 'latest-update.json'),
+      JSON.stringify({
+        kind: 'update',
+        outcome: 'success',
+        finished_at: new Date(minutesAgo(60) * 1000).toISOString().replace('Z', '+00:00')
+      })
+    )
+
+    assert.equal(await liveMarkerProbe({ hermesHome: home, reclaim: null })(), false)
+  })
 })
 
 test('without a protocol-2 script the gate judges dead = not running and deletes nothing', async () => {

@@ -49,6 +49,7 @@ import path from 'node:path'
 
 import { type CreateTimeProbe, inspectUpdateMarker, type MarkerInspection, markerPath } from './update-marker'
 import type { UpdateMarker } from './update-marker-judge'
+import { UPDATE_RECEIPT_POINTERS } from './update-stop-remedy'
 import type { MarkerHelperVerdict } from './updater/marker-helper'
 
 export const HELD_REPROBE_MS = 5_000
@@ -388,36 +389,31 @@ async function failedAfterV1Start(hermesHome: string, marker: UpdateMarker | nul
   }
 
   const receiptsDir = path.join(hermesHome, 'logs', 'update_receipts')
-  let text: string
 
-  try {
-    text = await fs.promises.readFile(path.join(receiptsDir, 'latest-update.json'), 'utf8')
-  } catch (err: any) {
-    if (err?.code !== 'ENOENT') {
-      return false
-    }
+  // A v1 marker is a pre-PMF-01 updater's, which records its run in latest.json only: an earlier
+  // update's latest-update.json must not hide it, so every pointer is read.
+  for (const name of UPDATE_RECEIPT_POINTERS) {
+    let receipt: any
 
     try {
-      text = await fs.promises.readFile(path.join(receiptsDir, 'latest.json'), 'utf8')
+      receipt = JSON.parse((await fs.promises.readFile(path.join(receiptsDir, name), 'utf8')).replace(/^\uFEFF/, ''))
     } catch {
-      return false
+      continue // missing or unreadable: the next pointer
     }
-  }
-
-  try {
-    const receipt = JSON.parse(text.replace(/^\uFEFF/, ''))
 
     if (receipt?.kind && receipt.kind !== 'update') {
-      return false
+      continue
     }
 
     const finishedS = Date.parse(receipt?.finished_at) / 1000
 
     // Line 2 is whole seconds: a receipt from the marker's own start second is ambiguous, so it waits.
-    return receipt?.outcome === 'failed' && finishedS >= marker.startedAt + 1
-  } catch {
-    return false
+    if (receipt?.outcome === 'failed' && finishedS >= marker.startedAt + 1) {
+      return true
+    }
   }
+
+  return false
 }
 
 /** `hasLiveMarker` for one gate wait (create it per wait, never module-wide). */

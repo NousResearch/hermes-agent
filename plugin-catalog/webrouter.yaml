@@ -1,17 +1,19 @@
 name: webrouter
 title: WebRouter
 repo: https://github.com/yogev-nimble/hermes-webrouter
-sha: 17b13f72318aa8ec4d1b262341f873e8a47b1b04
-description: "WebRouter search and extract backend for web_search and web_extract: each call goes to one of many search and extraction APIs and falls back to the next when one fails, using free tiers when no API key is set. Disclosure — WebRouter is made by Nimbleway; search queries and every URL passed to web_extract are sent to the backend WebRouter picks for the call (with no key, the free tiers of Nimble first, then Tavily, You.com, Exa, Parallel, Firecrawl, Jina and Keenable; with a key, that key's service, billed to it), which runs the search or fetches the page on its own servers. Extraction uses a separate backend request per URL. Optional backend keys (TAVILY_API_KEY, EXA_API_KEY, NIMBLE_API_KEY and others) are read through Hermes' profile-scoped lookup and sent only to their own backend; WebRouter does not fall back to process-environment backend keys. Profile chat-model keys for DeepSeek and Perplexity are also used and billed for search. No telemetry, stored credentials, shell commands, background processes or self-updater."
+sha: 390ab44d7496f0a31d31b2b51df7bf055b816361
+description: "WebRouter search and extract backend for web_search and web_extract: each call goes to one of many search and extraction APIs and falls back to the next when one fails, using free tiers when no API key is set. Disclosure — WebRouter is made by Nimbleway; search queries and every URL passed to web_extract are sent to the backend WebRouter picks for the call (with no key, the free tiers of Nimble first, then Tavily, You.com, Exa, Parallel, Firecrawl, Jina and Keenable; with a key, that key's service, billed to it), which runs the search or fetches the page on its own servers. Extraction uses a separate backend request per URL. Optional backend keys (TAVILY_API_KEY, EXA_API_KEY, NIMBLE_API_KEY and others) are read through Hermes' profile-scoped lookup and sent only to their own backend; WebRouter does not fall back to process-environment backend keys. Profile chat-model keys for DeepSeek and Perplexity are also used and billed for search. The webrouter_answer and webrouter_research tools stay hidden until the profile holds a key for an answer or research backend (Perplexity, Exa, Linkup, You.com, Parallel, Brave answers via BRAVE_ANSWER_API_KEY, or Nimble); their questions go to that backend and every call is billed to that key. No telemetry, stored credentials, shell commands, background processes or self-updater."
 maintainer: yogev-nimble
 tier: community
 category: web
 requires_hermes: ">=0.21.6"
 docs_url: https://github.com/yogev-nimble/hermes-webrouter#readme
-version: "0.1.2"
+version: "0.2.0"
 platforms: []
 capabilities:
-  provides_tools: []
+  provides_tools:
+    - webrouter_answer
+    - webrouter_research
   provides_hooks: []
   provides_middleware: []
   requires_env: []

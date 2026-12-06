@@ -204,6 +204,7 @@ printf '__HERMES_FS_SIZE__:%s\\n' "$size"
         command = f"""
 p={shlex.quote(target)}
 target=$(realpath "$p" 2>/dev/null || readlink -f "$p" 2>/dev/null) || {{ printf '__HERMES_FS_ERROR__:ENOENT\\n'; exit 44; }}
+if [ ! -e "$target" ]; then printf '__HERMES_FS_ERROR__:ENOENT\\n'; exit 44; fi
 if [ ! -f "$target" ]; then printf '__HERMES_FS_ERROR__:ENOTREG\\n'; exit 45; fi
 printf '__HERMES_FS_TARGET__:%s\\n' "$(printf '%s' "$target" | base64 | tr -d '\\r\\n')"
 {field_cmd}

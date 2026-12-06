@@ -498,3 +498,43 @@ def test_ssh_workspace_fs_stat_file_parses_metadata_and_maps_errors():
     with pytest.raises(SshWorkspaceFsError) as invalid:
         backend.stat_file("report.html")
     assert invalid.value.code == "EIO"
+
+
+@pytest.mark.platforms("posix")
+def test_ssh_workspace_fs_stat_file_shell_distinguishes_missing_from_non_regular(tmp_path):
+    """GNU realpath succeeds for a missing final component; stat_file must report ENOENT, not ENOTREG."""
+    import subprocess
+
+    class LocalShellEnv:
+        cwd = str(tmp_path)
+        timeout = 10
+        _remote_home = str(tmp_path)
+
+        def execute(self, command, **kwargs):
+            proc = subprocess.run(["sh", "-c", command], capture_output=True, text=True, check=False)
+            return {"output": proc.stdout + proc.stderr, "returncode": proc.returncode}
+
+    backend = SshWorkspaceFs(LocalShellEnv())
+    present = tmp_path / "report.html"
+    present.write_text("<h1>ok</h1>", encoding="utf-8")
+    subdir = tmp_path / "dir"
+    subdir.mkdir()
+    dangling = tmp_path / "dangling.html"
+    dangling.symlink_to(tmp_path / "never-existed.html")
+
+    resolved, size, meta = backend.stat_file(str(present))
+    assert resolved == str(present.resolve())
+    assert size == len("<h1>ok</h1>")
+    assert meta
+
+    with pytest.raises(SshWorkspaceFsError) as missing:
+        backend.stat_file(str(tmp_path / "missing-final-component.html"))
+    assert missing.value.code == "ENOENT"
+
+    with pytest.raises(SshWorkspaceFsError) as broken:
+        backend.stat_file(str(dangling))
+    assert broken.value.code == "ENOENT"
+
+    with pytest.raises(SshWorkspaceFsError) as directory:
+        backend.stat_file(str(subdir))
+    assert directory.value.code == "ENOTREG"

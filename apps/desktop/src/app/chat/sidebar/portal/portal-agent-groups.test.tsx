@@ -16,6 +16,7 @@ import { rosterSectionRenderers } from '@/plugins/hermes-bots/roster-pane-sectio
 import { $botSections } from '@/plugins/hermes-bots/user-sections'
 import { $hiddenSidebarAgents, $hiddenSidebarAgentsExpanded } from '@/store/agent-sidebar-preferences'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { previewInterfaceMode } from '@/store/interface-mode'
 import { $portalAgentOrderByMachine } from '@/store/portal-agent-order'
 import * as profile from '@/store/profile'
 import {
@@ -153,6 +154,7 @@ function StatefulGroups({ many }: { many: SimplifiedAgent[] }) {
 
 beforeEach(() => {
   stubMenuDomApis()
+  previewInterfaceMode('advanced')
   onNewAgent.mockReset()
   onNewSessionSplit.mockReset()
   $activeSessionId.set(null)
@@ -169,6 +171,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  previewInterfaceMode(null)
   vi.restoreAllMocks()
   $activeSessionId.set(null)
   $selectedStoredSessionId.set(null)
@@ -211,6 +214,30 @@ it('stacks an agent + into a new tab once main already holds a chat', () => {
   mount([agent('alpha', 'research', 'Alpha')])
 
   fireEvent.click(screen.getByRole('button', { name: 'New chat with this agent: research' }))
+
+  expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
+    profile: 'research',
+    route: { connectionId: 'alpha', profile: 'research' }
+  })
+  expect(profile.newSessionInAgent).not.toHaveBeenCalled()
+})
+
+it('replaces the main chat in Simple mode even when it already holds a chat', () => {
+  previewInterfaceMode('simple')
+  $selectedStoredSessionId.set('open-chat')
+  mount([agent('alpha', 'research', 'Alpha')])
+
+  fireEvent.click(screen.getByRole('button', { name: 'New chat with this agent: research' }))
+
+  expect(onNewSessionSplit).not.toHaveBeenCalled()
+  expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'research' })
+})
+
+it('still stacks an agent + on a ⌘/⌃-click in Simple mode', () => {
+  previewInterfaceMode('simple')
+  mount([agent('alpha', 'research', 'Alpha')])
+
+  fireEvent.click(screen.getByRole('button', { name: 'New chat with this agent: research' }), { ctrlKey: true })
 
   expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
     profile: 'research',

@@ -8,6 +8,7 @@ import type { SessionInfo } from '@/hermes'
 import { I18nProvider } from '@/i18n'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import type * as GatewayStore from '@/store/gateway'
+import { previewInterfaceMode } from '@/store/interface-mode'
 import { $portalProjectOrderByAgent } from '@/store/portal-agent-order'
 import {
   $portalAgentProjects,
@@ -126,6 +127,7 @@ function renderProjectList(opts: {
 beforeEach(() => {
   window.localStorage.clear()
   stubMenuDomApis()
+  previewInterfaceMode('advanced')
   $portalAgentProjects.set({})
   $portalProjectExpanded.set({})
   $portalProjectSessions.set({})
@@ -138,6 +140,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  previewInterfaceMode(null)
   $activeSessionId.set(null)
   $selectedStoredSessionId.set(null)
   $startWorkSessionRequest.set(null)
@@ -417,7 +420,21 @@ describe('PortalAgentProjects New chat (HADESK-437)', () => {
     })
   })
 
+  it('replaces the main chat in Simple mode even when it already holds a chat', () => {
+    previewInterfaceMode('simple')
+    projectWithPath()
+    $selectedStoredSessionId.set('open-chat')
+    const onNewSessionSplit = vi.fn()
+    renderProjectList({ onNewSessionSplit })
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat in Alpha' }))
+
+    expect(onNewSessionSplit).not.toHaveBeenCalled()
+    expect($startWorkSessionRequest.get()?.path).toBe('/srv/alpha')
+  })
+
   it('always opens a new tab on a ⌘/⌃-click, even with an empty main', () => {
+    previewInterfaceMode('simple')
     projectWithPath()
     const onNewSessionSplit = vi.fn()
     renderProjectList({ onNewSessionSplit })

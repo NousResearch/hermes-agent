@@ -73,33 +73,58 @@ export async function buildNewSessionTileCreate(
     ? preparePendingProjectForCreate(capturedRoute, capturedProfile)
     : null
 
-  return {
-    params: {
-      ...(await desktopSessionCreateParams(
-        cwd,
-        capturedRoute,
-        capturedProfile,
-        options?.route === null || defaultTarget?.route === null,
-        workspaceMode !== 'bots'
-      )),
-      ...(pendingProject?.requestedProjectId ? { project_id: pendingProject.requestedProjectId } : {}),
-      request_id: randomUuid()
-    },
-    pendingProject
+  try {
+    return {
+      params: {
+        ...(await desktopSessionCreateParams(
+          cwd,
+          capturedRoute,
+          capturedProfile,
+          options?.route === null || defaultTarget?.route === null,
+          workspaceMode !== 'bots'
+        )),
+        ...(pendingProject?.requestedProjectId ? { project_id: pendingProject.requestedProjectId } : {}),
+        request_id: randomUuid()
+      },
+      pendingProject
+    }
+  } catch (error) {
+    discardPendingProjectCreate(pendingProject)
+    throw error
+  }
+}
+
+/** Disarm a tab create's armed project when no session landed: the next unrelated chat must not
+ *  inherit a phantom "New chat" draft row. */
+export function discardPendingProjectCreate(prepared: PreparedPendingProjectCreate | null): void {
+  if (prepared?.pending) {
+    clearPendingPortalProjectNewChat(prepared.pending.id)
   }
 }
 
 /** Create the tab's session, resending without a field the backend predates when the armed
- *  project asked for it (`project_id`). */
-export function createNewSessionTile(
+ *  project asked for it (`project_id`). A failed or empty create disarms that project's pending
+ *  entry instead of leaking a phantom draft row. */
+export async function createNewSessionTile(
   capturedRoute: AgentProfileRoute | null,
   params: Record<string, unknown>,
   requestGateway: RequestGateway,
   pendingProject: PreparedPendingProjectCreate | null
 ): Promise<SessionCreateResponse> {
-  return pendingProject
-    ? createGatewaySessionForSend(capturedRoute, params, requestGateway, pendingProject)
-    : createGatewaySession(capturedRoute, params, requestGateway)
+  try {
+    const created = pendingProject
+      ? await createGatewaySessionForSend(capturedRoute, params, requestGateway, pendingProject)
+      : await createGatewaySession(capturedRoute, params, requestGateway)
+
+    if (!created.stored_session_id) {
+      discardPendingProjectCreate(pendingProject)
+    }
+
+    return created
+  } catch (error) {
+    discardPendingProjectCreate(pendingProject)
+    throw error
+  }
 }
 
 export async function buildSendSessionCreate(

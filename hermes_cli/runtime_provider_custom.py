@@ -11,6 +11,8 @@ import logging
 import os
 from typing import Any, Callable, Dict, Optional, Tuple
 
+from agent.local_engine import EngineBusy, EngineUnavailable
+from agent.local_engine_registry import BUILTIN as _BUILTIN_ENGINE, NAME_RE as _ENGINE_NAME_RE, get_engine, split_model_id
 from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, normalize_provider
 from agent.custom_entry_pool import custom_entry_for_endpoint, entry_declares_credential, entry_scoped_pool
 from agent.secret_scope import get_secret_str
@@ -794,15 +796,34 @@ class LocalRuntimeUnavailableError(ValueError):
         self.retryable = retryable
 
 
+def _engine_missing(engine_name: str) -> "LocalRuntimeUnavailableError":
+    return LocalRuntimeUnavailableError(f"The local engine '{engine_name}' isn't installed or enabled in this "
+                                        "profile. Pick another model with /model.")
+
+
+def _unregistered_engine_prefix(model: str) -> Optional[str]:
+    """``strata`` for ``strata:q`` when no such engine is registered and ``strata:q`` is not a staged
+    llama.cpp id (those may contain ':'): the model belongs to a disabled/uninstalled engine plugin and
+    must not be sent to llama.cpp."""
+    prefix, sep, rest = (model or "").partition(":")
+    prefix = prefix.strip().lower()
+    if not (sep and rest and prefix != _BUILTIN_ENGINE and _ENGINE_NAME_RE.match(prefix)):
+        return None
+    try:
+        from hermes_cli.local_runtime.bootstrap import staged_model_ids
+        if model in staged_model_ids():
+            return None
+    except Exception:
+        pass
+    return prefix
+
+
 def _resolve_engine_runtime(rp, engine_name: str, model_id: str, requested_provider: str,
                             explicit_api_key: Optional[str]) -> dict[str, Any]:
     """Runtime for a model served by a plugin local engine: the engine readies it and names the endpoint."""
-    from agent.local_engine import EngineBusy, EngineUnavailable
-    from agent.local_engine_registry import get_engine
     engine = get_engine(engine_name)
     if engine is None:
-        raise LocalRuntimeUnavailableError(f"The local engine '{engine_name}' isn't installed or enabled in this "
-                                           "profile. Pick another model with /model.")
+        raise _engine_missing(engine_name)
     try:
         endpoint = engine.ensure_ready(model_id, budget_s=20.0)
     except (EngineUnavailable, EngineBusy) as exc:
@@ -822,10 +843,12 @@ def _resolve_llamacpp_runtime(requested_provider: str, explicit_api_key: Optiona
     message (server off → point at the switch; else the setup pane). A model qualified with a
     registered plugin engine (``<engine>:<model>``) resolves through that engine instead."""
     rp = _rp()
-    from agent.local_engine_registry import split_model_id
-    engine_name, model_id = split_model_id(rp._effective_model(rp._get_model_config(), target_model))
-    if engine_name != "llamacpp":
+    model = rp._effective_model(rp._get_model_config(), target_model)
+    engine_name, model_id = split_model_id(model)
+    if engine_name != _BUILTIN_ENGINE:
         return _resolve_engine_runtime(rp, engine_name, model_id, requested_provider, explicit_api_key)
+    if (missing := _unregistered_engine_prefix(model)) is not None:
+        raise _engine_missing(missing)
     from hermes_cli.local_runtime.engine import SERVER_OFF_MESSAGE, SERVER_STARTING_MESSAGE
     try:
         from hermes_cli.local_runtime.endpoint import resolve_llamacpp_endpoint

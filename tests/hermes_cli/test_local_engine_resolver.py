@@ -2,64 +2,16 @@
 
 import pytest
 
-from agent import local_engine_registry as reg
-from agent.local_engine import (
-    EngineAvailability, EngineBusy, EngineEndpoint, EngineModel, EngineStatus, EngineUnavailable, LocalEngine,
-)
+from agent.local_engine import EngineBusy, EngineUnavailable
 from hermes_cli.runtime_provider import resolve_runtime_provider
 from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
-
-
-class FakeEngine(LocalEngine):
-    def __init__(self, name="strata", api_key="k"):
-        self._name, self._api_key = name, api_key
-        self.calls = []
-        self.error = None
-
-    @property
-    def name(self):
-        return self._name
-
-    @property
-    def display_name(self):
-        return self._name.title()
-
-    def availability(self):
-        return EngineAvailability(installed=True)
-
-    def status(self):
-        return EngineStatus(server_running=True)
-
-    def list_models(self):
-        return [EngineModel(id="q", display_name="Q")]
-
-    def ensure_ready(self, model_id, budget_s):
-        self.calls.append((model_id, budget_s))
-        if self.error is not None:
-            raise self.error
-        return EngineEndpoint("http://127.0.0.1:9", self._api_key)
-
-    def load(self, model_id):
-        return ""
-
-    def eject(self, model_id):
-        return ""
-
-    def start(self):
-        return ""
-
-    def stop(self):
-        return ""
+from tests._fixtures.local_engine import FakeEngine
 
 
 @pytest.fixture
-def engine(hermes_home):
-    reg._reset_for_tests()
+def engine(hermes_home, register_local_engine):
     hermes_home.write_config({"model": {"provider": "llamacpp", "default": "strata:q"}})
-    fake = FakeEngine()
-    reg.register_provider(fake)
-    yield fake
-    reg._reset_for_tests()
+    return register_local_engine(FakeEngine())
 
 
 def test_engine_model_resolves_through_engine(engine):
@@ -96,10 +48,20 @@ def test_engine_busy_is_retryable(engine):
     assert ei.value.retryable is True
 
 
-def test_missing_engine_is_a_typed_error(engine, monkeypatch):
-    monkeypatch.setattr("agent.local_engine_registry.get_engine", lambda name: None)
-    with pytest.raises(LocalRuntimeUnavailableError, match="'strata' isn't installed or enabled"):
+def test_unregistered_engine_prefix_is_a_typed_error(hermes_home):
+    """The engine plugin is disabled: ``strata:q`` must not fall into the llama.cpp path."""
+    hermes_home.write_config({"model": {"provider": "llamacpp", "default": "strata:q"}})
+    with pytest.raises(LocalRuntimeUnavailableError, match="'strata' isn't installed or enabled") as ei:
         resolve_runtime_provider(requested="llamacpp", target_model="strata:q")
+    assert ei.value.retryable is False
+
+
+def test_staged_llamacpp_id_with_a_colon_keeps_llamacpp_path(hermes_home, monkeypatch):
+    monkeypatch.setattr("hermes_cli.local_runtime.bootstrap.staged_model_ids", lambda: ["gemma:2b"])
+    monkeypatch.setattr("hermes_cli.local_runtime.endpoint.resolve_llamacpp_endpoint",
+                        lambda config=None: {"base_url": "http://127.0.0.1:18434/v1", "api_key": "sk"})
+    rt = resolve_runtime_provider(requested="llamacpp", target_model="gemma:2b")
+    assert "local_engine" not in rt and rt["base_url"] == "http://127.0.0.1:18434/v1"
 
 
 def test_bare_model_keeps_llamacpp_path(engine, monkeypatch):

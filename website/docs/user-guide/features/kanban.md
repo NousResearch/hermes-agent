@@ -65,6 +65,17 @@ neutral **required** evidence cannot complete the card. Neither can zero-run
 acceptance, unreadable policy or GitHub API failures. A repository without required
 checks needs a local-only contract. `gh` must be authenticated with read access to
 the repository's checks and rules; no remote writes are performed by this gate.
+
+Repository rules are a paid feature for private repositories: when
+`repos/{owner}/{repo}/rules/branches/{branch}` answers 403 with GitHub's
+plan-upgrade notice, that is an availability limit, not an identity failure. The
+receipt records it as `unavailable_endpoint` and acceptance reads the evidence it
+can — the Actions runs at the exact head SHA (`required_source: actions_runs`),
+where the required set is the PR-gating workflows: `pull_request`,
+`pull_request_target` and `merge_group` runs only, one entry per workflow, green
+when a run at that SHA succeeded and none completed in failure (a cancelled
+attempt is superseded evidence, not red). A head that no PR-gating run covers
+fails closed as `missing`. A 401 is still `auth`.
 Acceptance reads run as the **assignee profile's** `gh` login — its `GH_TOKEN` /
 `GH_CONFIG_DIR` from the profile's own `.env`, never the ambient login of the
 process completing the card. On multi-profile hosts (one GitHub identity per

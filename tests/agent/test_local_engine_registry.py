@@ -68,6 +68,18 @@ def test_split_and_qualify_only_for_registered_engines():
     assert reg.qualify("llamacpp", "Qwen3.8-27B") == "Qwen3.8-27B"
 
 
+def test_known_engine_names_spans_every_profile_scope(tmp_path):
+    reg.register_provider(FakeEngine("alpha"))
+    reg.register_provider(FakeEngine("beta"), scope=str(tmp_path / "other"))
+    assert reg.known_engine_names() == {"alpha", "beta"}
+    assert [e.name for e in reg.plugin_engines()] == ["alpha"]  # this profile still sees only its own
+
+
+def test_known_engine_names_never_registers_llamacpp():
+    assert reg.known_engine_names() == set()
+    assert reg.snapshot_registration("llamacpp") is None
+
+
 def test_engines_order_and_lookup():
     reg.register_provider(FakeEngine("zeta", "Zeta"))
     reg.register_provider(FakeEngine("alpha", "Alpha"))

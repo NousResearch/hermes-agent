@@ -14,7 +14,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 
 from agent.local_engine import EngineBusy, EngineUnavailable
 from agent.local_engine_gpu import loaded_models, make_room, share_gpu_mode, touch
-from agent.local_engine_registry import BUILTIN as _BUILTIN_ENGINE, NAME_RE as _ENGINE_NAME_RE, engines, get_engine, split_model_id
+from agent.local_engine_registry import BUILTIN as _BUILTIN_ENGINE, engines, get_engine, known_engine_names, split_model_id
 from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, normalize_provider
 from agent.custom_entry_pool import custom_entry_for_endpoint, entry_declares_credential, entry_scoped_pool
 from agent.secret_scope import get_secret_str
@@ -804,12 +804,13 @@ def _engine_missing(engine_name: str) -> LocalRuntimeUnavailableError:
 
 
 def _unregistered_engine_prefix(model: str) -> Optional[str]:
-    """``strata`` for ``strata:q`` when no such engine is registered and ``strata:q`` is not a staged
-    llama.cpp id (those may contain ':'): the model belongs to a disabled/uninstalled engine plugin and
-    must not be sent to llama.cpp."""
+    """``strata`` for ``strata:q`` when an engine ``strata`` is registered in another profile of this
+    process but not this one, and ``strata:q`` is not a staged llama.cpp id (those may contain ':'):
+    the model belongs to an engine plugin disabled here and must not be sent to llama.cpp. A prefix no
+    profile registered is llama.cpp's, e.g. an external llama-server's Ollama-style ``qwen3:8b``."""
     prefix, sep, rest = (model or "").partition(":")
     prefix = prefix.strip().lower()
-    if not (sep and rest and prefix != _BUILTIN_ENGINE and _ENGINE_NAME_RE.match(prefix)):
+    if not (sep and rest and prefix in known_engine_names()):
         return None
     try:
         from hermes_cli.local_runtime.bootstrap import staged_model_ids

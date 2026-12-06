@@ -52,12 +52,27 @@ def test_engine_busy_is_retryable(engine):
     assert ei.value.retryable is True
 
 
-def test_unregistered_engine_prefix_is_a_typed_error(hermes_home):
-    """The engine plugin is disabled: ``strata:q`` must not fall into the llama.cpp path."""
+def test_engine_registered_only_in_another_profile_is_a_typed_error(hermes_home, register_local_engine, tmp_path):
+    """The engine plugin is enabled in another profile of this process but not this one: ``strata:q``
+    must not fall into the llama.cpp path."""
+    from agent import local_engine_registry as reg
+
     hermes_home.write_config({"model": {"provider": "llamacpp", "default": "strata:q"}})
+    reg.register_provider(FakeEngine(), scope=str(tmp_path / "other-profile"))
     with pytest.raises(LocalRuntimeUnavailableError, match="'strata' isn't installed or enabled") as ei:
         resolve_runtime_provider(requested="llamacpp", target_model="strata:q")
     assert ei.value.retryable is False
+
+
+@pytest.mark.parametrize("model", ["qwen3:8b", "gemma3:27b", "strata:q"])
+def test_external_server_alias_with_a_colon_keeps_llamacpp_path(hermes_home, register_local_engine, monkeypatch, model):
+    """No plugin engine registered anywhere: an Ollama-style alias served by the user's own llama-server
+    (or llama-swap) is llama.cpp's, as before engines existed."""
+    hermes_home.write_config({"model": {"provider": "llamacpp", "default": model}})
+    monkeypatch.setattr("hermes_cli.local_runtime.endpoint.resolve_llamacpp_endpoint",
+                        lambda config=None, **kw: {"base_url": "http://127.0.0.1:8080/v1", "api_key": ""})
+    rt = resolve_runtime_provider(requested="llamacpp", target_model=model)
+    assert "local_engine" not in rt and rt["base_url"] == "http://127.0.0.1:8080/v1"
 
 
 def test_staged_llamacpp_id_with_a_colon_keeps_llamacpp_path(hermes_home, monkeypatch):

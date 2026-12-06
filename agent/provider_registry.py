@@ -126,6 +126,11 @@ class ProviderRegistry(Generic[P]):
                 or self._providers.get(key)
             )
 
+    def names_in_any_scope(self) -> set[str]:
+        """Every registered name, global or in any profile's scoped map (not just the active one)."""
+        with self._lock:
+            return {*self._providers, *(k for scoped in self._scoped_providers.values() for k in scoped)}
+
     def registry_generation(self, *, scope: Optional[str] = None) -> tuple:
         """Cache fingerprint ``(global_generation, scoped_generation)``."""
         active_scope = hermes_home_key(scope)

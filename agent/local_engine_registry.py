@@ -65,6 +65,12 @@ def plugin_engines() -> list[LocalEngine]:
     return sorted((e for k, e in merged.items() if k != BUILTIN), key=lambda e: e.display_name.lower())
 
 
+def known_engine_names() -> set[str]:
+    """Non-builtin engine names registered in any profile of this process. One process serves many
+    profiles, so a name here that this profile can't see is an engine plugin that is disabled here."""
+    return _registry.names_in_any_scope() - {BUILTIN}
+
+
 def get_engine(name: str) -> Optional[LocalEngine]:
     _ensure_builtin()
     return _registry.merged().get(lower_key(name))

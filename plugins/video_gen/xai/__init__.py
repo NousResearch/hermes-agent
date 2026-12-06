@@ -9,13 +9,12 @@ fields are the stored files-cdn HTTPS link; pass it as ``video_url`` for edit/ex
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import json
 import logging
 import mimetypes
+import time
 import uuid
-from contextlib import closing
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -117,8 +116,8 @@ def _image_ref_to_xai_input(value: str) -> Optional[dict[str, str]]:
     return {"url": ref} if ref and ref.lower().startswith(_REMOTE_PREFIXES + ("data:image/",)) else None
 
 
-async def _video_input_from_public_url(value: str, *, api_key: str, base_url: str) -> Optional[dict[str, str]]:
-    """Build xAI ``video`` input using a public HTTPS URL (``url`` field only)."""
+def _video_input_from_public_url(value: str) -> Optional[dict[str, str]]:
+    """Build xAI ``video`` input from a remote URL or local video file."""
     ref = (value or "").strip()
     if ref and Path(ref).expanduser().is_file():
         return {"url": _media_ref_to_xai_url(ref, kind="video", fallback_mime="video/mp4")}
@@ -181,7 +180,7 @@ class XAIVideoGenProvider(VideoGenProvider):
     ) -> dict[str, Any]:
         return _run_xai_video(
             # ``model`` is the configured video_gen.model; the agent has no per-request override (#83080).
-            "generation", _generate_xai_video_async, prompt=prompt, model=model, explicit_model=False, image_url=image_url,
+            "generation", _generate_xai_video, prompt=prompt, model=model, explicit_model=False, image_url=image_url,
             reference_image_urls=reference_image_urls, duration=duration, aspect_ratio=aspect_ratio, resolution=resolution,
         )
 
@@ -191,32 +190,31 @@ def has_xai_video_credentials() -> bool:
 
 
 def run_xai_video_edit(*, prompt: str, video_url: str, model: Optional[str] = None) -> dict[str, Any]:
-    return _run_xai_video("edit", _mutate_xai_video_async, prompt=prompt, video_url=video_url, model=model,
+    return _run_xai_video("edit", _mutate_xai_video, prompt=prompt, video_url=video_url, model=model,
                           endpoint="edits", operation="edit", duration=DEFAULT_DURATION)
 
 
 def run_xai_video_extend(*, prompt: str, video_url: str, duration: Optional[int] = None, model: Optional[str] = None) -> dict[str, Any]:
-    return _run_xai_video("extend", _mutate_xai_video_async, prompt=prompt, video_url=video_url, model=model,
+    return _run_xai_video("extend", _mutate_xai_video, prompt=prompt, video_url=video_url, model=model,
                           endpoint="extensions", operation="extend",
                           duration=_clamp_duration(duration, max_seconds=10, default=DEFAULT_EXTEND_DURATION))
 
 
 def _run_xai_video(label: str, flow, /, **kwargs: Any) -> dict[str, Any]:
-    """Resolve credentials, then drive ``flow(api_key=, base_url=, **kwargs)`` on a fresh event loop; escaped exception → api_error."""
+    """Resolve credentials, run the flow synchronously, and map escaped exceptions to ``api_error``."""
     prompt, model = kwargs["prompt"], kwargs["model"]
     api_key, base_url = _resolve_xai_credentials()
     if not api_key:
         return _xai_error(_AUTH_REQUIRED_MSG, "auth_required", prompt)
     try:
-        with closing(asyncio.new_event_loop()) as loop:
-            return loop.run_until_complete(flow(api_key=api_key, base_url=base_url, **kwargs))
+        return flow(api_key=api_key, base_url=base_url, **kwargs)
     except Exception as exc:
         logger.warning("xAI video %s unexpected failure: %s", label, exc, exc_info=True)
         return _xai_error(f"xAI video {label} failed: {exc}", "api_error", prompt,
                           model=model or DEFAULT_MODEL, aspect_ratio=kwargs.get("aspect_ratio", DEFAULT_ASPECT_RATIO))
 
 
-async def _generate_xai_video_async(
+def _generate_xai_video(
     *, api_key: str, base_url: str, prompt: str, model: Optional[str], explicit_model: bool, image_url: Optional[str],
     reference_image_urls: Optional[list[str]], duration: Optional[int], aspect_ratio: str, resolution: str) -> dict[str, Any]:
     prompt, image_url = (prompt or "").strip(), (image_url or "").strip()
@@ -247,27 +245,27 @@ async def _generate_xai_video_async(
     clamped_duration = _clamp_duration(duration, has_reference_images=bool(refs))
     payload = {"model": resolved_model, "prompt": prompt, "duration": clamped_duration, "aspect_ratio": aspect_ratio, "resolution": resolution,
                **{k: v for k, v in (("image", image_input), ("reference_images", refs)) if v}}
-    return await _submit_xai_video_payload(api_key, base_url, "generations", payload, modality=modality_used, operation="generate",
-                                           aspect_ratio=aspect_ratio, duration=clamped_duration, resolution=resolution)
+    return _submit_xai_video_payload(api_key, base_url, "generations", payload, modality=modality_used, operation="generate",
+                                     aspect_ratio=aspect_ratio, duration=clamped_duration, resolution=resolution)
 
 
-async def _mutate_xai_video_async(*, api_key: str, base_url: str, prompt: str, video_url: str, model: Optional[str], endpoint: str,
-                                  operation: str, duration: int) -> dict[str, Any]:
-    """Edit or extend using a public HTTPS ``video_url`` input (``url`` on the wire)."""
+def _mutate_xai_video(*, api_key: str, base_url: str, prompt: str, video_url: str, model: Optional[str], endpoint: str,
+                      operation: str, duration: int) -> dict[str, Any]:
+    """Edit or extend a video using the ``video.url`` input field."""
     prompt = (prompt or "").strip()
-    video_input = await _video_input_from_public_url(video_url or "", api_key=api_key, base_url=base_url)
+    video_input = _video_input_from_public_url(video_url or "")
     if not prompt:
         return _xai_error("prompt is required for xAI video edit/extend", "missing_prompt", prompt)
     if not video_input:
         return _xai_error("video_url must be a public HTTPS MP4 URL (the `video`/`public_url` from a prior Imagine result)", "missing_video", prompt)
     payload: dict[str, Any] = {"model": _resolve_model_for_modality(model, modality="text", explicit_model=bool(model)), "prompt": prompt,
                                "video": video_input, **({"duration": duration} if endpoint == "extensions" else {})}
-    return await _submit_xai_video_payload(api_key, base_url, endpoint, payload, modality=operation, operation=operation,
-                                           aspect_ratio=DEFAULT_ASPECT_RATIO, duration=duration)
+    return _submit_xai_video_payload(api_key, base_url, endpoint, payload, modality=operation, operation=operation,
+                                     aspect_ratio=DEFAULT_ASPECT_RATIO, duration=duration)
 
 
-async def _submit_xai_video_payload(api_key: str, base_url: str, endpoint: str, payload: dict[str, Any], *, modality: str, operation: str,
-                                    aspect_ratio: str, duration: int, resolution: Optional[str] = None) -> dict[str, Any]:
+def _submit_xai_video_payload(api_key: str, base_url: str, endpoint: str, payload: dict[str, Any], *, modality: str, operation: str,
+                              aspect_ratio: str, duration: int, resolution: Optional[str] = None) -> dict[str, Any]:
     """POST ``payload`` to ``/videos/{endpoint}``, poll ``/videos/{request_id}`` to a terminal status, shape the response."""
     prompt, resolved_model = payload["prompt"], payload["model"]
     try:
@@ -280,10 +278,10 @@ async def _submit_xai_video_payload(api_key: str, base_url: str, endpoint: str, 
     if storage_options is not None:
         payload["storage_options"] = storage_options
     headers = _xai_headers(api_key)
-    async with httpx.AsyncClient() as client:
+    with httpx.Client() as client:
         try:
-            response = await client.post(f"{base_url}/videos/{endpoint}", headers={**headers, "x-idempotency-key": str(uuid.uuid4())},
-                                         json=payload, timeout=60)
+            response = client.post(f"{base_url}/videos/{endpoint}", headers={**headers, "x-idempotency-key": str(uuid.uuid4())},
+                                   json=payload, timeout=60)
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
             try:
@@ -296,13 +294,13 @@ async def _submit_xai_video_payload(api_key: str, base_url: str, endpoint: str, 
             raise RuntimeError("xAI video response did not include request_id")
         elapsed, status, body = 0.0, "queued", {}
         while elapsed < DEFAULT_TIMEOUT_SECONDS:
-            response = await client.get(f"{base_url}/videos/{request_id}", headers=headers, timeout=30)
+            response = client.get(f"{base_url}/videos/{request_id}", headers=headers, timeout=30)
             response.raise_for_status()
             body = response.json()
             status = (body.get("status") or "").lower()
             if status in _TERMINAL_POLL_STATUSES:
                 break
-            await asyncio.sleep(DEFAULT_POLL_INTERVAL_SECONDS)
+            time.sleep(DEFAULT_POLL_INTERVAL_SECONDS)
             elapsed += DEFAULT_POLL_INTERVAL_SECONDS
         else:
             return _xai_error(f"Timed out waiting for xAI video request after {DEFAULT_TIMEOUT_SECONDS}s", "timeout", prompt,

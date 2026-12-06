@@ -10,7 +10,17 @@ import {
   IconLock
 } from '@tabler/icons-react'
 import { atom } from 'nanostores'
-import { type ComponentProps, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import {
+  type ComponentProps,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState
+} from 'react'
 import { createPortal } from 'react-dom'
 
 import { useComposerScope } from '@/app/chat/composer/scope'
@@ -37,6 +47,8 @@ export const PR_CARD_OPEN_DELAY_MS = 240
 export const PR_CARD_HIDE_GRACE_MS = 160
 const CARD_GAP_PX = 6
 const VIEWPORT_MARGIN_PX = 8
+// A link starts its lookup once within this distance of the visible transcript.
+const NEAR_VIEWPORT_MARGIN = '200px'
 
 const STATE_ICON: Record<GithubPrState, typeof IconGitMerge> = {
   closed: IconGitPullRequestClosed,
@@ -59,6 +71,8 @@ export function prStateLabel(copy: GithubPrLinkCopy, state: GithubPrState): stri
 interface CardTarget {
   anchorEl: HTMLElement
   cardId: string
+  /** Runs when the card actually opens (after the hover delay): re-asks a stale or failed preview. */
+  onOpen?: () => void
 }
 
 export const $githubPrCardTarget = atom<CardTarget | null>(null)
@@ -89,15 +103,19 @@ function scheduleOpen(target: CardTarget, immediate = false) {
   clearTimers()
 
   if (immediate || $githubPrCardTarget.get()?.anchorEl === target.anchorEl) {
+    target.onOpen?.()
     $githubPrCardTarget.set(target)
 
     return
   }
 
+  // A pointer sweeping across a paragraph of links asks nothing: only a link still held after the
+  // delay re-asks its preview.
   openTimer = window.setTimeout(() => {
     openTimer = null
 
     if (target.anchorEl.isConnected && heldOpen(target)) {
+      target.onOpen?.()
       $githubPrCardTarget.set(target)
 
       return
@@ -332,6 +350,64 @@ function GithubPrCard({ anchorEl, cardId, data }: { anchorEl: HTMLElement; cardI
   )
 }
 
+// ── near-viewport latch, one observer shared by every PR link ─────────────────────────────────────
+
+let nearObserver: IntersectionObserver | null = null
+const nearCallbacks = new Map<Element, () => void>()
+
+function stopWatching(el: Element) {
+  if (!nearCallbacks.delete(el)) {
+    return
+  }
+
+  nearObserver?.unobserve(el)
+
+  if (nearCallbacks.size === 0) {
+    nearObserver?.disconnect()
+    nearObserver = null
+  }
+}
+
+/** Calls `onNear` once `el` comes within `NEAR_VIEWPORT_MARGIN` of the viewport; returns a cancel. */
+function watchNearViewport(el: Element, onNear: () => void): () => void {
+  nearObserver ??= new IntersectionObserver(
+    entries => {
+      for (const entry of entries) {
+        const callback = entry.isIntersecting ? nearCallbacks.get(entry.target) : undefined
+
+        if (callback) {
+          stopWatching(entry.target)
+          callback()
+        }
+      }
+    },
+    { rootMargin: NEAR_VIEWPORT_MARGIN, scrollMargin: NEAR_VIEWPORT_MARGIN }
+  )
+  nearCallbacks.set(el, onNear)
+  nearObserver.observe(el)
+
+  return () => stopWatching(el)
+}
+
+/** True once the element has neared the viewport, or the user hovered / focused it (`latch`);
+ *  stays true. Without `IntersectionObserver` every link counts as near. */
+function useNearViewport(ref: RefObject<HTMLElement | null>): [boolean, () => void] {
+  const [near, setNear] = useState(() => typeof IntersectionObserver === 'undefined')
+  const latch = useCallback(() => setNear(true), [])
+
+  useEffect(() => {
+    const el = ref.current
+
+    if (near || !el) {
+      return
+    }
+
+    return watchNearViewport(el, latch)
+  }, [latch, near, ref])
+
+  return [near, latch]
+}
+
 // ── inline chip ───────────────────────────────────────────────────────────────────────────────────
 
 interface GithubPrLinkProps extends Omit<ComponentProps<'a'>, 'children' | 'href' | 'target'> {
@@ -350,11 +426,19 @@ export function GithubPrLink({ children, className, href, label, prRef, ...rest 
   const { t } = useI18n()
   // A session tile's transcript asks its own gateway and profile, not the foreground window's.
   const scope = useComposerScope()
-  const { entry, recheck } = useGithubPrPreview(prRef, { connectionId: scope.connectionId, profile: scope.profile })
+  const wrapperRef = useRef<HTMLSpanElement | null>(null)
+  // Only links near the viewport ask GitHub; a long transcript's off-screen links wait.
+  const [near, latchNear] = useNearViewport(wrapperRef)
+
+  const { entry, recheck } = useGithubPrPreview(
+    prRef,
+    { connectionId: scope.connectionId, profile: scope.profile },
+    near
+  )
+
   const data = entry?.status === 'ready' ? entry.data : null
   const state = data?.state
   const shortened = isRestatedPrLabel(label, prRef)
-  const wrapperRef = useRef<HTMLSpanElement | null>(null)
   const cardId = `github-pr-card-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
   const target = useStore($githubPrCardTarget)
   const open = Boolean(data && target && target.anchorEl === wrapperRef.current)
@@ -376,14 +460,15 @@ export function GithubPrLink({ children, className, href, label, prRef, ...rest 
   )
 
   // The hover / focus request stands while the preview loads: the card renders once data arrives if
-  // the link is still held (leaving or blurring clears the target first). Stale data is re-asked.
+  // the link is still held (leaving or blurring clears the target first). Hovering or focusing a link
+  // that has not loaded yet loads it; stale or retryable data is re-asked only when the card opens.
   const request = (immediate: boolean) => {
     const el = wrapperRef.current
 
-    recheck()
+    latchNear()
 
     if (el) {
-      scheduleOpen({ anchorEl: el, cardId }, immediate)
+      scheduleOpen({ anchorEl: el, cardId, onOpen: recheck }, immediate)
     }
   }
 

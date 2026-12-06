@@ -1,6 +1,9 @@
 """GitHub PR previews for chat links: validation, credential ladder, state, cache, route."""
 
+import email.message
+import io
 import threading
+import urllib.error
 
 import pytest
 
@@ -212,12 +215,19 @@ def test_errors_never_carry_the_token(monkeypatch):
     assert "supersecret" not in info.value.detail and "supersecret" not in str(info.value)
 
 
-def test_rate_limit_maps_to_503(monkeypatch):
+def test_rate_limit_maps_to_429_and_is_not_cached(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(g, "_clock", lambda: now[0])
     monkeypatch.setattr(g, "_read_gh_token", lambda: None)
-    monkeypatch.setattr(g, "_rest_fetch", _Rest({None: 429}))
+    rest = _Rest({None: 429})
+    monkeypatch.setattr(g, "_rest_fetch", rest)
     with pytest.raises(g.PrPreviewError) as info:
         g.get_pr_preview("o", "r", "7")
-    assert info.value.status == 503
+    assert (info.value.status, info.value.detail) == (429, "GitHub rate limit reached")
+    assert not g._cache
+    now[0] += g.COOLDOWN_MIN_S + 1
+    rest.answers[None] = _raw()
+    assert g.get_pr_preview("o", "r", "7")["state"] == "open"
 
 
 # ── profile scope ─────────────────────────────────────────────────────────────
@@ -350,7 +360,7 @@ def test_errors_are_cached_briefly(monkeypatch):
     now = [0.0]
     monkeypatch.setattr(g, "_clock", lambda: now[0])
     monkeypatch.setattr(g, "_read_gh_token", lambda: None)
-    rest = _Rest({None: 404})
+    rest = _Rest({None: 502})
     monkeypatch.setattr(g, "_rest_fetch", rest)
     for _ in range(3):
         with pytest.raises(g.PrPreviewError):
@@ -361,7 +371,27 @@ def test_errors_are_cached_briefly(monkeypatch):
     assert g.get_pr_preview("o", "r", "7")["state"] == "open"
 
 
+def test_not_found_is_cached_for_ten_minutes(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(g, "_clock", lambda: now[0])
+    monkeypatch.setattr(g, "_read_gh_token", lambda: None)
+    rest = _Rest({None: 404})
+    monkeypatch.setattr(g, "_rest_fetch", rest)
+    for step in (0, g.TTL_ERROR_S + 1, g.TTL_NOT_FOUND_S - g.TTL_ERROR_S - 2):
+        now[0] += step
+        with pytest.raises(g.PrPreviewError) as info:
+            g.get_pr_preview("o", "r", "7")
+        assert info.value.status == 404
+    assert len(rest.calls) == 1
+    assert g.TTL_NOT_FOUND_S == 600.0
+    now[0] += 2
+    rest.answers[None] = _raw()
+    assert g.get_pr_preview("o", "r", "7")["state"] == "open"
+    assert len(rest.calls) == 2
+
+
 def test_cache_is_bounded(monkeypatch):
+    monkeypatch.setattr(g, "BUDGET_ANON", (1000.0, 0.0))
     monkeypatch.setattr(g, "_read_gh_token", lambda: None)
     monkeypatch.setattr(g, "_rest_fetch", _Rest({None: _raw()}))
     for n in range(1, g.CACHE_MAX_ENTRIES + 20):
@@ -391,6 +421,317 @@ def test_concurrent_lookups_share_one_request(monkeypatch):
         t.join(timeout=5)
     assert len(calls) == 1
     assert len(results) == 6 and all(r["state"] == "open" for r in results)
+
+
+# ── upstream budget ───────────────────────────────────────────────────────────
+
+
+def _over_budget(fn):
+    with pytest.raises(g.PrPreviewError) as info:
+        fn()
+    assert (info.value.status, info.value.detail) == (429, "GitHub rate limit reached")
+
+
+def test_unauthenticated_budget_is_global_and_charged_only_upstream(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(g, "_clock", lambda: now[0])
+    monkeypatch.setattr(g, "_read_gh_token", lambda: None)
+    rest = _Rest({None: _raw()})
+    monkeypatch.setattr(g, "_rest_fetch", rest)
+    for n in range(1, 11):
+        for _ in range(2):  # the second lookup is a cache hit, which is free
+            _in_scope({}, f"/profiles/{n % 2}", lambda: g.get_pr_preview("o", "r", str(n)))
+    assert len(rest.calls) == 10
+    # Burst 10 spent, across profiles: unauthenticated GitHub limits the address, not the profile.
+    _over_budget(lambda: _in_scope({}, "/profiles/other", lambda: g.get_pr_preview("o", "r", "11")))
+    _over_budget(lambda: g.get_pr_preview("o", "r", "11"))  # the 429 was not cached …
+    assert len(rest.calls) == 10
+    now[0] += 120  # … and one lookup refills every two minutes
+    assert g.get_pr_preview("o", "r", "11")["state"] == "open"
+    _over_budget(lambda: g.get_pr_preview("o", "r", "12"))
+    assert len(rest.calls) == 11
+
+
+def test_authenticated_budget_is_per_profile_scope(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(g, "_clock", lambda: now[0])
+    monkeypatch.setattr(g, "_read_gh_token", lambda: None)
+    rest = _Rest({"a-secret": _raw(), "b-secret": _raw()})
+    monkeypatch.setattr(g, "_rest_fetch", rest)
+
+    def in_a(n):
+        return _in_scope({"GH_TOKEN": "a-secret"}, "/profiles/a", lambda: g.get_pr_preview("o", "r", str(n)))
+
+    for n in range(1, 31):
+        in_a(n)
+    _over_budget(lambda: in_a(31))
+    # Another profile's token has its own budget.
+    _in_scope({"GH_TOKEN": "b-secret"}, "/profiles/b", lambda: g.get_pr_preview("o", "r", "31"))
+    now[0] += 6  # ten a minute
+    assert in_a(31)["state"] == "open"
+    _over_budget(lambda: in_a(32))
+    assert len(rest.calls) == 32
+
+
+def test_over_budget_answers_with_the_expired_preview(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(g, "_clock", lambda: now[0])
+    monkeypatch.setattr(g, "BUDGET_ANON", (1.0, 0.0))
+    monkeypatch.setattr(g, "_read_gh_token", lambda: None)
+    rest = _Rest({None: _raw(title="first answer")})
+    monkeypatch.setattr(g, "_rest_fetch", rest)
+    g.get_pr_preview("o", "r", "7")
+    now[0] += g.TTL_ACTIVE_S + 1
+    rest.answers[None] = _raw(title="never asked")
+    assert g.get_pr_preview("o", "r", "7")["title"] == "first answer"
+    assert len(rest.calls) == 1
+
+
+def test_coalesced_lookups_are_charged_once(monkeypatch):
+    monkeypatch.setattr(g, "BUDGET_ANON", (1.0, 0.0))
+    monkeypatch.setattr(g, "_read_gh_token", lambda: None)
+    started, release = threading.Event(), threading.Event()
+
+    def slow(owner, repo, number, token):
+        started.set()
+        assert release.wait(timeout=5)
+        return _raw()
+
+    monkeypatch.setattr(g, "_rest_fetch", slow)
+    results, errors = [], []
+
+    def look():
+        try:
+            results.append(g.get_pr_preview("o", "r", "7"))
+        except g.PrPreviewError as exc:
+            errors.append(exc.status)
+
+    threads = [threading.Thread(target=look) for _ in range(4)]
+    threads[0].start()
+    assert started.wait(timeout=5)
+    for t in threads[1:]:
+        t.start()
+    release.set()
+    for t in threads:
+        t.join(timeout=5)
+    assert (len(results), errors) == (4, [])
+
+
+def test_clear_cache_resets_budgets_and_cooldowns(monkeypatch):
+    monkeypatch.setattr(g, "BUDGET_ANON", (1.0, 0.0))
+    monkeypatch.setattr(g, "_read_gh_token", lambda: None)
+    monkeypatch.setattr(g, "_rest_fetch", _Rest({None: _raw()}))
+    g.get_pr_preview("o", "r", "1")
+    _over_budget(lambda: g.get_pr_preview("o", "r", "2"))
+    g._start_cooldown(("anon",), 600)
+    g.clear_cache()
+    assert g.get_pr_preview("o", "r", "2")["state"] == "open"
+
+
+# ── GitHub rate-limit answers ─────────────────────────────────────────────────
+
+
+def _headers(**values):
+    message = email.message.Message()
+    for name, value in values.items():
+        message[name.replace("_", "-")] = str(value)
+    return message
+
+
+class _Urlopen:
+    """Answers ``urlopen`` with queued (status, headers, body) tuples and records each request."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.requests = []
+
+    def __call__(self, request, timeout=None):
+        self.requests.append(request)
+        status, headers, body = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if status >= 400:
+            raise urllib.error.HTTPError(request.full_url, status, "error", headers, io.BytesIO(b"{}"))
+        return _Response(headers, body)
+
+
+class _Response:
+    def __init__(self, headers, body):
+        self.headers = headers
+        self._body = body
+
+    def read(self):
+        return __import__("json").dumps(self._body).encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+@pytest.mark.parametrize(
+    "status,headers",
+    [
+        (403, {"X_RateLimit_Remaining": 0, "X_RateLimit_Reset": 1_000_900}),
+        (403, {"Retry_After": 900}),
+        (429, {"Retry_After": 900}),
+    ],
+)
+def test_rate_limit_answer_cools_down_until_reset_with_zero_upstream_calls(monkeypatch, status, headers):
+    now = [0.0]
+    monkeypatch.setattr(g, "_clock", lambda: now[0])
+    monkeypatch.setattr(g, "_wall", lambda: 1_000_000.0)
+    monkeypatch.setattr(g, "_read_gh_token", lambda: None)
+    monkeypatch.setattr(g, "_gh_path", lambda: "/usr/bin/gh")
+    monkeypatch.setattr(g, "_gh_fetch", lambda *a: pytest.fail("a rate limit must not fan out to gh api"))
+    upstream = _Urlopen((status, _headers(**headers), None), (200, _headers(), _raw()))
+    monkeypatch.setattr(g.urllib.request, "urlopen", upstream)
+
+    for n in ("7", "8", "7"):
+        _over_budget(lambda: g.get_pr_preview("o", "r", n))  # 429, never 404
+    assert len(upstream.requests) == 1
+    now[0] += 899
+    _over_budget(lambda: g.get_pr_preview("o", "r", "9"))
+    assert len(upstream.requests) == 1
+    now[0] += 2
+    assert g.get_pr_preview("o", "r", "7")["state"] == "open"
+    assert len(upstream.requests) == 2
+
+
+@pytest.mark.parametrize("seconds,expected", [(5, 60.0), (90_000, 3600.0), (300, 300.0)])
+def test_rate_limit_cooldown_is_clamped(monkeypatch, seconds, expected):
+    monkeypatch.setattr(g, "_wall", lambda: 1_000_000.0)
+    assert g._rate_limit_cooldown(429, _headers(Retry_After=seconds)) == expected
+    reset = _headers(X_RateLimit_Remaining=0, X_RateLimit_Reset=1_000_000 + seconds)
+    assert g._rate_limit_cooldown(403, reset) == expected
+
+
+def test_permission_403_is_not_a_rate_limit():
+    assert g._rate_limit_cooldown(403, _headers(X_RateLimit_Remaining=4000)) is None
+    assert g._rate_limit_cooldown(403, None) is None
+    assert g._rate_limit_cooldown(404, _headers(Retry_After=60)) is None
+
+
+def test_cooldown_serves_the_expired_preview(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(g, "_clock", lambda: now[0])
+    monkeypatch.setattr(g, "_wall", lambda: 1_000_000.0)
+    monkeypatch.setattr(g, "_read_gh_token", lambda: None)
+    upstream = _Urlopen((200, _headers(), _raw(title="cached")), (429, _headers(Retry_After=600), None))
+    monkeypatch.setattr(g.urllib.request, "urlopen", upstream)
+    g.get_pr_preview("o", "r", "7")
+    now[0] += g.TTL_ACTIVE_S + 1
+    assert g.get_pr_preview("o", "r", "7")["title"] == "cached"  # the 429 itself
+    assert g.get_pr_preview("o", "r", "7")["title"] == "cached"  # cooling down
+    assert len(upstream.requests) == 2
+
+
+def test_low_remaining_quota_stops_previews_until_reset(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(g, "_clock", lambda: now[0])
+    monkeypatch.setattr(g, "_wall", lambda: 1_000_000.0)
+    low = _headers(X_RateLimit_Limit=5000, X_RateLimit_Remaining=499, X_RateLimit_Reset=1_001_200)
+    upstream = _Urlopen((200, low, _raw()))
+    monkeypatch.setattr(g.urllib.request, "urlopen", upstream)
+
+    def in_profile(n):
+        return _in_scope({"GH_TOKEN": "a-secret"}, "/profiles/a", lambda: g.get_pr_preview("o", "r", str(n)))
+
+    assert in_profile(1)["state"] == "open"  # the answer itself is kept
+    assert upstream.requests[0].get_header("Authorization") == "Bearer a-secret"
+    _over_budget(lambda: in_profile(2))
+    now[0] += g.TTL_ACTIVE_S + 1
+    assert in_profile(1)["state"] == "open"  # expired, served from cache
+    assert len(upstream.requests) == 1
+    now[0] = 1200 + 1
+    assert in_profile(2)["state"] == "open"
+    assert len(upstream.requests) == 2
+
+
+def test_healthy_remaining_quota_keeps_going_upstream(monkeypatch):
+    healthy = _headers(X_RateLimit_Limit=5000, X_RateLimit_Remaining=500, X_RateLimit_Reset=1)
+    upstream = _Urlopen((200, healthy, _raw()))
+    monkeypatch.setattr(g.urllib.request, "urlopen", upstream)
+    monkeypatch.setattr(g, "_read_gh_token", lambda: None)
+    for n in (1, 2, 3):
+        g.get_pr_preview("o", "r", str(n))
+    assert len(upstream.requests) == 3
+
+
+# ── one lookup, one upstream call ─────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("status", [429, 500, 502, 0])
+def test_token_failure_that_is_not_about_credentials_does_not_retry_unauthenticated(monkeypatch, status):
+    monkeypatch.setenv("GH_TOKEN", "env-secret")
+    rest = _Rest({"env-secret": status, None: _raw()})
+    monkeypatch.setattr(g, "_rest_fetch", rest)
+    with pytest.raises(g.PrPreviewError) as info:
+        g.get_pr_preview("o", "r", "7")
+    assert info.value.status == (429 if status == 429 else 502)
+    assert [c[3] for c in rest.calls] == ["env-secret"]
+
+
+def test_token_rate_limit_403_does_not_retry_unauthenticated(monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", "env-secret")
+    rest = _Rest({None: _raw()})
+
+    def fetch(owner, repo, number, token):
+        rest.calls.append((owner, repo, number, token))
+        if token:
+            raise g._UpstreamError(403, 600.0)
+        return _raw()
+
+    monkeypatch.setattr(g, "_rest_fetch", fetch)
+    _over_budget(lambda: g.get_pr_preview("o", "r", "7"))
+    assert [c[3] for c in rest.calls] == ["env-secret"]
+
+
+def test_denied_token_retries_unauthenticated(monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", "env-secret")
+    rest = _Rest({"env-secret": 403, None: _raw()})
+    monkeypatch.setattr(g, "_rest_fetch", rest)
+    assert g.get_pr_preview("o", "r", "7")["state"] == "open"
+    assert [c[3] for c in rest.calls] == ["env-secret", None]
+
+
+@pytest.mark.parametrize("status", [429, 500, 0])
+def test_gh_api_never_runs_after_a_rate_limit_or_outage(monkeypatch, status):
+    monkeypatch.setattr(g, "_read_gh_token", lambda: None)
+    monkeypatch.setattr(g, "_gh_path", lambda: "/usr/bin/gh")
+    monkeypatch.setattr(g, "_gh_fetch", lambda *a: pytest.fail("gh api must not run"))
+    monkeypatch.setattr(g, "_rest_fetch", _Rest({None: status}))
+    with pytest.raises(g.PrPreviewError) as info:
+        g.get_pr_preview("o", "r", "7")
+    assert info.value.status == (429 if status == 429 else 502)
+
+
+def test_gh_api_runs_for_a_permission_403(monkeypatch):
+    monkeypatch.setattr(g, "_read_gh_token", lambda: None)
+    monkeypatch.setattr(g, "_gh_path", lambda: "/usr/bin/gh")
+    monkeypatch.setattr(g, "_rest_fetch", _Rest({None: 403}))
+    monkeypatch.setattr(g, "_gh_fetch", lambda o, r, n: _raw(state="closed"))
+    assert g.get_pr_preview("o", "r", "7")["state"] == "closed"
+
+
+def test_unauthenticated_cooldown_blocks_the_token_fallback(monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", "env-secret")
+    rest = _Rest({"env-secret": 401, None: _raw()})
+    monkeypatch.setattr(g, "_rest_fetch", rest)
+    g._start_cooldown(("anon",), 600)
+    _over_budget(lambda: g.get_pr_preview("o", "r", "7"))
+    assert [c[3] for c in rest.calls] == ["env-secret"]
+
+
+@pytest.mark.parametrize("denied_status", [401, 403])
+def test_token_fallback_is_bounded_by_the_unauthenticated_budget(monkeypatch, denied_status):
+    monkeypatch.setenv("GH_TOKEN", "env-secret")
+    monkeypatch.setattr(g, "BUDGET_ANON", (3, 1.0 / 120.0))
+    rest = _Rest({"env-secret": denied_status, None: _raw()})
+    monkeypatch.setattr(g, "_rest_fetch", rest)
+    for n in range(1, 4):
+        assert g.get_pr_preview("o", "r", str(n))["state"] == "open"
+    _over_budget(lambda: g.get_pr_preview("o", "r", "4"))
+    assert sum(1 for c in rest.calls if c[3] is None) == 3
 
 
 # ── route ─────────────────────────────────────────────────────────────────────
@@ -453,6 +794,18 @@ def test_route_maps_not_found(client, monkeypatch):
     monkeypatch.setattr(g, "_read_gh_token", lambda: None)
     monkeypatch.setattr(g, "_rest_fetch", _Rest({None: 404}))
     assert client.get("/api/git/github-pr", params={"owner": "o", "repo": "r", "number": "7"}).status_code == 404
+
+
+def test_route_maps_a_rate_limit_to_429(client, monkeypatch):
+    monkeypatch.setattr(g, "_read_gh_token", lambda: None)
+
+    def fetch(owner, repo, number, token):
+        raise g._UpstreamError(403, 600.0)
+
+    monkeypatch.setattr(g, "_rest_fetch", fetch)
+    res = client.get("/api/git/github-pr", params={"owner": "o", "repo": "r", "number": "7"})
+    assert res.status_code == 429
+    assert res.json()["detail"] == "GitHub rate limit reached"
 
 
 def test_route_requires_auth():

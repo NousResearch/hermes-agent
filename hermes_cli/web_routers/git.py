@@ -117,7 +117,8 @@ async def github_pr_preview_route(
     Public and private repositories (the requesting profile's ``GH_TOKEN``/``GITHUB_TOKEN`` or the
     ``gh`` login), resolved inside that profile's home + secret scope; cached and coalesced per
     profile in ``hermes_cli.github_pr_preview``. 400 on a malformed reference, 404 when
-    the PR does not exist or the credentials cannot see it, 502/503 when GitHub cannot answer.
+    the PR does not exist or the credentials cannot see it, 429 when GitHub rate-limits or the
+    preview budget is spent (with no earlier preview to answer from), 502 when GitHub cannot answer.
     """
     try:
         _github_pr_preview.validate_pr_ref(owner, repo, number)

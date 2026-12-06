@@ -20,10 +20,23 @@ never logged, cached in a payload, or included in an error message.
 Answers are cached in memory (bounded, TTL by state) and concurrent lookups of one PR share a
 single upstream request. Cache, in-flight and token keys carry the requesting profile, so one
 profile's answer (or failure) never masks another's.
+
+Previews are a convenience, so they spend only a small share of the user's GitHub quota and leave
+the rest for real ``gh`` and agent work:
+
+* a token bucket is charged once per lookup that actually goes upstream (cache hits and coalesced
+  lookups are free): per profile scope when a token is in use, one process-wide bucket otherwise
+  (GitHub's unauthenticated limit is per address);
+* GitHub's rate-limit answers (``429``, or ``403`` with ``Retry-After`` /
+  ``X-RateLimit-Remaining: 0``) and a successful answer that leaves less than 10% of the limit
+  start a cooldown with no upstream calls until GitHub's reset;
+* over budget or cooling down, a lookup answers with the last (expired) preview when there is
+  one, else ``429``, and neither outcome is cached.
 """
 
 from __future__ import annotations
 
+import email.utils
 import json
 import logging
 import os
@@ -59,6 +72,8 @@ _NUMBER_RE = re.compile(r"[1-9][0-9]{0,9}")
 TTL_ACTIVE_S = 300.0
 TTL_SETTLED_S = 1800.0
 TTL_ERROR_S = 60.0
+# A PR that does not exist (or these credentials cannot see) rarely appears within minutes.
+TTL_NOT_FOUND_S = 600.0
 TOKEN_TTL_S = 300.0
 CACHE_MAX_ENTRIES = 256
 EXCERPT_MAX_CHARS = 280
@@ -73,10 +88,31 @@ class PrPreviewError(Exception):
         self.detail = detail
 
 
+# Upstream budget (token buckets): (burst, refill per second).
+BUDGET_AUTH = (30.0, 10.0 / 60.0)  # at most 600/h of an authenticated 5,000/h
+BUDGET_ANON = (10.0, 1.0 / 120.0)  # at most 30/h of the unauthenticated 60/h per address
+# A rate-limit cooldown lasts until GitHub's reset, within these bounds.
+COOLDOWN_MIN_S = 60.0
+COOLDOWN_MAX_S = 3600.0
+# Stop going upstream once a successful answer leaves less than this share of the limit.
+RESERVE_FRACTION = 0.10
+RATE_LIMITED_DETAIL = "GitHub rate limit reached"
+
+
 class _UpstreamError(Exception):
-    def __init__(self, status: int):
+    """A failed upstream call. ``cooldown_s`` is set when GitHub rate-limited it: how long to stay
+    away (``0`` when an existing cooldown already covers it)."""
+
+    def __init__(self, status: int, cooldown_s: Optional[float] = None):
         super().__init__(f"GitHub answered {status}")
         self.status = status
+        if cooldown_s is None and status == 429:
+            cooldown_s = COOLDOWN_MIN_S
+        self.cooldown_s = cooldown_s
+
+    @property
+    def rate_limited(self) -> bool:
+        return self.cooldown_s is not None
 
 
 def validate_pr_ref(owner: Any, repo: Any, number: Any) -> tuple[str, str, int]:
@@ -190,6 +226,109 @@ def _forget_gh_token() -> None:
         _token_cache.pop(_scope_id(), None)
 
 
+# ── upstream budget + rate limits ─────────────────────────────────────────────────────────────────
+
+_budget_lock = threading.Lock()
+# Per budget key (see ``_budget_key``): [tokens left, clock of the last refill].
+_buckets: dict[tuple[str, ...], list[float]] = {}
+# Per budget key: clock time until which nothing goes upstream.
+_cooldowns: dict[tuple[str, ...], float] = {}
+_wall: Callable[[], float] = time.time
+
+
+def _budget_key(token: Optional[str]) -> tuple[str, ...]:
+    """The requesting profile's budget when it authenticates; one shared budget otherwise."""
+    return ("auth", *_scope_id()) if token else ("anon",)
+
+
+def _cooldown_left(key: tuple[str, ...]) -> float:
+    with _budget_lock:
+        return max(0.0, _cooldowns.get(key, 0.0) - _clock())
+
+
+def _start_cooldown(key: tuple[str, ...], seconds: float) -> None:
+    if seconds <= 0:
+        return
+    with _budget_lock:
+        until = _clock() + seconds
+        if until > _cooldowns.get(key, 0.0):
+            _cooldowns[key] = until
+
+
+def _admit(key: tuple[str, ...]) -> bool:
+    """Charge one upstream lookup to ``key``; ``False`` while cooling down or over budget."""
+    burst, per_s = BUDGET_AUTH if key[0] == "auth" else BUDGET_ANON
+    with _budget_lock:
+        now = _clock()
+        if _cooldowns.get(key, 0.0) > now:
+            return False
+        tokens, last = _buckets.get(key, [burst, now])
+        tokens = min(burst, tokens + max(0.0, now - last) * per_s)
+        if tokens < 1.0:
+            _buckets[key] = [tokens, now]
+            return False
+        _buckets[key] = [tokens - 1.0, now]
+        return True
+
+
+def _header(headers: Any, name: str) -> Optional[str]:
+    value = headers.get(name) if headers is not None else None
+    return str(value).strip() if value is not None else None
+
+
+def _number(value: Optional[str]) -> Optional[float]:
+    try:
+        return float(value) if value is not None else None
+    except ValueError:
+        return None
+
+
+def _clamp_cooldown(seconds: float) -> float:
+    return min(COOLDOWN_MAX_S, max(COOLDOWN_MIN_S, seconds))
+
+
+def _reset_delay(headers: Any) -> float:
+    """Seconds until ``X-RateLimit-Reset`` (an epoch), clamped to the cooldown bounds."""
+    reset = _number(_header(headers, "X-RateLimit-Reset"))
+    return _clamp_cooldown(reset - _wall() if reset is not None else COOLDOWN_MIN_S)
+
+
+def _retry_delay(headers: Any) -> float:
+    """``Retry-After`` (seconds or an HTTP date), else the reset delay; clamped."""
+    retry_after = _header(headers, "Retry-After")
+    if retry_after is not None:
+        seconds = _number(retry_after)
+        if seconds is None:
+            try:
+                seconds = email.utils.parsedate_to_datetime(retry_after).timestamp() - _wall()
+            except (TypeError, ValueError, IndexError, OverflowError):
+                seconds = None
+        if seconds is not None:
+            return _clamp_cooldown(seconds)
+    return _reset_delay(headers)
+
+
+def _rate_limit_cooldown(status: int, headers: Any) -> Optional[float]:
+    """The cooldown for a rate-limited answer (``429``, or ``403`` with ``Retry-After`` or no
+    requests remaining); ``None`` for any other answer."""
+    if status == 429:
+        return _retry_delay(headers)
+    if status == 403 and (
+        _header(headers, "Retry-After") is not None or _header(headers, "X-RateLimit-Remaining") == "0"
+    ):
+        return _retry_delay(headers)
+    return None
+
+
+def _reserve_cooldown(headers: Any) -> Optional[float]:
+    """A cooldown once a successful answer leaves less than ``RESERVE_FRACTION`` of the limit."""
+    remaining = _number(_header(headers, "X-RateLimit-Remaining"))
+    limit = _number(_header(headers, "X-RateLimit-Limit"))
+    if remaining is None or not limit or limit <= 0:
+        return None
+    return _reset_delay(headers) if remaining < limit * RESERVE_FRACTION else None
+
+
 # ── upstream fetchers (module-level so tests can replace them) ─────────────────────────────────────
 
 
@@ -205,9 +344,12 @@ def _rest_fetch(owner: str, repo: str, number: int, token: Optional[str]) -> dic
     request = urllib.request.Request(url, headers=headers, method="GET")
     try:
         with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_S) as response:
+            reserve = _reserve_cooldown(response.headers)
+            if reserve is not None:
+                _start_cooldown(_budget_key(token), reserve)
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
-        raise _UpstreamError(exc.code) from None
+        raise _UpstreamError(exc.code, _rate_limit_cooldown(exc.code, exc.headers)) from None
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         raise _UpstreamError(0) from None
 
@@ -221,6 +363,8 @@ def _gh_fetch(owner: str, repo: str, number: int) -> dict:
         raise _UpstreamError(0)
     if proc.returncode != 0:
         err = (proc.stderr or "") + (proc.stdout or "")
+        if "HTTP 429" in err or "rate limit" in err.lower():
+            raise _UpstreamError(429)
         if "HTTP 404" in err or "Not Found" in err:
             raise _UpstreamError(404)
         raise _UpstreamError(0)
@@ -230,26 +374,51 @@ def _gh_fetch(owner: str, repo: str, number: int) -> dict:
         raise _UpstreamError(0) from None
 
 
-def _fetch_raw(owner: str, repo: str, number: int) -> dict:
-    token = resolve_token()
+def _denied(exc: _UpstreamError) -> bool:
+    """A ``403`` that is a permission answer, not a rate limit."""
+    return exc.status == 403 and not exc.rate_limited
+
+
+def _upstream(key: tuple[str, ...], call: Callable[[], dict]) -> dict:
+    """One upstream call; a rate-limited answer starts ``key``'s cooldown."""
+    try:
+        return call()
+    except _UpstreamError as exc:
+        if exc.cooldown_s:
+            _start_cooldown(key, exc.cooldown_s)
+        raise
+
+
+def _fetch_raw(owner: str, repo: str, number: int, token: Optional[str]) -> dict:
+    """One lookup, normally one upstream call. A second only follows an answer that says the
+    credentials were the problem: the token was rejected (``401``) or denied (``403``) → retry
+    unauthenticated; no token and unauthenticated REST cannot see it (``404``/``403``) → ``gh api``,
+    whose own credential store may reach a private repository. Rate limits, ``5xx`` and network
+    failures never fan out."""
     if token:
         try:
-            return _rest_fetch(owner, repo, number, token)
+            return _upstream(_budget_key(token), lambda: _rest_fetch(owner, repo, number, token))
         except _UpstreamError as exc:
-            if exc.status == 404:
-                raise
             if exc.status == 401 and not _env_token():
                 # A revoked gh token: forget it so the next lookup re-reads `gh auth token`.
                 _forget_gh_token()
-            # 401/403/5xx/network: a public repository may still answer without the token.
+            if exc.status != 401 and not _denied(exc):
+                raise
+            # 401/denied: a public repository may still answer without the token.
+    anon = _budget_key(None)
+    if token:
+        # Admitted under the auth bucket above; falling back to unauthenticated REST must still
+        # stay inside the shared IP budget (and its cooldown).
+        if not _admit(anon):
+            raise _UpstreamError(429, 0.0)
+    elif _cooldown_left(anon) > 0:
+        raise _UpstreamError(429, 0.0)
     try:
-        return _rest_fetch(owner, repo, number, None)
+        return _upstream(anon, lambda: _rest_fetch(owner, repo, number, None))
     except _UpstreamError as exc:
-        # `gh api` uses gh's own credential store, which may work even when no token could be
-        # printed (and is the only way left when unauthenticated REST is rate-limited or blocked).
-        if not token and _gh_path():
-            return _gh_fetch(owner, repo, number)
-        raise exc
+        if not token and _gh_path() and (exc.status == 404 or _denied(exc)):
+            return _upstream(anon, lambda: _gh_fetch(owner, repo, number))
+        raise
 
 
 # ── normalization ─────────────────────────────────────────────────────────────────────────────────
@@ -332,11 +501,11 @@ def normalize_pr(owner: str, repo: str, number: int, raw: dict) -> dict:
 
 
 def _error_for(exc: _UpstreamError) -> PrPreviewError:
+    if exc.rate_limited:
+        return PrPreviewError(429, RATE_LIMITED_DETAIL)
     if exc.status in (401, 403, 404):
         # GitHub answers 404 for a private repository the credentials cannot see.
         return PrPreviewError(404, "pull request not found or not accessible")
-    if exc.status == 429:
-        return PrPreviewError(503, "GitHub rate limit reached")
     return PrPreviewError(502, "GitHub is unavailable")
 
 
@@ -368,6 +537,9 @@ def clear_cache() -> None:
         _inflight.clear()
     with _token_lock:
         _token_cache.clear()
+    with _budget_lock:
+        _buckets.clear()
+        _cooldowns.clear()
 
 
 def get_pr_preview(owner: Any, repo: Any, number: Any) -> dict:
@@ -384,8 +556,8 @@ def get_pr_preview(owner: Any, repo: Any, number: Any) -> dict:
             if isinstance(value, PrPreviewError):
                 raise value
             return dict(value)
-        if hit:
-            _cache.pop(key, None)
+        # An expired preview stays cached: it answers while GitHub is out of budget or cooling down.
+        expired = dict(hit[1]) if hit and isinstance(hit[1], dict) else None
         pending = _inflight.get(key)
         leader = pending is None
         if leader:
@@ -403,12 +575,19 @@ def get_pr_preview(owner: Any, repo: Any, number: Any) -> dict:
 
     try:
         try:
-            payload = normalize_pr(owner_s, repo_s, num, _fetch_raw(owner_s, repo_s, num))
+            token = resolve_token()
+            if not _admit(_budget_key(token)):
+                raise _UpstreamError(429, 0.0)
+            payload = normalize_pr(owner_s, repo_s, num, _fetch_raw(owner_s, repo_s, num, token))
             outcome: Any = payload
             _store(key, payload, _ttl_for(payload))
         except _UpstreamError as exc:
-            outcome = _error_for(exc)
-            _store(key, outcome, TTL_ERROR_S)
+            if exc.rate_limited:
+                # Never cached: the next lookup after the cooldown or refill goes upstream again.
+                outcome = expired if expired is not None else _error_for(exc)
+            else:
+                outcome = _error_for(exc)
+                _store(key, outcome, TTL_NOT_FOUND_S if exc.status == 404 else TTL_ERROR_S)
         except Exception:
             logger.exception("Unexpected error resolving GitHub PR preview for %s/%s#%d", owner_s, repo_s, num)
             outcome = PrPreviewError(502, "GitHub is unavailable")

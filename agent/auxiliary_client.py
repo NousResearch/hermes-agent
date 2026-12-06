@@ -5194,11 +5194,13 @@ def resolve_provider_client(
             if explicit_base_url and str(explicit_base_url).lower().startswith("moa://"):
                 explicit_base_url = None
                 explicit_api_key = None
-    from agent.auxiliary_local_runtime import bare_llamacpp_endpoint
+    from agent.auxiliary_local_runtime import bare_llamacpp_endpoint, local_alias_unavailable_reason
     local = bare_llamacpp_endpoint(original_provider, explicit_base_url, explicit_api_key)
     if local is not None:
         if not local[0]:
-            logger.warning("resolve_provider_client: %s requested but no local llama.cpp server is running", original_provider)
+            logger.warning("resolve_provider_client: %s requested but %s", original_provider,
+                           local_alias_unavailable_reason(original_provider)
+                           or "no local llama.cpp server is running")
             return None, None
         explicit_base_url, explicit_api_key = local
     # Model for concrete providers: caller ``model`` → catalog default (empty for OAuth-gated providers whose
@@ -5988,7 +5990,10 @@ def _resolve_task_provider_model(
         # vars instead of locking into "custom".
         return cfg_provider, resolved_model, cfg_base_url, None, resolved_api_mode
     if cfg_provider and cfg_provider != "auto":
-        return cfg_provider, resolved_model, cfg_base_url, cfg_api_key, resolved_api_mode
+        # An explicit per-call api_key outranks the task's own key (the documented priority:
+        # explicit args > config > auto). Dropping it here left a bound credential unable to
+        # authenticate the very endpoint it was bound for (#164751).
+        return cfg_provider, resolved_model, cfg_base_url, api_key or cfg_api_key, resolved_api_mode
     return "auto", resolved_model, None, None, resolved_api_mode
 
 
@@ -7158,8 +7163,15 @@ def _resolve_call_client(
                     task, _explicit)
                 if fb_client is None:
                     nous_detail = nous_credential_failure_detail() if _explicit == "nous" else None
-                    raise AuxiliaryClientUnavailable(
-                        nous_detail or missing_provider_credentials_message(_explicit))
+                    message = missing_provider_credentials_message(_explicit)
+                    if not nous_detail:
+                        # A local endpoint that answered and demanded a credential is not an absent
+                        # server: name that endpoint and the remedy rather than the generic line
+                        # (#164751). Empty when this failure was not auth-walled.
+                        from agent.auxiliary_local_runtime import local_alias_unavailable_reason
+                        detail = local_alias_unavailable_reason(_explicit)
+                        message = f"{message} {detail}" if detail else message
+                    raise AuxiliaryClientUnavailable(nous_detail or message)
                 client, final_model = fb_client, fb_model
                 if async_mode:
                     client, final_model = _to_async_client(

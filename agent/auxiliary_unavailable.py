@@ -240,7 +240,13 @@ def missing_provider_credentials_message(provider_id: str) -> str:
     problem, remedy = "no API key was found", ""
     from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES
     if provider_id in LLAMACPP_ALIASES:
-        problem, remedy = "no local llama.cpp server is running", "Start it in Settings → Providers → Local models"
+        # "answered", not "is running": an auth-walled endpoint answers and is deliberately refused
+        # here (#164751). Never tell a user their server isn't running when it is — and lead with
+        # the remedy that works for a protected server: bind its URL and key explicitly.
+        problem = "no local llama.cpp server answered"
+        remedy = ("If one is listening with an API key, bind its URL and key explicitly "
+                  "(auxiliary.<task>.base_url + api_key, or a `custom_providers` entry), "
+                  "or start one in Settings → Providers → Local models")
     elif env_vars:
         remedy = f"Set the {env_vars[0]} environment variable"
     elif pconfig is None:

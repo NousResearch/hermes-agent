@@ -801,8 +801,18 @@ def _resolve_llamacpp_runtime(requested_provider: str, explicit_api_key: Optiona
     message (server off → point at the switch; else the setup pane)."""
     rp = _rp()
     try:
-        from hermes_cli.local_runtime.endpoint import resolve_llamacpp_endpoint
-        endpoint = resolve_llamacpp_endpoint(config=rp.load_config())
+        from hermes_cli.local_runtime.endpoint import LocalRuntimeAuthRequired, resolve_llamacpp_endpoint
+        # A key the caller bound to this endpoint is offered to detection: a protected server that
+        # answers to it resolves here instead of reading as "turned off" (#164751).
+        endpoint = resolve_llamacpp_endpoint(config=rp.load_config(),
+                                             api_key=(explicit_api_key or "").strip() or None)
+    except LocalRuntimeAuthRequired as exc:
+        detail = "rejected the configured API key" if exc.key_rejected else "requires an API key"
+        raise LocalRuntimeUnavailableError(
+            f"The local model server at {exc.base_url} {detail}, so Hermes could not confirm it is "
+            "llama.cpp. Point Hermes at it explicitly with its URL and key (a custom provider entry, "
+            f"or `/model` → custom endpoint), or run the server without a key, then try again."
+        ) from exc
     except Exception:
         endpoint = None
     if endpoint:

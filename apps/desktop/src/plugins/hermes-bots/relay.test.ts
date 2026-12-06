@@ -943,6 +943,65 @@ describe('the drain loop wires drain → deliver → reply', () => {
     stopBotRelay()
   })
 
+  it('reports an admitted cancellation once without marking the target broken', async () => {
+    let drained = false
+
+    const calls = respondWith(call => {
+      if (call.method === 'bot_relay.outbox.drain') {
+        if (call.connectionId !== 'a' || drained) {return { envelopes: [] }}
+        drained = true
+
+        return { envelopes: [envelope] }
+      }
+
+      if (call.method === 'bot_relay.deliver') {
+        return { status: 'cancelled', delivery_id: envelope.id, admission_id: 'admission-1', reply: '' }
+      }
+
+      return {}
+    })
+
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    await pushAndSettle()
+    expect(calls.filter(call => call.method === 'bot_relay.reply').map(call => call.params)).toEqual([
+      { id: envelope.id, error: 'Delivery cancelled', reason: 'cancelled' }
+    ])
+    expect(clearBotAttentionMock).toHaveBeenCalledWith('b::ops')
+    expect(noteBotAttentionMock).not.toHaveBeenCalled()
+    await pushAndSettle()
+    expect(calls.filter(call => call.method === 'bot_relay.deliver')).toHaveLength(1)
+    expect(calls.filter(call => call.method === 'bot_relay.reply')).toHaveLength(1)
+    stopBotRelay()
+  })
+
+  it.each([
+    { delivery_id: 'another-envelope', admission_id: 'admission-1' },
+    { delivery_id: 'env-1', admission_id: null }
+  ])('retains a cancellation without matching admitted identity: %j', async identity => {
+    const calls = respondWith(call => {
+      if (call.method === 'bot_relay.outbox.drain') {
+        return { envelopes: call.connectionId === 'a' ? [envelope] : [] }
+      }
+
+      if (call.method === 'bot_relay.deliver') {
+        return { status: 'cancelled', ...identity }
+      }
+
+      return {}
+    })
+
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    await pushAndSettle()
+    expect(calls.filter(call => call.method === 'bot_relay.reply')).toHaveLength(0)
+    expect(clearBotAttentionMock).not.toHaveBeenCalled()
+    expect(noteBotAttentionMock).toHaveBeenCalledWith('b::ops', expect.stringContaining('identity'))
+    stopBotRelay()
+  })
+
   it('posts a refused receipt back as the sender’s terminal answer, without an admission', async () => {
     // A same-id resend after the FIFO refused the delivery (nothing committed) answers the
     // declared refused result: terminal, so the refusal reaches the sender instead of staying retained.

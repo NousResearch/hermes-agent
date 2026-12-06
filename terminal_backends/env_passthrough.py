@@ -196,8 +196,11 @@ def scoped_passthrough_additions(present: Iterable[str]) -> dict[str, str]:
 
 
 def clear_env_passthrough() -> None:
-    """Reset the skill-registered allowlist (e.g. on session reset).
+    """Reset the passthrough state (e.g. on session reset).
 
-    Clears the process-wide set; a later ``skill_view`` re-registers its
-    vars on demand, so recovery is a single skill load."""
+    Clears the process-wide skill set; a later ``skill_view`` re-registers its
+    vars on demand, so recovery is a single skill load. Also drops the config
+    memo: a new session re-reads ``terminal.env_passthrough``, including a
+    ``${VAR}`` entry whose value changed while the files did not."""
     _get_allowed().clear()
+    _config_passthrough.clear()

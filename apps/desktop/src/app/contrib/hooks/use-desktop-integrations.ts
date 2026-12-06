@@ -38,9 +38,11 @@ import {
   $activeSessionId,
   $connection,
   $selectedStoredSessionId,
+  $sessions,
   forgetSessionOwnerHintsForSession,
   getRememberedRoute,
   getRememberedSessionId,
+  lineageAliases,
   requestSessionResume,
   resolveComposerSessionKey,
   sessionBelongsToProfile,
@@ -375,25 +377,13 @@ type NotificationFocusAction =
   | { kind: 'open'; queueMainResumeOwner?: SessionOwnerRoute; scope: OpenSessionWorkspaceScope | undefined }
   | { kind: 'popout'; ownerRoute?: SessionOwnerRoute }
 
-function tileOwnerWindowKey(
-  tile: SessionTile,
+function runtimeOwnerWindowKey(
+  runtimeId: null | string | undefined,
   storedId: string,
   ambientConnectionId: null | string,
-  ambientProfile: string
+  fallbackProfile: string
 ): string {
-  return sessionWindowKey({
-    connectionId: tile.ownerRoute?.connectionId ?? ambientConnectionId,
-    profile: tile.ownerRoute?.targetProfile ?? tile.ownerRoute?.profile ?? tile.ownerProfile ?? ambientProfile,
-    sessionId: storedId
-  })
-}
-
-function mainOwnerWindowKey(
-  storedId: string,
-  ambientConnectionId: null | string,
-  ambientProfile: string
-): string {
-  const runtimeOwner = runtimeSessionOwner($activeSessionId.get())
+  const runtimeOwner = runtimeSessionOwner(runtimeId)
 
   if (runtimeOwner && typeof runtimeOwner === 'object') {
     return sessionWindowKey({
@@ -405,9 +395,26 @@ function mainOwnerWindowKey(
 
   return sessionWindowKey({
     connectionId: ambientConnectionId,
-    profile: typeof runtimeOwner === 'string' ? runtimeOwner : ambientProfile,
+    profile: typeof runtimeOwner === 'string' ? runtimeOwner : fallbackProfile,
     sessionId: storedId
   })
+}
+
+function tileOwnerWindowKey(
+  tile: SessionTile,
+  storedId: string,
+  ambientConnectionId: null | string,
+  ambientProfile: string
+): string {
+  if (tile.ownerRoute) {
+    return sessionWindowKey({
+      connectionId: tile.ownerRoute.connectionId,
+      profile: tile.ownerRoute.targetProfile ?? tile.ownerRoute.profile,
+      sessionId: storedId
+    })
+  }
+
+  return runtimeOwnerWindowKey(tile.runtimeId, storedId, ambientConnectionId, tile.ownerProfile ?? ambientProfile)
 }
 
 function botScopeOwnerWindowKey(
@@ -457,7 +464,8 @@ function resolveNotificationFocusAction(
   })
   const explicitOwnerRoute = explicitNotificationOwnerRoute(focusOwner, ambientConnectionId)
 
-  const sameIdTiles = $sessionTiles.get().filter((tile: SessionTile) => tile.storedSessionId === storedId)
+  const aliases = lineageAliases(storedId, $sessions.get())
+  const sameIdTiles = $sessionTiles.get().filter((tile: SessionTile) => aliases.includes(tile.storedSessionId))
   const matchingTile = sameIdTiles.find(
     tile => tileOwnerWindowKey(tile, storedId, ambientConnectionId, ambientProfile) === targetKey
   )
@@ -466,12 +474,12 @@ function resolveNotificationFocusAction(
     return { kind: 'open', scope: { ...matchingTile, workspaceMode: matchingTile.workspaceMode ?? 'sessions' } }
   }
 
-  // Another gateway already owns this stored id in a tile or in main: pop out
-  // the notified owner in its own tab without touching or clobbering the open
-  // surface (works identically in Portal and Classic modes).
+  // Another gateway already owns this stored id (or an alias in its compression
+  // lineage) in a tile or in main: pop out the notified owner in its own tab
+  // without touching or clobbering the open surface (Portal and Classic alike).
   const mainCollides =
-    $selectedStoredSessionId.get() === storedId &&
-    mainOwnerWindowKey(storedId, ambientConnectionId, ambientProfile) !== targetKey
+    aliases.includes($selectedStoredSessionId.get() ?? '') &&
+    runtimeOwnerWindowKey($activeSessionId.get(), storedId, ambientConnectionId, ambientProfile) !== targetKey
 
   if (sameIdTiles.length > 0 || mainCollides) {
     return { kind: 'popout', ownerRoute: explicitOwnerRoute }

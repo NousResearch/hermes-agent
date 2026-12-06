@@ -174,6 +174,49 @@ describe('browser ambient cue deduplication (fallback & restricted environments)
       await vi.advanceTimersByTimeAsync(30)
       expect(await fbDup).toBe(false)
     })
+
+    it('deduplicates and prunes cue keys containing unpaired UTF-16 surrogates without throwing URIError', async () => {
+      vi.useFakeTimers()
+      removeWebLocks()
+      removeIndexedDb()
+      stubBroadcastChannels()
+      let clock = 70_000
+      const loneSurrogateKey = 'speak:turn:\uD800-lone-surrogate:%3A'
+
+      const tabA = createArbiter({
+        basePath: '/surrogate-\uDC00',
+        contentionWindowMs: 25,
+        now: () => clock,
+        tabId: 'sa'
+      })
+      const first = tabA.claim(loneSurrogateKey)
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await first).toBe(true)
+
+      // Second tab loses fallback claim for the exact same lone-surrogate key within its 10-minute speech TTL.
+      clock += 5_000
+      const tabB = createArbiter({
+        basePath: '/surrogate-\uDC00',
+        contentionWindowMs: 25,
+        now: () => clock,
+        tabId: 'sb'
+      })
+      const second = tabB.claim(loneSurrogateKey)
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await second).toBe(false)
+
+      // After the 10-minute speech TTL expires, another write prunes the expired lone-surrogate entry cleanly.
+      const prefix = ambientCueEntryPrefix('/surrogate-\uDC00', loneSurrogateKey)
+      clock += SPEECH_CLAIM_TTL_MS
+      const next = tabB.claim('sound:after-surrogate')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await next).toBe(true)
+
+      const remaining = Array.from({ length: window.localStorage.length }, (_, i) =>
+        window.localStorage.key(i)!
+      ).filter(k => k.startsWith(prefix))
+      expect(remaining).toEqual([])
+    })
   })
 
   describe('storage errors and restricted environments (fail-open guarantee)', () => {

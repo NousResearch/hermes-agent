@@ -169,8 +169,10 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
 
   const isBindingCurrent = (baseUrl: string, machineId: string) => deps.rowIdsFor(baseUrl)?.machineId === machineId
 
-  /** The machine pass for a confirmed binding (`confirmedMachineId` first). Never logged. */
-  async function mint(baseUrl: string, machineId: string): Promise<NativeTokenSet> {
+  /** The machine pass for a confirmed binding (`confirmedMachineId` first). Never logged.
+   *  `rejectedToken` (a pass the machine just answered 401 to) is never handed back: the gateway's
+   *  pass cache re-mints exactly that one. */
+  async function mint(baseUrl: string, machineId: string, rejectedToken?: string): Promise<NativeTokenSet> {
     const ids = deps.rowIdsFor(baseUrl)
     const call = deps.localGateway()
 
@@ -183,7 +185,7 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
     }
 
     const path = `/api/cloud/agents/${encodeURIComponent(machineId)}/token?account=${encodeURIComponent(ids.accountId)}`
-    const body = await call(path, { method: 'POST', body: {}, timeoutMs: 20_000 })
+    const body = await call(path, { method: 'POST', body: rejectedToken ? { rejectedToken } : {}, timeoutMs: 20_000 })
 
     return parseAgentTokenResponse(body, machineId, Math.floor(now() / 1_000))
   }
@@ -216,7 +218,8 @@ export interface CloudTokenRoute {
   isCloudAgentUrl: (baseUrl: string) => boolean
   confirmedCloudAgentId: (baseUrl: string) => Promise<null | string>
   isCloudBindingCurrent: (baseUrl: string, agentId: string) => boolean
-  exchangeForAgent: (agentId: string, baseUrl: string) => Promise<NativeTokenSet>
+  /** `rejectedToken`: the bearer the gateway just refused (a forced re-exchange), never returned. */
+  exchangeForAgent: (agentId: string, baseUrl: string, rejectedToken?: string) => Promise<NativeTokenSet>
   hasLivePortalSession: (baseUrl: string) => boolean
 }
 
@@ -226,7 +229,7 @@ export function createCloudTokenRouter(gateway: GatewayCloudMachines, portal: Cl
     isCloudAgentUrl: () => true,
     confirmedCloudAgentId: gateway.confirmedMachineId,
     isCloudBindingCurrent: gateway.isBindingCurrent,
-    exchangeForAgent: (agentId, baseUrl) => gateway.mint(baseUrl, agentId),
+    exchangeForAgent: (agentId, baseUrl, rejectedToken) => gateway.mint(baseUrl, agentId, rejectedToken),
     hasLivePortalSession: () => true
   }
 
@@ -236,7 +239,8 @@ export function createCloudTokenRouter(gateway: GatewayCloudMachines, portal: Cl
     isCloudAgentUrl: baseUrl => via(baseUrl).isCloudAgentUrl(baseUrl),
     confirmedCloudAgentId: baseUrl => via(baseUrl).confirmedCloudAgentId(baseUrl),
     isCloudBindingCurrent: (baseUrl, agentId) => via(baseUrl).isCloudBindingCurrent(baseUrl, agentId),
-    exchangeForAgent: (agentId, baseUrl) => via(baseUrl).exchangeForAgent(agentId, baseUrl),
+    exchangeForAgent: (agentId, baseUrl, rejectedToken) =>
+      via(baseUrl).exchangeForAgent(agentId, baseUrl, rejectedToken),
     hasLivePortalSession: baseUrl => via(baseUrl).hasLivePortalSession(baseUrl)
   }
 }

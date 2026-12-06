@@ -147,7 +147,7 @@ export function lateCloudTokenRoute(route: () => CloudTokenRoute): CloudTokenRou
     isCloudAgentUrl: baseUrl => route().isCloudAgentUrl(baseUrl),
     confirmedCloudAgentId: baseUrl => route().confirmedCloudAgentId(baseUrl),
     isCloudBindingCurrent: (baseUrl, agentId) => route().isCloudBindingCurrent(baseUrl, agentId),
-    exchangeForAgent: (agentId, baseUrl) => route().exchangeForAgent(agentId, baseUrl),
+    exchangeForAgent: (agentId, baseUrl, rejectedToken) => route().exchangeForAgent(agentId, baseUrl, rejectedToken),
     hasLivePortalSession: baseUrl => route().hasLivePortalSession(baseUrl)
   }
 }

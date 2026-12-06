@@ -61,8 +61,9 @@ export interface DesktopNativeTokenDeps {
    * or drop the URL, and the bearer must then not be stored for it.
    */
   isCloudBindingCurrent: (baseUrl: string, agentId: string) => boolean
-  /** §5 exchange for one agent, by the account that serves `baseUrl` (cloud-machines.ts). */
-  exchangeForAgent: (agentId: string, baseUrl: string) => Promise<NativeTokenSet>
+  /** §5 exchange for one agent, by the account that serves `baseUrl` (cloud-machines.ts).
+   *  `rejectedToken` is the bearer the agent just refused (a forced re-exchange): never returned. */
+  exchangeForAgent: (agentId: string, baseUrl: string, rejectedToken?: string) => Promise<NativeTokenSet>
   /** Whether a live account can mint for `baseUrl`. */
   hasLivePortalSession: (baseUrl: string) => boolean
   /** Whether a SAVED connection (config or registry) names this URL with mode 'cloud'. */
@@ -81,8 +82,12 @@ export function isNativeRefreshAuthRejection(error: unknown): boolean {
 export function createNativeTokenCoordinatorDeps(deps: DesktopNativeTokenDeps): NativeAccessTokenCoordinatorDeps {
   const nowSeconds = () => deps.nowSeconds?.() ?? Math.floor(Date.now() / 1_000)
 
-  async function exchangeForCurrentBinding(baseUrl: string, agentId: string): Promise<NativeTokenSet> {
-    const tokens = await deps.exchangeForAgent(agentId, baseUrl)
+  async function exchangeForCurrentBinding(
+    baseUrl: string,
+    agentId: string,
+    rejectedToken?: string
+  ): Promise<NativeTokenSet> {
+    const tokens = await deps.exchangeForAgent(agentId, baseUrl, rejectedToken)
 
     if (!deps.isCloudBindingCurrent(baseUrl, agentId)) {
       // Re-bound or dropped mid-flight: discard; the retry uses the fresh binding.
@@ -109,7 +114,9 @@ export function createNativeTokenCoordinatorDeps(deps: DesktopNativeTokenDeps): 
         throw new NativeAuthChangedError()
       }
 
-      return await exchangeForCurrentBinding(baseUrl, agentId)
+      // A forced re-exchange follows the agent's 401 to this bearer: name it, so a cache between
+      // here and the portal (the local gateway's pass cache) re-mints instead of handing it back.
+      return await exchangeForCurrentBinding(baseUrl, agentId, forced ? tokens.accessToken : undefined)
     } catch (error) {
       // Transient (rate limited, or the binding could not be confirmed):
       // keep serving the current bearer while it is still valid (unless it

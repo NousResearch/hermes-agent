@@ -38,7 +38,9 @@ const machine = (overrides: Partial<Machine> = {}): Machine => ({
   ...overrides
 })
 
-function harness(options: { machines?: Machine[]; rows?: Record<string, CloudRowIds>; gateway?: boolean } = {}) {
+function harness(
+  options: { machines?: Machine[]; rows?: Record<string, CloudRowIds>; gateway?: boolean; passCache?: boolean } = {}
+) {
   const clock = { ms: 1_000_000 }
   const calls: Array<{ path: string; request: LocalGatewayRequest }> = []
   const listing = { machines: options.machines ?? [machine()] }
@@ -56,7 +58,11 @@ function harness(options: { machines?: Machine[]; rows?: Record<string, CloudRow
       }
     }
 
-    minted += 1
+    // The real gateway answers from its pass cache: the held pass, unless the request names it rejected.
+    const rejected = (request.body as { rejectedToken?: string } | undefined)?.rejectedToken
+    const cached = options.passCache && minted > 0 && rejected !== `PASS-${minted}`
+
+    minted += cached ? 0 : 1
 
     return { access_token: `PASS-${minted}`, expires_in: 600 }
   }
@@ -140,6 +146,16 @@ test('a 401 re-mints once', async () => {
     'PASS-2'
   )
   expect(h.tokenCalls()).toHaveLength(2)
+})
+
+test("a 401 names the rejected pass, so the gateway's pass cache re-mints instead of handing it back", async () => {
+  const h = harness({ passCache: true })
+  await h.coordinator.ensure(URL_A)
+
+  await expect(h.coordinator.ensure(URL_A, { forceRefresh: true, rejectedAccessToken: 'PASS-1' })).resolves.toBe(
+    'PASS-2'
+  )
+  expect(h.tokenCalls().map(call => call.request.body)).toEqual([{}, { rejectedToken: 'PASS-1' }])
 })
 
 test.each([

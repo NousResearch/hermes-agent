@@ -115,12 +115,18 @@ describe('loadGithubPrPreview', () => {
   let api: Mock
 
   beforeEach(() => {
+    setApiRequestLocalMode(false)
+    setApiRequestConnection(null)
+    setApiRequestProfile(null)
     __resetGithubPrPreviewCache()
     api = vi.fn()
     Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { api }, writable: true })
   })
 
   afterEach(() => {
+    setApiRequestLocalMode(false)
+    setApiRequestConnection(null)
+    setApiRequestProfile(null)
     Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
     vi.useRealTimers()
   })

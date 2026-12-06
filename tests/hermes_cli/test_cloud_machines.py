@@ -827,12 +827,17 @@ def test_a_machine_that_moves_onto_a_hand_saved_address_is_adopted_there(gateway
     (http, home), (server, _url) = gateway, portal
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
     _refresh(http)
+    auto_id = next(iter(_rows(home)))
     mine = store.save_connection({"kind": "remote", "label": "Mine", "url": "https://two.example.test",
                                   "authMode": "oauth"})[0]
+    store.set_primary(auto_id)
+    store.set_last_used(auto_id)
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://two.example.test")]})
     _refresh(http)
     rows = _rows(home)
     assert list(rows) == [mine["id"]]
+    doc = json.loads((home / "gateway-connections.json").read_text())
+    assert doc["primary"] == mine["id"] and doc["lastUsed"] == mine["id"]
     assert rows[mine["id"]]["label"] == "Mine" and rows[mine["id"]]["cloudMachineId"] == "m1"
     url, headers = reach.resolve_target(mine["id"])
     assert url == "https://two.example.test" and headers["Authorization"].startswith("Bearer pass-agent:m1-")

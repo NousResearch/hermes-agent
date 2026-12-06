@@ -11,7 +11,8 @@ The gateway is the only writer of auto-saved cloud rows (Electron reads the same
 - a saved machine absent from the listing is never deleted here (the snapshot reports it
   ``missing``); a failed listing never reaches this module;
 - the machine this gateway IS (``self``) is never saved, and an auto row for it is removed;
-- primary / last-used are never touched, except by the store when a removed row held them;
+- primary / last-used are never touched, except that they follow a machine whose auto row was
+  replaced by the hand-saved row it moved onto (the store resets any other removed row's to local);
 - a listing whose account was signed out while it was in flight changes nothing (``held`` is read
   under the registry lock, after which sign-out's own detach runs).
 """
@@ -78,8 +79,9 @@ def _label(machine: dict, team: str, taken: set[str]) -> str:
 _LINK = ("cloudAccountId", "cloudMachineId")
 
 
-def _place(connections: list[dict], listing: Listing, machine: dict, released: set[str]) -> None:
-    """Save *machine* into *connections*, recording any auto row it no longer needs in *released*."""
+def _place(connections: list[dict], listing: Listing, machine: dict, released: dict[str, str]) -> None:
+    """Save *machine* into *connections*; an auto row it no longer needs goes into *released*, mapped
+    to the row that took the machine over."""
     url = url_key(machine["dashboardUrl"])
     at_url = next((c for c in connections if c["id"] not in released and c.get("kind") in ("cloud", "remote")
                    and url_key(c.get("url")) == url), None)
@@ -97,7 +99,7 @@ def _place(connections: list[dict], listing: Listing, machine: dict, released: s
             own.pop(key, None)
         at_url.update(cloudAccountId=listing.account_id, cloudMachineId=machine["id"])
         if own.get("autoDiscovered"):
-            released.add(own["id"])
+            released[own["id"]] = at_url["id"]
         return
     if at_url is not None:
         if not at_url.get("cloudMachineId"):
@@ -126,11 +128,13 @@ def reconcile(listing: Listing, is_self: Callable[[dict], bool], held: Callable[
         registry = _without(registry, lambda c: bool(c.get("autoDiscovered")) and c.get("cloudAccountId")
                             == listing.account_id and c.get("cloudMachineId") in self_ids)
         connections = [dict(c) for c in registry["connections"]]
-        released: set[str] = set()
+        released: dict[str, str] = {}
         for machine in listing.machines:
             if connectable(machine) and machine["id"] not in self_ids:
                 _place(connections, listing, machine, released)
-        return _without({**registry, "connections": connections}, lambda c: c["id"] in released), None
+        # The launch choices follow the machine to the row that took it over, not back to local.
+        launch = {key: released.get(registry[key], registry[key]) for key in ("primary", "lastUsed")}
+        return _without({**registry, **launch, "connections": connections}, lambda c: c["id"] in released), None
 
     return store.mutate_registry(change)
 

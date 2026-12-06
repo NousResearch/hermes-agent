@@ -115,7 +115,7 @@ VALID_HOOKS: set[str] = {
     # on_tool_start: non-blocking fail-open observer right after pre_tool_call/guardrails approve execution.
     "pre_tool_call", "on_tool_start", "post_tool_call", "transform_terminal_output", "transform_tool_result",
     # transform_llm_output: return a replacement string (first non-None wins) or None.
-    "transform_llm_output", "pre_llm_call", "post_llm_call",
+    "accept_empty_reply", "transform_llm_output", "pre_llm_call", "post_llm_call",
     # Streaming observers (agent.plugin_stream_hooks), off the token path; payloads are immutable
     # normalized text/lifecycle and cannot transform the stream.
     "on_stream_start", "on_stream_delta", "on_stream_end", "on_interim_message",

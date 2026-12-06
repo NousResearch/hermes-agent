@@ -13,7 +13,7 @@ import { CRON_ROUTE } from '@/app/routes'
 import { routinePaused, routineTitle } from '@/app/routines/routine-model'
 import { useAgentLabel } from '@/app/routines/routine-parts'
 import { useAgentRoutines } from '@/app/routines/routines-by-agent'
-import { refOf, selectRoutine } from '@/app/routines/routines-store'
+import { openRoutineSheet, refOf, selectRoutine } from '@/app/routines/routines-store'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { PixelIcon } from '@/components/ui/pixel-icon'
@@ -313,6 +313,13 @@ function OverviewPaneContent() {
     navigate(CRON_ROUTE)
   }
 
+  /** New routine starts the Routines page's own create sheet for this chat's agent, then lands on
+   *  Routines: the sheet is the one place a routine is made, exactly as an agent's page opens it. */
+  const createRoutine = () => {
+    openRoutineSheet({ mode: 'create', profile: profile ?? null })
+    void navigate(CRON_ROUTE)
+  }
+
   const openItem = (item: { value: string }) => {
     const target = localPreviewTarget(item.value)
 
@@ -398,17 +405,32 @@ function OverviewPaneContent() {
         <OverviewAgentScreen connectionId={owner.connectionId ?? null} profile={profile ?? 'default'} />
 
         <section className="portal-overview-section" data-section="routines">
-          <h3 className="portal-overview-section-label">
+          <h3 className="portal-overview-section-label portal-overview-routines-label">
             <button className="portal-overview-heading-link" onClick={() => navigate(CRON_ROUTE)} type="button">
               Routines
               <span aria-hidden className="portal-overview-chevron">
                 ›
               </span>
             </button>
+            <button
+              aria-label={t.cron.newCron}
+              className="portal-overview-add"
+              onClick={createRoutine}
+              title={t.cron.newCron}
+              type="button"
+            >
+              <PixelIcon name="plus" />
+            </button>
           </h3>
           <div className="portal-overview-card">
             {routines.length === 0 ? (
-              <p className="portal-overview-empty">No routines yet</p>
+              <div className="portal-overview-routines-empty">
+                <p className="portal-overview-empty">{t.cron.emptyTitleNew}</p>
+                <button className="portal-overview-new-routine" onClick={createRoutine} type="button">
+                  <PixelIcon name="plus" />
+                  {t.cron.newCron}
+                </button>
+              </div>
             ) : (
               routines.map(job => {
                 const paused = routinePaused(job)

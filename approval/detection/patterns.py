@@ -348,7 +348,12 @@ def _mask_quoted_prose(command: str) -> str:
     Detection-only rewrite used by the quote-masked hardline rules (redirect-to-block-device, fork bomb):
     text inside single or double quotes is data the shell passes as an argument, so `echo "cat f >
     /dev/sda"` must not trip the unconditional floor (#93392). Unquoted text is untouched.
+    Pure, and asked again for the same text by several rules: memoized per detection call.
     """
+    return _parser_budget.memo(_mask_quoted_prose_uncached, command)
+
+
+def _mask_quoted_prose_uncached(command: str) -> str:
     return "".join(
         command[i:j] if quote is None or kind in ("quote", "subst") else " " * (j - i)
         for kind, i, j, quote in _scan_shell(command, subst="q", naive_backtick=True)
@@ -1128,7 +1133,15 @@ def _shell_segment_tokens(segment: str, start: int) -> list[str] | None:
 
 
 def _iter_top_level_shell_segments(command: str):
-    """Yield top-level command segments in one left-to-right pass."""
+    """Top-level command segments in one left-to-right pass; memoized per detection call (#164871)."""
+    return iter(_parser_budget.memo(_top_level_shell_segments, command))
+
+
+def _top_level_shell_segments(command: str) -> tuple[str, ...]:
+    return tuple(_walk_top_level_shell_segments(command))
+
+
+def _walk_top_level_shell_segments(command: str):
     start = 0
     for kind, i, j, quote in _scan_shell(command, comments=True):
         if kind == "comment" or (kind == "char" and quote is None and command[i] in ";&|\n"):
@@ -1266,9 +1279,13 @@ def _execution_flag_findings(command: str):
     for segment in _iter_top_level_shell_segments(command):
         for start, _, word in _iter_shell_command_word_spans(segment):
             executable = _deobfuscate_shell_word_for_detection(word)
-            tokens = _shell_segment_tokens(segment, start)
             executable_name = os.path.basename(executable).lower()
             family = _interpreter_family(executable)
+            # Every branch below needs an interpreter, a shell or a read tool: tokenizing the
+            # segment of any other command (`echo`, `ls`, …) was shlex work that could never yield.
+            if family is None and executable_name not in _SHELL_NAMES and executable_name not in _READ_TOOL_EXEC_FLAGS:
+                continue
+            tokens = _shell_segment_tokens(segment, start)
             if tokens is None:
                 if family is not None or executable_name in _READ_TOOL_EXEC_FLAGS:
                     yield (_MALFORMED_EXEC_DESCRIPTION, None)
@@ -1420,6 +1437,17 @@ def _deobfuscate_shell_word(word: str) -> str:
 
 
 def _iter_shell_command_starts(command: str):
+    """Real (quote-aware) command-start offsets of *command*. Pure, and a dozen detection passes walk
+    the same command (and its variants) again: memoized per detection call, so each walk after the
+    first costs one budget unit instead of re-lexing the whole command (#164871)."""
+    return iter(_parser_budget.memo(_shell_command_starts, command))
+
+
+def _shell_command_starts(command: str) -> tuple[int, ...]:
+    return tuple(_walk_shell_command_starts(command))
+
+
+def _walk_shell_command_starts(command: str):
     starts = [0]
 
     def scan(start: int, end: int) -> None:
@@ -1474,8 +1502,17 @@ def _mark_command_starts(command: str, marker: str = "\n", skip=()) -> str:
 
 
 def _iter_shell_command_word_spans(command: str):
-    """Yield command-position words that may be executable names."""
-    from approval.detection.wrappers import _is_query_option
+    """Command-position ``(start, end, word)`` spans that may be executable names; memoized per
+    detection call like :func:`_iter_shell_command_starts`."""
+    return iter(_parser_budget.memo(_shell_command_word_spans, command))
+
+
+def _shell_command_word_spans(command: str) -> tuple[tuple[int, int, str], ...]:
+    return tuple(_walk_shell_command_word_spans(command))
+
+
+def _walk_shell_command_word_spans(command: str):
+    from approval.detection.wrappers import _is_query_option  # health: allow PLC0415 -- moved unchanged from _iter_shell_command_word_spans: wrappers builds on this module's shell parser, so a top-level import is a cycle
     for pos in _iter_shell_command_starts(command):
         wrapper, positionals = None, 0
         options, skip_arg = True, False

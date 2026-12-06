@@ -20,8 +20,12 @@ SESSION = "scan-budget-session"
 # lines run the scanners out of budget although bash nests none of them.
 BEAR_800 = [rf'v=$(grep -o "\"f{i}\":\"[^\"]*\"" out.json)' if i % 2 == 0 else f'echo "step {i}"'
             for i in range(800)]
-TEKNIUM_175 = "\n".join(['if [ -f "$f" ]; then v=$(grep -o "name=\\"[^\\"]*\\"" "$f" | head -1); '
-                         'echo "$(date) $v" >> log.txt; fi'] * 175)
+TEKNIUM_LINE = ('if [ -f "$f" ]; then v=$(grep -o "name=\\"[^\\"]*\\"" "$f" | head -1); '
+                'echo "$(date) $v" >> log.txt; fi')
+TEKNIUM_175 = "\n".join([TEKNIUM_LINE] * 175)
+# Shared command walks (#164871) brought TEKNIUM_175 inside the budget; 350 lines stays well over it
+# (the threshold now sits between 175 and 250), so a further speedup does not silently empty this case.
+TEKNIUM_350 = "\n".join([TEKNIUM_LINE] * 350)
 GREP_500 = "\n".join(['v=$(grep -o "[^\\"]*" f)'] * 500)
 
 
@@ -72,7 +76,12 @@ def test_an_unread_command_is_approved_one_run_at_a_time(manual_cli):
     again.assert_called_once()
 
 
-@pytest.mark.parametrize("command", [TEKNIUM_175, GREP_500], ids=["teknium-175-lines", "grep-500"])
+def test_the_175_line_script_now_scans_fully_and_is_not_dangerous():
+    # It ran out of budget while every detection pass re-lexed it, and prompted as "too complex".
+    assert detect_dangerous_command(TEKNIUM_175) == (False, None, None)
+
+
+@pytest.mark.parametrize("command", [TEKNIUM_350, GREP_500], ids=["teknium-350-lines", "grep-500"])
 def test_ordinary_scripts_over_the_budget_are_not_hard_blocked(command, manual_cli):
     assert detect_hardline_command(command) == (False, None)
     # Callers without a prompt (gateway session shell, TUI shell.exec) refuse it as dangerous.

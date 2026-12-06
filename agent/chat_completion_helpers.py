@@ -1382,6 +1382,8 @@ def _build_anthropic_kwargs(agent, api_messages, tools_for_api, reasoning_config
 
 
 def _build_bedrock_kwargs(agent, api_messages, tools_for_api, reasoning_config):
+    # Bedrock Converse — the adapter converts messages/tools and calls boto3 directly; the adapter
+    # decides which models take the reasoning config and in what shape.
     ephemeral_out = _consume_ephemeral_max_output(agent)  # one-shot truncation-retry cap, as on every other wire
     return agent._get_transport().build_kwargs(model=agent.model, messages=api_messages, tools=tools_for_api,
         max_tokens=ephemeral_out if ephemeral_out is not None else agent.max_tokens, region=getattr(agent, "_bedrock_region", None)

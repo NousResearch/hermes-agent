@@ -138,5 +138,6 @@ export const deLocalModels: TranslationOverride<Translations['settings']['localM
   addModelFailed: 'Modell konnte nicht hinzugefügt werden',
   engineActionFailed: 'Engine-Aktion fehlgeschlagen',
   addModelDone: model => `${model} hinzugefügt.`,
-  modelRemoved: model => `${model} entfernt.`
+  modelRemoved: model => `${model} entfernt.`,
+  addModelNoOptions: 'Diese Engine bietet keine Optionen zum Hinzufügen eines Modells.'
 }

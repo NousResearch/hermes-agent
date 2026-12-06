@@ -1,14 +1,19 @@
+import { useQuery } from '@tanstack/react-query'
 import { type ReactElement, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
+import { getGlobalModelInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Download, Plus, Search } from '@/lib/icons'
+import { localModelsKey, type LocalModelsOwner, localModelsRequestScope } from '@/store/local-runtime-jobs'
 import type { LocalCatalogModel, LocalEngineView, LocalModelsStatus, LocalRuntimeJob } from '@/types/hermes'
 
-import { AddModelDialog, LOCAL_MODEL_BROWSE_ID } from './local-models-add-model-dialog'
+import { AddModelDialog } from './local-models-add-model-dialog'
+import { LOCAL_MODEL_BROWSE_ID } from './local-models-browse'
 import { EngineModelRow } from './local-models-engine-model-row'
-import { LLAMACPP_ENGINE } from './local-models-engines-section'
+import { LLAMACPP_ENGINE, visibleEngineModels } from './local-models-engines-section'
 import { CatalogModelRow, SideloadedModelRow } from './local-models-model-rows'
+import { useScopedLocalModelsOwner } from './local-models-owner'
 import { LocalModelsSectionFrame } from './local-models-section'
 import { ListRow } from './primitives'
 
@@ -25,6 +30,22 @@ function fitRank(model: LocalCatalogModel): number {
   }
 
   return 2
+}
+
+/**
+ * The profile's configured default model id (an engine's Use persists `<engine>:<model>`), read for the
+ * active pill. Keyed under the owner so refreshLocalModels re-reads it after a Use settles.
+ */
+function useDefaultModelId(): string | undefined {
+  const owner: LocalModelsOwner = useScopedLocalModelsOwner()
+
+  const { data } = useQuery({
+    queryKey: localModelsKey(owner, 'default-model'),
+    queryFn: async (): Promise<string> => (await getGlobalModelInfo(localModelsRequestScope(owner))).model,
+    retry: false
+  })
+
+  return data
 }
 
 export interface LocalModelsModelsSectionProps {
@@ -47,9 +68,10 @@ export function LocalModelsModelsSection({
   const hasRecommendation = catalog.some(c => c.recommended)
   const sortedCatalog = [...catalog].sort((a, b) => fitRank(a) - fitRank(b))
   const [addOpen, setAddOpen] = useState<boolean>(false)
+  const defaultModel: string | undefined = useDefaultModelId()
   // llama.cpp's models keep the catalog/sideloaded rows above; only plugin engines add rows here.
   const pluginEngines = engines.filter(engine => engine.name !== LLAMACPP_ENGINE)
-  const engineModelCount = pluginEngines.reduce((count, engine) => count + engine.models.length, 0)
+  const engineModelCount = pluginEngines.reduce((count, engine) => count + visibleEngineModels(engine).length, 0)
 
   return (
     <LocalModelsSectionFrame
@@ -95,8 +117,14 @@ export function LocalModelsModelsSection({
           ))}
 
         {pluginEngines.flatMap(engine =>
-          engine.models.map(model => (
-            <EngineModelRow engine={engine} jobs={jobs} key={model.qualified_id} model={model} />
+          visibleEngineModels(engine).map(model => (
+            <EngineModelRow
+              active={defaultModel === model.qualified_id}
+              engine={engine}
+              jobs={jobs}
+              key={model.qualified_id}
+              model={model}
+            />
           ))
         )}
       </div>

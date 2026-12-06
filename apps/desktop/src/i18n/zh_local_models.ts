@@ -135,5 +135,6 @@ export const zhLocalModels: TranslationOverride<Translations['settings']['localM
   addModelFailed: '无法添加模型',
   engineActionFailed: '引擎操作失败',
   addModelDone: model => `已添加 ${model}。`,
-  modelRemoved: model => `已移除 ${model}。`
+  modelRemoved: model => `已移除 ${model}。`,
+  addModelNoOptions: '此引擎没有可用于添加模型的选项。'
 }

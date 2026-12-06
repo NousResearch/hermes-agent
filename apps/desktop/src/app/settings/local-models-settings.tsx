@@ -18,7 +18,7 @@ import type { LocalRuntimeJob } from '@/types/hermes'
 
 import { isActiveStatus } from './local-models-actions'
 import { LocalModelsBrowseSection } from './local-models-browse'
-import { LLAMACPP_ENGINE, LocalModelsEnginesSection } from './local-models-engines-section'
+import { LLAMACPP_ENGINE, LocalModelsEnginesSection, visibleEngineModels } from './local-models-engines-section'
 import { LocalModelsHardwareSection } from './local-models-hardware-section'
 import { LocalModelsModelsSection } from './local-models-models-section'
 import { LocalModelsOwnerProvider, useScopedLocalModelsOwner } from './local-models-owner'
@@ -50,8 +50,8 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
   const { data: status } = useLocalModelsStatus(owner, true, true)
   const { data: hardware } = useQuery(localModelsHardwareOptions(owner))
   const { data: catalog } = useQuery(localModelsCatalogOptions(owner))
-  // A server without the engines routes (or a failing read) just means "no plugin engines":
-  // the pane stays the llama.cpp pane, so only the first load gates rendering.
+  // A server without the engines routes (or a failing read) just means "no plugin engines": the pane
+  // stays the llama.cpp pane. Only the quickstart hero decision waits for this read (below).
   const { data: engines, isPending: enginesPending } = useQuery(localEnginesQueryOptions(owner))
   // Quickstart escape hatch: true once the user asks for the full pane
   // (model list, HF browser) instead of the one-button setup card.
@@ -92,7 +92,7 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
     }
   }, [jobs, navigate])
 
-  if (!status || !catalog || enginesPending) {
+  if (!status || !catalog) {
     return <SettingsSkeleton sections={[{ rows: 2 }, { rows: 4 }]} />
   }
 
@@ -105,7 +105,7 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
 
   // A plugin engine that already serves models means setup is done, whatever llama.cpp's state.
   const pluginHasModels: boolean = (engines ?? []).some(
-    engine => engine.name !== LLAMACPP_ENGINE && engine.models.length > 0
+    engine => engine.name !== LLAMACPP_ENGINE && visibleEngineModels(engine).length > 0
   )
 
   const needsSetup = (!status.runtime_installed || status.models.length === 0) && !pluginHasModels
@@ -138,7 +138,7 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
 
   const sections = (
     <>
-      <LocalModelsEnginesSection engines={engines ?? []} jobs={jobs} />
+      <LocalModelsEnginesSection engines={engines} jobs={jobs} loading={enginesPending} />
       <LocalModelsRuntimeSection jobs={jobs} lastError={lastError} status={status} />
       <LocalModelsHardwareSection hardware={hardware} />
       <LocalModelsModelsSection

@@ -1350,7 +1350,8 @@ export const zhHantSettings = {
       addModelFailed: '無法新增模型',
       engineActionFailed: '引擎操作失敗',
       addModelDone: model => `已新增 ${model}。`,
-      modelRemoved: model => `已移除 ${model}。`
+      modelRemoved: model => `已移除 ${model}。`,
+      addModelNoOptions: '此引擎沒有可用於新增模型的選項。'
     },
     billing: {
       perMonth: amount => `${amount}/月`,

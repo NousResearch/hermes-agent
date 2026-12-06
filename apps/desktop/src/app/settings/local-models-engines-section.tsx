@@ -13,10 +13,15 @@ import {
   useLocalModelsActionScope
 } from './local-models-actions'
 import { LocalModelsSectionFrame } from './local-models-section'
-import { ListRow, Pill } from './primitives'
+import { ListRow, ListRowSkeleton, Pill } from './primitives'
 
 /** llama.cpp is the built-in engine; its install/update and server controls live in the runtime section. */
 export const LLAMACPP_ENGINE = 'llamacpp'
+
+/** An erroring engine shows its error row and no models, even if part of its payload arrived. */
+export function visibleEngineModels(engine: LocalEngineView): LocalEngineView['models'] {
+  return engine.error ? [] : engine.models
+}
 
 type EnginePillKind = 'notInstalled' | 'running' | 'stopped'
 
@@ -77,11 +82,13 @@ function EngineRow({ engine, jobs }: EngineRowProps): ReactElement {
     <ListRow
       action={manageable ? <EngineServerButton engine={engine} jobs={jobs} /> : undefined}
       description={
-        <>
-          {notes.length > 0 && <span className="block">{notes.join(' · ')}</span>}
+        notes.length > 0 || engine.error ? (
+          <>
+            {notes.length > 0 && <span className="block">{notes.join(' · ')}</span>}
 
-          {engine.error && <span className="block text-destructive">{engine.error}</span>}
-        </>
+            {engine.error && <span className="block text-destructive">{engine.error}</span>}
+          </>
+        ) : undefined
       }
       title={
         <span className="inline-flex items-center gap-2">
@@ -95,14 +102,28 @@ function EngineRow({ engine, jobs }: EngineRowProps): ReactElement {
 }
 
 export interface LocalModelsEnginesSectionProps {
-  engines: readonly LocalEngineView[]
+  /** undefined while the first engines read is in flight (or when it failed). */
+  engines: readonly LocalEngineView[] | undefined
   jobs: readonly LocalRuntimeJob[]
+  loading: boolean
 }
 
-export function LocalModelsEnginesSection({ engines, jobs }: LocalModelsEnginesSectionProps): ReactElement | null {
+export function LocalModelsEnginesSection({
+  engines,
+  jobs,
+  loading
+}: LocalModelsEnginesSectionProps): ReactElement | null {
   const { copy } = useLocalModelsActionScope()
 
-  if (engines.length === 0) {
+  if (loading) {
+    return (
+      <LocalModelsSectionFrame icon={Cpu} title={copy.engines}>
+        <ListRowSkeleton />
+      </LocalModelsSectionFrame>
+    )
+  }
+
+  if (!engines || engines.length === 0) {
     return null
   }
 

@@ -138,5 +138,6 @@ export const esLocalModels: TranslationOverride<Translations['settings']['localM
   addModelFailed: 'No se pudo añadir el modelo',
   engineActionFailed: 'Falló la acción del motor',
   addModelDone: (model: string) => `Se añadió ${model}.`,
-  modelRemoved: (model: string) => `Se quitó ${model}.`
+  modelRemoved: (model: string) => `Se quitó ${model}.`,
+  addModelNoOptions: 'Este motor no ofrece opciones para añadir un modelo.'
 }

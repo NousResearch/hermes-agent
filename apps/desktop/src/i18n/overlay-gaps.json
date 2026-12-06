@@ -1550,6 +1550,7 @@
   "settings.localModels.addModelCatalog": ["ar","ru"],
   "settings.localModels.addModelDone": ["ar","ru"],
   "settings.localModels.addModelFailed": ["ar","ru"],
+  "settings.localModels.addModelNoOptions": ["ar","ru"],
   "settings.localModels.addedByYou": ["ar","ru"],
   "settings.localModels.browseAlreadyDownloaded": ["ar","ru"],
   "settings.localModels.browseDownloadAria": ["ar","ru"],

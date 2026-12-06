@@ -132,5 +132,6 @@ export const jaLocalModels: TranslationOverride<Translations['settings']['localM
   addModelFailed: 'モデルを追加できませんでした',
   engineActionFailed: 'エンジン操作に失敗しました',
   addModelDone: model => `${model} を追加しました。`,
-  modelRemoved: model => `${model} を削除しました。`
+  modelRemoved: model => `${model} を削除しました。`,
+  addModelNoOptions: 'このエンジンにはモデルを追加するオプションがありません。'
 }

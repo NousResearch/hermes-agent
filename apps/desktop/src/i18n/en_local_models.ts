@@ -149,5 +149,6 @@ export const enLocalModels: Translations['settings']['localModels'] = {
   addModelFailed: 'Could not add the model',
   engineActionFailed: 'Engine action failed',
   addModelDone: model => `Added ${model}.`,
-  modelRemoved: model => `Removed ${model}.`
+  modelRemoved: model => `Removed ${model}.`,
+  addModelNoOptions: 'This engine has no options for adding a model.'
 }

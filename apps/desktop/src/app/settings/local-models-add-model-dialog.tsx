@@ -26,11 +26,35 @@ import { notify, readableError } from '@/store/notifications'
 import type { LocalEngineField, LocalEngineForm, LocalEngineView } from '@/types/hermes'
 
 import { type LocalModelsActionScope, useLocalModelsActionScope } from './local-models-actions'
+import { LOCAL_MODEL_BROWSE_ID } from './local-models-browse'
 import { LLAMACPP_ENGINE } from './local-models-engines-section'
 
-export const LOCAL_MODEL_BROWSE_ID = 'local-model-browse'
-
 type FieldDraft = Record<string, boolean | string>
+
+/**
+ * The engine's own refusal text. The desktop bridge flattens an HTTP error to
+ * `... Error: 422: {"detail":"..."}`, so the JSON body starts at the first brace; parsing it keeps quotes
+ * and Windows paths exact, which readableError's summarising does not.
+ */
+function engineErrorMessage(err: unknown, fallback: string): string {
+  const raw: string = err instanceof Error ? err.message : ''
+  const start: number = raw.indexOf('{')
+
+  if (start >= 0) {
+    try {
+      const body: unknown = JSON.parse(raw.slice(start))
+      const detail: unknown = typeof body === 'object' && body !== null ? (body as { detail?: unknown }).detail : null
+
+      if (typeof detail === 'string' && detail) {
+        return detail
+      }
+    } catch {
+      // Not a JSON body: fall through to the generic reader.
+    }
+  }
+
+  return readableError(err, fallback).message
+}
 
 function initialDraft(form: LocalEngineForm): FieldDraft {
   return Object.fromEntries(
@@ -108,6 +132,7 @@ function FieldControl({ field, id, value, disabled, onChange }: FieldControlProp
       id={id}
       inputMode={field.type === 'int' ? 'numeric' : undefined}
       onChange={event => onChange(event.currentTarget.value)}
+      step={field.type === 'int' ? 1 : undefined}
       type={field.type === 'int' ? 'number' : 'text'}
       value={String(value)}
     />
@@ -146,7 +171,7 @@ function AddModelForm({ engine, form, onBack, onDone }: AddModelFormProps): Reac
       onDone()
     } catch (err) {
       // The engine words its own 422 (bad path, wrong format…); show it where the user is typing.
-      setError(readableError(err, copy.addModelFailed).message)
+      setError(engineErrorMessage(err, copy.addModelFailed))
       setSubmitting(false)
     }
   }
@@ -195,7 +220,7 @@ function AddModelFormLoader({ engine, onBack, onDone }: Omit<AddModelFormProps, 
   const { copy, owner } = useLocalModelsActionScope()
   const { t } = useI18n()
 
-  const { data, error } = useQuery({
+  const { data, error, isLoading } = useQuery({
     queryKey: [...localModelsKey(owner, 'add-model-form'), engine.name],
     queryFn: async () => (await getEngineAddModelForm(engine.name, localModelsRequestScope(owner))).form,
     retry: false
@@ -211,7 +236,11 @@ function AddModelFormLoader({ engine, onBack, onDone }: Omit<AddModelFormProps, 
         <DialogTitle>{engine.display_name}</DialogTitle>
       </DialogHeader>
 
-      {error ? <FieldHint error>{readableError(error, copy.addModelFailed).message}</FieldHint> : null}
+      {error ? (
+        <FieldHint error>{engineErrorMessage(error, copy.addModelFailed)}</FieldHint>
+      ) : (
+        !isLoading && <FieldHint>{copy.addModelNoOptions}</FieldHint>
+      )}
 
       <DialogFooter>
         <Button onClick={onBack} variant="outline">

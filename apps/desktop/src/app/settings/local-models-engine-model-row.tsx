@@ -18,6 +18,8 @@ import {
 import { ListRow, Pill } from './primitives'
 
 export interface EngineModelRowProps {
+  /** This model is the profile's default for new chats. */
+  active: boolean
   engine: LocalEngineView
   model: LocalEngineModel
   jobs: readonly LocalRuntimeJob[]
@@ -44,7 +46,7 @@ function StatePill({ state }: { state: LocalEngineModel['state'] }): ReactElemen
   }
 }
 
-export function EngineModelRow({ engine, model, jobs }: EngineModelRowProps): ReactElement {
+export function EngineModelRow({ active, engine, model, jobs }: EngineModelRowProps): ReactElement {
   const scope: LocalModelsActionScope = useLocalModelsActionScope()
   const { copy } = scope
   const [busy, guarded] = useBusyAction()
@@ -65,14 +67,23 @@ export function EngineModelRow({ engine, model, jobs }: EngineModelRowProps): Re
         <div className="flex items-center justify-end gap-2">
           <StatePill state={model.state} />
 
-          <Button
-            disabled={disabled}
-            onClick={() => void guarded(() => runEngineModelJob(scope, 'activate', model, engine.name))}
-            size="sm"
-          >
-            <Check />
-            {copy.useAction}
-          </Button>
+          {active ? (
+            <Tip label={copy.activeDetail}>
+              <Pill tone="primary">
+                <Check className="mr-1 size-3" />
+                {copy.activePill}
+              </Pill>
+            </Tip>
+          ) : (
+            <Button
+              disabled={disabled}
+              onClick={() => void guarded(() => runEngineModelJob(scope, 'activate', model, engine.name))}
+              size="sm"
+            >
+              <Check />
+              {copy.useAction}
+            </Button>
+          )}
 
           {canLoad && (
             <Button

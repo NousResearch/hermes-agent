@@ -1481,6 +1481,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       engineActionFailed: string
       addModelDone: (model: string) => string
       modelRemoved: (model: string) => string
+      addModelNoOptions: string
     }
     billing: {
       perMonth: (amount: string) => string

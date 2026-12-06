@@ -1,3 +1,5 @@
+import { clipUnits } from '@hermes/shared/text-clip'
+
 import { runtimeTranslations } from '@/i18n/runtime'
 import { chatMessageText, toChatMessages } from '@/lib/chat-messages'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
@@ -286,7 +288,7 @@ export function formatHistory(rows: SessionMessage[]): string {
       return []
     }
 
-    const clipped = text.length > HISTORY_PREVIEW ? `${text.slice(0, HISTORY_PREVIEW)}…` : text
+    const clipped = text.length > HISTORY_PREVIEW ? `${clipUnits(text, HISTORY_PREVIEW)}…` : text
 
     return [`${message.role === 'user' ? t.historyYou : t.historyHermes}: ${clipped}`]
   })

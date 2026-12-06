@@ -14,6 +14,8 @@ from tools import tts_tool
     (tts_tool._import_edge_tts, "edge_tts", None, "edge-tts"),
     (tts_tool._import_elevenlabs, "elevenlabs.client", "ElevenLabs", "tts-premium"),
     (tts_tool._import_mistral_client, "mistralai.client", "Mistral", "mistral"),
+    (tts_tool._import_kittentts, "kittentts", "KittenTTS", "kittentts"),
+    (tts_tool._import_piper, "piper", "PiperVoice", "piper"),
 ])
 @pytest.mark.parametrize("missing,install_fails", [(False, False), (False, True), (True, True)])
 def test_sdk_import_fallback(tmp_path, monkeypatch, importer, module, attribute, feature, missing, install_fails):
@@ -26,9 +28,15 @@ def test_sdk_import_fallback(tmp_path, monkeypatch, importer, module, attribute,
     else:
         package = tmp_path / parts[0]
         package.mkdir()
-        (package / "__init__.py").write_text("marker = 'installed outside venv'\n", encoding="utf-8")
-        if attribute:
-            (package / "client.py").write_text(f"class {attribute}: pass\n", encoding="utf-8")
+        if len(parts) > 1:
+            (package / "__init__.py").write_text("marker = 'installed outside venv'\n", encoding="utf-8")
+            (package / f"{parts[1]}.py").write_text(f"class {attribute}: pass\n", encoding="utf-8")
+        elif attribute:
+            (package / "__init__.py").write_text(
+                f"marker = 'installed outside venv'\nclass {attribute}: pass\n", encoding="utf-8",
+            )
+        else:
+            (package / "__init__.py").write_text("marker = 'installed outside venv'\n", encoding="utf-8")
         monkeypatch.syspath_prepend(str(tmp_path))
     ensure = MagicMock(side_effect=pm.InstallError(feature, "fixture refusal") if install_fails else None)
     monkeypatch.setattr(pm, "ensure_import", ensure)

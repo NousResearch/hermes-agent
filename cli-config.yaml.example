@@ -2065,6 +2065,8 @@ display:
   # Ctrl+C (or /stop in gateway) always interrupts regardless of this setting.
   # Toggle at runtime with /busy <interrupt|queue|steer>.
   busy_input_mode: interrupt
+  cli_dividers: fixed  # fixed, full, blank, unfenced, or compact
+  cli_live_status: true
 
   # Background process notifications (gateway/messaging only).
   # Controls how chatty the process watcher is when you use

@@ -6,6 +6,7 @@ any terminal size.
 """
 import asyncio
 
+import pytest
 from prompt_toolkit.application import Application
 from prompt_toolkit.data_structures import Size
 from prompt_toolkit.input import create_pipe_input
@@ -97,3 +98,32 @@ def test_footer_split_clips_from_the_top_when_minimums_overflow():
 
     # ``_all_children`` interleaves zero-height padding windows between the three children.
     assert sizes == [0, 0, 1, 0, 1], "composer-side rows keep their height; the late top row is clipped"
+
+
+@pytest.mark.parametrize("style, live", [("fixed", True), ("fixed", False), ("unfenced", True), ("compact", False)])
+def test_modern_composer_respects_status_and_divider_settings(monkeypatch, style, live):
+    from cli import HermesCLI
+    from hermes_cli import cli_modern_layout as layout
+
+    cli = HermesCLI.__new__(HermesCLI)
+    cli._agent_running = True
+    cli._cli_live_status = live
+    cli._spinner_text = "Waiting for the provider"
+    monkeypatch.setattr(layout, "_DIVIDERS", style)
+    monkeypatch.setattr(cli, "_get_status_bar_session_title", lambda: "Session title")
+    monkeypatch.setattr(cli, "_get_tui_terminal_width", lambda: 80)
+    kb = KeyBindings()
+    top, bottom = layout.modern_input_rules(cli, kb)
+    tty = _Tty()
+    _render_once(Layout(HSplit([top, Window(height=1), bottom])), kb, None, tty, columns=80)
+
+    lines = tty.text.splitlines()
+    row, activity = next((i, line) for i, line in enumerate(lines) if "Waiting for the provider" in line)
+    assert "Session title" in activity
+    if style != "fixed":
+        assert "─" not in tty.text
+    elif live:
+        assert "─" not in activity
+        assert "─" * 79 in lines[row + 1]  # prompt_toolkit leaves the final column clear.
+    else:
+        assert "── " in activity

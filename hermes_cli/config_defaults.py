@@ -6,6 +6,7 @@ docs of config.yaml.
 
 from typing import Any
 from hermes_cli.config_defaults_auxiliary import _aux
+from hermes_cli.config_defaults_cli_layout import CLI_LAYOUT_DEFAULTS
 from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 
 #: Image every container terminal backend (docker/modal/daytona, the singularity plugin) uses unless the
@@ -816,13 +817,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # steer mode: false hides only the "Steered into current run" bubble; steering itself still
         # happens.
         "busy_steer_ack_enabled": True,
-        # Classic CLI multiline beyond Alt+Enter: Ctrl+J newline, trailing backslash+Enter
-        # continues, Shift+Enter reported distinctly. False restores the c-j submit fallback for
-        # POSIX PTYs whose plain Enter arrives as LF.
-        "cli_multiline_shortcuts": True,
-        # `hermes`/`hermes chat` launches "cli" (prompt_toolkit REPL) | "tui" (Ink); --cli, --tui, HERMES_TUI=1 win.
-        # cli_layout = the REPL's look: "modern" (glyph rows, status under the composer) | "classic" (boxed panels).
-        "interface": "cli", "cli_layout": "modern",
+        **CLI_LAYOUT_DEFAULTS,
+        "cli_dividers": "fixed",  # fixed | full | blank | unfenced | compact
+        "cli_live_status": True,
         # Native TUI uses the terminal's primary buffer and scrollback instead of the custom
         # alternate-screen viewport. Flags win: `--native` / `--tui-native` and `--cli`.
         "tui_native": False,

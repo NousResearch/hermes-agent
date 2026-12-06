@@ -177,10 +177,12 @@ type ModelSelectController = Pick<
 export function useSelectModelFamily({
   controller,
   defaultEffort,
+  recordRecent,
   trackSelection
 }: {
   controller: ModelSelectController
   defaultEffort: string
+  recordRecent: boolean
   trackSelection: (phase: SelectionPhase, inputMethod?: PickerInputMethod) => void
 }): (family: ModelFamily, provider: ModelOptionProvider) => Promise<boolean> {
   return useCallback(
@@ -223,12 +225,15 @@ export function useSelectModelFamily({
         pickToken
       )
 
-      recordRecentModel(provider.slug, targetId)
+      if (recordRecent) {
+        recordRecentModel(provider.slug, targetId)
+      }
+
       trackSelection('accepted')
 
       return true
     },
-    [controller, defaultEffort, trackSelection]
+    [controller, defaultEffort, recordRecent, trackSelection]
   )
 }
 

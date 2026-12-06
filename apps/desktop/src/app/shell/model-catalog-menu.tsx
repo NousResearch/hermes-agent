@@ -445,7 +445,7 @@ export function ModelCatalogMenu({
 
   const customProviders = useCustomSlugProviders({ currentProvider: current.provider, customSlug, providers: displayedProviders })
 
-  const selectFamily = useSelectModelFamily({ controller, defaultEffort, trackSelection })
+  const selectFamily = useSelectModelFamily({ controller, defaultEffort, recordRecent: portal, trackSelection })
 
   const selectMoaPreset = async (preset: string) => {
     if ((await controller.select(preset, 'moa')) === false) {

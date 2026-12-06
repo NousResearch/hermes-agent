@@ -569,7 +569,7 @@ export function startActiveUpdate(target?: UpdateTarget): void {
   }
 
   if (!target && hasMultipleUpdateTargets()) {
-    if (backendLegApplies() && backendKnownCurrent()) {
+    if (!backendUpdateInFlight && backendLegApplies() && backendKnownCurrent()) {
       $updateOverlayTarget.set('client')
       $updateOverlayOpen.set(true)
       void applyEverythingUpdate({ skipCurrentBackend: true })
@@ -1204,13 +1204,10 @@ function legacyBackendReachedTarget(
 
 let backendUpdateInFlight: Promise<DesktopUpdateApplyResult> | null = null
 let backendUpdateOwner: ResolvedOwner | null = null
+let backendUpdateMeta: { connectionId: string | null; ownerMode: BackendUpdateOwnerMode } | null = null
 let backendUpdateCancelWake: (() => void) | null = null
 
-const CANCELLED_RESULT: DesktopUpdateApplyResult = {
-  ok: false,
-  error: 'cancelled',
-  message: 'Backend update cancelled.'
-}
+const CANCELLED_RESULT: DesktopUpdateApplyResult = { ok: false, error: 'cancelled', message: 'Backend update cancelled.' }
 
 function isBackendFollowCancelled(cancelGen: number): boolean {
   return backendWaitCancelGeneration() !== cancelGen
@@ -1224,6 +1221,7 @@ function releaseBackendUpdateInFlight(run: Promise<DesktopUpdateApplyResult>): v
   if (backendUpdateInFlight === run) {
     backendUpdateInFlight = null
     backendUpdateOwner = null
+    backendUpdateMeta = null
   }
 }
 
@@ -1502,6 +1500,7 @@ export function applyBackendUpdate(options?: ApplyBackendUpdateOptions): Promise
   const ownerMode = options?.ownerMode ?? $connection.get()?.mode ?? null
   const startedConnectionId = owner.connectionId ?? $connection.get()?.connectionId ?? null
   backendUpdateOwner = owner
+  backendUpdateMeta = { connectionId: startedConnectionId, ownerMode }
 
   const run = runBackendUpdate(owner, ownerMode, options).finally(() => {
     releaseBackendUpdateInFlight(run)
@@ -1617,6 +1616,7 @@ export async function reattachRunningBackendUpdate(): Promise<boolean> {
     }
 
     backendUpdateOwner = owner
+    backendUpdateMeta = { connectionId: owner.connectionId ?? $connection.get()?.connectionId ?? null, ownerMode }
     setBackendUpdateWaitOwner(owner, ownerMode)
     setBackendUpdateActionId(status.action_id ?? null)
     $backendUpdateApply.set({
@@ -1744,13 +1744,12 @@ async function runEverythingBackendLeg(options?: ApplyEverythingOptions): Promis
 
   if (options?.afterBackendLeg) {
     result = await options.afterBackendLeg.catch(() => null)
+  } else if (backendUpdateInFlight) {
+    $updateOverlayTarget.set('backend')
+    result = await backendUpdateInFlight.catch(() => null)
   } else if (backendLegApplies()) {
     $updateOverlayTarget.set('backend')
-    result = await applyBackendUpdate({
-      owner: options?.owner,
-      ownerMode: options?.ownerMode,
-      fromEverythingFlow: true
-    }).catch(() => null)
+    result = await applyBackendUpdate({ owner: options?.owner, ownerMode: options?.ownerMode, fromEverythingFlow: true }).catch(() => null)
   } else {
     return true
   }
@@ -1769,9 +1768,10 @@ async function runEverythingBackendLeg(options?: ApplyEverythingOptions): Promis
 }
 
 function resolveEverythingBackendTarget(options?: ApplyEverythingOptions): ApplyEverythingOptions {
-  const owner = options?.owner ?? resolveOwnerNow()
-  const ownerMode = options?.ownerMode ?? $connection.get()?.mode ?? null
-  const backendConnectionId = options?.backendConnectionId ?? owner.connectionId ?? $connection.get()?.connectionId ?? null
+  const inFlight = !options?.skipCurrentBackend && backendUpdateInFlight ? backendUpdateMeta : null
+  const owner = options?.owner ?? (inFlight ? (backendUpdateOwner ?? resolveOwnerNow()) : resolveOwnerNow())
+  const ownerMode = options?.ownerMode ?? inFlight?.ownerMode ?? $connection.get()?.mode ?? null
+  const backendConnectionId = options?.backendConnectionId ?? inFlight?.connectionId ?? owner.connectionId ?? $connection.get()?.connectionId ?? null
   return { ...options, backendConnectionId, owner, ownerMode }
 }
 

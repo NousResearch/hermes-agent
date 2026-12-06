@@ -6,6 +6,7 @@ import {
   refreshBackendUpdatePreflight,
   resetBackendUpdateWait
 } from '@/store/backend-update-wait'
+import { cloudOwnsUpdates } from '@/store/cloud-updates'
 import { $connectionsRegistry } from '@/store/connections'
 import { $connection } from '@/store/session'
 import {
@@ -14,6 +15,8 @@ import {
   $updateApply,
   $updateOverlayOpen,
   applyBackendUpdate,
+  applyEverythingUpdate,
+  checkBackendUpdates,
   forceBackendUpdate,
   resetUpdateApplyState,
   startActiveUpdate
@@ -246,6 +249,199 @@ describe('backend update wait multi-owner & dialog scoping (HADESK-425)', () => 
       await runA
       await vi.waitFor(() => expect(updateAll).toHaveBeenCalledTimes(1))
 
+      expect(updateAll).toHaveBeenCalledWith({ excludeIds: ['local', 'conn-a'] })
+    } finally {
+      $connectionsRegistry.set(prevRegistry)
+      window.hermesDesktop = prevDesktop
+    }
+  })
+
+  it('Update Everything joining an already in-flight backend update excludes the in-flight machine after switching focus', async () => {
+    const updateAll = vi.fn().mockResolvedValue({ results: [] })
+    const prevDesktop = window.hermesDesktop
+    const prevRegistry = $connectionsRegistry.get()
+    window.hermesDesktop = {
+      ...prevDesktop,
+      connections: {
+        ...prevDesktop?.connections,
+        updateAll
+      }
+    } as typeof window.hermesDesktop
+
+    try {
+      $connectionsRegistry.set({
+        activeId: 'conn-a',
+        connections: [
+          { id: 'local', label: 'Local', mode: 'local', url: '' },
+          { id: 'conn-a', label: 'Machine A', mode: 'remote', url: 'http://machine-a:8443' },
+          { id: 'conn-b', label: 'Machine B', mode: 'remote', url: 'http://machine-b:8443' }
+        ]
+      } as unknown as ReturnType<typeof $connectionsRegistry.get>)
+      $connection.set({
+        baseUrl: 'http://machine-a:8443',
+        connectionId: 'conn-a',
+        isFullscreen: false,
+        logs: [],
+        mode: 'remote',
+        nativeOverlayWidth: 0,
+        profile: 'default',
+        token: 'tok-a',
+        windowButtonPosition: { x: 0, y: 0 },
+        wsUrl: 'ws://machine-a:8443/api/ws'
+      })
+
+      // 1. Machine A starts a standalone backend update and enters wait state.
+      updateHermesMock.mockResolvedValueOnce({ action_id: 'act-in-flight-a', name: 'hermes-update', ok: true, pid: 701 })
+      getActionStatusMock
+        .mockResolvedValueOnce({
+          action_id: 'act-in-flight-a',
+          active_work: [{ kind: 'chat', profile: 'default', session_id: 's-a', title: 'Task on A' }],
+          can_cancel: true,
+          exit_code: null,
+          lines: ['  ⏳ still waiting for idle — 800s left'],
+          name: 'hermes-update',
+          pid: 701,
+          running: true,
+          wait_remaining_s: 800,
+          waiting_for_idle: true
+        })
+        .mockResolvedValueOnce({
+          action_id: 'act-in-flight-a',
+          exit_code: 0,
+          lines: ['=== hermes-update completed act-in-flight-a ==='],
+          name: 'hermes-update',
+          pid: null,
+          running: false
+        })
+
+      const runA = applyBackendUpdate()
+      await vi.advanceTimersByTimeAsync(1500)
+
+      // 2. User focuses Machine B, whose backend status reports already current,
+      //    then starts Update Everything via startActiveUpdate().
+      $connection.set({
+        baseUrl: 'http://machine-b:8443',
+        connectionId: 'conn-b',
+        isFullscreen: false,
+        logs: [],
+        mode: 'remote',
+        nativeOverlayWidth: 0,
+        profile: 'default',
+        token: 'tok-b',
+        windowButtonPosition: { x: 0, y: 0 },
+        wsUrl: 'ws://machine-b:8443/api/ws'
+      })
+      await checkBackendUpdates({ force: true })
+      expect($backendUpdateStatus.get()?.updateAvailable).toBe(false)
+
+      startActiveUpdate()
+      // Must wait for Machine A's in-flight backend update rather than skipping straight to fan-out.
+      await Promise.resolve()
+      expect(updateAll).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(1500)
+      await runA
+      await vi.waitFor(() => expect(updateAll).toHaveBeenCalledTimes(1))
+
+      // Joined Machine A's in-flight update -> exclude conn-a, NOT newly focused conn-b!
+      expect(updateAll).toHaveBeenCalledWith({ excludeIds: ['local', 'conn-a'] })
+    } finally {
+      $connectionsRegistry.set(prevRegistry)
+      window.hermesDesktop = prevDesktop
+    }
+  })
+
+  it('Update Everything awaits an in-flight remote backend update even after focusing a Hermes Cloud connection', async () => {
+    const updateAll = vi.fn().mockResolvedValue({ results: [] })
+    const prevDesktop = window.hermesDesktop
+    const prevRegistry = $connectionsRegistry.get()
+    window.hermesDesktop = {
+      ...prevDesktop,
+      connections: {
+        ...prevDesktop?.connections,
+        updateAll
+      }
+    } as typeof window.hermesDesktop
+
+    try {
+      $connectionsRegistry.set({
+        activeId: 'conn-a',
+        connections: [
+          { id: 'local', label: 'Local', mode: 'local', url: '' },
+          { id: 'conn-a', label: 'Machine A', mode: 'remote', url: 'http://machine-a:8443' },
+          { id: 'conn-cloud', kind: 'hermes-cloud', label: 'Cloud', mode: 'remote', url: 'https://cloud.hermes.test' }
+        ]
+      } as unknown as ReturnType<typeof $connectionsRegistry.get>)
+      $connection.set({
+        baseUrl: 'http://machine-a:8443',
+        connectionId: 'conn-a',
+        isFullscreen: false,
+        logs: [],
+        mode: 'remote',
+        nativeOverlayWidth: 0,
+        profile: 'default',
+        token: 'tok-a',
+        windowButtonPosition: { x: 0, y: 0 },
+        wsUrl: 'ws://machine-a:8443/api/ws'
+      })
+
+      updateHermesMock.mockResolvedValueOnce({ action_id: 'act-cloud-switch', name: 'hermes-update', ok: true, pid: 702 })
+      getActionStatusMock
+        .mockResolvedValueOnce({
+          action_id: 'act-cloud-switch',
+          active_work: [{ kind: 'chat', profile: 'default', session_id: 's-a', title: 'Task on A' }],
+          can_cancel: true,
+          exit_code: null,
+          lines: ['  ⏳ still waiting for idle — 800s left'],
+          name: 'hermes-update',
+          pid: 702,
+          running: true,
+          wait_remaining_s: 800,
+          waiting_for_idle: true
+        })
+        .mockResolvedValueOnce({
+          action_id: 'act-cloud-switch',
+          exit_code: 0,
+          lines: ['=== hermes-update completed act-cloud-switch ==='],
+          name: 'hermes-update',
+          pid: null,
+          running: false
+        })
+
+      const runA = applyBackendUpdate()
+      await vi.advanceTimersByTimeAsync(1500)
+
+      // Switch foreground to the Hermes Cloud connection while Machine A is still waiting.
+      $connectionsRegistry.set({
+        activeId: 'conn-cloud',
+        connections: [
+          { id: 'local', label: 'Local', mode: 'local', url: '' },
+          { id: 'conn-a', label: 'Machine A', mode: 'remote', url: 'http://machine-a:8443' },
+          { id: 'conn-cloud', kind: 'hermes-cloud', label: 'Cloud', mode: 'remote', url: 'https://cloud.hermes.test' }
+        ]
+      } as unknown as ReturnType<typeof $connectionsRegistry.get>)
+      $connection.set({
+        baseUrl: 'https://cloud.hermes.test',
+        connectionId: 'conn-cloud',
+        isFullscreen: false,
+        logs: [],
+        mode: 'remote',
+        nativeOverlayWidth: 0,
+        profile: 'default',
+        remoteKind: 'cloud',
+        token: 'tok-cloud',
+        windowButtonPosition: { x: 0, y: 0 },
+        wsUrl: 'wss://cloud.hermes.test/api/ws'
+      })
+      expect(cloudOwnsUpdates('backend')).toBe(true)
+
+      const everythingRun = applyEverythingUpdate()
+      // Must wait for Machine A rather than returning CLOUD_OWNED and fanning out immediately.
+      await vi.advanceTimersByTimeAsync(0)
+      expect(updateAll).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(1500)
+      await Promise.all([runA, everythingRun])
       expect(updateAll).toHaveBeenCalledWith({ excludeIds: ['local', 'conn-a'] })
     } finally {
       $connectionsRegistry.set(prevRegistry)

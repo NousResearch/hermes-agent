@@ -9,6 +9,7 @@ import { $shellChoice } from '@/store/shell-variant'
 import {
   $backendUpdateApply,
   $backendUpdateStatus,
+  $updateApply,
   $updateOverlayOpen,
   $updateOverlayTarget,
   resetUpdateApplyState
@@ -401,5 +402,44 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry check' }))
     await vi.waitFor(() => expect(screen.queryByText('Could not check for active tasks')).toBeNull())
     expect((screen.getByRole('button', { name: 'Update now' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('dismissing a client error dialog via UpdatesOverlay preserves an active background backend update wait', () => {
+    $backendUpdateApply.set({
+      applying: true,
+      command: null,
+      error: null,
+      log: [],
+      message: 'Waiting for active work',
+      percent: null,
+      stage: 'pull'
+    })
+    $backendUpdateWait.set({
+      ...$backendUpdateWait.get(),
+      actionId: 'act-bg-overlay',
+      canCancel: true,
+      waitingForIdle: true,
+      waitRemainingS: 600
+    })
+    $updateApply.set({
+      applying: false,
+      command: null,
+      error: 'apply-failed',
+      log: [],
+      message: 'client update failed',
+      percent: null,
+      stage: 'error'
+    })
+    $updateOverlayTarget.set('client')
+    $updateOverlayOpen.set(true)
+
+    renderOverlay()
+    expect(screen.getByText('client update failed')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+
+    expect($updateApply.get().stage).toBe('idle')
+    expect($backendUpdateApply.get().applying).toBe(true)
+    expect($backendUpdateWait.get().waitingForIdle).toBe(true)
+    expect($backendUpdateWait.get().actionId).toBe('act-bg-overlay')
   })
 })

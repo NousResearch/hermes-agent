@@ -278,6 +278,10 @@ class GatewayKanbanWatchersMixin:
         # broken PATH, missing venv, or credential loss.
         bad_ticks = 0
         last_warn_at = 0
+        slot_wait_ticks = 0
+        last_slot_log_at = 0
+        ready_pending = False
+        slot_wait_only = False
         results: Optional[list] = None
         dispatcher = _KanbanDispatcher(_kb, settings)
 
@@ -294,10 +298,23 @@ class GatewayKanbanWatchersMixin:
                 logger.exception("kanban dispatcher: zombie reaper failed")
 
             try:
+                # Clear the previous tick's verdict first: if this tick raises
+                # before the dispatch result is known, a stale True would log
+                # a wait that this tick never observed. Only the verdict is
+                # reset here — the wait counter and its throttle are reset
+                # below, when a tick does not wait, so a long wait stays
+                # throttled instead of logging on every tick.
+                slot_wait_only = False
+                ready_pending = False
                 # Emergency stop (`hermes pause`): no auto-decompose or
                 # dispatch while paused; running workers finish naturally.
                 if not _kanban_dispatch_allowed():
                     bad_ticks = 0
+                    # A paused tick proves nothing about the cap: reset the wait
+                    # state so the first wait after the pause is reported
+                    # instead of being swallowed by the old throttle.
+                    slot_wait_ticks = 0
+                    last_slot_log_at = 0
                 else:
                     # Re-read the auto-decompose toggle live so disabling it
                     # takes effect on the next tick, not on restart.
@@ -312,8 +329,53 @@ class GatewayKanbanWatchersMixin:
                     results = await _to_thread_process_service(dispatcher.tick_once)
                     any_spawned = _log_spawn_results(results)
                     ready_pending = await _to_thread_process_service(dispatcher.ready_nonempty)
-                    bad_ticks = bad_ticks + 1 if ready_pending and not any_spawned else 0
+                    # A capped board is waiting for a slot, not stuck: reset the
+                    # streak so the health window never fills on a full cap.
+                    # `results` is a list of (slug, result) pairs; build a FRESH
+                    # generator here — a generator can only be consumed once.
+                    slot_wait_only = _kbd.is_slot_wait_only(
+                        res for _slug, res in (results or [])
+                    )
+                    if slot_wait_only:
+                        bad_ticks = 0
+                    else:
+                        bad_ticks = bad_ticks + 1 if ready_pending and not any_spawned else 0
                 now = int(time.time())
+                waiting_for_slot = slot_wait_only and ready_pending
+                if waiting_for_slot:
+                    # Say what is actually happening instead of the "dispatcher
+                    # stuck" warning: the dispatcher is waiting for a free slot.
+                    # Throttled to one line per 5 minutes so a long-full cap does
+                    # not drown the log. The counter is the number of CONSECUTIVE
+                    # ticks spent waiting; it resets when the wait ends, not
+                    # when a line is logged.
+                    #
+                    # Only report it when work is actually pending: a full cap
+                    # on an idle board holds nothing back, and saying "ready
+                    # tasks stay queued" there would be misleading.
+                    slot_wait_ticks += 1
+                    if now - last_slot_log_at >= 300:
+                        # Name the cap that is full, so the line says which
+                        # limit was hit rather than just "a cap".
+                        caps = sorted({
+                            res.slot_wait
+                            for _slug, res in (results or [])
+                            if res is not None and res.slot_wait
+                        })
+                        logger.info(
+                            "kanban dispatcher: waiting for a free slot "
+                            "(concurrency cap reached) for %d consecutive tick(s) "
+                            "[%s]; ready tasks stay queued and are dispatched on a "
+                            "later tick — not a fault.",
+                            slot_wait_ticks,
+                            ", ".join(caps) or "cap reached",
+                        )
+                        last_slot_log_at = now
+                else:
+                    # The wait ended (or never started) — the next wait starts a
+                    # fresh count and is not throttled by the old one.
+                    slot_wait_ticks = 0
+                    last_slot_log_at = 0
                 if bad_ticks >= _HEALTH_WINDOW and now - last_warn_at >= 300:
                     held = _kbd.describe_suppression(res for _slug, res in (results or []))
                     logger.warning(

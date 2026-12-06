@@ -118,6 +118,8 @@ def test_bounded_git_probe_nonzero_returncode_returns_empty(monkeypatch):
     from hermes_cli import _subprocess_compat
 
     spawns = []
+    # Not the macOS guard for Apple's git launcher: its `xcode-select -p` would go to the fake.
+    monkeypatch.setattr(_subprocess_compat, "_git_argv0_unusable", lambda *_a, **_k: False)
     monkeypatch.setattr(
         _subprocess_compat.subprocess,
         "Popen",
@@ -141,12 +143,19 @@ def test_bounded_git_probe_spawn_failure_returns_empty(monkeypatch):
     """A spawn failure (git not on PATH) fails open to ""."""
     from hermes_cli import _subprocess_compat
 
+    spawns = []
+
     def boom(cmd, **kwargs):
+        spawns.append(cmd)
         raise FileNotFoundError("git not found")
 
+    # Not the macOS guard for Apple's git launcher: its `xcode-select -p` would be the spawn that
+    # fails, and the probe would return before it tried git.
+    monkeypatch.setattr(_subprocess_compat, "_git_argv0_unusable", lambda *_a, **_k: False)
     monkeypatch.setattr(_subprocess_compat.subprocess, "Popen", boom)
 
     assert _subprocess_compat.bounded_git_probe(["git", "-C", "/repo", "status"], timeout=1.5) == ""
+    assert len([cmd for cmd in spawns if _is_git_spawn(cmd)]) == 1, spawns
 
 
 
@@ -559,6 +568,8 @@ def test_safe_directory_git_config_probes_hide_console_window(monkeypatch):
 
     _subprocess_compat._safe_directory_cache.clear()
     monkeypatch.setattr(_subprocess_compat, "windows_hide_flags", lambda: _CREATE_NO_WINDOW)
+    # Not the macOS guard for Apple's git launcher: its `xcode-select -p` would go to the fake.
+    monkeypatch.setattr(_subprocess_compat, "_git_usable", lambda *_a, **_k: True)
     monkeypatch.setattr(_subprocess_compat.subprocess, "run", fake_run)
 
     assert _subprocess_compat._user_safe_directories({}) == []

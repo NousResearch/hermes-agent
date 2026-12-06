@@ -377,7 +377,7 @@ DEFAULT_CONTEXT_LENGTHS = {
 # /v1/responses). Unlisted Grok models still reason natively but 400 on the
 # parameter, so callers must send no `reasoning` key rather than a default `medium`.
 # grok-4.5/4.6 accept low/medium/high (default high) but REJECT "none", unlike grok-4.3.
-_GROK_EFFORT_CAPABLE_PREFIXES = ("grok-3-mini", "grok-4.20-multi-agent", "grok-4.3", "grok-4.5", "grok-4.6")
+_GROK_EFFORT_CAPABLE_PREFIXES = ("grok-3-mini", "grok-4.20-multi-agent", "grok-4.3", "grok-4.5", "grok-4.6", "grok-4.7")
 
 
 def grok_supports_reasoning_effort(model: str) -> bool:
@@ -402,9 +402,9 @@ def openai_model_rejects_reasoning(model: str) -> bool:
 
 
 def is_grok_46_family(model: str) -> bool:
-    """Whether *model* is a Grok 4.6 family identifier."""
+    """Whether *model* is a Grok 4.6-or-newer frontier id (gates xhigh, Priority Processing, /fast)."""
     name = (model or "").strip().lower().replace("_", "-").rsplit("/", 1)[-1]
-    return name == "grok-4.6" or name.startswith("grok-4.6-")
+    return any(name == v or name.startswith(f"{v}-") for v in ("grok-4.6", "grok-4.7"))
 
 
 # Claude models that accept ``speed: "fast"`` (https://platform.claude.com/docs/en/build-with-claude/fast-mode).

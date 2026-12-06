@@ -10,16 +10,20 @@ import { SPEECH_CLAIM_TTL_MS } from '../../electron/event-dedupe'
  * expired entries are pruned by TTL on every claim without evicting live keys.
  *
  * Coordination ladder:
- * 1. Atomic IndexedDB `readwrite` transaction scoped by `basePath`. Unlike
- *    `localStorage` — whose per-renderer `CachedStorageArea` in Chromium updates
- *    asynchronously across processes — an IndexedDB `readwrite` transaction
- *    reads from and commits to the browser process directly while serializing
- *    overlapping store access across all same-origin tabs over both
- *    HTTPS/localhost and plain-HTTP LAN origins.
- * 2. When IndexedDB is unavailable or blocked (`SecurityError` /
- *    `QuotaExceededError`), a lazy `BroadcastChannel` contention window paired
- *    with best-effort `localStorage` breaks ties deterministically across tabs.
- * 3. If IndexedDB, `BroadcastChannel`, and `localStorage` are all unavailable,
+ * 1. Shared `BroadcastChannel` contention step (when available) arbitrates
+ *    overlapping tabs deterministically before any backend writes, and stays
+ *    registered (`committing: true`) through commit so mixed-backend tabs
+ *    cannot both win. Nothing is written to persistent storage before commit,
+ *    so a tab that closes mid-commit never orphans a claim.
+ * 2. Atomic IndexedDB `readwrite` transaction scoped by `basePath` (no Web
+ *    Locks queue) provides the durable cross-tab ledger over both
+ *    HTTPS/localhost and plain-HTTP LAN origins, then mirrors committed wins
+ *    to `localStorage` for fast-path and fallback visibility.
+ * 3. When IndexedDB is unavailable or fails transiently (`SecurityError` /
+ *    `QuotaExceededError` / `AbortError`), commits to best-effort
+ *    `localStorage` (or keeps the fallback channel open only until live
+ *    unpersisted claims expire).
+ * 4. If IndexedDB, `BroadcastChannel`, and `localStorage` are all unavailable,
  *    falls back to per-tab in-memory deduplication so a single tab always fails
  *    open to `true` rather than going silent.
  */
@@ -32,14 +36,15 @@ const IDB_VERSION = 1
 const STORAGE_KEY_PREFIX = 'hermes:browser:ambient-cues:'
 
 type AmbientCueMessage =
-  | { at: number; hidden: boolean; key: string; tabId: string; type: 'claim' }
-  | { at: number; hidden: boolean; key: string; tabId: string; type: 'claim-ack' }
+  | { at: number; committing?: boolean; hidden: boolean; key: string; tabId: string; type: 'claim' }
+  | { at: number; committing?: boolean; hidden: boolean; key: string; tabId: string; type: 'claim-ack' }
   | { at: number; key: string; tabId: string; type: 'owned' }
 
 type IdBClaimResult = { at: number; outcome: 'claimed' } | { outcome: 'duplicate' } | null
 
 interface Contender {
   at: number
+  committing: boolean
   hidden: boolean
   lost: boolean
   settleEarly: () => void
@@ -190,22 +195,6 @@ function writeStoredLedger(storageKey: string, entries: Map<string, number>): bo
   }
 }
 
-function removeMirroredClaim(
-  storageKey: string,
-  key: string,
-  expectedAt: number,
-  ttlFor: (entryKey: string) => number
-): void {
-  const stored = readStoredLedger(storageKey, expectedAt, ttlFor)
-
-  if (!stored.readable || stored.entries.get(key) !== expectedAt) {
-    return
-  }
-
-  stored.entries.delete(key)
-  writeStoredLedger(storageKey, stored.entries)
-}
-
 function createIndexedDbLedgerStore(onOpenLifecycle: () => void) {
   let db: IDBDatabase | null = null
   let opening: Promise<IDBDatabase | null> | null = null
@@ -316,7 +305,6 @@ function createIndexedDbLedgerStore(onOpenLifecycle: () => void) {
 
       const store = tx.objectStore(IDB_STORE_NAME)
       let result: IdBClaimResult = null
-      let mirroredAt: null | number = null
 
       const getReq = store.get(scopeKey)
 
@@ -353,31 +341,12 @@ function createIndexedDbLedgerStore(onOpenLifecycle: () => void) {
 
         entries.set(key, current)
         store.put(Object.fromEntries(entries), scopeKey)
-
-        // Mirror synchronously before tx.oncomplete so any overlapping fallback contender
-        // finishing its contention window before this commit lands sees the claim and yields.
-        if (stored.readable) {
-          stored.entries.set(key, current)
-
-          if (writeStoredLedger(scopeKey, stored.entries)) {
-            mirroredAt = current
-          }
-        }
-
         result = { at: current, outcome: 'claimed' }
       }
 
-      const failTransaction = () => {
-        if (mirroredAt !== null) {
-          removeMirroredClaim(scopeKey, key, mirroredAt, ttlFor)
-        }
-
-        resolve(null)
-      }
-
       tx.oncomplete = () => resolve(result)
-      tx.onerror = failTransaction
-      tx.onabort = failTransaction
+      tx.onerror = () => resolve(null)
+      tx.onabort = () => resolve(null)
     })
 
   const claim = async (
@@ -412,9 +381,16 @@ function createIndexedDbLedgerStore(onOpenLifecycle: () => void) {
 }
 
 function peerBeatsContender(
-  peer: { at: number; hidden: boolean; tabId: string },
-  mine: { at: number; hidden: boolean; tabId: string }
+  peer: { at: number; committing?: boolean; hidden: boolean; tabId: string },
+  mine: { at: number; committing?: boolean; hidden: boolean; tabId: string }
 ): boolean {
+  const peerCommitting = Boolean(peer.committing)
+  const mineCommitting = Boolean(mine.committing)
+
+  if (peerCommitting !== mineCommitting) {
+    return peerCommitting
+  }
+
   if (peer.hidden !== mine.hidden) {
     return !peer.hidden
   }
@@ -446,7 +422,11 @@ function isAmbientCueMessage(value: unknown): value is AmbientCueMessage {
     return true
   }
 
-  return (candidate.type === 'claim' || candidate.type === 'claim-ack') && typeof candidate.hidden === 'boolean'
+  return (
+    (candidate.type === 'claim' || candidate.type === 'claim-ack') &&
+    typeof candidate.hidden === 'boolean' &&
+    (candidate.committing === undefined || typeof candidate.committing === 'boolean')
+  )
 }
 
 function currentTabHidden(): boolean {
@@ -466,6 +446,7 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
   const pendingContenders = new Map<string, Contender>()
   const unpersistedClaims = new Set<string>()
   let channel: BroadcastChannel | null = null
+  let disposed = false
   let memoryChannelTimer: ReturnType<typeof setTimeout> | null = null
   let pageHideCleanup: (() => void) | null = null
 
@@ -621,6 +602,7 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
     if (message.type === 'claim') {
       post(channel, {
         at: contender.at,
+        committing: contender.committing,
         hidden: contender.hidden,
         key: message.key,
         tabId,
@@ -628,7 +610,15 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
       })
     }
 
-    if (peerBeatsContender(message, { at: contender.at, hidden: contender.hidden, tabId })) {
+    if (
+      !contender.committing &&
+      peerBeatsContender(message, {
+        at: contender.at,
+        committing: contender.committing,
+        hidden: contender.hidden,
+        tabId
+      })
+    ) {
       contender.lost = true
       contender.settleEarly()
     }
@@ -655,57 +645,14 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
     }
   }
 
-  const claimWithIndexedDb = async (normalizedKey: string): Promise<boolean | null> => {
-    if (!getIndexedDbFactory()) {
-      return null
-    }
-
-    const result = await idbStore.claim(scopeKey, normalizedKey, now, ttlFor)
-
-    if (!result) {
-      return null
-    }
-
-    if (result.outcome === 'duplicate') {
-      return false
-    }
-
-    recordMemoryClaim(normalizedKey, result.at)
-
-    return true
-  }
-
-  const claimWithFallback = async (normalizedKey: string): Promise<boolean> => {
-    const startAt = now()
-    pruneLedger(memoryClaims, startAt, ttlFor)
-
-    if (memoryClaims.has(normalizedKey) || pendingContenders.has(normalizedKey)) {
-      return false
-    }
-
-    const initial = readStoredLedger(scopeKey, startAt, ttlFor)
-
-    if (initial.readable && initial.entries.has(normalizedKey)) {
-      if (initial.pruned) {
-        writeStoredLedger(scopeKey, initial.entries)
-      }
-
-      recordMemoryClaim(normalizedKey, initial.entries.get(normalizedKey)!)
-
-      return false
-    }
-
+  const contendOnChannel = async (
+    normalizedKey: string,
+    startAt: number
+  ): Promise<{ activeChannel: BroadcastChannel; contender: Contender } | 'lost' | 'no-channel'> => {
     const activeChannel = ensureChannel()
 
     if (!activeChannel) {
-      if (initial.readable) {
-        initial.entries.set(normalizedKey, startAt)
-        writeStoredLedger(scopeKey, initial.entries)
-      }
-
-      recordMemoryClaim(normalizedKey, startAt)
-
-      return true
+      return 'no-channel'
     }
 
     const hidden = isHidden()
@@ -715,6 +662,7 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
 
     const contender: Contender = {
       at: startAt,
+      committing: false,
       hidden,
       lost: false,
       settleEarly: () => {
@@ -745,20 +693,67 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
       }, contentionWindowMs)
     })
 
-    pendingContenders.delete(normalizedKey)
-
-    if (contender.lost) {
+    if (contender.lost || disposed) {
+      pendingContenders.delete(normalizedKey)
       maybeCloseIdleChannel()
+
+      return 'lost'
+    }
+
+    contender.committing = true
+
+    return { activeChannel, contender }
+  }
+
+  const commitWithIndexedDb = async (
+    normalizedKey: string,
+    activeChannel: BroadcastChannel | null,
+    contender: Contender | null
+  ): Promise<boolean | null> => {
+    if (!getIndexedDbFactory()) {
+      return null
+    }
+
+    const result = await idbStore.claim(scopeKey, normalizedKey, now, ttlFor)
+
+    if (!result) {
+      return null
+    }
+
+    if (result.outcome === 'duplicate' || disposed || contender?.lost || memoryClaims.has(normalizedKey)) {
+      return false
+    }
+
+    // Only publish to localStorage after tx.oncomplete; also yield if a peer without
+    // BroadcastChannel committed to localStorage while the transaction was in flight.
+    const postCommit = readStoredLedger(scopeKey, now(), ttlFor)
+
+    if (postCommit.readable && postCommit.entries.has(normalizedKey)) {
+      recordMemoryClaim(normalizedKey, postCommit.entries.get(normalizedKey)!)
 
       return false
     }
 
+    if (postCommit.readable) {
+      postCommit.entries.set(normalizedKey, result.at)
+      writeStoredLedger(scopeKey, postCommit.entries)
+    }
+
+    recordMemoryClaim(normalizedKey, result.at)
+    post(activeChannel, { at: result.at, key: normalizedKey, tabId, type: 'owned' })
+
+    return true
+  }
+
+  const commitWithFallback = (
+    normalizedKey: string,
+    activeChannel: BroadcastChannel | null,
+    contender: Contender | null
+  ): boolean => {
     const commitAt = now()
     pruneLedger(memoryClaims, commitAt, ttlFor)
 
-    if (memoryClaims.has(normalizedKey)) {
-      maybeCloseIdleChannel()
-
+    if (disposed || contender?.lost || memoryClaims.has(normalizedKey)) {
       return false
     }
 
@@ -770,7 +765,6 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
       }
 
       recordMemoryClaim(normalizedKey, latest.entries.get(normalizedKey)!)
-      maybeCloseIdleChannel()
 
       return false
     }
@@ -785,38 +779,68 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
     recordMemoryClaim(normalizedKey, commitAt)
     post(activeChannel, { at: commitAt, key: normalizedKey, tabId, type: 'owned' })
 
-    if (!persisted) {
+    if (!persisted && activeChannel) {
       // Without cross-tab storage, keep listening only while unpersisted claims stay live.
       unpersistedClaims.add(normalizedKey)
       scheduleMemoryChannelCleanup()
-    } else {
-      maybeCloseIdleChannel()
     }
 
     return true
   }
 
   const claim = async (key: string): Promise<boolean> => {
-    const normalizedKey = String(key ?? '')
-    const current = now()
-    pruneLedger(memoryClaims, current, ttlFor)
-
-    if (memoryClaims.has(normalizedKey)) {
+    if (disposed) {
       return false
     }
 
-    if (getIndexedDbFactory()) {
-      const idbResult = await claimWithIndexedDb(normalizedKey)
+    const normalizedKey = String(key ?? '')
+    const startAt = now()
+    pruneLedger(memoryClaims, startAt, ttlFor)
+
+    if (memoryClaims.has(normalizedKey) || pendingContenders.has(normalizedKey)) {
+      return false
+    }
+
+    const initial = readStoredLedger(scopeKey, startAt, ttlFor)
+
+    if (initial.readable && initial.entries.has(normalizedKey)) {
+      if (initial.pruned) {
+        writeStoredLedger(scopeKey, initial.entries)
+      }
+
+      recordMemoryClaim(normalizedKey, initial.entries.get(normalizedKey)!)
+
+      return false
+    }
+
+    const arbitration = await contendOnChannel(normalizedKey, startAt)
+
+    if (arbitration === 'lost') {
+      return false
+    }
+
+    const activeChannel = arbitration === 'no-channel' ? null : arbitration.activeChannel
+    const contender = arbitration === 'no-channel' ? null : arbitration.contender
+
+    try {
+      const idbResult = await commitWithIndexedDb(normalizedKey, activeChannel, contender)
 
       if (idbResult !== null) {
         return idbResult
       }
-    }
 
-    return claimWithFallback(normalizedKey)
+      return commitWithFallback(normalizedKey, activeChannel, contender)
+    } finally {
+      if (contender) {
+        pendingContenders.delete(normalizedKey)
+        maybeCloseIdleChannel()
+      }
+    }
   }
 
   const dispose = () => {
+    disposed = true
+
     for (const contender of pendingContenders.values()) {
       contender.lost = true
       contender.settleEarly()

@@ -72,94 +72,98 @@ export function forHost(wording: HostWording): string {
   return hostHas('webappCopy') ? wording.browser : wording.device
 }
 
-const COPY: Record<BundledLocale, SettingsPagesCopy> = {
-  en: {
-    archive: 'Archive',
-    newSessions: 'New chats',
-    version: 'Version',
-    hostIntro: {
-      notifications: {
-        browser: 'Alerts from this browser when Hermes needs you while the tab is in the background.',
-        device: 'Alerts from this computer when Hermes needs you while the app is in the background.'
-      },
-      keybinds: {
-        browser: 'Key bindings for this browser. Click a shortcut to change it.',
-        device: 'Key bindings for this computer. Click a shortcut to change it.'
-      }
-    },
-    savedHere: { browser: 'Saved to this browser', device: 'Saved on this computer' },
-    archiveChats: {
-      period: 'Archive after',
-      off: 'Never',
-      afterDays: days => (days === 1 ? 'After 1 day' : `After ${days} days`),
-      archived: 'Archived chats',
-      archivedDesc: 'Unarchive chats or delete them permanently.',
-      view: 'View archive',
-      hide: 'Hide archive'
-    },
-    intro: {
-      account: 'Your Nous account: plan, credits and payment. The same on every device you sign in to.',
-      gateways:
-        'Where your agents run, and the machines Hermes can reach. Agents are discovered from the machines you connect.',
-      sessions: 'Chat history and where new chats start, across all agents.',
-      about: 'Version details for this app and your machines.'
-    },
-    gateway: {
-      connectionMode: 'Connection mode',
-      thisHost: 'This machine',
-      saved: 'Saved connections',
-      savedDesc: 'Every machine running Hermes that this app can reach.',
-      manage: 'Manage',
-      advancedDesc: 'Remote updates, startup and diagnostics',
-      agents: count => (count === 1 ? '1 agent' : `${count} agents`)
-    },
-    about: {
-      app: 'Desktop app',
-      agentThisComputer: 'Hermes agent (this computer)',
-      connectedMachine: 'Connected machine',
-      whatsNew: 'What’s new',
-      checkForUpdates: 'Check for updates',
-      detailsDesc: 'Build, runtime and install details'
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const EN_SETTINGS_PAGES: SettingsPagesCopy = {
+  archive: 'Archive',
+  newSessions: 'New chats',
+  version: 'Version',
+  hostIntro: {
+    notifications: {
+      browser: 'Alerts from this browser when Hermes needs you while the tab is in the background.',
+      device: 'Alerts from this computer when Hermes needs you while the app is in the background.'
     },
     keybinds: {
-      bindings: 'Key bindings',
-      all: 'All shortcuts',
-      allDesc: 'The full, editable list of key bindings.',
-      reset: 'Reset shortcuts to defaults'
-    },
-    notifications: {
-      advancedDesc: 'Less common alerts',
-      browserAlerts: 'Browser notifications',
-      completionSound: 'Completion sound'
-    },
-    account: { planCredits: 'Plan & credits' },
-    schedules: { scheduled: 'Scheduled', scheduledDesc: 'Each run starts fresh and posts where you choose.' },
-    model: { fallbacks: 'Fallbacks', fallbacksDesc: 'Tried in order if the main model fails.' },
-    providers: { addKey: 'Add key' },
-    messaging: {
-      channels: 'Channels',
-      channelsDesc: 'Messages sent here reach this agent.',
-      addChannel: 'Add channel',
-      manage: 'Manage',
-      reconnect: 'Reconnect'
-    },
-    vault: {
-      credentials: 'Saved credentials',
-      credentialsDesc: 'Logins, cards and addresses, stored encrypted. The model never sees the password.',
-      managers: 'Password managers',
-      managersDesc: 'Unlock once per session to let the agent use them.',
-      offline: 'Hermes is offline. Saved credentials appear once it reconnects.'
-    },
-    configuration: {
-      title: 'Configuration',
-      exportDesc: "Download this agent's settings as a JSON file.",
-      importDesc: 'Replace settings with a previously exported JSON file.',
-      resetDesc: 'Return every setting to Hermes defaults. This cannot be undone.',
-      export: 'Export',
-      import: 'Import',
-      reset: 'Reset…'
+      browser: 'Key bindings for this browser. Click a shortcut to change it.',
+      device: 'Key bindings for this computer. Click a shortcut to change it.'
     }
   },
+  savedHere: { browser: 'Saved to this browser', device: 'Saved on this computer' },
+  archiveChats: {
+    period: 'Archive after',
+    off: 'Never',
+    afterDays: days => (days === 1 ? 'After 1 day' : `After ${days} days`),
+    archived: 'Archived chats',
+    archivedDesc: 'Unarchive chats or delete them permanently.',
+    view: 'View archive',
+    hide: 'Hide archive'
+  },
+  intro: {
+    account: 'Your Nous account: plan, credits and payment. The same on every device you sign in to.',
+    gateways:
+      'Where your agents run, and the machines Hermes can reach. Agents are discovered from the machines you connect.',
+    sessions: 'Chat history and where new chats start, across all agents.',
+    about: 'Version details for this app and your machines.'
+  },
+  gateway: {
+    connectionMode: 'Connection mode',
+    thisHost: 'This machine',
+    saved: 'Saved connections',
+    savedDesc: 'Every machine running Hermes that this app can reach.',
+    manage: 'Manage',
+    advancedDesc: 'Remote updates, startup and diagnostics',
+    agents: count => (count === 1 ? '1 agent' : `${count} agents`)
+  },
+  about: {
+    app: 'Desktop app',
+    agentThisComputer: 'Hermes agent (this computer)',
+    connectedMachine: 'Connected machine',
+    whatsNew: 'What’s new',
+    checkForUpdates: 'Check for updates',
+    detailsDesc: 'Build, runtime and install details'
+  },
+  keybinds: {
+    bindings: 'Key bindings',
+    all: 'All shortcuts',
+    allDesc: 'The full, editable list of key bindings.',
+    reset: 'Reset shortcuts to defaults'
+  },
+  notifications: {
+    advancedDesc: 'Less common alerts',
+    browserAlerts: 'Browser notifications',
+    completionSound: 'Completion sound'
+  },
+  account: { planCredits: 'Plan & credits' },
+  schedules: { scheduled: 'Scheduled', scheduledDesc: 'Each run starts fresh and posts where you choose.' },
+  model: { fallbacks: 'Fallbacks', fallbacksDesc: 'Tried in order if the main model fails.' },
+  providers: { addKey: 'Add key' },
+  messaging: {
+    channels: 'Channels',
+    channelsDesc: 'Messages sent here reach this agent.',
+    addChannel: 'Add channel',
+    manage: 'Manage',
+    reconnect: 'Reconnect'
+  },
+  vault: {
+    credentials: 'Saved credentials',
+    credentialsDesc: 'Logins, cards and addresses, stored encrypted. The model never sees the password.',
+    managers: 'Password managers',
+    managersDesc: 'Unlock once per session to let the agent use them.',
+    offline: 'Hermes is offline. Saved credentials appear once it reconnects.'
+  },
+  configuration: {
+    title: 'Configuration',
+    exportDesc: "Download this agent's settings as a JSON file.",
+    importDesc: 'Replace settings with a previously exported JSON file.',
+    resetDesc: 'Return every setting to Hermes defaults. This cannot be undone.',
+    export: 'Export',
+    import: 'Import',
+    reset: 'Reset…'
+  }
+}
+
+const COPY: Record<BundledLocale, SettingsPagesCopy> = {
+  en: EN_SETTINGS_PAGES,
+  it: EN_SETTINGS_PAGES,
   fr: {
     archive: 'Archives',
     newSessions: 'Nouvelles discussions',

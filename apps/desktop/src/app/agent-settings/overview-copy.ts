@@ -112,6 +112,8 @@ export type AgentOverviewCopy = typeof en
 
 const copy = {
   en,
+  // `it` rides on the English copy until the dedicated pass translates the redesign modules.
+  it: en,
   fr: {
     needsAttention: 'Nécessite votre attention',
     attentionNoProvider: 'Aucun fournisseur d’IA n’est configuré. Ajoutez-en un pour commencer.',

@@ -74,8 +74,11 @@ can — the Actions runs at the exact head SHA (`required_source: actions_runs`)
 where the required set is the PR-gating workflows: `pull_request`,
 `pull_request_target` and `merge_group` runs only, one entry per workflow, green
 when a run at that SHA succeeded and none completed in failure (a cancelled
-attempt is superseded evidence, not red). A head that no PR-gating run covers
-fails closed as `missing`. A 401 is still `auth`.
+attempt is superseded evidence, not red). Only workflows that already exist on the
+PR's **base commit** count, so a workflow the pull request itself adds cannot
+certify it (the ignored paths are recorded as `ignored_workflows`); a head that no
+PR-gating run covers fails closed as `missing`. Branch-protection contexts read
+over GraphQL stay required on this path too. A 401 is still `auth`.
 Acceptance reads run as the **assignee profile's** `gh` login — its `GH_TOKEN` /
 `GH_CONFIG_DIR` from the profile's own `.env`, never the ambient login of the
 process completing the card. On multi-profile hosts (one GitHub identity per

@@ -24,14 +24,21 @@ from hermes_cli.kanban_db_connect import connect
 
 REPO = "acme/repo"
 SHA = "a" * 40
+BASE_SHA = "c" * 40
 PR_URL = f"https://github.com/{REPO}/pull/7"
 PLAN_LIMIT = "Upgrade to GitHub Pro or make this repository public to enable this feature."
 
 
-def _run(workflow_id, name, event, conclusion, run_id, created_at, sha=SHA):
+def _workflow_path(name):
+    return ".github/workflows/" + name.lower().replace(" ", "-") + ".yml"
+
+
+def _run(workflow_id, name, event, conclusion, run_id, created_at, sha=SHA, path=None,
+         run_number=1):
     return {"id": run_id, "workflow_id": workflow_id, "name": name, "event": event,
             "status": "completed", "conclusion": conclusion, "head_sha": sha,
-            "created_at": created_at,
+            "created_at": created_at, "run_number": run_number,
+            "path": path or _workflow_path(name),
             "html_url": f"https://github.com/{REPO}/actions/runs/{run_id}"}
 
 
@@ -50,6 +57,9 @@ def github(tmp_path, monkeypatch):
         "check_runs": [],
         "statuses": [],
         "requests": [],
+        # Workflow files present on the base commit; None derives them from ``runs``.
+        "base_workflows": None,
+        "protection": None,
     }
 
     class Handler(BaseHTTPRequestHandler):
@@ -57,10 +67,19 @@ def github(tmp_path, monkeypatch):
             state["requests"].append(self.path)
             if self.path.startswith("/graphql"):
                 status = state["graphql_status"]
+                base = {"target": {"oid": BASE_SHA}, "branchProtectionRule": state["protection"]}
                 body = ({"message": "Bad credentials", "status": "401"} if status == 401 else
                         {"data": {"repository": {"pullRequest": {
-                            "headRefOid": SHA, "baseRefName": "main", "state": "MERGED",
-                            "baseRef": {"branchProtectionRule": None}}}}})
+                            "headRefOid": SHA, "baseRefOid": BASE_SHA,
+                            "baseRefName": "main", "state": "MERGED",
+                            "baseRef": base}}}})
+            elif "/git/trees/" in self.path:
+                trusted = state["base_workflows"]
+                if trusted is None:
+                    trusted = sorted({run["path"] for run in state["runs"] if run.get("path")})
+                status = 200
+                body = {"tree": [{"path": path, "type": "blob"} for path in trusted],
+                        "truncated": False}
             elif "/rules/branches/" in self.path:
                 status, body = state["rules_status"], state["rules_body"]
             elif "/actions/runs" in self.path:
@@ -205,3 +224,57 @@ def test_rules_api_is_still_the_primary_source(github):
     assert done, receipt
     assert receipt["required_source"] == "rules"
     assert receipt["required"] == [{"context": "required", "app_id": None}]
+
+
+@pytest.mark.platforms("posix")
+def test_workflow_added_by_the_pull_request_cannot_certify_it(github):
+    """The assignee can push a workflow file into their own branch. A run of a
+    workflow that does not exist on the base commit is not evidence, and the refusal
+    says which workflow was ignored and why."""
+    github["runs"] = [
+        _run(900000001, "self certify", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
+    ]
+    github["base_workflows"] = [".github/workflows/ci.yml"]
+    with connect() as conn:
+        done, receipt = _complete(conn)
+    assert not done
+    assert receipt["classification"] == "missing"
+    assert receipt["required_source"] == "actions_runs"
+    assert receipt["ignored_workflows"] == [".github/workflows/self-certify.yml"]
+    assert "self-certify.yml" in receipt["detail"]
+
+
+@pytest.mark.platforms("posix")
+def test_branch_protection_contexts_survive_the_fallback(github):
+    """Branch protection is read over GraphQL, not the rules API: those contexts stay
+    required when the fallback runs, so an unprotected-but-green head is not enough."""
+    github["protection"] = {"requiredStatusChecks": [
+        {"context": "required", "app": {"databaseId": None}}]}
+    github["runs"] = [
+        _run(414479994, "CI", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
+    ]
+    with connect() as conn:
+        done, receipt = _complete(conn)
+    assert not done
+    assert receipt["classification"] == "missing"
+    assert {"context": "required", "app_id": None} in receipt["required"]
+    assert any(check["name"] == "required" and check["classification"] == "missing"
+               for check in receipt["checks"])
+
+
+@pytest.mark.platforms("posix")
+def test_branch_protection_context_satisfied_alongside_the_fallback(github):
+    """A protected context met at the head plus green PR-gating runs completes."""
+    github["protection"] = {"requiredStatusChecks": [
+        {"context": "required", "app": {"databaseId": None}}]}
+    github["check_runs"] = [{"id": 42, "name": "required", "head_sha": SHA,
+                             "app": {"id": 1}, "status": "completed", "conclusion": "success",
+                             "html_url": f"https://github.com/{REPO}/actions/runs/42"}]
+    github["runs"] = [
+        _run(414479994, "CI", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
+    ]
+    with connect() as conn:
+        done, receipt = _complete(conn)
+    assert done, receipt
+    assert receipt["required_source"] == "actions_runs"
+    assert {check["name"] for check in receipt["checks"]} == {"required", "CI"}

@@ -174,7 +174,7 @@ def collect_acceptance(contract: str, published_pr: str | None,
         repo, number = match[1], int(match[2])
         receipt["pr_url"] = url
         owner, name = repo.split("/")
-        query = f'{{repository(owner:{json.dumps(owner)},name:{json.dumps(name)}){{pullRequest(number:{number:d}){{headRefOid baseRefName state\n            baseRef{{branchProtectionRule{{requiredStatusChecks{{context app{{databaseId}}}}}}}}}}}}}}'
+        query = f'{{repository(owner:{json.dumps(owner)},name:{json.dumps(name)}){{pullRequest(number:{number:d}){{headRefOid baseRefOid baseRefName state\n            baseRef{{target{{oid}} branchProtectionRule{{requiredStatusChecks{{context app{{databaseId}}}}}}}}}}}}}}'
         repository = _api("graphql", query=query, profile_home=profile_home)["data"]["repository"]
         if repository is None:
             # A private repo the login cannot read resolves to null, not an error.
@@ -196,17 +196,24 @@ def collect_acceptance(contract: str, published_pr: str | None,
             source = "actions_runs"
             receipt["unavailable_endpoint"] = str(exc)
         receipt["required_source"] = source
+        receipt["required"] = [{"context": c, "app_id": a} for c, a in sorted(required, key=str)]
         if source == "rules":
-            receipt["required"] = [{"context": c, "app_id": a} for c, a in sorted(required, key=str)]
             if not required:
                 receipt["detail"] = "No repository-required checks are configured; explicitly use a local-only contract for non-CI tasks."
                 return receipt
             outcomes = _check_run_outcomes(receipt, repo, sha, required, profile_home)
         else:
-            receipt["required"] = []
-            outcomes = _actions_run_outcomes(receipt, repo, sha, profile_home)
-            if outcomes is None:
+            # Branch protection is a separate read (GraphQL) and stays authoritative even
+            # when the rules API is unavailable: those contexts must still be satisfied at
+            # this head, or the fallback would drop requirements the repo does enforce.
+            outcomes = _check_run_outcomes(receipt, repo, sha, required, profile_home) if required else []
+            base_sha = pr.get("baseRefOid") or ((pr.get("baseRef") or {}).get("target") or {}).get("oid")
+            if not isinstance(base_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", base_sha):
+                raise ValueError("PR base commit is unavailable")
+            action_outcomes = _actions_run_outcomes(receipt, repo, sha, base_sha, profile_home)
+            if action_outcomes is None:
                 return receipt
+            outcomes += action_outcomes
         # Re-read after all pages: old-head successes are never transferable.
         current = _api(f"repos/{repo}/pulls/{number}", profile_home=profile_home)
         if current["head"]["sha"] != sha or current["base"]["ref"] != branch or (current["state"] == "closed" and not current.get("merged")):
@@ -283,33 +290,51 @@ def _check_run_outcomes(receipt: dict, repo: str, sha: str,
     return outcomes
 
 
-def _actions_run_outcomes(receipt: dict, repo: str, sha: str,
+def _actions_run_outcomes(receipt: dict, repo: str, sha: str, base_sha: str,
                           profile_home: str | None) -> list[str] | None:
     """Required-check evidence from the Actions runs at the exact head SHA.
 
     Without the rules API nothing names the required contexts, so the workflows that
-    ran for this head are the required set — one entry per workflow, not per job. A
-    head SHA carries runs that never gate a merge (a ``workflow_dispatch`` nightly,
-    a preview teardown), so only PR-triggering events count, and a workflow is green
-    when a run at this SHA succeeded and none completed in failure: a cancelled
-    attempt is superseded evidence, not red. Returns ``None`` (receipt already
-    explains why) when nothing gates this head.
+    ran for this head are the required set — one entry per workflow, not per job. Two
+    filters keep that set honest:
+
+    * only runs whose workflow file exists on the PR's **base commit** count, so a
+      workflow the pull request itself adds can never certify it;
+    * only PR-triggering events count — a head SHA also carries runs that never gate a
+      merge (a ``workflow_dispatch`` nightly, a preview teardown), and a workflow is
+      green when a run at this SHA succeeded and none completed in failure: a cancelled
+      attempt is superseded evidence, not red.
+
+    Returns ``None`` (receipt already explains why) when nothing gates this head.
     """
+    trusted = _base_workflow_paths(repo, base_sha, profile_home)
     pages = _api(f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100",
                  paginate=True, profile_home=profile_home)
     grouped: dict[int, list[dict]] = {}
+    untrusted: set[str] = set()
     for page in pages:
         for run in page.get("workflow_runs", []):
-            if run.get("head_sha") == sha and run.get("event") in _PR_EVENTS:
-                grouped.setdefault(run["workflow_id"], []).append(run)
+            if run.get("head_sha") != sha or run.get("event") not in _PR_EVENTS:
+                continue
+            if run.get("path") not in trusted:
+                untrusted.add(run.get("path") or "<unknown>")
+                continue
+            grouped.setdefault(run["workflow_id"], []).append(run)
+    if untrusted:
+        # Auditable: these ran for the head but are not evidence for it.
+        receipt["ignored_workflows"] = sorted(untrusted)
     if not grouped:
         receipt["detail"] = (f"No GitHub Actions run gates head {sha[:12]}, and "
                              f"{receipt.get('unavailable_endpoint', 'the rules API')} is unavailable on this "
-                             "repository's plan; the required-check set cannot be established.")
+                             "repository's plan; the required-check set cannot be established."
+                             + (f" Only workflows missing from base commit {base_sha[:12]} ran for this head "
+                                f"({', '.join(sorted(untrusted))}); they cannot certify this pull request."
+                                if untrusted else ""))
         return None
     outcomes: list[str] = []
     for workflow_id, runs in sorted(grouped.items()):
-        newest = max(runs, key=lambda r: (r.get("created_at") or "", r["id"]))
+        newest = max(runs, key=lambda r: (r.get("created_at") or "",
+                                          r.get("run_number") or 0, r["id"]))
         name = newest.get("name") or str(workflow_id)
         classification = _workflow_outcome(runs)
         outcomes.append(classification)
@@ -317,8 +342,23 @@ def _actions_run_outcomes(receipt: dict, repo: str, sha: str,
         receipt["checks"].append({"name": name, "id": newest["id"], "url": newest.get("html_url"),
             "head_sha": sha, "classification": classification,
             "conclusion": newest.get("conclusion"), "workflow_id": workflow_id,
+            "run_number": newest.get("run_number"),
             "run_ids": sorted(r["id"] for r in runs)})
     return outcomes
+
+
+def _base_workflow_paths(repo: str, base_sha: str, profile_home: str | None) -> set[str]:
+    """Workflow files that already exist on the PR's base commit.
+
+    The evidence anchor: a run of a workflow the pull request introduced is trivially
+    green, so it is not acceptance evidence for that pull request.
+    """
+    tree = _api(f"repos/{repo}/git/trees/{base_sha}?recursive=1", profile_home=profile_home)
+    if tree.get("truncated"):
+        raise ValueError("Incomplete base tree: workflow paths cannot be verified")
+    return {entry["path"] for entry in tree.get("tree", [])
+            if entry.get("type") == "blob"
+            and re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", entry["path"])}
 
 
 def _workflow_outcome(runs: list[dict]) -> str:

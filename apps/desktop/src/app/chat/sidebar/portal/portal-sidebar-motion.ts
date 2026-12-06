@@ -35,7 +35,8 @@ export const DISCLOSURE_ROW_SELECTOR = [
 const EXPAND_HEIGHT_EASE = 'cubic-bezier(.45,0,.55,1)'
 const EXPAND_ROW_EASE = 'cubic-bezier(.42,0,.8,.55)'
 const COLLAPSE_ROW_EASE = 'ease-in-out'
-const COLLAPSE_EASE = 'ease-in'
+/** Decelerating, so the fold never reaches peak velocity on its last frame (which read as a snap). */
+const COLLAPSE_EASE = 'cubic-bezier(0.2, 0.8, 0.2, 1)'
 const OUTLINE_FADE_EASE = 'cubic-bezier(.42,0,.8,.55)'
 
 /** A top-to-bottom arrival: the first row starts at once, the last at the 150ms cap. */
@@ -61,17 +62,133 @@ export function collapseDelay(index: number, count: number): number {
   return PORTAL_DISCLOSURE_MOTION.collapseStaggerMs * (1 - clamped / (count - 1))
 }
 
-export function expandHeightKeyframes(from: number, to: number): Keyframe[] {
-  return [{ height: `${from}px` }, { height: `${Math.max(0, to)}px` }]
+/** A clip that reveals `visibleHeight` of the wrapper's fixed `height`: the bottom inset is the
+ *  hidden tail. Composited in Chromium, unlike a height animation. */
+export function insetClip(visibleHeight: number, height: number): string {
+  const tail = Math.max(0, Math.round(height - Math.max(0, Math.min(visibleHeight, height))))
+
+  return `inset(0px 0px ${tail}px 0px)`
 }
 
-/** The prototype's short hold before retracting: rows have faded by then, so no opaque text clips. */
-export function collapseHeightKeyframes(from: number): Keyframe[] {
+/** Unfold from the currently revealed slice to the whole body. */
+export function expandClipKeyframes(fromVisible: number, height: number): Keyframe[] {
+  return [{ clipPath: insetClip(fromVisible, height) }, { clipPath: 'inset(0px)' }]
+}
+
+/** The prototype's short hold before retracting: rows have faded by then, so no opaque text clips.
+ *  The sibling FLIP holds on the same offsets, keeping the clip edge and the row above it locked. */
+export function collapseClipKeyframes(fromVisible: number, height: number): Keyframe[] {
+  const hold = insetClip(fromVisible, height)
+
   return [
-    { height: `${from}px`, offset: 0 },
-    { height: `${from}px`, offset: PORTAL_DISCLOSURE_MOTION.collapseHoldRatio },
-    { height: '0px', offset: 1 }
+    { clipPath: hold, offset: 0 },
+    { clipPath: hold, offset: PORTAL_DISCLOSURE_MOTION.collapseHoldRatio },
+    { clipPath: insetClip(0, height), offset: 1 }
   ]
+}
+
+/** The FLIP transport for every element below the disclosure: the same duration and easing as the
+ *  clip, so the sibling's top edge stays on the clip's moving edge. */
+export function siblingFlipKeyframes(fromY: number, toY: number, holdFrom = false): Keyframe[] {
+  const start = { transform: `translateY(${fromY}px)` }
+
+  if (!holdFrom) {
+    return [start, { transform: `translateY(${toY}px)` }]
+  }
+
+  return [
+    { ...start, offset: 0 },
+    { ...start, offset: PORTAL_DISCLOSURE_MOTION.collapseHoldRatio },
+    { transform: `translateY(${toY}px)`, offset: 1 }
+  ]
+}
+
+/** Every element that must be FLIP-translated when the disclosure's layout height changes: the
+ *  following element siblings at each ancestor level up to (not including) the scroller. Collecting
+ *  per level keeps the sets disjoint, so nothing is transformed twice; inline transforms (dnd-kit
+ *  writes `translate3d` on chat items) are left alone. */
+export function collectFollowingSiblings(node: HTMLElement, boundary: Element | null): HTMLElement[] {
+  const movers: HTMLElement[] = []
+  let level: HTMLElement | null = node
+
+  while (level?.parentElement) {
+    if (level === boundary) {
+      break
+    }
+
+    for (let sibling = level.nextElementSibling; sibling; sibling = sibling.nextElementSibling) {
+      const element = sibling as HTMLElement
+
+      if (element.hidden || element.hasAttribute('inert') || element.style.transform) {
+        continue
+      }
+
+      movers.push(element)
+    }
+
+    level = level.parentElement
+
+    if (level === boundary) {
+      break
+    }
+  }
+
+  return movers
+}
+
+/** `[data-portal-motion]` freezes the scroller mask, the agent texture blend and the sidebar's
+ *  layout-budget resize loop while any disclosure moves. Refcounted so nested disclosures that
+ *  settle independently never clear the flag early. */
+const motionRoots = new Map<Element, number>()
+const motionEndListeners = new Set<() => void>()
+
+/** Notified when the last disclosure on a root settles: the sidebar flushes any resize it skipped. */
+export function onPortalMotionEnd(listener: () => void): () => void {
+  motionEndListeners.add(listener)
+
+  return () => {
+    motionEndListeners.delete(listener)
+  }
+}
+
+export function beginPortalMotion(scope: Element | null): () => void {
+  if (!scope) {
+    return () => {}
+  }
+
+  const root =
+    scope.closest('.portal-sidebar, .portal-sidebar-sections') ??
+    (scope instanceof HTMLElement ? scope.parentElement : null) ??
+    scope
+
+  motionRoots.set(root, (motionRoots.get(root) ?? 0) + 1)
+  root.setAttribute('data-portal-motion', '')
+  let released = false
+
+  return () => {
+    if (released) {
+      return
+    }
+
+    released = true
+    const remaining = (motionRoots.get(root) ?? 1) - 1
+
+    if (remaining > 0) {
+      motionRoots.set(root, remaining)
+      return
+    }
+
+    motionRoots.delete(root)
+    root.removeAttribute('data-portal-motion')
+
+    for (const listener of [...motionEndListeners]) {
+      listener()
+    }
+  }
+}
+
+export function portalMotionActive(scope: Element | null): boolean {
+  return Boolean(scope?.closest('[data-portal-motion]'))
 }
 
 export interface OutlineDrawPlan {

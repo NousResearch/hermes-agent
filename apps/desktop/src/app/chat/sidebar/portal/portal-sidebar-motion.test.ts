@@ -1,12 +1,19 @@
-import { describe, expect, it } from 'vitest'
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from 'vitest'
 
 import {
+  beginPortalMotion,
+  collapseClipKeyframes,
   collapseDelay,
-  collapseHeightKeyframes,
+  collectFollowingSiblings,
+  expandClipKeyframes,
   expansionDelay,
+  insetClip,
+  onPortalMotionEnd,
   outlineDrawPlan,
   outlineFadeKeyframes,
-  PORTAL_DISCLOSURE_MOTION
+  PORTAL_DISCLOSURE_MOTION,
+  siblingFlipKeyframes
 } from './portal-sidebar-motion'
 
 describe('HADESK-436 disclosure timing', () => {
@@ -49,12 +56,93 @@ describe('HADESK-436 disclosure timing', () => {
     }
   })
 
-  it('holds the container for the first 16% of the collapse before retracting', () => {
-    expect(collapseHeightKeyframes(80)).toEqual([
-      { height: '80px', offset: 0 },
-      { height: '80px', offset: 0.16 },
-      { height: '0px', offset: 1 }
+  it('clips the fixed layout height instead of animating height', () => {
+    expect(insetClip(80, 80)).toBe('inset(0px 0px 0px 0px)')
+    expect(insetClip(0, 80)).toBe('inset(0px 0px 80px 0px)')
+    expect(insetClip(40, 80)).toBe('inset(0px 0px 40px 0px)')
+
+    const expand = expandClipKeyframes(0, 80)
+
+    expect(expand).toEqual([
+      { clipPath: 'inset(0px 0px 80px 0px)' },
+      { clipPath: 'inset(0px)' }
     ])
+    expect(JSON.stringify(expand)).not.toContain('height')
+  })
+
+  it('holds the clip for the first 16% of the collapse before retracting', () => {
+    expect(collapseClipKeyframes(80, 80)).toEqual([
+      { clipPath: 'inset(0px 0px 0px 0px)', offset: 0 },
+      { clipPath: 'inset(0px 0px 0px 0px)', offset: 0.16 },
+      { clipPath: 'inset(0px 0px 80px 0px)', offset: 1 }
+    ])
+  })
+
+  it('keeps the sibling FLIP on the clip edge with the same hold offsets', () => {
+    expect(siblingFlipKeyframes(-80, 0)).toEqual([
+      { transform: 'translateY(-80px)' },
+      { transform: 'translateY(0px)' }
+    ])
+    expect(siblingFlipKeyframes(0, -80, true)).toEqual([
+      { transform: 'translateY(0px)', offset: 0 },
+      { transform: 'translateY(0px)', offset: 0.16 },
+      { transform: 'translateY(-80px)', offset: 1 }
+    ])
+  })
+
+  it('collects following siblings at every ancestor level up to the scroller, disjointly', () => {
+    const scroller = document.createElement('div')
+    const machine = document.createElement('div')
+    const card = document.createElement('div')
+    const content = document.createElement('div')
+    const afterContent = document.createElement('div')
+    const afterMachine = document.createElement('div')
+    const insideFollowing = document.createElement('div')
+
+    afterMachine.append(insideFollowing)
+    card.append(content, afterContent)
+    machine.append(card)
+    scroller.append(machine, afterMachine)
+    document.body.append(scroller)
+
+    expect(collectFollowingSiblings(content, scroller)).toEqual([afterContent, afterMachine])
+    expect(collectFollowingSiblings(content, scroller)).not.toContain(insideFollowing)
+  })
+
+  it('leaves an element with an inline transform (dnd-kit) out of the sibling FLIP', () => {
+    const scroller = document.createElement('div')
+    const content = document.createElement('div')
+    const dragged = document.createElement('div')
+
+    dragged.style.transform = 'translate3d(0, 4px, 0)'
+    scroller.append(content, dragged)
+    document.body.append(scroller)
+
+    expect(collectFollowingSiblings(content, scroller)).toEqual([])
+  })
+
+  it('notifies motion-end listeners only when the last disclosure on a root releases', () => {
+    const root = document.createElement('div')
+
+    root.className = 'portal-sidebar'
+    const listener = vi.fn()
+    const off = onPortalMotionEnd(listener)
+    const first = beginPortalMotion(root)
+    const second = beginPortalMotion(root)
+
+    first()
+    expect(listener).not.toHaveBeenCalled()
+    expect(root.hasAttribute('data-portal-motion')).toBe(true)
+
+    second()
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(root.hasAttribute('data-portal-motion')).toBe(false)
+
+    off()
+    const third = beginPortalMotion(root)
+
+    third()
+    expect(listener).toHaveBeenCalledTimes(1)
   })
 
   it('drives the outline stroke and opacity on one linear 0 / 0.5 / 1 curve', () => {

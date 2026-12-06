@@ -71,6 +71,43 @@ function sharedObserver(): null | ResizeObserver {
   return shared
 }
 
+/** Route `element`'s resizes to `onResize` through the shared observer, for a caller whose targets
+ *  are found at run time rather than held in refs. Returns the disposer; null when this environment
+ *  has no ResizeObserver. */
+export function observeResize(element: Element, onResize: Handler): (() => void) | null {
+  const observer = sharedObserver()
+
+  if (!observer) {
+    return null
+  }
+
+  const existing = handlers.get(element)
+
+  if (existing) {
+    existing.add(onResize)
+  } else {
+    handlers.set(element, new Set([onResize]))
+    // Only the first handler for an element needs to register it; the
+    // observer fires once per element regardless of how many care.
+    observer.observe(element)
+  }
+
+  return () => {
+    const set = handlers.get(element)
+
+    if (!set) {
+      return
+    }
+
+    set.delete(onResize)
+
+    if (set.size === 0) {
+      handlers.delete(element)
+      observer.unobserve(element)
+    }
+  }
+}
+
 export function useResizeObserver(
   onResize: (entries: readonly ResizeObserverEntry[]) => void,
   ...refs: readonly RefObject<Element | null>[]
@@ -79,55 +116,29 @@ export function useResizeObserver(
   refsRef.current = refs
 
   useLayoutEffect(() => {
-    const observer = sharedObserver()
-
-    if (!observer) {
+    if (!sharedObserver()) {
       onResize([])
 
       return
     }
 
-    const observed: Element[] = []
+    const disposers: Array<() => void> = []
 
     for (const ref of refsRef.current) {
-      const element = ref.current
+      const dispose = ref.current && observeResize(ref.current, onResize)
 
-      if (!element) {
-        continue
+      if (dispose) {
+        disposers.push(dispose)
       }
-
-      const existing = handlers.get(element)
-
-      if (existing) {
-        existing.add(onResize)
-      } else {
-        handlers.set(element, new Set([onResize]))
-        // Only the first handler for an element needs to register it; the
-        // observer fires once per element regardless of how many care.
-        observer.observe(element)
-      }
-
-      observed.push(element)
     }
 
-    if (observed.length === 0) {
+    if (disposers.length === 0) {
       return
     }
 
     return () => {
-      for (const element of observed) {
-        const set = handlers.get(element)
-
-        if (!set) {
-          continue
-        }
-
-        set.delete(onResize)
-
-        if (set.size === 0) {
-          handlers.delete(element)
-          observer.unobserve(element)
-        }
+      for (const dispose of disposers) {
+        dispose()
       }
     }
   }, [onResize])

@@ -559,6 +559,8 @@ export const deOverrides = {
     exitHud: 'HUD-Modus beenden',
     resetHudLayout: 'HUD-Größe und -Position zurücksetzen',
     layoutEditor: 'Layout-Editor',
+    resizePrompt: 'Höhe des Prompt-Felds',
+    resizePromptHelp: 'Ziehen, um festzulegen, wie hoch das Prompt-Feld wachsen darf. Pfeiltasten: eine Zeile; Eingabe oder Doppelklick setzt zurück',
     layoutEditorTitle: mod => `Layout-Editor — ${mod}-Klick setzt das Layout zurück`
   },
   keybinds: {

@@ -87,6 +87,17 @@ attachments, microphone, and Send below. The gateway status menu reports connect
 and inference readiness separately. Simple mode keeps reconnect and recent
 activity; Advanced adds system details, restart, and logs.
 
+**Prompt height**: in the redesigned shell, drag the grip on the composer's top
+edge to set how tall the editor may grow. It is a ceiling, not a fixed height:
+the editor still shrinks to its text and scrolls once the text passes the limit.
+With the grip focused, the arrow keys step one line, Home and End go to the
+smallest and largest, and Enter (or a double-click) resets it. The limit never
+exceeds the room the chat leaves. The grip is not offered on the new-chat
+landing, the popped-out composer, the HUD, windows narrower than 640px or 30rem
+(480px) tall or shorter, while an on-screen keyboard is up, or on touch screens.
+The limit is kept in this app's (or this browser's) local storage: it is not per
+Hermes profile and does not travel to other browsers.
+
 ## Use the Desktop workspace from a browser
 
 The gateway can serve this workspace to a normal browser: sessions, profiles, Capabilities, Messaging,

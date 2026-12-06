@@ -562,6 +562,8 @@ export const esOverrides = {
     exitHud: 'Salir del modo HUD',
     resetHudLayout: 'Restablecer el tamaño y la posición del HUD',
     layoutEditor: 'Editor de diseño',
+    resizePrompt: 'Altura del cuadro de prompt',
+    resizePromptHelp: 'Arrastra para fijar hasta qué altura crece el cuadro de prompt. Flechas: una línea; Intro o doble clic restablece',
     layoutEditorTitle: mod => `Editor de diseño — clic ${mod} restablece el diseño`
   },
   keybinds: {

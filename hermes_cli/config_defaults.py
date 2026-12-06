@@ -2659,6 +2659,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "port": 0,  # Port for the managed server. 0 = pick a free port at spawn.
         # Extra ports detection probes for an external llama-server (besides 8080).
         "detect_ports": [],
+        # Local engines share the GPU: before a chat starts on one engine's model, another engine's
+        # loaded models are ejected (least recently used first) until it fits. off = never eject.
+        "share_gpu": "evict",
     },
     "_config_version": 57,  # Config schema version - bump this when adding new required fields
 }

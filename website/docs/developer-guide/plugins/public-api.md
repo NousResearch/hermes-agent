@@ -34,6 +34,7 @@ with a name allows that one name only.
 | `hermes_cli.model_setup` | whole module | developer-guide / plugins docs |
 | `agent.image_gen_provider` | whole module | developer-guide / plugins docs |
 | `agent.local_engine` | whole module | developer-guide / plugins docs |
+| `agent.local_engine_gpu` | `make_room` | developer-guide / plugins docs |
 | `agent.local_engine_registry` | `qualify` | developer-guide / plugins docs |
 | `agent.local_engine_registry` | `split_model_id` | developer-guide / plugins docs |
 | `agent.memory_manager` | whole module | developer-guide / plugins docs |

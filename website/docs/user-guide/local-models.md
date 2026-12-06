@@ -158,7 +158,17 @@ local_runtime:
   backend: auto      # auto | cuda | metal | vulkan | hip | cpu
   detect_ports: [8081]  # extra ports to probe for a llama-server you run
                         # yourself (the default probe is :8080 only)
+  share_gpu: evict   # evict | off
 ```
+
+`share_gpu` decides what happens when several local engines (llama.cpp and any
+engine a plugin adds) share one GPU. With `evict` (the default), Hermes ejects
+another engine's loaded models, least recently used first, when the model you
+are about to chat with would not fit beside them, and stops as soon as enough
+memory is free. A model is only ever ejected on an engine other than the one
+you are switching to. `off` never ejects anything: you free memory yourself
+with **Eject** on the Local Models page. With no plugin engine installed the
+setting has no effect.
 
 Running `llama-server` yourself on a fixed port works with the same
 `model.provider: llamacpp` selection — either list the port in

@@ -10,13 +10,18 @@ from agent.local_engine import EngineAvailability, EngineEndpoint, EngineModel, 
 
 
 class FakeEngine(LocalEngine):
-    """Serves one model ``q`` at ``http://127.0.0.1:9``; ``ensure_ready`` records ``(model_id, budget_s)``
-    and raises ``error`` when set."""
+    """Serves ``models`` (default: one model ``q``) at ``http://127.0.0.1:9``; ``ensure_ready`` records
+    ``(model_id, budget_s)`` and raises ``error`` when set; ``eject`` records the id in ``ejected`` and
+    raises ``eject_error`` when set; ``list_calls`` counts ``list_models`` calls."""
 
-    def __init__(self, name="strata", api_key="k"):
+    def __init__(self, name="strata", api_key="k", models=None):
         self._name, self._api_key = name, api_key
+        self._models = [EngineModel(id="q", display_name="Q")] if models is None else list(models)
         self.calls = []
         self.error = None
+        self.ejected = []
+        self.eject_error = None
+        self.list_calls = 0
 
     @property
     def name(self):
@@ -33,7 +38,8 @@ class FakeEngine(LocalEngine):
         return EngineStatus(server_running=True)
 
     def list_models(self):
-        return [EngineModel(id="q", display_name="Q")]
+        self.list_calls += 1
+        return list(self._models)
 
     def ensure_ready(self, model_id, budget_s):
         self.calls.append((model_id, budget_s))
@@ -45,6 +51,9 @@ class FakeEngine(LocalEngine):
         return ""
 
     def eject(self, model_id):
+        if self.eject_error is not None:
+            raise self.eject_error
+        self.ejected.append(model_id)
         return ""
 
     def start(self):

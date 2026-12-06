@@ -26,6 +26,7 @@
         "hermes_cli.model_setup",
         "agent.image_gen_provider",
         "agent.local_engine",
+        "agent.local_engine_gpu:make_room",
         "agent.local_engine_registry:qualify",
         "agent.local_engine_registry:split_model_id",
         "agent.memory_manager",

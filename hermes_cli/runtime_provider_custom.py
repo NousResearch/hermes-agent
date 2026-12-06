@@ -8,11 +8,13 @@ keeps working for moved bodies."""
 from __future__ import annotations
 
 import logging
+import math
 import os
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from agent.local_engine import EngineBusy, EngineUnavailable
-from agent.local_engine_registry import BUILTIN as _BUILTIN_ENGINE, NAME_RE as _ENGINE_NAME_RE, get_engine, split_model_id
+from agent.local_engine_gpu import loaded_models, make_room, share_gpu_mode, touch
+from agent.local_engine_registry import BUILTIN as _BUILTIN_ENGINE, NAME_RE as _ENGINE_NAME_RE, engines, get_engine, split_model_id
 from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, normalize_provider
 from agent.custom_entry_pool import custom_entry_for_endpoint, entry_declares_credential, entry_scoped_pool
 from agent.secret_scope import get_secret_str
@@ -828,11 +830,33 @@ def _resolve_engine_runtime(rp, engine_name: str, model_id: str, requested_provi
         endpoint = engine.ensure_ready(model_id, budget_s=20.0)
     except (EngineUnavailable, EngineBusy) as exc:
         raise LocalRuntimeUnavailableError(str(exc), retryable=isinstance(exc, EngineBusy)) from exc
+    touch(engine.name, model_id)
     runtime = rp._runtime("custom", "chat_completions", endpoint.base_url,
                           (explicit_api_key or "").strip() or endpoint.api_key or "no-key-required",
                           source="local-runtime", requested_provider=requested_provider)
     runtime["local_engine"] = engine.name
     return runtime
+
+
+_VRAM_HEADROOM = 1.1  # a loaded model needs its weights plus KV cache and compute buffers
+
+
+def _share_gpu_with_llamacpp(model_id: str, config: dict[str, Any]) -> None:
+    """Eject other engines' loaded models when the llama.cpp model about to serve this chat won't fit
+    beside them. Costs nothing unless ``share_gpu`` is ``evict`` and a plugin engine has a model loaded,
+    so a llama.cpp-only install never pays for an engine listing. Never fails the chat turn."""
+    try:
+        touch(_BUILTIN_ENGINE, model_id)
+        if share_gpu_mode(config) != "evict" or not any(e.name != _BUILTIN_ENGINE for e in engines()):
+            return
+        if not loaded_models(exclude=_BUILTIN_ENGINE):
+            return
+        model = next((m for m in get_engine(_BUILTIN_ENGINE).list_models() if m.id == model_id), None)
+        if model is None or model.state == "loaded" or not model.size_bytes:
+            return
+        make_room(_BUILTIN_ENGINE, math.ceil(model.size_bytes / 2**20 * _VRAM_HEADROOM))
+    except Exception:  # health: allow BLE001 -- freeing GPU memory is best effort; the chat goes on
+        logger.warning("making GPU room for %s failed", model_id, exc_info=True)
 
 
 def _resolve_llamacpp_runtime(requested_provider: str, explicit_api_key: Optional[str],
@@ -850,12 +874,15 @@ def _resolve_llamacpp_runtime(requested_provider: str, explicit_api_key: Optiona
     if (missing := _unregistered_engine_prefix(model)) is not None:
         raise _engine_missing(missing)
     from hermes_cli.local_runtime.engine import SERVER_OFF_MESSAGE, SERVER_STARTING_MESSAGE
+    config: dict[str, Any] = {}
     try:
         from hermes_cli.local_runtime.endpoint import resolve_llamacpp_endpoint
-        endpoint = resolve_llamacpp_endpoint(config=rp.load_config())
+        config = rp.load_config()
+        endpoint = resolve_llamacpp_endpoint(config=config)
     except Exception:
         endpoint = None
     if endpoint:
+        _share_gpu_with_llamacpp(model_id, config)
         return rp._runtime("custom", "chat_completions", endpoint["base_url"],
                            (explicit_api_key or "").strip() or endpoint["api_key"] or "no-key-required", source="local-runtime",
                            requested_provider=requested_provider)

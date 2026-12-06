@@ -19,6 +19,9 @@ STATIC_ASSET_PREFIXES: tuple[str, ...] = ("assets/", "ds-assets/", "fonts/", "fo
 # Root files that answer without sign-in (the page icons and the Webapp's notification worker), so
 # a missing (or out-of-dist) one must be a 404, not the SPA shell served anonymously.
 STATIC_ASSET_FILES: frozenset[str] = frozenset({"apple-touch-icon.png", "favicon.ico", "notification-worker.js"})
+# Root files that must never sit behind a proxy/HTTP cache across updates (e.g. the notification
+# service worker, which the browser refetches on update checks without cookies).
+NO_STORE_STATIC_FILES: frozenset[str] = frozenset({"notification-worker.js"})
 _PUBLIC_FONT_DIRS: tuple[str, ...] = ("fonts", "fonts-terminal")
 _WEB_PUBLIC = Path(project_root_str()) / "web" / "public"
 

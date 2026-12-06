@@ -26,9 +26,11 @@ const MEMO = Symbol.for('hermes.vitestWorkerSlots')
 
 const isSet = value => Boolean(value) && !['0', 'false'].includes(String(value).trim().toLowerCase())
 
+// Vitest reads its subcommand from the first argument only; a later `run` or `watch` is a filter.
 function watching(argv, interactive) {
+  if (argv[0] === 'watch' || argv[0] === 'dev') return true
   if (argv.some(arg => arg === '--watch' || arg === '-w' || arg === '--watch=true')) return true
-  if (argv.some(arg => ['run', '--run', '--watch=false', '--no-watch'].includes(arg))) return false
+  if (argv[0] === 'run' || argv.some(arg => ['--run', '--watch=false', '--no-watch'].includes(arg))) return false
   return interactive
 }
 

@@ -132,14 +132,21 @@ test('CI, an explicit worker count, watch mode and Windows keep vitest sizing wi
     { env: {}, argv: ['run', '--max-workers', '4'] },
     { env: {}, argv: [], interactive: true },
     { env: {}, argv: ['--watch'] },
+    // The `watch` and `dev` subcommands watch even when stdin is not a terminal; a `run` that is
+    // not the first argument is a file filter, so an interactive `vitest src run` watches too.
+    { env: {}, argv: ['watch'] },
+    { env: {}, argv: ['dev', 'src/ansi.test.ts'] },
+    { env: {}, argv: ['src', 'run'], interactive: true },
     { env: {}, platform: 'win32' }
   ]
   for (const options of skipped) expect(await workerSlotLimit({ ...missing, ...options })).toBeUndefined()
   expect(warn).not.toHaveBeenCalled()
 
-  // CI=0 and a non-interactive `vitest` without `run` (an agent's shell) do use the pool.
+  // CI=0, a non-interactive `vitest` without `run` (an agent's shell) and `vitest run watch` (a
+  // filter named watch) do use the pool.
   expect(await workerSlotLimit({ ...missing, env: { CI: '0' } })).toBeUndefined()
   expect(await workerSlotLimit({ ...missing, env: {}, argv: [] })).toBeUndefined()
-  expect(warn).toHaveBeenCalledTimes(2)
+  expect(await workerSlotLimit({ ...missing, env: {}, argv: ['run', 'watch'], interactive: true })).toBeUndefined()
+  expect(warn).toHaveBeenCalledTimes(3)
   warn.mockRestore()
 })

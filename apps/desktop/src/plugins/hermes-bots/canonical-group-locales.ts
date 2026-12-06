@@ -1616,6 +1616,8 @@ export const CANONICAL_GROUP_LOCALES = {
     ...GROUP_REASON_LOCALES["it"],
     roomStopped: 'Arresto richiesto',
     roomDisbanded: 'Gruppo sciolto',
+    memberAdded: '{name} è stato aggiunto alla chat di gruppo',
+    memberRemoved: '{name} è stato rimosso dalla chat di gruppo',
     authorityLost: 'La proprietà del gruppo è cambiata',
     workLimitReached: 'Limite di lavoro del gruppo raggiunto',
     turnFailed: 'Turno non riuscito',

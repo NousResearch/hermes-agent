@@ -8,6 +8,8 @@ export const itBackupTransfer: BackupTransferTranslations = {
   backupTitle: 'Fai il backup di questo agente',
   backupHelp:
     'Un solo file con tutto: profili, impostazioni, memoria, skill, attività pianificate, cronologia delle chat e chiavi. Conservalo al sicuro.',
+  unavailableHere:
+    'Non disponibile per questo agente: le sue impostazioni sono in una configurazione remota anziché in un file di impostazioni sulla sua macchina, e backup e trasferimento copiano quel file.',
   backup: 'Backup',
   backupRunning: 'Backup in corso…',
   backupSaved: 'Salvato.',
@@ -47,6 +49,8 @@ export const itBackupTransfer: BackupTransferTranslations = {
   doneHelp: agent => `${agent} ora è questo agente.`,
   botsOff: (bots, agent) =>
     `${bots} sono arrivati disattivati su ${agent}. Quando vuoi, spostali dalla pagina Messaggistica: spenti qui, attivi lì.`,
+  routinesPaused: (count, agent) =>
+    `${count} ${count === 1 ? 'attività pianificata è arrivata in pausa' : 'attività pianificate sono arrivate in pausa'} su ${agent}, quindi ognuna viene ancora eseguita solo qui. Quando vuoi, spostale dalla pagina Attività pianificate: in pausa qui, riprese lì.`,
   gatewayDown: agent =>
     `I file sono arrivati, ma ${agent} non si è riavviato: i suoi bot e le sue attività pianificate non sono in esecuzione. Riavvialo dal portale Hermes Cloud, oppure esegui \`hermes gateway start\` su di esso.`,
   undo: 'Annulla',

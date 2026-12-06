@@ -16,6 +16,10 @@ export interface InboxCopy {
   refresh: string
   refreshing: string
   markReadFailed: string
+  /** Bulk ack: clears every unread result in the current folder, or the whole Inbox on "All". */
+  markAll: string
+  markedAllTitle: string
+  markedAllBody: string
   /** Alert title when several results landed at once. */
   newResultsTitle: (count: number) => string
   newResultsBody: string

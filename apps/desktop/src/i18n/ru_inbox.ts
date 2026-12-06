@@ -15,5 +15,8 @@ export const ruInbox: InboxCopy = {
   refreshing: 'Обновление…',
   markReadFailed: 'Не удалось отметить результат как прочитанный',
   newResultsTitle: (count: number) => `Новых результатов запланированных задач: ${count}`,
-  newResultsBody: 'Откройте «Входящие», чтобы прочитать их.'
+  newResultsBody: 'Откройте «Входящие», чтобы прочитать их.',
+  markAll: 'Прочитать все',
+  markedAllTitle: 'Всё прочитано',
+  markedAllBody: 'Все результаты в этой папке отмечены как прочитанные.'
 }

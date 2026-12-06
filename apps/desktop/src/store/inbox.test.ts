@@ -27,6 +27,7 @@ import {
   $inboxUnreadCount,
   _resetInboxForTests,
   type InboxItem,
+  markAllInboxRead,
   markInboxItemRead,
   refreshInbox,
   watchInbox
@@ -120,11 +121,58 @@ describe('inbox store', () => {
     })
   })
 
+  it('marks a whole folder read in ONE call, leaving the other folders unread', async () => {
+    serveList([item('a', { job_id: 'job-a' }), item('b', { job_id: 'job-a' }), item('c', { job_id: 'job-other', job_name: 'Other' })])
+    await refreshInbox()
+    requestGatewayForAgent.mockResolvedValueOnce({ session_ids: ['a', 'b'], unread_count: 1 })
+
+    await markAllInboxRead('job-a')
+
+    expect(requestGatewayForAgent).toHaveBeenCalledTimes(2)
+    expect(requestGatewayForAgent).toHaveBeenLastCalledWith('local', 'default', 'inbox.read_all', {
+      job_id: 'job-a',
+      read: true
+    })
+    expect($inboxUnreadCount.get()).toBe(1)
+    expect($inboxItems.get().filter((entry: InboxItem): boolean => entry.unread).map((entry: InboxItem) => entry.session_id)).toEqual(['c'])
+  })
+
+  it('marks the whole Inbox read from the All tab, with no job scope in the request', async () => {
+    serveList([item('a'), item('b'), item('c', { job_id: 'job-other' })])
+    await refreshInbox()
+    requestGatewayForAgent.mockResolvedValueOnce({ session_ids: ['a', 'b', 'c'], unread_count: 0 })
+
+    await markAllInboxRead()
+
+    expect(requestGatewayForAgent).toHaveBeenLastCalledWith('local', 'default', 'inbox.read_all', { read: true })
+    expect($inboxUnreadCount.get()).toBe(0)
+  })
+
+  it('rolls the whole bulk paint back when inbox.read_all is refused', async () => {
+    serveList([item('a'), item('b')])
+    await refreshInbox()
+    requestGatewayForAgent.mockRejectedValueOnce(new Error('denied'))
+
+    await expect(markAllInboxRead()).rejects.toThrow('denied')
+
+    expect($inboxUnreadCount.get()).toBe(2)
+    expect($inboxItems.get().every((entry: InboxItem): boolean => entry.unread)).toBe(true)
+  })
+
+  it('does not call the backend when nothing in scope is unread', async () => {
+    serveList([item('a', { unread: false })])
+    await refreshInbox()
+    requestGatewayForAgent.mockClear()
+
+    await markAllInboxRead('job-a')
+
+    expect(requestGatewayForAgent).not.toHaveBeenCalled()
+  })
+
   it('hides the inbox on a backend without inbox.list, with no error toast', async () => {
     serveList([item('a')])
     await refreshInbox()
     expect($inboxAvailable.get()).toBe(true)
-
     requestGatewayForAgent.mockRejectedValueOnce(Object.assign(new Error('unknown method'), { code: -32601 }))
     await refreshInbox()
 

@@ -287,6 +287,27 @@ export function createBrowserPreviewWatchBridge({
     }, Math.max(50, delayMs))
   }
 
+  const handlePollFailure = (target: TargetRecord, error: unknown): null | number => {
+    const classified = classifyStatError(error)
+
+    if (classified.kind === 'missing') {
+      target.missing = true
+      target.failures += 1
+
+      return target.failures <= MISSING_FAST_RETRIES ? pollMs : backoffDelay(target.failures - MISSING_FAST_RETRIES)
+    }
+
+    if (classified.kind === 'unsupported' || classified.kind === 'forbidden' || classified.kind === 'invalid') {
+      dropTarget(target)
+
+      return null
+    }
+
+    target.failures += 1
+
+    return backoffDelay(target.failures)
+  }
+
   const pollTarget = async (target: TargetRecord): Promise<void> => {
     if (disposed || targets.get(target.key) !== target || isDocumentHidden()) {
       return
@@ -299,7 +320,7 @@ export function createBrowserPreviewWatchBridge({
     }
 
     target.inFlight = true
-    let nextDelay = pollMs
+    let nextDelay: null | number = pollMs
 
     try {
       const response = await statTarget(target.connectionId, target.requestPath, target.profile, target.sessionId)
@@ -312,7 +333,6 @@ export function createBrowserPreviewWatchBridge({
 
       if (nextStamp) {
         target.failures = 0
-
         if (response.path) {
           target.path = response.path
         }
@@ -328,25 +348,11 @@ export function createBrowserPreviewWatchBridge({
         return
       }
 
-      const classified = classifyStatError(error)
-
-      if (classified.kind === 'missing') {
-        target.missing = true
-        target.failures += 1
-        nextDelay =
-          target.failures <= MISSING_FAST_RETRIES ? pollMs : backoffDelay(target.failures - MISSING_FAST_RETRIES)
-      } else if (classified.kind === 'unsupported' || classified.kind === 'forbidden' || classified.kind === 'invalid') {
-        dropTarget(target)
-
-        return
-      } else {
-        target.failures += 1
-        nextDelay = backoffDelay(target.failures)
-      }
+      nextDelay = handlePollFailure(target, error)
     } finally {
       target.inFlight = false
 
-      if (targets.get(target.key) === target && !disposed && !isDocumentHidden()) {
+      if (nextDelay !== null && targets.get(target.key) === target && !disposed && !isDocumentHidden()) {
         if (target.pollAgain) {
           target.pollAgain = false
           void pollTarget(target)
@@ -385,6 +391,95 @@ export function createBrowserPreviewWatchBridge({
     }
   }
 
+  const attachOrRegisterTarget = (
+    id: string,
+    key: string,
+    params: {
+      connectionId: string
+      delayMs: number
+      failures: number
+      path: string
+      profile: null | string
+      requestPath: string
+      sessionId?: string
+      stamp: string
+    }
+  ): HermesPreviewWatch => {
+    const raced = targets.get(key)
+
+    if (raced) {
+      raced.watchIds.add(id)
+      watchToTarget.set(id, raced)
+
+      return { id, path: raced.path }
+    }
+
+    const record: TargetRecord = {
+      connectionId: params.connectionId,
+      debounceTimer: null,
+      failures: params.failures,
+      inFlight: false,
+      key,
+      missing: false,
+      path: params.path,
+      pollAgain: false,
+      pollTimer: null,
+      profile: params.profile,
+      requestPath: params.requestPath,
+      sessionId: params.sessionId,
+      stamp: params.stamp,
+      watchIds: new Set([id])
+    }
+
+    targets.set(key, record)
+    watchToTarget.set(id, record)
+    attachVisibility()
+    scheduleTargetPoll(record, params.delayMs)
+
+    return { id, path: params.path }
+  }
+
+  const handleStartupError = (
+    id: string,
+    key: string,
+    connectionId: string,
+    profile: null | string,
+    sessionId: string | undefined,
+    requestPath: string,
+    error: unknown
+  ): HermesPreviewWatch | HermesReadFileErrorResult => {
+    const classified = classifyStatError(error)
+    const terminalError: Partial<Record<StatErrorKind, HermesReadFileErrorResult['error']>> = {
+      forbidden: 'EACCES',
+      invalid: 'EINVAL',
+      missing: 'ENOENT'
+    }
+    const code = terminalError[classified.kind]
+
+    if (code) {
+      return { error: code, message: classified.detail, ok: false, path: requestPath }
+    }
+
+    if (classified.kind === 'unsupported' || disposed) {
+      inertWatches.add(id)
+
+      return { id, path: requestPath }
+    }
+
+    // Transient startup error (503, timeout, network blip): register a retryable target
+    // armed with backoff instead of leaving the preview permanently unwatched.
+    return attachOrRegisterTarget(id, key, {
+      connectionId,
+      delayMs: backoffDelay(1),
+      failures: 1,
+      path: requestPath,
+      profile,
+      requestPath,
+      sessionId,
+      stamp: ''
+    })
+  }
+
   const watchPreviewFile = async (
     rawUrl: string,
     options?: HermesPreviewWatchOptions
@@ -421,100 +516,18 @@ export function createBrowserPreviewWatchBridge({
         return { id, path: resolvedPath }
       }
 
-      // Another caller may have finished registering the same target while this probe was in flight.
-      const raced = targets.get(key)
-
-      if (raced) {
-        raced.watchIds.add(id)
-        watchToTarget.set(id, raced)
-
-        return { id, path: raced.path }
-      }
-
-      const record: TargetRecord = {
+      return attachOrRegisterTarget(id, key, {
         connectionId,
-        debounceTimer: null,
+        delayMs: pollMs,
         failures: 0,
-        inFlight: false,
-        key,
-        missing: false,
         path: resolvedPath,
-        pollAgain: false,
-        pollTimer: null,
         profile,
         requestPath: normalized.path,
         sessionId,
-        stamp,
-        watchIds: new Set([id])
-      }
-
-      targets.set(key, record)
-      watchToTarget.set(id, record)
-      attachVisibility()
-      scheduleTargetPoll(record, pollMs)
-
-      return { id, path: resolvedPath }
+        stamp
+      })
     } catch (error) {
-      const classified = classifyStatError(error)
-
-      if (classified.kind === 'missing') {
-        return { error: 'ENOENT', message: classified.detail, ok: false, path: normalized.path }
-      }
-
-      if (classified.kind === 'forbidden') {
-        return { error: 'EACCES', message: classified.detail, ok: false, path: normalized.path }
-      }
-
-      if (classified.kind === 'invalid') {
-        return { error: 'EINVAL', message: classified.detail, ok: false, path: normalized.path }
-      }
-
-      if (classified.kind === 'unsupported') {
-        inertWatches.add(id)
-
-        return { id, path: normalized.path }
-      }
-
-      // Transient startup error (503, timeout, network blip): register a retryable target
-      // armed with backoff instead of leaving the preview permanently unwatched.
-      if (disposed) {
-        inertWatches.add(id)
-
-        return { id, path: normalized.path }
-      }
-
-      const raced = targets.get(key)
-
-      if (raced) {
-        raced.watchIds.add(id)
-        watchToTarget.set(id, raced)
-
-        return { id, path: raced.path }
-      }
-
-      const retryRecord: TargetRecord = {
-        connectionId,
-        debounceTimer: null,
-        failures: 1,
-        inFlight: false,
-        key,
-        missing: false,
-        path: normalized.path,
-        pollAgain: false,
-        pollTimer: null,
-        profile,
-        requestPath: normalized.path,
-        sessionId,
-        stamp: '',
-        watchIds: new Set([id])
-      }
-
-      targets.set(key, retryRecord)
-      watchToTarget.set(id, retryRecord)
-      attachVisibility()
-      scheduleTargetPoll(retryRecord, backoffDelay(1))
-
-      return { id, path: normalized.path }
+      return handleStartupError(id, key, connectionId, profile, sessionId, normalized.path, error)
     }
   }
 

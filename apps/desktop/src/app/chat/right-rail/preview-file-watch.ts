@@ -186,7 +186,7 @@ export function useRemoteHtmlPreviewData(
     return () => {
       active = false
     }
-  }, [isRemoteHtml, key, reloadState.forKey, reloadState.seq, sessionId, target.path, target.source, target.url])
+  }, [isRemoteHtml, key, reloadState.forKey, reloadState.seq, sessionId, target.dataUrl, target.path, target.source, target.url])
 
   const dataUrl = refreshed?.forKey === key ? refreshed.dataUrl : target.dataUrl
   const document = useMemo(() => (isRemoteHtml && dataUrl ? remoteHtmlPreviewDocument(dataUrl) : null), [dataUrl, isRemoteHtml])

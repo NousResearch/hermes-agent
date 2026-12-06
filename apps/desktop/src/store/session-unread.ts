@@ -463,13 +463,41 @@ export function ackStoredSessionId(storedSessionId: null | string, profileHint?:
   }
 }
 
+export interface AckAllSessionsReadOptions {
+  /** When true (Portal shell, where the sidebar spans every profile), also
+   *  clear unlisted persisted markers in profiles with no loaded rows (e.g. a
+   *  hidden agent whose only conversation is its hidden Bot Chat). */
+  includeUnloadedProfiles?: boolean
+}
+
 /** Sidebar "Mark all as read" — ack every LOADED row (watermark := its current
- *  count, markers retired) so the persisted layer doesn't repaint the dots the
- *  user just dismissed on the next list refresh. Rows not loaded keep their
- *  state: an unseen session in a collapsed profile stays honestly unread. */
-export function ackAllSessionsRead(): void {
-  for (const row of rowsFor([$sessions.get(), $cronSessions.get(), $messagingSessions.get()])) {
+ *  count, markers retired) and retire hidden-session markers in loaded
+ *  profiles (plus the active gateway's) so the persisted layer doesn't repaint
+ *  dots the user just dismissed. Collapsed/unloaded profiles keep their state
+ *  unless `includeUnloadedProfiles` is set by a shell that spans all profiles. */
+export function ackAllSessionsRead({ includeUnloadedProfiles = false }: AckAllSessionsReadOptions = {}): void {
+  const loaded = rowsFor([$sessions.get(), $cronSessions.get(), $messagingSessions.get()])
+  const loadedProfiles = new Set<string>([normalizeProfileKey($activeGatewayProfile.get())])
+
+  for (const row of loaded) {
+    loadedProfiles.add(profileKeyForRow(row))
     ackSessionRow(row)
+  }
+
+  const markers = $unreadFinishedMarkers.get()
+
+  if (includeUnloadedProfiles) {
+    if (Object.keys(markers).length) {
+      $unreadFinishedMarkers.set({})
+    }
+
+    return
+  }
+
+  for (const profile of loadedProfiles) {
+    if (markers[profile]?.length) {
+      setMarkerBucket(profile, [])
+    }
   }
 }
 

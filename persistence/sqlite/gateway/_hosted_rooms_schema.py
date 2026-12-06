@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import threading
 from pathlib import Path
 
 from persistence.gateway.hosted_rooms import HostedRoomError
@@ -246,11 +247,49 @@ def _schema_is_current(conn: sqlite3.Connection) -> bool:
         "SELECT 1 FROM sqlite_master WHERE type='index' AND name=?", (_KIND_INDEX,)).fetchone() is not None
 
 
+# Readiness cache by file identity (resolved path, device, inode) to schema
+# version: see _store_ready. Capped so test fixtures minting many temp files cannot grow it.
+_READY_CACHE_MAX = 1024
+_ready_cache: dict[tuple[str, int, int], int] = {}
+_ready_cache_guard = threading.Lock()
+
+
+def _cached_schema_version(conn: sqlite3.Connection) -> int | None:
+    """The database's DDL generation, or None when it cannot be read."""
+    try:
+        row = conn.execute("PRAGMA schema_version").fetchone()
+    except Exception:
+        return None
+    return int(row[0]) if row is not None else None
+
+
 def _store_ready(conn: sqlite3.Connection, db_path: Path) -> bool:
     """The store can serve rooms once its schema is current and the pre-isolation import has run."""
     from ._hosted_rooms_legacy_import import settled
+    from ._hosted_store import file_identity
 
-    return _schema_is_current(conn) and settled(conn, db_path)
+    # Reads probe readiness on every verb (each room-list cycle opens a fresh
+    # connection), so remember the DDL generation of a fully-ready file and
+    # re-probe only when it moves. A negative is never cached, so an
+    # in-progress migration is observed; a replaced file has a new identity, so
+    # it re-probes; and any in-place DDL (an index drop, a column migration)
+    # bumps schema_version, so the full probe runs again. The import-marker
+    # half is safe to carry: marker rows are only ever inserted, never removed.
+    key = file_identity(Path(db_path))
+    if key is not None:
+        with _ready_cache_guard:
+            cached = _ready_cache.get(key)
+        if cached is not None and _cached_schema_version(conn) == cached:
+            return True
+    ready = _schema_is_current(conn) and settled(conn, db_path)
+    if ready and key is not None:
+        version = _cached_schema_version(conn)
+        if version is not None:
+            with _ready_cache_guard:
+                if len(_ready_cache) >= _READY_CACHE_MAX:
+                    _ready_cache.clear()
+                _ready_cache[key] = version
+    return ready
 
 
 def _initialize_store(conn: sqlite3.Connection, db_path: Path) -> None:

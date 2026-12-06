@@ -573,7 +573,7 @@ const syncWorkspaceTitle = () => {
   // Every loaded slice, not just recents: a telegram/discord/cron conversation
   // is listed ONLY in $messagingSessions / $cronSessions (recents excludes
   // those sources), so a recents-only scan missed the row and fell through to
-  // the NEW_SESSION_TITLE placeholder — a loaded gateway chat titled
+  // the newSessionTitle() placeholder — a loaded gateway chat titled
   // "New session" in the tab while its sidebar row read correctly.
   const stored = selected ? ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, selected)) : null
 

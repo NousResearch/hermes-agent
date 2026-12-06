@@ -23,6 +23,9 @@ from persistence.conversation.messages import (
 SITE_FAILURE_CODES = frozenset({
     "context_overflow", "truncated", "invalid_response", "empty_response", "loop_error",
     "interpreter_shutdown", "session_busy", "gateway_connection", "host_error",
+    # The route serves a context window below the floor Hermes needs, so the agent refuses to
+    # start. Its own code, because the conversation is NOT too long (see the copy).
+    "context_window_too_small",
 })
 
 
@@ -328,6 +331,7 @@ FAILURE_CAUSE_GLOSS: dict[str, str] = {
         "{possessive} context holds a connected-app result that needs a model that does not train on data"
     ),
     "context_overflow": "{possessive} request grew too large for the model",
+    "context_window_too_small": "{possessive} route serves too small a context window for Hermes to use",
     "payload_too_large": "{possessive} request grew too large for the model",
 }
 
@@ -347,6 +351,14 @@ _FAILURE_CODE_COPY: dict[str, str] = {
         "This conversation has grown too long for {model} to read, and Hermes couldn't shrink "
         "it enough automatically. Start a new session with /new (your history is kept), or try "
         "/compress once more. Switching to a model with a bigger context window also works."
+    ),
+    # The route is misconfigured: the server serves a window below Hermes' floor, so the
+    # agent refuses to start. The conversation is NOT too long — compressing it cannot help.
+    "context_window_too_small": (
+        "{model} is served with a context window that is too small for Hermes to use "
+        "({window:,} tokens, minimum {minimum:,}). This is a server or model configuration "
+        "problem, not a long conversation — compressing this session will not fix it. "
+        "{remedy}"
     ),
     "truncated": (
         "The model's reply was cut off before it finished (it hit its output length limit), so "

@@ -1004,6 +1004,23 @@ def _sign_in_plugin_load_gaps() -> list[str]:
             if p.manifest.source != "bundled" or manifest_key(p.manifest).startswith("dashboard_auth/")]
 
 
+_STATUS_FLAG_FALSY = frozenset({"", "0", "false", "no", "off"})
+
+
+def _status_auth_flag(raw: Any) -> bool:
+    """``dashboard.require_auth_for_status`` through the project truthy parser, warning once when the
+    value is not a bool or a known truthy/falsy string (a typo such as ``enabled`` keeps status public)."""
+    from utils.env import TRUTHY_STRINGS, is_truthy_value
+
+    required = is_truthy_value(raw, default=False)
+    if not (raw is None or isinstance(raw, bool) or (
+            isinstance(raw, str) and raw.strip().lower() in TRUTHY_STRINGS | _STATUS_FLAG_FALSY)):
+        # Type only: the raw value is operator input and may be a pasted secret.
+        _log.warning("dashboard.require_auth_for_status has an unrecognized %s value; /api/status stays %s. "
+                     "Set it to true or false.", type(raw).__name__, "private" if required else "public")
+    return required
+
+
 def _configure_auth_gate(
     host: str,
     allow_public: bool,
@@ -1016,14 +1033,13 @@ def _configure_auth_gate(
     engages but no dashboard auth provider is registered.
     """
     from hermes_cli.dashboard_auth.prefix import _load_dashboard_section
-    from utils import is_truthy_value
 
     # dashboard.require_auth_for_status (opt-in) drops /api/status from the
     # public allowlist on this listener. Read like dashboard.public_url: a
     # malformed or unloadable config keeps the documented public default, and
     # a quoted YAML "false" stays false.
-    app.state.status_auth_required = is_truthy_value(
-        _load_dashboard_section().get("require_auth_for_status"), default=False)
+    app.state.status_auth_required = _status_auth_flag(
+        _load_dashboard_section().get("require_auth_for_status"))
     # dashboard.public_url is also the exact Host/Origin trust declaration for
     # reverse-proxy deployments; resolved once so middleware never reloads
     # config. A non-loopback public hostname engages the gate even on a loopback

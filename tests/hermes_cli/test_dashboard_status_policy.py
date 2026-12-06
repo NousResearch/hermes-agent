@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import types
 
 import httpx
@@ -50,6 +51,24 @@ def _configure_dashboard(home, dashboard, *, gated=False) -> TestClient:
 def test_quoted_yaml_flag_uses_the_project_truthy_parser(status_policy_app, raw, private):
     """``require_auth_for_status: "false"`` is a string in YAML; ``bool("false")`` would lock status."""
     client = _configure_dashboard(status_policy_app, {"require_auth_for_status": raw})
+    assert web_server.app.state.status_auth_required is private
+    assert client.get("/api/status").status_code == (401 if private else 200)
+
+
+@pytest.mark.parametrize(("raw", "warned", "private"), [
+    ("maybe", True, False), ("enabled", True, False), ("sk-live-0123456789abcdef", True, False), (7, True, True),
+    ("false", False, False), ("true", False, True), (False, False, False), (None, False, False),
+], ids=["maybe", "enabled", "secret-shaped", "int", "false-string", "true-string", "false-bool", "absent"])
+def test_unrecognized_status_flag_warns_once_without_changing_the_policy(status_policy_app, caplog, raw, warned, private):
+    """A typo (``enabled``, ``maybe``) keeps the documented parse, so status stays public, but the operator
+    gets ONE warning naming the type, never the raw value (it may be a pasted secret)."""
+    dashboard = {} if raw is None else {"require_auth_for_status": raw}
+    with caplog.at_level(logging.WARNING, logger=web_server._log.name):
+        client = _configure_dashboard(status_policy_app, dashboard)
+    records = [r for r in caplog.records if r.name == web_server._log.name and "require_auth_for_status" in r.getMessage()]
+    assert [r.levelno for r in records] == ([logging.WARNING] if warned else [])
+    for record in records:
+        assert str(raw) not in record.getMessage() and type(raw).__name__ in record.getMessage()
     assert web_server.app.state.status_auth_required is private
     assert client.get("/api/status").status_code == (401 if private else 200)
 

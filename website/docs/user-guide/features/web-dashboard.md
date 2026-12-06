@@ -891,7 +891,9 @@ token on a local-only loopback listener. Missing or invalid credentials return
 `version`, `displayVersion` and `commit` this process runs, plus
 `auth_required`. Opting in hides the status body, not the running version.
 
-The default is `false`. Keep it disabled for Nous Portal deployments and clients
+The default is `false`. A string it does not recognize (such as `enabled`) also
+keeps `/api/status` public and logs a warning when the listener starts; use
+`true` or `false`. Keep it disabled for Nous Portal deployments and clients
 that use an unauthenticated status probe (including Desktop sign-in discovery),
 or they may report the backend as unavailable. To restore the public probe:
 

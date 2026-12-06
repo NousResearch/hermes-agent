@@ -737,7 +737,7 @@ def _resume_follow_tip(ctx: _Resume) -> None:
         ctx.found = _row_of(ctx.persistence.sessions.get(tip)) or ctx.found
 
 
-def _resume_guard(ctx: _Resume) -> dict | None:
+def _resume_guard(ctx: _Resume, max_resume_messages: int) -> dict | None:
     """Refuse a runaway transcript before any history read (sessions.max_resume_messages). Deferred /
     omit_messages / lazy paths load the TIP segment only and are guarded tip-only (a lineage count rejected
     exactly the well-compressed chats). Fails OPEN on errors.
@@ -751,11 +751,10 @@ def _resume_guard(ctx: _Resume) -> dict | None:
     if (kanban_refusal := kanban_resume_refusal(ctx.db, ctx.target, persistence=ctx.persistence)) is not None:
         return _err(ctx.rid, 4132, kanban_refusal)
     from persistence.conversation.messages import ResumeTooLarge
-    from storage_limits import resolved_max_resume_messages
     tip_only = ctx.lazy or ctx.omit_messages or (ctx.defer_history and not ctx.eager_build)
     try:
         ctx.persistence.messages.assert_resume_safe(
-            ctx.target, max_messages=resolved_max_resume_messages(), tip_only=tip_only)
+            ctx.target, max_messages=max_resume_messages, tip_only=tip_only)
     except ResumeTooLarge as exc:
         return _err(ctx.rid, 4130, str(exc))
     except Exception as exc:
@@ -837,7 +836,7 @@ def _resume_lazy(ctx: _Resume) -> dict:
                             count_source=display, running=running, status="streaming" if running else "idle")
 
 
-def _resume_deferred(ctx: _Resume) -> dict:
+def _resume_deferred(ctx: _Resume, max_resume_messages: int) -> dict:
     """Bounded ack; the transcript hydrates in the background (the ONE history read) and pages over REST."""
     sid, source, cwd = ctx.mint()
     with _profile_build_scope(ctx.profile_home):
@@ -850,8 +849,8 @@ def _resume_deferred(ctx: _Resume) -> dict:
         return reused
     # Desktop owns the visible transcript through bounded REST pages, not this model-history restore.
     _schedule_resume_hydration(
-        sid, ctx.target, ctx.db, close_db=ctx.owns_db, persistence=ctx.persistence,
-        model_history_only=source == "desktop" and ctx.omit_messages)
+        sid, ctx.target, ctx.db, max_resume_messages=max_resume_messages, close_db=ctx.owns_db,
+        persistence=ctx.persistence, model_history_only=source == "desktop" and ctx.omit_messages)
     ctx.owns_db, ctx.persistence = False, None  # the hydration worker now owns (and closes) the profile-scoped handles
     _schedule_session_cap_enforcement()
     return _resume_response(ctx, sid, record, info=ctx.info(cwd, overrides), messages=[],
@@ -956,7 +955,8 @@ def _(rid, params: dict) -> dict:
         if (resp := _resume_locate(ctx)) is not None:
             return resp
         _resume_follow_tip(ctx)
-        if (resp := _resume_guard(ctx)) is not None:
+        max_resume_messages = _resume_message_limit(ctx.profile_home)
+        if (resp := _resume_guard(ctx, max_resume_messages)) is not None:
             return resp
         ctx.profile_resume_cwd = (_resumable_stored_cwd(_str_param(ctx.found, "cwd"), ctx.profile_home)
                                   or _profile_default_cwd(ctx.profile_home))
@@ -970,7 +970,7 @@ def _(rid, params: dict) -> dict:
         if ctx.lazy:
             return _resume_lazy(ctx)
         return _resume_eager(ctx) if ctx.eager_build else (
-            _resume_deferred(ctx) if ctx.defer_history else _resume_cold(ctx))
+            _resume_deferred(ctx, max_resume_messages) if ctx.defer_history else _resume_cold(ctx))
     finally:
         # A dedicated profile store this resume still owns is released here; its handle beside it with it.
         if ctx.owns_db and ctx.db is not None:

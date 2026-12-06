@@ -563,18 +563,28 @@ def _schedule_agent_build(sid: str, delay: float = 0.05) -> None:
     timer.start()
 
 
-def _load_resume_transcript(persistence, stored_id: str, *, model_history_only: bool = False) -> tuple[list, list, list]:
+def _resume_message_limit(profile_home) -> int:
+    """Resolve once in the store's profile, then pass the limit across the hydration thread hop."""
+    from storage_limits import resolved_max_resume_messages
+
+    with _session_profile_runtime_scope(
+        {"profile_home": str(profile_home) if profile_home else None}, hydrate_secrets=False
+    ):
+        return resolved_max_resume_messages()
+
+
+def _load_resume_transcript(persistence, stored_id: str, *, max_resume_messages: int,
+                            model_history_only: bool = False) -> tuple[list, list, list]:
     """(raw_history, display_history, ancestor_prefix) for a cold resume. The full lineage is materialized
     only while it fits sessions.max_resume_messages (the transcript is REST-paginated), else the tip alone."""
     from persistence.conversation.messages import ConversationRequest, ResumeTooLarge
-    from storage_limits import resolved_max_resume_messages
     tip = ConversationRequest(repair_alternation=True, include_row_ids=True)
     if model_history_only:
         raw_history = [m.as_openai_message() for m in persistence.messages.read_conversation(stored_id, tip)]
         return raw_history, [], []
     prefix_fits = True
     try:
-        persistence.messages.assert_resume_safe(stored_id, max_messages=resolved_max_resume_messages())
+        persistence.messages.assert_resume_safe(stored_id, max_messages=max_resume_messages)
     except ResumeTooLarge as exc:
         prefix_fits = False
         logger.info("resume %s: compression lineage exceeds the resume limit (%s); hydrating the tip segment only",
@@ -590,8 +600,8 @@ def _load_resume_transcript(persistence, stored_id: str, *, model_history_only: 
     return raw_history, raw_history, []
 
 
-def _schedule_resume_hydration(sid: str, stored_id: str, db, *, close_db: bool = False, persistence=None,
-                               model_history_only: bool = False) -> None:
+def _schedule_resume_hydration(sid: str, stored_id: str, db, *, max_resume_messages: int,
+                               close_db: bool = False, persistence=None, model_history_only: bool = False) -> None:
     """Load a cold resume's transcript off the JSON-RPC response path; releases ``persistence`` (the storage
     interface handle beside ``db``) when done."""
 
@@ -609,7 +619,7 @@ def _schedule_resume_hydration(sid: str, stored_id: str, db, *, close_db: bool =
                 if handle is not None:
                     handle.sessions.retire_undrained_queue_rows(stored_id)
                 raw_history, display_history, prefix = _load_resume_transcript(
-                    handle, stored_id, model_history_only=model_history_only)
+                    handle, stored_id, max_resume_messages=max_resume_messages, model_history_only=model_history_only)
             # Display keeps the full transcript; the model-fed history uses the
             # same canonicalization as gateway resume and the send path.
             history = canonicalize_replay_history(raw_history)

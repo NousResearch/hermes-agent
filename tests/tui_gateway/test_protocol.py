@@ -929,7 +929,7 @@ def test_deferred_hydration_falls_back_to_tip_when_lineage_exceeds_limit(server,
     session["resume_message_count"] = 28_730
     server._sessions["hyd"] = session
     try:
-        server._schedule_resume_hydration("hyd", "deep-lineage", None, persistence=persistence)
+        server._schedule_resume_hydration("hyd", "deep-lineage", None, max_resume_messages=20_000, persistence=persistence)
         assert session["resume_history_ready"].wait(timeout=5)
         assert built.wait(timeout=5)
         assert session.get("resume_history_error") is None

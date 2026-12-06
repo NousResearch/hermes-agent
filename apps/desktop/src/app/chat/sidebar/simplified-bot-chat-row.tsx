@@ -12,8 +12,8 @@ import { CANONICAL_CHAT_TITLE } from '@/plugins/hermes-bots/canonical-chat'
 import { $lastRoster, botRosterKey } from '@/plugins/hermes-bots/data'
 import { openRosterBot } from '@/plugins/hermes-bots/roster-actions'
 import { botWorkspaceOwnerKey } from '@/plugins/hermes-bots/routing'
+import { hydrateRosterBot } from '@/plugins/hermes-bots/row-helpers'
 import { ID as BOT_MODE_ID } from '@/plugins/hermes-bots/shared'
-import type { RosterRow } from '@/plugins/hermes-bots/types'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
@@ -36,42 +36,6 @@ function botChatAriaProps(ariaLabel: string | undefined, nameId: string, subtitl
     'aria-describedby': hasSubtitle ? subtitleId : undefined,
     'aria-labelledby': nameId
   }
-}
-
-function resolveAgentRosterBot(
-  agent: SimplifiedAgent,
-  roster: readonly RosterRow[]
-): { bot: RosterRow; description: string | undefined; key: string } {
-  const fallbackBot: RosterRow = {
-    name: agent.profile,
-    connectionId: agent.connectionId ?? undefined,
-    connectionKind: agent.connectionKind,
-    connectionLabel: agent.gateway,
-    targetProfile: agent.targetProfile || agent.profile,
-    sourceScoped: Boolean(agent.connectionId)
-  }
-
-  const key = botRosterKey(fallbackBot)
-  const isLocal = !agent.connectionId || agent.connectionId === 'local'
-
-  const matched =
-    roster.find(row => botRosterKey(row) === key) ??
-    (isLocal
-      ? roster.find(
-          row => (!row.connectionId || row.connectionId === 'local') && !row.remoteSource && row.name === agent.profile
-        )
-      : undefined)
-
-  const bot: RosterRow = matched
-    ? {
-        ...matched,
-        ...fallbackBot,
-        canonical_session: matched.canonical_session,
-        last_session: matched.last_session
-      }
-    : fallbackBot
-
-  return { bot, description: matched?.description, key }
 }
 
 interface SimplifiedBotChatRowProps {
@@ -103,8 +67,20 @@ export function SimplifiedBotChatRow({
   const nameId = useId()
   const subtitleId = useId()
 
-  const { bot, description, key } = resolveAgentRosterBot(agent, roster)
-  const subtitle = summary || (appearance === 'card' ? description || fallbackSummary : undefined)
+  const bot = hydrateRosterBot(
+    {
+      name: agent.profile,
+      connectionId: agent.connectionId ?? undefined,
+      connectionKind: agent.connectionKind,
+      connectionLabel: agent.gateway,
+      targetProfile: agent.targetProfile || agent.profile,
+      sourceScoped: Boolean(agent.connectionId)
+    },
+    roster
+  )
+
+  const key = botRosterKey(bot)
+  const subtitle = summary || (appearance === 'card' ? bot.description || fallbackSummary : undefined)
   const loading = pending?.key === key
 
   const tile = tiles.find(item => item.storedSessionId === focused)

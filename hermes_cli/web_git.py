@@ -148,9 +148,15 @@ def resolve_rename_path(raw: str) -> str:
 
 
 def _numstat(cwd: str, args: list[str]) -> dict[str, tuple[int, int]]:
-    """``git diff --numstat`` → {path: (added, removed)}; binary files (``-``) → 0."""
+    """``git diff --numstat`` → {path: (added, removed)}; binary files (``-``) → 0.
+
+    Porcelain ``diff`` rewrites ``.git/index`` under ``index.lock`` whenever a file is stat-dirty and
+    ignores ``GIT_OPTIONAL_LOCKS``, so the polled coding rail made a concurrent ``git add`` fail.
+    ``diff.autoRefreshIndex=false`` skips that write; numstat compares content, so a stat-only file
+    still yields no row (``--name-only`` would list it, which is why only this call opts out).
+    """
     counts: dict[str, tuple[int, int]] = {}
-    for line in _git_out(cwd, ["diff", "--numstat", *args]).splitlines():
+    for line in _git_out(cwd, ["-c", "diff.autoRefreshIndex=false", "diff", "--numstat", *args]).splitlines():
         parts = line.split("\t")
         if len(parts) >= 3:
             added, removed = (0 if p == "-" else int(p or 0) for p in parts[:2])

@@ -1223,7 +1223,7 @@ button.portal-section-title:hover {
 .portal-machine-agents {
   display: flex;
   flex-direction: column;
-  padding-block-end: var(--portal-sidebar-machine-pad);
+  padding-block: var(--portal-sidebar-machine-pad);
   padding-inline: var(--portal-sidebar-agent-inset);
 }
 

@@ -4,8 +4,6 @@ import { pluginWsPath } from '../../shared/src/plugin-ws-path'
 import type { mintLocalGatewayTicket } from './local-gateway';
 import { type GatewayEndpoint, localGatewayDial } from './local-gateway'
 
-export { pluginWsPath } from '../../shared/src/plugin-ws-path'
-
 /** What the renderer's `pluginSocket` asks for: its plugin namespace, the path under it, and the
  *  (connectionId, profile) route every other plugin call resolves through. */
 export interface PluginWsUrlRequest {

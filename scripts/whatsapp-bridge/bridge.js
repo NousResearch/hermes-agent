@@ -785,11 +785,22 @@ const GROUP_REQUIRES_MENTION = /^(1|true|yes|on)$/i.test(
   String(process.env.WHATSAPP_REQUIRE_MENTION || 'false'),
 );
 
+/** Bare number/LID digits from a JID (drops :device and @domain). */
+function bareWaId(value) {
+  const raw = String(value || '');
+  const at = raw.indexOf('@');
+  if (at < 0) return raw;
+  let bare = raw.slice(0, at);
+  const colon = bare.indexOf(':');
+  if (colon >= 0) bare = bare.slice(0, colon);
+  return bare;
+}
+
 /** Is this chat the owner's own (self-chat or his number/LID)? Owner ⇒ exempt. */
 function isOwnerChat(chatId) {
-  const id = String(chatId || '').replace(/:.*@/, '@').replace(/@.*/, '');
-  const me = String((sock && sock.user && sock.user.id) || '').replace(/:.*@/, '@').replace(/@.*/, '');
-  const myLid = String((sock && sock.user && sock.user.lid) || '').replace(/:.*@/, '@').replace(/@.*/, '');
+  const id = bareWaId(chatId);
+  const me = bareWaId(sock && sock.user && sock.user.id);
+  const myLid = bareWaId(sock && sock.user && sock.user.lid);
   return Boolean(id) && (
     (Boolean(me) && id === me)
     || (Boolean(myLid) && id === myLid)

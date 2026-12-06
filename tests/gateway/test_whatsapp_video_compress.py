@@ -3,12 +3,16 @@ failed on all hosts"), so send_video compresses first, retries once smaller,
 and reports final failure honestly instead of a bare caption."""
 import asyncio
 import os
+import shutil
 import subprocess
-import sys
 
-sys.path.insert(0, os.path.expanduser("~/.hermes/hermes-agent"))
+import pytest
 
 from plugins.platforms.whatsapp.adapter import _wa_compress_video, _WA_VIDEO_MAX_BYTES
+
+_needs_ffmpeg = pytest.mark.skipif(
+    shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
+    reason="ffmpeg/ffprobe not installed")
 
 
 def _make_video(path, seconds=3, bitrate="8M"):
@@ -21,6 +25,7 @@ def _make_video(path, seconds=3, bitrate="8M"):
         check=True, timeout=120)
 
 
+@_needs_ffmpeg
 def test_big_video_compressed_under_cap(tmp_path):
     src = tmp_path / "big.mp4"
     _make_video(src, seconds=6, bitrate="10M")
@@ -32,6 +37,7 @@ def test_big_video_compressed_under_cap(tmp_path):
     assert src.stat().st_size > _WA_VIDEO_MAX_BYTES
 
 
+@_needs_ffmpeg
 def test_small_video_untouched(tmp_path):
     src = tmp_path / "small.mp4"
     _make_video(src, seconds=1, bitrate="200k")
@@ -72,6 +78,7 @@ def _adapter_with(monkeypatch, send_results):
     return adapter, calls
 
 
+@_needs_ffmpeg
 def test_retry_smaller_then_success(tmp_path, monkeypatch):
     src = tmp_path / "big.mp4"
     _make_video(src, seconds=6, bitrate="10M")
@@ -85,6 +92,7 @@ def test_retry_smaller_then_success(tmp_path, monkeypatch):
     assert calls["text"] == []  # no failure notice on success
 
 
+@_needs_ffmpeg
 def test_final_failure_sends_honest_notice(tmp_path, monkeypatch):
     src = tmp_path / "big.mp4"
     _make_video(src, seconds=6, bitrate="10M")

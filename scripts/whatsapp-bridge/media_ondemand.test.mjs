@@ -160,7 +160,7 @@ check('deleteFetched removes file', store.deleteFetched('120363411917935054@g.us
 
 // 10. manifest has no keys/urls
 const idxRows = readFileSync(path.join(dir, 'wa', 'media_index.jsonl'), 'utf8');
-check('manifest contains no mediaKey/url', !idxRows.includes('mediaKey') && !idxRows.includes('mmg.whatsapp.net'));
+check('manifest contains no mediaKey/url', !idxRows.includes('mediaKey') && !/mmg\.whatsapp\.net/.test(idxRows));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

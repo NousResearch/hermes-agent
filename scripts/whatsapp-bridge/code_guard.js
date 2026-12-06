@@ -143,16 +143,32 @@ export function detectHeavyCodeRequest(text) {
  */
 export function scanCodeContent(text) {
   const t = String(text || '');
-  const fenceRe = /(?:```|~~~)[^\n]*\n([\s\S]*?)(?:```|~~~)/g;
-  let m;
   let fencedChars = 0;
   let blocks = 0;
   let largestBlock = 0;
-  while ((m = fenceRe.exec(t)) !== null) {
-    const body = m[1] || '';
+  // Linear scan (no regex): an opening fence, its info line, body to the next fence.
+  let pos = 0;
+  while (pos < t.length) {
+    const tick = t.indexOf('```', pos);
+    const tilde = t.indexOf('~~~', pos);
+    let open = -1;
+    if (tick >= 0 && (tilde < 0 || tick < tilde)) open = tick;
+    else if (tilde >= 0) open = tilde;
+    if (open < 0) break;
+    const nl = t.indexOf('\n', open + 3);
+    if (nl < 0) break;
+    const bodyStart = nl + 1;
+    const closeTick = t.indexOf('```', bodyStart);
+    const closeTilde = t.indexOf('~~~', bodyStart);
+    let close = -1;
+    if (closeTick >= 0 && (closeTilde < 0 || closeTick < closeTilde)) close = closeTick;
+    else if (closeTilde >= 0) close = closeTilde;
+    if (close < 0) break;
+    const body = t.slice(bodyStart, close);
     fencedChars += body.length;
     blocks += 1;
     if (body.length > largestBlock) largestBlock = body.length;
+    pos = close + 3;
   }
   // An UNCLOSED fence (model output cut off mid-block) must still count — the
   // regex above needs a closing marker, so measure the tail by hand.
@@ -250,6 +266,12 @@ export function isHermesErrorDump(text) {
   if (typeof text !== 'string') return false;
   const s = text.trim();
   if (!s) return false;
+  const sl = s.toLowerCase();
+  const verifyAt = sl.indexOf("couldn't verify");
+  const verifyCert = verifyAt >= 0 && sl.indexOf('security certificate', verifyAt) > verifyAt;
+  const firewallAt = sl.indexOf('a firewall/cdn in front of');
+  const firewallBlocked = firewallAt >= 0
+    && sl.indexOf('blocked the request', firewallAt) > firewallAt;
   return (
     /rejected this request as malformed/i.test(s) ||
     /hermes doctor/i.test(s) ||
@@ -266,9 +288,9 @@ export function isHermesErrorDump(text) {
     /didn't respond in time on any of \d+ attempts/i.test(s) ||
     /didn't answer after \d+ attempts/i.test(s) ||
     /requires user and assistant turns to strictly alternate/i.test(s) ||
-    /couldn't verify .* security certificate/i.test(s) ||
+    verifyCert ||
     /refused this request because of a policy on your account/i.test(s) ||
-    /A firewall\/CDN in front of .* blocked the request/i.test(s) ||
+    firewallBlocked ||
     /\b(?:BadRequestError|RateLimitError|APIConnectionError|InternalServerError)\b/.test(s) ||
     /Error code: (?:400|401|403|429|500|502|503|529)/i.test(s) ||
     // Silence marker error leaked on user turn

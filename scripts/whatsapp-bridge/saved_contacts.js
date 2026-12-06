@@ -30,7 +30,13 @@ import path from 'path';
 
 /** Normalise any WhatsApp identifier to the bare number / lid digits. */
 export function normalizeContactId(value) {
-  return String(value ?? '').replace(/:.*@/, '@').replace(/@.*/, '').trim();
+  const raw = String(value ?? '');
+  const at = raw.indexOf('@');
+  if (at < 0) return raw.trim();
+  let bare = raw.slice(0, at);
+  const colon = bare.indexOf(':');
+  if (colon >= 0) bare = bare.slice(0, colon);
+  return bare.trim();
 }
 
 /** The owner-typed address-book name, or '' when there is none. */

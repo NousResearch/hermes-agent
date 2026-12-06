@@ -32,7 +32,13 @@ export function normalizeChatKey(value) {
   // ids never contain a slash or a dot-dot, so refusing them is safe and makes
   // a crafted id fail loudly instead of silently resolving elsewhere.
   if (raw.includes('/') || raw.includes('\\') || raw.includes('..')) return '';
-  const bare = raw.replace(/:.*@/, '@').replace(/@.*/, '').trim();
+  const at = raw.indexOf('@');
+  let bare = at >= 0 ? raw.slice(0, at) : raw;
+  if (at >= 0) {
+    const colon = bare.indexOf(':');
+    if (colon >= 0) bare = bare.slice(0, colon);
+  }
+  bare = bare.trim();
   // Keep alphanumerics, '+' (country prefix), '-' (group ids) and '_'; every
   // other byte is dropped, so the result is always a single safe path segment.
   return bare.replace(/[^A-Za-z0-9+_-]/g, '');

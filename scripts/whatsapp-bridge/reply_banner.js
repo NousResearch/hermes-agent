@@ -39,8 +39,8 @@ export const DEFAULT_DM_FOOTER = '> _pesan otomatis dari Jarvis · reply pesan i
  * before stamping, so the delivered shape is identical no matter what the model
  * added.
  */
-const SELF_HEADER_RE = /^\s*(?:[\p{Extended_Pictographic}\uFE0F\s_*~]*)(jarvis|hermes)(?![a-zA-Z0-9])[^\n]*$/iu;
-const SELF_FOOTER_RE = /^\s*>?\s*[_*~]*\s*(pesan otomatis|automatic message)[^\n]*$/i;
+const SELF_HEADER_RE = /^[\p{Extended_Pictographic}\uFE0F\s_*~]*(jarvis|hermes)(?![a-zA-Z0-9])[^\n]*$/iu;
+const SELF_FOOTER_RE = /^[\s>*_~]*(pesan otomatis|automatic message)[^\n]*$/i;
 const DIVIDER_ONLY_RE = /^\s*[━─—-]{4,}\s*$/;
 
 /** Remove a model-written banner so ours is the only one. */

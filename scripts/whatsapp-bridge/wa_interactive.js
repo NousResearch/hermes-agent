@@ -314,7 +314,27 @@ export function createInteractiveSender({
 // button, `=copy:…` a clipboard button, `=list:` a dropdown. Returns
 // `{ text, buttons }` where `text` is the reply with the directive removed.
 
-const _DIRECTIVE_RE = /\[\[\s*buttons\s*:\s*([\s\S]*?)\s*\]\]/i;
+/** Locate the first `[[buttons: …]]` directive by string scan (linear, no regex). */
+function findButtonDirective(raw) {
+  let start = raw.indexOf('[[');
+  while (start >= 0) {
+    let p = start + 2;
+    while (p < raw.length && /\s/.test(raw[p])) p += 1;
+    if (raw.slice(p, p + 7).toLowerCase() === 'buttons') {
+      p += 7;
+      while (p < raw.length && /\s/.test(raw[p])) p += 1;
+      if (raw[p] === ':') {
+        p += 1;
+        while (p < raw.length && /\s/.test(raw[p])) p += 1;
+        const end = raw.indexOf(']]', p);
+        if (end >= 0) return { start, bodyStart: p, end };
+        return null;
+      }
+    }
+    start = raw.indexOf('[[', start + 2);
+  }
+  return null;
+}
 
 /** Split the directive body on `|`, ignoring pipes inside `https://` or `list:`. */
 function splitDirectiveItems(body) {
@@ -365,9 +385,9 @@ export function directiveItemToButton(item) {
  */
 export function parseButtonDirective(text) {
   const raw = String(text ?? '');
-  const m = _DIRECTIVE_RE.exec(raw);
+  const m = findButtonDirective(raw);
   if (!m) return { text: raw, buttons: [], hadDirective: false };
-  const buttons = splitDirectiveItems(m[1]).map(directiveItemToButton).filter(Boolean);
-  const cleaned = raw.replace(_DIRECTIVE_RE, '').replace(/\n{3,}/g, '\n\n').trim();
+  const buttons = splitDirectiveItems(raw.slice(m.bodyStart, m.end)).map(directiveItemToButton).filter(Boolean);
+  const cleaned = (raw.slice(0, m.start) + raw.slice(m.end + 2)).replace(/\n{3,}/g, '\n\n').trim();
   return { text: cleaned, buttons, hadDirective: true };
 }

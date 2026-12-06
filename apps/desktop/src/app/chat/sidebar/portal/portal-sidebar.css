@@ -898,7 +898,7 @@ button.portal-section-title:hover {
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.25rem;
   border-radius: var(--portal-sidebar-row-radius);
   padding-inline-end: 0;
 }
@@ -907,7 +907,7 @@ button.portal-section-title:hover {
   flex: 1;
   min-height: var(--portal-sidebar-machine-head);
   gap: 0.5rem;
-  padding-inline-end: 0.5rem;
+  padding-inline-end: 0.25rem;
   border-radius: var(--portal-sidebar-row-radius);
   color: var(--ui-text-primary);
   text-align: start;
@@ -1038,6 +1038,17 @@ button.portal-section-title:hover {
   letter-spacing: var(--portal-tracking-ui);
   line-height: 1.5;
   text-transform: none;
+}
+
+/* Folded rows show the agent count alongside the leading status dot, so the status slot yields its
+   extra width to the machine name while keeping the 28px ellipsis target in place (HADESK-435). */
+[data-slot='gateway-heading'][data-collapsed='true'] .portal-machine-status {
+  width: 1.75rem;
+}
+
+[data-slot='gateway-heading'][data-collapsed='true'] .portal-status-value {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .portal-status-value,

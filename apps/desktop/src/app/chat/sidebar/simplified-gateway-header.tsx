@@ -101,6 +101,7 @@ export function SimplifiedGatewayHeader({
         <div
           aria-current={selected ? 'true' : undefined}
           aria-label={label}
+          data-collapsed={!open ? 'true' : undefined}
           data-menu-open={menuOpen ? 'true' : undefined}
           data-slot="gateway-heading"
           data-tone={TONE[state]}
@@ -114,23 +115,21 @@ export function SimplifiedGatewayHeader({
           ref={rowRef}
           role="group"
         >
-          <Tip label={address ? `${label} · ${address}` : undefined}>
-            <RowButton
-              aria-describedby={statusId}
-              // aria-disabled, not disabled: the row stays on the arrow-key walk while it cannot fold.
-              aria-disabled={onToggle ? undefined : true}
-              aria-expanded={open}
-              aria-label={toggleLabel}
-              className="portal-machine-row"
-              onClick={onToggle}
-            >
-              <span className="portal-machine-name">{label}</span>
-              {registered?.org && <span className="portal-machine-tag">{registered.org}</span>}
-              {!open && agentCount > 0 && (
-                <span className="portal-machine-count">{t.agents.agentsCount(agentCount)}</span>
-              )}
-            </RowButton>
-          </Tip>
+          <RowButton
+            aria-describedby={statusId}
+            // aria-disabled, not disabled: the row stays on the arrow-key walk while it cannot fold.
+            aria-disabled={onToggle ? undefined : true}
+            aria-expanded={open}
+            aria-label={toggleLabel}
+            className="portal-machine-row"
+            onClick={onToggle}
+          >
+            <span className="portal-machine-name">{label}</span>
+            {registered?.org && <span className="portal-machine-tag">{registered.org}</span>}
+            {!open && agentCount > 0 && (
+              <span className="portal-machine-count">{t.agents.agentsCount(agentCount)}</span>
+            )}
+          </RowButton>
           <PopoverTrigger asChild>
             <button aria-describedby={statusId} aria-label={menuLabel} className="portal-machine-status" type="button">
               {/* The status text keeps the slot at rest; the ellipsis replaces it on hover, keyboard

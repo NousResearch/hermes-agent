@@ -1,3 +1,5 @@
+import type { ReadableAtom } from 'nanostores'
+
 import { $apiRequestScope } from '@/api/client'
 
 import { $desktopMetricsGate, type DesktopActionVia, desktopMetricsEnabled, recordAction } from './desktop-metrics'
@@ -18,6 +20,41 @@ export function recordIaAction(action: IaAction, via: DesktopActionVia = 'click'
   if ($recordsIaMetrics.get()) {
     recordAction(action, via)
   }
+}
+
+/** Count `action` once while `$holds` is true and collection is on, re-read when the consent answer
+ *  arrives: a state that started before it (a splash shown at boot) still counts if it holds then,
+ *  while one that ended first never does. Counts again only after `$holds` has gone false; returns
+ *  the unsubscribe. */
+export function observeIaState(action: IaAction, $holds: ReadableAtom<boolean>): () => void {
+  let counted = false
+
+  const note = () => {
+    if (!$holds.get()) {
+      counted = false
+
+      return
+    }
+
+    if (counted || !desktopMetricsEnabled() || !$recordsIaMetrics.get()) {
+      return
+    }
+
+    counted = true
+    recordIaAction(action, 'state')
+  }
+
+  // The gate flips before its collector exists (setDesktopMetricsGate): a count in that same tick
+  // would be dropped, so the consent answer is read once the turn of the event loop settles.
+  const stops = [
+    $desktopMetricsGate.listen(() => queueMicrotask(note)),
+    $recordsIaMetrics.listen(note),
+    $holds.listen(note)
+  ]
+
+  note()
+
+  return () => stops.forEach(stop => stop())
 }
 
 /** Async outcomes belong to the consenting profile that started the operation. */

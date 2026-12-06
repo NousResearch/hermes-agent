@@ -10,7 +10,7 @@ import {
   persistDesktopMetricsForTests,
   resetDesktopMetricsForTests
 } from './desktop-metrics'
-import { immediateMetricsLocks, setMetricsGate } from './desktop-metrics-test-locks'
+import { immediateMetricsLocks, setMetricsGate, settleMetrics } from './desktop-metrics-test-locks'
 import {
   $firstTimeSplash,
   $firstTimeSplashPlace,
@@ -21,6 +21,7 @@ import {
   considerFirstTimeSplash,
   FIRST_TIME_PLACES,
   noteFirstTimeSplashRow,
+  observeFirstTimeSplashShown,
   reopenFirstTimeSplash
 } from './first-time-splash'
 import { $guidanceLedger } from './guidance-ledger'
@@ -175,5 +176,33 @@ describe('the first-time splash', () => {
     expect(state).toContain('ia.splash_row.first_time_connections|state')
     expect(state).toContain('ia.splash.first_time_closed_escape|shortcut')
     expect(state).not.toContain('"other')
+  })
+
+  it('counts a showing that came before the consent answer once the answer is on, and never with it off', async () => {
+    const stop = observeFirstTimeSplashShown()
+
+    // Boot: the splash is up before the consent answer is read.
+    settle('fresh')
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    await settleMetrics()
+    // A later re-read of the answer (window focus) is not a second showing.
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    await settleMetrics()
+    expect(recorded()).toContain('"ia.splash.first_time_shown|state":1')
+    stop()
+
+    window.localStorage.clear()
+    resetDesktopMetricsForTests()
+    bindDesktopMetrics(null, 'gateway|default')
+    $guidanceLedger.set({})
+    $firstTimeSplash.set(null)
+
+    const stopOff = observeFirstTimeSplashShown()
+
+    await setMetricsGate(captureDesktopMetricsGate, 'off')
+    settle('fresh')
+    await settleMetrics()
+    expect(recorded()).not.toContain('first_time_shown')
+    stopOff()
   })
 })

@@ -19,7 +19,7 @@ import { atom, computed } from 'nanostores'
 import type { ExistingUserVerdict } from '@/lib/existing-user'
 
 import { $guidanceLedger, guidanceMark, markGuidance } from './guidance-ledger'
-import { recordIaAction } from './ia-metrics'
+import { observeIaState, recordIaAction } from './ia-metrics'
 
 export type FirstTimeSplashClose = 'close' | 'escape' | 'nav' | 'signup'
 
@@ -59,8 +59,17 @@ function resetShowing(): void {
 function open(reason: 'reopened' | 'shown'): void {
   resetShowing()
   $firstTimeSplash.set(reason)
-  recordIaAction(reason === 'shown' ? 'ia.splash.first_time_shown' : 'ia.splash.first_time_reopened', 'state')
+
+  // A reopen is a tray click, long after the consent answer; the boot showing is counted by
+  // observeFirstTimeSplashShown, which also catches an answer that arrives while it is up.
+  if (reason === 'reopened') {
+    recordIaAction('ia.splash.first_time_reopened', 'state')
+  }
 }
+
+/** Count the splash showing itself once collection is on while it is up; returns the unsubscribe. */
+export const observeFirstTimeSplashShown = (): (() => void) =>
+  observeIaState('ia.splash.first_time_shown', computed($firstTimeSplash, reason => reason === 'shown'))
 
 /** Settle the splash on the latest verdict; repeated calls are no-ops once it is decided. */
 export function considerFirstTimeSplash(verdict: ExistingUserVerdict): void {

@@ -98,6 +98,7 @@ jobs:
             ':(exclude,glob)**/package-lock.json'
             ':(exclude,glob)**/oxlint.config.*'
             ':(exclude,glob)**/oxlint-plugins/**'
+            ':(exclude,glob)**/.oxfmtrc.json'
             ':(exclude,glob).github/**'
           )
           if git diff --quiet -- . "${EXCLUDES[@]}"; then
@@ -112,7 +113,7 @@ jobs:
 
             # Reject patches that touch anything outside JS/TS/JSON sources.
             # `pnpm run fix` should only ever modify those; anything else means
-            # eslint/prettier or a plugin went rogue and we refuse to ship it.
+            # oxlint/oxfmt or a plugin went rogue and we refuse to ship it.
             BAD=$(git diff --name-only -- . "${EXCLUDES[@]}" | grep -vE '\.(js|cjs|mjs|ts|tsx|json)$' || true)
             if [ -n "$BAD" ]; then
               echo "::error::Refusing to upload patch — touches disallowed files:"

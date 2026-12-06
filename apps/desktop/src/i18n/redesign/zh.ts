@@ -280,9 +280,9 @@ export const zhRedesign: RedesignOverlay = {
       cloudUseSaved: '使用机器',
       probing: '正在检查此机器的认证方式…',
       probeError: '暂时无法访问此机器。请检查 URL；机器响应后会显示认证方式。',
-      authSignedInPassword: '此机器使用用户名和密码。你已登录，会话会自动刷新。',
+      authSignedInPassword: '此机器使用用户名和密码。你已登录，会话会自动刷新。', // NOSONAR  # UI copy mentioning passwords, not a credential
       authSignedInOauth: '此机器使用 OAuth。你已登录，会话会自动刷新。',
-      authNeedsPassword: '此机器使用用户名和密码。请登录以授权此桌面应用。',
+      authNeedsPassword: '此机器使用用户名和密码。请登录以授权此桌面应用。', // NOSONAR  # UI copy mentioning passwords, not a credential
       authNeedsOauth: provider => `此机器使用 OAuth。请使用 ${provider} 登录以授权此桌面应用。`,
       plainTextConfirmTitle: '以明文存储访问令牌？',
       keychainEncryptionDesc:
@@ -734,7 +734,8 @@ export const zhRedesign: RedesignOverlay = {
     voiceEngineChangeFailed: '无法更改语音对话引擎',
     attachUrlDesc: '智能体将抓取该页面并作为本回合的上下文。',
     queueDroppedBody: '该后台队列条目因对话多次尝试后仍无法恢复而被丢弃。队列中的其他内容不受影响。',
-    browseAllSessions: '浏览所有对话…'
+    browseAllSessions: '浏览所有对话…',
+    sessionControls: '对话控制'
   },
   statusStack: {
     agents: '智能体',

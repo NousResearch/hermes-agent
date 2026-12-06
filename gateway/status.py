@@ -773,8 +773,8 @@ def _record_argv() -> list[str]:
     convention, which is what the ``--run-module`` and store-launcher forms already persist."""
     argv = list(sys.argv)
     entry = sys.modules.get("hermes_cli.main")
-    if argv[:1] == ["-c"] and getattr(entry, "__file__", None):
-        argv[0] = entry.__file__
+    if argv[:1] == ["-c"] and isinstance(entry_file := getattr(entry, "__file__", None), str) and entry_file:
+        argv[0] = entry_file
     return argv
 
 
@@ -868,7 +868,7 @@ def _read_gateway_lock_record(lock_path: Optional[Path] = None) -> Optional[dict
 
 def _pid_from_record(record: Optional[dict[str, Any]], key: str = "pid") -> Optional[int]:
     try:
-        return int(record[key])
+        return int(record[key]) if record is not None else None
     except (KeyError, TypeError, ValueError):
         return None
 

@@ -881,7 +881,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             askpass_supported=self._sudo_askpass_supported,
         )
         note_sudo_password_sent(self, prepared[1])  # once per non-local backend class
-        return prepared
+        return (prepared[0] or command, prepared[1])
 
     _sudo_askpass_supported = sudo_askpass_supported_once
     _SUDO_PROBE_TIMEOUT_S = 3

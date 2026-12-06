@@ -1010,7 +1010,7 @@ export function textFromUnknown(value: unknown, depth = 0): string {
   return String(value)
 }
 
-function parseStoredToolResult(content: unknown): unknown {
+export function parseStoredToolResult(content: unknown): unknown {
   if (content === null) {
     return null
   }
@@ -1072,6 +1072,30 @@ function storedToolResultMetadata(toolMessage: SessionMessage): ToolResultMetada
   return typeof metadata.inline_diff === 'string' ? { inline_diff: metadata.inline_diff } : undefined
 }
 
+function storedToolPreviewFields(toolMessage: SessionMessage): {
+  resultRowId?: number
+  resultTruncated?: boolean
+  resultBytes?: number
+  resultChars?: number
+} {
+  if (toolMessage.content_truncated !== true) {
+    return {}
+  }
+
+  const rowId = toolMessage.row_id ?? (typeof toolMessage.id === 'number' ? toolMessage.id : undefined)
+
+  if (typeof rowId !== 'number' || !Number.isInteger(rowId) || rowId <= 0) {
+    return {}
+  }
+
+  return {
+    resultRowId: rowId,
+    resultTruncated: true,
+    ...(typeof toolMessage.content_bytes === 'number' ? { resultBytes: toolMessage.content_bytes } : {}),
+    ...(typeof toolMessage.content_chars === 'number' ? { resultChars: toolMessage.content_chars } : {})
+  }
+}
+
 export function applyStoredToolResult(messages: ChatMessage[], toolMessage: SessionMessage): boolean {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i]
@@ -1128,6 +1152,7 @@ export function applyStoredToolResultToParts(
     storedResultToolName: toolName,
     result: parseStoredToolResult(content),
     toolResultMetadata: storedToolResultMetadata(toolMessage),
+    ...storedToolPreviewFields(toolMessage),
     isError: false
   } as ChatMessagePart
 
@@ -1156,6 +1181,7 @@ export function storedToolMessagePart(toolMessage: SessionMessage, fallbackIndex
     completedAt: toolMessage.timestamp,
     result: toolMessage.content !== undefined ? parseStoredToolResult(toolMessage.content) : context ? { context } : {},
     toolResultMetadata: storedToolResultMetadata(toolMessage),
+    ...storedToolPreviewFields(toolMessage),
     isError: false
   }
 }

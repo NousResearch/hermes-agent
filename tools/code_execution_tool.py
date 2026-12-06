@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections.abc import Set as AbstractSet
 from typing import Any, Dict, List, Optional, Tuple
 
 from tools.context import propagate_context_to_thread
@@ -861,7 +862,7 @@ _TOOL_DOC_LINES = [
 ]
 
 
-def build_execute_code_schema(enabled_sandbox_tools: set | None = None,
+def build_execute_code_schema(enabled_sandbox_tools: AbstractSet[str] | None = None,
                               mode: str | None = None) -> dict:
     """execute_code schema listing only *enabled_sandbox_tools* — a disabled tool (e.g. web off)
     must not appear or the model keeps trying it. ``mode`` (None → config) picks the cwd sentence."""

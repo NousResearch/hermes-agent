@@ -1,4 +1,4 @@
-import { isDefinitiveSessionMutationRejection } from '@hermes/shared'
+import { isDefinitiveSessionMutationRejection, randomUuid } from '@hermes/shared'
 
 import {
   getSessionMutationSnapshot,
@@ -79,6 +79,17 @@ interface MembershipWrites {
   pending: Set<number>
 }
 const membershipWrites = new Map<string, MembershipWrites>()
+// A sidebar page read before a membership write landed can be merged after it and still carry the
+// old `project_id`. Each confirmed write takes the next epoch; a page whose read began at an older
+// epoch keeps the written value for that chat instead of reverting it.
+let membershipWriteEpoch = 0
+const landedMemberships = new Map<
+  string,
+  { epoch: number; owner: AgentSidebarOwner; projectId: string | null; sessionId: string }
+>()
+
+type MembershipWriteIdentity = NonNullable<Parameters<typeof setSessionProjectMembershipRemote>[3]>['identity']
+
 function isActiveOwner(owner: AgentSidebarOwner): boolean {
   const activeConn = activeGatewayConnectionId()
   const activeProfile = ($activeGatewayProfile.get() || 'default').trim().toLowerCase()
@@ -138,6 +149,13 @@ export function patchLoadedSessionProjectId(
   projectId: string | null,
   source?: PortalCarrySource
 ): void {
+  landedMemberships.set(portalOptimisticKey(owner, sessionId), {
+    epoch: ++membershipWriteEpoch,
+    owner,
+    projectId,
+    sessionId
+  })
+
   const current = $sessions.get()
   let changed = false
   let loaded = false
@@ -173,6 +191,52 @@ export function patchLoadedSessionProjectId(
       tombstones: source?.tombstones
     })
   }
+}
+
+/** Taken before a sidebar page is requested; pass it to {@link keepLandedPortalMemberships}. */
+export function captureMembershipWriteEpoch(): number {
+  return membershipWriteEpoch
+}
+
+/** Give back every chat whose membership write landed after `readEpoch` the value that write
+ *  confirmed: the page was read before the write and its `project_id` is the past. */
+export function keepLandedPortalMemberships(rows: SessionInfo[], readEpoch: number): SessionInfo[] {
+  if (readEpoch >= membershipWriteEpoch) {
+    return rows
+  }
+
+  const newer = [...landedMemberships.values()].filter(write => write.epoch > readEpoch)
+
+  if (newer.length === 0) {
+    return rows
+  }
+
+  let changed = false
+
+  const next = rows.map(row => {
+    // A compressed chat's row matches writes under its root and its tip id: the newest one wins.
+    let write: (typeof newer)[number] | undefined
+
+    for (const item of newer) {
+      if (
+        (!write || item.epoch > write.epoch) &&
+        sessionMatchesStoredId(row, item.sessionId) &&
+        sessionRowMatchesPortalOwner(row, item.owner)
+      ) {
+        write = item
+      }
+    }
+
+    if (!write || (Object.hasOwn(row, 'project_id') && row.project_id === write.projectId)) {
+      return row
+    }
+
+    changed = true
+
+    return { ...row, project_id: write.projectId }
+  })
+
+  return changed ? next : rows
 }
 
 /** Keep this owner's hydrated copies of the chat on the confirmed membership: a menu reading a chat
@@ -371,9 +435,10 @@ export async function persistPortalSessionMembership(
   owner: AgentSidebarOwner,
   sessionId: string,
   membership: ProjectMembershipEdit,
-  localProjectId?: string
+  localProjectId?: string,
+  identity?: MembershipWriteIdentity
 ): Promise<boolean> {
-  return (await writePortalSessionMembership(owner, sessionId, membership, localProjectId)) === 'landed'
+  return (await writePortalSessionMembership(owner, sessionId, membership, localProjectId, identity)) === 'landed'
 }
 
 /** `refused`: the backend definitively rejected the write. `unknown`: it failed in a way (timeout,
@@ -384,7 +449,8 @@ async function writePortalSessionMembership(
   owner: AgentSidebarOwner,
   sessionId: string,
   membership: ProjectMembershipEdit,
-  localProjectId?: string
+  localProjectId?: string,
+  identity?: MembershipWriteIdentity
 ): Promise<MembershipWriteOutcome> {
   const optimistic = membershipToStoredValue(membership)
   const writeKey = portalOptimisticKey(owner, sessionId)
@@ -402,7 +468,12 @@ async function writePortalSessionMembership(
   const carrySource = capturePortalMembershipSource(owner, sessionId)
 
   try {
-    const res = await setSessionProjectMembershipRemote(sessionId, membership, scopeForPortalOwner(owner))
+    const res = await setSessionProjectMembershipRemote(
+      sessionId,
+      membership,
+      scopeForPortalOwner(owner),
+      ...(identity ? [{ identity }] : [])
+    )
     recordPortalBackendProjectSupport(owner, true)
     const confirmed = Object.hasOwn(res, 'project_id') ? (res.project_id ?? null) : optimistic
     const { applied } = writes
@@ -942,10 +1013,11 @@ async function moveSessionToLocalPortalProject(
   owner: AgentSidebarOwner,
   sessionId: string,
   project: Pick<PortalProject, 'id'>,
-  backendCapable: boolean
+  backendCapable: boolean,
+  identity?: MembershipWriteIdentity
 ): Promise<boolean> {
   if (backendCapable) {
-    return persistPortalSessionMembership(owner, sessionId, { state: 'auto' }, project.id)
+    return persistPortalSessionMembership(owner, sessionId, { state: 'auto' }, project.id, identity)
   }
 
   moveSessionToPortalProject(owner, sessionId, project.id)
@@ -957,19 +1029,92 @@ export interface PortalMembershipUndoTarget {
   backendSupported: boolean
   storedProjectId: string | null | undefined
   fallbackProject: Pick<PortalProject, 'backend' | 'id' | 'path'> | null
+  /** Where the move being undone left the chat: its stored `project_id` and, for a local-only
+   *  project, its local filing. Undo restores only while the chat is still there. */
+  movedTo?: { localProjectId?: string; storedProjectId: string | null }
+}
+
+/** Whether a move of this window newer than the chat's newest landed one is still in flight: the
+ *  stored membership and local filing an Undo fence reads do not show it yet. An older write still
+ *  in flight cannot repaint the landed move (its reply is ordered by revision), so it does not count.
+ *  Without a landed revision to order by, any write in flight counts. */
+function membershipWritePending(owner: AgentSidebarOwner, sessionId: string): boolean {
+  const writes = membershipWrites.get(portalOptimisticKey(owner, sessionId))
+
+  if (!writes?.pending.size) {
+    return false
+  }
+
+  const landed = writes.applied?.generation
+
+  return landed === undefined || [...writes.pending].some(generation => generation > landed)
+}
+
+/** The fence an Undo write is sent on, read when Undo runs: `null` when the chat has moved on since
+ *  the move being undone, a newer move of this window is still in flight, or its stored membership
+ *  can't be read, so the restore must not be sent; `undefined` when there is nothing to check. */
+async function undoFence(
+  owner: AgentSidebarOwner,
+  sessionId: string,
+  movedTo: PortalMembershipUndoTarget['movedTo']
+): Promise<MembershipWriteIdentity | null | undefined> {
+  if (!movedTo) {
+    return undefined
+  }
+
+  if (membershipWritePending(owner, sessionId)) {
+    return null
+  }
+
+  let snapshot
+
+  try {
+    snapshot = await getSessionMutationSnapshot(sessionId, scopeForPortalOwner(owner))
+  } catch {
+    return null
+  }
+
+  // A move started while the snapshot was read is not in it either.
+  if (membershipWritePending(owner, sessionId)) {
+    return null
+  }
+
+  if (!snapshot || !Object.hasOwn(snapshot, 'project_id')) {
+    return undefined
+  }
+
+  const localMoved =
+    movedTo.localProjectId !== undefined && portalLocalFilingFor(owner, sessionId) !== movedTo.localProjectId
+
+  if (!snapshot.exists || (snapshot.project_id ?? null) !== movedTo.storedProjectId || localMoved) {
+    return null
+  }
+
+  return {
+    expected_revision: snapshot.runtime_revision,
+    ...(typeof snapshot.runtime_generation === 'number' ? { expected_generation: snapshot.runtime_generation } : {}),
+    request_id: randomUuid()
+  }
 }
 
 /** Exact Undo restore: on capable backends, restores the exact prior `sessions.project_id` tri-state
- *  (`assigned`, `detached`, or `auto` / `NULL`); on older backends, uses the legacy local/cwd Undo. */
+ *  (`assigned`, `detached`, or `auto` / `NULL`); on older backends, uses the legacy local/cwd Undo.
+ *  A chat moved again after the move being undone (here or on another device) stays where it is. */
 export async function restorePortalSessionMembershipSynced(
   owner: AgentSidebarOwner,
   sessionId: string,
   prior: PortalMembershipUndoTarget
 ): Promise<boolean> {
   if (prior.backendSupported || ownerSupportsProjectMembership(owner, ownerLoadedSessions(owner))) {
+    const identity = await undoFence(owner, sessionId, prior.movedTo)
+
+    if (identity === null) {
+      return false
+    }
+
     // A chat filed in a local-only project had an `auto` backend membership plus its local filing.
     if ((prior.storedProjectId ?? null) === null && prior.fallbackProject && !prior.fallbackProject.backend) {
-      return moveSessionToLocalPortalProject(owner, sessionId, prior.fallbackProject, true)
+      return moveSessionToLocalPortalProject(owner, sessionId, prior.fallbackProject, true, identity)
     }
 
     const membership: ProjectMembershipEdit =
@@ -979,7 +1124,7 @@ export async function restorePortalSessionMembershipSynced(
           ? { project_id: prior.storedProjectId, state: 'assigned' }
           : { state: 'auto' }
 
-    return persistPortalSessionMembership(owner, sessionId, membership)
+    return persistPortalSessionMembership(owner, sessionId, membership, undefined, identity)
   }
 
   return moveSessionToPortalProjectSynced(owner, sessionId, prior.fallbackProject, {

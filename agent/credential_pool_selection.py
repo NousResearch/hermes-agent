@@ -8,7 +8,10 @@ import logging
 import random
 import threading
 from dataclasses import replace
-from typing import Any, Callable, Iterator, Optional, TYPE_CHECKING, TypeVar
+from pathlib import Path
+from typing import Any, Callable, cast, Iterator, Optional, TYPE_CHECKING, TypeVar
+
+from utils.files import probe_atomic_write
 
 if TYPE_CHECKING:
     from agent.credential_pool import PooledCredential
@@ -36,7 +39,18 @@ def _serving(entries: list, endpoint_url: Optional[str], as_called: AsCalled = N
             if not (url := getattr(e, "runtime_base_url", None) or getattr(e, "base_url", None)) or norm(as_called(url)) == target]
 
 
+def borrowed_pool_root(provider: str) -> Optional[Path]:
+    """Root auth.json that owns *provider*'s rows when this profile borrows a single-use pool, else None (active store)."""
+    from agent.credential_pool import _borrowed_single_use_pool_root, _profile_owns_pool_provider
+    from hermes_cli.auth_oauth_grants import uses_single_use_refresh_grants
+    if uses_single_use_refresh_grants(provider) and not _profile_owns_pool_provider(provider):
+        return _borrowed_single_use_pool_root()
+    return None
+
+
 class CredentialPoolSelectionMixin:
+    # Set by CredentialPool.__init__; declared here so the mixin's own methods type-check.
+    provider: str
     # The store's view of each row this pool owns, as last read or written (id -> health stamp), or None while it holds
     # rows it does not own (a profile reading the root's pool through the fallback), whose membership it never decides.
     _store_seen: Optional[dict] = None
@@ -99,6 +113,36 @@ class CredentialPoolSelectionMixin:
             self._lock.release()
             state.stores.close()  # the stack ``_regain_pool_lock`` may have replaced
             state.stores = outer
+
+    def _store_can_save_rotation(self, entry: PooledCredential) -> bool:
+        """False when the store this row's rotation is saved to cannot take the save (#162931, #151973).
+
+        A single-use refresh POST spends the stored token; if the save then fails, every reader replays the spent one
+        and the provider revokes the login. Probe every file the save targets (root's for a borrowed row, plus the
+        ``.anthropic_oauth.json`` a hermes_pkce rotation also commits: root's when borrowed, this home's otherwise) first.
+        claude_code commits to the external CLI's file and Nous refreshes through its own store path: not probed.
+        """
+        from agent.credential_pool import CredentialPool, _singleton_target_for_entry
+        from hermes_cli import auth as auth_mod
+        from hermes_cli.auth_oauth_grants import uses_single_use_refresh_grants
+        if self.provider == "nous" or entry.source == "claude_code" or not uses_single_use_refresh_grants(self.provider):
+            return True
+        root = borrowed_pool_root(self.provider)
+        singleton = _singleton_target_for_entry(cast(CredentialPool, self), entry)
+        if singleton is None and self.provider == "anthropic" and entry.source == "hermes_pkce":
+            from agent.anthropic_credentials import _get_hermes_oauth_file
+            singleton = _get_hermes_oauth_file()  # where _write_hermes_oauth_credentials writes with no target
+        for target in (root or auth_mod._auth_file_path(), *([singleton] if singleton is not None else [])):
+            try:
+                probe_atomic_write(target, 4096)  # room for the rotated pair, too
+            except OSError as exc:
+                hint = ", or give this profile its own login with 'hermes -p <profile> auth add <provider>'" if root else ""
+                logger.warning(
+                    "%s: not refreshing an OAuth credential: its refresh token is single-use and the rotated one could "
+                    "not be saved (%s). Make %s writable%s.",
+                    self.provider, type(exc).__name__, target.parent, hint)
+                return False
+        return True
 
     def _enter_store_locks(self, timeout_seconds: float) -> contextlib.ExitStack:
         """The active store's lock, then root's when this profile borrows root's single-use rows."""
@@ -214,6 +258,8 @@ class CredentialPoolSelectionMixin:
                 if synced.last_status != STATUS_EXHAUSTED or not _codex_probe_refresh_due(
                         synced.access_token, synced.refresh_token):
                     return  # a peer rotated (or lifted) it, or the throttle holds
+                if not self._store_can_save_rotation(synced):
+                    return  # never spend a single-use token the owning store can't save (#162931)
 
                 def post() -> Optional[PooledCredential]:
                     fresh = auth_mod._refresh_expired_codex_probe_token(synced.access_token, synced.refresh_token)
@@ -230,7 +276,7 @@ class CredentialPoolSelectionMixin:
             logger.debug("%s pool: renewing a cooling row for the quota probe failed", self.provider, exc_info=True)
 
     def _adopt_store_rows(self, rows: dict[str, dict[str, Any]], *, counters: bool) -> None:
-        seen = self._store_seen
+        seen = self._store_seen or {}
         kept = [_reconciled(e, rows[e.id], counters, health=seen.get(e.id) != _health(rows[e.id])) if e.id in rows else e
                 for e in self._entries if e.id in rows or e.id not in seen]
         if self._current_id is not None and self._current_id in seen and self._current_id not in rows:

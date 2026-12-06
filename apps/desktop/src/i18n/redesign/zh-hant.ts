@@ -102,7 +102,6 @@ export const zhHantRedesign: RedesignOverlay = {
     },
     nav: {
       gateway: '機器',
-      archivedChats: '已封存對話',
       sessions: '對話'
     },
     plugins: {
@@ -223,9 +222,9 @@ export const zhHantRedesign: RedesignOverlay = {
       remoteTitle: '遠端機器',
       probing: '正在檢查此機器的驗證方式…',
       probeError: '暫時無法連線此機器。請檢查 URL；機器回應後將顯示驗證方式。',
-      authSignedInPassword: '此機器使用帳號和密碼。您已登入，工作階段會自動重新整理。',
+      authSignedInPassword: '此機器使用帳號和密碼。您已登入，工作階段會自動重新整理。', // NOSONAR  # UI copy mentioning passwords, not a credential
       authSignedInOauth: '此機器使用 OAuth。您已登入，工作階段會自動重新整理。',
-      authNeedsPassword: '此機器使用帳號和密碼。請登入以授權此桌面應用程式。',
+      authNeedsPassword: '此機器使用帳號和密碼。請登入以授權此桌面應用程式。', // NOSONAR  # UI copy mentioning passwords, not a credential
       authNeedsOauth: provider => `此機器使用 OAuth。請使用 ${provider} 登入以授權此桌面應用程式。`,
       plainTextConfirmTitle: '以純文字儲存存取 Token？',
       keychainEncryptionDesc:
@@ -675,7 +674,8 @@ export const zhHantRedesign: RedesignOverlay = {
     attachUrlDesc: '智慧體將擷取該頁面並作為此回合的脈絡。',
     queueDroppedBody: '該背景佇列項目因其對話多次嘗試後仍無法恢復而遭捨棄。佇列中的其他內容不受影響。',
     dropSession: '拖曳以連結此對話',
-    browseAllSessions: '瀏覽所有對話…'
+    browseAllSessions: '瀏覽所有對話…',
+    sessionControls: '對話控制'
   },
   statusStack: {
     agents: '智慧體',

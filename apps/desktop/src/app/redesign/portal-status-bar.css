@@ -65,9 +65,10 @@
   --portal-workspace-inset-end: var(--portal-developer-rail-width);
 }
 
-/* The frame's floor gap makes room for the open bar. */
+/* The frame's floor gap makes room for the open bar, but not while a short viewport or a raised
+   keyboard hides it (below). */
 @media (min-width: 640px) and (min-height: 30.01rem) {
-  :root[data-shell='portal'][data-portal-status-bar] {
+  :root[data-shell='portal'][data-portal-status-bar]:not([data-viewport-short], [data-virtual-keyboard='open']) {
     --portal-workspace-inset-bottom: var(--portal-status-bar-open-inset);
   }
 }
@@ -155,6 +156,10 @@
   :root[data-shell='portal'] [data-slot='portal-status-bar'] {
     display: none;
   }
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open']) [data-slot='portal-status-bar'] {
+  display: none;
 }
 
 /* ── The System popover's rows, under the machine card ──────────────────────────────────────── */

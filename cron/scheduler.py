@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone, UTC
 
 # fcntl is Unix-only; Windows uses msvcrt
@@ -879,12 +879,13 @@ def _cron_interval_minutes(expr: str) -> Optional[float]:
             from cron.jobs import croniter as _croniter
             from datetime import datetime
 
-            base = datetime.now()
-            it = _croniter(expr, base)
-            first = it.get_next(datetime)
-            second = it.get_next(datetime)
-            gap = (second - first).total_seconds() / 60.0
-            result = gap if gap > 0 else None
+            if _croniter is not None:
+                base = datetime.now()
+                it = _croniter(expr, base)
+                first = it.get_next(datetime)
+                second = it.get_next(datetime)
+                gap = (second - first).total_seconds() / 60.0
+                result = gap if gap > 0 else None
     # Cache a real cadence or a bad-expr None (croniter loaded, expr invalid: stable). Skip the
     # None from a transient croniter ImportError so it can't pin the floor allowance for the
     # process lifetime once the import recovers.
@@ -1770,7 +1771,7 @@ def _init_cron_mcp_tools(job_id: str) -> None:
         # paths called discover_mcp_tools() at startup. Idempotent: subsequent ticks short-circuit on
         # already-connected servers inside register_mcp_servers(). Non-fatal on failure: a broken MCP server
         # shouldn't kill an otherwise-working cron job. See #4219.
-        from tools.mcp.discovery import discover_mcp_tools
+        from tools.mcp.manager import discover_mcp_tools
         _mcp_tools = discover_mcp_tools()
         if _mcp_tools:
             logger.info("Job '%s': %d MCP tool(s) available", job_id, len(_mcp_tools))
@@ -2275,7 +2276,7 @@ class _CronRunScope:
         # concurrent jobs); copy_context() carries it into the agent thread.
         self._non_dispatcher_token = enter_non_dispatcher_owned_context()
         # Each run is its own MCP spend "chat" (its approval session key is "" for every job).
-        from tools.mcp.costs import bind_run
+        from tools.mcp.policy import bind_run
         self._spend_token = bind_run(self.task_id)
 
     def exit(self) -> None:
@@ -2289,7 +2290,7 @@ class _CronRunScope:
         if self._non_dispatcher_token is not None:
             exit_non_dispatcher_owned_context(self._non_dispatcher_token)
         if self._spend_token is not None:
-            from tools.mcp.costs import unbind_run
+            from tools.mcp.policy import unbind_run
             unbind_run(self._spend_token)
         for name in _CRON_DELIVERY_VARS:
             self._var_map[name].set("")
@@ -2319,7 +2320,7 @@ class _CronAgentSetup:
     """Everything ``AIAgent(...)`` needs that is resolved from job + config (or a preflight block)."""
     blocked: Optional[_RunResult] = None
     model: str = ""
-    runtime: dict = None
+    runtime: dict = field(default_factory=dict)
     prefill_messages: Any = None
     max_iterations: Any = None
     reasoning_config: Any = None
@@ -2473,12 +2474,13 @@ def run_job(
         early, prompt = _prepare_job_prompt(job, job_id, job_name, extra_prompt, cancel_event)
         if early is not None:
             return early
+        prompt_text = prompt or ""
         from run_agent import AIAgent
 
         # Job name falls back to the prompt (cron/jobs.py::_normalize_job_record), and the prompt
         # itself may carry credentials — log only the id and a length, never the text.
         logger.info("Running job (ID: %s)", job_id)
-        logger.info("Prompt: %d chars", len(prompt))
+        logger.info("Prompt: %d chars", len(prompt_text))
         scope = _CronRunScope(job, job_id, execution_id)
         scope.enter()
         if scope.workdir:

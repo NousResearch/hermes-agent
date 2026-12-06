@@ -317,6 +317,46 @@ export function errorCardKey(surface: ErrorSurface | null | undefined): ErrorCar
 // Layers where another provider can be the fix (the provider side failed, not the gateway or disk).
 const SWITCH_PROVIDER_LAYERS: readonly ErrorSurfaceLayer[] = ['auth', 'billing', 'endpoint', 'provider']
 
+/** The provider/model a session currently runs on, as its session state reports them. */
+export interface SessionRoute {
+  model: string
+  provider: string
+}
+
+// Bare `custom` is the transport class every named endpoint shares, not a route
+// (hermes_cli/runtime_provider_custom.py::is_routable_provider), so it names no
+// provider to compare: the session reports the named endpoint instead.
+const comparableProvider = (provider: string | undefined): string => {
+  const value = provider?.trim().toLowerCase() ?? ''
+
+  return value === 'custom' ? '' : value
+}
+
+/**
+ * True when a provider-side failure was about a route the session has since left: the
+ * user switched model or provider, so the card's diagnosis and its fixes (update this
+ * provider's key, retry on it) describe a route nothing will send to again.
+ * A failure with no captured route (older backends) or a non-provider layer never
+ * retires this way.
+ */
+export function errorSurfaceRouteLeft(surface: ErrorSurface | null | undefined, route: SessionRoute): boolean {
+  if (!surface || !SWITCH_PROVIDER_LAYERS.includes(surface.layer)) {
+    return false
+  }
+
+  const failedModel = surface.model?.trim() ?? ''
+  const currentModel = route.model.trim()
+
+  if (failedModel && currentModel && failedModel !== currentModel) {
+    return true
+  }
+
+  const failedProvider = comparableProvider(surface.provider)
+  const currentProvider = comparableProvider(route.provider)
+
+  return Boolean(failedProvider && currentProvider && failedProvider !== currentProvider)
+}
+
 /** Open logs / Send diagnostics / Copy details. Off for a plan limit: it is not a fault,
  *  and those links would bury the actions that fix it. */
 export function errorCardShowsDiagnostics(surface: ErrorSurface | null | undefined): boolean {

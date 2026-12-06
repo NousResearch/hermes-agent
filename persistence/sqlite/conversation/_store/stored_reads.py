@@ -135,6 +135,8 @@ def transcript_cursor_state(holder: StoreHolder, session_id: str, through_id: in
         f" (SELECT COUNT(*) FROM messages WHERE session_id IN ({marks}) AND active = 0),"
         f" (SELECT COALESCE(SUM(transcript_revision), 0) FROM sessions WHERE id IN ({marks}))",
         (*ids, session_id, int(through_id), *ids, *ids))
+    if row is None:
+        return 0, 0, 0
     return int(row[0]), int(row[1]), int(row[2])
 
 

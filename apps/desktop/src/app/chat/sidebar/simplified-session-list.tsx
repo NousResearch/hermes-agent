@@ -154,6 +154,8 @@ interface SimplifiedSessionListProps {
   cap?: SessionListCap
   searching?: boolean
   showAgent?: boolean
+  /** With `showAgent`: a row's profile label with its machine, when the agents span several. */
+  agentLabel?: (row: SessionInfo) => null | string
   sessions: SessionInfo[]
   activeSessionId: string | null
   pinnedIds: ReadonlySet<string>
@@ -223,10 +225,12 @@ interface SessionRowTrailingMetaProps {
   pinned: boolean
   row: SessionInfo
   showAgent?: boolean
+  agentLabel?: (row: SessionInfo) => null | string
 }
 
 function SessionRowTrailingMeta({
   activeSubagents,
+  agentLabel,
   dotState,
   mode,
   now,
@@ -239,7 +243,7 @@ function SessionRowTrailingMeta({
   const { absolute, age, iso } = formatRowAge(row, now, t)
   const live = hasLiveTurn(dotState)
   const segments = buildRowStatusSegments(dotState, activeSubagents, mode, age, t.sidebar.row)
-  const profile = showAgent && !live ? defaultAgentDisplayName(row.profile || 'default') : null
+  const profile = showAgent && !live ? agentLabel?.(row) || defaultAgentDisplayName(row.profile || 'default') : null
   const label = (
     <PortalTypeLabel
       align="end"
@@ -254,7 +258,11 @@ function SessionRowTrailingMeta({
     <span className="portal-session-meta" data-slot="session-meta">
       {profile && (
         <>
-          <span aria-label={`${t.simplifiedAgents.agents}: ${profile}`} className="portal-session-meta-agent">
+          <span
+            aria-label={`${t.simplifiedAgents.agents}: ${profile}`}
+            className="portal-session-meta-agent"
+            title={profile}
+          >
             {profile}
           </span>
           <span aria-hidden="true" className="portal-session-meta-sep">
@@ -524,6 +532,7 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
       </span>
       <SessionRowTrailingMeta
         activeSubagents={activeSubagents}
+        agentLabel={props.agentLabel}
         dotState={dotState}
         mode={mode}
         now={now}

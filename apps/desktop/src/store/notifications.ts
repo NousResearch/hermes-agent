@@ -1,6 +1,7 @@
 import { atom } from 'nanostores'
 
 import { translateNow } from '@/i18n'
+import { errorPageText } from '@/lib/error-page-text'
 import { gatewayRefusalDetail, isOutOfSyncRpcParams } from '@/lib/gateway-rpc'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import { isTimeoutError } from '@/lib/with-timeout'
@@ -312,6 +313,13 @@ export function readableError(
     }
   }
 
+  // The page's markup is no detail a person can read; the sentence names its status.
+  const errorPage = errorPageText(error)
+
+  if (errorPage) {
+    return { message: errorPage, category: 'unclassified' }
+  }
+
   const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : fallback
   const unwrapped = raw.match(/Error invoking remote method '[^']+': Error: (.+)$/)?.[1] ?? raw
   const cleaned = cleanErrorText(unwrapped)
@@ -340,7 +348,7 @@ function showNotification(input: NotificationInput, errorCategory: ErrorToastCat
   const kind = input.kind ?? 'info'
 
   if (errorCategory) {
-    recordFriction('error_toast', errorCategory)
+    void recordFriction('error_toast', errorCategory)
   }
 
   const id = input.id ?? `${Date.now()}-${notificationCounter++}`

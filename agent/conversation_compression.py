@@ -1287,7 +1287,7 @@ def run_compress_context_with_progress_timeout(
                 on_timeout_cause(total_exhausted, fence.progress_observed)
         if not _cancel_or_join_worker(fence):
             result = _await_in_flight_commit(
-                future, ceiling=max(ceiling, fence.deadline_monotonic - wait_started), wait_started=wait_started,
+                future, ceiling=max(ceiling, fence.deadline_monotonic - wait_started) if fence.deadline_monotonic is not None else ceiling, wait_started=wait_started,
                 on_commit_overrun=on_commit_overrun)
             handled_exit = True
             # The cancelled worker can race the host into its commit section while unwinding a stalled
@@ -1545,19 +1545,19 @@ def _adopt_live_compression_child(
             return None
     tip = resolver(session_db, parent_session_id)
     if not tip or str(tip) == str(parent_session_id):
-        return None
+        logger.debug("compression adoption failed: no live tip for parent %s (tip=%s)", parent_session_id, tip); return None
     child_session_id = str(tip)
     child = row_getter(session_db, child_session_id)
     if not isinstance(child, dict) or child.get("ended_at") is not None:
-        return None
+        logger.debug("compression adoption failed: child %s missing or ended (ended_at=%s)", child_session_id, child.get("ended_at") if isinstance(child, dict) else None); return None
     recovered = loader(session_db, child_session_id)
     if not (isinstance(recovered, list) and recovered):
-        return None
+        logger.debug("compression adoption failed: child %s transcript empty (%s)", child_session_id, type(recovered).__name__); return None
     # Revalidate after loading: the tip may have rotated or a competing
     # continuation may have appeared between the two DB reads.
     confirmed = resolver(session_db, parent_session_id)
     if not confirmed or str(confirmed) != child_session_id:
-        return None
+        logger.debug("compression adoption failed: tip moved %s -> %s", child_session_id, confirmed); return None
     agent.session_id = child_session_id
     _rebind_session_context(child_session_id)
     _hand_off_metrics_segment(parent_session_id, child_session_id)
@@ -1619,7 +1619,8 @@ def recover_rotated_compression_session(agent: Any) -> Optional[list[dict[str, A
                 holder = store.coordination.get_compression_lock_holder(session_id=session_id)
             else:
                 holder = holder_getter(session_id) if callable(holder_getter) else None
-            if not holder:
+            if not holder and attempt == 20:
+                # No holder after all retries: genuinely orphaned — reopen late so a transiently invisible child handoff is not raced into a parent transcript.
                 _reopen_orphaned_parent(session_db, session_id, store)
                 return None
             if attempt == 20:
@@ -3526,13 +3527,12 @@ def _commit_compaction(
             # inflate anti-growth or reach the provider. Track ids: salvage may subset list.
             _tail_tagged_ids = {id(m) for m in compressed if isinstance(m, dict) and m.pop("_compaction_tail", None)}
             original_messages = messages_before_compression if messages_before_compression is not None else messages
-            compressed, _refused_sp = _salvage_or_refuse_grown_transcript(
+            salvaged, _refused_sp = _salvage_or_refuse_grown_transcript(
                 agent, original_messages, compressed, system_message=system_message, attempt=attempt,
             )
-            if compressed is None:
-                return _CommitOutcome(
-                    compressed=messages, refused_prompt=_refused_sp, commit_started_at=commit_started_at
-                )
+            if salvaged is None:
+                return _CommitOutcome(compressed=messages, refused_prompt=_refused_sp, commit_started_at=commit_started_at)
+            compressed = salvaged
             # Publish memory only after every refusal gate, from the immutable pre-compression snapshot.
             # The engine's session-end reset nulls the in-flight attempt telemetry the success emit
             # still needs (#118580), so hold it across the call.
@@ -3667,7 +3667,7 @@ def _commit_compaction(
                 # transcript is correctly skipped by the flush, and replacing every dict breaks
                 # _db_flush_scan_prefix identity (same reasoning as the rotation branch — no explicit clear
                 # needed).
-                messages[:] = copy.deepcopy(messages_before_compression)
+                messages[:] = copy.deepcopy(messages_before_compression) if messages_before_compression is not None else messages
                 compressed = messages
                 made_progress = False
                 _restore_prune_rearm_tokens(agent.context_compressor, attempt.snapshot)
@@ -4010,7 +4010,7 @@ def compress_context(
         approx_tokens=approx_tokens, attempt=attempt,
     )
     if lease is None:
-        return messages, _abort_prompt
+        return messages, _abort_prompt if _abort_prompt is not None else system_message
 
     # Publish the holder-qualified release hook before a timeout can win the
     # fence. If no durable lock was acquired there is no hook to publish.

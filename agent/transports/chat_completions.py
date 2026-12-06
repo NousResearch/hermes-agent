@@ -298,9 +298,12 @@ def _apply_max_tokens(api_kwargs: dict, model: str, reasoning_config: Any, param
     """Preserve internal task/recovery budgets and provider protocol exceptions."""
     max_tokens_fn = params.get("max_tokens_param_fn")
     for candidate in (params.get("ephemeral_max_output_tokens"), params.get("max_tokens"), profile_max or None):
-        if candidate is not None and (compat.max_tokens_param or max_tokens_fn):
+        if candidate is not None and (compat.max_tokens_param or callable(max_tokens_fn)):
             value = _raise_gemini_thinking_max_tokens(model, reasoning_config, candidate)
-            api_kwargs.update({compat.max_tokens_param: value} if compat.max_tokens_param else max_tokens_fn(value))
+            if compat.max_tokens_param:
+                api_kwargs[compat.max_tokens_param] = value
+            elif callable(max_tokens_fn):
+                api_kwargs.update(max_tokens_fn(value))
             return
 
 

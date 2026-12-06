@@ -38,7 +38,10 @@ export function createRemoteOwnerCache({
     },
     remember(sessionId, profile) {
       if (entries.size >= limit) {
-        entries.delete(entries.keys().next().value)
+        const oldest = entries.keys().next().value
+        if (oldest !== undefined) {
+          entries.delete(oldest)
+        }
       }
 
       entries.set(sessionId, { at: now(), profile })

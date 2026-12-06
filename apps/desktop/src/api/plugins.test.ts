@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { RECONNECT_STABLE_OPEN_MS } from '@hermes/shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 

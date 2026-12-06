@@ -1,0 +1,122 @@
+// @vitest-environment jsdom
+import { act, renderHook } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { usePortalComposerGrown } from './use-portal-composer-grown'
+
+const LINE = 20
+const SINGLE_ROW = 200
+
+/** The hook measures unwrapped text with a probe span; make its width proportional to the string. */
+function makeEditor(text: string, scrollHeight: number) {
+  const editor = window.document.createElement('div')
+
+  editor.textContent = text
+  Object.defineProperty(editor, 'clientWidth', { configurable: true, value: SINGLE_ROW })
+  Object.defineProperty(editor, 'scrollHeight', { configurable: true, value: scrollHeight })
+  window.window.document.body.appendChild(editor)
+
+  return editor
+}
+
+function mount(editor: HTMLDivElement, attachments = 0) {
+  const ref = { current: editor }
+
+  return renderHook(({ count }: { count: number }) => usePortalComposerGrown(ref, count), {
+    initialProps: { count: attachments }
+  })
+}
+
+function typeInto(editor: HTMLElement, text: string, scrollHeight: number) {
+  editor.textContent = text
+  Object.defineProperty(editor, 'scrollHeight', { configurable: true, value: scrollHeight })
+  editor.dispatchEvent(new Event('input'))
+}
+
+beforeEach(() => {
+  vi.spyOn(window, 'getComputedStyle').mockImplementation((() => ({
+    fontFamily: 'sans-serif',
+    fontSize: '14px',
+    fontStyle: 'normal',
+    fontWeight: '400',
+    letterSpacing: '0px',
+    lineHeight: `${LINE}px`
+  })) as unknown as typeof window.getComputedStyle)
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const width = this.tagName === 'SPAN' ? (this.textContent?.length ?? 0) * 10 : 0
+
+    return { bottom: 0, height: 0, left: 0, right: width, top: 0, width, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+  })
+})
+
+afterEach(() => {
+  window.window.document.body.innerHTML = ''
+  vi.restoreAllMocks()
+})
+
+describe('usePortalComposerGrown', () => {
+  it('expands while the editor would wrap inside the narrow single-row column', () => {
+    const editor = makeEditor('a wrapped draft', LINE * 2)
+    const { result } = mount(editor)
+
+    expect(result.current).toBe(true)
+  })
+
+  it('stays expanded when the same text only fits in the expanded card (no oscillation)', () => {
+    const editor = makeEditor('x'.repeat(40), LINE * 2)
+    const { result } = mount(editor)
+
+    expect(result.current).toBe(true)
+
+    // Unwrapped 25 chars = 250px: fits the expanded card, still wider than the latched 1-row
+    // track minus hysteresis (176px), so it must NOT collapse and re-wrap.
+    act(() => typeInto(editor, 'y'.repeat(25), LINE))
+
+    expect(result.current).toBe(true)
+  })
+
+  it('collapses when the draft is cleared', () => {
+    const editor = makeEditor('x'.repeat(40), LINE * 2)
+    const { result } = mount(editor)
+
+    expect(result.current).toBe(true)
+
+    act(() => typeInto(editor, '', LINE))
+
+    expect(result.current).toBe(false)
+  })
+
+  it('collapses once the unwrapped line is comfortably shorter than the single-row track', () => {
+    const editor = makeEditor('x'.repeat(40), LINE * 2)
+    const { result } = mount(editor)
+
+    expect(result.current).toBe(true)
+
+    // 10 chars = 100px, under 200 − 24.
+    act(() => typeInto(editor, 'ten chars!', LINE))
+
+    expect(result.current).toBe(false)
+  })
+
+  it('treats a known single-line newline draft as needing the grown row', () => {
+    const editor = makeEditor('x'.repeat(40), LINE * 2)
+    const { result } = mount(editor)
+
+    act(() => typeInto(editor, 'short\nexplicit', LINE))
+
+    expect(result.current).toBe(true)
+  })
+
+  it('grows for attachments and returns to measurement after they are removed', () => {
+    const editor = makeEditor('', LINE)
+    const { rerender, result } = mount(editor)
+
+    expect(result.current).toBe(false)
+
+    rerender({ count: 1 })
+    expect(result.current).toBe(true)
+
+    rerender({ count: 0 })
+    expect(result.current).toBe(false)
+  })
+})

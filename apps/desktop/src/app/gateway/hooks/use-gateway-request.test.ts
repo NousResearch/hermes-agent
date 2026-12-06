@@ -622,6 +622,59 @@ describe('useGatewayRequest', () => {
     await vi.advanceTimersByTimeAsync(20_000)
     await pending
   })
+
+  it('coalesces concurrent primary reconnects across separate useGatewayRequest instances', async () => {
+    const desktop = installPrimaryDesktop('oauth')
+    let releaseMint!: () => void
+
+    desktop.getGatewayWsUrl.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          releaseMint = () => resolve({ ok: true as const, wsUrl: 'wss://gateway.example.test/api/ws?ticket=shared' })
+        })
+    )
+
+    const primary = makePrimaryGateway()
+    primary.connectionState = 'closed'
+    primary.connect.mockImplementation(async () => {
+      primary.connectionState = 'open'
+    })
+    primary.request
+      .mockRejectedValueOnce(new Error('connection closed'))
+      .mockRejectedValueOnce(new Error('connection closed'))
+      .mockResolvedValueOnce({ from: 'first' })
+      .mockResolvedValueOnce({ from: 'second' })
+
+    setPrimaryGateway(primary as unknown as HermesGateway, 'default')
+    $gateway.set(primary as unknown as HermesGateway)
+    $gatewayState.set('closed')
+
+    const hookA = renderHook(() => useGatewayRequest())
+    const hookB = renderHook(() => useGatewayRequest())
+
+    let first!: Promise<unknown>
+    let second!: Promise<unknown>
+
+    await act(async () => {
+      first = hookA.result.current.requestGateway('session.active_list')
+      second = hookB.result.current.requestGateway('pet.info')
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    await vi.waitFor(() => expect(desktop.getGatewayWsUrl).toHaveBeenCalledTimes(1))
+    expect(desktop.getConnection).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      releaseMint()
+      await Promise.all([first, second])
+    })
+
+    await expect(Promise.all([first, second])).resolves.toEqual([{ from: 'first' }, { from: 'second' }])
+    expect(desktop.getConnection).toHaveBeenCalledTimes(1)
+    expect(desktop.getGatewayWsUrl).toHaveBeenCalledTimes(1)
+    expect(primary.connect).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('a planned sandbox restart of a plugin-run profile', () => {

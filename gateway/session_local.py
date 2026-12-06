@@ -482,15 +482,42 @@ def publish_local_session_info(authority, ref, payload=None, *, live=None):
     # Stamp idle session.info at publish time rather than inside local_session_info so
     # CanonicalSnapshotInfo (extra='forbid') stays valid on session.create/resume.
     target = authority.sessions[ref.session_id] if live is None else live
-    info = dict(local_session_info(authority, ref) if payload is None else payload)
+    handle_fn = getattr(authority, '_handle', None)
     stream = target.event_stream
+    read_then_lock = getattr(stream, 'read_then_lock', None)
+    if callable(handle_fn) and callable(read_then_lock):
+        from gateway.session_events import Overtaken
+
+        def read_snapshot():
+            frame = dict(local_session_info(authority, ref) if payload is None else payload)
+            return frame, handle_fn(ref)
+
+        def publish(snapshot):
+            frame, handle = snapshot
+            frame.setdefault('execution_generation', handle.execution_generation)
+            frame.setdefault('revision', handle.revision)
+            return stream.publish(ref.session_id, frame, event_type='session.info')
+
+        try:
+            return read_then_lock(read_snapshot, publish)
+        except Overtaken:
+            # Already-committed caller mutations (e.g. service_tier_config) must not fail, and we
+            # must never emit an unfenced stale revision: schedule a coalesced fresh publish instead.
+            import logging
+            logging.getLogger(__name__).warning(
+                'publish_local_session_info overtaken by durable frames for %s; scheduling fresh publish',
+                ref.session_id)
+            schedule_retry = getattr(authority, '_schedule_pending_retry', None)
+            if callable(schedule_retry):
+                schedule_retry(target, ref, include_local_info=True)
+            return None
+    info = dict(local_session_info(authority, ref) if payload is None else payload)
+    if callable(handle_fn):
+        handle = handle_fn(ref)  # reads storage: before stream.lock (persistence.core.io_guard)
+        info.setdefault('execution_generation', handle.execution_generation)
+        info.setdefault('revision', handle.revision)
     lock = getattr(stream, 'lock', None)
     with lock if lock is not None else nullcontext():
-        handle_fn = getattr(authority, '_handle', None)
-        if callable(handle_fn):
-            handle = handle_fn(ref)
-            info.setdefault('execution_generation', handle.execution_generation)
-            info.setdefault('revision', handle.revision)
         return stream.publish(ref.session_id, info, event_type='session.info')
 
 

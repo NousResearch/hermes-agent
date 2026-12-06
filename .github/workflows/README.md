@@ -236,7 +236,7 @@ of every suite that reads it.
 | ↳ Windows install + update E2E: `Plan Windows install + update journeys`, then one job per journey file | `windows-install-update-e2e.yml` | `e2e_upgrade` (release or dispatch) | PRs and pushes |
 | ↳ Windows E2E (real processes) | | `e2e` (release or dispatch) | PRs and pushes |
 | Python lints | `lint.yml` (one job) | `python` or `frontend`; the job itself skips a frontend-only push | neither |
-| ↳ Windows footguns + sibling guards, `ruff check .` (steps) | | `python` | frontend-only |
+| ↳ Windows footguns + sibling guards, `ruff check --config ruff.toml .` (steps) | | `python` | frontend-only |
 | ↳ code health ratchet (step) | | PR (Python and TS) | push / dispatch / release |
 | ↳ ruff + ty diff gate (blocking on new production `ty` errors) | | PR and `python` | push, or frontend-only |
 | JS & TS checks | `js-tests.yml` | `frontend` | no frontend change |

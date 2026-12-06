@@ -2592,6 +2592,18 @@ export const en: Translations = {
   },
 
   messaging: {
+    sections: { setUp: 'Set up', notSetUp: 'Not set up' },
+    manage: 'Manage',
+    setUp: 'Set up',
+    filter: 'Filter',
+    filterShow: 'Show',
+    clearSearch: 'Clear search',
+    waitingChip: count => `${count} waiting`,
+    turnOn: name => `Turn on ${name}`,
+    noChanges: 'No changes to save',
+    emptyTitle: 'No messaging platforms found',
+    emptyQuery: query => `No platforms match “${query}”.`,
+    emptyBody: 'Try another search or filter.',
     catalog: {
       sectionTitle: 'Available to install',
       badges: { official: 'Official', verified: 'Verified' },
@@ -3360,6 +3372,7 @@ export const en: Translations = {
     showMoreIn: (count, label) => `Show ${count} more in ${label}`,
     loading: 'Loading…',
     loadMore: 'Load more',
+    loadOlder: 'Load older',
     loadCount: step => `Load ${step} more`,
     messageCount: count => `${count} ${count === 1 ? 'message' : 'messages'}`,
     toolCallCount: count => `${count} ${count === 1 ? 'tool call' : 'tool calls'}`,
@@ -3853,6 +3866,7 @@ export const en: Translations = {
       branchOffFrom: base => `New branch from ${base}`,
       switchTo: branch => `Switch to ${branch}`,
       switchFailed: branch => `Could not switch to ${branch}`,
+      branchInFolder: (branch, folder) => `${branch}, checked out in ${folder}`,
       worktrees: 'Worktrees'
     }
   },
@@ -4280,6 +4294,16 @@ export const en: Translations = {
       viewAllLogs: 'View all logs →',
       messagingPlatforms: 'Messaging platforms',
       machineStatus: (machine, status) => `${machine} status: ${status}`,
+
+      address: 'Address',
+      deviceActions: device => `Device details and actions: ${device}`,
+      expandAgentsFor: device => `Expand agents for ${device}`,
+      collapseAgentsFor: device => `Collapse agents for ${device}`,
+      openInSettings: 'Open in settings',
+      ordering: 'Ordering',
+      troubleshootConnection: 'Troubleshoot connection',
+      viewActivity: 'View activity',
+      reconnectDevice: 'Reconnect this device',
       checkAgain: 'Check again',
       switchToMachine: 'Switch to this gateway',
       machineSettings: 'Gateways',

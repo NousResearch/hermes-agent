@@ -2848,6 +2848,18 @@ export const ruOverrides = {
     }
   },
   messaging: {
+    sections: { setUp: 'Настроено', notSetUp: 'Не настроено' },
+    manage: 'Управлять',
+    setUp: 'Настроить',
+    filter: 'Фильтр',
+    filterShow: 'Показать',
+    clearSearch: 'Очистить поиск',
+    waitingChip: count => `${count} ожидает`,
+    turnOn: name => `Включить ${name}`,
+    noChanges: 'Нет изменений для сохранения',
+    emptyTitle: 'Платформы обмена сообщениями не найдены',
+    emptyQuery: query => `Нет платформ, соответствующих «${query}».`,
+    emptyBody: 'Попробуйте другой запрос или фильтр.',
     catalog: {
       sectionTitle: 'Доступно для установки',
       badges: { official: 'Официальный', verified: 'Проверенный' },
@@ -3622,6 +3634,7 @@ export const ruOverrides = {
     showMoreIn: (count, label) => `Показать ещё ${count} в ${label}`,
     loading: 'Загрузка…',
     loadMore: 'Загрузить ещё',
+    loadOlder: 'Загрузить более старые',
     loadCount: step => `Загрузить ещё ${step}`,
     messageCount: count => `${count} ${RU_PLURAL(count, 'сообщение', 'сообщения', 'сообщений')}`,
     toolCallCount: count =>
@@ -4077,6 +4090,7 @@ export const ruOverrides = {
       branchOffFrom: base => `Новая ветка от ${base}`,
       switchTo: branch => `Переключиться на ${branch}`,
       switchFailed: branch => `Не удалось переключиться на ${branch}`,
+      branchInFolder: (branch, folder) => `${branch}, извлечена в ${folder}`,
       worktrees: 'Рабочие деревья'
     }
   },
@@ -4433,6 +4447,16 @@ export const ruOverrides = {
       viewAllLogs: 'Все журналы →',
       messagingPlatforms: 'Платформы сообщений',
       machineStatus: (machine, status) => `Состояние ${machine}: ${status}`,
+
+      address: 'Адрес',
+      deviceActions: device => `Действия и сведения об устройстве: ${device}`,
+      expandAgentsFor: device => `Развернуть агентов устройства ${device}`,
+      collapseAgentsFor: device => `Свернуть агентов устройства ${device}`,
+      openInSettings: 'Открыть в настройках',
+      ordering: 'Порядок',
+      troubleshootConnection: 'Диагностика подключения',
+      viewActivity: 'Просмотреть активность',
+      reconnectDevice: 'Переподключить это устройство',
       checkAgain: 'Проверить снова',
       switchToMachine: 'Переключиться на этот шлюз',
       machineSettings: 'Шлюзы',

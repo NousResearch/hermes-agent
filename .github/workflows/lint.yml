@@ -5,7 +5,7 @@ name: Lint (ruff + ty)
 # whether or not the others failed (`!cancelled()`), so one red check never hides another:
 #   1. Windows footguns and sibling static guards (blocking, `python`). They run first, on the
 #      setup-pm interpreter, before the pinned-tool install below re-points `python`.
-#   2. Blocking ``ruff check .`` (`python`) — enforces the rules selected in ``ruff.toml``.
+#   2. Blocking ``ruff check --config ruff.toml .`` (`python`) — enforces the rules selected in ``ruff.toml``.
 #   3. Blocking code-health ratchet (``scripts/code_health``) for Python and TypeScript (PRs).
 #   4. Blocking ty new-error gate + ruff/ty diff summary vs the target branch (PRs, `python`).
 #      Fails on new production ty errors while grandfathering pre-existing diagnostics; warnings,
@@ -107,10 +107,10 @@ jobs:
       # bare ``open()`` / ``read_text()`` / ``write_text()`` calls that default to the locale
       # encoding on Windows). No --exit-zero, no || true: the exit code fails the job, which
       # fails the required-check gate.
-      - name: ruff check  .
+      - name: ruff check --config ruff.toml .
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && inputs.python }}
         run: |
-          ruff check .
+          ruff check --config ruff.toml .
 
       # ── Blocking code-health ratchet (pull requests, Python and TypeScript) ───────────────
 

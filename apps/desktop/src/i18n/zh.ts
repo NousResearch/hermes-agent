@@ -2531,6 +2531,18 @@ export const zhOverrides = {
   },
 
   messaging: {
+    sections: { setUp: '已设置', notSetUp: '未设置' },
+    manage: '管理',
+    setUp: '设置',
+    filter: '筛选',
+    filterShow: '显示',
+    clearSearch: '清除搜索',
+    waitingChip: count => `${count} 个等待中`,
+    turnOn: name => `开启 ${name}`,
+    noChanges: '没有要保存的更改',
+    emptyTitle: '未找到消息平台',
+    emptyQuery: query => `没有平台与“${query}”匹配。`,
+    emptyBody: '请尝试其他搜索或筛选条件。',
     catalog: {
       sectionTitle: '可安装',
       badges: { official: '官方', verified: '已验证' },
@@ -3268,6 +3280,7 @@ export const zhOverrides = {
     showMoreIn: (count, label) => `在 ${label} 中再显示 ${count} 个`,
     loading: '加载中…',
     loadMore: '加载更多',
+    loadOlder: '加载更早对话',
     loadCount: step => `再加载 ${step} 个`,
     messageCount: count => `${count} 条消息`,
     toolCallCount: count => `${count} 次工具调用`,
@@ -3726,6 +3739,7 @@ export const zhOverrides = {
       branchOffFrom: base => `从 ${base} 新建分支`,
       switchTo: branch => `切换到 ${branch}`,
       switchFailed: branch => `无法切换到 ${branch}`,
+      branchInFolder: (branch, folder) => `${folder} 中检出的 ${branch}`,
       worktrees: '工作树'
     }
   },
@@ -4121,6 +4135,16 @@ export const zhOverrides = {
       viewAllLogs: '查看全部日志 →',
       messagingPlatforms: '消息平台',
       machineStatus: (machine, status) => `${machine} 状态：${status}`,
+
+      address: '地址',
+      deviceActions: device => `${device} 的设备详情和操作`,
+      expandAgentsFor: device => `展开 ${device} 的智能体`,
+      collapseAgentsFor: device => `收起 ${device} 的智能体`,
+      openInSettings: '在设置中打开',
+      ordering: '排序',
+      troubleshootConnection: '排查连接问题',
+      viewActivity: '查看活动',
+      reconnectDevice: '重新连接此设备',
       checkAgain: '重新检查',
       switchToMachine: '切换到这个网关',
       machineSettings: '网关',

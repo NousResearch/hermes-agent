@@ -29,6 +29,7 @@ import {
 import { setGatewayProjectAppearance } from '@/store/gateway-project-looks'
 import { $sidebarShowAllSessions, setSidebarAgentsGrouped } from '@/store/layout'
 import { notify } from '@/store/notifications'
+import { scopedPinnedIdsForConnection } from '@/store/pinned-session-hints'
 import { ownerSupportsProjectMembership } from '@/store/portal-projects'
 import {
   $activeGatewayProfile,
@@ -465,12 +466,20 @@ interface ProjectTreePayload {
 }
 
 // Expanded previews need the complete existing tree window before the renderer
-// finds its two recency groups. Keep the normal three-row payload unchanged.
+// finds its two recency groups. Keep the normal three-row payload unchanged on
+// legacy gateways; S4-capable gateways page 25 chats at a time per project.
 const projectTreePreviewLimit = () => ($sidebarShowAllSessions.get() ? 2000 : 3)
+export const PROJECT_SESSIONS_PAGE_SIZE = 25
 // The all-profiles fan-out reads one database per profile, so it is allowed the
 // same headroom as the cross-profile session list rather than the interactive
 // default.
 const PROJECT_TREE_REQUEST_TIMEOUT_MS = 60_000
+
+async function gatewaySupportsProjectSessionsPaging(gateway: HermesGateway): Promise<boolean> {
+  await gateway.waitForCapabilities?.()
+
+  return gateway.projectSessionsPaging === true
+}
 
 let projectTreeRefreshGeneration = 0
 
@@ -497,6 +506,7 @@ function tagProjectSessionConnection(project: SidebarProjectTree, owner: Project
   return {
     ...project,
     ...(project.previewSessions ? { previewSessions: stampProjectSessions(project.previewSessions, owner) } : {}),
+    ...(project.shelfSessions ? { shelfSessions: stampProjectSessions(project.shelfSessions, owner) } : {}),
     repos: project.repos.map(repo => ({
       ...repo,
       groups: repo.groups.map(group => ({ ...group, sessions: stampProjectSessions(group.sessions, owner) }))
@@ -541,14 +551,21 @@ async function refreshProjectTreeOn(context: ActiveProjectsContext): Promise<voi
   }
 
   try {
+    const paged = await gatewaySupportsProjectSessionsPaging(gateway)
+    const pinnedIds = paged ? scopedPinnedIdsForConnection(context.connectionId) : []
+    const requestParams = paged
+      ? projectParams(
+          {
+            per_project_limit: PROJECT_SESSIONS_PAGE_SIZE,
+            ...(pinnedIds.length ? { pinned_ids: pinnedIds } : {})
+          },
+          profile
+        )
+      : projectParams({ preview_limit: projectTreePreviewLimit() }, profile)
     let res: ProjectTreePayload
 
     try {
-      res = await gatewayRequestOn<ProjectTreePayload>(
-        gateway,
-        'projects.tree',
-        projectParams({ preview_limit: projectTreePreviewLimit() }, profile)
-      )
+      res = await gatewayRequestOn<ProjectTreePayload>(gateway, 'projects.tree', requestParams)
     } catch (error) {
       // A remote source switch can leave the first read RPC on a newly-opened
       // socket without a response even though the gateway remains healthy.
@@ -558,11 +575,7 @@ async function refreshProjectTreeOn(context: ActiveProjectsContext): Promise<voi
         throw error
       }
 
-      res = await gatewayRequestOn<ProjectTreePayload>(
-        gateway,
-        'projects.tree',
-        projectParams({ preview_limit: projectTreePreviewLimit() }, profile)
-      )
+      res = await gatewayRequestOn<ProjectTreePayload>(gateway, 'projects.tree', requestParams)
     }
 
     if (generation !== projectTreeRefreshGeneration || !stillOnProjectsContext(context)) {
@@ -668,7 +681,11 @@ function dropRemovedProjectSessions(
 // or a drill-in elsewhere, must not silently leave the first row collapsed.
 export async function fetchProjectSessions(
   projectId: string,
-  { supersedable = true }: { supersedable?: boolean } = {}
+  {
+    cursor,
+    limit,
+    supersedable = true
+  }: { cursor?: null | string; limit?: number; supersedable?: boolean } = {}
 ): Promise<SidebarProjectTree | null> {
   const generation = supersedable ? ++projectSessionsRefreshGeneration : null
   const profile = projectProfile()
@@ -684,11 +701,24 @@ export async function fetchProjectSessions(
 
   try {
     context = await activeProjectsContext()
+    const paged = await gatewaySupportsProjectSessionsPaging(context.gateway)
+    const pinnedIds = paged && !cursor ? scopedPinnedIdsForConnection(context.connectionId) : []
+    const rpcParams = paged
+      ? projectParams(
+          {
+            limit: limit ?? PROJECT_SESSIONS_PAGE_SIZE,
+            project_id: projectId,
+            ...(cursor ? { cursor } : {}),
+            ...(pinnedIds.length ? { pinned_ids: pinnedIds } : {})
+          },
+          context.profile
+        )
+      : projectParams({ project_id: projectId }, context.profile)
 
     const res = await gatewayRequestOn<{ project: SidebarProjectTree | null }>(
       context.gateway,
       'projects.project_sessions',
-      projectParams({ project_id: projectId }, context.profile)
+      rpcParams
     )
 
     if ((generation !== null && generation !== projectSessionsRefreshGeneration) || !stillOnProjectsContext(context)) {
@@ -781,16 +811,22 @@ function renameProjectSessions(
       return repo
     }
 
-    return { ...repo, groups, sessionCount: groups.reduce((n, g) => n + g.sessions.length, 0) }
+    return { ...repo, groups }
   })
 
   const previewSessions = project.previewSessions ? rename(project.previewSessions) : project.previewSessions
+  const shelfSessions = project.shelfSessions ? rename(project.shelfSessions) : project.shelfSessions
 
   if (!changed) {
     return project
   }
 
-  return { ...project, previewSessions, repos, sessionCount: repos.reduce((n, repo) => n + repo.sessionCount, 0) }
+  return {
+    ...project,
+    previewSessions,
+    repos,
+    ...(project.shelfSessions !== undefined ? { shelfSessions } : {})
+  }
 }
 
 // Rows from another registered machine carry its connection id; this route's own rows are often

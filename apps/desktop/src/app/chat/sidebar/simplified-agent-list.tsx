@@ -268,11 +268,21 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
 
   const offers = useNewAgentOffers(props.agents)
   const query = props.query.trim()
-  // Each machine's row offers New agent; the header stands in while no row is on screen.
-  const rowsShown = open && (!query || props.agents.agents.some(agent => agentMatches(props.agents, agent, query)))
-
   // The badge counts what the section lists: hidden agents live in their own row below it.
   const listed = props.agents.agents.filter(agent => !hidden.includes(agentKey(agent))).length
+  // Each machine's row offers New agent; the header stands in while no machine row is on screen.
+  // An empty or fully hidden list still needs that entry, or hiding would strand the user.
+  const rowsShown =
+    open &&
+    (query
+      ? props.agents.agents.some(agent => agentMatches(props.agents, agent, query))
+      : props.filtering
+        ? props.agents.agents.some(
+            agent =>
+              !hidden.includes(agentKey(agent)) &&
+              (props.agents.sessionsByAgent.get(agentKey(agent))?.length ?? 0) > 0
+          )
+        : listed > 0)
 
   return (
     <section

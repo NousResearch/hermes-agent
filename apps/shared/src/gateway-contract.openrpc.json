@@ -12820,6 +12820,11 @@
             "default": false,
             "title": "Client Activity",
             "type": "boolean"
+          },
+          "project_sessions_paging": {
+            "default": false,
+            "title": "Project Sessions Paging",
+            "type": "boolean"
           }
         },
         "required": [
@@ -19025,11 +19030,34 @@
       },
       "ErrorPayload": {
         "additionalProperties": false,
-        "description": "Every ``_emit(\"error\", \u2026)`` site sets exactly ``message``.",
+        "description": "Session-level error event (``tui_gateway/session_registry.py`` and pre-turn refusals).",
         "properties": {
           "message": {
             "title": "Message",
             "type": "string"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Code"
+          },
+          "error_surface": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ErrorSurface"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -33501,6 +33529,18 @@
             },
             "title": "Sessions",
             "type": "array"
+          },
+          "sessionCount": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sessioncount"
           }
         },
         "required": [
@@ -33608,6 +33648,45 @@
             },
             "title": "Sessionids",
             "type": "array"
+          },
+          "hasMore": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hasmore"
+          },
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Nextcursor"
+          },
+          "shelfSessions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ProjectTreeSession"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shelfsessions"
           }
         },
         "required": [
@@ -34352,6 +34431,45 @@
             ],
             "default": null,
             "title": "Session Limit"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cursor"
+          },
+          "pinned_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pinned Ids"
           }
         },
         "required": [
@@ -34534,6 +34652,33 @@
             ],
             "default": null,
             "title": "Session Limit"
+          },
+          "per_project_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Per Project Limit"
+          },
+          "pinned_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pinned Ids"
           }
         },
         "title": "ProjectsTreeParams",

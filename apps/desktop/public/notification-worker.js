@@ -77,68 +77,9 @@ async function readStoredClientIds(notifierId) {
   }
 }
 
-async function pruneOverflowNotifiers(db, keepKey, keys) {
+async function selectNotifiersToPrune(entries, keepKey) {
   // Check ALL keys (including keepKey) so a transient tab that closed before the queued write ran
   // lands in deadKeys instead of reserving a slot and evicting a live tab.
-  const orderedKeys = [...keys.filter(k => k !== keepKey), ...(keys.includes(keepKey) ? [keepKey] : [])]
-  // Read candidate id lists inside one readonly IDB transaction before any non-IDB clients.get() awaits,
-  // because real IndexedDB transactions auto-commit once yielded to non-IDB promises.
-  const readStore = db.transaction(NOTIFIER_STORE, 'readonly').objectStore(NOTIFIER_STORE)
-  const storedLists = await Promise.all(
-    orderedKeys.map(key => idbRequest(readStore.get(key)).catch(() => []))
-  )
-
-  const candidateIds = new Map()
-  const deadKeys = []
-  const liveKeys = []
-
-  for (let i = 0; i < orderedKeys.length; i += 1) {
-    const raw = storedLists[i]
-    const idSet = new Set(Array.isArray(raw) ? raw.filter(id => typeof id === 'string' && id) : [])
-    candidateIds.set(orderedKeys[i], idSet)
-    const live = await liveWebappClients(idSet)
-
-    if (live.length === 0) {
-      deadKeys.push(orderedKeys[i])
-    } else {
-      liveKeys.push(orderedKeys[i])
-    }
-  }
-
-  const drop = []
-
-  for (const key of deadKeys) {
-    const inMem = notifierClients.get(key)
-    const freshArrival = inMem && [...inMem].some(id => !candidateIds.get(key)?.has(id))
-    if (!freshArrival) {
-      drop.push(key)
-    }
-  }
-
-  const excessLive = liveKeys.length - MAX_TRACKED_NOTIFIERS
-
-  if (excessLive > 0) {
-    drop.push(...liveKeys.slice(0, excessLive))
-  }
-
-  if (drop.length === 0) {
-    return
-  }
-
-  for (const key of drop) {
-    notifierClients.delete(key)
-  }
-
-  const deleteStore = db.transaction(NOTIFIER_STORE, 'readwrite').objectStore(NOTIFIER_STORE)
-  await Promise.all(drop.map(key => idbRequest(deleteStore.delete(key)).catch(() => undefined)))
-}
-
-async function pruneInMemoryNotifiers(keepKey) {
-  if (notifierClients.size <= MAX_TRACKED_NOTIFIERS) {
-    return
-  }
-
-  const entries = [...notifierClients.entries()]
   const ordered = [
     ...entries.filter(([key]) => key !== keepKey),
     ...entries.filter(([key]) => key === keepKey)
@@ -159,20 +100,58 @@ async function pruneInMemoryNotifiers(keepKey) {
     }
   }
 
+  const drop = []
+
   for (const key of deadKeys) {
     const inMem = notifierClients.get(key)
     const freshArrival = inMem && [...inMem].some(id => !snapshotIds.get(key)?.has(id))
     if (!freshArrival) {
-      notifierClients.delete(key)
+      drop.push(key)
     }
   }
 
   const excessLive = liveKeys.length - MAX_TRACKED_NOTIFIERS
 
   if (excessLive > 0) {
-    for (const key of liveKeys.slice(0, excessLive)) {
-      notifierClients.delete(key)
-    }
+    drop.push(...liveKeys.slice(0, excessLive))
+  }
+
+  return drop
+}
+
+async function pruneOverflowNotifiers(db, keepKey, keys) {
+  // Read candidate id lists inside one readonly IDB transaction before any non-IDB clients.get() awaits,
+  // because real IndexedDB transactions auto-commit once yielded to non-IDB promises.
+  const readStore = db.transaction(NOTIFIER_STORE, 'readonly').objectStore(NOTIFIER_STORE)
+  const storedLists = await Promise.all(keys.map(key => idbRequest(readStore.get(key)).catch(() => [])))
+  const entries = keys.map((key, idx) => {
+    const raw = storedLists[idx]
+
+    return [key, new Set(Array.isArray(raw) ? raw.filter(id => typeof id === 'string' && id) : [])]
+  })
+  const drop = await selectNotifiersToPrune(entries, keepKey)
+
+  if (drop.length === 0) {
+    return
+  }
+
+  for (const key of drop) {
+    notifierClients.delete(key)
+  }
+
+  const deleteStore = db.transaction(NOTIFIER_STORE, 'readwrite').objectStore(NOTIFIER_STORE)
+  await Promise.all(drop.map(key => idbRequest(deleteStore.delete(key)).catch(() => undefined)))
+}
+
+async function pruneInMemoryNotifiers(keepKey) {
+  if (notifierClients.size <= MAX_TRACKED_NOTIFIERS) {
+    return
+  }
+
+  const drop = await selectNotifiersToPrune([...notifierClients.entries()], keepKey)
+
+  for (const key of drop) {
+    notifierClients.delete(key)
   }
 }
 

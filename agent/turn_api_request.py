@@ -193,6 +193,10 @@ def build_api_request(
     middleware/hooks/debug dumps observe the payload)."""
     from agent.conversation_loop import _moa_client_consumes_prepared_request
 
+    # Every transport retry rebuilds the kwargs for the same logical recovery call.
+    repetition = getattr(agent, "_repetition_turn", None)
+    if repetition is not None and repetition.reasoning_off_call == api_call_count:
+        agent._ephemeral_reasoning_off = True
     built = build_request_payload(
         agent, api_messages=api_messages, _moa_prepared_request=_moa_prepared_request,
         tools_for_api=tools_for_api, system_message=system_message, api_call_count=api_call_count,

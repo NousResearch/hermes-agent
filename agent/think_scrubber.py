@@ -29,6 +29,21 @@ THINK_OPEN_TAGS: tuple[str, ...] = tuple(f"<{name.lower()}>" for name in THINK_T
 THINK_CLOSE_TAGS: tuple[str, ...] = tuple(f"</{name.lower()}>" for name in THINK_TAG_NAMES)
 
 
+def _fold_case(buf: str) -> str:
+    """Lower-case *buf* with every index kept in the original string's coordinates.
+
+    ``str.lower()`` can lengthen text ("İ" becomes two code points), which shifts tag offsets; a
+    code point whose lower form is longer than one keeps its original form (it can't match an ASCII
+    tag letter either way). Other non-ASCII case forms still fold, e.g. the Kelvin sign to "k".
+    """
+    if buf.isascii():
+        return buf.lower()
+    lowered = buf.lower()
+    if len(lowered) == len(buf):  # lower() never shortens, so equal length means one-to-one
+        return lowered
+    return "".join(low if len(low := ch.lower()) == 1 else ch for ch in buf)
+
+
 class StreamingThinkScrubber:
     """Stateful scrubber for streaming reasoning/thinking blocks.
 
@@ -134,13 +149,13 @@ class StreamingThinkScrubber:
     @staticmethod
     def _find_first_tag(buf: str, tags: tuple[str, ...]) -> tuple[int, int]:
         """Return (earliest_index, tag_length) over *tags* (case-insensitive), or (-1, 0)."""
-        buf_lower = buf.lower()
+        buf_lower = _fold_case(buf)
         hits = [(idx, len(tag)) for tag in tags if (idx := buf_lower.find(tag)) != -1]
         return min(hits) if hits else (-1, 0)
 
     def _find_earliest_closed_pair(self, buf: str):
         """(start_idx, end_idx) of the earliest ``<tag>...</tag>`` pair (non-greedy, case-insensitive), else None."""
-        buf_lower = buf.lower()
+        buf_lower = _fold_case(buf)
         pairs = []
         for open_tag, close_tag in zip(self._OPEN_TAGS, self._CLOSE_TAGS):
             open_idx = buf_lower.find(open_tag)
@@ -151,7 +166,7 @@ class StreamingThinkScrubber:
 
     def _find_open_at_boundary(self, buf: str, already_emitted: list[str]) -> tuple[int, int]:
         """Return the earliest block-boundary open-tag (idx, len), or (-1, 0)."""
-        buf_lower = buf.lower()
+        buf_lower = _fold_case(buf)
         hits = []
         for tag in self._OPEN_TAGS:
             idx = buf_lower.find(tag)
@@ -175,7 +190,7 @@ class StreamingThinkScrubber:
     @classmethod
     def _max_partial_suffix(cls, buf: str, tags: tuple[str, ...]) -> int:
         """Longest buf-suffix that is a strict prefix of any tag (full matches are real tags, handled elsewhere)."""
-        buf_lower = buf.lower()
+        buf_lower = _fold_case(buf)
         for i in range(min(len(buf_lower), cls._MAX_TAG_LEN - 1), 0, -1):
             suffix = buf_lower[-i:]
             if any(len(tag) > i and tag.startswith(suffix) for tag in tags):

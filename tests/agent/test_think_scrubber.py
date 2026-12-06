@@ -218,3 +218,22 @@ class TestNamespacedReasoningTags:
 
         out = strip_think_blocks(None, "a <mm:think>hidden</mm:think> b. Report.</mm:think>Fixed.\n<mm:think>open")
         assert out == "a  b. Report.Fixed."
+
+
+class TestUnicodeCaseFolding:
+    """Non-ASCII case forms of tag letters still match, and offsets stay in the original string."""
+
+    @pytest.mark.parametrize("prefix", ["", "İstanbul ", "Ünye "])
+    def test_kelvin_sign_tag_is_scrubbed(self, prefix: str) -> None:
+        # "\u212a" (Kelvin sign) lowers to "k": "<thin\u212a>" is a think tag, as on main.
+        s = StreamingThinkScrubber()
+        assert _drive(s, [f"{prefix}<thin\u212a>secret plan</thin\u212a>Answer"]) == f"{prefix}Answer"
+
+    def test_kelvin_sign_open_tag_at_boundary_hides_the_block(self) -> None:
+        s = StreamingThinkScrubber()
+        assert _drive(s, ["<thin\u212a>secret", " plan"]) == ""
+
+    def test_dotted_capital_i_text_keeps_offsets(self) -> None:
+        s = StreamingThinkScrubber()
+        text = "İstanbul, İzmir, İznik. "
+        assert _drive(s, [text + "<think>plan</think>Done"]) == text + "Done"

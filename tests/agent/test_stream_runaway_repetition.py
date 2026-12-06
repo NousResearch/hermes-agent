@@ -21,6 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from agent.repetition_guard import STOP_PATH_MIN_CHARS
+from tests.fakes.circling_text import restated_plan
 
 _TURN_BOUND_S = 30.0
 # Reasoning whose plain field loops while the structured details beside it keep changing.
@@ -116,6 +117,9 @@ class _FakeEndpoint:
             if self.channel == _LOOP_BEHIND_DETAILS:
                 yield chunk({"reasoning_content": piece, "reasoning_details": [
                     {"type": "reasoning.text", "text": f"Step {n}: weighing option {n * 7919}. ", "index": 0}]})
+            elif self.channel == "inline-with-summary":
+                yield chunk({"content": piece, "reasoning_content": ".", "reasoning_details": [
+                    {"type": "reasoning.text", "text": f"Distinct summary of step {n}. ", "index": 0}]})
             else:
                 yield chunk({field: piece})
         yield chunk({}, "stop")
@@ -208,7 +212,8 @@ def test_looping_stream_is_cut_without_a_stream_callback(endpoint, api_mode, cha
 
     assert (result["completed"], result["failure_reason"]) == (False, "truncated")
     assert "Repetition Detected" in result["final_response"]
-    assert server.requests == 1  # cut once; never continued or retried into the same loop
+    # Reasoning: cut, one recovery with feedback, cut again. Visible text already reached the user: no recovery.
+    assert server.requests == (1 if channel == "content" else 2)
     unit = loop.strip()[:40]
     assert not any(unit in json.dumps(m, ensure_ascii=False) for m in result["messages"])
 
@@ -221,3 +226,39 @@ def test_repetitive_but_legitimate_stream_is_delivered(endpoint, text):
 
     assert result["completed"] is True
     assert result["final_response"] == text.strip()
+
+
+@pytest.mark.parametrize(("channel", "prefix", "recoveries"), [
+    ("content", "", 1), ("content", "Already visible.", 0), ("inline-with-summary", "", 1),
+])
+def test_circling_inside_a_split_think_tag_counts_as_reasoning(endpoint, channel, prefix, recoveries):
+    # The first 200-character content delta ends in "<th".
+    text = prefix.ljust(196) + "\n<think>" + restated_plan(80) + "</think>Done."
+    server = endpoint(channel, text, endless=False)
+
+    result = _run_turn(server, "chat_completions")
+
+    assert (result["completed"], result["failure_reason"]) == (False, "truncated")
+    assert result["repetition"]["recoveries"] == recoveries
+    assert result["repetition"]["cuts"] == server.requests == 1 + recoveries
+
+
+def test_repeated_visible_prose_after_a_split_think_closer_is_delivered(endpoint):
+    # Splitting the closing tag must return the subsequent plan to the visible-text guard.
+    plan = restated_plan(80)
+    text = "<think>".ljust(197, "x") + "</think>\n" + plan
+    server = endpoint("content", text, endless=False)
+
+    result = _run_turn(server, "chat_completions")
+
+    assert result["completed"] is True
+    assert result["final_response"] == plan.strip()
+
+
+def test_an_answer_in_the_same_delta_as_the_inline_cut_has_not_been_shown(endpoint):
+    server = endpoint("content", "<think>" + restated_plan(80) + "</think>Undelivered answer.", endless=True)
+
+    result = _run_turn(server, "chat_completions")
+
+    assert result["repetition"]["recoveries"] == 1
+    assert server.requests == 2

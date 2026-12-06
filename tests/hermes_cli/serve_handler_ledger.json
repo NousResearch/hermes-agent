@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 357
+   "undecided": 359
   },
   "rpc": {
    "authority": 117,
@@ -111,6 +111,7 @@
   {"current_path": "hermes_cli.web_routers.git:git_worktrees_route", "decision": "undecided", "handler": "GET /api/git/worktrees", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.status:get_health", "decision": "undecided", "handler": "GET /api/health", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.status:get_health_idle", "decision": "undecided", "handler": "GET /api/health/idle", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.actions:get_update_active_work", "decision": "undecided", "handler": "GET /api/hermes/update/active-work", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.actions:check_hermes_update", "decision": "undecided", "handler": "GET /api/hermes/update/check", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.actions:get_update_receipt", "decision": "undecided", "handler": "GET /api/hermes/update/receipt", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.status:get_host_identity", "decision": "undecided", "handler": "GET /api/host/identity", "kind": "http", "ref": ""},
@@ -271,6 +272,7 @@
   {"current_path": "hermes_cli.web_routers.git:git_worktree_remove_route", "decision": "undecided", "handler": "POST /api/git/worktree/remove", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.status:post_health_retirement", "decision": "undecided", "handler": "POST /api/health/retirement", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.actions:update_hermes", "decision": "undecided", "handler": "POST /api/hermes/update", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.actions:cancel_hermes_update", "decision": "undecided", "handler": "POST /api/hermes/update/cancel", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.local_models:local_models_activate", "decision": "undecided", "handler": "POST /api/local-models/activate", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.local_models:local_models_download", "decision": "undecided", "handler": "POST /api/local-models/download", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.local_models:local_models_download_browsed", "decision": "undecided", "handler": "POST /api/local-models/download-browsed", "kind": "http", "ref": ""},

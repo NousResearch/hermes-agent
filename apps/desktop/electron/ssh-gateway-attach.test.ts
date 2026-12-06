@@ -399,6 +399,79 @@ describe('connectSshGateway', () => {
     expect(cancels).toEqual([[51000, 47001, '127.0.0.1']])
   })
 
+  describe('parallel mode', () => {
+    const reply = (command: string) => (command.includes('--probe') ? PROBE : attachReply({ state: 'ready', endpoint: ENDPOINT }))
+
+    test('probe, attach --start and tickets --serve all start before any of them answers', async () => {
+      const ssh = fakeSsh(reply)
+      const { deps: d, forwards } = deps(ssh, { profile: 'work', parallel: true })
+      const pending = connectSshGateway(d)
+
+      // Started synchronously, before the first await settles anything.
+      expect(ssh.execs).toHaveLength(2)
+      expect(ssh.execs[0]).toContain('gateway tickets --probe')
+      expect(ssh.execs[1]).toMatch(/^hermes --profile work gateway attach --start --json/)
+      expect(ssh.opened).toEqual(['hermes --profile work gateway tickets --serve --json'])
+
+      const gateway = (await pending)!
+      expect(forwards).toEqual([[47001, '127.0.0.1']])
+      expect(ssh.opened).toHaveLength(1)
+      expect(gateway.started).toBe(true)
+      expect(gateway.baseUrl).toBe('http://127.0.0.1:51000')
+      expect(await gateway.tickets.mint('native-http', 'other')).toBe('tk-native-http-other')
+      await gateway.detach()
+    })
+
+    test('an old host still returns null: nothing forwarded, the early ticket command closed', async () => {
+      const ssh = fakeSsh(command => (command.includes('--probe') ? '__HERMES_DESKTOP_EXIT=2\n' : '__HERMES_DESKTOP_EXIT=2\n'))
+      const { deps: d, forwards } = deps(ssh, { parallel: true })
+      expect(await connectSshGateway(d)).toBeNull()
+      expect(forwards).toHaveLength(0)
+    })
+
+    test('an indeterminate probe still fails the connect, with nothing forwarded', async () => {
+      const ssh = fakeSsh(command =>
+        command.includes('--probe') ? Object.assign(new Error('SSH timed out'), { kind: 'timeout' }) : attachReply({ state: 'ready', endpoint: ENDPOINT })
+      )
+
+      const { deps: d, forwards } = deps(ssh, { parallel: true })
+      await expect(connectSshGateway(d)).rejects.toMatchObject({ kind: 'gateway-probe-indeterminate' })
+      expect(forwards).toHaveLength(0)
+    })
+
+    test('an early hello from another gateway is opened again once attach names its own', async () => {
+      const ssh = fakeSsh(reply)
+      const instances = ['gw-0', 'gw-1']
+      ssh.openLines = vi.fn((command: string) => {
+        ssh.opened.push(command)
+
+        return ticketsServe(instances.shift(), ssh.requests)
+      })
+
+      const { deps: d } = deps(ssh, { parallel: true })
+      const gateway = (await connectSshGateway(d))!
+      expect(ssh.opened).toHaveLength(2)
+      expect(gateway.endpoint.instance_id).toBe('gw-1')
+      expect(await gateway.tickets.mint('interactive')).toBe('tk-interactive-own')
+      await gateway.detach()
+    })
+
+    test('a reopened ticket command that still reaches another gateway fails and detaches', async () => {
+      const ssh = fakeSsh(reply, 'gw-2')
+      const { deps: d, cancels } = deps(ssh, { parallel: true })
+      await expect(connectSshGateway(d)).rejects.toMatchObject({ kind: 'gateway-changed' })
+      expect(ssh.opened).toHaveLength(2)
+      expect(cancels).toEqual([[51000, 47001, '127.0.0.1']])
+    })
+
+    test('an attach refusal fails the connect and closes the early ticket command', async () => {
+      const ssh = fakeSsh(command => (command.includes('--probe') ? PROBE : attachReply({ state: 'refused', reason_code: 'nope', message: 'no' }, 1)))
+      const { deps: d, forwards } = deps(ssh, { parallel: true })
+      await expect(connectSshGateway(d)).rejects.toMatchObject({ kind: 'gateway-attach-refused', message: `no\n${SSH_GATEWAY_ATTACH_OPT_OUT}` })
+      expect(forwards).toHaveLength(0)
+    })
+  })
+
   // A host whose commands take `took` ms (null: hangs until the local bound) on a fake clock.
   const timedSsh = (clock: { t: number }, took: (command: string) => null | number) => {
     const ssh = fakeSsh(() => '')

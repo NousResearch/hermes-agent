@@ -10,6 +10,7 @@ import {
   $messagingSessions,
   $selectedStoredSessionId,
   $sessions,
+  $unlistedSessionOwnerRows,
   $unreadFinishedSessionIds,
   setSelectedStoredSessionId,
   setSessions
@@ -33,6 +34,7 @@ function resetAll() {
   $sessions.set([])
   $cronSessions.set([])
   $messagingSessions.set([])
+  $unlistedSessionOwnerRows.set([])
   $selectedStoredSessionId.set(null)
   $activeGatewayProfile.set('default')
   $sessionSeenCounts.set({})
@@ -242,6 +244,18 @@ describe('persisted unread (session-unread)', () => {
     expect($unreadFinishedSessionIds.get()).toEqual(['shared-id'])
 
     ackStoredSessionId('shared-id', 'beta')
+    expect($unreadFinishedMarkers.get()).toEqual({})
+    expect($unreadFinishedSessionIds.get()).toEqual([])
+  })
+
+  it('falls back to unambiguous $unlistedSessionOwnerRows ownership when ackStoredSessionId has no hint', () => {
+    $activeGatewayProfile.set('default')
+    $unlistedSessionOwnerRows.set([session({ id: 'hidden-bot-chat', profile: 'home' })])
+    markSessionUnreadFinished('hidden-bot-chat', 'home')
+
+    // Simulates core's selection/focus listener firing without a profileHint (e.g. reload into an open Bot Chat tab).
+    ackStoredSessionId('hidden-bot-chat')
+
     expect($unreadFinishedMarkers.get()).toEqual({})
     expect($unreadFinishedSessionIds.get()).toEqual([])
   })

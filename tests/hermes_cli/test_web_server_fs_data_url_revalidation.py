@@ -58,3 +58,28 @@ def test_an_unchanged_image_revalidates_to_304_and_a_rewritten_one_is_read_again
     assert rewritten.status_code == 200
     assert rewritten.json() == {"dataUrl": _data_url(b"FIRST")}
     assert rewritten.headers["etag"] != etag
+
+
+def test_same_size_same_mtime_rewrite_invalidates_both_stat_and_read_data_url_etag(client, tmp_path):
+    """When /api/fs/stat detects an in-place edit via ctime, /api/fs/read-data-url must not answer 304."""
+    page = tmp_path / "report.html"
+    page.write_bytes(b"<h1>v1</h1>")
+    initial_stat = page.stat()
+
+    stat1 = client.get("/api/fs/stat", params={"path": str(page)})
+    read1 = client.get("/api/fs/read-data-url", params={"path": str(page)})
+    assert stat1.status_code == 200 and read1.status_code == 200
+    etag1 = read1.headers["etag"]
+
+    # Rewrite in place with identical byte length and explicitly restored mtime (only ctime advances).
+    page.write_bytes(b"<h1>v2</h1>")
+    os.utime(page, ns=(initial_stat.st_atime_ns, initial_stat.st_mtime_ns))
+
+    stat2 = client.get("/api/fs/stat", params={"path": str(page)})
+    assert stat2.status_code == 200
+    assert stat2.json()["stamp"] != stat1.json()["stamp"]
+
+    read2 = client.get("/api/fs/read-data-url", params={"path": str(page)}, headers={"If-None-Match": etag1})
+    assert read2.status_code == 200
+    assert read2.headers["etag"] != etag1
+    assert read2.json()["dataUrl"].endswith(base64.b64encode(b"<h1>v2</h1>").decode("ascii"))

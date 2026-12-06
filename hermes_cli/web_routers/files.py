@@ -1426,16 +1426,16 @@ async def fs_read_data_url(
     return await asyncio.to_thread(_render)
 
 
-def _fs_etag(target: Path, st: os.stat_result) -> str:
-    """A validator that changes whenever the file at *target* does."""
-    identity = f"{target}\0{st.st_dev}\0{st.st_ino}\0{st.st_size}\0{st.st_mtime_ns}"
-    return '"' + hashlib.sha256(identity.encode("utf-8", "surrogateescape")).hexdigest()[:32] + '"'
-
-
 def _fs_stat_stamp(target: Path, st: os.stat_result) -> str:
-    """Opaque change validator for ``/api/fs/stat`` (catches edits, resizes, and atomic swaps)."""
+    """Opaque change validator shared by ``/api/fs/stat`` and ``/api/fs/read-data-url`` ETag
+    (catches edits, resizes, same-size/same-mtime in-place rewrites via ctime, and atomic swaps)."""
     identity = f"{target}\0{st.st_dev}\0{st.st_ino}\0{st.st_size}\0{st.st_mtime_ns}\0{st.st_ctime_ns}"
     return hashlib.sha256(identity.encode("utf-8", "surrogateescape")).hexdigest()[:32]
+
+
+def _fs_etag(target: Path, st: os.stat_result) -> str:
+    """A validator that changes whenever the file at *target* does."""
+    return f'"{_fs_stat_stamp(target, st)}"'
 
 
 def _remote_stat_target(backend, path: str) -> tuple[str, int, str]:

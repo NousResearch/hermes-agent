@@ -337,8 +337,9 @@ def storage_health(scope: ProfileScope) -> StorageHealth:
 
 
 def store_exists(scope: ProfileScope) -> bool:
-    """Whether ``scope`` has a store yet, answered by its readiness probe without opening, creating or migrating it."""
-    return storage_health(scope).probe().detail != "not initialized"
+    """Whether ``scope`` has a store yet, answered without opening, creating or migrating it. Background tickers ask
+    this for every served profile, so it is not the readiness probe's read: one connection per question per profile."""
+    return storage_health(scope).initialized()
 
 
 @contextmanager

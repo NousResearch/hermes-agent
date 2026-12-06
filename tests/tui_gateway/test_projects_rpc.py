@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shutil
 import subprocess
 import threading
 from pathlib import Path
@@ -346,12 +347,13 @@ def test_remote_scan_unreadable_root_does_not_wipe_cache(tmp_path):
     assert excluded_only
 
 
-def test_remote_scan_does_not_overwrite_a_newer_policy(tmp_path, monkeypatch):
-    """A slow scan whose policy was replaced mid-walk must leave the newer policy's rows.
+@pytest.mark.parametrize("lands", ["before_walk", "mid_walk"])
+def test_remote_scan_does_not_overwrite_a_newer_policy(tmp_path, monkeypatch, lands):
+    """A scan whose policy was replaced after its request reconciled must leave the newer rows.
 
-    Settings saves new roots while a warm-up scan of the old roots is still walking; the new
-    policy's request reconciles and records first. The old scan's late write would replace those
-    rows and stamp the old policy key, so the next tree read reconciles them away.
+    Settings saves new roots while a warm-up scan of the old roots is in flight; the new policy's
+    request reconciles and records first. The old scan's late write would replace those rows and
+    stamp the old policy key, so the next tree read reconciles them away.
     """
     from hermes_cli import projects_db as pdb
     from tui_gateway import methods_projects
@@ -364,16 +366,22 @@ def test_remote_scan_does_not_overwrite_a_newer_policy(tmp_path, monkeypatch):
     new_policy = {"enabled": True, "roots": [str(tmp_path / "new")], "exclude_paths": []}
     real_walk = os.walk
 
-    def walk_while_settings_change(top, *a, **k):
+    def settings_change():
         monkeypatch.setattr(server.os, "walk", real_walk)
         with pdb.connect_closing() as other:
             methods_projects.reconcile_repo_discovery_policy(other, new_policy)
             server._scan_discovered_repos_remote(other, new_policy)
+
+    def walk_while_settings_change(top, *a, **k):
+        settings_change()
         yield from real_walk(top, *a, **k)
 
     with pdb.connect_closing() as conn:
         methods_projects.reconcile_repo_discovery_policy(conn, old_policy)
-        monkeypatch.setattr(server.os, "walk", walk_while_settings_change)
+        if lands == "before_walk":
+            settings_change()
+        else:
+            monkeypatch.setattr(server.os, "walk", walk_while_settings_change)
         stale = server._scan_discovered_repos_remote(conn, old_policy)
         methods_projects.reconcile_repo_discovery_policy(conn, new_policy)
         roots = [r["root"] for r in pdb.list_discovered_repos(conn)]
@@ -429,25 +437,22 @@ def test_remote_scan_expands_tilde_and_clears_when_authoritative_scan_empty(tmp_
     for path in (kept, excluded):
         path.mkdir(parents=True)
         subprocess.run(["git", "init", "-q"], cwd=path, check=True)
-    empty_dir = fake_home / "empty"
-    empty_dir.mkdir(parents=True)
 
     monkeypatch.setenv("HOME", str(fake_home))
     monkeypatch.setenv("USERPROFILE", str(fake_home))  # what expanduser reads on Windows
+    policy = {"enabled": True, "roots": ["~/repos/"], "exclude_paths": ["~/repos/skip"]}
 
     with pdb.connect_closing() as conn:
-        authoritative = server._scan_discovered_repos_remote(
-            conn, {"enabled": True, "roots": ["~/repos/"], "exclude_paths": ["~/repos/skip"]}
-        )
+        authoritative = server._scan_discovered_repos_remote(conn, policy)
         rows = pdb.list_discovered_repos(conn)
 
     assert authoritative
     assert [(r["root"], r["label"]) for r in rows] == [(str(kept), "kept-repo")]
 
+    # The repo is deleted from disk; the next scan of the same roots finds nothing.
+    shutil.rmtree(kept)
     with pdb.connect_closing() as conn:
-        authoritative_empty = server._scan_discovered_repos_remote(
-            conn, {"enabled": True, "roots": ["~/empty"], "exclude_paths": []}
-        )
+        authoritative_empty = server._scan_discovered_repos_remote(conn, policy)
         remaining = pdb.list_discovered_repos(conn)
 
     assert authoritative_empty

@@ -122,14 +122,8 @@ export function SetupGuide({ ctx }: { ctx: OnboardingContext }) {
   const [busy, setBusy] = useState(false)
   const [checking, setChecking] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [sawPreferences, setSawPreferences] = useState(step === 'preferences')
+  const sawPreferences = useSawPreferences(step)
   const autostart = useGatewayAutostartOffer(scope.connectionId)
-
-  useEffect(() => {
-    if (step === 'preferences') {
-      setSawPreferences(true)
-    }
-  }, [step])
 
   const check = useCallback(async () => {
     setChecking(true)
@@ -288,16 +282,7 @@ export function SetupGuide({ ctx }: { ctx: OnboardingContext }) {
                 ))}
               </div>
             </div>
-            {autostart.offered && (
-              <div className="grid gap-2">
-                <h2 className="font-medium">{t.gatewayAutostart.sectionTitle}</h2>
-                <GatewayAutostartCheckbox
-                  checked={autostart.keepRunning}
-                  disabled={busy}
-                  onChange={autostart.setKeepRunning}
-                />
-              </div>
-            )}
+            <StartupPreferenceSection autostart={autostart} disabled={busy} heading={t.gatewayAutostart.sectionTitle} />
             <p className="text-sm text-muted-foreground">{copy.privacy}</p>
             {consent?.decided === false && (
               <div className="grid gap-3">
@@ -341,14 +326,7 @@ export function SetupGuide({ ctx }: { ctx: OnboardingContext }) {
                 {copy.check}
               </Button>
             </div>
-            {autostart.offered && !sawPreferences && (
-              <GatewayAutostartCheckbox
-                checked={autostart.keepRunning}
-                className="mt-1"
-                disabled={busy}
-                onChange={autostart.setKeepRunning}
-              />
-            )}
+            <StartupPreferenceSection autostart={autostart} className="mt-1" disabled={busy} hidden={sawPreferences} />
           </div>
         )}
         {error && (
@@ -357,7 +335,12 @@ export function SetupGuide({ ctx }: { ctx: OnboardingContext }) {
           </p>
         )}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <Button disabled={busy} onClick={() => void act(() => finishOnboarding('skipped'))} variant="ghost">
+          <Button
+            className="-ms-3"
+            disabled={busy}
+            onClick={() => void act(() => finishOnboarding('skipped'))}
+            variant="ghost"
+          >
             {copy.skip}
           </Button>
           <div className="flex flex-wrap gap-2">
@@ -379,6 +362,48 @@ export function SetupGuide({ ctx }: { ctx: OnboardingContext }) {
         </div>
       </DialogContent>
     </Dialog>
+  )
+}
+
+function useSawPreferences(step: string): boolean {
+  const [seen, setSeen] = useState(step === 'preferences')
+
+  useEffect(() => {
+    if (step === 'preferences') {
+      setSeen(true)
+    }
+  }, [step])
+
+  return seen
+}
+
+function StartupPreferenceSection({
+  autostart,
+  className,
+  disabled,
+  heading,
+  hidden
+}: {
+  autostart: ReturnType<typeof useGatewayAutostartOffer>
+  className?: string
+  disabled: boolean
+  heading?: string
+  hidden?: boolean
+}) {
+  if (hidden || !autostart.offered) {
+    return null
+  }
+
+  return (
+    <div className={heading ? 'grid gap-2' : undefined}>
+      {heading && <h2 className="font-medium">{heading}</h2>}
+      <GatewayAutostartCheckbox
+        checked={autostart.keepRunning}
+        className={className}
+        disabled={disabled}
+        onChange={autostart.setKeepRunning}
+      />
+    </div>
   )
 }
 

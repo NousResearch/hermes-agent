@@ -4,6 +4,15 @@ export const enGatewayAutostart: GatewayAutostartCopy = {
   sectionTitle: 'Startup',
   title: 'Start Hermes at login',
   description: 'Keeps mobile, messaging, and routines connected.',
+  descriptionOff: 'Only stays connected while Hermes is open.',
+  status: {
+    updating: 'Updating login service…',
+    off: 'Off · stops when you log out',
+    activeLaunchd: 'Active · macOS LaunchAgent',
+    activeSystemd: 'Active · systemd user service',
+    activeWindows: 'Active · Windows login startup',
+    activeGeneric: 'Active · login service installed'
+  },
   applyFailed: "Couldn't set Hermes to start at login. You can turn it on later in Settings.",
   loadFailed: "Couldn't read the background setting",
   saveFailed: "Couldn't change the background setting",

@@ -124,6 +124,21 @@ test('maps every unavailable reason to user-facing copy', () => {
   )
 })
 
+test('shows live supervisor status when installed and the off copy when disabled', async () => {
+  bridge(status({ backend: 'launchd', installed: true, choice: 'install' }))
+  const view = render(<GatewayAutostartSetting />)
+
+  expect(await screen.findByText(copy.status.activeLaunchd)).toBeTruthy()
+  expect(screen.getByText(copy.description)).toBeTruthy()
+  view.unmount()
+
+  bridge(status({ backend: 'systemd', installed: false, choice: 'decline' }))
+  render(<GatewayAutostartSetting />)
+
+  expect(await screen.findByText(copy.status.off)).toBeTruthy()
+  expect(screen.getByText(copy.descriptionOff)).toBeTruthy()
+})
+
 test('copy names routines, never scheduled tasks', () => {
   expect(copy.title).toBe('Start Hermes at login')
   expect(copy.description).toBe('Keeps mobile, messaging, and routines connected.')

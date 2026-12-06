@@ -408,6 +408,13 @@ class ProviderProfile:
         """
         return {}
 
+    def clamp_wire_reasoning(self, reasoning_config: dict | None) -> dict | None:
+        """``reasoning_config`` clamped onto the widest OpenAI-compatible wire vocabulary: Hermes-internal
+        ``ultra`` never reaches a wire. For profiles that pass the config through verbatim."""
+        from agent.reasoning_effort import clamp_reasoning_config
+
+        return clamp_reasoning_config(reasoning_config)
+
     def default_reasoning_config(self, model: str | None = None) -> dict | None:
         """Reasoning config the main loop sends when ``agent.reasoning_effort`` is unset.
 

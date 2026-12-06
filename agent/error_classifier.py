@@ -696,7 +696,11 @@ _REASONING_REQUIRED_MARKERS = (
 # only the disabled level is invalid, so the floor step-up (the weakest accepted level) is the
 # right recovery. Neither the strip rung nor its "unsupported" wording matches this message, so
 # without these markers the title lane fails outright instead of retrying at the floor.
-_REASONING_LEVEL_REJECTION_MARKERS = ("must be one of", "invalid value for")
+# "reasoning.effort invalid" / "Invalid reasoning.effort: ultra" (Nous Portal 400 on a level outside its set)
+# names the bad value the same way; the retry then drops the reasoning fields (route default).
+_REASONING_LEVEL_REJECTION_MARKERS = (
+    "must be one of", "invalid value for", "effort invalid", "invalid effort", "invalid reasoning",
+)
 _REASONING_CONFLICT_MARKERS = ("conflicting values", "both provided", "mutually exclusive", "cannot be used together")
 
 

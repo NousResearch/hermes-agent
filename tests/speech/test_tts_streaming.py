@@ -1225,3 +1225,17 @@ def test_flush_drops_unterminated_think_tail(tag):
     chunker = SentenceChunker()
     assert chunker.feed(f"The spoken part. {tag}half-formed reas") == []
     assert chunker.flush() == ["The spoken part."]
+
+
+def test_portaudio_init_failure_routes_playback_to_tempfile(monkeypatch, portaudio_init_fails):
+    """``import sounddevice`` raises PortAudioError (not OSError) when no audio backend can
+    start; streaming playback must fall back to tempfile playback, not crash (#165181)."""
+    import platform
+
+    from speech.synthesis import speaker as sp
+    from tools import tts_tool
+
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    with pytest.raises(OSError, match="PortAudio could not be initialized"):
+        tts_tool._import_sounddevice()
+    assert sp._StreamerPlayback._device_usable(object()) is False

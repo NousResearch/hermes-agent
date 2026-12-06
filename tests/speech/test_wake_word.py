@@ -377,6 +377,23 @@ def test_requirements_deps_present_but_no_audio_hint(monkeypatch):
     assert "audio device" in r["hint"] or "microphone" in r["hint"].lower()
 
 
+def test_portaudio_init_failure_counts_as_no_local_audio(monkeypatch, portaudio_init_fails):
+    """A PortAudioError from ``import sounddevice`` (headless backend, no PulseAudio server)
+    means "no local audio", so client capture can still arm (#165181)."""
+    _voice_loop_ready(monkeypatch)
+    monkeypatch.setattr(pm, "available", lambda f: True)
+    monkeypatch.setattr(pm_ensure, "lazy_installs_allowed", lambda: True)
+
+    assert ww._audio_available() is False
+    with pytest.raises(OSError, match="PortAudio could not be initialized"):
+        ww._import_audio()
+
+    client = ww.check_wake_word_requirements({"provider": "openwakeword", "capture": "client"})
+    assert client["available"] is True
+    local = ww.check_wake_word_requirements({"provider": "openwakeword", "capture": "local"})
+    assert local["available"] is False
+
+
 # ── openWakeWord engine (pyopen-wakeword; bundled model, no runtime fetch) ──
 
 

@@ -331,6 +331,20 @@ class TestAudioRecorder:
         with pytest.raises(RuntimeError, match="sounddevice and numpy"):
             recorder.start()
 
+    def test_portaudio_init_failure_is_reported_not_raised(self, monkeypatch, portaudio_init_fails):
+        """``import sounddevice`` raises PortAudioError (not OSError) when no audio backend
+        can start; the probes must treat that as "no audio" instead of crashing (#165181)."""
+        import pm
+        monkeypatch.setattr(pm, "available", lambda f: True)
+        from speech.voice import mode as voice_mode
+
+        assert voice_mode._audio_available() is False
+        with pytest.raises(OSError, match="PortAudio could not be initialized"):
+            voice_mode._import_audio()
+        recorder = voice_mode.AudioRecorder()
+        with pytest.raises(RuntimeError, match="PortAudio"):
+            recorder.start()
+
     def test_start_oserror_points_at_portaudio_not_pip(self, monkeypatch):
         """OSError from _import_audio means PortAudio's shared library is
         missing — pip can't fix that. The error must point at the system

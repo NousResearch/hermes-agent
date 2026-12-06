@@ -220,7 +220,15 @@ def enrolled_profile_phrases() -> dict[str, str]:
 
 def _import_audio():
     import numpy as np
-    import sounddevice as sd
+    try:
+        import sounddevice as sd
+    except (ImportError, OSError):
+        raise
+    except Exception as exc:
+        # Importing sounddevice runs Pa_Initialize(), which raises PortAudioError (not an
+        # OSError) when no audio backend is reachable, e.g. a headless Linux box without a
+        # PulseAudio server. Report it like a missing PortAudio library so callers fall back.
+        raise OSError(f"PortAudio could not be initialized: {exc}") from exc
     return sd, np
 
 

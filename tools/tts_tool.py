@@ -73,7 +73,16 @@ def _sdk_importer(module: str, attr: Optional[str] = None, feature: Optional[str
             with contextlib.suppress(Exception):
                 from pm import ensure_import as _pm_ensure
                 _pm_ensure(feature)
-        mod = importlib.import_module(module)
+        try:
+            mod = importlib.import_module(module)
+        except (ImportError, OSError):
+            raise
+        except Exception as exc:
+            if module != "sounddevice":
+                raise
+            # sounddevice runs Pa_Initialize() at import; with no reachable audio backend
+            # (headless box, no PulseAudio server) that raises PortAudioError, not OSError.
+            raise OSError(f"PortAudio could not be initialized: {exc}") from exc
         return getattr(mod, attr) if attr else mod
     _import.__name__ = f"_import_{module.split('.')[0]}"
     return _import

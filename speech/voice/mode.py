@@ -56,7 +56,14 @@ def _import_audio():
             pm.ensure_import("audio-io")
         except pm.InstallError as exc:
             raise ImportError(str(exc)) from exc
-    import sounddevice as sd
+    try:
+        import sounddevice as sd
+    except (ImportError, OSError):
+        raise
+    except Exception as exc:
+        # Pa_Initialize() runs at import and raises PortAudioError (not an OSError) when no
+        # audio backend is reachable, e.g. a headless Linux box without a PulseAudio server.
+        raise OSError(f"PortAudio could not be initialized: {exc}") from exc
     import numpy as np
     return sd, np
 

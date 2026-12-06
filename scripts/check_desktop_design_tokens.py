@@ -407,9 +407,18 @@ def file_findings(rel: str, text: str) -> list[Finding]:
 #                        the card's rhythm and its header-to-first-child spacing come from tokens.
 #   card-pad-one-sided   ``padding-inline: A B`` with a zero on exactly one side — the row hugs one
 #                        card edge and floats off the other.
+#   card-pad-block-one-sided
+#                        the block-axis twin: a nonzero `padding-block-start`/`-end` with no
+#                        counterpart, or ``padding-block: 0 X``. The row hugs its top or bottom edge.
+#   full-bleed-width     a rule combines a negative `margin-inline` outset with ``width: 100%``; the
+#                        negative margin shifts the box left without widening it, so the right edge
+#                        clips by twice the inset. Use ``width: calc(100% + 2 * <inset>)``.
 #   field-utility-sniff  a Portal selector sniffs a Tailwind styling utility (``[class~='border-0']``)
 #                        to decide a field's chrome; a renamed or ``!``-important utility silently
 #                        drops the field out of the contract. Opt out with ``[data-field='bare']``.
+#   field-contract-scattered
+#                        a rule outside ``portal-controls.css`` redefines a field's control-radius
+#                        chrome: the field contract must have one source.
 #   field-adhoc-radius   a Portal rule gives a field a radius other than the control/chip step.
 #   field-ghost          a Portal rule strips a field's stroke or fill outside ``[data-field='bare']``,
 #                        which is how a "ghost" input appears beside a real one.
@@ -425,13 +434,13 @@ CARD_FAMILY = (
 )
 _CARD_ALT = "|".join(dict.fromkeys(CARD_FAMILY))
 _CARD_CHILD_RX = re.compile(rf"\.(?:{_CARD_ALT})\b[^{{}}]*>")
-_CARD_ANY_RX = re.compile(rf"\.(?:{_CARD_ALT})\b")
 # A section head and the first card under it are one rhythm: the heading's own spacing is a token too.
 _SECTION_HEAD_RX = re.compile(r"\.(?:portal-section-head|global-settings-section-head|global-settings-disclosure-title)\b")
 # The one marker of a deliberate full-bleed band (page-section.css / global-overviews.css).
 _FULL_BLEED_RX = re.compile(r"calc\(\s*-1\s*\*\s*var\(\s*--portal-settings-inset\s*\)\s*\)")
-_ZERO_RX = re.compile(r"^0(?:px|rem|em|%)?(?:\s|$)")
 _PARTIAL_FLAT_RX = re.compile(r"^0(?:px|rem|em)?\s+\S|\s0(?:px|rem|em)?(?:\s|$)")
+# A genuine negative inline outset: ``calc(-1 * <inset>)`` or ``calc(-1*<inset>)``.
+_NEGATIVE_INLINE_OUTSET_RX = re.compile(r"calc\(\s*-\s*1\s*\*")
 # A field the contract owns. Only its own identity selectors count: an ``input`` nested under a
 # wrapper that draws the chrome (``.conn-search input``) is the wrapper's field, not a second one.
 _FIELD_SLOT_RX = re.compile(r"\[data-slot=['\"](?:input|input-group|textarea)['\"]\]")
@@ -516,6 +525,12 @@ def _card_rule_findings(rel: str, prelude: str, block: Block, radii: list[Decl])
             found.append(Finding(rel, decl.line, "card-spacing-literal", f"{prelude[:100]} -> {prop}: {decl.value}"))
         if prop == "padding-inline" and _pad_is_one_sided(decl.value):
             found.append(Finding(rel, decl.line, "card-pad-one-sided", f"{prelude[:100]} -> padding-inline: {decl.value}"))
+    one_sided_block = _block_padding_is_one_sided(block)
+    if one_sided_block is not None:
+        found.append(Finding(
+            rel, one_sided_block.line, "card-pad-block-one-sided",
+            f"{prelude[:100]} -> {one_sided_block.prop}: {one_sided_block.value}",
+        ))
     return found
 
 
@@ -532,6 +547,44 @@ def _pad_is_one_sided(value: str) -> bool:
     if not right or not _PARTIAL_FLAT_RX.search(value):
         return False
     return _is_zero(left) != _is_zero(right)
+
+
+def _block_padding_is_one_sided(block: Block) -> Decl | None:
+    """A card row whose block padding lands on only one edge: a nonzero ``padding-block-end``/
+    ``-start`` with the opposite longhand absent, or ``padding-block: 0 X``. A one-value shorthand
+    (symmetric) or an explicit pair is fine; the row is only off the edge when one side is empty."""
+    props = {d.prop.lower(): d for d in block.decls if not d.exempt}
+    if "padding" in props:
+        return None
+    shorthand = props.get("padding-block")
+    if shorthand is not None:
+        parts = shorthand.value.split()
+        if len(parts) == 2 and _is_zero(parts[0]) != _is_zero(parts[1]):
+            return shorthand
+        return None
+    start, end = props.get("padding-block-start"), props.get("padding-block-end")
+    if end is not None and start is None and not _is_zero(end.value):
+        return end
+    if start is not None and end is None and not _is_zero(start.value):
+        return start
+    return None
+
+
+def _full_bleed_width(block: Block) -> Decl | None:
+    """The width that clips a negative inline outset: ``margin-inline: calc(-1 * …)`` shifts the box
+    left without widening it, so a literal ``width: 100%`` leaves the right edge short by 2 × inset."""
+    outset = next(
+        (d for d in block.decls if not d.exempt and d.prop.lower() == "margin-inline"
+         and _NEGATIVE_INLINE_OUTSET_RX.search(d.value)),
+        None,
+    )
+    if outset is None:
+        return None
+    return next(
+        (d for d in block.decls if not d.exempt and d.prop.lower() in ("width", "inline-size")
+         and d.value.strip() == "100%"),
+        None,
+    )
 
 
 _BARE_OPT_OUT_RX = re.compile(r"\[data-field=['\"]bare['\"]\]")
@@ -562,6 +615,8 @@ def _field_rule_findings(rel: str, prelude: str, block: Block) -> list[Finding]:
             continue
         prop = decl.prop.lower()
         if re.fullmatch(r"border(-[a-z]+)*-radius", prop) and "var(" in decl.value:
+            if "--portal-radius-control" in decl.value and rel != _FIELD_CONTRACT_FILE:
+                found.append(Finding(rel, decl.line, "field-contract-scattered", f"{prelude[:100]} -> {decl.value}"))
             if not any(token in decl.value for token in _CONTROL_RADII):
                 found.append(Finding(rel, decl.line, "field-adhoc-radius", f"{prelude[:100]} -> {decl.value}"))
         if bare:
@@ -588,6 +643,12 @@ def structure_findings(rel: str, text: str) -> list[Finding]:
         radii = [d for d in block.decls if re.fullmatch(r"border(-[a-z]+)*-radius", d.prop.lower()) and not d.exempt]
         found += _card_rule_findings(rel, prelude, block, radii)
         found += _field_rule_findings(rel, prelude, block)
+        clipped = _full_bleed_width(block)
+        if clipped is not None:
+            found.append(Finding(
+                rel, clipped.line, "full-bleed-width",
+                f"{prelude[:110]} -> margin-inline: calc(-1 * …) with {clipped.prop}: {clipped.value}",
+            ))
     return found
 
 
@@ -873,8 +934,9 @@ def _collect_check_output(
         composition,
         "card composition: a card is one borderless rounded surface whose rows sit on its text edge "
         "(full-bleed bands use `margin-inline: calc(-1 * var(--portal-settings-inset)); padding-inline: "
-        "var(--portal-settings-inset); border-radius: 0`), fields read the one control contract in "
-        f"{_FIELD_CONTRACT_FILE} and opt out of chrome only with [data-field='bare']",
+        "var(--portal-settings-inset); border-radius: 0` and `width: calc(100% + 2 * var(--portal-settings-inset))`, "
+        "never `width: 100%`; rows keep their padding symmetric on both axes), fields read the one control "
+        f"contract in {_FIELD_CONTRACT_FILE} and opt out of chrome only with [data-field='bare']",
     ))
     if stale:
         lines.append("apps/desktop/DESIGN.md token tables are stale: run python scripts/check_desktop_design_tokens.py --write-docs")

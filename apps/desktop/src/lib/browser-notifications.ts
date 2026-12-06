@@ -231,9 +231,14 @@ function watchWorkerUpdates(registration: ServiceWorkerRegistration): ServiceWor
 
 /** *registration* once a worker of it is active: `showNotification` refuses a registration without one. */
 async function whenActive(registration: ServiceWorkerRegistration): Promise<ServiceWorkerRegistration> {
-  const pending = registration.installing ?? registration.waiting
+  const pending =
+    registration.active?.state === 'activating'
+      ? registration.active
+      : !registration.active
+        ? (registration.installing ?? registration.waiting)
+        : null
 
-  if (!registration.active && pending) {
+  if (pending && pending.state !== 'activated') {
     await new Promise<void>((resolve, reject) => {
       pending.addEventListener('statechange', () => {
         if (pending.state === 'activated') {

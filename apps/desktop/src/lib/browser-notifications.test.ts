@@ -480,6 +480,22 @@ describe('installBrowserNotifications', () => {
     expect(newPosted).toEqual([{ tab: 'tab-upgrade-1', type: 'hermes:client-id' }])
   })
 
+  it('waits for an activating worker to reach activated before showing a notification', async () => {
+    FakeNotification.permission = 'granted'
+    const registration = new FakeRegistration()
+    const activating = new FakeWorker('activating')
+    registration.active = activating
+    stubServiceWorker(registration)
+
+    const shown = notifications.showBrowserNotification({ body: 'hi', kind: 'test', title: 'Hermes' })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(registration.shown).toEqual([])
+
+    activating.moveTo('activated')
+    expect(await shown).toBe(true)
+    expect(registration.shown).toHaveLength(1)
+  })
+
   it('retains the tab notifier id in sessionStorage across a page reload', async () => {
     FakeNotification.permission = 'granted'
     const registration = new FakeRegistration()

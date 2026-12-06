@@ -264,6 +264,26 @@ describe('$durableStatusItemsByStoredSession', () => {
 
     expect(Object.keys($backgroundSettledAtByRuntime.get()).length).toBeLessThanOrEqual(64)
   })
+
+  it('does not republish when another chat streams or polls without changing this chat', () => {
+    $sessionStates.set({ 'rt-a': boundState('stored-a'), 'rt-b': boundState('stored-b') })
+    $backgroundStatusBySession.set({ 'rt-a': [running('p1')] })
+
+    const slice = durableRows()
+    let notifies = 0
+    const off = $durableStatusItemsByStoredSession.listen(() => {
+      notifies += 1
+    })
+
+    // A streaming delta republishes $sessionStates with the same bindings.
+    $sessionStates.set({ ...$sessionStates.get(), 'rt-b': { ...boundState('stored-b'), busy: true } })
+    // A poll rewrites the same rows as fresh objects.
+    $backgroundStatusBySession.set({ 'rt-a': [running('p1')], 'rt-b': [] })
+
+    off()
+    expect(notifies).toBe(0)
+    expect(durableRows()).toBe(slice)
+  })
 })
 
 describe('durableStatusTarget', () => {

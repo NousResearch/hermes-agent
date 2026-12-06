@@ -35,6 +35,36 @@ interface AliasRows {
 
 type LineageRows = Parameters<typeof lineageAliases>[1]
 
+/** Runtime id → the stored conversation it is bound to. */
+type RuntimeBindings = Readonly<Record<string, string>>
+
+let previousBindings: RuntimeBindings = {}
+
+/** `$sessionStates` republishes on every streaming delta, but the projection
+ *  reads only each runtime's stored binding. Republish only when a binding
+ *  moves, so a token in any chat never recomputes the projection. */
+const $storedIdByRuntime = computed($sessionStates, states => {
+  const next: Record<string, string> = {}
+  let unchanged = true
+  let count = 0
+
+  for (const [runtimeId, state] of Object.entries(states)) {
+    const storedId = state?.storedSessionId
+
+    if (storedId) {
+      next[runtimeId] = storedId
+      count += 1
+      unchanged &&= previousBindings[runtimeId] === storedId
+    }
+  }
+
+  unchanged &&= count === Object.keys(previousBindings).length
+
+  return (previousBindings = unchanged ? previousBindings : next)
+})
+
+let previousProjection: Record<string, ComposerStatusItem[]> = {}
+
 /** Tests/teardown: drop every held row and settled stamp. */
 export function resetDurableStatusCache(): void {
   clearDurableStatusState()
@@ -68,7 +98,7 @@ function claimRows(
  *  infinitely fresh rather than reading the clock here. */
 function collectLiveBackground(
   statusItems: Record<string, ComposerStatusItem[] | undefined>,
-  states: Record<string, { storedSessionId?: null | string } | undefined>,
+  bindings: RuntimeBindings,
   lineageRows: LineageRows,
   roster: LiveWorkRoster,
   routes: LiveWorkRosterRoutes,
@@ -87,7 +117,7 @@ function collectLiveBackground(
       continue
     }
 
-    const storedId = states[runtimeId]?.storedSessionId ?? runtimeId
+    const storedId = bindings[runtimeId] ?? runtimeId
     const aliases = lineageAliases(storedId, lineageRows)
 
     // Same guard as $backgroundRunningSessionIds: an ID-only projection must
@@ -115,14 +145,14 @@ function collectLiveBackground(
 
 function latestSettledFor(
   aliases: readonly string[],
-  states: Record<string, { storedSessionId?: null | string } | undefined>,
+  bindings: RuntimeBindings,
   lineageRows: LineageRows,
   settledAt: Record<string, number>
 ): number {
   let latest = -Infinity
 
   for (const [runtimeId, at] of Object.entries(settledAt)) {
-    const storedId = states[runtimeId]?.storedSessionId ?? runtimeId
+    const storedId = bindings[runtimeId] ?? runtimeId
 
     if (aliases.includes(storedId) || lineageAliases(storedId, lineageRows).some(alias => aliases.includes(alias))) {
       latest = Math.max(latest, at)
@@ -135,7 +165,7 @@ function latestSettledFor(
 /** Retain rows across a runtime rebind; release only on proof of idle. */
 function collectSurvivingHolds(
   heldByStoredId: Record<string, HeldBackgroundRows>,
-  states: Record<string, { storedSessionId?: null | string } | undefined>,
+  bindings: RuntimeBindings,
   lineageRows: LineageRows,
   settledAt: Record<string, number>,
   roster: LiveWorkRoster,
@@ -148,7 +178,7 @@ function collectSurvivingHolds(
 
     const released =
       hasAmbiguousRosterRoute(aliases, routes) ||
-      latestSettledFor(aliases, states, lineageRows, settledAt) >= held.heardAt ||
+      latestSettledFor(aliases, bindings, lineageRows, settledAt) >= held.heardAt ||
       rosterSaysIdle(roster, 'background', aliases, held.heardAt, routes)
 
     if (released) {
@@ -216,7 +246,10 @@ function pruneIdleHolds() {
   for (const [storedId, rows] of Object.entries(held)) {
     const aliases = lineageAliases(storedId, lineageRows)
 
-    if (hasAmbiguousRosterRoute(aliases, routes) || rosterSaysIdle(roster, 'background', aliases, rows.heardAt, routes)) {
+    if (
+      hasAmbiguousRosterRoute(aliases, routes) ||
+      rosterSaysIdle(roster, 'background', aliases, rows.heardAt, routes)
+    ) {
       releaseBackgroundHold(storedId)
     }
   }
@@ -245,13 +278,13 @@ $liveWorkRosterRoutes.listen(pruneIdleHolds)
  * `mergeStatusItems` drops them as soon as live rows of the same type arrive,
  * so a count can never double.
  *
- * Pure by construction: the hold atom's TTL timer owns expiry, so this never
- * reads the clock or mutates module state while computing.
+ * The hold atom's TTL timer owns expiry, so this never reads the clock; the
+ * only module state it touches is the previous output, kept for identity.
  */
 export const $durableStatusItemsByStoredSession = computed(
   [
     $backgroundStatusBySession,
-    $sessionStates,
+    $storedIdByRuntime,
     $sessions,
     $portalProjectSessions,
     $liveWorkRoster,
@@ -259,30 +292,37 @@ export const $durableStatusItemsByStoredSession = computed(
     $backgroundSettledAtByRuntime,
     $heldBackgroundByStoredId
   ],
-  (statusItems, states, sessions, projectSessions, roster, routes, settledAt, heldByStoredId) => {
+  (statusItems, bindings, sessions, projectSessions, roster, routes, settledAt, heldByStoredId) => {
     const lineageRows = sessionsWithHydratedProjects(sessions, projectSessions)
     const eventFedAt = new Map<string, number>()
     const rowsByAlias = new Map<string, Map<string, ComposerStatusItem>>()
 
-    for (const live of collectLiveBackground(statusItems, states, lineageRows, roster, routes, eventFedAt)) {
+    for (const live of collectLiveBackground(statusItems, bindings, lineageRows, roster, routes, eventFedAt)) {
       claimRows(rowsByAlias, live.aliases, live.items)
     }
 
-    for (const held of collectSurvivingHolds(heldByStoredId, states, lineageRows, settledAt, roster, routes)) {
+    for (const held of collectSurvivingHolds(heldByStoredId, bindings, lineageRows, settledAt, roster, routes)) {
       claimRows(rowsByAlias, held.aliases, held.items)
     }
 
     addRosterPlaceholders(rowsByAlias, roster, eventFedAt, lineageRows, routes)
 
     const projected: Record<string, ComposerStatusItem[]> = {}
+    let unchanged = true
 
+    // Same identity contract as `$statusItemsBySession`: an unchanged
+    // conversation keeps its array, and an unchanged map keeps its reference
+    // so `computed` skips the notify and no slice subscriber re-renders.
     for (const [alias, rows] of rowsByAlias) {
       if (rows.size > 0) {
-        projected[alias] = [...rows.values()]
+        projected[alias] = stabilizeItems(previousProjection[alias], [...rows.values()])
+        unchanged &&= projected[alias] === previousProjection[alias]
       }
     }
 
-    return projected
+    unchanged &&= Object.keys(projected).length === Object.keys(previousProjection).length
+
+    return (previousProjection = unchanged ? previousProjection : projected)
   }
 )
 

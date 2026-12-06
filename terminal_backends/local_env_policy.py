@@ -7,9 +7,11 @@ import logging
 import os
 import re
 import sys
+from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX
+from hermes_scope import push_state
 
 logger = logging.getLogger(__name__)
 
@@ -517,19 +519,30 @@ def _raw_config_behind_effective() -> Any:
         return {}
 
 
-def hermes_consumed_credentials(names: Iterable[str]) -> frozenset:
-    """The subset of *names* the ACTIVE profile itself consumes as a credential, for env that is
-    forwarded implicitly (no skill, operator or server declared the name). Derived from the
-    consumers, not listed: the blocklist and dynamic internal secrets; the tokens a messaging
-    adapter connects with (``profile_channels.credential_env_keys``); the numbered siblings
-    ``<KEY>_2``.. and the persisted ``env:VAR`` rows the credential pool rotates through
-    (``credential_pool._env_key_var_candidates``); the names the profile's config.yaml points a
-    credential at (``key_env``, ``secret_env``, ..., :func:`_config_declared_key_envs`) or that a
-    credential field of it or of the managed-scope config references as ``${VAR}``
-    (:func:`_config_credential_env_refs`); and a
-    ``<NAME>_<PROFILE>`` source name that hydration also applies as ``<NAME>``
-    (``secret_sources.registry._profile_alias_target``). Resolved per call: pool rows, config,
-    plugin adapters and the profile differ per served profile."""
+def hermes_consumed_credentials(
+    names: Iterable[str], *, home: str | Path | None = None,
+    include_plugin_adapters: bool = True,
+) -> frozenset:
+    """The subset of *names* that *home* (default: the active process home) itself consumes as a
+    credential, for env that is forwarded implicitly (no skill, operator or server declared the
+    name). Derived from the consumers, not listed: the blocklist and dynamic internal secrets;
+    the tokens a messaging adapter connects with (``profile_channels.credential_env_keys``); the
+    numbered siblings ``<KEY>_2``.. and the persisted ``env:VAR`` rows the credential pool rotates
+    through (``credential_pool._env_key_var_candidates``); the names the profile's config.yaml
+    points a credential at (``key_env``, ``secret_env``, ..., :func:`_config_declared_key_envs`)
+    or that a credential field of it or of the managed-scope config references as ``${VAR}``
+    (:func:`_config_credential_env_refs`); and a ``<NAME>_<PROFILE>`` source name that hydration
+    also applies as ``<NAME>`` (``secret_sources.registry._profile_alias_target``). Resolved per
+    call: pool rows, config, plugin adapters and the profile differ per served profile.
+
+    ``home`` lets a routed profile's publisher evaluate against the profile being hydrated rather
+    than the launch profile. ``include_plugin_adapters=False`` avoids triggering plugin discovery
+    during startup; registered adapters, manifests and config refs are still checked."""
+    if home is not None:
+        with push_state(home=str(Path(home).expanduser())):
+            return hermes_consumed_credentials(
+                names, include_plugin_adapters=include_plugin_adapters
+            )
     from agent.secret_sources.registry import _active_profile_name, _profile_alias_target
     from hermes_cli.auth import read_credential_pool
     from hermes_cli.config import load_config_readonly
@@ -537,8 +550,9 @@ def hermes_consumed_credentials(names: Iterable[str]) -> frozenset:
     from hermes_cli.profile_channels import credential_env_keys
     from hermes_constants import get_hermes_home
 
-    adapter_keys = credential_env_keys()
+    adapter_keys = credential_env_keys() if include_plugin_adapters else {}
     registered = _registered_adapter_secret_env()
+    bootstrap = {n.upper() for n in _secret_source_bootstrap_env()}
     pool_rows = {
         str(entry.get("source"))[len("env:"):].strip()
         for entries in read_credential_pool().values() if isinstance(entries, list)
@@ -553,9 +567,12 @@ def hermes_consumed_credentials(names: Iterable[str]) -> frozenset:
 
     def consumed(name: str) -> bool:
         upper = name.upper()
-        return name in declared or _is_hermes_internal_secret(name) or any(
-            _is_provider_env_blocklisted(candidate, registered) or candidate in adapter_keys
-            for candidate in (upper, _NUMBERED_SIBLING_RE.sub("", upper)))
+        return (name in declared or upper in bootstrap or _is_hermes_internal_secret(name)
+                or any(
+                    candidate in declared
+                    or _is_provider_env_blocklisted(candidate, registered)
+                    or candidate in adapter_keys
+                    for candidate in (upper, _NUMBERED_SIBLING_RE.sub("", upper))))
 
     return frozenset(
         name for name in names

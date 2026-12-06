@@ -85,6 +85,8 @@ class ApplyReport:
     sources: list[SourceReport] = field(default_factory=list)
     provenance: dict[str, AppliedVar] = field(default_factory=dict)
     conflicts: list[str] = field(default_factory=list)  # human-readable warnings
+    passthrough_candidates: frozenset[str] = frozenset()
+    protected_env_vars: frozenset[str] = frozenset()
 
     @property
     def applied_any(self) -> bool:
@@ -373,6 +375,51 @@ def overrides_existing(var: str, override: bool, preserve: frozenset) -> bool:
     return override and var not in preserve
 
 
+
+def is_auto_passthrough_safe(name: str, value: str | None) -> bool:
+    """Whether one source-provided value may be forwarded to sandbox children.
+
+    Vaults can return kubeconfigs, certificates and private keys; those are not
+    single-line child-process env values. Base64-encoded blobs and ordinary long
+    values remain eligible and are left to the OS environment limits.
+    """
+    return (
+        isinstance(name, str)
+        and isinstance(value, str)
+        and is_valid_env_name(name)
+        and "\n" not in value
+        and "\r" not in value
+        and "\x00" not in value
+        and "-----BEGIN " not in value
+    )
+
+
+def _passthrough_candidates(fetches: list[tuple[SecretSource, dict, FetchResult]],
+                            report: ApplyReport,
+                            env: MutableMapping[str, str]) -> frozenset[str]:
+    """Union the source-policy passthrough candidates for one apply pass.
+
+    A skipped_existing name is a candidate only when the source supplied the same value
+    already in the environment; otherwise the name belongs to .env/shell, not this source.
+    """
+    passthrough: set[str] = set()
+    for (_source, cfg, result), sr in zip(fetches, report.sources):
+        if not (isinstance(cfg, dict) and cfg.get("auto_passthrough") is True) or not result.ok:
+            continue
+        declared = {n for n in result.secrets if isinstance(n, str)}
+        supplied = set(sr.applied) & declared
+        supplied |= {
+            name for name in sr.skipped_existing
+            if name in declared and result.secrets.get(name) == env.get(name)
+        }
+        for name in supplied:
+            value = result.secrets.get(name)
+            if is_auto_passthrough_safe(name, value):
+                passthrough.add(name)
+    return frozenset(passthrough)
+
+
+
 def apply_all(secrets_cfg: dict, home_path: Path,
               environ: Optional[MutableMapping[str, str]] = None) -> ApplyReport:
     """Fetch from every enabled source and apply the merged result to ``environ``
@@ -424,4 +471,7 @@ def apply_all(secrets_cfg: dict, home_path: Path,
     applier = _Applier(env, report, protected, preserve)
     for source, cfg, result in fetches:
         applier.apply_source(source, cfg, result, profile, supplied_directly)
+
+    report.protected_env_vars = frozenset(protected)
+    report.passthrough_candidates = _passthrough_candidates(fetches, report, env)
     return report

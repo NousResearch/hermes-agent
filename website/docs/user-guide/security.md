@@ -706,7 +706,7 @@ First-party platform credentials — the `BUZZ_*` variables used by the Buzz mes
 
 ### How It Works
 
-Two mechanisms allow specific variables through the sandbox filters:
+Three mechanisms allow specific variables through the sandbox filters:
 
 **1. Skill-scoped passthrough (automatic)**
 
@@ -740,6 +740,19 @@ terminal:
 The [managed scope](./managed-scope.md) can set the same list (an administrator's, or a sandbox launcher's for the variables its children need); a managed list replaces the profile's, and provider credentials are refused from either.
 
 Both lists apply to `terminal`, `execute_code` and `no_agent` cron scripts alike. A declared variable is forwarded with the value of the profile the child runs for: when one process serves several profiles (multi-profile gateway, Desktop/dashboard backend) each profile's declared value comes from its own `.env` / secret sources, never from the process environment the launch profile populated, and the launch profile's `.env` credentials are dropped from a served profile's children.
+
+**3. Secret-source auto passthrough (opt-in per source)**
+
+A secret source (bundled or plugin) can publish the credentials it resolves to the profile's children by declaring `auto_passthrough: true` on its source config:
+
+```yaml
+secrets:
+  bitwarden:
+    enabled: true
+    auto_passthrough: true
+```
+
+The default is off. Names are published only when the source supplied the value — applied, or identical to a value already present — and are scoped to the target profile's home. They are refreshed on the next reset or first hydration; an already-applied home is not re-fetched until then, and a disabled or failed source clears its contribution when it is re-evaluated. Provider/adapter credentials, bootstrap tokens, config-plane names, process-control names (loader, shell, TLS overrides), multi-line values (kubeconfigs, certificates, private keys) and PEM-armored blocks are refused. Because this widens the set of credentials available to LLM-generated code, prefer explicit `terminal.env_passthrough` names when the source returns unrelated data, and scope the source's vault project/folder to the credentials that profile actually needs.
 
 ### Credential File Passthrough (OAuth tokens, etc.) {#credential-file-passthrough}
 

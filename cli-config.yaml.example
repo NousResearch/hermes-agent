@@ -2415,6 +2415,8 @@ updates:
 #     are skipped with a startup warning (never a silent clobber)
 #   - a source's override_existing lets it beat .env/shell values, but
 #     never another secret source's claim
+#   - a source's auto_passthrough publishes the values it supplied to
+#     that profile's sandboxed children (default: false)
 # Docs: https://hermes-agent.nousresearch.com/docs/user-guide/secrets/
 #
 # secrets:
@@ -2432,6 +2434,7 @@ updates:
 #       enabled: false
 #       max_stale_seconds: 0               # 0 disables stale fallback
 #     override_existing: true              # BSM values win over existing env
+#     auto_passthrough: false              # any source: publish supplied values to children
 #     auto_install: true                   # lazy-download bws into ~/.hermes/bin
 #
 #   # ---- 1Password (op CLI) -------------------------------------------------

@@ -140,6 +140,112 @@ def get_secret_source(env_var: str) -> str | None:
     return _SECRET_SOURCES.get(env_var)
 
 
+# Remote-plane env names stay non-passthrough even when the file backend is active
+# (the file backend declares no plane credentials of its own, and core avoids importing
+# the remote config_backend plugin).
+_SOURCE_PASSTHROUGH_PLANE_NAMES = frozenset({
+    "HERMES_CONFIG_REMOTE_URL", "HERMES_CONFIG_INSTANCE_ID",
+    "GATEWAY_RELAY_IDP_TOKEN_URL", "GATEWAY_RELAY_IDP_CLIENT_ID",
+    "GATEWAY_RELAY_IDP_CLIENT_SECRET", "GATEWAY_RELAY_IDP_SCOPE",
+    "HERMES_SHARED_AUTH_DIR", "HERMES_PORTAL_BASE_URL", "NOUS_PORTAL_BASE_URL",
+})
+_SOURCE_PASSTHROUGH_EXTRA_DENYLIST = frozenset({
+    "AWS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "GIT_SSL_NO_VERIFY",
+    "HERMES_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED",
+    "NOUS_INFERENCE_BASE_URL", "OPENSSL_CONF", "OPENSSL_ENGINES", "OPENSSL_MODULES",
+    "PIP_CERT", "REQUESTS_CA_BUNDLE", "SSLKEYLOGFILE",
+})
+_SOURCE_PASSTHROUGH_TLS_PREFIX = "SSL_CERT_"
+
+
+def _protected_source_env_names(backend) -> frozenset[str]:
+    from hermes_cli.config_backend import BACKEND_ENV
+
+    return (
+        backend.protected_env_names()
+        | backend.deployment_env_names()
+        | backend.bootstrap_env_names()
+        | _SOURCE_PASSTHROUGH_PLANE_NAMES
+        | {BACKEND_ENV}
+    )
+
+
+def _source_passthrough_name_allowed(name: str) -> bool:
+    from hermes_cli.auth_external_process import env_writer_launch_denylist
+    from hermes_cli.config import (
+        _ENV_VAR_NAME_DENYLIST,
+        _ENV_VAR_NAME_DENY_PREFIXES,
+        _env_var_policy_name,
+    )
+
+    policy_name = _env_var_policy_name(name)
+    return (
+        policy_name not in _ENV_VAR_NAME_DENYLIST
+        and not policy_name.startswith(_ENV_VAR_NAME_DENY_PREFIXES)
+        and policy_name not in {
+            _env_var_policy_name(n) for n in env_writer_launch_denylist()
+        }
+        and name.upper() not in _SOURCE_PASSTHROUGH_EXTRA_DENYLIST
+        and not name.upper().startswith(_SOURCE_PASSTHROUGH_TLS_PREFIX)
+    )
+
+
+def _source_passthrough_names(home_path: Path, report, env: dict, backend) -> frozenset[str]:
+    """Filter the report's auto_passthrough candidates for one home.
+
+    apply_all computed the source-policy candidates; this layer adds the target-home
+    credential, D32 and value checks. ``backend`` is the pass's latched backend.
+    Fail closed on any filter error.
+    """
+    names = set(report.passthrough_candidates or ())
+    if not names:
+        return frozenset()
+    try:
+        from agent.secret_sources.registry import is_auto_passthrough_safe
+        from terminal_backends.local_env_policy import hermes_consumed_credentials
+
+        names = {name for name in names if _source_passthrough_name_allowed(name)}
+        names -= set(hermes_consumed_credentials(names, home=home_path, include_plugin_adapters=False))
+        from hermes_cli.config import _env_var_policy_name
+        protected = {
+            _env_var_policy_name(n)
+            for n in (*_protected_source_env_names(backend),
+                      *getattr(report, "protected_env_vars", ()))
+        }
+        names = {name for name in names if _env_var_policy_name(name) not in protected}
+    except Exception:
+        logger.warning(
+            "auto_passthrough: filter failed for %s; refusing all names",
+            home_path,
+            exc_info=True,
+        )
+        return frozenset()
+
+    return frozenset(
+        name for name in names
+        if is_auto_passthrough_safe(name, env.get(name))
+    )
+
+
+def _publish_source_passthrough(home_path: Path, report, env: dict, backend) -> None:
+    from terminal_backends.env_passthrough import set_source_passthrough
+
+    set_source_passthrough(
+        home_path, _source_passthrough_names(home_path, report, env, backend)
+    )
+
+
+def _clear_source_passthrough(home_path: str | os.PathLike[str] | None = None) -> None:
+    from terminal_backends.env_passthrough import (
+        clear_all_source_passthrough, clear_source_passthrough,
+    )
+
+    if home_path is None:
+        clear_all_source_passthrough()
+    else:
+        clear_source_passthrough(home_path)
+
+
 def _record_supplied_names(report) -> set[str]:
     """Every name *report*'s sources supplied — applied, or skipped because a value already existed —
     recorded into ``_SOURCE_SUPPLIED_NAMES`` so the routed-child scrub knows the source owns it."""
@@ -248,6 +354,7 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
     # longer be evaluated. Publish only the snapshot established by this attempt.
     _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
     _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
+    _clear_source_passthrough(home)
 
     try:
         cfg = _load_secrets_config(home)
@@ -293,7 +400,8 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
     # every retry refuses again until the mapping is removed); the file backend drops the selector.
     from hermes_cli.config_backend import get_config_backend
 
-    _refuse_protected_env_from_sources(report, get_config_backend(), env_before, env=local_env, routed_home=home)
+    backend = get_config_backend()
+    _refuse_protected_env_from_sources(report, backend, env_before, env=local_env, routed_home=home)
 
     # Routed profiles have no runtime reset path. Keep a failed source retryable so correcting its
     # profile-local bootstrap credentials takes effect on the next turn; successful sources from a
@@ -315,6 +423,7 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
     from agent.redact_secret_sources import publish_secret_source_values
 
     publish_secret_source_values(home, values)
+    _publish_source_passthrough(home, report, local_env, backend)
     return dict(values)
 
 
@@ -333,11 +442,13 @@ def reset_secret_source_cache(hermes_home: str | os.PathLike | None = None) -> N
         _SECRET_SOURCE_RESTORE_BY_HOME.clear()
         _SECRET_SOURCE_WRITES_BY_HOME.clear()
         _RELEASED_BRIDGE_CLAIMS_BY_HOME.clear()
+        _clear_source_passthrough()
         return
     home_key = hermes_home_key(hermes_home)
     _APPLIED_HOMES.discard(home_key)
     _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
     _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
+    _clear_source_passthrough(hermes_home)
 
 
 def format_secret_source_suffix(env_var: str) -> str:
@@ -1313,6 +1424,7 @@ def _apply_external_secret_sources(home_path: Path) -> None:
     # review). A config READ failure above keeps them — fail-open, same as the fetch-failure path below.
     if not cfg:
         _revoke_secret_source_writes(home_path, keep=lambda _name, _source: False)
+        _clear_source_passthrough(home_path)
         _publish_live_source_values(home_key, home_path, {})
         return
 
@@ -1322,12 +1434,14 @@ def _apply_external_secret_sources(home_path: Path) -> None:
     any_enabled = any(isinstance(v, dict) and v.get("enabled") is True for v in cfg.values())
     if not any_enabled:
         _revoke_secret_source_writes(home_path, keep=lambda _name, _source: False)
+        _clear_source_passthrough(home_path)
         _publish_live_source_values(home_key, home_path, {})
         return
 
     try:
         from agent.secret_sources.registry import apply_all, enabled_source_names
     except ImportError:
+        _clear_source_passthrough(home_path)
         return
 
     # Revoke a removed/disabled source's writes BEFORE the pass: left in place, its stale value would make
@@ -1355,8 +1469,10 @@ def _apply_external_secret_sources(home_path: Path) -> None:
     try:
         report = apply_all(cfg, home_path, environ=staged)
     except Exception:
+        _clear_source_passthrough(home_path)
         return
 
+    _clear_source_passthrough(home_path)
     if not report.sources:  # no source enabled: keep retrying cheaply so flipping one on takes effect
         _publish_live_source_values(home_key, home_path, {})
         return
@@ -1393,6 +1509,7 @@ def _apply_external_secret_sources(home_path: Path) -> None:
     _publish_live_source_values(home_key, home_path, values)
     _SECRET_SOURCE_RESTORE_BY_HOME[home_key] = {
         n: values[n] for n, a in report.provenance.items() if a.authoritative and n in values}
+    _publish_source_passthrough(home_path, report, staged, backend_before)
 
     for src in report.sources:
         if src.applied:

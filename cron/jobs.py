@@ -51,6 +51,7 @@ from hermes_time import now as _hermes_now
 from hermes_time import get_timezone
 from hermes_cli.observability.shared_metrics_gateway import record_cron_missed
 from utils import atomic_replace, atomic_write_text, fsync_directory, mkstemp_beside
+from utils.files import _REPLACE_RETRY_ATTEMPTS, _is_contended_windows_replace_error, _replace_retry_delay
 
 # croniter is imported lazily (slow import, only needed for cron exprs). HAS_CRONITER stays a
 # module attribute: a monkeypatched value wins because _ensure_croniter only probes while None
@@ -1373,9 +1374,25 @@ def get_ticker_last_error() -> Optional[str]:
 def _parse_jobs_file(jobs_file: Path) -> tuple[Any, bool]:
     """Tolerant jobs.json parse -> ``(data, used_strict_fallback)``: utf-8-sig absorbs a BOM, strict
     failure retries with ``strict=False``. IO/fallback errors propagate (caller decides repair vs
-    bail)."""
-    with open(jobs_file, "r", encoding="utf-8-sig") as f:
-        raw = f.read()
+    bail).
+
+    A sibling writer publishes jobs.json via ``atomic_replace``; on Windows the target is
+    momentarily delete-pending, so a reader opening in that instant gets Errno 13 / a sharing
+    violation, or ENOENT while the file still exists. These clear within milliseconds, so retry
+    them a bounded number of times and re-raise the last error unchanged.
+    """
+    for attempt in range(1, _REPLACE_RETRY_ATTEMPTS + 1):
+        try:
+            with open(jobs_file, "r", encoding="utf-8-sig") as f:
+                raw = f.read()
+            break
+        except OSError as exc:
+            transient = _is_contended_windows_replace_error(exc) or (
+                isinstance(exc, FileNotFoundError) and jobs_file.exists()
+            )
+            if not transient or attempt == _REPLACE_RETRY_ATTEMPTS:
+                raise
+            time.sleep(_replace_retry_delay(attempt))
     try:
         return json.loads(raw), False
     except json.JSONDecodeError:

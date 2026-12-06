@@ -6,14 +6,19 @@ and the relay's target resolution are the production ones, against a temp ``HERM
 """
 
 import asyncio
+import dataclasses
 import json
 import stat
 import threading
+import time
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
+import httpx
 import pytest
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
 
 from tests.hermes_cli.test_cloud_agents import _jwt
 
@@ -351,3 +356,176 @@ def test_an_install_login_without_the_cloud_scope_shows_scope_required_until_sig
     assert entry["account"]["canConnect"] is True and entry["account"]["canCreate"] is True
     assert server.seen[-1]["auth"] == f"Bearer {fresh}"
     assert json.loads((home / "auth.json").read_text())["providers"]["nous"]["access_token"] == old
+
+
+# ---- several signed-in people on one gateway; sign-out / cancel racing work in flight ----
+
+ROW_URL = "https://nine.example.test"
+
+
+@pytest.fixture
+def shared(gateway):
+    """The same gateway behind dashboard auth: ``X-Test-User`` names the signed-in person."""
+    from hermes_cli.dashboard_auth.base import Session
+    from hermes_cli.web_routers import cloud
+
+    _http, home = gateway
+    app = FastAPI()
+    app.state.auth_required = True
+
+    @app.middleware("http")
+    async def signed_in(request: Request, call_next):
+        user = request.headers.get("X-Test-User")
+        if user:
+            request.state.session = Session(user_id=user, email=f"{user}@example.test", display_name=user,
+                                            org_id="", provider="nous", expires_at=0, access_token="at",
+                                            refresh_token="rt")
+        return await call_next(request)
+
+    app.include_router(cloud.router)
+    return TestClient(app), home
+
+
+def _as(http, user):
+    http.headers["X-Test-User"] = user
+    return http
+
+
+def _resolve_as(user, connection_id):
+    from hermes_cli import gateway_connections_reach as reach
+    from hermes_cli.cloud_agents import owner
+
+    owner.bind(owner.principal_of({"user_id": user, "provider": "nous"}))
+    try:
+        return reach.resolve_target(connection_id)
+    finally:
+        owner.bind(None)
+
+
+def test_an_added_account_serves_only_the_person_who_added_it(shared, portal):
+    (http, home), (server, _url) = shared, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": []})
+    server.listings[ADDED] = (200, {"org": TEAM_B, "agents": [_machine("m9", ROW_URL)]})
+    assert _sign_in(_as(http, "alice"), server, ADDED)["account"]["id"] == "user-2:o2"
+    stored = json.loads((home / "cloud_accounts.json").read_text())["accounts"]["user-2:o2"]
+    assert stored["owner"] == "nous||alice"
+
+    alice = [a["account"]["id"] for a in _as(http, "alice").get("/api/cloud/machines").json()["accounts"]]
+    assert "user-2:o2" in alice
+    bob = _as(http, "bob")
+    assert [a["account"]["id"] for a in bob.get("/api/cloud/machines").json()["accounts"]] == ["user-1:o1"]
+    for method, path in (("GET", "/api/cloud/agents?account=user-2:o2"),
+                         ("GET", "/api/cloud/agents/eligibility?account=user-2:o2"),
+                         ("POST", "/api/cloud/agents/m9/token?account=user-2:o2"),
+                         ("POST", "/api/cloud/agents/m9/start?account=user-2:o2"),
+                         ("DELETE", "/api/cloud/accounts/user-2:o2")):
+        answer = bob.request(method, path, json={} if method == "POST" else None)
+        assert answer.status_code == 404 and answer.json()["detail"]["code"] == "unknown_account", (method, path)
+    assert "user-2:o2" in json.loads((home / "cloud_accounts.json").read_text())["accounts"]
+
+    # The relay dials the account's rows for alice only.
+    from hermes_cli.cloud_agents.passes import PassRefused
+
+    row = next(r for r in _rows(home).values() if r.get("cloudMachineId") == "m9")
+    with pytest.raises(PassRefused):
+        _resolve_as("bob", row["id"])
+    base_url, headers = _resolve_as("alice", row["id"])
+    assert base_url == ROW_URL and headers["Authorization"].startswith("Bearer pass-agent:m9")
+
+    assert _as(http, "alice").post("/api/cloud/agents/m9/token?account=user-2:o2", json={}).status_code == 200
+    assert _as(http, "alice").delete("/api/cloud/accounts/user-2:o2").status_code == 200
+
+
+def test_a_gateway_without_dashboard_auth_serves_every_added_account(gateway, portal):
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": []})
+    server.listings[ADDED] = (200, {"org": TEAM_B, "agents": [_machine("m9", ROW_URL)]})
+    _sign_in(http, server, ADDED)
+    assert "owner" not in json.loads((home / "cloud_accounts.json").read_text())["accounts"]["user-2:o2"]
+    ids = [a["account"]["id"] for a in http.get("/api/cloud/machines").json()["accounts"]]
+    assert ids == ["user-1:o1", "user-2:o2"]
+    assert http.post("/api/cloud/agents/m9/token?account=user-2:o2", json={}).status_code == 200
+
+
+def test_a_listing_in_flight_when_its_account_signs_out_saves_nothing(gateway, portal, monkeypatch):
+    from hermes_cli.cloud_agents import accounts, agents, machines, portal as nous
+    from hermes_cli.cloud_agents.self_id import own_identity
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": []})
+    server.listings[ADDED] = (200, {"org": TEAM_B, "agents": [_machine("m9", ROW_URL)]})
+    _sign_in(http, server, ADDED)
+    account = next(a for a in accounts.added_accounts() if a.id == "user-2:o2")
+    real = nous.discover
+
+    def answered_after_sign_out(session, org=None):
+        body = real(session, org)
+        agents.remove_account(account.id)  # the user signs out while the portal is answering
+        return body
+
+    monkeypatch.setattr(nous, "discover", answered_after_sign_out)
+    machines.relist(account, None, own_identity())
+    assert not [r for r in _rows(home).values() if r.get("cloudAccountId") == "user-2:o2"]
+    assert machines.listing("user-2:o2").listed_at is None
+    monkeypatch.setattr(nous, "discover", real)
+    assert [a["account"]["id"] for a in http.get("/api/cloud/machines").json()["accounts"]] == ["user-1:o1"]
+
+
+def test_a_sign_in_cancelled_while_its_approval_is_redeemed_stores_no_account(gateway, portal, monkeypatch):
+    from hermes_cli.cloud_agents import signin
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[ADDED] = (200, {"org": TEAM_B, "agents": [_machine("m9", ROW_URL)]})
+    flow = http.post("/api/cloud/accounts/sign-in").json()
+
+    def approved_then_cancelled(pending):
+        signin.cancel(pending.id)  # the user closes the dialog while the token request is in flight
+        return httpx.Response(200, json={"access_token": ADDED, "refresh_token": "rt2", "expires_in": 900})
+
+    monkeypatch.setattr(signin, "_ask", approved_then_cancelled)
+    assert http.get(f"/api/cloud/accounts/sign-in/{flow['flowId']}").status_code == 404
+    store = home / "cloud_accounts.json"
+    assert not store.exists() or json.loads(store.read_text())["accounts"] == {}
+    assert not (home / "gateway-connections.json").exists()
+
+
+def test_the_relay_re_lists_an_old_listing_before_trusting_that_a_machine_is_awake(gateway, portal):
+    from hermes_cli import gateway_connections_reach as reach
+    from hermes_cli.cloud_agents import machines
+    from hermes_cli.cloud_agents.passes import PassRefused
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    http.post("/api/cloud/machines/refresh", json={})
+    row = next(r for r in _rows(home).values() if r.get("cloudMachineId") == "m1")
+    # The machine fell asleep after a listing that is now older than the snapshot's own re-list age.
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://one.example.test", isSleeping=True)]})
+    entry = machines.listing("user-1:o1")
+    machines._store("user-1:o1", dataclasses.replace(entry, listed_at=time.time() - machines.STALE_AFTER_S - 1))
+    with pytest.raises(PassRefused, match="sleeping"):
+        reach.resolve_target(row["id"])
+
+
+def test_a_created_machine_is_followed_until_ready_and_saved_without_the_app(gateway, portal, monkeypatch):
+    from hermes_cli.cloud_agents import accounts, machines
+    from hermes_cli.cloud_agents.self_id import own_identity
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m7", "https://seven.example.test", status="STARTING")]})
+    http.post("/api/cloud/machines/refresh", json={})
+    assert not [r for r in _rows(home).values() if r.get("cloudMachineId") == "m7"]
+    install = accounts.session_for(None)[0]
+    lists = {"n": 0}
+    real = machines.relist
+
+    def relist(account, session, is_self):
+        lists["n"] += 1
+        if lists["n"] == 2:  # the machine finishes provisioning between two re-lists
+            server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m7", "https://seven.example.test")]})
+        return real(account, session, is_self)
+
+    monkeypatch.setattr(machines, "relist", relist)
+    assert machines.follow(install, "m7", own_identity(), interval_s=0.0, for_s=30.0) is True
+    assert [r["url"] for r in _rows(home).values() if r.get("cloudMachineId") == "m7"] == ["https://seven.example.test"]

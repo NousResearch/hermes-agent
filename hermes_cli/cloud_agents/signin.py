@@ -4,7 +4,10 @@ The same flow as ``hermes auth login nous`` (``auth_device_flow._request_device_
 token endpoint), driven over REST: start issues the code + link, each poll asks the token endpoint
 at most once per the portal's interval, and approval stores an ``added`` account
 (:mod:`hermes_cli.cloud_agents.accounts`) keyed ``{sub}:{org id}``, lists its machines and syncs
-them. It never writes ``providers.nous``. Flows live in this process until they settle.
+them. It never writes ``providers.nous``. Flows live in this process until they settle; a flow
+belongs to the dashboard principal that started it (:mod:`hermes_cli.cloud_agents.owner`), and a
+flow cancelled while its approval was being redeemed stores nothing (the store and the cancel take
+the same lock).
 """
 
 from __future__ import annotations
@@ -17,7 +20,7 @@ from typing import Any, Optional
 
 import httpx
 
-from hermes_cli.cloud_agents import accounts, machines, portal
+from hermes_cli.cloud_agents import accounts, machines, owner, portal
 from hermes_cli.cloud_agents.portal import CloudAgentsError, Session
 from hermes_cli.cloud_agents.self_id import SelfIdentity
 
@@ -35,6 +38,7 @@ class Flow:
     interval: float
     deadline: float
     next_poll: float
+    owner: Optional[str] = None
     result: Optional[dict] = None
 
 
@@ -61,7 +65,8 @@ def start(portal_url: str) -> dict[str, Any]:
         raise CloudAgentsError(f"Nous Portal did not start a sign-in: {exc}", 502, "portal_unreachable") from None
     now = time.monotonic()
     flow = Flow(id=secrets.token_urlsafe(16), device_code=str(data["device_code"]), portal=portal_url,
-                interval=max(1.0, float(data["interval"])), deadline=now + float(data["expires_in"]), next_poll=now)
+                interval=max(1.0, float(data["interval"])), deadline=now + float(data["expires_in"]), next_poll=now,
+                owner=owner.current())
     with _lock:
         _flows[flow.id] = flow
     return {"flowId": flow.id, "userCode": data["user_code"], "verificationUri": data["verification_uri"],
@@ -71,13 +76,14 @@ def start(portal_url: str) -> dict[str, Any]:
 
 def cancel(flow_id: str) -> None:
     with _lock:
-        _flows.pop(flow_id, None)
+        if (flow := _flows.get(flow_id)) is not None and flow.owner == owner.current():
+            del _flows[flow_id]
 
 
 def _get(flow_id: str) -> Flow:
     with _lock:
         flow = _flows.get(flow_id)
-    if flow is None:
+    if flow is None or flow.owner != owner.current():
         raise CloudAgentsError("No such sign-in (it finished or was cancelled).", 404, "unknown_sign_in")
     return flow
 
@@ -117,10 +123,13 @@ def _finish(flow: Flow, token: dict, is_self: SelfIdentity) -> dict[str, Any]:
     if not isinstance(sub, str) or not sub or not org:
         return {"status": "error", "message": "Nous Portal did not say which account and team signed in."}
     label = next((claims[k] for k in ("email", "name") if isinstance(claims.get(k), str) and claims[k]), None)
-    account = accounts.save_added({
-        "id": accounts.account_key(sub, org["id"]), "userId": sub, "label": label, "org": org, "portal": flow.portal,
-        "accessToken": access, "refreshToken": token.get("refresh_token"), "scope": token.get("scope"),
-        "expiresAt": time.time() + float(token.get("expires_in") or 900)})
+    with _lock:
+        if flow.id not in _flows:  # cancelled (or replaced) while the approval was being redeemed
+            return {"status": "cancelled"}
+        account = accounts.save_added({
+            "id": accounts.account_key(sub, org["id"]), "userId": sub, "label": label, "org": org,
+            "portal": flow.portal, "accessToken": access, "refreshToken": token.get("refresh_token"),
+            "scope": token.get("scope"), "expiresAt": time.time() + float(token.get("expires_in") or 900)})
     if not body.get("needsOrgSelection"):
         machines.ingest(account, body, is_self)
     return {"status": "done", "account": account.public()}

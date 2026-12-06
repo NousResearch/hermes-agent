@@ -6,7 +6,9 @@ The audience comes only from the account's own listing: the row's machine id mus
 account's latest listing (re-listed once when it is not), and the row must still name the listed
 dashboard URL, so a pass is never handed to an address the row alone claims. A machine the listing
 calls sleeping (or not RUNNING) is never dialled: any request would wake it, and background polls
-(roster, sockets) must not. Starting it re-lists, so it is dialled again. A pass is cached until
+(roster, sockets) must not; a listing older than ``machines.STALE_AFTER_S`` is re-listed before it
+is trusted to say a machine is awake. Starting it re-lists, so it is dialled again. A row of an
+added account another dashboard principal added is refused (:mod:`hermes_cli.cloud_agents.owner`). A pass is cached until
 ~60 s before expiry; the one a remote just rejected (401) is re-minted. The machine this gateway IS
 is never relayed to.
 """
@@ -41,11 +43,18 @@ class PassRefused(store.ConnectionStoreError):
     """The row cannot be dialled with a machine pass (not in the listing, moved, or this gateway)."""
 
 
+def _find(account_id: str, machine_id: str) -> Optional[dict]:
+    return next((m for m in machines.listing(account_id).machines if m["id"] == machine_id), None)
+
+
 def _listed(account: accounts.Account, session: portal.Session, machine_id: str) -> Optional[dict]:
-    found = next((m for m in machines.listing(account.id).machines if m["id"] == machine_id), None)
-    if found is None:
-        machines.relist(account, session, own_identity())
-        found = next((m for m in machines.listing(account.id).machines if m["id"] == machine_id), None)
+    """The machine as a listing no older than ``STALE_AFTER_S`` names it (re-listed once if needed):
+    a machine that fell asleep after an older listing must not be dialled awake."""
+    found = _find(account.id, machine_id)
+    listed_at = machines.listing(account.id).listed_at
+    if found is None or listed_at is None or time.time() - listed_at > machines.STALE_AFTER_S:
+        machines.relist_now(account, session, own_identity())
+        found = _find(account.id, machine_id)
     return found
 
 
@@ -82,6 +91,8 @@ def target(entry: dict, rejected_token: str = "") -> Optional[tuple[str, dict[st
     account_id, machine_id = entry.get("cloudAccountId"), entry.get("cloudMachineId")
     if entry.get("kind") != "cloud" or not account_id or not machine_id:
         return None
+    if accounts.owned_elsewhere(account_id):
+        raise PassRefused(f'"{entry.get("label")}" belongs to an account another person added here.')
     held = _account(account_id)
     if held is None:
         return None

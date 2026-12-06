@@ -2,7 +2,8 @@
 
 Each takes ``account`` (an account id from the Machines snapshot; None = the install account),
 resolves that account's bearer (:func:`accounts.session_for`) and calls the portal with it. A
-create re-lists and syncs that account so the new machine's row appears once it has a dashboard.
+create re-lists and syncs that account, then keeps re-listing it (``machines.follow``) until the new
+machine is ready, so its row is saved even after the app stops watching.
 """
 
 from __future__ import annotations
@@ -51,13 +52,16 @@ def start_agent(agent_id: str, account: Optional[str] = None) -> tuple[int, dict
 
 
 def create_agent(request: CreateRequest, account: Optional[str] = None) -> dict[str, Any]:
+    """Create a machine; its account is then re-listed until the machine is ready and saved,
+    whether or not the app is still showing the create."""
     owner, session = accounts.session_for(account)
     try:
         created = portal.create_agent(session, request)
     except CloudAgentsError as exc:
         machines.note_refusal(owner.id, exc)
         raise
-    machines.relist(owner, session, own_identity())
+    owner = machines.relist(owner, session, own_identity())
+    machines.follow_in_background(owner, created["agent"]["id"], own_identity())
     return created
 
 

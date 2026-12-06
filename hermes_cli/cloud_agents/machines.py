@@ -24,6 +24,11 @@ from hermes_cli.cloud_agents.self_id import SelfIdentity
 
 STALE_AFTER_S = 60.0
 SNAPSHOT_WAIT_S = 1.0
+#: The longest a caller waits on a re-list it needs the answer of (one portal listing).
+RELIST_WAIT_S = 20.0
+#: A created machine is re-listed this often, for at most this long, until it is ready.
+FOLLOW_INTERVAL_S = 10.0
+FOLLOW_FOR_S = 900.0
 
 
 @dataclass(frozen=True)
@@ -83,10 +88,12 @@ def ingest(account: Account, body: dict[str, Any], is_self: SelfIdentity) -> Acc
     """Record one successful ``discover`` answer and sync its machines; the (re-keyed) account."""
     account = _rekeyed(account, body.get("org"))
     machines = tuple(body.get("agents") or ())
-    no_scope.pop(account.id, None)
-    _store(account.id, AccountListing(machines=machines, org=body.get("org") or account.org, listed_at=time.time()))
     team = ((body.get("org") or account.org or {}).get("name")) or ""
-    sync.reconcile(sync.Listing(account.id, team, machines), is_self.matches)
+    # Signed out while this listing was in flight: its answer saves no row and no listing.
+    sync.reconcile(sync.Listing(account.id, team, machines), is_self.matches, lambda: accounts.is_held(account))
+    if accounts.is_held(account):
+        no_scope.pop(account.id, None)
+        _store(account.id, AccountListing(machines=machines, org=body.get("org") or account.org, listed_at=time.time()))
     return account
 
 
@@ -107,8 +114,9 @@ def relist(account: Account, session: Optional[Session], is_self: SelfIdentity) 
     except CloudAgentsError as exc:
         note_refusal(account.id, exc)
         scope = exc.code == SCOPE_REFUSED
-        _store(account.id, replace(previous, loading=False, error=_SCOPE_MESSAGE if scope else str(exc),
-                                   error_code=SCOPE_REQUIRED if scope else exc.code))
+        if accounts.is_held(account):
+            _store(account.id, replace(previous, loading=False, error=_SCOPE_MESSAGE if scope else str(exc),
+                                       error_code=SCOPE_REQUIRED if scope else exc.code))
         return account
     except (store.ConnectionStoreError, store.ConnectionStoreBusy) as exc:
         _store(account.id, replace(previous, loading=False, error=str(exc), error_code=None))
@@ -125,6 +133,40 @@ def _start_relist(account: Account, session: Optional[Session], is_self: SelfIde
         _relisting[account.id] = thread
     thread.start()
     return thread
+
+
+def relist_now(account: Account, session: Optional[Session], is_self: SelfIdentity) -> None:
+    """Re-list *account* and wait for it, joining a re-list already running for it."""
+    thread = _start_relist(account, session, is_self)
+    if thread is not None:
+        thread.join(RELIST_WAIT_S)
+
+
+def _ready(account_id: str, machine_id: str) -> bool:
+    found = next((m for m in listing(account_id).machines if m["id"] == machine_id), None)
+    return found is not None and found.get("status") == "RUNNING" and sync.connectable(found)
+
+
+def follow(account: Account, machine_id: str, is_self: SelfIdentity, interval_s: float = FOLLOW_INTERVAL_S,
+           for_s: float = FOLLOW_FOR_S) -> bool:
+    """Re-list *account* until a machine it just created is ready (the sync has then saved its
+    row), it is signed out, or *for_s* passes; whether it became ready. Runs whether or not any
+    app window still shows the create."""
+    deadline = time.monotonic() + for_s
+    while not _ready(account.id, machine_id):
+        if time.monotonic() >= deadline or not accounts.is_held(account):
+            return False
+        time.sleep(interval_s)
+        try:
+            relist(account, accounts.session_for(account.id)[1], is_self)
+        except CloudAgentsError:
+            return False
+    return True
+
+
+def follow_in_background(account: Account, machine_id: str, is_self: SelfIdentity) -> None:
+    threading.Thread(target=contextvars.copy_context().run, args=(follow, account, machine_id, is_self),
+                     name=f"cloud-follow-{machine_id}", daemon=True).start()
 
 
 def _stale(account_id: str, now: float) -> bool:

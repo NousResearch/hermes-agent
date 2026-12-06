@@ -5,7 +5,9 @@ native Desktop sends them (session token, refreshed native bearer, SSH tunnel). 
 long as the gateway takes to answer (token refresh, tunnel start: an SSH connect waits out its 15 s
 timeout), so every call here runs on this module's own pool, never the loop's default executor
 this gateway's own sockets and routes share. Requests for one connection that arrive while its
-target is being resolved wait for that resolution rather than each queueing another.
+target is being resolved wait for that resolution rather than each queueing another; requests from
+different signed-in people never share one (a Cloud row's pass depends on who asks,
+``hermes_cli.cloud_agents.owner``).
 """
 from __future__ import annotations
 
@@ -21,6 +23,7 @@ import httpx
 from hermes_cli import gateway_connections as store
 from hermes_cli import gateway_connections_oauth as oauth
 from hermes_cli import gateway_connections_reach as reach
+from hermes_cli.cloud_agents import owner as cloud_owner
 from hermes_cli.gateway_connections_ssh_transport import SshReachError
 
 #: The socket that opens only with a ticket of its own (``web_session_sockets.HOST_TERMINAL_SOCKET``).
@@ -28,7 +31,7 @@ _OWN_TICKET_PATHS = {"/api/host-terminal": "host-terminal"}
 #: What resolving a saved connection can refuse with: a reason the browser is shown.
 _REACH_ERRORS = (store.ConnectionStoreError, oauth.NotSignedIn, oauth.OAuthSignInError, SshReachError)
 _POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="gateway-reach")
-_resolving: dict[tuple[str, str], Future] = {}
+_resolving: dict[tuple[str, str, Optional[str]], Future] = {}
 _resolving_lock = threading.Lock()
 
 
@@ -77,7 +80,7 @@ def _submit(fn, *args) -> Future:
     return _POOL.submit(contextvars.copy_context().run, fn, *args)
 
 
-def _settled(key: tuple[str, str], done: Future) -> None:
+def _settled(key: tuple[str, str, Optional[str]], done: Future) -> None:
     with _resolving_lock:
         if _resolving.get(key) is done:
             del _resolving[key]
@@ -87,12 +90,12 @@ async def resolve_target(connection_id: str, *, rejected: Optional[Target] = Non
     """*connection_id*'s target; None for no such saved connection or this machine's own (``local``).
     With *rejected* (the target the remote just answered 401), one forced sign-in refresh. A caller
     that arrives while the same resolution is in flight gets its answer."""
-    key = (connection_id, rejected.bearer if rejected else "")
+    key = (connection_id, rejected.bearer if rejected else "", cloud_owner.current())
     with _resolving_lock:
         work = _resolving.get(key)
         started = work is None
         if started:
-            work = _resolving[key] = _submit(_resolve, *key)
+            work = _resolving[key] = _submit(_resolve, *key[:2])
     if started:
         work.add_done_callback(lambda done: _settled(key, done))
     # Shielded: one caller giving up must not cancel the resolution the others wait on.

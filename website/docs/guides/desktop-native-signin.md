@@ -134,6 +134,13 @@ held by **Hermes itself**, not by the app window:
   `cloud_accounts.json` in the root Hermes home (owner-only) and never change the
   model provider login. They always ask for `cloud_agents:manage`, even on a
   Hermes Cloud machine, because adding one is you asking to manage machines.
+- **Added accounts belong to the person who added them.** When the Webapp is
+  behind a sign-in (a Hermes Cloud machine's Webapp shared with teammates), an
+  added account is listed, used, relayed to and signed out only for the
+  signed-in person who added it; everyone else does not see it at all. Without
+  a dashboard sign-in (the Desktop app's own gateway, a loopback Webapp) there is
+  one user and every added account is theirs. This Hermes's own Nous sign-in is
+  the install's, shared by everyone who can use this Hermes.
 - **Sign out** on an added account forgets it and removes the connections Hermes
   saved for it automatically; connections you saved by hand stay.
 

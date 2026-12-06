@@ -11,7 +11,9 @@ The gateway is the only writer of auto-saved cloud rows (Electron reads the same
 - a saved machine absent from the listing is never deleted here (the snapshot reports it
   ``missing``); a failed listing never reaches this module;
 - the machine this gateway IS (``self``) is never saved, and an auto row for it is removed;
-- primary / last-used are never touched, except by the store when a removed row held them.
+- primary / last-used are never touched, except by the store when a removed row held them;
+- a listing whose account was signed out while it was in flight changes nothing (``held`` is read
+  under the registry lock, after which sign-out's own detach runs).
 """
 
 from __future__ import annotations
@@ -89,11 +91,13 @@ def _without(registry: dict, drop: Callable[[dict], bool]) -> dict:
     return registry
 
 
-def reconcile(listing: Listing, is_self: Callable[[dict], bool]) -> dict:
-    """Apply *listing*; returns the registry as written."""
+def reconcile(listing: Listing, is_self: Callable[[dict], bool], held: Callable[[], bool]) -> dict:
+    """Apply *listing* while its account is still ``held``; returns the registry as written."""
     self_ids = {m["id"] for m in listing.machines if is_self(m)}
 
     def change(registry: dict):
+        if not held():
+            return registry, None
         registry = _without(registry, lambda c: bool(c.get("autoDiscovered")) and c.get("cloudAccountId")
                             == listing.account_id and c.get("cloudMachineId") in self_ids)
         connections = [dict(c) for c in registry["connections"]]

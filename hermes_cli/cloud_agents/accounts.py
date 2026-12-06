@@ -11,6 +11,9 @@ An account is one person in one team: key ``{sub}:{org id}``. A second sign-in t
 replaces that account's tokens. An added account whose key is the install account's is shown once,
 as the install account, whose calls then carry the added sign-in's bearer (it may hold the Cloud scope the
 install login lacks). Each added account refreshes its rotating refresh token single-flight.
+
+An added account belongs to the dashboard principal that added it (:mod:`hermes_cli.cloud_agents.owner`):
+on a gateway with dashboard auth every read here sees only the current principal's added accounts.
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ import httpx
 
 from hermes_cli import gateway_connections as store
 from hermes_cli import ui_preferences
+from hermes_cli.cloud_agents import owner
 from hermes_cli.cloud_agents.portal import CLIENT_ID, CloudAgentsError, Session, signin_required, token_claims
 from utils import atomic_json_write
 
@@ -71,6 +75,23 @@ def _read() -> dict[str, dict]:
     return {k: v for k, v in (accounts or {}).items() if isinstance(v, dict) and v.get("accessToken")}
 
 
+def _visible() -> dict[str, dict]:
+    """The added accounts the current principal may see and use."""
+    return {k: v for k, v in _read().items() if owner.may_use(v)}
+
+
+def is_held(account: Account) -> bool:
+    """Whether *account* is still this gateway's (the install one always is; an added one until
+    it is signed out). Read under the registry lock by a listing about to save its rows."""
+    return account.source == "install" or account.id in _read()
+
+
+def owned_elsewhere(account_id: str) -> bool:
+    """An added account this gateway holds for another principal than the current one."""
+    record = _read().get(account_id)
+    return record is not None and not owner.may_use(record)
+
+
 def _write(accounts: dict[str, dict]) -> None:
     atomic_json_write(store_path(), {"version": 1, "accounts": accounts}, mode=0o600)
 
@@ -92,17 +113,23 @@ def _added(record: dict) -> Account:
 
 def save_added(record: dict) -> Account:
     """Store (or replace, same key) one added account: ``{id, userId, label, org, portal,
-    accessToken, refreshToken, expiresAt}``."""
+    accessToken, refreshToken, expiresAt}``, owned by the current principal (if any)."""
+    who = owner.current()
+    record = {**record, "owner": who} if who is not None else record
     _change(lambda accounts: accounts.__setitem__(record["id"], record))
     return _added(record)
 
 
 def forget_added(account_id: str) -> Optional[dict]:
-    return _change(lambda accounts: accounts.pop(account_id, None))
+    """Remove an added account the current principal may use; None when there is none."""
+    def forget(accounts: dict[str, dict]) -> Optional[dict]:
+        record = accounts.get(account_id)
+        return accounts.pop(account_id) if record is not None and owner.may_use(record) else None
+    return _change(forget)
 
 
 def added_accounts() -> list[Account]:
-    return [_added(r) for r in _read().values()]
+    return [_added(r) for r in _visible().values()]
 
 
 def _install_portal() -> str:
@@ -187,7 +214,7 @@ def _refresh(record: dict) -> dict:
 def added_session(account_id: str) -> Session:
     """An added account's bearer, refreshed (one refresh at a time per account) near expiry."""
     with _lock_for(account_id):
-        record = _read().get(account_id)
+        record = _visible().get(account_id)
         if record is None:
             raise CloudAgentsError("No such Nous account here.", 404, "unknown_account")
         if _expired(record) and record.get("refreshToken"):
@@ -200,7 +227,7 @@ def sessions() -> list[tuple[Account, Optional[Session]]]:
     """Every account: the install one (with its bearer) first, then the added ones not equal to it
     (bearer resolved later, :func:`added_session`)."""
     install = install_session()
-    if install and install[0].id in _read():
+    if install and install[0].id in _visible():
         install = (install[0], None)  # resolved later to the added sign-in's bearer, as in session_for
     out: list[tuple[Account, Optional[Session]]] = [install] if install else []
     seen = {install[0].id} if install else set()
@@ -216,7 +243,7 @@ def session_for(account_id: Optional[str]) -> tuple[Account, Session]:
             raise signin_required("Sign in to Nous Portal first.")
         # A Machines-page sign-in to the install's own account (Connect) is the one that may hold the
         # Cloud scope (a Hermes Cloud machine's install login never asks for it): it carries the calls.
-        return (install[0], added_session(install[0].id)) if install[0].id in _read() else install
+        return (install[0], added_session(install[0].id)) if install[0].id in _visible() else install
     account = next((a for a in added_accounts() if a.id == account_id), None)
     if account is None:
         raise CloudAgentsError("No such Nous account here.", 404, "unknown_account")

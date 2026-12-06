@@ -72,3 +72,36 @@ def test_cached_client_follows_managed_endpoint_restart(managed_server):
 
     state_path().unlink()
     assert aux._get_cached_client("llama.cpp", MODEL, task="compression") == (None, None)
+
+
+def test_autodiscovery_honors_api_key_for_auth_required_server(monkeypatch):
+    from hermes_cli.local_runtime.endpoint import resolve_llamacpp_endpoint
+
+    monkeypatch.setattr(
+        detect,
+        "detect_server",
+        lambda extra_ports=(): detect.DetectedServer(
+            base_url="http://127.0.0",
+            build_info="",
+            model_path="",
+            n_ctx=None,
+            router_mode=False,
+            auth_required=True,
+        ),
+    )
+
+    monkeypatch.delenv("LLAMACPP_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    assert resolve_llamacpp_endpoint(config={}, wait_for_boot_s=0) is None
+
+    monkeypatch.setenv("LLAMACPP_API_KEY", "secret-123")
+    assert resolve_llamacpp_endpoint(config={}, wait_for_boot_s=0) == {
+        "base_url": "http://127.0.0",
+        "api_key": "secret-123",
+    }
+
+    monkeypatch.delenv("LLAMACPP_API_KEY", raising=False)
+    assert resolve_llamacpp_endpoint(config={}, wait_for_boot_s=0, explicit_api_key="explicit-456") == {
+        "base_url": "http://127.0.0",
+        "api_key": "explicit-456",
+    }

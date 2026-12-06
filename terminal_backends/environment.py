@@ -32,8 +32,8 @@ from terminal_backends.environment_output import (
     ProcessHandle, RawTextWatch, _finalize_wait_result, _new_output_collector, _start_drain_thread,
 )
 from terminal_backends.environment_session_env import (
-    _SHELL_ENV_NAME_RE, _SNAP_TMP_SUFFIX, _cwd_fallback_marker, _cwd_marker, _pipe_marker, _snapshot_bootstrap_script, _split_cwd_marker,
-    _wrap_command_script,
+    _SHELL_ENV_NAME_RE, _SNAP_TMP_SUFFIX, _cwd_fallback_marker, _cwd_marker, _is_reported_cwd_path, _pipe_marker,
+    _snapshot_bootstrap_script, _split_cwd_marker, _wrap_command_script,
 )
 from terminal_backends.environment_processes import LongLivedProcessMixin
 from terminal_backends.environment_wait import _WaitTrace
@@ -815,6 +815,9 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         used = output_holder[0].control_value if output_holder else None
         if allow_cwd_fallback and not used and (split := _split_cwd_marker(result.get("output", ""), self._cwd_fallback_marker)):
             used, result["output"] = split  # login-shell noise printed ahead of the wrapper's line
+        # Defense in depth: only absolute ``pwd -P`` landings count (#164977).
+        if used and not _is_reported_cwd_path(used):
+            used = None
         if used:
             cwd_fallback = cwd_fallback or {"requested": effective_cwd, "used": used}
         if getattr(self, "_recreated_notice_pending", False):

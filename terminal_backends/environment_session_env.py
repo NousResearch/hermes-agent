@@ -348,11 +348,22 @@ def _wrap_command_script(
     return "\n".join(parts)
 
 
+def _is_reported_cwd_path(path: str | None) -> bool:
+    """True when *path* is a real landing from ``pwd -P`` (always absolute).
+
+    Process listings echo the wrapper's argv, which still holds the printf template's
+    literal ``%s`` between the fallback markers (#164977). That is not a directory.
+    """
+    return bool(path) and path.startswith("/")
+
+
 def _split_cwd_marker(output: str, marker: str) -> tuple[str | None, str] | None:
     """Locate the last ``marker<path>marker`` pair in *output*. Returns
     ``(cwd_path_or_None, output_without_marker_line)``, or ``None`` when no complete pair
     exists. The stripped span runs from the ``\\n`` the wrapper injected before the marker
-    through the end of the marker line."""
+    through the end of the marker line. A path that is not absolute (``pwd -P`` always
+    is) is stripped from the output but reported as ``None`` so an echoed template does
+    not become a false ``cwd_fallback`` (#164977)."""
     last = output.rfind(marker)
     if last == -1:
         return None
@@ -361,6 +372,8 @@ def _split_cwd_marker(output: str, marker: str) -> tuple[str | None, str] | None
     if first == -1 or first == last:
         return None
     cwd_path = output[first + len(marker) : last] or None  # verbatim: a directory name may end in a space
+    if cwd_path is not None and not _is_reported_cwd_path(cwd_path):
+        cwd_path = None
     line_start = output.rfind("\n", 0, first)
     if line_start == -1:
         line_start = first

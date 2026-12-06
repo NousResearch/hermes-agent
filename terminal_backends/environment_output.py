@@ -21,6 +21,7 @@ from hermes_constants import get_hermes_home
 from terminal_backends.fd_wait import open_fd_waiter
 from tools.results import head_tail_split, truncation_notice
 from hermes_cli._subprocess_compat import windows_hide_flags
+from terminal_backends.environment_session_env import _is_reported_cwd_path
 from utils import unlink_files_older_than
 
 # Sentinel capacity for full-fidelity capture: large enough that the collector
@@ -152,7 +153,10 @@ class _BoundedOutputCollector:
         line_end = pending.find("\n", close + len(self._control_marker)) if close != -1 else -1
         if line_end == -1:
             return final or len(pending) > self._CONTROL_SCAN_CHARS
-        self.control_value = pending[len(opener):close] or None  # a directory name may end in a space
+        # Real landings come from ``pwd -P`` (absolute). An echoed wrapper argv still
+        # holds the printf template's literal ``%s`` (#164977) — ignore it.
+        candidate = pending[len(opener):close] or None  # a directory name may end in a space
+        self.control_value = candidate if _is_reported_cwd_path(candidate) else None
         self._pending = pending[line_end + 1:]
         return True
 

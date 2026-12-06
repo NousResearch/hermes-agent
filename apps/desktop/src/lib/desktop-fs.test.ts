@@ -631,6 +631,31 @@ describe('desktop filesystem facade', () => {
       await vi.advanceTimersByTimeAsync(60_000)
       expect(expiredFailCalls).toBe(5)
       stopExpiredFail()
+
+      // Third retry confirming fs_rename: false clears failedProbeKeys and allows later expired-false refresh (A5).
+      let recoverFalseCalls = 0
+      api.mockImplementation(async () => {
+        recoverFalseCalls += 1
+        if (recoverFalseCalls <= 3) {
+          throw new Error('booting')
+        }
+        if (recoverFalseCalls === 4) {
+          return { fs_rename: false }
+        }
+
+        return { fs_rename: true }
+      })
+      $connection.set({ connectionId: 'retry3-false-gw', mode: 'remote', profile: 'default' } as never)
+      const stopRetry3False = watchCurrentRemoteFsRenameSupport()
+      await vi.advanceTimersByTimeAsync(17_000) // initial + 2s + 5s + 10s = 4th attempt confirms false
+      expect(recoverFalseCalls).toBe(4)
+      expect(canRenameDesktopFiles()).toBe(false)
+      await vi.advanceTimersByTimeAsync(REMOTE_FS_RENAME_FALSE_TTL_MS + 1)
+      $workspaceChangeTick.set($workspaceChangeTick.get() + 1)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(recoverFalseCalls).toBe(5)
+      expect(canRenameDesktopFiles()).toBe(true)
+      stopRetry3False()
     } finally {
       vi.useRealTimers()
       if (originalApiImpl) {

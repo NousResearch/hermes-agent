@@ -217,14 +217,13 @@ export function watchRemoteFsRenameSupport(
   }
 
   const unsubscribeRefresh = subscribeRefresh?.(() => {
-    // Ignore refresh ticks while the watcher is already active, backing off, or exhausted.
+    // Ignore refresh ticks while the watcher is already active, pending, or in a failed/exhausted state.
     if (
       cancelled ||
       probing ||
       timer !== undefined ||
       pendingProbeKeys.has(target.cacheKey) ||
-      failedProbeKeys.has(target.cacheKey) ||
-      failureAttempts >= REMOTE_FS_RENAME_RETRY_DELAYS_MS.length
+      failedProbeKeys.has(target.cacheKey)
     ) {
       return
     }
@@ -240,6 +239,7 @@ export function watchRemoteFsRenameSupport(
     }
 
     pendingAttempts = 0
+    failureAttempts = 0
     void runProbe()
   })
 

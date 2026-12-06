@@ -43,6 +43,10 @@ class TaskRoute:
     # The task's provider-declared parameters this route came from (no secrets): what a continue after a restart
     # re-routes with. None for an internal caller's explicit route (``route_for_config``), which cannot be rebuilt.
     request: Optional[dict[str, Any]] = None
+    # A route's standing instructions (appended to the child's system prompt) and its toolset cap (intersected
+    # with the parent's: narrowing only). Inspired by Muse Code's custom agent definitions (prompt + tools).
+    instructions: Optional[str] = None
+    toolsets: Optional[list[str]] = None
 
     def report(self) -> Optional[dict[str, Any]]:
         """The ``route`` a backend-routed task's result carries (None for the default backend's unlabelled route)."""
@@ -243,11 +247,26 @@ def _with_inherited_fallback(route: dict[str, Any], config: Mapping[str, Any]) -
 def _resolve_route(route: dict[str, Any], parent_agent: Any, backend: str) -> TaskRoute:
     if route.get("profile"):
         return replace(_profile_route(_profile_home(route["profile"])), backend=backend)
+    instructions, toolsets = _route_persona(route)
     creds = _resolve_delegation_credentials(route, parent_agent)
     if route.get("service_tier") not in (None, ""):
         from agent.subagents.tuning import task_service_tier
         creds = {**creds, **task_service_tier(str(route["service_tier"]), creds, parent_agent)}
-    return TaskRoute(creds, route, route.get("reasoning_effort"), None, None, backend)
+    return TaskRoute(creds, route, route.get("reasoning_effort"), None, None, backend,
+                     instructions=instructions, toolsets=toolsets)
+
+
+def _route_persona(route: Mapping[str, Any]) -> tuple[Optional[str], Optional[list[str]]]:
+    """A route's ``instructions`` and ``toolsets``, shape-checked. A malformed value refuses the task: silently
+    dropping a toolset cap would run the child with every parent tool."""
+    instructions, toolsets = route.get("instructions"), route.get("toolsets")
+    if instructions is not None and not isinstance(instructions, str):
+        raise DelegationRouteError("this route's 'instructions' must be a string.")
+    if toolsets is not None and (not isinstance(toolsets, list) or not toolsets
+                                 or not all(isinstance(t, str) and t.strip() for t in toolsets)):
+        raise DelegationRouteError("this route's 'toolsets' must be a non-empty list of toolset names.")
+    return (instructions.strip() or None) if instructions else None, \
+        ([t.strip() for t in toolsets] if toolsets else None)
 
 
 def _route_to_task_route(route: dict[str, Any], parent_agent: Any, cache: dict[str, TaskRoute],
@@ -336,8 +355,12 @@ def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, An
             route = _route_one(provider, declared, i, task, config)
             _check_backend_effort(i, route, config)
             request = {name: task[name] for name in declared if task.get(name) is not None}
-            routes.append(replace(_route_to_task_route(route, parent_agent, cache, config, provider.name),
-                                  request=request))
+            task_route = _route_to_task_route(route, parent_agent, cache, config, provider.name)
+            if task_route.toolsets:
+                from agent.subagents.toolsets import route_cap_error
+                if cap_error := route_cap_error(parent_agent, task_route.toolsets):
+                    raise DelegationRouteError(f"Task {i}: {cap_error}")
+            routes.append(replace(task_route, request=request))
         except ValueError as exc:  # DelegationRouteError, the credential resolver's and the tier check's refusals
             routes.append(TaskRoute({}, {}, backend=provider.name, error=str(exc)))
     return routes, None

@@ -50,6 +50,8 @@ class AuditEvent(enum.Enum):
     TOKEN_AUTH_FAILURE = "token_auth_failure"
     # A peer pass holder's control action forwarded by ``/api/peer``, with the Portal user.
     PEER_CONTROL = "peer_control"
+    # Trusted-request (reverse-proxy) vouch succeeded.
+    REQUEST_AUTH_SUCCESS = "request_auth_success"
     # RFC 8252 native-app (system-browser + loopback + PKCE) flow.
     NATIVE_AUTHORIZE_START = "native_authorize_start"
     NATIVE_CODE_ISSUED = "native_code_issued"

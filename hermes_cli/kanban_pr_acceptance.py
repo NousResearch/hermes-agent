@@ -463,8 +463,9 @@ _FALLBACK_RECOVERY = {
                 + _PLAN_NO_CREDENTIALS),
     "pending": ("Wait for the PR-gating workflows at this head SHA to finish, then retry completion. "
                 + _PLAN_NO_CREDENTIALS),
-    "missing": ("Produce the missing evidence at this head SHA — a successful PR-gating workflow run, "
-                "or the branch-protected context — then retry completion. " + _PLAN_NO_CREDENTIALS),
+    "missing": ("Produce the missing evidence at this head SHA — a successful PR-gating workflow run "
+                "(restore the workflow's `pull_request` trigger if the pull request removed it), or the "
+                "branch-protected context — then retry completion. " + _PLAN_NO_CREDENTIALS),
 }
 # How each refusing classification reads in the detail sentence.
 _FALLBACK_PROBLEMS = (("failure", "failed"), ("pending", "has not finished"), ("missing", "is missing"))

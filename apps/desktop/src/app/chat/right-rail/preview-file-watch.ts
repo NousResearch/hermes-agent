@@ -1,6 +1,6 @@
 import { fileUrlToNativePath } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { type RefObject, useCallback, useEffect, useMemo, useState } from 'react'
 
 import { sessionFileOwnerScope } from '@/api/client'
 import type { Translations } from '@/i18n'
@@ -181,4 +181,119 @@ export function useRemoteHtmlPreviewData(
   const document = useMemo(() => (isRemoteHtml && dataUrl ? remoteHtmlPreviewDocument(dataUrl) : null), [dataUrl, isRemoteHtml])
 
   return { dataUrl, document, reload }
+}
+
+/** Handles watch-driven background refreshes for `LocalFilePreview`: while the
+ *  spot editor is open, checks for stale-on-disk divergence and surfaces the
+ *  conflict banner without closing the editor or discarding unsaved drafts;
+ *  otherwise triggers a quiet reload that preserves the selected view mode. */
+export function useLocalFileAutoRefresh(
+  autoReloadKey: number,
+  filePath: string,
+  sessionId: string | undefined,
+  editingRef: RefObject<boolean>,
+  baselineRef: RefObject<string>,
+  setConflict: (value: boolean) => void,
+  setSelfReload: (updater: (n: number) => number) => void,
+  readText: (filePath: string, sessionId?: string) => Promise<{ binary?: boolean; text?: string }>
+): void {
+  useEffect(() => {
+    if (autoReloadKey === 0) {
+      return
+    }
+
+    if (!editingRef.current) {
+      setSelfReload(n => n + 1)
+
+      return
+    }
+
+    let active = true
+
+    void readText(filePath, sessionId)
+      .then(current => {
+        if (active && editingRef.current && !current.binary && (current.text ?? '') !== baselineRef.current) {
+          setConflict(true)
+        }
+      })
+      .catch(() => {
+        // Keep the editor and unsaved draft intact on transient read errors; Save still checks disk.
+      })
+
+    return () => {
+      active = false
+    }
+  }, [autoReloadKey, baselineRef, editingRef, filePath, readText, sessionId, setConflict, setSelfReload])
+}
+
+export async function resolveBinaryPreviewDataUrl(
+  filePath: string,
+  initialDataUrl: string | undefined,
+  forceRefresh: boolean,
+  sessionId?: string
+): Promise<string> {
+  if (!forceRefresh && initialDataUrl) {
+    return initialDataUrl
+  }
+
+  if (filePath && !/^(?:data:|blob:)/i.test(filePath)) {
+    return readDesktopFileDataUrl(filePath, { sessionId })
+  }
+
+  return initialDataUrl || ''
+}
+
+export function usePreviewReloads(
+  setLoadError: (error: null) => void,
+  isRemoteHtml: boolean,
+  isRemoteHtmlTarget: boolean,
+  isWebPreview: boolean,
+  navigationRef: RefObject<{ reload?: () => void } | null>,
+  reloadRemoteHtml: () => void,
+  targetUrl: string,
+  webviewRef: RefObject<{ reloadIgnoringCache?: () => void } | null>
+) {
+  const [localReloadKey, setLocalReloadKey] = useState(0)
+  const [localAutoReload, setLocalAutoReload] = useState<{ forUrl: string; seq: number }>({ forUrl: '', seq: 0 })
+
+  const trigger = useCallback(
+    (preserveEditor: boolean) => {
+      setLoadError(null)
+
+      if (isRemoteHtmlTarget) {
+        reloadRemoteHtml()
+      }
+
+      if (!isWebPreview) {
+        if (preserveEditor) {
+          setLocalAutoReload(prev => ({ forUrl: targetUrl, seq: prev.forUrl === targetUrl ? prev.seq + 1 : 1 }))
+        } else {
+          setLocalReloadKey(key => key + 1)
+        }
+
+        return
+      }
+
+      if (isRemoteHtml) {
+        return
+      }
+
+      if (webviewRef.current?.reloadIgnoringCache) {
+        webviewRef.current.reloadIgnoringCache()
+      } else {
+        navigationRef.current?.reload?.()
+      }
+    },
+    [isRemoteHtml, isRemoteHtmlTarget, isWebPreview, navigationRef, reloadRemoteHtml, setLoadError, targetUrl, webviewRef]
+  )
+
+  const reloadPreview = useCallback(() => trigger(false), [trigger])
+  const autoRefreshPreview = useCallback(() => trigger(true), [trigger])
+
+  return {
+    autoRefreshPreview,
+    localAutoReloadKey: localAutoReload.forUrl === targetUrl ? localAutoReload.seq : 0,
+    localReloadKey,
+    reloadPreview
+  }
 }

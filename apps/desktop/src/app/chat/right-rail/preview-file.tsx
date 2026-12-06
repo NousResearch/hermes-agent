@@ -29,7 +29,6 @@ import {
   desktopFsCacheKey,
   desktopGitRoot,
   isReadFileErrorResult,
-  readDesktopFileDataUrl,
   readDesktopFileText,
   writeDesktopFileText
 } from '@/lib/desktop-fs'
@@ -53,6 +52,8 @@ import { markPreviewTabMissing, openPreview, type PreviewTarget } from '@/store/
 import { setPreviewDirty } from '@/store/preview-edit'
 import { $connection, $currentCwd } from '@/store/session'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
+
+import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
 
 const SHIKI_THEME = { dark: 'github-dark-default', light: 'github-light-default' } as const
 const TEXT_PREVIEW_MAX_BYTES = 512 * 1024
@@ -740,20 +741,11 @@ export function SourceView({ filePath, language, text }: { filePath?: string; la
 
 export type PreviewViewMode = 'diff' | 'rendered' | 'source'
 
-export function LocalFilePreview({
-  onClose,
-  onSelectRendered,
-  reloadKey,
-  sessionId,
-  target
-}: {
-  /** Closes the preview's tab; offered when the file can't be shown. */
+export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered, reloadKey, sessionId, target }: {
+  autoReloadKey?: number
   onClose?: () => void
-  /** Present when the pane can render this file live (HTML). Adds the
-   *  `rendered` mode to the switcher and routes its selection to the pane. */
   onSelectRendered?: () => void
   reloadKey: number
-  /** The session whose tab this is: a gateway read and Save resolve `/workspace` in its sandbox. */
   sessionId?: string
   target: PreviewTarget
 }) {
@@ -771,6 +763,8 @@ export function LocalFilePreview({
   // signal and it flips just once when crossing the clean↔dirty boundary.
   // `selfReload` re-runs the load after a save without the parent.
   const [editing, setEditing] = useState(false)
+  const editingRef = useRef(editing)
+  editingRef.current = editing
   const draftRef = useRef('')
   const baselineRef = useRef('')
   const editorScopeRef = useRef('')
@@ -789,6 +783,8 @@ export function LocalFilePreview({
   const filePath = filePathForTarget(target)
   const isImage = target.previewKind === 'image'
   const isPdf = target.previewKind === 'pdf'
+
+  useLocalFileAutoRefresh(autoReloadKey, filePath, sessionId, editingRef, baselineRef, setConflict, setSelfReload, readTextPreview)
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
@@ -829,9 +825,12 @@ export function LocalFilePreview({
 
       try {
         if (isImage || isPdf) {
-          // Prefer bytes the caller already handed us (a pasted/dropped
-          // screenshot) over re-reading a path that may be transient/unreadable.
-          const dataUrl = target.dataUrl || (await readDesktopFileDataUrl(filePath, { sessionId }))
+          const dataUrl = await resolveBinaryPreviewDataUrl(
+            filePath,
+            target.dataUrl,
+            reloadKey > 0 || selfReload > 0,
+            sessionId
+          )
 
           if (active) {
             setState({ dataUrl, loading: false })

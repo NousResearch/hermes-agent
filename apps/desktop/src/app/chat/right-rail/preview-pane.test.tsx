@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { EditorView } from '@codemirror/view'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { onComposerAttachImagesRequest } from '@/app/chat/composer/focus'
@@ -1661,5 +1662,93 @@ describe('PreviewPane browser-hosted auto-refresh', () => {
 
     rendered.unmount()
     expect(stopPreviewFileWatch).toHaveBeenCalledWith('browser-watch-2')
+  })
+
+  it('preserves unsaved editor drafts and surfaces conflict UI when an automatic file refresh arrives mid-edit', async () => {
+    let emitChange: ((payload: { id: string; path: string; url: string }) => void) | null = null
+    let diskText = '# Original Note'
+    const watchPreviewFile = vi.fn(async () => ({ id: 'browser-watch-edit', path: '/srv/draft.md' }))
+    const stopPreviewFileWatch = vi.fn(async () => true)
+    const onPreviewFileChanged = vi.fn((cb: (payload: { id: string; path: string; url: string }) => void) => {
+      emitChange = cb
+
+      return () => {
+        if (emitChange === cb) {
+          emitChange = null
+        }
+      }
+    })
+    const api = vi.fn(async (req: { path: string }) => {
+      if (req.path.startsWith('/api/fs/read-text')) {
+        return { binary: false, byteSize: diskText.length, language: 'markdown', path: '/srv/draft.md', text: diskText }
+      }
+
+      return { root: null }
+    })
+
+    desktopWindow.hermesDesktop = {
+      api,
+      onPreviewFileChanged,
+      stopPreviewFileWatch,
+      watchPreviewFile
+    } as unknown as Window['hermesDesktop']
+
+    const rangeDescriptors = {
+      getBoundingClientRect: Object.getOwnPropertyDescriptor(Range.prototype, 'getBoundingClientRect'),
+      getClientRects: Object.getOwnPropertyDescriptor(Range.prototype, 'getClientRects')
+    }
+    Object.defineProperties(Range.prototype, {
+      getBoundingClientRect: { configurable: true, value: () => new DOMRect() },
+      getClientRects: { configurable: true, value: () => [] }
+    })
+
+    try {
+      let rendered!: ReturnType<typeof render>
+      await act(async () => {
+        rendered = render(
+          <PreviewPane
+            target={{
+              kind: 'file',
+              label: 'draft.md',
+              language: 'markdown',
+              path: '/srv/draft.md',
+              previewKind: 'text',
+              source: '/srv/draft.md',
+              url: 'file:///srv/draft.md'
+            }}
+          />
+        )
+      })
+
+      await waitFor(() => expect(rendered.container.textContent).toContain('Original Note'))
+      await waitFor(() => expect(watchPreviewFile).toHaveBeenCalledWith('file:///srv/draft.md'))
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+      const editor = EditorView.findFromDOM(rendered.container.querySelector('.cm-content')!)!
+      act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: 'My unsaved user draft' } }))
+      expect(editor.state.doc.toString()).toBe('My unsaved user draft')
+
+      // Agent edits the file on disk while the user has unsaved edits open.
+      diskText = '# Agent edit on disk'
+      await act(async () => {
+        emitChange?.({ id: 'browser-watch-edit', path: '/srv/draft.md', url: 'file:///srv/draft.md' })
+        await new Promise(resolve => window.setTimeout(resolve, 260))
+      })
+
+      // Editor must remain open with the user's unsaved draft intact and show the conflict banner.
+      await screen.findByRole('button', { name: /Overwrite/ })
+      expect(editor.dom.isConnected).toBe(true)
+      expect(editor.state.doc.toString()).toBe('My unsaved user draft')
+
+      rendered.unmount()
+    } finally {
+      for (const key of ['getClientRects', 'getBoundingClientRect'] as const) {
+        if (rangeDescriptors[key]) {
+          Object.defineProperty(Range.prototype, key, rangeDescriptors[key]!)
+        } else {
+          delete (Range.prototype as unknown as Record<string, unknown>)[key]
+        }
+      }
+    }
   })
 })

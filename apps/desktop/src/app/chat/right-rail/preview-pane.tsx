@@ -80,7 +80,7 @@ import { type ConsoleEntry, type PreviewConsoleState } from './preview-console-s
 import { previewConsoleState } from './preview-console-store'
 import { runPreviewGuestScript, usePreviewDriveChannels, withPreviewDeadline } from './preview-drive-channels'
 import { LocalFilePreview, PreviewEmptyState, PreviewModeSwitcher } from './preview-file'
-import { usePreviewFileWatch, useRemoteHtmlPreviewData } from './preview-file-watch'
+import { usePreviewFileWatch, usePreviewReloads, useRemoteHtmlPreviewData } from './preview-file-watch'
 import { usePreviewGuestOffscreen } from './preview-guest-offscreen'
 import { type PreviewInputEvent } from './preview-input'
 import { PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
@@ -402,7 +402,6 @@ export function PreviewPane({
   const [history, setHistory] = useState({ back: false, forward: false })
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<PreviewLoadErrorState | null>(null)
-  const [localReloadKey, setLocalReloadKey] = useState(0)
   const [annotate, setAnnotate] = useState(emptyAnnotateSession)
   const [draftNote, setDraftNote] = useState('')
   const annotateRef = useRef(annotate)
@@ -462,8 +461,9 @@ export function PreviewPane({
   const usesBrowserIframe = webSurface === 'iframe'
   const usesWebview = webSurface === 'webview'
 
-  const { dataUrl: remoteHtmlDataUrl, document: remoteHtmlDocument, reload: reloadRemoteHtml } =
-    useRemoteHtmlPreviewData(target, isRemoteHtml, sessionId)
+  const remoteHtml = useRemoteHtmlPreviewData(target, isRemoteHtml, sessionId)
+  const reloads = usePreviewReloads(setLoadError, isRemoteHtml, isRemoteHtmlTarget, isWebPreview, navigationRef, remoteHtml.reload, target.url, webviewRef)
+  const reloadPreview = reloads.reloadPreview
 
   const currentLabel = compactUrl(currentUrl)
 
@@ -536,30 +536,6 @@ export function PreviewPane({
     },
     [consoleState]
   )
-
-  const reloadPreview = useCallback(() => {
-    setLoadError(null)
-
-    if (isRemoteHtmlTarget) {
-      reloadRemoteHtml()
-    }
-
-    if (!isWebPreview) {
-      setLocalReloadKey(key => key + 1)
-
-      return
-    }
-
-    if (isRemoteHtml) {
-      return
-    }
-
-    if (webviewRef.current?.reloadIgnoringCache) {
-      webviewRef.current.reloadIgnoringCache()
-    } else {
-      navigationRef.current?.reload?.()
-    }
-  }, [isRemoteHtml, isRemoteHtmlTarget, isWebPreview, reloadRemoteHtml])
 
   const annotateGuest = useCallback(() => createPreviewAnnotateGuest(webviewRef.current), [])
 
@@ -1052,7 +1028,7 @@ export function PreviewPane({
     reloadPreview()
   }, [appendConsoleEntry, copy.workspaceReloading, currentUrl, reloadPreview, reloadRequest, target.kind])
 
-  usePreviewFileWatch(target, sessionId, copy, appendConsoleEntry, reloadPreview)
+  usePreviewFileWatch(target, sessionId, copy, appendConsoleEntry, reloads.autoRefreshPreview)
 
   // The guest is created ONCE per preview kind and reused across URL changes
   // within the session (#120265): an external target.url change steers the
@@ -1449,7 +1425,7 @@ export function PreviewPane({
                     if (isRemoteHtmlTarget) {
                       event.preventDefault()
                       void openPreviewTargetInBrowser(
-                        remoteHtmlDataUrl ? { ...target, dataUrl: remoteHtmlDataUrl } : target
+                        remoteHtml.dataUrl ? { ...target, dataUrl: remoteHtml.dataUrl } : target
                       ).catch(error => notifyError(error, t.preview.unavailable))
                     }
                   }}
@@ -1523,15 +1499,16 @@ export function PreviewPane({
               className="absolute inset-0 size-full border-0 bg-white"
               referrerPolicy="no-referrer"
               sandbox=""
-              srcDoc={remoteHtmlDocument || ''}
+              srcDoc={remoteHtml.document || ''}
               title={target.label || copy.fallbackTitle}
             />
           )}
           {!isWebPreview && (
             <PreviewDocumentBody
+              autoReloadKey={reloads.localAutoReloadKey}
               onClose={onClose}
               onSelectRendered={canRenderHtmlFile ? () => selectRenderMode('preview') : undefined}
-              reloadKey={localReloadKey}
+              reloadKey={reloads.localReloadKey}
               sessionId={sessionId}
               target={target}
             />

@@ -618,6 +618,8 @@ class CloudAgentCreate(BaseModel):
     name: str = Field(min_length=1, max_length=64)
     size: Optional[str] = Field(None, min_length=1, max_length=64)
     model: Optional[str] = Field(None, min_length=1, max_length=256)
+    # The renderer transport sends no custom headers, so the Idempotency-Key may ride in the body.
+    idempotencyKey: Optional[str] = Field(None, min_length=1, max_length=256)
 
 
 class CloudMachinesRefresh(BaseModel):

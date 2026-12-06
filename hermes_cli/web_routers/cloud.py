@@ -90,11 +90,11 @@ async def cloud_agent_eligibility(account: Optional[str] = None, profile: Option
 @router.post("/api/cloud/agents", status_code=202)
 async def create_cloud_agent(body: CloudAgentCreate, account: Optional[str] = None, profile: Optional[str] = None,
                              idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key")):
-    """Create a machine; the caller's Idempotency-Key is the only client header sent on."""
+    """Create a machine; the caller's Idempotency-Key (header, else body) is the only client value sent on."""
     def create():
         return cloud_agents.create_agent(cloud_agents.CreateRequest(
             name=body.name, size=body.size, model=body.model,
-            idempotency_key=cloud_agents.checked_idempotency_key(idempotency_key)), account)
+            idempotency_key=cloud_agents.checked_idempotency_key(idempotency_key or body.idempotencyKey)), account)
     return await _cloud(profile, create)
 
 

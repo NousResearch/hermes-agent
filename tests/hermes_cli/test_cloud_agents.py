@@ -204,6 +204,11 @@ def test_create_forwards_only_the_idempotency_key_and_echoes_the_location(client
     assert http.post("/api/cloud/agents", json={"name": "x", "region": "mars"},
                      headers={"Idempotency-Key": "key-2"}).status_code == 422
 
+    # The Desktop/Webapp renderer can't set headers: the key in the body is forwarded the same way.
+    assert http.post("/api/cloud/agents", json={"name": "fresh", "idempotencyKey": "key-3"}).status_code == 202
+    sent = [r for r in portal[1] if r["method"] == "POST"][-1]
+    assert sent["headers"]["Idempotency-Key"] == "key-3" and json.loads(sent["body"]) == {"name": "fresh"}
+
 
 def test_portal_refusals_keep_their_status_code_and_balance(client, portal):
     http, _token = client

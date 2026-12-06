@@ -67,6 +67,11 @@ class TestThinkingOffIsSentExplicitly:
         kwargs = _kwargs(model, {"enabled": False})
         assert "thinking" not in kwargs
 
+    def test_opus_55_mandatory_thinking_keeps_the_omission(self) -> None:
+        """Bedrock Opus 5.5 rejects ``thinking: disabled`` — omit like other mandatory families."""
+        kwargs = _kwargs("claude-opus-5-5-thinking", {"enabled": False})
+        assert "thinking" not in kwargs
+
     @pytest.mark.parametrize("model", ["claude-sonnet-5-5", "anthropic/claude-sonnet-5.5"])
     def test_between_tools_is_the_off_switch_where_disabled_400s(self, model: str) -> None:
         """Sonnet 5.5 400s on ``disabled``; its documented lowest setting is ``between_tools``.

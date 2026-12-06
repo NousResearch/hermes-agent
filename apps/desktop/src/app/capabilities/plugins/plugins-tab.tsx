@@ -438,6 +438,60 @@ function PluginRestartInlineNotice({ onRestart, restarting }: { onRestart: () =>
   )
 }
 
+/** The one desktop-plugin switch. #96969: when the feature's agent-side tools
+ *  live in a toolset (the built-in Kanban board has no agent-plugin half), the
+ *  switch flips that per-profile opt-in with the panel, through the same
+ *  PUT /api/tools/toolsets/{name} the Toolsets tab uses. The backend write goes
+ *  first and the panel follows what the backend actually holds, so a failed
+ *  write can't leave the two halves disagreeing. A rejected PUT may still have
+ *  committed (a timeout leaves it unknown), so re-read instead of assuming a
+ *  rollback; if even that fails the panel stays put and the switch is live
+ *  again for a retry. Both shells: an agent's own Tools page still overrides
+ *  the toolset per agent. */
+function useDesktopPluginToggle() {
+  const { t } = useI18n()
+  const p = t.skills.plugins
+
+  return useCallback(
+    async (record: PluginRecord, on: boolean, profile: ProfileScope, scopeLabel: string) => {
+      const toolset = DESKTOP_PLUGIN_TOOLSETS[record.id]
+
+      if (!toolset) {
+        await setPluginEnabled(record.id, on)
+
+        return
+      }
+
+      let toolsetOn: boolean | undefined
+
+      try {
+        await setToolsetEnabled(toolset, on, profile)
+        toolsetOn = on
+      } catch (err) {
+        toolsetOn = await getToolsets(profile).then(
+          list => list.find(row => row.name === toolset)?.enabled,
+          () => undefined
+        )
+
+        if (toolsetOn !== on) {
+          notifyError(err, p.toolsetToggleFailed(record.name))
+        }
+      }
+
+      void queryClient.invalidateQueries({ queryKey: TOOLSETS_QUERY_KEY })
+
+      if (toolsetOn === on) {
+        await setPluginEnabled(record.id, on)
+        notify({
+          kind: 'success',
+          message: on ? p.toolsetOn(record.name, scopeLabel) : p.toolsetOff(record.name, scopeLabel)
+        })
+      }
+    },
+    [p]
+  )
+}
+
 function PackageRow({
   pkg,
   scope,
@@ -482,59 +536,10 @@ function PackageRow({
   // no agent package behind it) is deleted by Electron. A unified package's
   // desktop half is not offered here: uninstalling the agent half prunes it.
   const desktopRemovable = desktop?.kind === 'disk' && !desktop.packageName && !agent
+  const toggleDesktop = useDesktopPluginToggle()
   // Electron's desktop-half reconcile only walks THIS machine's homes, so a
   // package installed on a remote backend can never materialize here (#114079).
   const remoteBackend = useStore($connection)?.mode === 'remote'
-
-  // #96969: when the feature's agent-side tools live in a toolset (the
-  // built-in Kanban board has no agent-plugin half), the Desktop switch flips
-  // that per-profile opt-in with the panel, through the same
-  // PUT /api/tools/toolsets/{name} the Toolsets tab uses. The backend write
-  // goes first and the panel follows what the backend actually holds, so a
-  // failed write can't leave the two halves disagreeing. A rejected PUT may
-  // still have committed (a timeout leaves it unknown), so re-read instead of
-  // assuming a rollback; if even that fails the panel stays put and the
-  // switch is live again for a retry. Both shells: an agent's own Tools page
-  // still overrides the toolset per agent.
-  const toggleDesktop = async (id: string, on: boolean) => {
-    const toolset = DESKTOP_PLUGIN_TOOLSETS[id]
-
-    if (!toolset) {
-      return setPluginEnabled(id, on)
-    }
-
-    setDesktopBusy(true)
-
-    try {
-      let toolsetOn: boolean | undefined
-
-      try {
-        await setToolsetEnabled(toolset, on, profile)
-        toolsetOn = on
-      } catch (err) {
-        toolsetOn = await getToolsets(profile).then(
-          list => list.find(row => row.name === toolset)?.enabled,
-          () => undefined
-        )
-
-        if (toolsetOn !== on) {
-          notifyError(err, p.toolsetToggleFailed(pkg.name))
-        }
-      }
-
-      void queryClient.invalidateQueries({ queryKey: TOOLSETS_QUERY_KEY })
-
-      if (toolsetOn === on) {
-        await setPluginEnabled(id, on)
-        notify({
-          kind: 'success',
-          message: on ? p.toolsetOn(pkg.name, scopeLabel) : p.toolsetOff(pkg.name, scopeLabel)
-        })
-      }
-    } finally {
-      setDesktopBusy(false)
-    }
-  }
 
   return (
     <>
@@ -600,7 +605,9 @@ function PackageRow({
         {/* The two halves. Desktop is app-level and reads the same whichever
           profile is selected; Agent follows the selector. A half the package
           lacks shows a dash; a half it has but which is missing on this side
-          shows the install affordance. */}
+          shows the install affordance. An agent's own page switches a
+          desktop-only package from its row instead (app-wide, like the row's
+          Uninstall). */}
         {!owner && (
           <HalfCell label={p.halfDesktop}>
             {desktop ? (
@@ -610,7 +617,8 @@ function PackageRow({
                 disabled={desktopBusy}
                 onCheckedChange={on => {
                   triggerHaptic('selection')
-                  void toggleDesktop(desktop.id, on)
+                  setDesktopBusy(true)
+                  void toggleDesktop(desktop, on, profile, scopeLabel).finally(() => setDesktopBusy(false))
                 }}
               />
             ) : pkg.desktopMissing ? (
@@ -908,6 +916,8 @@ export const PluginsTab = memo(function PluginsTab({
   const redesigned = useStore($capabilitiesManagedPerAgent)
   const p = t.skills.plugins
   const requestGateway = useSettingsGatewayRequest()
+  const toggleDesktopPlugin = useDesktopPluginToggle()
+  const [desktopBusyId, setDesktopBusyId] = useState<string | null>(null)
 
   const desktopRecords = useStore($pluginRecords)
   const loadedRows = useStore($agentPlugins)
@@ -965,9 +975,14 @@ export const PluginsTab = memo(function PluginsTab({
     }
   }, [requestGateway, scope, gatewayState])
 
+  // An agent's Plugins page splits the app's desktop plugins into their own
+  // "Runs in the app" section (agent-catalog-sections.ts): they are app-wide,
+  // user-toggleable, and never agent-owned copies. This is the same inventory
+  // the classic page lists — a unified package's desktop half joins its agent
+  // package, and a standalone desktop plugin keeps its own row.
   const packages = useMemo(
-    () => mergePluginPackages(owner ? [] : Object.values(desktopRecords), agentRows.filter(isDesktopRelevantPlugin)),
-    [agentRows, desktopRecords, owner]
+    () => mergePluginPackages(Object.values(desktopRecords), agentRows.filter(isDesktopRelevantPlugin)),
+    [agentRows, desktopRecords]
   )
 
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null)
@@ -1132,9 +1147,20 @@ export const PluginsTab = memo(function PluginsTab({
   // override on top of what the inventory set.
   const perAgent = redesigned && agentControls
 
+  const toggleListedDesktop = useCallback(
+    (record: PluginRecord, on: boolean) => {
+      setDesktopBusyId(record.id)
+      void toggleDesktopPlugin(record, on, profile, label).finally(() => setDesktopBusyId(null))
+    },
+    [label, profile, toggleDesktopPlugin]
+  )
+
   const packageSwitch = useCallback(
     (pkg: PluginPackage) => {
       const { agent, desktop } = pkg
+      // A desktop-only package has no agent half, so its switch is the desktop
+      // plugin's own — plus the toolset it gates on THIS agent's backend.
+      const desktopOnly = Boolean(owner && !agent && desktop)
 
       const setEnabled = (enable: boolean) => {
         if (agent?.key) {
@@ -1142,6 +1168,10 @@ export const PluginsTab = memo(function PluginsTab({
           void toggleAgentPlugin(requestGateway, agentKey, enable, p.toggleFailed(agent.name), scope).then(result =>
             notifyIfRestartRequired(agentKey, pkg.name, result, enable)
           )
+        } else if (desktopOnly && desktop) {
+          toggleListedDesktop(desktop, enable)
+
+          return
         }
 
         if (!perAgent && desktop) {
@@ -1152,10 +1182,12 @@ export const PluginsTab = memo(function PluginsTab({
       // On only when every half it actuates is on: a package whose desktop half
       // is off (pane missing) must not read On just because its agent half is.
       const on = perAgent
-        ? agent?.status === 'enabled'
+        ? agent
+          ? agent.status === 'enabled'
+          : desktop?.status !== 'disabled'
         : (!agent || agent.status === 'enabled') && (!desktop || desktop.status !== 'disabled')
 
-      if (perAgent && !agent) {
+      if (perAgent && !agent && !desktopOnly) {
         return null
       }
 
@@ -1171,7 +1203,11 @@ export const PluginsTab = memo(function PluginsTab({
         <CatalogSwitch
           aria-label={pkg.name}
           checked={on}
-          disabled={agent ? !agent.key || busyKey === (agent.key ?? agent.name) || busyKey === agent.name : false}
+          disabled={
+            agent
+              ? !agent.key || busyKey === (agent.key ?? agent.name) || busyKey === agent.name
+              : Boolean(desktop && desktopBusyId === desktop.id)
+          }
           onCheckedChange={setEnabled}
           size="xs"
         />
@@ -1186,7 +1222,18 @@ export const PluginsTab = memo(function PluginsTab({
         control
       )
     },
-    [busyKey, notifyIfRestartRequired, p, pendingRestart, perAgent, requestGateway, scope]
+    [
+      busyKey,
+      desktopBusyId,
+      notifyIfRestartRequired,
+      owner,
+      p,
+      pendingRestart,
+      perAgent,
+      requestGateway,
+      scope,
+      toggleListedDesktop
+    ]
   )
 
   const handleInstall = useCallback(
@@ -1204,37 +1251,73 @@ export const PluginsTab = memo(function PluginsTab({
 
       const { agent, desktop } = pkg
       // The agent's own page is its control surface: update and uninstall live on the row, not only
-      // in the detail pane (which keeps them too).
+      // in the detail pane (which keeps them too). A standalone desktop plugin's own Uninstall is the
+      // app-wide one — uninstalling its agent half would leave this row's folder behind.
       const canUpdate = Boolean(installedOnly && agent?.update_available)
       const canUninstall = Boolean(installedOnly && agent && removableAgentPlugin(agent))
-      const busy = agent ? busyKey === (agent.key ?? agent.name) || busyKey === agent.name : false
+      const desktopRemovable = Boolean(
+        installedOnly && desktop && desktop.kind === 'disk' && !desktop.packageName && !agent
+      )
+      const busy = agent
+        ? busyKey === (agent.key ?? agent.name) || busyKey === agent.name
+        : Boolean(desktop && desktopBusyId === desktop.id)
 
-      return agent && (canUpdate || canUninstall) ? (
-        <>
-          {canUpdate && (
-            <Button disabled={busy} onClick={() => handleAgentUpdate(agent)} size="xs" variant="textStrong">
-              {p.updateToPin(updateTargetLabel(agent))}
-            </Button>
-          )}
-          {canUninstall && (
+      if (agent && (canUpdate || canUninstall)) {
+        return (
+          <>
+            {canUpdate && (
+              <Button disabled={busy} onClick={() => handleAgentUpdate(agent)} size="xs" variant="textStrong">
+                {p.updateToPin(updateTargetLabel(agent))}
+              </Button>
+            )}
+            {canUninstall && (
+              <Button
+                aria-label={`${p.uninstall}: ${pkg.name}`}
+                className="text-destructive hover:text-destructive"
+                disabled={busy}
+                onClick={() => handleAgentRemove(agent, desktop ?? null)}
+                size="xs"
+                variant="text"
+              >
+                {p.uninstall}
+              </Button>
+            )}
+            {packageSwitch(pkg)}
+          </>
+        )
+      }
+
+      if (desktopRemovable && desktop) {
+        return (
+          <>
             <Button
               aria-label={`${p.uninstall}: ${pkg.name}`}
               className="text-destructive hover:text-destructive"
               disabled={busy}
-              onClick={() => handleAgentRemove(agent, desktop ?? null)}
+              onClick={() => handleDesktopRemove(desktop)}
               size="xs"
               variant="text"
             >
               {p.uninstall}
             </Button>
-          )}
-          {packageSwitch(pkg)}
-        </>
-      ) : (
-        packageSwitch(pkg)
-      )
+            {packageSwitch(pkg)}
+          </>
+        )
+      }
+
+      return packageSwitch(pkg)
     },
-    [busyKey, handleAgentRemove, handleAgentUpdate, installedOnly, p, packageById, packageSwitch]
+    [
+      busyKey,
+      desktopBusyId,
+      handleAgentRemove,
+      handleAgentUpdate,
+      handleDesktopRemove,
+      installedOnly,
+      p,
+      packageById,
+      packageSwitch
+    ]
   )
 
   const renderInstalledDetail = useCallback(

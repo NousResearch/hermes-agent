@@ -78,6 +78,70 @@ it('stays silent on None and never claims the cue from an audible peer', () => {
   expect(getAudioContext).not.toHaveBeenCalled()
 })
 
+it('does not let a suspended browser-bridge tab steal the completion sound from a playable peer', async () => {
+  const originalActivation = Object.getOwnPropertyDescriptor(navigator, 'userActivation')
+  const originalAudioCtx = Object.getOwnPropertyDescriptor(window, 'AudioContext')
+  window.localStorage.clear()
+  seedWebappSession('served-token')
+
+  try {
+    Object.defineProperty(window, 'AudioContext', {
+      configurable: true,
+      value: class SuspendedAudioContext {
+        state: AudioContextState = 'suspended'
+        close = vi.fn(async () => undefined)
+      }
+    })
+
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    expect(installBrowserDesktopBridge()).toBe(true)
+    const suspendedBridge = window.hermesDesktop!
+
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    expect(installBrowserDesktopBridge()).toBe(true)
+    const playableBridge = window.hermesDesktop!
+
+    // Suspended tab observes message.complete first and yields without claiming.
+    Object.defineProperty(navigator, 'userActivation', {
+      configurable: true,
+      value: { hasBeenActive: false, isActive: false }
+    })
+    window.hermesDesktop = suspendedBridge
+    playCompletionSound('autoplay-session')
+    await new Promise(resolve => setTimeout(resolve, 40))
+    expect(getAudioContext).not.toHaveBeenCalled()
+
+    // Playable peer tab observes message.complete next and plays once.
+    Object.defineProperty(navigator, 'userActivation', {
+      configurable: true,
+      value: { hasBeenActive: true, isActive: false }
+    })
+    window.hermesDesktop = playableBridge
+    playCompletionSound('autoplay-session')
+
+    await vi.waitFor(() => {
+      expect(getAudioContext).toHaveBeenCalledTimes(1)
+    })
+  } finally {
+    if (originalActivation) {
+      Object.defineProperty(navigator, 'userActivation', originalActivation)
+    } else {
+      Reflect.deleteProperty(navigator, 'userActivation')
+    }
+
+    if (originalAudioCtx) {
+      Object.defineProperty(window, 'AudioContext', originalAudioCtx)
+    } else {
+      Reflect.deleteProperty(window, 'AudioContext')
+    }
+
+    disposeActiveBrowserClientLogs()
+    clearWebappSession()
+    window.localStorage.clear()
+    document.documentElement.removeAttribute('data-hermes-desktop-host')
+  }
+})
+
 it('plays the turn-end sound once when two browser-bridge tabs observe the same session', async () => {
   window.localStorage.clear()
   seedWebappSession('served-token')

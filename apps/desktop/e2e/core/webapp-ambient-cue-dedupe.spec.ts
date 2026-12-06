@@ -26,6 +26,7 @@ const IDB_STORE = 'ledgers'
 const SCOPE_KEY = 'hermes:browser:ambient-cues:/'
 
 interface RecordedClaim {
+  hasBeenActive?: boolean
   key: string
   won: boolean
 }
@@ -33,6 +34,36 @@ interface RecordedClaim {
 type DesktopBridgeWindow = Window & {
   __ambientClaims?: RecordedClaim[]
   hermesDesktop?: { claimAmbientCue: (key: string) => Promise<boolean> }
+}
+
+async function installPassiveClaimRecorderOnInit(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const win = window as DesktopBridgeWindow
+    win.__ambientClaims = []
+    let currentBridge: DesktopBridgeWindow['hermesDesktop']
+
+    Object.defineProperty(win, 'hermesDesktop', {
+      configurable: true,
+      get() {
+        return currentBridge
+      },
+      set(value: DesktopBridgeWindow['hermesDesktop']) {
+        if (value && typeof value.claimAmbientCue === 'function') {
+          const original = value.claimAmbientCue.bind(value)
+          value.claimAmbientCue = async (key: string) => {
+            const hasBeenActive = Boolean(navigator.userActivation?.hasBeenActive)
+            const won = await original(key)
+            win.__ambientClaims!.push({ hasBeenActive, key, won })
+            document.documentElement.dataset.ambientClaimCount = String(win.__ambientClaims!.length)
+
+            return won
+          }
+        }
+
+        currentBridge = value
+      }
+    })
+  })
 }
 
 async function claimCue(page: Page, key: string): Promise<boolean> {
@@ -157,21 +188,71 @@ test('two Webapp tabs deduplicate turn-end sound and ambient cue claims across I
       expect(matchingClaims.length).toBeGreaterThanOrEqual(2)
       expect(matchingClaims.filter(entry => entry.won)).toHaveLength(1)
 
+      // 1b. A never-interacted (autoplay-suspended) tab watching the same session must not steal
+      // the turn-end sound claim from an interacted playable peer tab.
+      const suspendedTab = await context.newPage()
+      await installPassiveClaimRecorderOnInit(suspendedTab)
+      await suspendedTab.goto(webappLaunchLink(sandbox))
+      await expect(composer(suspendedTab)).toBeVisible({ timeout: 60_000 })
+      const origin = new URL(suspendedTab.url()).origin
+      await suspendedTab.goto(`${origin}/#/${encodeURIComponent(sessionId)}`)
+      await expect(suspendedTab.getByText(a2).first()).toBeVisible({ timeout: 60_000 })
+
+      // Close tab2 so only interacted tab1 and never-interacted suspendedTab observe Turn 3.
+      await tab2.close()
+      await installClaimRecorder(tab1)
+
+      const u3 = `U3-cue${nonce}`
+      const a3 = `A3-cue${nonce}`
+      provider.script(u3, [{ text: [a3] }])
+      await send(tab1, `${u3} playable tab wins over suspended tab`, 'Enter', ws1)
+      await expect(tab1.getByText(a3).first()).toBeVisible({ timeout: 60_000 })
+      await expect(suspendedTab.getByText(a3).first()).toBeVisible({ timeout: 60_000 })
+
+      await expect
+        .poll(
+          async () => {
+            const c1 = await readClaims(tab1)
+
+            return c1.some(entry => entry.key.startsWith('sound:'))
+          },
+          { timeout: 15_000, message: 'interacted tab1 observed Turn 3 message.complete' }
+        )
+        .toBe(true)
+
+      await expect(suspendedTab.locator('html')).toHaveAttribute('data-ambient-claim-count', /^[1-9]/, {
+        timeout: 15_000
+      })
+
+      const [t3Playable, t3Suspended] = await Promise.all([readClaims(tab1), readClaims(suspendedTab)])
+      const playableSound = t3Playable.find(entry => entry.key.startsWith('sound:'))
+      const suspendedSound = t3Suspended.find(entry => entry.key.startsWith('sound:'))
+      expect(suspendedSound?.hasBeenActive).toBe(false)
+      expect(suspendedSound?.won).toBe(false)
+      expect(playableSound?.won).toBe(true)
+
+      // Reopen an interacted tab2 for the concurrent race matrix below.
+      await suspendedTab.close()
+      const raceTab2 = await context.newPage()
+      await raceTab2.goto(webappLaunchLink(sandbox))
+      await expect(composer(raceTab2)).toBeVisible({ timeout: 60_000 })
+      await raceTab2.click('body')
+
       // Simultaneous two-tab races across 10 rounds under real Chromium IndexedDB.
       for (let round = 0; round < 10; round += 1) {
         const soundKey = `sound:race-${nonce}-${round}`
         const speakKey = `speak:turn:race-${nonce}-${round}`
-        const [soundA, soundB] = await Promise.all([claimCue(tab1, soundKey), claimCue(tab2, soundKey)])
+        const [soundA, soundB] = await Promise.all([claimCue(tab1, soundKey), claimCue(raceTab2, soundKey)])
         expect(Number(soundA) + Number(soundB), `round ${round} sound race`).toBe(1)
 
-        const [speakA, speakB] = await Promise.all([claimCue(tab1, speakKey), claimCue(tab2, speakKey)])
+        const [speakA, speakB] = await Promise.all([claimCue(tab1, speakKey), claimCue(raceTab2, speakKey)])
         expect(Number(speakA) + Number(speakB), `round ${round} speech race`).toBe(1)
       }
 
       // Distinct keys succeed independently across both tabs.
       const [distinct1, distinct2] = await Promise.all([
         claimCue(tab1, `sound:distinct-a-${nonce}`),
-        claimCue(tab2, `sound:distinct-b-${nonce}`)
+        claimCue(raceTab2, `sound:distinct-b-${nonce}`)
       ])
       expect([distinct1, distinct2]).toEqual([true, true])
 
@@ -180,7 +261,7 @@ test('two Webapp tabs deduplicate turn-end sound and ambient cue claims across I
       const expiringKey = `sound:ttl-expire-${nonce}`
       const persistentSpeakKey = `speak:turn:race-${nonce}-0`
       expect(await claimCue(tab1, expiringKey)).toBe(true)
-      expect(await claimCue(tab2, expiringKey)).toBe(false)
+      expect(await claimCue(raceTab2, expiringKey)).toBe(false)
 
       await expect
         .poll(
@@ -194,11 +275,11 @@ test('two Webapp tabs deduplicate turn-end sound and ambient cue claims across I
         )
         .toBe(false)
 
-      expect(await claimCue(tab2, expiringKey)).toBe(true)
-      expect(await claimCue(tab2, persistentSpeakKey)).toBe(false)
+      expect(await claimCue(raceTab2, expiringKey)).toBe(true)
+      expect(await claimCue(raceTab2, persistentSpeakKey)).toBe(false)
 
       // Single-tab always succeeds after peer tab closes.
-      await tab2.close()
+      await raceTab2.close()
       expect(await claimCue(tab1, `sound:solo-${nonce}`)).toBe(true)
     } finally {
       await context.close()

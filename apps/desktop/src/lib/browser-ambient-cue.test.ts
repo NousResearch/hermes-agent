@@ -12,6 +12,9 @@ import {
 } from './browser-ambient-cue'
 
 const originalLocks = Object.getOwnPropertyDescriptor(navigator, 'locks')
+const originalUserActivation = Object.getOwnPropertyDescriptor(navigator, 'userActivation')
+const originalGetAutoplayPolicy = Object.getOwnPropertyDescriptor(navigator, 'getAutoplayPolicy')
+const originalAudioContext = Object.getOwnPropertyDescriptor(window, 'AudioContext')
 const originalVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState')
 const originalLocalStorage = Object.getOwnPropertyDescriptor(window, 'localStorage')
 const originalIndexedDb = Object.getOwnPropertyDescriptor(window, 'indexedDB')
@@ -217,6 +220,24 @@ afterEach(() => {
     Reflect.deleteProperty(navigator, 'locks')
   }
 
+  if (originalUserActivation) {
+    Object.defineProperty(navigator, 'userActivation', originalUserActivation)
+  } else {
+    Reflect.deleteProperty(navigator, 'userActivation')
+  }
+
+  if (originalGetAutoplayPolicy) {
+    Object.defineProperty(navigator, 'getAutoplayPolicy', originalGetAutoplayPolicy)
+  } else {
+    Reflect.deleteProperty(navigator, 'getAutoplayPolicy')
+  }
+
+  if (originalAudioContext) {
+    Object.defineProperty(window, 'AudioContext', originalAudioContext)
+  } else {
+    Reflect.deleteProperty(window, 'AudioContext')
+  }
+
   if (originalIndexedDb) {
     Object.defineProperty(window, 'indexedDB', originalIndexedDb)
   } else {
@@ -373,6 +394,57 @@ describe('browser ambient cue deduplication', () => {
       expect(await arbiter.claim('constructor')).toBe(true)
       expect(await arbiter.claim('__proto__')).toBe(true)
       expect(await arbiter.claim('__proto__')).toBe(false)
+    })
+
+    it('keeps an autoplay-blocked suspended tab from stealing a cue claim from a playable peer', async () => {
+      installMockIndexedDb()
+      const close = vi.fn(async () => undefined)
+      let audioState: AudioContextState = 'suspended'
+
+      Object.defineProperty(window, 'AudioContext', {
+        configurable: true,
+        value: class FakeAudioContext {
+          close = close
+          get state() {
+            return audioState
+          }
+        }
+      })
+
+      const suspendedTab = createArbiter({ basePath: '/autoplay', now: () => 5_000, tabId: 'suspended' })
+      const playableTab = createArbiter({ basePath: '/autoplay', now: () => 5_000, tabId: 'playable' })
+
+      // Never-interacted tab with a suspended AudioContext yields without claiming IndexedDB.
+      Object.defineProperty(navigator, 'userActivation', {
+        configurable: true,
+        value: { hasBeenActive: false, isActive: false }
+      })
+      expect(await suspendedTab.claim('sound:session-autoplay')).toBe(false)
+      expect(await suspendedTab.claim('speak:turn:t-autoplay')).toBe(false)
+      expect(close).toHaveBeenCalledTimes(2)
+
+      // Interacted peer tab still wins both claims cleanly.
+      Object.defineProperty(navigator, 'userActivation', {
+        configurable: true,
+        value: { hasBeenActive: true, isActive: false }
+      })
+      expect(await playableTab.claim('sound:session-autoplay')).toBe(true)
+      expect(await playableTab.claim('speak:turn:t-autoplay')).toBe(true)
+
+      // A never-interacted tab whose browser permits autoplay (AudioContext starts running or policy is allowed) still claims.
+      Object.defineProperty(navigator, 'userActivation', {
+        configurable: true,
+        value: { hasBeenActive: false, isActive: false }
+      })
+      audioState = 'running'
+      expect(await suspendedTab.claim('sound:autoplay-allowed')).toBe(true)
+
+      audioState = 'suspended'
+      Object.defineProperty(navigator, 'getAutoplayPolicy', {
+        configurable: true,
+        value: () => 'allowed'
+      })
+      expect(await suspendedTab.claim('sound:policy-allowed')).toBe(true)
     })
   })
 

@@ -52,6 +52,8 @@ export interface BrowserAmbientCueArbiter {
 
 export interface BrowserAmbientCueOptions {
   basePath?: string
+  /** Injectable browser audio playability probe for deterministic tests. */
+  canPlayAudio?: () => boolean
   /** Contention window (ms) when `BroadcastChannel` arbitrates without IndexedDB. */
   contentionWindowMs?: number
   /** Interval (ms) for instant cues (`sound:*`, etc.). */
@@ -404,10 +406,61 @@ function currentTabHidden(): boolean {
   return typeof document !== 'undefined' && document.visibilityState === 'hidden'
 }
 
+/**
+ * Returns false when browser autoplay policy would leave WebAudio/media silent
+ * in this tab (no prior user gesture and AudioContext starts suspended), so a
+ * never-interacted tab never claims an ambient cue out from under an audible peer.
+ */
+function canPlayBrowserAudio(): boolean {
+  if (typeof navigator === 'undefined') {
+    return true
+  }
+
+  const activation = navigator.userActivation
+
+  if (!activation || activation.hasBeenActive) {
+    return true
+  }
+
+  const policy = (navigator as Navigator & { getAutoplayPolicy?: (type: string) => string }).getAutoplayPolicy?.(
+    'audiocontext'
+  )
+
+  if (policy === 'allowed') {
+    return true
+  }
+
+  if (policy === 'disallowed') {
+    return false
+  }
+
+  if (typeof window === 'undefined') {
+    return true
+  }
+
+  const AudioCtx =
+    window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+
+  if (typeof AudioCtx !== 'function') {
+    return false
+  }
+
+  try {
+    const probe = new AudioCtx()
+    const running = probe.state === 'running'
+    void probe.close?.().catch(() => undefined)
+
+    return running
+  } catch {
+    return false
+  }
+}
+
 export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions = {}): BrowserAmbientCueArbiter {
   const scopeKey = ambientCueStorageKey(options.basePath)
   const intervalMs = options.intervalMs ?? AMBIENT_CUE_TTL_MS
   const speechTtlMs = options.speechTtlMs ?? SPEECH_CLAIM_TTL_MS
+  const canPlayAudio = options.canPlayAudio ?? canPlayBrowserAudio
   const contentionWindowMs = Math.max(0, options.contentionWindowMs ?? DEFAULT_CONTENTION_WINDOW_MS)
   const isHidden = options.isHidden ?? currentTabHidden
   const now = options.now ?? (() => Date.now())
@@ -749,6 +802,11 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
 
   const claim = async (key: string): Promise<boolean> => {
     const normalizedKey = String(key ?? '')
+
+    if (!canPlayAudio()) {
+      return false
+    }
+
     const current = now()
     pruneLedger(memoryClaims, current, ttlFor)
 

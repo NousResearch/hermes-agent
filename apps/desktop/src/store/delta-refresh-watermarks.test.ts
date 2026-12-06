@@ -186,4 +186,43 @@ describe('delta-refresh-watermarks (HADESK-357)', () => {
     resetLiveSync()
     expect(isDeltaTargetCurrent('recents', owner, olderTick)).toBe(true)
   })
+
+  it('keeps carried older-page project sessions eligible while fencing fresh page-1 project rows', () => {
+    const owner = { connectionId: 'local', profile: 'default' }
+    const deltaBeforePage1 = nextDeltaFenceTick()
+
+    recordDeltaRefreshCommit({
+      connectionId: 'local',
+      excludedSessionKeys: [deltaSessionExclusionKey(owner, 's-tail')],
+      kind: 'owner',
+      profile: 'default',
+      projectId: 'proj-paged',
+      startedAt: nextDeltaFenceTick(),
+      target: 'portalProjects'
+    })
+
+    // Fresh page-1 row is fenced; carried tail row remains eligible for its pending edit; other project untouched.
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, deltaBeforePage1, { projectId: 'proj-paged', sessionId: 's-head' })
+    ).toBe(false)
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, deltaBeforePage1, { projectId: 'proj-paged', sessionId: 's-tail' })
+    ).toBe(true)
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, deltaBeforePage1, { projectId: 'proj-other', sessionId: 's-head' })
+    ).toBe(true)
+
+    // A later full refresh that covers s-tail clears the carry exemption and fences it too.
+    recordDeltaRefreshCommit({
+      connectionId: 'local',
+      kind: 'owner',
+      profile: 'default',
+      projectId: 'proj-paged',
+      startedAt: nextDeltaFenceTick(),
+      target: 'portalProjects'
+    })
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, deltaBeforePage1, { projectId: 'proj-paged', sessionId: 's-tail' })
+    ).toBe(false)
+  })
 })

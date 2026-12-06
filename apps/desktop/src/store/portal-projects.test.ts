@@ -723,4 +723,88 @@ describe('portal-projects store', () => {
     expect(isDeltaTargetCurrent('portalProjects', owner, olderTick, 'proj-a')).toBe(false)
     expect(isDeltaTargetCurrent('portalProjects', owner, olderTick, 'proj-b')).toBe(true)
   })
+
+  it('fences paged head rows on syncPortalAgentProjects and fetchPortalProjectSessions while leaving carried older-page rows eligible', async () => {
+    resetLiveSync()
+    const headRow = makeSessionInfo({ id: 's-head', last_active: 300, title: 'Head row' })
+    const tailRow = makeSessionInfo({ id: 's-tail', last_active: 100, title: 'Older page-2 row' })
+
+    // Pre-seed a paged project that already loaded older page-2 row `s-tail`.
+    $portalProjectSessions.set({
+      [portalProjectCacheKey(owner, 'proj-paged')]: {
+        failed: false,
+        hasMore: true,
+        loading: false,
+        nextCursor: 'cur-2',
+        paged: true,
+        sessionCount: 5,
+        sessionIds: ['s-head', 's-tail'],
+        sessions: [headRow, tailRow]
+      }
+    })
+
+    const beforeTreeDelta = nextDeltaFenceTick()
+    requestGatewayForAgent.mockImplementation(async (_conn: unknown, _profile: unknown, method: string) => {
+      if (method === 'projects.list') {
+        return { projects: [{ id: 'proj-paged', name: 'Paged', primary_path: '/p' }] }
+      }
+
+      if (method === 'projects.tree') {
+        return {
+          projects: [
+            {
+              hasMore: true,
+              id: 'proj-paged',
+              name: 'Paged',
+              nextCursor: 'cur-1',
+              previewSessions: [makeSessionInfo({ id: 's-head', last_active: 400, title: 'Fresh head from tree' })],
+              repos: [],
+              sessionCount: 5,
+              sessionIds: ['s-head'],
+              shelfSessions: []
+            }
+          ]
+        }
+      }
+
+      return {}
+    })
+    await syncPortalAgentProjects(owner)
+
+    // Paged syncPortalAgentProjects fences fresh page-1 row `s-head` but keeps carried `s-tail` eligible.
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeTreeDelta, { projectId: 'proj-paged', sessionId: 's-head' })
+    ).toBe(false)
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeTreeDelta, { projectId: 'proj-paged', sessionId: 's-tail' })
+    ).toBe(true)
+
+    const beforeFetchDelta = nextDeltaFenceTick()
+    requestGatewayForAgent.mockResolvedValueOnce({
+      project: {
+        hasMore: true,
+        id: 'proj-paged',
+        name: 'Paged',
+        nextCursor: 'cur-1',
+        repos: [
+          {
+            groups: [{ sessions: [makeSessionInfo({ id: 's-head', last_active: 500, title: 'Fresh head from fetch' })] }],
+            name: 'repo'
+          }
+        ],
+        sessionCount: 5,
+        sessionIds: ['s-head'],
+        shelfSessions: []
+      }
+    })
+    await fetchPortalProjectSessions(owner, 'proj-paged', { force: true })
+
+    // Paged fetchPortalProjectSessions likewise fences `s-head` while preserving carried `s-tail` eligibility.
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeFetchDelta, { projectId: 'proj-paged', sessionId: 's-head' })
+    ).toBe(false)
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeFetchDelta, { projectId: 'proj-paged', sessionId: 's-tail' })
+    ).toBe(true)
+  })
 })

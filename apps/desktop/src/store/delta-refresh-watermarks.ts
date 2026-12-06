@@ -40,6 +40,7 @@ interface CarriedSessionWatermark {
 }
 
 interface TargetRefreshWatermarks {
+  carriedProjectSessionMax: Map<string, number>
   carriedSessionMax: Map<string, CarriedSessionWatermark>
   connMax: Map<null | string, number>
   exclusionCommits: StoredDeltaRefreshCommit[]
@@ -84,6 +85,7 @@ function parseDeltaSessionExclusionOwner(key: string): { connKey: null | string;
 
 function createTargetWatermarks(): TargetRefreshWatermarks {
   return {
+    carriedProjectSessionMax: new Map(),
     carriedSessionMax: new Map(),
     connMax: new Map(),
     exclusionCommits: [],
@@ -258,6 +260,57 @@ function applySessionExclusionWatermark(
   }
 }
 
+function applyProjectSessionExclusionWatermark(
+  bucket: TargetRefreshWatermarks,
+  ownerKey: string,
+  projectId: string,
+  startedAt: number,
+  excludedSessionKeys: ReadonlySet<string>
+): void {
+  const projectKey = ownerProjectWatermarkKey(ownerKey, projectId)
+  const ownerPrefix = `${ownerKey}\u0000`
+  const projectPrefix = `${projectKey}\u0000`
+  const prevProjectWm = bucket.ownerProjectMax.get(projectKey) ?? 0
+
+  for (const key of excludedSessionKeys) {
+    if (!key.startsWith(ownerPrefix)) {
+      continue
+    }
+
+    const sessionId = key.slice(ownerPrefix.length)
+
+    if (!sessionId) {
+      continue
+    }
+
+    const projSessionKey = `${projectPrefix}${sessionId}`
+
+    if (!bucket.carriedProjectSessionMax.has(projSessionKey) && startedAt > prevProjectWm) {
+      bucket.carriedProjectSessionMax.set(projSessionKey, prevProjectWm)
+    }
+  }
+
+  for (const [projSessionKey, carriedWm] of bucket.carriedProjectSessionMax.entries()) {
+    if (!projSessionKey.startsWith(projectPrefix)) {
+      continue
+    }
+
+    const sessionId = projSessionKey.slice(projectPrefix.length)
+
+    if (excludedSessionKeys.has(`${ownerPrefix}${sessionId}`)) {
+      continue
+    }
+
+    if (startedAt >= prevProjectWm) {
+      bucket.carriedProjectSessionMax.delete(projSessionKey)
+    } else if (startedAt > carriedWm) {
+      bucket.carriedProjectSessionMax.set(projSessionKey, startedAt)
+    }
+  }
+
+  bumpMax(bucket.ownerProjectMax, projectKey, startedAt)
+}
+
 function pruneExclusionCommits(bucket: TargetRefreshWatermarks): void {
   if (bucket.exclusionCommits.length <= MAX_EXCLUSION_COMMITS_PER_TARGET) {
     return
@@ -320,10 +373,12 @@ export function recordDeltaRefreshCommit(commit: DeltaRefreshCommit): void {
     }
 
     if (commit.projectId) {
-      bumpMax(
-        bucket.ownerProjectMax,
-        ownerProjectWatermarkKey(changeNoticeOwnerKey(connKey, profile), commit.projectId),
-        commit.startedAt
+      applyProjectSessionExclusionWatermark(
+        bucket,
+        changeNoticeOwnerKey(connKey, profile),
+        commit.projectId,
+        commit.startedAt,
+        excludedSessionKeys
       )
 
       return
@@ -377,8 +432,17 @@ export function isDeltaTargetCurrent(
     return false
   }
 
-  if (projectId && (bucket.ownerProjectMax.get(ownerProjectWatermarkKey(ownerKey, projectId)) ?? 0) > deltaStartedAt) {
-    return false
+  if (projectId) {
+    const projectKey = ownerProjectWatermarkKey(ownerKey, projectId)
+    const projSessionKey = sessionId ? `${projectKey}\u0000${sessionId}` : null
+    const projectWm =
+      projSessionKey && bucket.carriedProjectSessionMax.has(projSessionKey)
+        ? bucket.carriedProjectSessionMax.get(projSessionKey)!
+        : (bucket.ownerProjectMax.get(projectKey) ?? 0)
+
+    if (projectWm > deltaStartedAt) {
+      return false
+    }
   }
 
   for (const commit of bucket.exclusionCommits) {
@@ -400,6 +464,7 @@ export function resetDeltaRefreshWatermarks(): void {
     bucket.connMax.clear()
     bucket.ownerMax.clear()
     bucket.ownerProjectMax.clear()
+    bucket.carriedProjectSessionMax.clear()
     bucket.carriedSessionMax.clear()
     bucket.exclusionCommits.length = 0
   }

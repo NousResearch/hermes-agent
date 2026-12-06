@@ -4,6 +4,8 @@ export const enUpdateWait: UpdateWaitCopy = {
   preflightHeading: count => (count === 1 ? '1 active task is running' : `${count} active tasks are running`),
   preflightBody:
     'Live work is never interrupted. Starting the update now waits for these to finish before restarting.',
+  preflightErrorHeading: 'Could not check for active tasks',
+  retryCheck: 'Retry check',
   updateWhenIdle: 'Update when idle',
   waitingTitle: 'Waiting for active work to finish',
   waitingBody: 'Live work is never interrupted. The update will continue automatically once these finish.',

@@ -2,6 +2,8 @@ export const arUpdateWait = {
   preflightHeading: (count: number) => (count === 1 ? 'تعمل مهمة نشطة واحدة حاليًا' : `تعمل ${count} مهام نشطة حاليًا`),
   preflightBody:
     'لا يتم مقاطعة العمل الجاري أبدًا. بدء التحديث الآن ينتظر انتهاء هذه المهام قبل إعادة التشغيل.',
+  preflightErrorHeading: 'تعذر التحقق من المهام النشطة',
+  retryCheck: 'إعادة المحاولة',
   updateWhenIdle: 'التحديث عند الخمول',
   waitingTitle: 'بانتظار انتهاء العمل النشط',
   waitingBody: 'لا يتم مقاطعة العمل الجاري أبدًا. سيكمل التحديث تلقائيًا فور انتهاء هذه المهام.',

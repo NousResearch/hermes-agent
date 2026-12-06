@@ -522,8 +522,9 @@ async function startWithBackendPreflight(
   intentGen: number,
   runEverything: boolean
 ): Promise<void> {
-  const items = await refreshBackendUpdatePreflight(owner, ownerMode)
-  if (!isCurrentBackendInstallIntent(intentGen) || items.length > 0 || !$updateOverlayOpen.get() || $updateOverlayTarget.get() !== 'backend' || backendUpdateInFlight) {
+  const preflight = await refreshBackendUpdatePreflight(owner, ownerMode)
+  const canProceed = preflight.status === 'unsupported' || (preflight.status === 'ok' && preflight.items.length === 0)
+  if (!isCurrentBackendInstallIntent(intentGen) || !canProceed || !$updateOverlayOpen.get() || $updateOverlayTarget.get() !== 'backend' || backendUpdateInFlight) {
     return
   }
   if (runEverything) {
@@ -532,6 +533,17 @@ async function startWithBackendPreflight(
   } else {
     void applyBackendUpdate({ owner, ownerMode })
   }
+}
+
+export function retryBackendUpdatePreflight(): void {
+  const wait = $backendUpdateWait.get()
+  const owner = wait.preflightOwner ?? resolveOwnerNow()
+  const ownerMode = wait.preflightOwnerMode ?? $connection.get()?.mode ?? null
+  if (wait.preflightInstallPending && !backendUpdateInFlight) {
+    void startWithBackendPreflight(owner, ownerMode, nextBackendInstallIntent(), pendingEverythingAfterBackend)
+    return
+  }
+  void refreshBackendUpdatePreflight(owner, ownerMode)
 }
 
 const backendKnownCurrent = (): boolean => {

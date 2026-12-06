@@ -320,9 +320,10 @@ describe('backend update wait store (HADESK-425)', () => {
       count: 1
     })
 
-    const items = await refreshBackendUpdatePreflight()
+    const preflight = await refreshBackendUpdatePreflight()
 
-    expect(items).toHaveLength(1)
+    expect(preflight.status).toBe('ok')
+    expect(preflight.items).toHaveLength(1)
     expect($backendUpdateWait.get().preflightWork[0]?.title).toBe('Review PR')
     expect(formatWaitDuration(45)).toBe('45s')
     expect(formatWaitDuration(1500)).toBe('25m')
@@ -1848,5 +1849,59 @@ describe('backend update wait store (HADESK-425)', () => {
     await vi.advanceTimersByTimeAsync(1500)
     const res2 = await run2
     expect(res2.ok).toBe(true)
+  })
+
+  it('keeps failed pre-flight checks distinct from idle and falls back only on unsupported route', async () => {
+    const { retryBackendUpdatePreflight, startActiveUpdate } = await import('@/store/updates')
+    $backendUpdateStatus.set({
+      behind: 1,
+      commits: [],
+      fetchedAt: Date.now(),
+      supported: true,
+      updateAvailable: true
+    })
+
+    // 1. Server error (500) must NOT look idle or auto-start the update.
+    getUpdateActiveWorkMock.mockRejectedValueOnce(new Error('500: Internal Server Error'))
+    startActiveUpdate('backend')
+    await vi.waitFor(() => expect(getUpdateActiveWorkMock).toHaveBeenCalledTimes(1))
+    await Promise.resolve()
+
+    expect(updateHermesMock).not.toHaveBeenCalled()
+    expect($backendUpdateWait.get().preflightError).toContain('500')
+
+    // 2. Retrying after recovery clears preflightError and starts cleanly when idle.
+    getUpdateActiveWorkMock.mockResolvedValueOnce({ active_work: [], count: 0 })
+    updateHermesMock.mockResolvedValueOnce({ action_id: 'act-after-retry', name: 'hermes-update', ok: true, pid: 990 })
+    getActionStatusMock.mockResolvedValueOnce({
+      action_id: 'act-after-retry',
+      exit_code: 0,
+      lines: ['=== hermes-update completed act-after-retry ==='],
+      name: 'hermes-update',
+      pid: null,
+      running: false
+    })
+
+    retryBackendUpdatePreflight()
+    await vi.waitFor(() => expect(updateHermesMock).toHaveBeenCalledTimes(1))
+    expect($backendUpdateWait.get().preflightError).toBeNull()
+    await vi.advanceTimersByTimeAsync(1500)
+
+    // 3. Missing endpoint (404 / older backend) falls back cleanly and starts the update.
+    getUpdateActiveWorkMock.mockRejectedValueOnce(new Error('404: {"detail":"No such API endpoint"}'))
+    updateHermesMock.mockResolvedValueOnce({ action_id: 'act-legacy', name: 'hermes-update', ok: true, pid: 991 })
+    getActionStatusMock.mockResolvedValueOnce({
+      action_id: 'act-legacy',
+      exit_code: 0,
+      lines: ['=== hermes-update completed act-legacy ==='],
+      name: 'hermes-update',
+      pid: null,
+      running: false
+    })
+
+    startActiveUpdate('backend')
+    await vi.waitFor(() => expect(updateHermesMock).toHaveBeenCalledTimes(2))
+    expect($backendUpdateWait.get().preflightError).toBeNull()
+    await vi.advanceTimersByTimeAsync(1500)
   })
 })

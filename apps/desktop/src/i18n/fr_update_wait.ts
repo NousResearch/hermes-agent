@@ -4,6 +4,8 @@ export const frUpdateWait: UpdateWaitCopy = {
   preflightHeading: count => (count === 1 ? '1 tâche active en cours' : `${count} tâches actives en cours`),
   preflightBody:
     'Le travail en cours n’est jamais interrompu. Lancer la mise à jour attend la fin de ces tâches avant le redémarrage.',
+  preflightErrorHeading: 'Impossible de vérifier les tâches actives',
+  retryCheck: 'Réessayer la vérification',
   updateWhenIdle: 'Mettre à jour une fois inactif',
   waitingTitle: 'En attente de la fin du travail actif',
   waitingBody: 'Le travail en cours n’est jamais interrompu. La mise à jour reprendra automatiquement dès la fin.',

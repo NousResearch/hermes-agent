@@ -10,6 +10,7 @@ import { atom } from 'nanostores'
 
 import { type ResolvedOwner, resolveOwnerNow } from '@/api/client'
 import { cancelHermesUpdate, getUpdateActiveWork } from '@/hermes'
+import { isMissingRestEndpoint } from '@/lib/gateway-rpc'
 import { $connection } from '@/store/session'
 import type { ActionStatusResponse, UpdateActiveWorkUnit } from '@/types/hermes'
 
@@ -28,6 +29,7 @@ export interface BackendUpdateWaitState {
   ownerMode: BackendUpdateOwnerMode
   preflightWork: readonly UpdateActiveWorkUnit[]
   preflightLoading: boolean
+  preflightError: string | null
   preflightInstallPending: boolean
   preflightOwner: ResolvedOwner | null
   preflightOwnerMode: BackendUpdateOwnerMode
@@ -46,6 +48,7 @@ const INITIAL_WAIT: BackendUpdateWaitState = {
   ownerMode: null,
   preflightWork: [],
   preflightLoading: false,
+  preflightError: null,
   preflightInstallPending: false,
   preflightOwner: null,
   preflightOwnerMode: null
@@ -126,6 +129,7 @@ export function resetBackendUpdateWait(options?: { keepPreflight?: boolean }): v
   $backendUpdateWait.set({
     ...INITIAL_WAIT,
     preflightWork: options?.keepPreflight ? current.preflightWork : [],
+    preflightError: options?.keepPreflight ? current.preflightError : null,
     preflightInstallPending: options?.keepPreflight ? current.preflightInstallPending : false,
     preflightOwner: options?.keepPreflight ? current.preflightOwner : null,
     preflightOwnerMode: options?.keepPreflight ? current.preflightOwnerMode : null
@@ -138,6 +142,7 @@ export function clearBackendUpdatePreflight(): void {
   if (
     current.preflightWork.length === 0 &&
     !current.preflightLoading &&
+    !current.preflightError &&
     !current.preflightInstallPending &&
     !current.preflightOwner
   ) {
@@ -148,6 +153,7 @@ export function clearBackendUpdatePreflight(): void {
     ...current,
     preflightWork: [],
     preflightLoading: false,
+    preflightError: null,
     preflightInstallPending: false,
     preflightOwner: null,
     preflightOwnerMode: null
@@ -223,16 +229,23 @@ export function isCurrentBackendInstallIntent(intentGen: number): boolean {
   return intentGen === backendInstallIntentGeneration
 }
 
+export interface BackendPreflightResult {
+  status: 'ok' | 'unsupported' | 'error'
+  items: readonly UpdateActiveWorkUnit[]
+  error?: string
+}
+
 export async function refreshBackendUpdatePreflight(
   owner?: ResolvedOwner,
   ownerMode?: BackendUpdateOwnerMode
-): Promise<readonly UpdateActiveWorkUnit[]> {
+): Promise<BackendPreflightResult> {
   const seq = ++preflightRequestSeq
   const resolvedOwner = owner ?? resolveOwnerNow()
   const resolvedMode = ownerMode ?? $connection.get()?.mode ?? null
   $backendUpdateWait.set({
     ...$backendUpdateWait.get(),
     preflightLoading: true,
+    preflightError: null,
     preflightOwner: resolvedOwner,
     preflightOwnerMode: resolvedMode
   })
@@ -246,24 +259,43 @@ export async function refreshBackendUpdatePreflight(
         ...$backendUpdateWait.get(),
         preflightLoading: false,
         preflightWork: items,
+        preflightError: null,
         preflightOwner: resolvedOwner,
         preflightOwnerMode: resolvedMode
       })
     }
 
-    return items
-  } catch {
+    return { status: 'ok', items }
+  } catch (error) {
+    if (isMissingRestEndpoint(error)) {
+      if (seq === preflightRequestSeq) {
+        $backendUpdateWait.set({
+          ...$backendUpdateWait.get(),
+          preflightLoading: false,
+          preflightWork: [],
+          preflightError: null,
+          preflightOwner: resolvedOwner,
+          preflightOwnerMode: resolvedMode
+        })
+      }
+
+      return { status: 'unsupported', items: [] }
+    }
+
+    const message = error instanceof Error ? error.message : String(error)
+
     if (seq === preflightRequestSeq) {
       $backendUpdateWait.set({
         ...$backendUpdateWait.get(),
         preflightLoading: false,
         preflightWork: [],
+        preflightError: message,
         preflightOwner: resolvedOwner,
         preflightOwnerMode: resolvedMode
       })
     }
 
-    return []
+    return { status: 'error', items: [], error: message }
   }
 }
 

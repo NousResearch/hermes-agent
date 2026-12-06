@@ -54,6 +54,7 @@ import {
   dismissDiscontinuedNotice,
   forceBackendUpdate,
   resetUpdateApplyState,
+  retryBackendUpdatePreflight,
   setUpdateOverlayOpen,
   sourceUpdateChannel,
   type UpdateApplyState
@@ -231,20 +232,23 @@ function buildPreflightPitch(
   onForceInstall: (() => void) | undefined,
   updateWhenIdleLabel: string
 ): { installDisabled: boolean; installLabelOverride?: string; notice: React.ReactNode } {
-  const installDisabled = target === 'backend' && backendWait.preflightLoading
+  const hasError = Boolean(backendWait.preflightError)
+  const installDisabled = target === 'backend' && (backendWait.preflightLoading || hasError)
 
-  if (target !== 'backend' || backendWait.preflightWork.length === 0 || !onForceInstall) {
+  if (target !== 'backend' || (!hasError && backendWait.preflightWork.length === 0) || !onForceInstall) {
     return { installDisabled, notice: null }
   }
 
   return {
     installDisabled,
-    installLabelOverride: updateWhenIdleLabel,
+    installLabelOverride: hasError ? undefined : updateWhenIdleLabel,
     notice: (
       <BackendUpdatePreflightNotice
+        error={backendWait.preflightError}
         forcing={backendWait.forcing}
         items={backendWait.preflightWork}
         onForceUpdate={onForceInstall}
+        onRetry={retryBackendUpdatePreflight}
         owner={backendWait.preflightOwner}
         ownerMode={backendWait.preflightOwnerMode}
       />
@@ -493,10 +497,12 @@ function BackendPreflightStatusFallback({
 }) {
   const { t } = useI18n()
 
+  const hasError = Boolean(backendWait.preflightError)
+
   if (
     target !== 'backend' ||
     !backendWait.preflightInstallPending ||
-    backendWait.preflightWork.length === 0 ||
+    (!hasError && backendWait.preflightWork.length === 0) ||
     !onForceInstall
   ) {
     return null
@@ -505,16 +511,20 @@ function BackendPreflightStatusFallback({
   return (
     <div className="grid gap-3">
       <BackendUpdatePreflightNotice
+        error={backendWait.preflightError}
         forcing={backendWait.forcing}
         items={backendWait.preflightWork}
         onForceUpdate={onForceInstall}
+        onRetry={retryBackendUpdatePreflight}
         owner={backendWait.preflightOwner}
         ownerMode={backendWait.preflightOwnerMode}
       />
       <div className="grid gap-2">
-        <Button className="font-semibold" disabled={backendWait.preflightLoading} onClick={onInstall} size="lg">
-          {t.updates.wait.updateWhenIdle}
-        </Button>
+        {!hasError && (
+          <Button className="font-semibold" disabled={backendWait.preflightLoading} onClick={onInstall} size="lg">
+            {t.updates.wait.updateWhenIdle}
+          </Button>
+        )}
         <Button className="font-medium" onClick={onLater} type="button" variant="text">
           {t.updates.maybeLater}
         </Button>

@@ -159,6 +159,7 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
         forcing: false,
         owner: { connectionId: 'conn-A', profile: 'dev' },
         ownerMode: 'remote',
+        preflightError: null,
         preflightInstallPending: false,
         preflightLoading: false,
         preflightOwner: null,
@@ -211,6 +212,7 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
       forcing: false,
       owner: null,
       ownerMode: null,
+      preflightError: null,
       preflightInstallPending: false,
       preflightLoading: false,
       preflightOwner: null,
@@ -242,6 +244,7 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
         forcing: false,
         owner: null,
         ownerMode: null,
+        preflightError: null,
         preflightInstallPending: false,
         preflightLoading: true,
         preflightOwner: null,
@@ -381,5 +384,22 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
 
     expect(screen.queryByRole('button', { name: 'Update when idle' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Stop active work & update now' })).toBeNull()
+  })
+
+  it('shows honest error alert with Retry button and disables install when pre-flight check fails', async () => {
+    getUpdateActiveWorkMock
+      .mockRejectedValueOnce(new Error('503: Service Unavailable'))
+      .mockResolvedValueOnce({ active_work: [], count: 0 })
+
+    renderOverlay()
+
+    expect(await screen.findByText('Could not check for active tasks')).toBeTruthy()
+    expect(screen.getByText(/503: Service Unavailable/)).toBeTruthy()
+    const installBtn = screen.getByRole('button', { name: 'Update now' }) as HTMLButtonElement
+    expect(installBtn.disabled).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry check' }))
+    await vi.waitFor(() => expect(screen.queryByText('Could not check for active tasks')).toBeNull())
+    expect((screen.getByRole('button', { name: 'Update now' }) as HTMLButtonElement).disabled).toBe(false)
   })
 })

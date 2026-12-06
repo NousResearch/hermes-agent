@@ -1,6 +1,8 @@
 export const zhHantUpdateWait = {
   preflightHeading: (count: number) => `目前有 ${count} 項活躍工作正在執行`,
   preflightBody: '進行中的工作不會被自動中斷。現在開始更新會等待這些工作完成後再重新啟動。',
+  preflightErrorHeading: '無法檢查活躍工作',
+  retryCheck: '重新檢查',
   updateWhenIdle: '閒置時更新',
   waitingTitle: '正在等待活躍工作完成',
   waitingBody: '進行中的工作不會被中斷。這些工作完成後，更新會自動繼續。',

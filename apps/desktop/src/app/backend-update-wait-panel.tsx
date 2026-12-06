@@ -198,21 +198,50 @@ function ForceConfirmBlock({
 }
 
 export function BackendUpdatePreflightNotice({
+  error,
   forcing,
   items,
   onForceUpdate,
+  onRetry,
   owner,
   ownerMode
 }: {
+  error?: string | null
   forcing: boolean
   items: readonly UpdateActiveWorkUnit[]
   onForceUpdate: () => void
+  onRetry?: () => void
   owner?: ResolvedOwner | null
   ownerMode?: BackendUpdateOwnerMode
 }) {
   const { t } = useI18n()
   const w = t.updates.wait
   const [confirmForce, setConfirmForce] = useState(false)
+
+  if (error) {
+    return (
+      <div
+        className="grid gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-left"
+        data-testid="backend-update-preflight-error"
+        role="alert"
+      >
+        <div className="flex items-start gap-2">
+          <AlertCircle className="mt-0.5 size-4 shrink-0 text-amber-500" />
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-semibold text-foreground">{w.preflightErrorHeading}</p>
+            <p className="mt-0.5 break-words text-xs leading-relaxed text-muted-foreground">{error}</p>
+          </div>
+        </div>
+        {onRetry && (
+          <div className="flex justify-end">
+            <Button onClick={onRetry} size="sm" type="button" variant="secondary">
+              {w.retryCheck}
+            </Button>
+          </div>
+        )}
+      </div>
+    )
+  }
 
   if (items.length === 0) {
     return null

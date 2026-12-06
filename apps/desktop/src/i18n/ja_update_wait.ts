@@ -2,6 +2,8 @@ export const jaUpdateWait = {
   preflightHeading: (count: number) => `${count} 件のアクティブなタスクが実行中です`,
   preflightBody:
     '実行中の作業が自動で中断されることはありません。今すぐ更新を開始すると、完了を待ってから再起動します。',
+  preflightErrorHeading: 'アクティブなタスクを確認できませんでした',
+  retryCheck: '再確認',
   updateWhenIdle: '完了後に更新',
   waitingTitle: '実行中の作業が完了するのを待っています',
   waitingBody: '実行中の作業は中断されません。すべて完了すると更新が自動的に続行されます。',

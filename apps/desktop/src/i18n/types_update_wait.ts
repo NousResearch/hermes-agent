@@ -2,6 +2,8 @@
 export interface UpdateWaitCopy {
   preflightHeading: (count: number) => string
   preflightBody: string
+  preflightErrorHeading: string
+  retryCheck: string
   updateWhenIdle: string
   waitingTitle: string
   waitingBody: string

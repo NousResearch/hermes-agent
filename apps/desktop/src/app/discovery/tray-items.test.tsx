@@ -170,6 +170,7 @@ describe('backend update waiting card in the notifications tray', () => {
         forcing: false,
         owner: null,
         ownerMode: null,
+        preflightError: null,
         preflightInstallPending: false,
         preflightLoading: false,
         preflightOwner: null,

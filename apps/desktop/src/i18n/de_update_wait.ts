@@ -4,6 +4,8 @@ export const deUpdateWait: UpdateWaitCopy = {
   preflightHeading: count => (count === 1 ? '1 aktive Aufgabe läuft' : `${count} aktive Aufgaben laufen`),
   preflightBody:
     'Laufende Arbeit wird nie unterbrochen. Ein Update wartet vor dem Neustart, bis diese abgeschlossen sind.',
+  preflightErrorHeading: 'Aktive Aufgaben konnten nicht geprüft werden',
+  retryCheck: 'Erneut prüfen',
   updateWhenIdle: 'Aktualisieren, wenn im Leerlauf',
   waitingTitle: 'Wartet auf laufende Arbeit',
   waitingBody: 'Laufende Arbeit wird nie unterbrochen. Das Update läuft automatisch weiter, sobald sie fertig ist.',

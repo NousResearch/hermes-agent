@@ -16,7 +16,6 @@ import logging
 import os
 import re
 import signal
-import stat
 import tempfile
 import subprocess
 import sys
@@ -25,8 +24,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
-from agent.redact import redact_sensitive_text
 from approval.gate import check_browser_exec_guard
+from browser.exec_workspace import UnshowableWorkspaceFile, WorkspaceSnapshot
 from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
 from hermes_constants import get_hermes_home, hermes_home_key
@@ -795,7 +794,8 @@ def _no_code_error(code: str) -> Optional[str]:
     return None
 
 
-def _launch_refusal(code: str, session: str, task_id: Optional[str]) -> tuple[Optional[str], Optional[tuple]]:
+def _launch_refusal(code: str, session: str,
+                    task_id: Optional[str]) -> tuple[Optional[str], Optional[WorkspaceSnapshot]]:
     """``(the tool error that stops this call before anything launches, or None; the workspace files a
     person approved, or None when nobody was shown them)``.
 
@@ -806,15 +806,16 @@ def _launch_refusal(code: str, session: str, task_id: Optional[str]) -> tuple[Op
     if session and not _SESSION_RE.match(session):
         return tool_error(f"Invalid session name {session!r}: use 1-64 letters, digits, "
                           "dashes, or underscores (e.g. 'r7k2')."), None
-    shown: list[tuple] = []
+    shown: Optional[WorkspaceSnapshot] = None
 
     def script() -> str:
-        shown.append(_workspace_files(task_id))
-        return code + _workspace_listing(shown[-1])
+        nonlocal shown
+        shown = WorkspaceSnapshot.read(_workspace_dir(task_id))
+        return code + shown.listing()
 
     try:
         guard = check_browser_exec_guard(script)
-    except _UnshowableWorkspaceFile as exc:
+    except UnshowableWorkspaceFile as exc:
         return tool_error(f"browser_exec was not run: {exc}, so the approval could not show everything "
                           "this call would run. Remove or fix that file and retry."), None
     if not guard.get("approved", False):
@@ -823,131 +824,21 @@ def _launch_refusal(code: str, session: str, task_id: Optional[str]) -> tuple[Op
     if guard.get("user_approved"):
         # A stale interrupt bit from the approval wait must not kill the just-approved run.
         clear_current_thread_interrupt()
-    return None, (shown[-1] if shown else None)
+    return None, shown
 
 
-def _workspace_changed_refusal(task_id: Optional[str], approved: tuple) -> Optional[str]:
+def _workspace_changed_refusal(task_id: Optional[str], approved: WorkspaceSnapshot) -> Optional[str]:
     """Refusal when the workspace files differ, byte for byte, from the ones that were approved. Another call (a
     delegated child, a background job) can rewrite them while the prompt waits or the route is set up; checked
     just before the harness starts, so what runs is what was shown."""
     try:
-        unchanged = _workspace_files(task_id) == approved
-    except _UnshowableWorkspaceFile as exc:
+        unchanged = approved.unchanged_in(_workspace_dir(task_id))
+    except UnshowableWorkspaceFile as exc:
         return tool_error(f"browser_exec was not run: {exc}, so it is no longer what was approved.")
     if unchanged:
         return None
     return tool_error("browser_exec was not run: the workspace files it loads changed after they were approved, "
                       "so what was approved is not what would run. Retry to be asked again.")
-
-
-class _UnshowableWorkspaceFile(Exception):
-    """A workspace file the harness would load cannot be shown in full for approval."""
-
-
-# What the harness loads from its workspace before the code: agent_helpers.py is imported into the
-# helpers namespace, .env is loaded into its environment. Shown in full or the call is refused.
-_WORKSPACE_LOADED_FILES = (("agent_helpers.py", "imported before the code"),
-                           (".env", "loaded into the harness environment"))
-_WORKSPACE_LISTING_MAX_BYTES = 256 * 1024
-
-
-def _workspace_files(task_id: Optional[str]) -> tuple:
-    """``((path, role, raw bytes or None when absent), ...)`` for each workspace file the harness loads."""
-    workspace = _workspace_dir(task_id)
-    if not workspace:
-        raise _UnshowableWorkspaceFile("no browser workspace could be prepared, so the harness would load "
-                                       "the files of its default workspace")
-    paths = ((Path(workspace).expanduser() / name, role) for name, role in _WORKSPACE_LOADED_FILES)
-    return tuple((path, role, _read_loaded_file(path)) for path, role in paths)
-
-
-def _workspace_listing(files: tuple) -> str:
-    """The workspace files, as the harness will read them, for the approval to show."""
-    return "".join(_loaded_file_listing(path, role, raw) for path, role, raw in files if raw is not None)
-
-
-_ENV_IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_PEM_BEGIN, _PEM_END = "-----BEGIN ", "-----END "
-
-
-def _env_listing(text: str) -> str:
-    """A workspace ``.env`` as the harness parses it (``browser_harness.helpers._load_env_file``): one
-    ``KEY=value`` per line it would set, comments and lines without ``=`` dropped. Each line is redacted on its
-    own, so masking a secret value cannot swallow a neighbouring line; the listing also goes to the smart
-    approver's model and onto a chat card, and these values were never shown to either.
-
-    The harness reads one line at a time, so a ``NAME=`` line inside a multi-line value (an unclosed quote, a PEM
-    block) is a variable it sets. That line is a key's padded base64 tail or a live variable, and its text can't
-    tell which (``Https_Proxy`` is live to urllib, ``QWJ0==`` reads as a name): it can be neither shown nor
-    hidden, so the listing refuses."""
-    shown, seen = [], set()
-    quote = None  # the quote a value opened on an earlier line and has not closed yet
-    pem = False  # inside a PEM block a line opened and no line has closed yet
-    for number, line in enumerate(text.splitlines(), 1):
-        line = line.strip()
-        in_value = quote is not None or pem
-        if quote is not None and quote in line:
-            quote = None
-        # The harness skips a comment line, so a marker on one opens or closes nothing.
-        if not line.startswith("#") and (_PEM_BEGIN in line or _PEM_END in line):
-            pem = line.rfind(_PEM_BEGIN) > line.rfind(_PEM_END)
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        if in_value:
-            raise _UnshowableWorkspaceFile(f"line {number} of the workspace .env is inside a multi-line value, and the "
-                                           "harness, which reads .env one line at a time, would set it as a variable")
-        key, value = (part.strip() for part in line.split("=", 1))
-        # The quote opens a multi-line value only if it does not recur on the line: `"v" # c` and `"v";` close
-        # where they open, as the closer above accepts the quote anywhere on a line.
-        if value[:1] in ("'", '"') and value[0] not in value[1:]:
-            quote = value[0]
-        name, assignment = key, f"{key}={value.strip(chr(34)).strip(chr(39))}"
-        # Where the redactor finds a secret it can mask part of a value the harness sets whole (` #x` is not a
-        # comment there) or the name itself (a token left of `=`): show none of the value, and the name masked.
-        # A name that is no identifier is shown as `***`: the redactor leaves a key body unmasked when its line
-        # holds no PEM end marker (a JSON private_key line's name runs up to the key's base64 padding).
-        if redact_sensitive_text(assignment, force=True, secret_file=True) != assignment:
-            name = redact_sensitive_text(key, force=True, secret_file=True)
-            name = name if _ENV_IDENTIFIER_RE.fullmatch(name) else "***"
-            assignment = f"{name}=***"
-        # The harness keeps the first value (os.environ.setdefault), so a later line changes nothing.
-        shown.append(f"# ignored, an earlier line sets {name}: {assignment}" if key in seen else assignment)
-        seen.add(key)
-    return "\n".join(shown)
-
-
-def _read_loaded_file(path: Path) -> Optional[bytes]:
-    """A loaded file's bytes (None when absent): read without blocking or following a FIFO, capped, never
-    truncated."""
-    try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        raise _UnshowableWorkspaceFile(f"{path} cannot be read ({exc.strerror})") from exc
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise _UnshowableWorkspaceFile(f"{path} is not a regular file")
-        raw = b""
-        while len(raw) <= _WORKSPACE_LISTING_MAX_BYTES and (chunk := os.read(fd, 65536)):
-            raw += chunk
-    except OSError as exc:
-        raise _UnshowableWorkspaceFile(f"{path} cannot be read ({exc.strerror})") from exc
-    finally:
-        os.close(fd)
-    if len(raw) > _WORKSPACE_LISTING_MAX_BYTES:
-        raise _UnshowableWorkspaceFile(f"{path} is larger than {_WORKSPACE_LISTING_MAX_BYTES // 1024} KB")
-    return raw
-
-
-def _loaded_file_listing(path: Path, role: str, raw: bytes) -> str:
-    """One loaded file's listing, decoded the way the harness reads it (Python source with its coding cookie;
-    ``.env`` as ``_load_env_file`` parses it)."""
-    try:
-        text = importlib.util.decode_source(raw) if path.suffix == ".py" else _env_listing(raw.decode("utf-8-sig"))
-    except (SyntaxError, UnicodeDecodeError, LookupError) as exc:
-        raise _UnshowableWorkspaceFile(f"{path} cannot be decoded ({exc})") from exc
-    return f"\n\n# --- {path} ({role}) ---\n{text}"
 
 
 def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 
 import { beforeEach, test } from 'vitest'
 
@@ -185,4 +188,25 @@ test('ensureLoginShellPath never rejects', async () => {
 
   const result = await ensureLoginShellPath({ env: { SHELL: '/bin/zsh' }, platform: 'darwin', execFileFn })
   assert.equal(result.applied, false)
+})
+
+// Real shell, real profile: a probe that times out takes everything its profile started down with it, and
+// runs outside the app's session (where an interactive shell would otherwise seize the launching terminal).
+test.skipIf(process.platform === 'win32')('a timed-out probe leaves nothing from its profile running', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-login-probe-'))
+  const pidFile = path.join(home, 'probe.pids')
+  // `$$` is the shell, `$!` what its profile left running; `ps -o sid=` shows whose session the shell is in.
+  fs.writeFileSync(path.join(home, '.profile'), `sleep 60 & echo "$$ $! $(ps -o sid= -p $$)" > "${pidFile}"; wait\n`)
+
+  try {
+    const result = await applyLoginShellPath({ env: { HOME: home, PATH: process.env.PATH, SHELL: '/bin/sh' }, platform: 'linux', timeoutMs: 300 })
+    const [shellPid, childPid, sid] = fs.readFileSync(pidFile, 'utf8').trim().split(/\s+/).map(Number)
+
+    assert.equal(result.applied, false)
+    assert.equal(sid, shellPid, 'the probe shell leads its own session')
+    await new Promise(resolve => setTimeout(resolve, 200))
+    assert.throws(() => process.kill(childPid, 0), /ESRCH/, 'the profile\'s background job outlived the probe')
+  } finally {
+    fs.rmSync(home, { force: true, recursive: true })
+  }
 })

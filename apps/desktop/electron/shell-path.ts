@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { spawn } from 'node:child_process'
 
 import { appendUniquePathEntries, delimiterForPlatform, pathEnvKey } from './backend-env'
 
@@ -67,7 +67,46 @@ function mergeLoginShellPath(loginPath, currentPath, { delimiter = ':' }: any = 
   return appendUniquePathEntries([loginPath, currentPath], { delimiter })
 }
 
-function runProbe(shell, flags, execFileFn, timeoutMs): Promise<string | null> {
+// The probe shell runs in its own session (POSIX only; Windows never probes). An
+// interactive shell (`-i`) in the app's session takes the launching terminal's
+// foreground group, and a probe killed on timeout never hands it back: Ctrl+C
+// in that terminal stops reaching the app. Its own group also lets the timeout
+// kill whatever the profile started, so a hung rc command does not outlive every
+// launch. execFile drops `detached` (it forwards a fixed option set), so this is
+// the same (error, stdout) callback contract built on spawn.
+function execProbe(file, args, { encoding, env, timeout }: any, callback) {
+  const child = spawn(file, args, { detached: true, env, stdio: 'pipe', windowsHide: true })
+  let stdout = ''
+  let done = false
+
+  const settle = error => {
+    if (!done) {
+      done = true
+      clearTimeout(timer)
+      callback(error, stdout)
+    }
+  }
+
+  const timer = setTimeout(() => {
+    try {
+      process.kill(-child.pid, 'SIGKILL')
+    } catch {
+      // Already gone; the close event settles.
+    }
+  }, timeout)
+
+  child.stdout.setEncoding(encoding)
+  child.stdout.on('data', chunk => {
+    stdout += chunk
+  })
+  child.stderr.resume()
+  child.on('error', settle)
+  child.on('close', code => settle(code ? new Error(`login shell probe exited ${code}`) : null))
+
+  return child
+}
+
+function runProbe(shell, flags, execFileFn, timeoutMs, env): Promise<string | null> {
   return new Promise(resolve => {
     let settled = false
     let hardTimer: ReturnType<typeof setTimeout> | null = null
@@ -89,7 +128,7 @@ function runProbe(shell, flags, execFileFn, timeoutMs): Promise<string | null> {
       const child = execFileFn(
         shell,
         [...flags, PROBE_COMMAND],
-        { encoding: 'utf8', timeout: timeoutMs, windowsHide: true },
+        { encoding: 'utf8', env, timeout: timeoutMs, windowsHide: true },
         (_error, stdout) => {
           // A profile script may exit nonzero after the sentinel already
           // printed — trust the sentinel, not the exit code.
@@ -125,7 +164,7 @@ function runProbe(shell, flags, execFileFn, timeoutMs): Promise<string | null> {
 async function captureLoginShellPath({
   env = process.env,
   platform = process.platform,
-  execFileFn = execFile,
+  execFileFn = execProbe,
   timeoutMs = ATTEMPT_TIMEOUT_MS
 }: any = {}) {
   if (platform === 'win32') {
@@ -142,7 +181,7 @@ async function captureLoginShellPath({
   // — see tests/tools/test_find_shell.py), so fall back to a plain login
   // shell before giving up.
   for (const flags of [['-ilc'], ['-lc']]) {
-    const captured = await runProbe(shell, flags, execFileFn, timeoutMs)
+    const captured = await runProbe(shell, flags, execFileFn, timeoutMs, env)
 
     if (captured) {
       return captured
@@ -155,7 +194,7 @@ async function captureLoginShellPath({
 async function applyLoginShellPath({
   env = process.env,
   platform = process.platform,
-  execFileFn = execFile,
+  execFileFn = execProbe,
   timeoutMs = ATTEMPT_TIMEOUT_MS
 }: any = {}) {
   if (platform === 'win32') {

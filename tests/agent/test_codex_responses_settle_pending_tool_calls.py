@@ -209,6 +209,25 @@ def test_no_terminal_frame_does_not_settle_pending_function_call():
         _consume_codex_event_stream(events, model="gpt-test")
 
 
+@pytest.mark.parametrize("terminal", ["failed", "incomplete"])
+@pytest.mark.parametrize("payload", [None, {}, {"status": "completed"}])
+def test_unsuccessful_terminal_event_cannot_claim_completion(terminal, payload):
+    events = _stream_completed_without_done()[:-1]
+    events.append({"type": "response." + terminal, "response": payload})
+    final = _consume_codex_event_stream(events, model="gpt-test")
+    assert final.status == terminal
+    assert not final.output
+
+
+@pytest.mark.parametrize("status", ["failed", "incomplete"])
+def test_contradictory_completed_frame_never_settles_pending_tool(status):
+    events = _stream_completed_without_done()
+    events[-1].response.status = status
+    final = _consume_codex_event_stream(events, model="gpt-test")
+    assert final.status == status
+    assert not final.output
+
+
 def test_zero_argument_call_settles_with_canonical_empty_object():
     """A call announced with zero argument deltas settles with ``{}`` instead
     of ``""`` — the argument parser rejects ``json.loads("")``, which would

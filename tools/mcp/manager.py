@@ -921,16 +921,22 @@ def try_revive_parked_tool(tool_name: str, *, timeout: float = 5.0) -> Optional[
     with _store.lock:
         owner_scope = _store.scope_keys.get(key)
     is_adopter = current_scope is not None and owner_scope != current_scope
-    if is_adopter:
-        with _owner_secret_scope():
-            adopter_cfg = _config._load_mcp_config().get(server_name)
-        if adopter_cfg is None or not _registration.adopter_pre_wake_grant_valid(
-            key, server_name, server, adopter_cfg, current_scope
-        ):
-            _registration._remove_server_scope(key, current_scope)
-            return f"MCP server '{server_name}' is not enabled or configured for this session."
     already_live = getattr(server, "session", None) is not None and _loop._server_is_ready(server)
     if not already_live:
+        if is_adopter and current_scope is not None:
+            with _owner_secret_scope():
+                adopter_cfg = _config._load_mcp_config().get(server_name)
+            grant_status, recorded = _registration.adopter_pre_wake_grant_status(
+                key, server_name, server, adopter_cfg, current_scope
+            )
+            if grant_status == "unavailable":
+                return (
+                    f"MCP server '{server_name}' connection identity could not be resolved right now. "
+                    f"Retry once the endpoint or secret source is reachable."
+                )
+            if grant_status != "allow":
+                _registration._detach_lapsed_adoption(key, current_scope, recorded)
+                return f"MCP server '{server_name}' is not enabled or configured for this session."
         refusal = _parked_tool_refusal(server_name, server)
         if refusal is not None:
             return refusal

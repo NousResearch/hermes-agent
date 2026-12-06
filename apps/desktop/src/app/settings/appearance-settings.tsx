@@ -17,6 +17,12 @@ import { selectableCardClass } from '@/lib/selectable-card'
 import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
 import { $backdrop, setBackdrop } from '@/store/backdrop'
+import {
+  $chatColumnWidth,
+  CHAT_COLUMN_WIDTH_PRESETS,
+  type ChatColumnWidthPreset,
+  setChatColumnWidth
+} from '@/store/chat-column-width'
 import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
 import { $composerPopoutGesturesEnabled, setComposerPopoutGesturesEnabled } from '@/store/composer-popout'
 import { $desktopMetricsGate } from '@/store/desktop-metrics'
@@ -673,11 +679,55 @@ function ChatTextScaleRow() {
   )
 }
 
+
+/** The conversation's measure: a cap the user can drag (components/chat/chat-column-gutter). */
+function ChatWidthRow() {
+  const { t } = useI18n()
+  const a = t.settings.appearance
+  const chatColumnWidth = useStore($chatColumnWidth)
+
+  const preset =
+    CHAT_COLUMN_WIDTH_PRESETS.find(option => option.width === chatColumnWidth)?.id ?? ('' as ChatColumnWidthPreset)
+
+  const label = (id: ChatColumnWidthPreset) =>
+    id === 'full'
+      ? a.chatWidthFull
+      : id === 'wide'
+        ? a.chatWidthWide
+        : id === 'narrow'
+          ? a.chatWidthNarrow
+          : a.chatWidthComfortable
+
+  return (
+    <ListRow
+      action={
+        <SegmentedControl
+          onChange={id => {
+            triggerHaptic('selection')
+
+            const next = CHAT_COLUMN_WIDTH_PRESETS.find(option => option.id === id)
+
+            if (next) {
+              setChatColumnWidth(next.width)
+            }
+          }}
+          options={CHAT_COLUMN_WIDTH_PRESETS.map(option => ({ id: option.id, label: label(option.id) }))}
+          value={preset}
+        />
+      }
+      description={a.chatWidthDesc}
+      id={settingElementId(ids.chatWidth)}
+      title={a.chatWidthTitle}
+    />
+  )
+}
+
 function AppearanceTypographySettings() {
   return (
     <>
       <UiScaleRow />
       <ChatTextScaleRow />
+      <ChatWidthRow />
       <div id={settingElementId(ids.chatFont)}>
         <ChatFontSetting />
       </div>
@@ -1369,6 +1419,7 @@ export function AppearanceAdvancedSettings() {
   const portal = usePortalShell()
 
   useEffect(() => resetTranslucencyPeek, [])
+
   return (
     <div className="appearance-advanced-groups">
       <AdvancedGroup title={copy.groups.text}>

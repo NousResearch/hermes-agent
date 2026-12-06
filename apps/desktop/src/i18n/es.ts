@@ -1022,6 +1022,14 @@ export const esOverrides = {
       chatTextScaleTitle: 'Tamaño del texto del chat',
       chatTextScaleDesc:
         'Ajusta el texto de la conversación y del editor respecto a la escala de la interfaz. Las barras laterales y los controles mantienen su tamaño.',
+      chatWidthTitle: 'Ancho del chat',
+      chatWidthDesc:
+        'Limita el ancho de la conversación y deja márgenes a ambos lados. Arrastra un margen para elegir el ancho; doble clic para restablecer.',
+      chatWidthFull: 'Completo',
+      chatWidthWide: 'Ancho',
+      chatWidthComfortable: 'Cómodo',
+      chatWidthNarrow: 'Estrecho',
+      chatWidthDragHint: 'Arrastra para cambiar el ancho de la conversación · doble clic para restablecer',
       title: 'Apariencia',
       intro: 'Solo escritorio. El modo es el brillo; el tema es la paleta y el marco del chat.',
       colorMode: 'Modo de color',

@@ -1018,6 +1018,14 @@ export const deOverrides = {
       chatTextScaleTitle: 'Chat-Textgröße',
       chatTextScaleDesc:
         'Skaliert Unterhaltungstext und Nachrichteneingabe relativ zur UI-Skalierung. Seitenleisten und Bedienelemente behalten ihre Größe.',
+      chatWidthTitle: 'Chat-Breite',
+      chatWidthDesc:
+        'Begrenzt die Breite der Unterhaltung und lässt beidseitig Ränder. Ziehe an einem Rand, um jede Breite einzustellen; Doppelklick setzt zurück.',
+      chatWidthFull: 'Voll',
+      chatWidthWide: 'Breit',
+      chatWidthComfortable: 'Angenehm',
+      chatWidthNarrow: 'Schmal',
+      chatWidthDragHint: 'Ziehen, um die Unterhaltung zu verbreitern · Doppelklick zum Zurücksetzen',
       title: 'Darstellung',
       intro: 'Nur für Desktop. Modus ist die Helligkeit; Theme ist Farbpalette und Chat-Design.',
       colorMode: 'Farbmodus',

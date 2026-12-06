@@ -987,6 +987,14 @@ export const en: Translations = {
       chatTextScaleTitle: 'Chat Text Size',
       chatTextScaleDesc:
         'Scales conversation text and the message editor relative to UI Scale. Sidebars and controls stay the same size.',
+      chatWidthTitle: 'Chat Width',
+      chatWidthDesc:
+        'Caps how wide the conversation gets and leaves gutters on both sides. Drag those gutters to set any width; double-click one to reset.',
+      chatWidthFull: 'Full',
+      chatWidthWide: 'Wide',
+      chatWidthComfortable: 'Comfortable',
+      chatWidthNarrow: 'Narrow',
+      chatWidthDragHint: 'Drag to resize the conversation · double-click to reset',
       title: 'Appearance',
       intro: 'Desktop-only. Mode is brightness; theme is palette and chat chrome.',
       colorMode: 'Color Mode',

@@ -1021,6 +1021,14 @@ export const frOverrides = {
       chatTextScaleTitle: 'Taille du texte du chat',
       chatTextScaleDesc:
         'Ajuste le texte des conversations et de la saisie par rapport à l’échelle de l’interface. Les barres latérales et les contrôles gardent leur taille.',
+      chatWidthTitle: 'Largeur du chat',
+      chatWidthDesc:
+        'Limite la largeur de la conversation et laisse des marges de chaque côté. Faites glisser une marge pour choisir la largeur ; double-cliquez pour réinitialiser.',
+      chatWidthFull: 'Pleine',
+      chatWidthWide: 'Large',
+      chatWidthComfortable: 'Confortable',
+      chatWidthNarrow: 'Étroite',
+      chatWidthDragHint: 'Faites glisser pour redimensionner la conversation · double-clic pour réinitialiser',
       title: 'Apparence',
       intro:
         'Exclusif au desktop. Le mode contrôle la luminosité ; le thème contrôle la palette et le chrome de la conversation.',

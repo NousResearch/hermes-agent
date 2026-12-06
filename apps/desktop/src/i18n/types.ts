@@ -814,6 +814,13 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       reasoningCollapsedDesc: string
       chatTextScaleTitle: string
       chatTextScaleDesc: string
+      chatWidthTitle: string,
+      chatWidthDesc: string,
+      chatWidthFull: string,
+      chatWidthWide: string,
+      chatWidthComfortable: string,
+      chatWidthNarrow: string,
+      chatWidthDragHint: string
       uiScaleTitle: string
       uiScaleDesc: (percent: number) => string
       sessionDensityTitle: string

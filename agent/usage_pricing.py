@@ -229,12 +229,9 @@ _SNAPSHOTS: tuple[tuple[str, Optional[str], str, dict], ...] = (
     ("google", "https://ai.google.dev/gemini-api/docs/pricing", "google-pricing-2026-11-12", {
         "gemini-4-hydrogen": ("1.50", "7.50", "0.075"),
     }),
-    # Gemini 4 introductory rates through 2026-11-30; from 2026-12-01 they double ($4 / $20 / $0.20).
-    ("google", "https://ai.google.dev/gemini-api/docs/pricing", "google-pricing-2026-11-10", {
-        "gemini-4-carbon": ("2.00", "10.00", "0.10"),
-    }),
-    ("google", "https://ai.google.dev/gemini-api/docs/pricing", "google-pricing-2026-10-13", {
-        "gemini-4-argon": ("2.00", "10.00", "0.10"),
+    # Standard paid-tier rates in effect from 2026-12-01 (ai.google.dev pricing page, read 2026-12-01).
+    ("google", "https://ai.google.dev/gemini-api/docs/pricing", "google-pricing-2026-12-01", {
+        ("gemini-4-argon", "gemini-4-carbon"): ("4.00", "20.00", "0.20"),
     }),
     ("google", "https://ai.google.dev/gemini-api/docs/pricing", "google-pricing-2026-09-02", {
         ("gemini-3.8-flash", "gemini-3.7-flash"): ("0.75", "3.75", "0.075"),

@@ -1429,6 +1429,7 @@ def interruptible_backoff_sleep(
 _ZAI_POLICY_NOTES = {
     "zai_coding_overload_long": " (Z.AI Coding overload adaptive long backoff)",
     "zai_coding_overload_short": " (Z.AI Coding overload short retry)",
+    "kanban_worker_backoff": " (Kanban worker backoff -- staying on primary, no rig fallback)",
 }
 
 
@@ -1450,12 +1451,17 @@ def reset_hint(api_error: Exception) -> str:
 def compute_error_backoff(
     agent: Any, api_error: Exception, *, retry_count: int, max_retries: int, is_rate_limited: bool,
     is_zai_coding_overload: bool, base_url: Any, model: Any,
+    is_kanban_worker_rate_limited: bool = False,
 ) -> float:
     """Pick the wait before the next API retry and announce it. Retry-After wins for
     rate limits and any other retryable error (capped at ``RETRY_AFTER_CAP_S``); otherwise
-    jittered backoff, replaced by the adaptive policy for 429s / Z.AI overloads. Retries are
-    buffered (replayed only if every retry fails); a long Z.AI Coding wait or a non-rate-limit
-    ``Retry-After`` over ``LIVE_RETRY_WAIT_CAP_S`` is announced when it starts."""
+    jittered backoff, replaced by the adaptive policy for 429s / Z.AI overloads, or by the
+    Kanban-worker rate-limit schedule (``agent/kanban_rate_limit_backoff.py``, t_d198fcea) when
+    ``is_kanban_worker_rate_limited`` -- a dispatcher-spawned worker rides out a primary rate
+    limit with a longer, configurable backoff instead of ever switching to ``fallback_providers``
+    (see ``agent/fallback_cooldown.py::switch_deferred_by_reset``). Retries are buffered (replayed
+    only if every retry fails); a long Z.AI Coding wait or a non-rate-limit ``Retry-After`` over
+    ``LIVE_RETRY_WAIT_CAP_S`` is announced when it starts."""
     # Imported lazily so tests that patch ``agent.retry_utils.jittered_backoff`` /
     # ``adaptive_rate_limit_backoff`` (incl. the run_agent conftest fast-backoff fixture) intercept.
     from agent.retry_utils import (
@@ -1474,7 +1480,11 @@ def compute_error_backoff(
     wait_time = _retry_after if _retry_after is not None else jittered_backoff(retry_count, base_delay=2.0, max_delay=60.0)
     _backoff_policy = None
     _adaptive = is_rate_limited or is_zai_coding_overload
-    if _adaptive and _retry_after is None:
+    if is_kanban_worker_rate_limited and is_rate_limited and _retry_after is None:
+        from agent.kanban_rate_limit_backoff import kanban_rate_limit_backoff
+        wait_time = kanban_rate_limit_backoff(retry_count)
+        _backoff_policy = "kanban_worker_backoff"
+    elif _adaptive and _retry_after is None:
         wait_time, _backoff_policy = adaptive_rate_limit_backoff(
             retry_count, base_url=str(base_url), model=model, error=api_error, default_wait=wait_time,
         )
@@ -1661,6 +1671,7 @@ class ClassifiedErrorVerdict:
     is_rate_limited: bool
     wrapped_output_cap_budget: Optional[int]
     is_zai_coding_overload: bool
+    is_kanban_worker_rate_limited: bool = False
 
 
 _RATE_LIMIT_REASONS = frozenset({
@@ -1799,6 +1810,7 @@ def route_classified_error(
     is_rate_limited = False
     _wrapped_output_cap_budget = None
     _is_zai_coding_overload = False
+    _is_kanban_worker_rate_limited = False
     status_code = getattr(api_error, "status_code", None)
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> ClassifiedErrorVerdict:
@@ -1810,6 +1822,7 @@ def route_classified_error(
             provider_overflow_recovery_pending=_provider_overflow_recovery_pending,
             is_rate_limited=is_rate_limited, wrapped_output_cap_budget=_wrapped_output_cap_budget,
             is_zai_coding_overload=_is_zai_coding_overload,
+            is_kanban_worker_rate_limited=_is_kanban_worker_rate_limited,
         )
 
     def _fallback_break() -> ClassifiedErrorVerdict:
@@ -1901,6 +1914,16 @@ def route_classified_error(
     _is_zai_coding_overload = is_zai_coding_overload_error(base_url=str(base_url), model=model, error=api_error)
     if _is_zai_coding_overload:
         max_retries = max(max_retries, zai_coding_overload_retry_ceiling())
+    # Kanban dispatcher workers (HERMES_KANBAN_TASK set) back off and retry the SAME model on a
+    # rate limit instead of ever switching to fallback_providers (see switch_deferred_by_reset,
+    # agent/fallback_cooldown.py) -- raise the retry ceiling to fit the longer, configurable
+    # backoff schedule (agent/kanban_rate_limit_backoff.py) that compute_error_backoff applies
+    # below. Attended surfaces (no kanban task id) are unaffected.
+    from agent.kanban_turn_recovery import kanban_task_id
+    _is_kanban_worker_rate_limited = is_rate_limited and kanban_task_id() is not None
+    if _is_kanban_worker_rate_limited:
+        from agent.kanban_rate_limit_backoff import kanban_rate_limit_retry_ceiling
+        max_retries = max(max_retries, kanban_rate_limit_retry_ceiling())
     _err_ctx = getattr(classified, "error_context", None) or {}
     _should_fallback = (
         (is_rate_limited and _wrapped_output_cap_budget is None)

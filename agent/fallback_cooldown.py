@@ -39,13 +39,37 @@ def _provider_reset_delay(reset_at) -> float | None:
     return None
 
 
+def _kanban_worker_backoff_only() -> bool:
+    """True for a dispatcher-spawned Kanban worker turn: nobody is waiting on this reply the way a
+    chat user is, so a primary rate limit should be ridden out with backoff/retry on the SAME model
+    rather than switched onto ``fallback_providers`` — which, when the configured fallback is a
+    single-slot local model, is the exact backend interactive surfaces (chat, voice) also depend on.
+    A worker's own in-place recovery + dispatcher rate-limit cooldown (``KANBAN_RATE_LIMIT_EXIT_CODE``,
+    see ``agent/kanban_turn_recovery.py`` and ``hermes_cli/kanban_db.py``) already rides out a rate
+    limit at zero human cost, so a Kanban worker should never prefer a shared fallback slot over
+    waiting. Scoped to Kanban workers only (``HERMES_KANBAN_TASK``) — attended surfaces are
+    unaffected and keep today's eager-fallback behaviour."""
+    from agent.kanban_turn_recovery import kanban_task_id
+    return kanban_task_id() is not None
+
+
 def switch_deferred_by_reset(agent, reason: FailoverReason | None, reset_at) -> bool:
     """Opt-in ``fallback.min_switch_reset_seconds`` (default 0 = off, #117484): when the primary's
     rate limit reopens sooner than N seconds, switching model mid-task costs more than waiting, so
     the fallback walk is skipped and the retry loop's own backoff rides out the window. Only for
-    rate-limit failovers leaving the primary with a valid future ``reset_at``."""
+    rate-limit failovers leaving the primary with a valid future ``reset_at``.
+
+    A Kanban worker always defers here (see ``_kanban_worker_backoff_only``), independent of the
+    configured threshold and whether the provider gave a ``reset_at`` — it backs off and retries the
+    primary instead of ever eagerly switching to ``fallback_providers`` on a rate limit."""
     if reason not in _RATE_LIMIT_FAILOVER_REASONS or getattr(agent, "_fallback_activated", False):
         return False
+    if _kanban_worker_backoff_only():
+        logging.info(
+            "Kanban worker rate-limited on primary — backing off/retrying the same model instead "
+            "of switching to fallback_providers (rig-contention fix, t_d198fcea)"
+        )
+        return True
     try:
         from hermes_cli.config import load_config
         threshold = float((load_config() or {}).get("fallback", {}).get("min_switch_reset_seconds") or 0)

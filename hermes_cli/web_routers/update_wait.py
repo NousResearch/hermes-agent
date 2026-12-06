@@ -24,23 +24,23 @@ from persistence.core.keys import profile_from_session_key_namespace
 
 _log = logging.getLogger("hermes_cli.web_server")
 
-_WAITING_REMAINING_RE = re.compile(r"still waiting for idle\s+—\s+(\d+)s left")
-_WAITING_BUDGET_RE = re.compile(r"Waiting up to (\d+)s for in-flight turns")
+_WAITING_REMAINING_RE = re.compile(r"^\s*⏳\s+still waiting for idle\s+—\s+(\d+)s left\b")
+_WAITING_BUDGET_RE = re.compile(r"^\s*⏳\s+Waiting up to (\d+)s for in-flight turns\b")
 _HEARTBEAT_START_RE = re.compile(r"^\s*⏳\s+still waiting for idle\b")
 _HEARTBEAT_CONT_RE = re.compile(
     r"^\s+(?:waiting on \d+ active work unit|•|\(|a chat turn waiting on|finish or kill the work above)"
 )
-_POST_PAUSE_MARKERS = (
-    "⏸ Paused for the update:",
-    "the update continues without the pause",
-    "→ Resolving Python dependencies",
-    "→ Installing Python dependencies",
-    "→ Preparing Node dependencies",
-    "✓ Code updated!",
-    "▶ Restarted paused gateway",
-    "→ Building the TUI",
-    "→ Building the web UI",
-    "→ Building the Webapp renderer",
+_POST_PAUSE_LINE_RES = (
+    re.compile(r"^\s*⏸ Paused for the update:"),
+    re.compile(r"^\s*⚠ .*\bthe update continues without the pause$"),
+    re.compile(r"^\s*→ Resolving Python dependencies\b"),
+    re.compile(r"^\s*→ Installing Python dependencies\b"),
+    re.compile(r"^\s*→ Preparing Node dependencies\b"),
+    re.compile(r"^\s*✓ Code updated!$"),
+    re.compile(r"^\s*▶ Restarted paused gateway\b"),
+    re.compile(r"^\s*→ Building the TUI\b"),
+    re.compile(r"^\s*→ Building the web UI\b"),
+    re.compile(r"^\s*→ Building the Webapp renderer\b"),
 )
 _SESSION_ROUTE_RE = re.compile(r"^agent:([^:]+):([^:]+):([^:]+)(?::(.+))?$")
 _UPDATE_START_PREFIX = "=== hermes-update started "
@@ -415,16 +415,18 @@ def detect_update_wait_state(
     remaining_s: Optional[int] = None
 
     for line in run_lines:
-        if any(marker in line for marker in _POST_PAUSE_MARKERS):
+        if _HEARTBEAT_CONT_RE.match(line):
+            continue
+        if any(pattern.match(line) for pattern in _POST_PAUSE_LINE_RES):
             past_pause = True
             in_wait = False
             continue
-        rem = _WAITING_REMAINING_RE.search(line)
+        rem = _WAITING_REMAINING_RE.match(line)
         if rem:
             in_wait = True
             remaining_s = int(rem.group(1))
             continue
-        budget = _WAITING_BUDGET_RE.search(line)
+        budget = _WAITING_BUDGET_RE.match(line)
         if budget:
             in_wait = True
             remaining_s = int(budget.group(1))

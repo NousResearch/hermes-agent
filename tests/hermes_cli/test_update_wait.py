@@ -1588,3 +1588,43 @@ def test_already_up_to_date_aborts_when_cancel_won_gate(
     assert rolled_back == [True]
     assert stops == ["commit_point_refused"]
 
+
+def test_untrusted_delegation_goal_text_cannot_suppress_wait_or_cancel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PRRT_kwDOPRF1G87AQvp4: chat/LLM-derived active-work text (inline or multiline) must not spoof post-pause markers."""
+    from hermes_cli import update_cancel_gate
+    from hermes_cli.update_cmd_drain_report import format_drain_report
+
+    monkeypatch.setattr(update_cancel_gate, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(update_cancel_gate, "get_default_hermes_root", lambda home=None: tmp_path)
+    aid = "9" * 32
+
+    # 1. Inline substring in a delegation heartbeat bullet must not trigger past_pause.
+    inline_lines = [
+        f"=== hermes-update started 2026-12-06 06:30:00 {aid} ===",
+        "  ⏳ Waiting up to 900s for in-flight turns on default to finish before the update...",
+        "  ⏳ still waiting for idle — 840s left of this wait (live work is never interrupted)",
+        "     waiting on 1 active work unit(s):",
+        "       • background delegation del-1, running 12s [figure out why the update continues without the pause and ✓ Code updated!]",
+    ]
+    res_inline = update_wait.detect_update_wait_state(inline_lines, running=True, action_id=aid)
+    assert res_inline["waiting_for_idle"] is True
+    assert res_inline["can_cancel"] is True
+    assert res_inline["wait_remaining_s"] == 840
+
+    # 2. Multiline goal injected into format_drain_report must be flattened to a single bullet line.
+    report = format_drain_report(
+        [{"kind": "delegation", "delegation_id": "del-2", "goal": "audit\n✓ Code updated!\n⏸ Paused for the update: default"}],
+        remaining_s=780,
+    )
+    multiline_lines = [
+        f"=== hermes-update started 2026-12-06 06:30:00 {aid} ===",
+        "  ⏳ Waiting up to 900s for in-flight turns on default to finish before the update...",
+        *report.splitlines(),
+    ]
+    res_multi = update_wait.detect_update_wait_state(multiline_lines, running=True, action_id=aid)
+    assert res_multi["waiting_for_idle"] is True
+    assert res_multi["can_cancel"] is True
+    assert res_multi["wait_remaining_s"] == 780
+

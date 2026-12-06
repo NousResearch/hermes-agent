@@ -28,10 +28,31 @@ from collections.abc import Iterable, Iterator
 logger = logging.getLogger(__name__)
 
 # Core-owned keys read at runtime but deliberately absent from DEFAULT_CONFIG -> their reader.
+# A row only stops the ``config get/set`` "not a recognized config key" warning; it seeds no value,
+# so it cannot change behaviour. A path covers itself and everything below it (``_covered``), so
+# only a path whose whole subtree a reader accepts may be listed as a parent.
 CORE_RUNTIME_KEYS: dict[str, str] = {
+    "agent.reasoning_effort": "hermes_constants.py resolve_reasoning_config() (global effort; per-model overrides live under agent.reasoning_overrides)",
+    "auxiliary.compression.context_length": "agent/agent_init.py _resolve_context_length() + agent/conversation_compression.py _configured_compression_context_length()",
+    # The peer registry is user-named, so the ROOT is the unit: bot_peers.<peer>.url is
+    # peer-name parametric and no exact path can list it.
+    "bot_peers": "hermes_cli/subcommands/peer.py _load_peers()/_base_url(); bots/dm_chain.py _peer_url(); bots/roster_probe.py",
+    "code_execution.max_tool_calls": "tools/code_execution_tool.py _load_config() -> max_tool_calls",
+    "code_execution.timeout": "tools/code_execution_tool.py _load_config() -> timeout",
     "computer_use.backend": "plugins/computer_use/__init__.py configured_backend_name() (unset = cua)",
     "dashboard.kanban": "plugins/kanban/dashboard/plugin_api.py (bundled dashboard tab preferences)",
     "dashboard.sessions": "hermes_cli/web_server_session_relay.py sessions_mode() (legacy|gateway; unset = gateway, legacy on Hermes Cloud)",
+    "display.busy_ack_detail": "gateway/display_config.py resolve_display_setting() + gateway/run_turn.py (busy heartbeat detail)",
+    "display.cleanup_progress": "gateway/display_config.py resolve_display_setting() + gateway/run_turn.py (delete progress bubbles)",
+    "display.in_app_tips": "tools/desktop_ui.py user_enabled() via tools/tip_tool.py",
+    "display.in_app_tours": "tools/desktop_ui.py user_enabled() via tools/tour_tool.py",
+    "display.long_running_notifications": "gateway/display_config.py resolve_display_setting() + gateway/run_turn.py (long-running heartbeat)",
+    "display.message_reactions": "tools/desktop_ui.py user_enabled() via tools/react_to_message_tool.py; tui_gateway/methods_prompt.py",
+    "display.tool_progress": "hermes_cli/setup.py (setup prompt) + tui_gateway/agent_factory.py _load_tool_progress_mode()",
+    "skills.creation_nudge_interval": "agent/agent_init.py _apply_agent_section() -> _skill_nudge_interval",
+    "skills.disabled": "hermes_cli/skills_config.py get_disabled_skills()",
+    "telemetry.shared_metrics.offer_version": "hermes_cli/observability/shared_metrics_consent.py (read, and written back with the answer)",
+    "terminal.lifetime_seconds": "hermes_cli/config.py TERMINAL_CONFIG_ENV_MAP -> TERMINAL_LIFETIME_SECONDS, read by tools/terminal_tool.py",
 }
 
 

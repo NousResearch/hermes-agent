@@ -199,3 +199,56 @@ def test_enabled_project_plugin_declares_its_config_keys(hermes_home, tmp_path, 
     assert _set_notice("display.widget.size", "3", capsys)  # project plugins are opt-in
     monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
     assert not _set_notice("display.widget.size", "4", capsys)
+
+
+# ── core runtime keys (``CORE_RUNTIME_KEYS``) ────────────────────────────────
+# Every path below is READ by the runtime at the quoted site yet absent from DEFAULT_CONFIG, so a
+# key_known census (the config-key scan classifies on ``_validate_config_key``) reported working
+# config as unknown. A registry row must flip the verdict to exactly ``(True, None)``, and a
+# one-letter typo of the parent must stay refused: a row vouches for a reader, never for a section.
+CORE_RUNTIME_KEY_CASES = [
+    ("agent.reasoning_effort", "agent.reasoning_efforr"),
+    ("auxiliary.compression.context_length", "auxiliary.compression.context_lenght"),
+    ("bot_peers.yoyodine.url", "bot_peerz.yoyodine.url"),
+    ("code_execution.max_tool_calls", "code_execution.max_tool_callz"),
+    ("code_execution.timeout", "code_execution.timeoutz"),
+    ("display.busy_ack_detail", "display.busy_ack_detai"),
+    ("display.cleanup_progress", "display.cleanup_progres"),
+    ("display.in_app_tips", "display.in_app_tipz"),
+    ("display.in_app_tours", "display.in_app_tourz"),
+    ("display.long_running_notifications", "display.long_running_notificationz"),
+    ("display.message_reactions", "display.message_reactionz"),
+    ("display.tool_progress", "display.tool_progres"),
+    ("skills.creation_nudge_interval", "skills.creation_nudge_interva"),
+    ("skills.disabled", "skills.disabledd"),
+    ("telemetry.shared_metrics.offer_version", "telemetry.shared_metrics.offer_versions"),
+    ("terminal.lifetime_seconds", "terminal.lifetime_secondz"),
+]
+
+
+@pytest.mark.parametrize("key,typo", CORE_RUNTIME_KEY_CASES)
+def test_core_runtime_key_is_known_and_a_parent_typo_is_not(key, typo):
+    from hermes_cli.config import _validate_config_key
+
+    assert _validate_config_key(key) == (True, None)
+    assert _validate_config_key(typo)[0] is False
+
+
+@pytest.mark.parametrize("key", ["bot_peers", "bot_peers.yoyodine.url", "bot_peers.mini.url"])
+def test_peer_registry_root_covers_any_peer_name(key):
+    """``bot_peers.<peer>.url`` is peer-name parametric: the ROOT is the declared path, and every
+    peer name under it is a runtime-read URL (hermes_cli/subcommands/peer.py, bots/dm_chain.py)."""
+    from hermes_cli.config import _validate_config_key
+
+    assert _validate_config_key(key) == (True, None)
+
+
+@pytest.mark.parametrize("key,value", [
+    ("display.cleanup_progress", "true"),
+    ("code_execution.timeout", "600"),
+    ("terminal.lifetime_seconds", "300"),
+    ("telemetry.shared_metrics.offer_version", "1"),
+    ("bot_peers.alpha.url", "http://127.0.0.1:8377"),
+])
+def test_core_runtime_key_set_is_silent(key, value, hermes_home, capsys):
+    assert not _set_notice(key, value, capsys)

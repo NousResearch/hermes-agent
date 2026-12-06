@@ -769,6 +769,6 @@ describe('notification worker', () => {
     expect(swCold.clients.openWindow).toHaveBeenCalledWith(
       `${SCOPE}?win=secondary&connectionId=mini&profile=research#/dup-race-session`
     )
-    expect([tabA.focused, tabB.focused]).toEqual([0, 0])
+    expect([tabA.focused, tabB.focused, tabA.queries, tabB.queries]).toEqual([0, 0, 0, 0])
   })
 })

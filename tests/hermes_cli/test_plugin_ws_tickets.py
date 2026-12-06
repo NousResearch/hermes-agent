@@ -614,9 +614,10 @@ def test_relayed_plugin_ws_enforces_scope_and_forwards_frames(plugin_webapp, mon
     from hermes_cli.web_routers import webapp_relay_proxy
 
     remote_token = "r" * 43
-    seen: dict[str, list] = {"dials": [], "subprotocols": []}
+    seen: dict[str, list] = {"dials": [], "subprotocols": [], "mints": []}
 
     async def mint_remote_plugin_ticket(request: Request):
+        seen["mints"].append(dict(request.query_params))
         if request.headers.get("x-hermes-session-token") != remote_token:
             return JSONResponse({"detail": "Unauthorized"}, status_code=401)
         if request.query_params.get("socket") == "plugin" and request.query_params.get("plugin") == "kanban":
@@ -652,13 +653,18 @@ def test_relayed_plugin_ws_enforces_scope_and_forwards_frames(plugin_webapp, mon
         "kind": "remote", "label": "Remote", "url": f"http://127.0.0.1:{port}",
         "authMode": "token", "token": remote_token,
     })
+    saved_other, _ = gateway_connections.save_connection({
+        "kind": "remote", "label": "OtherRemote", "url": f"http://127.0.0.1:{_free_port()}",
+        "authMode": "token", "token": remote_token,
+    })
     cid = saved["id"]
+    cid_other = saved_other["id"]
     client = plugin_webapp.client
     try:
-        # Mint a plugin-scoped relay ticket.
+        # Mint a plugin-scoped relay ticket bound to cid.
         minted = client.post(
             "/api/webapp/socket-ticket",
-            params={"socket": "relay", "plugin": "kanban"},
+            params={"socket": "relay", "plugin": "kanban", "connection_id": cid},
             headers=_SESSION,
         )
         assert minted.status_code == 200, minted.text
@@ -680,9 +686,33 @@ def test_relayed_plugin_ws_enforces_scope_and_forwards_frames(plugin_webapp, mon
         assert relay_ticket not in seen["subprotocols"][0]
         assert f"{_PLUGIN_TICKET_PREFIX}remote-plugin-ticket" in seen["subprotocols"][0]
 
+        # Cross-connection relay misuse: ticket minted for cid cannot open cid_other even for same plugin/profile.
+        t_wrong_conn = client.post(
+            "/api/webapp/socket-ticket",
+            params={"socket": "relay", "plugin": "kanban", "connection_id": cid},
+            headers=_SESSION,
+        ).json()["ticket"]
+        _expect_refused(
+            client,
+            f"ws://localhost/api/relay/{cid_other}/api/plugins/kanban/events",
+            headers=_origin(),
+            subprotocols=_plugin_protocols(t_wrong_conn),
+        )
+
+        # Missing/local/invalid connection_id on plugin relay mint, or connection_id on non-relay ticket -> 400.
+        for bad_params in (
+            {"socket": "relay", "plugin": "kanban"},
+            {"socket": "relay", "plugin": "kanban", "connection_id": "local"},
+            {"socket": "relay", "plugin": "kanban", "connection_id": "../bad"},
+            {"socket": "plugin", "plugin": "kanban", "connection_id": cid},
+        ):
+            assert client.post("/api/webapp/socket-ticket", params=bad_params, headers=_SESSION).status_code == 400
+
         # Cross-plugin relay misuse: ticket for 'kanban' cannot open 'other'.
         t_other = client.post(
-            "/api/webapp/socket-ticket", params={"socket": "relay", "plugin": "kanban"}, headers=_SESSION
+            "/api/webapp/socket-ticket",
+            params={"socket": "relay", "plugin": "kanban", "connection_id": cid},
+            headers=_SESSION,
         ).json()["ticket"]
         _expect_refused(
             client,
@@ -693,7 +723,9 @@ def test_relayed_plugin_ws_enforces_scope_and_forwards_frames(plugin_webapp, mon
 
         # Plugin-scoped relay ticket cannot open relayed /api/ws.
         t_ws = client.post(
-            "/api/webapp/socket-ticket", params={"socket": "relay", "plugin": "kanban"}, headers=_SESSION
+            "/api/webapp/socket-ticket",
+            params={"socket": "relay", "plugin": "kanban", "connection_id": cid},
+            headers=_SESSION,
         ).json()["ticket"]
         _expect_refused(
             client,
@@ -722,7 +754,9 @@ def test_relayed_plugin_ws_enforces_scope_and_forwards_frames(plugin_webapp, mon
 
         # Encoded dot-segment traversal cannot escape the plugin namespace via a plugin relay ticket.
         t_trav = client.post(
-            "/api/webapp/socket-ticket", params={"socket": "relay", "plugin": "kanban"}, headers=_SESSION
+            "/api/webapp/socket-ticket",
+            params={"socket": "relay", "plugin": "kanban", "connection_id": cid},
+            headers=_SESSION,
         ).json()["ticket"]
         _expect_refused(
             client,
@@ -730,6 +764,60 @@ def test_relayed_plugin_ws_enforces_scope_and_forwards_frames(plugin_webapp, mon
             headers=_origin(),
             subprotocols=_plugin_protocols(t_trav),
         )
+
+        # Remote profile binding on plugin relay tickets: minting with a remote profile that does
+        # NOT exist on the hub succeeds (not locally resolved), opens only that profile, and
+        # rejects conflicting/missing upgrade ?profile= selectors.
+        prof_minted = client.post(
+            "/api/webapp/socket-ticket",
+            params={"socket": "relay", "plugin": "kanban", "connection_id": cid, "profile": "remote-ops"},
+            headers=_SESSION,
+        )
+        assert prof_minted.status_code == 200, prof_minted.text
+        prof_ticket = prof_minted.json()["ticket"]
+        with client.websocket_connect(
+            f"ws://localhost/api/relay/{cid}/api/plugins/kanban/events?profile=remote-ops",
+            headers=_origin(),
+            subprotocols=_plugin_protocols(prof_ticket),
+        ) as ws:
+            assert ws.accepted_subprotocol == _PLUGIN_PROTO
+            assert ws.receive_json()["cursor"] == 9
+            ws.send_text("ok")
+            assert ws.receive_json() == {"echo": "ok"}
+        assert seen["mints"][-1]["profile"] == "remote-ops"
+
+        # A ticket minted for remote-ops cannot open another remote profile or omit ?profile=.
+        for bad_url in (
+            f"ws://localhost/api/relay/{cid}/api/plugins/kanban/events?profile=other-prof",
+            f"ws://localhost/api/relay/{cid}/api/plugins/kanban/events?profile=default",
+            f"ws://localhost/api/relay/{cid}/api/plugins/kanban/events",
+        ):
+            t_bad = client.post(
+                "/api/webapp/socket-ticket",
+                params={"socket": "relay", "plugin": "kanban", "connection_id": cid, "profile": "remote-ops"},
+                headers=_SESSION,
+            ).json()["ticket"]
+            _expect_refused(client, bad_url, headers=_origin(), subprotocols=_plugin_protocols(t_bad))
+
+        # A ticket minted with no remote profile cannot add ?profile= on upgrade.
+        t_unscoped = client.post(
+            "/api/webapp/socket-ticket",
+            params={"socket": "relay", "plugin": "kanban", "connection_id": cid},
+            headers=_SESSION,
+        ).json()["ticket"]
+        _expect_refused(
+            client,
+            f"ws://localhost/api/relay/{cid}/api/plugins/kanban/events?profile=remote-ops",
+            headers=_origin(),
+            subprotocols=_plugin_protocols(t_unscoped),
+        )
+
+        # Invalid remote profile name on relay ticket mint is refused (400).
+        assert client.post(
+            "/api/webapp/socket-ticket",
+            params={"socket": "relay", "plugin": "kanban", "connection_id": cid, "profile": "../escape"},
+            headers=_SESSION,
+        ).status_code == 400
     finally:
         webapp_relay_proxy.close_gateway_sockets(cid)
         srv.should_exit = True
@@ -757,7 +845,14 @@ def test_relayed_plugin_ws_falls_back_to_legacy_remote_token_auth(plugin_webapp)
         await ws.send_json({"legacy": True})
         await ws.close()
 
-    remote_app = Starlette(routes=[WebSocketRoute("/api/plugins/kanban/events", legacy_events)])
+    async def legacy_not_found(_request):
+        # Non-dict JSON body on 404 (e.g., proxy returning a JSON string) must still fall back cleanly.
+        return JSONResponse("not found", status_code=404)
+
+    remote_app = Starlette(routes=[
+        Route("/api/webapp/socket-ticket", legacy_not_found, methods=["POST"]),
+        WebSocketRoute("/api/plugins/kanban/events", legacy_events),
+    ])
     port = _free_port()
     srv = uvicorn.Server(uvicorn.Config(remote_app, host="127.0.0.1", port=port, lifespan="off",
                                         log_level="warning", ws="websockets-sansio"))
@@ -773,7 +868,9 @@ def test_relayed_plugin_ws_falls_back_to_legacy_remote_token_auth(plugin_webapp)
     client = plugin_webapp.client
     try:
         relay_ticket = client.post(
-            "/api/webapp/socket-ticket", params={"socket": "relay", "plugin": "kanban"}, headers=_SESSION
+            "/api/webapp/socket-ticket",
+            params={"socket": "relay", "plugin": "kanban", "connection_id": cid},
+            headers=_SESSION,
         ).json()["ticket"]
         with client.websocket_connect(
             f"ws://localhost/api/relay/{cid}/api/plugins/kanban/events?board=main",
@@ -808,6 +905,8 @@ def test_relayed_oauth_plugin_ws_refreshes_rejected_token_and_checks_address(plu
         seen_params.append(dict(request.query_params))
         if request.headers.get("authorization") != "Bearer fresh-oauth-token":
             return JSONResponse({"detail": "expired"}, status_code=401)
+        if request.query_params.get("profile") == "missing-profile":
+            return JSONResponse({"detail": "Profile 'missing-profile' not found"}, status_code=404)
         return JSONResponse({"ticket": "refreshed-plugin-ticket", "ttl_seconds": 30})
 
     remote_app = Starlette(routes=[Route("/api/webapp/socket-ticket", socket_ticket, methods=["POST"])])
@@ -846,6 +945,11 @@ def test_relayed_oauth_plugin_ws_refreshes_rejected_token_and_checks_address(plu
         current_url[0] = "http://127.0.0.1:9"
         with pytest.raises(reach.Unreachable, match="changed address"):
             asyncio.run(reach.plugin_socket_credential(target, "kanban"))
+
+        # A modern remote reporting 404 "Profile '...' not found" fails closed (never falls back to legacy token/ticket).
+        current_url[0] = base_url
+        with pytest.raises(reach.Unreachable, match="404"):
+            asyncio.run(reach.plugin_socket_credential(target, "kanban", profile="missing-profile"))
     finally:
         srv.should_exit = True
         thread.join(10)

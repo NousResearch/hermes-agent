@@ -213,6 +213,8 @@ describe('browser-hosted Desktop plugin WebSockets (HADESK-149)', () => {
     const mintUrl = new URL(String(mintCall[0]))
     expect(mintUrl.searchParams.get('socket')).toBe('relay')
     expect(mintUrl.searchParams.get('plugin')).toBe('kanban')
+    expect(mintUrl.searchParams.get('connection_id')).toBe('mini')
+    expect(mintUrl.searchParams.get('profile')).toBe('research')
 
     expect(FakeWebSocket.all).toHaveLength(1)
     const dialed = new URL(FakeWebSocket.all[0].url)

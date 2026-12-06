@@ -3,8 +3,6 @@ import { LOCAL_CONNECTION_ID, normalizeBasePath, pluginWsPath } from '@hermes/sh
 import type { HermesApiRequest } from '@/global'
 import { BrowserApiError, browserBootstrap, BrowserReauthRequiredError } from '@/lib/browser-transport'
 
-export { pluginWsPath as browserPluginWsPath } from '@hermes/shared'
-
 export const PLUGIN_WS_PROTOCOL = 'hermes-plugin-v1'
 export const PLUGIN_WS_TICKET_PREFIX = 'hermes-plugin-ticket.'
 
@@ -76,13 +74,17 @@ export function createBrowserPluginWsUrl({
       socket: isRelayed ? 'relay' : 'plugin'
     })
 
+    if (isRelayed && connectionId) {
+      mintParams.set('connection_id', connectionId)
+    }
+
     let minted: null | { ticket?: unknown }
 
     try {
       minted = await api<null | { ticket?: unknown }>({
         method: 'POST',
         path: `/api/webapp/socket-ticket?${mintParams.toString()}`,
-        profile: isRelayed ? undefined : profile
+        profile
       })
     } catch (error) {
       if (error instanceof BrowserReauthRequiredError) {

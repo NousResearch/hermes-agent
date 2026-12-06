@@ -121,6 +121,22 @@ def mint_ws_ticket(connection_id: str, *, for_base_url: Optional[str] = None) ->
     return ticket
 
 
+def _plugin_ticket_unsupported(response: httpx.Response) -> bool:
+    """True when *response* shows the remote gateway predates ``socket=plugin`` (or serves a
+    non-Webapp surface like ``hermes serve`` / SSH), as opposed to a modern Webapp refusing a
+    missing profile (404 ``Profile ... not found``)."""
+    if response.status_code not in (400, 404):
+        return False
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    detail = str(body.get("detail") or "").lower() if isinstance(body, dict) else ""
+    if response.status_code == 400:
+        return detail == "unknown socket"
+    return "profile" not in detail
+
+
 def mint_plugin_ws_ticket(
     connection_id: str,
     plugin_name: str,
@@ -130,15 +146,16 @@ def mint_plugin_ws_ticket(
 ) -> Optional[str]:
     """Mint a scoped one-use plugin socket ticket on *connection_id*'s gateway when it supports
     ``POST /api/webapp/socket-ticket?socket=plugin``, or ``None`` when the remote predates that
-    endpoint (400/404). Retains :func:`mint_ws_ticket`'s one forced OAuth refresh on a 401 and
-    *for_base_url* address-change check."""
+    endpoint or serves a non-Webapp surface (such as SSH ``hermes serve``). Retains
+    :func:`mint_ws_ticket`'s one forced OAuth refresh on a 401 and *for_base_url* address-change
+    check."""
     base_url, headers = _ticket_target(connection_id, "", for_base_url)
     response = _post_plugin_ticket(base_url, headers, plugin_name, profile)
     if response.status_code == 401 and headers.get("Authorization", "").startswith("Bearer "):
         rejected = headers["Authorization"].removeprefix("Bearer ")
         base_url, headers = _ticket_target(connection_id, rejected, for_base_url or base_url)
         response = _post_plugin_ticket(base_url, headers, plugin_name, profile)
-    if response.status_code in (400, 404):
+    if _plugin_ticket_unsupported(response):
         return None
     if response.status_code != 200:
         raise oauth.OAuthSignInError(f"{base_url} refused a plugin socket ticket ({response.status_code}).")

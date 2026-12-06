@@ -192,3 +192,38 @@ def test_a_frozen_worker_answers_only_for_its_own_profile(tmp_path, monkeypatch)
     # Its own profile (implicit or named) answers from the snapshot, as cron does in that worker.
     assert agent_scheduling_allowed() is True
     assert agent_scheduling_allowed(home=get_hermes_home()) is True
+
+
+def test_agent_scheduling_allowed_does_not_hydrate_target_profile_secrets(tmp_path, monkeypatch):
+    """Reading one boolean for another profile must never hydrate its secrets or run external secret sources."""
+    from agent import runtime_scope
+    from hermes_cli import env_loader
+
+    other = tmp_path / "other"
+    _write_config(other, {"allow_agent_scheduling": True})
+    calls = []
+    real_bind = runtime_scope.bind_profile_scope
+
+    def spy_bind(home, *, hydrate_secrets=True):
+        calls.append(hydrate_secrets)
+        return real_bind(home, hydrate_secrets=hydrate_secrets)
+
+    monkeypatch.setattr(runtime_scope, "bind_profile_scope", spy_bind)
+    monkeypatch.setattr(env_loader, "hydrate_profile_secret_sources",
+                        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("secret sources must not run")))
+    assert agent_scheduling_allowed(home=other) is True
+    assert calls == [False]
+
+
+def test_agent_scheduling_allowed_returns_false_on_config_backend_unavailable(tmp_path, monkeypatch):
+    """ConfigBackendUnavailable inherits SystemExit; the policy check must still fail closed."""
+    from hermes_cli import config_backend, config_effective
+
+    def fail_backend(*a, **kw):
+        raise config_backend.ConfigBackendUnavailable("remote config backend down")
+
+    _write_config(get_hermes_home(), {"allow_agent_scheduling": True})
+    monkeypatch.setattr(config_effective, "load_user_config_effective", fail_backend)
+    assert agent_scheduling_allowed() is False
+    monkeypatch.setattr(config_backend, "config_exists", fail_backend)
+    assert agent_scheduling_allowed() is False

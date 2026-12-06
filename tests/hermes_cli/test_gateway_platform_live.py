@@ -133,18 +133,21 @@ def test_a_relative_home_is_sent_absolute(live_socket, tmp_path, monkeypatch):
 @pytest.mark.parametrize("profile", ["work", "default", "ops"])
 def test_a_multiplexer_hosted_by_a_named_profile_is_dialed_at_its_home(tmp_path, monkeypatch, profile):
     """``ops`` hosts the multiplexing gateway serving ops, default and work: every one of them is
-    reconciled through ops's socket, never the default root's (where nothing listens)."""
-    import hermes_cli.gateway as gw_mod
+    reconciled through ops's socket, never the default root's (where nothing listens) — even when
+    the caller's ambient ``HERMES_HOME`` belongs to a different tenant root."""
+    from gateway import host_attach
     from gateway.host_attach import HostGateway
 
-    root = tmp_path / "root"
-    ops_home = root / "profiles" / "ops"
-    homes = {"default": root, "ops": ops_home, "work": root / "profiles" / "work"}
+    caller_root = tmp_path / "caller"
+    caller_root.mkdir()
+    target_root = tmp_path / "target"
+    ops_home = target_root / "profiles" / "ops"
+    homes = {"default": target_root, "ops": ops_home, "work": target_root / "profiles" / "work"}
     for home in homes.values():
         home.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.setenv("HERMES_HOME", str(caller_root))
     host = HostGateway(pid=12345, home=ops_home, profiles=("ops", "default", "work"))
-    monkeypatch.setattr(gw_mod, "host_multiplexer_serving", lambda profile_name=None: host)
+    monkeypatch.setattr(host_attach, "host_gateway_serving", lambda profile_name, **kw: host)
     dialed = []
 
     def fake_query(home, verb, *, params, timeout):

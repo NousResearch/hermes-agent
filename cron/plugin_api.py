@@ -159,6 +159,19 @@ def delivery_platforms(
     return tuple(dict.fromkeys(platforms))
 
 
+@_contextlib.contextmanager
+def _config_only_scope(home: _Optional[_Path]):
+    """Bind only *home*'s profile scope without hydrating its secrets or running external secret
+    sources, for config-only policy reads."""
+    if home is None:
+        yield
+        return
+    from agent.runtime_scope import bind_profile_scope
+
+    with bind_profile_scope(home, hydrate_secrets=False):
+        yield
+
+
 def agent_scheduling_allowed(*, home: _Optional[str | _Path] = None) -> bool:
     """Whether the profile lets a cron run schedule cron jobs itself (``cron.allow_agent_scheduling``).
 
@@ -169,12 +182,14 @@ def agent_scheduling_allowed(*, home: _Optional[str | _Path] = None) -> bool:
     run, so a profile that keeps agent scheduling off cannot chain jobs through a plugin.
 
     ``home`` reads that profile's config instead of the active one's (``~`` and environment
-    variables expanded once); a ``home`` that is not an existing directory returns ``False``.
+    variables expanded once) without hydrating that profile's secrets or running its secret sources;
+    a ``home`` that is not an existing directory returns ``False``.
     A profile with no ``config.yaml`` returns ``False`` (cron skips its config then, so a managed
     overlay alone never enables it). A frozen-policy worker is detached from profile files and
     answers only for its own profile, from its config snapshot; another ``home`` returns ``False``.
     """
     from agent.safe_worker_policy import worker_config_snapshot
+    from hermes_cli.config_backend import ConfigBackendUnavailable, config_exists
     from hermes_constants import get_hermes_home
 
     home = _expanded(home)
@@ -184,15 +199,14 @@ def agent_scheduling_allowed(*, home: _Optional[str | _Path] = None) -> bool:
         if (home is not None and worker_config_snapshot() is not None
                 and home.resolve() != get_hermes_home().resolve()):
             return False  # a frozen worker must not read another profile's files
-        with _home_scope(home):
+        with _config_only_scope(home):
             from hermes_cli.config import get_config_path
-            from hermes_cli.config_backend import config_exists
             from hermes_cli.config_effective import load_user_config_effective
             cfg_path = get_config_path()
             if not config_exists(str(cfg_path)):
                 return False  # same guard cron/scheduler.py applies before reading the config
             cfg = load_user_config_effective(cfg_path, fail_closed=True)
-    except Exception:  # unreadable, unparsable or unbindable: no setting that can allow it
+    except (Exception, ConfigBackendUnavailable):  # unreadable, unparsable, backend down or unbindable
         _logger.debug("cron.allow_agent_scheduling unreadable for %s", home or "the active profile",
                       exc_info=True)
         return False

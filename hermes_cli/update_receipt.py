@@ -1195,6 +1195,21 @@ def settle_latest_receipt_fleet(fleet: list[dict[str, Any]], *, discharges) -> b
         return False
 
 
+def _closed_run_record(record: dict[str, Any]) -> dict[str, Any]:
+    """``record``, or its run's own archive when that archive closed the run ``record`` shows open.
+
+    A pre-PMF-01 parent closes the run its new completion child left open (Ctrl-C mid-update)
+    through its already-loaded writer, which rewrites the archive and ``latest.json`` but never
+    ``latest-update.json``. ``_persist_running`` never reopens a closed run, so the open copy is
+    stale. A closed pointer stays as it is: fleet settlement rewrites the pointer, not the archive.
+    """
+    update_id = record.get("update_id")
+    if record.get("finished_at") or not update_id:
+        return record
+    found = read_run_record(str(update_id))
+    return found[1] if found is not None and found[1].get("finished_at") else record
+
+
 def read_latest_receipt() -> Optional[dict[str, Any]]:
     """Read the most recent update receipt (``latest-update.json``), or None. Never raises."""
     with suppress(Exception):
@@ -1206,7 +1221,7 @@ def read_latest_receipt() -> Optional[dict[str, Any]]:
         ]
         found = _newest_valid(update_points, predicate=_is_update_receipt)
         if found is not None:
-            return found
+            return _closed_run_record(found)
         legacy_points = [
             d / pm_receipt.LATEST_FILENAME
             for d in dirs

@@ -57,6 +57,11 @@ if receipt and sys.argv[1:2] == ['update']:
             json.dumps({'kind': 'sync', 'outcome': 'ok', 'finished_at': '2026-10-05T12:00:01+00:00'}, indent=2) + '\\n',
             encoding='utf-8',
         )
+    elif os.environ.get('HANDOFF_OLD_PARENT_CLOSED'):  # new child left it open; a pre-PMF-01 parent closed it
+        open_copy = json.loads(record)
+        open_copy.update(outcome='running', finished_at=None)
+        (receipt_dir / 'latest-update.json').write_text(json.dumps(open_copy, indent=2) + '\\n', encoding='utf-8')
+        (receipt_dir / 'latest.json').write_text(record, encoding='utf-8')
     else:
         (receipt_dir / 'latest.json').write_text(record, encoding='utf-8')
 hold = os.environ.get('HANDOFF_HOLD')
@@ -275,6 +280,23 @@ def test_committed_receipt_survives_intervening_pm_sync_in_latest_json(tmp_path)
     result = _run(
         tmp_path, home, install, HANDOFF_EXIT="130", HANDOFF_RECEIPT="interrupted",
         HANDOFF_PM_OVERWRITES_LATEST="1",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    receipt = json.loads((home / ".hermes-update-result.json").read_text(encoding="utf-8-sig"))
+    assert (receipt["ok"], receipt["exit_code"], receipt["manual"]) == (True, 0, True), receipt
+    assert receipt["message"].startswith("Hermes was updated, but"), receipt
+
+
+def test_run_left_open_in_latest_update_but_closed_by_pre_pmf01_parent_is_committed(tmp_path):
+    """Updating FROM a pre-PMF-01 release: the new completion child's open copy stays in
+    ``latest-update.json`` when the old parent, Ctrl-C'd after the commit point, closes the run
+    in ``latest.json`` only. The hand-off still sees the commit."""
+    home, install = _install(tmp_path)
+
+    result = _run(
+        tmp_path, home, install, HANDOFF_EXIT="130", HANDOFF_RECEIPT="interrupted",
+        HANDOFF_OLD_PARENT_CLOSED="1",
     )
 
     assert result.returncode == 0, result.stdout + result.stderr

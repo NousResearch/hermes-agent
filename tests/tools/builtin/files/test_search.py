@@ -438,6 +438,27 @@ def test_hidden_probe_names_local_ignored_files_and_prunes_dependency_trees(tmp_
     assert "settings.cfg" in warning and "dependency.js" not in warning
 
 
+def test_zero_match_hint_leaves_out_files_read_file_refuses(tmp_path, monkeypatch):
+    # read_file refuses .env, so a hint that names it or counts its matches would tell the
+    # model whether a guessed value is in a file it may not read.
+    _bind_local(monkeypatch, tmp_path)
+    if shutil.which("rg") is None:
+        pytest.skip("rg not installed")
+    d, other = tmp_path / "proj", tmp_path / "other"
+    (d / ".conf").mkdir(parents=True)
+    other.mkdir()
+    (d / ".env").write_text("OPENAI_API_KEY=tok-TEST\nSHARED=a\nSHARED=b\n", encoding="utf-8")
+    (d / ".conf" / "app.cfg").write_text("SHARED = 1\n", encoding="utf-8")
+
+    blocked_only = _j(search_tool("tok-TE", path=str(d), task_id="t-zm-blocked-only"))
+    assert blocked_only["total_count"] == 0 and "warning" not in blocked_only
+    # One root, then the merged warning of two roots.
+    for path in (str(d), f"{d}, {other}"):
+        warning = _j(search_tool("SHARED", path=path, task_id="t-zm-blocked-mixed"))["warning"]
+        assert "1 match(es) in 1 hidden or gitignored file(s)" in warning and "app.cfg" in warning
+        assert ".env" not in warning
+
+
 def test_missing_relative_path_hint_lists_dash_named_parent(tmp_path):
     # An absolute parent starts with `/` and is never an ls option; the relative spelling
     # `--width/gone` is what the `--` separator protects.

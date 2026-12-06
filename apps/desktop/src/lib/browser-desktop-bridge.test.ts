@@ -592,6 +592,13 @@ describe('browser-hosted Desktop bridge', () => {
     expect(joined).not.toContain('boundary_secret_777')
 
     expect((await win.hermesDesktop!.revealLogs()).ok).toBe(false)
+
+    // Canceled navigation / bfcache restore fires beforeunload while keeping the tab alive:
+    // client log capture must continue recording afterwards.
+    window.dispatchEvent(new Event('beforeunload'))
+    console.warn('post-beforeunload warning')
+    const afterUnload = await win.hermesDesktop!.getRecentLogs()
+    expect(afterUnload.lines.join('\n')).toContain('post-beforeunload warning')
   })
 
   // Downloads and media elements cannot send the session header, and the

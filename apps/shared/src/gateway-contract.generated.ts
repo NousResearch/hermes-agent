@@ -6515,8 +6515,33 @@ export interface PetHatchProgressPayload {
   total?: string | null
   [key: string]: unknown
 }
-/** ``change_watcher._CHANGE_WATCHES`` payload fn — ``{}`` for every watch except pet.changed. */
+/** ``change_watcher._CHANGE_WATCHES`` payload fn — ``{}`` for every watch except pet/groups/sessions/projects. */
 export type ChangeSignalPayload = Record<string, unknown>
+/** ``change_watcher._sessions_changed_payload``: names affected profile(s), monotonic per-profile ``seq``, and changed/deleted ``session_id``s (or ``full_refresh: true`` when rows cannot be attributed individually). All fields are optional so legacy empty ``{}`` payloads remain valid in both directions. */
+export interface SessionsChangedPayload {
+  profiles?: string[] | null
+  changes?: ProfileSessionsChangePayload[] | null
+  full_refresh?: boolean | null
+  broadcast_id?: string | null
+  [key: string]: unknown
+}
+/** Per-profile delta inside a ``sessions.changed`` broadcast. */
+export interface ProfileSessionsChangePayload {
+  profile: string
+  seq: number
+  session_ids?: string[] | null
+  deleted_ids?: string[] | null
+  full_refresh?: boolean
+  tree_changed?: boolean
+}
+/** ``change_watcher._projects_changed_payload``: names affected profile(s) and monotonic per-profile ``seq`` when ``projects.db`` moves. Empty ``{}`` remains valid for older gateways. */
+export interface ProjectsChangedPayload {
+  profiles?: string[] | null
+  profile_seqs?: Record<string, number> | null
+  full_refresh?: boolean | null
+  broadcast_id?: string | null
+  [key: string]: unknown
+}
 /** ``change_watcher._groups_changed_payload``: the rooms whose log, tasks or live status moved; absent when something process-wide moved (every open room re-reads). ``broadcast_id`` names one broadcast: the same frame reaches a window once per open socket, and a copy needs no second read. */
 export interface GroupsChangedPayload {
   room_ids?: string[] | null
@@ -7633,8 +7658,8 @@ export interface BackendGatewayEventMap {
   'preview.restart.complete': SideAgentCompletePayload
   /** Progress line from the preview-restart agent. */
   'preview.restart.progress': PreviewRestartProgressPayload
-  /** projects.db moved; refetch the project list + tree. */
-  'projects.changed': ChangeSignalPayload
+  /** projects.db moved; names affected profile(s) (empty {} = legacy full refresh). */
+  'projects.changed': ProjectsChangedPayload
   /** Affection reaction detected in the user's message (hearts etc.). */
   reaction: ReactionPayload
   /** A completed reasoning block (non-streaming providers). */
@@ -7657,8 +7682,8 @@ export interface BackendGatewayEventMap {
   'session.title': SessionTitlePayload
   /** Mid-turn usage tick; message.complete carries the authoritative final usage. */
   'session.usage': SessionUsagePayload
-  /** state.db moved; refetch the session list. */
-  'sessions.changed': ChangeSignalPayload
+  /** state.db moved; names affected profile(s) and changed chat ids (empty {} = legacy full refresh). */
+  'sessions.changed': SessionsChangedPayload
   /** The free-tier bootstrap finished (broadcast); the desktop's setup gate reads the record. */
   'setup.ready': SetupReadyPayload
   /** A skill root moved (installed/removed elsewhere); refetch commands.catalog from the gateway. */

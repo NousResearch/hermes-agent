@@ -591,7 +591,7 @@ import { resolveSshBinary, windowsSshEnv } from './ssh-binary'
 import { createBootstrapCoordinator, sshConfigFingerprint } from './ssh-bootstrap-coordinator'
 import { collectSshConfigHosts, parseSshGOutput } from './ssh-config'
 import { assertBootstrapNotSuperseded, createSshProbeConnection, pickLocalPort, redactSecrets, SshConnection } from './ssh-connection'
-import { connectPosixSshGateway, discardDeadSshState, releaseSshGatewayState, sshGatewayBootstrapResult, sshGatewayConnectionDescriptor } from './ssh-gateway-attach'
+import { connectPosixSshGateway, discardDeadSshState, releaseSshGatewayState, sshGatewayAttachErrorKind, sshGatewayBootstrapResult, sshGatewayConnectionDescriptor, withSshGatewayAttachKind } from './ssh-gateway-attach'
 import { createSshIsolatedKeepaliveRegistry } from './ssh-isolated-keepalive'
 import { managedSshConfig, resolveSharedSshProfileBackend, sharedSshProfiles } from './ssh-shared-profile-backend'
 import { createSshTeardownTracker } from './ssh-teardown'
@@ -2000,6 +2000,7 @@ let nativeThemeListenerInstalled = false
 
 let bootProgressState = {
   error: null,
+  errorKind: null as null | string,
   fakeMode: BOOT_FAKE_MODE,
   isCloudBackendDown: false,
   message: 'Waiting to start Hermes backend',
@@ -2666,14 +2667,12 @@ function updateBootProgress(update, options: { allowDecrease?: boolean } = {}) {
     ...bootProgressState,
     ...update,
     error: update.error === undefined ? bootProgressState.error : update.error,
+    errorKind: update.errorKind === undefined ? (update.error === undefined ? bootProgressState.errorKind : null) : update.errorKind,
     fakeMode: BOOT_FAKE_MODE || Boolean(update.fakeMode),
     progress: nextProgress,
     // `retryable` rides with `error`: it survives updates that preserve the
     // error and resets alongside a new/cleared error unless explicitly set.
-    retryable:
-      update.retryable === undefined
-        ? update.error === undefined && Boolean(bootProgressState.retryable)
-        : Boolean(update.retryable),
+    retryable: update.retryable === undefined ? update.error === undefined && Boolean(bootProgressState.retryable) : Boolean(update.retryable),
     timestamp: Date.now()
   }
 
@@ -9114,9 +9113,9 @@ async function rollbackSshBootstrapResult(ssh, result, profile, sshConfig, bound
 async function connectSshRemote(ssh, profile, sshConfig, reuseToken, lease) {
   const platform = await detectRemotePlatform(ssh, sshConfig.remoteHermesPath || '')
 
-  // `--ssh-gateway-attach`: a Linux/macOS host whose Hermes has `gateway tickets` is reached
-  // through its own gateway; any other host (and every host with the switch off) keeps the
-  // private serve below. Windows hosts stay on it until their ticket relay is proven there.
+  // A Linux/macOS host whose Hermes has `gateway tickets` is reached through its own gateway
+  // (`--no-ssh-gateway-attach` opts out); any other host, and every host with the switch off,
+  // keeps the private serve below. Windows hosts stay on it until their ticket relay is proven there.
   const attached =
     SSH_GATEWAY_ATTACH && platform.os !== 'Windows'
       ? await connectPosixSshGateway({
@@ -11439,6 +11438,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false) {
     updateBootProgress(
       {
         error: message,
+        errorKind: sshGatewayAttachErrorKind(error),
         isCloudBackendDown: isCloudBackendDown || undefined,
         message: `Desktop boot failed: ${message}`,
         phase: 'backend.error',
@@ -13388,13 +13388,13 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
   })
 }
 
-ipcMain.handle('hermes:connection', async (event, profile) => {
+ipcMain.handle('hermes:connection', withSshGatewayAttachKind(async (event, profile) => {
   const source = windowConnectionRoutes.get(event.sender.id) ?? null
   const route = resolveDesktopConnectionRequest(profile, source, primaryProfileKey())
 
   // A profile-less request follows the primary even though the route carries its name.
   return connectDesktopProfileRoute(route, event.sender, desktopConnectionRequestInheritsPrimary(profile, source))
-})
+}))
 
 async function connectDesktopProfileRoute(route: DesktopProfileRoute, sender?: Electron.WebContents, inherits = false) {
   // Coalesce concurrent renderer dials for one profile scope (#90812): the
@@ -13441,13 +13441,13 @@ async function connectDesktopProfileRoute(route: DesktopProfileRoute, sender?: E
 // ensureBackend when the v1 route is local, and attaches to this machine's
 // canonical gateway when the v1 global mode is remote (the registry 'local'
 // entry always means this machine) unless the profile is remote-only.
-ipcMain.handle('hermes:connection:for', async (event, payload) => {
+ipcMain.handle('hermes:connection:for', withSshGatewayAttachKind(async (event, payload) => {
   const { connectionId, profile } = payload && typeof payload === 'object' ? (payload as any) : ({} as any)
   const registry = readDesktopConnectionsRegistry()
   const id = registryDialConnectionId(connectionId, registry.primary)
 
   return connectDesktopProfileRoute({ connectionId: id, profile: String(profile ?? '').trim() || 'default' }, event.sender)
-})
+}))
 
 const windowConnectionRoutes = new WindowConnectionRouteRegistry()
 const windowConnectionRouteOwners = new Set<number>()

@@ -123,6 +123,8 @@ import {
 import { warnIfTerminalBackendUnavailable } from '@/store/terminal-backend-warning'
 import { isPeerInstanceWindow, windowProfileOverride } from '@/store/windows'
 
+import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway-attach-errors'
+
 import { stashGatewaySurvivor, survivorIsStale, takeGatewaySurvivor } from './gateway-hmr-survivor'
 import { createPrimaryReauthState } from './primary-reauth-notice'
 import { useConnectionsRegistry } from './use-connections-registry'
@@ -1083,7 +1085,7 @@ export function useGatewayBoot({
         if (mayPublishFailure) {
           const message = err instanceof Error ? err.message : String(err)
           bootFailed = true
-          failDesktopBoot(message)
+          failDesktopBoot(message, sshGatewayAttachErrorKind(err))
 
           // Only the current owner may lower loading. A failed begin returns no
           // token and cleans its own barrier internally; lower loading only when
@@ -1848,7 +1850,7 @@ export function useGatewayBoot({
           }
 
           bootFailed = true
-          failDesktopBoot(message)
+          failDesktopBoot(message, sshGatewayAttachErrorKind(err))
           notifyError(err, translateNow('boot.errors.desktopBootFailed'))
           setSessionsLoading(false)
         }

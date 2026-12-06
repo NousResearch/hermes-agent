@@ -1,5 +1,6 @@
 import type * as PluginSdk from '@hermes/plugin-sdk'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { useState } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -13,11 +14,11 @@ import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
 import { botsText } from '@/plugins/hermes-bots/i18n'
 import { rosterSectionRenderers } from '@/plugins/hermes-bots/roster-pane-sections'
 import { $botSections } from '@/plugins/hermes-bots/user-sections'
-import { $hiddenSidebarAgents } from '@/store/agent-sidebar-preferences'
+import { $hiddenSidebarAgents, $hiddenSidebarAgentsExpanded } from '@/store/agent-sidebar-preferences'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $portalAgentOrderByMachine } from '@/store/portal-agent-order'
 import { $profiles } from '@/store/profile'
-import { $connection, $gatewayState } from '@/store/session'
+import { $connection, $gatewayState, $sessionProfilesTruncated, $sessionProfilesUsage } from '@/store/session'
 import { stubMenuDomApis } from '@/test/jsdom'
 
 import type * as BotChatRow from '../simplified-bot-chat-row'
@@ -104,6 +105,42 @@ function mount(
 const newAgentOn = (machine: string) =>
   screen.getByRole('button', { name: new RegExp(`^${en.profiles.newProfile}.*: ${machine}$`) })
 
+/** One machine whose agent disclosures and selected chats the test can actually toggle. */
+function StatefulGroups({ many }: { many: SimplifiedAgent[] }) {
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
+  const sessions = new Map(many.map(one => [agentKey(one), [{} as SessionInfo]]))
+
+  return (
+    <MemoryRouter>
+      <StableNavigateProvider>
+        <RootTooltipProvider>
+          <Groups
+            agents={{ agents: many, owner: 'studio', sessionsByAgent: sessions }}
+            allSessions={[]}
+            expanded={expanded}
+            onNewAgent={onNewAgent}
+            onOpenAgent={() => {}}
+            onResumeSession={() => {}}
+            onToggle={(id, open) => setExpanded(current => ({ ...current, [id]: !open }))}
+            pending={null}
+            query=""
+            renderSessions={(_sessions, one) => (
+              <button
+                aria-current={one.profile === 'default' ? 'page' : undefined}
+                className="portal-session-row"
+                type="button"
+              >
+                {one.profile} chat
+              </button>
+            )}
+            scrollRef={{ current: null }}
+          />
+        </RootTooltipProvider>
+      </StableNavigateProvider>
+    </MemoryRouter>
+  )
+}
+
 beforeEach(() => {
   stubMenuDomApis()
   onNewAgent.mockReset()
@@ -126,6 +163,10 @@ afterEach(() => {
   $connection.set(null)
   $gatewayState.set('idle')
   $apiRequestScope.set({ connectionId: null, profile: null })
+  $hiddenSidebarAgents.set([])
+  $hiddenSidebarAgentsExpanded.set(false)
+  $sessionProfilesUsage.set({})
+  $sessionProfilesTruncated.set({})
 })
 
 it('gives every machine its own New agent, each for its own machine', () => {
@@ -251,6 +292,43 @@ it('HADESK-234: shows Loading… instead of No chats yet while a secondary gatew
   } finally {
     clearSecondaryConnectionsHydrating()
   }
+})
+
+it('HADESK-334: states the matching count during a search, never the backend profile total', () => {
+  $sessionProfilesUsage.set({ ops: { sessions: 7 } } as never)
+  mount([agent('studio', 'ops', 'Studio')], {}, () => {}, 'ops')
+
+  expect(screen.getByText('No chats yet')).toBeTruthy()
+  expect(screen.queryByText('7 chats')).toBeNull()
+})
+
+it('HADESK-334: hides an all-hidden machine heading while keeping its Hidden agents recovery', () => {
+  const studio = agent('studio', 'default', 'Studio')
+  const lab = agent('lab', 'ops', 'Lab box')
+  $hiddenSidebarAgents.set([agentKey(lab)])
+  $hiddenSidebarAgentsExpanded.set(true)
+
+  mount([studio, lab])
+
+  expect(screen.getByRole('group', { name: 'Studio' })).toBeTruthy()
+  expect(screen.queryByRole('group', { name: 'Lab box' })).toBeNull()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Show: ops · Lab box' }))
+  expect(screen.getByRole('group', { name: 'Lab box' })).toBeTruthy()
+})
+
+it('HADESK-334: keeps all-hidden machines out of the Move up / Move down order', async () => {
+  const ghost = agent('ghost', 'ops', 'Ghost box')
+  $hiddenSidebarAgents.set([agentKey(ghost)])
+  mount([ghost, agent('studio', 'default', 'Studio'), agent('lab', 'ops', 'Lab box')])
+
+  fireEvent.contextMenu(screen.getByRole('group', { name: 'Studio' }))
+
+  const up = await screen.findByRole('button', { name: en.sidebar.gatewayGroups.moveUp })
+  expect(up.hasAttribute('disabled')).toBe(true)
+  expect(
+    screen.getByRole('button', { name: en.sidebar.gatewayGroups.moveDown }).hasAttribute('disabled')
+  ).toBe(false)
 })
 
 describe('Bot Mode roster sections', () => {
@@ -704,4 +782,34 @@ it('keeps Move up, Move down, and drag-drop inside the pinned or unpinned run', 
   await screen.findByRole('menuitem', { name: 'Unpin' })
   expect(screen.queryByRole('menuitem', { name: en.sidebar.gatewayGroups.moveUp })).toBeNull()
   expect(screen.queryByRole('menuitem', { name: en.sidebar.gatewayGroups.moveDown })).toBeNull()
+})
+
+it('HADESK-436: reopening a machine keeps each agent open or closed and its selected chat intact', () => {
+  const first = agent('studio', 'default', 'Studio')
+  const second = agent('studio', 'ops', 'Studio')
+  render(<StatefulGroups many={[first, second]} />)
+
+  const collapse = en.shell.gatewayMenu.collapseAgentsFor('Studio')
+  const expand = en.shell.gatewayMenu.expandAgentsFor('Studio')
+
+  expect(screen.getByRole('button', { name: `${en.common.collapse}: default` }).getAttribute('aria-expanded')).toBe(
+    'true'
+  )
+  expect(screen.getByText('default chat').getAttribute('aria-current')).toBe('page')
+
+  fireEvent.click(screen.getByRole('button', { name: `${en.common.collapse}: ops` }))
+
+  expect(screen.queryByText('ops chat')).toBeNull()
+
+  fireEvent.click(screen.getAllByRole('button', { name: collapse })[0]!)
+  expect(screen.queryByText('default chat')).toBeNull()
+
+  fireEvent.click(screen.getAllByRole('button', { name: expand })[0]!)
+
+  expect(screen.getByText('default chat').getAttribute('aria-current')).toBe('page')
+  expect(screen.queryByText('ops chat')).toBeNull()
+  expect(screen.getByRole('button', { name: `${en.common.collapse}: default` }).getAttribute('aria-expanded')).toBe(
+    'true'
+  )
+  expect(screen.getByRole('button', { name: `${en.common.expand}: ops` }).getAttribute('aria-expanded')).toBe('false')
 })

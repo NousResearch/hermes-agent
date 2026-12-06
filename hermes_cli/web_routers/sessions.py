@@ -9,6 +9,7 @@ helpers are reached via the late-binding seam so monkeypatching keeps working.
 import asyncio
 import contextlib
 import json
+import os
 import re
 import sqlite3
 import time
@@ -18,6 +19,8 @@ from typing import Annotated, Callable, List, Optional
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
+
+from tui_gateway import git_probe
 
 from hermes_cli.session_listing import subagent_listing_scope
 from hermes_cli.web_deps import late
@@ -148,9 +151,13 @@ def _csv(value: Optional[str]) -> list[str]:
 
 
 def _is_active(row: dict, now: float) -> bool:
+    if row.get("ended_at") is not None:
+        return False
+    last_active = row["last_active"] if "last_active" in row else row.get("started_at")
     return (
-        row.get("ended_at") is None
-        and (now - row.get("last_active", row.get("started_at", 0))) < _ACTIVE_WINDOW_S)
+        isinstance(last_active, (int, float))
+        and not isinstance(last_active, bool)
+        and (now - last_active) < _ACTIVE_WINDOW_S)
 
 
 @contextlib.contextmanager
@@ -635,10 +642,15 @@ async def get_session_stats(profile: Optional[str] = None):
 async def get_session_detail(session_id: str, profile: Optional[str] = None):
     def _detail(store):
         sid = _resolve_session_id(store, session_id)
-        record = store.sessions.get(sid) if sid else None
-        if record is None:
-            raise HTTPException(status_code=404, detail=_NOT_FOUND)
-        session = record.as_session_row()
+        entry = store.sessions.summary(sid) if sid and hasattr(store.sessions, "summary") else None
+        if entry is not None:
+            session = entry.as_list_row()
+            session["is_active"] = _is_active(session, time.time())
+        else:
+            record = store.sessions.get(sid) if sid else None
+            if record is None:
+                raise HTTPException(status_code=404, detail=_NOT_FOUND)
+            session = record.as_session_row()
         # Always stamp the owner: unowned default-profile rows made multi-profile
         # clients resolve them to whichever gateway happened to be active.
         session["profile"] = _serving_profile(profile)
@@ -655,7 +667,19 @@ async def get_session_detail(session_id: str, profile: Optional[str] = None):
             session["scheduler_owned"] = owned
         return session
 
-    return await asyncio.to_thread(_with_db, profile, _detail, read_only=True)
+    def _detail_with_repo_root():
+        session = _with_db(profile, _detail, read_only=True)
+        cwd = (session.get("cwd") or "").strip()
+        if cwd and "\x00" not in cwd and os.path.isabs(cwd):
+            # Mirror `tui_gateway/project_tree.py:_session_repo_root` outside the
+            # SQLite connection so single-row S5 delta reads on linked worktrees
+            # carry the common repo root even when SQLite `git_repo_root` is NULL.
+            info = git_probe.resolve(cwd)
+            if info and info.get("repo_root"):
+                session["git_repo_root"] = info["repo_root"]
+        return session
+
+    return await asyncio.to_thread(_detail_with_repo_root)
 
 
 @manage_router.get("/api/sessions/{session_id}/mutation-snapshot")

@@ -21,7 +21,12 @@ import { translateNow } from '@/i18n'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { $activeConnectionId } from '@/store/connections'
 import { requestGatewayForAgent } from '@/store/gateway'
-import { $changeEventsAvailable, $sessionsChangeTick } from '@/store/live-sync'
+import {
+  $changeEventsAvailable,
+  $sessionsChangeTick,
+  sessionsChangeNoticeForTick,
+  sessionsNoticeMatchesOwner
+} from '@/store/live-sync'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -300,7 +305,14 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
     }
   }
 
-  const onTick = () => {
+  const onTick = (tick: number) => {
+    const scope = currentScope()
+    const notice = sessionsChangeNoticeForTick(tick)
+
+    if (!sessionsNoticeMatchesOwner(notice, scope.connectionId, scope.profile)) {
+      return
+    }
+
     if (tickTimer === null) {
       tickTimer = setTimeout(() => {
         tickTimer = null

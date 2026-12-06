@@ -18,6 +18,7 @@ import { desktopGit, desktopGitFor, type GitOwnerRoute } from '@/lib/desktop-git
 import { isMissingRestEndpoint, isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { isUnderPath } from '@/lib/path-compare'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
+import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/delta-refresh-watermarks'
 import { revealFile } from '@/store/file-actions'
 import {
   $gateway,
@@ -498,6 +499,36 @@ function stampProjectSessions(sessions: SessionInfo[], owner: ProjectRowOwner): 
     : sessions
 }
 
+/** Apply a pure tree transform only when `$projectTree` is non-empty and belongs to `owner`'s connection.
+ *  Keeps `projects.ts` the sole writer of `$projectTree` while delta-patch transforms stay in session-delta-patch. */
+export function updateProjectTreeForOwner(
+  owner: { connectionId: null | string; profile: string },
+  transform: (projects: SidebarProjectTree[]) => SidebarProjectTree[]
+): boolean {
+  const current = $projectTree.get()
+
+  if (!current.length) {
+    return false
+  }
+
+  const treeConn = (projectTreeConnectionId ?? '').trim() || null
+  const ownerConn = (owner.connectionId ?? '').trim() || null
+
+  if ((treeConn === 'local' ? null : treeConn) !== (ownerConn === 'local' ? null : ownerConn)) {
+    return false
+  }
+
+  const next = transform(current)
+
+  if (next === current) {
+    return false
+  }
+
+  $projectTree.set(next)
+
+  return true
+}
+
 function tagProjectSessionConnection(project: SidebarProjectTree, owner: ProjectRowOwner): SidebarProjectTree {
   if (!owner.connectionId || (owner.connectionId === 'local' && !owner.stampLocal)) {
     return project
@@ -514,7 +545,12 @@ function tagProjectSessionConnection(project: SidebarProjectTree, owner: Project
   }
 }
 
-function applyProjectTreePayload(res: ProjectTreePayload, owner: ProjectRowOwner): void {
+function applyProjectTreePayload(
+  res: ProjectTreePayload,
+  owner: ProjectRowOwner,
+  refreshStartedAt?: number,
+  scopeProfile?: string
+): void {
   const scoped = new Set(res.scoped_session_ids ?? [])
   projectTreeConnectionId = owner.connectionId
   // The tree refreshes on every sessions.changed and window focus, and most of
@@ -526,6 +562,17 @@ function applyProjectTreePayload(res: ProjectTreePayload, owner: ProjectRowOwner
       (res.projects ?? []).map(project => tagProjectSessionConnection(project, owner))
     )
   )
+
+  if (refreshStartedAt !== undefined) {
+    recordDeltaRefreshCommit({
+      connectionId: owner.connectionId,
+      kind: !scopeProfile || scopeProfile === 'all' || scopeProfile === ALL_PROFILES ? 'connection' : 'owner',
+      profile: scopeProfile,
+      startedAt: refreshStartedAt,
+      target: 'projectTree'
+    })
+  }
+
   $activeProjectId.set(res.active_id ?? null)
   const tombstones = $removedSessionIds.get()
 
@@ -563,6 +610,7 @@ async function refreshProjectTreeOn(context: ActiveProjectsContext): Promise<voi
         )
       : projectParams({ preview_limit: projectTreePreviewLimit() }, profile)
     let res: ProjectTreePayload
+    let fetchStartedAt = nextDeltaFenceTick()
 
     try {
       res = await gatewayRequestOn<ProjectTreePayload>(gateway, 'projects.tree', requestParams)
@@ -575,6 +623,7 @@ async function refreshProjectTreeOn(context: ActiveProjectsContext): Promise<voi
         throw error
       }
 
+      fetchStartedAt = nextDeltaFenceTick()
       res = await gatewayRequestOn<ProjectTreePayload>(gateway, 'projects.tree', requestParams)
     }
 
@@ -582,7 +631,7 @@ async function refreshProjectTreeOn(context: ActiveProjectsContext): Promise<voi
       return
     }
 
-    applyProjectTreePayload(res, context)
+    applyProjectTreePayload(res, context, fetchStartedAt, profile)
     markProjectsRpcSuccess()
   } catch (err) {
     if (generation === projectTreeRefreshGeneration && stillOnProjectsContext(context)) {
@@ -622,6 +671,7 @@ async function refreshProjectTreeAcrossProfiles(): Promise<void> {
   $projectTreeLoading.set(true)
 
   try {
+    const fetchStartedAt = nextDeltaFenceTick()
     const res = await hermesApi<ProjectTreePayload>({
       path: `/api/profiles/projects/tree?preview_limit=${projectTreePreviewLimit()}`,
       timeoutMs: PROJECT_TREE_REQUEST_TIMEOUT_MS
@@ -637,7 +687,7 @@ async function refreshProjectTreeAcrossProfiles(): Promise<void> {
       return
     }
 
-    applyProjectTreePayload(res, owner)
+    applyProjectTreePayload(res, owner, fetchStartedAt, 'all')
     markProjectsRpcSuccess()
   } catch (err) {
     markProjectsRpcFailure(err)

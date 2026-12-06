@@ -115,10 +115,15 @@ def _acquire_call_server(server_name: str, tool_timeout: float):
         )
     server = _discovery._get_connected_server_for_call(server_name)
     wait = min(5.0, float(tool_timeout or 5.0))
+    if server is not None and server.session is None and _loop._can_proactively_wake(server):
+        _loop._wake_if_disconnected(server)
     if server and (server.session or _loop._wait_for_server_session_ready(server, timeout=wait)):
         return server, None
     _models._bump_server_error(server_name)
-    if server and _loop._signal_reconnect(server):
+    if server and (
+        getattr(server, "_in_connect_attempt", False) is True
+        or (_loop._can_proactively_wake(server) and _loop._wake_if_disconnected(server))
+    ):
         return None, tool_error(f"MCP server '{server_name}' transport is down; reconnect requested. Do NOT retry this "
                                 f"tool immediately — give it a few seconds to come back.")
     return None, not_connected
@@ -240,7 +245,12 @@ def _handle_session_expired_and_retry(server_name: str, exc: BaseException, retr
     srv = _lookup_reconnectable_server(server_name, require_loop=True)
     if call_may_have_side_effects:
         reconnected = srv is not None and _loop._signal_reconnect_and_wait(
-            server_name, srv, op_description=f"{op_description} (write, no auto-retry)", timeout=15)
+            server_name,
+            srv,
+            op_description=f"{op_description} (write, no auto-retry)",
+            timeout=15,
+            stop_on_failure=True,
+        )
         if reconnected:
             _models._reset_server_error(server_name)
         else:
@@ -1048,6 +1058,10 @@ def _remove_server_scope(key, scope: Optional[str]) -> None:
                 _store.adopted_identities.pop(key, None)
         _store.trust_levels.pop(_server_key(server_name, scope, current=False), None)
         _store.cost_policies.pop(_server_key(server_name, scope, current=False), None)
+        srv = _store.servers.get(key)
+        adopter_tools = getattr(srv, "_adopter_tool_names", None)
+        if isinstance(adopter_tools, dict) and scope is not None:
+            adopter_tools.pop(scope, None)
     _restore_server_toolset_alias(key)
 
 
@@ -1393,6 +1407,139 @@ def _same_server_route(server: Any, config: dict, *, cross_profile: bool = False
             and resolved_identity is not None and recorded == resolved_identity)
 
 
+def _remove_adopter_scope_if_owned_free(
+    key: Any,
+    name: str,
+    scope: str,
+    *,
+    expected_admitted: Any = None,
+    check_admitted: bool = False,
+) -> None:
+    """Drop *scope*'s adoption of *key* (caller holds ``_SCOPE_REFRESH_LOCKS``) unless *scope* now
+    has its own connection for *name* or its recorded admission changed."""
+    own = _server_key(name, scope, current=False)
+    with _store.lock:
+        can_remove = (
+            scope in _store.tool_scopes.get(key, ())
+            and (not check_admitted or _store.adopted_identities.get(key, {}).get(scope) == expected_admitted)
+            and own not in _store.servers
+            and own not in _store.lazy_configs
+            and own not in _store.connecting
+        )
+    if can_remove:
+        _remove_server_scope(key, scope)
+
+
+def check_adopter_pre_wake_grant(key: Any, name: str, server: Any, scope: str) -> str:
+    """Atomically (under the scope refresh lock) verify an adopting profile's pre-wake grant
+    against its current config and recorded admission, detaching only on a confirmed mismatch.
+    The scope lock is released before the caller waits on reconnect.
+
+    Returns ``"allow"``, ``"unavailable"``, or ``"revoked"``.
+    """
+    from tools.mcp.manager import _owner_secret_scope  # health: allow PLC0415 -- avoid handlers<->manager cycle
+
+    with _SCOPE_REFRESH_LOCKS[hash(scope) % len(_SCOPE_REFRESH_LOCKS)]:
+        with _store.lock:
+            if _store.servers.get(key) is not server or scope not in _store.tool_scopes.get(key, ()):
+                return "revoked"
+            recorded = _store.adopted_identities.get(key, {}).get(scope)
+        with _owner_secret_scope():
+            config = _transport._load_mcp_config().get(name)
+        if config is None or not mcp_server_enabled(config) or _auth_type(config) == "oauth":
+            _remove_adopter_scope_if_owned_free(key, name, scope, expected_admitted=recorded, check_admitted=True)
+            return "revoked"
+        try:
+            _transport._require_rendered_remote(name, config)
+        except _transport._UnresolvedMcpEnvError:
+            return "unavailable"
+        if not _same_server_route(server, config, cross_profile=False) or recorded is None:
+            _remove_adopter_scope_if_owned_free(key, name, scope, expected_admitted=recorded, check_admitted=True)
+            return "revoked"
+        with _owner_secret_scope():
+            current_digest = _adopter_identity_digest(name, config)
+        if current_digest is None:
+            return "unavailable"
+        if current_digest != recorded:
+            _remove_adopter_scope_if_owned_free(key, name, scope, expected_admitted=recorded, check_admitted=True)
+            return "revoked"
+        return "allow"
+
+
+def restore_adopter_overlay_for_server(key: Any, name: str, server: Any, scope: str) -> bool:
+    """Re-read current adopter config under the scope lock, revalidate against the live session,
+    and publish *name*'s overlay atomically on the MCP loop without touching other servers."""
+    from tools.mcp.manager import _owner_secret_scope  # health: allow PLC0415 -- avoid handlers<->manager cycle
+
+    with _SCOPE_REFRESH_LOCKS[hash(scope) % len(_SCOPE_REFRESH_LOCKS)]:
+        with _store.lock:
+            if _store.servers.get(key) is not server or scope not in _store.tool_scopes.get(key, ()):
+                return False
+        with _owner_secret_scope():
+            config = _transport._load_mcp_config().get(name)
+        if config is None or not mcp_server_enabled(config):
+            _remove_adopter_scope_if_owned_free(key, name, scope)
+            return False
+        try:
+            _transport._require_rendered_remote(name, config)
+        except _transport._UnresolvedMcpEnvError:
+            return False
+        expected_session = getattr(server, "session", None)
+        if expected_session is None or not _loop._server_is_ready(server):
+            return False
+        expected_gen = getattr(server, "_lifecycle_gen", None)
+        with _owner_secret_scope():
+            resolved_id = _adopter_identity_digest(name, config)
+        if resolved_id is None:
+            return False
+        if not _same_server_route(server, config, cross_profile=True, resolved_identity=resolved_id):
+            if (
+                getattr(server, "session", None) is expected_session
+                and getattr(server, "_lifecycle_gen", None) == expected_gen
+            ):
+                _remove_adopter_scope_if_owned_free(key, name, scope)
+            return False
+        candidates = _tool_candidates(name, server._tools, _make_tool_filter(name, config), server.tool_timeout)
+        candidates += _utility_candidates(
+            name, _select_utility_schemas(name, server, config), server.tool_timeout)
+        resolved_candidates = _resolve_name_collisions(name, candidates)
+        loop = _store.loop
+        if loop is None or not loop.is_running():
+            return False
+        caller_ctx = contextvars.copy_context()
+
+        async def _publish_if_live() -> bool:
+            def _do_publish() -> bool:
+                with _store.lock:
+                    if _store.servers.get(key) is not server or scope not in _store.tool_scopes.get(key, ()):
+                        return False
+                if (
+                    getattr(server, "session", None) is not expected_session
+                    or not _loop._server_is_ready(server)
+                    or getattr(server, "_lifecycle_gen", None) != expected_gen
+                    or not _same_server_route(server, config, cross_profile=True, resolved_identity=resolved_id)
+                ):
+                    return False
+                _record_scope_trust(name, config, scope)
+                names = _register_candidates(
+                    name, resolved_candidates,
+                    check_fn=_make_check_fn(name), scope=lambda: scope, lazy=False, key=key,
+                    execution_timeout=config.get("timeout"))
+                with _store.lock:
+                    _store.adopted_identities.setdefault(key, {})[scope] = resolved_id
+                    if names:
+                        adopter_tools = getattr(server, "_adopter_tool_names", None)
+                        if isinstance(adopter_tools, dict):
+                            adopter_tools[scope] = set(names)
+                        server._registered_tool_names = sorted(
+                            set(getattr(server, "_registered_tool_names", []) or ()) | set(names))
+                return bool(names)
+
+            return caller_ctx.run(_do_publish)
+
+        return bool(_loop._run_on_mcp_loop(_publish_if_live, timeout=5.0))
+
+
 def register_connected_into_current_scope(servers: dict) -> int:
     """Serialize shared-scope reconciliation and registration for one discovery pass."""
     scope = _models._mcp_registry_scope()
@@ -1479,6 +1626,9 @@ def _register_connected_into_current_scope(servers: dict) -> int:
         if names:
             registered_servers += 1
             with _store.lock:
+                adopter_tools = getattr(server, "_adopter_tool_names", None)
+                if isinstance(adopter_tools, dict):
+                    adopter_tools[scope] = set(names)
                 server._registered_tool_names = sorted(
                     set(getattr(server, "_registered_tool_names", []) or ()) | set(names))
     return registered_servers

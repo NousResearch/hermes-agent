@@ -24,7 +24,6 @@ import {
 } from '@/store/agent-sidebar-preferences'
 import { $activeConnectionId } from '@/store/connections'
 import { setPinnedSessionOrder } from '@/store/layout'
-import { $projectsChangeTick, $sessionsChangeTick } from '@/store/live-sync'
 import { $portalDensity } from '@/store/portal-density'
 import {
   $pendingPortalProjectForNewChat,
@@ -41,15 +40,13 @@ import {
   clearPendingPortalProjectNewChat,
   markPendingPortalProjectLeftArmed,
   mergePortalProjectView,
-  observePortalBackendSessionsSupport,
   ownerSupportsProjectMembership,
   portalOptimisticKey,
   resolvePortalProjectForSession
 } from '@/store/portal-projects'
 import { portalProjectSessionsEntry } from '@/store/portal-projects-local'
-import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
 import { $activeGatewayProfile, $newChatProfile } from '@/store/profile'
-import { $projects, $projectTree, refreshProjectTree } from '@/store/projects'
+import { $projectTree, refreshProjectTree } from '@/store/projects'
 import { $gatewayState, $selectedStoredSessionId, knownSessionOwner, sessionPinId } from '@/store/session'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $archivedSessions } from '@/store/sidebar-archive'
@@ -89,6 +86,7 @@ import { PortalSidebarHead, PortalSidebarSearchField, usePortalSidebarSearch } f
 import { PortalSidebarLiveRegion } from './portal-sidebar-live-region'
 import { PortalSubagentPopoverHost } from './portal-subagent-popover'
 import { UsageStatsCard } from './usage-stats-card'
+import { useSyncPortalBackendProjects } from './use-sync-portal-backend-projects'
 
 /** The owner pair an agent card filters its machine's sessions by: connection and served profile. */
 function ownerBucketKey(connectionId: string | null | undefined, profile: string | null | undefined): string {
@@ -106,7 +104,7 @@ const ROW_STEP: Record<string, (index: number, count: number) => number> = {
 }
 
 /** Arrow keys walk the visible rows (sections, machines, agents, chats); Tab still reaches row actions. */
-function moveRowFocus(event: KeyboardEvent<HTMLElement>) {
+export function moveRowFocus(event: KeyboardEvent<HTMLElement>) {
   const step = ROW_STEP[event.key]
   const target = event.target as HTMLElement
 
@@ -115,7 +113,7 @@ function moveRowFocus(event: KeyboardEvent<HTMLElement>) {
   }
 
   const rows = [...event.currentTarget.querySelectorAll<HTMLElement>('[data-slot="row-button"]')].filter(
-    row => !row.closest('[hidden]')
+    row => !row.closest('[hidden], [inert]')
   )
 
   const next = rows[step(rows.indexOf(target), rows.length)]
@@ -408,85 +406,6 @@ function buildAgentChatLimits(params: {
   })
 
   return { backendOwnersByAgent, dynamicLimits, resolvedProjectsByAgent }
-}
-
-const LIVE_TICK_COALESCE_MS = 800
-
-/** Sync backend `projects.db` records into `$portalAgentProjects` for every visible agent and
- *  re-sync on coalesced live `sessions.changed` / `projects.changed` ticks so secondary devices
- *  pick up cross-device project filings without storming `build_tree` during streaming. */
-function useSyncPortalBackendProjects(
-  gatewayState: string,
-  agents: readonly { connectionId: null | string; profile: string; targetProfile?: string }[],
-  sessionsByAgent: ReadonlyMap<string, readonly { project_id?: null | string }[]>,
-  activeConnection: null | string,
-  activeProfile: string
-) {
-  const activeBackendProjects = useStore($projects)
-  const sessionsTick = useStore($sessionsChangeTick)
-  const projectsTick = useStore($projectsChangeTick)
-  const agentSyncKeys = agents.map(agent => agentSidebarKey(agentOwner(agent))).join('|')
-
-  useEffect(() => {
-    for (const agent of agents) {
-      const owner = agentOwner(agent)
-      const rows = sessionsByAgent.get(agentKey(agent as Parameters<typeof agentKey>[0]))
-
-      if (rows && rows.length > 0) {
-        observePortalBackendSessionsSupport(owner, rows)
-      }
-    }
-  }, [agents, sessionsByAgent])
-
-  useEffect(() => {
-    if (gatewayState !== 'open') {
-      return
-    }
-
-    const seen = new Set<string>()
-
-    for (const agent of agents) {
-      const owner = agentOwner(agent)
-      const key = agentSidebarKey(owner)
-
-      if (!seen.has(key)) {
-        seen.add(key)
-        void syncPortalAgentProjects(owner)
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `agentSyncKeys` tracks the exact agent identity set.
-  }, [agentSyncKeys, gatewayState])
-
-  useEffect(() => {
-    if (gatewayState !== 'open' || (sessionsTick === 0 && projectsTick === 0)) {
-      return
-    }
-
-    const timer = window.setTimeout(() => {
-      const seen = new Set<string>()
-
-      for (const agent of agents) {
-        const owner = agentOwner(agent)
-        const key = agentSidebarKey(owner)
-
-        if (!seen.has(key)) {
-          seen.add(key)
-          void syncPortalAgentProjects(owner)
-        }
-      }
-    }, LIVE_TICK_COALESCE_MS)
-
-    return () => window.clearTimeout(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `agentSyncKeys` scopes tick refreshes to visible agents.
-  }, [agentSyncKeys, gatewayState, projectsTick, sessionsTick])
-
-  useEffect(() => {
-    if (gatewayState !== 'open') {
-      return
-    }
-
-    void syncPortalAgentProjects({ connectionId: activeConnection ?? null, profile: activeProfile || 'default' })
-  }, [activeBackendProjects, activeConnection, activeProfile, gatewayState])
 }
 
 export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {

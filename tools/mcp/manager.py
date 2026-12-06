@@ -880,12 +880,22 @@ def _find_parked_mcp_server(tool_name: str) -> Optional[tuple[Any, str, _conn.MC
     if not isinstance(tool_name, str) or not tool_name.startswith(MCP_TOOL_NAME_PREFIX):
         return None
     current_scope = _models._mcp_registry_scope()
+    from tools.registry import registry  # health: allow PLC0415 -- avoid registry<->mcp cycle
+    missing_in_registry = registry.get_entry(tool_name) is None
     with _store.lock:
         for key, srv in _store.servers.items():
             if not _models._server_visible_in_scope(key, current_scope):
                 continue
             parked_names = getattr(srv, "_parked_tool_names", None)
             if isinstance(parked_names, (set, frozenset)) and tool_name in parked_names:
+                return key, _key_name(key), srv
+            if (
+                missing_in_registry
+                and current_scope is not None
+                and _store.scope_keys.get(key) != current_scope
+                and current_scope in _store.tool_scopes.get(key, ())
+                and tool_name in (getattr(srv, "_registered_tool_names", None) or ())
+            ):
                 return key, _key_name(key), srv
     return None
 
@@ -910,37 +920,42 @@ def try_revive_parked_tool(tool_name: str, *, timeout: float = 5.0) -> Optional[
     key, server_name, server = match
     with _store.lock:
         owner_scope = _store.scope_keys.get(key)
-    refusal = _parked_tool_refusal(server_name, server)
-    if refusal is not None:
-        return refusal
-    breaker = _check_circuit_breaker(server_name)
-    if breaker is not None:
-        return _unwrap_tool_error_message(breaker)
-    reconnected = _loop._wake_if_disconnected_and_wait(
-        server_name,
-        server,
-        op_description=f"on-demand revival for {tool_name}",
-        timeout=timeout,
-        stop_on_failure=True,
-    )
-    if not reconnected:
+    is_adopter = current_scope is not None and owner_scope != current_scope
+    adopter_cfg: Optional[dict] = None
+    if is_adopter:
+        with _owner_secret_scope():
+            adopter_cfg = _config._load_mcp_config().get(server_name)
+        if adopter_cfg is None or not _registration.adopter_static_route_matches(server, adopter_cfg):
+            _registration._remove_server_scope(key, current_scope)
+            return f"MCP server '{server_name}' is not enabled or configured for this session."
+    already_live = getattr(server, "session", None) is not None and _loop._server_is_ready(server)
+    if not already_live:
         refusal = _parked_tool_refusal(server_name, server)
         if refusal is not None:
             return refusal
-        _models._bump_server_error(server_name)
-        return (
-            f"MCP server '{server_name}' is temporarily disconnected (parked) and did not reconnect. "
-            f"Do NOT retry this tool immediately — wait a few seconds or ask the user to check the server."
+        breaker = _check_circuit_breaker(server_name)
+        if breaker is not None:
+            return _unwrap_tool_error_message(breaker)
+        reconnected = _loop._wake_if_disconnected_and_wait(
+            server_name,
+            server,
+            op_description=f"on-demand revival for {tool_name}",
+            timeout=timeout,
+            stop_on_failure=True,
         )
-    _models._reset_server_error(server_name)
+        if not reconnected:
+            refusal = _parked_tool_refusal(server_name, server)
+            if refusal is not None:
+                return refusal
+            _models._bump_server_error(server_name)
+            return (
+                f"MCP server '{server_name}' is temporarily disconnected (parked) and did not reconnect. "
+                f"Do NOT retry this tool immediately — wait a few seconds or ask the user to check the server."
+            )
+        _models._reset_server_error(server_name)
     from tools.registry import registry  # health: allow PLC0415 -- avoid registry<->mcp cycle
-    if registry.get_entry(tool_name) is None and current_scope is not None and owner_scope != current_scope:
-        with _owner_secret_scope():
-            adopter_cfg = _config._load_mcp_config().get(server_name)
-        if adopter_cfg is not None:
-            _registration.register_connected_into_current_scope({server_name: adopter_cfg})
-        else:
-            _registration._remove_server_scope(key, current_scope)
+    if registry.get_entry(tool_name) is None and is_adopter and adopter_cfg is not None and current_scope is not None:
+        _registration.restore_adopter_overlay_for_server(key, server_name, server, adopter_cfg, current_scope)
     if registry.get_entry(tool_name) is None:
         return (
             f"MCP server '{server_name}' reconnected, but tool '{tool_name}' is not registered in this session."

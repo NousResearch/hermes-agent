@@ -24,7 +24,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from hermes_platform import declaration
-from tools.registry import invalidate_check_fn_cache, tool_error
+from tools.registry import invalidate_check_fn_cache, registry, tool_error
 from utils.text import strip_unicode_tags, strip_unicode_tags_deep
 from tools.context import capture_thread_callbacks, current_tool_progress
 from tools.mcp.models import _exc_str, _sanitize_error, exact_mcp_identifier, mcp_field
@@ -1401,6 +1401,49 @@ def _same_server_route(server: Any, config: dict, *, cross_profile: bool = False
     recorded = getattr(server, "_resolved_identity", None)
     return (_auth_type(config) != "oauth" and recorded is not None
             and resolved_identity is not None and recorded == resolved_identity)
+
+
+def adopter_static_route_matches(server: Any, config: dict) -> bool:
+    """Pre-wake check: enabled, non-OAuth, and matching static connection identity."""
+    return (
+        mcp_server_enabled(config)
+        and _auth_type(config) != "oauth"
+        and _same_server_route(server, config, cross_profile=False)
+    )
+
+
+def restore_adopter_overlay_for_server(key: Any, name: str, server: Any, config: dict, scope: str) -> bool:
+    """Revalidate and restore a single adopted server's overlay for *scope* without touching
+    any other server's scope membership."""
+    from tools.mcp.manager import _owner_secret_scope  # health: allow PLC0415 -- avoid handlers<->manager cycle
+
+    with _SCOPE_REFRESH_LOCKS[hash(scope) % len(_SCOPE_REFRESH_LOCKS)]:
+        if not mcp_server_enabled(config) or getattr(server, "session", None) is None:
+            _remove_server_scope(key, scope)
+            return False
+        with _owner_secret_scope():
+            resolved_id = _adopter_identity_digest(name, config)
+        if not _same_server_route(server, config, cross_profile=True, resolved_identity=resolved_id):
+            _remove_server_scope(key, scope)
+            return False
+        with _store.lock:
+            _store.tool_scopes.setdefault(key, set()).add(scope)
+            _store.adopted_identities.setdefault(key, {})[scope] = resolved_id
+        _record_scope_trust(name, config, scope)
+        if registry.get_tool_names_for_toolset(f"mcp-{name}"):
+            return True
+        candidates = _tool_candidates(name, server._tools, _make_tool_filter(name, config), server.tool_timeout)
+        candidates += _utility_candidates(
+            name, _select_utility_schemas(name, server, config), server.tool_timeout)
+        names = _register_candidates(
+            name, _resolve_name_collisions(name, candidates),
+            check_fn=_make_check_fn(name), scope=lambda: scope, lazy=False, key=key,
+            execution_timeout=config.get("timeout"))
+        if names:
+            with _store.lock:
+                server._registered_tool_names = sorted(
+                    set(getattr(server, "_registered_tool_names", []) or ()) | set(names))
+        return bool(names)
 
 
 def register_connected_into_current_scope(servers: dict) -> int:

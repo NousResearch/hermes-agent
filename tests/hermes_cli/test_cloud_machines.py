@@ -614,3 +614,35 @@ def test_a_completed_nous_sign_in_lists_the_machines_with_no_machines_page_open(
         time.sleep(0.05)
     assert {r["cloudMachineId"] for r in _rows(home).values()} == {"m1"}
     assert len(_listings(server)) == 1
+
+
+def _boot_gateway_dashboard():
+    """Mount the dashboard as the gateway does at boot, and wait for its background listing."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from hermes_cli.cloud_agents import machines
+    from hermes_cli.web_server_app import http_lifespan
+
+    app = FastAPI(lifespan=http_lifespan)
+    app.state.ui_surface = "gateway"
+    with TestClient(app):
+        for thread in [t for t in threading.enumerate() if t.name == "cloud-list-at-boot"]:
+            thread.join(10)
+        for thread in list(machines._relisting.values()):
+            thread.join(10)
+
+
+def test_a_gateway_boot_with_a_nous_login_lists_once_and_without_one_calls_no_portal(gateway, portal):
+    """An existing sign-in saves the machines at boot, before any page opens; a signed-out install
+    never contacts the portal."""
+    (_http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    _boot_gateway_dashboard()
+    assert len(_listings(server)) == 1
+    assert {r["cloudMachineId"] for r in _rows(home).values()} == {"m1"}
+
+    _install_login(home, None)
+    server.seen.clear()
+    _boot_gateway_dashboard()
+    assert server.seen == []

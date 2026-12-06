@@ -43,6 +43,33 @@ def test_stall_activity_preserves_native_actions():
     assert 'Last activity: executing tool: terminal' in msg
     assert 'backup provider' not in msg
 
+def test_real_profile_config_drives_all_recovery_horizons(tmp_path, monkeypatch):
+    from cron import executions
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    monkeypatch.delenv('HERMES_CRON_TIMEOUT', raising=False)
+    for name, timeout, expected, ttl, stale in [
+        ('a', '4000', 4000, 12000, 12000),
+        ('b', '0', 0, 1800, None),
+        ('c', '.nan', 600, 1800, None),
+    ]:
+        home = tmp_path / name
+        home.mkdir()
+        (home / 'config.yaml').write_text(f'cron:\n  inactivity_timeout_seconds: {timeout}\n')
+        token = set_hermes_home_override(str(home))
+        try:
+            assert scheduler._cron_inactivity_seconds() == expected
+            assert jobs._oneshot_run_claim_ttl_seconds() == ttl
+            assert executions._live_owner_stale_after_seconds() == stale
+            monkeypatch.setenv('HERMES_CRON_TIMEOUT', '5000')
+            assert scheduler._cron_inactivity_seconds() == 5000
+            assert jobs._oneshot_run_claim_ttl_seconds() == 15000
+            assert executions._live_owner_stale_after_seconds() == 15000
+            monkeypatch.delenv('HERMES_CRON_TIMEOUT')
+        finally:
+            reset_hermes_home_override(token)
+
+
 def test_per_job_messaging_remains_denied():
     assert 'messaging' in scheduler._resolve_cron_disabled_toolsets({})
     assert 'messaging' in scheduler._resolve_cron_disabled_toolsets({'cron': {'allow_agent_scheduling': True}})

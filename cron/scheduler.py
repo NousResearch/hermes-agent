@@ -1184,7 +1184,9 @@ def _consume_interrupted_flag(job_id: str, token: Optional[object] = None) -> bo
 
 def _cron_inactivity_seconds(config: Optional[dict] = None) -> float:
     """Shared watchdog/lock/claim inactivity budget; 0 = unlimited."""
-    return resolve_cron_inactivity_timeout(config)
+    timeout = resolve_cron_inactivity_timeout(config)
+    assert timeout is not None  # The default resolver always supplies a finite fallback.
+    return timeout
 
 
 def _get_parallel_pool(max_workers: Optional[int]) -> concurrent.futures.ThreadPoolExecutor:

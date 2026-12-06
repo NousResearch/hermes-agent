@@ -217,12 +217,15 @@ ONESHOT_RUN_CLAIM_TTL_SECONDS = 1800
 _DEFAULT_CRON_INACTIVITY_TIMEOUT = 600.0
 
 
-def resolve_cron_inactivity_timeout(config: Optional[dict] = None) -> float:
+def resolve_cron_inactivity_timeout(
+    config: Optional[dict] = None, *, fail_closed: bool = False,
+) -> Optional[float]:
     """Resolve the shared cron inactivity budget in seconds.
 
     ``HERMES_CRON_TIMEOUT`` remains the highest-precedence compatibility
     override. Otherwise use ``cron.inactivity_timeout_seconds`` from config.
     Zero disables the watchdog; negative and non-finite values are invalid.
+    Live-owner recovery may request None for invalid input to avoid duplicate runs.
     """
     raw = cron_env_setting("HERMES_CRON_TIMEOUT").strip()
     if raw:
@@ -251,11 +254,11 @@ def resolve_cron_inactivity_timeout(config: Optional[dict] = None) -> float:
         timeout = math.nan
     if not math.isfinite(timeout) or timeout < 0:
         logger.warning(
-            "Invalid cron inactivity timeout %r; using default %.0fs",
+            "Invalid cron inactivity timeout %r; %s",
             candidate,
-            _DEFAULT_CRON_INACTIVITY_TIMEOUT,
+            "disabling live-owner recovery" if fail_closed else "using default 600s",
         )
-        return _DEFAULT_CRON_INACTIVITY_TIMEOUT
+        return None if fail_closed else _DEFAULT_CRON_INACTIVITY_TIMEOUT
     return timeout
 
 
@@ -272,6 +275,7 @@ def _oneshot_run_claim_ttl_seconds(config: Optional[dict] = None) -> float:
       tiny configured timeout can never expire a claim mid-run.
     """
     timeout = resolve_cron_inactivity_timeout(config)
+    assert timeout is not None  # The default resolver always supplies a finite fallback.
     if timeout <= 0:
         return float(ONESHOT_RUN_CLAIM_TTL_SECONDS)
     return max(timeout * CLAIM_TTL_INACTIVITY_HEADROOM, float(ONESHOT_RUN_CLAIM_TTL_SECONDS))

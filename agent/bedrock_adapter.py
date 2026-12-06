@@ -325,7 +325,9 @@ def _cached_client(cache: dict[tuple[str, Optional[float]], Any], service: str, 
     if not bearer and not ((kwargs.get("aws_access_key_id") and kwargs.get("aws_secret_access_key"))
                            or kwargs.get("profile_name")):
         raise RuntimeError("Scoped Bedrock requires its own bearer token or complete AWS credentials")
-    endpoint = _scoped_bedrock_endpoint(scope, service, required=bool(bearer))
+    # A key_cmd-minted bearer targets the user's own gateway, which has no AWS regional endpoint
+    # to fall back to. An ordinary AWS_BEARER_TOKEN_BEDROCK profile keeps the regional default.
+    endpoint = _scoped_bedrock_endpoint(scope, service, required=source is not None)
     return _cached_explicit_bedrock_client(service, region, read_timeout, bearer, kwargs, endpoint)
 
 

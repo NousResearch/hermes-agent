@@ -92,6 +92,14 @@ class BedrockTokenRefreshTests(unittest.TestCase):
             self.assertEqual(second.options['scoped_auth'], 'bearer')
             self.assertEqual(len(b._bedrock_clients_by_home), 1)
 
+    def test_key_cmd_profile_without_endpoint_is_rejected(self):
+        """A key_cmd-minted bearer targets the user's own gateway, which has no AWS regional
+        endpoint to fall back to (#149486) -- unlike a plain AWS_BEARER_TOKEN_BEDROCK profile."""
+        with profile('/tmp/hermes-refresh-a', {}):
+            self.commands[hermes_home_key()] = 'mint-a'
+            with self.assertRaises(RuntimeError):
+                self.client()
+
     def test_same_command_separate_profiles_do_not_share_tokens(self):
         self.mint.side_effect = [('a', 120.0), ('b', 120.0)]
         for home, expected in [('/tmp/hermes-refresh-a', 'a'), ('/tmp/hermes-refresh-b', 'b')]:

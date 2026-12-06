@@ -77,6 +77,17 @@ def test_native_client_signs_with_the_served_profiles_own_credential(tmp_path, r
             [expected.format(name=name)] * 2
 
 
+def test_native_bearer_client_never_leaks_launch_base_url(tmp_path, requests_sent, monkeypatch):
+    """A served bearer profile's own AWS_ENDPOINT_URL_BEDROCK_RUNTIME must win over the launch
+    env's ANTHROPIC_BEDROCK_BASE_URL, on both the built client and its with_options clone (#149486)."""
+    monkeypatch.setenv("ANTHROPIC_BEDROCK_BASE_URL", "https://launch.invalid")
+    profile_env = "AWS_BEARER_TOKEN_BEDROCK=profile-bearer\nAWS_ENDPOINT_URL_BEDROCK_RUNTIME=https://profile.invalid/bedrock\n"
+    with _profile(tmp_path / "scoped", profile_env):
+        _request()
+    for request in requests_sent[-2:]:
+        assert str(request.url).startswith("https://profile.invalid/bedrock/")
+
+
 def test_multiplex_profiles_sign_converse_with_their_own_credential(tmp_path, monkeypatch):
     """Under multiplexing each served profile signs Converse with its OWN credential (#132685):
     a bearer-only profile is admitted and sends its own API key, and a key-pair profile signs

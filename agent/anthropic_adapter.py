@@ -595,8 +595,10 @@ def build_anthropic_bedrock_client(region: str, timeout: float | None = None):
         # The SDK has no opt-out for its process-env bearer fallback. Construct without IAM
         # arguments and with an explicit key, then install the selected auth before publishing
         # the client. Its IAM attributes are read at signing time; changing os.environ would
-        # race other profiles.
-        client = sdk.AnthropicBedrock(api_key=bearer, **common)
+        # race other profiles. base_url is pinned here too (#149486): the SDK's own copy() carries
+        # self.base_url into every with_options/copy clone, so a launch-env ANTHROPIC_BEDROCK_BASE_URL
+        # never leaks in as long as the base client's base_url is never the SDK's own default.
+        client = sdk.AnthropicBedrock(api_key=bearer, base_url=bedrock_runtime_base_url(region), **common)
         return _pin_bedrock_auth(client, {"api_key": bearer}, sdk.AnthropicBedrock.copy)
     if not scoped_aws_session_kwargs():
         return sdk.AnthropicBedrock(**common)  # unscoped: the SDK's default chain and env

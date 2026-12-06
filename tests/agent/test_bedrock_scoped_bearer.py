@@ -90,10 +90,12 @@ class ScopedBearerTests(unittest.TestCase):
             self.assertIsNot(a, c)
             self.assertEqual(self.capture(c)['auth'], b'Bearer profile-B')
 
-    def test_missing_endpoint_does_not_borrow_launch_endpoint(self):
+    def test_missing_endpoint_falls_back_to_regional_default_not_launch(self):
         with scope('/tmp/hermes-profile-a', {'AWS_BEARER_TOKEN_BEDROCK': 'profile-A'}):
-            with self.assertRaises(RuntimeError):
-                b._get_bedrock_runtime_client('us-east-1')
+            c = b._get_bedrock_runtime_client('us-east-1')
+            r = self.capture(c)
+        self.assertEqual(r['auth'], b'Bearer profile-A')
+        self.assertTrue(r['url'].startswith('https://bedrock-runtime.us-east-1.amazonaws.com/'))
 
     def test_scoped_iam_never_inherits_ambient_bearer(self):
         v = {'AWS_ACCESS_KEY_ID': 'PROFILEKEY', 'AWS_SECRET_ACCESS_KEY': 'PROFILESECRET',

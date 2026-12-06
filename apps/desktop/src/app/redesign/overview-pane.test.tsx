@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { resetLastScreengrabs } from '@/app/chat/sidebar/portal/portal-agent-screen'
 import { $routineSelection, $routineSheet, closeRoutineSheet } from '@/app/routines/routines-store'
 import type * as HermesApi from '@/hermes'
 import type { CronJob } from '@/hermes'
@@ -51,6 +52,13 @@ const screenPlugin = vi.hoisted(() => ({
   tone: 'unknown'
 }))
 
+const gatewayScope = vi.hoisted(() => ({ active: null as null | string }))
+
+vi.mock('@/store/gateway', async original => ({
+  ...(await original<object>()),
+  activeGatewayConnectionId: () => gatewayScope.active
+}))
+
 vi.mock('@/app/chat/sidebar/simplified-bot-chat-row', async original => ({
   ...(await original<object>()),
   useBotModeLoaded: () => screenPlugin.loaded
@@ -94,6 +102,7 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn()
   $gatewayState.set('open')
   $shellChoice.set(true)
+  gatewayScope.active = null
   screenPlugin.loaded = false
   screenPlugin.tone = 'unknown'
   screenPlugin.frames.mockClear()
@@ -125,6 +134,7 @@ afterEach(() => {
   $lastRoster.set([])
   $shellChoice.set(null)
   closeRoutineSheet()
+  resetLastScreengrabs()
   _resetItemIndexForTests()
   window.localStorage.clear()
   vi.restoreAllMocks()
@@ -357,6 +367,43 @@ describe('OverviewPane', () => {
 
     await waitFor(() => expect(screenPlugin.open).toHaveBeenCalledTimes(1))
     expect(screenPlugin.open.mock.calls[0][0]).toMatchObject({ connectionId: 'local', name: 'default' })
+  })
+
+  it('never paints the previous bot’s screengrab under a different bot', async () => {
+    screenPlugin.loaded = true
+    screenPlugin.tone = 'live'
+    $lastRoster.set([
+      { connectionId: 'local', name: 'default' },
+      { connectionId: 'local', name: 'ops' }
+    ])
+    setSessions([row('bot-a', 'Bot A')])
+    setSelectedStoredSessionId('bot-a')
+
+    const view = renderPane()
+
+    await waitFor(() => expect(view.container.querySelector('[data-section="screen"] img')).not.toBeNull())
+
+    // Bot B has never been grabbed: the very first render after the switch must not reuse Bot A's
+    // pixels, even before the effect that would clear them has run.
+    setSessions([row('bot-b', 'Bot B', 'ops')])
+    setSelectedStoredSessionId('bot-b')
+    view.rerender(paneTree())
+
+    expect(view.container.querySelector('[data-section="screen"] img')).toBeNull()
+  })
+
+  it('offers no routine creation when this bot belongs to another machine', async () => {
+    setSessions([{ ...row('remote-chat', 'Remote plan', 'ops'), connection_id: 'remote' }])
+    setSelectedStoredSessionId('remote-chat')
+
+    renderPane()
+
+    // The header names the bot once the chat's remote owner resolves; only then can the action be
+    // judged by the machine it would have created on.
+    expect(await screen.findByRole('heading', { name: 'ops' })).toBeTruthy()
+
+    expect(screen.queryByRole('button', { name: 'New routine' })).toBeNull()
+    expect($routineSheet.get()).toEqual({ mode: 'closed' })
   })
 
   it('starts a new routine for this chat’s agent from the empty Routines section', async () => {

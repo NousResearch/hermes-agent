@@ -12,6 +12,7 @@ import { mutateAndRefreshCronJobs } from '@/app/cron/cron-actions'
 import { CRON_ROUTE } from '@/app/routes'
 import { routinePaused, routineTitle } from '@/app/routines/routine-model'
 import { useAgentLabel } from '@/app/routines/routine-parts'
+import { normalizeRoutineConnectionId } from '@/app/routines/routine-source'
 import { useAgentRoutines } from '@/app/routines/routines-by-agent'
 import { openRoutineSheet, refOf, selectRoutine } from '@/app/routines/routines-store'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
@@ -29,6 +30,7 @@ import { artifactPreviewTarget, type ArtifactRecord } from '@/store/artifacts'
 import { $clarifyRequests } from '@/store/clarify'
 import { getCronJobsSnapshotScope } from '@/store/cron'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { activeGatewayConnectionId } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import { openPreview } from '@/store/preview'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -313,6 +315,10 @@ function OverviewPaneContent() {
     navigate(CRON_ROUTE)
   }
 
+  /** The Routines page creates on this window's machine. A bot whose owner is another machine
+   *  therefore offers no New routine here: its sheet would write to the wrong backend. */
+  const canCreateRoutine = normalizeRoutineConnectionId(owner.connectionId) === activeGatewayConnectionId()
+
   /** New routine starts the Routines page's own create sheet for this chat's agent, then lands on
    *  Routines: the sheet is the one place a routine is made, exactly as an agent's page opens it. */
   const createRoutine = () => {
@@ -402,7 +408,7 @@ function OverviewPaneContent() {
           </section>
         )}
 
-        <OverviewAgentScreen connectionId={owner.connectionId ?? null} profile={profile ?? 'default'} />
+        <OverviewAgentScreen connectionId={owner.connectionId ?? null} profile={profile || 'default'} />
 
         <section className="portal-overview-section" data-section="routines">
           <h3 className="portal-overview-section-label portal-overview-routines-label">
@@ -412,25 +418,31 @@ function OverviewPaneContent() {
                 ›
               </span>
             </button>
-            <button
-              aria-label={t.cron.newCron}
-              className="portal-overview-add"
-              onClick={createRoutine}
-              title={t.cron.newCron}
-              type="button"
-            >
-              <PixelIcon name="plus" />
-            </button>
+            {canCreateRoutine && (
+              <button
+                aria-label={t.cron.newCron}
+                className="portal-overview-add"
+                onClick={createRoutine}
+                title={t.cron.newCron}
+                type="button"
+              >
+                <PixelIcon name="plus" />
+              </button>
+            )}
           </h3>
           <div className="portal-overview-card">
             {routines.length === 0 ? (
-              <div className="portal-overview-routines-empty">
+              canCreateRoutine ? (
+                <div className="portal-overview-routines-empty">
+                  <p className="portal-overview-empty">{t.cron.emptyTitleNew}</p>
+                  <button className="portal-overview-new-routine" onClick={createRoutine} type="button">
+                    <PixelIcon name="plus" />
+                    {t.cron.newCron}
+                  </button>
+                </div>
+              ) : (
                 <p className="portal-overview-empty">{t.cron.emptyTitleNew}</p>
-                <button className="portal-overview-new-routine" onClick={createRoutine} type="button">
-                  <PixelIcon name="plus" />
-                  {t.cron.newCron}
-                </button>
-              </div>
+              )
             ) : (
               routines.map(job => {
                 const paused = routinePaused(job)

@@ -180,6 +180,15 @@ export function AgentScreenThumbnail({ bot, onOpened }: { bot: RosterRow; onOpen
  *  every bot it ever opened. */
 const lastScreengrabs = new Map<string, string>()
 const LAST_SCREENGRABS = 8
+interface Screengrab {
+  key: string
+  url: null | string
+}
+
+/** Forget every cached frame. Tests and a profile switch call this; the cache is per window. */
+export function resetLastScreengrabs(): void {
+  lastScreengrabs.clear()
+}
 
 function rememberScreengrab(key: string, dataUrl: string) {
   lastScreengrabs.delete(key)
@@ -188,47 +197,52 @@ function rememberScreengrab(key: string, dataUrl: string) {
   while (lastScreengrabs.size > LAST_SCREENGRABS) {
     const oldest = lastScreengrabs.keys().next().value
 
-    if (oldest) {
+    if (oldest !== undefined) {
       lastScreengrabs.delete(oldest)
+    } else {
+      break
     }
   }
 }
 
 /** The bot's most recent screengrab. A running screen is grabbed once per state change, not on a
  *  timer: the Overview is a still preview, and the interactive Screen tab beside it is where the
- *  live desktop belongs. A screen that stops keeps the frame it had. */
+ *  live desktop belongs. A screen that stops keeps the frame it had. The rendered frame is looked
+ *  up by the CURRENT key, so a bot switch never paints the previous bot's desktop for a frame. */
 function useLastScreengrab(bot: RosterRow, running: boolean): null | string {
   const key = botSelectionKey(bot)
-  const [dataUrl, setDataUrl] = useState<null | string>(() => lastScreengrabs.get(key) ?? null)
+  const [grab, setGrab] = useState<Screengrab>(() => ({ key, url: lastScreengrabs.get(key) ?? null }))
 
   useEffect(() => {
-    setDataUrl(lastScreengrabs.get(key) ?? null)
+    const cached = lastScreengrabs.get(key) ?? null
+
+    setGrab(current => (current.key === key && current.url === cached ? current : { key, url: cached }))
 
     if (!running) {
       return
     }
 
-    let cancelled = false
+    let cancel = false
 
     void displayRequest<DisplayThumbnail>(bot, 'display.thumbnail')
       .then(result => {
-        if (cancelled || !result.data_url) {
+        if (cancel || !result.data_url) {
           return
         }
 
         rememberScreengrab(key, result.data_url)
-        setDataUrl(result.data_url)
+        setGrab({ key, url: result.data_url })
       })
       .catch(() => {
         // A frame that cannot be read leaves the last seen picture up, exactly as the tile did.
       })
 
     return () => {
-      cancelled = true
+      cancel = true
     }
   }, [bot, key, running])
 
-  return dataUrl
+  return grab.key === key ? grab.url : (lastScreengrabs.get(key) ?? null)
 }
 
 /** The still last-screengrab preview for the right-hand Overview pane (HADESK-442): as long as this

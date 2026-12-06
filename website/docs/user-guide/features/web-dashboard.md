@@ -1576,6 +1576,8 @@ The login page lists all registered providers; multiple providers can be stacked
 
 Two optional hooks cover logout for providers whose tokens are not revoked at the IdP: override `revoke_access_session(access_token=...)` when an access token can outlive its refresh token (logout passes the access-token cookie too), and set `refresh_reuse_detection = False` when a used refresh token stays valid, so the gate's 30-second refresh replay cache never serves a rotation that a logout has since revoked.
 
+On the gateway's Webapp behind the sign-in gate, a provider token works on its own (an `Authorization: Bearer` header or a socket's `?token=`) only when that listener gave it to a native app's sign-in, so a browser login's cookie tokens cannot skip the Webapp's sign-out. A provider whose IdP issues access tokens straight to native apps (never through a browser login on this listener) overrides `issued_to_native_app(token=...)` to answer True for those; the gate still verifies them with `verify_session`, and the refresh route still refuses them. The bundled Nous provider answers True for the Portal's machine passes (Hermes Desktop, the mobile apps, tokens derived from a Hermes install's login). The default answers False.
+
 Set `single_account = True` only when the provider itself can never admit more than one account (one configured credential, or an IdP that refuses every other account for this client). Left unset, Hermes warns at startup, in `hermes doctor` and in Desktop's Web Access pane that everyone the provider admits acts as the owner ([one owner per Hermes](#one-owner-per-hermes)).
 
 ### Non-interactive (bearer-token) auth

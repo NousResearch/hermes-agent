@@ -155,6 +155,16 @@ class DashboardAuthProvider(ABC):
         """Logout's revoke by the access token, for a provider whose access token can outlive the
         refresh token (and its cookie). Best-effort, must not raise; the default does nothing."""
 
+    def issued_to_native_app(self, *, token: str) -> bool:
+        """Whether access token *token* was issued straight to a native app by this provider's IdP
+        rather than through a browser login, so the gateway's Webapp behind the gate lets it work on
+        its own (a bearer, a socket's ``?token=``; ``hermes_cli.webapp_sign_in``). An admission
+        question only: ``verify_session`` still verifies the token right after. Answer False for any
+        token a browser login on this listener can hold (its cookies would otherwise skip the
+        Webapp's sign-out binding) and for anything unrecognised; never raise. The default answers
+        False."""
+        return False
+
     def complete_password_login(self, *, username: str, password: str) -> Session:
         """Verify a username/password pair and mint a :class:`Session` (only called when
         ``supports_password``). Raise ``InvalidCredentialsError`` on rejection (SHOULD be constant

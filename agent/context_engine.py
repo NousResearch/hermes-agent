@@ -30,6 +30,25 @@ def sanitize_memory_context(memory_context: str) -> str:
     return elide_middle(sanitized, _MEMORY_CONTEXT_HEAD_CHARS, _MEMORY_CONTEXT_TAIL_CHARS)
 
 
+def fire_pre_compression(memory_context: str, messages: list, agent: Any, *, in_place: bool, session_id: str = "") -> str:
+    """The ``pre_compression`` hook, before a summary is written: plugins and shell hooks see a snapshot of the
+    transcript and may return ``{"context": str}`` (or a bare string) of material the summary must keep. That text
+    joins ``memory_context``, so it rides the same sanitized, data-not-instructions summarizer block and also
+    bypasses a background-prepared summary written without it. Returns ``memory_context`` unchanged with no listener."""
+    from hermes_cli.lifecycle import has_hook, invoke_hook
+
+    if not has_hook("pre_compression"):
+        return memory_context
+    results = invoke_hook(
+        "pre_compression", messages=copy.deepcopy(messages), session_id=session_id or getattr(agent, "session_id", ""),
+        platform=getattr(agent, "platform", "") or "", in_place=in_place,
+        compression_count=getattr(getattr(agent, "context_compressor", None), "compression_count", 0),
+    )
+    texts = [r.get("context") if isinstance(r, dict) else r for r in results]
+    texts = [sanitize_memory_context(t) for t in texts if isinstance(t, str) and t.strip()]
+    return "\n\n".join(t for t in (memory_context, *texts) if t)
+
+
 class CompactionProgressText(str):
     """A status line its producer marks as compaction in progress (the lifecycle status kind stays).
 

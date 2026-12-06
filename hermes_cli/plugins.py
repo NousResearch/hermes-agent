@@ -138,6 +138,10 @@ VALID_HOOKS: set[str] = {
     "on_session_finalize", "on_session_reset", "on_session_delete",
     # on_session_open: local session created/opened, before its first turn. Kwargs: session_id, platform, reason.
     "on_session_open",
+    # pre_compression: once before a compaction summary is written (agent loop and gateway /compress;
+    # agent/context_engine.py). Kwargs: messages (snapshot), session_id, platform, compression_count,
+    # in_place. Return {"context": str} (or a str): material the summary must keep, sanitized like memory context.
+    "pre_compression",
     # on_skill_lifecycle: successful skill lifecycle facts (local skill name visible to plugins).
     "on_skill_lifecycle", "subagent_start", "subagent_stop",
     # pre_gateway_dispatch: once per incoming MessageEvent, after the internal-event guard, BEFORE

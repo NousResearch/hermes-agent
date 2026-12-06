@@ -16,6 +16,7 @@ import {
   $projects,
   $projectsRpcAvailable,
   $projectTree,
+  $reposScanning,
   addProjectFolder,
   addProjectFolders,
   applyRenamedSessionTitle,
@@ -956,6 +957,30 @@ describe('repository discovery policy', () => {
       path: '/api/chat/workspaces?scan=1',
       profile: 'coder'
     })
+  })
+
+  it('keeps scan progress visible while another profile on the same gateway is still scanning', async () => {
+    isDesktopFsRemoteMode.mockReturnValue(true)
+    type Scan = { home: string; repos: never[]; scan_enabled: boolean }
+    const launchScan = deferred<Scan>()
+    const coderScan = deferred<Scan>()
+    hermesApi.mockReturnValueOnce(launchScan.promise).mockReturnValueOnce(coderScan.promise)
+    gatewayWith(vi.fn(async () => ({ active_id: null, projects: [], scoped_session_ids: [] })))
+
+    $activeGatewayProfile.set('launch')
+    const launch = scanAndRecordRepos()
+    await waitFor(() => expect(hermesApi).toHaveBeenCalledTimes(1))
+    $activeGatewayProfile.set('coder')
+    const coder = scanAndRecordRepos()
+    await waitFor(() => expect(hermesApi).toHaveBeenCalledTimes(2))
+
+    launchScan.resolve({ home: '/srv', repos: [], scan_enabled: true })
+    await launch
+    expect($reposScanning.get()).toBe(true)
+
+    coderScan.resolve({ home: '/srv', repos: [], scan_enabled: true })
+    await coder
+    expect($reposScanning.get()).toBe(false)
   })
 
   it('falls back to projects.discover_repos on older gateways lacking /api/chat/workspaces (404)', async () => {

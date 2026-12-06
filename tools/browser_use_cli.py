@@ -867,6 +867,7 @@ def _workspace_listing(files: tuple) -> str:
 
 
 _ENV_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*")
+_ENV_IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _env_listing(text: str) -> str:
@@ -889,8 +890,11 @@ def _env_listing(text: str) -> str:
         name, assignment = key, f"{key}={value.strip(chr(34)).strip(chr(39))}"
         # Where the redactor finds a secret it can mask part of a value the harness sets whole (` #x` is not a
         # comment there) or the name itself (a token left of `=`): show none of the value, and the name masked.
+        # A name that is no identifier is shown as `***`: the redactor leaves a key body unmasked when its line
+        # holds no PEM end marker (a JSON private_key line's name runs up to the key's base64 padding).
         if redact_sensitive_text(assignment, force=True, secret_file=True) != assignment:
             name = redact_sensitive_text(key, force=True, secret_file=True)
+            name = name if _ENV_IDENTIFIER_RE.fullmatch(name) else "***"
             assignment = f"{name}=***"
         # Inside a quoted multi-line value (a PEM key) the harness reads a padded base64 line as a name. A name
         # that reads as a variable name stays shown: a .env could hide a live LD_PRELOAD= line there.

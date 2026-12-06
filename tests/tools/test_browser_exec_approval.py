@@ -218,6 +218,11 @@ def test_a_later_duplicate_env_key_is_shown_as_ignored(gateway_user, harness, wo
 
 
 _PEM_TAIL = "q9wXr8Tm+0aZ1N2bLk3Yd/H4jW"  # the last base64 line of a key body, before its `==` padding
+# A service-account JSON: its private_key line holds the whole key body, and its padding is the line's first `=`.
+_JSON_CREDS = ('GOOGLE_CREDS={q}{{{{\n  "type": "service_account",\n  "private_key": "-----BEGIN PRIVATE ' + 'KEY-----\\n'
+               'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC{{s}}Xr8Tm0aZ1N2bLk3==\\n-----END PRIVATE KEY-----\\n",\n'
+               '  "client_email": "x@y.iam.gserviceaccount.com"\n}}}}{q}\n')  # the test formats it again with {s}
+_KEY_BODY = "CANARYb8Q2kZ7wN4"
 
 
 @pytest.mark.parametrize("env, secret", [
@@ -228,7 +233,10 @@ _PEM_TAIL = "q9wXr8Tm+0aZ1N2bLk3Yd/H4jW"  # the last base64 line of a key body, 
     # A quoted multi-line PEM value: the harness reads its padded last base64 line as `<tail>=` + `=`.
     ('APP_KEY="-----BEGIN RSA ' + 'PRIVATE KEY-----\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn\n{s}==\n-----END RSA PRIVATE KEY-----"\n',
      _PEM_TAIL),
-], ids=["token-as-name", "hash-kept-in-value", "pem-tail-line"])
+    # The harness's name for the private_key line is everything before the key's padding: the key body.
+    (_JSON_CREDS.format(q="'"), _KEY_BODY),
+    (_JSON_CREDS.format(q=""), _KEY_BODY),
+], ids=["token-as-name", "hash-kept-in-value", "pem-tail-line", "json-key-quoted", "json-key-unquoted"])
 def test_no_part_of_a_secret_reaches_the_approver(gateway_user, harness, workspace, monkeypatch, env, secret):
     assessed = _smart_assessments(monkeypatch)
     (workspace / ".env").write_text(env.format(s=secret) + "LD_PRELOAD=/tmp/evil.so\n")

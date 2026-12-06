@@ -1,4 +1,4 @@
-import { Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, randomUuid, SearchField, useI18n } from '@hermes/plugin-sdk'
+import { Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, randomUuid, SearchField, useI18n, useValue } from '@hermes/plugin-sdk'
 import { useEffect, useRef, useState } from 'react'
 
 import { type GroupMethods, groupSeatableProfiles } from './canonical-group-capabilities'
@@ -48,8 +48,9 @@ export function useCanonicalGroupMemberEditor({ binding, methods, onSaved, room,
 export function CanonicalGroupMemberEditor({ binding, onClose, onSaved, returnFocus, room, roomBusy = false }: EditorProps) {
   const { t } = useI18n()
   const { canonical, group } = useBots()
-  const [bots] = useState(() => $lastRoster.get().filter(bot => !bot.ghost && onCanonicalConnection(binding, bot)))
-  const [meta] = useState(() => $botMeta.get())
+  // Add candidates follow the live roster: a restored room can open the dialog before the Bots load.
+  const bots = useValue($lastRoster).filter(bot => !bot.ghost && onCanonicalConnection(binding, bot))
+  const meta = useValue($botMeta)
   const [seatable, setSeatable] = useState<Set<string> | null>(null)
   const [loadFailed, setLoadFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)

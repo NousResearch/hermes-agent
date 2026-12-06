@@ -449,19 +449,6 @@ def escalate_running_update_force(action_id: Optional[str] = None) -> bool:
     return escalated
 
 
-def cancel_gateway_pauses(action_id: Optional[str] = None) -> bool:
-    """Clear pending restart-when-idle waits only on gateways this updater run asked to pause."""
-    from gateway.control_socket import cancel_gateway_update_pause
-
-    cancelled = False
-    for home in _verified_pause_targets(action_id):
-        with contextlib.suppress(Exception):
-            ack = cancel_gateway_update_pause(home, timeout=5.0)
-            if isinstance(ack, dict) and ack.get("cancelled"):
-                cancelled = True
-    return cancelled
-
-
 def append_cancel_log(log_path: Path) -> None:
     """Append a cancellation marker line to the action log file (called off the event loop)."""
     with contextlib.suppress(OSError):

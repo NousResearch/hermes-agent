@@ -493,7 +493,12 @@ function BackendPreflightStatusFallback({
 }) {
   const { t } = useI18n()
 
-  if (target !== 'backend' || backendWait.preflightWork.length === 0 || !onForceInstall) {
+  if (
+    target !== 'backend' ||
+    !backendWait.preflightInstallPending ||
+    backendWait.preflightWork.length === 0 ||
+    !onForceInstall
+  ) {
     return null
   }
 

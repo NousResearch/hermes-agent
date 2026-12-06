@@ -230,12 +230,6 @@ async def test_update_force_and_cancel_endpoints_respect_wait_and_commit_boundar
 
     monkeypatch.setattr(update_cancel_gate, "get_hermes_home", lambda: tmp_path)
     monkeypatch.setattr(update_cancel_gate, "get_default_hermes_root", lambda home=None: tmp_path)
-    gw_cancel_calls: list[str | None] = []
-    monkeypatch.setattr(
-        update_wait,
-        "cancel_gateway_pauses",
-        lambda aid=None: (gw_cancel_calls.append(aid) or True),
-    )
     proc = procs["hermes-update"]
     # Wrong action_id is rejected with 409 before touching gate or proc.
     with pytest.raises(HTTPException) as stale_cancel:
@@ -243,10 +237,8 @@ async def test_update_force_and_cancel_endpoints_respect_wait_and_commit_boundar
     assert stale_cancel.value.status_code == 409
 
     cancelled = await actions.cancel_hermes_update(_FakeRequest({"action_id": action_id}))
-    assert cancelled == {"ok": True, "cancelled": True}
+    assert cancelled == {"ok": True, "cancelled": True, "pending_exit": False}
     assert proc.terminated is False
-    # A2: route lets the updater itself cancel gateway pauses instead of racing it when updater exits cleanly.
-    assert gw_cancel_calls == []
     assert "hermes-update" not in procs
     # A16: per-action gate and targets files are retired once the updater has exited.
     gp = update_cancel_gate.gate_path(action_id)
@@ -543,6 +535,42 @@ def test_stop_gateways_cancels_pending_pause_and_raises_when_cancel_requested(
     # Owned gateway was verified-cancelled and dropped; disarmed pre_stopping gateway stayed in token!
     assert [u["pid"] for u in token_disarm["posix_units"]] == [77777]
 
+    # A6: adopted `/restart` is dropped ONLY when gateway confirms plan_restored=True;
+    # if teardown already began (plan_restored=False), restart debt stays in token.
+    act_adopted = "7" * 32
+    monkeypatch.setenv("HERMES_ACTION_ID", act_adopted)
+    gw_adopted_restored = tmp_path / "gw-adopted-restored"
+    gw_adopted_late = tmp_path / "gw-adopted-late"
+    monkeypatch.setattr(update_cancel_gate, "is_cancel_requested", lambda *_a, **_kw: True)
+    monkeypatch.setattr(update_cmd_posix_pause, "_alive", lambda pid, _ct=None: pid in (66661, 66662))
+    monkeypatch.setattr(
+        "gateway.control_socket.pause_gateway_for_update",
+        lambda _home: {"pausing": True, "already_stopping": False, "adopted_existing": True},
+    )
+    monkeypatch.setattr(
+        "gateway.control_socket.cancel_gateway_update_pause",
+        lambda home, timeout=2.0: {"cancelled": False, "plan_restored": home == gw_adopted_restored},
+    )
+    token_adopted = {
+        "posix_stopped": True,
+        "posix_units": [
+            {"pid": 66661, "home": str(gw_adopted_restored), "unit": "adopted-restored"},
+            {"pid": 66662, "home": str(gw_adopted_late), "unit": "adopted-too-late"},
+        ],
+        "unmapped": [],
+        "unmapped_pids": [],
+    }
+    with pytest.raises(update_cmd_posix_pause.UpdateCancelled):
+        update_cmd_posix_pause._stop_gateways(
+            token_adopted,
+            [
+                {"pid": 66661, "home": str(gw_adopted_restored), "unit": "adopted-restored"},
+                {"pid": 66662, "home": str(gw_adopted_late), "unit": "adopted-too-late"},
+            ],
+        )
+    assert [u["pid"] for u in token_adopted["posix_units"]] == [66662]
+    assert update_cancel_gate.read_pause_targets(act_adopted) == []
+
 
 def test_rollback_cancelled_pause_retains_tearing_down_gateways_and_resumes_exited(
     monkeypatch: pytest.MonkeyPatch,
@@ -737,13 +765,15 @@ async def test_live_escalate_and_cancel_reject_stale_actions_and_never_clobber_r
     assert post_drain.value.status_code == 409
     assert escalated == []
 
-    # A5a: if proc stays alive after cancel wait/terminate, raise 500 instead of falsely claiming cancelled.
+    # A2 & A20: once Cancel wins the gate, even if proc.wait(15) times out (with or without
+    # recorded targets), NEVER signal proc or double-cancel; return accepted pending_exit=True.
     stuck_id = "3" * 32
     action_log.write_text(
         f"=== hermes-update started 2026-12-05 00:00:00 {stuck_id} ===\n"
         "  ⏳ still waiting for idle — 900s left\n",
         encoding="utf-8",
     )
+    signals_sent: list[object] = []
 
     class _StuckProc:
         pid = 222
@@ -756,43 +786,18 @@ async def test_live_escalate_and_cancel_reject_stale_actions_and_never_clobber_r
             raise subprocess.TimeoutExpired("hermes", timeout or 1)
 
         def send_signal(self, _sig):
-            pass
-
-        def terminate(self):
-            pass
-
-    procs["hermes-update"] = _StuckProc()
-    ids["hermes-update"] = stuck_id
-    with pytest.raises(HTTPException) as still_alive:
-        await actions.cancel_hermes_update(_FakeRequest({"action_id": stuck_id}))
-    assert still_alive.value.status_code == 500
-    assert finished == []
-
-    # A2: if pause targets exist and proc.wait times out (slow rollback across gateways), return 504
-    # WITHOUT signalling proc or double-cancelling gateways!
-    slow_id = "6" * 32
-    action_log.write_text(
-        f"=== hermes-update started 2026-12-05 00:00:00 {slow_id} ===\n"
-        "  ⏳ still waiting for idle — 900s left\n",
-        encoding="utf-8",
-    )
-    update_cancel_gate.record_pause_targets([{"home": str(tmp_path), "pid": 5000}], action_id=slow_id)
-    signals_sent: list[object] = []
-
-    class _RollingBackProc(_StuckProc):
-        def send_signal(self, _sig):
             signals_sent.append(_sig)
 
         def terminate(self):
             signals_sent.append("TERM")
 
-    procs["hermes-update"] = _RollingBackProc()
-    ids["hermes-update"] = slow_id
-    with pytest.raises(HTTPException) as slow_rollback:
-        await actions.cancel_hermes_update(_FakeRequest({"action_id": slow_id}))
-    assert slow_rollback.value.status_code == 504
+    procs["hermes-update"] = _StuckProc()
+    ids["hermes-update"] = stuck_id
+    pending = await actions.cancel_hermes_update(_FakeRequest({"action_id": stuck_id}))
+    assert pending == {"ok": True, "cancelled": True, "pending_exit": True}
     assert signals_sent == []
-    assert update_cancel_gate.is_cancel_requested(slow_id) is True
+    assert finished == []
+    assert update_cancel_gate.is_cancel_requested(stuck_id) is True
 
     # A16: get_action_status when _ACTION_PROCS is empty (restarted dashboard) must NOT delete
     # a winning cancel gate before verified completion/receipt.
@@ -803,12 +808,12 @@ async def test_live_escalate_and_cancel_reject_stale_actions_and_never_clobber_r
     monkeypatch.setattr(actions, "_latest_update_receipt_summary", lambda _aid=None: None)
     monkeypatch.setattr(update_wait, "collect_update_active_work", list)
     await actions.get_action_status("hermes-update", lines=200)
-    assert update_cancel_gate.is_cancel_requested(slow_id) is True
-    # Once durable completion certifies exit of slow_id, get_action_status retires its gate/targets.
-    monkeypatch.setattr(actions, "_durable_completed_update_action_id", lambda _lines: slow_id)
+    assert update_cancel_gate.is_cancel_requested(stuck_id) is True
+    # Once durable completion certifies exit of stuck_id, get_action_status retires its gate/targets.
+    monkeypatch.setattr(actions, "_durable_completed_update_action_id", lambda _lines: stuck_id)
     await actions.get_action_status("hermes-update", lines=200)
-    gp = update_cancel_gate.gate_path(slow_id)
-    tp = update_cancel_gate.targets_path(slow_id)
+    gp = update_cancel_gate.gate_path(stuck_id)
+    tp = update_cancel_gate.targets_path(stuck_id)
     assert gp is not None and not gp.exists()
     assert tp is not None and not tp.exists()
 
@@ -889,18 +894,11 @@ def test_candidate_gateway_homes_includes_named_profiles_and_authority_profile_r
         other_home: {"pid": 7777},
     }
     forced_homes: list[Path] = []
-    cancelled_homes: list[Path] = []
     monkeypatch.setattr("gateway.control_socket.identify_gateway", lambda h, timeout=2.0: ident_map.get(h))
     monkeypatch.setattr(
         "gateway.control_socket.pause_gateway_for_update",
         lambda h, **_kw: forced_homes.append(h) or {"pausing": True, "force": True},
     )
-    monkeypatch.setattr(
-        "gateway.control_socket.cancel_gateway_update_pause",
-        lambda h, **_kw: cancelled_homes.append(h) or {"cancelled": True},
-    )
 
     assert update_wait.escalate_running_update_force(act) is True
     assert forced_homes == [dev_home]
-    assert update_wait.cancel_gateway_pauses(act) is True
-    assert cancelled_homes == [dev_home]

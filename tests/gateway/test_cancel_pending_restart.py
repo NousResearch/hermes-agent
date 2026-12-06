@@ -168,6 +168,7 @@ async def test_control_socket_dispatches_cancel_update_pause_and_only_if_drainin
         restored = await asyncio.to_thread(cancel_gateway_update_pause, tmp_path, timeout=3.0)
         assert isinstance(restored, dict)
         assert restored.get("cancelled") is False
+        assert restored.get("plan_restored") is True
         assert runner._restart_requested is True
         assert runner._restart_detached is True
         assert runner._restart_via_service is False

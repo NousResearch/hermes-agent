@@ -159,6 +159,7 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
         forcing: false,
         owner: { connectionId: 'conn-A', profile: 'dev' },
         ownerMode: 'remote',
+        preflightInstallPending: false,
         preflightLoading: false,
         preflightOwner: null,
         preflightOwnerMode: null,
@@ -210,6 +211,7 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
       forcing: false,
       owner: null,
       ownerMode: null,
+      preflightInstallPending: false,
       preflightLoading: false,
       preflightOwner: null,
       preflightOwnerMode: null,
@@ -240,6 +242,7 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
         forcing: false,
         owner: null,
         ownerMode: null,
+        preflightInstallPending: false,
         preflightLoading: true,
         preflightOwner: null,
         preflightOwnerMode: null,
@@ -356,5 +359,27 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
     } finally {
       window.hermesDesktop = prevDesktop
     }
+  })
+
+  it('does not show fallback Update when idle or Force when opening status view on an up-to-date or unsupported backend', async () => {
+    $backendUpdateStatus.set({
+      behind: 0,
+      branch: 'main',
+      commits: [],
+      fetchedAt: Date.now(),
+      supported: true,
+      updateAvailable: false
+    })
+    getUpdateActiveWorkMock.mockResolvedValue({
+      active_work: [{ kind: 'chat', profile: 'default', session_id: 's-live', title: 'Live chat' }],
+      count: 1
+    })
+
+    renderOverlay()
+    await vi.waitFor(() => expect(getUpdateActiveWorkMock).toHaveBeenCalled())
+    await Promise.resolve()
+
+    expect(screen.queryByRole('button', { name: 'Update when idle' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Stop active work & update now' })).toBeNull()
   })
 })

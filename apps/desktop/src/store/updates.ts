@@ -27,13 +27,17 @@ import {
   awaitPendingBackendCancel,
   type BackendUpdateOwnerMode,
   backendWaitCancelGeneration,
+  bumpBackendWaitCancelGeneration,
+  clearBackendCancelPendingExit,
   clearBackendUpdatePreflight,
   ingestBackendWaitStatus,
+  isBackendCancelPendingExit,
   refreshBackendUpdatePreflight,
   requestCancelBackendUpdate,
   resetBackendUpdateWait,
   setBackendUpdateActionId,
   setBackendUpdateForcing,
+  setBackendUpdatePreflightInstallPending,
   setBackendUpdateWaitError,
   setBackendUpdateWaitOwner
 } from '@/store/backend-update-wait'
@@ -135,6 +139,7 @@ export const $updateOverlayTarget = atom<UpdateTarget>('client')
 export const setUpdateOverlayOpen = (open: boolean) => {
   if (!open && !backendUpdateInFlight) {
     pendingEverythingAfterBackend = false
+    setBackendUpdatePreflightInstallPending(false)
   }
 
   $updateOverlayOpen.set(open)
@@ -156,6 +161,7 @@ export const openUpdateOverlayFor = (target: UpdateTarget): void => {
 
 export const resetUpdateApplyState = () => {
   pendingEverythingAfterBackend = false
+  clearBackendCancelPendingExit()
   $updateApply.set(IDLE)
   $backendUpdateApply.set(IDLE)
   resetBackendUpdateWait()
@@ -555,6 +561,7 @@ export function startActiveUpdate(target?: UpdateTarget): void {
 
     if (backendLegApplies() && !$backendUpdateApply.get().applying && !backendUpdateInFlight) {
       pendingEverythingAfterBackend = true
+      setBackendUpdatePreflightInstallPending(true)
       $updateOverlayTarget.set('backend')
       $updateOverlayOpen.set(true)
       void startEverythingWithPreflight(resolveOwnerNow(), $connection.get()?.mode ?? null)
@@ -574,6 +581,7 @@ export function startActiveUpdate(target?: UpdateTarget): void {
 
   if (effective === 'backend') {
     if (!$backendUpdateApply.get().applying && !backendUpdateInFlight) {
+      setBackendUpdatePreflightInstallPending(true)
       void startBackendUpdateWithPreflight(resolveOwnerNow(), $connection.get()?.mode ?? null)
     }
 
@@ -1337,6 +1345,17 @@ async function followBackendUpdate(
       continue
     }
 
+    if (isBackendCancelPendingExit()) {
+      clearBackendCancelPendingExit()
+      bumpBackendWaitCancelGeneration()
+      resetBackendUpdateWait()
+      $backendUpdateApply.set(IDLE)
+      setUpdateOverlayOpen(false)
+      void checkBackendUpdates({ force: true })
+
+      return CANCELLED_RESULT
+    }
+
     const outcome = await resolveFinishedBackendPoll(last, ctx, cancelGen)
 
     if (outcome === 'continue') {
@@ -1482,10 +1501,16 @@ export function applyBackendUpdate(options?: ApplyBackendUpdateOptions): Promise
   return run
 }
 
-export async function cancelBackendUpdate(): Promise<{ ok: boolean; error?: string }> {
+export async function cancelBackendUpdate(): Promise<{ ok: boolean; pendingExit?: boolean; error?: string }> {
   const wait = $backendUpdateWait.get()
   const owner = backendUpdateOwner ?? wait.owner ?? undefined
   const result = await requestCancelBackendUpdate(owner, wait.actionId ?? undefined)
+
+  if (result.ok && result.pendingExit) {
+    pendingEverythingAfterBackend = false
+
+    return result
+  }
 
   if (result.ok) {
     pendingEverythingAfterBackend = false

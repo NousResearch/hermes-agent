@@ -789,4 +789,98 @@ describe('backend update wait store (HADESK-425)', () => {
       window.hermesDesktop = prevDesktop
     }
   })
+
+  it('handles accepted pending_exit cancellation by suppressing fanout and polling until rollback exits', async () => {
+    getUpdateActiveWorkMock.mockResolvedValueOnce({
+      active_work: [{ kind: 'chat', profile: 'default', session_id: 's-pending', title: 'Slow rollback' }],
+      count: 1
+    })
+
+    const updateAll = vi.fn().mockResolvedValue({ results: [] })
+    const prevDesktop = window.hermesDesktop
+    window.hermesDesktop = {
+      ...prevDesktop,
+      connections: {
+        ...prevDesktop?.connections,
+        list: vi.fn().mockResolvedValue({
+          connections: [
+            { id: 'local', label: 'Local' },
+            { id: 'peer-2', label: 'Peer 2' }
+          ]
+        }),
+        updateAll
+      }
+    } as typeof window.hermesDesktop
+
+    try {
+      startActiveUpdate()
+      await vi.waitFor(() => expect(getUpdateActiveWorkMock).toHaveBeenCalledTimes(1))
+      await Promise.resolve()
+
+      updateHermesMock.mockResolvedValueOnce({
+        action_id: 'act-pending-exit',
+        name: 'hermes-update',
+        ok: true,
+        pid: 910
+      })
+      cancelHermesUpdateMock.mockResolvedValueOnce({
+        cancelled: true,
+        ok: true,
+        pending_exit: true
+      })
+
+      let polls = 0
+      getActionStatusMock.mockImplementation(async (): Promise<ActionStatusResponse> => {
+        polls += 1
+
+        if (polls <= 2) {
+          return {
+            action_id: 'act-pending-exit',
+            active_work: [{ kind: 'chat', profile: 'default', session_id: 's-pending', title: 'Slow rollback' }],
+            can_cancel: true,
+            exit_code: null,
+            lines: ['  ⏳ still waiting for idle — 900s left'],
+            name: 'hermes-update',
+            pid: 910,
+            running: true,
+            wait_remaining_s: 900,
+            waiting_for_idle: true
+          }
+        }
+
+        return {
+          action_id: 'act-pending-exit',
+          can_cancel: false,
+          exit_code: 1,
+          lines: ['Update cancelled before modifying files'],
+          name: 'hermes-update',
+          pid: 910,
+          running: false,
+          waiting_for_idle: false
+        }
+      })
+
+      const backendRun = applyBackendUpdate()
+
+      await vi.advanceTimersByTimeAsync(1500)
+      const cancelRes = await cancelBackendUpdate()
+
+      expect(cancelRes).toEqual({ ok: true, pendingExit: true })
+      // Still polling while updater finishes rollback!
+      expect($backendUpdateApply.get().applying).toBe(true)
+      expect($backendUpdateWait.get().cancelling).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(1500)
+      expect($backendUpdateApply.get().applying).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(1500)
+      const outcome = await backendRun
+
+      expect(outcome.error).toBe('cancelled')
+      expect($backendUpdateApply.get().applying).toBe(false)
+      expect(updateAll).not.toHaveBeenCalled()
+    } finally {
+      window.hermesDesktop = prevDesktop
+    }
+  })
 })

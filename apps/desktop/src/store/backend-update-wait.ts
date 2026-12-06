@@ -28,6 +28,7 @@ export interface BackendUpdateWaitState {
   ownerMode: BackendUpdateOwnerMode
   preflightWork: readonly UpdateActiveWorkUnit[]
   preflightLoading: boolean
+  preflightInstallPending: boolean
   preflightOwner: ResolvedOwner | null
   preflightOwnerMode: BackendUpdateOwnerMode
 }
@@ -45,6 +46,7 @@ const INITIAL_WAIT: BackendUpdateWaitState = {
   ownerMode: null,
   preflightWork: [],
   preflightLoading: false,
+  preflightInstallPending: false,
   preflightOwner: null,
   preflightOwnerMode: null
 }
@@ -90,12 +92,23 @@ export function setBackendUpdateWaitError(message: string | null): void {
   $backendUpdateWait.set({ ...current, cancelError: message })
 }
 
+export function setBackendUpdatePreflightInstallPending(pending: boolean): void {
+  const current = $backendUpdateWait.get()
+
+  if (current.preflightInstallPending === pending) {
+    return
+  }
+
+  $backendUpdateWait.set({ ...current, preflightInstallPending: pending })
+}
+
 export function resetBackendUpdateWait(options?: { keepPreflight?: boolean }): void {
   const current = $backendUpdateWait.get()
 
   $backendUpdateWait.set({
     ...INITIAL_WAIT,
     preflightWork: options?.keepPreflight ? current.preflightWork : [],
+    preflightInstallPending: options?.keepPreflight ? current.preflightInstallPending : false,
     preflightOwner: options?.keepPreflight ? current.preflightOwner : null,
     preflightOwnerMode: options?.keepPreflight ? current.preflightOwnerMode : null
   })
@@ -104,7 +117,12 @@ export function resetBackendUpdateWait(options?: { keepPreflight?: boolean }): v
 export function clearBackendUpdatePreflight(): void {
   const current = $backendUpdateWait.get()
 
-  if (current.preflightWork.length === 0 && !current.preflightLoading && !current.preflightOwner) {
+  if (
+    current.preflightWork.length === 0 &&
+    !current.preflightLoading &&
+    !current.preflightInstallPending &&
+    !current.preflightOwner
+  ) {
     return
   }
 
@@ -112,6 +130,7 @@ export function clearBackendUpdatePreflight(): void {
     ...current,
     preflightWork: [],
     preflightLoading: false,
+    preflightInstallPending: false,
     preflightOwner: null,
     preflightOwnerMode: null
   })
@@ -202,9 +221,22 @@ export async function refreshBackendUpdatePreflight(
   }
 }
 
-let pendingCancelPromise: Promise<{ ok: boolean; error?: string }> | null = null
+let pendingCancelPromise: Promise<{ ok: boolean; pendingExit?: boolean; error?: string }> | null = null
+let cancelPendingExit = false
+
+export function isBackendCancelPendingExit(): boolean {
+  return cancelPendingExit
+}
+
+export function clearBackendCancelPendingExit(): void {
+  cancelPendingExit = false
+}
 
 export async function awaitPendingBackendCancel(): Promise<boolean> {
+  if (cancelPendingExit) {
+    return true
+  }
+
   if (!pendingCancelPromise) {
     return false
   }
@@ -217,11 +249,11 @@ export async function awaitPendingBackendCancel(): Promise<boolean> {
 export function requestCancelBackendUpdate(
   owner?: ResolvedOwner,
   actionId?: string
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; pendingExit?: boolean; error?: string }> {
   const current = $backendUpdateWait.get()
 
   if (current.cancelling) {
-    return pendingCancelPromise ?? Promise.resolve({ ok: false })
+    return pendingCancelPromise ?? Promise.resolve({ ok: cancelPendingExit, pendingExit: cancelPendingExit })
   }
 
   const targetOwner = owner ?? current.owner ?? undefined
@@ -234,11 +266,21 @@ export function requestCancelBackendUpdate(
         targetOwner || targetActionId ? { owner: targetOwner, actionId: targetActionId } : undefined
       )
 
+      if (response?.cancelled && response.pending_exit) {
+        // Cancel won the gate, but the updater is still rolling back gateways: suppress follow-up
+        // legs immediately and keep polling until the updater actually exits.
+        cancelPendingExit = true
+        $backendUpdateWait.set({ ...$backendUpdateWait.get(), cancelling: true, canCancel: false })
+
+        return { ok: true, pendingExit: true }
+      }
+
       if (response?.cancelled) {
+        cancelPendingExit = false
         bumpBackendWaitCancelGeneration()
         resetBackendUpdateWait()
 
-        return { ok: true }
+        return { ok: true, pendingExit: false }
       }
 
       $backendUpdateWait.set({ ...$backendUpdateWait.get(), cancelling: false })

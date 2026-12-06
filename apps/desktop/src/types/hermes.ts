@@ -1607,6 +1607,7 @@ export interface UpdateActiveWorkResponse {
 export interface CancelUpdateResponse {
   ok: boolean
   cancelled: boolean
+  pending_exit?: boolean
   gateway_cancelled?: boolean
 }
 

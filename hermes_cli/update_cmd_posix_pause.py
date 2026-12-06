@@ -494,6 +494,41 @@ def _drain_budget() -> float:
     return _gateway_drain_budget()
 
 
+def _cancel_waiting_gateways(
+    token: dict,
+    waiting: list[dict],
+    owned_pauses: set[int],
+    adopted_restarts: set[int],
+    pre_stopping: set[str],
+) -> None:
+    """Cancel owned pauses / restore adopted restarts while keeping rollback debt for tearing-down peers."""
+    from gateway.control_socket import cancel_gateway_update_pause
+
+    still_waiting_pids = {str(e["pid"]) for e in waiting}
+    drop_from_token: set[str] = {pid for pid in pre_stopping if pid in still_waiting_pids}
+    for entry in waiting:
+        pid = entry["pid"]
+        home = entry.get("home")
+        if pid in adopted_restarts:
+            ack = None
+            if home:
+                with suppress(Exception):
+                    ack = cancel_gateway_update_pause(Path(home), timeout=2.0)
+            if isinstance(ack, dict) and ack.get("plan_restored") is True and _alive(pid, entry.get("ct")):
+                drop_from_token.add(str(pid))
+            continue
+        if pid not in owned_pauses:
+            continue
+        ack = None
+        if home:
+            with suppress(Exception):
+                ack = cancel_gateway_update_pause(Path(home), timeout=2.0)
+        if isinstance(ack, dict) and ack.get("cancelled") is True and _alive(pid, entry.get("ct")):
+            drop_from_token.add(str(pid))
+    if drop_from_token:
+        _drop_pids_from_token(token, drop_from_token)
+
+
 def _stop_gateways(token: dict, entries: list[dict]) -> None:
     """Drain every gateway (bare ones SIGTERMed when they do not answer), then wait for all of them
     within one drain budget. A supervised gateway that exited through the drain is stopped through
@@ -506,16 +541,19 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
     if token.get("force"):
         from hermes_cli.update_cmd_force_stop import force_stop_gateways
         return force_stop_gateways(token, entries)
-    budget, waiting, drained, owned_pauses, pre_stopping = _drain_budget(), [], set(), set(), set()
+    budget, waiting, drained = _drain_budget(), [], set()
+    owned_pauses, adopted_restarts, pre_stopping = set(), set(), set()
     for entry in entries:
         pause_record.mark_stop_sent(token, entry["pid"])  # before the request: see _ask_to_drain
         if _ask_to_drain(entry):
             waiting.append(entry)
             drained.add(entry["pid"])
-            # Distinguish gateways whose pause THIS update owns from gateways that were already
-            # stopping (e.g. an unrelated `/restart`) — only owned pauses receive Cancel or Force.
+            # Distinguish gateways whose pause THIS update owns from adopted `/restart` waits
+            # and gateways that were already stopping.
             if entry.get("_pause_owned", True):
                 owned_pauses.add(entry["pid"])
+            elif entry.get("_pause_adopted"):
+                adopted_restarts.add(entry["pid"])
             else:
                 pre_stopping.add(str(entry["pid"]))
         else:
@@ -537,32 +575,7 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
     deadline = time.monotonic() + budget
     while waiting and time.monotonic() < deadline:
         if is_cancel_requested():
-            from gateway.control_socket import cancel_gateway_update_pause
-            # Drop a pre-existing restart from rollback ONLY while it is still waiting (not yet
-            # exited and disarmed by `_disarm`); a disarmed service stays in `token` so rollback
-            # brings it back up.
-            still_waiting_pids = {str(e["pid"]) for e in waiting}
-            drop_from_token: set[str] = {pid for pid in pre_stopping if pid in still_waiting_pids}
-            for entry in waiting:
-                if entry["pid"] not in owned_pauses:
-                    # Adopted `/restart` entries receive cancel-update-pause so the gateway restores
-                    # its prior relaunch plan (detached/via_service); unrelated `already_stopping`
-                    # entries are never touched.
-                    if entry.get("home") and entry.get("_pause_adopted"):
-                        with suppress(Exception):
-                            cancel_gateway_update_pause(Path(entry["home"]), timeout=2.0)
-                    continue
-                ack = None
-                if entry.get("home"):
-                    with suppress(Exception):
-                        ack = cancel_gateway_update_pause(Path(entry["home"]), timeout=2.0)
-                # Drop restart debt ONLY when the gateway explicitly acknowledged cancellation
-                # and is still alive; a gateway already tearing down (cancelled=False) keeps its
-                # restart obligation so rollback resumes it once teardown finishes.
-                if isinstance(ack, dict) and ack.get("cancelled") is True and _alive(entry["pid"], entry.get("ct")):
-                    drop_from_token.add(str(entry["pid"]))
-            if drop_from_token:
-                _drop_pids_from_token(token, drop_from_token)
+            _cancel_waiting_gateways(token, waiting, owned_pauses, adopted_restarts, pre_stopping)
             raise UpdateCancelled("Update cancelled before modifying files")
         for entry in [e for e in waiting if not _alive(e["pid"], e.get("ct"))]:
             waiting.remove(entry)

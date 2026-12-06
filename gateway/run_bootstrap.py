@@ -399,20 +399,25 @@ async def _start_gateway_start_control_socket(runner):
                 "waiting_on": accepted_box[1] if len(accepted_box) > 1 else []}
 
         def _cancel_update_pause_handler() -> dict:
-            """Cancel a pending restart-when-idle wait if teardown has not started yet."""
-            cancelled_box: list[bool] = []
+            """Cancel a pending restart-when-idle wait (or restore an adopted restart) before teardown."""
+            outcome_box: list[dict[str, bool]] = []
             _done = threading.Event()
 
             def _cancel() -> None:
                 try:
-                    from gateway.restart_when_idle import cancel_pending_restart
-                    cancelled_box.append(bool(cancel_pending_restart(runner)))
+                    from gateway.restart_when_idle import cancel_update_pause
+                    outcome_box.append(cancel_update_pause(runner))
                 finally:
                     _done.set()
 
             _main_loop.call_soon_threadsafe(_cancel)
             _done.wait(timeout=5.0)
-            return {"cancelled": bool(cancelled_box and cancelled_box[0]), "pid": os.getpid()}
+            outcome = outcome_box[0] if outcome_box else {"cancelled": False, "plan_restored": False}
+            return {
+                "cancelled": bool(outcome.get("cancelled")),
+                "plan_restored": bool(outcome.get("plan_restored")),
+                "pid": os.getpid(),
+            }
 
         def _rescan_profiles_handler() -> dict:
             """``hermes profile create/delete`` asks the multiplexer to reconcile ``profiles/`` now

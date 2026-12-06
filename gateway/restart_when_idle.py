@@ -375,23 +375,25 @@ def force_restart(runner, *, detached: bool = False, via_service: bool = True) -
     return True
 
 
-def cancel_pending_restart(runner) -> bool:
-    """Cancel a pending restart-when-idle wait before ``stop()`` or cutover begins.
+def cancel_update_pause(runner) -> dict[str, bool]:
+    """Cancel a pending update-pause wait or restore an adopted user ``/restart`` plan.
 
-    Returns True when a pending wait was cleared; False when no restart is waiting
-    or teardown has already started.
+    Returns ``{"cancelled": bool, "plan_restored": bool}``:
+    - ``cancelled=True``: an update-owned restart wait was cleared; gateway continues serving.
+    - ``plan_restored=True``: an adopted pre-existing ``/restart`` had its original
+      ``(detached, via_service)`` plan restored and stays pending.
+    - Both ``False``: no wait was pending, or teardown/cutover has already begun (too late
+      to cancel or restore).
     """
     if not getattr(runner, "_restart_requested", False):
-        return False
+        return {"cancelled": False, "plan_restored": False}
     if getattr(runner, "_stop_task", None) is not None or getattr(runner, "_draining", False):
-        return False
-    # If this update pause adopted a pre-existing user restart (e.g. `/restart`), cancelling the
-    # update pause restores the user's prior restart plan instead of erasing it.
+        return {"cancelled": False, "plan_restored": False}
     prior_plan = runner.__dict__.pop("_adopted_restart_plan", None)
     if prior_plan is not None:
         runner._restart_detached, runner._restart_via_service = prior_plan
         logger.info("Restored prior pending restart plan after update-pause cancel")
-        return False
+        return {"cancelled": False, "plan_restored": True}
     task = getattr(runner, "_restart_task", None)
     if task is not None and not task.done():
         task.cancel()
@@ -407,4 +409,9 @@ def cancel_pending_restart(runner) -> bool:
     if not getattr(runner, "_external_drain_active", False):
         runner._scale_to_zero_status(runner._serving_state(), "restart cancel: status restore failed")
     logger.info("Cancelled pending restart-when-idle wait; gateway continues serving")
-    return True
+    return {"cancelled": True, "plan_restored": False}
+
+
+def cancel_pending_restart(runner) -> bool:
+    """Cancel a pending restart-when-idle wait before ``stop()`` or cutover begins."""
+    return cancel_update_pause(runner)["cancelled"]

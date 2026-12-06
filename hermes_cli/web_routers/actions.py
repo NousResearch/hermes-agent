@@ -352,15 +352,7 @@ async def update_hermes(request: Request):
 @router.post("/api/hermes/update/cancel")
 async def cancel_hermes_update(request: Request):
     """Cancel an in-flight ``hermes update`` through the atomic pre-commit cancel gate."""
-    import signal
-
-    from hermes_cli.update_cancel_gate import (
-        CancelGateError,
-        clear_gate,
-        is_commit_claimed,
-        read_pause_targets,
-        request_cancel,
-    )
+    from hermes_cli.update_cancel_gate import CancelGateError, clear_gate, request_cancel
     from hermes_cli.web_routers.update_wait import append_cancel_log
 
     body = await _read_json_dict(request)
@@ -392,47 +384,20 @@ async def cancel_hermes_update(request: Request):
         )
 
     pid = proc.pid
-    # Leave gateway cancellation and rollback exclusively to the updater so the HTTP route never
-    # races gateway acknowledgements or interrupts an active rollback across slow gateways.
-    try:
+    # Once Cancel wins the atomic gate, leave gateway cancellation and rollback exclusively to
+    # the updater — never signal it mid-rollback or send a competing gateway cancel.
+    with contextlib.suppress(subprocess.TimeoutExpired):
         await asyncio.to_thread(proc.wait, 15)
-    except subprocess.TimeoutExpired:
-        if is_commit_claimed(action_id):
-            raise HTTPException(
-                status_code=409,
-                detail="Update has already committed and can no longer be cancelled safely.",
-            ) from None
-        if await asyncio.to_thread(read_pause_targets, action_id):
-            # Updater has paused/drained gateways and may be rolling them back right now: never
-            # send a second gateway cancel or signal/interrupt its active rollback.
-            raise HTTPException(
-                status_code=504,
-                detail="Cancellation requested; updater is still finishing gateway rollback.",
-            ) from None
-        # Still pre-pause (e.g. blocked in git fetch before pausing any gateway): SIGINT cleanly.
-        with contextlib.suppress(OSError):
-            if hasattr(proc, "send_signal") and hasattr(signal, "SIGINT"):
-                proc.send_signal(signal.SIGINT)
-            else:
-                proc.terminate()
-        try:
-            await asyncio.to_thread(proc.wait, 5)
-        except subprocess.TimeoutExpired:
-            with contextlib.suppress(OSError):
-                proc.terminate()
-            with contextlib.suppress(Exception):
-                await asyncio.to_thread(proc.wait, 2)
     exit_code = proc.poll()
     if exit_code is None:
-        raise HTTPException(
-            status_code=500,
-            detail="Update process did not exit after cancellation.",
-        )
+        # Cancel durably won the gate and the updater is still winding down / rolling back:
+        # report accepted-pending so Desktop suppresses follow-up legs and keeps polling until exit.
+        return {"ok": True, "cancelled": True, "pending_exit": True}
     await asyncio.to_thread(append_cancel_log, log_dir / _ACTION_LOG_FILES["hermes-update"])
     if _ACTION_PROCS.get("hermes-update") is proc:
         _finish_action("hermes-update", exit_code, pid)
     await asyncio.to_thread(clear_gate, action_id)
-    return {"ok": True, "cancelled": True}
+    return {"ok": True, "cancelled": True, "pending_exit": False}
 
 
 _NON_APPLYABLE_MESSAGES = {

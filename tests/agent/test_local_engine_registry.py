@@ -107,15 +107,14 @@ class _RaisingAvailability(FakeEngine):
 def test_plugin_model_ids_excludes_llamacpp_and_skips_unavailable(monkeypatch):
     from hermes_cli.local_runtime.engine import LlamaCppEngine
 
-    def llama_must_not_be_read(self):
-        raise AssertionError("plugin_model_ids must not poll the built-in engine")
-
-    monkeypatch.setattr(LlamaCppEngine, "list_models", llama_must_not_be_read)
+    llama_reads = []
+    monkeypatch.setattr(LlamaCppEngine, "list_models", lambda self: llama_reads.append(1) or [])
     monkeypatch.setattr(LlamaCppEngine, "is_available", lambda self: True)
     reg.register_provider(FakeEngine("strata", "Strata", models=("q", "r")))
     reg.register_provider(_Down("down", "Down", models=("y",)))
     reg.register_provider(_RaisingAvailability("shaky", "Shaky", models=("w",)))
     assert reg.plugin_model_ids() == ["strata:q", "strata:r"]
+    assert llama_reads == []
 
 
 def test_plugin_model_ids_survives_a_raising_engine():

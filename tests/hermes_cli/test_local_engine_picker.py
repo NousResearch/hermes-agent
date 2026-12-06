@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import pytest
 
-from agent.local_engine import EngineEndpoint
+from agent.local_engine import EngineAvailability, EngineEndpoint
 from hermes_cli.inventory import (
     _local_runtime_row, inject_local_runtime_row, load_picker_context,
 )
@@ -85,13 +85,30 @@ def test_custom_row_with_unqualified_ids_is_matched_through_the_engine(hermes_ho
 
 
 def test_picker_paint_does_not_poll_the_builtin_engine(hermes_home, strata, monkeypatch):
-    def llama_must_not_be_read(self):
-        raise AssertionError("the picker lists staged GGUFs itself")
-
-    monkeypatch.setattr(LlamaCppEngine, "list_models", llama_must_not_be_read)
+    llama_reads = []
+    monkeypatch.setattr(LlamaCppEngine, "list_models", lambda self: llama_reads.append(1) or [])
     monkeypatch.setattr(LlamaCppEngine, "is_available", lambda self: True)
     _stage(hermes_home, "a")
     assert _local_runtime_row(load_picker_context())["models"] == ["a", "strata:q"]
+    assert llama_reads == []
+
+
+def test_unavailable_engine_models_are_absent(hermes_home, strata, register_local_engine):
+    class Down(FakeEngine):
+        def availability(self):
+            return EngineAvailability(installed=False)
+
+    register_local_engine(Down("down"))
+    row = _local_runtime_row(load_picker_context())
+    assert row["models"] == ["strata:q"] and list(row["model_engines"]) == ["strata:q"]
+
+
+def test_validating_a_qualified_id_reads_only_its_own_engine(hermes_home, strata, register_local_engine, monkeypatch):
+    other = register_local_engine(FakeEngine("other"))
+    other_reads = []
+    monkeypatch.setattr(other, "list_models", lambda: other_reads.append(1) or [])
+    assert _validate_managed_local(_req("strata:q"))["accepted"] is True
+    assert other_reads == []
 
 
 def test_engine_raising_from_list_models_keeps_the_other_engines(hermes_home, strata, register_local_engine):

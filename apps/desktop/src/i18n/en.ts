@@ -364,6 +364,11 @@ export const en: Translations = {
     off: 'Off'
   },
 
+  chatAgentChip: {
+    hideAgentName: 'Hide agent name',
+    showAgentName: 'Show agent name'
+  },
+
   fileMenu: {
     revealFinder: 'Reveal in Finder',
     revealExplorer: 'Reveal in File Explorer',
@@ -1341,7 +1346,11 @@ export const en: Translations = {
       updateAllRunning: 'Updating all instances…',
       updateAllDone: 'Updates dispatched',
       updateAllFailed: 'Update fan-out failed',
+      updateAllConfirmTitle: 'Update Hermes everywhere?',
+      updateAllConfirmDesc:
+        'Hermes updates and restarts on each of these. Turns running on them stop until it is back.',
       updateSkippedCloud: 'Managed by Hermes Cloud',
+      updateSkippedTargetChanged: 'Not updated: it now points at a different address than the one you confirmed',
       kindLocal: 'Local',
       kindRemote: 'Remote gateway',
       kindCloud: 'Hermes Cloud',
@@ -2662,6 +2671,8 @@ export const en: Translations = {
     replaceValue: 'Replace current value',
     openDocs: 'Open docs',
     clearField: key => `Clear ${key}`,
+    clearConfirmTitle: key => `Clear ${key}?`,
+    clearConfirmDesc: platform => `${platform} loses this saved value. Paste it again to restore it.`,
     addListEntry: 'Add another',
     removeListEntry: 'Remove',
     listEntryPlaceholder: 'Enter an ID',
@@ -2713,6 +2724,9 @@ export const en: Translations = {
       linkedAccounts: 'Linked accounts',
       unlink: 'Unlink',
       unlinkFailed: 'Couldn’t unlink that account',
+      unlinkConfirmTitle: 'Unlink this account?',
+      unlinkConfirmDesc: (account, platform) =>
+        `${account} can no longer message Hermes on ${platform} until it links again.`,
       stepOpen: (platform: string) => `1. Scan the code with your phone, or open the bot in ${platform}.`,
       stepSend: '2. Send the bot this message from the account you want to link:',
       open: (platform: string) => `Open ${platform}`,
@@ -3870,6 +3884,9 @@ export const en: Translations = {
       switchTo: branch => `Switch to ${branch}`,
       switchFailed: branch => `Could not switch to ${branch}`,
       branchInFolder: (branch, folder) => `${branch}, checked out in ${folder}`,
+      sessionBranches: count => (count === 1 ? '1 branch' : `${count} branches`),
+      sessionBranchesTitle: 'Branches this chat is working on',
+      mainLane: 'This chat',
       worktrees: 'Worktrees'
     }
   },
@@ -4980,6 +4997,7 @@ export const en: Translations = {
     setProfileFailed: 'Failed to set profile',
     sttDisabled: 'Speech-to-text is disabled in settings.',
     stopFailed: 'Stop failed',
+    stopRetry: 'Retry',
     regenerateFailed: 'Regenerate failed',
     editFailed: 'Edit failed',
     editTurnUnavailable: 'This turn is no longer in server history (it may have been compressed away).',

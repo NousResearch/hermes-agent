@@ -261,9 +261,13 @@ declare global {
         // Fan out `hermes update` to every eligible registered connection;
         // cloud entries are skipped (platform-managed), each row independent.
         // excludeIds skips connections the caller updates through another
-        // path (the everything-update flow's active backend + local client).
+        // path (the everything-update flow's active backend + local client);
+        // onlyTargets limits the fan-out to the rows a confirm dialog listed, each bound to
+        // the endpoint it named (connectionTargetKey); a row since pointed elsewhere is refused
+        // with reason 'target-changed'.
         updateAll?: (options?: {
           excludeIds?: string[]
+          onlyTargets?: { id: string; target: string }[]
         }) => Promise<{ ok: boolean; results: DesktopConnectionUpdateResult[] }>
         // Registry lifecycle push: fired when a connection is removed or
         // materially edited so the renderer can dispose (and re-dial) the
@@ -424,7 +428,10 @@ declare global {
       /** Resolves to `HermesReadFileErrorResult` when the watched file was
        *  already gone at call time (a restored tab probing a deleted path) —
        *  structured data instead of a rejection, matching the read handlers. */
-      watchPreviewFile: (url: string) => Promise<HermesPreviewWatch | HermesReadFileErrorResult>
+      watchPreviewFile: (
+        url: string,
+        options?: HermesPreviewWatchOptions
+      ) => Promise<HermesPreviewWatch | HermesReadFileErrorResult>
       /** Watch a directory for entry churn (disk-plugin door); same watcher
        *  registry + onPreviewFileChanged channel as watchPreviewFile. Optional:
        *  older Electron shells predate it and fall back to the readdir poll. */
@@ -743,7 +750,9 @@ declare global {
        *  Electron re-checks containment and refuses unified-package halves. */
       removeDesktopPlugin?: (payload: { name: string }) => Promise<{ ok: boolean; path?: string; error?: string }>
       onWindowStateChanged?: (callback: (payload: HermesWindowState) => void) => () => void
-      onFocusSession?: (callback: (sessionId: string) => void) => () => void
+      onFocusSession?: (
+        callback: (sessionId: string, owner?: { connectionId?: null | string; profile?: null | string }) => void
+      ) => () => void
       onNotificationAction?: (callback: (payload: { actionId: string; sessionId?: string }) => void) => () => void
       /** Plugin (and other session-less) notification body/action activation. */
       onNotificationActivate?: (
@@ -1658,6 +1667,8 @@ export interface DesktopCloudAgentSignInResult {
 
 export interface DesktopBootProgress {
   error: string | null
+  /** The kind of the error main reported, when it has one the overlay reads (an SSH gateway attach failure). */
+  errorKind?: string | null
   fakeMode: boolean
   /** True when the boot failure is a Nous Cloud agent that is down (HTTP 502/503/504). */
   isCloudBackendDown?: boolean
@@ -1829,6 +1840,12 @@ export interface HermesReadFileErrorResult {
   error: string
   message: string
   path?: string
+}
+
+export interface HermesPreviewWatchOptions {
+  connectionId?: string
+  profile?: string
+  sessionId?: string
 }
 
 export interface HermesPreviewWatch {

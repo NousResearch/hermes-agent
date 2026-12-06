@@ -365,6 +365,9 @@ export const zhHantChat = {
       switchTo: branch => `切換到 ${branch}`,
       switchFailed: branch => `無法切換到 ${branch}`,
       branchInFolder: (branch, folder) => `${folder} 中簽出的 ${branch}`,
+      sessionBranches: count => `${count} 個分支`,
+      sessionBranchesTitle: '此對話正在處理的分支',
+      mainLane: '此對話',
       worktrees: '工作樹'
     }
   },
@@ -439,6 +442,7 @@ export const zhHantChat = {
     setProfileFailed: '設定設定檔失敗',
     sttDisabled: '設定中已停用語音轉文字。',
     stopFailed: '停止失敗',
+    stopRetry: '重試',
     regenerateFailed: '重新生成失敗',
     editFailed: '編輯失敗',
     editTurnUnavailable: '此回合已不在伺服器歷史中（可能已被壓縮移除）。',

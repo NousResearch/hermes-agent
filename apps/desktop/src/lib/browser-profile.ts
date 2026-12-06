@@ -130,6 +130,7 @@ export function createBrowserProfileBridge({
       const url = new URL(window.location.href)
       setUrlProfile(url, options === undefined ? currentProfile() : requireProfileRoute(options).profile)
 
+      url.searchParams.delete('connectionId')
       url.searchParams.delete('win')
       url.searchParams.delete('watch')
       url.hash = '/'

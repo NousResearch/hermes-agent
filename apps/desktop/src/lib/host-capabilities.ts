@@ -51,6 +51,8 @@ export const HOST_CAPABILITIES = Object.freeze({
   profileRailSquares: 'native',
   /** A failed terminal spawn arms a retry (the shell runs on the server). */
   retryTerminalSpawn: 'browser',
+  /** Preview file watches poll the gateway host instead of the local OS filesystem. */
+  serverBackedPreviewWatch: 'browser',
   /** The roster names profiles this one gateway does not serve. */
   servedProfileRoster: 'browser',
   /** The connection is the serving origin's, and its primary is the profile it launched as. */

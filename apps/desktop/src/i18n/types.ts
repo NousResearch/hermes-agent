@@ -401,6 +401,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     off: string
   }
 
+  /** The chat stage's floating agent identity chip (HADESK-397). */
+  chatAgentChip: {
+    hideAgentName: string
+    showAgentName: string
+  }
+
   fileMenu: {
     revealFinder: string
     revealExplorer: string
@@ -1120,7 +1126,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       updateAllRunning: string
       updateAllDone: string
       updateAllFailed: string
+      updateAllConfirmTitle: string
+      updateAllConfirmDesc: string
       updateSkippedCloud: string
+      updateSkippedTargetChanged: string
       kindLocal: string
       kindRemote: string
       kindCloud: string
@@ -2395,6 +2404,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     replaceValue: string
     openDocs: string
     clearField: (key: string) => string
+    clearConfirmTitle: (key: string) => string
+    clearConfirmDesc: (platform: string) => string
     addListEntry: string
     removeListEntry: string
     listEntryPlaceholder: string
@@ -2445,6 +2456,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       linkedAccounts: string
       unlink: string
       unlinkFailed: string
+      unlinkConfirmTitle: string
+      unlinkConfirmDesc: (account: string, platform: string) => string
       stepOpen: (platform: string) => string
       stepSend: string
       open: (platform: string) => string
@@ -3310,6 +3323,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       switchTo: (branch: string) => string
       switchFailed: (branch: string) => string
       branchInFolder: (branch: string, folder: string) => string
+      sessionBranches: (count: number) => string
+      sessionBranchesTitle: string
+      mainLane: string
       worktrees: string
     }
   }
@@ -4386,6 +4402,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     setProfileFailed: string
     sttDisabled: string
     stopFailed: string
+    stopRetry: string
     regenerateFailed: string
     editFailed: string
     editTurnUnavailable: string

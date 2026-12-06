@@ -865,6 +865,7 @@ export interface ModelOptionProvider {
   usage_basis?: string | null
   usage_basis_name?: string | null
   usage_free_models?: string[] | null
+  model_engines?: Record<string, ModelEngine> | null
   limit?: ProviderLimit | null
   usage?: ProviderUsage | null
   [key: string]: unknown
@@ -887,6 +888,11 @@ export interface ModelPricing {
   discount_percent?: number | null
   was_input?: string | null
   was_output?: string | null
+}
+/** ``hermes_cli/inventory.py::_model_engines`` — the plugin engine serving one qualified Local model id. */
+export interface ModelEngine {
+  engine: string
+  engine_label: string
 }
 /** ``hermes_cli/inventory.py::_apply_limits`` — ``account``: the whole login is rate-limited until ``resets_at`` (ISO, absent when unknown); ``models``: only these models are, each until its time. */
 export interface ProviderLimit {

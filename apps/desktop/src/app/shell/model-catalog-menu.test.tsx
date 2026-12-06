@@ -704,6 +704,39 @@ describe('in-flight local downloads', () => {
   })
 })
 
+describe('engine pill on Local rows', () => {
+  const LOCAL_ROW = {
+    model_engines: { 'strata:q': { engine: 'strata', engine_label: 'Strata' } },
+    models: ['Qwen3.6-27B-UD-Q4_K_XL', 'strata:q'],
+    name: 'Local',
+    slug: 'llamacpp'
+  }
+
+  it('tags a plugin-engine model with its engine label and leaves a bare llama.cpp id untagged', async () => {
+    getGlobalModelOptions.mockResolvedValue({ providers: [LOCAL_ROW] })
+    renderMenu()
+
+    const engineRow = (await screen.findByText(/strata:q/i)).closest('[data-slot="dropdown-menu-sub-trigger"]')
+    const bareRow = screen.getByText(/Qwen3\.6 27B/i).closest('[data-slot="dropdown-menu-sub-trigger"]')
+
+    expect(engineRow?.querySelector('[data-model-engine-pill]')?.textContent).toBe('Strata')
+    expect(bareRow).not.toBeNull()
+    expect(bareRow?.querySelector('[data-model-engine-pill]')).toBeNull()
+  })
+
+  it('draws no pill for another provider even when a model id looks qualified', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [{ models: ['strata:q'], name: 'Custom', slug: 'custom' }]
+    })
+    renderMenu()
+
+    const row = (await screen.findByText(/strata:q/i)).closest('[data-slot="dropdown-menu-sub-trigger"]')
+
+    expect(row).not.toBeNull()
+    expect(row?.querySelector('[data-model-engine-pill]')).toBeNull()
+  })
+})
+
 // A row shows its model's effort ("Gemini 3.1 Pro  Max"), which reads as a
 // fixed model+effort combo unless the row also advertises that the effort is
 // editable behind it. The caret is that advertisement, and ArrowRight is the

@@ -504,6 +504,13 @@ class ModelCapabilities(Result):
     can_disable_reasoning: bool | None = None
 
 
+class ModelEngine(Result):
+    """``hermes_cli/inventory.py::_model_engines`` — the plugin engine serving one qualified Local model id."""
+
+    engine: str
+    engine_label: str
+
+
 class ProviderLimit(Result):
     """``hermes_cli/inventory.py::_apply_limits`` — ``account``: the whole login is rate-limited until
     ``resets_at`` (ISO, absent when unknown); ``models``: only these models are, each until its time."""
@@ -593,6 +600,8 @@ class ModelOptionProvider(OpenModel):
     usage_basis: str | None = None
     usage_basis_name: str | None = None
     usage_free_models: list[str] | None = None
+    # Local row only, plugin-engine models only (absent for bare llama.cpp ids): qualified id -> serving engine.
+    model_engines: dict[str, ModelEngine] | None = None
     limit: ProviderLimit | None = None
     usage: ProviderUsage | None = None
 

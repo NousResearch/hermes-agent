@@ -13,7 +13,12 @@ function isWindowsPath(rawTrimmed: string): boolean {
 }
 
 function foldUnicodeCase(segment: string): string {
-  return segment.normalize('NFC').toUpperCase().toLowerCase().normalize('NFC')
+  // Keep Turkish dotless `\u0131` distinct from ASCII `i` (parity with Python `str.casefold()`),
+  // while folding sharp-S (`ß`/`ẞ` -> `ss`), ligatures, Greek sigma, and mixed-case segments.
+  return segment
+    .normalize('NFC')
+    .replace(/[^\u0131]+/g, chunk => chunk.toLowerCase().toUpperCase().toLowerCase())
+    .normalize('NFC')
 }
 
 /** Path segments suitable for cross-host containment checks (NFC-normalized; Windows drive/UNC

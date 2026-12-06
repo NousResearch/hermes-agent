@@ -1380,6 +1380,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     const keyCafe = portalProjectCacheKey(owner, 'proj-cafe')
     const keyDriveRoot = portalProjectCacheKey(owner, 'proj-drive-root')
     const keyStrasse = portalProjectCacheKey(owner, 'proj-strasse')
+    const keyDotlessI = portalProjectCacheKey(owner, 'proj-dotless-i')
     const keyUncatalogued = portalProjectCacheKey(owner, 'proj-uncatalogued')
 
     $portalAgentProjects.set({
@@ -1396,7 +1397,8 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
           { backend: true, createdAt: 9, id: 'proj-canon', name: 'Canonical', path: '/canonical/repository' },
           { backend: true, createdAt: 10, id: 'proj-cafe', name: 'Café', path: '/caf\u00e9' },
           { backend: true, createdAt: 11, id: 'proj-drive-root', name: 'Drive C', path: 'C:\\' },
-          { backend: true, createdAt: 12, id: 'proj-strasse', name: 'Straße', path: 'C:\\Stra\u00dfe' }
+          { backend: true, createdAt: 12, id: 'proj-strasse', name: 'Straße', path: 'C:\\Stra\u00dfe' },
+          { backend: true, createdAt: 13, id: 'proj-dotless-i', name: 'Dotless I', path: 'C:\\\u0131' }
         ],
         sessionProject: {}
       }
@@ -1414,6 +1416,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     $portalProjectSessions.set({
       [keyCafe]: truncatedEntry,
       [keyCanon]: truncatedEntry,
+      [keyDotlessI]: truncatedEntry,
       [keyDriveRoot]: truncatedEntry,
       [keyFolderless]: truncatedEntry,
       [keyOther]: truncatedEntry,
@@ -1560,7 +1563,8 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       { connectionId: 'local', profile: 'default', projectId: 'proj-drive-root' }
     ])
 
-    // 11. Windows Unicode case folding: `C:\Straße` matches `C:\STRASSE\chat` (A6).
+    // 11. Windows Unicode case folding: `C:\Straße` matches `C:\STRASSE\chat` and `C:\STRAẞE\chat`,
+    //     while ASCII `C:\i\chat` stays distinct from dotless `C:\ı` (falls back to `C:\` drive root, never `proj-dotless-i`) (A6).
     const unicodeFold = await runDelta(
       makeSession({
         cwd: 'C:\\STRASSE\\chat',
@@ -1572,6 +1576,30 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     )
     expect(unicodeFold.stalePortalProjects).toEqual([
       { connectionId: 'local', profile: 'default', projectId: 'proj-strasse' }
+    ])
+    const capitalSharpS = await runDelta(
+      makeSession({
+        cwd: 'C:\\STRA\u1e9eE\\chat',
+        id: 's-capital-sharp-s',
+        last_active: 10850,
+        project_id: null,
+        title: 'Capital Sharp S'
+      })
+    )
+    expect(capitalSharpS.stalePortalProjects).toEqual([
+      { connectionId: 'local', profile: 'default', projectId: 'proj-strasse' }
+    ])
+    const dotlessNonMatch = await runDelta(
+      makeSession({
+        cwd: 'C:\\i\\chat',
+        id: 's-ascii-i',
+        last_active: 10900,
+        project_id: null,
+        title: 'ASCII i'
+      })
+    )
+    expect(dotlessNonMatch.stalePortalProjects).toEqual([
+      { connectionId: 'local', profile: 'default', projectId: 'proj-drive-root' }
     ])
 
     // 12. Shared resolver agrees with delta routing on external worktrees (A5).

@@ -188,9 +188,45 @@
 .portal-overview-heading-link:focus-visible,
 .portal-overview-row:focus-visible,
 .portal-overview-row-main:focus-visible,
-.portal-overview-review:focus-visible {
+.portal-overview-review:focus-visible,
+.portal-overview-add:focus-visible,
+.portal-overview-new-routine:focus-visible,
+.portal-overview-screen-preview:focus-visible {
   outline: 2px solid var(--portal-text-brand);
   outline-offset: 2px;
+}
+
+/* The section's own label and its one action share a line; the action sits on the card's edge. */
+.portal-overview-routines-label {
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.portal-overview-add {
+  display: inline-flex;
+  width: 1.5rem;
+  height: 1.5rem;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--portal-radius-surface);
+  background: none;
+  color: var(--portal-text-quaternary);
+  cursor: pointer;
+}
+
+.portal-overview-add:hover {
+  background: var(--portal-surface-row-hover);
+  color: var(--portal-text-primary);
+}
+
+.portal-overview-add > svg,
+.portal-overview-new-routine > svg {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex: 0 0 auto;
 }
 
 .portal-overview-chevron {
@@ -220,10 +256,81 @@
 }
 
 .portal-overview-screen {
+  display: flex;
   min-width: 0;
+  flex-direction: column;
+  gap: 0.375rem;
   padding: 0.25rem;
   border-radius: var(--portal-radius-panel);
   background: var(--portal-raw-ink-4);
+}
+
+/* A still of the bot's desktop: the frame the pane last saw. It is the control, so a press
+   anywhere on the picture opens (or fronts) the Screen tab beside Overview. */
+.portal-overview-screen-preview {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid var(--portal-stroke-control);
+  border-radius: var(--portal-radius-surface);
+  background: var(--portal-surface-field);
+  cursor: pointer;
+}
+
+.portal-overview-screen-preview:hover {
+  border-color: var(--portal-stroke-strong);
+}
+
+.portal-overview-screen-preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* The screen stopped after this frame: keep the last seen picture, clearly not live. */
+.portal-overview-screen-preview img[data-seen='last'] {
+  opacity: 0.55;
+  filter: grayscale(1);
+}
+
+.portal-overview-screen-placeholder {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  place-items: center;
+  color: var(--portal-text-quaternary);
+}
+
+.portal-overview-screen-caption {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  margin: 0;
+  padding: 0 0.5rem;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-caption-size);
+  line-height: 1.35;
+}
+
+.portal-overview-screen-dot {
+  width: 0.375rem;
+  height: 0.375rem;
+  flex: 0 0 auto;
+  border-radius: var(--portal-radius-round);
+  background: var(--portal-text-quaternary);
+}
+
+.portal-overview-screen-dot[data-status='live'] {
+  background: var(--portal-raw-green);
+}
+
+.portal-overview-screen-dot[data-status='human'],
+.portal-overview-screen-dot[data-status='other'] {
+  background: var(--portal-status-attention);
 }
 
 .portal-overview-item-filters {
@@ -274,6 +381,42 @@
   font-size: var(--portal-type-body-size);
   font-weight: var(--portal-weight-medium);
   line-height: 1.35;
+}
+
+/* An empty Routines card still offers the one thing it is for: making a routine for this agent. */
+.portal-overview-routines-empty {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.25rem;
+  padding-inline: 0 0.25rem;
+}
+
+.portal-overview-routines-empty > .portal-overview-empty {
+  min-width: 0;
+  flex: 1;
+}
+
+.portal-overview-new-routine {
+  display: inline-flex;
+  height: 2rem;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0.375rem;
+  padding-inline: 0.5rem;
+  border: 0;
+  border-radius: var(--portal-radius-surface);
+  background: none;
+  color: var(--portal-text-brand);
+  cursor: pointer;
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1;
+}
+
+.portal-overview-new-routine:hover {
+  background: var(--portal-surface-row-hover);
 }
 
 /* ── Needs you: an amber tint card, hidden entirely when nothing waits ─────────────────────── */

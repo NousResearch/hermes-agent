@@ -20,7 +20,7 @@ from tools.context import CallIds
 from tools.registry import registry, tool_error
 from tools.results import _sanitize_tool_error
 from tools.todo_tool import TODO_LEGACY_ALIASES, TODO_SCHEMA
-from tools.toolsets import _apply_toolset_selection, _select_tool_names, get_toolset
+from tools.toolsets import _select_tool_names, is_parked_mcp_tool_selected
 
 logger = logging.getLogger(__name__)
 
@@ -114,60 +114,6 @@ def _execute_code_tool_names(enabled_tools: list[str], enabled_toolsets: Optiona
     return sorted(set(enabled_tools) | reachable)
 
 
-def _expand_toolset_names(names: list[str]) -> set[str]:
-    seen: set[str] = set()
-    stack = list(names)
-    while stack:
-        ts_name = stack.pop()
-        if ts_name in seen:
-            continue
-        seen.add(ts_name)
-        ts_def = get_toolset(ts_name, include_registry=True)
-        if ts_def:
-            stack.extend(ts_def.get("includes", ()))
-    return seen
-
-
-def _expand_disabled_toolset_names(names: list[str]) -> set[str]:
-    """Match ``_apply_toolset_selection(..., disable=True)`` / ``bundle_non_core_tools``:
-    ``hermes-*`` bundles and posture toolsets with a ``tools`` list subtract only one level of
-    ``includes``; all other toolsets expand recursively."""
-    expanded: set[str] = set()
-    for name in names:
-        ts_def = get_toolset(name, include_registry=True)
-        is_bundle = name.startswith("hermes-") or bool((ts_def or {}).get("posture"))
-        if is_bundle and ts_def and "tools" in ts_def:
-            expanded.add(name)
-            expanded.update(inc for inc in ts_def.get("includes", ()) if inc not in {"all", "*"})
-        else:
-            expanded.update(_expand_toolset_names([name]))
-    return expanded
-
-
-def _parked_mcp_tool_allowed_in_session(
-    tool_name: str,
-    server_name: str,
-    enabled_toolsets: Optional[list[str]],
-    disabled_toolsets: Optional[list[str]],
-) -> bool:
-    mcp_names = {server_name, f"mcp-{server_name}", "all", "*"}
-    if enabled_toolsets is None:
-        allowed = True
-    else:
-        enabled_tools = _select_tool_names(enabled_toolsets, None, quiet_mode=True)
-        allowed = tool_name in enabled_tools or bool(_expand_toolset_names(enabled_toolsets) & mcp_names)
-    if not allowed:
-        return False
-    if disabled_toolsets:
-        if _expand_disabled_toolset_names(disabled_toolsets) & mcp_names:
-            return False
-        probe = {tool_name}
-        _apply_toolset_selection(probe, disabled_toolsets, quiet_mode=True, disable=True)
-        if tool_name not in probe:
-            return False
-    return True
-
-
 def _resolve_parked_bridge_call(
     ts: Any,
     args: dict[str, Any],
@@ -192,7 +138,7 @@ def _resolve_parked_bridge_call(
         return None
     if refusal := tool_context.hosted_tool_refusal(name):
         return tool_error(refusal), None
-    if not _parked_mcp_tool_allowed_in_session(name, server_name, enabled_toolsets, disabled_toolsets):
+    if not is_parked_mcp_tool_selected(name, server_name, enabled_toolsets, disabled_toolsets):
         return tool_error(ts.scope_block_reason(name)), None
     return None, (name, entries[0]["arguments"], True)
 
@@ -351,7 +297,7 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
         if registry.get_entry(function_name) is None and function_name.startswith("mcp__"):
             from tools.mcp.manager import lookup_parked_mcp_tool, try_revive_parked_tool  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls
             if parked_server := lookup_parked_mcp_tool(function_name):
-                if not _parked_mcp_tool_allowed_in_session(function_name, parked_server, enabled_toolsets, disabled_toolsets):
+                if not is_parked_mcp_tool_selected(function_name, parked_server, enabled_toolsets, disabled_toolsets):
                     return tool_error(f"'{function_name}' is not available in this session.")
                 if revival_err := try_revive_parked_tool(function_name):
                     return tool_error(revival_err)

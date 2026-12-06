@@ -42,6 +42,7 @@ import {
   sessionsChangeNoticeForTick,
   sessionsNoticeMatchesOwner
 } from '@/store/live-sync'
+import { fetchPortalProjectSessions } from '@/store/portal-projects-sync'
 import { $onBattery, batteryPollInterval } from '@/store/power'
 import {
   $profileScope,
@@ -1210,6 +1211,14 @@ function executeScopedSessionsChangeBatch(
         if (result.needsProjectTreeRefresh && !treeAlreadyRefreshed) {
           void refreshProjectTree()
         }
+
+        for (const target of result.stalePortalProjects) {
+          void fetchPortalProjectSessions(
+            { connectionId: target.connectionId, profile: target.profile },
+            target.projectId,
+            { force: true }
+          )
+        }
       })
     }
   } else if (listMatch.entries.length > 0) {
@@ -1222,6 +1231,14 @@ function executeScopedSessionsChangeBatch(
 
       if (result.needsProjectTreeRefresh && !treeAlreadyRefreshed) {
         void refreshProjectTree()
+      }
+
+      for (const target of result.stalePortalProjects) {
+        void fetchPortalProjectSessions(
+          { connectionId: target.connectionId, profile: target.profile },
+          target.projectId,
+          { force: true }
+        )
       }
     })
   }

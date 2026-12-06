@@ -5,6 +5,7 @@ import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/delta-refresh-watermarks'
 import { resetLiveSync } from '@/store/live-sync'
 import {
+  $portalAgentProjects,
   $portalNonExplicitShelfSessions,
   $portalProjectSessions,
   portalProjectCacheKey
@@ -59,6 +60,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     setCronSessions([])
     $portalProjectSessions.set({})
     $portalNonExplicitShelfSessions.set({})
+    $portalAgentProjects.set({})
     $projectTree.set([])
     $removedSessionIds.set(new Set())
     $archivedSessions.set([])
@@ -124,7 +126,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
 
-    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false })
+    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, stalePortalProjects: [], touchedArchived: false })
     expect(getSessionMock).toHaveBeenCalledTimes(1)
     expect(getSessionMock).toHaveBeenCalledWith('s1', { connectionId: 'local', profile: 'default' })
 
@@ -163,7 +165,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
 
-    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false })
+    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, stalePortalProjects: [], touchedArchived: false })
     expect(getSessionMock).not.toHaveBeenCalled()
     expect($sessions.get().map(r => r.id)).toEqual(['s2'])
   })
@@ -228,7 +230,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
 
-    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: true })
+    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, stalePortalProjects: [], touchedArchived: true })
     expect($sessions.get()).toEqual([])
     expect($messagingSessions.get().map(r => r.id)).toEqual(['tg-1'])
     expect($cronSessions.get().map(r => r.id)).toEqual(['cron-1'])
@@ -301,7 +303,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
 
-    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false })
+    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, stalePortalProjects: [], touchedArchived: false })
     expect($sessions.get().find(r => r.id === 's-read-1')?.unread).toBe(true)
     expect($sessions.get().find(r => r.id === 's-read-2')?.unread).toBe(true)
   })
@@ -447,7 +449,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
 
-    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: true })
+    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, stalePortalProjects: [], touchedArchived: true })
     expect($archivedSessions.get().map(r => r.id)).toEqual(['s-arch-keep'])
     expect($sessions.get().map(r => r.id)).toEqual(['s-arch-unarch'])
   })
@@ -471,7 +473,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'homelab'
     )
 
-    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false })
+    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, stalePortalProjects: [], touchedArchived: false })
     expect(getSessionMock).toHaveBeenCalledWith('s-new-local', { connectionId: 'local', profile: 'default' })
     const inserted = $sessions.get().find(r => r.id === 's-new-local')
     expect(inserted?.connection_id).toBe('local')
@@ -514,7 +516,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
 
-    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false })
+    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, stalePortalProjects: [], touchedArchived: false })
     expect($sessions.get().find(r => r.id === 's-mark-read')?.unread).toBe(false)
   })
 
@@ -556,7 +558,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
 
-    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false })
+    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, stalePortalProjects: [], touchedArchived: false })
     const updatedProject = $projectTree.get()[0]
     expect(updatedProject?.lastActive).toBe(3500)
     expect(updatedProject?.previewSessions?.map(r => r.id)).toEqual(['s-older', 's-top'])
@@ -684,7 +686,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     resolveFirst(makeSession({ id: 's-old-1', last_active: 2000, title: 'Outgoing conn row 1' }))
     const result = await pendingBatch
 
-    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false })
+    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, stalePortalProjects: [], touchedArchived: false })
     // Neither row 1 nor row 2 from the outgoing connection should be fetched/inserted, and s-new-conn must remain intact.
     expect(getSessionMock).toHaveBeenCalledTimes(1)
     expect($sessions.get().map(r => r.id)).toEqual(['s-new-conn'])
@@ -759,7 +761,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
 
-    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false })
+    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, stalePortalProjects: [], touchedArchived: false })
     expect($sessions.get().map(r => r.id)).toEqual(['s-tg-desk', 's-keep'])
     expect($messagingSessions.get().map(r => r.id)).toEqual(['s-cli-tg'])
     expect($cronSessions.get().map(r => r.id)).toEqual(['s-cli-cron'])
@@ -833,7 +835,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
 
-    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false })
+    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, stalePortalProjects: [], touchedArchived: false })
     expect($sessions.get()).toEqual([])
     expect($projectTree.get()[0]?.previewSessions?.[0]?.title).toBe('ACP updated')
     expect($projectTree.get()[0]?.repos[0]?.groups[0]?.sessions[0]?.title).toBe('ACP updated')
@@ -970,7 +972,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
 
-    expect(singleResult).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false })
+    expect(singleResult).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, stalePortalProjects: [], touchedArchived: false })
     expect($projectTree.get()[0]?.sessionCount).toBe(0)
     expect($projectTree.get()[0]?.repos[0]?.sessionCount).toBe(0)
     expect($projectTree.get()[0]?.repos[0]?.groups[0]?.sessionCount).toBe(0)
@@ -1020,7 +1022,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
 
-    expect(multiResult).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: true, touchedArchived: false })
+    expect(multiResult).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: true, stalePortalProjects: [], touchedArchived: false })
     expect($projectTree.get()[0]?.sessionCount).toBe(1)
   })
 
@@ -1060,10 +1062,144 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
 
-    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false })
+    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, stalePortalProjects: [], touchedArchived: false })
     expect($portalProjectSessions.get()[portalKey]?.sessions?.map(r => r.id)).toEqual(['s-keep'])
     expect($portalProjectSessions.get()[portalKey]?.shelfSessions).toEqual([])
     expect($portalProjectSessions.get()[portalKey]?.sessionIds).toEqual(['s-keep'])
     expect($portalProjectSessions.get()[portalKey]?.sessionCount).toBe(1)
+  })
+
+  it('bubbles older page-2+ ACP chats into paged project caches via project_id or flags scoped refresh when unclaimed', async () => {
+    const owner = { connectionId: 'local', profile: 'default' }
+    const ownerKey = agentSidebarKey(owner)
+    const page1Row = makeSession({ id: 's-p1', last_active: 1000, source: 'cli', title: 'Page 1 chat' })
+
+    // 1. Paged $projectTree + explicit project_id -> bubbles straight into previewSessions with 0 RPCs.
+    $projectTree.set([
+      {
+        hasMore: true,
+        id: 'proj-paged',
+        label: 'Paged Proj',
+        lastActive: 1000,
+        path: '/paged',
+        previewSessions: [page1Row],
+        repos: [],
+        sessionCount: 30,
+        sessionIds: ['s-p1']
+      }
+    ])
+    const portalKey = portalProjectCacheKey(owner, 'proj-paged')
+    $portalProjectSessions.set({
+      [portalKey]: {
+        failed: false,
+        hasMore: true,
+        loading: false,
+        nextCursor: 'cursor-1',
+        paged: true,
+        sessionCount: 30,
+        sessionIds: ['s-p1'],
+        sessions: [page1Row]
+      }
+    })
+
+    getSessionMock.mockResolvedValueOnce(
+      makeSession({
+        id: 's-acp-old',
+        last_active: 5000,
+        project_id: 'proj-paged',
+        source: 'acp',
+        title: 'Older ACP reply'
+      })
+    )
+
+    const explicitResult = await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-acp-old']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    expect(explicitResult.fallbackToFullRefresh).toBe(false)
+    expect(explicitResult.needsProjectTreeRefresh).toBe(false)
+    expect(explicitResult.stalePortalProjects).toEqual([])
+    expect($projectTree.get()[0]?.previewSessions?.[0]?.id).toBe('s-acp-old')
+    expect($projectTree.get()[0]?.lastActive).toBe(5000)
+    expect($projectTree.get()[0]?.sessionCount).toBe(30)
+    expect($portalProjectSessions.get()[portalKey]?.sessions?.[0]?.id).toBe('s-acp-old')
+    expect($portalProjectSessions.get()[portalKey]?.sessionCount).toBe(30)
+    expect($portalProjectSessions.get()[portalKey]?.nextCursor).toBe('cursor-1')
+
+    // 2. Paged $projectTree & folder-backed Portal project + unclaimed older ACP chat (no project_id)
+    //    -> requests scoped project tree refresh and scoped Portal project refresh (skipping folderless projects).
+    const folderlessKey = portalProjectCacheKey(owner, 'proj-folderless')
+    $portalAgentProjects.set({
+      [ownerKey]: {
+        projects: [
+          { backend: true, createdAt: 1, id: 'proj-paged', name: 'Paged Proj', path: '/paged' },
+          { backend: true, createdAt: 2, id: 'proj-folderless', name: 'Notes', path: null }
+        ],
+        sessionProject: {}
+      }
+    })
+    $portalProjectSessions.set({
+      [portalKey]: {
+        failed: false,
+        hasMore: true,
+        loading: false,
+        nextCursor: 'cursor-1',
+        paged: true,
+        sessionCount: 30,
+        sessionIds: ['s-p1'],
+        sessions: [page1Row]
+      },
+      [folderlessKey]: {
+        failed: false,
+        hasMore: true,
+        loading: false,
+        nextCursor: 'cursor-2',
+        paged: true,
+        sessionCount: 30,
+        sessionIds: ['s-p1'],
+        sessions: [page1Row]
+      }
+    })
+
+    getSessionMock.mockResolvedValueOnce(
+      makeSession({
+        cwd: '/paged/worktree',
+        id: 's-acp-inferred',
+        last_active: 6000,
+        project_id: null,
+        source: 'acp',
+        title: 'Inferred older ACP chat'
+      })
+    )
+
+    const inferredResult = await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-acp-inferred']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    expect(inferredResult.fallbackToFullRefresh).toBe(false)
+    expect(inferredResult.needsProjectTreeRefresh).toBe(true)
+    expect(inferredResult.stalePortalProjects).toEqual([
+      { connectionId: null, profile: 'default', projectId: 'proj-paged' }
+    ])
   })
 })

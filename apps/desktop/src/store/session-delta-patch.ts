@@ -344,9 +344,16 @@ function normalizePatchedRow(
   }
 }
 
+export interface StalePortalProjectTarget {
+  connectionId: null | string
+  profile: string
+  projectId: string
+}
+
 export interface SessionDeltaPatchResult {
   fallbackToFullRefresh: boolean
   needsProjectTreeRefresh: boolean
+  stalePortalProjects: StalePortalProjectTarget[]
   touchedArchived: boolean
 }
 
@@ -421,14 +428,35 @@ function removeFromNonTargetSlices(
   return needsProjectTreeRefresh
 }
 
+function patchProjectCaches(
+  owner: { connectionId: null | string; profile: string },
+  row: SessionInfo,
+  allow: AllowedDeltaTargets
+): { needsProjectTreeRefresh: boolean; stalePortalProjects: StalePortalProjectTarget[] } {
+  const portal = patchPortalProjectSessionRow(owner, row, allow.isPortalProjectCurrent)
+  const stalePortalProjects = portal.staleProjectIds.map(projectId => ({
+    connectionId: owner.connectionId,
+    profile: owner.profile,
+    projectId
+  }))
+  const needsProjectTreeRefresh = allow.projectTree
+    ? patchProjectTreeSessionRow(owner, row).needsProjectTreeRefresh
+    : false
+
+  return { needsProjectTreeRefresh, stalePortalProjects }
+}
+
 function routeNonSidebarLocalSource(
   owner: { connectionId: null | string; profile: string },
   row: SessionInfo,
   source: string,
   allow: AllowedDeltaTargets
-): boolean {
+): { needsProjectTreeRefresh: boolean; stalePortalProjects: StalePortalProjectTarget[] } {
   if (NON_PROJECT_LOCAL_SOURCES.has(source)) {
-    return removeSessionEverywhere(owner, row.id, false, allow).needsProjectTreeRefresh
+    return {
+      needsProjectTreeRefresh: removeSessionEverywhere(owner, row.id, false, allow).needsProjectTreeRefresh,
+      stalePortalProjects: []
+    }
   }
 
   // Top-level ACP chats stay excluded from flat Recents/Cron/Messaging lists
@@ -445,13 +473,7 @@ function routeNonSidebarLocalSource(
     removeFromSlice(setMessagingSessions, owner, row.id)
   }
 
-  patchPortalProjectSessionRow(owner, row, allow.isPortalProjectCurrent)
-
-  if (allow.projectTree) {
-    patchProjectTreeSessionRow(owner, row)
-  }
-
-  return false
+  return patchProjectCaches(owner, row, allow)
 }
 
 function upsertInDestinationSlice(
@@ -459,13 +481,13 @@ function upsertInDestinationSlice(
   row: SessionInfo,
   destination: 'cron' | 'messaging' | 'recents',
   allow: AllowedDeltaTargets
-): void {
+): { needsProjectTreeRefresh: boolean; stalePortalProjects: StalePortalProjectTarget[] } {
   if (destination === 'cron') {
     if (allow.cron) {
       upsertInSlice(setCronSessions, owner, row)
     }
 
-    return
+    return { needsProjectTreeRefresh: false, stalePortalProjects: [] }
   }
 
   if (destination === 'messaging') {
@@ -473,18 +495,14 @@ function upsertInDestinationSlice(
       upsertInSlice(setMessagingSessions, owner, row)
     }
 
-    return
+    return { needsProjectTreeRefresh: false, stalePortalProjects: [] }
   }
 
   if (allow.recents) {
     upsertInSlice(setSessions, owner, row)
   }
 
-  patchPortalProjectSessionRow(owner, row, allow.isPortalProjectCurrent)
-
-  if (allow.projectTree) {
-    patchProjectTreeSessionRow(owner, row)
-  }
+  return patchProjectCaches(owner, row, allow)
 }
 
 function routePatchedSessionRow(
@@ -499,21 +517,26 @@ function routePatchedSessionRow(
   if (shouldRemoveFromSidebar(row, hidden)) {
     const { needsProjectTreeRefresh } = removeSessionEverywhere(owner, row.id, !row.archived, allow)
 
-    return { fallbackToFullRefresh: false, needsProjectTreeRefresh, touchedArchived }
+    return { fallbackToFullRefresh: false, needsProjectTreeRefresh, stalePortalProjects: [], touchedArchived }
   }
 
   const source = normalizeSessionSource(row.source ?? '')
 
   if (source && NON_SIDEBAR_LOCAL_SOURCES.has(source)) {
-    const needsProjectTreeRefresh = routeNonSidebarLocalSource(owner, row, source, allow)
+    const projectSync = routeNonSidebarLocalSource(owner, row, source, allow)
 
-    return { fallbackToFullRefresh: false, needsProjectTreeRefresh, touchedArchived }
+    return {
+      fallbackToFullRefresh: false,
+      needsProjectTreeRefresh: projectSync.needsProjectTreeRefresh,
+      stalePortalProjects: projectSync.stalePortalProjects,
+      touchedArchived
+    }
   }
 
   const destination: 'cron' | 'messaging' | 'recents' =
     source === 'cron' ? 'cron' : isMessagingSource(source) ? 'messaging' : 'recents'
 
-  const needsProjectTreeRefresh = removeFromNonTargetSlices(owner, row.id, destination, allow)
+  const evictionNeedsTree = removeFromNonTargetSlices(owner, row.id, destination, allow)
 
   // A brand-new untitled chat needs its first-message preview from the list endpoint,
   // unless a fresher refresh for that destination slice has already fenced this owner.
@@ -521,16 +544,38 @@ function routePatchedSessionRow(
     const destinationAllowed =
       destination === 'cron' ? allow.cron : destination === 'messaging' ? allow.messaging : allow.recents
 
-    return { fallbackToFullRefresh: destinationAllowed, needsProjectTreeRefresh, touchedArchived }
+    return {
+      fallbackToFullRefresh: destinationAllowed,
+      needsProjectTreeRefresh: evictionNeedsTree,
+      stalePortalProjects: [],
+      touchedArchived
+    }
   }
 
-  upsertInDestinationSlice(owner, row, destination, allow)
+  const upsertSync = upsertInDestinationSlice(owner, row, destination, allow)
 
-  return { fallbackToFullRefresh: false, needsProjectTreeRefresh, touchedArchived }
+  return {
+    fallbackToFullRefresh: false,
+    needsProjectTreeRefresh: evictionNeedsTree || upsertSync.needsProjectTreeRefresh,
+    stalePortalProjects: upsertSync.stalePortalProjects,
+    touchedArchived
+  }
 }
 
 function anyListTargetAllowed(allow: AllowedDeltaTargets): boolean {
   return allow.recents || allow.cron || allow.messaging
+}
+
+function emptyDeltaPatchResult(
+  overrides: Partial<SessionDeltaPatchResult> = {}
+): SessionDeltaPatchResult {
+  return {
+    fallbackToFullRefresh: false,
+    needsProjectTreeRefresh: false,
+    stalePortalProjects: [],
+    touchedArchived: false,
+    ...overrides
+  }
 }
 
 async function applySingleSessionDelta(
@@ -556,7 +601,7 @@ async function applySingleSessionDelta(
       fetched = await getSession(sessionId, fetchScopeFor(owner, activeConnectionId))
     } catch (err) {
       if (!isCoreDeltaWriteCurrent(owner, sessionId, stamp)) {
-        return { fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false }
+        return emptyDeltaPatchResult()
       }
 
       const allow = allowedTargetsFor(owner, stamp, sessionId)
@@ -564,32 +609,32 @@ async function applySingleSessionDelta(
       if (isNotFoundError(err)) {
         const { needsProjectTreeRefresh, removedArchived } = removeSessionEverywhere(owner, sessionId, true, allow)
 
-        return { fallbackToFullRefresh: false, needsProjectTreeRefresh, touchedArchived: removedArchived }
+        return emptyDeltaPatchResult({ needsProjectTreeRefresh, touchedArchived: removedArchived })
       }
 
-      return { fallbackToFullRefresh: anyListTargetAllowed(allow), needsProjectTreeRefresh: false, touchedArchived: false }
+      return emptyDeltaPatchResult({ fallbackToFullRefresh: anyListTargetAllowed(allow) })
     }
 
     if (!isCoreDeltaWriteCurrent(owner, sessionId, stamp)) {
-      return { fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false }
+      return emptyDeltaPatchResult()
     }
 
     const allow = allowedTargetsFor(owner, stamp, sessionId)
 
     if (!fetched || typeof fetched !== 'object') {
-      return { fallbackToFullRefresh: anyListTargetAllowed(allow), needsProjectTreeRefresh: false, touchedArchived: false }
+      return emptyDeltaPatchResult({ fallbackToFullRefresh: anyListTargetAllowed(allow) })
     }
 
     const raw = fetched as SessionInfo & { end_reason?: null | string; hidden?: boolean | number }
 
     if (raw.end_reason === 'compression' || (fetched.parent_session_id && !existing)) {
-      return { fallbackToFullRefresh: anyListTargetAllowed(allow), needsProjectTreeRefresh: false, touchedArchived: false }
+      return emptyDeltaPatchResult({ fallbackToFullRefresh: anyListTargetAllowed(allow) })
     }
 
     const normalized = normalizePatchedRow(fetched, existing, owner, activeConnectionId)
 
     if (tombstoneLifecycleChanged(tombstoneSnapshot, [sessionId, ...tombstoneRowIds(normalized)])) {
-      return { fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false }
+      return emptyDeltaPatchResult()
     }
 
     const [row] = keepLandedPortalMemberships([normalized], membershipEpoch)
@@ -611,13 +656,14 @@ export async function applySessionsChangeDelta(
   const batchBootGeneration = $gatewayBootGeneration.get()
   let touchedArchived = false
   let needsProjectTreeRefresh = false
+  const stalePortalByKey = new Map<string, StalePortalProjectTarget>()
 
   for (const entry of entries) {
     const owner = { connectionId: entry.connectionId, profile: entry.profile }
 
     for (const deletedId of entry.deletedIds) {
       if ($gatewayBootGeneration.get() !== batchBootGeneration) {
-        return { fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false }
+        return emptyDeltaPatchResult()
       }
 
       advanceDeltaWriteFence(owner, deletedId)
@@ -632,25 +678,43 @@ export async function applySessionsChangeDelta(
       }
 
       if ($gatewayBootGeneration.get() !== batchBootGeneration) {
-        return { fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false }
+        return emptyDeltaPatchResult()
       }
 
       const single = await applySingleSessionDelta(owner, sessionId, activeConnectionId, batchBootGeneration)
 
       if ($gatewayBootGeneration.get() !== batchBootGeneration) {
-        return { fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false }
+        return emptyDeltaPatchResult()
       }
 
       touchedArchived ||= single.touchedArchived
       needsProjectTreeRefresh ||= single.needsProjectTreeRefresh
 
+      for (const target of single.stalePortalProjects) {
+        const key = `${changeNoticeOwnerKey(target.connectionId, target.profile)}\u0000${target.projectId}`
+
+        if (!stalePortalByKey.has(key)) {
+          stalePortalByKey.set(key, target)
+        }
+      }
+
       if (single.fallbackToFullRefresh) {
-        return { fallbackToFullRefresh: true, needsProjectTreeRefresh, touchedArchived }
+        return {
+          fallbackToFullRefresh: true,
+          needsProjectTreeRefresh,
+          stalePortalProjects: [...stalePortalByKey.values()],
+          touchedArchived
+        }
       }
     }
   }
 
-  return { fallbackToFullRefresh: false, needsProjectTreeRefresh, touchedArchived }
+  return {
+    fallbackToFullRefresh: false,
+    needsProjectTreeRefresh,
+    stalePortalProjects: [...stalePortalByKey.values()],
+    touchedArchived
+  }
 }
 
 /** Connections whose chat rows are currently represented in the sidebar session lists.

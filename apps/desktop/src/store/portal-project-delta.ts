@@ -4,94 +4,195 @@
 import type { SessionInfo } from '@/hermes'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import {
+  $portalAgentProjects,
   $portalNonExplicitShelfSessions,
   $portalProjectSessions,
+  type PortalProjectBackendSessions,
   portalProjectCacheKey
 } from '@/store/portal-projects'
 
-/** Patch one updated session row across `owner`'s hydrated `$portalProjectSessions` lists
- *  in place for steady-state S5 deltas without refetching `projects.project_sessions`. */
-export function patchPortalProjectSessionRow(
+function recencyOf(row: SessionInfo): number {
+  return Number(row.last_active || row.started_at || 0)
+}
+
+function isPortalEntryTruncated(entry: PortalProjectBackendSessions): boolean {
+  return Boolean(
+    entry.hasMore === true || entry.hasMore === null || entry.sessionIds.length < entry.sessionCount
+  )
+}
+
+function portalProjectCanMatchFolder(owner: AgentSidebarOwner, projectId: string): boolean {
+  const entry = $portalAgentProjects.get()[agentSidebarKey(owner)]
+  const project = entry?.projects.find(item => item.id === projectId)
+
+  if (!project) {
+    return true
+  }
+
+  return Boolean(project.path?.trim() || project.folders?.some(folder => folder.trim()))
+}
+
+function patchPortalEntry(
+  entry: PortalProjectBackendSessions,
+  updated: SessionInfo,
+  explicitMatch: boolean
+): { changed: boolean; matched: boolean; nextEntry: PortalProjectBackendSessions } {
+  let matched = false
+  let sessions = entry.sessions
+
+  if (entry.sessions) {
+    let foundInSessions = false
+    const mapped = entry.sessions.map(row => {
+      if (row.id !== updated.id && row._lineage_root_id !== updated.id) {
+        return row
+      }
+
+      foundInSessions = true
+      matched = true
+
+      return { ...row, ...updated }
+    })
+
+    if (foundInSessions) {
+      sessions = mapped
+    } else if (explicitMatch) {
+      matched = true
+      sessions = [...entry.sessions, updated].sort((a, b) => recencyOf(b) - recencyOf(a))
+    }
+  }
+
+  let shelfChanged = false
+  const shelfSessions = entry.shelfSessions?.length
+    ? entry.shelfSessions.map(row => {
+        if (row.id !== updated.id && row._lineage_root_id !== updated.id) {
+          return row
+        }
+
+        shelfChanged = true
+        matched = true
+
+        return { ...row, ...updated }
+      })
+    : entry.shelfSessions
+
+  if (!matched) {
+    return { changed: false, matched: false, nextEntry: entry }
+  }
+
+  const sessionIds =
+    explicitMatch && !entry.sessionIds.includes(updated.id) ? [...entry.sessionIds, updated.id] : entry.sessionIds
+
+  return {
+    changed: sessions !== entry.sessions || shelfChanged || sessionIds !== entry.sessionIds,
+    matched: true,
+    nextEntry: {
+      ...entry,
+      ...(shelfChanged ? { shelfSessions } : {}),
+      sessionIds,
+      sessions
+    }
+  }
+}
+
+function patchNonExplicitShelfRow(
   owner: AgentSidebarOwner,
   updated: SessionInfo,
   isProjectCurrent?: (projectId: string) => boolean
 ): boolean {
-  const prefix = portalProjectCacheKey(owner, '')
-  const current = $portalProjectSessions.get()
-  let patched = false
-  const next = { ...current }
-
-  for (const [key, entry] of Object.entries(current)) {
-    if (!key.startsWith(prefix) || (!entry.sessions?.length && !entry.shelfSessions?.length)) {
-      continue
-    }
-
-    if (isProjectCurrent && !isProjectCurrent(key.slice(prefix.length))) {
-      continue
-    }
-
-    let entryChanged = false
-    const sessions = entry.sessions?.length
-      ? entry.sessions.map(row => {
-          if (row.id !== updated.id && row._lineage_root_id !== updated.id) {
-            return row
-          }
-
-          entryChanged = true
-          patched = true
-
-          return { ...row, ...updated }
-        })
-      : entry.sessions
-    const shelfSessions = entry.shelfSessions?.length
-      ? entry.shelfSessions.map(row => {
-          if (row.id !== updated.id && row._lineage_root_id !== updated.id) {
-            return row
-          }
-
-          entryChanged = true
-          patched = true
-
-          return { ...row, ...updated }
-        })
-      : entry.shelfSessions
-
-    if (entryChanged) {
-      next[key] = {
-        ...entry,
-        ...(shelfSessions !== entry.shelfSessions ? { shelfSessions } : {}),
-        sessions
-      }
-    }
-  }
-
-  if (patched) {
-    $portalProjectSessions.set(next)
+  if (isProjectCurrent && !isProjectCurrent('__no_project__')) {
+    return false
   }
 
   const shelfOwnerKey = agentSidebarKey(owner)
   const nonExplicit = $portalNonExplicitShelfSessions.get()
   const ownerShelf = nonExplicit[shelfOwnerKey]
 
-  if (ownerShelf?.length && (!isProjectCurrent || isProjectCurrent('__no_project__'))) {
-    let shelfChanged = false
-    const nextShelf = ownerShelf.map(row => {
-      if (row.id !== updated.id && row._lineage_root_id !== updated.id) {
-        return row
+  if (!ownerShelf?.length) {
+    return false
+  }
+
+  let shelfChanged = false
+  const nextShelf = ownerShelf.map(row => {
+    if (row.id !== updated.id && row._lineage_root_id !== updated.id) {
+      return row
+    }
+
+    shelfChanged = true
+
+    return { ...row, ...updated }
+  })
+
+  if (shelfChanged) {
+    $portalNonExplicitShelfSessions.set({ ...nonExplicit, [shelfOwnerKey]: nextShelf })
+  }
+
+  return shelfChanged
+}
+
+/** Patch one updated session row across `owner`'s hydrated `$portalProjectSessions` lists
+ *  in place for steady-state S5 deltas without refetching `projects.project_sessions`.
+ *  Bubbles older page-2+ rows directly when `updated.project_id` names a hydrated project,
+ *  and reports truncated folder-backed projects when an unclaimed `cwd` row cannot be placed. */
+export function patchPortalProjectSessionRow(
+  owner: AgentSidebarOwner,
+  updated: SessionInfo,
+  isProjectCurrent?: (projectId: string) => boolean
+): { matched: boolean; staleProjectIds: string[] } {
+  const prefix = portalProjectCacheKey(owner, '')
+  const current = $portalProjectSessions.get()
+  const explicitProjectId = typeof updated.project_id === 'string' && updated.project_id ? updated.project_id : null
+  let matched = false
+  let changedAny = false
+  const next = { ...current }
+  const truncatedFolderProjects: string[] = []
+
+  for (const [key, entry] of Object.entries(current)) {
+    if (!key.startsWith(prefix)) {
+      continue
+    }
+
+    const projectId = key.slice(prefix.length)
+
+    if (isProjectCurrent && !isProjectCurrent(projectId)) {
+      continue
+    }
+
+    const explicitMatch = explicitProjectId === projectId
+
+    if (entry.sessions !== null || entry.shelfSessions?.length) {
+      const patched = patchPortalEntry(entry, updated, explicitMatch)
+
+      if (patched.matched) {
+        matched = true
       }
 
-      shelfChanged = true
+      if (patched.changed) {
+        changedAny = true
+        next[key] = patched.nextEntry
+      }
+    }
 
-      return { ...row, ...updated }
-    })
-
-    if (shelfChanged) {
-      patched = true
-      $portalNonExplicitShelfSessions.set({ ...nonExplicit, [shelfOwnerKey]: nextShelf })
+    if (
+      entry.sessions !== null &&
+      isPortalEntryTruncated(entry) &&
+      portalProjectCanMatchFolder(owner, projectId)
+    ) {
+      truncatedFolderProjects.push(projectId)
     }
   }
 
-  return patched
+  if (changedAny) {
+    $portalProjectSessions.set(next)
+  }
+
+  if (patchNonExplicitShelfRow(owner, updated, isProjectCurrent)) {
+    matched = true
+  }
+
+  const staleProjectIds =
+    !matched && updated.project_id == null && Boolean(updated.cwd?.trim()) ? truncatedFolderProjects : []
+
+  return { matched, staleProjectIds }
 }
 
 /** Remove one deleted/archived session row from `owner`'s hydrated `$portalProjectSessions` lists. */

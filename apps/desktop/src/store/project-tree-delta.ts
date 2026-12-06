@@ -101,82 +101,156 @@ function mapProjectRepos(
   return { changed: anyChanged, repos: anyChanged ? nextRepos : repos }
 }
 
+function isProjectNodeTruncated(project: SidebarProjectTree): boolean {
+  return Boolean(
+    project.hasMore === true ||
+      project.hasMore === null ||
+      (Array.isArray(project.sessionIds) && project.sessionIds.length < project.sessionCount)
+  )
+}
+
+function patchSessionList(
+  list: SessionInfo[] | undefined,
+  owner: { connectionId: null | string; profile: string },
+  updated: SessionInfo
+): { changed: boolean; list: SessionInfo[] | undefined; matched: boolean } {
+  if (!list?.length) {
+    return { changed: false, list, matched: false }
+  }
+
+  let matched = false
+  const out = list.map(row => {
+    if (!sessionMatchesStoredId(row, updated.id) || !rowMatchesOwner(row, owner)) {
+      return row
+    }
+
+    matched = true
+
+    return { ...row, ...updated }
+  })
+
+  return { changed: matched, list: matched ? out : list, matched }
+}
+
+function projectNodeClaim(
+  project: SidebarProjectTree,
+  ownerMatches: boolean,
+  updated: SessionInfo
+): { claimed: boolean; explicitClaim: boolean } {
+  if (!ownerMatches) {
+    return { claimed: false, explicitClaim: false }
+  }
+
+  const explicitClaim = Boolean(updated.project_id && project.id === updated.project_id)
+  const sessionIdsClaim = Boolean(project.sessionIds?.some(id => sessionMatchesStoredId(updated, id)))
+
+  return { claimed: explicitClaim || sessionIdsClaim, explicitClaim }
+}
+
+function nextProjectSessionIds(
+  project: SidebarProjectTree,
+  updated: SessionInfo,
+  explicitClaim: boolean
+): string[] | undefined {
+  if (!explicitClaim || !Array.isArray(project.sessionIds)) {
+    return project.sessionIds
+  }
+
+  if (project.sessionIds.some(id => sessionMatchesStoredId(updated, id))) {
+    return project.sessionIds
+  }
+
+  return [...project.sessionIds, updated.id]
+}
+
+function patchProjectTreeNode(
+  project: SidebarProjectTree,
+  owner: { connectionId: null | string; profile: string },
+  updated: SessionInfo,
+  bumpedLastActive: number
+): { matched: boolean; project: SidebarProjectTree; truncatedOwner: boolean } {
+  const ownerMatches = projectNodeMatchesOwner(project, owner)
+  const truncatedOwner = ownerMatches && isProjectNodeTruncated(project)
+  const { claimed, explicitClaim } = projectNodeClaim(project, ownerMatches, updated)
+  const previewSessions = upsertProjectPreviewRow(project, owner, updated, claimed)
+  const shelf = patchSessionList(project.shelfSessions, owner, updated)
+  const mapped = mapProjectRepos(project.repos, list => patchSessionList(list, owner, updated).list ?? list)
+  const previewChanged = previewSessions !== project.previewSessions
+  const matched = claimed || previewChanged || shelf.matched || mapped.changed
+  const nextSessionIds = nextProjectSessionIds(project, updated, explicitClaim)
+  const touched = previewChanged || shelf.changed || mapped.changed || claimed
+  const nextLastActive = bumpedLastActive && touched ? Math.max(project.lastActive ?? 0, bumpedLastActive) : project.lastActive
+  const changed =
+    previewChanged ||
+    shelf.changed ||
+    mapped.changed ||
+    nextSessionIds !== project.sessionIds ||
+    nextLastActive !== project.lastActive
+
+  if (!changed) {
+    return { matched, project, truncatedOwner }
+  }
+
+  const updatedProject: SidebarProjectTree = { ...project, repos: mapped.repos }
+
+  if (nextLastActive !== undefined) {
+    updatedProject.lastActive = nextLastActive
+  }
+
+  if (previewSessions) {
+    updatedProject.previewSessions = previewSessions
+  }
+
+  if (shelf.list) {
+    updatedProject.shelfSessions = shelf.list
+  }
+
+  if (nextSessionIds) {
+    updatedProject.sessionIds = nextSessionIds
+  }
+
+  return { matched, project: updatedProject, truncatedOwner }
+}
+
 /** Patch one updated session row across `owner`'s `$projectTree` preview, shelf,
- *  and hydrated repo lanes in place without triggering a `projects.tree` rebuild. */
+ *  and hydrated repo lanes in place without triggering a `projects.tree` rebuild.
+ *  When a paged/truncated owner project cannot claim the row (e.g. an older page-2+
+ *  ACP or folder-inferred chat whose `project_id` is null), signals `needsProjectTreeRefresh`. */
 export function patchProjectTreeSessionRow(
   owner: { connectionId: null | string; profile: string },
   updated: SessionInfo
-): boolean {
+): { matched: boolean; needsProjectTreeRefresh: boolean } {
   const bumpedLastActive = recencyOf(updated)
+  let matchedAny = false
+  let hasTruncatedOwnerProject = false
 
-  return updateProjectTreeForOwner(owner, current => {
+  updateProjectTreeForOwner(owner, current => {
     let changedAny = false
     const next = current.map(project => {
-      const claimed = Boolean(
-        project.sessionIds?.some(id => sessionMatchesStoredId(updated, id)) && projectNodeMatchesOwner(project, owner)
-      )
-      const previewSessions = upsertProjectPreviewRow(project, owner, updated, claimed)
-      const shelfSessions = project.shelfSessions?.length
-        ? (() => {
-            let changed = false
-            const out = project.shelfSessions.map(row => {
-              if (!sessionMatchesStoredId(row, updated.id) || !rowMatchesOwner(row, owner)) {
-                return row
-              }
+      const result = patchProjectTreeNode(project, owner, updated, bumpedLastActive)
 
-              changed = true
-
-              return { ...row, ...updated }
-            })
-
-            return changed ? out : project.shelfSessions
-          })()
-        : project.shelfSessions
-      const mapped = mapProjectRepos(project.repos, list => {
-        let changed = false
-        const out = list.map(row => {
-          if (!sessionMatchesStoredId(row, updated.id) || !rowMatchesOwner(row, owner)) {
-            return row
-          }
-
-          changed = true
-
-          return { ...row, ...updated }
-        })
-
-        return changed ? out : list
-      })
-      const nextLastActive =
-        bumpedLastActive &&
-        (previewSessions !== project.previewSessions ||
-          shelfSessions !== project.shelfSessions ||
-          mapped.changed ||
-          claimed)
-          ? Math.max(project.lastActive ?? 0, bumpedLastActive)
-          : project.lastActive
-
-      if (
-        previewSessions === project.previewSessions &&
-        shelfSessions === project.shelfSessions &&
-        !mapped.changed &&
-        nextLastActive === project.lastActive
-      ) {
-        return project
+      if (result.matched) {
+        matchedAny = true
       }
 
-      changedAny = true
-
-      return {
-        ...project,
-        ...(nextLastActive !== undefined ? { lastActive: nextLastActive } : {}),
-        ...(previewSessions ? { previewSessions } : {}),
-        ...(shelfSessions ? { shelfSessions } : {}),
-        repos: mapped.repos
+      if (result.truncatedOwner) {
+        hasTruncatedOwnerProject = true
       }
+
+      if (result.project !== project) {
+        changedAny = true
+      }
+
+      return result.project
     })
 
     return changedAny ? next : current
   })
+
+  return {
+    matched: matchedAny,
+    needsProjectTreeRefresh: !matchedAny && hasTruncatedOwnerProject
+  }
 }
 
 function reconcileUnhydratedOverviewCounts(

@@ -28,8 +28,8 @@ def layers(tmp_path, monkeypatch):
     home, managed = tmp_path / "home", tmp_path / "managed"
     home.mkdir()
     managed.mkdir()
-    (home / "config.yaml").write_text(USER)
-    (managed / "config.yaml").write_text(MANAGED)
+    (home / "config.yaml").write_text(USER, encoding="utf-8")
+    (managed / "config.yaml").write_text(MANAGED, encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
     monkeypatch.setenv("OBS_NAME", "launch-value")

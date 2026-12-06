@@ -17,7 +17,8 @@ from typing import Any, Mapping, Optional
 # Version of the evaluation rules a token was made under; bump when they change.
 # 2: unbuildable values, scalar text reached and ``${VAR}`` substitution bytes are typed refusals;
 # diagnostics are a set.
-POLICY_VERSION = 2
+# 3: observer-local YAML parsing preserves warningful values without any warning emission.
+POLICY_VERSION = 3
 
 
 class Layer(str, Enum):

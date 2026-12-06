@@ -40,7 +40,7 @@ def test_each_binding_is_one_generation_across_an_edit(tmp_path):
 
 
 def test_unavailable_config_never_defaults_to_sqlite(tmp_path):
-    (tmp_path / "config.yaml").write_text("persistence: [broken\n")
+    (tmp_path / "config.yaml").write_text("persistence: [broken\n", encoding="utf-8")
     with pytest.raises(ObserverConfigUnavailable) as caught:
         bind_reader(acquire_file(context(tmp_path)))
     assert caught.value.reason is Reason.USER_INVALID

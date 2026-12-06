@@ -21,7 +21,7 @@ def test_observer_modules_import_no_mutable_config_graph():
     code = ("import json, sys\n"
             "import hermes_cli.config_observer, hermes_cli.config_observer.file, hermes_cli.config_observer.published\n"
             "print(json.dumps(sorted(sys.modules)))\n")
-    result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=120, check=False,
+    result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=120, check=False,
                             env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(ROOT), "PYTHONDONTWRITEBYTECODE": "1"})
     assert result.returncode == 0, result.stderr
     loaded = set(json.loads(result.stdout.splitlines()[-1]))

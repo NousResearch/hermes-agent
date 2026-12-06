@@ -2,7 +2,8 @@
 
 :class:`EffectTrap` records, while active, every application effect the observer contract
 forbids: filesystem mutation (audit events for write-mode opens, mkdir, rename, remove, chmod,
-utime, ...), any logger call (enabled or not), thread starts, network attempts (connect,
+utime, ...), any logger call (enabled or not), warning attempts (even filtered or caught),
+thread starts, network attempts (connect,
 getaddrinfo) and calls into the remote plane credential resolver. It records instead of raising,
 so an effect inside a ``try/except`` is still caught. :func:`tree_fingerprint` hashes a directory
 tree (paths, bytes, mode, mtime) for before/after comparisons.
@@ -17,6 +18,7 @@ import logging
 import os
 import sys
 import threading
+import warnings
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
@@ -87,12 +89,24 @@ class EffectTrap:
             original = getattr(logging.Logger, name)
             self._stack.enter_context(mock.patch.object(logging.Logger, name, self._logged(name, original)))
         self._patch_auth()
+        for name in ("warn", "warn_explicit"):
+            original = getattr(warnings, name)
+            self._stack.enter_context(mock.patch.object(warnings, name, self._warned(name, original)))
         _ACTIVE.append(self)
         return self
 
     def __exit__(self, *exc: object) -> None:
         _ACTIVE.remove(self)
         self._stack.close()
+
+    def _warned(self, name: str, original):
+        def wrapper(*args, **kwargs):
+            # Record the attempt even when filtered out or raised and caught. Do not retain
+            # the warning message (it can contain a private document). Test-only instrumentation.
+            self.record("warning", name, None)
+            return original(*args, **kwargs)
+
+        return wrapper
 
     def _logged(self, name: str, original):
         trap = self

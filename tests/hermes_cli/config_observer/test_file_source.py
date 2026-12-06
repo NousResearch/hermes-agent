@@ -75,8 +75,8 @@ def _ctx(home, managed, **kw):
 
 def test_valid_user_and_managed_layers_match_the_writer(homes):
     home, managed = homes
-    (home / "config.yaml").write_text(USER_DOC)
-    (managed / "config.yaml").write_text(MANAGED_DOC)
+    (home / "config.yaml").write_text(USER_DOC, encoding="utf-8")
+    (managed / "config.yaml").write_text(MANAGED_DOC, encoding="utf-8")
 
     outcome = acquire_file(_ctx(home, managed))
 
@@ -88,7 +88,7 @@ def test_valid_user_and_managed_layers_match_the_writer(homes):
 
 def test_unresolved_refs_keep_the_placeholder_and_report_codes_only(homes):
     home, managed = homes
-    (home / "config.yaml").write_text(USER_DOC)
+    (home / "config.yaml").write_text(USER_DOC, encoding="utf-8")
     snap = acquire_file(_ctx(home, managed)).snapshot
     assert snap.document["display"]["missing"] == "${env:OBS_MISSING}"
     codes = {(d.code, d.layer) for d in snap.diagnostics}
@@ -98,21 +98,21 @@ def test_unresolved_refs_keep_the_placeholder_and_report_codes_only(homes):
 
 def test_absent_user_file_is_an_empty_layer_with_managed_applied(homes):
     home, managed = homes
-    (managed / "config.yaml").write_text(MANAGED_DOC)
+    (managed / "config.yaml").write_text(MANAGED_DOC, encoding="utf-8")
     outcome = acquire_file(_ctx(home, managed))
     assert thaw(outcome.snapshot.document) == load_user_config_effective(home / "config.yaml", read_only=True)
 
 
 def test_no_managed_scope_means_user_layer_only(homes):
     home, _ = homes
-    (home / "config.yaml").write_text("a: 1\n")
+    (home / "config.yaml").write_text("a: 1\n", encoding="utf-8")
     assert dict(acquire_file(context(home, managed_dir=None)).snapshot.document) == {"a": 1}
 
 
 def test_ignore_user_config_policy_reads_no_user_file(homes, monkeypatch):
     home, managed = homes
-    (home / "config.yaml").write_text("broken: [\n")
-    (managed / "config.yaml").write_text(MANAGED_DOC)
+    (home / "config.yaml").write_text("broken: [\n", encoding="utf-8")
+    (managed / "config.yaml").write_text(MANAGED_DOC, encoding="utf-8")
     outcome = acquire_file(_ctx(home, managed, ignore_user_config=True))
     monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
     assert thaw(outcome.snapshot.document) == load_user_config_effective(home / "config.yaml", read_only=True)
@@ -120,7 +120,7 @@ def test_ignore_user_config_policy_reads_no_user_file(homes, monkeypatch):
 
 def test_worker_document_policy_replaces_the_user_file(homes):
     home, managed = homes
-    (home / "config.yaml").write_text("broken: [\n")
+    (home / "config.yaml").write_text("broken: [\n", encoding="utf-8")
     outcome = acquire_file(_ctx(home, managed, worker_document={"display": {"worker": True}}))
     assert outcome.snapshot.document["display"]["worker"] is True
 
@@ -131,9 +131,9 @@ def test_worker_document_policy_replaces_the_user_file(homes):
                                         ("a: 1\na: 2\n", Code.YAML_DUPLICATE_KEY)])
 def test_invalid_user_layer_is_unavailable_not_last_good(homes, text, code):
     home, managed = homes
-    (home / "config.yaml").write_text("a: good\n")
+    (home / "config.yaml").write_text("a: good\n", encoding="utf-8")
     assert isinstance(acquire_file(_ctx(home, managed)), Ready)
-    (home / "config.yaml").write_text(text)
+    (home / "config.yaml").write_text(text, encoding="utf-8")
     outcome = acquire_file(_ctx(home, managed))
     assert isinstance(outcome, Unavailable) and outcome.reason is Reason.USER_INVALID
     assert [d.code for d in outcome.diagnostics] == [code]
@@ -143,8 +143,8 @@ def test_invalid_user_layer_is_unavailable_not_last_good(homes, text, code):
                                         ("false\n", Code.ROOT_NOT_MAPPING)])
 def test_invalid_managed_layer_is_unavailable_not_ignored(homes, text, code):
     home, managed = homes
-    (home / "config.yaml").write_text("a: 1\n")
-    (managed / "config.yaml").write_text(text)
+    (home / "config.yaml").write_text("a: 1\n", encoding="utf-8")
+    (managed / "config.yaml").write_text(text, encoding="utf-8")
     outcome = acquire_file(_ctx(home, managed))
     assert isinstance(outcome, Unavailable) and outcome.reason is Reason.MANAGED_INVALID
     assert [d.code for d in outcome.diagnostics] == [code]
@@ -152,8 +152,8 @@ def test_invalid_managed_layer_is_unavailable_not_ignored(homes, text, code):
 
 def test_empty_managed_file_is_an_empty_layer(homes):
     home, managed = homes
-    (home / "config.yaml").write_text("a: 1\n")
-    (managed / "config.yaml").write_text("")
+    (home / "config.yaml").write_text("a: 1\n", encoding="utf-8")
+    (managed / "config.yaml").write_text("", encoding="utf-8")
     assert dict(acquire_file(_ctx(home, managed)).snapshot.document) == {"a": 1}
 
 
@@ -169,7 +169,7 @@ def test_unreadable_layers_are_distinct_reasons(homes):
 @pytest.mark.parametrize("layer", ["user", "managed"])
 def test_a_layer_whose_stat_fails_is_unreadable_never_absent(homes, layer):
     home, managed = homes
-    (home / "config.yaml").write_text("a: 1\n")
+    (home / "config.yaml").write_text("a: 1\n", encoding="utf-8")
     target = (home if layer == "user" else managed) / "config.yaml"
     target.unlink(missing_ok=True)
     target.symlink_to(target)  # ELOOP: not "absent", so not an empty layer
@@ -210,7 +210,7 @@ def test_a_path_the_os_cannot_take_is_unreadable_not_an_exception(homes):
 
 def test_the_managed_layer_applies_over_a_worker_document_like_the_writer(homes):
     home, managed = homes
-    (managed / "config.yaml").write_text("display:\n  managed: ${OBS_MANAGED}\n  shared: managed\n")
+    (managed / "config.yaml").write_text("display:\n  managed: ${OBS_MANAGED}\n  shared: managed\n", encoding="utf-8")
     outcome = acquire_file(_ctx(home, managed, worker_document={"display": {"worker": "w", "shared": "worker"}}))
     assert dict(outcome.snapshot.document["display"]) == {"worker": "w", "managed": "managed-value",
                                                           "shared": "managed"}
@@ -218,7 +218,7 @@ def test_the_managed_layer_applies_over_a_worker_document_like_the_writer(homes)
 
 def test_the_token_carries_the_env_generation_it_was_expanded_with(homes):
     home, managed = homes
-    (home / "config.yaml").write_text("a: ${OBS_USER}\n")
+    (home / "config.yaml").write_text("a: ${OBS_USER}\n", encoding="utf-8")
     ctx = _ctx(home, managed)
     snap = acquire_file(ctx).snapshot
     assert snap.token.env_generation == snap.env_generation == ctx.env.generation
@@ -226,7 +226,7 @@ def test_the_token_carries_the_env_generation_it_was_expanded_with(homes):
 
 def test_managed_layer_notes_are_reported_on_the_managed_layer(homes):
     home, managed = homes
-    (home / "config.yaml").write_text("a: 1\n")
+    (home / "config.yaml").write_text("a: 1\n", encoding="utf-8")
     (managed / "config.yaml").write_text(
         "display:\n  m: ${env:OBS_MISSING}\n  v: ${vault:x}\nmodel:\n  default: {model: m, junk: 1}\n")
     snap = acquire_file(_ctx(home, managed)).snapshot
@@ -237,7 +237,7 @@ def test_managed_layer_notes_are_reported_on_the_managed_layer(homes):
 
 def test_a_non_file_deployment_is_refused_before_any_read(homes):
     home, managed = homes
-    (home / "config.yaml").write_text("broken: [\n")
+    (home / "config.yaml").write_text("broken: [\n", encoding="utf-8")
     remote = DeploymentDescriptor(kind="remote", origin="https://plane.invalid", instance="i-1")
     outcome = acquire_file(_ctx(home, managed, deployment=remote))
     assert outcome.reason is Reason.DEPLOYMENT_NOT_FILE
@@ -245,7 +245,7 @@ def test_a_non_file_deployment_is_refused_before_any_read(homes):
 
 def test_inputs_that_change_during_the_read_are_refused(homes, monkeypatch):
     home, managed = homes
-    (home / "config.yaml").write_text("a: 1\n")
+    (home / "config.yaml").write_text("a: 1\n", encoding="utf-8")
     monkeypatch.setattr(file_source, "read_layer_bytes",
                         lambda path, *, max_bytes: LayerBytes(present=True, data=b"a: 1\n", version=(1,),
                                                               stable=False, truncated=False))
@@ -254,7 +254,7 @@ def test_inputs_that_change_during_the_read_are_refused(homes, monkeypatch):
 
 def test_a_file_over_the_byte_budget_is_refused(homes):
     home, managed = homes
-    (home / "config.yaml").write_text("a: " + "x" * 200 + "\n")
+    (home / "config.yaml").write_text("a: " + "x" * 200 + "\n", encoding="utf-8")
     from hermes_cli.config_observer.model import Budget
     small = Budget(max_bytes=64, max_nodes=100, max_depth=8, max_aliases=4)
     outcome = acquire_file(context(home, managed_dir=managed, budget=small))
@@ -265,9 +265,9 @@ def test_a_file_over_the_byte_budget_is_refused(homes):
 
 def test_an_edit_is_seen_by_the_next_acquire_under_a_new_token(homes):
     home, managed = homes
-    (home / "config.yaml").write_text("a: 1\n")
+    (home / "config.yaml").write_text("a: 1\n", encoding="utf-8")
     first = acquire_file(_ctx(home, managed))
-    (home / "config.yaml").write_text("a: 2\n")
+    (home / "config.yaml").write_text("a: 2\n", encoding="utf-8")
     second = acquire_file(_ctx(home, managed))
     assert (first.snapshot.document["a"], second.snapshot.document["a"]) == (1, 2)
     assert first.snapshot.token != second.snapshot.token
@@ -281,8 +281,8 @@ def test_an_edit_is_seen_by_the_next_acquire_under_a_new_token(homes):
 def test_observer_window_has_no_effects(homes, user, managed_text, monkeypatch):
     home, managed = homes
     if user is not None:
-        (home / "config.yaml").write_text(user)
-    (managed / "config.yaml").write_text(managed_text)
+        (home / "config.yaml").write_text(user, encoding="utf-8")
+    (managed / "config.yaml").write_text(managed_text, encoding="utf-8")
     ctx = _ctx(home, managed)
     # Fresh writer state: a write the observer makes stays visible even when an earlier test (or an
     # earlier window) already made the same one.
@@ -311,7 +311,7 @@ def test_writer_backups_and_recovery_still_happen_after_observer_reads(homes, ca
     from hermes_cli.config_backups import backups_dir
     home, managed = homes
     cfg = home / "config.yaml"
-    cfg.write_text("display:\n  personality: kept\n")
+    cfg.write_text("display:\n  personality: kept\n", encoding="utf-8")
     assert isinstance(acquire_file(_ctx(home, managed)), Ready)
     assert not backups_dir(cfg).exists() and str(cfg) not in config_effective._LAST_GOOD_USER_RAW
 
@@ -319,7 +319,7 @@ def test_writer_backups_and_recovery_still_happen_after_observer_reads(homes, ca
     good = sorted(p.name for p in backups_dir(cfg).iterdir())
     assert good and all("good" in name for name in good)
 
-    cfg.write_text("display: [broken\n")
+    cfg.write_text("display: [broken\n", encoding="utf-8")
     assert acquire_file(_ctx(home, managed)).reason is Reason.USER_INVALID
     assert sorted(p.name for p in backups_dir(cfg).iterdir()) == good  # the observer wrote nothing
     with caplog.at_level(logging.WARNING):

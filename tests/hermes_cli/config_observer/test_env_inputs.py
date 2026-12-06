@@ -18,7 +18,7 @@ from tests.hermes_cli.config_observer.support import context
 
 
 def test_capture_copies_the_callers_mapping(tmp_path):
-    (tmp_path / "config.yaml").write_text("display:\n  name: ${env:OBS_NAME}\n  managed: ${env:OBS_NAME}\n")
+    (tmp_path / "config.yaml").write_text("display:\n  name: ${env:OBS_NAME}\n  managed: ${env:OBS_NAME}\n", encoding="utf-8")
     caller_env = {"OBS_NAME": "first"}
     # The caller's own dict goes straight into capture_env (no builder copy in between).
     ctx = replace(context(tmp_path), env=capture_env(caller_env, caller_env))
@@ -34,7 +34,7 @@ def test_capture_copies_the_callers_mapping(tmp_path):
 
 
 def test_a_mutated_caller_mapping_never_pairs_a_new_document_with_an_old_generation(tmp_path):
-    (tmp_path / "config.yaml").write_text("display:\n  name: ${env:OBS_NAME}\n")
+    (tmp_path / "config.yaml").write_text("display:\n  name: ${env:OBS_NAME}\n", encoding="utf-8")
     caller_env = {"OBS_NAME": "first"}
     ctx = replace(context(tmp_path), env=capture_env(caller_env, {}))
     before = acquire_file(ctx).snapshot
@@ -59,7 +59,7 @@ def test_each_capture_is_a_new_generation_even_with_equal_contents():
 
 
 def test_a_new_value_needs_a_new_capture_and_changes_the_token(tmp_path):
-    (tmp_path / "config.yaml").write_text("display:\n  name: ${env:OBS_NAME}\n")
+    (tmp_path / "config.yaml").write_text("display:\n  name: ${env:OBS_NAME}\n", encoding="utf-8")
     old = acquire_file(context(tmp_path, user_env={"OBS_NAME": "first"}))
     new = acquire_file(context(tmp_path, user_env={"OBS_NAME": "second"}))
     assert new.snapshot.document["display"]["name"] == "second"
@@ -74,7 +74,7 @@ def test_views_hold_strings_only(bad):
 
 
 def test_direct_construction_copies_the_callers_mappings(tmp_path):
-    (tmp_path / "config.yaml").write_text("display:\n  name: ${env:OBS_NAME}\n")
+    (tmp_path / "config.yaml").write_text("display:\n  name: ${env:OBS_NAME}\n", encoding="utf-8")
     caller = {"OBS_NAME": "one"}
     env = EnvInputs(user=caller, managed=caller)  # no capture_env in between
     ctx = replace(context(tmp_path), env=env)
@@ -104,10 +104,10 @@ def test_direct_construction_holds_strings_only(bad):
 
 
 def test_equal_tokens_imply_the_same_document(tmp_path):
-    (tmp_path / "config.yaml").write_text("a: 1\n")
+    (tmp_path / "config.yaml").write_text("a: 1\n", encoding="utf-8")
     ctx = context(tmp_path)
     first = acquire_file(ctx)
-    (tmp_path / "config.yaml").write_text("a: 2\n")
+    (tmp_path / "config.yaml").write_text("a: 2\n", encoding="utf-8")
     second = acquire_file(ctx)
     assert first.snapshot.token != second.snapshot.token
     assert (first.snapshot.document["a"], second.snapshot.document["a"]) == (1, 2)

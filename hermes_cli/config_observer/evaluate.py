@@ -4,7 +4,8 @@ The pipeline is the writer's ``_effective`` (user ``${VAR}`` expansion, managed 
 and model-canonicalized then merged on top, final model canon) through the same value functions
 (``expand_env_refs``, ``overlay_managed_layer``, ``normalize_model_section``), fed from captured
 env views and reporting notes as diagnostics instead of logs. Parsing is the shared YAML 1.1
-policy (``hermes_yaml.safe_load``: duplicate keys refused).
+policy (``hermes_yaml.safe_load_observer``: YAML 1.1, duplicate keys refused, instance-local
+warning containment; default writer parsing unchanged).
 
 Admitted document domain: str, int, bool, float, None, bytes, date/datetime; dict (incl. the
 ordered dict ``!!omap`` builds), list, tuple (``!!pairs`` entries, compound keys), set. Anything
@@ -81,7 +82,7 @@ def parse_layer(data: bytes, layer: Layer, budget: Budget) -> Parsed | Unavailab
     except UnicodeDecodeError:
         return refusal(Code.ENCODING, layer)
     try:
-        return Parsed(hermes_yaml.safe_load(text))
+        return Parsed(hermes_yaml.safe_load_observer(text))
     except RecursionError:
         return refusal(Code.DEPTH_EXCEEDED, layer)
     except YAMLError as exc:

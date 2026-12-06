@@ -54,7 +54,7 @@ def test_the_reviewed_scalar_alias_amplification_is_refused_quickly(tmp_path):
     s = "${UNSET_QA}" * 400
     text = f"s: &s '{s}'\nl: [" + ", ".join(["*s"] * 800) + "]\n"
     assert len(text) < TEST_BUDGET.max_bytes
-    (tmp_path / "config.yaml").write_text(text)
+    (tmp_path / "config.yaml").write_text(text, encoding="utf-8")
     outcome = _bounded(lambda: acquire_file(context(tmp_path)))
     assert _budget_refusal(outcome) is Code.EXPANDED_BYTES_EXCEEDED
 
@@ -62,7 +62,7 @@ def test_the_reviewed_scalar_alias_amplification_is_refused_quickly(tmp_path):
 def test_a_ref_free_scalar_alias_cannot_amplify_the_document_either(tmp_path):
     text = "s: &s '" + "x" * 30_000 + "'\nl: [" + ", ".join(["*s"] * 4_000) + "]\n"
     assert len(text) < TEST_BUDGET.max_bytes
-    (tmp_path / "config.yaml").write_text(text)
+    (tmp_path / "config.yaml").write_text(text, encoding="utf-8")
     outcome = _bounded(lambda: acquire_file(context(tmp_path)))
     assert _budget_refusal(outcome) is Code.EXPANDED_BYTES_EXCEEDED
 
@@ -79,14 +79,14 @@ def test_scalar_text_reached_is_measured_per_reach_at_the_byte_budget_boundary()
 def test_an_alias_free_document_within_the_raw_byte_budget_is_never_refused_for_its_text(tmp_path):
     text = "".join(f"k{i}: \"{'y' * 40}\\t${{UNSET_{i}}}\"\n" for i in range(1_000))  # escapes shrink
     budget = Budget(max_bytes=len(text.encode()), max_nodes=10_000, max_depth=8, max_aliases=1)
-    (tmp_path / "config.yaml").write_text(text)
+    (tmp_path / "config.yaml").write_text(text, encoding="utf-8")
     outcome = _bounded(lambda: acquire_file(context(tmp_path, budget=budget)))
     assert isinstance(outcome, Ready)
 
 
 def test_env_substitution_bytes_are_bounded_and_the_expansion_stops_early(tmp_path):
     big = "v" * 40_000
-    (tmp_path / "config.yaml").write_text("a: '" + "${BIG}" * 600 + "'\n")  # 3.6 KB -> 24 MB unbounded
+    (tmp_path / "config.yaml").write_text("a: '" + "${BIG}" * 600 + "'\n", encoding="utf-8")  # 3.6 KB -> 24 MB unbounded
     outcome = _bounded(lambda: acquire_file(context(tmp_path, user_env={"BIG": big})))
     assert _budget_refusal(outcome) is Code.EXPANDED_BYTES_EXCEEDED
     assert outcome.diagnostics[0].layer is Layer.USER
@@ -96,7 +96,7 @@ def test_managed_substitution_is_bounded_on_its_own_layer(tmp_path):
     home, managed = tmp_path / "h", tmp_path / "m"
     home.mkdir()
     managed.mkdir()
-    (managed / "config.yaml").write_text("a: '" + "${BIG}" * 600 + "'\n")
+    (managed / "config.yaml").write_text("a: '" + "${BIG}" * 600 + "'\n", encoding="utf-8")
     ctx = context(home, managed_dir=managed, user_env={}, managed_env={"BIG": "v" * 40_000})
     outcome = _bounded(lambda: acquire_file(ctx))
     assert _budget_refusal(outcome) is Code.EXPANDED_BYTES_EXCEEDED
@@ -105,7 +105,7 @@ def test_managed_substitution_is_bounded_on_its_own_layer(tmp_path):
 
 def test_substitution_exactly_at_the_budget_is_served(tmp_path):
     budget = Budget(max_bytes=1_000, max_nodes=100, max_depth=8, max_aliases=4)
-    (tmp_path / "config.yaml").write_text("a: ${V}\nb: ${V}\n")
+    (tmp_path / "config.yaml").write_text("a: ${V}\nb: ${V}\n", encoding="utf-8")
     ok = acquire_file(context(tmp_path, user_env={"V": "z" * 500}, budget=budget))
     assert isinstance(ok, Ready) and ok.snapshot.document["b"] == "z" * 500
     over = acquire_file(context(tmp_path, user_env={"V": "z" * 501}, budget=budget))
@@ -118,8 +118,8 @@ def test_diagnostics_are_a_set_of_code_layer_severity(tmp_path):
     managed.mkdir()
     user = "".join(f"u{i}: '${{UNSET_{i}}} ${{env:UNSET_E{i}}} ${{vault:x{i}}}'\n" for i in range(500))
     user += "model:\n  default: {model: m, junk1: 1, junk2: 2}\n"
-    (home / "config.yaml").write_text(user)
-    (managed / "config.yaml").write_text("".join(f"m{i}: ${{UNSET_M{i}}}\n" for i in range(500)))
+    (home / "config.yaml").write_text(user, encoding="utf-8")
+    (managed / "config.yaml").write_text("".join(f"m{i}: ${{UNSET_M{i}}}\n" for i in range(500)), encoding="utf-8")
     outcome = _bounded(lambda: acquire_file(context(home, managed_dir=managed)))
     assert isinstance(outcome, Ready)
     diagnostics = outcome.snapshot.diagnostics
@@ -135,7 +135,7 @@ def test_diagnostics_are_a_set_of_code_layer_severity(tmp_path):
 def test_at_the_test_budget_ceiling_the_worst_alias_free_document_stays_cheap(tmp_path):
     line = "k{0:05d}: '" + "${{U}}" * 20 + "'\n"
     text = "".join(line.format(i) for i in range(TEST_BUDGET.max_bytes // len(line.format(0))))
-    (tmp_path / "config.yaml").write_text(text)
+    (tmp_path / "config.yaml").write_text(text, encoding="utf-8")
     outcome = _bounded(lambda: acquire_file(context(tmp_path)))
     assert isinstance(outcome, Ready) and len(outcome.snapshot.diagnostics) == 1
 

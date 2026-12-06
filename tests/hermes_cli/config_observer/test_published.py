@@ -72,7 +72,7 @@ def test_publish_freezes_a_private_copy(world):
 def test_managed_config_never_applies_to_a_published_layer(world, tmp_path):
     managed = tmp_path / "managed"
     managed.mkdir()
-    (managed / "config.yaml").write_text("display:\n  managed: yes\n")
+    (managed / "config.yaml").write_text("display:\n  managed: yes\n", encoding="utf-8")
     with_managed = context(tmp_path, deployment=DEPLOY, managed_dir=managed)
     world.publish({"display": {"name": "plane"}})
     assert "managed" not in world.peek(with_managed).snapshot.document["display"]
@@ -191,11 +191,12 @@ def test_a_peek_whose_slot_cannot_be_thawed_is_typed(world, monkeypatch):
     assert [d.code for d in outcome.diagnostics] == [Code.DEPTH_EXCEEDED]
 
 
+@pytest.mark.platforms("posix")
 def test_a_registry_lock_held_across_fork_does_not_block_the_childs_publisher(world):
     world.publish({"a": 1})
     read_end, write_end = os.pipe()
     with world.registry._lock:  # a parent thread mid-publish when the process forks
-        pid = os.fork()
+        pid = os.fork()  # windows-footgun: ok — test gated by platforms("posix")
         if pid == 0:  # child: publish through its own publisher, report, leave without parent cleanup
             try:
                 signal.alarm(10)  # a deadlocked child dies instead of hanging the suite
@@ -213,12 +214,13 @@ def test_a_registry_lock_held_across_fork_does_not_block_the_childs_publisher(wo
     assert answer == Reason.PUBLISHED_REVOKED.value, (answer, status)
 
 
+@pytest.mark.platforms("posix")
 def test_a_slot_inherited_through_fork_is_foreign(world):
     world.publish({"a": 1})
     assert isinstance(world.peek(), Ready)
     read_end, write_end = os.pipe()
     with world.registry._lock:  # held across fork: the child must not need it
-        pid = os.fork()
+        pid = os.fork()  # windows-footgun: ok — test gated by platforms("posix")
         if pid == 0:  # child: peek only, report, leave without running any parent cleanup
             try:
                 outcome = world.peek()

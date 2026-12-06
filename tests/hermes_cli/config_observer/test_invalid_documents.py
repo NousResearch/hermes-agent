@@ -45,7 +45,7 @@ def _layers(tmp_path, layer: str, text: str):
     home, managed = tmp_path / "home", tmp_path / "managed"
     home.mkdir()
     managed.mkdir()
-    ((home if layer == "user" else managed) / "config.yaml").write_text(text)
+    ((home if layer == "user" else managed) / "config.yaml").write_text(text, encoding="utf-8")
     return context(home, managed_dir=managed)
 
 
@@ -79,7 +79,7 @@ def test_any_loader_exception_is_contained_without_its_message(monkeypatch):
     def explode(_text):
         raise RuntimeError(f"loader bug quoting {SECRET}")
 
-    monkeypatch.setattr(evaluate_mod.hermes_yaml, "safe_load", explode)
+    monkeypatch.setattr(evaluate_mod.hermes_yaml, "safe_load_observer", explode)
     refused = parse_layer(b"a: 1\n", Layer.MANAGED, TEST_BUDGET)
     assert isinstance(refused, Unavailable) and refused.reason is Reason.MANAGED_INVALID
     assert [d.code for d in refused.diagnostics] == [Code.YAML_VALUE]

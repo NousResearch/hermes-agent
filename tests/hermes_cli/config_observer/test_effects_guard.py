@@ -6,14 +6,33 @@ import logging
 import os
 import socket
 import threading
+import warnings
 from pathlib import Path
+
+import pytest
 
 from tests.hermes_cli.config_observer.effects import EffectTrap, tree_fingerprint
 
 
+@pytest.mark.parametrize("policy", ["ignore", "always", "error"])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_trap_detects_warning_attempts_even_when_filtered_or_caught(policy, explicit):
+    with warnings.catch_warnings(record=True):
+        warnings.simplefilter(policy)
+        with EffectTrap() as trap:
+            try:
+                if explicit:
+                    warnings.warn_explicit("synthetic warning", UserWarning, "synthetic.py", 1)
+                else:
+                    warnings.warn("synthetic warning", UserWarning)
+            except UserWarning:
+                pass
+    assert "warning" in trap.kinds()
+
+
 def test_trap_detects_a_file_write(tmp_path):
     with EffectTrap() as trap:
-        (tmp_path / "x.txt").write_text("data")
+        (tmp_path / "x.txt").write_text("data", encoding="utf-8")
     assert "write" in trap.kinds()
 
 
@@ -73,16 +92,16 @@ def test_trap_detects_a_network_attempt_without_leaving_the_host():
 def test_trap_is_inert_outside_its_window(tmp_path):
     with EffectTrap() as trap:
         pass
-    (tmp_path / "after.txt").write_text("outside")
+    (tmp_path / "after.txt").write_text("outside", encoding="utf-8")
     logging.getLogger("tests.config_observer.control").warning("outside the window")
     assert trap.events == []
 
 
 def test_fingerprint_changes_with_content_and_mode(tmp_path):
     target = tmp_path / "config.yaml"
-    target.write_text("a: 1\n")
+    target.write_text("a: 1\n", encoding="utf-8")
     first = tree_fingerprint(tmp_path)
-    target.write_text("a: 2\n")
+    target.write_text("a: 2\n", encoding="utf-8")
     second = tree_fingerprint(tmp_path)
     os.chmod(target, 0o600)
     assert len({first, second, tree_fingerprint(tmp_path)}) == 3

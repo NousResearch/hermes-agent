@@ -668,6 +668,33 @@ class TestChannelIdentity:
                           return_value=Mock(stdout="com.google.chrome.beta.desktop\n")):
             assert bc._detect_default_linux() == bc.UNSUPPORTED_CHANNEL
 
+    def test_linux_wrapper_entry_resolves_through_distro_helper(self):
+        """Omarchy routes every link through ``omarchy-browser.desktop`` whose Exec is
+        ``omarchy-launch-browser``, so the xdg answer names no browser at all. The distro's own
+        resolver names the entry it will actually launch, and that is what must be classified."""
+        import hermes_cli.browser_connect as bc
+        with patch.object(bc.subprocess, "run",
+                          side_effect=[Mock(stdout="omarchy-browser.desktop\n"),
+                                       Mock(stdout="brave-origin.desktop\n")]):
+            assert bc._detect_default_linux() == "brave-origin"
+
+    def test_linux_wrapper_entry_channel_still_fails_closed(self):
+        """The resolver's answer goes through the same channel check: a wrapper in front of a Beta
+        default is still a pre-release profile we must not drive."""
+        import hermes_cli.browser_connect as bc
+        with patch.object(bc.subprocess, "run",
+                          side_effect=[Mock(stdout="omarchy-browser.desktop\n"),
+                                       Mock(stdout="brave-origin-beta.desktop\n")]):
+            assert bc._detect_default_linux() == bc.UNSUPPORTED_CHANNEL
+
+    def test_linux_wrapper_entry_without_helper_stays_unknown(self):
+        """A distro with no resolver helper (or one that fails) must not invent a browser."""
+        import hermes_cli.browser_connect as bc
+        with patch.object(bc.subprocess, "run",
+                          side_effect=[Mock(stdout="omarchy-browser.desktop\n"),
+                                       RuntimeError("helper missing")]):
+            assert bc._detect_default_linux() is None
+
     def test_darwin_canary_not_normalized(self):
         import hermes_cli.browser_connect as bc
         with patch.object(bc, "_launchservices_https_handler",

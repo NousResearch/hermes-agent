@@ -136,6 +136,20 @@ def _clip_to_context_budget(text: str) -> str:
     return f"{text[:keep]}\n\n[... {omitted} chars omitted ...]\n\n{text[-keep:]}"
 
 
+def _is_degenerate_continuity(answer: str) -> bool:
+    """True when a candidate archive answer is repetition-dominated: replaying
+    such garbage seeds a degeneration loop in later runs (qwen4 cron incident,
+    Dec 2026), so it must never re-enter the prompt as continuity. Fail-open:
+    a guard error must not drop usable context."""
+    if not answer or not answer.strip():
+        return False
+    try:
+        from agent.repetition_guard import is_repetition_dominated
+        return is_repetition_dominated(answer)
+    except Exception:  # health: allow BLE001 -- fail-open boundary: a guard error must never drop usable continuity context
+        return False
+
+
 def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
     """Prepend the latest output of each ``context_from`` job; returns ``(prompt, injected)``."""
     context_from = job.get("context_from")
@@ -180,6 +194,15 @@ def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
                 answer = _archive_answer(candidate)
                 if answer is None:
                     continue  # [SILENT]/blank response — try an older archive
+                # Only gate model-response archives: script/no-agent audits keep
+                # their whole-document recovery value untouched.
+                if "## Response" in candidate and _is_degenerate_continuity(answer):
+                    logger.warning(
+                        "context_from: skipping degenerate archive %s (repetition-dominated) "
+                        "for job %r%s", output_file.name, job.get("id"),
+                        _delivery._cron_job_origin_log_suffix(job),
+                    )
+                    continue
                 latest_output = answer
                 break
             if not latest_output:

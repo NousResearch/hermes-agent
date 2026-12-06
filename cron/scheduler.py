@@ -2514,6 +2514,32 @@ def run_job(
         # context_from reader sees so quoted markers can never become boundaries.
         framed_prompt = _normalize_newlines(prompt)
         logged_response = _normalize_newlines(logged_response)
+
+        # Degenerate-output gate (qwen4 cron incident, Dec 2026): a
+        # repetition-dominated answer must never book a healthy COMPLETED nor
+        # enter continuity archives. Flip the verdict BEFORE compose/archive/
+        # deliver so the archive carries the FAILED header and the garbage
+        # never ships. Fail-open: a guard error must never fail a real run.
+        from cron.scheduler_bookkeeping import DEGENERATE_RESPONSE_ERROR
+        degenerate = False
+        if not job.get("no_agent"):
+            try:
+                from agent.repetition_guard import is_repetition_dominated
+                degenerate = is_repetition_dominated(str(final_response or ""))
+            except Exception:  # health: allow BLE001 -- fail-open guard boundary: a repetition-guard error must never fail a real cron run
+                logger.debug("Job '%s': degenerate-response gate skipped (guard error)",
+                             job_name, exc_info=True)
+        if degenerate:
+            logger.warning("Job '%s': repetition-dominated response suppressed — booking FAILED",
+                           job_name)
+            if _audit is not None:
+                _audit.write(dict(result, response_silent=False), DEGENERATE_RESPONSE_ERROR)
+            return False, (
+                _run_doc_header(job, f"{job_name} (FAILED)", job_id, framed_prompt,
+                                prompt_stamp=f"{_PROMPT_FRAME}{len(framed_prompt)}\n")
+                + f"## Error\n\n{DEGENERATE_RESPONSE_ERROR}\n"
+            ), "", DEGENERATE_RESPONSE_ERROR
+
         output = (
             _run_doc_header(job, job_name, job_id, framed_prompt,
                             prompt_stamp=f"{_PROMPT_FRAME}{len(framed_prompt)}\n")

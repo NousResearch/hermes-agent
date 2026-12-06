@@ -242,6 +242,18 @@ def reconcile_pending(*, allow_connect=True):
             # The same result verdicts as the ordinary tail: an agent-declared [CRON_FAILURE] and a
             # blank answer are failures, whichever process books them.
             success, error, declared = _apply_agent_failure_marker(job, success, error, answer)
+            # Same degenerate-response verdict as the ordinary tail (qwen4 cron incident):
+            # a repetition-dominated answer is a failure whichever process books it.
+            if success and not job.get("no_agent"):
+                try:
+                    from cron.scheduler_bookkeeping import DEGENERATE_RESPONSE_ERROR
+                    from agent.repetition_guard import is_repetition_dominated
+                    if is_repetition_dominated(str(answer or "")):
+                        success, error = False, DEGENERATE_RESPONSE_ERROR
+                except Exception:  # health: allow BLE001 -- fail-open guard boundary: receipt bookkeeping must never be blocked by a guard error
+                    logging.getLogger(__name__).debug(
+                        "Cron receipt recovery: degenerate-response gate skipped (guard error)",
+                        exc_info=True)
             delivery = _RunDelivery(job, success, error, agent_declared=declared)
             # The canonical receipt supplies the result; a dead scheduler's fire claim does not
             # authorize replay and must not prevent finishing its durable bookkeeping.

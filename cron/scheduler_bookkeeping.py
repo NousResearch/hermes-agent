@@ -5,6 +5,9 @@ from typing import Optional
 
 EMPTY_RESPONSE_ERROR = "Agent completed but produced empty response (model error, timeout, or misconfiguration)"
 
+DEGENERATE_RESPONSE_ERROR = (
+    "Agent completed but produced a degenerate repetition-dominated response (suppressed)")
+
 
 def fail_empty_response(d, final_response):
     """A "successful" run with a blank answer is a soft failure (never ``ok``): the ordinary tail and

@@ -56,8 +56,34 @@ MAX_TEXT_LENGTH = 4000
 # `require_mention: true` without custom aliases uses Hermes wake words.
 DEFAULT_MENTION_PATTERNS = [r"(?<![\w@])@?hermes\s+agent\b[,:\-]?", r"(?<![\w@])@?hermes\b[,:\-]?"]
 
-# Tapback associatedMessageType codes: 2000-2005 added, 3000-3005 removed (love, like, dislike, ...).
-_TAPBACK_CODES = {*range(2000, 2006), *range(3000, 3006)}
+# Tapback associatedMessageType codes: 2000-2007 added, 3000-3007 removed. BlueBubbles Server names
+# the classic six ("like", or "-like" for a removal) and sends the rest as decimal strings ("2006").
+_TAPBACK_CODES = {*range(2000, 2008), *range(3000, 3008)}
+_TAPBACK_NAMES = ("love", "like", "dislike", "laugh", "emphasize", "question")
+# Added classic tapbacks, in iMessage order. Routed to the agent as ``reaction:added:<emoji>`` (same
+# event text as the Photon adapter) when they target a message this account sent.
+_TAPBACK_EMOJI = {2000: "\u2764\ufe0f", 2001: "\U0001f44d", 2002: "\U0001f44e", 2003: "\U0001f602",
+                  2004: "\u203c\ufe0f", 2005: "\u2753"}
+_TAPBACKS_SEEN_MAX = 256  # tapback records remembered, so a re-sent record is routed once
+
+
+def _tapback_code(value: Any) -> Optional[int]:
+    """The tapback code for an ``associatedMessageType`` (integer, name or decimal string), else None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value in _TAPBACK_CODES else None
+    if isinstance(value, str):
+        name = value.strip().lower()
+        if name.isdigit():
+            return int(name) if int(name) in _TAPBACK_CODES else None
+        base = 3000 if name.startswith("-") else 2000
+        name = name.lstrip("-")
+        if name in _TAPBACK_NAMES:
+            return base + _TAPBACK_NAMES.index(name)
+    return None
+
+
 _MESSAGE_EVENTS = {"new-message", "message", "updated-message"}  # webhook event types carrying user messages
 
 _PHONE_RE = re.compile(r"\+?\d{7,15}")
@@ -588,6 +614,56 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             chat_identifier = sender
         return chat_guid, chat_identifier, sender
 
+    def _first_tapback_sighting(self, guid: str) -> bool:
+        """True the first time a tapback record is seen (BlueBubbles re-sends records as
+        ``updated-message`` when their state changes)."""
+        seen: Optional[OrderedDict] = getattr(self, "_tapbacks_seen", None)
+        if seen is None:
+            seen = self._tapbacks_seen = OrderedDict()
+        if guid in seen:
+            return False
+        seen[guid] = True
+        while len(seen) > _TAPBACKS_SEEN_MAX:
+            seen.popitem(last=False)
+        return True
+
+    async def _dispatch_tapback(self, payload: dict[str, Any], record: dict[str, Any], assoc_type: int) -> None:
+        """Turn a tapback on one of OUR messages into a ``reaction:added:<emoji>`` user turn.
+
+        Tapbacks on other people's messages are not addressed to the agent and stay silent. The
+        target is looked up through the REST API, so this works without the Private API."""
+        record_guid = self._value(record.get("guid"), record.get("messageGuid"), record.get("id"))
+        if record_guid and not self._first_tapback_sighting(record_guid):
+            return
+        target_guid = str(record.get("associatedMessageGuid") or "").rsplit("/", 1)[-1].removeprefix("bp:")
+        if not target_guid:
+            return
+        chat_guid, chat_identifier, sender = self._resolve_chat_and_sender(payload, record)
+        session_chat_id = chat_guid or chat_identifier
+        if not sender or not session_chat_id:
+            return
+        is_group = bool(record.get("isGroup")) or (";+;" in (chat_guid or ""))
+        chat_type = "group" if is_group else "dm"
+        # Like attachment fetches, the target lookup spends the server password: only for senders the
+        # gateway explicitly admits. A stranger's reaction is not worth a lookup or a pairing prompt.
+        if self._is_sender_authorized(sender, chat_type, session_chat_id) is not True:
+            return
+        try:
+            target = (await self._api_get(f"/api/v1/message/{quote(target_guid, safe='')}")).get("data") or {}
+        except (httpx.HTTPError, ValueError) as exc:  # the error text can carry the server password
+            logger.debug("[bluebubbles] tapback target lookup failed: %s", type(exc).__name__)
+            return
+        if not target.get("isFromMe"):
+            logger.debug("[bluebubbles] ignoring tapback on a message we didn't send")
+            return
+        source = self.build_source(chat_id=session_chat_id, chat_name=chat_identifier or sender,
+                                   chat_type=chat_type, user_id=sender, user_name=sender,
+                                   chat_id_alt=chat_identifier)
+        await self.handle_message(MessageEvent(
+            text=f"reaction:added:{_TAPBACK_EMOJI[assoc_type]}", message_type=MessageType.TEXT, source=source,
+            raw_message=payload, message_id=record_guid, reply_to_message_id=target_guid,
+            reply_to_text=(target.get("text") or None), reply_to_is_own_message=True))
+
     async def _handle_webhook(self, request):
         from aiohttp import web
 
@@ -604,8 +680,12 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         record = self._extract_payload_record(payload) or {}
         if record.get("isFromMe") or record.get("fromMe") or record.get("is_from_me"):
             return _ok()
-        assoc_type = record.get("associatedMessageType")
-        if isinstance(assoc_type, int) and assoc_type in _TAPBACK_CODES:  # tapback reactions delivered as messages
+        assoc_type = _tapback_code(record.get("associatedMessageType"))
+        if assoc_type is not None:  # tapback reactions delivered as messages
+            if assoc_type in _TAPBACK_EMOJI:  # added tapbacks reach the agent; removals stay silent
+                task = asyncio.create_task(self._dispatch_tapback(payload, record, assoc_type))
+                self._background_tasks.add(task)
+                task.add_done_callback(self._background_tasks.discard)
             return _ok()
         text = self._value(record.get("text"), record.get("message"), record.get("body")) or ""
         chat_guid, chat_identifier, sender = self._resolve_chat_and_sender(payload, record)

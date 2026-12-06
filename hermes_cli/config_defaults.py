@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- pure-data DEFAULT_CONFIG leaf (one dict, no function/class to move); the growth is the single opt-in dashboard.require_auth_for_status key and its user-facing comment
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing

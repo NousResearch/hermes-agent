@@ -75,8 +75,6 @@ const REDESIGN_KEEPS: Record<string, string> = {
     'boot.failure.remoteDescription',
     'boot.failure.remoteSignInHint',
     'settings.gateway.remoteAuthHint',
-    'settings.gateway.cloudSignedInDesc',
-    'settings.gateway.cloudSignedOutMessage',
     'settings.gateway.authSignedInPassword',
     'settings.gateway.authSignedInOauth',
     'settings.gateway.tokenTitle',

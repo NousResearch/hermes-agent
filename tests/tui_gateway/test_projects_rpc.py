@@ -933,3 +933,37 @@ def test_project_tree_rows_name_every_lineage_segment():
         "comp-tip": ("comp-root", ["comp-root", "comp-tip"]),
         "loc-b": (None, ["loc-a", "loc-b"]),
     }
+
+
+@pytest.mark.parametrize("params", [{}, {"per_project_limit": 25}], ids=["overview", "paged"])
+def test_projects_tree_reads_while_gateway_writer_mutex_is_held(monkeypatch, tmp_path, params):
+    launch_home = _profile_dir(tmp_path, "launch")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _bind_profiles(monkeypatch, tmp_path, {"default": launch_home})
+    _create_project(launch_home, "Launch", repo, use=True)
+    _create_session(launch_home, "tree-session", repo)
+
+    with _serving_launch_profile(launch_home):
+        holder = server._db.sessions._store.holder()
+        # Simulate an exhausted shared reader pool. A query using that handle
+        # falls back to its writer connection and needs this mutex.
+        monkeypatch.setattr(holder, "_checkout_read_conn", lambda: None)
+        held, read_done, timed_out = threading.Event(), threading.Event(), threading.Event()
+
+        def hold_writer():
+            with holder._lock:
+                held.set()
+                if not read_done.wait(3):
+                    timed_out.set()
+
+        writer = threading.Thread(target=hold_writer, daemon=True)
+        writer.start()
+        try:
+            assert held.wait(3)
+            tree = _call("projects.tree", params)
+        finally:
+            read_done.set()
+            writer.join(3)
+        assert not timed_out.is_set(), "projects.tree waited for the gateway writer mutex"
+        assert tree["scoped_session_ids"] == ["tree-session"]

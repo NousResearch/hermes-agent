@@ -230,9 +230,7 @@ function NewAgentFallback({ offers, onPick }: NewAgentFallbackProps) {
   )
 
   if (offers.length === 1) {
-    return (
-      <Tip label={only.tip}>{button(only.tip, only.owner && (() => onPick(only.owner)), only.waiting)}</Tip>
-    )
+    return <Tip label={only.tip}>{button(only.tip, only.owner && (() => onPick(only.owner)), only.waiting)}</Tip>
   }
 
   return (
@@ -280,8 +278,7 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
       : props.filtering
         ? props.agents.agents.some(
             agent =>
-              !hidden.includes(agentKey(agent)) &&
-              (props.agents.sessionsByAgent.get(agentKey(agent))?.length ?? 0) > 0
+              !hidden.includes(agentKey(agent)) && (props.agents.sessionsByAgent.get(agentKey(agent))?.length ?? 0) > 0
           )
         : listed > 0)
 

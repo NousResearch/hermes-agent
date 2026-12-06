@@ -168,9 +168,7 @@ describe('simplified composer (HADESK-378)', () => {
   })
 
   it('the split ▾ opens voice options as menuitemcheckboxes without any engine picker', async () => {
-    wrap(
-      <PortalVoiceOptionsMenu autoSpeak disabled={false} onToggleAutoSpeak={() => {}} />
-    )
+    wrap(<PortalVoiceOptionsMenu autoSpeak disabled={false} onToggleAutoSpeak={() => {}} />)
 
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Voice options' }))
     await waitFor(() => expect(screen.getAllByRole('menuitemcheckbox').length).toBe(2))

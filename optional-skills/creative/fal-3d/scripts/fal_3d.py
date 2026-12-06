@@ -53,6 +53,15 @@ def _tripo_p2(a: argparse.Namespace, image_url: Optional[str]) -> dict[str, Any]
     return payload
 
 
+def _tripo_h35(a: argparse.Namespace, image_url: Optional[str]) -> dict[str, Any]:
+    # H3.5 declares the P2 knobs minus quad topology, and its texture tiers start at "standard".
+    payload = _tripo_p2(a, image_url)
+    payload.pop("quad", None)
+    if payload.get("texture_quality") == "fast":
+        del payload["texture_quality"]
+    return payload
+
+
 def _meshy_71(a: argparse.Namespace, image_url: Optional[str]) -> dict[str, Any]:
     payload: dict[str, Any] = {"image_url": image_url} if image_url else {"prompt": a.prompt}
     if image_url:
@@ -132,6 +141,12 @@ MODELS: dict[str, dict[str, Any]] = {
         "build": _tripo_p2, "faces": (1, 25_000), "seed": True,
         "kind": "production PBR assets, quad topology",
         "notes": "Tripo P2 (Sep 2026). $1.00 untextured, $1.10 standard/fast, $1.20 detailed, $1.30 extreme textures. --quad, --faces (quad meshes up to 25k), --negative-prompt (text only).",
+    },
+    "tripo-h3.5": {
+        "text": "tripo3d/h3.5/text-to-3d", "image": "tripo3d/h3.5/image-to-3d",
+        "build": _tripo_h35, "faces": (1_000, 2_000_000), "seed": True,
+        "kind": "high-detail geometry, crisp edges",
+        "notes": "Tripo H3.5 (Dec 2026). $0.30 untextured, $0.40 standard, $0.50 detailed, $0.60 extreme textures. --faces 1k-2M; no --quad. Prompt max 1024 chars, --negative-prompt max 255 (text only).",
     },
     "meshy-7.1": {
         "text": "meshy/v7.1/text-to-3d", "image": "meshy/v7.1/image-to-3d",
@@ -277,11 +292,11 @@ def main(argv: Optional[list] = None) -> int:
     p.add_argument("--image", help="reference image: local path (uploaded to fal) or URL (image-to-3D)")
     p.add_argument("--no-texture", action="store_true", help="geometry only, no textures (cheaper on tripo/meshy)")
     p.add_argument("--pbr", action="store_true", help="request PBR material maps (metallic/roughness/normal)")
-    p.add_argument("--quad", action="store_true", help="quad topology instead of triangles (tripo-p2, meshy-7.1; not meshy-t2.5)")
+    p.add_argument("--quad", action="store_true", help="quad topology instead of triangles (tripo-p2, meshy-7.1; not tripo-h3.5 or meshy-t2.5)")
     p.add_argument("--faces", type=int, help="target face / polygon count (clamped to the model's range)")
-    p.add_argument("--texture-quality", choices=["fast", "standard", "detailed", "extreme"], help="tripo-p2 texture tier")
+    p.add_argument("--texture-quality", choices=["fast", "standard", "detailed", "extreme"], help="tripo texture tier (tripo-h3.5 starts at standard)")
     p.add_argument("--seed", type=int, help="seed (models that declare one)")
-    p.add_argument("--negative-prompt", help="features to avoid (tripo-p2 text-to-3D only)")
+    p.add_argument("--negative-prompt", help="features to avoid (tripo text-to-3D only)")
     p.add_argument("--dry-run", action="store_true", help="print the endpoint + payload and exit without calling fal")
     p.add_argument("-o", "--output", help="output file path (default ./fal-3d-<model>.<format> in the current directory)")
     a = p.parse_args(argv)

@@ -20,6 +20,13 @@ DECLARED = {
     "tripo3d/p2/image-to-3d": {"image_url", "texture", "pbr", "texture_quality", "texture_version", "delight",
                                "quad", "face_limit", "model_seed", "texture_seed", "export_uv",
                                "export_orientation", "auto_size"},
+    # tripo3d/h3.5/* captured 2026-12-05.
+    "tripo3d/h3.5/text-to-3d": {"prompt", "negative_prompt", "texture", "pbr", "texture_quality", "geometry_quality",
+                                "face_limit", "model_seed", "texture_seed", "image_seed", "upscale", "auto_size",
+                                "enable_safety_checker"},
+    "tripo3d/h3.5/image-to-3d": {"image_url", "texture", "pbr", "texture_quality", "texture_alignment",
+                                 "geometry_quality", "face_limit", "model_seed", "texture_seed", "orientation",
+                                 "upscale", "auto_size", "enable_safety_checker"},
     "meshy/v7.1/text-to-3d": {"prompt", "mode", "texture_prompt", "texture_image_url", "seed", "symmetry_mode",
                               "enable_safety_checker", "pose_mode", "enable_pbr", "ultra_mode", "model_type",
                               "should_remesh", "target_polycount", "enable_prompt_expansion", "is_a_t_pose",

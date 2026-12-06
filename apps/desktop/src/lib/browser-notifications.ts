@@ -87,8 +87,7 @@ export function showBrowserNotification(payload: BrowserNotifyPayload): boolean 
   const connection = $connection.get()
   const notificationConnectionId =
     payload.connectionId ?? ownerConnectionId ?? connection?.connectionId ?? windowConnectionOverride() ?? null
-  const notificationProfile =
-    payload.profile ?? ownerProfile ?? connection?.profile ?? windowProfileOverride() ?? null
+  const notificationProfile = payload.profile ?? ownerProfile ?? connection?.profile ?? windowProfileOverride() ?? null
   const scopeTag = focusSessionId
     ? sessionWindowKey({
         connectionId: notificationConnectionId,

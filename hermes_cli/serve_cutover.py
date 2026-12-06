@@ -4,8 +4,8 @@ home's chat sessions (the gateway, or a standalone ``hermes serve`` / ``hermes d
 
 Every probe here only reads: config through ``sessions_mode`` and ``webapp_settings`` (of the home whose
 gateway serves this one), the gateway snapshot, and the ``gateway migrate --backends`` report scan (``ps``,
-``/proc``, ``systemctl show``, ``launchctl print``, ``schtasks /Query``), judged per home the way the
-``hermes update`` old-backend notice judges it. Nothing stops, starts or writes a service, unit or file.
+``/proc``, ``systemctl show``, ``launchctl print``, ``schtasks /Query``), judged per home by the
+``hermes update`` old-backend notice's own check (``backends_serving_home``). Nothing stops, starts or writes a service, unit or file.
 Each probe that fails reads as unknown, so a host without systemd, launchd or schtasks reports what it can.
 An agent Hermes Cloud runs (``HERMES_HOSTING=nous_cloud``) is managed by the platform and gets no note.
 
@@ -21,6 +21,8 @@ import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
+
+from hermes_cli.config_backend import ConfigBackendUnavailable
 
 _log = logging.getLogger(__name__)
 
@@ -58,7 +60,8 @@ def _read(probe: Callable[[], Any], unknown: Any) -> Any:
     """*probe*'s answer, or *unknown* when it fails: one broken probe must not hide the others."""
     try:
         return probe()
-    except Exception:  # health: allow BLE001 -- diagnostics boundary: any probe failure reads as unknown, logged
+    # ConfigBackendUnavailable is a SystemExit: a home whose remote config cannot be reached reads as unknown too.
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- diagnostics boundary: any probe failure reads as unknown, logged
         _log.debug("web surface probe %s failed", getattr(probe, "__name__", probe), exc_info=True)
         return unknown
 
@@ -109,29 +112,16 @@ def _unit_files_present() -> bool:
     return False
 
 
-def _serves_this_home(item, home: Path, retired: bool) -> bool:
-    """The ``hermes update`` old-backend notice's rule: no Desktop-owned backend, no stopped unit a
-    migration retired, the report's own home verdict, else a stopped user unit naming no HERMES_HOME
-    runs the default home."""
-    from hermes_cli.update_backend_notice import unpinned_unit_serves_home
-    if item.supervisor in _DESKTOP_OWNED or (retired and not item.running):
-        return False
-    if item.this_home is not None:
-        return bool(item.this_home)
-    return unpinned_unit_serves_home(item, home)
-
-
 def _standalone_backends() -> list[dict]:
     """This home's serve/dashboard backends, running or installed and enabled (the read-only report scan)."""
-    from hermes_cli.backend_migration_marker import backend_retired_by_migration
     from hermes_cli.gateway_migrate_backends import collect_backends
     from hermes_cli.profiles_run_elsewhere import run_elsewhere_for_home
+    from hermes_cli.update_backend_notice import backends_serving_home
     home = _home()
     if run_elsewhere_for_home(home) is not None:
         return []  # a plugin runs this profile elsewhere: no backend of its home to move
-    retired = backend_retired_by_migration(home)
     return [{"supervisor": i.supervisor, "unit": i.unit, "running": i.running, "pid": i.pid, "state": i.state}
-            for i in collect_backends() if _serves_this_home(i, home, retired)]
+            for i in backends_serving_home(collect_backends(), home)]
 
 
 def collect(*, thorough: bool = True) -> CutoverFacts:

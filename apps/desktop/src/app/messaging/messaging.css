@@ -147,10 +147,10 @@
 
 :root[data-shell='portal'] .msg-chip {
   display: inline-flex;
-  height: 1.25rem;
+  min-height: 1.25rem;
   align-items: center;
   gap: 0.375rem;
-  padding: 0.1875rem 0.375rem;
+  padding: 0 0.375rem;
   border-radius: var(--portal-radius-control);
   font-family: var(--portal-font-body);
   font-size: var(--portal-type-meta-size);
@@ -718,9 +718,9 @@
 :root[data-shell='portal'] .msg-sheet-save,
 :root[data-shell='portal'] .msg-sheet-cancel {
   display: inline-flex;
-  height: 1.75rem;
+  min-height: 1.75rem;
   align-items: center;
-  padding: 0.375rem 0.75rem;
+  padding: 0 0.75rem;
   border: 0;
   border-radius: var(--portal-radius-control);
   cursor: pointer;

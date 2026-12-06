@@ -1,0 +1,37 @@
+name: unkernel
+title: unkernel
+repo: https://github.com/khayyamsaleem/hermes-unkernel-plugin
+sha: b9b3cde3fdc80ed1330bae113379e964a84fa6a1
+description: >-
+  Local, daemonless terminal backend: Hermes' terminal, file and execute_code tools run inside an
+  aarch64 Linux guest booted by unkernel (a real Linux kernel compiled to WebAssembly) as an
+  unprivileged Node subprocess, with no Docker daemon, no VM, no cloud account and no credentials
+  (`hermes config set terminal.backend unkernel`). Requires plugins.isolation: in_process, which is
+  the Hermes default. Disclosure - on first use npx fetches the pinned `unkernel` npm package (npm
+  verifies the tarball's sha512) and unkernel then fetches its guest image from its GitHub release
+  into ~/.cache/unkernel, checked against that release's distros.json; nothing else leaves the
+  machine. The guest network is off unless `network: true` is set, and with it on the guest also
+  reaches the host's loopback (its gateway 10.0.2.2 is host 127.0.0.1). The session workspace is
+  mounted read-only at /work by default, no host paths are written, the plugin declares no
+  requires_env and contains no self-updater, and unkernel (GPL-2.0-or-later with an MIT SDK) is
+  downloaded at runtime rather than redistributed. Commands run in the guest, so Hermes'
+  dangerous-command approvals are skipped while the sandbox is read-only and switched back on when a
+  writable mount is configured.
+maintainer: khayyamsaleem
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+version: "0.1.0"
+docs_url: https://github.com/khayyamsaleem/hermes-unkernel-plugin#readme
+readme: true
+platforms: [linux, macos]
+known_issues:
+  - "Needs plugins.isolation: in_process (the Hermes default), since a plugin backend cannot run under plugins.isolation: host"
+  - "aarch64 guest: x86_64 binaries, Docker images and npm native prebuilds do not run. Static x86_64 binaries work from inside the guest once an emulator is installed (qemu-x86_64 from Alpine's community repo, needs the network)"
+  - "No systemd, and none can be added: neither image ships the binary and cgroup v2 is not writable"
+  - "CPU-bound work runs about 10x slower than an alpine container, so this is an opt-in backend rather than a default"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

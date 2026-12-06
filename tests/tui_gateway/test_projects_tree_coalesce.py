@@ -11,6 +11,10 @@ import pytest
 from tests.waiting import wait_until
 from tui_gateway import server
 
+# Safety timeout for anything a test holds open: well past wait_until's deadline, so a held build or
+# worker can never time out and let a wrong outcome through before an assertion gives up.
+_HOLD = 60
+
 
 def _parked(thread: threading.Thread) -> bool:
     """True once ``thread`` is blocked waiting (on a future, an event, or a semaphore)."""
@@ -37,7 +41,7 @@ class _Builds:
             self.running += 1
             self.peak = max(self.peak, self.running)
         try:
-            assert gate.wait(10), f"build {n} never released"
+            assert gate.wait(_HOLD), f"build {n} never released"
             if n in self.fail:
                 raise self.fail[n]
             return f"tree-{n}"
@@ -134,7 +138,7 @@ class _HoldCleanupAfterWake:
 
     def __enter__(self):
         if threading.current_thread().name == "first" and self._first and self._first[0].done():
-            self._second_started.wait(10)
+            self._second_started.wait(_HOLD)
         self._lock.acquire()
         return self
 
@@ -214,15 +218,18 @@ def test_tree_requests_and_other_long_requests_never_wait_on_each_others_workers
         monkeypatch.setattr(server, "_pool", shared)
         monkeypatch.setattr(server, "_tree_pool", tree)
 
-        # Every shared worker busy: a tree request still answers.
-        shared.submit(free_shared.wait, 10)
-        transport = _Transport()
-        assert server.dispatch({"id": "t1", "method": "projects.tree", "params": {}}, transport) is None
-        wait_until(lambda: [f["id"] for f in transport.frames] == ["t1"])
-        free_shared.set()
+        try:
+            # Every shared worker busy: a tree request still answers.
+            shared.submit(free_shared.wait, _HOLD)
+            transport = _Transport()
+            assert server.dispatch({"id": "t1", "method": "projects.tree", "params": {}}, transport) is None
+            wait_until(lambda: [f["id"] for f in transport.frames] == ["t1"])
+            free_shared.set()
 
-        # Every tree worker busy: other long requests still answer.
-        tree.submit(free_tree.wait, 10)
-        assert server.dispatch({"id": "l1", "method": "test.long", "params": {}}, transport) is None
-        wait_until(lambda: [f["id"] for f in transport.frames] == ["t1", "l1"])
-        free_tree.set()
+            # Every tree worker busy: other long requests still answer.
+            tree.submit(free_tree.wait, _HOLD)
+            assert server.dispatch({"id": "l1", "method": "test.long", "params": {}}, transport) is None
+            wait_until(lambda: [f["id"] for f in transport.frames] == ["t1", "l1"])
+        finally:
+            free_shared.set()
+            free_tree.set()

@@ -1460,6 +1460,10 @@ platforms:
 You usually don't need to configure this manually. The auto-discovery via DoH handles most restricted-network scenarios. The `TELEGRAM_FALLBACK_IPS` env var is only needed if DoH is also blocked on your network. If IPv6 is broken on the host, you can also set `network.force_ipv4: true` in `config.yaml` to skip AAAA lookups process-wide.
 :::
 
+### Recovery after the reconnect ladder runs out
+
+When the outbound path to the Telegram API goes dark, the adapter retries at 5, 10 and 20 seconds, then keeps the platform and re-probes every 5 minutes instead of escalating to a gateway restart. Each probe restarts polling and waits for a real `getUpdates` round-trip. When one succeeds, the adapter logs a single line, `Telegram polling recovered: getUpdates progressing`, clears the degraded send path and stops probing. Failed probes are logged at debug level only, so an outage that lasts hours does not fill the log with warnings. No configuration is needed; the behaviour is built in.
+
 ## Proxy Support
 
 If your network requires an HTTP proxy to reach the internet (common in corporate environments), the Telegram adapter automatically reads standard proxy environment variables and routes all connections through the proxy.

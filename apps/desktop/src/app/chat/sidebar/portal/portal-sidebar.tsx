@@ -10,6 +10,7 @@ import {
   type SetStateAction,
   useEffect,
   useMemo,
+  useRef,
   useState
 } from 'react'
 
@@ -84,6 +85,7 @@ import { PortalSectionHeader } from './portal-section-header'
 import { filterPortalSessions, sortPortalSessions } from './portal-session-filter'
 import { PortalSidebarHead, PortalSidebarSearchField, usePortalSidebarSearch } from './portal-sidebar-head'
 import { PortalSidebarLiveRegion } from './portal-sidebar-live-region'
+import { onPortalMotionEnd } from './portal-sidebar-motion'
 import { PortalSubagentPopoverHost } from './portal-subagent-popover'
 import { UsageStatsCard } from './usage-stats-card'
 import { useSyncPortalBackendProjects } from './use-sync-portal-backend-projects'
@@ -451,6 +453,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
   const searchBox = usePortalSidebarSearch(setQuery)
   const [sectionsEl, setSectionsEl] = useState<HTMLDivElement | null>(null)
+  const pendingResize = useRef(false)
   const [layoutMetrics, setLayoutMetrics] = useState({ agentsViewportHeight: 0, screenChromePx: 0, sectionsHeight: 0 })
   const chatOrder = useStore($portalAgentChatOrder)
   const compactDensity = useStore($portalDensity) === 'compact'
@@ -561,6 +564,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     }
   }, [agents, all, backendSupport, pendingProjectNewChat, selectedStoredSessionId])
   const botModeLoaded = useBotModeLoaded()
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- pending-resize flag, not a mirrored atom
   useEffect(() => {
     if (!sectionsEl || typeof ResizeObserver === 'undefined') {
       return
@@ -571,10 +575,14 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
     const update = () => {
       // A disclosure is moving: keep the measured budget frozen so rows never mount/unmount or
-      // change their chat caps mid-flight. The observer fires again once the flag clears.
+      // change their chat caps mid-flight. Remember that the measurement was skipped so the
+      // motion-end notification can run it immediately instead of waiting for another resize.
       if (sectionsEl.closest('[data-portal-motion]')) {
+        pendingResize.current = true
         return
       }
+
+      pendingResize.current = false
 
       const agentsScroll = findAgentsScroll()
       let screenPx = 0
@@ -601,6 +609,12 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
     update()
     const observer = new ResizeObserver(update)
+    const unsubscribeMotion = onPortalMotionEnd(() => {
+      if (pendingResize.current) {
+        update()
+      }
+    })
+
     observer.observe(sectionsEl)
     const agentsScroll = findAgentsScroll()
 
@@ -608,7 +622,10 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       observer.observe(agentsScroll)
     }
 
-    return () => observer.disconnect()
+    return () => {
+      unsubscribeMotion()
+      observer.disconnect()
+    }
   }, [agents.agents.length, botModeLoaded, pinned.length, sectionsEl])
   const searching = Boolean(query.trim())
   // Nothing in flight: a settled list may show its empty notes.

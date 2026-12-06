@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
+  beginPortalMotion,
   collapseClipKeyframes,
   collapseDelay,
   collectFollowingSiblings,
   expandClipKeyframes,
   expansionDelay,
   insetClip,
+  onPortalMotionEnd,
   outlineDrawPlan,
   outlineFadeKeyframes,
   PORTAL_DISCLOSURE_MOTION,
@@ -117,6 +119,30 @@ describe('HADESK-436 disclosure timing', () => {
     document.body.append(scroller)
 
     expect(collectFollowingSiblings(content, scroller)).toEqual([])
+  })
+
+  it('notifies motion-end listeners only when the last disclosure on a root releases', () => {
+    const root = document.createElement('div')
+
+    root.className = 'portal-sidebar'
+    const listener = vi.fn()
+    const off = onPortalMotionEnd(listener)
+    const first = beginPortalMotion(root)
+    const second = beginPortalMotion(root)
+
+    first()
+    expect(listener).not.toHaveBeenCalled()
+    expect(root.hasAttribute('data-portal-motion')).toBe(true)
+
+    second()
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(root.hasAttribute('data-portal-motion')).toBe(false)
+
+    off()
+    const third = beginPortalMotion(root)
+
+    third()
+    expect(listener).toHaveBeenCalledTimes(1)
   })
 
   it('drives the outline stroke and opacity on one linear 0 / 0.5 / 1 curve', () => {

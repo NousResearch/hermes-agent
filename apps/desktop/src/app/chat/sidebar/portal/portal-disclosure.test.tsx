@@ -140,7 +140,7 @@ function SiblingHarness({ open }: { open: boolean }) {
   )
 }
 
-function NestedHarness({ open }: { open: boolean }) {
+function NestedHarness({ innerOpen = true, open }: { innerOpen?: boolean; open: boolean }) {
   return (
     <div>
       <button id="owner" type="button">
@@ -152,7 +152,7 @@ function NestedHarness({ open }: { open: boolean }) {
             <button className="portal-session-row" type="button">
               Outer chat
             </button>
-            <PortalDisclosure className="inner-clip" open ownerSelector="#owner">
+            <PortalDisclosure className="inner-clip" open={innerOpen} ownerSelector="#owner">
               {() => (
                 <button className="portal-session-row inner-row" type="button">
                   Inner chat
@@ -210,11 +210,13 @@ describe('PortalDisclosure', () => {
   })
 
   it('holds then retracts on collapse with a decelerating curve and starts the bottom row first', () => {
-    const { rerender } = render(<Harness open />)
+    const { container, rerender } = render(<Harness open />)
 
     rerender(<Harness open={false} />)
 
     const hold = clipCalls().at(-1)!
+    // Frame 0 keeps the layout height; only the clip retracts, so nothing relayouts mid-fold.
+    expect(clip(container)!.style.height).toBe('120px')
     expect(hold.keyframes).toEqual([
       { clipPath: 'inset(0px 0px 0px 0px)', offset: 0 },
       { clipPath: 'inset(0px 0px 0px 0px)', offset: 0.16 },
@@ -244,12 +246,16 @@ describe('PortalDisclosure', () => {
         { transform: 'translateY(-120px)' },
         { transform: 'translateY(0px)' }
       ])
-      expect(call.options).toMatchObject({ duration: 400, easing: 'cubic-bezier(.45,0,.55,1)' })
+      expect(call.options).toMatchObject({ composite: 'add', duration: 400, easing: 'cubic-bezier(.45,0,.55,1)' })
     }
 
     expect(root.hasAttribute('data-portal-motion')).toBe(true)
-    expect(root.querySelector<HTMLElement>('.sibling')!.style.willChange).toBe('transform')
+    const siblingElement = root.querySelector<HTMLElement>('.sibling')!
+    expect(siblingElement.style.willChange).toBe('transform')
     expect(clip(container)!.style.willChange).toBe('clip-path')
+
+    // WAAPI owns the transform; an inline transform written mid-flight (dnd-kit) must survive.
+    siblingElement.style.transform = 'translate3d(0, 4px, 0)'
 
     await act(async () => {
       fake.finishAll()
@@ -257,8 +263,9 @@ describe('PortalDisclosure', () => {
     })
 
     expect(root.hasAttribute('data-portal-motion')).toBe(false)
-    expect(root.querySelector<HTMLElement>('.sibling')!.style.willChange).toBe('')
-    expect(root.querySelector<HTMLElement>('.sibling')!.style.transform).toBe('')
+    expect(siblingElement.style.willChange).toBe('')
+    expect(siblingElement.style.transform).toBe('translate3d(0, 4px, 0)')
+    siblingElement.style.transform = ''
     expect(clip(container)!.style.willChange).toBe('')
     expect(clip(container)!.style.height).toBe('auto')
     expect(clip(container)!.style.clipPath).toBe('inset(0px)')
@@ -336,19 +343,68 @@ describe('PortalDisclosure', () => {
     expect(window.document.activeElement).toBe(row)
   })
 
-  it('folds nested disclosures to their settled state before the parent animates its rows', async () => {
+  it('leaves a settled open nested agent untouched while the machine folds, and on reversal', () => {
     const { container, rerender } = render(<NestedHarness open />)
     const inner = container.querySelector<HTMLElement>('.inner-clip')!
 
     rerender(<NestedHarness open={false} />)
 
-    expect(inner.style.height).toBe('0px')
+    expect(inner.style.height).toBe('auto')
+    expect(container.querySelector('.inner-row')).toBeTruthy()
     expect(fake.calls.filter(call => call.element.classList.contains('inner-row'))).toHaveLength(0)
 
-    const outerRows = fake.calls.filter(
-      call => call.element.classList.contains('portal-session-row') && !call.element.classList.contains('inner-row')
-    )
-    expect(outerRows).toHaveLength(1)
+    rerender(<NestedHarness open />)
+
+    expect(container.querySelector<HTMLElement>('.inner-clip')).toBe(inner)
+    expect(inner.style.height).toBe('auto')
+    expect(container.querySelector('.inner-row')).toBeTruthy()
+  })
+
+  it('settles an in-flight nested body to its own collapsing state before the parent folds', () => {
+    const { container, rerender } = render(<NestedHarness innerOpen open />)
+
+    rerender(<NestedHarness innerOpen={false} open={false} />)
+
+    expect(container.querySelector<HTMLElement>('.inner-clip')!.style.height).toBe('0px')
+  })
+
+  it('settles an in-flight nested expansion open when the parent folds', () => {
+    const { container, rerender } = render(<NestedHarness innerOpen={false} open />)
+
+    rerender(<NestedHarness innerOpen open />)
+    const inner = container.querySelector<HTMLElement>('.inner-clip')!
+    const innerClip = fake.calls.filter(call => call.element.classList.contains('inner-clip')).at(-1)!
+
+    rerender(<NestedHarness innerOpen open={false} />)
+
+    expect(innerClip.cancel).toHaveBeenCalled()
+    expect(inner.style.height).toBe('auto')
+    expect(container.querySelector('.inner-row')).toBeTruthy()
+  })
+
+  it('releases a sibling will-change layer when the disclosure unmounts mid-flight', () => {
+    const { container, rerender, unmount } = render(<SiblingHarness open={false} />)
+
+    rerender(<SiblingHarness open />)
+
+    const sibling = container.querySelector<HTMLElement>('.sibling')!
+
+    expect(sibling.style.willChange).toBe('transform')
+    unmount()
+    expect(sibling.style.willChange).toBe('')
+  })
+
+  it('refcounts the sibling layer across an interruption, then clears it at settle', async () => {
+    const { container, rerender } = render(<SiblingHarness open={false} />)
+
+    rerender(<SiblingHarness open />)
+    const sibling = container.querySelector<HTMLElement>('.sibling')!
+    const expansion = siblingCalls()[0]!
+
+    rerender(<SiblingHarness open={false} />)
+
+    expect(expansion.cancel).toHaveBeenCalled()
+    expect(sibling.style.willChange).toBe('transform')
 
     await act(async () => {
       fake.finishAll()
@@ -356,8 +412,7 @@ describe('PortalDisclosure', () => {
       await nextFrame()
     })
 
-    expect(container.querySelector('.inner-clip')).toBeNull()
-    expect(container.querySelector('.outer-clip')).toBeNull()
+    expect(sibling.style.willChange).toBe('')
   })
 
   it('culls row animations to the scroller viewport plus one buffer', () => {

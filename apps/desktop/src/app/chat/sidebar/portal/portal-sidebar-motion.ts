@@ -140,6 +140,16 @@ export function collectFollowingSiblings(node: HTMLElement, boundary: Element | 
  *  layout-budget resize loop while any disclosure moves. Refcounted so nested disclosures that
  *  settle independently never clear the flag early. */
 const motionRoots = new Map<Element, number>()
+const motionEndListeners = new Set<() => void>()
+
+/** Notified when the last disclosure on a root settles: the sidebar flushes any resize it skipped. */
+export function onPortalMotionEnd(listener: () => void): () => void {
+  motionEndListeners.add(listener)
+
+  return () => {
+    motionEndListeners.delete(listener)
+  }
+}
 
 export function beginPortalMotion(scope: Element | null): () => void {
   if (!scope) {
@@ -163,13 +173,17 @@ export function beginPortalMotion(scope: Element | null): () => void {
     released = true
     const remaining = (motionRoots.get(root) ?? 1) - 1
 
-    if (remaining <= 0) {
-      motionRoots.delete(root)
-      root.removeAttribute('data-portal-motion')
+    if (remaining > 0) {
+      motionRoots.set(root, remaining)
       return
     }
 
-    motionRoots.set(root, remaining)
+    motionRoots.delete(root)
+    root.removeAttribute('data-portal-motion')
+
+    for (const listener of [...motionEndListeners]) {
+      listener()
+    }
   }
 }
 

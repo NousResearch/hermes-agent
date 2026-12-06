@@ -50,6 +50,32 @@ const SCROLLER_SELECTOR = '.scroll-fade-y, .portal-section-scroll'
 /** Mounted disclosures' instant-fold hooks, so a parent folds a nested body before its own rows. */
 const disclosureSettlers = new WeakMap<HTMLElement, () => void>()
 
+/** `will-change: transform` is refcounted per sibling: concurrent disclosures can share a mover. */
+const moverLayers = new WeakMap<HTMLElement, number>()
+
+function retainMoverLayer(element: HTMLElement) {
+  moverLayers.set(element, (moverLayers.get(element) ?? 0) + 1)
+  element.style.willChange = 'transform'
+}
+
+function releaseMoverLayer(element: HTMLElement) {
+  const remaining = (moverLayers.get(element) ?? 1) - 1
+
+  if (remaining > 0) {
+    moverLayers.set(element, remaining)
+    return
+  }
+
+  moverLayers.delete(element)
+  element.style.willChange = ''
+}
+
+function releaseMoverLayers(elements: HTMLElement[]) {
+  for (const element of elements) {
+    releaseMoverLayer(element)
+  }
+}
+
 function rowsOf(content: HTMLElement): HTMLElement[] {
   // A nested disclosure owns its rows: the parent must not animate them a second time.
   return [...content.querySelectorAll<HTMLElement>(DISCLOSURE_ROW_SELECTOR)].filter(
@@ -187,7 +213,6 @@ function scheduleUnmountLater(frame: UnmountFrame, setPresent: (present: boolean
 }
 
 interface SettleArgs {
-  clearMovers: () => void
   content: HTMLElement
   deferUnmount: boolean
   frame: UnmountFrame
@@ -200,7 +225,6 @@ interface SettleArgs {
 
 /** One frame: write the settled state over the animation, then cancel it so no fill remains. */
 function settleDisclosure({
-  clearMovers,
   content,
   deferUnmount,
   frame,
@@ -214,7 +238,6 @@ function settleDisclosure({
   content.style.overflow = value ? '' : 'hidden'
   content.style.clipPath = 'inset(0px)'
   content.style.willChange = ''
-  clearMovers()
   visualHost?.removeAttribute(VISUAL_OPEN_ATTRIBUTE)
 
   for (const row of rows) {
@@ -266,7 +289,8 @@ function applyMotionStyles({
   rows,
   starts
 }: MotionStyleArgs) {
-  content.style.height = open ? `${height}px` : content.style.height
+  // Locked in both directions: a child height change mid-flight must not desync the sibling FLIP.
+  content.style.height = `${height}px`
   content.style.overflow = 'hidden'
   content.style.clipPath = 'inset(0px)'
   content.style.willChange = 'clip-path'
@@ -277,7 +301,7 @@ function applyMotionStyles({
   }
 
   for (const element of following) {
-    element.style.willChange = 'transform'
+    retainMoverLayer(element)
   }
 
   rows.forEach((row, index) => {
@@ -325,6 +349,7 @@ function animateMotion({
   following.forEach((element, index) => {
     next.push(
       element.animate(siblingFlipKeyframes(startsY[index] ?? 0, open ? 0 : -height, !open), {
+        composite: 'add',
         duration,
         easing,
         fill: 'forwards'
@@ -370,6 +395,7 @@ export function PortalDisclosure({ children, className, open, ownerSelector }: P
   const settleExpanded = useRef<(() => void) | null>(null)
   const settleCollapsed = useRef<(() => void) | null>(null)
   const lastHeight = useRef(0)
+  const openRef = useRef(open)
   const visualHost = useRef<HTMLElement | null>(null)
   const unmountFrame = useRef<number | null>(null)
   const reduced = useReducedMotion()
@@ -383,6 +409,7 @@ export function PortalDisclosure({ children, className, open, ownerSelector }: P
     const firstRender = !initialized.current
 
     initialized.current = true
+    openRef.current = open
 
     if (!content || !present) {
       previousOpen.current = open
@@ -395,26 +422,19 @@ export function PortalDisclosure({ children, className, open, ownerSelector }: P
 
     visualHost.current = machine
 
-    const clearMovers = () => {
-      for (const element of movers.current) {
-        element.style.transform = ''
-        element.style.willChange = ''
-      }
-
-      movers.current = []
-    }
     const stop = () => {
       generation.current++
       animations.current.forEach(animation => animation.cancel())
       animations.current = []
       motionMode.current = null
       settleExpanded.current = null
+      releaseMoverLayers(movers.current)
+      movers.current = []
       releaseMotion.current?.()
       releaseMotion.current = null
     }
     const finalize = (value: boolean, deferUnmount: boolean) =>
       settleDisclosure({
-        clearMovers,
         content,
         deferUnmount,
         frame: unmountFrame,
@@ -538,7 +558,17 @@ export function PortalDisclosure({ children, className, open, ownerSelector }: P
       return
     }
 
-    disclosureSettlers.set(content, () => settleCollapsed.current?.())
+    disclosureSettlers.set(content, () => {
+      // Settled bodies are not ours to touch. An in-flight nested body settles to the state its
+      // own `open` prop already holds, so a parent fold never closes a settled-open agent.
+      if (motionMode.current === null) {
+        return
+      }
+
+      const settle = openRef.current ? settleExpanded.current : settleCollapsed.current
+
+      settle?.()
+    })
 
     return () => {
       disclosureSettlers.delete(content)
@@ -553,6 +583,8 @@ export function PortalDisclosure({ children, className, open, ownerSelector }: P
       motionMode.current = null
       settleExpanded.current = null
       settleCollapsed.current = null
+      releaseMoverLayers(movers.current)
+      movers.current = []
       releaseMotion.current?.()
       releaseMotion.current = null
       visualHost.current?.removeAttribute(VISUAL_OPEN_ATTRIBUTE)

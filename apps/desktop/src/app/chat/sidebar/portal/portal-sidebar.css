@@ -1292,10 +1292,6 @@ button.portal-section-title:hover {
   overflow-anchor: none;
 }
 
-[data-portal-motion] [data-slot='agent-heading']::before {
-  mix-blend-mode: normal;
-}
-
 /* ── Agent cards (item 16292:15592): the colour tile, name over a mono second line, the caret ──── */
 
 .portal-sidebar [data-slot='agent-heading'] {
@@ -1335,6 +1331,13 @@ button.portal-section-title:hover {
   mix-blend-mode: color-dodge;
   opacity: var(--portal-sidebar-agent-texture-opacity);
   pointer-events: none;
+}
+
+/* While a disclosure moves, flatten the dodge so no per-card blend readback lands in the moving
+   band. It sits after the texture rule (and out-specifies it) so the cascade cannot undo it. */
+.portal-sidebar[data-portal-motion] [data-slot='agent-heading']::before,
+.portal-sidebar [data-portal-motion] [data-slot='agent-heading']::before {
+  mix-blend-mode: normal;
 }
 
 .portal-sidebar [data-slot='agent-heading'][data-active-agent] {

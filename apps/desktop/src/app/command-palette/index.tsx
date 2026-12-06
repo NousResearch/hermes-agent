@@ -1035,7 +1035,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             id: 'cc-restart-gateway',
             keywords: ['machine', 'hermes', 'gateway', 'restart', 'messaging', 'reconnect', 'system'],
             label: cc.restartGateway,
-            run: () => void runGatewayRestart()
+            run: () => void runGatewayRestart(undefined, { confirm: true })
           },
           // Hermes Cloud updates its agents itself.
           ...(updateVersionLabel === null

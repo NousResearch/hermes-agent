@@ -1084,6 +1084,9 @@ export const ruOverrides = {
       updateAllRunning: 'Обновление всех инстансов…',
       updateAllDone: 'Обновления разосланы',
       updateAllFailed: 'Не удалось разослать обновления',
+      updateAllConfirmTitle: 'Обновить Hermes везде?',
+      updateAllConfirmDesc:
+        'Hermes обновится и перезапустится на каждом из них. Текущие ходы остановятся, пока он не вернётся.',
       updateSkippedCloud: 'Управляется Hermes Cloud',
       kindLocal: 'Локальный',
       kindRemote: 'Удалённый шлюз',
@@ -1965,6 +1968,9 @@ export const ruOverrides = {
     replaceValue: 'Заменить текущее значение',
     openDocs: 'Открыть документацию',
     clearField: key => `Очистить ${key}`,
+    clearConfirmTitle: key => `Очистить ${key}?`,
+    clearConfirmDesc: platform =>
+      `${platform} потеряет это сохранённое значение. Чтобы вернуть его, вставьте его снова.`,
     addListEntry: 'Добавить ещё',
     removeListEntry: 'Удалить',
     listEntryPlaceholder: 'Введите ID',
@@ -2014,6 +2020,9 @@ export const ruOverrides = {
       linkedAccounts: 'Привязанные аккаунты',
       unlink: 'Отвязать',
       unlinkFailed: 'Не удалось отвязать аккаунт',
+      unlinkConfirmTitle: 'Отвязать этот аккаунт?',
+      unlinkConfirmDesc: (account, platform) =>
+        `${account} не сможет писать Hermes в ${platform}, пока снова не привяжется.`,
       stepOpen: (platform: string) => `1. Отсканируйте код телефоном или откройте бота в ${platform}.`,
       stepSend: '2. Отправьте боту это сообщение с аккаунта, который хотите привязать:',
       open: (platform: string) => `Открыть ${platform}`,

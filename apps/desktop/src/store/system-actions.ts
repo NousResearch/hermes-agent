@@ -11,6 +11,8 @@ import {
   clearAgentPluginRestartAfterGatewayRestart
 } from '@/store/agent-plugin-restart'
 import { confirm } from '@/store/confirm'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $activeConnectionId } from '@/store/connections'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { notify, notifyError } from '@/store/notifications'
 import type { ActionResponse } from '@/types/hermes'
@@ -101,15 +103,59 @@ function clearPluginRestartsIfConfirmed(
   }
 }
 
+// The registry label of the machine a restart lands on: `profile`'s connection, else this window's.
+function restartMachineLabel(profile?: ProfileScope): string {
+  const connectionId =
+    (profile && typeof profile === 'object' ? profile.connectionId : null) ?? $activeConnectionId.get()
+
+  const label = $connectionsRegistry.get()?.connections.find(connection => connection.id === connectionId)?.label
+
+  return label || translateNow('commandCenter.thisDevice')
+}
+
+// A restart the user picked from a menu or the palette drops every running turn on the machine, so
+// it asks first even when the gateway serves one profile, naming the machine it lands on.
+function confirmPlainGatewayRestart(profile?: ProfileScope): Promise<boolean> {
+  return confirm({
+    title: translateNow('shell.gatewayMenu.restartTitle'),
+    description: translateNow('shell.gatewayMenu.restartBody'),
+    details: [{ label: translateNow('shell.gatewayMenu.gateway'), value: restartMachineLabel(profile) }],
+    confirmLabel: translateNow('commandCenter.restartGateway'),
+    cancelLabel: translateNow('common.cancel'),
+    destructive: true
+  })
+}
+
 // Under `gateway.multiplex_profiles` the profile in view has no gateway of its
 // own: "Restart gateway" restarts the ONE shared multiplexer and every bot on
 // this device blips. Ask first, naming them; standalone gateways (and older
-// backends that do not report `gateway_shared_with`) keep the silent restart.
+// backends that do not report `gateway_shared_with`) keep the silent restart
+// unless `askAlways` (a user-picked restart), which asks with the plain copy.
 // Resolves the served list when the user confirmed, `null` when nothing is
-// shared, `false` when they cancelled.
-export async function confirmSharedGatewayRestart(profile?: ProfileScope): Promise<false | null | string[]> {
-  let shared: null | string[] = null
+// shared (and any plain ask was confirmed), `false` when they cancelled.
+export async function confirmSharedGatewayRestart(
+  profile?: ProfileScope,
+  askAlways = false
+): Promise<false | null | string[]> {
+  const shared = await readSharedGatewayProfiles(profile)
 
+  if (!shared) {
+    return askAlways && !(await confirmPlainGatewayRestart(profile)) ? false : null
+  }
+
+  const ok = await confirm({
+    title: translateNow('commandCenter.sharedGatewayRestartTitle'),
+    description: translateNow('commandCenter.sharedGatewayRestartDescription', shared.join(', ')),
+    details: [{ label: translateNow('shell.gatewayMenu.gateway'), value: restartMachineLabel(profile) }],
+    confirmLabel: translateNow('commandCenter.sharedGatewayRestartConfirm'),
+    cancelLabel: translateNow('common.cancel'),
+    destructive: true
+  })
+
+  return ok ? shared : false
+}
+
+async function readSharedGatewayProfiles(profile?: ProfileScope): Promise<null | string[]> {
   try {
     // The gateway being restarted is the one to ask about: `profile`'s, else the active one.
     let status = await getStatus(profile)
@@ -122,25 +168,11 @@ export async function confirmSharedGatewayRestart(profile?: ProfileScope): Promi
       status = await getStatus(profile)
     }
 
-    shared = sharedGatewayProfiles(status)
+    return sharedGatewayProfiles(status)
   } catch {
     // Status unavailable: fall back to the plain restart rather than blocking it.
     return null
   }
-
-  if (!shared) {
-    return null
-  }
-
-  const ok = await confirm({
-    title: translateNow('commandCenter.sharedGatewayRestartTitle'),
-    description: translateNow('commandCenter.sharedGatewayRestartDescription', shared.join(', ')),
-    confirmLabel: translateNow('commandCenter.sharedGatewayRestartConfirm'),
-    cancelLabel: translateNow('common.cancel'),
-    destructive: true
-  })
-
-  return ok ? shared : false
 }
 
 // Restart the messaging gateway, surfacing progress in the statusbar gateway
@@ -150,9 +182,14 @@ export async function confirmSharedGatewayRestart(profile?: ProfileScope): Promi
 // Resolves `true` when the restart child completed cleanly (callers that keep
 // a "restart needed" banner clear it on that signal only). Pass `profile` to
 // pin both the restart request and its status polls to one backend owner; the
-// ambient scope serves callers without an owner (#71352).
-export async function runGatewayRestart(profile?: ProfileScope): Promise<boolean> {
-  const shared = await confirmSharedGatewayRestart(profile)
+// ambient scope serves callers without an owner (#71352). `confirm` is for a
+// restart the user picked from a menu or the palette: it always asks first
+// (one dialog, naming the machine and any agents sharing its gateway).
+export async function runGatewayRestart(
+  profile?: ProfileScope,
+  { confirm: askAlways = false }: { confirm?: boolean } = {}
+): Promise<boolean> {
+  const shared = await confirmSharedGatewayRestart(profile, askAlways)
 
   if (shared === false) {
     return false

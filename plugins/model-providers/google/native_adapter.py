@@ -816,7 +816,10 @@ class GeminiNativeClient:
     @staticmethod
     def _advance_stream_iterator(iterator: Iterator[_GeminiStreamChunk]) -> tuple[bool, Optional[_GeminiStreamChunk]]:
         chunk = next(iterator, _END)
-        return (True, None) if chunk is _END else (False, chunk)
+        if chunk is _END:
+            return (True, None)
+        assert isinstance(chunk, _GeminiStreamChunk)
+        return (False, chunk)
 
     @staticmethod
     def effective_output_cap(*, max_tokens: Optional[int] = None, extra_body: Optional[dict[str, Any]] = None,

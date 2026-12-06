@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { isRecord } from '@hermes/shared/i18n'
 import { renderHook } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
@@ -7,7 +8,7 @@ import { useHistoryCopy } from '@/app/agent-settings/history-copy'
 import { useOverviewActionsCopy } from '@/app/agent-settings/overview-actions-copy'
 import { useAgentSettingsEditorCopy } from '@/app/agent-settings/settings-copy'
 import { useAgentSettingsLayoutCopy } from '@/app/agent-settings/settings-layout-copy'
-import { useCapabilitiesPageDescription } from '@/app/capabilities/page-copy'
+import { useCapabilitiesPageCopy } from '@/app/capabilities/page-copy'
 import { agentCapabilityCopy } from '@/app/capabilities/ui/agent-capability-copy'
 import { chatItemsCopy } from '@/app/chat/items/chat-items-copy'
 import { useHiddenAgentCopy } from '@/app/chat/sidebar/hidden-agent-copy'
@@ -130,6 +131,8 @@ const REDESIGN_KEEPS: Record<string, string> = {
     'settings.toolsets.browserRealProfile.prompt.body',
     'settings.toolsets.browserRealProfile.prompt.bulletLiveProfile',
     'settings.toolsets.browserRealProfile.prompt.enable',
+    'settings.toolsets.browserRealProfile.unavailable',
+    'settings.toolsets.browserRealProfile.unavailableNoProfile',
     'commandCenter.maintenance.userFile',
     'commandCenter.maintenance.resetUser'
   ),
@@ -189,7 +192,7 @@ function redesignCopyModules(): Record<string, unknown> {
     agentCapability: agentCapabilityCopy('en'),
     appearanceAdvanced: appearanceAdvancedCopy('en'),
     appearanceOverview: appearanceOverviewCopy('en'),
-    capabilitiesPage: hook(useCapabilitiesPageDescription),
+    capabilitiesPage: hook(useCapabilitiesPageCopy),
     chatItems: chatItemsCopy('en'),
     designSystem: designSystemCopy('en'),
     discovery: discoveryCopy('en'),
@@ -254,6 +257,9 @@ const CLASSIC_KEEPS: Record<string, string> = {
     'settings.localModels.browseHint',
     'settings.toolsets.postSetupHint',
     'settings.toolsets.browserRealProfile.signinsRemote',
+    'settings.toolsets.browserRealProfile.unavailable',
+    'settings.toolsets.browserRealProfile.unavailableNoProfile',
+    'settings.backup.unavailableHere',
     'skills.plugins.desktopHalfRemoteTip',
     'updates.versionDetailsRuntimeExternal',
     'install.activeDesc',

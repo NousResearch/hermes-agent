@@ -561,12 +561,13 @@ def capture_profiles(path: str, module_name: str) -> list[Any]:
     import providers
     providers.list_providers()  # bundled + known profiles register before the capture window
     captured: list[Any] = []
-    original = providers.register_provider
-    providers.register_provider = captured.append  # type: ignore[assignment]
+    providers_mod: Any = providers
+    original = providers_mod.register_provider
+    providers_mod.register_provider = captured.append
     try:
         _import_plugin({"path": path, "module_name": module_name, "name": Path(path).name})
     finally:
-        providers.register_provider = original  # type: ignore[assignment]
+        providers_mod.register_provider = original  # type: ignore[assignment]
     return captured
 
 

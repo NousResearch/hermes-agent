@@ -346,7 +346,8 @@ def _project_tree_row(entry) -> dict:
         "message_count": s.message_count or 0, "tool_call_count": s.tool_call_count or 0,
         "input_tokens": s.input_tokens or 0, "output_tokens": s.output_tokens or 0,
         "actual_cost_usd": s.actual_cost_usd, "estimated_cost_usd": s.estimated_cost_usd, "model": s.model,
-        "is_active": False, "cwd": s.cwd, "git_branch": s.git_branch, "git_repo_root": s.git_repo_root}
+        "is_active": False, "cwd": s.cwd, "git_branch": s.git_branch, "git_repo_root": s.git_repo_root,
+        "project_id": s.project_id}
 
 
 def _project_tree_inputs(
@@ -381,24 +382,24 @@ def _project_tree_inputs(
     return sessions, projects, discovered, active_id
 
 
-# Per-build memo for `_dir_exists_cached`; cleared by every `_build_project_tree`.
-_DIR_EXISTS_CACHE: dict[str, bool] = {}
+def _per_build_memo(fn):
+    """``fn`` memoized for one build: ``build_tree`` asks per SESSION, not per path, and each
+    check resolves symlinks. Never shared, so concurrent builds can't clear each other's."""
+    memo: dict = {}
 
-
-def _dir_exists_cached(path: str) -> bool:
-    """``os.path.isdir`` memoized per build — ``build_tree`` asks per SESSION, not per path."""
-    hit = _DIR_EXISTS_CACHE.get(path)
-    if hit is None:
-        hit = _DIR_EXISTS_CACHE[path] = os.path.isdir(path)
-    return hit
+    def cached(path):
+        if path not in memo:
+            memo[path] = fn(path)
+        return memo[path]
+    return cached
 
 
 def _build_project_tree(
-    db, *, preview_limit: int, hydrate: bool, session_limit: int, include_discovered: bool, persistence=None
+    db, *, preview_limit: int, hydrate: bool, session_limit: int, include_discovered: bool, persistence=None,
+    only_project_id: str | None = None,
 ) -> tuple[dict, str | None]:
     """Gather inputs and run the one authoritative builder. Returns (tree, active_id)."""
     from tui_gateway import project_tree
-    _DIR_EXISTS_CACHE.clear()
     with contextlib.nullcontext(persistence) if persistence is not None else _persistence_for(db) as persistence:
         sessions, projects, discovered, active_id = _project_tree_inputs(
             persistence, session_limit, include_discovered=include_discovered)
@@ -408,8 +409,9 @@ def _build_project_tree(
         + [str(r.get("root") or "") for r in discovered])
     tree = project_tree.build_tree(
         projects, sessions, discovered, git_probe.resolve, preview_limit=preview_limit,
-        hydrate=hydrate, is_junk_root=_is_repo_junk, is_junk_cwd=_is_session_cwd_junk,
-        exists=_dir_exists_cached)
+        hydrate=hydrate, is_junk_root=_per_build_memo(_is_repo_junk),
+        is_junk_cwd=_per_build_memo(_is_session_cwd_junk), exists=_per_build_memo(os.path.isdir),
+        only_project_id=only_project_id)
     return tree, active_id
 
 

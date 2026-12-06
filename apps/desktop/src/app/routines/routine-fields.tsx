@@ -69,7 +69,7 @@ export function ScheduleField({ invalid = false, onChange, pick }: ScheduleField
   const readBack = pick ? describePick(pick, words) : null
 
   return (
-    <fieldset aria-invalid={invalid || undefined} className="routines-field" id="routine-frequency">
+    <fieldset aria-invalid={invalid || undefined} className="routines-field" data-sheet-reveal="children" id="routine-frequency">
       <legend>{copy.frequency}</legend>
       <div className="routines-when">
         <Select onValueChange={value => set({ frequency: value as Frequency })} value={pick?.frequency ?? ''}>
@@ -212,7 +212,7 @@ export function DeliveryField({ onChange, profile, source, value }: DeliveryFiel
   }
 
   return (
-    <fieldset className="routines-field">
+    <fieldset className="routines-field" data-sheet-reveal="children">
       <legend className="routines-field-legend">
         <span>{copy.sendResultsTo}</span>
         <span className="routines-field-note">{copy.everyRunKept}</span>

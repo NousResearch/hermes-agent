@@ -453,13 +453,17 @@ def ensure_environment(
 
 def ensure_project_environment(
     name: str, project: Path, *, extras: Sequence[str] = (), groups: Sequence[str] = (),
-    root: Path | None = None, explicit: bool = False, timeout: int = 1800,
+    root: Path | None = None, env: Mapping[str, str] | None = None,
+    explicit: bool = False, timeout: int = 1800,
 ) -> Path:
     """Select an isolated environment of the project's locked dependencies."""
-    return Path(_python_operation("ensure_project_environment", {
+    arguments = {
         "name": name, "project": Path(project), "extras": list(extras), "groups": list(groups),
         "root": root, "explicit": explicit, "timeout": timeout,
-    }))
+    }
+    if env is not None:
+        arguments["env"] = dict(env)
+    return Path(_python_operation("ensure_project_environment", arguments))
 
 
 def ensure_python_tool(

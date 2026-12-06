@@ -302,7 +302,9 @@ def test_osv_preflight_batch_swr_singleflight_and_negative_cache(hermes_home, fa
                 results = []
                 for q in body.get("queries", []):
                     pkg = q.get("package", {}).get("name")
-                    vulns = [{"id": "MAL-2026-0001"}] if pkg in state["malicious"] else []
+                    vulns = [{"id": "GHSA-xxxx-0000-0000"}]  # ordinary advisory: must never count as malware
+                    if pkg in state["malicious"]:
+                        vulns.append({"id": "MAL-2026-0001"})
                     results.append({"vulns": vulns})
                 raw = json.dumps({"results": results}).encode("utf-8")
             elif self.path == "/v1/query":
@@ -312,7 +314,9 @@ def test_osv_preflight_batch_swr_singleflight_and_negative_cache(hermes_home, fa
                 if gate is not None:
                     gate.wait(timeout=5.0)
                 pkg = body.get("package", {}).get("name")
-                vulns = [{"id": "MAL-2026-0001", "summary": "credential stealer"}] if pkg in state["malicious"] else []
+                vulns = [{"id": "GHSA-xxxx-0000-0000", "summary": "ordinary bug"}]
+                if pkg in state["malicious"]:
+                    vulns.append({"id": "MAL-2026-0001", "summary": "credential stealer"})
                 raw = json.dumps({"vulns": vulns}).encode("utf-8")
             else:
                 self.send_response(404)
@@ -346,6 +350,7 @@ def test_osv_preflight_batch_swr_singleflight_and_negative_cache(hermes_home, fa
         assert mcp_transport.check_package_for_malware("npx", ["-y", "clean-floating"]) is None
         blocked = mcp_transport.check_package_for_malware("uvx", ["evil-pkg"])
         assert blocked and "MAL-2026-0001" in blocked and "credential stealer" in blocked
+        assert "GHSA-xxxx-0000-0000" not in blocked and "ordinary bug" not in blocked
         assert state["batch_calls"] == 1 and state["query_calls"] == 1
 
         fake_clock.advance(7200.0)

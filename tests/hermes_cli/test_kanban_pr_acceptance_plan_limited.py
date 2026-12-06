@@ -1,0 +1,207 @@
+"""Regression: PR acceptance on a repository whose plan does not serve ``/rules``.
+
+``GET /repos/{owner}/{repo}/rules/branches/{branch}`` is a paid feature for private
+repositories. On a plan without it the endpoint answers 403 with
+``{"message": "Upgrade to GitHub Pro or make this repository public to enable this
+feature."}``, and the gate used to classify every 403 as ``auth`` — telling the
+assignee to fix a GitHub login that was already correct. Rotating the token cannot
+fix a plan limit, so no card with a remote completion contract could ever close.
+
+The gate now reads the required evidence from the Actions runs at the exact head
+SHA when the rules endpoint reports that plan limit, records which source it used
+(``required_source``), and keeps ``auth`` for real identity failures (401).
+"""
+import json
+import os
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from hermes_cli import kanban_db as kb
+from hermes_cli.kanban_db_connect import connect
+
+REPO = "acme/repo"
+SHA = "a" * 40
+PR_URL = f"https://github.com/{REPO}/pull/7"
+PLAN_LIMIT = "Upgrade to GitHub Pro or make this repository public to enable this feature."
+
+
+def _run(workflow_id, name, event, conclusion, run_id, created_at, sha=SHA):
+    return {"id": run_id, "workflow_id": workflow_id, "name": name, "event": event,
+            "status": "completed", "conclusion": conclusion, "head_sha": sha,
+            "created_at": created_at,
+            "html_url": f"https://github.com/{REPO}/actions/runs/{run_id}"}
+
+
+@pytest.fixture
+def github(tmp_path, monkeypatch):
+    """A loopback GitHub contract, reached through a real ``gh`` shim on PATH.
+
+    ``state`` holds every answer the fake serves; a test overrides one key to move
+    the repository between "plan-limited", "red" and "bad credentials".
+    """
+    state = {
+        "graphql_status": 200,
+        "rules_status": 403,
+        "rules_body": {"message": PLAN_LIMIT, "status": "403"},
+        "runs": [],
+        "check_runs": [],
+        "statuses": [],
+        "requests": [],
+    }
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            state["requests"].append(self.path)
+            if self.path.startswith("/graphql"):
+                status = state["graphql_status"]
+                body = ({"message": "Bad credentials", "status": "401"} if status == 401 else
+                        {"data": {"repository": {"pullRequest": {
+                            "headRefOid": SHA, "baseRefName": "main", "state": "MERGED",
+                            "baseRef": {"branchProtectionRule": None}}}}})
+            elif "/rules/branches/" in self.path:
+                status, body = state["rules_status"], state["rules_body"]
+            elif "/actions/runs" in self.path:
+                status = 200
+                body = [{"total_count": len(state["runs"]), "workflow_runs": state["runs"]}]
+            elif "/check-runs" in self.path:
+                status = 200
+                body = [{"total_count": len(state["check_runs"]), "check_runs": state["check_runs"]}]
+            elif "/statuses" in self.path:
+                status, body = 200, [state["statuses"]]
+            elif "/pulls/" in self.path:
+                status = 200
+                body = {"head": {"sha": SHA}, "base": {"ref": "main"},
+                        "state": "closed", "merged": True}
+            else:
+                self.send_error(404)
+                return
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    shim = tmp_path / "bin"
+    shim.mkdir()
+    gh = shim / "gh"
+    # Real gh prints the API's error body to stderr, e.g.
+    # "gh: Upgrade to GitHub Pro ... (HTTP 403)"; the gate reads status + body there.
+    gh.write_text(f"#!{sys.executable}\n"
+                  "import sys, urllib.error, urllib.request\n"
+                  f"url = 'http://127.0.0.1:{server.server_port}/' + sys.argv[2].lstrip('/')\n"
+                  "try:\n"
+                  "    sys.stdout.write(urllib.request.urlopen(url).read().decode())\n"
+                  "except urllib.error.HTTPError as exc:\n"
+                  "    sys.stderr.write('gh: ' + exc.read().decode() + ' (HTTP %s)\\n' % exc.code)\n"
+                  "    sys.exit(1)\n")
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", str(shim) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    kb.init_db()
+    try:
+        yield state
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def _complete(conn):
+    tid = kb.create_task(conn, title="Publish", completion_contract=REPO)
+    done = kb.complete_task(conn, tid, result="done", metadata={"published_pr": PR_URL})
+    receipt = json.loads(conn.execute(
+        "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance'",
+        (tid,)).fetchone()[0])
+    return done, receipt
+
+
+@pytest.mark.platforms("posix")
+def test_plan_limited_rules_falls_back_to_actions_runs_at_the_head(github):
+    """A green head closes even though the runs at it include a cancelled preview
+    teardown and a failed nightly dispatched on the same branch: only PR-gating
+    events count, and a cancelled attempt is superseded evidence, not red."""
+    github["runs"] = [
+        _run(414479994, "CI", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
+        _run(419087030, "landing preview", "pull_request", "success", 2, "2026-12-05T08:12:01Z"),
+        _run(419087030, "landing preview", "pull_request", "cancelled", 3, "2026-12-05T08:21:41Z"),
+        _run(419087030, "landing preview", "pull_request_target", "success", 4, "2026-12-05T08:21:41Z"),
+        _run(438063512, "nightly", "workflow_dispatch", "failure", 5, "2026-12-05T08:17:32Z"),
+        _run(414479994, "CI", "pull_request", "failure", 6, "2026-12-05T07:00:00Z", sha="b" * 40),
+    ]
+    with connect() as conn:
+        done, receipt = _complete(conn)
+    assert done, receipt
+    assert receipt["ok"] is True
+    assert receipt["classification"] == "success"
+    assert receipt["required_source"] == "actions_runs"
+    assert "HTTP 403" in receipt["unavailable_endpoint"]
+    assert "rules/branches" in receipt["unavailable_endpoint"]
+    assert {check["name"] for check in receipt["checks"]} == {"CI", "landing preview"}
+
+
+@pytest.mark.platforms("posix")
+def test_plan_limited_rules_refuse_a_red_head_without_blaming_credentials(github):
+    """Red evidence at the head is a ``failure`` refusal, never ``auth`` — and the
+    message does not send the assignee after a token that is already correct."""
+    github["runs"] = [
+        _run(414479994, "CI", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
+        _run(438623055, "a11y", "pull_request", "failure", 2, "2026-12-05T08:12:01Z"),
+    ]
+    with connect() as conn:
+        done, receipt = _complete(conn)
+    assert not done
+    assert receipt["classification"] == "failure"
+    assert receipt["required_source"] == "actions_runs"
+
+
+@pytest.mark.platforms("posix")
+def test_bad_credentials_are_still_auth(github):
+    """A real 401 stays ``auth``: the fallback must not swallow identity failures."""
+    github["graphql_status"] = 401
+    with connect() as conn:
+        done, receipt = _complete(conn)
+    assert not done
+    assert receipt["classification"] == "auth"
+    assert "HTTP 401" in receipt["detail"]
+    assert "required_source" not in receipt
+
+
+@pytest.mark.platforms("posix")
+def test_plan_limited_rules_with_no_pull_request_run_fail_closed(github):
+    """Nothing gates the head: fail closed as ``missing`` and name the endpoint and
+    status that were unavailable, instead of blaming the profile's credentials."""
+    github["runs"] = [
+        _run(438063512, "nightly", "workflow_dispatch", "failure", 5, "2026-12-05T08:17:32Z"),
+    ]
+    with connect() as conn:
+        done, receipt = _complete(conn)
+    assert not done
+    assert receipt["classification"] == "missing"
+    assert receipt["required_source"] == "actions_runs"
+    assert f"HTTP 403 on repos/{REPO}/rules/branches/main" in receipt["detail"]
+    assert "credential" not in receipt["detail"].lower()
+
+
+@pytest.mark.platforms("posix")
+def test_rules_api_is_still_the_primary_source(github):
+    """When the plan does serve the rules endpoint, the required set and evidence
+    come from it exactly as before."""
+    github["rules_status"] = 200
+    github["rules_body"] = [[{"type": "required_status_checks",
+                              "parameters": {"required_status_checks": [
+                                  {"context": "required", "integration_id": None}]}}]]
+    github["check_runs"] = [{"id": 42, "name": "required", "head_sha": SHA,
+                             "app": {"id": 1}, "status": "completed", "conclusion": "success",
+                             "html_url": f"https://github.com/{REPO}/actions/runs/42"}]
+    with connect() as conn:
+        done, receipt = _complete(conn)
+    assert done, receipt
+    assert receipt["required_source"] == "rules"
+    assert receipt["required"] == [{"context": "required", "app_id": None}]

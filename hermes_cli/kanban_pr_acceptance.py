@@ -18,6 +18,15 @@ from urllib.parse import quote
 
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _PR = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)")
+# Private repos on a plan without repository rules answer 403 with an upgrade notice
+# instead of a credential error (Free: "Upgrade to GitHub Pro or make this repository
+# public to enable this feature.").
+_PLAN_LIMITED = re.compile(
+    r"Upgrade to GitHub (?:Pro|Team|Enterprise) or make this repository public",
+    re.IGNORECASE)
+# Events whose runs gate a pull request. ``workflow_dispatch``/``schedule`` runs can
+# share a PR head SHA (a nightly dispatched on a branch) and never gate the merge.
+_PR_EVENTS = frozenset({"pull_request", "pull_request_target", "merge_group"})
 
 
 def validate_contract(value: str | None) -> str:
@@ -43,7 +52,13 @@ def _api(endpoint: str, *, query: str | None = None, paginate: bool = False,
         # 401/403/404 = the login cannot see this repository (wrong profile identity
         # or missing grant), not a transient API failure. Persist only the status
         # code + endpoint, never gh's stderr (credentials/host details).
-        denied = re.search(r"HTTP (40[134])", exc.stderr or "")
+        stderr = exc.stderr or ""
+        denied = re.search(r"HTTP (40[134])", stderr)
+        if denied and _PLAN_LIMITED.search(stderr):
+            # The endpoint is not served on this repository's plan (private repo, Free
+            # tier): an availability limit, not an identity problem — rotating the
+            # profile's token cannot fix it, so classify it apart from ``auth``.
+            raise _GatePlanLimitedError(f"HTTP {denied[1]} on {endpoint.split('?')[0]}") from None
         if denied:
             raise _GateAuthError(f"HTTP {denied[1]} on {endpoint.split('?')[0]}") from None
         if exc.returncode == 4:  # gh's authentication-required exit: this profile has no login
@@ -59,6 +74,13 @@ class _GateAuthError(RuntimeError):
     """gh was refused at HTTP 401/403/404 (or GraphQL returned no repository):
     this profile's login cannot see the repo — an identity problem to fix, not
     an infrastructure blip to retry."""
+
+
+class _GatePlanLimitedError(RuntimeError):
+    """The GitHub endpoint exists but this repository's plan does not serve it
+    (403 + upgrade notice), so it is an availability limit, not an identity
+    problem: no credential change can fix it, and acceptance must read its
+    required-check evidence from another source."""
 
 
 # Every key gh can read a login from, github.com and GitHub Enterprise alike. All of them are
@@ -164,47 +186,27 @@ def collect_acceptance(contract: str, published_pr: str | None,
             raise ValueError("PR is closed or current head is unavailable")
         protection = (pr.get("baseRef") or {}).get("branchProtectionRule") or {}
         required = {(r["context"], (r.get("app") or {}).get("databaseId")) for r in protection.get("requiredStatusChecks", [])}
-        rules = _api(f"repos/{repo}/rules/branches/{quote(branch, safe='')}?per_page=100",
-                     paginate=True, profile_home=profile_home)
-        for page in rules:
-            for rule in page:
-                if rule["type"] == "required_status_checks":
-                    required.update((r["context"], r.get("integration_id"))
-                                    for r in rule["parameters"]["required_status_checks"])
-        receipt["required"] = [{"context": c, "app_id": a} for c, a in sorted(required, key=str)]
-        if not required:
-            receipt["detail"] = "No repository-required checks are configured; explicitly use a local-only contract for non-CI tasks."
-            return receipt
-        pages = _api(f"repos/{repo}/commits/{sha}/check-runs?per_page=100&filter=latest",
-                     paginate=True, profile_home=profile_home)
-        runs = [run for page in pages for run in page["check_runs"]]
-        if len({r["id"] for r in runs}) != pages[0]["total_count"]:
-            raise ValueError("Incomplete check-run pagination")
-        statuses = [{**s, "sha": sha} for page in _api(f"repos/{repo}/commits/{sha}/statuses?per_page=100",
-                                                       paginate=True, profile_home=profile_home) for s in page]
-        outcomes = []
-        for context, app_id in sorted(required, key=str):
-            matching = [r for r in runs if r["name"] == context and
-                        (app_id in (None, -1) or r["app"]["id"] == app_id)]
-            # Status APIs expose an actor, not the originating integration ID.
-            observed = [s for s in statuses if s["context"] == context]
-            latest = max(observed, key=lambda s: s["id"]) if observed else None
-            selected = matching + ([latest] if latest and app_id in (None, -1) else [])
-            if not selected:
-                if latest and app_id is not None and app_id != -1:
-                    outcomes.append(_record_unverifiable_status(receipt, latest, sha, app_id))
-                else:
-                    outcomes.append("missing")
-                    receipt["checks"].append({"name": context, "classification": "missing", "head_sha": sha})
-            for check in selected:
-                is_run = "conclusion" in check
-                outcome = check.get("conclusion") if is_run else check["state"]
-                classification = _classify(check, sha, outcome, is_run)
-                outcomes.append(classification)
-                receipt["checks"].append({"name": context, "id": check["id"],
-                    "url": check.get("html_url") or check.get("target_url"),
-                    "head_sha": check.get("head_sha", check.get("sha")),
-                    "classification": classification, "conclusion": outcome})
+        try:
+            required |= _rules_required(repo, branch, profile_home)
+            source = "rules"
+        except _GatePlanLimitedError as exc:
+            # Repository rules are a paid feature for private repos. Rather than refusing
+            # the completion as an identity failure, read the required evidence from the
+            # Actions runs at this exact head SHA and record which source was used.
+            source = "actions_runs"
+            receipt["unavailable_endpoint"] = str(exc)
+        receipt["required_source"] = source
+        if source == "rules":
+            receipt["required"] = [{"context": c, "app_id": a} for c, a in sorted(required, key=str)]
+            if not required:
+                receipt["detail"] = "No repository-required checks are configured; explicitly use a local-only contract for non-CI tasks."
+                return receipt
+            outcomes = _check_run_outcomes(receipt, repo, sha, required, profile_home)
+        else:
+            receipt["required"] = []
+            outcomes = _actions_run_outcomes(receipt, repo, sha, profile_home)
+            if outcomes is None:
+                return receipt
         # Re-read after all pages: old-head successes are never transferable.
         current = _api(f"repos/{repo}/pulls/{number}", profile_home=profile_home)
         if current["head"]["sha"] != sha or current["base"]["ref"] != branch or (current["state"] == "closed" and not current.get("merged")):
@@ -219,10 +221,114 @@ def collect_acceptance(contract: str, published_pr: str | None,
                        detail=f"GitHub refused the acceptance read ({exc}) as {login}; "
                               "fix that profile's GitHub credentials/access to the repository, then retry completion.")
         return receipt
+    except _GatePlanLimitedError as exc:
+        # Only reachable when a plan-limited endpoint has no fallback evidence source.
+        receipt.update(classification="infra",
+                       detail=f"GitHub does not serve this acceptance endpoint on the repository's plan ({exc}); "
+                              "no fallback evidence source was available.")
+        return receipt
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, IndexError):
         # Never persist gh stderr (credentials/host details); the failed phase is actionable.
         receipt.update(classification="infra", detail="GitHub acceptance evidence unavailable or incomplete; check gh authentication/API access and retry.")
         return receipt
+
+
+def _rules_required(repo: str, branch: str, profile_home: str | None) -> set[tuple[str, int | None]]:
+    """Required contexts from repository rules; raises :class:`_GatePlanLimitedError`
+    when this repository's plan does not serve the endpoint."""
+    required: set[tuple[str, int | None]] = set()
+    for page in _api(f"repos/{repo}/rules/branches/{quote(branch, safe='')}?per_page=100",
+                     paginate=True, profile_home=profile_home):
+        for rule in page:
+            if rule["type"] == "required_status_checks":
+                required.update((r["context"], r.get("integration_id"))
+                                for r in rule["parameters"]["required_status_checks"])
+    return required
+
+
+def _check_run_outcomes(receipt: dict, repo: str, sha: str,
+                        required: set[tuple[str, int | None]],
+                        profile_home: str | None) -> list[str]:
+    """Per-required-context classifications from the check runs/statuses at *sha*."""
+    pages = _api(f"repos/{repo}/commits/{sha}/check-runs?per_page=100&filter=latest",
+                 paginate=True, profile_home=profile_home)
+    runs = [run for page in pages for run in page["check_runs"]]
+    if len({r["id"] for r in runs}) != pages[0]["total_count"]:
+        raise ValueError("Incomplete check-run pagination")
+    statuses = [{**s, "sha": sha} for page in _api(f"repos/{repo}/commits/{sha}/statuses?per_page=100",
+                                                   paginate=True, profile_home=profile_home) for s in page]
+    outcomes: list[str] = []
+    for context, app_id in sorted(required, key=str):
+        matching = [r for r in runs if r["name"] == context and
+                    (app_id in (None, -1) or r["app"]["id"] == app_id)]
+        # Status APIs expose an actor, not the originating integration ID.
+        observed = [s for s in statuses if s["context"] == context]
+        latest = max(observed, key=lambda s: s["id"]) if observed else None
+        selected = matching + ([latest] if latest and app_id in (None, -1) else [])
+        if not selected:
+            if latest and app_id is not None and app_id != -1:
+                outcomes.append(_record_unverifiable_status(receipt, latest, sha, app_id))
+            else:
+                outcomes.append("missing")
+                receipt["checks"].append({"name": context, "classification": "missing", "head_sha": sha})
+        for check in selected:
+            is_run = "conclusion" in check
+            outcome = check.get("conclusion") if is_run else check["state"]
+            classification = _classify(check, sha, outcome, is_run)
+            outcomes.append(classification)
+            receipt["checks"].append({"name": context, "id": check["id"],
+                "url": check.get("html_url") or check.get("target_url"),
+                "head_sha": check.get("head_sha", check.get("sha")),
+                "classification": classification, "conclusion": outcome})
+    return outcomes
+
+
+def _actions_run_outcomes(receipt: dict, repo: str, sha: str,
+                          profile_home: str | None) -> list[str] | None:
+    """Required-check evidence from the Actions runs at the exact head SHA.
+
+    Without the rules API nothing names the required contexts, so the workflows that
+    ran for this head are the required set — one entry per workflow, not per job. A
+    head SHA carries runs that never gate a merge (a ``workflow_dispatch`` nightly,
+    a preview teardown), so only PR-triggering events count, and a workflow is green
+    when a run at this SHA succeeded and none completed in failure: a cancelled
+    attempt is superseded evidence, not red. Returns ``None`` (receipt already
+    explains why) when nothing gates this head.
+    """
+    pages = _api(f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100",
+                 paginate=True, profile_home=profile_home)
+    grouped: dict[int, list[dict]] = {}
+    for page in pages:
+        for run in page.get("workflow_runs", []):
+            if run.get("head_sha") == sha and run.get("event") in _PR_EVENTS:
+                grouped.setdefault(run["workflow_id"], []).append(run)
+    if not grouped:
+        receipt["detail"] = (f"No GitHub Actions run gates head {sha[:12]}, and "
+                             f"{receipt.get('unavailable_endpoint', 'the rules API')} is unavailable on this "
+                             "repository's plan; the required-check set cannot be established.")
+        return None
+    outcomes: list[str] = []
+    for workflow_id, runs in sorted(grouped.items()):
+        newest = max(runs, key=lambda r: (r.get("created_at") or "", r["id"]))
+        name = newest.get("name") or str(workflow_id)
+        classification = _workflow_outcome(runs)
+        outcomes.append(classification)
+        receipt["required"].append({"context": name, "workflow_id": workflow_id, "app_id": None})
+        receipt["checks"].append({"name": name, "id": newest["id"], "url": newest.get("html_url"),
+            "head_sha": sha, "classification": classification,
+            "conclusion": newest.get("conclusion"), "workflow_id": workflow_id,
+            "run_ids": sorted(r["id"] for r in runs)})
+    return outcomes
+
+
+def _workflow_outcome(runs: list[dict]) -> str:
+    completed = [r for r in runs if r.get("status") == "completed"]
+    if any(r.get("conclusion") in {"failure", "timed_out", "startup_failure", "action_required"}
+           for r in completed):
+        return "failure"
+    if any(r.get("conclusion") == "success" for r in completed):
+        return "success"
+    return "pending"
 
 
 def _record_unverifiable_status(receipt: dict, status: dict, sha: str, app_id: int) -> str:

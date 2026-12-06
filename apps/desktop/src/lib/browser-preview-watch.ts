@@ -24,18 +24,21 @@ interface FsStatResponse {
   stamp?: string
 }
 
-interface WatchEntry {
+interface TargetRecord {
   connectionId: string
   debounceTimer: null | number
   failures: number
-  id: string
+  inFlight: boolean
+  key: string
   missing: boolean
-  nextPollAt: number
   path: string
+  pollAgain: boolean
+  pollTimer: null | number
   profile: null | string
   requestPath: string
   sessionId?: string
   stamp: string
+  watchIds: Set<string>
 }
 
 export interface BrowserPreviewWatchOptions {
@@ -139,9 +142,10 @@ function isDocumentHidden(): boolean {
   return typeof document !== 'undefined' && document.visibilityState === 'hidden'
 }
 
-/** Server-backed file-change detection for browser-hosted previews. Polls `/api/fs/stat`
- *  through the active (or session-pinned) gateway connection, pauses while hidden,
- *  coalesces bursts, and degrades silently on older gateways without `/api/fs/stat`. */
+/** Server-backed file-change detection for browser-hosted previews. Each unique
+ *  `(connectionId, profile, sessionId, requestPath)` owns an independent poll
+ *  loop so slow/retrying targets never block healthy siblings and duplicate
+ *  watches on the same file share one `/api/fs/stat` schedule. */
 export function createBrowserPreviewWatchBridge({
   api,
   currentConnectionId,
@@ -150,23 +154,24 @@ export function createBrowserPreviewWatchBridge({
   pollMs = PREVIEW_WATCH_POLL_MS,
   timeoutMs = PREVIEW_WATCH_TIMEOUT_MS
 }: BrowserPreviewWatchOptions): BrowserPreviewWatchController {
-  const watches = new Map<string, WatchEntry>()
+  const targets = new Map<string, TargetRecord>()
+  const watchToTarget = new Map<string, TargetRecord>()
   const inertWatches = new Set<string>()
   const listeners = new Set<(payload: HermesPreviewFileChanged) => void>()
 
   let disposed = false
   let nextId = 0
-  let pollTimer: null | number = null
-  let pollTimerDueAt = Number.POSITIVE_INFINITY
-  let polling = false
-  let pollAgain = false
   let visibilityAttached = false
 
-  const clearPollTimer = () => {
-    if (pollTimer !== null) {
-      window.clearTimeout(pollTimer)
-      pollTimer = null
-      pollTimerDueAt = Number.POSITIVE_INFINITY
+  const clearTargetTimers = (target: TargetRecord) => {
+    if (target.pollTimer !== null) {
+      window.clearTimeout(target.pollTimer)
+      target.pollTimer = null
+    }
+
+    if (target.debounceTimer !== null) {
+      window.clearTimeout(target.debounceTimer)
+      target.debounceTimer = null
     }
   }
 
@@ -187,56 +192,75 @@ export function createBrowserPreviewWatchBridge({
   const backoffDelay = (failures: number) =>
     Math.min(PREVIEW_WATCH_MAX_BACKOFF_MS, pollMs * 2 ** Math.min(failures, 4))
 
-  const removeWatch = (id: string): boolean => {
-    const entry = watches.get(id)
+  const dropTarget = (target: TargetRecord) => {
+    if (targets.get(target.key) !== target) {
+      return
+    }
 
-    if (!entry) {
+    clearTargetTimers(target)
+    targets.delete(target.key)
+
+    for (const id of target.watchIds) {
+      watchToTarget.delete(id)
+    }
+
+    target.watchIds.clear()
+
+    if (targets.size === 0) {
+      detachVisibility()
+    }
+  }
+
+  const removeWatch = (id: string): boolean => {
+    const target = watchToTarget.get(id)
+
+    if (!target) {
       return false
     }
 
-    if (entry.debounceTimer !== null) {
-      window.clearTimeout(entry.debounceTimer)
-      entry.debounceTimer = null
-    }
+    watchToTarget.delete(id)
+    target.watchIds.delete(id)
 
-    watches.delete(id)
-
-    if (watches.size === 0) {
-      clearPollTimer()
-      detachVisibility()
+    if (target.watchIds.size === 0) {
+      dropTarget(target)
     }
 
     return true
   }
 
-  const emitChange = (entry: WatchEntry) => {
-    if (disposed || watches.get(entry.id) !== entry || entry.missing) {
+  const emitChange = (target: TargetRecord) => {
+    if (disposed || targets.get(target.key) !== target || target.missing || target.watchIds.size === 0) {
       return
     }
 
-    const payload: HermesPreviewFileChanged = {
-      id: entry.id,
-      path: entry.path,
-      url: pathToFileUrl(entry.path)
-    }
+    const url = pathToFileUrl(target.path)
+    const activeWatchIds = [...target.watchIds]
 
-    for (const listener of [...listeners]) {
-      try {
-        listener(payload)
-      } catch {
-        // One listener throwing must not break sibling preview watchers.
+    for (const id of activeWatchIds) {
+      if (!target.watchIds.has(id)) {
+        continue
+      }
+
+      const payload: HermesPreviewFileChanged = { id, path: target.path, url }
+
+      for (const listener of [...listeners]) {
+        try {
+          listener(payload)
+        } catch {
+          // One listener throwing must not break sibling preview watchers.
+        }
       }
     }
   }
 
-  const scheduleEmit = (entry: WatchEntry) => {
-    if (entry.debounceTimer !== null) {
-      window.clearTimeout(entry.debounceTimer)
+  const scheduleEmit = (target: TargetRecord) => {
+    if (target.debounceTimer !== null) {
+      window.clearTimeout(target.debounceTimer)
     }
 
-    entry.debounceTimer = window.setTimeout(() => {
-      entry.debounceTimer = null
-      emitChange(entry)
+    target.debounceTimer = window.setTimeout(() => {
+      target.debounceTimer = null
+      emitChange(target)
     }, debounceMs)
   }
 
@@ -248,162 +272,116 @@ export function createBrowserPreviewWatchBridge({
       timeoutMs
     })
 
-  const scheduleNextPoll = () => {
-    if (disposed || watches.size === 0 || isDocumentHidden() || polling) {
+  const scheduleTargetPoll = (target: TargetRecord, delayMs: number) => {
+    if (disposed || targets.get(target.key) !== target || isDocumentHidden() || target.inFlight) {
       return
     }
 
-    const now = Date.now()
-    let earliest = Number.POSITIVE_INFINITY
-
-    for (const entry of watches.values()) {
-      if (entry.nextPollAt < earliest) {
-        earliest = entry.nextPollAt
-      }
+    if (target.pollTimer !== null) {
+      window.clearTimeout(target.pollTimer)
     }
 
-    if (pollTimer !== null && pollTimerDueAt <= earliest) {
-      return
-    }
-
-    clearPollTimer()
-    const delay = Math.max(50, earliest - now)
-    pollTimerDueAt = now + delay
-    pollTimer = window.setTimeout(() => {
-      pollTimer = null
-      pollTimerDueAt = Number.POSITIVE_INFINITY
-      void runPollCycle(false)
-    }, delay)
+    target.pollTimer = window.setTimeout(() => {
+      target.pollTimer = null
+      void pollTarget(target)
+    }, Math.max(50, delayMs))
   }
 
-  const applyStatSuccess = (entry: WatchEntry, response: FsStatResponse, now: number) => {
-    if (watches.get(entry.id) !== entry) {
+  const pollTarget = async (target: TargetRecord): Promise<void> => {
+    if (disposed || targets.get(target.key) !== target || isDocumentHidden()) {
       return
     }
 
-    const nextStamp = typeof response?.stamp === 'string' ? response.stamp : ''
-
-    if (!nextStamp) {
-      entry.nextPollAt = now + pollMs
-
-      return
-    }
-
-    entry.failures = 0
-    entry.nextPollAt = now + pollMs
-
-    if (response.path) {
-      entry.path = response.path
-    }
-
-    if (entry.missing || nextStamp !== entry.stamp) {
-      entry.missing = false
-      entry.stamp = nextStamp
-      scheduleEmit(entry)
-    }
-  }
-
-  const applyStatError = (entry: WatchEntry, error: unknown, now: number) => {
-    if (watches.get(entry.id) !== entry) {
-      return
-    }
-
-    const classified = classifyStatError(error)
-
-    if (classified.kind === 'missing') {
-      entry.missing = true
-      entry.failures += 1
-      entry.nextPollAt =
-        now + (entry.failures <= MISSING_FAST_RETRIES ? pollMs : backoffDelay(entry.failures - MISSING_FAST_RETRIES))
+    if (target.inFlight) {
+      target.pollAgain = true
 
       return
     }
 
-    if (classified.kind === 'unsupported' || classified.kind === 'forbidden' || classified.kind === 'invalid') {
-      removeWatch(entry.id)
-
-      return
-    }
-
-    entry.failures += 1
-    entry.nextPollAt = now + backoffDelay(entry.failures)
-  }
-
-  const runPollCycle = async (forceAll: boolean): Promise<void> => {
-    if (disposed || watches.size === 0 || isDocumentHidden()) {
-      return
-    }
-
-    if (polling) {
-      pollAgain = true
-
-      return
-    }
-
-    polling = true
+    target.inFlight = true
+    let nextDelay = pollMs
 
     try {
-      const now = Date.now()
-      const groups = new Map<string, WatchEntry[]>()
+      const response = await statTarget(target.connectionId, target.requestPath, target.profile, target.sessionId)
 
-      for (const entry of watches.values()) {
-        if (!forceAll && entry.nextPollAt > now) {
-          continue
-        }
-
-        const key = JSON.stringify([entry.connectionId, entry.profile ?? '', entry.sessionId ?? '', entry.requestPath])
-        const bucket = groups.get(key)
-
-        if (bucket) {
-          bucket.push(entry)
-        } else {
-          groups.set(key, [entry])
-        }
+      if (targets.get(target.key) !== target) {
+        return
       }
 
-      await Promise.allSettled(
-        [...groups.values()].map(async group => {
-          const sample = group[0]!
+      const nextStamp = typeof response?.stamp === 'string' ? response.stamp : ''
 
-          try {
-            const response = await statTarget(sample.connectionId, sample.requestPath, sample.profile, sample.sessionId)
-            const finishedAt = Date.now()
+      if (nextStamp) {
+        target.failures = 0
 
-            for (const entry of group) {
-              applyStatSuccess(entry, response, finishedAt)
-            }
-          } catch (error) {
-            const failedAt = Date.now()
+        if (response.path) {
+          target.path = response.path
+        }
 
-            for (const entry of group) {
-              applyStatError(entry, error, failedAt)
-            }
-          }
-        })
-      )
-    } finally {
-      polling = false
+        if (target.missing || nextStamp !== target.stamp) {
+          target.missing = false
+          target.stamp = nextStamp
+          scheduleEmit(target)
+        }
+      }
+    } catch (error) {
+      if (targets.get(target.key) !== target) {
+        return
+      }
 
-      if (pollAgain && !disposed && watches.size > 0 && !isDocumentHidden()) {
-        pollAgain = false
-        void runPollCycle(true)
+      const classified = classifyStatError(error)
+
+      if (classified.kind === 'missing') {
+        target.missing = true
+        target.failures += 1
+        nextDelay =
+          target.failures <= MISSING_FAST_RETRIES ? pollMs : backoffDelay(target.failures - MISSING_FAST_RETRIES)
+      } else if (classified.kind === 'unsupported' || classified.kind === 'forbidden' || classified.kind === 'invalid') {
+        dropTarget(target)
+
+        return
       } else {
-        pollAgain = false
-        scheduleNextPoll()
+        target.failures += 1
+        nextDelay = backoffDelay(target.failures)
+      }
+    } finally {
+      target.inFlight = false
+
+      if (targets.get(target.key) === target && !disposed && !isDocumentHidden()) {
+        if (target.pollAgain) {
+          target.pollAgain = false
+          void pollTarget(target)
+        } else {
+          scheduleTargetPoll(target, nextDelay)
+        }
+      } else {
+        target.pollAgain = false
       }
     }
   }
 
   function onVisibilityChange() {
     if (isDocumentHidden()) {
-      clearPollTimer()
+      for (const target of targets.values()) {
+        if (target.pollTimer !== null) {
+          window.clearTimeout(target.pollTimer)
+          target.pollTimer = null
+        }
+      }
 
       return
     }
 
-    if (!disposed && watches.size > 0) {
-      clearPollTimer()
-      void runPollCycle(true)
+    if (disposed) {
+      return
+    }
+
+    for (const target of [...targets.values()]) {
+      if (target.pollTimer !== null) {
+        window.clearTimeout(target.pollTimer)
+        target.pollTimer = null
+      }
+
+      void pollTarget(target)
     }
   }
 
@@ -420,7 +398,17 @@ export function createBrowserPreviewWatchBridge({
     const connectionId = options?.connectionId?.trim() || currentConnectionId()
     const profile = options?.profile !== undefined ? options.profile.trim() || null : currentProfile()
     const sessionId = options?.sessionId?.trim() || undefined
+    const key = JSON.stringify([connectionId, profile ?? '', sessionId ?? '', normalized.path])
     const id = `browser-watch-${++nextId}`
+
+    const existing = targets.get(key)
+
+    if (existing && !disposed) {
+      existing.watchIds.add(id)
+      watchToTarget.set(id, existing)
+
+      return { id, path: existing.path }
+    }
 
     try {
       const initial = await statTarget(connectionId, normalized.path, profile, sessionId)
@@ -433,22 +421,37 @@ export function createBrowserPreviewWatchBridge({
         return { id, path: resolvedPath }
       }
 
-      watches.set(id, {
+      // Another caller may have finished registering the same target while this probe was in flight.
+      const raced = targets.get(key)
+
+      if (raced) {
+        raced.watchIds.add(id)
+        watchToTarget.set(id, raced)
+
+        return { id, path: raced.path }
+      }
+
+      const record: TargetRecord = {
         connectionId,
         debounceTimer: null,
         failures: 0,
-        id,
+        inFlight: false,
+        key,
         missing: false,
-        nextPollAt: Date.now() + pollMs,
         path: resolvedPath,
+        pollAgain: false,
+        pollTimer: null,
         profile,
         requestPath: normalized.path,
         sessionId,
-        stamp
-      })
+        stamp,
+        watchIds: new Set([id])
+      }
 
+      targets.set(key, record)
+      watchToTarget.set(id, record)
       attachVisibility()
-      scheduleNextPoll()
+      scheduleTargetPoll(record, pollMs)
 
       return { id, path: resolvedPath }
     } catch (error) {
@@ -494,16 +497,15 @@ export function createBrowserPreviewWatchBridge({
 
   const dispose = () => {
     disposed = true
-    clearPollTimer()
     detachVisibility()
 
-    for (const entry of watches.values()) {
-      if (entry.debounceTimer !== null) {
-        window.clearTimeout(entry.debounceTimer)
-      }
+    for (const target of targets.values()) {
+      clearTargetTimers(target)
+      target.watchIds.clear()
     }
 
-    watches.clear()
+    targets.clear()
+    watchToTarget.clear()
     inertWatches.clear()
     listeners.clear()
   }

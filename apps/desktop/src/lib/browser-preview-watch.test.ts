@@ -375,7 +375,7 @@ describe('browser-hosted preview file watching', () => {
     const watchB = await desktop.watchPreviewFile('file:///srv/shared.html')
     expect('id' in watchA && 'id' in watchB).toBe(true)
     const healthyAfterStart = healthyPolls
-    expect(healthyAfterStart).toBe(2)
+    expect(healthyAfterStart).toBe(1)
 
     // Healthy watches must still poll on their 1.5s cadence AND collapse into ONE stat call per cycle.
     healthyStamp = 'h2'
@@ -393,6 +393,97 @@ describe('browser-hosted preview file watching', () => {
 
     if ('id' in watchB) {
       await desktop.stopPreviewFileWatch(watchB.id)
+    }
+
+    unsubscribe()
+  })
+
+  it('keeps independent targets unblocked by a slow sibling and merges staggered watches on the same file into one poll loop', async () => {
+    seedWebappSession('served-token')
+
+    let fastStamp = 'fast-1'
+    let slowStatPending = false
+    let releaseSlow!: () => void
+    const slowPolls: number[] = []
+    const fastPolls: number[] = []
+    const staggeredPolls: number[] = []
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: URL) => {
+        if (url.pathname !== '/api/fs/stat') {
+          return jsonResponse({})
+        }
+
+        const filePath = url.searchParams.get('path')
+
+        if (filePath === '/srv/slow.html') {
+          slowPolls.push(Date.now())
+
+          if (slowStatPending) {
+            return new Promise<Response>(resolve => {
+              releaseSlow = () =>
+                resolve(jsonResponse({ mtimeMs: 1000, path: '/srv/slow.html', size: 10, stamp: 'slow-1' }))
+            })
+          }
+
+          return jsonResponse({ mtimeMs: 1000, path: '/srv/slow.html', size: 10, stamp: 'slow-1' })
+        }
+
+        if (filePath === '/srv/fast.html') {
+          fastPolls.push(Date.now())
+
+          return jsonResponse({ mtimeMs: 1000, path: '/srv/fast.html', size: 10, stamp: fastStamp })
+        }
+
+        staggeredPolls.push(Date.now())
+
+        return jsonResponse({ mtimeMs: 1000, path: '/srv/staggered.html', size: 10, stamp: 'stag-1' })
+      })
+    )
+
+    expect(installBrowserDesktopBridge()).toBe(true)
+    const desktop = win.hermesDesktop!
+    const events: HermesPreviewFileChanged[] = []
+    const unsubscribe = desktop.onPreviewFileChanged(payload => events.push(payload))
+
+    const slowWatch = await desktop.watchPreviewFile('file:///srv/slow.html')
+    const fastWatch = await desktop.watchPreviewFile('file:///srv/fast.html')
+    expect('id' in slowWatch && 'id' in fastWatch).toBe(true)
+
+    // Hang the slow target's next poll while editing the fast target.
+    slowStatPending = true
+    fastStamp = 'fast-2'
+    await vi.advanceTimersByTimeAsync(1_700)
+
+    // Fast target must have polled AND emitted while the slow target's request is still in flight.
+    expect(slowPolls.length).toBe(2)
+    expect(fastPolls.length).toBeGreaterThanOrEqual(2)
+    expect(events).toHaveLength(1)
+    expect(events[0]?.path).toBe('/srv/fast.html')
+
+    // Fast target must ALSO keep polling a second time while slow is STILL hanging.
+    fastStamp = 'fast-3'
+    await vi.advanceTimersByTimeAsync(1_700)
+    expect(events).toHaveLength(2)
+
+    releaseSlow()
+    await Promise.resolve()
+
+    // Staggered watches on the same file share one target poll loop (no duplicate startup or split schedules).
+    const stagA = await desktop.watchPreviewFile('file:///srv/staggered.html')
+    await vi.advanceTimersByTimeAsync(700)
+    const stagB = await desktop.watchPreviewFile('file:///srv/staggered.html')
+    expect('id' in stagA && 'id' in stagB).toBe(true)
+    const pollsBeforeWindow = staggeredPolls.length
+    await vi.advanceTimersByTimeAsync(3_100)
+    // Two 1.5s intervals -> at most 2 polls total (never 4 from two unmerged schedules).
+    expect(staggeredPolls.length - pollsBeforeWindow).toBeLessThanOrEqual(2)
+
+    for (const handle of [slowWatch, fastWatch, stagA, stagB]) {
+      if ('id' in handle) {
+        await desktop.stopPreviewFileWatch(handle.id)
+      }
     }
 
     unsubscribe()

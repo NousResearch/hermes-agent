@@ -8,7 +8,7 @@ import type * as HermesApi from '@/hermes'
 import type { CronJob, SessionInfo } from '@/hermes'
 import { en } from '@/i18n/en'
 import { queryClient } from '@/lib/query-client'
-import { $cronFocusJobId, $cronJobs, setCronFocusJobId, setCronJobs } from '@/store/cron'
+import { $cronFocusJobId, $cronJobs, $cronJobsFailedScope, setCronFocusJobId, setCronJobs } from '@/store/cron'
 import { $cronChangeTick, notifyCronChanged, setChangeEventsAvailable } from '@/store/live-sync'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -147,6 +147,25 @@ describe('CronView first load', () => {
     })
 
     await screen.findByText('No scheduled jobs yet')
+  })
+
+  it('keeps the loaded empty state when a later background refresh fails', async () => {
+    getCronJobs.mockResolvedValue([])
+
+    await renderCron()
+
+    await screen.findByText('No scheduled jobs yet')
+    expect(screen.getByRole('button', { name: 'New cron' })).toBeTruthy()
+
+    getCronJobs.mockRejectedValue(new Error('transient refresh failure'))
+    await act(async () => {
+      notifyCronChanged()
+    })
+
+    await waitFor(() => expect($cronJobsFailedScope.get()).not.toBe(''))
+    expect(screen.getByText('No scheduled jobs yet')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'New cron' })).toBeTruthy()
+    expect(screen.queryByText('Failed to load cron jobs')).toBeNull()
   })
 })
 

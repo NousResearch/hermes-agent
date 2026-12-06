@@ -25,6 +25,8 @@ def _critical_module_import_failures(
     marker = f"__HERMES_IMPORT_HEALTH_{secrets.token_hex(16)}__"
     probe = (
         "import importlib, json, sys\n"
+        # Imported modules can redirect sys.stdout; keep the probe's output pipe.
+        "probe_stdout = sys.stdout\n"
         # Importing hermes_cli.main runs the startup dotenv load, which pulls external secret
         # sources (op/bws/command helpers, up to 120s each) unless argv says ``update``. The
         # probe only checks importability, so it inherits the updater's own argv contract.
@@ -46,7 +48,8 @@ def _critical_module_import_failures(
         "            failures.append((name, type(exc).__name__, str(exc)))\n"
         "    except BaseException as exc:\n"
         "        failures.append((name, type(exc).__name__, str(exc)))\n"
-        f"sys.stdout.write('\\n{marker}' + json.dumps(failures))\n")
+        f"probe_stdout.write('\\n{marker}' + json.dumps(failures))\n"
+        "probe_stdout.flush()\n")
     try:
         result = subprocess.run(
             runtime_command(Path(root), code=probe), cwd=str(root), capture_output=True, text=True,

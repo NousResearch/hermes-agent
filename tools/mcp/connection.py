@@ -106,7 +106,7 @@ def _header_auth_park_key(identity: Optional[str], config: dict) -> str:
 
 class MCPServerTask:
     _MCP_CONTENT_TYPES = _MCP_CONTENT_TYPES
-    _REMOTE_REBIND_KEYS = ("url", "auth", "oauth", "headers", "transport", "client_cert", "client_key")
+    _REMOTE_REBIND_KEYS = ("url", "auth", "oauth", "headers", "token", "transport", "client_cert", "client_key")
 
     def __init__(self, name: str):
         self.name = name
@@ -623,7 +623,8 @@ class MCPServerTask:
         if not self._is_http():
             return True
         try:
-            _errors._validate_remote_mcp_url(self.name, config.get("url"))
+            url = _errors._validate_remote_mcp_url(self.name, config.get("url"))
+            url_with_token = _errors._mcp_url_with_token(url, config.get("token"))
             if (
                 config.get("transport") != "sse"
                 and not config.get("skip_preflight")
@@ -632,7 +633,7 @@ class MCPServerTask:
                 and self._auth_type != "oauth"
             ):
                 await self._preflight_content_type(
-                    config["url"],
+                    url_with_token,
                     headers=dict(config.get("headers") or {}),
                     ssl_verify=config.get("ssl_verify", True),
                     client_cert=_errors._resolve_client_cert(self.name, config),
@@ -659,8 +660,8 @@ class MCPServerTask:
         logger.info(
             "MCP server '%s': definition changed in config.yaml (%s -> %s); rebuilding with the new one",
             self.name,
-            config.get("url"),
-            fresh.get("url"),
+            _errors._shown_url(str(config.get("url"))),
+            _errors._shown_url(str(fresh.get("url"))),
         )
         self._config = fresh
         self._auth_type = (fresh.get("auth") or "").lower().strip()
@@ -1263,7 +1264,7 @@ class MCPServerTask:
         self._resolved_identity = _registration._identity_digest(inputs)
         self._sends_header_credentials = bool(configured_header_names)
         url, headers = inputs
-        logger.debug("MCP server '%s': connecting to %s", self.name, url)
+        logger.debug("MCP server '%s': connecting to %s", self.name, _errors._shown_url(url))
         self._http_rejection = {}
         mode = str(config.get("protocol", "auto")).lower().strip()
         if mode in ("legacy", "handshake") and not any(key.lower() == "mcp-protocol-version" for key in headers):

@@ -29,6 +29,7 @@ import { frProjects } from './fr_projects'
 import { frSharedMetrics } from './fr_shared_metrics'
 import { frThemePicker } from './fr_theme_picker'
 import { frUpdateChannel } from './fr_update_channel'
+import { frUpdateWait } from './fr_update_wait'
 import { introFr } from './intro-fr'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
@@ -4473,6 +4474,7 @@ export const frOverrides = {
     changeLogOther: 'Autres améliorations',
     changeLogFallbackLabel: 'Dans cette mise à jour',
     changeLogFallbackItem: 'Améliorations et corrections',
+    wait: frUpdateWait,
     applyStatus: {
       preparing: 'Mise à jour du backend…',
       pulling: 'Mise à jour du backend…',

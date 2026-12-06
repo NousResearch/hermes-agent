@@ -54,7 +54,8 @@ def restart_wait_open(runner) -> bool:
 # listener's auth gate still runs on them. Every other write and route keeps that refusal. The
 # prompt itself (approval.pending / *.respond) rides the WebSocket.
 _RESTART_WAIT_READS = re.compile(
-    r"/api/(?:health|status|profiles/sessions(?:/sidebar)?"
+    r"/api/(?:health|status|actions/hermes-update/status|hermes/update/active-work"
+    r"|profiles/sessions(?:/sidebar)?"
     r"|sessions/[^/]+(?:/messages(?:/around|/\d+)?|/timeline)?)")
 
 

@@ -60,7 +60,6 @@ export const BROWSER_BRIDGE_STUBS = {
   continueBootstrapLocal: async () => ({ ok: true }),
   getBootProgress: async () => readyBootProgress(),
   getBootstrapState: async () => readyBootstrapState(),
-  getRecentLogs: async () => ({ lines: [], path: '' }),
   // Venv/plugin receipts live on the server host; a browser tab has none of its own.
   getSyncStatus: async () => null,
   getRemoteDisplayReason: async () => 'Browser-hosted Desktop uses this server as its backend',

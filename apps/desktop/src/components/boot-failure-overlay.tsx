@@ -604,7 +604,14 @@ export function BootFailureOverlay() {
               >
                 {showLogs ? copy.hideRecentLogs : copy.showRecentLogs}
               </Button>
-              {showLogs ? <LogView className="max-h-48">{logs.slice(-40).join('')}</LogView> : null}
+              {showLogs ? (
+                <LogView className="max-h-48">
+                  {logs
+                    .slice(-40)
+                    .map(line => line.replace(/\r?\n$/, ''))
+                    .join('\n')}
+                </LogView>
+              ) : null}
             </div>
           ) : null}
         </div>

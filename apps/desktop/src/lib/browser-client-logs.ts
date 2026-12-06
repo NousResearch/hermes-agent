@@ -1,0 +1,595 @@
+/**
+ * Bounded, force-redacted in-memory client log capture for the browser Webapp.
+ *
+ * Native Electron captures renderer errors, `[boot]` timings, `notifyError`
+ * details, and identity traces into `HERMES_HOME/logs/desktop.log`. A browser
+ * tab has no main process or local log file, so `getRecentLogs()` previously
+ * returned `[]` and omitted browser-side diagnostics from both Send Diagnostics
+ * and the boot-failure recovery log view.
+ *
+ * This module keeps an in-memory ring buffer scoped to the current tab — zero
+ * disk, localStorage, or background network persistence — and force-redacts
+ * credentials before any line enters the buffer.
+ */
+import { formatLogStamp } from '../../electron/desktop-log-line'
+import { formatRendererBoundaryReport } from '../../electron/renderer-log'
+
+export const BROWSER_CLIENT_LOG_MAX_LINES = 500
+export const BROWSER_CLIENT_LOG_MAX_LINE_CHARS = 2_000
+export const BROWSER_CLIENT_LOG_MAX_TOTAL_CHARS = 128_000
+const MAX_LINES_PER_EVENT = 20
+const MAX_ARG_CHARS = 1_000
+const MAX_FORMAT_DEPTH = 3
+const MAX_OBJECT_KEYS = 20
+const REDACTED = '[REDACTED]'
+const REDACTED_EMAIL = '[REDACTED_EMAIL]'
+const REDACTION_UNAVAILABLE = '[redaction unavailable]'
+
+const SENSITIVE_URL_PARAM_NAMES = new Set([
+  'accesstoken',
+  'apikey',
+  'auth',
+  'authtoken',
+  'clientsecret',
+  'code',
+  'hermessession',
+  'idtoken',
+  'jwt',
+  'key',
+  'passwd',
+  'password',
+  'privatekey',
+  'refreshtoken',
+  'secret',
+  'secretkey',
+  'securitytoken',
+  'session',
+  'sessiontoken',
+  'sig',
+  'signature',
+  'ticket',
+  'token',
+  'usertoken',
+  'wsticket',
+  'xamzsecuritytoken',
+  'xamzsignature',
+  'xgoogsignature'
+])
+
+const SENSITIVE_HEADER_PATTERN = [
+  'authorization',
+  'proxy-authorization',
+  'set-cookie',
+  'cookie',
+  'x-hermes-session-token',
+  'x-api-key',
+  'x-auth-token',
+  'x-access-token',
+  'x-goog-api-key',
+  'api-key',
+  'apikey'
+].join('|')
+
+const SENSITIVE_ASSIGNMENT_KEYS = [
+  'hermes_dashboard_session_token',
+  'hermes-session',
+  'api_?key',
+  'access_?token',
+  'refresh_?token',
+  'id_?token',
+  'auth_?token',
+  'session_?token',
+  'ws_?ticket',
+  'client_?secret',
+  'private_?key',
+  'secret_?key',
+  'password',
+  'passwd',
+  'token',
+  'ticket',
+  'secret'
+].join('|')
+
+const URL_USERINFO_RE = /((?:https?|wss?|ftp):\/\/[^/\s:@"'<>]+:)([^/\s@"'<>]+)(@)/gi
+const SSH_PASSWORD_TARGET_RE = /(\S+@[^\s:]+):(?!\d+\b|\[REDACTED\])[^\s:]+/g
+const API_QUERY_STRING_RE = /(\/api(?:\/[^\s?#"'<>]*)?\?)(?!\[REDACTED\](?:[\s#"'<>]|$))[^\s#"'<>]*/gi
+const RAW_URL_PARAM_RE = /([?#&;])([A-Za-z0-9_.~+%-]+)=([^?#&;\s"'<>]*)/g
+const ENCODED_URL_PARAM_RE =
+  /(%(?:25)?(?:3f|23|26|3b))((?:(?!%(?:25)?3d|%(?:25)?(?:3f|23|26|3b))[^\s"'<>]){1,160}?)(%(?:25)?3d|=)(.*?)(?=%(?:25)?(?:3f|23|26|3b)|[\s"'<>]|$)/gi
+const QUOTED_HEADER_RE = new RegExp(
+  `(["']?(?:${SENSITIVE_HEADER_PATTERN})["']?\\s*[:=]\\s*)(["'])(?!\\[REDACTED\\]\\2)((?:\\\\.|[^"'\\\\\\r\\n])*)\\2`,
+  'gi'
+)
+const COOKIE_HEADER_PAIRS_RE = /(\b(?:set-)?cookie\s*:\s*)(?!\[REDACTED\])([!#$%&'*+\-.^_`|~0-9A-Za-z]+=[^\r\n}"']+)/gi
+const BARE_HEADER_RE = new RegExp(
+  `(\\b(?:${SENSITIVE_HEADER_PATTERN})\\b\\s*[:=]\\s*)(?:(?:bearer|basic|digest)\\s+)?(?!\\[REDACTED\\])([^\\s,}\\]"';]+)`,
+  'gi'
+)
+const BEARER_BASIC_RE =
+  /(\b(?:Bearer|Basic)\s+)(?!(?:realm|scope|error|error_description|error_uri)=)(?!\[REDACTED\])([A-Za-z0-9._~+/=-]{8,}(?::[A-Za-z0-9._~+/=-]+)*)/gi
+const QUOTED_ASSIGNMENT_RE = new RegExp(
+  `(["']?\\b(?:${SENSITIVE_ASSIGNMENT_KEYS})\\b["']?\\s*[:=]\\s*)(["'])(?!\\[REDACTED\\]\\2)((?:\\\\.|[^"'\\\\\\r\\n])*)\\2`,
+  'gi'
+)
+const BARE_ASSIGNMENT_RE = new RegExp(
+  `(\\b(?:${SENSITIVE_ASSIGNMENT_KEYS})\\b\\s*[:=]\\s*)(?!\\[REDACTED\\]|(?:undefined|null|true|false)\\b)([^\\s,}\\]"';]+)`,
+  'gi'
+)
+const VENDOR_TOKEN_RE =
+  /(?<![A-Za-z0-9_])(?:sk-[A-Za-z0-9_-](?:\.?[A-Za-z0-9_-]){9,}|ctx7sk-[A-Za-z0-9_-]{10,}|sk_(?:live|test)_[A-Za-z0-9]{10,}|sk_[A-Za-z0-9_]{10,}|rk_live_[A-Za-z0-9]{10,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|xox[abprs]-[A-Za-z0-9-]{8,}|xapp-\d+-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{30,}|GOCSPX-[A-Za-z0-9_-]{8,}|ya29\.(?:[a-z]\.)?[A-Za-z0-9_-]{20,}|AQ\.[A-Za-z0-9_-]{40,}|1\/\/0[A-Za-z0-9_-]{20,}|AKIA[A-Z0-9]{16}|hf_[A-Za-z0-9]{10,}|npm_[A-Za-z0-9]{10,}|pypi-[A-Za-z0-9_-]{10,}|pplx-[A-Za-z0-9]{10,}|xai-[A-Za-z0-9]{30,}|gsk_[A-Za-z0-9]{10,}|ntn_[A-Za-z0-9]{10,}|fw[-_][A-Za-z0-9]{30,}|r8_[A-Za-z0-9]{10,}|eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_=-]{4,}){1,2})/g
+const EMAIL_ADDRESS_RE =
+  /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@(?![A-Za-z0-9.-]+\.(?:service|slice|scope|socket|mount|timer)(?![A-Za-z0-9._%+-]))[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9._%+-])/g
+
+function canonicalParamName(rawKey: string): string {
+  let decoded = rawKey
+
+  for (let pass = 0; pass < 2; pass += 1) {
+    try {
+      const next = decodeURIComponent(decoded.replaceAll('+', ' '))
+
+      if (next === decoded) {
+        break
+      }
+
+      decoded = next
+    } catch {
+      break
+    }
+  }
+
+  return decoded.toLowerCase().replace(/[^a-z0-9]/g, '')
+}
+
+function redactUrlParams(input: string): string {
+  let text = input
+
+  // Up to 4 passes handle nested redirect URLs without recursive parsing.
+  for (let pass = 0; pass < 4; pass += 1) {
+    const rawScrubbed = text.replace(RAW_URL_PARAM_RE, (match, sep: string, key: string, value: string) => {
+      if (!SENSITIVE_URL_PARAM_NAMES.has(canonicalParamName(key))) {
+        return match
+      }
+
+      return value === REDACTED ? match : `${sep}${key}=${REDACTED}`
+    })
+
+    const encodedScrubbed = rawScrubbed.replace(
+      ENCODED_URL_PARAM_RE,
+      (match, sep: string, key: string, eq: string, value: string) => {
+        if (!SENSITIVE_URL_PARAM_NAMES.has(canonicalParamName(key))) {
+          return match
+        }
+
+        const mask = eq === '=' ? '***' : `${eq.slice(0, -2)}2A`.repeat(3)
+
+        return value === mask ? match : `${sep}${key}${eq}${mask}`
+      }
+    )
+
+    if (encodedScrubbed === text) {
+      break
+    }
+
+    text = encodedScrubbed
+  }
+
+  return text
+}
+
+/** Force-redact credentials, session tokens, `/api/` queries, vendor keys, and emails. */
+export function redactBrowserLogText(input: string): string {
+  if (!input) {
+    return ''
+  }
+
+  try {
+    let text = input
+    text = text.replace(URL_USERINFO_RE, `$1${REDACTED}$3`)
+    text = text.replace(SSH_PASSWORD_TARGET_RE, `$1:${REDACTED}`)
+    text = text.replace(API_QUERY_STRING_RE, `$1${REDACTED}`)
+    text = redactUrlParams(text)
+    text = text.replace(QUOTED_HEADER_RE, `$1$2${REDACTED}$2`)
+    text = text.replace(COOKIE_HEADER_PAIRS_RE, `$1${REDACTED}`)
+    text = text.replace(BARE_HEADER_RE, `$1${REDACTED}`)
+    text = text.replace(BEARER_BASIC_RE, `$1${REDACTED}`)
+    text = text.replace(QUOTED_ASSIGNMENT_RE, `$1$2${REDACTED}$2`)
+    text = text.replace(BARE_ASSIGNMENT_RE, `$1${REDACTED}`)
+    text = text.replace(VENDOR_TOKEN_RE, REDACTED)
+    text = text.replace(EMAIL_ADDRESS_RE, REDACTED_EMAIL)
+
+    return text
+  } catch {
+    return REDACTION_UNAVAILABLE
+  }
+}
+
+function clampString(text: string, maxChars: number): string {
+  if (text.length <= maxChars) {
+    return text
+  }
+
+  return maxChars > 1 ? `${text.slice(0, maxChars - 1)}…` : text.slice(0, maxChars)
+}
+
+function safeSerializeObject(value: object, depth: number, seen: WeakSet<object>): string {
+  if (value instanceof URL) {
+    return value.href
+  }
+
+  if (seen.has(value)) {
+    return '[Circular]'
+  }
+
+  if (depth >= MAX_FORMAT_DEPTH) {
+    return Array.isArray(value) ? '[Array]' : '[Object]'
+  }
+
+  seen.add(value)
+
+  try {
+    if (Array.isArray(value)) {
+      const items = value.slice(0, MAX_OBJECT_KEYS).map(item => formatUnknown(item, depth + 1, seen))
+
+      if (value.length > MAX_OBJECT_KEYS) {
+        items.push(`…+${value.length - MAX_OBJECT_KEYS}`)
+      }
+
+      return `[${items.join(', ')}]`
+    }
+
+    const keys = Object.keys(value)
+    const parts: string[] = []
+
+    for (const key of keys.slice(0, MAX_OBJECT_KEYS)) {
+      let prop: unknown
+
+      try {
+        prop = (value as Record<string, unknown>)[key]
+      } catch {
+        prop = '[unreadable]'
+      }
+
+      parts.push(`${key}: ${formatUnknown(prop, depth + 1, seen)}`)
+    }
+
+    if (keys.length > MAX_OBJECT_KEYS) {
+      parts.push(`…+${keys.length - MAX_OBJECT_KEYS}`)
+    }
+
+    return `{${parts.join(', ')}}`
+  } catch {
+    return '[unserializable]'
+  } finally {
+    seen.delete(value)
+  }
+}
+
+function formatError(error: Error, depth: number, seen: WeakSet<object>): string {
+  const header = error.message ? `${error.name || 'Error'}: ${error.message}` : error.name || 'Error'
+  const stack = typeof error.stack === 'string' && error.stack.trim() ? error.stack.trim() : header
+  const base = stack.includes(error.message) ? stack : `${header}\n${stack}`
+
+  if ('cause' in error && error.cause !== undefined && depth < MAX_FORMAT_DEPTH) {
+    return `${base} [cause: ${formatUnknown(error.cause, depth + 1, seen)}]`
+  }
+
+  return base
+}
+
+function formatUnknown(value: unknown, depth = 0, seen = new WeakSet<object>()): string {
+  if (typeof value === 'string') {
+    return value
+  }
+
+  if (value === null || value === undefined || typeof value === 'number' || typeof value === 'boolean') {
+    return String(value)
+  }
+
+  if (typeof value === 'bigint' || typeof value === 'symbol' || typeof value === 'function') {
+    return typeof value === 'function' ? `[Function ${value.name || 'anonymous'}]` : String(value)
+  }
+
+  if (value instanceof Error) {
+    return formatError(value, depth, seen)
+  }
+
+  if (typeof value === 'object') {
+    return safeSerializeObject(value, depth, seen)
+  }
+
+  return '[unknown]'
+}
+
+function formatConsoleArgs(args: readonly unknown[]): string {
+  const parts: string[] = []
+
+  for (const arg of args) {
+    let text: string
+
+    try {
+      text = formatUnknown(arg)
+    } catch {
+      text = '[unserializable]'
+    }
+
+    if (text) {
+      // Bound per-argument length generously so redaction still sees whole tokens before final clamping.
+      parts.push(text.length > MAX_ARG_CHARS * 3 ? text.slice(0, MAX_ARG_CHARS * 3) : text)
+    }
+  }
+
+  return parts.join(' ').trim()
+}
+
+export interface BrowserClientLogsOptions {
+  maxLineChars?: number
+  maxLines?: number
+  maxTotalChars?: number
+  now?: () => Date
+  targetConsole?: Pick<Console, 'error' | 'warn'>
+  targetWindow?: Pick<Window, 'addEventListener' | 'removeEventListener'>
+}
+
+export interface BrowserClientLogsController {
+  bridge: Pick<Window['hermesDesktop'], 'getRecentLogs' | 'logLine' | 'reportRendererError'>
+  clear: () => void
+  dispose: () => void
+  getLines: () => string[]
+  logLine: (line: string) => void
+  reportRendererError: NonNullable<Window['hermesDesktop']['reportRendererError']>
+}
+
+let activeGlobalController: BrowserClientLogsController | null = null
+
+/** Dispose any previously installed global browser client-log capture (for clean re-installs and tests). */
+export function disposeActiveBrowserClientLogs(): void {
+  activeGlobalController?.dispose()
+  activeGlobalController = null
+}
+
+interface RingBuffer {
+  clear: () => void
+  getLines: () => string[]
+  push: (tag: string, rawText: string) => void
+}
+
+function createBoundedRingBuffer(
+  maxLines: number,
+  maxLineChars: number,
+  maxTotalChars: number,
+  now: () => Date
+): RingBuffer {
+  const buffer: string[] = []
+  let totalChars = 0
+
+  return {
+    clear: () => {
+      buffer.length = 0
+      totalChars = 0
+    },
+    getLines: () => buffer.slice(),
+    push: (tag: string, rawText: string) => {
+      const trimmed = rawText.trim()
+
+      if (!trimmed) {
+        return
+      }
+
+      // Bound scrub input before redaction (3x line cap per allowed line) so mega-strings stay fast
+      // while tokens straddling `maxLineChars` are still fully redacted prior to truncation.
+      const scrubWindow = trimmed.slice(0, maxLineChars * 3 * MAX_LINES_PER_EVENT)
+      const redacted = redactBrowserLogText(scrubWindow)
+      const stamp = formatLogStamp(now())
+      const rawLines = redacted.split(/\r?\n/).filter(line => line.trim().length > 0)
+
+      for (const line of rawLines.slice(0, MAX_LINES_PER_EVENT)) {
+        const formatted = clampString(`${stamp} ${tag} ${line}`, maxLineChars)
+        buffer.push(formatted)
+        totalChars += formatted.length
+
+        while (buffer.length > maxLines || (buffer.length > 1 && totalChars > maxTotalChars)) {
+          const evicted = buffer.shift()
+
+          if (evicted) {
+            totalChars -= evicted.length
+          }
+        }
+      }
+    }
+  }
+}
+
+function formatWindowErrorEvent(event: Event): string {
+  const errEvent = event as ErrorEvent
+
+  if (errEvent.error instanceof Error) {
+    return formatUnknown(errEvent.error)
+  }
+
+  const loc = errEvent.filename
+    ? ` (${errEvent.filename}:${String(errEvent.lineno ?? 0)}:${String(errEvent.colno ?? 0)})`
+    : ''
+
+  return `${String(errEvent.message || 'Uncaught error')}${loc}`
+}
+
+function installConsoleTap(
+  targetConsole: Pick<Console, 'error' | 'warn'> | undefined,
+  method: 'error' | 'warn',
+  tag: string,
+  onArgs: (tag: string, args: readonly unknown[]) => void,
+  canRecord: () => boolean,
+  setRecording: (active: boolean) => void
+): () => void {
+  const original = targetConsole?.[method]
+
+  if (!targetConsole || !original) {
+    return () => undefined
+  }
+
+  const wrapped: Console['warn'] = function consoleTap(this: unknown, ...args: unknown[]) {
+    if (!canRecord()) {
+      return Reflect.apply(original, this, args)
+    }
+
+    setRecording(true)
+
+    try {
+      onArgs(tag, args)
+
+      return Reflect.apply(original, this, args)
+    } finally {
+      setRecording(false)
+    }
+  }
+
+  targetConsole[method] = wrapped
+
+  return () => {
+    // Restore only if nothing else (e.g. a later test spy) has already replaced the console method.
+    if (targetConsole[method] === wrapped) {
+      targetConsole[method] = original
+    }
+  }
+}
+
+/**
+ * Create and install a bounded, force-redacted browser client-log ring buffer.
+ *
+ * Captures `console.warn`, `console.error`, `window` `error` / `unhandledrejection`,
+ * and structured Desktop `logLine` / `reportRendererError` calls.
+ */
+export function createBrowserClientLogs(options: BrowserClientLogsOptions = {}): BrowserClientLogsController {
+  const maxLines = Math.max(1, options.maxLines ?? BROWSER_CLIENT_LOG_MAX_LINES)
+  const maxLineChars = Math.max(32, options.maxLineChars ?? BROWSER_CLIENT_LOG_MAX_LINE_CHARS)
+  const maxTotalChars = Math.max(maxLineChars, options.maxTotalChars ?? BROWSER_CLIENT_LOG_MAX_TOTAL_CHARS)
+  const now = options.now ?? (() => new Date())
+  const isGlobalDefault = !options.targetConsole && !options.targetWindow
+
+  // Prevent stacked console wrappers / window listeners when re-installed without an intervening unload.
+  if (isGlobalDefault && activeGlobalController) {
+    activeGlobalController.dispose()
+  }
+
+  const targetConsole = options.targetConsole ?? (typeof console !== 'undefined' ? console : undefined)
+  const targetWindow = options.targetWindow ?? (typeof window !== 'undefined' ? window : undefined)
+  const ring = createBoundedRingBuffer(maxLines, maxLineChars, maxTotalChars, now)
+
+  let recording = false
+  let disposed = false
+
+  const canRecord = () => !disposed && !recording
+
+  const recordSafely = (tag: string, produce: () => string): void => {
+    if (!canRecord()) {
+      return
+    }
+
+    recording = true
+
+    try {
+      const text = produce()
+
+      if (text) {
+        ring.push(tag, text)
+      }
+    } catch {
+      // Never break app execution or DevTools output if formatting fails.
+    } finally {
+      recording = false
+    }
+  }
+
+  const captureConsoleArgs = (tag: string, args: readonly unknown[]): void => {
+    try {
+      const text = formatConsoleArgs(args)
+
+      if (text) {
+        ring.push(tag, text)
+      }
+    } catch {
+      // Keep pass-through working even on hostile argument getters.
+    }
+  }
+
+  const restoreWarn = installConsoleTap(targetConsole, 'warn', '[browser warn]', captureConsoleArgs, canRecord, v => {
+    recording = v
+  })
+
+  const restoreError = installConsoleTap(
+    targetConsole,
+    'error',
+    '[browser error]',
+    captureConsoleArgs,
+    canRecord,
+    v => {
+      recording = v
+    }
+  )
+
+  const onWindowError = (event: Event): void => {
+    recordSafely('[browser uncaught]', () => formatWindowErrorEvent(event))
+  }
+
+  const onUnhandledRejection = (event: Event): void => {
+    const rejEvent = event as PromiseRejectionEvent
+
+    recordSafely('[browser rejection]', () => formatUnknown(rejEvent.reason ?? 'Unhandled promise rejection'))
+  }
+
+  targetWindow?.addEventListener('error', onWindowError)
+  targetWindow?.addEventListener('unhandledrejection', onUnhandledRejection)
+
+  const logLine = (line: string): void => {
+    if (typeof line !== 'string' || !line.trim()) {
+      return
+    }
+
+    recordSafely('[browser]', () => line.slice(0, 6_000))
+  }
+
+  const reportRendererError: NonNullable<Window['hermesDesktop']['reportRendererError']> = report => {
+    if (!report || typeof report !== 'object') {
+      return
+    }
+
+    recordSafely('[browser]', () =>
+      formatRendererBoundaryReport(report.label, report.boundary, report.message, report.componentStack)
+    )
+  }
+
+  const dispose = (): void => {
+    if (disposed) {
+      return
+    }
+
+    disposed = true
+    restoreWarn()
+    restoreError()
+    targetWindow?.removeEventListener('error', onWindowError)
+    targetWindow?.removeEventListener('unhandledrejection', onUnhandledRejection)
+
+    if (activeGlobalController === controller) {
+      activeGlobalController = null
+    }
+  }
+
+  const controller: BrowserClientLogsController = {
+    bridge: {
+      getRecentLogs: async () => ({ lines: ring.getLines(), path: '' }),
+      logLine,
+      reportRendererError
+    },
+    clear: ring.clear,
+    dispose,
+    getLines: ring.getLines,
+    logLine,
+    reportRendererError
+  }
+
+  if (isGlobalDefault) {
+    activeGlobalController = controller
+  }
+
+  return controller
+}

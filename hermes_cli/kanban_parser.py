@@ -283,6 +283,18 @@ _SPECS = [
         _arg("--author", help="Author name (default: $HERMES_PROFILE or 'user')"),
         _arg("--max-len", type=int, help="Trim the stored comment body to this many characters"),
     ], help="Append a comment"),
+    _cmd("answer", [
+        _TASK_ID,
+        _arg("text", nargs="*", help="The answer (or use --body)"),
+        _arg("--body", help="The answer text (alternative to positional text)"),
+        _arg("--author", help="Answering identity recorded on the comment "
+                              "(default: $HERMES_PROFILE or 'user'). Refused if it, or the "
+                              "invoking profile, is the agent that filed the block."),
+        _arg("--confirm-human-action", action="store_true",
+             help="Required when the block asked for a credential or other human action: "
+                  "confirms the answer genuinely satisfies it."),
+    ], help="Answer a needs_input block: records the answer as a comment AND returns the "
+            "card to the queue, atomically (a plain comment never unblocks)"),
     _cmd("attach", [
         _TASK_ID,
         _arg("path", help="Path to the local file to attach"),

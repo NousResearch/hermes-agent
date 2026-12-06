@@ -998,6 +998,10 @@ def _handle_comment(args: dict, **kw) -> str:
     author = _persisted_identity()
     with _board(args.get("board")) as (kb, conn):
         cid = kb.add_comment(conn, tid, author=author, body=str(body))
+        warning = kb.needs_input_comment_warning(conn, tid)
+        if warning:
+            # A comment never unblocks a needs_input card; say so to the caller.
+            return _ok(task_id=tid, comment_id=cid, warning=warning)
         return _ok(task_id=tid, comment_id=cid)
 
 

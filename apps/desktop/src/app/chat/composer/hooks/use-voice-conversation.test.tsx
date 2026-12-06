@@ -2,6 +2,8 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { BargeMonitorCallbacks } from '@/lib/voice-barge-in'
+import type { SpeechStreamSession } from '@/lib/voice-playback'
+import { notify } from '@/store/notifications'
 import { $voicePlayback } from '@/store/voice-playback'
 import { $autoSpeakReplies, $bargeInEnabled } from '@/store/voice-prefs'
 
@@ -31,7 +33,7 @@ const stopVoicePlayback = vi.fn()
 const takeVoicePlaybackInterrupted = vi.fn(() => true)
 
 const playSpeechTextMock = vi.fn(async () => true)
-const startSpeechStreamMock = vi.fn(async () => null)
+const startSpeechStreamMock = vi.fn<() => Promise<SpeechStreamSession | null>>(async () => null)
 
 vi.mock('@/lib/voice-playback', () => ({
   markVoicePlaybackInterrupted: () => markVoicePlaybackInterrupted(),
@@ -65,6 +67,7 @@ vi.mock('@/i18n', () => ({
     t: {
       notifications: {
         voice: {
+          bargeInUnavailable: 'barge-in unavailable',
           configureSpeechToText: 'configure STT',
           couldNotStartSession: 'could not start',
           microphoneFailed: 'mic failed',
@@ -88,11 +91,13 @@ interface HookProps {
 
 function renderConversation(
   overrides: {
+    consumePendingResponse?: () => void
     onInterrupt?: () => void
     pendingResponse?: () => { id: string; pending: boolean; text: string } | null
     transcript?: string
   } = {}
 ) {
+  const consumePendingResponse = overrides.consumePendingResponse ?? vi.fn()
   const onInterrupt = overrides.onInterrupt ?? vi.fn()
 
   // Mirrors the real app: submitting a turn makes the agent busy.
@@ -119,7 +124,7 @@ function renderConversation(
     ({ busy }: HookProps) =>
       useVoiceConversation({
         busy,
-        consumePendingResponse: vi.fn(),
+        consumePendingResponse,
         enabled: true,
         onInterrupt,
         onStopWord,
@@ -580,5 +585,306 @@ describe('useVoiceConversation parks an undeliverable barge transcript (#123357)
     expect(submitted).toEqual(['kick off the task'])
 
     vi.useRealTimers()
+  })
+})
+
+describe('useVoiceConversation barge-in recovery, playback cancellation, and repetition guard (#164446)', () => {
+  beforeEach(() => {
+    monitorCalls.length = 0
+    vi.clearAllMocks()
+    $autoSpeakReplies.set(true)
+    $bargeInEnabled.set(true)
+    $voicePlayback.set({ audioElement: null, messageId: null, sequence: 0, source: null, status: 'idle' })
+    micHandle.start.mockResolvedValue(undefined)
+    micHandle.stop.mockResolvedValue(null)
+    startSpeechStreamMock.mockReset().mockResolvedValue(null)
+    playSpeechTextMock.mockReset().mockResolvedValue(true)
+    stopVoicePlayback.mockReset().mockImplementation(() => {
+      const current = $voicePlayback.get()
+      $voicePlayback.set({ ...current, sequence: current.sequence + 1, status: 'idle' })
+    })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    cleanup()
+  })
+
+  it('recovers from a pre-speech barge monitor failure by retrying and interrupts cleanly afterwards', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+
+    let reply: { id: string; pending: boolean; text: string } | null = null
+    const { hook, onBusyChange, onSubmit } = renderConversation({
+      pendingResponse: () => reply,
+      transcript: 'actually switch topics'
+    })
+
+    await enterThinking(hook)
+    await waitFor(() => expect(monitorCalls).toHaveLength(1))
+
+    // First monitor fails before speech detection.
+    act(() => {
+      monitorCalls[0]?.onFailure?.()
+    })
+
+    // Retry re-arms the monitor after the brief settle delay.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+
+    expect(monitorCalls).toHaveLength(2)
+    expect(notify).not.toHaveBeenCalled()
+
+    // Recovered monitor detects speech during playback and captures the interruption.
+    let resolveSpeech!: (value: 'done' | 'fallback') => void
+    startSpeechStreamMock.mockResolvedValueOnce({
+      append: vi.fn(),
+      done: new Promise<'done' | 'fallback'>(resolve => {
+        resolveSpeech = resolve
+      }),
+      finish: vi.fn()
+    })
+
+    reply = { id: 'reply-recover', pending: false, text: 'Long answer that will be interrupted.' }
+    act(() => {
+      onBusyChange.current(false)
+    })
+    await waitFor(() => expect(startSpeechStreamMock).toHaveBeenCalledOnce())
+
+    act(() => {
+      monitorCalls[1]?.onSpeech(true)
+      resolveSpeech('done')
+    })
+
+    expect(stopVoicePlayback).toHaveBeenCalled()
+    expect(playSpeechTextMock).not.toHaveBeenCalled()
+
+    await act(async () => {
+      await monitorCalls[1]?.onUtterance?.(new Blob(['interruption'], { type: 'audio/webm' }))
+    })
+
+    expect(onSubmit).toHaveBeenLastCalledWith('actually switch topics')
+  })
+
+  it('warns once when the barge monitor fails persistently before speech detection', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+
+    const { hook } = renderConversation()
+
+    await enterThinking(hook)
+    await waitFor(() => expect(monitorCalls).toHaveLength(1))
+
+    act(() => {
+      monitorCalls[0]?.onFailure?.()
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+
+    expect(monitorCalls).toHaveLength(2)
+
+    // Retry also fails: surface a clear warning instead of silently dropping barge-in.
+    act(() => {
+      monitorCalls[1]?.onFailure?.()
+    })
+
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'voice-barge-in-unavailable',
+        kind: 'warning',
+        message: 'barge-in unavailable'
+      })
+    )
+    expect(notify).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not restart the old reply via fallback when a stream resolves fallback after barge-in', async () => {
+    let reply: { id: string; pending: boolean; text: string } | null = null
+    let resolveStream!: (value: 'done' | 'fallback') => void
+
+    startSpeechStreamMock.mockResolvedValueOnce({
+      append: vi.fn(),
+      done: new Promise<'done' | 'fallback'>(resolve => {
+        resolveStream = resolve
+      }),
+      finish: vi.fn()
+    })
+
+    const consumePendingResponse = vi.fn(() => {
+      reply = null
+    })
+
+    const { hook, onBusyChange, onSubmit } = renderConversation({
+      consumePendingResponse,
+      pendingResponse: () => reply,
+      transcript: 'stop and check logs instead'
+    })
+
+    await enterThinking(hook)
+    await waitFor(() => expect(monitorCalls).toHaveLength(1))
+
+    reply = { id: 'reply-direct', pending: false, text: 'Old reply that must never restart.' }
+    act(() => {
+      onBusyChange.current(false)
+    })
+    await waitFor(() => expect(startSpeechStreamMock).toHaveBeenCalledOnce())
+
+    // Simulate a barge interrupting while stream setup/synthesis resolves 'fallback'.
+    act(() => {
+      monitorCalls[0]?.onSpeech(true)
+      resolveStream('fallback')
+    })
+
+    await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+    expect(playSpeechTextMock).not.toHaveBeenCalled()
+
+    await act(async () => {
+      await monitorCalls[0]?.onUtterance?.(new Blob(['interruption'], { type: 'audio/webm' }))
+    })
+
+    expect(playSpeechTextMock).not.toHaveBeenCalled()
+    expect(onSubmit).toHaveBeenLastCalledWith('stop and check logs instead')
+  })
+
+  it('cancels queued fallback sentences immediately on barge-in without replaying the old reply', async () => {
+    let reply: { id: string; pending: boolean; text: string } | null = null
+    let resolveSentence1!: (value: boolean) => void
+
+    playSpeechTextMock.mockImplementationOnce(
+      () =>
+        new Promise<boolean>(resolve => {
+          resolveSentence1 = resolve
+        })
+    )
+
+    const consumePendingResponse = vi.fn(() => {
+      reply = null
+    })
+
+    const { hook, onBusyChange, onSubmit } = renderConversation({
+      consumePendingResponse,
+      pendingResponse: () => reply,
+      transcript: 'skip that and summarize'
+    })
+
+    await enterThinking(hook)
+    await waitFor(() => expect(monitorCalls).toHaveLength(1))
+
+    reply = {
+      id: 'reply-multi',
+      pending: false,
+      text: 'First sentence playing now. Second sentence queued right behind it.'
+    }
+    act(() => {
+      onBusyChange.current(false)
+    })
+    await waitFor(() => expect(playSpeechTextMock).toHaveBeenCalledTimes(1))
+
+    // Interrupt mid-sentence 1: current playback stops and sentence 2 must never start.
+    act(() => {
+      monitorCalls[0]?.onSpeech(true)
+      resolveSentence1(false)
+    })
+
+    await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+    expect(playSpeechTextMock).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      await monitorCalls[0]?.onUtterance?.(new Blob(['interruption'], { type: 'audio/webm' }))
+    })
+
+    expect(playSpeechTextMock).toHaveBeenCalledTimes(1)
+    expect(onSubmit).toHaveBeenLastCalledWith('skip that and summarize')
+  })
+
+  it('does not start speaking a late partial reply after a generation-phase barge-in', async () => {
+    let reply: { id: string; pending: boolean; text: string } | null = null
+    const { hook, onBusyChange, onSubmit } = renderConversation({
+      pendingResponse: () => reply,
+      transcript: 'actually do the second option'
+    })
+
+    await enterThinking(hook)
+    await waitFor(() => expect(monitorCalls).toHaveLength(1))
+
+    act(() => {
+      monitorCalls[0]?.onSpeech(false)
+    })
+
+    // A partial reply from the interrupted generation lands before onInterrupt finishes.
+    reply = { id: 'reply-stale-partial', pending: true, text: 'Starting the first option now.' }
+    act(() => {
+      onBusyChange.current(false)
+    })
+
+    expect(startSpeechStreamMock).not.toHaveBeenCalled()
+    expect(playSpeechTextMock).not.toHaveBeenCalled()
+
+    await act(async () => {
+      await monitorCalls[0]?.onUtterance?.(new Blob(['interruption'], { type: 'audio/webm' }))
+    })
+
+    expect(onSubmit).toHaveBeenLastCalledWith('actually do the second option')
+  })
+
+  it('drops repetitive background-video transcripts without submitting a turn and re-arms listening', async () => {
+    const onSubmit = vi.fn()
+    const onTranscribeAudio = vi.fn(async () => "I'll be right back. ".repeat(24))
+
+    const hook = renderHook(
+      ({ busy }: HookProps) =>
+        useVoiceConversation({
+          busy,
+          consumePendingResponse: vi.fn(),
+          enabled: true,
+          onSubmit,
+          onTranscribeAudio,
+          pendingResponse: () => null
+        }),
+      { initialProps: { busy: false } }
+    )
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+
+    micHandle.stop.mockResolvedValueOnce({
+      audio: new Blob(['bg-video'], { type: 'audio/webm' }),
+      durationMs: 3_000,
+      heardSpeech: true
+    })
+
+    await act(async () => {
+      hook.result.current.stopTurn()
+    })
+
+    await waitFor(() => expect(micHandle.start).toHaveBeenCalledTimes(2))
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(hook.result.current.status).toBe('listening')
+  })
+
+  it('drops repetitive transcripts captured on barge-in and clears the interruption latch', async () => {
+    const { hook, onBusyChange, onSubmit } = renderConversation({
+      transcript: 'Thank you for watching. '.repeat(15)
+    })
+
+    await enterThinking(hook)
+    await waitFor(() => expect(monitorCalls).toHaveLength(1))
+
+    act(() => {
+      monitorCalls[0]?.onSpeech(true)
+      onBusyChange.current(false)
+    })
+
+    takeVoicePlaybackInterrupted.mockClear()
+
+    await act(async () => {
+      await monitorCalls[0]?.onUtterance?.(new Blob(['bg-loop'], { type: 'audio/webm' }))
+    })
+
+    expect(takeVoicePlaybackInterrupted).toHaveBeenCalledOnce()
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(hook.result.current.status).toBe('listening'))
   })
 })

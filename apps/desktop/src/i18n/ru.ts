@@ -176,6 +176,7 @@ export const ruOverrides = {
         'Микрофону нужно защищённое соединение. Откройте Webapp по HTTPS или через SSH-туннель к 127.0.0.1, чтобы им пользоваться.',
       microphonePermissionDenied: 'Доступ к микрофону запрещён.',
       microphoneStartFailed: 'Не удалось начать запись с микрофона.',
+      bargeInUnavailable: 'Голосовое прерывание недоступно для этого ответа.',
       microphoneUnsupported: 'Это окружение не поддерживает запись с микрофона.',
       noMicrophone: 'Микрофон не найден.',
       noSpeechDetected: 'Речь не обнаружена',

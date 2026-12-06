@@ -1,5 +1,6 @@
 import { hermesApiAs, type OwnerScope, ownerScoped, type ResolvedOwner } from '@/api/client'
 import { getApiRequestConnection, getApiRequestProfile, hermesApi } from '@/hermes'
+import { isRepetitiveTranscriptHallucination } from '@/lib/voice-transcript-guard'
 
 /**
  * Client-direct voice: call the active profile's STT/TTS providers straight
@@ -238,10 +239,14 @@ export function isSttSilenceHallucination(
   }
 
   try {
-    return new RegExp(filter.repeat_regex, 'i').test(cleaned)
+    if (new RegExp(filter.repeat_regex, 'i').test(cleaned)) {
+      return true
+    }
   } catch {
-    return false
+    // fall through to generic repetitive-loop check
   }
+
+  return isRepetitiveTranscriptHallucination(cleaned)
 }
 
 /**

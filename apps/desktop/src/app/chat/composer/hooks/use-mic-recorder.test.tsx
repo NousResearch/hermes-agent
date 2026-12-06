@@ -453,4 +453,130 @@ describe('useMicRecorder level meter', () => {
     expect(renders).toBe(before)
     visibility.mockRestore()
   })
+
+  it('does not latch heardSpeech on steady background video audio in hands-free adaptive mode', async () => {
+    const onSilence = vi.fn()
+    const { result } = renderHook(() => useMicRecorder(copy))
+
+    await act(async () => {
+      await result.current.handle.start({
+        adaptiveFloor: true,
+        idleSilenceMs: 2_000,
+        onSilence,
+        silenceLevel: 0.075,
+        silenceMs: 1_250,
+        sustainedSpeechMs: 240
+      })
+    })
+
+    const ctx = FakeAudioContext.instances[0]
+    let nowMs = 40_000
+    const feed = (level: number, durationMs: number) => {
+      for (let elapsed = 0; elapsed < durationMs; elapsed += 16) {
+        nowMs += 16
+        ctx.currentTime = nowMs / 1_000
+        meter.onLevel?.(level, nowMs)
+      }
+    }
+
+    // Continuous background video above the stock 0.075 floor + a brief spike
+    // must calibrate into the ambient floor rather than latching speech.
+    act(() => {
+      feed(0.11, 500)
+      feed(0.14, 700)
+      feed(0.25, 64)
+      feed(0.11, 1_000)
+    })
+
+    expect(onSilence).toHaveBeenCalledOnce()
+
+    let recording!: MicRecording | null
+    await act(async () => {
+      recording = await result.current.handle.stop()
+    })
+    expect(recording?.heardSpeech).toBe(false)
+  })
+
+  it('still latches sustained user speech over background video and ends when the user goes quiet', async () => {
+    const onSilence = vi.fn()
+    const { result } = renderHook(() => useMicRecorder(copy))
+
+    await act(async () => {
+      await result.current.handle.start({
+        adaptiveFloor: true,
+        idleSilenceMs: 12_000,
+        onSilence,
+        silenceLevel: 0.075,
+        silenceMs: 1_250,
+        sustainedSpeechMs: 240
+      })
+    })
+
+    const ctx = FakeAudioContext.instances[0]
+    let nowMs = 40_000
+    const feed = (level: number, durationMs: number) => {
+      for (let elapsed = 0; elapsed < durationMs; elapsed += 16) {
+        nowMs += 16
+        ctx.currentTime = nowMs / 1_000
+        meter.onLevel?.(level, nowMs)
+      }
+    }
+
+    act(() => {
+      // Calibrate to steady background video at ~0.11.
+      feed(0.11, 600)
+      // User speaks clearly above the background floor for > 240ms.
+      feed(0.32, 400)
+      // User stops speaking while the background video keeps playing at 0.11.
+      feed(0.11, 1_300)
+    })
+
+    expect(onSilence).toHaveBeenCalledOnce()
+
+    let recording!: MicRecording | null
+    await act(async () => {
+      recording = await result.current.handle.stop()
+    })
+    expect(recording?.heardSpeech).toBe(true)
+  })
+
+  it('ignores single-frame transient clicks when sustainedSpeechMs is set', async () => {
+    const onSilence = vi.fn()
+    const { result } = renderHook(() => useMicRecorder(copy))
+
+    await act(async () => {
+      await result.current.handle.start({
+        adaptiveFloor: true,
+        idleSilenceMs: 1_500,
+        onSilence,
+        silenceLevel: 0.075,
+        silenceMs: 1_250,
+        sustainedSpeechMs: 240
+      })
+    })
+
+    const ctx = FakeAudioContext.instances[0]
+    let nowMs = 40_000
+    const feed = (level: number, durationMs: number) => {
+      for (let elapsed = 0; elapsed < durationMs; elapsed += 16) {
+        nowMs += 16
+        ctx.currentTime = nowMs / 1_000
+        meter.onLevel?.(level, nowMs)
+      }
+    }
+
+    act(() => {
+      feed(0.01, 500)
+      feed(0.28, 32)
+      feed(0.01, 1_200)
+    })
+
+    expect(onSilence).toHaveBeenCalledOnce()
+
+    let recording!: MicRecording | null
+    await act(async () => {
+      recording = await result.current.handle.stop()
+    })
+    expect(recording?.heardSpeech).toBe(false)
+  })
 })

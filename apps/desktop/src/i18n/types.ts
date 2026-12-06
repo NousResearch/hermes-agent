@@ -497,6 +497,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       microphoneNeedsHttps: string
       microphonePermissionDenied: string
       microphoneStartFailed: string
+      bargeInUnavailable: string
       microphoneUnsupported: string
       noMicrophone: string
       noSpeechDetected: string

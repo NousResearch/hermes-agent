@@ -2411,6 +2411,7 @@
     "notifications.updateReadyMessageAppInstaller",
     "notifications.updateReadyMessageUnknown",
     "notifications.updateReadyTitle",
+    "notifications.voice.bargeInUnavailable",
     "notifications.voice.configureSpeechToText",
     "notifications.voice.couldNotStartSession",
     "notifications.voice.liveDelegationFailed",

@@ -277,6 +277,7 @@ export const zhOverrides = {
       microphoneNeedsHttps: '麦克风需要安全连接。请通过 HTTPS 或到 127.0.0.1 的 SSH 隧道打开 Webapp 后使用。',
       microphonePermissionDenied: '麦克风权限被拒绝。',
       microphoneStartFailed: '无法开始麦克风录音。',
+      bargeInUnavailable: '此回复暂时无法使用语音打断。',
       microphoneUnsupported: '当前运行环境不支持麦克风录音。',
       noMicrophone: '未找到麦克风。',
       noSpeechDetected: '没有检测到语音',

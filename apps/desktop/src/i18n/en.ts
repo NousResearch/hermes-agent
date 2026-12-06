@@ -469,6 +469,7 @@ export const en: Translations = {
         'The microphone needs a secure connection. Open the Webapp over HTTPS, or through an SSH tunnel to 127.0.0.1, to use it.',
       microphonePermissionDenied: 'Microphone permission was denied.',
       microphoneStartFailed: 'Could not start microphone recording.',
+      bargeInUnavailable: 'Voice interruption is unavailable for this reply.',
       microphoneUnsupported: 'This runtime does not support microphone recording.',
       noMicrophone: 'No microphone was found.',
       noSpeechDetected: 'No speech detected',

@@ -166,6 +166,24 @@ def test_validate_staged_stays_case_insensitive(hermes_home, strata):
 
 
 def test_vision_follows_the_engines_capabilities(hermes_home, strata, monkeypatch):
-    assert managed_model_supports_vision("strata:q") is False
+    assert managed_model_supports_vision("strata:q") is None  # {} says nothing: unknown, not "no"
     monkeypatch.setattr(strata, "capabilities", lambda model_id: {"vision": model_id == "q"})
     assert managed_model_supports_vision("strata:q") is True
+    monkeypatch.setattr(strata, "capabilities", lambda model_id: {"vision": False})
+    assert managed_model_supports_vision("strata:q") is False
+    monkeypatch.setattr(strata, "capabilities", lambda model_id: {"tools": True})
+    assert managed_model_supports_vision("strata:q") is None
+
+
+@pytest.mark.parametrize("provider", ["custom", "llamacpp"])
+def test_image_routing_asks_the_engine_on_the_real_chat_route(hermes_home, strata, monkeypatch, provider):
+    """An engine session's runtime is provider ``custom`` at the engine's own URL (not the managed
+    llama.cpp endpoint): the engine is still the authority on whether its model sees images."""
+    from agent.image_routing import _lookup_supports_vision, decide_image_input_mode
+
+    cfg = {"model": {"provider": "llamacpp", "default": "strata:q", "base_url": "http://127.0.0.1:9"}}
+    monkeypatch.setattr(strata, "capabilities", lambda model_id: {"vision": True})
+    assert _lookup_supports_vision(provider, "strata:q", cfg) is True
+    assert decide_image_input_mode(provider, "strata:q", cfg, requested_provider="llamacpp") == "native"
+    monkeypatch.setattr(strata, "capabilities", lambda model_id: {"vision": False})
+    assert decide_image_input_mode(provider, "strata:q", cfg, requested_provider="llamacpp") == "text"

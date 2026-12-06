@@ -38,6 +38,12 @@ def is_managed_provider(provider: str, base_url: str = "") -> bool:
     return False
 
 
+def is_plugin_engine_model(model_id: str) -> bool:
+    """True when ``model_id`` names a model of a registered plugin engine (``<engine>:<model>``). Its
+    route is provider ``custom`` at the engine's own URL, so the managed-endpoint test can't see it."""
+    return bool(model_id) and split_model_id(model_id)[0] != BUILTIN
+
+
 def _managed_entry(provider: str, base_url: str, model_id: str):
     """The catalog entry of a model this route serves from the managed server, else None."""
     from hermes_cli.local_runtime.catalog import entry_for_model
@@ -89,7 +95,8 @@ def managed_model_supports_vision(model_id: str) -> bool | None:
         if engine is None:
             return None
         try:
-            return bool(engine.capabilities(raw_id).get("vision"))
+            vision = engine.capabilities(raw_id).get("vision")  # absent ({} included) = unknown: defaults apply
+            return None if vision is None else bool(vision)
         except Exception:  # health: allow BLE001 -- a plugin engine's capability probe failing reads as "unknown", never breaks image routing
             logger.warning("local engine %s capabilities failed", engine_name, exc_info=True)
             return None

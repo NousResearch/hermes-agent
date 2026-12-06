@@ -156,7 +156,14 @@ async def deliver_wake(adapter: Any, *, text: str, session_id: str = "", source:
                                           category | _local_receipt(source, display_text)):
                     return  # committed to the session FIFO: never interrupts the admitted turn
             except AuthorityRefusal as exc:
-                raise WakeNotAccepted(str(exc), reason=exc.reason) from exc
+                _wna = WakeNotAccepted(str(exc), reason=exc.reason)
+                if exc.field == 'receipt_row_absent':
+                    # Proven final (read succeeded, mint point can never run): same contract
+                    # run_notifications proves via refusal_proven_permanent. storage_unavailable
+                    # itself stays OUT of PERMANENT_REFUSAL_REASONS — a transient storage fault
+                    # must remain retryable; only the proven-absent field marks final.
+                    _wna.permanent = True
+                raise _wna from exc
         synth_event = MessageEvent(text=text, message_type=MessageType.TEXT, source=source, internal=True,
                                    metadata={"notification_category": notification_category})
         synth_event.set_turn_origin("kanban_wake")

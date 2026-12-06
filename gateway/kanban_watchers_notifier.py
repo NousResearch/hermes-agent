@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
+import time
 from functools import partial
 from pathlib import Path
 import weakref
@@ -73,6 +74,19 @@ def diagnostic_event(ev) -> bool:
 # every 5 seconds forever. A genuinely dead chat still drops, just ~60s later — a fine trade for an
 # unattended gate where a false drop means silent work pileup.
 MAX_SEND_FAILURES = 12
+
+# Wake-rewind bound (t_cbbb4f4c): the WakeNotAccepted rewind below was counter-free by design,
+# which is right for transient refusals (startup, full queue, drain) and a livelock against a
+# provably-dead wake destination (desktop-created chat whose local receipt can never exist —
+# the wake-rewind livelock class). Proven-permanent refusals dead-letter immediately via
+# WakeNotAccepted.permanent (minted in wake.py from AuthorityRefusal field=receipt_row_absent);
+# every other refusal gets MAX_WAKE_REWINDS consecutive attempts paced on this backoff schedule
+# (seconds before the NEXT wake attempt, indexed by consecutive count-1) before the claimed
+# batch is advanced past with a loud warning. Like the send-failure cap the counter is in-memory
+# while the cursor is durable, so a gateway bounce restarts a lane at its cursor — which is why
+# the permanence flag is the cure and this cap only the mitigation (both, never cap alone).
+MAX_WAKE_REWINDS = MAX_SEND_FAILURES  # 12 ≈ a few minutes on the schedule below
+_WAKE_REWIND_BACKOFF = (0.0, 0.0, 0.0, 0.0, 5.0, 5.0, 10.0, 10.0, 15.0, 20.0, 30.0, 30.0)
 
 _LOCAL_PATH_RE = re.compile(r"(?<![\w:/])(?:/(?:Users|home|private|tmp|var|etc|workspace)/[^\s,;]+|" r"[A-Za-z]:\\[^\s,;]+)")
 
@@ -515,11 +529,16 @@ class _KanbanNotification:
     is at-least-once queueing, not an execution or final-response receipt.
     """
 
-    def __init__(self, runner: Any, d: dict, *, platform_cls: Any, sub_fail_counts: dict) -> None:
+    def __init__(self, runner: Any, d: dict, *, platform_cls: Any, sub_fail_counts: dict,
+                 wake_rewind_counts: Optional[dict] = None) -> None:
         self.runner = runner
         self.d = d
         self.platform_cls = platform_cls
         self.sub_fail_counts = sub_fail_counts
+        # Consecutive wake-rewind streaks per subscription: sub_key -> (count, next_allowed_ts).
+        # Runner-owned so the streak survives the per-tick _SubDelivery instances, like
+        # sub_fail_counts. Optional for tests/harnesses that construct deliveries directly.
+        self.wake_rewind_counts = wake_rewind_counts if wake_rewind_counts is not None else {}
         self.sub = sub = d["sub"]
         self.task = task = d["task"]
         self.board_slug = d.get("board")
@@ -559,6 +578,26 @@ class _KanbanNotification:
 
     def clear_failures(self) -> None:
         self.sub_fail_counts.pop(self.sub_key, None)
+        self._clear_wake_rewinds()
+
+    # -- wake-rewind bound (t_cbbb4f4c) --
+
+    def _wake_attempt_allowed(self) -> bool:
+        """False while a transient-refusal streak is inside its backoff delay: the tick rewinds
+        the claim without spending a wake attempt (pings are unaffected — they dedup on
+        last_ping_event_id, only the wake half pauses)."""
+        state = self.wake_rewind_counts.get(self.sub_key)
+        return state is None or time.monotonic() >= state[1]
+
+    def _note_wake_rewind(self) -> int:
+        state = self.wake_rewind_counts.get(self.sub_key, (0, 0.0))
+        count = state[0] + 1
+        delay = _WAKE_REWIND_BACKOFF[min(count - 1, len(_WAKE_REWIND_BACKOFF) - 1)]
+        self.wake_rewind_counts[self.sub_key] = (count, time.monotonic() + delay)
+        return count
+
+    def _clear_wake_rewinds(self) -> None:
+        self.wake_rewind_counts.pop(self.sub_key, None)
 
     async def delivery_failed(self, fmt: str, prefix: tuple, drop_fmt: str, exc: Exception, exc_info: bool) -> None:
         """Bump the failure counter; drop the sub past the limit, else rewind the claim so the next tick retries."""
@@ -848,11 +887,47 @@ class _KanbanNotification:
 
         # A requested wake is required even when its passive ping already landed.
         if wake_payloads:
+            if not self._wake_attempt_allowed():
+                # Backing off a capped streak of transient wake refusals; the claim rewinds
+                # untouched so nothing is lost — only the wake half waits out its delay.
+                await self.rewind()
+                return
             try:
                 for self.synth, self.wake_diagnostic, self.wake_kinds in wake_payloads:
                     await self.wake()
                 self.clear_failures()
-            except WakeNotAccepted:
+            except WakeNotAccepted as wna:
+                if getattr(wna, "permanent", False):
+                    # Proven-dead wake destination (e.g. a desktop-created chat with no local
+                    # receipt: local_receipt proves the row absent, wake.py marks it permanent).
+                    # The ping half still lands (last_ping_event_id dedup), so do NOT unsub —
+                    # advance the cursor, which is the module's own dedup idiom, and say so
+                    # loudly ONCE per batch: every later batch re-attempts, warns once, and
+                    # advances again. Bounded and operator-visible, never a silent stall.
+                    logger.warning(
+                        "kanban notifier: wake permanently refused for %s on %s/%s (%s); "
+                        "advancing past %d claimed event(s) without waking (wake half "
+                        "dead-lettered — destination has no local receipt; pings still land)",
+                        self.task_id, self.platform_str, self.sub["chat_id"], wna.reason,
+                        len(original_events))
+                    await self.advance()
+                    self._clear_wake_rewinds()
+                    return
+                count = self._note_wake_rewind()
+                if count >= MAX_WAKE_REWINDS:
+                    # Mitigation for refusals that never clear but never prove permanent (the
+                    # permanence flag is the cure): bound the streak like the send-failure cap
+                    # instead of rewinding every 5 s forever against a destination that never
+                    # admits. Loud, with the last reason, so gateway.log names the dead lane.
+                    logger.warning(
+                        "kanban notifier: wake refusals capped for %s on %s/%s (%d consecutive, "
+                        "last reason=%s); advancing past %d claimed event(s) without waking — "
+                        "destination looks permanently unwakeable (no local receipt?)",
+                        self.task_id, self.platform_str, self.sub["chat_id"], count,
+                        wna.reason, len(original_events))
+                    await self.advance()
+                    self._clear_wake_rewinds()
+                    return
                 # Startup / full queue is not a dead destination. Keep the durable
                 # subscription alive regardless of how long admission takes.
                 await self.rewind()

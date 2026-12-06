@@ -89,6 +89,10 @@ class GatewayKanbanWatchersMixin:
 
         sub_fail_counts: dict[tuple, int] = getattr(self, "_kanban_sub_fail_counts", {})
         self._kanban_sub_fail_counts = sub_fail_counts
+        # Consecutive wake-rewind streaks per subscription (sub_key -> (count, next_allowed_ts));
+        # runner-owned so the streak survives the per-tick delivery instances (t_cbbb4f4c).
+        wake_rewind_counts: dict[tuple, tuple] = getattr(self, "_kanban_wake_rewind_counts", {})
+        self._kanban_wake_rewind_counts = wake_rewind_counts
         notifier_profile = getattr(self, "_kanban_notifier_profile", None) or self._active_profile_name()
         self._kanban_notifier_profile = notifier_profile
 
@@ -115,6 +119,7 @@ class GatewayKanbanWatchersMixin:
                 for d in deliveries:
                     await _KanbanNotification(
                         self, d, platform_cls=_Platform, sub_fail_counts=sub_fail_counts,
+                        wake_rewind_counts=wake_rewind_counts,
                     ).deliver()
             except Exception as exc:
                 logger.warning("kanban notifier tick failed: %s", exc)

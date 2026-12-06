@@ -130,7 +130,12 @@ def local_receipt(holder, session_id):
     with holder._read_ctx() as conn:
         row = conn.execute('SELECT value FROM state_meta WHERE key=?', (POLICY_PREFIX + session_id,)).fetchone()
     if row is None:
-        raise AuthorityRefusal('storage_unavailable')
+        # The read succeeded and the receipt was never minted: no retry can make this row
+        # appear (the mint point is commit_local_session, the local-platform create path —
+        # desktop/preview-created chats never run it). field= proves absence to permanence
+        # consumers: wake.py maps it onto WakeNotAccepted.permanent (t_1f90d09f/t_cbbb4f4c,
+        # mirroring the upstream proposal in 2026-12-03-upstream-defect-wake-rewind-livelock).
+        raise AuthorityRefusal('storage_unavailable', field='receipt_row_absent')
     try:
         value = json.loads(row[0])
         if not isinstance(value, dict):

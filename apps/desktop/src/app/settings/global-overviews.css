@@ -766,15 +766,15 @@
    hovered row are clipped by the card's corners instead of floating off a straight tint edge. */
 :root[data-shell='portal']
   .portal-provider-list
-  > .portal-provider-row:not(.portal-provider-row-action):first-child {
-  margin-block-start: calc(-1 * (var(--portal-card-pad-block) + var(--portal-card-pad-block) / 2));
+  > .portal-provider-row:not(.portal-provider-row-action, .portal-provider-row-label):first-child {
+  margin-block-start: calc(-1 * var(--portal-card-pad-block));
   padding-block-start: 0;
 }
 
 :root[data-shell='portal']
   .portal-provider-list
-  > .portal-provider-row:not(.portal-provider-row-action):last-child {
-  margin-block-end: calc(-1 * (var(--portal-card-pad-block) + var(--portal-card-pad-block) / 2));
+  > .portal-provider-row:not(.portal-provider-row-action, .portal-provider-row-label):last-child {
+  margin-block-end: calc(-1 * var(--portal-card-pad-block));
   padding-block-end: 0;
 }
 

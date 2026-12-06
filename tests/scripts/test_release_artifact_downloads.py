@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime
+import email.message
 import hashlib
 import http.client
 import io
@@ -54,15 +55,29 @@ def _single_file_manifest(
 
 
 class _FakeResponse:
-    def __init__(self, url: str, chunks: list[bytes | Exception], headers: dict[str, str] | None = None):
+    def __init__(
+        self,
+        url: str,
+        chunks: list[bytes | Exception],
+        headers: dict[str, str] | None = None,
+        *,
+        status: int = 200,
+        chunked: bool = False,
+    ):
         self._url = url
         self._chunks = list(chunks)
         self.headers = dict(headers) if headers is not None else {}
+        self.code = status
+        self.msg = 'OK' if status == 200 else 'Redirect'
+        self.chunked = chunked
         self.reads = 0
         self.closed = False
 
     def geturl(self) -> str:
         return self._url
+
+    def info(self) -> dict[str, str]:
+        return self.headers
 
     def read(self, size: int = -1) -> bytes:
         self.reads += 1
@@ -91,7 +106,16 @@ class _FakeResponse:
         self.close()
 
 
-def _run_truncating_tls_server(tmp_path: Path, payload: bytes, truncate_attempts: int):
+def _patch_https_transport(monkeypatch, handler) -> None:
+    monkeypatch.setattr(urllib.request, '_opener', None)
+    monkeypatch.setattr(urllib.request.HTTPSHandler, 'https_open', lambda _self, req: handler(req, req.timeout))
+
+
+def _http_error(url: str, code: int, msg: str, body: bytes = b'') -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(url, code, msg, hdrs=email.message.Message(), fp=io.BytesIO(body))
+
+
+def _write_self_signed_cert(tmp_path: Path, prefix: str) -> tuple[Path, Path]:
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
@@ -116,11 +140,16 @@ def _run_truncating_tls_server(tmp_path: Path, payload: bytes, truncate_attempts
         )
         .sign(key, hashes.SHA256())
     )
-    cert_file, key_file = tmp_path / 'tls-cert.pem', tmp_path / 'tls-key.pem'
+    cert_file, key_file = tmp_path / f'{prefix}-cert.pem', tmp_path / f'{prefix}-key.pem'
     cert_file.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     key_file.write_bytes(
         key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
     )
+    return cert_file, key_file
+
+
+def _run_truncating_tls_server(tmp_path: Path, payload: bytes, truncate_attempts: int):
+    cert_file, key_file = _write_self_signed_cert(tmp_path, 'tls')
     requests: list[str] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -136,7 +165,7 @@ def _run_truncating_tls_server(tmp_path: Path, payload: bytes, truncate_attempts
                 return
             self.wfile.write(payload)
 
-        def log_message(self, *args):
+        def log_message(self, format: str, *args: object) -> None:
             pass
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
@@ -187,7 +216,7 @@ def test_materialize_retries_chunked_truncated_stream_without_content_length(tmp
             return _FakeResponse(url, [payload[: len(payload) // 2]], headers={})
         return _FakeResponse(url, [payload[:300], payload[300:]], headers={})
 
-    monkeypatch.setattr(urllib.request, 'urlopen', fake_urlopen)
+    _patch_https_transport(monkeypatch, fake_urlopen)
     monkeypatch.setattr(time, 'sleep', sleeps.append)
 
     out = tmp_path / 'out'
@@ -222,12 +251,12 @@ def test_materialize_retries_transient_transport_errors(tmp_path, monkeypatch, f
                                      headers={'Content-Length': str(len(payload))})
             if failure_kind == 'url_error':
                 raise urllib.error.URLError('connection reset')
-            err = urllib.error.HTTPError(url, 524, 'A Timeout Occurred', hdrs=None, fp=io.BytesIO(b'edge timeout'))
+            err = _http_error(url, 524, 'A Timeout Occurred', b'edge timeout')
             closed_errors.append(err)
             raise err
         return _FakeResponse(url, [payload], headers={'Content-Length': str(len(payload))})
 
-    monkeypatch.setattr(urllib.request, 'urlopen', fake_urlopen)
+    _patch_https_transport(monkeypatch, fake_urlopen)
     monkeypatch.setattr(time, 'sleep', sleeps.append)
 
     out = tmp_path / 'out'
@@ -256,7 +285,7 @@ def test_materialize_fails_loudly_on_persistent_digest_mismatch_without_corrupt_
         calls.append(timeout)
         return _FakeResponse(url, [wrong], headers={'Content-Length': str(len(wrong))})
 
-    monkeypatch.setattr(urllib.request, 'urlopen', fake_urlopen)
+    _patch_https_transport(monkeypatch, fake_urlopen)
     monkeypatch.setattr(time, 'sleep', sleeps.append)
 
     out = tmp_path / 'out'
@@ -286,13 +315,14 @@ def test_materialize_aborts_oversized_stream_and_cleans_up(tmp_path, monkeypatch
         responses.append(resp)
         return resp
 
-    monkeypatch.setattr(urllib.request, 'urlopen', chunked_oversize)
+    _patch_https_transport(monkeypatch, chunked_oversize)
     monkeypatch.setattr(time, 'sleep', sleeps.append)
 
     out = tmp_path / 'chunked-over'
     with pytest.raises(ValueError, match='Artifact digest mismatch') as exc_info:
         materialize(manifest, out, public_base=base)
     assert str(len(expected)) in str(exc_info.value)
+    assert len(responses) == 2 and sleeps == [1.0]
     assert all(resp.reads == 2 for resp in responses)
     assert list(out.iterdir()) == []
 
@@ -304,7 +334,7 @@ def test_materialize_aborts_oversized_stream_and_cleans_up(tmp_path, monkeypatch
         header_responses.append(resp)
         return resp
 
-    monkeypatch.setattr(urllib.request, 'urlopen', header_oversize)
+    _patch_https_transport(monkeypatch, header_oversize)
     out2 = tmp_path / 'header-over'
     with pytest.raises(ValueError, match='Artifact digest mismatch'):
         materialize(manifest, out2, public_base=base)
@@ -328,7 +358,7 @@ def test_materialize_fails_fast_on_non_https_404_tls_and_disk_error(tmp_path, mo
         calls += 1
         return _FakeResponse('http://downgraded.example/file', [payload], headers={'Content-Length': str(len(payload))})
 
-    monkeypatch.setattr(urllib.request, 'urlopen', redirect_http)
+    _patch_https_transport(monkeypatch, redirect_http)
     out_http = tmp_path / 'http-redirect'
     with pytest.raises(ValueError, match='redirected outside HTTPS'):
         materialize(manifest, out_http, public_base=base)
@@ -341,9 +371,9 @@ def test_materialize_fails_fast_on_non_https_404_tls_and_disk_error(tmp_path, mo
     def not_found(req, timeout=None):
         nonlocal calls
         calls += 1
-        raise urllib.error.HTTPError(url, 404, 'Not Found', hdrs=None, fp=io.BytesIO())
+        raise _http_error(url, 404, 'Not Found')
 
-    monkeypatch.setattr(urllib.request, 'urlopen', not_found)
+    _patch_https_transport(monkeypatch, not_found)
     with pytest.raises(urllib.error.HTTPError) as http_err:
         materialize(manifest, tmp_path / 'not-found', public_base=base)
     assert http_err.value.code == 404 and calls == 1 and sleeps == []
@@ -355,7 +385,7 @@ def test_materialize_fails_fast_on_non_https_404_tls_and_disk_error(tmp_path, mo
         calls += 1
         raise urllib.error.URLError(ssl.SSLCertVerificationError('certificate verify failed'))
 
-    monkeypatch.setattr(urllib.request, 'urlopen', bad_tls)
+    _patch_https_transport(monkeypatch, bad_tls)
     with pytest.raises(urllib.error.URLError):
         materialize(manifest, tmp_path / 'bad-tls', public_base=base)
     assert calls == 1 and sleeps == []
@@ -367,7 +397,7 @@ def test_materialize_fails_fast_on_non_https_404_tls_and_disk_error(tmp_path, mo
         calls += 1
         return _FakeResponse(url, [payload], headers={'Content-Length': str(len(payload))})
 
-    monkeypatch.setattr(urllib.request, 'urlopen', good_response)
+    _patch_https_transport(monkeypatch, good_response)
     out_disk = tmp_path / 'disk-error'
     (out_disk / manifest['files'][0]['path']).mkdir(parents=True)
     with pytest.raises(OSError):
@@ -399,7 +429,7 @@ def test_materialize_tracks_transport_and_complete_mismatch_budgets_together(tmp
         calls += 1
         return resp
 
-    monkeypatch.setattr(urllib.request, 'urlopen', mixed_recover)
+    _patch_https_transport(monkeypatch, mixed_recover)
     out_ok = tmp_path / 'mixed-ok'
     materialize(manifest, out_ok, public_base=base)
     assert (out_ok / manifest['files'][0]['path']).read_bytes() == expected
@@ -420,7 +450,7 @@ def test_materialize_tracks_transport_and_complete_mismatch_budgets_together(tmp
         calls += 1
         return resp
 
-    monkeypatch.setattr(urllib.request, 'urlopen', mixed_fail)
+    _patch_https_transport(monkeypatch, mixed_fail)
     out_fail = tmp_path / 'mixed-fail'
     with pytest.raises(ValueError, match='Artifact digest mismatch'):
         materialize(manifest, out_fail, public_base=base)
@@ -445,10 +475,10 @@ def test_public_readback_helpers_retry_transient_errors_and_fail_fast_on_mismatc
         if head_calls == 1:
             raise TimeoutError('head timeout')
         if head_calls == 2:
-            raise urllib.error.HTTPError(url, 503, 'Unavailable', hdrs=None, fp=io.BytesIO())
+            raise _http_error(url, 503, 'Unavailable')
         return _FakeResponse(url, [], headers={'Content-Length': '128'})
 
-    monkeypatch.setattr(urllib.request, 'urlopen', flaky_head)
+    _patch_https_transport(monkeypatch, flaky_head)
     artifacts._verify_public_head_size(base, key, 128)
     assert head_calls == 3 and sleeps == [1.0, 2.0]
 
@@ -460,7 +490,7 @@ def test_public_readback_helpers_retry_transient_errors_and_fail_fast_on_mismatc
         head_calls += 1
         return _FakeResponse(url, [], headers={'Content-Length': '64'})
 
-    monkeypatch.setattr(urllib.request, 'urlopen', stale_head)
+    _patch_https_transport(monkeypatch, stale_head)
     with pytest.raises(ValueError, match=f'Channel read-back differs: {key}'):
         artifacts._verify_public_head_size(base, key, 128)
     assert head_calls == 1 and sleeps == []
@@ -476,10 +506,10 @@ def test_public_readback_helpers_retry_transient_errors_and_fail_fast_on_mismatc
             return _FakeResponse(url, [http.client.IncompleteRead(b'<html>', 14)],
                                  headers={'Content-Length': str(len(expected_page))})
         if bytes_calls == 2:
-            raise urllib.error.HTTPError(url, 502, 'Bad Gateway', hdrs=None, fp=io.BytesIO())
+            raise _http_error(url, 502, 'Bad Gateway')
         return _FakeResponse(url, [expected_page], headers={'Content-Length': str(len(expected_page))})
 
-    monkeypatch.setattr(urllib.request, 'urlopen', flaky_bytes)
+    _patch_https_transport(monkeypatch, flaky_bytes)
     artifacts._verify_public_bytes(base, key, expected_page)
     assert bytes_calls == 3 and sleeps == [1.0, 2.0]
 
@@ -491,7 +521,7 @@ def test_public_readback_helpers_retry_transient_errors_and_fail_fast_on_mismatc
         bytes_calls += 1
         return _FakeResponse(url, [b'<html>stale!!</html>'], headers={'Content-Length': '20'})
 
-    monkeypatch.setattr(urllib.request, 'urlopen', wrong_bytes)
+    _patch_https_transport(monkeypatch, wrong_bytes)
     with pytest.raises(ValueError, match=f'Channel read-back differs: {key}'):
         artifacts._verify_public_bytes(base, key, expected_page)
     assert bytes_calls == 1 and sleeps == []
@@ -514,7 +544,7 @@ def test_public_readback_helpers_retry_transient_errors_and_fail_fast_on_mismatc
             return _FakeResponse(url, [pointer_body[:10]], headers={'Content-Length': str(len(pointer_body))})
         return _FakeResponse(url, [pointer_body], headers={'Content-Length': str(len(pointer_body))})
 
-    monkeypatch.setattr(urllib.request, 'urlopen', flaky_pointer)
+    _patch_https_transport(monkeypatch, flaky_pointer)
     publish_pointer = artifacts._pointer_publisher('v1.2.3', base)
     publish_pointer(key, pointer_file)
     assert uploads == [key]
@@ -529,7 +559,7 @@ def test_public_readback_helpers_retry_transient_errors_and_fail_fast_on_mismatc
         bad = b'X' * len(pointer_body)
         return _FakeResponse(url, [bad], headers={'Content-Length': str(len(bad))})
 
-    monkeypatch.setattr(urllib.request, 'urlopen', mismatch_pointer)
+    _patch_https_transport(monkeypatch, mismatch_pointer)
     with pytest.raises(ValueError, match=f'Channel read-back differs: {key}'):
         publish_pointer(key, pointer_file, upload=False)
     assert pointer_calls == 1 and sleeps == []
@@ -543,7 +573,7 @@ def test_public_readback_helpers_retry_transient_errors_and_fail_fast_on_mismatc
         return _FakeResponse('http://downgraded.example/' + key, [pointer_body],
                              headers={'Content-Length': str(len(pointer_body))})
 
-    monkeypatch.setattr(urllib.request, 'urlopen', redirected_pointer)
+    _patch_https_transport(monkeypatch, redirected_pointer)
     with pytest.raises(ValueError, match='redirected outside HTTPS'):
         publish_pointer(key, pointer_file, upload=False)
     assert pointer_calls == 1 and sleeps == []
@@ -556,7 +586,7 @@ def test_public_readback_helpers_retry_transient_errors_and_fail_fast_on_mismatc
         head_calls += 1
         raise TimeoutError('head stalled')
 
-    monkeypatch.setattr(urllib.request, 'urlopen', always_timeout_head)
+    _patch_https_transport(monkeypatch, always_timeout_head)
     with pytest.raises(TimeoutError, match='head stalled'):
         artifacts._verify_public_head_size(base, key, 128)
     assert head_calls == 4 and sleeps == [1.0, 2.0, 4.0]
@@ -567,9 +597,9 @@ def test_public_readback_helpers_retry_transient_errors_and_fail_fast_on_mismatc
     def not_found_readback(req, timeout=None):
         nonlocal head_calls
         head_calls += 1
-        raise urllib.error.HTTPError(url, 404, 'Not Found', hdrs=None, fp=io.BytesIO())
+        raise _http_error(url, 404, 'Not Found')
 
-    monkeypatch.setattr(urllib.request, 'urlopen', not_found_readback)
+    _patch_https_transport(monkeypatch, not_found_readback)
     with pytest.raises(urllib.error.HTTPError):
         artifacts._verify_public_bytes(base, key, expected_page)
     assert head_calls == 1 and sleeps == []
@@ -591,7 +621,7 @@ def test_materialize_exhaustion_and_sizeless_receipt_handling(tmp_path, monkeypa
         return _FakeResponse(url, [payload[:32], TimeoutError('socket stalled')],
                              headers={'Content-Length': str(len(payload))})
 
-    monkeypatch.setattr(urllib.request, 'urlopen', always_timeout)
+    _patch_https_transport(monkeypatch, always_timeout)
     out_timeout = tmp_path / 'timeout-exhausted'
     with pytest.raises(TimeoutError, match='socket stalled'):
         materialize(manifest, out_timeout, public_base=base)
@@ -607,7 +637,7 @@ def test_materialize_exhaustion_and_sizeless_receipt_handling(tmp_path, monkeypa
         trunc_calls += 1
         return _FakeResponse(url, [short], headers={'Content-Length': str(len(payload))})
 
-    monkeypatch.setattr(urllib.request, 'urlopen', always_truncated)
+    _patch_https_transport(monkeypatch, always_truncated)
     out_trunc = tmp_path / 'trunc-exhausted'
     with pytest.raises(ValueError, match='Artifact digest mismatch') as exc_info:
         materialize(manifest, out_trunc, public_base=base)
@@ -629,8 +659,225 @@ def test_materialize_exhaustion_and_sizeless_receipt_handling(tmp_path, monkeypa
             return _FakeResponse(url, [short], headers={'Content-Length': str(len(payload))})
         return _FakeResponse(url, [payload], headers={'Content-Length': str(len(payload))})
 
-    monkeypatch.setattr(urllib.request, 'urlopen', sizeless_trunc_then_ok)
+    _patch_https_transport(monkeypatch, sizeless_trunc_then_ok)
     out_sizeless = tmp_path / 'sizeless-ok'
     materialize(sizeless, out_sizeless, public_base=base)
     assert (out_sizeless / sizeless['files'][0]['path']).read_bytes() == payload
     assert sizeless_calls == 2 and sleeps == [1.0]
+
+
+def _run_https_to_http_redirect_servers(tmp_path: Path, payload: bytes, *, http_status: int):
+    cert_file, key_file = _write_self_signed_cert(tmp_path, 'redir')
+    http_hits: list[tuple[str, str]] = []
+    https_port_holder = [0]
+
+    class HttpHandler(BaseHTTPRequestHandler):
+        def _handle(self, method: str):
+            http_hits.append((method, self.path))
+            if http_status == 302:
+                self.send_response(302)
+                self.send_header('Location', f'https://127.0.0.1:{https_port_holder[0]}/final')
+                self.end_headers()
+                return
+            self.send_response(http_status)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+
+        def do_GET(self):
+            self._handle('GET')
+
+        def do_HEAD(self):
+            self._handle('HEAD')
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    http_server = ThreadingHTTPServer(('127.0.0.1', 0), HttpHandler)
+    http_thread = threading.Thread(target=http_server.serve_forever, daemon=True)
+    http_thread.start()
+
+    class HttpsHandler(BaseHTTPRequestHandler):
+        def _handle(self, include_body: bool):
+            if self.path == '/final':
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(payload)))
+                self.end_headers()
+                if include_body:
+                    self.wfile.write(payload)
+                return
+            self.send_response(302)
+            self.send_header('Location', f'http://127.0.0.1:{http_server.server_port}/hop')
+            self.end_headers()
+
+        def do_GET(self):
+            self._handle(include_body=True)
+
+        def do_HEAD(self):
+            self._handle(include_body=False)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    https_server = ThreadingHTTPServer(('127.0.0.1', 0), HttpsHandler)
+    https_port_holder[0] = https_server.server_port
+    server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.load_cert_chain(cert_file, key_file)
+    https_server.socket = server_ctx.wrap_socket(https_server.socket, server_side=True)
+    https_thread = threading.Thread(target=https_server.serve_forever, daemon=True)
+    https_thread.start()
+    return https_server, https_thread, http_server, http_thread, cert_file, http_hits
+
+
+@pytest.mark.parametrize('http_status', [302, 503])
+def test_https_to_http_redirect_is_rejected_before_contacting_http_endpoint(tmp_path, monkeypatch, http_status):
+    payload = b'downgrade-chain-payload'
+    https_srv, https_thr, http_srv, http_thr, cert_file, http_hits = _run_https_to_http_redirect_servers(
+        tmp_path, payload, http_status=http_status,
+    )
+    try:
+        base = f'https://127.0.0.1:{https_srv.server_port}'
+        manifest = _single_file_manifest(base, payload)
+        sleeps: list[float] = []
+        monkeypatch.setenv('SSL_CERT_FILE', str(cert_file))
+        monkeypatch.setattr(urllib.request, '_opener', None)
+        monkeypatch.setattr(time, 'sleep', sleeps.append)
+
+        out = tmp_path / 'out'
+        with pytest.raises(ValueError, match='redirected outside HTTPS'):
+            materialize(manifest, out, public_base=base)
+        assert http_hits == [] and sleeps == []
+        assert list(out.iterdir()) == []
+
+        key = 'releases/win32/stable/stable.appinstaller'
+        with pytest.raises(ValueError, match='redirected outside HTTPS'):
+            artifacts._verify_public_head_size(base, key, len(payload))
+        with pytest.raises(ValueError, match='redirected outside HTTPS'):
+            artifacts._verify_public_bytes(base, key, payload)
+        pointer_file = tmp_path / 'stable.appinstaller'
+        pointer_file.write_bytes(payload)
+        publish_pointer = artifacts._pointer_publisher('v1.2.3', base)
+        with pytest.raises(ValueError, match='redirected outside HTTPS'):
+            publish_pointer(key, pointer_file, upload=False)
+        assert http_hits == [] and sleeps == []
+        # Even if a caller replaces urllib.request.urlopen with an unguarded opener,
+        # the guarded redirect handler stays active across all four readers.
+        unguarded_ctx = ssl.create_default_context(cafile=str(cert_file))
+        unguarded_opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            urllib.request.HTTPSHandler(context=unguarded_ctx),
+        ).open
+        monkeypatch.setattr(urllib.request, 'urlopen', unguarded_opener)
+        with pytest.raises(ValueError, match='redirected outside HTTPS'):
+            materialize(manifest, out, public_base=base)
+        assert http_hits == [] and sleeps == []
+    finally:
+        https_srv.shutdown()
+        https_srv.server_close()
+        https_thr.join(timeout=5)
+        http_srv.shutdown()
+        http_srv.server_close()
+        http_thr.join(timeout=5)
+
+
+def test_public_readback_retries_close_delimited_short_eof_without_reuploading(tmp_path, monkeypatch):
+    from scripts.releases import r2
+
+    base = 'https://assets.example'
+    key = 'releases/stable/index.html'
+    url = f'{base}/{key}'
+    page = b'<html>stable-release-downloads-page</html>'
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, 'sleep', sleeps.append)
+
+    bytes_calls = 0
+
+    def close_delimited_bytes(req, timeout=None):
+        nonlocal bytes_calls
+        bytes_calls += 1
+        if bytes_calls < 3:
+            return _FakeResponse(url, [page[:12]], headers={})
+        return _FakeResponse(url, [page], headers={})
+
+    _patch_https_transport(monkeypatch, close_delimited_bytes)
+    artifacts._verify_public_bytes(base, key, page)
+    assert bytes_calls == 3 and sleeps == [1.0, 2.0]
+
+    sleeps.clear()
+    pointer_file = tmp_path / 'stable.appinstaller'
+    pointer_body = b'<AppInstaller Version="1.2.3.0"/>'
+    pointer_file.write_bytes(pointer_body)
+    uploads: list[str] = []
+    monkeypatch.setattr(r2, 'put', lambda **kw: uploads.append(kw['key']))
+    pointer_calls = 0
+
+    def close_delimited_pointer(req, timeout=None):
+        nonlocal pointer_calls
+        pointer_calls += 1
+        if pointer_calls < 3:
+            return _FakeResponse(url, [pointer_body[:10]], headers={})
+        return _FakeResponse(url, [pointer_body], headers={})
+
+    _patch_https_transport(monkeypatch, close_delimited_pointer)
+    publish_pointer = artifacts._pointer_publisher('v1.2.3', base)
+    publish_pointer(key, pointer_file)
+    assert uploads == [key]
+    assert pointer_calls == 3 and sleeps == [1.0, 2.0]
+
+    sleeps.clear()
+    short_calls = 0
+
+    def always_short_close_delimited(req, timeout=None):
+        nonlocal short_calls
+        short_calls += 1
+        return _FakeResponse(url, [b'short'], headers={})
+
+    _patch_https_transport(monkeypatch, always_short_close_delimited)
+    with pytest.raises(ValueError, match=f'Channel read-back differs: {key}'):
+        artifacts._verify_public_bytes(base, key, page)
+    assert short_calls == 4 and sleeps == [1.0, 2.0, 4.0]
+
+    sleeps.clear()
+    chunked_calls = 0
+
+    def chunked_stale_bytes(req, timeout=None):
+        nonlocal chunked_calls
+        chunked_calls += 1
+        return _FakeResponse(url, [b'<html>stale</html>'], headers={'Transfer-Encoding': 'chunked'}, chunked=True)
+
+    _patch_https_transport(monkeypatch, chunked_stale_bytes)
+    with pytest.raises(ValueError, match=f'Channel read-back differs: {key}'):
+        artifacts._verify_public_bytes(base, key, page)
+    assert chunked_calls == 1 and sleeps == []
+
+    sleeps.clear()
+    chunked_pointer_calls = 0
+
+    def chunked_stale_pointer(req, timeout=None):
+        nonlocal chunked_pointer_calls
+        chunked_pointer_calls += 1
+        return _FakeResponse(url, [b'<old/>'], headers={'Transfer-Encoding': 'chunked'}, chunked=True)
+
+    _patch_https_transport(monkeypatch, chunked_stale_pointer)
+    with pytest.raises(ValueError, match=f'Channel read-back differs: {key}'):
+        publish_pointer(key, pointer_file, upload=False)
+    assert chunked_pointer_calls == 1 and sleeps == []
+
+
+@pytest.mark.parametrize('raw_length', ['1_024', '+1024', ' 1024 '])
+def test_head_readback_rejects_malformed_content_length_strings(monkeypatch, raw_length):
+    base = 'https://assets.example'
+    key = 'releases/darwin/stable/HermesBundled-mac-arm64.dmg'
+    url = f'{base}/{key}'
+    calls = 0
+    sleeps: list[float] = []
+
+    def malformed_head(req, timeout=None):
+        nonlocal calls
+        calls += 1
+        return _FakeResponse(url, [], headers={'Content-Length': raw_length})
+
+    _patch_https_transport(monkeypatch, malformed_head)
+    monkeypatch.setattr(time, 'sleep', sleeps.append)
+    with pytest.raises(ValueError, match=f'Channel read-back differs: {key}'):
+        artifacts._verify_public_head_size(base, key, 1024)
+    assert calls == 1 and sleeps == []

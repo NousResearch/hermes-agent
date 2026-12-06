@@ -23,7 +23,7 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Callable, Iterable
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 from scripts.bundles.msix_autoupdate import (
     ARCHES as WINDOWS_ALIAS_ARCHES,
@@ -634,11 +634,19 @@ def _parse_content_length(headers) -> int | None:
                 break
     if raw is None:
         return None
-    try:
-        value = int(str(raw).strip())
-    except ValueError:
+    text = str(raw).strip()
+    if not re.fullmatch(r"[0-9]+", text):
         return None
-    return value if value >= 0 else None
+    return int(text)
+
+
+def _is_chunked_response(response) -> bool:
+    return bool(getattr(response, "chunked", False))
+
+
+def _is_https_url(url: str) -> bool:
+    parsed = urlsplit(url)
+    return parsed.scheme.lower() == "https" and bool(parsed.netloc)
 
 
 def _is_tls_verification_error(exc: BaseException) -> bool:
@@ -647,15 +655,33 @@ def _is_tls_verification_error(exc: BaseException) -> bool:
     return isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, ssl.SSLCertVerificationError)
 
 
-def _require_https_response(response, label: str) -> None:
-    if not response.geturl().startswith("https://"):
+class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, label: str) -> None:
+        super().__init__()
+        self._label = label
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _is_https_url(newurl):
+            fp.close()
+            raise ValueError(f"{self._label} redirected outside HTTPS")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open_public_response(request_or_url, *, timeout: float, label: str):
+    initial_url = request_or_url if isinstance(request_or_url, str) else request_or_url.full_url
+    if not _is_https_url(initial_url):
         raise ValueError(f"{label} redirected outside HTTPS")
-
-
-def _open_public_response(request_or_url, *, timeout: float):
+    opener = urllib.request.build_opener(
+        _HttpsOnlyRedirectHandler(label),
+        urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+    )
     try:
-        return urllib.request.urlopen(request_or_url, timeout=timeout)
+        response = opener.open(request_or_url, timeout=timeout)
     except urllib.error.HTTPError as exc:
+        err_url = exc.geturl()
+        if isinstance(err_url, str) and err_url and not _is_https_url(err_url):
+            exc.close()
+            raise ValueError(f"{label} redirected outside HTTPS") from None
         if exc.code not in _RETRYABLE_HTTP_STATUSES:
             raise
         exc.close()
@@ -664,6 +690,10 @@ def _open_public_response(request_or_url, *, timeout: float):
         if _is_tls_verification_error(exc):
             raise
         raise _RetryableTransferError(f"{type(exc).__name__}: {exc}") from exc
+    if not _is_https_url(response.geturl()):
+        response.close()
+        raise ValueError(f"{label} redirected outside HTTPS")
+    return response
 
 
 def _read_public_response(response, size: int = -1, *, bytes_read: int = 0) -> bytes:
@@ -733,12 +763,9 @@ def _stream_response_to_file(
     while chunk := _read_public_response(response, _DOWNLOAD_CHUNK_SIZE, bytes_read=bytes_read):
         bytes_read += len(chunk)
         if expected_size is not None and bytes_read > expected_size:
-            raise _RetryableTransferError(
-                f"stream exceeded expected {expected_size} bytes (read {bytes_read} bytes)",
-                final_error=ValueError(
-                    f"Artifact digest mismatch: {relative} "
-                    f"(exceeded expected {expected_size} bytes after reading {bytes_read} bytes)"
-                ),
+            raise _CompleteMismatchError(
+                f"Artifact digest mismatch: {relative} "
+                f"(exceeded expected {expected_size} bytes after reading {bytes_read} bytes)"
             )
         digest.update(chunk)
         output.write(chunk)
@@ -756,9 +783,9 @@ def _download_verified_artifact_once(
 ) -> None:
     temporary: Path | None = None
     try:
-        with _open_public_response(url, timeout=timeout) as response:
-            _require_https_response(response, "Artifact")
+        with _open_public_response(url, timeout=timeout, label="Artifact") as response:
             content_length = _parse_content_length(response.headers)
+            chunked = _is_chunked_response(response)
             if expected_size is not None and content_length is not None and content_length > expected_size:
                 raise _CompleteMismatchError(
                     f"Artifact digest mismatch: {relative} "
@@ -783,9 +810,9 @@ def _download_verified_artifact_once(
             actual_sha=actual_sha,
             expected_sha=expected_sha256,
         )
-        # Premature EOF (below Content-Length, or wrong size when Content-Length is absent)
+        # Premature EOF (below Content-Length, or wrong size on a close-delimited stream)
         # indicates a dropped stream; a complete body mismatch retries once then fails fast.
-        if truncated_vs_header or (size_mismatch and content_length is None):
+        if truncated_vs_header or (size_mismatch and content_length is None and not chunked):
             expected_total = expected_size if expected_size is not None else content_length
             raise _RetryableTransferError(
                 f"truncated read ({bytes_read}/{expected_total} bytes)",
@@ -1202,9 +1229,8 @@ def _verify_public_head_size(public_base: str, key: str, expected_size: int) -> 
 
     def check() -> None:
         request = urllib.request.Request(url, method="HEAD")
-        with _open_public_response(request, timeout=_DOWNLOAD_READ_TIMEOUT) as response:
-            _require_https_response(response, "Channel read-back")
-            if _parse_content_length(response.headers) != expected_size:
+        with _open_public_response(request, timeout=_DOWNLOAD_READ_TIMEOUT, label="Channel read-back") as response:
+            if response.headers.get("Content-Length") != str(expected_size):
                 raise ValueError(f"Channel read-back differs: {key}")
 
     _retry_public_read(f"HEAD {key}", check)
@@ -1214,14 +1240,19 @@ def _verify_public_bytes(public_base: str, key: str, expected_bytes: bytes) -> N
     url = f"{public_base.rstrip('/')}/{key}"
 
     def check() -> None:
-        with _open_public_response(url, timeout=_DOWNLOAD_READ_TIMEOUT) as response:
-            _require_https_response(response, "Channel read-back")
+        with _open_public_response(url, timeout=_DOWNLOAD_READ_TIMEOUT, label="Channel read-back") as response:
             content_length = _parse_content_length(response.headers)
+            chunked = _is_chunked_response(response)
             body = _read_public_response(response)
         if content_length is not None and len(body) < content_length:
             raise _RetryableTransferError(
                 f"truncated read ({len(body)}/{content_length} bytes)",
                 final_error=http.client.IncompleteRead(body, content_length - len(body)),
+            )
+        if content_length is None and not chunked and len(body) < len(expected_bytes):
+            raise _RetryableTransferError(
+                f"truncated read ({len(body)}/{len(expected_bytes)} bytes)",
+                final_error=ValueError(f"Channel read-back differs: {key}"),
             )
         if body != expected_bytes:
             raise ValueError(f"Channel read-back differs: {key}")
@@ -1371,14 +1402,15 @@ def _pointer_publisher(tag: str, public_base: str):
         if upload:
             put(tag=tag, key=key, file=file, key_is_full=True)
         expected_digest = sha256_file(file)
+        expected_size = file.stat().st_size
         url = f"{public_base.rstrip('/')}/{key}"
 
         def check() -> None:
             digest = hashlib.sha256()
             bytes_read = 0
-            with _open_public_response(url, timeout=_DOWNLOAD_READ_TIMEOUT) as response:
-                _require_https_response(response, "Channel read-back")
+            with _open_public_response(url, timeout=_DOWNLOAD_READ_TIMEOUT, label="Channel read-back") as response:
                 content_length = _parse_content_length(response.headers)
+                chunked = _is_chunked_response(response)
                 while chunk := _read_public_response(response, _DOWNLOAD_CHUNK_SIZE, bytes_read=bytes_read):
                     digest.update(chunk)
                     bytes_read += len(chunk)
@@ -1386,6 +1418,11 @@ def _pointer_publisher(tag: str, public_base: str):
                 raise _RetryableTransferError(
                     f"truncated read ({bytes_read}/{content_length} bytes)",
                     final_error=http.client.IncompleteRead(b"", content_length - bytes_read),
+                )
+            if content_length is None and not chunked and bytes_read < expected_size:
+                raise _RetryableTransferError(
+                    f"truncated read ({bytes_read}/{expected_size} bytes)",
+                    final_error=ValueError(f"Channel read-back differs: {key}"),
                 )
             if digest.hexdigest() != expected_digest:
                 raise ValueError(f"Channel read-back differs: {key}")

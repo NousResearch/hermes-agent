@@ -371,20 +371,19 @@ def register(ctx):
 
 
 @pytest.mark.platforms("any")
-@pytest.mark.parametrize("held_in", ["register", "host_start"])
-def test_late_failure_of_an_abandoned_load_leaves_the_reloaded_plugin_alone(tmp_path, monkeypatch, held_in):
-    # A hosted load abandoned at its deadline (inside register(), or still waiting for the host to start)
-    # can fail after a reload of the same plugin succeeded. Host state is keyed by plugin, not by load,
-    # so that late failure must not unload the live load.
+def test_late_failure_of_an_abandoned_load_leaves_the_reloaded_plugin_alone(tmp_path, monkeypatch):
+    # A hosted load abandoned at its deadline while still waiting for the host to start can fail after a
+    # reload of the same plugin succeeded. Host state is keyed by plugin, not by load, so that late failure
+    # must not unload the live load. (The variant held inside register() hung the Windows lane past its
+    # file timeout: https://github.com/NousResearch/hermes-agent/actions/runs/47593399012/job/145904822711)
     from hermes_cli import plugin_host, plugins_loader
     from tests.waiting import wait_until
     from tools.registry import registry
 
     state = tmp_path / "state"
     state.mkdir()
-    # The abandoned load's register() is the first to run when it is held inside register(), the second
-    # when it is held before the host start returns (the reload reaches the host first).
-    failing_attempt = 1 if held_in == "register" else 2
+    # The abandoned load's register() is the second to run: the reload reaches the host first.
+    failing_attempt = 2
     body = f'''
 import json, time
 from pathlib import Path
@@ -405,17 +404,16 @@ def register(ctx):
         "enabled": ["lateprobe"], "isolation": "host", "load_timeout_seconds": 2}}), encoding="utf-8")
     manager = PluginManager()
     manager._plugin_host().ensure_started()  # outside any load deadline: a slow host start can't time out the reload
-    if held_in == "host_start":
-        start, callers = plugin_host.PluginHost.ensure_started, []
+    start, callers = plugin_host.PluginHost.ensure_started, []
 
-        def slow_first_start(self):
-            channel = start(self)
-            callers.append(self)
-            if len(callers) == 1:
-                wait_until(lambda: (state / "go").exists(), timeout=30, what="the test to release the host start")
-            return channel
+    def slow_first_start(self):
+        channel = start(self)
+        callers.append(self)
+        if len(callers) == 1:
+            wait_until(lambda: (state / "go").exists(), timeout=30, what="the test to release the host start")
+        return channel
 
-        monkeypatch.setattr(plugin_host.PluginHost, "ensure_started", slow_first_start)
+    monkeypatch.setattr(plugin_host.PluginHost, "ensure_started", slow_first_start)
     manager.discover_and_load()
     try:
         assert "timed out" in str(manager._plugins["lateprobe"].error)

@@ -77,6 +77,9 @@ TTL_NOT_FOUND_S = 600.0
 TOKEN_TTL_S = 300.0
 CACHE_MAX_ENTRIES = 256
 EXCERPT_MAX_CHARS = 280
+# A 280-char excerpt never needs to scan a 64 KB PR body; capping the input also prevents
+# pathological markup from spinning a worker thread.
+EXCERPT_RAW_MAX_CHARS = 8192
 
 
 class PrPreviewError(Exception):
@@ -423,21 +426,39 @@ def _fetch_raw(owner: str, repo: str, number: int, token: Optional[str]) -> dict
 
 # ── normalization ─────────────────────────────────────────────────────────────────────────────────
 
-_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
-_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
-_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]*\)")
-_TAG_RE = re.compile(r"</?[A-Za-z][^>]*>")
+# Bounded quantifiers prevent quadratic backtracking on unclosed brackets/tags.
+_IMAGE_RE = re.compile(r"!\[[^\]\n]{0,256}\]\([^)\s]{0,512}\)")
+_LINK_RE = re.compile(r"\[([^\]\n]{1,256})\]\([^)\s]{0,512}\)")
+_TAG_RE = re.compile(r"</?[A-Za-z][^>]{0,256}>")
 # Section headings ("## Summary") say nothing about the change itself: drop the whole line.
 _HEADING_RE = re.compile(r"^\s{0,3}#{1,6}(?:\s.*)?$", re.MULTILINE)
 _EMPHASIS_RE = re.compile(r"(\*\*|__|`)")
 _WS_RE = re.compile(r"\s+")
 
 
+def _strip_html_comments(text: str) -> str:
+    """Linear-time ``<!-- ... -->`` removal; stops at the first unclosed opener."""
+    out: list[str] = []
+    pos = 0
+    while True:
+        start = text.find("<!--", pos)
+        if start < 0:
+            out.append(text[pos:])
+            return "".join(out)
+        end = text.find("-->", start + 4)
+        if end < 0:
+            out.append(text[pos:])
+            return "".join(out)
+        out.append(text[pos:start])
+        out.append(" ")
+        pos = end + 3
+
+
 def body_excerpt(body: Any, limit: int = EXCERPT_MAX_CHARS) -> str:
     """A short plain-text excerpt of a PR description (markup stripped, whitespace collapsed)."""
     if not isinstance(body, str) or not body.strip():
         return ""
-    text = _COMMENT_RE.sub(" ", body)
+    text = _strip_html_comments(body[:EXCERPT_RAW_MAX_CHARS])
     text = _IMAGE_RE.sub(" ", text)
     text = _LINK_RE.sub(r"\1", text)
     text = _TAG_RE.sub(" ", text)

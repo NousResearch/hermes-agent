@@ -3,6 +3,7 @@
 import email.message
 import io
 import threading
+import time
 import urllib.error
 
 import pytest
@@ -137,6 +138,16 @@ def test_payload_shape_and_excerpt():
 def test_excerpt_truncates_on_a_word():
     text = g.body_excerpt("word " * 200, limit=40)
     assert text.endswith("…") and len(text) <= 41 and "wor…" not in text
+
+
+@pytest.mark.parametrize("token", ["<!--", "![", "[", "<a"])
+def test_excerpt_handles_large_unclosed_markup_in_linear_time(token):
+    payload = token * (65536 // len(token))
+    started = time.perf_counter()
+    excerpt = g.body_excerpt(payload)
+    elapsed = time.perf_counter() - started
+    assert len(excerpt) <= g.EXCERPT_MAX_CHARS + 1
+    assert elapsed < 0.5
 
 
 # ── credential ladder ─────────────────────────────────────────────────────────

@@ -318,18 +318,21 @@ export function canRenameDesktopFiles(remoteMap = $remoteFsRenameByKey.get()): b
   return isRemoteFsRenameSupported(desktopFsCacheKey(), remoteMap)
 }
 
-export function ensureRemoteFsRenameSupport(): Promise<boolean> {
+export function ensureRemoteFsRenameSupport(options?: { force?: boolean }): Promise<boolean> {
   if (!isDesktopFsRemoteMode()) {
     return Promise.resolve(true)
   }
 
   const connection = $connection.get()
 
-  return probeRemoteFsRenameSupport({
-    cacheKey: desktopFsCacheKey(connection),
-    connectionId: connection?.connectionId || undefined,
-    profile: connection?.profile || undefined
-  })
+  return probeRemoteFsRenameSupport(
+    {
+      cacheKey: desktopFsCacheKey(connection),
+      connectionId: connection?.connectionId || undefined,
+      profile: connection?.profile || undefined
+    },
+    options
+  )
 }
 
 // Rename a file/folder in place; returns the new absolute path.

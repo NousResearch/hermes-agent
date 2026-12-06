@@ -13,12 +13,14 @@ import {
   ensureRemoteFsRenameSupport,
   isDesktopFsRemoteMode
 } from '@/lib/desktop-fs'
+import { didRemoteFsRenameProbeFail, REMOTE_FS_RENAME_RETRY_DELAYS_MS } from '@/lib/remote-fs-rename'
 import { cn } from '@/lib/utils'
 import { type RepoChangeKind, repoChangeKindForPath } from '@/store/coding-status'
 import { $renamingPath, beginInlineRename } from '@/store/file-actions'
 import { $revealInTreeRequest } from '@/store/layout'
 import { $connection } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
+import { $workspaceChangeTick } from '@/store/workspace-events'
 
 import { FileEntryContextMenu, InlineRenameInput, isRenameShortcut } from '../file-actions'
 
@@ -71,16 +73,48 @@ export function ProjectTree({
 
   const portal = usePortalShell()
   const connection = useStore($connection)
+  const workspaceTick = useStore($workspaceChangeTick)
   const remoteCacheKey = desktopFsCacheKey(connection)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const treeRef = useRef<TreeApi<TreeNode> | null>(null)
   const [size, setSize] = useState({ height: 0, width: 0 })
 
   useEffect(() => {
-    if (isDesktopFsRemoteMode()) {
-      void ensureRemoteFsRenameSupport()
+    if (!isDesktopFsRemoteMode()) {
+      return
     }
-  }, [remoteCacheKey])
+
+    let cancelled = false
+    let retryIndex = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+
+    const runProbe = async () => {
+      await ensureRemoteFsRenameSupport()
+
+      if (
+        cancelled ||
+        !didRemoteFsRenameProbeFail(remoteCacheKey) ||
+        retryIndex >= REMOTE_FS_RENAME_RETRY_DELAYS_MS.length
+      ) {
+        return
+      }
+
+      const delayMs = REMOTE_FS_RENAME_RETRY_DELAYS_MS[retryIndex++]
+      timer = setTimeout(() => {
+        void runProbe()
+      }, delayMs)
+    }
+
+    void runProbe()
+
+    return () => {
+      cancelled = true
+
+      if (timer !== undefined) {
+        clearTimeout(timer)
+      }
+    }
+  }, [remoteCacheKey, workspaceTick])
 
   const syncTreeSize = useCallback((entries: readonly ResizeObserverEntry[]) => {
     const el = containerRef.current

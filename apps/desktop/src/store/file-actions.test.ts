@@ -12,7 +12,6 @@ import {
   cancelInlineRename,
   downloadRemoteFile,
   executeFileRename,
-  shouldOfferFileRename,
   shouldOfferLocalReveal,
   shouldOfferRemoteFileDownload
 } from './file-actions'
@@ -122,10 +121,15 @@ describe('executeFileRename and inline rename lifecycle', () => {
       url: 'file:///work/docs/guide.md'
     })
 
-    const beforeTick = $workspaceChangeTick.get()
-    await expect(executeFileRename('/work/notes.txt', 'notes.md')).resolves.toBe('/work/notes.md')
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000)
+    try {
+      const beforeTick = $workspaceChangeTick.get()
+      await expect(executeFileRename('/work/notes.txt', 'notes.md')).resolves.toBe('/work/notes.md')
 
-    expect($workspaceChangeTick.get()).toBeGreaterThan(beforeTick)
+      expect($workspaceChangeTick.get()).toBeGreaterThan(beforeTick)
+    } finally {
+      nowSpy.mockRestore()
+    }
     const renamedFileTab = $previewTabs.get().find(tab => tab.target.path === '/work/notes.md')
     expect(renamedFileTab?.target).toMatchObject({
       label: 'notes.md',
@@ -267,10 +271,5 @@ describe('executeFileRename and inline rename lifecycle', () => {
 
     $connection.set({ connectionId: 'gw-2', mode: 'remote', profile: 'default' } as never)
     expect($renamingPath.get()).toBeNull()
-  })
-
-  it('reflects server rename capability via shouldOfferFileRename', () => {
-    expect(shouldOfferFileRename(true)).toBe(true)
-    expect(shouldOfferFileRename(false)).toBe(false)
   })
 })

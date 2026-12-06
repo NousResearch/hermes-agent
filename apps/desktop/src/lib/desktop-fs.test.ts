@@ -467,5 +467,55 @@ describe('desktop filesystem facade', () => {
     api.mockRejectedValueOnce(Object.assign(new Error('404: {"detail":"Path not found"}'), { status: 404 }))
     await expect(renameDesktopPath('/srv/missing.txt', 'b.txt')).rejects.toThrow('Path not found')
     expect(canRenameDesktopFiles()).toBe(true)
+
+    // A per-filesystem 501 (e.g. FUSE mount lacking atomic directory rename) keeps gateway rename enabled.
+    api.mockRejectedValueOnce(
+      Object.assign(new Error('501: {"detail":"Atomic directory rename is not supported on this filesystem"}'), {
+        status: 501
+      })
+    )
+    await expect(renameDesktopPath('/mnt/fuse/dir', 'dir2')).rejects.toThrow('this filesystem')
+    expect(canRenameDesktopFiles()).toBe(true)
+  })
+
+  it('retries after a transient status probe failure and refreshes stale false results after TTL', async () => {
+    const { didRemoteFsRenameProbeFail, REMOTE_FS_RENAME_FALSE_TTL_MS } = await import('./remote-fs-rename')
+
+    $connection.set({ connectionId: 'flaky-gw', mode: 'remote', profile: 'default' } as never)
+    const key = desktopFsCacheKey()
+
+    // First status probe fails transiently — must mark probe failure (not permanent false) so retry succeeds.
+    api.mockRejectedValueOnce(new Error('network blip'))
+    await expect(ensureRemoteFsRenameSupport()).resolves.toBe(false)
+    expect(didRemoteFsRenameProbeFail(key)).toBe(true)
+    expect(canRenameDesktopFiles()).toBe(false)
+
+    // Next probe succeeds -> clears failure flag and enables rename.
+    api.mockImplementationOnce(async () => ({ fs_rename: true }))
+    await expect(ensureRemoteFsRenameSupport()).resolves.toBe(true)
+    expect(didRemoteFsRenameProbeFail(key)).toBe(false)
+    expect(canRenameDesktopFiles()).toBe(true)
+
+    // Confirmed false result refreshes after REMOTE_FS_RENAME_FALSE_TTL_MS (e.g. after gateway upgrade).
+    $connection.set({ connectionId: 'upgrading-gw', mode: 'remote', profile: 'default' } as never)
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
+    try {
+      api.mockImplementationOnce(async () => ({ fs_rename: false }))
+      await expect(ensureRemoteFsRenameSupport()).resolves.toBe(false)
+      expect(canRenameDesktopFiles()).toBe(false)
+
+      // Within TTL: cached false without calling /api/status again.
+      const callsBefore = api.mock.calls.length
+      await expect(ensureRemoteFsRenameSupport()).resolves.toBe(false)
+      expect(api.mock.calls.length).toBe(callsBefore)
+
+      // Past TTL: re-probes /api/status and picks up fs_rename: true.
+      nowSpy.mockReturnValue(1_000_000 + REMOTE_FS_RENAME_FALSE_TTL_MS + 1)
+      api.mockImplementationOnce(async () => ({ fs_rename: true }))
+      await expect(ensureRemoteFsRenameSupport()).resolves.toBe(true)
+      expect(canRenameDesktopFiles()).toBe(true)
+    } finally {
+      nowSpy.mockRestore()
+    }
   })
 })

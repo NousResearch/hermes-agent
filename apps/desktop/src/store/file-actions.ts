@@ -3,7 +3,6 @@ import { atom } from 'nanostores'
 
 import { translateNow } from '@/i18n'
 import {
-  canRenameDesktopFiles,
   captureDesktopFsOperationScope,
   copyTextToClipboard,
   desktopFsCacheKey,
@@ -102,13 +101,6 @@ export function shouldOfferLocalReveal(
   const tagged = String(connectionId || '').trim()
 
   return tagged ? tagged === LOCAL_CONNECTION_ID : !primaryRemote
-}
-
-/** Whether Rename should be offered for the active File Browser target: always
- *  in local Electron mode, and in remote/browser mode once `/api/status`
- *  confirms `fs_rename: true` for the active gateway and profile. */
-export function shouldOfferFileRename(canRename = canRenameDesktopFiles()): boolean {
-  return canRename
 }
 
 /** Remote Files panel can list gateway files; Reveal and Delete (OS Trash) are

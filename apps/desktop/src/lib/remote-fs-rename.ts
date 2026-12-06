@@ -13,7 +13,16 @@ export interface RemoteFsRenameTarget {
  *  `/api/status` explicitly confirms `fs_rename: true`). */
 export const $remoteFsRenameByKey = atom<Record<string, boolean>>({})
 
+/** Re-probe confirmed `false` capability after a short window so gateway upgrades or
+ *  backend switches (e.g. Docker -> Local/SSH) unlock Rename without reloading the app. */
+export const REMOTE_FS_RENAME_FALSE_TTL_MS = 30_000
+
+/** Bounded backoff delays after a transient `/api/status` probe failure. */
+export const REMOTE_FS_RENAME_RETRY_DELAYS_MS = [2_000, 5_000, 10_000] as const
+
 const inFlightProbes = new Map<string, Promise<boolean>>()
+const falseProbedAt = new Map<string, number>()
+const failedProbeKeys = new Set<string>()
 
 export function isRemoteFsRenameSupported(
   cacheKey: string,
@@ -22,7 +31,19 @@ export function isRemoteFsRenameSupported(
   return supportMap[cacheKey] === true
 }
 
+export function didRemoteFsRenameProbeFail(cacheKey: string): boolean {
+  return failedProbeKeys.has(cacheKey)
+}
+
 export function markRemoteFsRenameSupport(cacheKey: string, supported: boolean): void {
+  failedProbeKeys.delete(cacheKey)
+
+  if (supported) {
+    falseProbedAt.delete(cacheKey)
+  } else {
+    falseProbedAt.set(cacheKey, Date.now())
+  }
+
   const current = $remoteFsRenameByKey.get()
 
   if (current[cacheKey] === supported) {
@@ -34,12 +55,15 @@ export function markRemoteFsRenameSupport(cacheKey: string, supported: boolean):
 
 export function resetRemoteFsRenameSupport(): void {
   inFlightProbes.clear()
+  falseProbedAt.clear()
+  failedProbeKeys.clear()
   $remoteFsRenameByKey.set({})
 }
 
 /** True when a `POST /api/fs/rename` failure indicates the target gateway lacks the route
- *  (405 Method Not Allowed, 501 Not Implemented, or route-missing 404 "Not Found") rather than
- *  a missing source file (`404: {"detail":"Path not found"}`). */
+ *  (405 Method Not Allowed, gateway/backend-level 501 Not Implemented, or route-missing
+ *  404 "Not Found") rather than a missing source file (`404: {"detail":"Path not found"}`)
+ *  or a per-filesystem refusal (`501: Atomic directory rename is not supported on this filesystem`). */
 export function isUnsupportedRenameRouteError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? '')
   const body =
@@ -58,8 +82,12 @@ export function isUnsupportedRenameRouteError(error: unknown): boolean {
     }
   }
 
-  if (status === 405 || status === 501) {
+  if (status === 405) {
     return true
+  }
+
+  if (status === 501) {
+    return !/this filesystem/i.test(body)
   }
 
   if (status === 404) {
@@ -69,11 +97,22 @@ export function isUnsupportedRenameRouteError(error: unknown): boolean {
   return false
 }
 
-export function probeRemoteFsRenameSupport(target: RemoteFsRenameTarget): Promise<boolean> {
+export function probeRemoteFsRenameSupport(
+  target: RemoteFsRenameTarget,
+  options: { force?: boolean } = {}
+): Promise<boolean> {
   const current = $remoteFsRenameByKey.get()
 
-  if (target.cacheKey in current) {
-    return Promise.resolve(current[target.cacheKey] === true)
+  if (!options.force && target.cacheKey in current) {
+    if (current[target.cacheKey] === true) {
+      return Promise.resolve(true)
+    }
+
+    const probedAt = falseProbedAt.get(target.cacheKey) ?? 0
+
+    if (Date.now() - probedAt < REMOTE_FS_RENAME_FALSE_TTL_MS) {
+      return Promise.resolve(false)
+    }
   }
 
   const existing = inFlightProbes.get(target.cacheKey)
@@ -97,7 +136,11 @@ export function probeRemoteFsRenameSupport(target: RemoteFsRenameTarget): Promis
 
       return supported
     })
-    .catch(() => false)
+    .catch(() => {
+      failedProbeKeys.add(target.cacheKey)
+
+      return false
+    })
     .finally(() => {
       inFlightProbes.delete(target.cacheKey)
     })

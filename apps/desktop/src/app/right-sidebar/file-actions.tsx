@@ -29,7 +29,6 @@ import {
   type FileActionTarget,
   requestFileDelete,
   revealFile,
-  shouldOfferFileRename,
   shouldOfferRemoteFileDownload,
   toRelativePath
 } from '@/store/file-actions'
@@ -71,7 +70,7 @@ export function FileEntryContextMenu({ children, isDirectory, name, path, relati
   // Reveal and Delete (OS Trash) stay local-only; Rename is enabled locally and
   // in remote/browser mode once the active gateway advertises `fs_rename: true`.
   const localFs = !isDesktopFsRemoteMode()
-  const canRename = shouldOfferFileRename(canRenameDesktopFiles(remoteRenameMap))
+  const canRename = canRenameDesktopFiles(remoteRenameMap)
   const remoteDownload = shouldOfferRemoteFileDownload(isDirectory)
   const target: FileActionTarget = { isDirectory, name, path }
   const revealLabel = pickRevealLabel(m.revealFinder, m.revealExplorer, m.revealFileManager)

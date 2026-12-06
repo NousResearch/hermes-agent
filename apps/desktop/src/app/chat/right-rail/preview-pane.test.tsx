@@ -1422,7 +1422,8 @@ describe('PreviewPane browser-hosted auto-refresh', () => {
 
     const initialDataUrl = `data:text/html;base64,${btoa('<h1>Version 1</h1>')}`
     const updatedDataUrl = `data:text/html;base64,${btoa('<h1>Version 2</h1>')}`
-    const api = vi.fn(async () => ({ dataUrl: updatedDataUrl }))
+    let serverDataUrl = initialDataUrl
+    const api = vi.fn(async () => ({ dataUrl: serverDataUrl }))
 
     desktopWindow.hermesDesktop = {
       api,
@@ -1460,6 +1461,7 @@ describe('PreviewPane browser-hosted auto-refresh', () => {
       value: { postMessage: (msg: unknown) => posted.push(msg) }
     })
 
+    serverDataUrl = updatedDataUrl
     await act(async () => {
       emitChange?.({ id: 'browser-watch-1', path: '/srv/report.html', url: 'file:///srv/report.html' })
       await new Promise(resolve => window.setTimeout(resolve, 260))
@@ -1485,7 +1487,7 @@ describe('PreviewPane browser-hosted auto-refresh', () => {
 
   it('watches markdown file previews in browser mode and reloads content on file change', async () => {
     let emitChange: ((payload: { id: string; path: string; url: string }) => void) | null = null
-    let readCount = 0
+    let diskText = '# Initial Note'
     const watchPreviewFile = vi.fn(async () => ({ id: 'browser-watch-md', path: '/srv/notes.md' }))
     const stopPreviewFileWatch = vi.fn(async () => true)
     const onPreviewFileChanged = vi.fn((cb: (payload: { id: string; path: string; url: string }) => void) => {
@@ -1499,14 +1501,12 @@ describe('PreviewPane browser-hosted auto-refresh', () => {
     })
     const api = vi.fn(async (req: { path: string }) => {
       if (req.path.startsWith('/api/fs/read-text')) {
-        readCount += 1
-
         return {
           binary: false,
-          byteSize: 24,
+          byteSize: diskText.length,
           language: 'markdown',
           path: '/srv/notes.md',
-          text: readCount === 1 ? '# Initial Note' : '# Updated Note'
+          text: diskText
         }
       }
 
@@ -1540,6 +1540,7 @@ describe('PreviewPane browser-hosted auto-refresh', () => {
     await waitFor(() => expect(rendered.container.textContent).toContain('Initial Note'))
     await waitFor(() => expect(watchPreviewFile).toHaveBeenCalledWith('file:///srv/notes.md'))
 
+    diskText = '# Updated Note'
     await act(async () => {
       emitChange?.({ id: 'browser-watch-md', path: '/srv/notes.md', url: 'file:///srv/notes.md' })
       await new Promise(resolve => window.setTimeout(resolve, 260))
@@ -1750,5 +1751,69 @@ describe('PreviewPane browser-hosted auto-refresh', () => {
         }
       }
     }
+  })
+
+  it('reconciles stale preloaded HTML previews once the browser watch establishes even with no later change event', async () => {
+    const staleDataUrl = `data:text/html;base64,${btoa('<h1>Stale v1</h1>')}`
+    const fresherDataUrl = `data:text/html;base64,${btoa('<h1>Edited Before Watch v2</h1>')}`
+    const watchPreviewFile = vi.fn(async () => ({ id: 'browser-watch-race', path: '/srv/race.html' }))
+    const stopPreviewFileWatch = vi.fn(async () => true)
+    const onPreviewFileChanged = vi.fn(() => () => undefined)
+    const api = vi.fn(async (req: { path: string }) => {
+      if (req.path.startsWith('/api/fs/read-data-url')) {
+        return { dataUrl: fresherDataUrl }
+      }
+
+      return {}
+    })
+
+    desktopWindow.hermesDesktop = {
+      api,
+      onPreviewFileChanged,
+      stopPreviewFileWatch,
+      watchPreviewFile
+    } as unknown as Window['hermesDesktop']
+
+    const posted: unknown[] = []
+    let rendered!: ReturnType<typeof render>
+
+    await act(async () => {
+      rendered = render(
+        <PreviewPane
+          target={{
+            dataUrl: staleDataUrl,
+            kind: 'file',
+            label: 'race.html',
+            path: '/srv/race.html',
+            previewKind: 'html',
+            source: '/srv/race.html',
+            url: 'file:///srv/race.html'
+          }}
+        />
+      )
+    })
+
+    const iframe = rendered.container.querySelector('iframe') as HTMLIFrameElement
+    expect(iframe).toBeInstanceOf(HTMLIFrameElement)
+    Object.defineProperty(iframe, 'contentWindow', {
+      configurable: true,
+      value: { postMessage: (msg: unknown) => posted.push(msg) }
+    })
+
+    await act(async () => {
+      iframe.dispatchEvent(new Event('load'))
+    })
+
+    // No onPreviewFileChanged event fires — reconciliation after watch start must still catch v2.
+    await waitFor(() =>
+      expect(posted).toContainEqual(
+        expect.objectContaining({
+          html: expect.stringContaining('<h1>Edited Before Watch v2</h1>'),
+          type: 'hermes-preview-document'
+        })
+      )
+    )
+
+    rendered.unmount()
   })
 })

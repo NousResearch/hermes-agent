@@ -105,6 +105,13 @@ export function usePreviewFileWatch(
         }
 
         watchId = watch.id
+
+        // Reconcile once after establishing a server-backed watch: an edit that
+        // landed between the pre-mount/parallel initial read and the first
+        // `/api/fs/stat` baseline would otherwise never trigger a stamp delta.
+        if (serverBacked) {
+          reloadPreview()
+        }
       })
       .catch(error => {
         appendConsoleEntry({
@@ -165,7 +172,11 @@ export function useRemoteHtmlPreviewData(
         const validated = validatedRemoteHtmlDataUrl(raw)
 
         if (validated) {
-          setRefreshed({ dataUrl: validated, forKey: key })
+          setRefreshed(prev => {
+            const current = prev?.forKey === key ? prev.dataUrl : target.dataUrl
+
+            return validated === current ? prev : { dataUrl: validated, forKey: key }
+          })
         }
       })
       .catch(() => {

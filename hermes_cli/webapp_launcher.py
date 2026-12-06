@@ -426,6 +426,7 @@ def _save_config(target: Path, changes: dict) -> str | None:
     ``enabled``, ``host`` and ``port`` land together or not at all (a key-by-key write could stop
     halfway)."""
     from hermes_cli.config import atomic_config_write, read_user_config_raw
+    from hermes_cli.config_backend import refusing_locked_omissions
     from hermes_yaml import YAMLError
 
     path = target / "config.yaml"
@@ -434,7 +435,8 @@ def _save_config(target: Path, changes: dict) -> str | None:
         block = document.get("webapp")
         document["webapp"] = {**(block if isinstance(block, dict) else {}),
                               **{key.split(".", 1)[1]: value for key, value in changes.items()}}
-        atomic_config_write(path, document)
+        with refusing_locked_omissions("webapp"):
+            atomic_config_write(path, document)
     except (OSError, RuntimeError, ValueError, YAMLError) as exc:  # refused or failed: the file is as it was
         return f"Could not save the Webapp settings in {path}: {exc}"
     if changes.get("webapp.enabled"):
@@ -543,10 +545,10 @@ def _launch(target: Path, home: Path, *, moved: bool, asked: bool = False) -> di
     Never more than one restart."""
     from gateway.webapp_listener import webapp_settings
     try:
-        running = moved and _gateway_state(target) != "absent"  # read before _ensure starts one
+        was_running = (moved or asked) and _gateway_state(target) != "absent"  # read before _ensure starts one
         _ensure(target)
         restarted = False
-        if running or (asked and not moved and _bound_elsewhere(target)):
+        if was_running and (moved or _bound_elsewhere(target)):
             print("The gateway reads webapp.host and webapp.port when it starts. Restarting it to apply them...")
             if (why := _restart_once(target)) is not None:
                 print(f"The restart failed ({why}). Run {RESTART_COMMAND} to serve the Webapp at the new address.")

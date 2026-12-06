@@ -14,7 +14,7 @@ import { $freeTierSignIn, type FreeTierSignInState } from './free-tier-sign-in'
 import { observeIaFlows } from './ia-flow-metrics'
 import { $newVersionReady } from './new-version'
 import { $shellChoice } from './shell-variant'
-import { $backendUpdateApply, $updateApply, applyUpdates, type UpdateApplyState } from './updates'
+import { $backendUpdateApply, $updateApply, type UpdateApplyState } from './updates'
 
 /** Today's recorded counts of `prefix` actions, by action|via. */
 async function recorded(prefix: string): Promise<Record<string, number>> {
@@ -141,17 +141,13 @@ describe('the update', () => {
     expect(await recorded('ia.update.')).toEqual({ 'ia.update.failed|state': 1, 'ia.update.started|state': 1 })
   })
 
-  it('counts a restart hand-off as finished once the updater confirms it', async () => {
+  it('counts a restart hand-off as finished when the updater closes the window', async () => {
     await setMetricsGate(captureDesktopMetricsGate, 'on')
+    await settleMetrics()
 
-    const handOff = vi.fn(async () => {
-      $updateApply.set(apply({ stage: 'restart' }))
-
-      return { handedOff: true, ok: true }
-    })
-
-    vi.stubGlobal('hermesDesktop', { updates: { apply: handOff } })
-    await applyUpdates()
+    $updateApply.set(apply({ applying: true, stage: 'prepare' }))
+    $updateApply.set(apply({ stage: 'restart' }))
+    window.dispatchEvent(new Event('pagehide'))
 
     expect(await recorded('ia.update.')).toEqual({ 'ia.update.finished|state': 1, 'ia.update.started|state': 1 })
   })

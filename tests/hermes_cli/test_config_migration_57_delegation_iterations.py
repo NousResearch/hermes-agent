@@ -38,3 +38,25 @@ def test_the_old_default_250_is_dropped_and_children_run_unlimited(tmp_path):
 @pytest.mark.parametrize("value", [60, 500, "unlimited"])
 def test_a_user_cap_survives(tmp_path, value):
     assert _run(tmp_path / "pinned", value)["max_iterations"] == value
+
+
+def test_the_example_config_shape_migrates_to_a_loadable_file_keeping_its_comments(tmp_path):
+    """#164823: in the shipped example ``max_iterations: 250`` was the only live key of a
+    ``delegation:`` block full of commented-out options. Dropping it left a bare ``{}`` at column 0
+    under those comments and the next start ran on defaults, ignoring the whole config.yaml."""
+    from hermes_cli.config_migrations import run_migrations
+
+    home = tmp_path / "example"
+    home.mkdir()
+    above = '  # backend: "default"     # Strategy routing each task\n                            # else the parent\'s route.\n'
+    below = "  # max_spawn_depth: 1      # Delegation tree depth cap\n\n# === Display ===\n"
+    (home / "config.yaml").write_text(
+        f"_config_version: 56\ndelegation:\n{above}  max_iterations: 250       # per child\n{below}"
+        "display:\n  compact: false\n", encoding="utf-8")
+    with patch.dict(os.environ, {"HERMES_HOME": str(home)}, clear=False):
+        run_migrations(56, {"env_added": [], "config_added": [], "warnings": []}, quiet=True)
+
+    text = (home / "config.yaml").read_text(encoding="utf-8")
+    loaded = yaml.safe_load(text)
+    assert (loaded["delegation"], loaded["display"]) == ({}, {"compact": False})
+    assert f"delegation: {{}}\n{above}{below}display:" in text

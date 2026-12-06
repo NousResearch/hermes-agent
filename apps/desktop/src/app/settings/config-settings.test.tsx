@@ -27,6 +27,7 @@ const getHermesConfigSchema = vi.fn()
 const saveHermesConfig = vi.fn()
 const getElevenLabsVoices = vi.fn()
 const getTerminalBackends = vi.fn()
+const getStatus = vi.fn()
 
 // Keep the real read-origin helpers (WeakMap peek/bind) live: the shared
 // config hook reaches them through the barrel, and a bare mock would throw.
@@ -38,11 +39,17 @@ vi.mock('@/hermes', async () => ({
   profileScopeKey: (scope?: unknown) => (typeof scope === 'string' && scope.trim()) || 'default',
   getHermesConfigRecord: (profile?: string) => getHermesConfigRecord(profile),
   getHermesConfigSchema: () => getHermesConfigSchema(),
-  saveHermesConfig: (config: unknown, profile?: string) => saveHermesConfig(config, profile),
+  // Forward the options only when they carry a removal, so the plain-save assertions keep two args.
+  saveHermesConfig: (config: unknown, profile?: string, options?: { unset?: unknown[] }) =>
+    options?.unset?.length ? saveHermesConfig(config, profile, options) : saveHermesConfig(config, profile),
   getElevenLabsVoices: () => getElevenLabsVoices(),
   getTerminalBackends: (scope?: unknown) => getTerminalBackends(scope),
+  getStatus: (scope?: unknown) => getStatus(scope),
   setApiRequestProfile: () => {}
 }))
+
+// Deleting a personality asks first; answer yes without mounting the shared dialog.
+vi.mock('@/store/confirm', () => ({ confirm: vi.fn().mockResolvedValue(true) }))
 
 vi.mock('../hooks/use-on-profile-switch', () => ({
   useOnProfileSwitch: () => {}
@@ -91,6 +98,7 @@ beforeEach(() => {
   getElevenLabsVoices.mockResolvedValue({ available: false })
   getHermesConfigSchema.mockResolvedValue({ fields: {} })
   saveHermesConfig.mockResolvedValue({ ok: true })
+  getStatus.mockResolvedValue({ config_unset: ['personalities', 'agent.personalities'] })
 })
 
 afterEach(() => {
@@ -257,6 +265,180 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
       await vi.advanceTimersByTimeAsync(700)
 
       await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalledWith({ checkpoints: { enabled: true } }, 'nash'))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('creates a custom personality on the "Applies to" profile and selects it', async () => {
+    scopeProfileMock.set('research')
+    getHermesConfigRecord.mockResolvedValue({ display: { personality: '' } })
+    getHermesConfigSchema.mockResolvedValue({ fields: { 'display.personality': { type: 'string' } } })
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+
+    // Radix Select scrolls the highlighted option into view; jsdom has no layout.
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+
+    try {
+      renderConfigSettings('chat')
+
+      fireEvent.click(await screen.findByRole('combobox'))
+      fireEvent.click(await screen.findByRole('option', { name: 'Custom…' }))
+
+      const dialog = await screen.findByRole('dialog')
+      fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: 'Poet' } })
+      fireEvent.change(within(dialog).getByLabelText('System prompt'), { target: { value: ' Answer in rhyme. ' } })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }))
+      await vi.advanceTimersByTimeAsync(700)
+
+      await vi.waitFor(() =>
+        expect(saveHermesConfig).toHaveBeenCalledWith(
+          { display: { personality: 'poet' }, personalities: { poet: { system_prompt: 'Answer in rhyme.' } } },
+          'research'
+        )
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('deletes the selected custom personality from that profile, not just from the page', async () => {
+    scopeProfileMock.set('research')
+    getHermesConfigRecord.mockResolvedValue({
+      display: { personality: 'poet' },
+      personalities: { poet: { system_prompt: 'Answer in rhyme.' }, bard: 'Sing.' }
+    })
+    getHermesConfigSchema.mockResolvedValue({ fields: { 'display.personality': { type: 'string' } } })
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+
+    try {
+      renderConfigSettings('chat')
+
+      const del = await screen.findByRole('button', { name: 'Delete' })
+      await waitFor(() => expect(del.hasAttribute('disabled')).toBe(false))
+      fireEvent.click(del)
+      await vi.advanceTimersByTimeAsync(700)
+
+      // The backend deep-merges the patch, so the removal travels as an explicit unset.
+      await vi.waitFor(() =>
+        expect(saveHermesConfig).toHaveBeenCalledWith({ display: { personality: '' } }, 'research', {
+          unset: [['personalities', 'poet']]
+        })
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refuses Delete, with the reason, on a backend that cannot unset a config entry', async () => {
+    // An older backend has no `config_unset`: its merge would keep the entry, so a Delete there
+    // would clear the page and leave the personality on disk.
+    getStatus.mockResolvedValue({})
+    getHermesConfigRecord.mockResolvedValue({
+      display: { personality: 'poet' },
+      personalities: { poet: { system_prompt: 'Answer in rhyme.' } }
+    })
+    getHermesConfigSchema.mockResolvedValue({ fields: { 'display.personality': { type: 'string' } } })
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+
+    try {
+      renderConfigSettings('chat')
+
+      expect(await screen.findByText(/can’t delete personalities from here/)).toBeTruthy()
+      const del = screen.getByRole('button', { name: 'Delete' })
+      expect(del.hasAttribute('disabled')).toBe(true)
+      fireEvent.click(del)
+      await vi.advanceTimersByTimeAsync(700)
+
+      expect(saveHermesConfig).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('leaves personalities an imported config leaves out on disk', async () => {
+    // Only a Delete removes an entry: an import that has no personality block merges like
+    // every other section, keeping what the file has.
+    scopeProfileMock.set('research')
+    getHermesConfigRecord.mockResolvedValue({
+      checkpoints: { enabled: false },
+      display: { personality: 'poet' },
+      personalities: { poet: { system_prompt: 'A.' } },
+      agent: { personalities: { bard: 'Sing.' } }
+    })
+    getHermesConfigSchema.mockResolvedValue({ fields: { 'display.personality': { type: 'string' } } })
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+
+    try {
+      const { importInputRef } = renderConfigSettings('chat')
+      await screen.findByRole('button', { name: 'Edit' })
+
+      const file = new File([JSON.stringify({ checkpoints: { enabled: true } })], 'config.json', {
+        type: 'application/json'
+      })
+      fireEvent.change(importInputRef.current!, { target: { files: [file] } })
+      await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull())
+      await vi.advanceTimersByTimeAsync(700)
+
+      await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(1))
+      expect(saveHermesConfig.mock.calls[0]).toEqual([{ checkpoints: { enabled: true } }, 'research'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the last delete of a delete, re-create, delete queued behind a slow save', async () => {
+    // Each queued save once read one shared removal list: the first delete's save sent and cleared
+    // the second's too, the re-create then restored the entry, and the last delete sent nothing.
+    scopeProfileMock.set('research')
+    getHermesConfigRecord.mockResolvedValue({
+      display: { personality: 'poet' },
+      personalities: { poet: { description: 'Verse', system_prompt: 'A.' } }
+    })
+    getHermesConfigSchema.mockResolvedValue({ fields: { 'display.personality': { type: 'string' } } })
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+    const slow = Promise.withResolvers<{ ok: boolean }>()
+    saveHermesConfig.mockReturnValueOnce(slow.promise)
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+
+    const remove = async () => {
+      const del = await screen.findByRole('button', { name: 'Delete' })
+      await waitFor(() => expect(del.hasAttribute('disabled')).toBe(false))
+      fireEvent.click(del)
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull())
+      await vi.advanceTimersByTimeAsync(700)
+    }
+
+    try {
+      renderConfigSettings('chat')
+
+      // An edit (clearing the description) whose save stays in flight.
+      fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+      const editDialog = await screen.findByRole('dialog')
+      fireEvent.change(within(editDialog).getByLabelText(/Description/), { target: { value: '' } })
+      fireEvent.click(within(editDialog).getByRole('button', { name: 'Save' }))
+      await vi.advanceTimersByTimeAsync(700)
+      await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(1))
+      // A cleared description is written, not left out for the merge to keep.
+      expect(saveHermesConfig.mock.calls[0][0]).toEqual({ personalities: { poet: { description: '' } } })
+
+      await remove()
+      fireEvent.click(await screen.findByRole('combobox'))
+      fireEvent.click(await screen.findByRole('option', { name: 'Custom…' }))
+      const createDialog = await screen.findByRole('dialog')
+      fireEvent.change(within(createDialog).getByLabelText('Name'), { target: { value: 'poet' } })
+      fireEvent.change(within(createDialog).getByLabelText('System prompt'), { target: { value: 'C.' } })
+      fireEvent.click(within(createDialog).getByRole('button', { name: 'Create' }))
+      await vi.advanceTimersByTimeAsync(700)
+      await remove()
+
+      slow.resolve({ ok: true })
+      await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(4))
+      expect(saveHermesConfig.mock.calls[3]).toEqual([
+        { display: { personality: '' } },
+        'research',
+        { unset: [['personalities', 'poet']] }
+      ])
     } finally {
       vi.useRealTimers()
     }

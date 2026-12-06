@@ -145,7 +145,7 @@ import { useModelControls } from '../session/hooks/use-model-controls'
 import { useOwnerQueueReconcile } from '../session/hooks/use-owner-queue-reconcile'
 import { usePreviewRouting } from '../session/hooks/use-preview-routing'
 import { usePromptActions } from '../session/hooks/use-prompt-actions'
-import { useRouteResume } from '../session/hooks/use-route-resume'
+import { retryManualRouteResume, useRouteResume } from '../session/hooks/use-route-resume'
 import { useSessionActions } from '../session/hooks/use-session-actions'
 import { transcriptRestScope } from '../session/hooks/use-session-actions/provisional-transcript'
 import { ambientResumeConnectionId } from '../session/hooks/use-session-actions/resume-owner'
@@ -1204,7 +1204,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     // otherwise load it into main. Same owner-aware door every other session
     // link uses (openStoredSession).
     onResumeSession: openStoredSession,
-    onRetryResume: sessionId => void resumeSession(sessionId, true),
+    onRetryResume: sessionId => retryManualRouteResume(resumeSession, sessionId),
     onSteer: steerPrompt,
     onSteerHidden: injectHiddenPrompt,
     onSubmit: submitText,

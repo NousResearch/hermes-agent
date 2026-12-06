@@ -1321,6 +1321,24 @@
       }
     },
     {
+      "name": "groups.members.update",
+      "summary": "Replace the local roster of an idle hosted room while preserving the room and its history.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GroupsMembersUpdateParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GroupsRenameResult"
+        }
+      }
+    },
+    {
       "name": "groups.peer.invite",
       "summary": "Mint one target-issued room/profile grant for a prospective room home.",
       "params": [
@@ -8805,37 +8823,6 @@
         "title": "CanonicalConfigSetParams",
         "type": "object"
       },
-      "CanonicalControlParams": {
-        "additionalProperties": false,
-        "properties": {
-          "profile": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Profile"
-          },
-          "session_id": {
-            "title": "Session Id",
-            "type": "string"
-          },
-          "execution_generation": {
-            "title": "Execution Generation",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "session_id",
-          "execution_generation"
-        ],
-        "title": "CanonicalControlParams",
-        "type": "object"
-      },
       "CanonicalCorrectionAck": {
         "additionalProperties": false,
         "properties": {
@@ -9506,6 +9493,49 @@
           "grant"
         ],
         "title": "CanonicalGroupsPeerRevokeParams",
+        "type": "object"
+      },
+      "CanonicalInterruptParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "execution_generation": {
+            "title": "Execution Generation",
+            "type": "integer"
+          },
+          "hold_queue": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hold Queue"
+          }
+        },
+        "required": [
+          "session_id",
+          "execution_generation"
+        ],
+        "title": "CanonicalInterruptParams",
         "type": "object"
       },
       "CanonicalListParams": {
@@ -11237,6 +11267,32 @@
         "title": "CanonicalSessionListRow",
         "type": "object"
       },
+      "CanonicalSessionParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "CanonicalSessionParams",
+        "type": "object"
+      },
       "CanonicalSessionRef": {
         "additionalProperties": false,
         "properties": {
@@ -11370,6 +11426,18 @@
             },
             "title": "Pending",
             "type": "array"
+          },
+          "queue_held": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Queue Held"
           },
           "prompts": {
             "items": {
@@ -20880,6 +20948,50 @@
           "authority"
         ],
         "title": "GroupsLogResult",
+        "type": "object"
+      },
+      "GroupsMembersUpdateParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "room_id": {
+            "title": "Room Id",
+            "type": "string"
+          },
+          "event_id": {
+            "title": "Event Id",
+            "type": "string"
+          },
+          "expected_revision": {
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/RoomMemberInput"
+            },
+            "title": "Members",
+            "type": "array"
+          }
+        },
+        "required": [
+          "room_id",
+          "event_id",
+          "expected_revision",
+          "members"
+        ],
+        "title": "GroupsMembersUpdateParams",
         "type": "object"
       },
       "GroupsPeerInviteParams": {
@@ -43116,6 +43228,76 @@
         "title": "SessionWorkspaceMoveResult",
         "type": "object"
       },
+      "SessionWorktree": {
+        "additionalProperties": false,
+        "description": "One checkout a lane of the conversation worked in (``agent/session_worktrees.py``).",
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Branch"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "subagent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Subagent Id"
+          },
+          "goal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal"
+          }
+        },
+        "required": [
+          "path",
+          "repo"
+        ],
+        "title": "SessionWorktree",
+        "type": "object"
+      },
+      "SessionWorktreesResult": {
+        "additionalProperties": false,
+        "properties": {
+          "worktrees": {
+            "items": {
+              "$ref": "#/components/schemas/SessionWorktree"
+            },
+            "title": "Worktrees",
+            "type": "array"
+          }
+        },
+        "title": "SessionWorktreesResult",
+        "type": "object"
+      },
       "SessionsChangedPayload": {
         "additionalProperties": true,
         "description": "``change_watcher._sessions_changed_payload``: names affected profile(s), monotonic\nper-profile ``seq``, and changed/deleted ``session_id``s (or ``full_refresh: true`` when\nrows cannot be attributed individually). All fields are optional so legacy empty ``{}``\npayloads remain valid in both directions.",
@@ -52491,6 +52673,24 @@
       }
     },
     {
+      "name": "prompt.resume_queue",
+      "summary": "Release the queued input a Stop held (session.interrupt hold_queue) and let the FIFO run. A no-op when nothing is held.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalSessionParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CanonicalSessionHandle"
+        }
+      }
+    },
+    {
       "name": "prompt.steer_queued",
       "summary": "Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found.",
       "params": [
@@ -52695,7 +52895,7 @@
         {
           "name": "params",
           "schema": {
-            "$ref": "#/components/schemas/CanonicalControlParams"
+            "$ref": "#/components/schemas/CanonicalInterruptParams"
           }
         }
       ],
@@ -52847,6 +53047,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/StoredTranscriptResult"
+        }
+      }
+    },
+    {
+      "name": "session.worktrees",
+      "summary": "The git checkouts this conversation and its subagents ran commands or edited files in, one row per (folder, lane); folders that no longer exist are omitted.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalSessionParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SessionWorktreesResult"
         }
       }
     },

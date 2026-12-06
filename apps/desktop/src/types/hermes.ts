@@ -934,6 +934,8 @@ export interface SessionResumeResult {
 export interface SessionRuntimeInfo {
   stored_session_id?: string
   pending_submissions?: unknown
+  /** Canonical snapshot only: a Stop held the queued rows (`session.interrupt` `hold_queue`). */
+  queue_held?: boolean
   /** Canonical snapshot only: the session replay epoch and event sequence its pending set reflects. */
   replay_epoch?: string
   last_sequence?: number
@@ -1441,6 +1443,9 @@ export interface StatusResponse {
   /** False on a config backend with no config.yaml (Remote Config): backup and restore copy that
    *  file and the backend refuses them. Signed-in callers only; absent on an older backend. */
   config_file_tooling?: boolean
+  /** Config blocks whose entries PUT /api/config can remove (its `unset` field), e.g.
+   *  `personalities`. Absent on an older backend, which keeps a removed entry. */
+  config_unset?: string[]
   config_path: string
   config_version: number
   env_path: string

@@ -177,8 +177,10 @@
   font-size: var(--portal-type-ui-size);
   line-height: 1.5;
 }
+/* The editor's code text sits on the card's one text edge: page-section.css already applies
+   `--portal-settings-inset` to .cm-content, so the scroller adds block padding only. */
 :root[data-shell='portal'] .agent-settings-instructions .cm-scroller {
-  padding: 8px;
+  padding-block: 8px;
 }
 :root[data-shell='portal'] .agent-settings-instructions .cm-line {
   padding: 0;
@@ -300,7 +302,7 @@
 }
 
 :root[data-shell='portal'] .agent-color-swatches[data-variant='portal'] > button[aria-pressed='true'] {
-  box-shadow: inset 0 0 0 1.5px var(--ui-text-primary);
+  box-shadow: inset 0 0 0 1.5px var(--portal-text-primary);
 }
 
 :root[data-shell='portal'] .agent-color-swatches[data-variant='portal'] > button:disabled {

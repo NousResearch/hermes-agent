@@ -151,6 +151,11 @@ _HASH_PREFIX_HEX_RE = re.compile(
 _HEX_RUN_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{7,64}(?![0-9a-fA-F])")
 _IDENTIFIER_TOKEN_RE = re.compile(r"[A-Za-z0-9_./~@-]+")
 _DATE_TOKEN_RE = re.compile(r"\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?")
+# Markdown documents are named like words ("README.md", "docs/DESIGN.md"), and
+# silencing them drops the subject of the sentence, so their base name is
+# spoken with folders and extension dropped. A name with digits or dots is
+# still an identifier and stays silent.
+_MARKDOWN_NAME_RE = re.compile(r"(?:\S*/)?([A-Za-z][A-Za-z-]{0,59})\.mdx?(\.*)", re.IGNORECASE)
 
 
 def _is_dense_identifier(token: str) -> bool:
@@ -177,13 +182,20 @@ def _is_dense_identifier(token: str) -> bool:
     return "/" in token or (hyphens >= 1 and seps >= 1)
 
 
+def _spoken_identifier(token: str) -> str:
+    """The token as spoken: a Markdown file's base name, silence, or the token itself."""
+    markdown_name = _MARKDOWN_NAME_RE.fullmatch(token)
+    if markdown_name:
+        return markdown_name.group(1) + markdown_name.group(2)
+    return " " if _is_dense_identifier(token) else token
+
+
 def prune_identifier_tokens_for_tts(text: str) -> str:
     """Silence identifier-dense tokens; keep ordinary prose verbatim."""
     if not text:
         return ""
     text = _HASH_PREFIX_HEX_RE.sub(" ", text)
-    return _IDENTIFIER_TOKEN_RE.sub(
-        lambda m: " " if _is_dense_identifier(m.group(0)) else m.group(0), text)
+    return _IDENTIFIER_TOKEN_RE.sub(lambda m: _spoken_identifier(m.group(0)), text)
 
 
 def smooth_whitespace_for_tts(text: str) -> str:

@@ -1345,6 +1345,9 @@ export const en: Translations = {
       updateAllRunning: 'Updating all instances…',
       updateAllDone: 'Updates dispatched',
       updateAllFailed: 'Update fan-out failed',
+      updateAllConfirmTitle: 'Update Hermes everywhere?',
+      updateAllConfirmDesc:
+        'Hermes updates and restarts on each of these. Turns running on them stop until it is back.',
       updateSkippedCloud: 'Managed by Hermes Cloud',
       kindLocal: 'Local',
       kindRemote: 'Remote gateway',
@@ -2666,6 +2669,8 @@ export const en: Translations = {
     replaceValue: 'Replace current value',
     openDocs: 'Open docs',
     clearField: key => `Clear ${key}`,
+    clearConfirmTitle: key => `Clear ${key}?`,
+    clearConfirmDesc: platform => `${platform} loses this saved value. Paste it again to restore it.`,
     addListEntry: 'Add another',
     removeListEntry: 'Remove',
     listEntryPlaceholder: 'Enter an ID',
@@ -2717,6 +2722,9 @@ export const en: Translations = {
       linkedAccounts: 'Linked accounts',
       unlink: 'Unlink',
       unlinkFailed: 'Couldn’t unlink that account',
+      unlinkConfirmTitle: 'Unlink this account?',
+      unlinkConfirmDesc: (account, platform) =>
+        `${account} can no longer message Hermes on ${platform} until it links again.`,
       stepOpen: (platform: string) => `1. Scan the code with your phone, or open the bot in ${platform}.`,
       stepSend: '2. Send the bot this message from the account you want to link:',
       open: (platform: string) => `Open ${platform}`,

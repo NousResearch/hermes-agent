@@ -1691,6 +1691,9 @@ export const frOverrides = {
       updateAllRunning: 'Mise à jour de toutes les instances…',
       updateAllDone: 'Mises à jour envoyées',
       updateAllFailed: "L'envoi groupé des mises à jour a échoué",
+      updateAllConfirmTitle: 'Mettre à jour Hermes partout ?',
+      updateAllConfirmDesc:
+        'Hermes est mis à jour et redémarré sur chacun d’eux. Les tours en cours s’arrêtent jusqu’à son retour.',
       updateSkippedCloud: 'Gérée par Hermes Cloud',
       kindLocal: 'Locale',
       kindRemote: 'Gateway distante',
@@ -3070,6 +3073,8 @@ export const frOverrides = {
     replaceValue: 'Remplacer la valeur actuelle',
     openDocs: 'Ouvrir la documentation',
     clearField: key => `Effacer ${key}`,
+    clearConfirmTitle: key => `Effacer ${key} ?`,
+    clearConfirmDesc: platform => `${platform} perd cette valeur enregistrée. Collez-la à nouveau pour la restaurer.`,
     addListEntry: 'Ajouter',
     removeListEntry: 'Retirer',
     listEntryPlaceholder: 'Saisir un identifiant',
@@ -3124,6 +3129,9 @@ export const frOverrides = {
       linkedAccounts: 'Comptes associés',
       unlink: 'Dissocier',
       unlinkFailed: 'Impossible de dissocier ce compte',
+      unlinkConfirmTitle: 'Dissocier ce compte ?',
+      unlinkConfirmDesc: (account, platform) =>
+        `${account} ne pourra plus écrire à Hermes sur ${platform} tant qu’il n’est pas de nouveau associé.`,
       stepOpen: (platform: string) => `1. Scannez le code avec votre téléphone ou ouvrez le bot dans ${platform}.`,
       stepSend: '2. Envoyez ce message au bot depuis le compte à associer :',
       open: (platform: string) => `Ouvrir ${platform}`,

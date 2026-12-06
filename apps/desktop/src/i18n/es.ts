@@ -1686,6 +1686,9 @@ export const esOverrides = {
       updateAllRunning: 'Actualizando todas las instancias…',
       updateAllDone: 'Actualizaciones enviadas',
       updateAllFailed: 'Falló el envío de actualizaciones',
+      updateAllConfirmTitle: '¿Actualizar Hermes en todas partes?',
+      updateAllConfirmDesc:
+        'Hermes se actualiza y reinicia en cada uno de estos. Los turnos en curso se detienen hasta que vuelva.',
       updateSkippedCloud: 'Administrado por Hermes Cloud',
       kindLocal: 'Local',
       kindRemote: 'Gateway remoto',
@@ -3054,6 +3057,8 @@ export const esOverrides = {
     replaceValue: 'Reemplazar valor actual',
     openDocs: 'Abrir docs',
     clearField: key => `Limpiar ${key}`,
+    clearConfirmTitle: key => `¿Limpiar ${key}?`,
+    clearConfirmDesc: platform => `${platform} pierde este valor guardado. Pégalo de nuevo para restaurarlo.`,
     addListEntry: 'Añadir otro',
     removeListEntry: 'Quitar',
     listEntryPlaceholder: 'Introduce un ID',
@@ -3107,6 +3112,9 @@ export const esOverrides = {
       linkedAccounts: 'Cuentas vinculadas',
       unlink: 'Desvincular',
       unlinkFailed: 'No se pudo desvincular la cuenta',
+      unlinkConfirmTitle: '¿Desvincular esta cuenta?',
+      unlinkConfirmDesc: (account, platform) =>
+        `${account} ya no podrá escribir a Hermes en ${platform} hasta que se vuelva a vincular.`,
       stepOpen: (platform: string) => `1. Escanea el código con el móvil o abre el bot en ${platform}.`,
       stepSend: '2. Envía al bot este mensaje desde la cuenta que quieres vincular:',
       open: (platform: string) => `Abrir ${platform}`,

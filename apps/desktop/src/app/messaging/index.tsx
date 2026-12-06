@@ -37,6 +37,7 @@ import { AlertTriangle, ExternalLink, RefreshCw, Save } from '@/lib/icons'
 import { platformStatusTone } from '@/lib/platform-status'
 import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
+import { confirm } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
 import { $changeEventsAvailable, $pairingChangeTick, $platformsChangeTick } from '@/store/live-sync'
 import { notify, notifyError } from '@/store/notifications'
@@ -50,7 +51,7 @@ import { DetailColumn, ListColumn, MasterDetail } from '../master-detail'
 import { usePageFrameCopy } from '../overlays/page-frame-copy'
 import { PageSearchShell, PageStickyControls } from '../page-search-shell'
 import { ListRow } from '../settings/primitives'
-import { SettingsProfileScope, useSettingsOwner } from '../settings/profile-scope'
+import { SettingsProfileScope, useScopeConfirmDetails, useSettingsOwner } from '../settings/profile-scope'
 import { SettingsAddRow, SettingsCard, SettingsGroup } from '../settings/settings-card'
 import { useSettingsPagesCopy } from '../settings/settings-pages-copy'
 import type { SetStatusbarItemGroup } from '../shell/statusbar-controls'
@@ -284,8 +285,10 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
   const portal = usePortalShell()
   const agentLayout = portal && Boolean(pinnedOwner) && !embedded
   const scopeProfile = pinnedOwner ?? requestedProfile
-  // An agent page restarts (and watches) its pinned machine + profile owner; classic keeps the active one.
-  const restartScope = pinnedOwner
+  // A save lands in the scoped profile, so its restart (and the watch after it) targets that profile's
+  // gateway too: an agent page's pinned machine + profile owner, else the "Applies to" profile.
+  const restartScope = scopeProfile
+  const scopeDetails = useScopeConfirmDetails()
   const [platforms, setPlatforms] = useState<MessagingPlatformInfo[] | null>(null)
   // Catalog platforms this profile has not installed: picking one installs it, then its card takes over.
   const [available, setAvailable] = useState<MessagingCatalogPlatform[]>([])
@@ -634,6 +637,20 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
   }
 
   async function handleClear(platform: MessagingPlatformInfo, key: string) {
+    // A cleared token is gone from the profile's .env (no undo), so ask first and name whose it is.
+    const confirmed = await confirm({
+      cancelLabel: t.common.cancel,
+      confirmLabel: t.common.clear,
+      description: m.clearConfirmDesc(platform.name),
+      destructive: true,
+      details: scopeDetails,
+      title: m.clearConfirmTitle(key)
+    })
+
+    if (!confirmed) {
+      return
+    }
+
     setSaving(`clear:${key}`)
 
     try {

@@ -1686,6 +1686,9 @@ export const deOverrides = {
       updateAllRunning: 'Alle Instanzen werden aktualisiert…',
       updateAllDone: 'Updates versendet',
       updateAllFailed: 'Update-Verteilung fehlgeschlagen',
+      updateAllConfirmTitle: 'Hermes überall aktualisieren?',
+      updateAllConfirmDesc:
+        'Hermes wird auf jedem dieser Systeme aktualisiert und neu gestartet. Laufende Turns stoppen, bis es wieder da ist.',
       updateSkippedCloud: 'Wird von Hermes Cloud verwaltet',
       kindLocal: 'Lokal',
       kindRemote: 'Remote-Gateway',
@@ -3061,6 +3064,9 @@ export const deOverrides = {
     replaceValue: 'Aktuellen Wert ersetzen',
     openDocs: 'Dokumentation öffnen',
     clearField: key => `${key} löschen`,
+    clearConfirmTitle: key => `${key} löschen?`,
+    clearConfirmDesc: platform =>
+      `${platform} verliert diesen gespeicherten Wert. Füge ihn erneut ein, um ihn wiederherzustellen.`,
     addListEntry: 'Weitere hinzufügen',
     removeListEntry: 'Entfernen',
     listEntryPlaceholder: 'ID eingeben',
@@ -3116,6 +3122,9 @@ export const deOverrides = {
       linkedAccounts: 'Verknüpfte Konten',
       unlink: 'Trennen',
       unlinkFailed: 'Konto konnte nicht getrennt werden',
+      unlinkConfirmTitle: 'Dieses Konto trennen?',
+      unlinkConfirmDesc: (account, platform) =>
+        `${account} kann Hermes auf ${platform} erst wieder schreiben, nachdem es erneut verknüpft wurde.`,
       stepOpen: (platform: string) => `1. Scanne den Code mit dem Handy oder öffne den Bot in ${platform}.`,
       stepSend: '2. Sende dem Bot diese Nachricht von dem Konto, das du verknüpfen willst:',
       open: (platform: string) => `${platform} öffnen`,

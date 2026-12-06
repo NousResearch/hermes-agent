@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ConfirmHost } from '@/components/confirm-host'
 import type { DesktopConnectionsRegistry } from '@/global'
 import { en } from '@/i18n/en'
 import { _resetFleetRosterForTests, refreshFleetRoster } from '@/store/fleet-roster'
@@ -476,6 +477,39 @@ describe('ConnectionsRegistrySection', () => {
 
     fireEvent.change(search, { target: { value: '' } })
     expect(search.closest<HTMLElement>('.border-t')?.style.minHeight).toBe('')
+  })
+})
+
+// HADESK-57: "Update all" updates and restarts every listed machine, so it names them and waits for
+// a yes in both shells; a cancel sends nothing.
+describe.each([
+  ['classic', false],
+  ['redesign', true]
+])('Update all in the %s shell', (_shell, redesign) => {
+  it('names every machine and dispatches nothing until confirmed', async () => {
+    $shellChoice.set(redesign)
+    const updateAll = vi.fn().mockResolvedValue({ ok: true, results: [] })
+    Object.assign(window.hermesDesktop.connections!, { updateAll })
+    render(
+      <>
+        <ConnectionsRegistrySection />
+        <ConfirmHost />
+      </>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: en.settings.connections.updateAll }))
+    let dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('This device')).toBeTruthy()
+    expect(within(dialog).getByText('Homelab')).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: en.common.cancel }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(updateAll).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: en.settings.connections.updateAll }))
+    dialog = await screen.findByRole('dialog')
+    expect(updateAll).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: en.settings.connections.updateAll }))
+    await waitFor(() => expect(updateAll).toHaveBeenCalledOnce())
   })
 })
 

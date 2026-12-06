@@ -9,7 +9,7 @@ import {
   isAgentPluginRestartRequired
 } from '@/store/agent-plugin-restart'
 import { type GatewayRequest, toggleAgentPlugin } from '@/store/agent-plugins'
-import { settleConfirm } from '@/store/confirm'
+import { $confirmRequest, settleConfirm } from '@/store/confirm'
 import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 
 // The REST layer is the only seam these flows own; the confirm dialog and
@@ -365,5 +365,47 @@ describe('watchGatewayRestartOutcome (backend-spawned restart)', () => {
 
     await settlePollWindow()
     await expect(outcome).resolves.toBe(false)
+  })
+})
+
+// A restart picked from a menu or the palette (HADESK-57): every running turn on the machine stops,
+// so nothing is sent until the user confirms, even on a standalone gateway.
+describe('a user-picked restart asks first', () => {
+  it('sends no restart until confirmed, naming the machine, and none at all when cancelled', async () => {
+    freshProcess()
+
+    const cancelled = runGatewayRestart(undefined, { confirm: true })
+
+    await vi.advanceTimersByTimeAsync(0)
+    expect($confirmRequest.get()?.details?.map(row => row.value)).toEqual(['This device'])
+    expect(restartGateway).not.toHaveBeenCalled()
+    settleConfirm(false)
+    await expect(cancelled).resolves.toBe(false)
+    expect(restartGateway).not.toHaveBeenCalled()
+
+    const confirmed = runGatewayRestart(undefined, { confirm: true })
+
+    await vi.advanceTimersByTimeAsync(0)
+    expect(restartGateway).not.toHaveBeenCalled()
+    settleConfirm(true)
+    await settlePollWindow()
+    await expect(confirmed).resolves.toBe(true)
+    expect(restartGateway).toHaveBeenCalledOnce()
+  })
+
+  it('asks once on a shared gateway: the agents dialog stands in for the plain one', async () => {
+    freshProcess()
+    getStatus.mockResolvedValueOnce({ gateway_shared_with: ['default', 'workbot'] })
+
+    const outcome = runGatewayRestart(undefined, { confirm: true })
+
+    await vi.advanceTimersByTimeAsync(0)
+    expect($confirmRequest.get()?.description).toContain('default, workbot')
+    settleConfirm(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect($confirmRequest.get()).toBeNull()
+    await settlePollWindow()
+    await expect(outcome).resolves.toBe(true)
+    expect(restartGateway).toHaveBeenCalledOnce()
   })
 })

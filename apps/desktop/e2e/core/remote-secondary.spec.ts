@@ -227,7 +227,7 @@ test('bot on a remote secondary connection: a client-only image reaches it as by
         .filter({ visible: true })
         .first()
         .click()
-      await page.getByRole('menuitem', { name: /files and photos|image/i }).first().click()
+      await page.getByRole('menuitem', { name: /^files and photos$/i }).first().click()
       const chip = page.locator('[data-slot="composer-root"]').getByText(`shot-${nonce}.png`).first()
       await expect(chip).toBeVisible()
       provider.script(U1, [{ text: [`${A1} `, 'saw ', 'it'] }])

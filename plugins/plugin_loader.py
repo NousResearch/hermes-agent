@@ -40,11 +40,17 @@ def module_mentions_contract(plugin_dir: Path, *markers: str,
     """
     init_file = plugin_dir / "__init__.py"
     try:
-        source = init_file.read_text(errors="replace", encoding="utf-8-sig")[:SNIFF_MAX_CHARS]
+        # Bounded read, not read-then-slice: the cap has to limit the file I/O and the peak
+        # allocation as well as the matching, or a pathological 200 MB ``__init__.py`` still costs
+        # the whole read on every discovery pass.
+        with init_file.open("rb") as fh:
+            raw = fh.read(SNIFF_MAX_CHARS)
     except OSError as exc:  # one mode-000 / ACL-denied child must not abort discovery
         (logger or _log).warning("Skipping unreadable plugin module %s: %s", init_file, exc)
         return False
-    return any(marker in source for marker in markers)
+    # utf-8-sig swallows a BOM; errors="replace" makes a cut mid-codepoint (or undecodable bytes)
+    # a mismatch rather than a discovery failure.
+    return any(marker in raw.decode("utf-8-sig", errors="replace") for marker in markers)
 # Inside bounded_load_wait(), how long a second caller waits for another thread's in-flight load of
 # the same module. Past it the module is marked stalled (a hung import) and later bounded callers
 # refuse at once until it finishes. Other callers (agent builds) wait for the load to finish.

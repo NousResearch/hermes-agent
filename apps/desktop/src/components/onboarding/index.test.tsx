@@ -210,7 +210,7 @@ describe('FreeTierReadyPanel gateway autostart', () => {
     })
 
     render(<FreeTierReadyPanel connectionId="local" leaving={false} onDismiss={onDismiss} />)
-    const box = await screen.findByRole('checkbox', { name: en.gatewayAutostart.title })
+    const box = await screen.findByRole('switch', { name: en.gatewayAutostart.title })
     expect(box.getAttribute('aria-checked')).toBe('true')
 
     fireEvent.click(screen.getByRole('button', { name: en.freeTier.begin }))

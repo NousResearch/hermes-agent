@@ -329,14 +329,14 @@ function ConfirmingModelPanel({
 
       <div
         className={cn(
-          'transition duration-[360ms] ease-out',
+          'flex w-full flex-col items-center gap-6 transition duration-[360ms] ease-out',
           leaving ? 'opacity-0 saturate-0' : 'opacity-100 saturate-100'
         )}
       >
         {autostart.offered && (
           <GatewayAutostartCheckbox
             checked={autostart.keepRunning}
-            className="mb-5 max-w-sm"
+            className="max-w-[25rem]"
             disabled={flow.saving}
             onChange={autostart.setKeepRunning}
           />

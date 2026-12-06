@@ -78,7 +78,7 @@ test('offers a pre-checked choice on a first decision and installs on finish', a
   const api = bridge(status())
   render(<Harness />)
 
-  const box = await screen.findByRole('checkbox', { name: copy.title })
+  const box = await screen.findByRole('switch', { name: copy.title })
   expect(box.getAttribute('aria-checked')).toBe('true')
   expect(screen.getByText(copy.description)).toBeTruthy()
 
@@ -92,7 +92,7 @@ test('an unchecked box records the decline on finish', async () => {
   const api = bridge(status())
   render(<Harness />)
 
-  fireEvent.click(await screen.findByRole('checkbox', { name: copy.title }))
+  fireEvent.click(await screen.findByRole('switch', { name: copy.title }))
   fireEvent.click(screen.getByRole('button', { name: 'Finish' }))
 
   await waitFor(() => expect(api.set).toHaveBeenCalledWith(false))
@@ -108,7 +108,7 @@ test.each([
 
   await waitFor(() => expect(api.get).toHaveBeenCalled())
   await act(async () => undefined)
-  expect(screen.queryByRole('checkbox')).toBeNull()
+  expect(screen.queryByRole('switch')).toBeNull()
 
   fireEvent.click(screen.getByRole('button', { name: 'Finish' }))
   await act(async () => undefined)
@@ -136,7 +136,7 @@ test('a failed apply warns without blocking onboarding', async () => {
   api.set.mockRejectedValueOnce(new Error('App execution alias is turned off'))
   render(<Harness />)
 
-  await screen.findByRole('checkbox', { name: copy.title })
+  await screen.findByRole('switch', { name: copy.title })
   fireEvent.click(screen.getByRole('button', { name: 'Finish' }))
 
   expect(finished).toHaveBeenCalledTimes(1)
@@ -168,13 +168,13 @@ test('hides the offer immediately when onChanged reports a settled choice from a
   window.hermesDesktop = { ...original, gatewayService: api }
 
   render(<Harness />)
-  expect(await screen.findByRole('checkbox', { name: copy.title })).toBeTruthy()
+  expect(await screen.findByRole('switch', { name: copy.title })).toBeTruthy()
 
   act(() => {
     listener?.(status({ installed: false, choice: 'decline' }))
   })
 
-  await waitFor(() => expect(screen.queryByRole('checkbox', { name: copy.title })).toBeNull())
+  await waitFor(() => expect(screen.queryByRole('switch', { name: copy.title })).toBeNull())
   fireEvent.click(screen.getByRole('button', { name: 'Finish' }))
   expect(api.set).not.toHaveBeenCalled()
 })

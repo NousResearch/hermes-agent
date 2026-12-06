@@ -499,7 +499,7 @@ export function FreeTierReadyPanel({
       {autostart.offered && (
         <GatewayAutostartCheckbox
           checked={autostart.keepRunning}
-          className="max-w-sm"
+          className="max-w-[25rem]"
           disabled={leaving}
           onChange={autostart.setKeepRunning}
         />

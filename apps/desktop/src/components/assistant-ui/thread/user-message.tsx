@@ -13,6 +13,7 @@ import {
 } from '@/components/assistant-ui/thread/content'
 import { MessageHoverTime } from '@/components/assistant-ui/thread/message-hover-time'
 import { ReactionBadge, ReactionPicker } from '@/components/assistant-ui/thread/message-reactions'
+import { ScheduledReport } from '@/components/assistant-ui/thread/scheduled-report'
 import { BackgroundResult } from '@/components/assistant-ui/thread/system-message'
 import { threadUserOrdinal } from '@/components/assistant-ui/thread/thread-message-index'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
@@ -24,6 +25,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { useI18n } from '@/i18n'
+import { legacyCronReport } from '@/lib/chat-messages/scheduled-report'
 import { triggerHaptic } from '@/lib/haptics'
 import { StopFilled } from '@/lib/icons'
 import { LruCache } from '@/lib/lru-cache'
@@ -573,6 +575,44 @@ function useUserBubbleClamp(readOnly: boolean, touch: boolean) {
   return { bodyClamped: pinned && bodyClamped, clampActive, clampInnerRef, expanded, setExpanded }
 }
 
+/** Machine-authored user-role notices retain their stored role and raw edit source. */
+function userDeliveryNotice(messageText: string, readOnly: boolean, attachmentRefs: readonly string[]) {
+  // Injected background-process notification, not a human prompt — render the
+  // compact system-style notice (after all hooks above have run).
+  if (PROCESS_NOTIFICATION_RE.test(messageText.trim())) {
+    return (
+      <MessagePrimitive.Root
+        className="flex w-full min-w-0 flex-col items-stretch"
+        data-role="user"
+        data-slot="aui_user-message-root"
+      >
+        <ProcessNotificationNote text={messageText.trim()} />
+      </MessagePrimitive.Root>
+    )
+  }
+
+  // Agent-to-agent delivery, not a human prompt — attributed inter-agent card.
+  if (AGENT_MESSAGE_RE.test(messageText.trim())) {
+    return (
+      <MessagePrimitive.Root
+        className="flex w-full min-w-0 flex-col items-stretch pb-(--conversation-turn-gap)"
+        data-role="user"
+        data-slot="aui_user-message-root"
+      >
+        <AgentMessageNote text={messageText.trim()} />
+      </MessagePrimitive.Root>
+    )
+  }
+
+  const report = legacyCronReport(messageText)
+
+  if (report) {
+    return <ScheduledReport {...report} attachmentRefs={attachmentRefs} editable={!readOnly} />
+  }
+
+  return null
+}
+
 export const UserMessage: FC<{
   onCancel?: () => Promise<void> | void
   onRequestRestoreConfirm?: (messageId: string, target: RestoreMessageTarget) => void
@@ -624,31 +664,10 @@ export const UserMessage: FC<{
   useClampLineDirection(clampInnerRef)
   const pinnable = usePromptPinOffered()
 
-  // Injected background-process notification, not a human prompt — render the
-  // compact system-style notice (after all hooks above have run).
-  if (PROCESS_NOTIFICATION_RE.test(messageText.trim())) {
-    return (
-      <MessagePrimitive.Root
-        className="flex w-full min-w-0 flex-col items-stretch"
-        data-role="user"
-        data-slot="aui_user-message-root"
-      >
-        <ProcessNotificationNote text={messageText.trim()} />
-      </MessagePrimitive.Root>
-    )
-  }
+  const notice = userDeliveryNotice(messageText, readOnly, attachmentRefs)
 
-  // Agent-to-agent delivery, not a human prompt — attributed inter-agent card.
-  if (AGENT_MESSAGE_RE.test(messageText.trim())) {
-    return (
-      <MessagePrimitive.Root
-        className="flex w-full min-w-0 flex-col items-stretch pb-(--conversation-turn-gap)"
-        data-role="user"
-        data-slot="aui_user-message-root"
-      >
-        <AgentMessageNote text={messageText.trim()} />
-      </MessagePrimitive.Root>
-    )
+  if (notice) {
+    return notice
   }
 
   const hasBody = messageText.trim().length > 0

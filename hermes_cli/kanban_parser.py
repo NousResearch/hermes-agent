@@ -310,6 +310,10 @@ _SPECS = [
         _arg("--body", help="Replace the task body"),
         _arg("--priority", type=int, help="Replace the task priority"),
         _arg("--result", help="Backfilled task result text for a done task"),
+        _arg("--completion-contract", metavar="CONTRACT",
+             help="Rebind the completion contract (same validation as create: local-only, a real "
+                  "<owner>/<repository>, or exact GitHub PR URL; literal OWNER/REPO is invalid). "
+                  "Refused for running, done or archived tasks and for a task already bound to a PR."),
         *_STEP_HANDOFF,
     ], help="Edit task fields or recovery fields on an already-completed task"),
     _cmd("block", [

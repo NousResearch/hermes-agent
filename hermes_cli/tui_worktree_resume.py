@@ -131,13 +131,7 @@ def recreate_tui_worktree(cwd: str, session_id: str) -> Optional[str]:
     if entry is None:
         return None
     from hermes_cli._subprocess_compat import noninteractive_repo_git_env
-    from hermes_cli.worktree_ops import (
-        _copy_worktree_includes,
-        _git,
-        _git_quiet,
-        _retain_worktree_for_session,
-        _retention_store,
-    )
+    from hermes_cli.worktree_ops import _git_quiet, _retain_worktree_for_session, _retention_store
 
     repo_root, tree, branch = entry["repo_root"], Path(entry["path"]), entry["branch"]
     if tree.exists():  # a file, or a dir that appeared since: never overwrite it
@@ -146,23 +140,46 @@ def recreate_tui_worktree(cwd: str, session_id: str) -> Optional[str]:
     if env is None:
         return None
     try:
-        # A tree deleted by hand leaves its admin entry; drop it so the path can be added again.
+        # A deleted tree keeps its admin entry, locked when Hermes retained it for a session (an
+        # earlier recovery did): unlock it so the prune drops it and the path can be added again.
+        _git_quiet(["worktree", "unlock", str(tree)], repo_root, timeout=15, stdin=subprocess.DEVNULL, env=env)
         _git_quiet(["worktree", "prune"], repo_root, timeout=15, stdin=subprocess.DEVNULL, env=env)
-        tree.parent.mkdir(parents=True, exist_ok=True)
-        attempts = ([[str(tree), branch]] if _branch_exists(repo_root, branch)
-                    else [[str(tree), "-b", branch, "HEAD"]])
-        # The old branch may be checked out in another tree: start the new tree on a fresh branch.
-        attempts.append([str(tree), "-b", f"{branch}-{os.urandom(3).hex()}", "HEAD"])
-        for args in attempts:
-            result = _git(["worktree", "add", *args], repo_root, timeout=120, stdin=subprocess.DEVNULL, env=env)
-            if result.returncode == 0:
-                break
-        else:
-            logger.warning("could not recreate worktree %s: %s", tree, result.stderr.strip())
+        added = _add_tree(repo_root, tree, branch, env)
+        if added is None:
             return None
-        _copy_worktree_includes(repo_root, tree)
         _retain_worktree_for_session(repo_root, str(tree), session_id, _retention_store())
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning("could not recreate worktree %s: %s", tree, exc)
         return None
+    # The branch the tree is on now, so a later recovery restores this branch's commits.
+    record_tui_worktree({"path": str(tree), "branch": added, "repo_root": repo_root})
     return str(tree)
+
+
+def _add_tree(repo_root: str, tree: Path, branch: str, env) -> Optional[str]:
+    """Check *tree* out on *branch* (a fresh branch from HEAD when that one is checked out in
+    another tree) -> the branch used, or None. The checkout is made beside *tree* and moved into
+    place, so another chat in the same folder never sees a half-written one."""
+    from hermes_cli.worktree_ops import _copy_worktree_includes, _git, _git_quiet
+    staging = tree.with_name(f".{tree.name}.recreate-{os.urandom(3).hex()}")
+    tree.parent.mkdir(parents=True, exist_ok=True)
+    attempts = [(branch, [branch])] if _branch_exists(repo_root, branch) else [(branch, ["-b", branch, "HEAD"])]
+    fresh = f"{branch}-{os.urandom(3).hex()}"
+    attempts.append((fresh, ["-b", fresh, "HEAD"]))
+    for name, args in attempts:
+        result = _git(["worktree", "add", str(staging), *args], repo_root, timeout=120,
+                      stdin=subprocess.DEVNULL, env=env)
+        if result.returncode == 0:
+            break
+    else:
+        logger.warning("could not recreate worktree %s: %s", tree, result.stderr.strip())
+        return None
+    _copy_worktree_includes(repo_root, staging)
+    moved = _git(["worktree", "move", str(staging), str(tree)], repo_root, timeout=60,
+                 stdin=subprocess.DEVNULL, env=env)
+    if moved.returncode != 0:  # the folder appeared meanwhile: leave it, drop ours
+        logger.warning("could not move recreated worktree into %s: %s", tree, moved.stderr.strip())
+        _git_quiet(["worktree", "remove", "--force", str(staging)], repo_root, timeout=60,
+                   stdin=subprocess.DEVNULL, env=env)
+        return None
+    return name

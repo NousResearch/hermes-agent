@@ -6,6 +6,8 @@ from functools import cached_property
 import contextlib
 import json
 import logging
+import os
+import threading
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from persistence.core.errors import AuthorityRefusal
@@ -1253,6 +1255,10 @@ def workspace_ready(policy) -> bool:
     return cwd.is_absolute() and cwd.is_dir()
 
 
+# One rebuild per missing worktree path at a time (process-wide: chats of every profile share disks).
+_RECOVERY_LOCKS: dict[str, threading.Lock] = {}
+
+
 def recover_workspace(authority, session_id, policy) -> str | None:
     """Before a turn: a session whose Hermes worktree (``<repo>/.worktrees/<name>``) was removed
     gets a new tree at the same path, on its old branch when that survived, and its viewers a
@@ -1264,10 +1270,18 @@ def recover_workspace(authority, session_id, policy) -> str | None:
     if policy is None or not session_id or workspace_ready(policy) or not Path(policy.cwd).is_absolute():
         return None
     from hermes_cli.tui_worktree_resume import recreate_tui_worktree
-    path = recreate_tui_worktree(policy.cwd, session_id)
+    # Chats sharing the folder rebuild it once; the one that waited finds it back and warns too.
+    with _RECOVERY_LOCKS.setdefault(os.path.normcase(policy.cwd), threading.Lock()):
+        path = policy.cwd if workspace_ready(policy) else recreate_tui_worktree(policy.cwd, session_id)
     if path is None or not workspace_ready(policy):
         return None
     logger.info("recreated the removed worktree of session %s at %s", session_id, path)
+    terminal = json.loads(policy.terminal_json)
+    if str(terminal.get('TERMINAL_ENV') or '').strip().lower() == 'docker' and terminal_uses_host_cwd(terminal):
+        # Its container still mounts the deleted folder; the next command makes one on the new tree.
+        from terminal_backends.docker import remove_workspace_containers
+        from tools.terminal_tool import workspace_key_for
+        remove_workspace_containers(workspace_key_for(policy.cwd))
     live = authority.sessions.get(session_id) if authority is not None else None
     if live is not None:
         from agent.i18n import t

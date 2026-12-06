@@ -1191,13 +1191,40 @@ function tokenPreview(value) {
   return raw.length <= 8 ? 'set' : `...${raw.slice(-6)}`
 }
 
+/** The provider name `/api/status` lists for a gateway gated by
+ * HERMES_DASHBOARD_SESSION_TOKEN (the bundled session-token auth plugin). */
+const SESSION_TOKEN_PROVIDER = 'session-token'
+
+/** True when every provider `/api/status` advertises is the deployment
+ * session token: entries are bare names or `{ name }` objects. */
+function statusAdvertisesOnlySessionToken(statusBody) {
+  const providers = statusBody?.auth_providers
+
+  if (!Array.isArray(providers) || providers.length === 0) {
+    return false
+  }
+
+  return providers.every(provider => {
+    const name = typeof provider === 'string' ? provider : provider?.name
+
+    return typeof name === 'string' && name.trim() === SESSION_TOKEN_PROVIDER
+  })
+}
+
 /**
  * Classify a gateway's auth mode from its public /api/status body.
  * `auth_required: true` → OAuth gate engaged; otherwise legacy token auth.
+ * A gate whose only provider is the deployment session token is still token
+ * auth: the gated middleware accepts that token in `X-Hermes-Session-Token`,
+ * and there is no OAuth provider to sign in with.
  * Returns 'oauth' | 'token'.
  */
 function authModeFromStatus(statusBody) {
-  return statusBody && statusBody.auth_required ? 'oauth' : 'token'
+  if (!statusBody || !statusBody.auth_required) {
+    return 'token'
+  }
+
+  return statusAdvertisesOnlySessionToken(statusBody) ? 'token' : 'oauth'
 }
 
 /**

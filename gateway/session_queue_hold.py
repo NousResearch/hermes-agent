@@ -13,14 +13,14 @@ waits behind the held rows in FIFO order.
 
 The hold and the claim are one decision on the owner loop: the drain checks the head before its
 preflight, and the claim's loop-side stamp checks it again, returning a row a Stop held while that
-claim was in flight to the queue unstarted (``SessionAuthority._claim_next``).
+claim was in flight to the queue unstarted (``SessionAuthority._claim_next``). The release is one
+decision too: new input lifts the hold in its admission's commit step, only when that write created
+the row (a duplicate's receipt never does), and a drain exits on a hold only if the hold still names
+the head in the step it exits in, so a Resume that lands mid-claim is never lost.
 
 The hold is in memory: a gateway restart releases it, as it ends the turn the Stop was about.
 """
-import asyncio
 from dataclasses import asdict
-
-from gateway.session_persistence import authority_persistence
 
 
 def holds_head(live, pending, first):
@@ -55,25 +55,23 @@ def inherit(authority, ref, old_request_id, new_request_id):
         live.held_requests.add(new_request_id)
 
 
+def lift(live):
+    """Clear the hold; the caller publishes and schedules (``release``, or the admission of a
+    person's new input, whose own publish and drain scheduling follow in the same step)."""
+    live.held_requests.clear()
+
+
 def release(authority, ref):
-    """Lift the hold and let the FIFO run. A no-op (no publish) when nothing was held."""
+    """Lift the hold and let the FIFO run. A no-op (no publish) when nothing was held. A drain still
+    running (one returning a claim the hold caught) re-checks the hold before it exits, so the
+    ``rescan`` this schedule leaves it claims the head (``SessionAuthority._claim_with_retry``)."""
     live = authority.sessions.get(ref.session_id)
     if live is None or not live.held_requests:
         return False
-    live.held_requests.clear()
+    lift(live)
     authority._publish_pending(ref)
     authority._schedule(ref)
     return True
-
-
-async def is_new_input(connection, ref, submission):
-    """Whether ``prompt.submit``'s *submission* is input the person had not sent yet, read before it
-    is admitted. Only new input resumes a held queue: an exact retry (a lost receipt) may name the
-    very row the Stop held."""
-    store = authority_persistence(connection.authority)
-    known = await asyncio.to_thread(store.admissions.find, principal_id=connection.actor.subject,
-                                    session_id=ref.session_id, request_id=submission.request_id)
-    return known is None
 
 
 async def resume_queue(connection, ref, params):

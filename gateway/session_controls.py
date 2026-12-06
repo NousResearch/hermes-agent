@@ -859,13 +859,10 @@ class AuthorityConnection:
         self.authority.authorize(self.actor, ref, 'session:submit')
         from gateway.session_inbox import continue_if_inbox
         await continue_if_inbox(self, ref)  # a finished inbox run becomes this client's chat, once
-        from gateway.session_queue_hold import is_new_input, release
-        new_input = await is_new_input(self, ref, submission)
-        # The interactive WS is the one surface a restart's after-turn wait admits (#139041).
-        receipt = await self.authority.submit(self.actor, submission,
-                                              queue_while_restarting=self._operator is True)
-        if new_input:
-            release(self.authority, ref)  # the person's new input resumes the queue their Stop held
+        # The interactive WS is the one surface a restart's after-turn wait admits (#139041). The
+        # person's new input resumes the queue their Stop held (``session_queue_hold``).
+        receipt = await self.authority.submit(self.actor, submission, queue_while_restarting=self._operator is True,
+                                              resumes_hold=True)
         return asdict(receipt)
 
     def _voice_stop_key(self, ref, params):

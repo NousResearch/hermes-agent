@@ -920,7 +920,8 @@ class SessionAuthority:
         return results
 
     async def submit(self, actor: SessionActor, request: Submission, *, queue_while_restarting=False,
-                     _kanban_card=None, replaces=None, supersedes=None, api_target=None, hosted=None):
+                     _kanban_card=None, replaces=None, supersedes=None, api_target=None, hosted=None,
+                     resumes_hold=False):
         """``queue_while_restarting``: the caller is an interactive client attached to a restart's
         after-turn wait, which commits the input queued for the next owner. Machine callers (a2a,
         kanban, hosted rooms) keep the plain ``runtime_draining`` refusal and retry against the next
@@ -931,7 +932,10 @@ class SessionAuthority:
         settle interrupted (#134889 KB-8). Never a payload field: a client cannot supply it.
 
         ``replaces``, ``supersedes``, ``api_target`` and ``hosted`` are the admission's typed write
-        checks (``AdmissionRepository.admit``)."""
+        checks (``AdmissionRepository.admit``).
+
+        ``resumes_hold``: a person's ``prompt.submit``, which resumes the queue their Stop held
+        (``session_queue_hold``) when, and only when, this write admitted it as new."""
         self.authorize(actor, request.ref, 'session:submit')
         async with self.sessions[request.ref.session_id].mutation_lock:
             # Deletion can retire this session while the caller waits on its writer.
@@ -940,10 +944,10 @@ class SessionAuthority:
             with capture_lease():  # captured bytes are held from capture until commit or refusal
                 return await self._submit(actor, request, queue_only=queue_while_restarting is True,
                                           _kanban_card=_kanban_card, replaces=replaces, supersedes=supersedes,
-                                          api_target=api_target, hosted=hosted)
+                                          api_target=api_target, hosted=hosted, resumes_hold=resumes_hold)
 
     async def _submit(self, actor, request, *, queue_only=False, _kanban_card=None, replaces=None, supersedes=None,
-                      api_target=None, hosted=None):
+                      api_target=None, hosted=None, resumes_hold=False):
         self._require_admission_open(queue_only=queue_only)
         if (request.intent != 'queue' or not {'text'} <= set(request.payload) <= {
                 'text', 'attachments', 'finite', 'unattended', 'hermes_launched', 'surface', 'voice_context', 'interrupted',
@@ -980,17 +984,26 @@ class SessionAuthority:
                 'principal_id': actor.subject}
         def admit():
             try:
-                row, _created = store.admissions.admit(
+                row, created = store.admissions.admit(
                     epoch=self.epoch, principal_id=actor.subject, session_id=request.ref.session_id,
                     request_id=request.request_id, payload=payload, intent=request.intent,
                     gate=self.gate_refusal(queue_only=queue_only), replaces=replaces, supersedes=supersedes,
                     api_target=api_target, hosted=hosted)
-                return admission_row(row)
+                return admission_row(row), created
             except Exception:
                 self._release_refused_capture(request, payload)
                 raise
+
+        def admitted(result):
+            row, created = result
+            if resumes_hold and created:
+                # In the commit's own loop step: an idempotent duplicate (a retry, or a submit racing
+                # under the same id) names the row the Stop held, and never resumes the queue.
+                from gateway.session_queue_hold import lift
+                lift(self.sessions[request.ref.session_id])
+            return self._admitted(request.ref, None, row)
         from gateway.session_runtime_workers import tracked_write
-        return await tracked_write(self, admit, then=partial(self._admitted, request.ref, None), ordered=True,
+        return await tracked_write(self, admit, then=admitted, ordered=True,
                                    after=partial(self._schedule_admitted, request.ref))
 
     def _release_refused_capture(self, request, payload):
@@ -1617,7 +1630,12 @@ class SessionAuthority:
                 continue
             backoff = 0.0
             if row == 'held':
-                return None
+                # Decided in the step the drain exits in: a Resume that landed while a held claim was
+                # being returned found this drain still running (``_schedule`` only set ``rescan``).
+                from gateway.session_queue_hold import holds_head
+                if holds_head(live, None, first):
+                    return None
+                continue
             if row != 'classic_busy':
                 return row, first
             if self._drain_stopping(ref, live):

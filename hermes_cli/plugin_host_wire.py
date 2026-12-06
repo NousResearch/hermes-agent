@@ -63,6 +63,15 @@ _REMOTE_EXCEPTIONS: dict[str, type[BaseException]] = {
 _REMOTE_EXCEPTIONS["PluginHostUnsupported"] = PluginHostUnsupported
 
 
+class HostCallableReleased(LookupError):
+    """A hosted provider called a host-side callable whose receiver is gone (the per-turn agent was
+    collected, or the ref id is unknown). Registered below so it crosses as itself: the child side
+    no-ops exactly this and lets every other error through."""
+
+
+_REMOTE_EXCEPTIONS["HostCallableReleased"] = HostCallableReleased
+
+
 def error_payload(exc: BaseException) -> dict[str, Any]:
     """The wire form of ``exc``: its class name, plus the nearest class in ``_REMOTE_EXCEPTIONS``
     (so a ``json.JSONDecodeError`` is still caught by ``except ValueError`` on the other side).

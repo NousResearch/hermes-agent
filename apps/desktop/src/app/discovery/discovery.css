@@ -48,13 +48,6 @@
   color: var(--portal-text-primary);
 }
 
-:root[data-shell='portal'] .discovery-welcome-stage {
-  display: flex;
-  flex: 1;
-  inline-size: 100%;
-  min-inline-size: 0;
-}
-
 /* The 640 column (the landing's, tokens/space.css), 85px under the stage's top (State content 18695:17157), 24 between
    its groups. */
 :root[data-shell='portal'] .discovery-welcome {
@@ -126,8 +119,9 @@
 :root[data-shell='portal'] .discovery-welcome-eyebrow {
   margin: 0;
   color: var(--portal-text-quaternary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-caption-size);
+  font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-caption);
   line-height: 1.6;
   text-transform: uppercase;
@@ -163,7 +157,7 @@
   margin: 0;
   font-family: var(--portal-font-display);
   font-size: var(--portal-type-display-xl-size);
-  font-weight: var(--portal-weight-light);
+  font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-display);
   line-height: 1.2;
 }
@@ -312,8 +306,9 @@
 
 :root[data-shell='portal'] .discovery-welcome-place-line {
   color: var(--portal-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.2;
 }
 
@@ -322,9 +317,10 @@
   flex: none;
   min-inline-size: 5.5rem;
   color: var(--portal-text-secondary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-ui-size);
   font-variant-numeric: tabular-nums;
+  font-weight: var(--portal-weight-display);
   text-align: end;
 }
 
@@ -344,8 +340,9 @@
 :root[data-shell='portal'] .discovery-welcome-footnote {
   margin: 0;
   color: var(--portal-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.3;
 }
 
@@ -372,8 +369,9 @@
 :root[data-shell='portal'] .discovery-welcome-lead-line {
   margin: 0;
   color: var(--portal-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.2;
 }
 
@@ -459,8 +457,9 @@
   display: block;
   margin: 0;
   color: var(--portal-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.2;
 }
 
@@ -740,7 +739,7 @@
   border-radius: var(--portal-radius-control);
   background-color: var(--portal-surface-brand);
   color: var(--portal-text-on-brand);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-caption-size);
   font-weight: var(--portal-weight-medium);
   letter-spacing: var(--portal-tracking-caption);
@@ -823,8 +822,9 @@
   background: none;
   color: var(--portal-text-primary);
   cursor: pointer;
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.2;
   text-decoration: underline;
   text-underline-position: from-font;
@@ -838,8 +838,9 @@
 /* Hide ideas and Show ideas: small quiet mono text actions under the chips (18677:28385, 18677:28493). */
 :root[data-shell='portal'] .discovery-ideas-toggle {
   color: var(--portal-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-display);
 }
 
 :root[data-shell='portal'] .discovery-ideas-toggle:hover {
@@ -993,8 +994,9 @@
   gap: 1rem;
   min-inline-size: 5.5rem;
   color: var(--portal-text-secondary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-display);
 }
 
 :root[data-shell='portal'] .discovery-check-in-chevron {
@@ -1047,8 +1049,9 @@
 :root[data-shell='portal'] .discovery-developer-note {
   margin: 0;
   color: var(--portal-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.2;
 }
 
@@ -1105,8 +1108,9 @@
 :root[data-shell='portal'] .discovery-held-when {
   margin: 0;
   color: var(--portal-text-quaternary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-ui);
   line-height: 1.4;
 }
@@ -1153,8 +1157,9 @@
 :root[data-shell='portal'] .discovery-held-body {
   margin: 0;
   color: var(--portal-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.36;
 }
 
@@ -1234,8 +1239,9 @@
   border-radius: var(--portal-radius-surface);
   background-color: var(--portal-surface-chrome);
   color: var(--portal-text-secondary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.5;
 }
 

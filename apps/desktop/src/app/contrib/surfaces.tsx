@@ -15,14 +15,12 @@ import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { $activeConnectionId } from '@/store/connections'
 import { $gateway } from '@/store/gateway'
-import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $freshDraftReady, $gatewayState } from '@/store/session'
 import { $focusedSessionIsTile } from '@/store/session-focus'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
-import { $statusbarVisible } from '@/store/statusbar-prefs'
 
 import { ChatView } from '../chat'
 import { ChatSidebar } from '../chat/sidebar'
@@ -37,7 +35,6 @@ import {
   InboxView,
   MessagingView
 } from '../page-views'
-import { PortalGatewayMenuPanel } from '../redesign/portal-gateway-menu-panel'
 import { PortalStatusBarItems, PortalSystemStatus } from '../redesign/portal-status-bar'
 import { TerminalPaneChrome } from '../right-sidebar/terminal/chrome'
 import {
@@ -160,7 +157,7 @@ export const StatusbarSurface = memo(function StatusbarSurface({
   chatOpen,
   chatStatus,
   commandCenterOpen,
-  onClose
+  variant
 }: {
   actions: WiringActions
   agentsOpen: boolean
@@ -168,13 +165,10 @@ export const StatusbarSurface = memo(function StatusbarSurface({
   /** The redesign's status bar chips, in place of the classic bar. */
   chatStatus?: boolean
   commandCenterOpen: boolean
-  onClose?: () => void
+  /** The Settings ▸ System readout: the status items only, without the bar's chrome. */
+  variant?: 'system'
 }) {
   const portal = usePortalShell()
-  const advanced = useStore($showsAdvancedChrome)
-  // The mode-resolved bar visibility: in Simple it is up exactly when the bar carries something
-  // that must stay reachable (the free tier's Sign in, onboarding progress).
-  const statusbarVisible = useStore($statusbarVisible)
   const activeConnectionId = useStore($activeConnectionId)
   const activeGatewayProfile = useStore($activeGatewayProfile)
   const gatewayState = useStore($gatewayState)
@@ -218,22 +212,8 @@ export const StatusbarSurface = memo(function StatusbarSurface({
     return <PortalStatusBarItems contributed={contributed} items={portalItems} />
   }
 
-  if (onClose) {
-    return (
-      <>
-        <PortalGatewayMenuPanel
-          gatewayState={gatewayState}
-          inferenceStatus={inferenceStatus}
-          key={gatewayScope}
-          onClose={onClose}
-          onOpenSystem={() => actions.openCommandCenterSection('system')}
-          statusSnapshot={statusSnapshot}
-        />
-        {(advanced || statusbarVisible) && (
-          <PortalSystemStatus contributed={contributed} items={portalItems} />
-        )}
-      </>
-    )
+  if (variant === 'system') {
+    return <PortalSystemStatus contributed={contributed} items={portalItems} />
   }
 
   return <StatusbarControls items={statusbarItems} leftItems={leftStatusbarItems} sidebar={portal} />

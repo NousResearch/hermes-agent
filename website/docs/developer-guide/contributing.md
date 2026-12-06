@@ -40,8 +40,7 @@ edges, conservative at the waist.
   wanted work. "Every line traces to the request" applies to *feature* PRs; a declared
   refactor's request IS the extraction.
 - **Keep the core narrow.** Prefer, in order: extend existing code → CLI command + skill →
-  service-gated tool (`check_fn`) → plugin → MCP server in the catalog → new core tool (last
-  resort). See the Footprint Ladder below.
+  service-gated tool (`check_fn`) → plugin → new core tool (last resort). See the Footprint Ladder below.
 - **Extend, don't duplicate.** Check whether existing infrastructure covers the use case
   before adding a module/manager/hook. When 3+ open PRs integrate the same *category*
   (memory backends, providers, notifiers), design an ABC + orchestrator, wrap the existing
@@ -131,9 +130,7 @@ Choose the highest (least-footprint) rung that correctly solves the problem:
    capability is a property of the SESSION".
 4. **Plugin** — third-party/niche/user-specific; lives in `~/.hermes/plugins/` or a pip
    package, discovered at runtime.
-5. **MCP server (in the catalog)** — genuinely a tool but not core-fundamental. Zero permanent
-   core-schema footprint, reusable by any MCP host, reached via the built-in MCP client.
-6. **New core tool** — only when fundamental, broadly useful to nearly every user, and
+5. **New core tool** — only when fundamental, broadly useful to nearly every user, and
    unreachable via terminal + file or an MCP server (terminal, read_file, web_search,
    browser_exec).
 
@@ -311,6 +308,21 @@ session home, it sets the internal `HERMES_TEST_SANDBOX_HOME` marker. This lets
 re-imported test fixtures recognize their own sandbox instead of flagging it as
 real-home I/O. Do not set this marker yourself; set `HERMES_HOME` for a
 disposable development home and let the test runner isolate it.
+
+CI splits the suite into slices (`--slice I/N`). Every slice job computes the
+same partition from the checkout alone: longest-first over the committed
+`scripts/run_tests_slice_weights.json`, which lists each file that takes 8 s or
+more on CI, rounded to a power of two (every other file counts as 2 s). Stale
+weights never drop or repeat a file; they only unbalance the slices, and the
+runner notes entries for deleted files. To regenerate them, save the logs of
+all slice jobs of three recent green `main` runs and pass them in together.
+A file's median across the three runs keeps one slow runner, or a flaky file
+whose progress line adds up both attempts, from moving it to another bucket:
+
+```bash
+gh run view <run-id> --job <job-id> --log > run<run-id>-<job-id>.log   # each slice job of each run
+python scripts/run_tests_parallel.py --write-slice-weights run*.log
+```
 
 Run the relevant JS workspace checks for JS changes. Native install/update
 E2E runs on disposable CI hosts, never against the developer's live app.

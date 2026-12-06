@@ -158,3 +158,48 @@ async def test_a_config_outage_while_prefetching_is_left_to_the_body(profile_hom
         _WATCH.update(thread=threading.get_ident(), opens=[])
         assert _reenter(profile_home) == "coder-secret"  # read inline, as without the prefetch
         assert _WATCH["opens"], "an unprepared home is read by the body's own bind"
+
+
+@pytest.mark.asyncio
+async def test_a_home_that_cannot_be_keyed_leaves_the_prefetch_best_effort():
+    """A prefetch is best effort: a home whose preparation fails before it can even be keyed (an
+    unknown ``~user``) is left to the body's own bind, never raised out of the prefetch."""
+    from gateway.profile_scope_prefetch import prefetched_profile_scopes
+
+    async with prefetched_profile_scopes([Path("~no-such-user-164109/profile")]):
+        pass
+
+@pytest.mark.asyncio
+async def test_a_failed_fresh_prefetch_never_serves_the_older_record(profile_home, monkeypatch):
+    """A fresh re-read that fails leaves its home unprepared, as any failed preparation does: the body's
+    own bind reads it, and the record an enclosing prefetch made before the edit never answers."""
+    import gateway.run as gateway_run
+    from gateway.profile_scope_prefetch import prefetched_profile_scopes
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    def outage(_home):
+        raise ConfigBackendUnavailable("remote config backend unreachable")
+
+    async with prefetched_profile_scopes([profile_home]):
+        (profile_home / ".env").write_text("PROBE_TOKEN=externally-revoked\n", encoding="utf-8")
+        monkeypatch.setattr(gateway_run, "_load_profile_secret_scope", outage)
+        async with prefetched_profile_scopes([profile_home], fresh=True):
+            value = _reenter(profile_home)
+
+    assert value == "externally-revoked", "a failed fresh re-read served the record made before the edit"
+
+@pytest.mark.asyncio
+async def test_fresh_prefetch_observes_external_env_edit_off_loop(profile_home):
+    """After an async network yield (e.g. role reauthorization), a fresh prefetch reloads external
+    ``.env`` edits in a worker thread without reading profile files on the event loop."""
+    from gateway.profile_scope_prefetch import prefetched_profile_scopes
+
+    async with prefetched_profile_scopes([profile_home]):
+        (profile_home / ".env").write_text("PROBE_TOKEN=externally-revoked\n", encoding="utf-8")
+        _WATCH.update(thread=threading.get_ident(), opens=[])  # the re-read itself, too, stays off the loop
+        async with prefetched_profile_scopes([profile_home], fresh=True):
+            value = _reenter(profile_home)
+        opens, _WATCH["thread"] = list(_WATCH["opens"]), None
+
+    assert value == "externally-revoked"
+    assert opens == [], f"the event loop read profile files during fresh prefetch reentry: {opens}"

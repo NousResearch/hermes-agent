@@ -313,7 +313,8 @@
 .agent-history-group-label > span:first-of-type {
   min-width: 0;
   overflow: hidden;
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
+  font-weight: var(--portal-weight-display);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -455,8 +456,9 @@
   width: 100%;
   padding-block: 6px 4px;
   color: var(--ui-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-caption-size);
+  font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-caption);
   text-transform: uppercase;
 }

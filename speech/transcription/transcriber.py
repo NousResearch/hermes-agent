@@ -240,7 +240,7 @@ def _resolve_explicit_provider(provider: str) -> str:
     if resolver is not None:
         return resolver()
     spec = _CLOUD_PROVIDER_SPECS.get(provider)
-    if spec is None or spec[0]():
+    if spec is None or spec[0] is None or spec[0]():
         return provider
     logger.warning(spec[2])
     return "none"
@@ -449,9 +449,10 @@ def _transcribe_prepared_audio(
         # Never overwrite a neighboring WAV or leave converted voice notes behind.
         if remote and Path(file_path).suffix.lower() == ".caf":
             work_dir = cleanup.enter_context(TemporaryDirectory(prefix="hermes-caf-", ignore_cleanup_errors=True))
-            file_path = _convert_caf_to_wav(file_path, work_dir)
-            if not file_path:
+            converted = _convert_caf_to_wav(file_path, work_dir)
+            if not converted:
                 return _error_result("CAF audio could not be converted to WAV.")
+            file_path = converted
         # Best-effort pre-upload silence trim for built-in cloud providers.
         if provider in CLOUD_STT_PROVIDERS:
             trimmed = _trim_silence_for_cloud_stt(file_path, stt_config)

@@ -505,23 +505,46 @@ class _PipeControlProtocol(asyncio.Protocol):
                 self._transport.close()
 
 
+def query_gateway_control_checked(
+    home: Path,
+    verb: str,
+    *,
+    params: Optional[dict[str, Any]] = None,
+    timeout: float = _DEFAULT_CLIENT_TIMEOUT,
+) -> tuple[Optional[dict[str, Any]], bool]:
+    """Like :func:`query_gateway_control`, returning ``(result, reached)``.
+
+    ``reached`` is ``False`` only when the transport never connected to a listener (absent or
+    refused socket/pipe — zero request bytes sent), so non-idempotent callers such as
+    ``cron-run-now`` know it is safe to ensure/start a gateway and retry. Once a connection is
+    established, any send error, timeout, malformed reply, or ``ok: false`` response returns
+    ``(None, True)`` so callers do not send a second copy of a request the gateway may already run.
+    Never raises."""
+    payload: dict[str, Any] = {"verb": verb, "id": 1, "protocol": CONTROL_PROTOCOL_VERSION}
+    if params:
+        payload["params"] = params
+    request = json.dumps(payload).encode("utf-8") + b"\n"
+    query = _query_windows_pipe_with_status if _IS_WINDOWS else _query_unix_socket_with_status
+    try:
+        raw, reached = query(Path(home), request, timeout)
+    except (OSError, RuntimeError, ValueError):
+        return None, True
+    if not raw:
+        return None, reached
+    try:
+        response = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None, True
+    result = response.get("result") if isinstance(response, dict) and response.get("ok") is True else None
+    return (result if isinstance(result, dict) else None), True
+
+
 def query_gateway_control(home: Path, verb: str, *, params: Optional[dict[str, Any]] = None,
                           timeout: float = _DEFAULT_CLIENT_TIMEOUT) -> Optional[dict[str, Any]]:
     """Ask the gateway serving ``home`` a control verb; returns its ``result`` payload. Any failure (no/stale
     socket, timeout, malformed answer, ``ok: false``) returns None so callers fall back to the scan layer.
     ``params`` carries verb arguments (e.g. ``{"old": ..., "new": ...}``). Never raises."""
-    payload: dict[str, Any] = {"verb": verb, "id": 1, "protocol": CONTROL_PROTOCOL_VERSION}
-    if params:
-        payload["params"] = params
-    request = json.dumps(payload).encode("utf-8") + b"\n"
-    query = _query_windows_pipe if _IS_WINDOWS else _query_unix_socket
-    try:
-        raw = query(Path(home), request, timeout)
-        response = json.loads(raw.decode("utf-8")) if raw else None
-    except Exception:
-        return None
-    result = response.get("result") if isinstance(response, dict) and response.get("ok") is True else None
-    return result if isinstance(result, dict) else None
+    return query_gateway_control_checked(home, verb, params=params, timeout=timeout)[0]
 
 
 def _read_response_line(read: Callable[[], bytes], deadline: float) -> Optional[bytes]:
@@ -537,27 +560,53 @@ def _read_response_line(read: Callable[[], bytes], deadline: float) -> Optional[
     return b"".join(chunks).partition(b"\n")[0] or None
 
 
-def _query_unix_socket(home: Path, request: bytes, timeout: float) -> Optional[bytes]:
+def _query_unix_socket_with_status(home: Path, request: bytes, timeout: float) -> tuple[Optional[bytes], bool]:
     path = resolve_client_socket_path(home)
     if path is None:
-        return None
-    # OSError covers ConnectionRefusedError / FileNotFoundError on connect and socket.timeout on read.
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock, contextlib.suppress(OSError):
+        return None, False
+    # Pre-connect OSError (FileNotFoundError / ConnectionRefusedError / stale socket) proves zero
+    # request bytes were sent. Once connect() succeeds, any send/read timeout or reset is treated
+    # as reached so non-idempotent callers do not retry a request the gateway may already run.
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(timeout)
-        sock.connect(str(path))
-        sock.sendall(request)
-        return _read_response_line(lambda: sock.recv(65536), time.monotonic() + timeout)
-    return None
+        try:
+            sock.connect(str(path))
+        except OSError:
+            return None, False
+        with contextlib.suppress(OSError):
+            sock.sendall(request)
+            return _read_response_line(lambda: sock.recv(65536), time.monotonic() + timeout), True
+    return None, True
 
 
-def _query_windows_pipe(home: Path, request: bytes, timeout: float) -> Optional[bytes]:
+def _query_unix_socket(home: Path, request: bytes, timeout: float) -> Optional[bytes]:
+    return _query_unix_socket_with_status(home, request, timeout)[0]
+
+
+def _query_windows_pipe_with_status(home: Path, request: bytes, timeout: float) -> tuple[Optional[bytes], bool]:
     """The native overlapped client checks its deadline per I/O step, but SID verification and the
     connect/peer handshake are still synchronous calls into the pipe. Run the exchange on an
     abandoned-at-deadline worker so a peer that never answers costs ``timeout``, never forever —
-    the bound ``_query_unix_socket`` already gets from ``sock.settimeout`` (#132547)."""
+    the bound ``_query_unix_socket`` already gets from ``sock.settimeout`` (#132547).
+
+    Returns ``(raw, reached)`` where ``reached=False`` only when ``CreateFile`` failed with
+    ``FileNotFoundError`` or ``PermissionError`` before any bytes were written."""
     from agent.deadline import run_bounded_sync
-    outcome = run_bounded_sync(lambda: _windows_pipe_exchange(home, request, timeout), timeout, label="control-pipe")
-    return None if outcome.timed_out else outcome.value
+
+    def _exchange() -> tuple[Optional[bytes], bool]:
+        try:
+            return _windows_pipe_exchange(home, request, timeout), True
+        except (FileNotFoundError, PermissionError):
+            return None, False
+        except OSError:
+            return None, True
+
+    outcome = run_bounded_sync(_exchange, timeout, label="control-pipe")
+    return (None, True) if outcome.timed_out else outcome.value
+
+
+def _query_windows_pipe(home: Path, request: bytes, timeout: float) -> Optional[bytes]:
+    return _query_windows_pipe_with_status(home, request, timeout)[0]
 
 
 def _windows_pipe_exchange(home: Path, request: bytes, timeout: float) -> Optional[bytes]:  # pragma: no cover - wine2e lane

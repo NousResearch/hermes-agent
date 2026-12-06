@@ -832,3 +832,122 @@ describe('active running indicators (HADESK-284)', () => {
     }
   })
 })
+
+describe('the full-title tooltip on truncated chat rows', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  const longTitle = 'A very long chat title that the sidebar row cannot possibly fit inside itself'
+
+  const setWidths = (el: HTMLElement, scrollWidth: number, clientWidth: number) => {
+    Object.defineProperty(el, 'scrollWidth', { configurable: true, value: scrollWidth })
+    Object.defineProperty(el, 'clientWidth', { configurable: true, value: clientWidth })
+  }
+
+  const mountRow = (onResumeSession = noop) => {
+    const session = makeCwdSession('/www/app', {
+      connection_id: 'local',
+      id: 'truncated-title',
+      profile: 'default',
+      title: longTitle
+    })
+
+    $sessions.set([session])
+
+    return render(
+      <MemoryRouter>
+        <StableNavigateProvider>
+          <RootTooltipProvider>
+            <SimplifiedSessionList
+              activeSessionId={null}
+              ambiguousIds={new Set()}
+              onArchiveSession={noop}
+              onBranchSession={noop}
+              onDeleteSession={noop}
+              onResumeSession={onResumeSession}
+              onUpdate={noop}
+              pinnedIds={new Set()}
+              sessions={[session]}
+            />
+          </RootTooltipProvider>
+        </StableNavigateProvider>
+      </MemoryRouter>
+    )
+  }
+
+  it('shows the whole title after a settled hover once the row title is truncated', () => {
+    vi.useFakeTimers()
+    mountRow()
+
+    const title = screen.getByText(longTitle)
+
+    setWidths(title, 480, 140)
+
+    act(() => {
+      fireEvent.pointerEnter(title)
+      vi.advanceTimersByTime(400)
+    })
+
+    expect(screen.getByRole('tooltip').textContent).toContain(longTitle)
+  })
+
+  it('stays quiet when the title already fits the row', () => {
+    vi.useFakeTimers()
+    mountRow()
+
+    const title = screen.getByText(longTitle)
+
+    setWidths(title, 140, 140)
+
+    act(() => {
+      fireEvent.pointerEnter(title)
+      vi.advanceTimersByTime(400)
+    })
+
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('opens on keyboard focus without waiting for the hover delay', () => {
+    mountRow()
+
+    const title = screen.getByText(longTitle)
+
+    setWidths(title, 480, 140)
+
+    // A real Tab puts the document in keyboard modality before focus lands on
+    // the row button; `focusin` then bubbles into the title span. jsdom never
+    // matches `:focus-visible`, so state the ring Chromium would paint.
+    fireEvent.keyDown(title, { key: 'Tab' })
+
+    const rowButton = screen.getByRole('button', { name: longTitle })
+    const nativeMatches = rowButton.matches.bind(rowButton)
+
+    Object.defineProperty(rowButton, 'matches', {
+      configurable: true,
+      value: (selector: string) => (selector === ':focus-visible' ? true : nativeMatches(selector))
+    })
+
+    act(() => {
+      rowButton.focus()
+    })
+
+    expect(screen.getByRole('tooltip').textContent).toContain(longTitle)
+  })
+
+  it('keeps row activation and its context menu working beneath the title tooltip', () => {
+    const onResumeSession = vi.fn()
+
+    mountRow(onResumeSession)
+
+    const title = screen.getByText(longTitle)
+
+    setWidths(title, 480, 140)
+
+    fireEvent.click(title)
+    expect(onResumeSession).toHaveBeenCalledTimes(1)
+
+    fireEvent.contextMenu(title)
+    expect(screen.getByRole('menu')).toBeTruthy()
+  })
+})

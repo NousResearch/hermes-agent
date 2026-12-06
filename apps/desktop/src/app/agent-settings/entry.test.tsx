@@ -144,6 +144,10 @@ const api = vi.fn(async ({ path, method }: Request): Promise<unknown> => {
     }
   }
 
+  if (pathname === '/api/providers/oauth') {
+    return { providers: [], connections: [] }
+  }
+
   return {}
 })
 
@@ -431,6 +435,24 @@ it('draws the settings section list inside the Settings tab, below the tabs', as
   )
 })
 
+it('opens this agent’s Providers & Keys from the Overview Behavior card (HADESK-371)', async () => {
+  profilesBackend([profileRow('default')])
+  const route = mountWithRoute('/settings?agentProfile=default&connection=beta')
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Providers & Keys' }))
+
+  await waitFor(() => {
+    const params = new URLSearchParams(route().split('?')[1])
+    expect(params.get('panel')).toBe('settings')
+    expect(params.get('tab')).toBe('agent:providers')
+  })
+
+  // The agent page shows every provider surface the removed sidebar used to switch between.
+  expect(await screen.findByRole('heading', { name: en.settings.nav.providerAccounts })).toBeTruthy()
+  expect(screen.getByRole('heading', { name: en.settings.nav.providerApiKeys })).toBeTruthy()
+  expect(screen.getByText(en.settings.sections.advanced, { selector: 'summary *' })).toBeTruthy()
+})
+
 function profileRow(name: string, extra: Record<string, unknown> = {}) {
   return {
     name,
@@ -538,6 +560,35 @@ it('opens the Routines page from the Overview’s Routines row, as its neighbour
   fireEvent.click((await screen.findAllByRole('button', { name: new RegExp(`^${en.cron.title}`) }))[0])
 
   expect(screen.getByTestId('location').textContent).toBe('/cron')
+})
+
+it('lists a routine once in Recent activity: its delivery chat, not its runs', async () => {
+  const rows = [
+    { id: 'run-2', source: 'cron', title: 'Weekly report · Dec 04 12:10', last_active: 400, started_at: 400 },
+    { id: 'run-1', source: 'cron', title: 'Weekly report · Dec 04 12:05', last_active: 300, started_at: 300 },
+    { id: 'bot-chat', source: 'cli', title: 'Bot Chat', last_active: 390, started_at: 100 },
+    { id: 'trip', source: 'desktop', title: 'Trip planning', last_active: 200, started_at: 200 }
+  ]
+
+  // The real endpoint honors `exclude_sources`; this fake does the same.
+  api.mockImplementation(async (request: Request) => {
+    const [pathname, query = ''] = request.path.split('?')
+
+    if (pathname !== '/api/profiles/sessions') {
+      return defaultApi(request)
+    }
+
+    const excluded = new URLSearchParams(query).get('exclude_sources')?.split(',') ?? []
+    const sessions = rows.filter(row => !excluded.includes(row.source))
+
+    return { sessions, total: sessions.length, limit: 5, offset: 0 }
+  })
+  $apiRequestScope.set({ connectionId: null, profile: 'default' })
+  mount('/settings?agentProfile=default')
+
+  expect(await screen.findByText('Bot Chat')).toBeTruthy()
+  expect(screen.getByText('Trip planning')).toBeTruthy()
+  expect(screen.queryByText(/^Weekly report ·/)).toBeNull()
 })
 
 const screenControls = () => screen.findAllByRole('button', { name: new RegExp(`^${botsText().screen.portalTitle}`) })

@@ -19,7 +19,7 @@ import { PromptOverlays } from '@/components/prompt-overlays'
 import { TitleMenuTrigger } from '@/components/ui/title-menu-trigger'
 import { type HermesGateway, type ResolvedOwner } from '@/hermes'
 import { useI18n } from '@/i18n'
-import type { ChatMessage } from '@/lib/chat-messages'
+import { type ChatMessage, retireSupersededErrorCards } from '@/lib/chat-messages'
 import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
 import { useStoreSelector } from '@/lib/use-session-slice'
@@ -48,6 +48,7 @@ import {
 } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionStates, sessionTileDelegate } from '@/store/session-states'
+import { usePortalShell } from '@/store/shell-variant'
 import { $transcriptTailBySessionId, transcriptTailState } from '@/store/transcript-tail'
 import { isAuxiliaryWindow } from '@/store/windows'
 
@@ -239,6 +240,31 @@ function useMessagesWhileVisible($messages: ReadableAtom<ChatMessage[]>, enabled
 }
 
 /**
+ * The transcript as painted: superseded error cards retired against the session's own
+ * route. `liveMessages` is the live store, whose tail holds the conversation's newest
+ * prompt even when `messages` is an older history page.
+ */
+function usePaintedMessages(
+  messages: ChatMessage[],
+  liveMessages: ChatMessage[],
+  runtimeId: null | string
+): ChatMessage[] {
+  const latestUser = useMemo(() => liveMessages.findLast(m => m.role === 'user' && !m.hidden), [liveMessages])
+  // One string, so only a model/provider change in $sessionStates re-renders.
+  const routeKey = useStoreSelector($sessionStates, states => {
+    const state = runtimeId ? states[runtimeId] : undefined
+
+    return state ? `${state.provider}\n${state.model}` : '\n'
+  })
+
+  return useMemo(() => {
+    const [provider = '', model = ''] = routeKey.split('\n')
+
+    return retireSupersededErrorCards(messages, { model, provider }, latestUser)
+  }, [latestUser, messages, routeKey])
+}
+
+/**
  * Owns the $messages subscription and the assistant-ui external-store runtime.
  *
  * Isolated from ChatView so the per-token delta flush (which replaces the
@@ -340,6 +366,7 @@ export function ChatRuntimeBoundary({
   }, [messages, windowPages])
 
   const currentMessages = history.page?.messages ?? windowedMessages
+  const paintedMessages = usePaintedMessages(currentMessages, messages, runtimeId)
   // Release the store's paged-through history (persisted rows older than the
   // window) instead of retaining it for the window's lifetime (#77311). A
   // static history page is not the live store, and neither is a suppressed
@@ -351,7 +378,7 @@ export function ChatRuntimeBoundary({
     runtimeId,
     storedSessionId: storedId
   })
-  const runtimeMessageRepository = useRuntimeMessageRepository(currentMessages)
+  const runtimeMessageRepository = useRuntimeMessageRepository(paintedMessages)
   // Subscribed (not read imperatively) so the "Show earlier" affordance
   // appears/retires as tail hydrations and backfill pages record their state.
   const transcriptTailStates = useStore($transcriptTailBySessionId)
@@ -428,13 +455,14 @@ export function ChatRuntimeBoundary({
     reload: onReload
   })
   const newerAvailable = history.page?.newerAvailable ?? false
-  const { revealRow, returnToLatest } = history
+  const { revealNewer, revealRow, returnToLatest } = history
   const historicalMessages = history.page?.messages
 
   const transcriptWindow = useMemo(
     () => ({
       olderAvailable,
       expandWindow,
+      expandNewerWindow: revealNewer,
       revealRow,
       returnToLatest,
       // Live navigation reads the session store. Broadcasting the changing
@@ -443,7 +471,16 @@ export function ChatRuntimeBoundary({
       isHistorical,
       newerAvailable
     }),
-    [expandWindow, olderAvailable, revealRow, returnToLatest, historicalMessages, isHistorical, newerAvailable]
+    [
+      expandWindow,
+      olderAvailable,
+      revealNewer,
+      revealRow,
+      returnToLatest,
+      historicalMessages,
+      isHistorical,
+      newerAvailable
+    ]
   )
 
   const runtime = useIncrementalExternalStoreRuntime<ThreadMessage>({
@@ -478,6 +515,11 @@ export function ChatRuntimeBoundary({
       </TranscriptWindowProvider>
     </ComposerScopeProvider>
   )
+}
+
+/** Vibe hearts are a classic-only flourish: the portal redesign never mounts the field. */
+function ClassicComposerHeartField() {
+  return usePortalShell() ? null : <ComposerHeartField />
 }
 
 // Memoized: the tile caller (session-tile.tsx) and the contrib surface re-render
@@ -811,7 +853,7 @@ const ChatViewContent = memo(function ChatViewContent({
             <ResumeExhaustedOverlay onRetryResume={onRetryResume} sessionId={routedSessionId} />
           )}
           {showChatBar && <ScrollToBottomButton sessionId={activeSessionId} />}
-          <ComposerHeartField />
+          <ClassicComposerHeartField />
           {/* A session drag hovering an EDGE hands the visual to the zone
               target; the link overlay shows only for the center region. */}
           <ChatDropOverlay kind={overlayKind} />

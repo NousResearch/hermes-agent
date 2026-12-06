@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
-from typing import Iterable, Iterator, Optional
+from typing import Generator, Iterable, Optional
 
 _sink: contextvars.ContextVar[Optional[set[str]]] = contextvars.ContextVar("connector_data_use", default=None)
 
 
 @contextlib.contextmanager
-def collect_data_use() -> Iterator[set[str]]:
+def collect_data_use() -> Generator[set[str], None, None]:
     sink: set[str] = set()
     token = _sink.set(sink)
     try:

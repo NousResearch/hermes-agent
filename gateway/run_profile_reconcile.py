@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from functools import partial
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -32,6 +33,13 @@ from hermes_cli.config_backend import ConfigBackendUnavailable
 from utils import file_cache_version
 
 logger = logging.getLogger(__name__)
+
+
+def _observer_profile_event(event: str, home: Path) -> None:
+    """``profile_removed``/``profile_ready`` on the config observer host's lifecycle, when one is loaded."""
+    observer_lifecycle = sys.modules.get("hermes_cli.config_observer.lifecycle")
+    if observer_lifecycle is not None:
+        getattr(observer_lifecycle, event)(home)
 
 _PROFILE_RESCAN_INTERVAL_SECS = 30.0
 _PROFILE_SIGNATURE_FILES = (".env",)  # config.yaml: the config backend's version, below
@@ -474,6 +482,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
             logger.error("[MULTIPLEX] Profile '%s' not served: %s", name, exc)
             return f"home owned by another gateway: {exc}"
         if getattr(self, "session_authorities", None) is None:
+            await asyncio.to_thread(_observer_profile_event, "profile_ready", home)
             return None
         try:
             await serve_profile_runtime(self, name, home)
@@ -489,6 +498,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                          name, home, exc, exc_info=True)
             release_profile_home(self, home)
             return f"session store unusable: {exc}"
+        await asyncio.to_thread(_observer_profile_event, "profile_ready", home)  # after the writer prepared it
         return None
 
     def _live_resource_claims(self, active: str) -> dict[tuple, str]:
@@ -535,6 +545,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         """
         from gateway.run import _profile_runtime_scope, _write_runtime_status_quiet
         from gateway.run_runtime import release_profile_home, unserve_profile_runtime
+        _observer_profile_event("profile_removed", home)  # the config observer stops admitting it first
         # Retire before teardown; a False verdict (writer outlived its Stop) is honoured below.
         retired = getattr(self, 'session_authorities', None) is None or await unserve_profile_runtime(self, home)
         pending = (getattr(self, "_profile_failed_platforms", None) or {}).pop(name, None) or {}

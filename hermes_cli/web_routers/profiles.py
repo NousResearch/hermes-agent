@@ -871,6 +871,7 @@ async def create_profile_endpoint(body: ProfileCreate):
         # socket, and on the gateway's own listener (the Webapp) that socket answers on this loop.
         result = await asyncio.to_thread(provision_profile, request)
     path = result.path
+    await asyncio.to_thread(_observer_profile_ready, path)  # after the canonical creation, off the loop
 
     # Hub installs spawn async, scoped via `-p <name>` (a fresh subprocess re-binds
     # skills_hub.SKILLS_DIR at import). PIDs go back for the UI to poll.
@@ -963,6 +964,14 @@ async def open_profile_terminal_endpoint(name: str):
             else:
                 raise HTTPException(status_code=400, detail="No supported terminal emulator found")
     return {"ok": True, "command": command}
+
+
+def _observer_profile_ready(home: Path) -> None:
+    """Capture a profile the dashboard just created or imported, when a config observer host runs here
+    (rename and delete reach the host through ``profiles`` itself)."""
+    observer_lifecycle = sys.modules.get("hermes_cli.config_observer.lifecycle")
+    if observer_lifecycle is not None:
+        observer_lifecycle.profile_ready(home)
 
 
 @router.patch("/api/profiles/{name}")
@@ -1194,6 +1203,7 @@ async def import_profile_endpoint(body: ProfileImport):
                          bad_request=(ValueError, FileExistsError)):
         profile_dir = await run_in_threadpool(
             profiles_mod.import_profile, archive, name=(body.name or "").strip() or None)
+    await run_in_threadpool(_observer_profile_ready, profile_dir)
 
     imported = profile_dir.name
 

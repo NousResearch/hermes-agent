@@ -52,6 +52,7 @@ class Registration:
 _REGISTRY_LOCK = threading.Lock()
 _REGISTRY: dict[str, Registration] = {}
 _RECAPTURE: Optional[Callable[[Optional[str]], None]] = None  # the host's recapture, set while it runs
+_LOCAL = threading.local()  # .recapturing: an owner hook inside a recapture neither closes nor recaptures
 
 
 def _reset_registry_in_child() -> None:
@@ -171,6 +172,36 @@ def confirm_published(registry: PublishedLayers, kind: Optional[str], home_key: 
         return True
 
 
+def _recapture_keys(keys: list[str]) -> None:
+    recapture = _RECAPTURE
+    if recapture is None or not keys:
+        return
+    _LOCAL.recapturing = True
+    try:
+        for key in keys:
+            recapture(key)
+    finally:
+        _LOCAL.recapturing = False
+
+
+def profile_removed(home: Any) -> None:
+    """A profile leaves this host (tombstone, delete, rename's old/new name, unserve): close its admission;
+    no later confirmation reopens it, only a new registration by its owner."""
+    if not _REGISTRY:
+        return
+    from hermes_constants import hermes_home_key
+    revoke_observer_home(hermes_home_key(home), cause=InvalidationCause.PROFILE_REMOVED)
+
+
+def profile_ready(home: Any) -> None:
+    """The lifecycle writer finished preparing *home* (served, created, imported, renamed, rolled back):
+    capture it now when a host runs in this process. Never called from a request."""
+    if getattr(_LOCAL, "recapturing", False):
+        return
+    from hermes_constants import hermes_home_key
+    _recapture_keys([hermes_home_key(home)])
+
+
 def _bracket(home_keys: Optional[list[str]], step: int) -> list[str]:
     with _REGISTRY_LOCK:
         keys = list(_REGISTRY) if home_keys is None else [k for k in home_keys if k in _REGISTRY]
@@ -187,7 +218,7 @@ def owner_mutation(home: Any = None) -> Iterator[None]:
     """Bracket an owner's change of env/policy/secrets for *home* (None: every registration). Admission
     closes before the change; only the outermost bracket that completes asks the host to capture again,
     after the change and outside every lock. A failed change leaves the homes unavailable."""
-    if not _REGISTRY:
+    if not _REGISTRY or getattr(_LOCAL, "recapturing", False):
         yield
         return
     from hermes_constants import hermes_home_key
@@ -199,7 +230,5 @@ def owner_mutation(home: Any = None) -> Iterator[None]:
         ok = True
     finally:
         done = _bracket(keys, -1)
-        recapture = _RECAPTURE
-        if ok and recapture is not None:
-            for key in done:
-                recapture(key)
+        if ok:
+            _recapture_keys(done)

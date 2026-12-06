@@ -5,6 +5,8 @@ import asyncio
 import logging
 import os
 import threading
+from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI
 from hermes_cli.pty_session import run_reaper
@@ -250,7 +252,34 @@ async def http_lifespan(app: FastAPI):
 
 
 @asynccontextmanager
+async def observer_host_lifespan(app: Any):
+    """The config observer host for this listener: every authorized profile is classified and captured
+    before the lifespans start services and before requests; at shutdown every admission closes. A home
+    without material answers 503 until its writer prepares it; listener-ready is not observer-ready."""
+    from hermes_cli.config_observer.host import start_observer_host, stop_observer_host
+    try:
+        await asyncio.to_thread(start_observer_host, app, profile_homes=_observer_profile_homes())
+    except Exception:  # the activity endpoint then answers 503; the listener and its services still start
+        logger.warning("config observer host did not start; observed reads answer 503")
+    try:
+        yield
+    finally:
+        stop_observer_host()
+
+
+def _observer_profile_homes() -> list[Path]:
+    """The process home plus every profile this host may serve (parked and standalone included, profiles a
+    plugin runs elsewhere excluded), from the directory listing only."""
+    from hermes_cli.profiles import profiles_to_serve
+    from hermes_constants import get_process_hermes_home
+    homes = [Path(get_process_hermes_home())]
+    homes.extend(home for _, home in profiles_to_serve(multiplex=True, include_standalone=True, include_parked=True,
+                                                       include_run_elsewhere=False))
+    return homes
+
+
+@asynccontextmanager
 async def app_lifespan(app: FastAPI):
     lifespan = http_lifespan if getattr(app.state, "gateway_runner", None) is not None else standalone_lifespan
-    async with lifespan(app):
+    async with observer_host_lifespan(app), lifespan(app):
         yield

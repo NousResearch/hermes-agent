@@ -2202,6 +2202,13 @@ def _refuse_rename_without_file_tooling(old_canon: str) -> None:
             "backend under that name, and renaming it there is not supported. Nothing was changed.")
 
 
+def _observer_profile_event(event: str, home: Path) -> None:
+    """``profile_removed``/``profile_ready`` on the config observer host's lifecycle, when one is loaded."""
+    observer_lifecycle = sys.modules.get("hermes_cli.config_observer.lifecycle")
+    if observer_lifecycle is not None:
+        getattr(observer_lifecycle, event)(home)
+
+
 def rename_profile(old_name: str, new_name: str) -> Path:
     """Rename a profile: directory, wrapper script, service, active_profile. The default
     profile's home IS the installation root, so "renaming" it sets a presentation-only
@@ -2238,6 +2245,9 @@ def rename_profile(old_name: str, new_name: str) -> Path:
     gw_running = _check_gateway_running(old_dir)
     service_removed = live_mux = renamed = False
     old_identity, unfinished_delete = None, named_profile_is_deleted(old_dir)
+    # A config observer host in this process stops admitting both names before anything moves.
+    _observer_profile_event("profile_removed", old_dir)
+    _observer_profile_event("profile_removed", new_dir)
     try:
         service_removed = _cleanup_gateway_service(old_canon, old_dir)
         _maybe_unregister_gateway_service(old_canon)
@@ -2262,11 +2272,13 @@ def rename_profile(old_name: str, new_name: str) -> Path:
         if moved:
             clear_named_profile_deleted(old_dir)
             clear_named_profile_deleted(new_dir)
+            _observer_profile_event("profile_ready", new_dir)  # a fresh capture: nothing of the old name
         elif not unfinished_delete:  # a delete that did not finish stays tombstoned and unregistered
             if live_mux:
                 clear_named_profile_deleted(old_dir)
                 _notify_multiplexer(old_canon)
             _maybe_register_gateway_service(old_canon)
+            _observer_profile_event("profile_ready", old_dir)  # reopened by its owner after the rollback
             if service_removed:
                 print(f"⚠ The gateway service was removed. Reinstall it with: hermes -p {old_canon} gateway install")
     print(f"✓ Renamed {old_dir.name} → {new_dir.name}")

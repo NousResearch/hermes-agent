@@ -472,6 +472,10 @@ def named_profile_delete_incomplete(profile_home: str | Path) -> bool:
 
 
 def mark_named_profile_deleted(profile_home: str | Path, *, incomplete: bool = False) -> None:
+    # A config observer host in this process stops admitting the profile before its tombstone lands.
+    observer_lifecycle = sys.modules.get("hermes_cli.config_observer.lifecycle")
+    if observer_lifecycle is not None:
+        observer_lifecycle.profile_removed(profile_home)
     marker = profile_tombstone_path(Path(profile_home))
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_bytes(TOMBSTONE_INCOMPLETE if incomplete else TOMBSTONE_DELETED)

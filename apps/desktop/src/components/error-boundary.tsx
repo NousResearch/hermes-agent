@@ -155,7 +155,8 @@ export function RootErrorBoundary({ children }: { children: ReactNode }) {
 
 function RootErrorFallback({ error, reset }: ErrorBoundaryFallbackProps) {
   const { t } = useI18n()
-  const portalShell = typeof document !== 'undefined' && document.documentElement.getAttribute('data-shell') === 'portal'
+  const portalShell =
+    typeof document !== 'undefined' && document.documentElement.getAttribute('data-shell') === 'portal'
 
   return (
     <div

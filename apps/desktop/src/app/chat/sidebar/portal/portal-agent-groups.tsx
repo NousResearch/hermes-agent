@@ -162,7 +162,8 @@ function AgentCard({
   const outlineRef = useAgentOutline(open, deviceOpen)
   const hydratingConnections = useStore($hydratingSecondaryConnections)
   const toggleLabel = `${open ? t.common.collapse : t.common.expand}: ${agent.label}`
-  const hydrating = chats.value === 0 && !chats.more && Boolean(agent.connectionId && hydratingConnections.has(agent.connectionId))
+  const hydrating =
+    chats.value === 0 && !chats.more && Boolean(agent.connectionId && hydratingConnections.has(agent.connectionId))
   const collapsedLive = useCollapsedLiveSummary(open, collapsedSessions)
   const rollupSpoken = formatCollapsedRollupSpoken(collapsedLive.summary, t.sidebar.row)
   const collapsedRollup = collapsedLive.summary.dominant ? (
@@ -273,11 +274,7 @@ function AgentCard({
           )}
         </div>
       </PortalAgentContextMenu>
-      <PortalDisclosure
-        className="portal-agent-body-clip"
-        open={open}
-        ownerSelector=".portal-agent-collapse"
-      >
+      <PortalDisclosure className="portal-agent-body-clip" open={open} ownerSelector=".portal-agent-collapse">
         {() => (
           <>
             <ProfileGroupHeaderSlot
@@ -513,9 +510,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   // are all hidden renders no row, so it never takes a slot Move up / Move down can swap against.
   const machineKeys = [
     ...new Set(
-      [...groups.keys()]
-        .filter(connectionId => (groups.get(connectionId)?.length ?? 0) > 0)
-        .map(machineOrderKey)
+      [...groups.keys()].filter(connectionId => (groups.get(connectionId)?.length ?? 0) > 0).map(machineOrderKey)
     )
   ]
 

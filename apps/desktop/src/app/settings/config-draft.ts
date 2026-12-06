@@ -26,38 +26,54 @@ export interface ConfigSettingsDraft {
 /** The owner route retains one editor draft when its presentation changes. */
 export const ConfigSettingsDraftContext = createContext<RefObject<ConfigSettingsDraft | null> | null>(null)
 
-/** Whether *config* has the entry at *path*, read by segment (a name like `constructor` is data). */
-function hasEntry(config: HermesConfigRecord, path: readonly string[]): boolean {
+/** The entry at *path* in *config*, read by segment (a name like `constructor` is data). */
+function entryAt(config: HermesConfigRecord, path: readonly string[]): { value: unknown } | undefined {
   let node: unknown = config
 
   for (const key of path) {
     if (typeof node !== 'object' || node === null || !Object.prototype.hasOwnProperty.call(node, key)) {
-      return false
+      return undefined
     }
 
     node = (node as Record<string, unknown>)[key]
   }
 
-  return true
+  return { value: node }
+}
+
+/** *patch* with *value* at *path*, copying each object on the way. */
+function withEntry(patch: HermesConfigRecord, path: readonly string[], value: unknown): HermesConfigRecord {
+  const [key, ...rest] = path
+  const child = patch[key]
+  const nested = typeof child === 'object' && child !== null && !Array.isArray(child) ? child : {}
+
+  return { ...patch, [key]: rest.length === 0 ? value : withEntry(nested as HermesConfigRecord, rest, value) }
 }
 
 /** Write draft version *v* (*snapshot*) and advance the baseline; returns the patch it sent and
  *  throws (draft untouched, so the next save retries) when the backend refuses.
  *
- *  The backend merges the patch over the file, so a removal travels as `unset`: each removal the
- *  user made up to *v* whose entry *snapshot* still lacks. The baseline is not consulted: after an
- *  import that left a block out, the file can hold entries the baseline lacks, and unsetting a
- *  missing key is a no-op. Stamping removals by version keeps a delete, re-create, delete queued
- *  behind a slow save from losing its last removal. */
+ *  The backend merges the patch over the file, so a removal travels as `unset`, which it applies
+ *  BEFORE the merge: every removal the user made up to *v*. An entry *snapshot* holds again (a
+ *  Delete, then a new one under the same name) goes in whole, so it replaces the deleted one
+ *  instead of a diff merged over its old fields. The baseline is not consulted: after an import
+ *  that left a block out, the file can hold entries the baseline lacks, and unsetting a missing
+ *  key is a no-op. Stamping removals by version keeps a delete, re-create, delete queued behind a
+ *  slow save from losing its last removal. */
 export async function saveDraftSnapshot(
   pending: ConfigSettingsDraft,
   v: number,
   snapshot: HermesConfigRecord,
   failedMessage: string
 ): Promise<HermesConfigRecord> {
-  const patch = diffConfig(pending.baseline, snapshot)
-  const asked = pending.removals.filter(removal => removal.version <= v && !hasEntry(snapshot, removal.path))
+  const asked = pending.removals.filter(removal => removal.version <= v)
   const unset = [...new Map(asked.map(removal => [JSON.stringify(removal.path), [...removal.path]])).values()]
+
+  const patch = unset.reduce((next, path) => {
+    const recreated = entryAt(snapshot, path)
+
+    return recreated ? withEntry(next, path, recreated.value) : next
+  }, diffConfig(pending.baseline, snapshot))
 
   const result = await saveHermesConfig(patch, pending.writeScope, { unset })
 

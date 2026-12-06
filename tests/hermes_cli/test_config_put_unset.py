@@ -88,3 +88,59 @@ def test_status_advertises_which_blocks_can_be_unset(client):
     c, _ = client
     body = c.get("/api/status").json()
     assert body["config_unset"] == ["personalities", "agent.personalities"]
+
+
+def _effective(path):
+    """The config the runtime loads next, read back from disk (not the PUT response)."""
+    config_mod._LOAD_CONFIG_CACHE.clear()
+    config_mod._RAW_CONFIG_CACHE.clear()
+    return config_mod.load_config()
+
+
+def test_unset_runs_before_the_merge_so_a_recreated_entry_replaces_the_old_one(client):
+    """Delete then re-create under the same name in one save: the new entry must not inherit the
+    deleted one's fields (its tone would reach the prompt)."""
+    from hermes_cli.personality import resolve_ephemeral_system_prompt
+
+    c, path = client
+    path.write_text("display:\n  personality: poet\npersonalities:\n  poet:\n    description: Old\n"
+                    "    system_prompt: old\n    tone: Stern\n", encoding="utf-8")
+    r = c.put("/api/config", json={"config": {"personalities": {"poet": {"system_prompt": "new"}}},
+                                   "unset": [["personalities", "poet"]]})
+    assert r.status_code == 200, r.text
+
+    cfg = _effective(path)
+    assert cfg["personalities"] == {"poet": {"system_prompt": "new"}}
+    assert resolve_ephemeral_system_prompt(cfg) == "new"
+
+
+def test_unset_matches_a_yaml_key_that_is_not_a_string(client):
+    """An unquoted ``42:`` loads as an int; the client names it ``"42"`` (JSON keys are strings)."""
+    c, path = client
+    path.write_text("personalities:\n  42: Answer.\n  bard: Sing.\n", encoding="utf-8")
+    r = c.put("/api/config", json={"config": {}, "unset": [["personalities", "42"]]})
+    assert r.status_code == 200, r.text
+
+    assert _effective(path)["personalities"] == {"bard": "Sing."}
+
+    # Replacing it (the client's delete + re-create, or edit) leaves one entry, not 42 and "42".
+    path.write_text("personalities:\n  42: Answer.\n", encoding="utf-8")
+    r = c.put("/api/config", json={"config": {"personalities": {"42": {"system_prompt": "Edited."}}},
+                                   "unset": [["personalities", "42"]]})
+    assert r.status_code == 200, r.text
+    assert _effective(path)["personalities"] == {"42": {"system_prompt": "Edited."}}
+
+
+def test_a_managed_install_refuses_the_save_and_advertises_no_removal(client):
+    """A package-managed config.yaml is never written: the PUT must say so, not answer ok."""
+    c, path = client
+    config_mod.ensure_hermes_home()  # a managed home is laid out by its activation, not by Hermes
+    (path.parent / ".managed").write_text("nixos", encoding="utf-8")
+    before = path.read_bytes()
+
+    assert c.get("/api/status").json()["config_unset"] == []
+    r = c.put("/api/config", json={"config": {}, "unset": [["personalities", "poet"]]})
+    assert r.status_code == 409, r.text
+    assert "managed" in r.json()["detail"]
+    assert path.read_bytes() == before
+    assert "poet" in _effective(path)["personalities"]

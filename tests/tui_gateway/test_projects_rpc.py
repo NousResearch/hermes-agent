@@ -346,6 +346,42 @@ def test_remote_scan_unreadable_root_does_not_wipe_cache(tmp_path):
     assert excluded_only
 
 
+def test_remote_scan_does_not_overwrite_a_newer_policy(tmp_path, monkeypatch):
+    """A slow scan whose policy was replaced mid-walk must leave the newer policy's rows.
+
+    Settings saves new roots while a warm-up scan of the old roots is still walking; the new
+    policy's request reconciles and records first. The old scan's late write would replace those
+    rows and stamp the old policy key, so the next tree read reconciles them away.
+    """
+    from hermes_cli import projects_db as pdb
+    from tui_gateway import methods_projects
+
+    old_repo, new_repo = tmp_path / "old" / "old-repo", tmp_path / "new" / "new-repo"
+    for repo in (old_repo, new_repo):
+        repo.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    old_policy = {"enabled": True, "roots": [str(tmp_path / "old")], "exclude_paths": []}
+    new_policy = {"enabled": True, "roots": [str(tmp_path / "new")], "exclude_paths": []}
+    real_walk = os.walk
+
+    def walk_while_settings_change(top, *a, **k):
+        monkeypatch.setattr(server.os, "walk", real_walk)
+        with pdb.connect_closing() as other:
+            methods_projects.reconcile_repo_discovery_policy(other, new_policy)
+            server._scan_discovered_repos_remote(other, new_policy)
+        yield from real_walk(top, *a, **k)
+
+    with pdb.connect_closing() as conn:
+        methods_projects.reconcile_repo_discovery_policy(conn, old_policy)
+        monkeypatch.setattr(server.os, "walk", walk_while_settings_change)
+        stale = server._scan_discovered_repos_remote(conn, old_policy)
+        methods_projects.reconcile_repo_discovery_policy(conn, new_policy)
+        roots = [r["root"] for r in pdb.list_discovered_repos(conn)]
+
+    assert not stale
+    assert roots == [str(new_repo)]
+
+
 def test_remote_scan_full_authoritative_replaces_cache(tmp_path):
     """Only a fully-walked scan may replace the stale cache."""
     from hermes_cli import projects_db as pdb

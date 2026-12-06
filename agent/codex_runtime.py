@@ -1099,19 +1099,22 @@ class _CodexResponseAssembler:
 
     def _on_terminal(self, event: Any, event_type: str) -> bool:
         self.saw_terminal = True
+        # A failure/incomplete event is authoritative even when a compatible
+        # server omits the response status or supplies a contradictory one.
+        event_status = event_type.removeprefix("response.")
+        self.terminal_status = event_status
         resp_obj = _event_field(event, "response")
         if resp_obj is not None:
             self.terminal_usage, self.terminal_response_id = _event_field(resp_obj, "usage"), _event_field(resp_obj, "id")
             self.terminal_service_tier = _event_field(resp_obj, "service_tier")
             rstatus = _event_field(resp_obj, "status")
-            if isinstance(rstatus, str):
+            if event_status == "completed" and isinstance(rstatus, str) and rstatus:
                 self.terminal_status = rstatus
             if event_type == "response.incomplete":
                 self.terminal_incomplete_details = _event_field(resp_obj, "incomplete_details")
             elif event_type == "response.failed":
                 self.terminal_error = _event_field(resp_obj, "error")
-        self.saw_response_completed = self.saw_response_completed or event_type == "response.completed"
-        self.terminal_status = self.terminal_status or event_type.removeprefix("response.")
+        self.saw_response_completed = event_status == "completed" and self.terminal_status == "completed"
         return True
 
     # Exact-type handlers first, then substring-matched ones in priority order. ``error`` frames

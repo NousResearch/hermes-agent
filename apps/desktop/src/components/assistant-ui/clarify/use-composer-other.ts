@@ -108,7 +108,9 @@ export function useComposerOther({ clearStage, formRef, request, staged }: Compo
 }
 
 /** When the composer gives the keyboard back (Esc, or an answer with questions still open), the card
- *  takes it on that question's Other row, so its shortcuts and Enter work again. */
+ *  takes it with its cursor on that question's Other row, so its shortcuts and Enter work again. The
+ *  composer is blurred rather than the row focused: the redesign hands programmatic focus inside the
+ *  transcript straight back to the composer, and the card's keys only stand down for a focused field. */
 export function useClarifyOtherReturn(
   formRef: RefObject<HTMLFormElement | null>,
   request: ClarifyRequest | null,
@@ -131,9 +133,13 @@ export function useClarifyOtherReturn(
 
       // After the composer's own keydown: an Enter that answered must not also activate the row.
       window.setTimeout(() => {
-        const block = formRef.current?.querySelectorAll<HTMLElement>('[data-clarify-batch-question]')[index]
+        const active = formRef.current?.ownerDocument.activeElement
+        const editor = active?.closest<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)
+        const surface = composerSurface(formRef)
 
-        block?.querySelector<HTMLElement>('[data-clarify-other-row]')?.focus({ preventScroll: true })
+        if (editor && (!surface || surface.contains(editor))) {
+          editor.blur()
+        }
       }, 0)
     })
   }, [focusRow, formRef, questions, request])

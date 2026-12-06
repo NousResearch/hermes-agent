@@ -63,6 +63,19 @@ beforeEach(() => {
 
 let stopFocusListening: (() => void) | null = null
 
+/** A focused stand-in for the main composer's editor (the card hands it the typing). */
+function composerStandIn(): HTMLElement {
+  const editor = window.document.createElement('div')
+
+  editor.dataset.slot = 'composer-rich-input'
+  editor.contentEditable = 'true'
+  editor.tabIndex = 0
+  window.document.body.append(editor)
+  editor.focus()
+
+  return editor
+}
+
 /** Targets the card asks the composer focus bus to focus. */
 function composerFocusRequests(): string[] {
   const targets: string[] = []
@@ -516,15 +529,14 @@ describe('ClarifyTool keyboard navigation', () => {
     expect(screen.queryByRole('textbox')).toBeNull()
 
     // Esc in the composer the card handed the typing to.
-    const editor = window.document.createElement('div')
-    editor.dataset.slot = 'composer-rich-input'
-    editor.contentEditable = 'true'
-    window.document.body.append(editor)
-    fireEvent.keyDown(editor, { key: 'Escape' })
-    editor.remove()
+    const editor = composerStandIn()
 
-    await waitFor(() => expect(other.matches(':focus')).toBe(true))
+    fireEvent.keyDown(editor, { key: 'Escape' })
+
+    await waitFor(() => expect(window.document.activeElement).not.toBe(editor))
     expect(sessionClarifyOther('session-1').get()).toBeNull()
+    expect(other.getAttribute('data-highlighted')).toBe('true')
+    editor.remove()
 
     // The card's other shortcuts still pick.
     fireEvent.keyDown(window, { key: '2' })
@@ -1059,9 +1071,9 @@ describe('ClarifyTool batch card', () => {
       })
     )
     expect(request).toHaveBeenCalledTimes(1)
-    // Q1 is still open, so the card takes the keyboard back on the answered row.
-    await waitFor(() => expect(petOther.matches(':focus')).toBe(true))
-    expect(petOther.textContent).toContain('a ferret')
+    // Q0 is still open, so the card takes the keyboard back on the answered row.
+    await waitFor(() => expect(petOther.textContent).toContain('a ferret'))
+    expect(petOther.getAttribute('data-highlighted')).toBe('true')
   })
 
   it('pre-stages replayed locked answers from a reconnect', () => {

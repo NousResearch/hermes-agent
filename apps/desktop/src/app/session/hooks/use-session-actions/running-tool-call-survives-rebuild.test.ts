@@ -228,7 +228,9 @@ describe('a running tool call survives a transcript rebuilt from stored rows', (
     // Lost tool.complete followed by final delta + message.complete on a fresh stream bubble.
     const completed = await mountRearmed('rearm-complete')
 
-    act(() => completed.handleEvent({ payload: { text: 'All done.' }, session_id: 'rearm-complete', type: 'message.delta' }))
+    act(() =>
+      completed.handleEvent({ payload: { text: 'All done.' }, session_id: 'rearm-complete', type: 'message.delta' })
+    )
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(STREAM_DELTA_FLUSH_MS)
@@ -239,7 +241,9 @@ describe('a running tool call survives a transcript rebuilt from stored rows', (
     )
 
     expect(runningCalls(completed.state().messages)).toEqual([])
-    expect(completed.state().messages[1].parts.find(part => part.type === 'tool-call' && part.toolCallId === 'call-2')).toMatchObject({
+    expect(
+      completed.state().messages[1].parts.find(part => part.type === 'tool-call' && part.toolCallId === 'call-2')
+    ).toMatchObject({
       completedAt: expect.any(Number)
     })
 
@@ -252,7 +256,9 @@ describe('a running tool call survives a transcript rebuilt from stored rows', (
     act(() => failed.handleEvent({ payload: { message: 'tool crashed' }, session_id: 'rearm-error', type: 'error' }))
 
     expect(runningCalls(failed.state().messages)).toEqual([])
-    expect(failed.state().messages[1].parts.find(part => part.type === 'tool-call' && part.toolCallId === 'call-2')).toMatchObject({
+    expect(
+      failed.state().messages[1].parts.find(part => part.type === 'tool-call' && part.toolCallId === 'call-2')
+    ).toMatchObject({
       completedAt: expect.any(Number)
     })
   })

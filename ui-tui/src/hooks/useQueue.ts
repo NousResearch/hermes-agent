@@ -31,6 +31,10 @@ export interface QueueItem {
   executionGeneration?: number
   preparedText?: string
   legacyAttempted?: boolean
+  // Set once the submission was refused with the stale-viewer-attach
+  // permission_denied and the automatic re-attach was attempted, so a second
+  // refusal can never loop recover+readmit.
+  staleAttachRetried?: boolean
   settle?: (accepted: boolean) => void
 }
 

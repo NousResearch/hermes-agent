@@ -25,9 +25,17 @@ export interface SubmitPromptDeps {
   enqueue: (text: string, display?: string, destination?: SubmissionDestination) => void
   expand: (text: string) => string
   gw: GatewayClient
+  // Stale-viewer-attach recovery: re-runs the attach for a session this
+  // connection lost its subscription to and returns the canonical sid it
+  // attached under (null on failure). Only wired on canonical gateways.
+  recoverStaleAttach?: (sid: string) => Promise<null | string>
   setLastUserMsg: (value: string) => void
   sys: (text: string) => void
 }
+
+// Rollback for the stale-attach auto-readmit: HERMES_TUI_SUBMIT_READMIT=0
+// restores the pre-fix behavior (refusal shown, input retained, Alt+K only).
+const STALE_ATTACH_READMIT = process.env.HERMES_TUI_SUBMIT_READMIT !== '0'
 
 // Optimistically flip the session to busy the INSTANT a prompt is accepted for
 // submission — synchronously, before we await anything.
@@ -493,6 +501,42 @@ export function submitPrompt(
           readmit(item)
 
           return
+        }
+
+        // A canonical permission_denied on a prompt submit is the stale-viewer-
+        // attach wedge: this connection's subscription was never re-registered
+        // after a transport drop (its only re-attach is edge-triggered on
+        // gateway.ready), so every submit is refused while the socket stays
+        // healthy and Alt+K replays the same refusal. Re-attach once, then
+        // readmit the retained input; any other outcome falls through to the
+        // retained-input refusal below.
+        if (
+          item &&
+          !item.controlMethod &&
+          !item.staleAttachRetried &&
+          STALE_ATTACH_READMIT &&
+          deps.gw.isCanonical &&
+          e instanceof Error &&
+          e.message === 'permission_denied' &&
+          deps.recoverStaleAttach
+        ) {
+          item.staleAttachRetried = true
+
+          const recovered = await deps.recoverStaleAttach(sid)
+
+          if (recovered === sid) {
+            if (focused()) {
+              deps.sys(t('canonical.submit.staleAttachRecovered'))
+            }
+
+            readmit(item)
+
+            return
+          }
+
+          if (recovered && focused()) {
+            deps.sys(t('canonical.submit.staleAttachSwitched', recovered))
+          }
         }
 
         if (item) {

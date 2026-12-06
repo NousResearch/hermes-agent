@@ -198,7 +198,7 @@ export function usePetRoam({
       last = performance.now()
 
       if (rendererPaused()) {
-        signal(null, 0)
+        haltForPause()
 
         return
       }
@@ -206,11 +206,21 @@ export function usePetRoam({
       schedule(last)
     }
 
-    const beginPause = (now: number) => {
+    const beginPause = (now: number, dwell = dwellMs(PAUSE_DWELL)) => {
       phase = 'pause'
-      pauseUntil = now + dwellMs(PAUSE_DWELL)
+      pauseUntil = now + dwell
       signal(null, 0)
       commit({ ...cur })
+    }
+
+    // End the move too, or the pet glides the rest of the stride on its rest pose.
+    const haltForPause = () => {
+      if (phase !== 'pause') {
+        pendingHop = null
+        beginPause(performance.now(), rand(400, 1200))
+      } else {
+        signal(null, 0)
+      }
     }
 
     // Land flush on a ledge, then settle into the next idle beat.
@@ -281,8 +291,12 @@ export function usePetRoam({
       raf = 0
       pauseTimer = 0
 
-      if (stopped || rendererPaused()) {
-        signal(null, 0)
+      if (stopped) {
+        return
+      }
+
+      if (rendererPaused()) {
+        haltForPause()
 
         return
       }

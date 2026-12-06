@@ -11,12 +11,19 @@ shared operator access.
 from __future__ import annotations
 
 from collections import Counter
+import json
+import os
+import re
 import sqlite3
 import sys
 
 from persistence import STORE_FAILURES
 
 _PROGRESS_EVERY = 25
+
+_HISTORY_BINDING_PREFIX = 'gateway.history_control.v1.'
+_LOCAL_POLICY_PREFIX = 'gateway.local_policy.v1:'
+_UID_SUBJECT = re.compile(r'^uid:([0-9]+)$')
 
 
 def adoptable_sessions(path) -> list:
@@ -109,6 +116,127 @@ def _unreadable_store(exc: Exception, store: str) -> str:
     return f'Error: could not read {store} ({exc}). Run `hermes sessions repair` to check it.'
 
 
+def _from_owner_refusal(subject) -> str | None:
+    """Why ``--from-owner`` may not re-own *subject*'s stamps on this host, or None when it may.
+
+    A re-own is for the previous host's owner stamp only. On a multi-user host a ``uid:<n>`` can be
+    another person, so a subject that resolves to a live local account here is refused; login and
+    automation stamps are a different problem a stamp swap cannot carry between hosts."""
+    from gateway.owner_identity import host_owner_subject
+
+    match = _UID_SUBJECT.fullmatch(subject)
+    if match is None:
+        return (f"--from-owner re-owns a previous host's OS-user stamp (uid:<number>); '{subject}' "
+                "is a login or automation stamp, which a re-own cannot carry between hosts.")
+    if subject == host_owner_subject():
+        return f"'{subject}' is this host's own owner subject: its stamps are already owned here."
+    if os.name != 'nt':  # windows-footgun: ok — mirrors host_owner_subject's POSIX uid branch
+        import pwd
+        try:
+            account = pwd.getpwuid(int(match.group(1))).pw_name
+        except KeyError:
+            return None
+        return (f"'{subject}' is an existing local account on this host ({account}): those stamps "
+                "would belong to another person, not to your previous self, so re-owning them is refused.")
+    return None
+
+
+def _reown_plan(conn, subject, new_subject):
+    """What one re-own of *subject*'s stamps writes: (movable session ids, binding rewrites, rows a
+    local receipt locks), read inside the caller's transaction.
+
+    A local creation receipt's principal is hashed into its ``local-<sha256>`` session id and
+    cross-checked against the row's ``user_id`` on restore, so a receipt-owner row's stamp is the
+    session's identity, not a swappable ownership stamp — re-owning it alone would refuse every
+    later restore. Those rows authorize a remote operator through ``session:operator`` instead
+    (``session_authority.authorize``), so the swap is neither needed there nor possible.
+    Admission results are history receipts addressed by admission id, never by subject: nothing
+    authorizes through them, so they stay as stored."""
+    receipt_owners = {key[len(_LOCAL_POLICY_PREFIX):] for (key,) in conn.execute(
+        'SELECT key FROM state_meta WHERE key LIKE ?', (_LOCAL_POLICY_PREFIX + '%',))}
+    rows = conn.execute('SELECT id, chat_id FROM sessions WHERE user_id=?', (subject,)).fetchall()
+    movable = [row[0] for row in rows
+               if row[0] not in receipt_owners and (row[1] or '') not in receipt_owners]
+    rewrites = []
+    for key, value in conn.execute('SELECT key, value FROM state_meta WHERE key LIKE ?',
+                                   (_HISTORY_BINDING_PREFIX + '%',)):
+        try:
+            binding = json.loads(value)
+        except ValueError:
+            continue
+        # Keep the binding's profile/home element; swap only the subject.
+        if (isinstance(binding, list) and len(binding) == 2
+                and all(isinstance(part, str) for part in binding) and binding[1] == subject):
+            rewrites.append((key, json.dumps([binding[0], new_subject], separators=(',', ':'))))
+    return movable, rewrites, len(rows) - len(movable)
+
+
+def reown_counts(path, subject) -> Counter:
+    """What ``--from-owner`` would re-write, read-only: per-kind counts, nothing written."""
+    from persistence_assembly import open_persistence_reader, profile_scope
+
+    with open_persistence_reader(path) as store:
+        holder = store.sessions._store.holder()
+        with holder._read_ctx() as conn:
+            movable, rewrites, locked = _reown_plan(conn, subject, subject)
+    return Counter(rows=len(movable), bindings=len(rewrites), receipt_locked=locked)
+
+
+def reown_owner_stamps(path, subject) -> Counter:
+    """Re-own every durable ownership stamp naming *subject* as this host's owner, in one
+    transaction through the store's single writer (the same holder every handle on the profile
+    shares, so a live gateway's writes stay serialized with this one)."""
+    from gateway.owner_identity import host_owner_subject
+    from persistence_assembly import open_persistence, profile_scope
+
+    new_subject = host_owner_subject()
+    with open_persistence(profile_scope(home=path.parent), eager=True) as store:
+        holder = store.sessions._store.holder()
+
+        def _do(conn):
+            movable, rewrites, locked = _reown_plan(conn, subject, new_subject)
+            if movable:
+                conn.executemany('UPDATE sessions SET user_id=? WHERE id=?',
+                                 [(new_subject, sid) for sid in movable])
+            if rewrites:
+                conn.executemany('UPDATE state_meta SET value=? WHERE key=?',
+                                 [(value, key) for key, value in rewrites])
+            return Counter(rows=len(movable), bindings=len(rewrites), receipt_locked=locked)
+
+        return holder._execute_write(_do)
+
+
+def _print_reown(counts: Counter, subject, new_subject, *, dry_run: bool) -> None:
+    print(f"Re-owning stamps naming {subject} as {new_subject}:")
+    print(f"  {counts['rows']} session row(s)")
+    print(f"  {counts['bindings']} history binding(s)")
+    if counts['receipt_locked']:
+        print(f"  {counts['receipt_locked']} session row(s) left as stored: a local creation receipt "
+              "owns their identity (its principal is hashed into the session id), not a swappable stamp.")
+    if dry_run:
+        print('Dry run: nothing was written.')
+
+
+def _cmd_reown(args, path) -> int:
+    from gateway.owner_identity import host_owner_subject
+
+    for subject in args.from_owner:
+        refusal = _from_owner_refusal(subject)
+        if refusal is not None:
+            print('Error: ' + refusal, file=sys.stderr)
+            return 1
+    new_subject = host_owner_subject()
+    for subject in args.from_owner:
+        try:
+            counts = (reown_counts if args.dry_run else reown_owner_stamps)(path, subject)
+        except (sqlite3.Error, *STORE_FAILURES) as exc:
+            from hermes_constants import display_hermes_home
+            print(_unreadable_store(exc, f'{display_hermes_home()}/state.db'), file=sys.stderr)
+            return 1
+        _print_reown(counts, subject, new_subject, dry_run=args.dry_run)
+    return 0
+
+
 def cmd_adopt(args) -> int:
     import asyncio
     from websockets.exceptions import WebSocketException
@@ -119,6 +247,8 @@ def cmd_adopt(args) -> int:
     if not path.exists():
         print(f'No session database at {display_hermes_home()}/state.db (nothing to adopt).')
         return 0
+    if getattr(args, 'from_owner', None):
+        return _cmd_reown(args, path)
     try:
         rows = adoptable_sessions(path)
     except (sqlite3.Error, *STORE_FAILURES) as exc:
@@ -152,3 +282,9 @@ def add_adopt_parser(sessions_subparsers) -> None:
             "clients such as the Webapp can continue them. Run it as the gateway's OS user; use "
             "`hermes -p <profile> sessions adopt` for another profile.")
     parser.add_argument('--dry-run', action='store_true', help='Only count what would be adopted')
+    parser.add_argument('--from-owner', action='append', metavar='SUBJECT',
+        help="Re-own the durable ownership stamps naming SUBJECT (a previous host's uid:<number>, "
+            "from moving this Hermes home from another machine) as this host's owner, in one "
+            "transaction, instead of adopting pre-gateway chats. Refuses a subject that is an "
+            "existing local account on this host; with --dry-run it prints the counts per record "
+            "kind and writes nothing. Repeatable for several previous hosts.")

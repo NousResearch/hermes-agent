@@ -149,15 +149,16 @@ def _git_c_dir(operand: str, bases: list[str]) -> Optional[str]:
 
 
 def _terminal_dirs(args: dict, cwd: Optional[str], result: Any) -> list[str]:
+    """In the order the command used them: where it started, its ``git -C`` operands, where it ended."""
     base = _resolve(args.get("workdir"), cwd) or cwd
     # A ``cd`` under a per-command ``workdir`` never moves the session's cwd record: the result says where it went.
     finished = _finished_in(result)
-    dirs = [path for path in (base, finished) if path]
+    dirs = [base] if base else []
     command = args.get("command")
     if isinstance(command, str) and "git" in command:
         bases = [path for path in (finished, base) if path]
         dirs.extend(filter(None, (_git_c_dir(operand, bases) for operand in _git_c_operands(command))))
-    return dirs
+    return [*dirs, finished] if finished else dirs
 
 
 def _file_dirs(tool_name: str, args: dict, cwd: Optional[str], result: Any) -> list[str]:
@@ -257,7 +258,8 @@ def _record(root: Any, rows: list[dict]) -> None:
 
 
 def note_tool_call(agent: Any, tool_name: str, args: Any, task_id: Optional[str], result: Any = None) -> None:
-    """Record the checkouts a finished terminal / file-edit call worked in (see the module doc)."""
+    """Record the checkouts a finished terminal / file-edit call worked in (see the module doc), in the
+    order it used them: a lane's last row is where it works now."""
     dirs_for = _DIRS_BY_TOOL.get(tool_name)
     if dirs_for is None or not isinstance(args, dict):
         return
@@ -266,13 +268,15 @@ def note_tool_call(agent: Any, tool_name: str, args: Any, task_id: Optional[str]
         if getattr(get_active_env(task_id or ""), "env_type", None) != "local":
             return
         from tools.terminal_tool import tool_session_cwd
-        roots = {root for root in map(git_toplevel, dirs_for(args, tool_session_cwd(task_id), result)) if root}
+        used = [root for root in map(git_toplevel, dirs_for(args, tool_session_cwd(task_id), result)) if root]
+        # Each checkout once, at its LAST use.
+        roots = list(dict.fromkeys(reversed(used)))[::-1]
         if not roots:
             return
         tree_root = _root_agent(agent)
         if tree_root is None:
             return
         sub, goal = _lane(agent, tree_root)
-        _record(tree_root, [{"path": root, "subagent_id": sub, "goal": goal} for root in sorted(roots)])
+        _record(tree_root, [{"path": root, "subagent_id": sub, "goal": goal} for root in roots])
     except Exception:  # health: allow BLE001 -- bookkeeping after the tool already ran: never fail the turn
         logger.debug("session worktree record failed", exc_info=True)

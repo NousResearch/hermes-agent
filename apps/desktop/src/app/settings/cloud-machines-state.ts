@@ -3,8 +3,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { NO_GATEWAY_CODE, routeToAnsweringGateway } from '@/lib/cloud-gateway-route'
 import { createCloudMachinesClient } from '@/lib/cloud-machines-client'
 import { hostHas } from '@/lib/host-capabilities'
-import { $activeConnectionId } from '@/store/connections'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $activeConnectionId } from '@/store/connections'
 
 import type {
   CloudAccountSnapshot,

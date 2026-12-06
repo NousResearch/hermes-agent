@@ -4733,6 +4733,8 @@ export interface AgentPluginRow {
   update_available?: boolean | null
   update_target?: string | null
   pinned_sha?: string | null
+  installed_repo?: string | null
+  installed_subdir?: string | null
   settings_schema?: PluginSettingField[] | null
   tools?: string[]
 }

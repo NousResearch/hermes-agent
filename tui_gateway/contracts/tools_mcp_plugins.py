@@ -743,6 +743,11 @@ class AgentPluginRow(Result):
     # (``update_available`` is then True).
     update_target: str | None = None
     pinned_sha: str | None = None
+    # Where a git install came from (``plugins_cmd_git.install_origin``): the recorded source
+    # (``owner/repo`` or URL), its package-root subdir, and the commit the agent half is at. The
+    # native Desktop client uses these to repair a missing Desktop half on this machine.
+    installed_repo: str | None = None
+    installed_subdir: str | None = None
     settings_schema: list[PluginSettingField] | None = None
     # Exact tool names this package's own code registered (native + its MCP servers' tools):
     # Desktop renders a plugin's tool-media renderer only for these.

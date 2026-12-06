@@ -74,6 +74,34 @@ def test_plugins_manage_list_reports_desktop_half(tmp_path):
     assert by_name["media"]["has_desktop_half"] is True
     assert by_name["snap"]["has_desktop_half"] is False
     assert by_name["snap"]["servers"] == []
+    assert by_name["snap"].get("installed_repo") is None
+
+
+def test_plugins_manage_list_reports_install_origin_for_desktop_repair(tmp_path):
+    """A git/catalog install reports its recorded source and exact revision, so a native client on
+    another machine can install the same Desktop half without guessing a repo, ref or branch."""
+    pkg = tmp_path / "toolkit"
+    (pkg / "desktop").mkdir(parents=True)
+    (pkg / "desktop" / "plugin.js").write_text("export default {}")
+    rows = [("toolkit", "1.0", "Toolkit", "user", pkg, "toolkit")]
+    metadata = {
+        "toolkit": {
+            "source": "https://github.com/acme/toolkit#catalog",
+            "revision": "a" * 40,
+            "pinned": True,
+        }
+    }
+    with patch("hermes_cli.plugins_cmd._discover_all_plugins", return_value=rows), \
+         patch("hermes_cli.plugins_cmd._get_enabled_set", return_value=set()), \
+         patch("hermes_cli.plugins_cmd._get_disabled_set", return_value=set()), \
+         patch("hermes_cli.plugins_cmd._read_install_metadata", return_value=metadata), \
+         patch("hermes_cli.plugins_cmd_catalog.catalog_rows_maps", return_value=({}, {}, {})):
+        resp = server.handle_request({"id": "1", "method": "plugins.manage", "params": {"action": "list"}})
+
+    row = resp["result"]["plugins"][0]
+    assert row["installed_repo"] == "acme/toolkit"
+    assert row["installed_subdir"] == "catalog"
+    assert row["installed_sha"] == "a" * 40
 
 def test_plugins_manage_list_reports_a_root_layout_desktop_half(tmp_path):
     """A ROOT plugin.js beside plugin.yaml is a desktop half too (the install probe and the host's

@@ -2197,6 +2197,19 @@ export const en: Translations = {
       desktopHalfRemote: 'unavailable (remote backend)',
       desktopHalfRemoteTip:
         "This package's desktop half is on the remote backend's disk, which this app cannot read. To use it here, run Install from Git with the package's repo URL and the Desktop target checked — that clones the desktop half onto this machine.",
+      desktopHalfStale: 'stale',
+      desktopHalfStaleTip: (name: string) =>
+        `${name}'s Desktop half here came from a different commit than the one installed in the profile. Reinstall it to match.`,
+      installDesktopHere: 'Install here',
+      reinstallDesktopHere: 'Reinstall',
+      installMissingDesktops: (count: number) => `Install ${count} Desktop ${count === 1 ? 'half' : 'halves'}`,
+      installMissingDesktopsTip: 'These packages ship a Desktop UI this machine does not have yet.',
+      installMissingDesktopsConsent: (profile: string) =>
+        `Each package is cloned from its recorded repository at the commit installed in ${profile}, then loaded here.`,
+      installDesktopsDone: (installed: number, failed: number) =>
+        failed
+          ? `${installed} Desktop halves installed, ${failed} failed.`
+          : `${installed} Desktop ${installed === 1 ? 'half' : 'halves'} installed.`,
       emptyAll: 'No plugins yet.',
       empty: 'No agent plugins installed for this profile.',
       emptyHint: 'Browse the catalog below and install a reviewed plugin with one click.',

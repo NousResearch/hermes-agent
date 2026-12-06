@@ -21,7 +21,7 @@ import {
   type GatewayRequest,
   toggleAgentPlugin
 } from '@/store/agent-plugins'
-import { $confirmRequest, settleConfirm } from '@/store/confirm'
+import { $confirmRequest, runConfirm, settleConfirm } from '@/store/confirm'
 import { $notifications } from '@/store/notifications'
 import { $pluginInstallRequest, closePluginInstallRequest } from '@/store/plugin-install-request'
 import { $connection, $gatewayState } from '@/store/session'
@@ -257,6 +257,39 @@ describe('PluginsTab', () => {
     const detail = within(screen.getByRole('row', { name: /^nous-prices/ }))
     expect(detail.getByText('unavailable (remote backend)')).toBeTruthy()
     expect(detail.queryByText('copying…')).toBeNull()
+  })
+
+  it('offers to install a missing desktop half from the source the backend recorded', async () => {
+    $connection.set({ ...connectionFixture, mode: 'remote' })
+    vi.stubGlobal('hermesDesktop', { installDesktopPlugin: vi.fn(async () => ({ ok: true })) })
+    $agentPlugins.set([
+      {
+        description: '',
+        has_desktop_half: true,
+        installed_repo: 'acme/nous-prices',
+        installed_sha: 'a'.repeat(40),
+        installed_subdir: 'catalog',
+        key: 'nous-prices',
+        name: 'nous-prices',
+        source: 'catalog',
+        status: 'enabled',
+        version: '1'
+      }
+    ])
+
+    renderPlugins({ profile: null })
+
+    expect(await screen.findByRole('button', { name: 'Install 1 Desktop half' })).toBeTruthy()
+
+    const detail = within(screen.getByRole('row', { name: /^nous-prices/ }))
+    fireEvent.click(detail.getByRole('button', { name: 'Install here' }))
+
+    expect($confirmRequest.get()?.details).toEqual([
+      {
+        label: 'nous-prices',
+        value: `https://github.com/acme/nous-prices/tree/HEAD/catalog @ ${'a'.repeat(12)}`
+      }
+    ])
   })
 
   it('keeps the pending desktop-half state on a local backend', () => {
@@ -901,7 +934,9 @@ describe('PluginsTab catalog UX', () => {
       expect(await screen.findByText('demo-weather')).toBeTruthy()
       expect(screen.queryByText('weather-plugin')).toBeNull()
       expect(fetchCatalog).not.toHaveBeenCalled()
-      expect(screen.queryByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })).toBeNull()
+      expect(
+        screen.queryByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })
+      ).toBeNull()
       expect(screen.getByRole('link', { name: 'Browse the plugin catalog' }).getAttribute('href')).toBe(
         '/capabilities?tab=plugins'
       )
@@ -976,10 +1011,14 @@ describe('PluginsTab catalog UX', () => {
       expect(await screen.findByRole('button', { name: git })).toBeTruthy()
     })
 
-    it('does not show the library\'s failure: it never asked for the library', async () => {
+    it("does not show the library's failure: it never asked for the library", async () => {
       queryClient.setQueryData(['public-catalog', 'plugins'], undefined)
       await queryClient
-        .fetchQuery({ queryKey: ['public-catalog', 'plugins'], queryFn: () => Promise.reject(new Error('catalog down')), retry: false })
+        .fetchQuery({
+          queryKey: ['public-catalog', 'plugins'],
+          queryFn: () => Promise.reject(new Error('catalog down')),
+          retry: false
+        })
         .catch(() => undefined)
       $agentPlugins.set([])
       requestGateway.mockImplementation(async () => ({ plugins: [] }))
@@ -1046,7 +1085,9 @@ describe('PluginsTab catalog UX', () => {
       })
 
       expect(await screen.findByText('weather-plugin')).toBeTruthy()
-      expect(screen.getByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })).toBeTruthy()
+      expect(
+        screen.getByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })
+      ).toBeTruthy()
     })
 
     it('says so in a line when nothing is installed', async () => {
@@ -1158,7 +1199,9 @@ describe('PluginsTab catalog UX', () => {
       renderPlugins({ profile: 'workbot' })
     })
 
-    expect(screen.getByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })).toBeTruthy()
+    expect(
+      screen.getByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })
+    ).toBeTruthy()
   })
 
   it('uninstalls a standalone desktop plugin through Electron only after the confirm dialog is accepted', async () => {
@@ -1302,9 +1345,27 @@ describe('PluginsTab restart-required state (HADESK-215)', () => {
   }
 
   it.each([
-    { label: 'Portal Agent Settings', redesigned: true, agentLayout: true, installedOnly: true, restartBtn: 'Restart Hermes' },
-    { label: 'Portal Capabilities cards', redesigned: true, agentLayout: false, installedOnly: false, restartBtn: 'Restart Hermes' },
-    { label: 'Classic List detail', redesigned: false, agentLayout: false, installedOnly: false, restartBtn: 'Restart gateway' }
+    {
+      label: 'Portal Agent Settings',
+      redesigned: true,
+      agentLayout: true,
+      installedOnly: true,
+      restartBtn: 'Restart Hermes'
+    },
+    {
+      label: 'Portal Capabilities cards',
+      redesigned: true,
+      agentLayout: false,
+      installedOnly: false,
+      restartBtn: 'Restart Hermes'
+    },
+    {
+      label: 'Classic List detail',
+      redesigned: false,
+      agentLayout: false,
+      installedOnly: false,
+      restartBtn: 'Restart gateway'
+    }
   ])(
     'surfaces restart-required badge and banner in $label, clears on toggle-off, and stays scoped to its profile',
     async ({ redesigned, agentLayout, installedOnly, restartBtn }) => {
@@ -1413,10 +1474,7 @@ describe('PluginsTab restart-required state (HADESK-215)', () => {
   )
 
   it('stays normal active without a restart badge when restart_required is false or omitted', async () => {
-    for (const reply of [
-      { ok: true, restart_required: false, gateway_reloaded: true },
-      { ok: true }
-    ]) {
+    for (const reply of [{ ok: true, restart_required: false, gateway_reloaded: true }, { ok: true }]) {
       cleanup()
       $shellChoice.set(true)
       const pluginRow = {
@@ -1462,7 +1520,12 @@ describe('PluginsTab restart-required state (HADESK-215)', () => {
       if (params?.action === 'toggle') {
         currentStatus = params.enable ? 'enabled' : 'disabled'
 
-        return { ok: true, restart_required: true, gateway_reloaded: false, plugin: { ...pluginRow, status: currentStatus } }
+        return {
+          ok: true,
+          restart_required: true,
+          gateway_reloaded: false,
+          plugin: { ...pluginRow, status: currentStatus }
+        }
       }
 
       return { plugins: [{ ...pluginRow, status: currentStatus }] }
@@ -1523,6 +1586,56 @@ describe('PluginsTab restart-required state (HADESK-215)', () => {
     await restartFromBanner(rendered.container, 'Restart gateway')
 
     expect(runGatewayRestart).toHaveBeenCalledWith('workbot')
+  })
+
+  it('repairs a missing Desktop half without clearing the agent restart notice', async () => {
+    $shellChoice.set(false)
+    $connection.set({ ...connectionFixture, mode: 'remote' })
+    runGatewayRestart.mockClear()
+    const sha = 'a'.repeat(40)
+    const installDesktopPlugin = vi.fn(async () => ({ ok: true }))
+    vi.stubGlobal('hermesDesktop', { installDesktopPlugin })
+    const plugin = {
+      ...demoRow,
+      has_desktop_half: true,
+      installed_repo: 'acme/demo-plugin',
+      installed_sha: sha,
+      installed_subdir: 'catalog'
+    }
+    let status: 'disabled' | 'enabled' = 'disabled'
+    $agentPlugins.set([{ ...plugin, status }])
+    requestGateway.mockImplementation(async (_method, params) => {
+      if (params?.action === 'toggle') {
+        status = params.enable ? 'enabled' : 'disabled'
+        return { ok: true, restart_required: true, plugin: { ...plugin, status } }
+      }
+
+      return { plugins: [{ ...plugin, status }] }
+    })
+
+    const rendered = renderScopedPlugins({ agentControls: true, profile: 'workbot' })
+    fireEvent.click(await screen.findByRole('switch', { name: 'Agent: demo-plugin' }))
+    await screen.findByText('Restart required')
+    const detail = within(screen.getByRole('row', { name: /^demo-plugin/ }))
+    fireEvent.click(detail.getByRole('button', { name: 'Install here' }))
+
+    const confirmation = $confirmRequest.get()
+    expect(confirmation?.details).toEqual([
+      { label: 'demo-plugin', value: `https://github.com/acme/demo-plugin/tree/HEAD/catalog @ ${sha.slice(0, 12)}` }
+    ])
+    await act(async () => {
+      await runConfirm(confirmation!)
+      settleConfirm(true, confirmation!)
+    })
+    expect(installDesktopPlugin).toHaveBeenCalledExactlyOnceWith({
+      force: false,
+      identifier: 'https://github.com/acme/demo-plugin/tree/HEAD/catalog',
+      sha
+    })
+    expect(rendered.container.querySelector('[data-slot="plugin-restart-notice"]')).not.toBeNull()
+    expect(runGatewayRestart).not.toHaveBeenCalled()
+    await restartFromBanner(rendered.container, 'Restart gateway')
+    expect(runGatewayRestart).toHaveBeenCalledExactlyOnceWith('workbot')
   })
 
   it('badges a package whose agent half waits on a restart while its desktop half stays off (classic)', async () => {

@@ -1979,6 +1979,14 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         desktopHalfPendingTip: string
         desktopHalfRemote: string
         desktopHalfRemoteTip: string
+        desktopHalfStale: string
+        desktopHalfStaleTip: (name: string) => string
+        installDesktopHere: string
+        reinstallDesktopHere: string
+        installMissingDesktops: (count: number) => string
+        installMissingDesktopsTip: string
+        installMissingDesktopsConsent: (profile: string) => string
+        installDesktopsDone: (installed: number, failed: number) => string
         emptyAll: string
         empty: string
         emptyHint: string

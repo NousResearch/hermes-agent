@@ -17,6 +17,7 @@ import threading
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
+from datetime import timedelta
 from typing import Any, Callable, Iterator, Optional
 
 from agent.deadline import poll_until
@@ -223,6 +224,35 @@ def get_status(execution_id: str) -> Optional[dict]:
         "finished_at": tombstone["finished_at"],
         "error": None,
     }
+
+
+def stalled_pending(min_age_seconds: float = 900.0) -> list[dict]:
+    """Unclaimed ``pending`` rows older than ``min_age_seconds``, oldest first.
+
+    Read-only and never creates the queue file. A row nobody has ever claimed
+    (``owner_pid IS NULL``) that stays pending this long means no drain is
+    running for it, which no other health surface reports.
+    """
+    path = _path()
+    if not path.exists():
+        return []
+    cutoff = (_hermes_now() - timedelta(seconds=min_age_seconds)).isoformat()
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+    except sqlite3.Error:
+        return []
+    try:
+        rows = conn.execute(
+            "SELECT execution_id, created_at FROM deliveries "
+            "WHERE status='pending' AND owner_pid IS NULL AND created_at < ? "
+            "ORDER BY created_at",
+            (cutoff,),
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+    return [{"execution_id": r[0], "created_at": r[1]} for r in rows]
 
 
 def claim_next() -> Optional[dict]:

@@ -14166,12 +14166,11 @@ async function probeSshProfileInventory(connection) {
   }
 }
 
-function localRouteForRoster() {
-  return resolveRegistryLocalRoute('default', {
+const localRouteForRoster = () =>
+  resolveRegistryLocalRoute('default', {
     globalRemote: globalRemoteActive(),
     profileRemoteOverride: Boolean(profileHasRemoteOverride(primaryProfileKey()))
   })
-}
 
 const rosterSourceDeferred = async connection =>
   ({

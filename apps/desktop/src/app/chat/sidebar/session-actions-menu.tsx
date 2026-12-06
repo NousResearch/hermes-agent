@@ -329,7 +329,11 @@ function PortalMoveToProjectItems({
 
   const agentLabel = owner.profile
   const entry = agentPortalProjectsFor(allProjects, owner)
-  const backendSupportsProjectId = ownerSupportsProjectMembership(owner, session ? [session] : undefined, backendSupport)
+  const backendSupportsProjectId = ownerSupportsProjectMembership(
+    owner,
+    session ? [session] : undefined,
+    backendSupport
+  )
   const optimistic = optimisticMap[portalOptimisticKey(owner, sessionId)]
   const sessionProbe = {
     cwd: session?.cwd,
@@ -533,6 +537,7 @@ function useSessionActions({
             disabled: !sessionId,
             icon: 'browser',
             label: r.openInNewTab,
+            shortcut: { key: 'o' },
             onSelect: () => {
               triggerHaptic('selection')
               // Stack into the MAIN zone as a tab (center dock; the strip
@@ -549,6 +554,7 @@ function useSessionActions({
             disabled: !sessionId,
             icon: 'link-external',
             label: r.newWindow,
+            shortcut: { key: 'n' },
             onSelect: () => {
               triggerHaptic('selection')
               openSession(sessionId, () => undefined, 'window', actionScope.workspace)
@@ -565,6 +571,7 @@ function useSessionActions({
             disabled: !sessionId,
             icon: 'terminal',
             label: r.openInTerminal,
+            shortcut: { key: 't' },
             onSelect: () => {
               triggerHaptic('selection')
 
@@ -593,6 +600,7 @@ function useSessionActions({
             disabled: !sessionId,
             icon: 'edit',
             label: r.rename,
+            shortcut: { key: 'r' },
             onSelect: () => {
               triggerHaptic('selection')
               // Keep focus off the row trigger so it lands in the dialog input.
@@ -606,6 +614,7 @@ function useSessionActions({
       disabled: !onPin,
       icon: 'pin',
       label: pinned ? r.unpin : r.pin,
+      shortcut: { key: 'p' },
       onSelect: () => {
         triggerHaptic('selection')
         onPin?.()
@@ -621,6 +630,7 @@ function useSessionActions({
       // mail-read, but no mail-unread glyph — verified against the font css).
       icon: unread || isUnread ? 'mail-read' : 'mail',
       label: unread || isUnread ? r.markRead : r.markUnread,
+      shortcut: { key: 'u' },
       onSelect: () => {
         triggerHaptic('selection')
 
@@ -650,6 +660,7 @@ function useSessionActions({
       // glyph (only `git-fork-private`); `repo-forked` is the fork icon.
       icon: 'repo-forked',
       label: r.branchFrom,
+      shortcut: { key: 'b' },
       onSelect: () => {
         triggerHaptic('selection')
         onBranch?.()
@@ -659,6 +670,7 @@ function useSessionActions({
       disabled: !sessionId,
       icon: 'cloud-download',
       label: r.export,
+      shortcut: { key: 'e' },
       onSelect: () => {
         triggerHaptic('selection')
         void exportSession(sessionId, { profile: actionScope.profile, title })
@@ -747,6 +759,7 @@ function useSessionActions({
       icon: archived ? undefined : 'archive',
       iconNode: archived ? <ArchiveOff className="size-3.5" /> : undefined,
       label: archived ? r.unarchive : r.archive,
+      shortcut: { key: 'a' },
       onSelect: () => {
         triggerHaptic('selection')
         onArchive?.()
@@ -757,6 +770,7 @@ function useSessionActions({
       disabled: !onDelete,
       icon: 'trash',
       label: t.common.delete,
+      shortcut: { key: 'd' },
       onSelect: () => {
         triggerHaptic('warning')
 
@@ -795,6 +809,7 @@ function useSessionActions({
         key={r.copyId}
         label={r.copyId}
         onCopyError={err => notifyError(err, r.copyIdFailed)}
+        shortcut={{ key: 'c' }}
         text={sessionId}
       />
       <kit.Separator />
@@ -1026,7 +1041,9 @@ function RenameSessionDialog({
       // Same all-slices resolution as above: a messaging row's rename must
       // carry its owning bot profile, not the ambient gateway profile.
       const targetProfile =
-        (profile ?? '').trim() || ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, sessionId))?.profile || undefined
+        (profile ?? '').trim() ||
+        ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, sessionId))?.profile ||
+        undefined
 
       const result = await renameSessionPreferringRpc(sessionId, next, targetProfile, ownerRoute)
       const finalTitle = result.title || next || ''

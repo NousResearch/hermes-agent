@@ -170,6 +170,40 @@ describe('SessionActionsMenu', () => {
     expect(screen.getByRole('menuitem', { name: /archive/i })).toBeTruthy()
   })
 
+  it('chips each row with its key and runs the row on that key alone', async () => {
+    const onArchive = vi.fn()
+
+    render(
+      <SessionActionsMenu onArchive={onArchive} sessionId="s1" title="My session">
+        <button aria-label="Session actions" type="button">
+          ⋮
+        </button>
+      </SessionActionsMenu>
+    )
+
+    const trigger = screen.getByRole('button', { name: 'Session actions' })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+
+    const archive = await screen.findByRole('menuitem', { name: /archive/i })
+
+    // Every verb a triage pass needs, chipped; the chip stays out of the name,
+    // so the row is still found by its label alone.
+    expect(within(archive).getByText('A')).toBeTruthy()
+    expect(within(screen.getByRole('menuitem', { name: /rename/i })).getByText('R')).toBeTruthy()
+    expect(within(screen.getByRole('menuitem', { name: /^pin/i })).getByText('P')).toBeTruthy()
+    // This dictionary has no markUnread label (the row is unlabeled here), so
+    // read the mnemonic the menu actually carries.
+    expect(screen.getByRole('menu').querySelector('[data-menu-shortcut="u"]')?.textContent).toBe('U')
+    expect(within(screen.getByRole('menuitem', { name: /copy id/i })).getByText('C')).toBeTruthy()
+    expect(within(screen.getByRole('menuitem', { name: /delete/i })).getByText('D')).toBeTruthy()
+
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'a' })
+
+    expect(onArchive).toHaveBeenCalledTimes(1)
+  })
+
   it('opens the rename dialog focused on its input, not the row trigger', async () => {
     renderMenu()
 
@@ -502,7 +536,11 @@ it('exports a remote search result using the exact owner from its row', async ()
 it.each([false, true])('offers Move to project on another owner’s row (redesign=%s)', async redesign => {
   $shellChoice.set(redesign)
   render(
-    <SessionActionsMenu ownerRoute={{ connectionId: 'remote-b', profile: 'research' }} sessionId="remote" title="Remote">
+    <SessionActionsMenu
+      ownerRoute={{ connectionId: 'remote-b', profile: 'research' }}
+      sessionId="remote"
+      title="Remote"
+    >
       <button>Actions</button>
     </SessionActionsMenu>
   )
@@ -523,7 +561,13 @@ it('reads an older project chat’s filing from its hydrated project rows, so Un
     { id: 'p_alpha', name: 'Alpha' },
     { id: 'p_beta', name: 'Beta' }
   ])
-  const oldChat = { connection_id: 'remote-b', id: 'old-chat', profile: 'research', project_id: 'p_alpha', started_at: 1 }
+  const oldChat = {
+    connection_id: 'remote-b',
+    id: 'old-chat',
+    profile: 'research',
+    project_id: 'p_alpha',
+    started_at: 1
+  }
   $portalProjectSessions.set({
     [portalProjectCacheKey(owner, 'p_alpha')]: {
       failed: false,

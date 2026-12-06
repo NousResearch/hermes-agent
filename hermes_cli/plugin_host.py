@@ -37,8 +37,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from hermes_cli.plugin_host_wire import (
-    Channel, Opaque, PluginHostUnavailable, PluginHostUnsupported, declared_return, decode, encode,
-    is_async_callable, restore, restore_callback_arguments, signature_from,
+    Channel, HostCallableReleased, Opaque, PluginHostUnavailable, PluginHostUnsupported, declared_return,
+    decode, encode, is_async_callable, restore, restore_callback_arguments, signature_from,
 )
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.plugins_loader import PluginHomeMoved
@@ -712,11 +712,6 @@ class _ObjectSlot:
             if proxy is not None:
                 self.track(proxy)
         return self.ref, self.generation
-
-
-class HostCallableReleased(LookupError):
-    """A hosted provider called a host-side callable whose receiver is gone (the per-turn agent was
-    collected, or the ref id is unknown): the child side no-ops this and nothing else."""
 
 
 class _StrongRef:

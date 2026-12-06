@@ -296,8 +296,10 @@ def test_a_hosted_memory_provider_can_call_its_notice_callback(tmp_path, monkeyp
     """With ``plugins.isolation: host`` the ``notice_callback`` kwarg crosses as a callable ref the
     child can invoke (host_invoke), not an ``Opaque``: a provider that calls it — during
     ``initialize`` or later, from its stored reference — reaches the host's sink as a real
-    ``AgentNotice``. A callback the next ``initialize`` replaced no-ops (released ref), like a
+    ``AgentNotice``. A callback whose receiver is collected no-ops (released ref), like a
     notice sink that is gone."""
+    import gc
+
     from agent.credits_tracker import AgentNotice
     from agent.memory_manager import MemoryManager
     from plugins.memory import load_memory_provider
@@ -312,29 +314,32 @@ def test_a_hosted_memory_provider_can_call_its_notice_callback(tmp_path, monkeyp
         assert provider is not None
         manager = MemoryManager()
         manager.add_provider(provider)
-        first, second = [], []
 
-        def sink(notice: AgentNotice) -> None:  # annotated: the host restores the wire Record to the dataclass
-            first.append(notice)
+        class Sink:
+            def __init__(self):
+                self.seen: list[AgentNotice] = []
 
-        def sink2(notice: AgentNotice) -> None:
-            second.append(notice)
+            def notice(self, notice: AgentNotice) -> None:  # annotated: the wire Record is restored
+                self.seen.append(notice)
 
-        manager.initialize_all("sess-notice", notice_callback=sink, hermes_home=str(home))
-        assert [n.text for n in first] == ["init"]
-        assert isinstance(first[0], AgentNotice)  # rebuilt from the wire Record, not a plain dict
+        first = Sink()
+        sink2 = Sink()
+        manager.initialize_all("sess-notice", notice_callback=first.notice, hermes_home=str(home))
+        assert [n.text for n in first.seen] == ["init"]
+        assert isinstance(first.seen[0], AgentNotice)  # restored from the wire Record, not a plain dict
 
         provider.emit("later")  # the stored reference still reaches the same sink
-        assert [n.text for n in first] == ["init", "later"]
+        assert [n.text for n in first.seen] == ["init", "later"]
 
-        manager.initialize_all("sess-notice-2", notice_callback=sink2, hermes_home=str(home))
-        assert [n.text for n in second] == ["init"]  # the new callback, not the released one
+        manager.initialize_all("sess-notice-2", notice_callback=sink2.notice, hermes_home=str(home))
+        assert [n.text for n in sink2.seen] == ["init"]  # the new callback, not the released one
         provider.emit("third")
-        assert [n.text for n in second] == ["init", "third"]
-        # Weak lifetime: the first callback dies with its receiver, not with the next call — its
-        # sink is still referenced here, so the provider's stored stale reference still delivers.
-        provider.emit_stale("stale")
-        assert [n.text for n in first] == ["init", "later", "stale"]
+        assert [n.text for n in sink2.seen] == ["init", "third"]
+
+        del first  # the old callback's receiver is gone, like a superseded turn's agent
+        gc.collect()
+        provider.emit_stale("old")  # released ref → the child no-ops instead of raising
+        assert sink2.seen == ["init", "third"]
     finally:
         host.shutdown()
 

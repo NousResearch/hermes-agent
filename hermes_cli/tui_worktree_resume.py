@@ -6,8 +6,11 @@ So the launcher records each tree it creates in the profile's ``tui_worktrees.js
 whose session cwd is such a missing tree recreates it at the same path before attaching: from its
 branch when that still exists, else a new branch of the same name from the repo's current HEAD.
 
-Only a path this profile's launcher recorded, directly under its repo's ``.worktrees/``, is ever
-created; any other missing directory is left alone (the resume warns as before).
+Only a recorded tree, directly under its repo's ``.worktrees/`` with the repo still present, is
+ever created: one this profile's launcher recorded, or one git itself still registers (its folder
+deleted, as a Desktop-made tree's is). Any other missing directory is left alone (the turn is
+refused as before).
+The gateway also calls this before a turn of any surface (``session_policy.recover_workspace``).
 """
 
 from __future__ import annotations
@@ -60,8 +63,41 @@ def record_tui_worktree(wt_info: dict) -> None:
         logger.debug("TUI worktree record failed for %s", wt_info.get("path"), exc_info=True)
 
 
+def _hermes_tree(candidate: Path, tree, repo, branch) -> Optional[dict]:
+    """*tree* on *branch* when it is *candidate* and a direct child of *repo*'s Hermes worktree dir
+    (as ``_setup_worktree`` and the Desktop app make them) of a repo that still exists, else None."""
+    repo, tree, branch = Path(str(repo or "")), Path(str(tree or "")), str(branch or "")
+    if (branch and (repo / ".git").exists()
+            and _key(tree.parent) == _key(repo / ".worktrees") and _key(tree) == _key(candidate)):
+        return {"path": str(tree), "branch": branch, "repo_root": str(repo)}
+    return None
+
+
+def _registered_branch(repo: Path, tree: Path) -> str:
+    """The branch git still registers *tree* on (a worktree whose folder was deleted stays listed
+    until pruned), or "" when git does not list it."""
+    from hermes_cli._subprocess_compat import noninteractive_repo_git_env
+    from hermes_cli.worktree_ops import _git
+    env = noninteractive_repo_git_env(str(repo))
+    if env is None:
+        return ""
+    try:
+        listed = _git(["worktree", "list", "--porcelain"], str(repo), timeout=15,
+                      stdin=subprocess.DEVNULL, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    fields = listed.stdout.splitlines() if listed.returncode == 0 else []
+    for at, field in enumerate(fields):
+        if field.startswith("worktree ") and _key(field[len("worktree "):]) == _key(tree):
+            branch = next((f for f in fields[at + 1:at + 4] if f.startswith("branch ")), "")
+            return branch[len("branch refs/heads/"):] if branch.startswith("branch refs/heads/") else ""
+    return ""
+
+
 def _recorded_tree_for(cwd: str) -> Optional[dict]:
-    """The launcher's record of the missing tree *cwd* is (or is inside), or None."""
+    """The record of the missing tree *cwd* is (or is inside), or None: this profile's launcher
+    record, else git's own registration of a tree under ``<repo>/.worktrees/`` whose folder was
+    deleted (the Desktop app's trees have no launcher record)."""
     try:
         trees = _read()
     except Exception:  # health: allow BLE001 -- unreadable record: create nothing
@@ -69,16 +105,11 @@ def _recorded_tree_for(cwd: str) -> Optional[dict]:
     probe = Path(cwd)
     for candidate in (probe, *probe.parents):
         entry = trees.get(_key(candidate))
-        if not isinstance(entry, dict):
-            continue
-        repo = Path(str(entry.get("repo_root") or ""))
-        tree = Path(str(entry.get("path") or ""))
-        branch = str(entry.get("branch") or "")
-        # Only a direct child of the repo's Hermes worktree dir, as _setup_worktree makes them.
-        if (branch and (repo / ".git").exists()
-                and _key(tree.parent) == _key(repo / ".worktrees") and _key(tree) == _key(candidate)):
-            return {"path": str(tree), "branch": branch, "repo_root": str(repo)}
-        return None
+        if isinstance(entry, dict):
+            return _hermes_tree(candidate, entry.get("path"), entry.get("repo_root"), entry.get("branch"))
+        repo = candidate.parent.parent
+        if candidate.parent.name == ".worktrees" and (repo / ".git").exists():
+            return _hermes_tree(candidate, candidate, repo, _registered_branch(repo, candidate))
     return None
 
 
@@ -89,7 +120,7 @@ def _branch_exists(repo_root: str, branch: str) -> bool:
 
 
 def recreate_tui_worktree(cwd: str, session_id: str) -> Optional[str]:
-    """Recreate the launcher-made tree a resumed session's missing *cwd* names -> its path, or None.
+    """Recreate the recorded tree a session's missing *cwd* names -> its path, or None.
 
     Reuses the branch when it survived (its commits come back), else makes it again from the repo's
     current HEAD. The tree is locked for the session so the stale-tree prune keeps it. Never raises.
@@ -118,10 +149,15 @@ def recreate_tui_worktree(cwd: str, session_id: str) -> Optional[str]:
         # A tree deleted by hand leaves its admin entry; drop it so the path can be added again.
         _git_quiet(["worktree", "prune"], repo_root, timeout=15, stdin=subprocess.DEVNULL, env=env)
         tree.parent.mkdir(parents=True, exist_ok=True)
-        args = ([str(tree), branch] if _branch_exists(repo_root, branch)
-                else [str(tree), "-b", branch, "HEAD"])
-        result = _git(["worktree", "add", *args], repo_root, timeout=120, stdin=subprocess.DEVNULL, env=env)
-        if result.returncode != 0:
+        attempts = ([[str(tree), branch]] if _branch_exists(repo_root, branch)
+                    else [[str(tree), "-b", branch, "HEAD"]])
+        # The old branch may be checked out in another tree: start the new tree on a fresh branch.
+        attempts.append([str(tree), "-b", f"{branch}-{os.urandom(3).hex()}", "HEAD"])
+        for args in attempts:
+            result = _git(["worktree", "add", *args], repo_root, timeout=120, stdin=subprocess.DEVNULL, env=env)
+            if result.returncode == 0:
+                break
+        else:
             logger.warning("could not recreate worktree %s: %s", tree, result.stderr.strip())
             return None
         _copy_worktree_includes(repo_root, tree)

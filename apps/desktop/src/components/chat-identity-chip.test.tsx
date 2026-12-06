@@ -3,10 +3,7 @@ import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib'
-import {
-  CHAT_HEADER_IDENTITY_AREA,
-  type ChatHeaderIdentityContribution
-} from '@/lib/chat-header-identity'
+import { CHAT_HEADER_IDENTITY_AREA, type ChatHeaderIdentityContribution } from '@/lib/chat-header-identity'
 import { simpleChatChipHostId } from '@/lib/simple-chat-chip-host'
 import { $chatAgentChipCompact } from '@/store/chat-agent-chip'
 import { $fleetRoster } from '@/store/fleet-roster'
@@ -184,9 +181,9 @@ describe('ChatIdentityChip', () => {
       renderChip()
 
       expect(within(host).getByTestId('chat-agent-chip')).toBeTruthy()
-      expect(screen.getByTestId('chat-agent-chip').closest('.chat-agent-chip-anchor')?.getAttribute('data-placement')).toBe(
-        'band'
-      )
+      expect(
+        screen.getByTestId('chat-agent-chip').closest('.chat-agent-chip-anchor')?.getAttribute('data-placement')
+      ).toBe('band')
     } finally {
       previewInterfaceMode(null)
       host.remove()

@@ -16,12 +16,7 @@
 import { computed } from 'nanostores'
 
 import { $newcomer } from './first-time-splash'
-import {
-  $finishedTaskChats,
-  $guidanceLedger,
-  FINISHED_TASK_CHATS_KEPT,
-  noteFinishedTaskChat
-} from './guidance-ledger'
+import { $finishedTaskChats, $guidanceLedger, FINISHED_TASK_CHATS_KEPT, noteFinishedTaskChat } from './guidance-ledger'
 import { recordIaAction } from './ia-metrics'
 import { $sessions } from './session'
 

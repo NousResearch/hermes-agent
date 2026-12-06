@@ -99,7 +99,11 @@ type PluginSocketTarget = null | string | { protocols: string[]; url: string } |
  *  (`authMode: 'native'`) mints a one-use URL whose native grant rides a header; the browser
  *  Webapp (`!hostHas('urlTokenAuth')`) mints a single-use scoped ticket carried via subprotocol
  *  (never in the URL); OAuth remotes in native Electron resolve null (polling fallback). */
-async function pluginSocketUrl(connection: HermesConnection, pluginId: string, suffix: string): Promise<PluginSocketTarget> {
+async function pluginSocketUrl(
+  connection: HermesConnection,
+  pluginId: string,
+  suffix: string
+): Promise<PluginSocketTarget> {
   if (connection.authMode === 'native' || !hostHas('urlTokenAuth')) {
     const mint = window.hermesDesktop.getPluginWsUrl
 
@@ -169,11 +173,14 @@ export function pluginSocket(pluginId: string, path: string, onMessage: (data: u
     // socket reconnect loops — an immediate-retry loop across many
     // desktop clients floods the gateway with connection attempts
     // during a restart.
-    window.setTimeout(() => {
-      if (dial === generation) {
-        void connect()
-      }
-    }, reconnectBackoffDelayMs(attempt, { baseDelayMs: 500, capMs: 30_000 }))
+    window.setTimeout(
+      () => {
+        if (dial === generation) {
+          void connect()
+        }
+      },
+      reconnectBackoffDelayMs(attempt, { baseDelayMs: 500, capMs: 30_000 })
+    )
     attempt += 1
   }
 

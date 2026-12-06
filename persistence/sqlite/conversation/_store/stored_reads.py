@@ -98,8 +98,8 @@ def _ids(values: Iterable[str]) -> str:
 def display_generations(holder: StoreHolder, session_id: str, lineage_ids: list[str]) -> list[tuple[dict[str, Any], int]]:
     """``[(replay dict with its row id, first durable id), ...]`` of the lineage's display set: the one display
     dedupe over every segment, keyed by each message's first durable row, a removed original's included.
-    The rows are read into dicts first: the dedupe and the decode read ~40 columns of each row by name, a
-    linear scan on a ``sqlite3.Row`` (~30 ms of a 4,800-row lineage)."""
+    The rows are read into dicts first: the dedupe and the decode read ~30 columns of each row by name, a
+    linear scan on a ``sqlite3.Row`` (10-30 ms of a ~4,800-row lineage, more with longer messages)."""
     first_ids: dict[int, int] = {}
     fetched = _fetch_conversation_rows(holder, lineage_ids, "", with_session_id=False, with_compacted=True)
     rows = _dedupe_display_generations(holder, [row_dict(row) for row in fetched], drop_removed=True, first_ids=first_ids)

@@ -157,6 +157,24 @@ def test_warningful_then_invalid_input_has_no_emission_or_error_echo(tmp_path, c
     assert not streams.out and not streams.err
 
 
+@pytest.mark.parametrize("layer", ["user", "managed"])
+@pytest.mark.parametrize("policy", ["default", "always", "error"])
+@pytest.mark.parametrize("scalar", ["e5", "-e5", "_e5"])
+def test_exponent_without_mantissa_digits_is_refused_without_attempting_a_warning(tmp_path, capsys, layer, policy,
+                                                                               scalar):
+    # The writer raises ValueError for these; the observer must not read them as 0.0.
+    ctx = _context(tmp_path, layer, f"value: !!float {scalar}\n")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter(policy)
+        with EffectTrap() as trap:
+            result = acquire_file(ctx)
+        assert not caught and not trap.events
+    assert isinstance(result, Unavailable)
+    assert result.reason == (Reason.USER_INVALID if layer == "user" else Reason.MANAGED_INVALID)
+    streams = capsys.readouterr()
+    assert not streams.out and not streams.err
+
+
 @pytest.mark.parametrize("text", ["x: 1\nx: 2\n", "x: !!set {a: null, a: null}\n"])
 def test_duplicate_mapping_and_set_keys_still_refused_without_warnings(tmp_path, text):
     ctx = _context(tmp_path, "user", text)

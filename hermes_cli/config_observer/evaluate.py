@@ -3,9 +3,10 @@
 The pipeline is the writer's ``_effective`` (user ``${VAR}`` expansion, managed overlay expanded
 and model-canonicalized then merged on top, final model canon) through the same value functions
 (``expand_env_refs``, ``overlay_managed_layer``, ``normalize_model_section``), fed from captured
-env views and reporting notes as diagnostics instead of logs. Parsing is the shared YAML 1.1
-policy (``hermes_yaml.safe_load_observer``: YAML 1.1, duplicate keys refused, instance-local
-warning containment; default writer parsing unchanged).
+env views and reporting notes as diagnostics instead of logs. Parsing is the writer's YAML policy
+(``hermes_yaml.safe_load_observer``: safe_load's C-then-pure order and version handling, so values
+equal the writer's, duplicate keys refused, instance-local warning containment; default writer
+parsing unchanged).
 
 Admitted document domain: str, int, bool, float, None, bytes, date/datetime; dict (incl. the
 ordered dict ``!!omap`` builds), list, tuple (``!!pairs`` entries, compound keys), set. Anything

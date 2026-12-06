@@ -86,23 +86,22 @@ class _ObserverConstructor(SafeConstructor):
         # Give the same constructor an equivalent decimal spelling, on a NEW node: no
         # warning attempt, schema change, shared constructor-table edit or input mutation.
         value = self.construct_scalar(node).replace("_", "").lower()
-        if "e" in value and ":" not in value and "." not in value.split("e", 1)[0]:
+        mantissa = value.split("e", 1)[0]
+        if "e" in value and ":" not in value and "." not in mantissa:
+            if not any(char.isdigit() for char in mantissa):
+                # float() rejects it after the warning (e5, -e5, _e5): refuse first, without its text.
+                raise ValueError("float exponent without mantissa digits")
             node = ScalarNode(node.tag, value.replace("e", ".0e", 1), node.start_mark, node.end_mark)
         return super().construct_yaml_float(node)
 
     yaml_constructors = {**SafeConstructor.yaml_constructors, "tag:yaml.org,2002:float": construct_yaml_float}
 
 
-def safe_load_observer(document: str | bytes) -> Any:
-    """Read without document-bearing parser emissions; only the observer opts in.
-
-    The pure parser already defines safe_load's accepted syntax. Its instance-local composer
-    switch preserves last-anchor-wins, and the constructor above preserves exponent values.
-    Duplicate map/set keys still raise (allow_duplicate_keys=False). No warning filters,
-    handlers, registries or contexts are touched, including on Python without context-aware
-    warnings. A fresh YAML owns all parser state; the default writer path is unchanged.
-    """
-    yaml = YAML(typ="safe", pure=True)
+def _load_observer(document: str | bytes, *, pure: bool) -> Any:
+    # ``_load`` with the instance-local switches on whichever loader runs: the C loader builds
+    # nodes with ``Constructor``; the pure one (also what pure=False gives without the C
+    # extension) composes with ``composer``. Last-anchor-wins and exponent values are kept.
+    yaml = YAML(typ="safe", pure=pure)
     yaml.version = (1, 1)
     yaml.Constructor = _ObserverConstructor
     yaml.composer.warn_double_anchors = False
@@ -110,6 +109,22 @@ def safe_load_observer(document: str | bytes) -> Any:
         return yaml.load(document)
     finally:
         _release_loader(yaml)
+
+
+def safe_load_observer(document: str | bytes) -> Any:
+    """``safe_load`` without document-bearing parser emissions; only the observer opts in.
+
+    Same parser order (C, then pure only after a ``YAMLError``) and the same version policy, so
+    every document reads to the writer's value: the C loader keeps YAML 1.1 even under a
+    ``%YAML 1.2`` directive, and only a C rejection re-reads pure, where the directive applies.
+    Duplicate map/set keys still raise (allow_duplicate_keys=False). No warning filters,
+    handlers, registries or contexts are touched, including on Python without context-aware
+    warnings. A fresh YAML owns all parser state; the default writer path is unchanged.
+    """
+    try:
+        return _load_observer(document, pure=False)
+    except YAMLError:
+        return _load_observer(document, pure=True)
 
 
 @overload

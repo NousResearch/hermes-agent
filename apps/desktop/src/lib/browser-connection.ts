@@ -1,6 +1,12 @@
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
-import type { DesktopConnectionKind, DesktopOauthLoginOptions, HermesApiRequest, HermesConnection } from '@/global'
+import type {
+  DesktopConnectionKind,
+  DesktopOauthLoginOptions,
+  DesktopRosterAgent,
+  HermesApiRequest,
+  HermesConnection
+} from '@/global'
 import { WEBAPP_LAUNCH_REQUIRED, webappSignInRequired } from '@/lib/browser-launch-session'
 import { signInSavedConnection, signOutSavedConnection } from '@/lib/browser-saved-connection-oauth'
 import type { BrowserSavedConnections } from '@/lib/browser-saved-connections'
@@ -212,6 +218,11 @@ export function createBrowserConnectionBridge({
     targetProfile: 'default'
   })
 
+  // The agents each saved gateway last answered with, by registry id and address: a machine that
+  // has since fallen asleep keeps them listed (as native Desktop keeps its last profile list).
+  const lastAgents = new Map<string, DesktopRosterAgent[]>()
+  const dialKey = (row: { id: string; url?: null | string }) => `${row.id}\n${row.url ?? ''}`
+
   // Every saved gateway's profiles, read through the serving gateway, each its own source keyed by
   // its registry id (the id native Desktop and group-chat records route by); one that cannot
   // answer is listed unreachable rather than failing the roster.
@@ -225,13 +236,18 @@ export function createBrowserConnectionBridge({
     const read = await Promise.all(
       rows.map(async row => {
         try {
-          return { agents: await relays.rosterAgents(row.id), row }
+          const agents = await relays.rosterAgents(row.id)
+          lastAgents.set(dialKey(row), agents)
+
+          return { agents, row }
         } catch (error) {
           // A sleeping Hermes Cloud machine the relay did not ask (a background read never wakes
-          // it): listed as available with its default agent, as native Desktop's roster lists it;
-          // opening it wakes it.
+          // it): listed as available with the agents it last answered with (its default agent if it
+          // never did), as native Desktop's roster lists it; opening it wakes it.
           if (isMachineAsleep(error)) {
-            return { agents: [asleepAgent(row)], error: 'connect-on-demand', reachable: true, row }
+            const agents = lastAgents.get(dialKey(row)) ?? [asleepAgent(row)]
+
+            return { agents, error: 'connect-on-demand', reachable: true, row }
           }
 
           return { agents: [], error: error instanceof Error ? error.message : String(error), row }

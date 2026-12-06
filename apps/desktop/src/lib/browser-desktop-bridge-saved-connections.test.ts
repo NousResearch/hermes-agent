@@ -632,6 +632,23 @@ describe('a Webapp on a machine with saved gateway connections', () => {
     ])
   })
 
+  it('keeps the agents a Cloud machine last answered with listed once it falls asleep', async () => {
+    servingGateway()
+    const desktop = install()
+    await desktop.getAgentRoster!()
+    servingGateway({ miniAsleep: true })
+    const roster = await desktop.getAgentRoster!()
+
+    expect(roster.agents.filter(agent => agent.connectionId === 'mini').map(agent => agent.profile)).toEqual([
+      'default',
+      'research'
+    ])
+    expect(roster.sources.find(source => source.connectionId === 'mini')).toMatchObject({
+      error: 'connect-on-demand',
+      reachable: true
+    })
+  })
+
   it("lists a saved gateway's installed but unserved profile as unreachable and refuses its dial", async () => {
     // Mini serves only its own `default`; `research` is installed there but parked or standalone.
     servingGateway({ miniServes: ['default'] })

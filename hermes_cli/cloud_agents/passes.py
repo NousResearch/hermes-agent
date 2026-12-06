@@ -133,8 +133,13 @@ def target(entry: dict, rejected_token: str = "", background: bool = False) -> O
         if checked is None:
             return None
         account, session, machine_id, url = checked
-        headers = store.connection_secret(entry["id"])["headers"]
-        return url, {**headers, "Authorization": f"Bearer {_mint(session, account.id, machine_id, rejected_token)}"}
+        # Headers from one read of the row as it is now, and only if it still names this machine at
+        # this address: the checks above may have waited on a listing while the user moved it.
+        snap = store.dial_snapshot(entry["id"])
+        if snap["url"] != url or sync.machine_link(snap["entry"]) != sync.machine_link(entry):
+            raise store.ConnectionStoreError(f'"{entry.get("label")}" changed while connecting; try again.')
+        token = _mint(session, account.id, machine_id, rejected_token)
+        return url, {**snap["headers"], "Authorization": f"Bearer {token}"}
 
 
 def check_dialable(entry: dict, background: bool = False) -> None:

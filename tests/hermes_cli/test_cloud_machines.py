@@ -491,6 +491,33 @@ def test_relay_dials_an_adopted_hand_saved_remote_row_with_the_machine_pass(gate
     assert target.base_url == "https://two.example.test" and target.bearer.startswith("pass-agent:m2")
 
 
+def test_a_row_moved_while_its_machine_is_checked_never_sends_its_new_headers_to_the_old_address(
+        gateway, portal, monkeypatch):
+    """The address and headers a Cloud row is dialled with come from one read: a row the user moves
+    (new host, new private headers) during the listing wait is refused, not half-dialled."""
+    from hermes_cli import gateway_connections as store
+    from hermes_cli import gateway_connections_reach as reach
+    from hermes_cli.cloud_agents import passes
+
+    (http, home), (server, _url) = gateway, portal
+    saved = store.save_connection({"kind": "remote", "label": "Mine", "url": "https://two.example.test",
+                                   "authMode": "oauth"})[0]
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m2", "https://two.example.test")]})
+    _refresh(http)
+    row = _rows(home)[saved["id"]]
+    listed = passes._listed
+
+    def moved_during_the_wait(*args):
+        found = listed(*args)
+        store.save_connection({**{k: row[k] for k in ("id", "kind", "label", "authMode")},
+                               "url": "https://elsewhere.example.test", "headers": {"X-Private": "for-elsewhere"}})
+        return found
+
+    monkeypatch.setattr(passes, "_listed", moved_during_the_wait)
+    with pytest.raises(store.ConnectionStoreError, match="changed while connecting"):
+        reach.resolve_target(row["id"])
+
+
 def test_the_token_route_reuses_the_relays_cached_pass(gateway, portal):
     """Repeat ``POST /api/cloud/agents/{id}/token`` calls cost one portal exchange, shared with the relay."""
     from hermes_cli import webapp_relay_target as relay

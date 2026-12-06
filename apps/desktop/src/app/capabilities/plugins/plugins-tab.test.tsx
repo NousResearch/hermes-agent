@@ -93,6 +93,18 @@ vi.mock('@/app/gateway/hooks/use-gateway-request', () => ({
   useGatewayRequest: () => ({ requestGateway })
 }))
 
+// An embedded owner's `useSettingsGatewayRequest` wraps `requestGatewayForAgent`;
+// route it through the same test double so an agent page loads its own list.
+vi.mock('@/store/gateway', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  requestGatewayForAgent: (
+    _connectionId: unknown,
+    _profile: unknown,
+    method: string,
+    params?: Record<string, unknown>
+  ) => requestGateway(method, params)
+}))
+
 const runGatewayRestart = vi.fn(async (..._args: unknown[]) => true)
 
 vi.mock('@/store/system-actions', async importOriginal => ({
@@ -948,7 +960,7 @@ describe('PluginsTab catalog UX', () => {
         <QueryClientProvider client={queryClient}>
           <MemoryRouter>
             <SettingsOwnerContext.Provider value={owner}>
-              <PluginsHarness agentControls agentLayout installedOnly profile={owner.profile} />
+              <PluginsHarness agentControls agentLayout installedOnly profile={owner} />
             </SettingsOwnerContext.Provider>
           </MemoryRouter>
         </QueryClientProvider>
@@ -1028,6 +1040,154 @@ describe('PluginsTab catalog UX', () => {
       act(() => $agentPluginsStatus.set('error'))
 
       expect(document.querySelector('[data-capability-skeleton]')).toBeNull()
+    })
+
+    it('splits the app’s desktop plugins into Runs in the app, beside the agent’s own plugins', async () => {
+      $agentPlugins.set([
+        { description: '', key: 'demo-agent', name: 'demo-agent', source: 'user', status: 'enabled', version: '1' }
+      ])
+      $pluginRecords.set({
+        'accent-picker': { id: 'accent-picker', kind: 'disk', name: 'Accent Picker', status: 'loaded' },
+        kanban: { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'disabled' },
+        radio: { id: 'radio', kind: 'bundled', name: 'Radio', status: 'disabled' }
+      })
+
+      await act(async () => {
+        forOwner({ connectionId: 'homelab', profile: 'workbot' })
+      })
+
+      expect(await screen.findByText('On this agent')).toBeTruthy()
+      expect(await screen.findByText('Runs in the app')).toBeTruthy()
+      expect(await screen.findByRole('button', { name: 'demo-agent' })).toBeTruthy()
+      expect(await screen.findByRole('button', { name: 'Kanban' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Radio' })).toBeTruthy()
+      // A user-installed desktop plugin shares the app-wide section — and its switch.
+      expect(screen.getByRole('button', { name: 'Accent Picker' })).toBeTruthy()
+      expect(screen.getByRole('switch', { name: 'Accent Picker' })).toBeTruthy()
+      // No Uninstall on the bundled rows; the disk plugin keeps its own.
+      expect(screen.queryByRole('button', { name: 'Uninstall: Kanban' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Uninstall: Radio' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Uninstall: Accent Picker' })).toBeTruthy()
+    })
+
+    it('turns a bundled plugin on for this window and its toolset on THIS agent’s backend', async () => {
+      $pluginDecisions.set({})
+      publishPlugin(
+        { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'disabled' },
+        { activate: () => patchPlugin('kanban', { status: 'loaded' }), deactivate: () => patchPlugin('kanban', { status: 'disabled' }) }
+      )
+
+      try {
+        await act(async () => {
+          forOwner({ connectionId: 'homelab', profile: 'workbot' })
+        })
+        fireEvent.click(await screen.findByRole('switch', { name: 'Kanban' }))
+
+        await waitFor(() => expect($pluginDecisions.get().kanban).toBe(true))
+        // The coupled toolset is written on the agent's own machine, not the active one.
+        expect(setToolsetEnabled).toHaveBeenCalledWith('kanban', true, {
+          connectionId: 'homelab',
+          profile: 'workbot'
+        })
+        expect(getToolsets).not.toHaveBeenCalled()
+      } finally {
+        dropPlugin('kanban')
+        $pluginDecisions.set({})
+      }
+    })
+
+    it('turns a bundled plugin off again for this window and its toolset', async () => {
+      $pluginDecisions.set({ kanban: true })
+      publishPlugin(
+        { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'loaded' },
+        { activate: () => patchPlugin('kanban', { status: 'loaded' }), deactivate: () => patchPlugin('kanban', { status: 'disabled' }) }
+      )
+
+      try {
+        await act(async () => {
+          forOwner({ connectionId: 'homelab', profile: 'workbot' })
+        })
+        fireEvent.click(await screen.findByRole('switch', { name: 'Kanban' }))
+
+        await waitFor(() => expect($pluginDecisions.get().kanban).toBe(false))
+        expect(setToolsetEnabled).toHaveBeenCalledWith('kanban', false, {
+          connectionId: 'homelab',
+          profile: 'workbot'
+        })
+      } finally {
+        dropPlugin('kanban')
+        $pluginDecisions.set({})
+      }
+    })
+
+    it('turns a user-installed desktop plugin on for the app without touching a toolset', async () => {
+      $pluginDecisions.set({})
+      publishPlugin(
+        {
+          file: '/home/u/desktop-plugins/accent-picker/plugin.js',
+          id: 'accent-picker',
+          kind: 'disk',
+          name: 'Accent Picker',
+          status: 'disabled'
+        },
+        {
+          activate: () => patchPlugin('accent-picker', { status: 'loaded' }),
+          deactivate: () => patchPlugin('accent-picker', { status: 'disabled' })
+        }
+      )
+
+      try {
+        await act(async () => {
+          forOwner({ connectionId: 'homelab', profile: 'workbot' })
+        })
+        fireEvent.click(await screen.findByRole('switch', { name: 'Accent Picker' }))
+
+        await waitFor(() => expect($pluginDecisions.get()['accent-picker']).toBe(true))
+        // A standalone desktop plugin has no agent-side toolset to write.
+        expect(setToolsetEnabled).not.toHaveBeenCalled()
+      } finally {
+        dropPlugin('accent-picker')
+        $pluginDecisions.set({})
+      }
+    })
+
+    it('uninstalls a standalone desktop plugin from the agent page through its own action', async () => {
+      $pluginRecords.set({
+        'accent-picker': {
+          file: '/home/u/.hermes/desktop-plugins/accent-picker/plugin.js',
+          id: 'accent-picker',
+          kind: 'disk',
+          name: 'Accent Picker',
+          status: 'loaded'
+        }
+      })
+
+      await act(async () => {
+        forOwner({ connectionId: 'homelab', profile: 'workbot' })
+      })
+      ;(await screen.findByRole('button', { name: 'Uninstall: Accent Picker' })).click()
+
+      await waitFor(() => expect($confirmRequest.get()?.title).toContain('Accent Picker'))
+      expect(uninstallDiskPlugin).not.toHaveBeenCalled()
+
+      settleConfirm(true)
+
+      await waitFor(() => expect(uninstallDiskPlugin).toHaveBeenCalledWith('accent-picker'))
+    })
+
+    it('offers no Uninstall on a bundled desktop plugin', async () => {
+      $pluginRecords.set({
+        kanban: { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'disabled' },
+        'hermes-bots': { id: 'hermes-bots', kind: 'bundled', name: 'Bot Mode', status: 'loaded' }
+      })
+
+      await act(async () => {
+        forOwner({ connectionId: 'homelab', profile: 'workbot' })
+      })
+
+      expect(await screen.findByRole('button', { name: 'Kanban' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Bot Mode' })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /^Uninstall:/ })).toBeNull()
     })
 
     it('a dialog that embeds the agent layout keeps the library and Install from Git', async () => {

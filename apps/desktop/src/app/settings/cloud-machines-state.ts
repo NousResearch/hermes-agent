@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 
+import { createCloudMachinesClient } from '@/lib/cloud-machines-client'
+import { hostHas } from '@/lib/host-capabilities'
+
 import type {
   CloudAccountSnapshot,
   CloudMachine,
@@ -10,9 +13,30 @@ import type {
 
 import type { CloudMachinesCopy } from './cloud-machines-copy'
 
-/** The main process's machines bridge, absent on an older main or the Webapp's browser bridge. */
+let native: null | { api: Window['hermesDesktop']['api']; bridge: CloudMachinesBridge } = null
+
+/**
+ * The one Hermes Cloud machines bridge: the renderer's REST client over the attached gateway.
+ * The Webapp's browser bridge builds it over the serving gateway (`cloud.machines`); native
+ * Desktop builds it here over its api transport, pinned to the local gateway that holds the
+ * install's accounts (never the preload's own machines bridge).
+ */
 export function cloudMachinesBridge(): CloudMachinesBridge | undefined {
-  return window.hermesDesktop?.cloud?.machines
+  const desktop = window.hermesDesktop
+
+  if (!hostHas('gatewayManagement')) {
+    return desktop?.cloud?.machines
+  }
+
+  if (!desktop?.api) {
+    return undefined
+  }
+
+  if (native?.api !== desktop.api) {
+    native = { api: desktop.api, bridge: createCloudMachinesClient({ api: desktop.api, connectionId: 'local' }) }
+  }
+
+  return native.bridge
 }
 
 export type CloudMachinesLoad =
@@ -116,6 +140,14 @@ export function suggestedMachineName(machines: Pick<CloudMachine, 'name'>[], cop
   }
 
   return copy.create.defaultName(n)
+}
+
+/** The machine this gateway runs on ("This device"), by the listing's flag or the snapshot's id. */
+export function isSelfMachine(
+  machine: Pick<CloudMachine, 'id' | 'self'>,
+  snapshot: Pick<CloudMachinesSnapshot, 'self'>
+): boolean {
+  return machine.self || (snapshot.self.machineId !== null && machine.id === snapshot.self.machineId)
 }
 
 /** Which account and machine a saved connection came from, when Hermes saved it automatically. */

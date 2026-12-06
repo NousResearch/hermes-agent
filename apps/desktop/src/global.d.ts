@@ -297,8 +297,9 @@ declare global {
         // `org` picks a team for the Webapp's gateway-side discovery; Desktop ignores it.
         discover: (org?: string) => Promise<DesktopCloudDiscoverResult>
         agentSignIn: (dashboardUrl: string, agentId?: string) => Promise<DesktopCloudAgentSignInResult>
-        // Every signed-in Nous Portal account and its machines (electron/cloud-machines-types.ts).
-        // Optional: the Webapp's browser bridge does not offer it.
+        // Every Nous account the attached gateway holds and its machines (electron/cloud-machines-types.ts).
+        // The Webapp's browser bridge sets the renderer REST client here; native Desktop resolves the
+        // same client through cloudMachinesBridge() (src/app/settings/cloud-machines-state.ts).
         machines?: CloudMachinesBridge
       }
       profile: {
@@ -689,7 +690,10 @@ declare global {
       }) => Promise<PreviewSigninsResult>
       // P2-7: the per-profile imported-sign-ins record + cookie jar live in Electron main (userData),
       // so the renderer's local profile rename/delete flow signals main to move/clear them.
-      migratePreviewSigninsForProfile?: (request: { oldProfile: string; newProfile: string }) => Promise<{ ok: boolean }>
+      migratePreviewSigninsForProfile?: (request: {
+        oldProfile: string
+        newProfile: string
+      }) => Promise<{ ok: boolean }>
       dropPreviewSigninsForProfile?: (request: { profile: string }) => Promise<{ ok: boolean }>
       setActiveConnectionRoute?: (
         route: {
@@ -854,7 +858,8 @@ export interface HermesPluginFolderGrant {
 }
 
 export type HermesPluginFilesResult<T extends object = Record<string, unknown>> =
-  ({ ok: true } & T) | { ok: false; error: string; message: string }
+  | ({ ok: true } & T)
+  | { ok: false; error: string; message: string }
 
 export interface DesktopMarketplaceSearchItem {
   extensionId: string
@@ -1034,7 +1039,13 @@ export interface DesktopUpdateCommit {
 }
 
 export type UpdaterMechanismClient =
-  'app-installer' | 'electron-updater' | 'external' | 'microsoft-store' | 'windows-handoff' | 'posix-handoff' | 'manual'
+  | 'app-installer'
+  | 'electron-updater'
+  | 'external'
+  | 'microsoft-store'
+  | 'windows-handoff'
+  | 'posix-handoff'
+  | 'manual'
 
 export type DesktopUpdatePrestageState = 'idle' | 'staging' | 'ready' | 'failed'
 
@@ -1509,7 +1520,11 @@ export interface DesktopConnectionUpdateResult {
 }
 
 export type DesktopManagedConnectionUpdateOutcome =
-  'updated' | 'update-failed' | 'restore-failed' | 'update-and-restore-failed' | 'refused'
+  | 'updated'
+  | 'update-failed'
+  | 'restore-failed'
+  | 'update-and-restore-failed'
+  | 'refused'
 
 export interface DesktopManagedUpdateReceipt {
   correlationId: string

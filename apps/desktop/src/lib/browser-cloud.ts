@@ -6,6 +6,7 @@ import type {
 } from '@/global'
 import { signInSavedConnection } from '@/lib/browser-saved-connection-oauth'
 import type { BrowserSavedConnections } from '@/lib/browser-saved-connections'
+import { createCloudMachinesClient } from '@/lib/cloud-machines-client'
 
 type Api = <T>(request: HermesApiRequest) => Promise<T>
 
@@ -13,7 +14,8 @@ type Api = <T>(request: HermesApiRequest) => Promise<T>
  * Hermes Cloud for the Webapp. Native Desktop lists cloud agents through its own portal browser
  * session; a browser tab has none, so the gateway serving it asks Nous Portal with its own sign-in
  * (`GET /api/cloud/agents`). Signing in to one agent is the serving gateway's saved-connection
- * OAuth, the flow Settings ▸ Gateway already runs here.
+ * OAuth, the flow Settings ▸ Gateway already runs here. `machines` is the renderer's REST client
+ * over the serving gateway, which holds the Nous accounts and saves their machines.
  */
 export function createBrowserCloudBridge({
   api,
@@ -29,6 +31,7 @@ export function createBrowserCloudBridge({
   }
 
   return {
+    machines: createCloudMachinesClient({ api }),
     status,
     // The install signs in to Nous Portal from Settings ▸ Providers; a browser tab cannot run it here.
     login: async () => ({ ...(await status()), ok: false }),

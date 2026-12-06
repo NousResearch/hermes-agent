@@ -8,6 +8,7 @@ import pytest
 from acp_adapter.gateway_server import GatewayACPAgent
 
 COMMENTARY, FINAL = "Let me check the file. ", "FINAL-ANSWER-OMEGA"
+REASONING_BLOCK = "💭 **Reasoning:**\n```\nweigh it\n```\n\n"
 SHAPES = {
     # The owner could not stream: the answer arrives only as message.interim, the completion is empty.
     "interim_only": [("message.interim", {"text": FINAL, "already_streamed": False}),
@@ -15,6 +16,11 @@ SHAPES = {
     # A suppressed second delivery: the completion's text is present and null.
     "streamed_null_completion": [("message.delta", {"text": FINAL}),
                                  ("message.complete", {"outcome": "completed", "text": None})],
+    # An ACP launch keeps the projected reasoning block in the final text; the reply was streamed.
+    # The first delta after a tool round carries the owner's paragraph break.
+    "reasoning_block": [("message.delta", {"text": "\n\n" + FINAL}),
+                        ("message.complete", {"outcome": "completed", "text": REASONING_BLOCK + FINAL,
+                                              "reasoning": "weigh it"})],
     # Commentary deltas close at the tool call; the final repeats only its own stream.
     "commentary_tool_final": [("message.delta", {"text": COMMENTARY}),
                               ("tool.start", {"tool_call_id": "t1", "tool_name": "terminal", "args": {}}),

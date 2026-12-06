@@ -172,3 +172,14 @@ def test_only_acp_keeps_the_reasoning_block_in_its_reply_text(monkeypatch, sourc
         {'last_reasoning': 'weigh it'}, 'final answer', SimpleNamespace(platform=Platform.LOCAL), False)
     assert ('weigh it' in reply) is projected
     assert reply.endswith('final answer')
+
+
+def test_whitespace_only_reasoning_renders_no_block(monkeypatch):
+    import gateway.run as gateway_run
+    from gateway import session_setting_commands
+    from gateway.run_turn_persistence import GatewayTurnPersistenceMixin
+    monkeypatch.setattr(gateway_run, '_load_gateway_config', lambda: {'display': {'show_reasoning': True}})
+    monkeypatch.setattr(session_setting_commands, 'local_policy', lambda runner, src: SimpleNamespace(source='acp'))
+    reply = GatewayTurnPersistenceMixin()._hmwa_prepend_reasoning(
+        {'last_reasoning': '  \n '}, 'final answer', SimpleNamespace(platform=Platform.LOCAL), False)
+    assert reply == 'final answer'

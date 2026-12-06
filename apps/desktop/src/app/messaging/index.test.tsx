@@ -482,7 +482,7 @@ describe('MessagingView restart banner', () => {
       await act(async () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }))
       })
-      expect(runGatewayRestart).toHaveBeenCalledExactlyOnceWith('worker')
+      expect(runGatewayRestart).toHaveBeenCalledExactlyOnceWith('worker', expect.anything())
     } finally {
       $settingsScopeOverride.set(null)
     }
@@ -510,7 +510,46 @@ describe('MessagingView restart banner', () => {
       await act(async () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }))
       })
-      expect(runGatewayRestart).toHaveBeenCalledExactlyOnceWith('default')
+      expect(runGatewayRestart).toHaveBeenCalledExactlyOnceWith('default', expect.anything())
+    } finally {
+      $settingsScopeOverride.set(null)
+    }
+  })
+
+  // A shared gateway serves every profile on the machine: restarting it from one profile's warning
+  // restarts them all, so no other covered profile keeps a stale warning that would restart it again.
+  it('clears every warning a shared restart covered', async () => {
+    getMessagingPlatforms.mockResolvedValue({ platforms: [platform({ env_vars: [tokenField] })] })
+    runGatewayRestart.mockImplementation(
+      async (_scope: unknown, options?: { onSharedRestart?: (profiles: readonly string[]) => void }) => {
+        options?.onSharedRestart?.(['default', 'worker'])
+
+        return true
+      }
+    )
+
+    const saveToken = async () => {
+      fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'secret-1' } })
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /Save changes/ }))
+      })
+      expect(await screen.findByRole('button', { name: 'Restart now' })).toBeTruthy()
+    }
+
+    try {
+      await renderMessaging()
+      await saveToken()
+      await act(async () => $settingsScopeOverride.set('worker'))
+      await saveToken()
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Restart now' }))
+      })
+      expect(runGatewayRestart).toHaveBeenCalledExactlyOnceWith('worker', expect.anything())
+
+      await act(async () => $settingsScopeOverride.set(null))
+      await screen.findByLabelText('Token')
+      expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull()
     } finally {
       $settingsScopeOverride.set(null)
     }

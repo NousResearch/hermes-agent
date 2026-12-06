@@ -528,6 +528,14 @@ CREATE INDEX IF NOT EXISTS idx_async_delegations_delivery
     ON async_delegations(delivery_state, completed_at);
 """
 
+# Both writable schema paths create this after reconciling state_meta.value.
+# Keep the expression and partial-index predicate in sync with moved_receipts.
+LOCAL_RECEIPT_TARGET_INDEX_SQL = """
+CREATE INDEX IF NOT EXISTS idx_state_meta_local_target ON state_meta (
+    CAST(CASE WHEN json_valid(value) THEN json_extract(value, '$.entry.session_id') END AS TEXT)
+) WHERE key GLOB 'gateway.local_policy.v1:*'
+"""
+
 SESSIONS_LIST_REVISION_KEY = "sessions_list_revision"
 SESSIONS_LIST_REVISION_TRIGGERS = (
     "sessions_list_revision_insert", "sessions_list_revision_delete", "sessions_list_revision_update",

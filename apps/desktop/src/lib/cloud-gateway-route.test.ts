@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesApiRequest } from '@/global'
 
@@ -20,6 +20,8 @@ function fakeApi(answers: Record<string, 'down' | 'ok' | 'refused'>) {
 
   return { api, calls }
 }
+
+afterEach(() => vi.useRealTimers())
 
 describe('routeToAnsweringGateway', () => {
   it('uses the local gateway when it answers', async () => {
@@ -51,6 +53,31 @@ describe('routeToAnsweringGateway', () => {
     clock = 61_000
     await route({ path: '/x' })
     expect(calls).toEqual(['local', 'remote', 'local', 'remote'])
+  })
+
+  it('lets a fallback expire under 30 s polling, so a local gateway that comes up wins again', async () => {
+    vi.useFakeTimers()
+    const answers: Record<string, 'down' | 'ok' | 'refused'> = { local: 'down', remote: 'ok' }
+    const { api, calls } = fakeApi(answers)
+    const route = routeToAnsweringGateway(api, () => 'remote')
+
+    for (let poll = 0; poll < 6; poll += 1) {
+      await route({ path: '/x' })
+      vi.advanceTimersByTime(30_000)
+    }
+
+    // A fallback lasts a minute from when it was chosen, however often it is used: local is asked
+    // again at 90 s (polls at 0, 30, ... 150 s), not never.
+    expect(calls.filter(id => id === 'local')).toHaveLength(2)
+    answers.local = 'ok'
+    const seen: unknown[] = []
+
+    for (let poll = 0; poll < 3; poll += 1) {
+      seen.push(await route({ path: '/x' }))
+      vi.advanceTimersByTime(30_000)
+    }
+
+    expect(seen.at(-1)).toEqual({ from: 'local' })
   })
 
   it('asks the local gateway passively, so reading Cloud accounts never starts a local runtime', async () => {

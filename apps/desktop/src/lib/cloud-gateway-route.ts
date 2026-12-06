@@ -25,12 +25,21 @@ function answered(error: unknown): boolean {
  */
 export function routeToAnsweringGateway(api: Api, active: () => null | string, now = Date.now): Api {
   let preferred: null | string = null
+  // When the current fallback was CHOSEN, not last used: polls through it must not keep it alive.
   let preferredAt = 0
+
+  const prefer = (connectionId: string) => {
+    if (preferred !== connectionId) {
+      preferred = connectionId
+      preferredAt = now()
+    }
+  }
 
   return async <T>(request: HermesApiRequest): Promise<T> => {
     const primary = active()
 
-    // A fallback is only remembered for a minute, so a local gateway that comes up wins again.
+    // A fallback is only remembered for a minute after it was chosen, so the next read after that
+    // asks the local gateway first again and one that came up wins.
     if (preferred !== 'local' && now() - preferredAt > PREFERENCE_MS) {
       preferred = null
     }
@@ -45,14 +54,12 @@ export function routeToAnsweringGateway(api: Api, active: () => null | string, n
           connectionId,
           ...(connectionId === 'local' ? { passive: true } : {})
         })
-        preferred = connectionId
-        preferredAt = now()
+        prefer(connectionId)
 
         return result
       } catch (error) {
         if (answered(error)) {
-          preferred = connectionId
-          preferredAt = now()
+          prefer(connectionId)
 
           throw error
         }

@@ -607,6 +607,7 @@ const sidebars: SidebarsConfig = {
                     'user-guide/skills/optional/software-development/software-development-grill-me',
                     'user-guide/skills/optional/software-development/software-development-hermes-agent-skill-authoring',
                     'user-guide/skills/optional/software-development/software-development-inspecting-hermes-desktop-dom',
+                    'user-guide/skills/optional/software-development/software-development-mergeseal',
                     'user-guide/skills/optional/software-development/software-development-node-inspect-debugger',
                     'user-guide/skills/optional/software-development/software-development-pr-lens',
                     'user-guide/skills/optional/software-development/software-development-python-debugpy',

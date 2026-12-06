@@ -1,0 +1,22 @@
+name: voicebox
+title: Voicebox
+repo: https://github.com/MDsniper/baw-hermes-voicebox
+subdir: voicebox
+sha: 42156f18c481ef79ce7691a7f6ce3cf195261cb6
+description: "Local text-to-speech from the Voicebox app (voicebox.sh) as a Hermes voice provider (tts.provider: voicebox), plus a Voices page in Hermes Desktop that lists your Voicebox voice profiles (preset voices and your own voice clones), previews them and sets the Hermes voice. Works with text_to_speech, read-aloud, auto-TTS and messaging voice notes (WAV output, converted to Opus by Hermes). No API key, no cloud, no new Python dependencies. Disclosure — sends the text to speak and the chosen profile id to the Voicebox server at tts.voicebox.base_url (default http://127.0.0.1:17493, this machine) and reads its profile list and model status; nothing goes to any other host; on macOS only, when Voicebox is not answering on a loopback URL and tts.voicebox.auto_launch is not false, runs `open -g -a Voicebox` to start the app in the background; the Voices page's Use button writes tts.voicebox.voice and tts.provider: voicebox to the active profile's config.yaml; generated audio is written to the path Hermes supplies (its audio cache); no tools, hooks, middleware, credentials, background threads or telemetry."
+maintainer: MDsniper
+tier: community
+category: voice
+requires_hermes: ">=0.23.1"
+docs_url: https://github.com/MDsniper/baw-hermes-voicebox#readme
+version: "0.1.0"
+readme: true
+platforms: []
+known_issues:
+  - "Needs the Voicebox app running (or reachable at tts.voicebox.base_url) with the voice's engine model downloaded in Voicebox; auto-start works on macOS only."
+  - "No raw-PCM streaming: voice mode speaks sentence by sentence through synthesize(). tts.speed is ignored because Voicebox has no speed setting."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

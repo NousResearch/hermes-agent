@@ -18,6 +18,7 @@ import { clearAllSessionStates } from './session-states'
 import {
   $sessionSeenCounts,
   $unreadFinishedMarkers,
+  ackAllSessionsRead,
   ackStoredSessionId,
   forgetSessionUnread,
   markSessionUnreadFinished
@@ -243,6 +244,25 @@ describe('persisted unread (session-unread)', () => {
     ackStoredSessionId('shared-id', 'beta')
     expect($unreadFinishedMarkers.get()).toEqual({})
     expect($unreadFinishedSessionIds.get()).toEqual([])
+  })
+
+  it('retires hidden-session markers in loaded profiles on ackAllSessionsRead while keeping collapsed profiles unread', () => {
+    $activeGatewayProfile.set('default')
+    setSessions([session({ id: 'visible-home', message_count: 5, profile: 'home' })])
+    $unreadFinishedMarkers.set({
+      default: ['default-bot-chat'],
+      home: ['home-bot-chat'],
+      collapsed: ['unloaded-chat']
+    })
+
+    ackAllSessionsRead()
+
+    expect($unreadFinishedMarkers.get()).toEqual({ collapsed: ['unloaded-chat'] })
+
+    // Portal spans all profiles, so its Mark all as read also clears hidden-only profiles with no loaded rows.
+    ackAllSessionsRead({ includeUnloadedProfiles: true })
+
+    expect($unreadFinishedMarkers.get()).toEqual({})
   })
 
   it('caps markers per profile, evicting the oldest', () => {

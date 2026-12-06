@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest'
 
-import type { CatalogEntry } from './catalog-data'
-import { type CatalogFacets, catalogSortOptions, catalogSources, EMPTY_FACETS, filterCatalog, sortCatalog } from './catalog-query'
+import { type CatalogEntry, parseCatalog } from './catalog-data'
+import {
+  type CatalogFacets,
+  catalogSortOptions,
+  catalogSources,
+  EMPTY_FACETS,
+  filterCatalog,
+  rankCatalogMatches,
+  sortCatalog
+} from './catalog-query'
 
 const entry = (name: string, source: string) => ({ id: name, name, source, category: 'tools', tags: [], search: name }) as unknown as CatalogEntry
 
@@ -52,5 +60,67 @@ describe('installed-skill usage and updates', () => {
 
   it('narrows to entries with an update', () => {
     expect(filterCatalog(rows, { ...EMPTY_FACETS, updatesOnly: true }, '', () => true, 'skills').map(row => row.name)).toEqual(['hot'])
+  })
+})
+
+describe('search relevance', () => {
+  const search = (entries: CatalogEntry[], query: string, isInstalled: (entry: CatalogEntry) => boolean = () => false) =>
+    rankCatalogMatches(
+      sortCatalog(filterCatalog(entries, EMPTY_FACETS, query, isInstalled, 'plugins'), 'stars', 'plugins'),
+      query,
+      isInstalled
+    ).map(entry => entry.name)
+
+  it('ranks an appended installed Kanban first, then name matches, then prose mentions', () => {
+    const prose = 'A long analytics overview of boards, charts and reports. '.repeat(200)
+    const feed = parseCatalog('plugins', [
+      { name: 'analytics-board', tier: 'community', stars: 9_000, description: `${prose}Teams can also mention kanban once here.` },
+      { name: 'roadmap-suite', tier: 'community', stars: 7_000, description: `${prose}Kanban appears once in this long overview.` },
+      { name: 'kanban-gantt', stars: 40, tier: 'community', description: 'Gantt charts for boards.' },
+      { name: 'kanban-graph', stars: 10, tier: 'community', description: 'Graph views for boards.' }
+    ])
+    // mergeInstalled appends the bundled copy after the public feed; the ranker must not leave it there.
+    const installedKanban = parseCatalog('plugins', [
+      { name: 'Kanban', tier: 'bundled', category: 'desktop', description: 'The built-in board.' }
+    ])[0]!
+
+    expect(search([...feed, installedKanban], 'kanban')).toEqual([
+      'Kanban',
+      'kanban-gantt',
+      'kanban-graph',
+      'analytics-board',
+      'roadmap-suite'
+    ])
+  })
+
+  it('scores multi-word name matches above metadata and prose mentions', () => {
+    const entries = parseCatalog('plugins', [
+      { name: 'workspace', tier: 'community', stars: 5_000, description: 'Find a memory graph of related notes.' },
+      {
+        name: 'recall',
+        tier: 'community',
+        stars: 100,
+        description: 'Reusable context tools.',
+        capabilities: { providesTools: ['memory_graph'] }
+      },
+      { name: 'memory-graph', tier: 'community', stars: 2, description: 'Visualize relationships between memories.' }
+    ])
+
+    expect(search(entries, 'memory graph')).toEqual(['memory-graph', 'recall', 'workspace'])
+  })
+
+  it('leaves browse order untouched when the query is empty', () => {
+    const entries = parseCatalog('plugins', [
+      { name: 'charlie', tier: 'community', stars: 1, addedAt: '2024-01-01', updatedAt: '2024-01-01' },
+      { name: 'alpha', tier: 'community', stars: 30, addedAt: '2024-03-01', updatedAt: '2024-02-01' },
+      { name: 'bravo', tier: 'community', stars: 10, addedAt: '2024-02-01', updatedAt: '2024-03-01' }
+    ])
+
+    expect(filterCatalog(entries, EMPTY_FACETS, '', () => false, 'plugins')).toBe(entries)
+    expect(rankCatalogMatches(entries, '')).toBe(entries)
+    expect(sortCatalog(entries, 'stars', 'plugins').map(row => row.name)).toEqual(['charlie', 'alpha', 'bravo'])
+    expect(sortCatalog(entries, 'newest', 'plugins').map(row => row.name)).toEqual(['alpha', 'bravo', 'charlie'])
+    expect(sortCatalog(entries, 'updated', 'plugins').map(row => row.name)).toEqual(['bravo', 'alpha', 'charlie'])
+    expect(sortCatalog(entries, 'name', 'plugins').map(row => row.name)).toEqual(['alpha', 'bravo', 'charlie'])
   })
 })

@@ -174,6 +174,8 @@ function catalogEntry(kind: CatalogKind, row: any): CatalogEntry {
     ...catalogSignals(kind, row),
     search: [
       name,
+      identifier,
+      catalogLabel(name),
       description,
       text(row.overview),
       author,

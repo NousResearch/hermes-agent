@@ -57,6 +57,7 @@ import {
   catalogSources,
   catalogTags,
   filterCatalog,
+  rankCatalogMatches,
   relatedEntries,
   sortCatalog
 } from './catalog-query'
@@ -210,7 +211,12 @@ const catalogResults = memoArgs(
     isInstalled: (entry: CatalogEntry) => boolean,
     kind: CatalogKind,
     sort: CatalogSort
-  ) => sortCatalog(filterCatalog(visible, facets, query, isInstalled, kind), sort, kind)
+  ) => {
+    const matches = sortCatalog(filterCatalog(visible, facets, query, isInstalled, kind), sort, kind)
+
+    // Searching ranks matches by relevance; browsing keeps the selected sort untouched.
+    return query ? rankCatalogMatches(matches, query, isInstalled) : matches
+  }
 )
 
 const memoCatalogById = memoArgs((visible: CatalogEntry[]) => new Map(visible.map(entry => [entry.id, entry])))

@@ -148,7 +148,11 @@ class SearchResult:
         return "\n".join(lines)
 
     def to_dict(self, densify: bool = False) -> dict:
-        result: dict[str, object] = {"total_count": self.total_count}
+        has_results = bool(self.matches or self.files or self.counts)
+        if self.error and not has_results:
+            result: dict[str, object] = {}
+        else:
+            result = {"total_count": self.total_count}
         if self.matches:
             dense = self._densify_matches() if densify else None
             if dense is not None:
@@ -168,7 +172,8 @@ class SearchResult:
             result["counts"] = self.counts
         if self.truncated:
             result["truncated"] = True
-            result["total_count_is_lower_bound"] = True
+            if "total_count" in result:
+                result["total_count_is_lower_bound"] = True
         for key in ("limit_reason", "warning", "error"):
             value = getattr(self, key)
             if value:

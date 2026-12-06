@@ -84,6 +84,7 @@ class TestSearchErrorGuard:
         assert res.error is not None, "search error was silently swallowed"
         assert "Search failed" in res.error
         assert not res.matches
+        assert "total_count" not in res.to_dict()
 
 
     def test_count_mode_with_partial_error(self, method, partial_error_tree):

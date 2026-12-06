@@ -450,8 +450,7 @@ def _parse_search_output(result, output_mode: str, limit: int, offset: int,
         stdout, row_mark=_FILE_ROW_MARK if output_mode == "files_only" else "")
     if result.exit_code in _SHELL_EXEC_FAILURE_CODES:
         # The shell could not run the engine at all (126 not executable, 127 not found).
-        return SearchResult(error=f"Search failed: {result.stdout.strip() or 'Search error'}",
-                            total_count=0)
+        return SearchResult(error=f"Search failed: {result.stdout.strip() or 'Search error'}")
     if result.exit_code == 2 and not payload.strip():
         error_msg = diagnostics.strip() or result.stdout.strip() or "Search error"
         if _is_permission_only_error(error_msg):
@@ -465,7 +464,7 @@ def _parse_search_output(result, output_mode: str, limit: int, offset: int,
             elif _PERMISSION_SEARCH_HINT not in warning:
                 warning = f"{warning} {_PERMISSION_SEARCH_HINT}"
             return SearchResult(total_count=0, warning=warning, **skip)
-        return SearchResult(error=f"Search failed: {error_msg}", total_count=0)
+        return SearchResult(error=f"Search failed: {error_msg}")
     skip = _skipped_fields(diagnostics)
     skipped_warning = _prepend_skipped_paths_warning(skip, None)
     # A non-permission error beside the skips (a path removed mid-search) is named too, not
@@ -905,7 +904,7 @@ class SearchMixin:
                     if e and (lq in e.lower() or e.lower() in lq or e.lower().startswith(lq[:3]))]
                 if candidates:
                     hint_parts.append("Similar paths: " + ", ".join(candidates[:5]))
-        return SearchResult(error=". ".join(hint_parts), total_count=0)
+        return SearchResult(error=". ".join(hint_parts))
 
     def _try_multi_path_search(self, pattern: str, path: str, target: str,
                                file_glob: Optional[str], limit: int, offset: int,

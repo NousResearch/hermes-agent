@@ -126,6 +126,34 @@ class TestSearchResult:
         d = r.to_dict()
         assert "total_count_is_lower_bound" not in d
 
+    def test_error_without_results_omits_total_count(self):
+        r = SearchResult(error="Search failed: Permission denied")
+        for densify in (False, True):
+            d = r.to_dict(densify=densify)
+            assert d == {"error": "Search failed: Permission denied"}
+            assert "total_count" not in d
+
+    def test_error_with_warning_omits_total_count(self):
+        r = SearchResult(warning="path contained 2 entries", error="File search failed")
+        d = r.to_dict()
+        assert "total_count" not in d
+        assert d["error"] == "File search failed"
+        assert d["warning"] == "path contained 2 entries"
+
+    def test_zero_match_success_keeps_total_count_zero(self):
+        r = SearchResult(total_count=0)
+        assert r.to_dict() == {"total_count": 0}
+
+    def test_error_with_partial_results_keeps_total_count(self):
+        r = SearchResult(
+            matches=[SearchMatch(path="a.py", line_number=1, content="hit")],
+            total_count=1,
+            error="partial error",
+        )
+        d = r.to_dict()
+        assert d["total_count"] == 1
+        assert d["error"] == "partial error"
+
 
 class TestSearchResultDensify:
     """Path-grouped densification of content-mode matches (lossless)."""

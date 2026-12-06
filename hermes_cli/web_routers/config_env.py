@@ -5,6 +5,7 @@ Extracted from ``hermes_cli.web_server``; helpers/state that tests monkeypatch o
 """
 
 import contextlib
+import copy
 import logging
 import re
 import asyncio
@@ -25,7 +26,7 @@ from hermes_cli.web_server_profiles import (
     _approval_mode_of, _broadcast_gateway_session_info, _is_other_profile, _parse_model_entries,
 )
 from fastapi import HTTPException, Request
-from hermes_cli.config import DEFAULT_CONFIG, format_managed_message, is_managed, OPTIONAL_ENV_VARS, read_raw_config, require_readable_config_before_write, custom_endpoint_key_env, coerce_provider_id, find_provider_entry, get_compatible_custom_providers, _ENV_REF_RE, _deep_merge
+from hermes_cli.config import DEFAULT_CONFIG, format_managed_message, is_managed, OPTIONAL_ENV_VARS, read_raw_config, require_readable_config_before_write, custom_endpoint_key_env, coerce_provider_id, find_provider_entry, get_compatible_custom_providers, _ENV_REF_RE, _deep_merge, _canonicalize_config, _is_secret_config_key
 from hermes_cli.config_providers import (
     _CAMEL_ALIASES, ENDPOINT_ADDRESS_FIELDS, _canonical_api_mode, _custom_provider_entry_to_provider_config,
 )
@@ -79,15 +80,108 @@ def _env_write_errors(log_msg: str):
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
+_WEB_SECRET_MASK = "***"
+_WEB_API_KEY_KEYS = frozenset({"api_key", "apikey", "api-key"})
+
+
+def _is_env_reference(value: Any) -> bool:
+    """True for a ``${VAR}`` / ``${env:VAR}`` template. Indirection is not the secret: the
+    dashboard must receive the reference verbatim instead of an expanded credential."""
+    return isinstance(value, str) and _ENV_REF_RE.search(value) is not None
+
+
+def _mask_literal_secret(value: Any) -> Any:
+    """Mask a literal credential. Empty values and env references pass through unchanged."""
+    if isinstance(value, str) and value.strip() and not _is_env_reference(value):
+        return _WEB_SECRET_MASK
+    return value
+
+
+def _redact_api_key_fields(value: Any) -> Any:
+    """Copy *value* masking literal ``api_key`` leaves at any depth (providers, custom
+    endpoints, auxiliary tasks, ``model.api_key``). ``${...}`` references are kept."""
+    if isinstance(value, dict):
+        out = {}
+        for key, child in value.items():
+            if str(key).strip().lower() in _WEB_API_KEY_KEYS and not isinstance(child, (dict, list)):
+                out[key] = _mask_literal_secret(child)
+            else:
+                out[key] = _redact_api_key_fields(child)
+        return out
+    if isinstance(value, list):
+        return [_redact_api_key_fields(item) for item in value]
+    return value
+
+
+def _redact_mcp_server(server: Any) -> Any:
+    """Mask secret values in ``mcp_servers.<name>.headers`` / ``.env`` (authorization, tokens,
+    ``*_API_KEY`` / ``*_SECRET`` / ``*_PASSWORD`` …), preserving env references."""
+    if not isinstance(server, dict):
+        return server
+    out = _redact_api_key_fields(server)
+    for field in ("headers", "env"):
+        values = out.get(field)
+        if isinstance(values, dict):
+            out[field] = {
+                name: _mask_literal_secret(value) if _is_secret_config_key(str(name)) else value
+                for name, value in values.items()
+            }
+    return out
+
+
+def _redact_literal_secrets(config: dict[str, Any]) -> dict[str, Any]:
+    """Copy *config* with credentials the dashboard must never echo masked.
+
+    Env-expanded values never reach this function (``get_config`` reads the unexpanded config),
+    but literal secrets stored in ``config.yaml`` do: webhook HMAC secrets, MCP header/env
+    credentials, and literal ``api_key`` strings. ``${VAR}`` / ``${env:VAR}`` references stay
+    verbatim so the client round-trips indirection instead of the resolved secret.
+    """
+    redacted = _redact_api_key_fields(config)
+
+    webhooks = redacted.get("webhooks")
+    if isinstance(webhooks, dict):
+        webhooks = dict(webhooks)
+        if "secret" in webhooks:
+            webhooks["secret"] = _mask_literal_secret(webhooks["secret"])
+        routes = webhooks.get("routes")
+        if isinstance(routes, dict):
+            webhooks["routes"] = {
+                name: ({**route, "secret": _mask_literal_secret(route["secret"])}
+                       if isinstance(route, dict) and "secret" in route else route)
+                for name, route in routes.items()
+            }
+        redacted["webhooks"] = webhooks
+
+    servers = redacted.get("mcp_servers")
+    if isinstance(servers, dict):
+        redacted["mcp_servers"] = {name: _redact_mcp_server(server) for name, server in servers.items()}
+
+    return redacted
+
+
+def _unexpanded_config_for_web(include_defaults: bool) -> dict[str, Any]:
+    """Read the user's config WITHOUT env expansion, optionally over ``DEFAULT_CONFIG``.
+
+    ``load_config()`` expands ``${VAR}`` templates, so returning it leaked every credential the
+    config referenced. Settings forms only need the saved choices plus the schema defaults.
+    """
+    raw = read_raw_config()
+    if not include_defaults:
+        return _normalize_config_for_web(raw)
+    merged = _deep_merge(copy.deepcopy(DEFAULT_CONFIG), raw)
+    return _normalize_config_for_web(_canonicalize_config(merged))
+
+
 @config_router.get("/api/config")
 async def get_config(profile: Optional[str] = None, include_defaults: bool = True):
     # _profile_scope blocks on the process-wide _SKILLS_PROFILE_LOCK and
-    # load_config() reads from disk; a slow lock-holder on the event loop froze
-    # the whole gateway for >1s. asyncio.to_thread copies the contextvar
-    # context, so the profile override stays scoped to the worker thread.
+    # reads from disk; a slow lock-holder on the event loop froze the whole
+    # gateway for >1s. asyncio.to_thread copies the contextvar context, so the
+    # profile override stays scoped to the worker thread.
     # Opt in to saved values so clients can distinguish user choices from defaults.
     config = await scoped_to_thread(
-        profile, lambda: _normalize_config_for_web(load_config() if include_defaults else read_raw_config())
+        profile, lambda: _redact_literal_secrets(_unexpanded_config_for_web(include_defaults))
     )
     # Strip internal keys that the frontend shouldn't see or send back
     return {k: v for k, v in config.items() if not k.startswith("_")}

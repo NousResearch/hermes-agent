@@ -19,6 +19,7 @@ import copy
 import dataclasses
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -461,6 +462,13 @@ def invalidate_live_cache_for_home(home: Path) -> None:
 # full request timeout PER CALL (the plugins hub and ``plugins list`` used to ask once per
 # installed plugin), so the dashboard event loop stalled for minutes.
 _live_fetch_failed_until = 0.0
+# One successful download serves every home in this process: the multiplex gateway's startup pass
+# runs per served profile, and without this each profile fetched the same multi-MB document over
+# the network, serially, on the startup path — N profiles on a slow link held the gateway in
+# "starting" for N downloads while clients timed out. (fetched_at, payload); the lock keeps
+# concurrent first callers from doubling the download.
+_live_payload_memo: Optional[tuple[float, dict[str, Any]]] = None
+_live_fetch_lock = threading.Lock()
 
 
 def live_fetch_recently_failed() -> bool:
@@ -534,13 +542,33 @@ def _read_capped(resp: Any) -> bytes:
     return bytes(body)
 
 
+def _write_live_cache(cache: Path, data: dict[str, Any], *, fetched_at: float) -> None:
+    """Persist *data* as *cache*, dated to when the payload was FETCHED, not written.
+
+    Every home's copy of one shared download then goes stale at the same moment, so N homes cost
+    one download per TTL window, not one download per home per window."""
+    from hermes_constants import mkdir_under_hermes_home
+    from utils import atomic_write_text
+
+    mkdir_under_hermes_home(cache.parent)
+    # Atomic: a concurrent reader (gateway, TUI, a second CLI) must never see a half-written
+    # document, which would read as a fetch failure and start its own 60 s failure window.
+    atomic_write_text(cache, json.dumps(data), tmp_prefix=f"{cache.name}.tmp-")
+    os.utime(cache, (fetched_at, fetched_at))
+
+
 def fetch_live_catalog(*, force: bool = False) -> Optional[dict[str, Any]]:
     """The published ``plugin-catalog.json`` (``{"entries": [...], "removed": [...]}``), cached under
     ``HERMES_HOME/cache`` for :data:`LIVE_CATALOG_TTL_SECONDS`. ``None`` on ANY failure — callers fall
     back to the in-tree catalog. A failed network attempt is remembered for
     :data:`LIVE_CATALOG_FAILURE_TTL_SECONDS` so a dead host costs one timeout per TTL window, not one
-    per call (``force`` bypasses both caches)."""
-    global _live_fetch_failed_until
+    per call (``force`` bypasses both caches).
+
+    The download itself is shared process-wide: within one TTL window the first home fetches and
+    every other home's missing or stale copy is rewritten from the same payload (dated to the
+    fetch), so a multiplex gateway start costs one download, not one per served profile. ``force``
+    still fetches, and the fresh payload becomes the shared one."""
+    global _live_fetch_failed_until, _live_payload_memo
     cache = _live_cache_path()
     try:
         if not force and cache.is_file() and time.time() - cache.stat().st_mtime < LIVE_CATALOG_TTL_SECONDS:
@@ -549,26 +577,32 @@ def fetch_live_catalog(*, force: bool = False) -> Optional[dict[str, Any]]:
             return data
     except Exception as exc:
         logger.debug("Plugin catalog: unreadable live cache %s: %s", cache, exc)
-    if not force and time.time() < _live_fetch_failed_until:
-        return _stale_live_cache(cache)
-    try:
-        import httpx
-        from hermes_constants import mkdir_under_hermes_home
-        from utils import atomic_write_text
+    with _live_fetch_lock:
+        if not force and time.time() < _live_fetch_failed_until:
+            return _stale_live_cache(cache)
+        memo = _live_payload_memo
+        if not force and memo is not None and time.time() - memo[0] < LIVE_CATALOG_TTL_SECONDS:
+            try:
+                _write_live_cache(cache, memo[1], fetched_at=memo[0])
+            except Exception as exc:  # an unwritable home still gets the entries, just no copy
+                logger.debug("Plugin catalog: could not write shared live cache %s: %s", cache, exc,
+                             exc_info=True)
+            return memo[1]
+        try:
+            import httpx
 
-        data = json.loads(_download_live_catalog(httpx))
-        if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
-            raise ValueError("unexpected live catalog payload")
-        mkdir_under_hermes_home(cache.parent)
-        # Atomic: a concurrent reader (gateway, TUI, a second CLI) must never see a half-written
-        # document, which would read as a fetch failure and start its own 60 s failure window.
-        atomic_write_text(cache, json.dumps(data), tmp_prefix=f"{cache.name}.tmp-")
-        _live_fetch_failed_until = 0.0
-        return data
-    except Exception as exc:
-        logger.debug("Plugin catalog: live fetch failed: %s", exc)
-        _live_fetch_failed_until = time.time() + LIVE_CATALOG_FAILURE_TTL_SECONDS
-        return _stale_live_cache(cache)
+            data = json.loads(_download_live_catalog(httpx))
+            if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
+                raise ValueError("unexpected live catalog payload")
+            fetched_at = time.time()
+            _write_live_cache(cache, data, fetched_at=fetched_at)
+            _live_fetch_failed_until = 0.0
+            _live_payload_memo = (fetched_at, data)
+            return data
+        except Exception as exc:
+            logger.debug("Plugin catalog: live fetch failed: %s", exc)
+            _live_fetch_failed_until = time.time() + LIVE_CATALOG_FAILURE_TTL_SECONDS
+            return _stale_live_cache(cache)
 
 
 _in_tree_catalog_time: Optional[float] = -1.0  # -1 = not resolved yet; None = no usable in-tree time

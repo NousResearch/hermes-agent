@@ -131,6 +131,8 @@ class TestDoctorToolAvailabilitySummary:
         unavailable = [{"name": "image_gen", "env_vars": [], "tools": ["image_generate"]},
                        {"name": "homeassistant", "env_vars": [], "tools": []}]
         monkeypatch.setattr(doctor_tools, "_enabled_cli_toolsets_for_doctor", lambda: {"image_gen"})
+        monkeypatch.setattr(doctor_tools, "_enabled_toolsets_any_platform_for_doctor",
+                            lambda: {"image_gen", "homeassistant"})
         monkeypatch.setattr(doctor_tools, "_apply_doctor_tool_availability_overrides", lambda a, u: (a, u))
         monkeypatch.setattr(doctor_tools, "_doctor_web_capability_rows", list)
         fake_model_tools = types.SimpleNamespace(
@@ -147,6 +149,59 @@ class TestDoctorToolAvailabilitySummary:
         assert "hermes tools" in image_line and "system dependency" not in image_line and "unavailable" in image_line
         assert "system dependency not met" in next(line for line in out.splitlines() if "homeassistant" in line)
         assert any("hermes setup" in issue for issue in f.issues)
+
+    def _run_tool_availability(self, monkeypatch, unavailable):
+        monkeypatch.setattr(doctor_tools, "_apply_doctor_tool_availability_overrides", lambda a, u: (a, u))
+        monkeypatch.setattr(doctor_tools, "_doctor_web_capability_rows", list)
+        monkeypatch.setattr(doctor_tools, "_warn_partially_stripped_toolsets", lambda f: None)
+        monkeypatch.setitem(sys.modules, "tools.schemas",
+                            types.SimpleNamespace(check_tool_availability=lambda: ([], unavailable)))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            f = doctor_tools._check_tool_availability(False)
+        return buf.getvalue(), f
+
+    def test_unavailable_toolsets_no_platform_enables_are_info_not_warn(self, monkeypatch):
+        """#137529: core registers browser-cdp, connections, image_gen, video_gen and discord on every
+        install. Unavailable ones no configured platform enables by name must not warn; enabled-but-
+        unavailable ones (here tts on a gateway platform only) still do."""
+        unavailable = [
+            {"name": "browser-cdp", "env_vars": [], "tools": ["browser_cdp", "browser_dialog"]},
+            {"name": "connections", "env_vars": [], "tools": ["manage_connections"]},
+            {"name": "discord", "env_vars": ["DISCORD_BOT_TOKEN"], "tools": ["discord"]},
+            {"name": "video_gen", "env_vars": [], "tools": ["video_generate"]},
+            {"name": "tts", "env_vars": [], "tools": ["text_to_speech"]},
+        ]
+        monkeypatch.setattr(doctor_tools, "_enabled_toolsets_any_platform_for_doctor", lambda: {"browser", "tts"})
+        monkeypatch.setattr(doctor_tools, "_enabled_cli_toolsets_for_doctor", lambda: {"browser"})
+
+        out, _ = self._run_tool_availability(monkeypatch, unavailable)
+        warned = {line.split()[1] for line in out.splitlines() if "⚠" in line}
+        assert warned == {"tts"}
+        info = next(line for line in out.splitlines() if "not in any platform's toolsets" in line)
+        for name in ("browser-cdp", "connections", "discord", "video_gen"):
+            assert name in info
+
+    def test_unavailable_toolsets_warn_when_enablement_cannot_be_resolved(self, monkeypatch):
+        unavailable = [{"name": "discord", "env_vars": ["DISCORD_BOT_TOKEN"], "tools": ["discord"]}]
+        monkeypatch.setattr(doctor_tools, "_enabled_toolsets_any_platform_for_doctor", lambda: None)
+        monkeypatch.setattr(doctor_tools, "_enabled_cli_toolsets_for_doctor", lambda: None)
+
+        out, _ = self._run_tool_availability(monkeypatch, unavailable)
+        assert any("⚠" in line and "discord" in line for line in out.splitlines())
+        assert "not in any platform's toolsets" not in out
+
+    def test_enabled_toolsets_any_platform_unions_cli_and_connected_gateway_platforms(self, monkeypatch):
+        import gateway.config as gateway_config
+        import tools.toolsets as toolsets_mod
+        per_platform = {"cli": {"browser"}, "slack": {"tts"}, "telegram": set(), "discord": {"discord"}}
+        monkeypatch.setattr(config_mod, "load_config", dict)
+        monkeypatch.setattr(gateway_config, "load_gateway_config", lambda: SimpleNamespace(
+            get_connected_platforms=lambda: [SimpleNamespace(value="slack"), SimpleNamespace(value="telegram")]))
+        monkeypatch.setattr(toolsets_mod, "_get_platform_tools", lambda cfg, p: per_platform[p])
+
+        # discord is configured but not connected, so its toolsets don't count.
+        assert doctor_tools._enabled_toolsets_any_platform_for_doctor() == {"browser", "tts"}
 
     def test_web_capability_rows_warn_when_selected_provider_not_ready(self, monkeypatch):
         """#78412: selected firecrawl with is_available=False must warn."""

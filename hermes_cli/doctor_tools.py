@@ -4,6 +4,7 @@ Split out of ``hermes_cli/doctor.py``, which re-exports every name so ``hermes_c
 from __future__ import annotations
 
 import importlib.util
+import logging
 import os
 import shutil
 import subprocess
@@ -161,6 +162,36 @@ def _enabled_cli_toolsets_for_doctor() -> set[str] | None:
         return {str(toolset) for toolset in _get_platform_tools(load_config() or {}, "cli")}
     except Exception:
         return None
+
+
+def _enabled_toolsets_any_platform_for_doctor() -> set[str] | None:
+    """Return toolsets enabled on the CLI or any connected gateway platform, or None if resolution fails."""
+    try:
+        from gateway.config import load_gateway_config
+        from hermes_cli.config import load_config
+        from tools.toolsets import _get_platform_tools
+        config = load_config() or {}
+        platforms = ["cli"] + [str(getattr(p, "value", p)) for p in load_gateway_config().get_connected_platforms()]
+        return {str(ts) for platform in dict.fromkeys(platforms) for ts in _get_platform_tools(config, platform)}
+    except Exception:
+        # Doctor must still render with a broken config; the caller then warns on every toolset.
+        logging.getLogger(__name__).debug("doctor: platform toolset resolution failed", exc_info=True)
+        return None
+
+
+def _split_unavailable_by_enablement(unavailable: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Split unavailable toolsets into (enabled on some platform, enabled on none).
+
+    Core registers some toolsets on every install (browser-cdp, connections, image_gen, video_gen,
+    discord), so one no platform enables is not actionable and must not warn (#137529). Matching is by
+    toolset name, like the setup summary: browser-cdp's tools ride in the browser bundle as an optional
+    extra, which the browser row already covers. If enablement can't be resolved, everything warns.
+    """
+    enabled = _enabled_toolsets_any_platform_for_doctor()
+    if enabled is None:
+        return list(unavailable), []
+    used = [item for item in unavailable if str(item.get("name") or "") in enabled]
+    return used, [item for item in unavailable if item not in used]
 
 
 # Toolsets gated by a multi-path setup (several providers / managed auth) declare no single
@@ -509,12 +540,16 @@ def _check_tool_availability(should_fix: bool, f: Finding) -> None:
         check_ok(tid, _doctor_tool_availability_detail(tid))
     for status, label, detail in web_rows:
         (check_ok if status == "ok" else check_warn)(label, detail)
-    for item in unavailable:
+    enabled_unavailable, unused_unavailable = _split_unavailable_by_enablement(unavailable)
+    for item in enabled_unavailable:
         env_vars = item.get("missing_vars") or item.get("env_vars") or []
         detail = f"(missing {', '.join(env_vars)})" if env_vars else _TOOLSET_SETUP_HINTS.get(item["name"], "(system dependency not met)")
         check_warn(item["name"], detail)
+    if unused_unavailable:
+        check_info("Unavailable, not in any platform's toolsets: "
+                   + ", ".join(sorted(str(item["name"]) for item in unused_unavailable)))
     # Only toolsets enabled for the CLI count toward the summary; default-off or
-    # disabled toolsets may warn above but must not pollute it.
+    # toolsets enabled only on a gateway platform may warn above but must not pollute it.
     api_disabled = _missing_api_key_toolsets_for_summary(unavailable)
     if api_disabled or any(status != "ok" for status, _, _ in web_rows):
         f.issues.append("Run 'hermes setup' to configure missing API keys for full tool access")

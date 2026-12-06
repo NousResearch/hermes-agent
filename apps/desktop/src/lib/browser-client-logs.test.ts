@@ -386,9 +386,18 @@ describe('createBrowserClientLogs', () => {
     logs.dispose()
   })
 
-  it('guards against console re-entrancy and passes original arguments and stack traces untouched to DevTools', () => {
+  it('guards against console re-entrancy, avoids invoking getters, and passes original arguments untouched to DevTools', () => {
     const fakeConsole = createFakeConsole()
     const fakeWindow = createFakeWindow()
+
+    let reentered = false
+    fakeConsole.warn.mockImplementation((first: unknown) => {
+      // Simulate a downstream console hook calling console.warn re-entrantly.
+      if (first === 'outer' && !reentered) {
+        reentered = true
+        fakeConsole.console.warn('nested-reentrant-warning')
+      }
+    })
 
     const logs = createBrowserClientLogs({
       targetConsole: fakeConsole.console,
@@ -396,27 +405,40 @@ describe('createBrowserClientLogs', () => {
     })
 
     let getterCalls = 0
-    const reentrantObject = {
+    const accessorObject = {
       get label() {
         getterCalls += 1
-        // Calling console.warn inside formatting must not recurse infinitely.
-        fakeConsole.console.warn('nested-reentrant-warning')
 
-        return 'outer-value'
-      }
+        return 'side-effect-value'
+      },
+      get password() {
+        getterCalls += 1
+
+        return 'never-evaluated-secret'
+      },
+      plain: 'ok'
     }
+    const accessorArray: unknown[] = []
+    Object.defineProperty(accessorArray, 0, {
+      enumerable: true,
+      get() {
+        getterCalls += 1
+
+        return 'array-side-effect'
+      }
+    })
 
     const originalErr = new Error('original error with stack')
-    fakeConsole.console.warn('outer', reentrantObject)
+    fakeConsole.console.warn('outer', accessorObject, accessorArray)
     fakeConsole.console.error('boom', originalErr)
 
-    expect(getterCalls).toBe(1)
-    // Original DevTools console receives the exact untouched object and Error references
-    // (asserted by identity so Vitest's deep equality does not re-trigger the getter).
+    expect(getterCalls).toBe(0)
+    // Original DevTools console receives the exact untouched object and Error references.
     expect(fakeConsole.warn).toHaveBeenCalledTimes(2)
-    expect(fakeConsole.warn.mock.calls[0]).toEqual(['nested-reentrant-warning'])
-    expect(fakeConsole.warn.mock.calls[1]?.[0]).toBe('outer')
-    expect(fakeConsole.warn.mock.calls[1]?.[1]).toBe(reentrantObject)
+    expect(fakeConsole.warn.mock.calls[0]?.[0]).toBe('outer')
+    expect(fakeConsole.warn.mock.calls[0]?.[1]).toBe(accessorObject)
+    expect(fakeConsole.warn.mock.calls[0]?.[2]).toBe(accessorArray)
+    expect(fakeConsole.warn.mock.calls[1]).toEqual(['nested-reentrant-warning'])
     expect(fakeConsole.error).toHaveBeenCalledTimes(1)
     expect(fakeConsole.error.mock.calls[0]?.[0]).toBe('boom')
     const receivedErr = fakeConsole.error.mock.calls[0]?.[1] as Error
@@ -424,14 +446,16 @@ describe('createBrowserClientLogs', () => {
     expect(receivedErr.stack).toContain('original error with stack')
 
     const joined = logs.getLines().join('\n')
-    expect(joined).toContain('outer {label: outer-value}')
+    expect(joined).toContain('outer {label: [Getter], password: [REDACTED], plain: ok} [[Getter]]')
     expect(joined).toContain('original error with stack')
     expect(joined).not.toContain('nested-reentrant-warning')
+    expect(joined).not.toContain('side-effect-value')
+    expect(joined).not.toContain('never-evaluated-secret')
 
     logs.dispose()
   })
 
-  it('handles circular objects and throwing getters without breaking console output', () => {
+  it('handles circular objects, throwing getters, and throwing descriptor traps without breaking console output', () => {
     const fakeConsole = createFakeConsole()
     const fakeWindow = createFakeWindow()
 
@@ -448,13 +472,29 @@ describe('createBrowserClientLogs', () => {
         throw new Error('getter exploded')
       }
     })
+    const hostileProxy = new Proxy(
+      { broken: 1, safe: 'yes' },
+      {
+        getOwnPropertyDescriptor(target, prop) {
+          if (prop === 'broken') {
+            throw new Error('descriptor trap exploded')
+          }
 
-    expect(() => fakeConsole.console.warn('circ', circular)).not.toThrow()
+          return Reflect.getOwnPropertyDescriptor(target, prop)
+        }
+      }
+    )
+
+    expect(() => fakeConsole.console.warn('circ', circular, hostileProxy)).not.toThrow()
     expect(fakeConsole.warn).toHaveBeenCalledTimes(1)
     expect(fakeConsole.warn.mock.calls[0]?.[0]).toBe('circ')
     expect(fakeConsole.warn.mock.calls[0]?.[1]).toBe(circular)
-    expect(logs.getLines().join('\n')).toContain('[Circular]')
-    expect(logs.getLines().join('\n')).toContain('bad: [unreadable]')
+    expect(fakeConsole.warn.mock.calls[0]?.[2]).toBe(hostileProxy)
+    const joined = logs.getLines().join('\n')
+    expect(joined).toContain('[Circular]')
+    expect(joined).toContain('bad: [Getter]')
+    expect(joined).toContain('broken: [unreadable]')
+    expect(joined).toContain('safe: yes')
 
     logs.dispose()
   })

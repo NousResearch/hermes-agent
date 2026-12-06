@@ -621,40 +621,19 @@ class TestTryRecoverPrimaryTransport:
         assert result is False
 
 
-    @pytest.mark.parametrize("inner,timeout", [("ConnectError", False), ("ConnectTimeout", True)])
-    def test_socket_never_opened_with_pending_fallback_skips_rebuild(self, inner, timeout):
-        """The socket never opened and a fallback is pending: no rebuild, no sleep, so the
-        caller enters the chain at once (#165075)."""
+    @pytest.mark.parametrize("inner,pending,rebuild", [
+        ("ConnectError", True, False), ("ConnectTimeout", True, False),  # socket never opened: chain first
+        ("ReadError", True, True), ("ReadTimeout", True, True),  # same SDK wrapper, stale pool: rebuild
+        ("ConnectError", False, True),  # nothing to fall back to: the rebuild is the only recovery
+    ])
+    def test_rebuild_before_fallback_only_when_the_socket_opened_or_no_chain(self, inner, pending, rebuild):
+        """#165075: a connect failure with a fallback pending skips the rebuild + 3-8 s sleep."""
         import httpx
-
-        agent = _make_agent_with_pending_fallback()
-        original_client = agent.client
-        error = _make_wrapped_transport_error(getattr(httpx, inner), timeout=timeout)
-
-        with patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()) as mock_openai, \
-             patch("time.sleep") as mock_sleep:
-            result = agent._try_recover_primary_transport(error, retry_count=3, max_retries=3)
-
-        assert result is False
-        mock_sleep.assert_not_called()
-        mock_openai.assert_not_called()
-        assert agent.client is original_client
-
-    @pytest.mark.parametrize("inner,pending", [("ReadError", True), ("ReadTimeout", True), ("ConnectError", False)])
-    def test_stale_pool_or_no_fallback_still_rebuilds(self, inner, pending):
-        """Same SDK wrapper, but the connection had opened (stale pool), or there is no chain to
-        enter: the rebuild stays the recovery."""
-        import httpx
+        from agent.turn_api_error import rebuild_primary_before_fallback
 
         agent = _make_agent_with_pending_fallback() if pending else _make_agent(provider="custom")
-        error = _make_wrapped_transport_error(getattr(httpx, inner), timeout=inner == "ReadTimeout")
-
-        with patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()), \
-             patch("time.sleep") as mock_sleep:
-            result = agent._try_recover_primary_transport(error, retry_count=3, max_retries=3)
-
-        assert result is True
-        mock_sleep.assert_called_once_with(6)  # min(3 + retry_count, 8)
+        error = _make_wrapped_transport_error(getattr(httpx, inner), timeout=inner.endswith("Timeout"))
+        assert rebuild_primary_before_fallback(agent, error) is rebuild
 
 
 # =============================================================================

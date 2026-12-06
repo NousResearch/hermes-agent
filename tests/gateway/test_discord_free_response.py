@@ -52,6 +52,7 @@ _ensure_discord_mock()
 
 import plugins.platforms.discord.adapter as discord_platform
 from plugins.platforms.discord.adapter import DiscordAdapter
+from plugins.platforms.discord.adapter_thread_starter import format_thread_starter_context
 
 
 class FakeDMChannel:
@@ -153,13 +154,18 @@ def make_history_message(
     msg_id: int,
     msg_type=None,
     attachments=None,
+    reference=None,
+    embeds=None,
 ):
     return SimpleNamespace(
         id=msg_id,
         author=author,
         content=content,
+        clean_content=content,
         attachments=list(attachments or []),
         type=msg_type if msg_type is not None else discord_platform.discord.MessageType.default,
+        reference=reference,
+        embeds=list(embeds or []),
     )
 
 
@@ -1075,3 +1081,160 @@ async def test_flagless_webhook_post_reaches_gateway_as_bot(adapter, monkeypatch
 
     adapter.handle_message.assert_awaited_once()
     assert adapter.handle_message.await_args.args[0].source.is_bot is True
+
+
+class FakeHistoryThread(FakeThread):
+    def __init__(self, history_messages, **kwargs):
+        super().__init__(**kwargs)
+        self._history_messages = list(history_messages)
+
+    def history(self, *, limit, before, after=None, oldest_first=None):
+        before_id = int(getattr(before, "id", before))
+        after_id = int(getattr(after, "id", after)) if after is not None else None
+        if oldest_first is None:
+            oldest_first = after is not None
+        messages = [
+            message for message in self._history_messages
+            if int(message.id) < before_id and (after_id is None or int(message.id) > after_id)
+        ]
+        messages.sort(key=lambda message: int(message.id), reverse=not oldest_first)
+
+        async def _iter():
+            for message in messages[:limit]:
+                yield message
+
+        return _iter()
+
+
+def _thread_starter_message(reference):
+    return make_history_message(
+        author=SimpleNamespace(id=0, display_name="Discord", name="Discord", bot=True),
+        content="",
+        msg_id=901,
+        msg_type=21,
+        reference=reference,
+    )
+
+
+@pytest.mark.asyncio
+async def test_discord_message_started_thread_parent_alert_reaches_prepared_prompt(adapter, monkeypatch):
+    """A thread reply like "fix this" must reach the agent with the parent alert's embed, all
+    fields included, through the real inbound prep (no reply-pointer length cap in between)."""
+    from gateway.config import GatewayConfig
+    from gateway.run import GatewayRunner
+
+    monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "true")
+    adapter.config.extra["history_backfill"] = True
+    adapter._threads.mark("456")
+
+    parent = FakeTextChannel(channel_id=200, name="infra")
+    alert_embed = SimpleNamespace(
+        title="Clock not synchronising.",
+        description="Clock at 192.168.0.15:9100 is not synchronising. " + "Check NTP. " * 30,
+        fields=[SimpleNamespace(name=f"label-{idx}", value=f"value-{idx} " + "x" * 60) for idx in range(6)]
+        + [SimpleNamespace(name="alertname", value="NodeClockNotSynchronising")],
+    )
+    parent_alert = make_history_message(
+        author=SimpleNamespace(id=77, display_name="Robusta", name="Robusta", bot=True),
+        content="✅ resolved - :yellow_circle: LOW",
+        msg_id=900,
+        embeds=[alert_embed],
+    )
+    starter = _thread_starter_message(SimpleNamespace(message_id=900, channel_id=200, resolved=parent_alert))
+    thread = FakeHistoryThread([starter], channel_id=456, name="resolved alert", parent=parent)
+    message = make_message(channel=thread, content="이거 맨날 뜨는거 해결해줘")
+    message.id = 902
+
+    await adapter._handle_message(message)
+
+    event = adapter.handle_message.await_args.args[0]
+    assert event.text == "이거 맨날 뜨는거 해결해줘"
+    assert event.reply_to_text is None
+    assert event.channel_context.startswith("[Thread started from Discord message]")
+    assert len(event.channel_context) > 500
+
+    runner = object.__new__(GatewayRunner)
+    runner.config = GatewayConfig(group_sessions_per_user=False)
+    runner.adapters = {}
+    runner._model = "test-model"
+    runner._base_url = ""
+    prepared = await runner._prepare_inbound_message_text(event=event, source=event.source, history=[])
+
+    assert "Clock not synchronising." in prepared
+    assert "192.168.0.15:9100" in prepared
+    assert "label-0: value-0" in prepared
+    assert "alertname: NodeClockNotSynchronising" in prepared
+    assert prepared.index("NodeClockNotSynchronising") < prepared.index("[New message]")
+    assert prepared.rstrip().endswith("이거 맨날 뜨는거 해결해줘")
+
+
+@pytest.mark.asyncio
+async def test_discord_thread_reply_keeps_reply_context_without_starter_lookup(adapter, monkeypatch):
+    """A reply inside a thread already names its context; no starter lookup is made."""
+    thread = FakeHistoryThread([], channel_id=456, name="thread", parent=FakeTextChannel(channel_id=200))
+    adapter._fetch_thread_starter_context = AsyncMock(return_value="unused")
+    adapter._threads.mark("456")
+    message = make_message(channel=thread, content="and this?")
+    message.reference = SimpleNamespace(message_id=800, channel_id=456, resolved=SimpleNamespace(id=800, content="earlier"))
+
+    await adapter._handle_message(message)
+
+    adapter._fetch_thread_starter_context.assert_not_awaited()
+    assert adapter.handle_message.await_args.args[0].reply_to_text == "earlier"
+
+
+def test_discord_thread_starter_context_notes_omitted_embed_fields():
+    fields = [SimpleNamespace(name=f"field-{idx}", value=f"value-{idx}") for idx in range(15)]
+    message = make_history_message(
+        author=SimpleNamespace(id=77, display_name="Robusta", name="Robusta", bot=True),
+        content="alert details",
+        msg_id=900,
+        embeds=[SimpleNamespace(title="Alert", description="Many labels", fields=fields)],
+    )
+
+    context = format_thread_starter_context(message)
+
+    assert "field-7: value-7" in context
+    assert "field-8: value-8" not in context
+    assert "[7 more embed fields omitted]" in context
+
+
+def test_discord_thread_starter_context_marks_lines_cut_by_the_bound():
+    fields = [SimpleNamespace(name=f"field-{idx}", value="v" * 400) for idx in range(8)]
+    message = make_history_message(
+        author=SimpleNamespace(id=77, display_name="Robusta", name="Robusta", bot=True),
+        content="alert details",
+        msg_id=900,
+        embeds=[SimpleNamespace(title="Alert", description="Many labels", fields=fields)],
+    )
+
+    context = format_thread_starter_context(message, max_chars=1800)
+
+    assert len(context) <= 1800
+    assert "embed title: Alert" in context
+    assert context.splitlines()[-1].endswith("more context lines omitted]")
+    assert "field-7" not in context
+
+
+@pytest.mark.asyncio
+async def test_discord_thread_starter_context_fetches_unresolved_parent_message(adapter):
+    """If Discord omits referenced_message, fetch the parent message by reference."""
+    parent = FakeTextChannel(channel_id=200, name="infra")
+    parent.fetch_message = AsyncMock(
+        return_value=make_history_message(
+            author=SimpleNamespace(id=77, display_name="Robusta", name="Robusta", bot=True),
+            content="Clock at 192.168.0.15:9100 is not synchronising.",
+            msg_id=900,
+        )
+    )
+    adapter._client.get_channel = lambda channel_id: parent if channel_id == 200 else None
+    starter = _thread_starter_message(SimpleNamespace(message_id=900, channel_id=200, resolved=None))
+    thread = FakeHistoryThread([starter], channel_id=456, name="resolved alert", parent=parent)
+    trigger = make_message(channel=thread, content="이거 해결")
+    trigger.id = 902
+
+    context = await adapter._fetch_thread_starter_context(thread, before=trigger)
+
+    assert context is not None
+    assert "Clock at 192.168.0.15:9100" in context
+    parent.fetch_message.assert_awaited_once_with(900)

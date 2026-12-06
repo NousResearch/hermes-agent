@@ -65,6 +65,22 @@ def exception_message(exc: BaseException) -> str:
     return str(exc) or type(exc).__name__
 
 
+def _callback_url_for_diagnostic(uri: str) -> str:
+    """Absolute callback URL safe to show in an error, or a fixed placeholder.
+
+    An ``@`` that parsing moves outside the authority can make credential text indistinguishable
+    from ordinary path text, so malformed input is never shown partially.
+    """
+    try:
+        target = urlparse(uri)
+        netloc = target.netloc
+    except ValueError:
+        return "<invalid redirect URI>"
+    if not target.scheme or not netloc or uri.count("@") != netloc.count("@"):
+        return "<invalid redirect URI>"
+    return target._replace(netloc=netloc.rsplit("@", 1)[-1], query="", fragment="").geturl()
+
+
 @dataclass
 class DashboardOAuthFlow:
     flow_id: str
@@ -143,7 +159,13 @@ class DashboardOAuthFlow:
 
     async def wait_for_callback(self, timeout: float = 300.0) -> tuple[str, str | None, str | None]:
         if not await asyncio.to_thread(self._callback_ready.wait, timeout):
-            raise TimeoutError("Timed out waiting for MCP OAuth callback")
+            callback_url = _callback_url_for_diagnostic(self.redirect_uri)
+            raise TimeoutError(
+                f"Timed out waiting for MCP OAuth callback at {callback_url!r}. "
+                "Verify that this URL is reachable from your browser, including its scheme, "
+                "port and reverse-proxy path. Check dashboard.public_url / "
+                "HERMES_DASHBOARD_PUBLIC_URL or this server's oauth.redirect_uri, then retry."
+            )
         if self._callback_error:
             raise RuntimeError(f"OAuth authorization failed: {self._callback_error}")
         if self._callback is None:

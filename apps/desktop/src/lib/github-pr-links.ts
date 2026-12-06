@@ -235,17 +235,53 @@ const DEFINITIVE_STATUS_RE = /\b(400|401|403|404)\b/
 // the rest wait their turn in order, so a burst never floods the backend or GitHub's budget.
 export const GITHUB_PR_MAX_CONCURRENT = 4
 let lookupsInFlight = 0
+let gatewaySwitchEpoch = 0
 const waitingLookups: Array<() => void> = []
 
-async function withLookupSlot<T>(run: () => Promise<T>): Promise<T> {
+function abortError(signal?: AbortSignal): Error {
+  if (signal?.reason instanceof Error) {
+    return signal.reason
+  }
+
+  return new DOMException('Aborted', 'AbortError')
+}
+
+async function withLookupSlot<T>(run: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (signal?.aborted) {
+    throw abortError(signal)
+  }
+
   if (lookupsInFlight < GITHUB_PR_MAX_CONCURRENT) {
     lookupsInFlight += 1
   } else {
-    // The finishing lookup hands its slot straight to the next in line.
-    await new Promise<void>(resolve => waitingLookups.push(resolve))
+    // The finishing lookup hands its slot straight to the next in line. If a query is cancelled
+    // while waiting (unmount, gateway switch), drop it from the queue without taking a slot.
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        const index = waitingLookups.indexOf(grant)
+
+        if (index >= 0) {
+          waitingLookups.splice(index, 1)
+        }
+
+        reject(abortError(signal))
+      }
+
+      const grant = () => {
+        signal?.removeEventListener('abort', onAbort)
+        resolve()
+      }
+
+      waitingLookups.push(grant)
+      signal?.addEventListener('abort', onAbort, { once: true })
+    })
   }
 
   try {
+    if (signal?.aborted) {
+      throw abortError(signal)
+    }
+
     return await run()
   } finally {
     const next = waitingLookups.shift()
@@ -264,30 +300,53 @@ interface FetchResult {
   transient: boolean
 }
 
+function ambientOwnerChanged(owner: GithubPrOwner, startEpoch: number, startLocalMode: boolean): boolean {
+  if (owner.connectionId !== null) {
+    return false
+  }
+
+  return (
+    gatewaySwitchEpoch !== startEpoch ||
+    $apiRequestLocalMode.get() !== startLocalMode ||
+    Boolean($apiRequestScope.get().connectionId)
+  )
+}
+
 async function fetchPreview(
   owner: GithubPrOwner,
-  ref: Pick<GithubPrRef, 'number' | 'owner' | 'repo'>
+  ref: Pick<GithubPrRef, 'number' | 'owner' | 'repo'>,
+  signal?: AbortSignal
 ): Promise<FetchResult> {
   if (typeof window === 'undefined' || !window.hermesDesktop?.api) {
     return { entry: ERROR, transient: false }
   }
 
   const query = new URLSearchParams({ number: String(ref.number), owner: ref.owner, repo: ref.repo })
+  const startEpoch = gatewaySwitchEpoch
+  const startLocalMode = $apiRequestLocalMode.get()
 
   try {
     // Passive read: the owner's profile routes it, without the foreground slot an explicit scope takes.
-    const value = await withLookupSlot(() =>
-      hermesApi<unknown>({
+    const value = await withLookupSlot(() => {
+      if (ambientOwnerChanged(owner, startEpoch, startLocalMode)) {
+        throw abortError(signal)
+      }
+
+      return hermesApi<unknown>({
         ...(owner.connectionId ? { connectionId: owner.connectionId } : {}),
         ...(owner.profile ? { profile: owner.profile } : {}),
         passive: true,
         path: `/api/git/github-pr?${query.toString()}`,
         timeoutMs: 15_000
       })
-    )
+    }, signal)
 
     return { entry: isPreview(value) ? { data: value, status: 'ready' } : ERROR, transient: false }
   } catch (error) {
+    if (signal?.aborted || ambientOwnerChanged(owner, startEpoch, startLocalMode)) {
+      throw error
+    }
+
     const text = error instanceof Error ? error.message : String(error ?? '')
 
     const transient = !DEFINITIVE_STATUS_RE.test(text)
@@ -304,8 +363,8 @@ function previewQuery(owner: GithubPrOwner, ref: Pick<GithubPrRef, 'number' | 'o
   const queryKey = githubPrQueryKey(owner, ref)
 
   return queryOptions({
-    queryFn: async (): Promise<GithubPrPreviewEntry> => {
-      const { entry, transient } = await fetchPreview(owner, ref)
+    queryFn: async ({ signal }): Promise<GithubPrPreviewEntry> => {
+      const { entry, transient } = await fetchPreview(owner, ref, signal)
       const previous = queryClient.getQueryData<GithubPrPreviewEntry>(queryKey)
 
       return entry.status === 'error' && transient && previous?.status === 'ready' ? previous : entry
@@ -387,9 +446,11 @@ export function useGithubPrPreview(
  *  gateways, and the previous gateway may have seen private repositories this one cannot. Mounted
  *  links ask the new gateway. */
 export function resetGithubPrPreviews(): void {
+  gatewaySwitchEpoch += 1
   void queryClient.resetQueries({ queryKey: [QUERY_ROOT] })
 }
 
 export function __resetGithubPrPreviewCache(): void {
+  gatewaySwitchEpoch += 1
   queryClient.removeQueries({ queryKey: [QUERY_ROOT] })
 }

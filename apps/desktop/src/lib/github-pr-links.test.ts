@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 
-import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
+import { setApiRequestConnection, setApiRequestLocalMode, setApiRequestProfile } from '@/api/client'
 
 import {
   __resetGithubPrPreviewCache,
@@ -354,6 +354,48 @@ describe('loadGithubPrPreview', () => {
     expect((await loadGithubPrPreview(ref)).status).toBe('ready')
     resetGithubPrPreviews()
     expect(peekGithubPrPreview(ref)).toEqual({ status: 'loading' })
+  })
+
+  it('drops queued untagged lookups on gateway switch or cancellation so they never hit the new gateway', async () => {
+    setApiRequestLocalMode(false)
+    setApiRequestConnection(null)
+    setApiRequestProfile('default')
+
+    const resolvers: Array<() => void> = []
+    api.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          resolvers.push(() => resolve(PREVIEW))
+        })
+    )
+
+    const numbers = Array.from({ length: 8 }, (_, i) => i + 1)
+    const lookups = numbers.map(number => loadGithubPrPreview({ ...ref, number }).catch(() => null))
+    const flush = () => new Promise(resolve => setTimeout(resolve, 0))
+
+    await flush()
+    expect(api).toHaveBeenCalledTimes(4)
+
+    // Switch to another gateway while #5..#8 are still queued waiting for slots.
+    setApiRequestConnection('gw-new')
+    setApiRequestProfile('work')
+    resetGithubPrPreviews()
+
+    // Release the 4 in-flight lookups; the 4 queued ones must drop without calling the new gateway.
+    while (resolvers.length) {
+      resolvers.shift()!()
+      await flush()
+    }
+
+    await Promise.all(lookups)
+    expect(api).toHaveBeenCalledTimes(4)
+
+    // Slots are clean: a fresh lookup on the new gateway still runs immediately.
+    api.mockReset()
+    api.mockResolvedValueOnce(PREVIEW)
+    expect((await loadGithubPrPreview({ ...ref, number: 99 })).status).toBe('ready')
+    expect(api).toHaveBeenCalledTimes(1)
+    expect(api.mock.calls[0][0]).toMatchObject({ connectionId: 'gw-new', profile: 'work' })
   })
 
   it('does not call anything without a bridge', async () => {

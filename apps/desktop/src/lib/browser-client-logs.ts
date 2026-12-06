@@ -370,19 +370,35 @@ function formatArray(value: readonly unknown[], depth: number, seen: WeakSet<obj
   return `[${items.join(', ')}]`
 }
 
+function readUrlHref(value: URL): string {
+  try {
+    const getter = Object.getOwnPropertyDescriptor(URL.prototype, 'href')?.get
+
+    if (getter) {
+      const href = getter.call(value)
+
+      if (typeof href === 'string') {
+        return href
+      }
+    }
+  } catch {
+    // Fall through to safe placeholder if brand check fails.
+  }
+
+  return '[URL]'
+}
+
 function safeSerializeObject(value: object, depth: number, seen: WeakSet<object>): string {
   if (value instanceof URL) {
-    return value.href
+    return readUrlHref(value)
   }
 
   if (ArrayBuffer.isView(value)) {
-    const label = Object.prototype.toString.call(value).slice(8, -1) || 'TypedArray'
-
-    return `[${label}(${value.byteLength})]`
+    return '[ArrayBufferView]'
   }
 
   if (value instanceof ArrayBuffer) {
-    return `[ArrayBuffer(${value.byteLength})]`
+    return '[ArrayBuffer]'
   }
 
   if (seen.has(value)) {
@@ -402,8 +418,15 @@ function safeSerializeObject(value: object, depth: number, seen: WeakSet<object>
 
     const names = Object.getOwnPropertyNames(value)
     const parts: string[] = []
+    let inspected = 0
 
     for (const key of names) {
+      if (parts.length >= MAX_OBJECT_KEYS || inspected >= MAX_OBJECT_KEYS * 5) {
+        parts.push('…')
+        break
+      }
+
+      inspected += 1
       const read = readOwnDescriptor(value, key)
 
       if (read.kind === 'missing') {
@@ -412,11 +435,6 @@ function safeSerializeObject(value: object, depth: number, seen: WeakSet<object>
 
       if (read.kind !== 'unreadable' && !read.enumerable) {
         continue
-      }
-
-      if (parts.length >= MAX_OBJECT_KEYS) {
-        parts.push('…')
-        break
       }
 
       parts.push(`${key}: ${formatDescriptorValue(read, key, depth, seen)}`)
@@ -551,6 +569,47 @@ function formatError(error: Error, depth: number, seen: WeakSet<object>): string
   return base
 }
 
+function readDomExceptionField(value: DOMException, key: 'message' | 'name'): string {
+  try {
+    const getter = Object.getOwnPropertyDescriptor(DOMException.prototype, key)?.get
+
+    if (getter) {
+      const raw = getter.call(value)
+
+      return typeof raw === 'string' ? raw : ''
+    }
+  } catch {
+    return ''
+  }
+
+  return ''
+}
+
+function formatDomException(value: DOMException, depth: number, seen: WeakSet<object>): string {
+  const name = readDomExceptionField(value, 'name') || 'DOMException'
+  const message = readDomExceptionField(value, 'message')
+  const header = message ? `${name}: ${message}` : name
+  const canInvokeNativeStack =
+    readOwnDescriptor(value, 'name').kind !== 'accessor' && readOwnDescriptor(value, 'message').kind !== 'accessor'
+  const rawStack = readErrorStack(value as unknown as Error, canInvokeNativeStack)
+  const stack = rawStack.trim() ? rawStack.trim() : header
+  const base = !message || stack.includes(message) ? stack : `${header}\n${stack}`
+
+  if (depth < MAX_FORMAT_DEPTH) {
+    const cause = readOwnDescriptor(value, 'cause')
+
+    if (cause.kind === 'value' && cause.value !== undefined) {
+      return `${base} [cause: ${formatUnknown(cause.value, depth + 1, seen)}]`
+    }
+
+    if (cause.kind === 'accessor') {
+      return `${base} [cause: [Getter]]`
+    }
+  }
+
+  return base
+}
+
 function formatUnknown(value: unknown, depth = 0, seen = new WeakSet<object>()): string {
   if (typeof value === 'string') {
     return value
@@ -562,6 +621,10 @@ function formatUnknown(value: unknown, depth = 0, seen = new WeakSet<object>()):
 
   if (typeof value === 'bigint' || typeof value === 'symbol' || typeof value === 'function') {
     return typeof value === 'function' ? `[Function ${value.name || 'anonymous'}]` : String(value)
+  }
+
+  if (typeof DOMException !== 'undefined' && value instanceof DOMException) {
+    return formatDomException(value, depth, seen)
   }
 
   if (value instanceof Error) {

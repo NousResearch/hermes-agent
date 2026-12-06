@@ -27,6 +27,7 @@ import { useClarifyKeys } from './core/use-clarify-keys'
 import type { ClarifyArgs } from './parse'
 import { handleClarifySubmitShortcut } from './submit-shortcut'
 import { UndeliveredNotice } from './undelivered-notice'
+import { useClarifyOtherReturn, useComposerOther } from './use-composer-other'
 
 /** Live batch card: all questions at once, staged locally, ONE confirm.
  * Picks and drafts stay in component state — nothing reaches the server
@@ -272,15 +273,22 @@ export function ClarifyToolPending({
 
   const formRef = useRef<HTMLFormElement | null>(null)
 
+  // Only a live request takes an Other answer; a preview has no qids to answer.
+  const liveRequest = ready ? request : null
+  const other = useComposerOther({ clearStage, formRef, request: liveRequest, staged })
+
   const keys = useClarifyKeys({
     enabled: ready && !submitting,
     formRef,
     isStaged,
     onClear: clearStage,
     onConfirm: () => void confirmAll(),
+    onOther: other.handOff,
     onToggle: toggleChoice,
     questions
   })
+
+  useClarifyOtherReturn(formRef, liveRequest, questions, keys.focusRow)
 
   const disabled = submitting || !ready
 
@@ -323,8 +331,10 @@ export function ClarifyToolPending({
             key={question.qid}
             onActivate={() => keys.focusQuestion(index)}
             onDraft={value => draftFor(question, value)}
+            onOther={() => keys.focusOther(index)}
             onOtherFocus={() => keys.onOtherFocus(index)}
             onPick={choiceIndex => keys.pick(index, choiceIndex)}
+            otherTyping={other.typingQid === question.qid}
             question={question}
             staged={stageFor(question.qid)}
           />

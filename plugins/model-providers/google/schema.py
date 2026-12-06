@@ -72,6 +72,13 @@ def sanitize_gemini_schema(schema: Any) -> dict[str, Any]:
     if not isinstance(schema, dict):
         return {}
     cleaned: dict[str, Any] = {}
+    raw_type = schema.get("type")
+    is_array = raw_type == "array" or (isinstance(raw_type, list) and "array" in raw_type)
+    if "oneOf" in schema and "anyOf" not in schema and is_array and "items" not in schema:
+        # The Schema subset has no oneOf; dropping it lost this array's only ``items``. Read it as
+        # anyOf (a faithful relaxation; the handler still validates) for that shape alone: any other
+        # oneOf keeps being dropped, since its branches may hold bare arrays Gemini also rejects.
+        schema = {("anyOf" if key == "oneOf" else key): value for key, value in schema.items()}
     for key, value in schema.items():
         if key not in _GEMINI_SCHEMA_ALLOWED_KEYS:
             continue
@@ -116,7 +123,20 @@ def sanitize_gemini_schema(schema: Any) -> dict[str, Any]:
             cleaned.pop("required", None)
         elif len(valid_required) != len(required_val):
             cleaned["required"] = valid_required
+    if cleaned.get("type") == "array" and "items" not in cleaned and cleaned.get("anyOf"):
+        return _spread_into_union(cleaned)
     return cleaned
+
+
+def _spread_into_union(cleaned: dict[str, Any]) -> dict[str, Any]:
+    """Gemini 400s an array whose ``items`` live only in its ``anyOf`` branches
+    (``{"type": "array", "anyOf": [{"items": ...}]}`` reads as ``items: missing field``), failing
+    the whole request. ``A and anyOf(B, C)`` equals ``anyOf(A and B, A and C)``, so push the
+    parent's keywords into each branch (a branch's own key wins); only ``description`` and
+    ``nullable`` stay outside."""
+    outer = {key: cleaned[key] for key in ("description", "nullable") if key in cleaned}
+    inner = {key: value for key, value in cleaned.items() if key not in outer and key != "anyOf"}
+    return {**outer, "anyOf": [sanitize_gemini_schema({**inner, **branch}) for branch in cleaned["anyOf"]]}
 
 
 def sanitize_gemini_tool_parameters(parameters: Any) -> dict[str, Any]:

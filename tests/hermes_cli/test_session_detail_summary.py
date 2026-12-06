@@ -8,6 +8,7 @@ matching the list projection so new replies flip a read chat back to unread.
 from __future__ import annotations
 
 import asyncio
+import subprocess
 import time
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from hermes_cli.web_routers import sessions as sessions_router
 from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import NewSession, SessionId
 from persistence_assembly import open_persistence, profile_scope
+from tui_gateway import git_probe
 
 
 def test_get_session_detail_returns_unread_last_active_and_preview(tmp_path: Path, monkeypatch):
@@ -52,3 +54,86 @@ def test_get_session_detail_returns_unread_last_active_and_preview(tmp_path: Pat
     assert detail_unread["unread"] is True
     assert detail_unread["last_active"] >= t2 - 0.01
     assert detail_unread["preview"] == "First question here"
+
+
+def test_get_session_detail_resolves_linked_worktree_common_repo_root(tmp_path: Path, monkeypatch):
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    git_probe.invalidate()
+
+    main_repo = tmp_path / "main-repo"
+    main_repo.mkdir()
+    subprocess.run(["git", "init", str(main_repo)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(main_repo), "config", "user.email", "test@example.com"], check=True)
+    subprocess.run(["git", "-C", str(main_repo), "config", "user.name", "Test"], check=True)
+    (main_repo / "README.md").write_text("hi\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(main_repo), "add", "README.md"], check=True)
+    subprocess.run(["git", "-C", str(main_repo), "commit", "-m", "init"], check=True, capture_output=True)
+
+    linked_wt = tmp_path / "linked-wt"
+    subprocess.run(
+        ["git", "-C", str(main_repo), "worktree", "add", str(linked_wt), "-b", "wt-branch"],
+        check=True,
+        capture_output=True,
+    )
+    loose_dir = tmp_path / "loose-dir"
+    loose_dir.mkdir()
+    deleted_dir = tmp_path / "deleted-wt"
+
+    store = open_persistence(profile_scope(home=home))
+    try:
+        store.sessions.create(
+            NewSession(
+                session_id=SessionId("chat-wt-null-root"),
+                source="acp",
+                model="test-model",
+                cwd=str(linked_wt),
+                git_repo_root=None,
+            )
+        )
+        store.sessions.create(
+            NewSession(
+                session_id=SessionId("chat-wt-stale-root"),
+                source="acp",
+                model="test-model",
+                cwd=str(linked_wt),
+                git_repo_root=str(linked_wt),
+            )
+        )
+        store.sessions.create(
+            NewSession(
+                session_id=SessionId("chat-loose"),
+                source="desktop",
+                model="test-model",
+                cwd=str(loose_dir),
+                git_repo_root=None,
+            )
+        )
+        store.sessions.create(
+            NewSession(
+                session_id=SessionId("chat-deleted-wt"),
+                source="acp",
+                model="test-model",
+                cwd=str(deleted_dir),
+                git_repo_root="/persisted/main-repo",
+            )
+        )
+    finally:
+        store.close()
+
+    expected_main = str(main_repo.resolve()).replace("\\", "/")
+
+    wt_null = asyncio.run(sessions_router.get_session_detail("chat-wt-null-root"))
+    assert wt_null["git_repo_root"] == expected_main
+
+    wt_stale = asyncio.run(sessions_router.get_session_detail("chat-wt-stale-root"))
+    assert wt_stale["git_repo_root"] == expected_main
+
+    loose = asyncio.run(sessions_router.get_session_detail("chat-loose"))
+    assert loose["git_repo_root"] is None
+
+    deleted = asyncio.run(sessions_router.get_session_detail("chat-deleted-wt"))
+    assert deleted["git_repo_root"] == "/persisted/main-repo"
+

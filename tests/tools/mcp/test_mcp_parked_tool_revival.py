@@ -314,10 +314,14 @@ def test_parked_tool_scope_matches_custom_toolset_enable_and_disable_rules(monke
         assert json.loads(allowed_wildcard_bundle["result"])["item_id"] == "allowed-wild"
         assert revive_calls == ["mcp__custom_ts__read_item"]
 
-        # Canonical selector also handles built-in toolset name collisions without mutating registry or memo.
+        # Canonical selector also handles built-in toolset name collisions and reserved selectors
+        # ('all', '*') without mutating registry/memo or recursing.
         assert ts_mod.is_parked_mcp_tool_selected("mcp__browser__read_item", "browser", ["browser"], None)
         assert not ts_mod.is_parked_mcp_tool_selected("mcp__browser__read_item", "browser", ["mcp-browser"], ["browser"])
         assert "mcp__browser__read_item" not in ts_mod.resolve_toolset("browser")
+        assert ts_mod.is_parked_mcp_tool_selected("mcp__all__read_item", "all", None, None)
+        assert ts_mod.is_parked_mcp_tool_selected("mcp__all__read_item", "all", ["mcp-all"], None)
+        assert not ts_mod.is_parked_mcp_tool_selected("mcp__all__read_item", "all", None, ["mcp-all"])
 
 
 def test_concurrent_revival_during_middleware_still_validates_deferred_args(monkeypatch) -> None:

@@ -483,6 +483,61 @@ def test_a_background_child_of_a_session_nobody_answers_runs_as_before(manual, h
     assert result["success"] is True and harness == [CODE]
 
 
+@pytest.fixture
+def chat_turn(gateway_user):
+    """A Telegram chat turn bound like the turn runner binds it; *origin* is what started it (None: a person)."""
+    from gateway.config import Platform
+    from gateway.platforms.event import MessageEvent
+    from gateway.session import SessionSource
+
+    tokens = []
+
+    def bind(origin):
+        event = MessageEvent(text="wake", source=SessionSource(platform=Platform.TELEGRAM, chat_id="1"),
+                             internal=origin is not None)
+        if origin:
+            event.set_turn_origin(origin)
+        tokens.append(set_session_vars(platform="telegram", chat_id="1", session_key=SESSION, turn_event=event))
+    yield bind
+    for token in tokens:
+        clear_session_vars(token)
+
+
+_HERMES_STARTED_TURNS = ["kanban_wake", "process_notification", "delegation_result"]
+
+
+@pytest.mark.parametrize("origin", _HERMES_STARTED_TURNS)
+def test_a_turn_hermes_started_resolves_from_unattended_mode(gateway_user, chat_turn, harness, monkeypatch, origin):
+    """Nobody is known to watch a wake or result turn, so execute_code denies there under the default
+    approvals.unattended_mode; browser_exec runs the same arbitrary Python and must not run it unasked instead."""
+    _answers, prompts = gateway_user
+    monkeypatch.setenv("HERMES_EXEC_ASK", "1")
+    monkeypatch.setattr(approval_context, "_get_unattended_approval_mode", lambda: "deny")
+    chat_turn(origin)
+    result = _exec()
+    assert "approvals.unattended_mode" in result["error"] and harness == [] and prompts == []
+    assert A.check_execute_code_guard(CODE, "local")["approved"] is False
+
+
+@pytest.mark.parametrize("origin", _HERMES_STARTED_TURNS)
+def test_unattended_mode_approve_trusts_a_turn_hermes_started(gateway_user, chat_turn, harness, monkeypatch, origin):
+    _answers, prompts = gateway_user
+    monkeypatch.setenv("HERMES_EXEC_ASK", "1")
+    monkeypatch.setattr(approval_context, "_get_unattended_approval_mode", lambda: "approve")
+    chat_turn(origin)
+    assert _exec()["success"] is True and harness == [CODE] and prompts == []
+
+
+def test_a_person_typed_turn_on_that_chat_is_asked(gateway_user, chat_turn, harness, monkeypatch):
+    answers, prompts = gateway_user
+    monkeypatch.setenv("HERMES_EXEC_ASK", "1")
+    monkeypatch.setattr(approval_context, "_get_unattended_approval_mode", lambda: "deny")
+    chat_turn(None)
+    answers.append("deny")
+    _exec()
+    assert harness == [] and len(prompts) == 1
+
+
 def test_a_cron_run_keeps_its_browser_even_when_cron_mode_denies(manual, harness, monkeypatch):
     monkeypatch.setattr(approval_context, "_get_cron_approval_mode", lambda: "deny")
     tokens = set_session_vars(cron_session="1")

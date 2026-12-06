@@ -800,11 +800,17 @@ def _unattended_contexts() -> list[_Unattended]:
             "on unattended platforms", "sessions on this surface are intentionally trusted",
         ))
     elif _is_unattended_turn_approval_context():
-        contexts.append(_Unattended(
-            "unattended", "unattended_mode", _unattended_clause(),
-            "in unattended turns", "turns Hermes starts on this profile are intentionally trusted",
-        ))
+        contexts.append(_unattended_turn_ctx())
     return contexts
+
+
+def _unattended_turn_ctx() -> _Unattended:
+    """The ``unattended`` context of a turn Hermes started by itself (a Kanban wake, a process or delegation result)."""
+    return _Unattended(
+        "unattended", "unattended_mode",
+        f"this turn was started by {approval_context._unattended_turn_starter()}, not by a user present to approve it",
+        "in unattended turns", "turns Hermes starts on this profile are intentionally trusted",
+    )
 
 
 def _unattended_clause() -> str:
@@ -1578,13 +1584,7 @@ def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = F
             # _presence kept the ask bridge, so a client on this session (/v1/runs) can answer the
             # card: ask it, as the terminal guards do, instead of deciding from unattended_mode.
             break
-        if ctx.mode() == "deny":
-            return _denied(
-                "BLOCKED: execute_code runs arbitrary local Python (including "
-                "subprocess calls that bypass shell-string approval checks). " + ctx.exec_tail,
-                pattern_key=pattern_key, description=description, outcome="blocked", noun="code",
-            )
-        return _approved()
+        return _unattended_code_decision(ctx, pattern_key, description)
 
     # Only gateway/ask contexts get the one-shot whole-script approval. In an interactive CLI the script's terminal()
     # calls are guarded per-call (context propagates into the RPC thread, #33057), so a whole-script prompt would fire
@@ -1599,6 +1599,17 @@ def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = F
     return _whole_script_decision(
         _EXECUTE_CODE_GATE, pattern_key, description, code, approval_mode == "smart",
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask)
+
+
+def _unattended_code_decision(ctx: _Unattended, pattern_key: str, description: str) -> dict:
+    """A code-running tool (*pattern_key* names it) in an unattended context nobody can answer: its mode decides."""
+    if ctx.mode() == "deny":
+        return _denied(
+            f"BLOCKED: {pattern_key} runs arbitrary local Python (including "
+            "subprocess calls that bypass shell-string approval checks). " + ctx.exec_tail,
+            pattern_key=pattern_key, description=description, outcome="blocked", noun="code",
+        )
+    return _approved()
 
 
 def _whole_script_decision(gate: _GateSpec, pattern_key: str, description: str, code: str, smart: bool, *,
@@ -1667,18 +1678,23 @@ def check_browser_exec_guard(script: Callable[[], str]) -> dict:
     path. Unlike execute_code, a context with nobody to answer (cron, -q, an unattended platform
     with no approval client) is not decided by its approval mode: scheduled browser runs are a
     documented feature and those modes default to deny. They stay trusted-by-config, like a
-    headless local session. An unattended platform whose client can answer is asked.
+    headless local session. An unattended platform whose client can answer is asked. A turn Hermes
+    started by itself in a chat (a Kanban wake, a process or delegation result) is decided by
+    ``approvals.unattended_mode`` as execute_code is: it is no scheduled run, and running unasked there
+    would let a result turn run what its wake turn was refused.
     """
     approval_mode = approval_context._get_approval_mode()
     if _yolo_active() or approval_mode == "off":
         return _approved()
     # _presence() clears every flag where nobody can answer (cron, -q, an api_server turn with no approval
-    # client, webhooks). Same rule as execute_code: an interactive CLI or a local viewer's own turn is not
-    # asked per script.
+    # client, webhooks, a turn Hermes started). Same rule as execute_code: an interactive CLI or a local
+    # viewer's own turn is not asked per script.
     approval_callback, is_cli, is_gateway, is_ask = _presence()
     is_ask = is_ask and not _api_turn_unwatched()
     if (denied := _stranded_api_child_denial()) is not None:
         return denied
+    if _is_unattended_turn_approval_context():
+        return _unattended_code_decision(_unattended_turn_ctx(), "browser_exec", _BROWSER_EXEC_DESCRIPTION)
     if (not is_gateway and not is_ask) or _is_local_viewer_turn():
         return _approved()
     return _whole_script_decision(

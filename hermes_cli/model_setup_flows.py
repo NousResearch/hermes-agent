@@ -703,11 +703,23 @@ def _api_key_provider_model_list(provider_id: str, pconfig, existing_key: str, k
     → curated static list (offline insurance) → provider-owned catalog (``ProviderProfile.fetch_models``
     merged with ``fallback_models`` exactly like the ``/model`` picker's
     ``models._profile_live_catalog``; generic /models probe for unregistered providers).
+    OpenCode probes its account-scoped catalog before fallback sources.
     Providers in ``_SPECIAL_MODEL_LISTS`` have their own resolution."""
     from hermes_cli.config import get_env_value
-    from hermes_cli.models import fetch_api_models, probe_profile_catalog, static_catalog
+    from hermes_cli.models import CuratedFallbackModels, fetch_api_models, probe_profile_catalog, static_catalog
+    from providers import get_provider_profile
     curated = static_catalog(provider_id)
     api_key_for_probe = existing_key or (get_env_value(key_env) if key_env else "")
+
+    # OpenCode's keyed catalog reflects account access; neither models.dev nor the curated
+    # list may add console-disabled models back into a successful response (#163426).
+    if provider_id in {"opencode-zen", "opencode-go"} and api_key_for_probe:
+        profile = get_provider_profile(provider_id)
+        if profile is not None:
+            rows = probe_profile_catalog(provider_id, profile, api_key_for_probe, effective_base)
+            if rows and not isinstance(rows, CuratedFallbackModels):
+                _report_live_models(rows, f"{pconfig.name} catalog")
+                return rows
 
     special = _SPECIAL_MODEL_LISTS.get(provider_id)
     if special is not None:
@@ -722,7 +734,6 @@ def _api_key_provider_model_list(provider_id: str, pconfig, existing_key: str, k
         # Substantial curated list — use it directly, skip live probe
         _show_curated(curated)
         return curated
-    from providers import get_provider_profile
     profile = get_provider_profile(provider_id)
     if profile is not None:
         # The profile owns endpoint (models_url), headers and response shape. Same probe as the

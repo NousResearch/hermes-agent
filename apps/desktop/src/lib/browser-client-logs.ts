@@ -134,9 +134,10 @@ const ENCODED_URL_PARAM_RE =
 // and fail closed when a closing quote was stripped by an upstream length cap or line break.
 const QUOTED_SECRET_VALUE = `(?:(")(?!\\[REDACTED\\]")(?:\\\\[^\\r\\n]|[^"\\\\\\r\\n])*\\\\?"?|(')(?!\\[REDACTED\\]')(?:\\\\[^\\r\\n]|[^'\\\\\\r\\n])*\\\\?'?)`
 const NEXT_KV_LOOKAHEAD = '[A-Za-z_][A-Za-z0-9_.-]*(?:[ \\t]*=|:[ \\t])'
-// Disjoint non-whitespace + horizontal-space runs: linear-time capture of multi-word bare values
+// Disjoint non-whitespace + horizontal-space runs: linear-time capture of multi-word bare values.
+// Reject opening quotes (handled by QUOTED_*_RE) while allowing quotes/apostrophes inside bare values,
 // stopping cleanly before structural delimiters, newlines, or the next `key=val` / `key: val` pair.
-const BARE_VALUE_SEGMENT = `[^\\s,}\\]"';]+(?:[ \\t]+(?!${NEXT_KV_LOOKAHEAD})[^\\s,}\\]"';]+)*`
+const BARE_VALUE_SEGMENT = `[^\\s,}\\]"';][^\\s,}\\];]*(?:[ \\t]+(?!${NEXT_KV_LOOKAHEAD})[^\\s,}\\];]+)*`
 const QUOTED_HEADER_RE = new RegExp(
   `(["']?(?:${SENSITIVE_HEADER_PATTERN})["']?[ \\t]*[:=][ \\t]*)${QUOTED_SECRET_VALUE}`,
   'gi'

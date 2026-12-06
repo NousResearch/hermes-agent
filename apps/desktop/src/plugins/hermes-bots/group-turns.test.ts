@@ -285,6 +285,31 @@ describe('session-gone classification', () => {
     expect(turns.isSessionGoneError(new Error('network blip'))).toBe(false)
   })
 
+  it('recovers from the canonical 4001 refusal and from code-stripped prose', async () => {
+    // The gateway answers a dead id with `{code: 4001, message: 'not_found', data: {reason:
+    // 'not_found'}}` — the message is the bare word, so the reason is the only evidence. A
+    // code-carrying 4001 is recoverable here whatever its reason: resuming on the stored id is
+    // the right retry for the whole leased-session family (`stale_generation`,
+    // `runtime_draining`), not just `not_found`.
+    const { turns } = await loadRoom()
+
+    for (const reason of ['not_found', 'permission_denied', 'session_read_only']) {
+      const refusal = Object.assign(new Error(reason), { code: 4001, data: { reason } })
+
+      expect(turns.isSessionGoneError(refusal)).toBe(true)
+    }
+
+    // The code does not always survive the trip: IPC transports flatten the refusal into prose
+    // (`Error invoking remote method 'hermes:session.get': Error: not_found`). Misreading that as
+    // a lost turn abandons the member's message (#93602).
+    expect(turns.isSessionGoneError(new Error('not_found'))).toBe(true)
+    expect(
+      turns.isSessionGoneError(new Error("Error invoking remote method 'hermes:session.get': Error: not_found"))
+    ).toBe(true)
+    // Anything else stays fail-closed rather than minting a fresh member session.
+    expect(turns.isSessionGoneError(new Error('model not_found in provider config'))).toBe(false)
+  })
+
   it('recovers a 4001 on the first submit via the STORED id and delivers', async () => {
     const room = await loadRoom({
       failFirstSubmitWith: Object.assign(new Error("session-scoped RPC rejected: session_id='rt-1' not in memory"), {

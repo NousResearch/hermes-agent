@@ -6,7 +6,7 @@
  * Room-level sequencing lives in group-rounds.ts, which drives these.
  */
 
-import { APPROVAL_RESPOND_TIMEOUT_MS, host, randomUuid } from '@hermes/plugin-sdk'
+import { APPROVAL_RESPOND_TIMEOUT_MS, host, isSessionNotFoundError, randomUuid } from '@hermes/plugin-sdk'
 
 import { noteBotAttention } from './data'
 import { groupFailureReason, recordGroupActivity } from './group-activity'
@@ -550,10 +550,12 @@ export function isSessionGoneError(error: GatewayErrorLike | null | undefined): 
     return true
   }
 
-  // Duck-typed (not instanceof): gateway errors can cross realm boundaries.
+  // Duck-typed (not instanceof): gateway errors can cross realm boundaries, and
+  // the shared predicate reads the same shape. `not in memory` is this lease's own
+  // marker — the reaper freed the runtime session and no refusal code came back.
   const message = typeof error?.message === 'string' ? error.message : typeof error === 'string' ? error : ''
 
-  return message.includes('not in memory') || /session not found/i.test(message)
+  return message.includes('not in memory') || isSessionNotFoundError(error)
 }
 // --- end group-turn session-lease helpers ---
 

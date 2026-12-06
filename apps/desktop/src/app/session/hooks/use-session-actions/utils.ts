@@ -1,3 +1,5 @@
+import { isSessionNotFoundError } from '@hermes/shared'
+
 import { resolveSessionRpcOwner } from '@/app/contrib/wiring-routing'
 import { textWithoutReferenceLines } from '@/components/assistant-ui/reference-kinds'
 import { getSession } from '@/hermes'
@@ -1925,11 +1927,10 @@ export async function resolveStoredSession(
   return result.status === 'found' ? result.session : undefined
 }
 
-/** `resolveStoredSession` with the ladder's evidence kept: `gone` only when
- *  every rung answered an explicit session 404 (a 5xx, a network failure or a
- *  bare 404 from a proxy is `inconclusive`), and — without an owner — only once
- *  the profile inventory is known, or a single-profile sweep would vouch for
- *  ids that live on a profile not yet listed (#125678). */
+/** `resolveStoredSession` with the ladder's evidence kept: `gone` only when a rung
+ *  answered a canonical session miss (a 5xx, a network failure or a proxy 404 is
+ *  `inconclusive`), and — without an owner — only once the profile inventory is
+ *  known, or a single-profile sweep would vouch for ids on an unlisted profile (#125678). */
 export async function probeStoredSession(
   storedSessionId: string,
   ownerRoute?: SessionProfileRoute
@@ -1937,8 +1938,7 @@ export async function probeStoredSession(
   let allGone = true
 
   const recordFailure = (error: unknown) => {
-    const message = error instanceof Error ? error.message : String(error ?? '')
-    allGone &&= /\b404\b/.test(message) && /session not found/i.test(message)
+    allGone &&= isSessionNotFoundError(error)
   }
 
   // Snapshot BEFORE any await: a resolve that started before an archive/delete

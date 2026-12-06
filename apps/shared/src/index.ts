@@ -28,7 +28,13 @@ export type {
   UsageModelData
 } from './billing-types'
 export { groupCatalogPlugins, PLUGIN_CATEGORIES, PLUGIN_CATEGORY_ORDER, sortCatalogPlugins } from './catalog-browse'
-export { type FeaturedCandidate, featuredPicks, isOfficialSkillSource, OFFICIAL_SKILL_SOURCES, pickFeatured } from './catalog-featured'
+export {
+  type FeaturedCandidate,
+  featuredPicks,
+  isOfficialSkillSource,
+  OFFICIAL_SKILL_SOURCES,
+  pickFeatured
+} from './catalog-featured'
 export { pluginCatalogInstallUrl, skillCatalogInstallIdentifier, skillCatalogInstallUrl } from './catalog-install'
 export {
   driveChargeSettlement,
@@ -81,6 +87,7 @@ export {
   DEFAULT_HEARTBEAT_DEADLINE_MS,
   DEFAULT_HEARTBEAT_INTERVAL_MS,
   type GatewayRequestId,
+  isSessionNotFoundError,
   isUndeliveredCorrectionRefusal,
   JSON_RPC_INTERNAL_ERROR,
   JSON_RPC_METHOD_NOT_FOUND,
@@ -95,6 +102,7 @@ export {
   type ServerRequest,
   type ServerRequestHandler,
   type ServerRequestParams,
+  type SessionNotFoundOptions,
   wireFrameText
 } from './json-rpc-channel'
 export {

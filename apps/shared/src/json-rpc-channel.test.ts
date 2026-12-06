@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { JSON_RPC_SESSION_NOT_SHOWN, JsonRpcGatewayError, JsonRpcRequestChannel, type JsonRpcTransport } from './json-rpc-channel.js'
+import {
+  isSessionNotFoundError,
+  JSON_RPC_SESSION_NOT_SHOWN,
+  JsonRpcGatewayError,
+  JsonRpcRequestChannel,
+  type JsonRpcTransport
+} from './json-rpc-channel.js'
 
 const spyTransport = () => {
   const sent: string[] = []
@@ -31,7 +37,9 @@ describe('JsonRpcRequestChannel', () => {
         jsonrpc: '2.0'
       })
     )
-    channel.handleFrame(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'session.info', payload: {} } }))
+    channel.handleFrame(
+      JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'session.info', payload: {} } })
+    )
     // Non-JSON and unknown ids are ignored, never thrown.
     expect(channel.handleFrame('not json')).toBeNull()
     channel.handleFrame(JSON.stringify({ id: 'never-sent', jsonrpc: '2.0', result: 1 }))
@@ -184,7 +192,10 @@ describe('JsonRpcRequestChannel', () => {
       channel.startHeartbeat()
 
       const pingIds = () =>
-        sent.map(f => JSON.parse(f) as { id: string; method: string }).filter(f => f.method === 'gateway.ping').map(f => f.id)
+        sent
+          .map(f => JSON.parse(f) as { id: string; method: string })
+          .filter(f => f.method === 'gateway.ping')
+          .map(f => f.id)
 
       // Pongs arrive: alive well past the deadline.
       for (let i = 0; i < 6; i++) {
@@ -207,7 +218,9 @@ describe('JsonRpcRequestChannel', () => {
       // Deltas keep streaming but no ping is answered → dead.
       for (let i = 0; i < 4; i++) {
         await vi.advanceTimersByTimeAsync(100)
-        channel.handleFrame(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'message.delta', payload: {} } }))
+        channel.handleFrame(
+          JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'message.delta', payload: {} } })
+        )
       }
 
       expect(failures).toHaveLength(1)
@@ -225,15 +238,21 @@ describe('JsonRpcRequestChannel', () => {
     const { sent, transport, last } = spyTransport()
 
     channel.attach(transport)
-    channel.handleFrame(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'session.info', session_id: 's' } }))
+    channel.handleFrame(
+      JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'session.info', session_id: 's' } })
+    )
     expect(sent).toHaveLength(0)
 
-    channel.handleFrame(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: {} } }))
+    channel.handleFrame(
+      JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: {} } })
+    )
     expect(sent).toHaveLength(1)
     expect(JSON.parse(sent[0])).toMatchObject({ method: 'client.capabilities', params: { server_requests: true } })
 
     // An older backend answers -32601: nothing rejects out of the channel.
-    channel.handleFrame(JSON.stringify({ error: { code: -32601, message: 'unknown method' }, id: last().id, jsonrpc: '2.0' }))
+    channel.handleFrame(
+      JSON.stringify({ error: { code: -32601, message: 'unknown method' }, id: last().id, jsonrpc: '2.0' })
+    )
     expect(sent).toHaveLength(1)
   })
 
@@ -245,7 +264,9 @@ describe('JsonRpcRequestChannel', () => {
 
     channel.attach(transport)
     void channel.request('onboarding.state', { assume_fresh: true }).catch(() => undefined)
-    channel.handleFrame(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: {} } }))
+    channel.handleFrame(
+      JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: {} } })
+    )
     expect(params()).toEqual([{ desktop_local: true }, { assume_fresh: true }, { server_requests: true }])
 
     local = false
@@ -294,7 +315,11 @@ describe('JsonRpcRequestChannel', () => {
         channel.handleFrame(
           JSON.stringify(
             'client' in (frame.params as object)
-              ? { error: { code: 4000, message: 'invalid params for client.capabilities: client' }, id: frame.id, jsonrpc: '2.0' }
+              ? {
+                  error: { code: 4000, message: 'invalid params for client.capabilities: client' },
+                  id: frame.id,
+                  jsonrpc: '2.0'
+                }
               : { id: frame.id, jsonrpc: '2.0', result: {} }
           )
         )
@@ -308,20 +333,26 @@ describe('JsonRpcRequestChannel', () => {
     quiet.attach(plain.transport)
     quiet.handleFrame(ready)
     await settle()
-    expect(plain.sent.map(frame => (JSON.parse(frame) as { params: unknown }).params)).toEqual([{ server_requests: true }])
+    expect(plain.sent.map(frame => (JSON.parse(frame) as { params: unknown }).params)).toEqual([
+      { server_requests: true }
+    ])
   })
 
   it('remembers client_activity from the capabilities answer for that connection only', async () => {
     const channel = new JsonRpcRequestChannel({ requestIdPrefix: 'a' })
 
     const ready = () =>
-      channel.handleFrame(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: {} } }))
+      channel.handleFrame(
+        JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: {} } })
+      )
 
     const first = spyTransport()
     channel.attach(first.transport)
     ready()
     expect(channel.clientActivity).toBe(false)
-    channel.handleFrame(JSON.stringify({ id: first.last().id, jsonrpc: '2.0', result: { client_activity: true, server_requests: [] } }))
+    channel.handleFrame(
+      JSON.stringify({ id: first.last().id, jsonrpc: '2.0', result: { client_activity: true, server_requests: [] } })
+    )
     await Promise.resolve()
     expect(channel.clientActivity).toBe(true)
 
@@ -339,7 +370,9 @@ describe('JsonRpcRequestChannel', () => {
     const channel = new JsonRpcRequestChannel({ requestIdPrefix: 'a' })
     const first = spyTransport()
     channel.attach(first.transport)
-    channel.handleFrame(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: {} } }))
+    channel.handleFrame(
+      JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: {} } })
+    )
     channel.handleFrame(JSON.stringify({ id: first.last().id, jsonrpc: '2.0', result: { client_activity: true } }))
     await Promise.resolve()
     expect(channel.clientActivity).toBe(true)
@@ -356,7 +389,9 @@ describe('JsonRpcRequestChannel', () => {
     const { sent, transport, last } = spyTransport()
 
     const ready = () =>
-      channel.handleFrame(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: {} } }))
+      channel.handleFrame(
+        JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: {} } })
+      )
 
     const ask = (id: string) =>
       channel.handleFrame(JSON.stringify({ id, jsonrpc: '2.0', method: 'preview.read', params: { session_id: 's1' } }))
@@ -365,13 +400,17 @@ describe('JsonRpcRequestChannel', () => {
     channel.onRequest(req => void req.decline?.('not here'))
 
     ready()
-    channel.handleFrame(JSON.stringify({ id: last().id, jsonrpc: '2.0', result: { server_requests: ['preview.read'] } }))
+    channel.handleFrame(
+      JSON.stringify({ id: last().id, jsonrpc: '2.0', result: { server_requests: ['preview.read'] } })
+    )
     await Promise.resolve()
     ask('srq-old')
     expect(sent).toHaveLength(1)
 
     ready()
-    channel.handleFrame(JSON.stringify({ id: last().id, jsonrpc: '2.0', result: { declines_not_shown: true, server_requests: [] } }))
+    channel.handleFrame(
+      JSON.stringify({ id: last().id, jsonrpc: '2.0', result: { declines_not_shown: true, server_requests: [] } })
+    )
     await Promise.resolve()
     ask('srq-new')
     expect(JSON.parse(sent.at(-1)!)).toEqual({
@@ -389,7 +428,9 @@ describe('JsonRpcRequestChannel', () => {
     channel.attach(transport)
     channel.onRequest(req => (req.method === 'clarify' ? void req.respond({ answer: 'yes' }) : false))
 
-    channel.handleFrame(JSON.stringify({ id: 'srq-1', jsonrpc: '2.0', method: 'clarify', params: { session_id: 's1' } }))
+    channel.handleFrame(
+      JSON.stringify({ id: 'srq-1', jsonrpc: '2.0', method: 'clarify', params: { session_id: 's1' } })
+    )
     channel.handleFrame(JSON.stringify({ id: 'srq-2', jsonrpc: '2.0', method: 'tour', params: { session_id: 's1' } }))
 
     const frames = sent.map(f => JSON.parse(f) as { id: string; result?: unknown; error?: { code: number } })
@@ -402,7 +443,9 @@ describe('JsonRpcRequestChannel', () => {
 
   it('reports an error frame with no request id (the parse-error reply) instead of dropping it', () => {
     const uncorrelated: Array<{ code?: number; message: string }> = []
-    const channel = new JsonRpcRequestChannel({ onUncorrelatedError: error => void uncorrelated.push({ code: error.code, message: error.message }) })
+    const channel = new JsonRpcRequestChannel({
+      onUncorrelatedError: error => void uncorrelated.push({ code: error.code, message: error.message })
+    })
 
     channel.attach(spyTransport().transport)
     channel.handleFrame(JSON.stringify({ jsonrpc: '2.0', error: { code: -32700, message: 'parse error' }, id: null }))
@@ -443,7 +486,8 @@ describe('JsonRpcRequestChannel', () => {
     const unhandled: string[] = []
 
     const channel = new JsonRpcRequestChannel({
-      onRequestHandlerError: (error, req) => void crashed.push({ id: req.id, method: req.method, message: error.message }),
+      onRequestHandlerError: (error, req) =>
+        void crashed.push({ id: req.id, method: req.method, message: error.message }),
       onUnhandledRequest: req => void unhandled.push(req.method)
     })
 
@@ -479,9 +523,82 @@ describe('JsonRpcRequestChannel', () => {
     expect(unhandled).toEqual(['nobody'])
 
     // The channel survives: a normal request after the crash still routes.
-    channel.handleFrame(JSON.stringify({ id: 'srq-3', jsonrpc: '2.0', method: 'clarify', params: { session_id: 's1' } }))
+    channel.handleFrame(
+      JSON.stringify({ id: 'srq-3', jsonrpc: '2.0', method: 'clarify', params: { session_id: 's1' } })
+    )
     const third = sent.at(-1)!
     expect((JSON.parse(third) as { id: string }).id).toBe('srq-3')
     expect((JSON.parse(third) as { result?: { answer?: string } }).result?.answer).toBe('yes')
+  })
+})
+
+describe('isSessionNotFoundError', () => {
+  /** The gateway's canonical refusal for a dead id: `message` is the bare word, the answer is
+   *  `data.reason` (gateway/session_controls.py:355). A message-only test cannot see it. */
+  const canonicalRefusal = (reason = 'not_found') => new JsonRpcGatewayError(reason, { code: 4001, data: { reason } })
+
+  it('classifies the canonical 4001 refusal by its structured reason, not its message', () => {
+    expect(isSessionNotFoundError(canonicalRefusal())).toBe(true)
+  })
+
+  it('still finds the reason when the transport has rewritten the message', () => {
+    // A relay or an older IPC hop normalizes `message` to its own wording while `data` survives;
+    // the prose forms below would all miss, and only `data.reason` still answers the question.
+    expect(
+      isSessionNotFoundError(
+        new JsonRpcGatewayError('Internal session error', { code: 4001, data: { reason: 'not_found' } })
+      )
+    ).toBe(true)
+    expect(
+      isSessionNotFoundError(
+        new JsonRpcGatewayError('Internal session error', { code: 4001, data: { reason: 'permission_denied' } })
+      )
+    ).toBe(false)
+  })
+
+  it('keeps sibling 4001 refusals out, prose and all', () => {
+    // A dead id with a permission cause is a permission answer: it must stay a plain error (#164979).
+    for (const reason of ['permission_denied', 'session_read_only']) {
+      const error = canonicalRefusal(reason)
+
+      expect(isSessionNotFoundError(error)).toBe(false)
+      expect(isSessionNotFoundError(error, { allowBareNotFound: true })).toBe(false)
+    }
+
+    // The same reasons still classify from their own prose; only the session-gone question is asked here.
+    expect(isSessionNotFoundError(new Error('permission_denied'))).toBe(false)
+  })
+
+  it('reads the prose an older gateway and a flattened IPC hop leave behind', () => {
+    expect(isSessionNotFoundError(new Error('Session not found'))).toBe(true)
+    expect(isSessionNotFoundError('session not found')).toBe(true)
+    expect(
+      isSessionNotFoundError(new Error("Error invoking remote method 'hermes:session.get': Error: not_found"))
+    ).toBe(true)
+    expect(isSessionNotFoundError(new Error('4001: not_found'))).toBe(true)
+    // Never a longer identifier that merely ends in the word.
+    expect(isSessionNotFoundError(new Error('model_not_found'))).toBe(false)
+    // A status decides whether a body word is a verdict: a miss keeps the phrase, a server
+    // failure or a permission answer merely echoes it.
+    expect(isSessionNotFoundError(new Error('404: {"detail":"Session not found"}'))).toBe(true)
+    expect(isSessionNotFoundError(new Error('500: {"detail":"Session not found"}'))).toBe(false)
+    expect(isSessionNotFoundError(new Error('403: Session not found'))).toBe(false)
+  })
+
+  it('takes a bare 404 only from a caller that re-proves the id', () => {
+    const bare = new Error('Request failed 404')
+
+    expect(isSessionNotFoundError(bare)).toBe(false)
+    expect(isSessionNotFoundError(bare, { allowBareNotFound: true })).toBe(true)
+  })
+
+  it('never classifies an unrelated failure, or nothing at all', () => {
+    // 4007 ("never existed") is the caller's gate, not this predicate's: `group-turns` asks it first
+    // because a session that never existed must flow to `session.create` rather than read as gone.
+    expect(isSessionNotFoundError(new JsonRpcGatewayError('session not found', { code: 4007 }))).toBe(true)
+    expect(isSessionNotFoundError(new Error('ECONNREFUSED'))).toBe(false)
+    expect(isSessionNotFoundError(new Error('network blip'))).toBe(false)
+    expect(isSessionNotFoundError(null)).toBe(false)
+    expect(isSessionNotFoundError(undefined)).toBe(false)
   })
 })

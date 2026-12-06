@@ -46,7 +46,13 @@ const { groupChats, hostMock, lastRoster, requestForBotMock } = vi.hoisted(() =>
   requestForBotMock: vi.fn()
 }))
 
-vi.mock('@hermes/plugin-sdk', () => ({ host: hostMock }))
+vi.mock('@hermes/plugin-sdk', async () => {
+  // Real value: the session-gone predicate is one definition in @hermes/shared, and a stub here
+  // would let the sweep's own catch swallow every failure without proving anything.
+  const { isSessionNotFoundError } = await import('@hermes/shared')
+
+  return { host: hostMock, isSessionNotFoundError }
+})
 
 vi.mock('./canonical-chat', () => ({ PROFILE_SESSION_LIST_LIMIT: 200 }))
 
@@ -204,6 +210,31 @@ describe('the id half: group room member sessions', () => {
     await runSweep()
 
     expect(hiddenCalls().map(([, options]) => options.sessionId)).toEqual(['deleted-session'])
+  })
+
+  it('prunes on the canonical 4001 refusal, and keeps the seat on a permission 4001', async () => {
+    // The 4001 envelope carries the bare word `not_found` as its message; `data.reason` is the
+    // evidence, so a prose-only sweep leaves this seat resent on every startup forever.
+    const room = {
+      Core: {
+        sessionOwners: { alpha: { name: 'alpha' }, beta: { name: 'beta' } },
+        sessions: { alpha: 'reaped-session', beta: 'forbidden-session' }
+      }
+    }
+    groupChats.value = room
+    lastRoster.value = [{ name: 'alpha' } as RosterRow]
+    const refusal = (reason: string) => Object.assign(new Error(reason), { code: 4001, data: { reason } })
+    hostMock.setPersistedSessionHidden.mockImplementation(async (_route, options: { sessionId: string }) => {
+      throw refusal(options.sessionId === 'reaped-session' ? 'not_found' : 'permission_denied')
+    })
+
+    await runSweep()
+
+    // The reaped seat goes; the permission refusal is not an absence and keeps its reference.
+    expect(groupChats.value.Core).toEqual({
+      sessionOwners: { beta: { name: 'beta' } },
+      sessions: { beta: 'forbidden-session' }
+    })
   })
 
   it('fails closed on a source-qualified session whose persisted owner is malformed', async () => {

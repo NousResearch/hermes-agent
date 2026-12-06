@@ -1,11 +1,14 @@
-// A "session genuinely doesn't exist" failure (deleted, or an id from a wiped /
-// rotated backend) — the REST transcript 404s with `Session not found`. Distinct
-// from a transient/wedged backend (ECONNREFUSED, timeout), which must still
-// retry rather than discard the id.
-export function isSessionGoneError(err: unknown): boolean {
-  const message = err instanceof Error ? err.message : String(err ?? '')
+import { isSessionNotFoundError } from '@hermes/shared'
 
-  return message.includes('404') || /session not found/i.test(message)
+// A "session genuinely doesn't exist" failure (deleted, or an id from a wiped /
+// rotated backend) — the gateway says so in `data.reason` (message: the bare
+// word `not_found`) and the REST transcript 404s with `Session not found`.
+// Distinct from a transient/wedged backend (ECONNREFUSED, timeout), which must
+// still retry rather than discard the id — hence the bare-404 opt-in: this
+// caller re-proves the id against the profile inventory before it discards
+// anything (`probeStoredSession`, `goneSessionVerdict`).
+export function isSessionGoneError(err: unknown): boolean {
+  return isSessionNotFoundError(err, { allowBareNotFound: true })
 }
 
 /**

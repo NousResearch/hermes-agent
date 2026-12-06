@@ -32,10 +32,15 @@ const { hostMock, persistMock, pluginCtx, requestForBotMock, saveBotMetaMock } =
   saveBotMetaMock: vi.fn()
 }))
 
-vi.mock('@hermes/plugin-sdk', () => ({
-  BOT_CHAT_SESSION_HYDRATION_TIMEOUT_MS: 15_000,
-  host: hostMock
-}))
+vi.mock('@hermes/plugin-sdk', async () => {
+  const { isSessionNotFoundError } = await import('@hermes/shared')
+
+  return {
+    BOT_CHAT_SESSION_HYDRATION_TIMEOUT_MS: 15_000,
+    host: hostMock,
+    isSessionNotFoundError
+  }
+})
 
 vi.mock('./routing', () => ({
   backendTargetProfile: (route: { targetProfile?: string } | null, name: string) => route?.targetProfile ?? name,

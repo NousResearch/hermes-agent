@@ -21,7 +21,7 @@ import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'r
 
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
 import { useModelControls } from '@/app/session/hooks/use-model-controls'
-import { blobToDataUrl } from '@/app/session/hooks/use-prompt-actions/utils'
+import { blobToDataUrl, inlineErrorMessage, isSessionNotFoundError } from '@/app/session/hooks/use-prompt-actions/utils'
 import { probeStoredSession, resolveStoredSession } from '@/app/session/hooks/use-session-actions/utils'
 import { ModelMenuPanel } from '@/app/shell/model-menu-panel'
 import { ReasoningMenuPanel } from '@/app/shell/reasoning-menu-panel'
@@ -96,8 +96,14 @@ const NO_MESSAGES: ChatMessage[] = []
 export const WRONG_BACKEND_TILE_ERROR =
   'Wrong backend — this session lives on another connection. Reconnect to that backend to open it.'
 
+/** The tile keeps one extra allowance on top of the shared predicate: a legacy
+ *  backend answers a dead tile with a bare `404` and no prose. The caller's gate and
+ *  `sessionTileResumeFailure` both pass it, so a canonical refusal reaches the
+ *  durable-session probe instead of painting the literal word `not_found`. */
+const TILE_NOT_FOUND = { allowBareNotFound: true } as const
+
 export function sessionTileResumeFailure(
-  message: string,
+  error: unknown,
   durableSessionFound: boolean | undefined,
   tileStillUnbound: boolean,
   backendIdentityChanged = false
@@ -106,8 +112,8 @@ export function sessionTileResumeFailure(
     return undefined
   }
 
-  if (!/session not found|\b404\b/i.test(message)) {
-    return message
+  if (!isSessionNotFoundError(error, TILE_NOT_FOUND)) {
+    return inlineErrorMessage(error, String(error))
   }
 
   if (backendIdentityChanged) {
@@ -550,10 +556,11 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
       .resumeTile(storedSessionId)
       .then(id => patchSessionTile(storedSessionId, { error: undefined, runtimeId: id }))
       .catch(async (err: unknown) => {
-        const message = err instanceof Error ? err.message : String(err)
-
-        if (!/session not found|\b404\b/i.test(message)) {
-          patchSessionTile(storedSessionId, { error: message })
+        // One predicate decides "this id is gone" — the canonical
+        // `{code: 4001, data: {reason: 'not_found'}}` refusal never reaches the
+        // durable-session probe if this gate classifies by prose alone.
+        if (!isSessionNotFoundError(err, TILE_NOT_FOUND)) {
+          patchSessionTile(storedSessionId, { error: inlineErrorMessage(err, String(err)) })
 
           return
         }
@@ -568,7 +575,7 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
         const identityChanged = tileBackendIdentityChanged(ownerRoute?.connectionId, $connection.get())
 
         const error = sessionTileResumeFailure(
-          message,
+          err,
           Boolean(durableSession),
           Boolean(current && !current.runtimeId),
           identityChanged

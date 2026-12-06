@@ -1,5 +1,5 @@
 import type { AppendMessage } from '@assistant-ui/react'
-import { JsonRpcGatewayError } from '@hermes/shared'
+import { isSessionNotFoundError, JsonRpcGatewayError } from '@hermes/shared'
 
 import { translateNow, type Translations } from '@/i18n'
 import type { ChatMessage } from '@/lib/chat-messages'
@@ -53,11 +53,10 @@ export function inlineErrorMessage(error: unknown, fallback: string): string {
   return (raw.match(/Error invoking remote method '[^']+': Error: (.+)$/)?.[1] ?? raw).replace(/^Error:\s*/, '').trim()
 }
 
-export function isSessionNotFoundError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error)
-
-  return /session not found/i.test(message)
-}
+/** A refusal that says this session id is gone — defined once in `@hermes/shared` (structured
+ *  `data.reason` first, then the prose an older gateway or a flattened IPC hop leaves behind) and
+ *  re-exported here because every prompt-path caller already imports it from this module. */
+export { isSessionNotFoundError }
 
 /**
  * Thrown when a stale-session recovery resumed successfully but the caller's

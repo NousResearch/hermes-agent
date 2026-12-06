@@ -20,6 +20,8 @@
  * the id is deferred to a later pass instead of being dropped.
  */
 
+import { isSessionNotFoundError } from '@hermes/shared'
+
 import { getSession } from '@/hermes'
 import { mapPool } from '@/lib/pool'
 import { clearSessionDraft, isFreshDraftScope, stashedDraftScopes } from '@/store/composer'
@@ -59,8 +61,10 @@ let sweepTimer: ReturnType<typeof setTimeout> | undefined
 
 type Verdict = 'alive' | 'dead' | 'unknown'
 
+/** A by-id probe that answered "this id is gone" — the REST `404 {"detail":"Session not
+ *  found"}` body, the gateway's canonical `data.reason: 'not_found'`, or the bare word. */
 function isNotFoundError(error: unknown): boolean {
-  return /session not found/i.test(error instanceof Error ? error.message : String(error))
+  return isSessionNotFoundError(error)
 }
 
 /**

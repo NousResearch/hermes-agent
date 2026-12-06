@@ -117,6 +117,16 @@ describe('VersionDetails', () => {
     }
   })
 
+  it('renders nothing when the caller names the versions and no build rows remain', (): void => {
+    const { container } = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <VersionDetails showVersions={false} version={baseVersion} />
+      </I18nProvider>
+    )
+
+    expect(container.querySelector('dl')).toBeNull()
+  })
+
   it('opens the commit URL via the system-browser bridge without opening a preview tab', async () => {
     const openExternal: Mock<Window['hermesDesktop']['openExternal']> = vi
       .fn<Window['hermesDesktop']['openExternal']>()

@@ -1,0 +1,66 @@
+"""Behavior contracts for pooled-worker cross-file state isolation."""
+from __future__ import annotations
+
+import sys
+import types
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from tests._fixtures.pooled_state_reset import (
+    install_importorskip_stub_guard,
+    reset_test_state_after_teardown,
+)
+
+
+def test_importorskip_skips_when_sys_modules_only_holds_test_stub(monkeypatch):
+    install_importorskip_stub_guard()
+    monkeypatch.setitem(sys.modules, "_hermes_fake_sdk_for_test", MagicMock())
+    monkeypatch.setitem(sys.modules, "_hermes_fake_ns_for_test", types.SimpleNamespace())
+
+    with pytest.raises(pytest.skip.Exception):
+        pytest.importorskip("_hermes_fake_sdk_for_test")
+    with pytest.raises(pytest.skip.Exception):
+        pytest.importorskip("_hermes_fake_ns_for_test")
+
+
+def test_gateway_mock_installer_preserves_installed_but_unimported_sdk(monkeypatch):
+    import importlib.util
+    from tests.gateway import conftest as gw_conftest
+
+    monkeypatch.delitem(sys.modules, "telegram", raising=False)
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *_a, **_kw: object() if name == "telegram" else None,
+    )
+    gw_conftest._ensure_telegram_mock()
+    assert "telegram" not in sys.modules
+
+
+def test_cross_file_teardown_resets_leaked_singletons_and_contextvars(tmp_path, monkeypatch):
+    import hermes_scope
+    from hermes_cli import backend_retirement, config_backend, update_receipt
+
+    fake_item = types.SimpleNamespace(path=Path("tests/hermes_cli/test_a.py"))
+    same_file = types.SimpleNamespace(path=Path("tests/hermes_cli/test_a.py"))
+    next_file = types.SimpleNamespace(path=Path("tests/hermes_cli/test_b.py"))
+    leaked_home = str(tmp_path / "leaked-home")
+
+    hermes_scope.push_state(home=leaked_home)
+    config_backend._BOOTSTRAPPED = True
+    update_receipt._FINALIZED["leaked-id"] = {"outcome": "success"}
+    backend_retirement.retirement._committed = True
+
+    # Within the same file, cross-file-only singletons stay untouched.
+    reset_test_state_after_teardown(fake_item, same_file)
+    assert hermes_scope.current_state().home == leaked_home
+    assert backend_retirement.retirement._committed is True
+
+    # Crossing to another file clears all leaked process singletons and contextvars.
+    reset_test_state_after_teardown(fake_item, next_file)
+    assert hermes_scope.current_state().home is None
+    assert config_backend._BOOTSTRAPPED is False
+    assert "leaked-id" not in update_receipt._FINALIZED
+    assert backend_retirement.retirement._committed is False

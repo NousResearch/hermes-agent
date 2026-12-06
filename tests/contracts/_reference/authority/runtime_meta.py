@@ -227,6 +227,31 @@ class RuntimeMetaMixin:
             del staged.authority["meta"][VIEWER_CLOSE_PREFIX + session_id]
             return True
 
+    def forget_finished_viewer_closes(self, epoch: int) -> int:
+        from .bindings import _policy_target
+        from .bindings_lineage import RECEIPT_PREFIX
+
+        state = self._state()
+        with state.transaction() as staged:
+            authority, sessions = staged.authority, staged.scope.get("sessions", {})
+            state.require_epoch(authority, epoch)
+            meta = authority["meta"]
+            gone = []
+            for key in [k for k in meta if isinstance(k, str) and k.startswith(VIEWER_CLOSE_PREFIX)]:
+                owner = key[len(VIEWER_CLOSE_PREFIX):]
+                target = _policy_target(meta.get(RECEIPT_PREFIX + owner))
+                row = sessions.get(target) if isinstance(target, str) else None
+                if row is None or row["ended_at"] is None or row["end_reason"] == "compression":
+                    continue
+                if any(a["target_session_id"] == owner and a["status"] in ("queued", "started", "unknown") for a in authority["admissions"].values()):
+                    continue
+                if any(w["session_id"] in (owner, target) and w["status"] in ("registered", "running", "unknown") for w in authority["workers"].values()):
+                    continue
+                gone.append(key)
+            for key in gone:
+                del meta[key]
+            return len(gone)
+
     def viewer_close(self, session_id: str) -> str | None:
         return self._state().snapshot["meta"].get(VIEWER_CLOSE_PREFIX + session_id)
 

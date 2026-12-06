@@ -149,7 +149,7 @@ class PluginHost:
 
         def build() -> dict[str, str]:  # imported here too: a first import reads the registry for the bound home
             with lending_launcher(launcher):  # and that read can run a cold provider extraction
-                from tools.environments.local import served_profile_child_env
+                from terminal_backends.local import served_profile_child_env
                 return served_profile_child_env(target_home=self._home, inherit_credentials=True, own_profile=own,
                                                 template_env=templates)
 
@@ -176,8 +176,8 @@ class PluginHost:
 
     def ensure_started(self) -> Channel:
         with self._lock:
-            if self.alive:
-                return self._channel  # type: ignore[return-value]
+            if self.alive and self._channel is not None:
+                return self._channel
             self._stopping = False
             home = Path(self._manager.owner_home)  # at each start: a renamed link's old name leads nowhere
             if home != self._home or self._context_stale:

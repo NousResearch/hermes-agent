@@ -31,7 +31,7 @@ import { openRewindPicker } from '../canonicalRewindPicker.js'
 import { canonicalRewind, canonicalTitle } from '../canonicalSessionCommands.js'
 import type { SlashCommand } from '../types.js'
 
-import { batteryCommand, densityCommand, detailsCommand, flagFromArg, focusCommand, indicatorCommand, saveDisplayPref } from './display.js'
+import { batteryCommand, flagFromArg, indicatorCommand, saveDisplayPref } from './display.js'
 
 // The JSON spellings `session.save` (the pre-export RPC) can honour.
 const LEGACY_SAVE_FORMATS = new Set(['json', 'snapshot'])
@@ -87,7 +87,7 @@ const PREVIEW_CHARS = 50
 /** Clip a queued/steered prompt for the confirmation line. */
 const previewOf = (text: string): string => `${text.slice(0, PREVIEW_CHARS)}${text.length > PREVIEW_CHARS ? '…' : ''}`
 
-// `/statusbar battery|indicator [args]` routes to the /battery and /indicator handlers.
+// `/statusbar battery|indicator [args]` runs the battery and indicator handlers (display.ts).
 const STATUSBAR_SUBCOMMANDS: Record<string, SlashCommand> = { battery: batteryCommand, indicator: indicatorCommand }
 
 export const coreCommands: SlashCommand[] = [
@@ -109,8 +109,8 @@ export const coreCommands: SlashCommand[] = [
         {
           rows: [
             ['/connectors', t('slashCmd.core.help.connectors')],
-            ['/details [hidden|collapsed|expanded|cycle]', t('slashCmd.core.help.detailsGlobal')],
-            ['/details <section> [hidden|collapsed|expanded|reset]', t('slashCmd.core.help.detailsSection')],
+            ['/verbose details [hidden|collapsed|expanded|cycle]', t('slashCmd.core.help.detailsGlobal')],
+            ['/verbose details <section> [hidden|collapsed|expanded|reset]', t('slashCmd.core.help.detailsSection')],
             ['/fortune [random|daily]', t('slashCmd.core.help.fortune')],
             ['/grid-test [cols]x[rows]', t('slashCmd.core.help.gridTest')],
             ['/dialog-test [zone]', t('slashCmd.core.help.dialogTest')]
@@ -316,7 +316,6 @@ export const coreCommands: SlashCommand[] = [
     }
   },
 
-  densityCommand,
 
   {
     aliases: ['ts'],
@@ -327,7 +326,7 @@ export const coreCommands: SlashCommand[] = [
       const current = ctx.ui.timestamps
 
       // T10: `display.timestamps` (the classic CLI's key) through the owner's config.set; the
-      // transcript repaints on the same frame, as /density does.
+      // transcript repaints on the same frame, as /verbose density does.
       if (mode === 'status') {
         return ctx.transcript.sys(`timestamps ${current ? 'on' : 'off'}`)
       }
@@ -375,7 +374,6 @@ export const coreCommands: SlashCommand[] = [
     }
   },
 
-  detailsCommand,
 
   {
     help: 'local fortune',
@@ -644,7 +642,6 @@ export const coreCommands: SlashCommand[] = [
     }
   },
 
-  focusCommand,
 
   {
     aliases: ['sb'],
@@ -682,7 +679,6 @@ export const coreCommands: SlashCommand[] = [
     }
   },
 
-  batteryCommand,
 
   {
     aliases: ['q'],

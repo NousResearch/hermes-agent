@@ -126,7 +126,7 @@ _EVENT_KINDS_BY_ACTOR = {
     "gateway": frozenset({
         "member.unavailable", "room.activity", "room.assignment", "room.continued", "room.routed", "room.stop_requested",
         "turn.deferred", "turn.reassigned",
-        "turn.cancelled", "turn.failed", "turn.settled", "turn.started"}),
+        "turn.cancelled", "turn.failed", "turn.settled", "turn.started", "turn.tools"}),
     "system": frozenset({
         "authority.claimed", "authority.lost", "room.context_set", "room.created", "room.disbanded",
         "room.members_changed", "room.renamed"})}
@@ -206,6 +206,19 @@ def _legacy_members_match(existing_json: str, proposed: list[dict[str, Any]]) ->
         if previous != current or (previous_target not in (None, {}) and previous_target != current_target):
             return False
     return True
+
+
+def room_tool_name(name: str) -> str:
+    """A tool's name as a room's shared log may record it. An MCP tool is registered as
+    ``mcp__<server>__<tool>``; the server is the member's own configuration, so only the last ``__``
+    segment is kept (``mcp__<tool>``). A server name may itself hold ``__``, so the split never trusts
+    the first one; a name clamped to 64 chars (hash suffix, maybe no tool segment left) keeps none of it."""
+    if not name.startswith("mcp__"):
+        return name
+    rest = name[len("mcp__"):]
+    if len(name) == 64 and re.search(r"_[0-9a-f]{8}$", name):  # tools/mcp/schema.py clamps to exactly 64
+        return "mcp__tool"
+    return f"mcp__{rest.rsplit('__', 1)[-1]}"  # an already-stripped name passes unchanged
 
 
 def _validate_actor(value: Any, *, kind: str) -> tuple[dict[str, str], str]:

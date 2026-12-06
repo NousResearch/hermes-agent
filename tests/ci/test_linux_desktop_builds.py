@@ -153,8 +153,8 @@ def test_linux_smokes_are_diagnostic_and_require_a_staged_candidate():
 
 
 @pytest.mark.parametrize("target", ["linux-x64", "linux-arm64"])
-@pytest.mark.parametrize("feed", [True, False])
-def test_linux_stage_archives_the_appimage_under_its_tag_only(tmp_path, r2_server, target, feed):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+@pytest.mark.parametrize("case", ["configured-with-feed", "configured-missing-feed", "configured-wrong-feed", "unconfigured-no-feed"])
+def test_linux_stage_archives_the_appimage_under_its_tag_only(tmp_path, r2_server, target, case):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
     jobs = _workflow()["jobs"]
     step = _stage_step(jobs[linux_builds(jobs)[target]])
     assert gate(step["if"], DOWNLOADABLE_DISPATCHES["candidate"], {}, job_if=False)
@@ -170,18 +170,29 @@ def test_linux_stage_archives_the_appimage_under_its_tag_only(tmp_path, r2_serve
     image = release / f"HermesBundled-{release_version(CANARY_TAG)}-linux-{arch}.AppImage"
     image.write_bytes(b"AppImage transport fixture")
     (release / "builder-debug.yml").write_text("unstaged: true\n")
+    expected_feed = "canary-linux.yml" if arch == "x64" else "canary-linux-arm64.yml"
+    wrong_feed = "canary-linux-arm64.yml" if arch == "x64" else "canary-linux.yml"
     staged = {image.name}
-    if feed:
-        name = "canary-linux.yml" if arch == "x64" else "canary-linux-arm64.yml"
-        (release / name).write_text("version: fixture\n")
-        staged.add(name)
-    base = f"http://127.0.0.1:{r2_server.server_port}/hermes-releases"
+    if case == "configured-with-feed":
+        (release / expected_feed).write_text("version: fixture\n")
+        staged.add(expected_feed)
+    elif case == "configured-wrong-feed":
+        (release / wrong_feed).write_text("version: fixture\n")
+
+    public_url = "" if case == "unconfigured-no-feed" else f"http://127.0.0.1:{r2_server.server_port}/hermes-releases"
     result = shell_step(tmp_path, r2_server, "", "", {
         "HERMES_PAYLOAD_TAG": CANARY_TAG, "HERMES_ARCHIVE_TAG": CANARY_TAG, "RELEASE_COMMIT": SHA,
-        "TARGET": target, "CLOUDFLARE_R2_PUBLIC_URL": base, "CLOUDFLARE_R2_ACCOUNT_ID": "loopback",
+        "TARGET": target, "CLOUDFLARE_R2_PUBLIC_URL": public_url, "CLOUDFLARE_R2_ACCOUNT_ID": "loopback",
         "CLOUDFLARE_R2_ACCESS_KEY_ID": "test-inert", "CLOUDFLARE_R2_SECRET_ACCESS_KEY": "test-inert",
         "CLOUDFLARE_R2_BUCKET": "hermes-releases",
     }, script=step["run"])
+
+    if case in {"configured-missing-feed", "configured-wrong-feed"}:
+        assert result.returncode != 0
+        assert expected_feed in (result.stdout + result.stderr)
+        assert r2_server.store == {}
+        return
+
     assert result.returncode == 0, result.stdout + result.stderr
 
     prefix = f"releases/tag/{CANARY_TAG}/"
@@ -189,3 +200,35 @@ def test_linux_stage_archives_the_appimage_under_its_tag_only(tmp_path, r2_serve
     assert (receipt["tag"], receipt["commit"], receipt["name"]) == (CANARY_TAG, SHA, target)
     assert {row["path"] for row in receipt["files"]} == staged
     assert set(r2_server.store) == {prefix + path for path in staged | {f"handoff-{target}.json"}}
+
+
+def test_linux_smoke_verdict_and_outputs_do_not_trust_continue_on_error(tmp_path):
+    """A diagnostic smoke's continue-on-error keeps job result == 'success'; only the positive verdict step grants smoke-passed."""
+    smoke_wf = hermes_yaml.safe_load((ROOT / ".github/workflows/desktop-bundle-smoke.yml").read_text(encoding="utf-8-sig"))
+    linux_job = smoke_wf["jobs"]["linux"]
+    (verdict_step,) = [step for step in linux_job["steps"] if step.get("id") == "verdict"]
+    assert verdict_step.get("if") == "success()"
+    assert linux_job["outputs"]["smoke-passed"] == "${{ steps.verdict.outputs.passed == 'true' && 'true' || 'false' }}"
+    smoke_on = smoke_wf.get("on", smoke_wf.get(True))
+    assert "smoke-passed" in smoke_on["workflow_call"]["outputs"]
+
+    # Run the real verdict step script with both success and non-success chat outcomes.
+    for outcome, expected in (("success", "passed=true\n"), ("failure", ""), ("skipped", "")):
+        gh_out = tmp_path / f"out-{outcome}"
+        gh_out.write_text("", encoding="utf-8")
+        proc = subprocess.run(
+            ["bash", "-e", "-c", verdict_step["run"]],
+            env={**os.environ, "CHAT_OUTCOME": outcome, "GITHUB_OUTPUT": str(gh_out)},
+            capture_output=True, text=True, check=False,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert gh_out.read_text(encoding="utf-8") == expected
+
+    # Workflow_call outputs on desktop-bundled-release.yml must propagate both staged and smoke-passed per arch.
+    bundled_wf = _workflow()
+    bundled_outputs = bundled_wf.get("on", bundled_wf.get(True))["workflow_call"]["outputs"]
+    for arch in ("x64", "arm64"):
+        assert f"linux-{arch}-staged" in bundled_outputs
+        assert f"linux-{arch}-smoke-passed" in bundled_outputs
+        assert f"jobs.build-linux-{arch}.outputs.staged == 'success'" in bundled_outputs[f"linux-{arch}-staged"]["value"]
+        assert f"jobs.smoke-linux-{arch}.outputs.smoke-passed == 'true'" in bundled_outputs[f"linux-{arch}-smoke-passed"]["value"]

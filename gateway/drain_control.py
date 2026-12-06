@@ -55,7 +55,7 @@ def restart_wait_open(runner) -> bool:
 # prompt itself (approval.pending / *.respond) rides the WebSocket.
 _RESTART_WAIT_READS = re.compile(
     r"/api/(?:health|status|profiles/sessions(?:/sidebar)?"
-    r"|sessions/[^/]+(?:/messages(?:/around)?|/timeline)?)")
+    r"|sessions/[^/]+(?:/messages(?:/around|/\d+)?|/timeline)?)")
 
 
 def restart_wait_read(runner, method, path) -> bool:

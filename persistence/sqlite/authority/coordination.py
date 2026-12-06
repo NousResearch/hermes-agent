@@ -13,7 +13,7 @@ import logging
 import threading
 import time
 import weakref
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal, Optional
 
 from persistence import (
@@ -42,7 +42,7 @@ __all__ = ["SQLiteCoordinationRepository"]
 
 # The log records keep main's logger names: the store's and the delegation tool's.
 logger = logging.getLogger("hermes_state")
-_delegation_logger = logging.getLogger("tools.async_delegation")
+_delegation_logger = logging.getLogger("agent.subagents.background")
 
 # What the compression-lock writes log and answer as their empty value: a store failure (translated) or a torn-down
 # backend. A replaced store is neither: ``StoreReplaced`` propagates so the caller re-acquires the store.
@@ -315,6 +315,24 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
             ).fetchone()
         return float(row[0]) if row else None
 
+    def list_active_turn_lease_ids(self) -> tuple[SessionId, ...]:
+        now = time.time()
+        try:
+            store = self._store.holder()
+            with translated(), store._read_ctx() as conn:
+                rows = conn.execute(
+                    "SELECT conversation_id, holder FROM session_turn_leases WHERE expires_at > ?",
+                    (now,),
+                ).fetchall()
+            return tuple(
+                SessionId(str(conv_id))
+                for conv_id, holder in rows
+                if conv_id and not holder_process_is_dead(str(holder or ""))
+            )
+        except Exception:
+            logger.warning("list_active_turn_lease_ids failed; returning empty set", exc_info=True)
+            return ()
+
     # ── hygiene streak ──────────────────────────────────────────────────────
 
     def increment_hygiene_failure_streak(self, *, session_key: str) -> int:
@@ -499,9 +517,11 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
         with translated():
             self._ledger_write(_do)
 
-    def record_unit_child(self, *, delegation_id: DelegationId, entry: JsonValue) -> None:
+    def record_unit_child(self, *, delegation_id: DelegationId, entry: Mapping[str, JsonValue]) -> None:
         """Merge one finished child of a still-running unit into the stored partial by ``task_index``; the caller
         redacts ``entry``, and the stored partial holds only entries redacted that way."""
+        if not isinstance(entry, Mapping):
+            raise AuthorityRefusal("invalid_params", field="entry")
         def _do(conn):
             row = conn.execute("SELECT result_json FROM async_delegations WHERE delegation_id=? AND state='running'",
                                (delegation_id,)).fetchone()
@@ -509,7 +529,7 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
                 return
             partial = json.loads(row[0] or "{}") or {}
             results = [r for r in partial.get("results") or [] if r.get("task_index") != entry.get("task_index")]
-            results.append(entry)
+            results.append(dict(entry))
             conn.execute("UPDATE async_delegations SET result_json=?, updated_at=? WHERE delegation_id=? AND state='running'",
                          (json.dumps({"results": results, "partial": True}), time.time(), delegation_id))
         with translated():

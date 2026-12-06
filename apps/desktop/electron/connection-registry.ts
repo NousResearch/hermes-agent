@@ -77,6 +77,62 @@ export interface RegistryConnection {
   keyPath?: string
   remoteHermesPath?: string
   remoteProfile?: string
+  /** ssh: adopted served-token envelopes keyed by SSH ownership id. Each
+   * Desktop profile on one SSH connection owns its own remote serve and lock
+   * fingerprint, so one shared `token` made every reconnect reap the other
+   * profile's live serve (#142454). `token` stays the legacy fallback. */
+  ownerTokens?: Record<string, unknown>
+}
+
+const SSH_OWNERSHIP_ID_RE = /^[0-9a-f]{32}$/
+
+/** Keep only well-formed ownership-id keys with a stored envelope. */
+export function normalizeSshOwnerTokens(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return undefined
+  }
+
+  const entries = Object.entries(value).filter(([id, envelope]) => SSH_OWNERSHIP_ID_RE.test(id) && envelope != null)
+
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined
+}
+
+function sshStoredTokens(entry: { ownerTokens?: unknown; token?: unknown }): Partial<RegistryConnection> {
+  const ownerTokens = normalizeSshOwnerTokens(entry.ownerTokens)
+
+  return {
+    ...(entry.token !== undefined ? { token: entry.token } : {}),
+    ...(ownerTokens ? { ownerTokens } : {})
+  }
+}
+
+/** The reuse-token envelope one SSH owner presents: its own adopted token,
+ * else the entry's legacy shared `token`. */
+export function sshReuseTokenEnvelope(
+  source: null | undefined | { ownerTokens?: Record<string, unknown>; token?: unknown },
+  ownershipId: string
+): unknown {
+  return source?.ownerTokens?.[ownershipId] ?? source?.token
+}
+
+/** Record one SSH owner's adopted served token on registry entry `id`; null
+ * when `id` is not an ssh entry. `token` keeps the latest adoption so older
+ * builds sharing this file still find one. */
+export function adoptSshOwnerToken(
+  registry: ConnectionRegistry,
+  id: string,
+  ownershipId: string,
+  envelope: unknown
+): ConnectionRegistry | null {
+  const entry = registry.connections.find(c => c.id === id)
+
+  if (entry?.kind !== 'ssh') {
+    return null
+  }
+
+  const ownerTokens = { ...entry.ownerTokens, [ownershipId]: envelope }
+
+  return upsertConnection(registry, { ...entry, ownerTokens, token: envelope })
 }
 
 /**
@@ -1383,15 +1439,11 @@ export function normalizeRegistry(raw: unknown): ConnectionRegistry {
         }
 
         const { mode: _mode, ...sshFields } = ssh
-        Object.assign(clean, sshFields)
-
-        // normalizeSshConfig describes only the dial, so the token
+        // normalizeSshConfig describes only the dial, so the tokens
         // persistSshConnectionToken() adopted must be carried explicitly (as the
-        // remote/cloud branch does). Losing it on a cold read fails the
+        // remote/cloud branch does). Losing them on a cold read fails the
         // remote-lifecycle reuse gate and reaps a healthy backend (#103795).
-        if (entry.token !== undefined) {
-          clean.token = entry.token
-        }
+        Object.assign(clean, sshFields, sshStoredTokens(entry))
       }
 
       connections.push(clean)
@@ -1580,8 +1632,15 @@ function isLauncherEntry(entry: Record<string, any>): boolean {
 
 /** Insert or replace by id. Input must already be normalized/validated. */
 export function upsertConnection(registry: ConnectionRegistry, entry: RegistryConnection): ConnectionRegistry {
+  // Edit payloads never carry the per-owner reuse tokens (main adopts them
+  // after a bootstrap), so an ssh edit keeps the stored set.
+  const keepOwnerTokens = (stored: RegistryConnection) =>
+    entry.kind === 'ssh' && stored.kind === 'ssh' && entry.ownerTokens === undefined && stored.ownerTokens
+      ? { ...entry, ownerTokens: stored.ownerTokens }
+      : entry
+
   const connections = registry.connections.some(c => c.id === entry.id)
-    ? registry.connections.map(c => (c.id === entry.id ? entry : c))
+    ? registry.connections.map(c => (c.id === entry.id ? keepOwnerTokens(c) : c))
     : [...registry.connections, entry]
 
   return { ...registry, connections }

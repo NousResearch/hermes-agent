@@ -539,7 +539,7 @@ class A2AAdapter(BasePlatformAdapter):
             order = self._pending_order.get(entry[0]) if entry else None
             if order and task_id in order:
                 order.remove(task_id)
-            if order is not None and not order:
+            if entry is not None and order is not None and not order:
                 self._pending_order.pop(entry[0], None)
 
     def _resolve_locked(self, task_id: str, state: str, text: str) -> bool:
@@ -558,7 +558,8 @@ class A2AAdapter(BasePlatformAdapter):
             return any(self._resolve_locked(tid, state, text) for tid in self._pending_order.get(context_id, ()))
 
     def _scope_for_agent(self, agent: Optional[dict]) -> tuple[str, str]:
-        return tuple(str((agent or self._agents[""]).get(k) or "") for k in ("slug", "tenant"))
+        row = agent or self._agents[""]
+        return (str(row.get("slug") or ""), str(row.get("tenant") or ""))
 
     def _end_task(self, rec: dict, state: str, text: str, stored_reply: str = "") -> tuple[dict, None]:
         """Complete a task immediately (rejected / not ready) and build its terminal Task."""
@@ -709,6 +710,8 @@ class A2AAdapter(BasePlatformAdapter):
     def _rpc_message_send(self, req_id: Any, params: dict, peer: str, agent: Optional[dict] = None, v1_response: bool = False) -> dict:
         task, pending = self._prepare_task(params, peer, agent=agent)
         if task is None:
+            if pending is None:
+                return _err(req_id, -32603, "failed to prepare task")
             state, reply = self._finalize_task(pending, *self._await_reply(pending))
             task = protocol.build_task(pending["task_id"], pending["context_id"], state, reply, created_at=pending["created_iso"])
         return _ok(req_id, protocol.send_message_response(task) if v1_response else task)
@@ -750,6 +753,8 @@ class A2AAdapter(BasePlatformAdapter):
             if terminal is not None:
                 return self._emit_terminal(handler, terminal["id"], terminal["contextId"], terminal["status"]["state"],
                                            protocol.extract_text(terminal.get("status", {}).get("message", {}) or {}), req_id=req_id)
+            if pending is None:
+                return
             task_id, context_id = pending["task_id"], pending["context_id"]
             submitted = protocol.build_task(task_id, context_id, protocol.STATE_SUBMITTED, created_at=pending["created_iso"])
             self._sse_write(handler, protocol.sse_data(protocol.stream_task(submitted), req_id))
@@ -765,8 +770,8 @@ class A2AAdapter(BasePlatformAdapter):
     def _rpc_tasks_subscribe(self, handler, req_id: Any, params: dict, agent: Optional[dict] = None) -> None:
         """Reconnect to an existing task's stream (v1.0 SubscribeToTask)."""
         task_id, rec, error = self._find_task(req_id, params, agent)
-        if error:
-            return handler._json(200, error)
+        if error or rec is None:
+            return handler._json(200, error or _err(req_id, protocol.ERR_TASK_NOT_FOUND, f"task not found: {task_id}"))
         self._sse_headers(handler)
         try:
             if (fut := self.tasks.watch(task_id, *self._scope_for_agent(agent))) is None:
@@ -801,8 +806,8 @@ class A2AAdapter(BasePlatformAdapter):
 
     def _rpc_tasks_cancel(self, req_id: Any, params: dict, agent: Optional[dict] = None) -> dict:
         task_id, rec, error = self._find_task(req_id, params, agent)
-        if error:
-            return error
+        if error or rec is None:
+            return error or _err(req_id, protocol.ERR_TASK_NOT_FOUND, f"task not found: {task_id}")
         if rec["state"] in protocol.TERMINAL_STATES:
             return _err(req_id, protocol.ERR_TASK_NOT_CANCELABLE, f"task {task_id} already {rec['state']}")
         self.tasks.complete(task_id, protocol.STATE_CANCELED, "")

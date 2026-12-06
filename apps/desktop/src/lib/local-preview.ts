@@ -1,4 +1,4 @@
-import { fileUrlToNativePath } from '@hermes/shared'
+import { fileUrlToNativePath, pathToFileUrl } from '@hermes/shared'
 import DOMPurify from 'dompurify'
 
 import {
@@ -91,25 +91,7 @@ function joinPath(base: string, rel: string) {
   return `${root}${parts.join('/')}`
 }
 
-export function pathToFileUrl(path: string) {
-  if (/^(?:blob:|data:|https?:)/i.test(path)) {
-    return path
-  }
-
-  const isWindowsUnc = path.startsWith('\\\\')
-  const normalized = isWindowsUnc || /^[a-z]:[\\/]/i.test(path) ? path.replace(/\\/g, '/') : path
-
-  const encoded = normalized
-    .split('/')
-    .map(part => encodeURIComponent(part))
-    .join('/')
-
-  if (isWindowsUnc) {
-    return `file://${encoded.slice(2)}`
-  }
-
-  return `file://${encoded.startsWith('/') ? encoded : `/${encoded}`}`
-}
+export { pathToFileUrl }
 
 /** Loopback hosts — "this machine". The one address family an agent's dev
  *  server lives on, and the one whose meaning changes with WHICH machine loads

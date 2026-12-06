@@ -1,0 +1,637 @@
+import { compactNumber } from '@hermes/shared'
+import { useStore } from '@nanostores/react'
+import { useQuery } from '@tanstack/react-query'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate } from 'react-router'
+
+import { AgentScreenThumbnail, useAgentScreen } from '@/app/chat/sidebar/portal/portal-agent-screen'
+import { useBotModeLoaded } from '@/app/chat/sidebar/simplified-bot-chat-row'
+import { Button } from '@/components/ui/button'
+import { Codicon } from '@/components/ui/codicon'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
+import { RowButton } from '@/components/ui/row-button'
+import { OverflowTip } from '@/components/ui/tooltip'
+import type { CronJob, MessagingPlatformsResponse } from '@/hermes'
+import { useI18n } from '@/i18n'
+import { sessionTitle } from '@/lib/chat-runtime'
+import { Pin } from '@/lib/icons'
+import { platformStatusTone } from '@/lib/platform-status'
+import { formatDateTime } from '@/lib/time'
+import { withTimeout } from '@/lib/with-timeout'
+import { useBots } from '@/plugins/hermes-bots/i18n'
+import { startBotScreen } from '@/plugins/hermes-bots/screen-open'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $fleetRoster } from '@/store/fleet-roster'
+import { $interfaceMode } from '@/store/interface-mode'
+import { notifyError } from '@/store/notifications'
+import { $profiles, profileLabel } from '@/store/profile'
+import { $gatewayState, $sessionProfilesUsage } from '@/store/session'
+import type { ProfileInfo } from '@/types/hermes'
+
+import { useConnectorsCount, usePluginsCount } from '../capabilities/capability-counts'
+import { useSkillsQuery } from '../capabilities/skills/skills-data'
+import { useToolsetsQuery } from '../capabilities/toolsets/toolsets-data'
+import { gatewayLabel } from '../chat/sidebar/gateway-group-model'
+import { useSimplifiedAgents } from '../chat/sidebar/use-simplified-agents'
+import { useHermesConfigRecord } from '../hooks/use-config-record'
+import { openSession } from '../open-session'
+import { PageBreadcrumb } from '../redesign/page-breadcrumb'
+import { PageHeader, PageHeaderSentinel } from '../redesign/page-header'
+import { PageHero } from '../redesign/page-hero'
+import { PageCard, PageSection } from '../redesign/page-section'
+import { StatusLabel } from '../redesign/status-label'
+import { CRON_ROUTE, PROFILES_ROUTE, SETTINGS_ROUTE } from '../routes'
+import { routineIssue } from '../routines/routine-model'
+import { selectRoutine } from '../routines/routines-store'
+import { getNested } from '../settings/helpers'
+import { settingsScopeLabel } from '../settings/profile-scope'
+
+import { type AgentChoiceSheet, agentPageHref } from './agent-page-route'
+import { useAgentSettingsCopy } from './copy'
+import type { AgentRouteOwner } from './data'
+import { useIsDefaultAgent } from './default-agent'
+import { agentMachine } from './landing'
+import { AgentOverviewActions } from './overview-actions'
+import { type AgentOverviewCopy, useAgentOverviewCopy } from './overview-copy'
+import { agentOverviewQueries } from './overview-queries'
+import { useAgentSettingsEditorCopy } from './settings-copy'
+import { agentCapabilityCounts } from './settings-counts'
+
+interface AgentOverviewProps {
+  onClose: () => void
+  onOpenChat: () => void
+  owner: AgentRouteOwner
+  profile?: ProfileInfo
+}
+
+/** Layer 1 (HADESK-380): one scrolling Overview, no tabs and no settings list. The page is the
+ *  agent: attention first when something is wrong, then chats, then the four sections that answer
+ *  who it is, how it thinks, what it can use and how it works on its own. */
+// health: allow CC -- HADESK-380: one Overview gathers five row groups whose bodies are already separate components (rows, sheets, collections); the remaining branches are the section list itself
+export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOverviewProps) {
+  const { locale, t } = useI18n()
+  const c = useAgentSettingsCopy()
+  const editor = useAgentSettingsEditorCopy()
+  const general = editor.generalPage
+  const copy = useAgentOverviewCopy()
+  const navigate = useNavigate()
+  const botMode = useBotModeLoaded()
+  const advanced = useStore($interfaceMode) === 'advanced'
+  const usage = useStore($sessionProfilesUsage)
+  const profiles = useStore($profiles)
+  const connected = useStore($gatewayState) === 'open'
+  const gateway = useAgentMachineLabel(owner)
+
+  const config = useHermesConfigRecord(owner)
+  const skills = useSkillsQuery(owner)
+  const tools = useToolsetsQuery(owner)
+  const connectors = useConnectorsCount(owner)
+  const plugins = usePluginsCount(owner)
+  const jobs = useQuery(agentOverviewQueries.routines(owner))
+  const messaging = useQuery(agentOverviewQueries.messaging(owner))
+  const recent = useQuery(agentOverviewQueries.recent(owner))
+
+  const configValue = (path: string) => {
+    const value = getNested(config.data ?? {}, path)
+
+    return typeof value === 'string' ? value.trim() : ''
+  }
+
+  const values = agentCapabilityCounts({
+    connectors: connectors.value,
+    jobs: jobs.data,
+    messaging: messaging.data,
+    plugins: plugins.value,
+    skills: skills.data,
+    tools: tools.data
+  })
+
+  const attention = attentionRows({
+    configReady: Boolean(config.data),
+    disconnected: c.disconnected,
+    jobs: jobs.data,
+    messaging: messaging.data,
+    model: configValue('model.default') || configValue('model'),
+    onFixProviders: () => navigate(agentPageHref(owner, { kind: 'legacy', section: 'providers' })),
+    onOpenMessaging: () => navigate(agentPageHref(owner, { kind: 'legacy', section: 'messaging' })),
+    onOpenRoutine: job => {
+      onClose()
+      selectRoutine({ id: job.id, profile: job.profile ?? owner.profile })
+      void navigate(CRON_ROUTE)
+    },
+    copy
+  })
+
+  const sessions = useMemo(() => {
+    const unique = new Map(recent.data?.sessions.map(session => [session.id, session]))
+
+    return [...unique.values()]
+      .filter(session => !session.hidden && !session.archived)
+      .sort(
+        (a, b) =>
+          Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
+          (b.last_active || 0) - (a.last_active || 0)
+      )
+  }, [recent.data])
+
+  const shownChats = sessions.slice(0, 4)
+  const connectedPlatforms = (messaging.data?.platforms ?? [])
+    .filter(platform => platform.configured && platform.enabled && platformStatusTone(platform) !== 'bad')
+    .map(platform => platform.name)
+  const failing = (jobs.data ?? []).filter(job => routineIssue(job) !== null)
+  const tokenUsage = usage[owner.profile]?.tokens
+  const totalChats = recent.data?.total
+
+  const open = (choice: AgentChoiceSheet) =>
+    navigate(agentPageHref(owner, { kind: 'overview', choice, routineSheet: false }))
+
+  const agentName = settingsScopeLabel(profile ?? { name: owner.profile })
+  const isDefault = useIsDefaultAgent(owner, profile)
+
+  const row = (
+    title: string,
+    options: Omit<OverviewRowProps, 'onClick' | 'title'> & { onClick: () => void }
+  ) => <OverviewRow {...options} onClick={options.onClick} title={title} />
+
+  const value = (content: ReactNode) => (config.isError ? c.unavailable : content)
+
+  return (
+    <>
+      <PageHero art="tide" />
+      <PageHeader
+        actions={
+          <>
+            <button
+              className="agent-open-chat"
+              onClick={onOpenChat}
+              type="button"
+            >
+              {c.openChat}
+            </button>
+            <AgentOverviewActions owner={owner} profile={profile} />
+          </>
+        }
+        badge={
+          <OverflowTip label={gateway}>
+            <span className="agent-management-machine" data-connected={connected} tabIndex={0}>
+              {gateway}
+              <span className="sr-only">{connected ? c.connected : c.disconnected}</span>
+            </span>
+          </OverflowTip>
+        }
+        breadcrumb={
+          <PageBreadcrumb
+            items={[
+              { label: t.simplifiedAgents.agents, onClick: () => navigate(PROFILES_ROUTE) },
+              { label: agentName }
+            ]}
+            label={t.simplifiedAgents.agents}
+          />
+        }
+        description={isDefault ? <span className="agent-management-role">{general.defaultAgent}</span> : undefined}
+        title={
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button className="agent-title-switch" type="button">
+                <span>{agentName}</span>
+                <Codicon aria-hidden name="chevron-down" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" aria-label={t.simplifiedAgents.agents}>
+              {profiles.map(item => (
+                <DropdownMenuItem
+                  disabled={item.name === owner.profile}
+                  key={item.name}
+                  onSelect={() => {
+                    const query = new URLSearchParams({ agentProfile: item.name })
+                    query.set('connection', owner.connectionId)
+                    void navigate(`${SETTINGS_ROUTE}?${query}`)
+                  }}
+                >
+                  {profileLabel(item)}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        }
+      />
+      <PageHeaderSentinel />
+
+      <div className="agent-overview-stack">
+        {attention.length > 0 && (
+          <Section alert title={copy.needsAttention}>
+            {attention.map(item => (
+              <OverviewRow
+                description={item.description}
+                key={item.id}
+                onClick={item.onClick}
+                status={item.status}
+                title={item.title}
+              />
+            ))}
+          </Section>
+        )}
+
+        <Section title={copy.chats}>
+          {recent.isPending ? (
+            <SkeletonRows count={4} twoLine />
+          ) : shownChats.length ? (
+            shownChats.map(session => (
+              <RowButton
+                className="agent-overview-row agent-overview-chat-row portal-row-bleed-hover"
+                data-unread={session.unread && (session.source === 'cron' || session.scheduler_owned) ? '' : undefined}
+                key={session.id}
+                onClick={() => {
+                  onClose()
+                  openSession(session.id, navigate, 'in-place', {
+                    ownerRoute: { connectionId: owner.connectionId, profile: owner.profile },
+                    workspaceMode: 'sessions'
+                  })
+                }}
+              >
+                <span className="agent-overview-chat-body">
+                  {session.unread && (session.source === 'cron' || session.scheduler_owned) && (
+                    <span aria-hidden className="agent-overview-unread-dot" />
+                  )}
+                  <span className="agent-overview-row-title">{sessionTitle(session)}</span>
+                </span>
+                <span className="agent-overview-chat-meta">
+                  {session.pinned && <Pin aria-label={copy.pinned} className="agent-overview-pin" role="img" />}
+                  {session.last_active ? (
+                    <time dateTime={new Date(session.last_active * 1000).toISOString()}>
+                      {formatDateTime(new Date(session.last_active * 1000), locale)}
+                    </time>
+                  ) : null}
+                </span>
+              </RowButton>
+            ))
+          ) : (
+            <p className="agent-overview-empty">{recent.isError ? c.unavailable : c.noSessions}</p>
+          )}
+          <OverviewRow
+            onClick={() => navigate(agentPageHref(owner, { kind: 'chats' }))}
+            title={copy.allChats}
+            value={totalChats === undefined ? undefined : copy.chatCount(totalChats)}
+          />
+        </Section>
+
+        <Section title={copy.whoItIs}>
+          {row(copy.nameColor, {
+            onClick: () => open('name'),
+            value: agentName
+          })}
+          {row(copy.instructions, {
+            onClick: () => navigate(agentPageHref(owner, { kind: 'instructions' }))
+          })}
+          {row(copy.conversationStyle, {
+            onClick: () => open('style'),
+            value: value(prettyValue(configValue('display.personality')) || copy.defaultOption)
+          })}
+          {row(copy.voice, {
+            onClick: () => open('voice'),
+            value: value(prettyValue(configValue('tts.provider')) || '—')
+          })}
+        </Section>
+
+        <Section title={copy.howItThinks}>
+          {row(copy.aiModel, {
+            onClick: () => open('model'),
+            value: value(configValue('model.default') || configValue('model') || '—')
+          })}
+          {row(copy.memory, {
+            description: copy.memoryDescription,
+            onClick: () => navigate(agentPageHref(owner, { kind: 'collection', collection: 'memory' }))
+          })}
+          {tokenUsage !== undefined &&
+            row(copy.usage, {
+              onClick: () => navigate(`${SETTINGS_ROUTE}?tab=usage`),
+              value: copy.usageValue(compactNumber(tokenUsage))
+            })}
+          {row(copy.providers, {
+            description: copy.providersDescription,
+            onClick: () => navigate(agentPageHref(owner, { kind: 'legacy', section: 'providers' }))
+          })}
+        </Section>
+
+        <Section title={copy.whatItCanUse}>
+          {row(copy.connectedApps, {
+            description: copy.connectedAppsDescription,
+            onClick: () => navigate(agentPageHref(owner, { kind: 'collection', collection: 'apps' })),
+            value: connectors.value === undefined ? undefined : String(connectors.value)
+          })}
+          {row(copy.skills, {
+            description: copy.skillsDescription,
+            onClick: () => navigate(agentPageHref(owner, { kind: 'collection', collection: 'skills' })),
+            value:
+              values.skills === undefined || skills.data === undefined
+                ? undefined
+                : copy.skillsValue(values.skills, skills.data.length)
+          })}
+          {row(copy.actions, {
+            description: copy.actionsDescription,
+            onClick: () => navigate(agentPageHref(owner, { kind: 'collection', collection: 'actions' })),
+            value: values.tools?.tools === undefined ? undefined : copy.actionsValue(values.tools.tools)
+          })}
+          {row(copy.addons, {
+            description: copy.addonsDescription,
+            onClick: () => navigate(agentPageHref(owner, { kind: 'collection', collection: 'addons' })),
+            value:
+              plugins.value === undefined ? undefined : plugins.value ? String(plugins.value) : copy.addonsNone
+          })}
+          {row(copy.websiteLogins, {
+            description: copy.websiteLoginsDescription,
+            onClick: () => navigate(agentPageHref(owner, { kind: 'collection', collection: 'browser' }))
+          })}
+        </Section>
+
+        <Section title={copy.howItWorksOnItsOwn}>
+          {row(copy.chatApps, {
+            description: copy.chatAppsDescription,
+            onClick: () => navigate(agentPageHref(owner, { kind: 'legacy', section: 'messaging' })),
+            value: connectedPlatforms.length ? connectedPlatforms.join(', ') : copy.notSetUp
+          })}
+          {row(copy.routines, {
+            description: copy.routinesDescription,
+            onClick: () => navigate(agentPageHref(owner, { kind: 'overview', choice: null, routineSheet: true })),
+            value:
+              jobs.data === undefined
+                ? undefined
+                : `${copy.routinesValue(jobs.data.length)}${failing.length ? ` · ${copy.routinesFailing(failing.length)}` : ''}`
+          })}
+          {row(copy.askBeforeActing, {
+            description: copy.askBeforeActingDescription,
+            onClick: () => open('approvals'),
+            value: value(approvalLabel(configValue('approvals.mode')))
+          })}
+          {botMode && <AgentScreenRow onOpened={onClose} owner={owner} />}
+        </Section>
+
+        {advanced && (
+          <Section title={copy.advanced}>
+            {row(copy.workspace, {
+              onClick: () => navigate(agentPageHref(owner, { kind: 'legacy', section: 'workspace' })),
+              value: profile?.path
+            })}
+            {row(copy.runtimeLimits, {
+              onClick: () => navigate(agentPageHref(owner, { kind: 'legacy', section: 'limits' }))
+            })}
+          </Section>
+        )}
+      </div>
+    </>
+  )
+}
+
+/** Starting a desktop session can take a while on a cold machine; past this it is not coming. */
+const START_SCREEN_TIMEOUT_MS = 60_000
+
+/** The agent's Screen (Bot Mode: its own desktop) on the Overview, exactly where origin/main had it:
+ *  a live thumbnail while it runs, a Start row while it is installed and off, nothing otherwise. */
+function AgentScreenRow({ onOpened, owner }: { onOpened: () => void; owner: AgentRouteOwner }) {
+  const b = useBots()
+  const { bot, tone, says, open } = useAgentScreen(owner.connectionId, owner.profile)
+  // Opening waits on a route lookup: by then the page may be gone, or a second click be waiting too.
+  const page = useRef({ closed: false, shown: true })
+  const [starting, setStarting] = useState(false)
+  const startRequest = useRef<Promise<void> | null>(null)
+
+  useEffect(() => {
+    const state = page.current
+
+    state.shown = true
+
+    return () => {
+      state.shown = false
+    }
+  }, [])
+
+  if (tone === 'unsupported' || tone === 'unavailable') {
+    return null
+  }
+
+  const start = async () => {
+    setStarting(true)
+
+    // One request at a time: a press after the wait ran out waits on the one still out.
+    startRequest.current ??= startBotScreen(bot).finally(() => {
+      startRequest.current = null
+    })
+
+    try {
+      await withTimeout(startRequest.current, START_SCREEN_TIMEOUT_MS, b.bot.openReasonTimeout(owner.profile))
+    } catch (error) {
+      if (page.current.shown) {
+        notifyError(error, b.screen.heroStart)
+      }
+    } finally {
+      setStarting(false)
+    }
+  }
+
+  const opened = (did: boolean) => {
+    if (did && page.current.shown && !page.current.closed) {
+      page.current.closed = true
+      onOpened()
+    }
+  }
+
+  // A running screen shows itself: the tile says who holds it, so the row would only repeat it.
+  if (tone === 'live' || tone === 'human' || tone === 'other') {
+    return (
+      <div className="agent-overview-screen">
+        <AgentScreenThumbnail bot={bot} onOpened={() => opened(true)} />
+      </div>
+    )
+  }
+
+  const row = (
+    <OverviewRow
+      onClick={() => void open().then(opened)}
+      title={b.screen.portalTitle}
+      value={says}
+    />
+  )
+
+  // A screen that is installed and off starts from here; one that is not installed is the pane's
+  // business, behind the row.
+  return tone === 'off' ? (
+    <div className="agent-overview-screen-stopped">
+      {row}
+      <Button disabled={starting} onClick={() => void start()} size="sm" variant="secondary">
+        {b.screen.heroStart}
+      </Button>
+    </div>
+  ) : (
+    row
+  )
+}
+
+function Section({ alert, title, children }: { alert?: boolean; title: string; children: ReactNode }) {
+  return (
+    <PageSection className="agent-overview-section" role={alert ? 'alert' : undefined} title={title}>
+      <PageCard className="agent-overview-card">{children}</PageCard>
+    </PageSection>
+  )
+}
+
+interface OverviewRowProps {
+  title: string
+  description?: string
+  onClick: () => void
+  status?: ReactNode
+  trailing?: string
+  trailingLink?: boolean
+  value?: ReactNode
+}
+
+/** One row of the shared card: 56px when it is a single line, 62px when a 12px description sits
+ *  under the label. The whole row is the control, value and chevron included. */
+function OverviewRow({ description, onClick, status, title, trailing, trailingLink, value }: OverviewRowProps) {
+  return (
+    <RowButton
+      className="agent-overview-row agent-overview-setting-row portal-row-bleed-hover"
+      data-two-line={description ? '' : undefined}
+      onClick={onClick}
+    >
+      <span className="agent-overview-row-text">
+        <span className="agent-overview-row-title">{title}</span>
+        {description && <span className="agent-overview-row-description">{description}</span>}
+      </span>
+      {status}
+      {value !== undefined && <span className="agent-overview-row-value">{value}</span>}
+      {trailing && (
+        <span className="agent-overview-row-link" data-link={trailingLink ? '' : undefined}>
+          {trailing}
+        </span>
+      )}
+      <Codicon aria-hidden name="chevron-right" />
+    </RowButton>
+  )
+}
+
+function SkeletonRows({ count, twoLine }: { count: number; twoLine?: boolean }) {
+  return Array.from({ length: count }, (_, index) => (
+    <div aria-hidden className="agent-overview-row agent-overview-setting-row" data-two-line={twoLine ? '' : undefined} key={index}>
+      <span className="agent-overview-row-text">
+        <span className="agent-overview-skeleton" style={{ width: '9rem' }} />
+        {twoLine && <span className="agent-overview-skeleton mt-2" style={{ width: '6rem' }} />}
+      </span>
+    </div>
+  ))
+}
+
+interface AttentionItem {
+  id: string
+  title: string
+  description: string
+  status: ReactNode
+  onClick: () => void
+}
+
+function attentionRows({
+  configReady,
+  copy,
+  disconnected,
+  jobs,
+  messaging,
+  model,
+  onFixProviders,
+  onOpenMessaging,
+  onOpenRoutine
+}: {
+  configReady: boolean
+  copy: AgentOverviewCopy
+  disconnected: string
+  jobs?: CronJob[]
+  messaging?: MessagingPlatformsResponse
+  model: string
+  onFixProviders: () => void
+  onOpenMessaging: () => void
+  onOpenRoutine: (job: CronJob) => void
+}): AttentionItem[] {
+  const items: AttentionItem[] = []
+
+  if (configReady && !model) {
+    items.push({
+      description: copy.attentionNoProvider,
+      id: 'provider',
+      onClick: onFixProviders,
+      status: <StatusLabel tone="warn">{copy.fix}</StatusLabel>,
+      title: copy.providers
+    })
+  }
+
+  for (const platform of messaging?.platforms ?? []) {
+    if (!platform.configured || !platform.enabled) {
+      continue
+    }
+
+    if (platformStatusTone(platform) !== 'good' || platform.state === 'disconnected') {
+      items.push({
+        description: copy.attentionChatApp(platform.name),
+        id: `chat-app:${platform.id}`,
+        onClick: onOpenMessaging,
+        status: <StatusLabel tone="error">{disconnected}</StatusLabel>,
+        title: platform.name
+      })
+    }
+  }
+
+  for (const job of jobs ?? []) {
+    if (!routineIssue(job)) {
+      continue
+    }
+
+    items.push({
+      description: copy.attentionRoutine(job.name || job.id),
+      id: `routine:${job.id}`,
+      onClick: () => onOpenRoutine(job),
+      status: <StatusLabel tone="error">{copy.failed}</StatusLabel>,
+      title: job.name || job.id
+    })
+  }
+
+  return items
+}
+
+function prettyValue(value: string) {
+  if (!value) {
+    return ''
+  }
+
+  return value
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map(part => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ')
+}
+
+function approvalLabel(mode: string) {
+  if (!mode) {
+    return '—'
+  }
+
+  return prettyValue(mode)
+}
+
+function useAgentMachineLabel(owner: AgentRouteOwner) {
+  const { t } = useI18n()
+  const roster = useStore($fleetRoster)
+  const registry = useStore($connectionsRegistry)
+  const { agents } = useSimplifiedAgents([])
+
+  const gateway =
+    roster?.sources.find(source => source.connectionId === owner.connectionId)?.label ??
+    gatewayLabel(owner.connectionId, registry, t.settings.gateway.webappHostTitle)
+
+  return (
+    agents.find(
+      agent => agent.profile === owner.profile && agentMachine(agent.connectionId) === owner.connectionId
+    )?.gateway ?? gateway
+  )
+}

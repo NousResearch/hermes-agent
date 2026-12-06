@@ -15,8 +15,8 @@ from typing import Any, List
 import pytest
 
 from gateway.platforms.base import SendResult
-from tools import approval as _approval
-from tools.approval_gateway_wait import _ApprovalEntry
+from approval import gate as _approval
+from approval.gateway_wait import _ApprovalEntry
 
 SESSION = "agent:main:telegram:dm:1"
 APPROVAL = {"command": "rm -rf /tmp/x", "description": "recursive delete", "pattern_key": "k"}

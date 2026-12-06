@@ -56,7 +56,7 @@ class PluginHostUnsupported(RuntimeError):
     """A ctx method that cannot cross the plugin-host boundary."""
 
 
-_REMOTE_EXCEPTIONS = {
+_REMOTE_EXCEPTIONS: dict[str, type[BaseException]] = {
     cls.__name__: cls for cls in (ValueError, TypeError, KeyError, FileNotFoundError, PermissionError,
                                   NotImplementedError, TimeoutError, LookupError, RuntimeError)
 }

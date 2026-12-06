@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -94,6 +95,18 @@ def _make_payload_cache(tmp_path: Path, monkeypatch, *, symlink_sdist: bool = Fa
     return uv_cache, machine
 
 
+def _ship(uv_cache: Path, layout: str) -> None:
+    """Ship the staged tree as the bundle would: loose on POSIX, packed into ``uv-cache.hpkg`` on Windows."""
+    if layout == "hpkg":
+        from scripts.bundles.native import pack_uv_cache_archive
+
+        pack_uv_cache_archive(uv_cache, uv_cache.parent / packages.UV_CACHE_ARCHIVE_NAME)
+        shutil.rmtree(uv_cache)
+
+
+LAYOUTS = pytest.mark.parametrize("layout", ["dir", "hpkg"])
+
+
 @pytest.mark.parametrize(
     ("target", "offline", "explicit_cache", "expected"),
     [
@@ -112,8 +125,10 @@ def test_selective_seed_target_gate(target, offline, explicit_cache, expected):
     ) is expected
 
 
-def test_sdist_scope_seeds_only_sdists_and_promotes_monotonically(tmp_path, monkeypatch):
-    _, machine = _make_payload_cache(tmp_path, monkeypatch)
+@LAYOUTS
+def test_sdist_scope_seeds_only_sdists_and_promotes_monotonically(tmp_path, monkeypatch, layout):
+    uv_cache, machine = _make_payload_cache(tmp_path, monkeypatch)
+    _ship(uv_cache, layout)
 
     packages.uv_cache_dir(scope="sdists")
 
@@ -180,11 +195,13 @@ def test_sdist_scope_publishes_archives_before_sdist_pointers_and_retries(tmp_pa
     assert (machine / ".seeded-sdists").is_file()
 
 
-def test_sdist_scope_falls_back_to_full_merge_when_a_built_wheel_has_no_pointer(tmp_path, monkeypatch):
+@LAYOUTS
+def test_sdist_scope_falls_back_to_full_merge_when_a_built_wheel_has_no_pointer(tmp_path, monkeypatch, layout):
     """Without its pointer, nothing says which ``archive-v0`` bucket the built wheel unpacked to."""
     uv_cache, machine = _make_payload_cache(tmp_path, monkeypatch)
     pointer = uv_cache / "sdists-v10" / "pypi" / "pilk" / "0.2.4" / "VeTTI3yY6UPI1P1w" / "pilk-0.2.4-cp314-cp314-win_amd64"
     pointer.unlink()
+    _ship(uv_cache, layout)
 
     packages.uv_cache_dir(scope="sdists")
 
@@ -193,20 +210,28 @@ def test_sdist_scope_falls_back_to_full_merge_when_a_built_wheel_has_no_pointer(
     assert (machine / "archive-v0" / "wheelBucket00001" / "httpx" / "__init__.py").is_file()
 
 
-@pytest.mark.parametrize("stale", [
-    "archive-v0/missingBucket001",
-    "archive-v0/../escape",
-    pytest.param("symlink", marks=pytest.mark.platforms("posix")),
+@pytest.mark.parametrize(("layout", "stale"), [
+    ("dir", "archive-v0/missingBucket001"),
+    ("hpkg", "archive-v0/missingBucket001"),
+    ("dir", "archive-v0/../escape"),
+    ("hpkg", "archive-v0/../escape"),
+    # A bucket the payload holds: one wheel still cannot name two buckets.
+    ("dir", "archive-v0/wheelBucket00001"),
+    ("hpkg", "archive-v0/wheelBucket00001"),
+    # An archive holds no links: the packer refuses them.
+    pytest.param("dir", "symlink", marks=pytest.mark.platforms("posix")),
 ])
-def test_sdist_scope_falls_back_to_full_merge_on_a_stale_pointer_beside_a_built_wheel(tmp_path, monkeypatch, stale):
-    """The revision's one ``.whl`` still pairs with its valid pointer, so only the pointer check
-    stands between the selective seed and publishing a pointer to a bucket the payload lacks."""
+def test_sdist_scope_falls_back_to_full_merge_on_a_stale_pointer_beside_a_built_wheel(tmp_path, monkeypatch, layout,
+                                                                                      stale):
+    """A leftover pointer beside the revision's one valid ``.whl`` pointer: the layout is not one
+    bucket per wheel, so the selective seed must not guess which bucket the wheel unpacked to."""
     uv_cache, machine = _make_payload_cache(tmp_path, monkeypatch)
     leftover = uv_cache / "sdists-v10" / "pypi" / "pilk" / "0.2.4" / "VeTTI3yY6UPI1P1w" / "pilk-0.2.3-cp314-cp314-win_amd64"
     if stale == "symlink":
         os.symlink("../../../../../archive-v0/missingBucket001", leftover)
     else:
         leftover.write_text(stale, encoding="utf-8")
+    _ship(uv_cache, layout)
 
     packages.uv_cache_dir(scope="sdists")
 
@@ -215,10 +240,47 @@ def test_sdist_scope_falls_back_to_full_merge_on_a_stale_pointer_beside_a_built_
     assert (machine / "archive-v0" / "wheelBucket00001" / "httpx" / "__init__.py").is_file()
 
 
-def test_sdist_scope_falls_back_to_full_merge_when_sdist_layout_has_no_wheel_revision(tmp_path, monkeypatch):
+@pytest.mark.parametrize("bad", ["archive-v0/missingBucket001", "archive-v0/sdistBucket00001/pilk"])
+@LAYOUTS
+def test_sdist_scope_falls_back_to_full_merge_when_a_built_wheels_only_pointer_is_unresolved(tmp_path, monkeypatch,
+                                                                                            layout, bad):
+    """One wheel, one pointer, so the pairing holds: only the pointer's own check stops the seed
+    from publishing a pointer to a bucket the payload lacks (or to a path inside one)."""
+    uv_cache, machine = _make_payload_cache(tmp_path, monkeypatch)
+    pointer = uv_cache / "sdists-v10" / "pypi" / "pilk" / "0.2.4" / "VeTTI3yY6UPI1P1w" / "pilk-0.2.4-cp314-cp314-win_amd64"
+    pointer.write_text(bad, encoding="utf-8")
+    _ship(uv_cache, layout)
+
+    packages.uv_cache_dir(scope="sdists")
+
+    assert (machine / ".seeded").is_file()
+    assert not (machine / ".seeded-sdists").exists()
+    assert (machine / "archive-v0" / "wheelBucket00001" / "httpx" / "__init__.py").is_file()
+
+
+@LAYOUTS
+def test_sdist_scope_falls_back_to_full_merge_when_sdist_layout_has_no_wheel_revision(tmp_path, monkeypatch, layout):
     uv_cache, machine = _make_payload_cache(tmp_path, monkeypatch)
     whl = uv_cache / "sdists-v10" / "pypi" / "pilk" / "0.2.4" / "VeTTI3yY6UPI1P1w" / "pilk-0.2.4-cp314-cp314-win_amd64.whl"
     whl.unlink()
+    _ship(uv_cache, layout)
+
+    packages.uv_cache_dir(scope="sdists")
+
+    assert (machine / ".seeded").is_file()
+    assert not (machine / ".seeded-sdists").exists()
+    assert (machine / "archive-v0" / "wheelBucket00001" / "httpx" / "__init__.py").is_file()
+
+
+@LAYOUTS
+def test_sdist_scope_judges_each_sdists_tree_on_its_own(tmp_path, monkeypatch, layout):
+    """A second ``sdists-v*`` tree (another uv's layout) without a wheel revision is unrecognized,
+    even when ``sdists-v10`` beside it has one: both formats fall back to the full merge."""
+    uv_cache, machine = _make_payload_cache(tmp_path, monkeypatch)
+    older = uv_cache / "sdists-v9" / "pypi" / "pilk" / "0.2.3" / "rev0"
+    older.mkdir(parents=True)
+    (older / "metadata.msgpack").write_bytes(b"meta")
+    _ship(uv_cache, layout)
 
     packages.uv_cache_dir(scope="sdists")
 

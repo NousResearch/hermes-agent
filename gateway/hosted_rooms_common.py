@@ -12,8 +12,9 @@ import json
 import re
 import sqlite3
 import time
+from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping
+from typing import Any, Callable, Mapping
 
 
 IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
@@ -136,7 +137,7 @@ def table_columns(conn: sqlite3.Connection, table: str) -> frozenset[str]:
 
 def transaction(
     connect: Callable[[DbPath], sqlite3.Connection], db_path: DbPath, *, immediate: bool
-) -> Iterator[sqlite3.Connection]:
+) -> AbstractContextManager[sqlite3.Connection]:
     """Open via ``connect``, optionally ``BEGIN IMMEDIATE``, commit on success, always close."""
     from hermes_cli.sqlite_util import transaction as _transaction
 

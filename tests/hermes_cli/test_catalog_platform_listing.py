@@ -4,6 +4,8 @@ Also: a platform plugin installed after this process imported config is labelled
 its own manifest on the Channels card, not shown as raw env names in plain text.
 """
 
+import os
+
 import pytest
 
 from gateway.platform_registry import PlatformEntry, platform_registry
@@ -115,6 +117,45 @@ def test_channels_page_open_before_an_install_elsewhere_lists_it_on_the_next_rea
     assert "lateplug" not in {card["id"] for card in _messaging_platform_catalog()}  # discovery ran, cached
     _install_late_platform("lateplug", "lateplug")
     assert "lateplug" in {card["id"] for card in _messaging_platform_catalog()}
+
+
+def test_install_between_a_backends_start_and_its_first_channels_read_is_listed():
+    from hermes_cli.plugins import discover_plugins
+    from hermes_cli.web_server_messaging import _messaging_platform_catalog
+
+    discover_plugins()  # the backend's start loads the plugins of that moment
+    _install_late_platform("lateplug", "lateplug")  # the background default install lands
+    assert "lateplug" in {card["id"] for card in _messaging_platform_catalog()}
+
+
+@pytest.mark.parametrize("home_named", ["by its full path", "relative to the working directory"])
+def test_first_channels_read_keeps_the_plugins_a_backend_loaded_at_start(home_named, monkeypatch):
+    """A backend holds live objects of the plugins it loaded at start (a plugin's own server, the
+    callbacks it registered). With no install since, its first Channels read finds the registry
+    current and loads nothing again: a second load leaves those objects on one copy of the plugin's
+    modules and every later import on another. ``HERMES_HOME=./root`` is supported and names the
+    directory the plugin manager holds by its full path: the read compares the tree as the load saw it."""
+    from hermes_cli.plugins import discover_plugins
+    from hermes_cli.web_server_messaging import _messaging_platform_catalog
+
+    if home_named == "relative to the working directory":
+        home = get_hermes_home()
+        monkeypatch.chdir(home.parent)
+        monkeypatch.setenv("HERMES_HOME", os.path.join(".", home.name))
+        assert not get_hermes_home().is_absolute()
+    plugin_dir = get_hermes_home() / "plugins" / "stayplug"
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "plugin.yaml").write_text("name: stayplug\nversion: 1.0.0\n", encoding="utf-8")
+    (plugin_dir / "__init__.py").write_text(  # one more character each time this process runs the module
+        "from pathlib import Path\n"
+        "with open(Path(__file__).with_name('loads'), 'a') as f:\n    f.write('x')\n"
+        "def register(ctx):\n    pass\n", encoding="utf-8")
+    (get_hermes_home() / "config.yaml").write_text("plugins:\n  enabled:\n    - stayplug\n", encoding="utf-8")
+
+    discover_plugins()  # the backend's start
+    assert (plugin_dir / "loads").read_text() == "x"
+    _messaging_platform_catalog()  # its first Channels read; nothing was installed in between
+    assert (plugin_dir / "loads").read_text() == "x"
 
 
 def test_catalog_platform_installed_by_another_process_is_not_offered_and_install_says_already(fixture_catalog):

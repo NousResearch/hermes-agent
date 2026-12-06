@@ -18,6 +18,7 @@ from scripts.code_health.py_rules_error_predicate import private_error_predicate
 from scripts.code_health.py_rules_log_content import user_content_in_log
 from scripts.code_health.py_rules_sleep import wall_clock_sleep
 from scripts.code_health.py_rules_sqlite import untracked_state_connect
+from scripts.code_health.py_rules_utils_imports import product_reach
 
 _CAPTURE_CALLS = {
     "get_hermes_home",
@@ -216,12 +217,12 @@ def canonical_tree(tree: ast.Module) -> ast.Module:
                 return node
             # The root records what it resolved from, for rules that must tell an imported module
             # from a local that shares its name, or a relative import from an absolute one.
-            node.imported, node.relative = True, target in binder.relative
+            node.imported, node.relative = True, target in binder.relative  # ty: ignore[missing-attribute]
             if target == node.id:
                 return node
             parts = target.split(".")
             root = expr = ast.Name(parts[0], ast.Load())
-            root.imported, root.relative = True, node.relative
+            root.imported, root.relative = True, node.relative  # ty: ignore[missing-attribute]
             for part in parts[1:]:
                 expr = ast.Attribute(expr, part, ast.Load())
             return ast.copy_location(expr, node)
@@ -763,7 +764,7 @@ def _projected(target: ast.AST, iterable: ast.AST, results: set[str]) -> set[str
     return _names(target) if _from_results(iterable, results) else set()
 
 
-def _result_names(func: ast.AST) -> set[str]:
+def _result_names(func: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
     """Names bound to gather(return_exceptions=True) results in ``func``'s own body."""
     results: set[str] = set()
     nodes = [n for stmt in func.body for n in _eager(stmt)]
@@ -878,6 +879,9 @@ def raw_thread(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
 _LEGACY_PROFILE_SETTERS = frozenset({
     "hermes_constants.set_hermes_home_override",
     "agent.secret_scope.set_secret_scope",
+    "terminal_backends.terminal_scope.set_terminal_scope",
+    "terminal_backends.terminal_scope.install_profile_terminal_scope",
+    # The old module name still imports (a generated file forwards it), so a call through it is still a setter call.
     "tools.terminal_scope.set_terminal_scope",
     "tools.terminal_scope.install_profile_terminal_scope",
 })
@@ -922,4 +926,5 @@ CHECKERS: dict[str, Callable[[ast.Module, Ctx], Iterable[int]]] = {
     "HX015": untracked_state_connect,
     "HX016": legacy_profile_setter,
     "HX017": user_content_in_log,
+    "HX018": product_reach,
 }

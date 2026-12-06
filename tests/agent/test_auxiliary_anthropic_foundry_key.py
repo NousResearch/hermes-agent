@@ -32,7 +32,7 @@ def built(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_dir))
     calls = {}
 
-    def _fake_build(token, base_url):
+    def _fake_build(token, base_url, **_kwargs):
         calls.update(token=token, base_url=base_url)
         return MagicMock()
 

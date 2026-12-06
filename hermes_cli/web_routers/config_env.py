@@ -86,6 +86,8 @@ _WEB_SECRET_MASK = "***"
 _ENV_REFERENCE_RE = re.compile(r"^\s*(?:[A-Za-z0-9_.-]+\s+)?\$\{[^}]+\}\s*$")
 # Secret name leaves the generic classifier misses (``password_hash`` is a credential, not a count).
 _WEB_SECRET_EXTRA_KEYS = frozenset({"password_hash"})
+# `record_key` is a keyboard shortcut, not a credential (the generic ``*_key`` suffix would mask it).
+_WEB_NON_SECRET_PATHS = frozenset({"voice.record_key"})
 
 
 def _is_env_reference(value: Any) -> bool:
@@ -95,9 +97,12 @@ def _is_env_reference(value: Any) -> bool:
     return isinstance(value, str) and _ENV_REFERENCE_RE.match(value) is not None
 
 
-def _is_web_secret_key(key: Any) -> bool:
+def _is_web_secret_key(key: Any, path: tuple[str, ...] = ()) -> bool:
     """Secret-name classifier for dashboard responses, including header-name folded forms and
-    credential leaves the shared config classifier does not list."""
+    credential leaves the shared config classifier does not list. ``path`` carries the dotted
+    config path so a non-secret hotkey like ``voice.record_key`` is exempted."""
+    if ".".join((*path, str(key))) in _WEB_NON_SECRET_PATHS:
+        return False
     leaf = str(key).rsplit(".", 1)[-1].lower().replace("-", "_")
     return _is_secret_config_key(str(key)) or leaf in _WEB_SECRET_EXTRA_KEYS
 
@@ -114,7 +119,7 @@ def _masked_secret_value(value: Any) -> Any:
     return value
 
 
-def _redact_literal_secrets(value: Any) -> Any:
+def _redact_literal_secrets(value: Any, path: tuple[str, ...] = ()) -> Any:
     """Copy *value* masking literal credentials at every depth (dicts and lists of dicts).
 
     Covers ``api_key`` / ``*_token`` / ``*_secret`` / ``*_password`` / ``private_key`` /
@@ -126,13 +131,14 @@ def _redact_literal_secrets(value: Any) -> Any:
     if isinstance(value, dict):
         out = {}
         for key, child in value.items():
-            if _is_web_secret_key(key) and not isinstance(child, (dict, list)):
+            child_path = (*path, str(key))
+            if _is_web_secret_key(key, path) and not isinstance(child, (dict, list)):
                 out[key] = _masked_secret_value(child)
             else:
-                out[key] = _redact_literal_secrets(child)
+                out[key] = _redact_literal_secrets(child, child_path)
         return out
     if isinstance(value, list):
-        return [_redact_literal_secrets(item) for item in value]
+        return [_redact_literal_secrets(item, path) for item in value]
     return value
 
 
@@ -150,8 +156,12 @@ def _is_real_secret(value: Any) -> bool:
 
 
 def _existing_item_for(item: Any, existing_items: list[Any], index: int) -> Any:
-    """Match a list entry to its on-disk counterpart by ``name`` / ``id`` / ``key`` when both
-    sides carry one (imports may reorder), else by index."""
+    """Match a list entry to its on-disk counterpart by ``name`` / ``id`` / ``key``.
+
+    Imports may reorder entries, so a named/id'd entry only matches its own identity. Falling
+    back to the same index would transplant an unrelated entry's secret onto a newly imported
+    provider/hook. Positional matching is safe only when NEITHER side carries an identity.
+    """
     if isinstance(item, dict):
         for id_key in ("name", "id", "key"):
             ident = item.get(id_key)
@@ -160,32 +170,38 @@ def _existing_item_for(item: Any, existing_items: list[Any], index: int) -> Any:
             for candidate in existing_items:
                 if isinstance(candidate, dict) and candidate.get(id_key) == ident:
                     return candidate
-    return existing_items[index] if index < len(existing_items) else None
+            return None  # identity present but unmatched: never inherit another entry's value
+    candidate = existing_items[index] if index < len(existing_items) else None
+    if isinstance(candidate, dict) and any(
+            candidate.get(id_key) is not None for id_key in ("name", "id", "key")):
+        return None  # the on-disk entry is identity-bound; this unkeyed item is not its match
+    return candidate
 
 
-def _restore_masked_secrets(value: Any, existing: Any) -> Any:
+def _restore_masked_secrets(value: Any, existing: Any, path: tuple[str, ...] = ()) -> Any:
     """Rebuild a PUT body that carries dashboard masks.
 
     A masked leaf is display-only state, never a credential: restore the real on-disk value when
     this profile has one, or drop the leaf when it does not (importing an export into a fresh
-    profile must not persist ``\"***\"`` or trip the redacted-credential write refusal).
+    profile must not persist ``"***"`` or trip the redacted-credential write refusal).
     """
     if isinstance(value, dict):
         existing_dict = existing if isinstance(existing, dict) else {}
         out = {}
         for key, child in value.items():
+            child_path = (*path, str(key))
             existing_child = existing_dict.get(key)
-            if (_is_web_secret_key(key) and not isinstance(child, (dict, list))
+            if (_is_web_secret_key(key, path) and not isinstance(child, (dict, list))
                     and _is_masked_secret(child)):
                 if _is_real_secret(existing_child):
                     out[key] = copy.deepcopy(existing_child)
                 continue
-            out[key] = _restore_masked_secrets(child, existing_child)
+            out[key] = _restore_masked_secrets(child, existing_child, child_path)
         return out
     if isinstance(value, list):
         existing_list = existing if isinstance(existing, list) else []
         return [
-            _restore_masked_secrets(item, _existing_item_for(item, existing_list, index))
+            _restore_masked_secrets(item, _existing_item_for(item, existing_list, index), path)
             for index, item in enumerate(value)
         ]
     return value

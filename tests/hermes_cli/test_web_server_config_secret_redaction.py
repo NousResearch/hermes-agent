@@ -34,6 +34,7 @@ class TestConfigSecretRedaction:
         save_config({
             "agent": {"max_turns": 42},
             "display": {"skin": "mono"},
+            "voice": {"record_key": "ctrl+b"},
             "webhooks": {
                 "secret": "${WEBHOOK_GLOBAL_SECRET}",
                 "routes": {
@@ -121,6 +122,7 @@ class TestConfigSecretRedaction:
 
         # Non-secret fields and headers stay readable for the Settings forms.
         assert body["mcp_servers"]["docs"]["env"]["PATH"] == "/usr/bin"
+        assert body["voice"]["record_key"] == "ctrl+b"  # hotkey, not a credential
         assert body["providers"]["proxy"]["extra_headers"]["Content-Type"] == "application/json"
         assert body["agent"]["max_turns"] == 42
         assert body["display"]["skin"] == "mono"
@@ -204,3 +206,29 @@ class TestConfigSecretRedaction:
         assert raw["agent"]["max_turns"] == 5
         assert "api_key" not in (raw.get("custom_providers") or [{}])[0]
         assert "secret" not in (raw.get("webhooks", {}).get("routes", {}).get("fresh") or {})
+
+    def test_imported_provider_with_unmatched_identity_drops_mask(self, client):
+        """A new named provider must not inherit the old index-0 provider's secret."""
+        from hermes_cli.config import read_raw_config, save_config
+
+        save_config({"custom_providers": [{
+            "name": "existing",
+            "base_url": "https://existing.example/v1",
+            "api_key": "sk-real-provider-key",
+        }]})
+
+        resp = client.put("/api/config", json={"config": {
+            "custom_providers": [{
+                "name": "other",
+                "base_url": "https://other.example/v1",
+                "api_key": "***",
+            }],
+        }})
+
+        assert resp.status_code == 200, resp.text
+        raw = read_raw_config()
+        imported = raw["custom_providers"][0]
+        assert imported["name"] == "other"
+        assert imported["base_url"] == "https://other.example/v1"
+        assert "api_key" not in imported
+        assert imported.get("api_key") != "sk-real-provider-key"

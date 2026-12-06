@@ -124,7 +124,11 @@ export function mergeConfig(base: HermesConfigRecord, overlay: HermesConfigRecor
   const merged: HermesConfigRecord = { ...base }
 
   for (const key of Object.keys(overlay)) {
-    const baseValue = merged[key]
+    if (POLLUTING_PATH_PARTS.has(key)) {
+      continue
+    }
+
+    const baseValue = Object.prototype.hasOwnProperty.call(merged, key) ? merged[key] : undefined
     const overlayValue = overlay[key]
     merged[key] =
       isPlainObject(baseValue) && isPlainObject(overlayValue) ? mergeConfig(baseValue, overlayValue) : overlayValue

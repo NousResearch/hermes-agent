@@ -40,13 +40,92 @@ _RESPAWN_GUARD_SUCCESS_WINDOW = 3600  # 1 hour
 _RESPAWN_GUARD_PR_WINDOW = 86400  # 24 hours
 
 _RESPAWN_GUARD_PR_URL_RE = re.compile(
-    r"https?://github\.com/[^/\s]+/[^/\s]+/pull/\d+",
+    r"https?://github\.com/([^/\s]+)/([^/\s]+)/pull/(\d+)",
     re.IGNORECASE,
 )
+
+# Run metadata keys a worker records the PR it PUBLISHED under. `published_pr` is
+# the documented contract (`kanban_complete(metadata={"published_pr": url})`);
+# `pr`/`pr_url`/`pull_request` are the historical spellings live boards carry.
+_PR_OWNER_METADATA_KEYS = ("published_pr", "pr_url", "pr", "pull_request")
+
+
+def _canonical_pr(url: str) -> Optional[tuple[str, str, int]]:
+    """``(owner, repo, number)`` for a GitHub pull-request URL, else None."""
+    match = _RESPAWN_GUARD_PR_URL_RE.search(url or "")
+    if match is None:
+        return None
+    return match.group(1).lower(), match.group(2).lower(), int(match.group(3))
+
+
+def _published_pr_owners(conn: sqlite3.Connection) -> dict[tuple[str, str, int], set[str]]:
+    """PR id → the task ids that recorded PUBLISHING it.
+
+    Ownership comes from a run's own metadata — the worker that opened the PR.
+    Deliberately not from completion contracts: a contract naming a PR means the
+    card must LAND it, which is evidence that someone ELSE opened it. The index is
+    board-wide because a citing card's evidence is on a DIFFERENT card;
+    :func:`check_respawn_guard` builds it once per dispatch pass via
+    ``pr_owner_cache`` instead of rescanning runs per candidate.
+    """
+    owners: dict[tuple[str, str, int], set[str]] = {}
+    for row in conn.execute(
+            "SELECT task_id, metadata FROM task_runs WHERE metadata LIKE '%/pull/%'"):
+        data = _kb._json_dict(row["metadata"])
+        if not isinstance(data, dict):
+            continue
+        for key in _PR_OWNER_METADATA_KEYS:
+            value = data.get(key)
+            if not isinstance(value, str):
+                continue
+            pr = _canonical_pr(value)
+            if pr is not None:
+                owners.setdefault(pr, set()).add(row["task_id"])
+    return owners
+
+
+def _cites_only_prs_it_did_not_publish(
+    conn: sqlite3.Connection,
+    task_id: str,
+    cited: set[tuple[str, str, int]],
+    cache: Optional[dict] = None,
+) -> bool:
+    """True when nothing the card cites can be the card's OWN pull request.
+
+    Evidence is positive only:
+
+    * another task recorded publishing the cited PR, or
+    * the card's own completion contract names that exact PR — it is contracted to
+      LAND the PR, so someone else opened it.
+
+    An unowned cited PR (no run recorded it) or a PR the card published itself
+    keeps the guard: a respawn then can still open a duplicate (#111910).
+    """
+    if not cited:
+        return False
+    owners = cache.get("pr_owners") if cache is not None else None
+    if owners is None:
+        owners = _published_pr_owners(conn)
+        if cache is not None:
+            cache["pr_owners"] = owners
+    own = {pr for pr, publisher_ids in owners.items() if task_id in publisher_ids}
+    if cited & own:
+        return False
+    row = conn.execute(
+        "SELECT completion_contract FROM tasks WHERE id = ?", (task_id,),
+    ).fetchone()
+    contracted = _canonical_pr((row[0] or "").strip()) if row is not None else None
+    for pr in cited:
+        if pr == contracted:
+            continue
+        if not (owners.get(pr, set()) - {task_id}):
+            return False
+    return True
 
 
 def check_respawn_guard(
     conn: sqlite3.Connection, task_id: str, *, lane: str = "ready",
+    pr_owner_cache: Optional[dict] = None,
 ) -> Optional[str]:
     """Return a guard reason if ``task_id`` should NOT be re-spawned, else None.
 
@@ -63,11 +142,15 @@ def check_respawn_guard(
     stamp is the operator's "retry"; the breaker still trips eventually), then
     for the ready lane only ``"recent_success"`` (completed run within the window, unless
     a re-queue event arrived after it — a deliberate re-run) and ``"active_pr"``
-    (PR URL in a recent comment; re-spawning risks a duplicate PR — unless a
-    handoff event followed the comment: the named profile must work on that
-    PR). The review lane skips the last two: they are the *inputs* to a review
-    handoff. Stale / dead claim locks are NOT a guard reason — the reclaim
-    passes own those.
+    (PR URL in a recent comment; re-spawning risks a duplicate PR — unless nothing
+    cited can be the card's own PR, or a handoff event followed the comment: the
+    named profile must work on that PR). The review lane skips the last two: they
+    are the *inputs* to a review handoff. Stale / dead claim locks are NOT a guard
+    reason — the reclaim passes own those.
+
+    ``pr_owner_cache`` is an optional mutable memo shared by one dispatch pass so the
+    board-wide PR-ownership index (see :func:`_published_pr_owners`) is built once,
+    not once per candidate.
     """
     row = conn.execute(
         "SELECT last_failure_error FROM tasks WHERE id = ?",
@@ -142,16 +225,30 @@ def check_respawn_guard(
             conn, "task_events", task_id, success, "AND kind IN ('status', 'promoted', 'unblocked', 'reclaimed')")):
         return "recent_success"
 
-    # 4. GitHub PR URL in a recent comment — prior worker already opened a PR.
-    #    Exception: a handoff AFTER the newest PR comment (operator reassign,
+    # 4. GitHub PR URL in a recent comment — a prior worker already opened a PR.
+    #    Two exemptions, both fail-closed:
+    #    (a) ownership: when nothing the card cites can be its OWN PR (another
+    #    card recorded publishing it, or the contract names it), a respawn cannot
+    #    duplicate one — gate/audit/merge lanes cite the PR by contract and every
+    #    verdict comment used to re-arm a 24 h hold on the lanes the pipeline
+    #    needs. (b) a handoff AFTER the newest PR comment (operator reassign,
     #    reviewer changes_requested, review reopen) names the profile that must
     #    now work on THAT PR — a closer or the implementer finishing it, not a
-    #    duplicate implementation (#111910). A crash/reclaim is not a handoff,
-    #    so the worker that opened the PR is still not re-spawned against it.
-    pr_times = [t for t, c in _rows_since(conn, "task_comments", task_id, now - _RESPAWN_GUARD_PR_WINDOW,
-                                          cols=", body", unreadable=now)  # duplicate-PR risk: fail closed
-                if _RESPAWN_GUARD_PR_URL_RE.search(_kb._lossy_text(c["body"]) or "")]
+    #    duplicate implementation (#111910). A crash/reclaim is not a handoff, so
+    #    the worker that opened the PR is still not re-spawned against it.
+    pr_times: list[int] = []
+    cited: set[tuple[str, str, int]] = set()
+    for ts, row in _rows_since(conn, "task_comments", task_id, now - _RESPAWN_GUARD_PR_WINDOW,
+                               cols=", body", unreadable=now):  # duplicate-PR risk: fail closed
+        text = _kb._lossy_text(row["body"]) or ""
+        matches = list(_RESPAWN_GUARD_PR_URL_RE.finditer(text))
+        if matches:
+            pr_times.append(ts)
+            cited.update(pr for pr in (_canonical_pr(m.group(0)) for m in matches)
+                         if pr is not None)
     if pr_times:
+        if _cites_only_prs_it_did_not_publish(conn, task_id, cited, pr_owner_cache):
+            return None
         # Strictly after: a same-second tie stays guarded (fail closed).
         if any(_is_handoff_event(e["kind"], e["payload"]) for _, e in _rows_since(
                 conn, "task_events", task_id, max(pr_times),

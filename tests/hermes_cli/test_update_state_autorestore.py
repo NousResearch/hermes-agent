@@ -115,8 +115,9 @@ def test_torn_restore_is_what_the_guard_prevents(live_db_with_hot_wal, snapshot_
     assert _row_count(live_db_with_hot_wal) != SNAPSHOT_ROWS
 
 
+@pytest.mark.parametrize("entrypoint", ["update-helper", "quick-snapshot"])
 def test_restore_helper_serves_snapshot_rows_over_a_hot_wal(
-    live_db_with_hot_wal, snapshot_db
+    live_db_with_hot_wal, snapshot_db, entrypoint
 ):
     """The shared restore helper is what both update paths call.
 
@@ -124,7 +125,15 @@ def test_restore_helper_serves_snapshot_rows_over_a_hot_wal(
     has to hold the SNAPSHOT's rows even though the destination still owned a
     hot WAL from the corrupt database.
     """
-    assert _restore_state_db_from_snapshot(live_db_with_hot_wal, snapshot_db) is True
+    if entrypoint == "quick-snapshot":
+        from hermes_cli.backup import restore_quick_snapshot
+
+        (snapshot_db.parent / "manifest.json").write_text('{"files": ["state.db"]}')
+        assert restore_quick_snapshot(
+            snapshot_db.parent.name, hermes_home=live_db_with_hot_wal.parent
+        ) is True
+    else:
+        assert _restore_state_db_from_snapshot(live_db_with_hot_wal, snapshot_db) is True
 
     assert _row_count(live_db_with_hot_wal) == SNAPSHOT_ROWS
     for suffix in ("-wal", "-shm", "-journal"):
@@ -443,8 +452,9 @@ def test_live_db_that_could_not_be_stat_is_never_rolled_back(tmp_path, monkeypat
     assert state.read_bytes() == before and _row_count(state) == 2, out
     assert "verification deferred" in out and "Auto-restore" not in out
 
+@pytest.mark.parametrize("entrypoint", ["update-helper", "quick-snapshot"])
 def test_garbage_staged_copy_leaves_the_live_db_intact(
-    live_db_with_hot_wal, snapshot_db, monkeypatch, capsys
+    live_db_with_hot_wal, snapshot_db, monkeypatch, capsys, entrypoint
 ):
     """Regression for #161384 item 3: the unlink+move fallback stages the copy into a
     sibling temp file — it must verify that staged copy BEFORE publishing, so a copy that
@@ -475,7 +485,15 @@ def test_garbage_staged_copy_leaves_the_live_db_intact(
     monkeypatch.setattr(_ssr, "connect_tracked", _primary_fails)
     monkeypatch.setattr(backup_restore.shutil, "copy2", _corrupting_copy)
 
-    assert _restore_state_db_from_snapshot(live_db_with_hot_wal, snapshot_db) is False
+    if entrypoint == "quick-snapshot":
+        from hermes_cli.backup import restore_quick_snapshot
+
+        (snapshot_db.parent / "manifest.json").write_text('{"files": ["state.db"]}')
+        assert restore_quick_snapshot(
+            snapshot_db.parent.name, hermes_home=live_db_with_hot_wal.parent
+        ) is False
+    else:
+        assert _restore_state_db_from_snapshot(live_db_with_hot_wal, snapshot_db) is False
     assert "Staged restore copy failed integrity" in capsys.readouterr().out
     assert live_db_with_hot_wal.read_bytes() == original_bytes
     assert not live_db_with_hot_wal.with_name(".state.db.snap_restore").exists()

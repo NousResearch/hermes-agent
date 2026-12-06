@@ -262,10 +262,12 @@ declare global {
         // cloud entries are skipped (platform-managed), each row independent.
         // excludeIds skips connections the caller updates through another
         // path (the everything-update flow's active backend + local client);
-        // onlyIds limits the fan-out to the rows a confirm dialog listed.
+        // onlyTargets limits the fan-out to the rows a confirm dialog listed, each bound to
+        // the endpoint it named (connectionTargetKey); a row since pointed elsewhere is refused
+        // with reason 'target-changed'.
         updateAll?: (options?: {
           excludeIds?: string[]
-          onlyIds?: string[]
+          onlyTargets?: { id: string; target: string }[]
         }) => Promise<{ ok: boolean; results: DesktopConnectionUpdateResult[] }>
         // Registry lifecycle push: fired when a connection is removed or
         // materially edited so the renderer can dispose (and re-dial) the

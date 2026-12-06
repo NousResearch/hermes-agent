@@ -3493,6 +3493,7 @@
     "settings.connections.updateAllFailed",
     "settings.connections.updateAllRunning",
     "settings.connections.updateSkippedCloud",
+    "settings.connections.updateSkippedTargetChanged",
     "settings.connections.urlTitle",
     "settings.credentials.couldNotSave",
     "settings.credentials.enterValueFirst",

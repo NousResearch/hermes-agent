@@ -640,7 +640,7 @@ import {
   writeUpdateMarker
 } from './update-marker'
 import { heldWaitMessage, holdTicker } from './update-marker-gate'
-import { updateAllSelection, updateConnectionsBeforeLocal } from './update-order'
+import { updateAllConnections } from './update-order'
 import {
   resolveUpdaterMechanism,
   type UpdaterApplyResultWire,
@@ -14477,11 +14477,9 @@ ipcMain.handle('hermes:connections:update-managed', async (_event, rawId) => req
 // app's own update pipeline; Desktop-managed SSH uses the transactional
 // drain/update/restore lifecycle; URL remotes POST their backend updater.
 ipcMain.handle('hermes:connections:update-all', async (_event, payload) => {
-  // Remote entries settle before the local handoff runs: the local updater
-  // waits on the window PID exiting, so a still-running managed SSH update
-  // would eat into (or outlive) that deadline. Order of results is preserved.
-  const results = await updateConnectionsBeforeLocal(
-    updateAllSelection<RegistryConnection>(readDesktopConnectionsRegistry().connections, payload),
+  const results = await updateAllConnections(
+    readDesktopConnectionsRegistry().connections,
+    payload,
     async (connection: RegistryConnection) => {
       const base = { connectionId: connection.id, label: connection.label, kind: connection.kind }
       const eligibility = updateEligibility(connection)

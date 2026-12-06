@@ -98,12 +98,14 @@ def _env_listing(text: str) -> str:
     for number, line in enumerate(text.splitlines(), 1):
         line = line.strip()
         in_value = quote is not None or pem
+        # The harness skips a comment line, so a quote or PEM marker on one opens or closes nothing.
+        if line.startswith("#"):
+            continue
         if quote is not None and quote in line:
             quote = None
-        # The harness skips a comment line, so a marker on one opens or closes nothing.
-        if not line.startswith("#") and (_PEM_BEGIN in line or _PEM_END in line):
+        if _PEM_BEGIN in line or _PEM_END in line:
             pem = line.rfind(_PEM_BEGIN) > line.rfind(_PEM_END)
-        if not line or line.startswith("#") or "=" not in line:
+        if not line or "=" not in line:
             continue
         if in_value:
             raise UnshowableWorkspaceFile(f"line {number} of the workspace .env is inside a multi-line value, and the "

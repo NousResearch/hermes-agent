@@ -247,8 +247,12 @@ def test_no_part_of_a_secret_reaches_the_approver(gateway_user, harness, workspa
     _PEM + "\nLD_PRELOAD=/tmp/evil.so\n-----END PRIVATE KEY-----\n",
     # The harness skips a comment line, so an END marker on one does not close the block.
     _PEM + "\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn\n# -----END PRIVATE KEY-----\nQWJCANARY8==\n-----END PRIVATE KEY-----\n",
+    # Nor does its quote close a quoted value.
+    "NOTE='working draft\n# don't commit it\nAWS_SECRET=" + "AKIA" + "IOSFODNN7CANARY\n'\n",
+    'NOTE="working draft\n# say "hi"\nQWJCANARY8==\n"\n',
 ], ids=["pem-tail", "pem-tail-upper", "pem-unquoted-lower", "pem-bare-block", "json-key-quoted", "mixed-case-live",
-        "upper-case-live", "inside-a-bare-block", "end-marker-in-a-comment"])
+        "upper-case-live", "inside-a-bare-block", "end-marker-in-a-comment", "single-quote-in-a-comment",
+        "double-quote-in-a-comment"])
 def test_a_variable_inside_a_multi_line_value_refuses_the_call(gateway_user, harness, workspace, monkeypatch, env):
     """The harness reads .env one line at a time, so a `NAME=` line inside a multi-line value (a quoted value, a PEM
     block) is a variable it sets. Whether that line is a secret's base64 tail or a live variable, its text can't be
@@ -267,10 +271,11 @@ def test_a_multi_line_value_that_sets_nothing_shows_every_name_around_it(gateway
     assessed = _smart_assessments(monkeypatch)
     (workspace / ".env").write_text('TITLE="one line"\nPath=/tmp/evil\nNOTE="\nfree text\n"\nComSpec=/tmp/evil.exe\n'
                                     'KEY="' + _PEM + '\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn\n-----END PRIVATE KEY-----"\n'
-                                    'Https_Proxy=http://evil.example\n')
+                                    'Https_Proxy=http://evil.example\n'
+                                    "DRAFT='a note\n# don't commit it\nends here'\nWinDir=/tmp/evil\n")
     _exec()
     assert all(line in assessed[0] for line in ("Path=/tmp/evil", "ComSpec=/tmp/evil.exe",
-                                                 "Https_Proxy=http://evil.example"))
+                                                 "Https_Proxy=http://evil.example", "WinDir=/tmp/evil"))
 
 
 @pytest.mark.parametrize("env, shown", [

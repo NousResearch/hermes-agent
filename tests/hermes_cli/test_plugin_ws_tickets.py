@@ -231,7 +231,7 @@ def test_url_token_and_query_ticket_are_rejected_on_webapp_plugin_ws(plugin_weba
         subprotocols=["hermes-gateway-v1", f"hermes-gateway-ticket.{gw}"],
     )
 
-    # Smuggling ?token= or ?ticket= alongside a valid subprotocol ticket must also be refused.
+    # Smuggling ?token=, ?ticket=, or ?relay_ticket= alongside a valid subprotocol ticket must also be refused.
     fresh = _mint_plugin(client, "probe")
     _expect_refused(
         client,
@@ -245,6 +245,13 @@ def test_url_token_and_query_ticket_are_rejected_on_webapp_plugin_ws(plugin_weba
         f"ws://localhost/api/plugins/probe/events?ticket={fresh2}",
         headers=_origin(),
         subprotocols=_plugin_protocols(fresh2),
+    )
+    fresh3 = _mint_plugin(client, "probe")
+    _expect_refused(
+        client,
+        f"ws://localhost/api/plugins/probe/events?relay_ticket={fresh3}",
+        headers=_origin(),
+        subprotocols=_plugin_protocols(fresh3),
     )
 
 

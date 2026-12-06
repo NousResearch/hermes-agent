@@ -193,7 +193,7 @@ def redeem_plugin_ws_ticket(ws, plugin_name: str, *, auth_required: bool) -> tup
         return _reject("plugin ticket subprotocol malformed")
     if not ws.headers.get("origin"):
         return _reject("plugin ticket requires browser Origin", code=4403, close_reason="origin_missing")
-    if "token" in ws.query_params or "ticket" in ws.query_params:
+    if "token" in ws.query_params or "ticket" in ws.query_params or "relay_ticket" in ws.query_params:
         return _reject("url credential forbidden with plugin ticket", close_reason="auth: url_credential_forbidden")
     try:
         info = consume_ticket(ticket)

@@ -143,6 +143,9 @@ export type {
 // ── Config ───────────────────────────────────────────────────────────
 
 export interface ConfigDisplayConfig {
+  /** TUI completed verbose tool-trail caps; raw YAML values require runtime validation. */
+  tool_progress_max_chars?: unknown
+  tool_progress_max_lines?: unknown
   battery?: boolean
   bell_on_complete?: boolean
   bell_on_prompt?: boolean

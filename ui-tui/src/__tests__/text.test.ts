@@ -88,6 +88,42 @@ describe('buildVerboseToolTrailLine', () => {
     expect(line).toContain(`Result:\n${small}`)
     expect(line).not.toContain('omitted')
   })
+
+  it('uses custom character and line limits for both completed Args and Result blocks', () => {
+    const line = buildVerboseToolTrailLine(
+      'terminal',
+      'run',
+      false,
+      1,
+      'arg-one\narg-two\narg-three',
+      'result-one\nresult-two\nresult-three',
+      { maxChars: 30, maxLines: 2 }
+    )
+
+    expect(line).toContain('arg-two\narg-three')
+    expect(line).toContain('result-two\nresult-three')
+    expect(line).not.toContain('arg-one')
+    expect(line).not.toContain('result-one')
+  })
+
+  it('applies the configurable character cap independently of the line cap', () => {
+    const line = buildVerboseToolTrailLine(
+      'terminal',
+      'run',
+      false,
+      1,
+      'abcdefghij',
+      'klmnopqrst',
+      { maxChars: 5, maxLines: 10 }
+    )
+
+    expect(line).toContain('Args:')
+    expect(line).toContain('fghij')
+    expect(line).not.toContain('abcde')
+    expect(line).toContain('Result:')
+    expect(line).toContain('pqrst')
+    expect(line).not.toContain('klmno')
+  })
 })
 
 describe('lastCotTrailIndex', () => {

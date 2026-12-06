@@ -206,7 +206,11 @@ export const toolTrailLine = (call: string, error?: boolean, note?: string, dura
 export const buildToolTrailLine = (name: string, context: string, error?: boolean, note?: string, duration?: number) =>
   toolTrailLine(formatToolCall(name, context), error, note, duration)
 
-const verboseToolBlock = (label: string, text?: string) => {
+const verboseToolBlock = (
+  label: string,
+  text?: string,
+  limits: { maxChars?: number; maxLines?: number } = {}
+) => {
   const body = (text ?? '').trim()
 
   // Persisted trail blocks are kept all session and rendered expanded by
@@ -215,8 +219,8 @@ const verboseToolBlock = (label: string, text?: string) => {
   // silently OOM-kill the TUI. See VERBOSE_TRAIL_MAX_CHARS (#34095).
   return body
     ? `${label}:\n${boundedLiveRenderText(body, {
-        maxChars: VERBOSE_TRAIL_MAX_CHARS,
-        maxLines: VERBOSE_TRAIL_MAX_LINES
+        maxChars: limits.maxChars ?? VERBOSE_TRAIL_MAX_CHARS,
+        maxLines: limits.maxLines ?? VERBOSE_TRAIL_MAX_LINES
       })}`
     : ''
 }
@@ -227,11 +231,12 @@ export const verboseToolTrailLine = (
   error?: boolean,
   duration?: number,
   argsText?: string,
-  resultText?: string
+  resultText?: string,
+  limits: { maxChars?: number; maxLines?: number } = {}
 ) => {
   const detail = [
-    verboseToolBlock(t('libText.text.argsLabel'), argsText),
-    verboseToolBlock(error ? t('libText.text.errorLabel') : t('libText.text.resultLabel'), resultText)
+    verboseToolBlock(t('libText.text.argsLabel'), argsText, limits),
+    verboseToolBlock(error ? t('libText.text.errorLabel') : t('libText.text.resultLabel'), resultText, limits)
   ]
     .filter(Boolean)
     .join('\n')
@@ -247,8 +252,9 @@ export const buildVerboseToolTrailLine = (
   error?: boolean,
   duration?: number,
   argsText?: string,
-  resultText?: string
-) => verboseToolTrailLine(formatToolCall(name, context), error, duration, argsText, resultText)
+  resultText?: string,
+  limits?: { maxChars?: number; maxLines?: number }
+) => verboseToolTrailLine(formatToolCall(name, context), error, duration, argsText, resultText, limits)
 
 export const isToolTrailResultLine = (line: string) => line.endsWith(' ✓') || line.endsWith(' ✗')
 

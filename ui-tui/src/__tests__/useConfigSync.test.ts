@@ -108,7 +108,33 @@ describe('applyDisplay', () => {
     expect(s.statusBar).toBe('top')
     expect(s.streaming).toBe(true)
     expect(s.sections).toEqual({})
+    expect(s.toolProgressMaxChars).toBe(800)
+    expect(s.toolProgressMaxLines).toBe(12)
   })
+
+  it('normalizes verbose tool-trail caps independently and preserves the last values on RPC failure', () => {
+    const setBell = vi.fn()
+
+    applyDisplay({ config: { display: { tool_progress_max_chars: 1200, tool_progress_max_lines: 24 } } }, setBell)
+    expect($uiState.get()).toMatchObject({ toolProgressMaxChars: 1200, toolProgressMaxLines: 24 })
+
+    applyDisplay({ config: { display: { tool_progress_max_chars: 0, tool_progress_max_lines: 8 } } }, setBell)
+    expect($uiState.get()).toMatchObject({ toolProgressMaxChars: 800, toolProgressMaxLines: 8 })
+
+    applyDisplay(null, setBell)
+    expect($uiState.get()).toMatchObject({ toolProgressMaxChars: 800, toolProgressMaxLines: 8 })
+  })
+
+  it.each([true, '100', 1.5, 0, -1, Number.NaN, Number.POSITIVE_INFINITY])(
+    'rejects invalid verbose tool-trail cap %s', raw => {
+      const setBell = vi.fn()
+      applyDisplay(
+        { config: { display: { tool_progress_max_chars: raw, tool_progress_max_lines: raw } } },
+        setBell
+      )
+      expect($uiState.get()).toMatchObject({ toolProgressMaxChars: 800, toolProgressMaxLines: 12 })
+    }
+  )
 
   it('parses display.sections into per-section overrides', () => {
     const setBell = vi.fn()

@@ -245,6 +245,12 @@ async def test_update_force_and_cancel_endpoints_respect_wait_and_commit_boundar
     tp = update_cancel_gate.targets_path(action_id)
     assert gp is not None and not gp.exists()
     assert tp is not None and not tp.exists()
+    # Greptile P1: another tab polling AFTER cancel already exited and cleared the gate MUST still
+    # observe cancelled=True + matching action_id so it aborts Update Everything instead of treating it as a failure.
+    post_cancel_status = await actions.get_action_status("hermes-update", lines=200)
+    assert post_cancel_status["running"] is False
+    assert post_cancel_status["cancelled"] is True
+    assert post_cancel_status["action_id"] == action_id
 
     # 5) Cancel after updater claimed commit is refused with 409 without signalling proc.
     committed_id = "d" * 32
@@ -819,17 +825,34 @@ async def test_live_escalate_and_cancel_reject_stale_actions_and_never_clobber_r
     await actions.get_action_status("hermes-update", lines=200)
     assert update_cancel_gate.is_cancel_requested(stuck_id) is True
 
-    # Terminal receipt (finished_at set + non-running outcome) certifies exit and retires gate/targets.
+    # Terminal receipt (finished_at set + non-running outcome) certifies exit, persists cancel marker,
+    # and retires gate/targets — subsequent polls after gate removal still observe cancelled=True.
     monkeypatch.setattr(
         actions,
         "_latest_update_receipt_summary",
         lambda _aid=None: {"action_id": stuck_id, "outcome": "failed", "finished_at": "2026-12-06T03:00:00+00:00"},
     )
-    await actions.get_action_status("hermes-update", lines=200)
+    first_post = await actions.get_action_status("hermes-update", lines=200)
+    assert first_post["cancelled"] is True
+    assert first_post["action_id"] == stuck_id
     gp = update_cancel_gate.gate_path(stuck_id)
     tp = update_cancel_gate.targets_path(stuck_id)
     assert gp is not None and not gp.exists()
     assert tp is not None and not tp.exists()
+    second_post = await actions.get_action_status("hermes-update", lines=200)
+    assert second_post["cancelled"] is True
+    assert second_post["action_id"] == stuck_id
+
+    # A subsequent run that fails normally must NOT inherit the earlier run's cancelled marker.
+    newer_id = "9" * 32
+    action_log.write_text(
+        action_log.read_text(encoding="utf-8")
+        + f"\n=== hermes-update started 2026-12-06 03:35:00 {newer_id} ===\nfatal: network error\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(actions, "_latest_update_receipt_summary", lambda _aid=None: None)
+    newer_status = await actions.get_action_status("hermes-update", lines=200)
+    assert newer_status["cancelled"] is False
 
     # A5b: if a replacement proc registered while waiting for old proc to exit, do NOT finalize the replacement.
     old_id = "4" * 32

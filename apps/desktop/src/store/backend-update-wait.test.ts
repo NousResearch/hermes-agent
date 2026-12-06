@@ -1301,4 +1301,109 @@ describe('backend update wait store (HADESK-425)', () => {
     expect($backendUpdateApply.get().applying).toBe(false)
     expect($backendUpdateWait.get().owner).toBeNull()
   })
+
+  it('aborts Update Everything when another tab cancels quickly and the updater exits before the observing tab polls', async () => {
+    const { applyEverythingUpdate } = await import('@/store/updates')
+    const updateAll = vi.fn().mockResolvedValue({ results: [] })
+    const prevDesktop = window.hermesDesktop
+    window.hermesDesktop = {
+      ...prevDesktop,
+      connections: {
+        ...prevDesktop?.connections,
+        list: vi.fn().mockResolvedValue({
+          connections: [
+            { id: 'remote-1', label: 'Primary' },
+            { id: 'peer-2', label: 'Peer 2' }
+          ]
+        }),
+        updateAll
+      }
+    } as typeof window.hermesDesktop
+
+    try {
+      updateHermesMock.mockResolvedValueOnce({
+        action_id: 'act-quick-cancel',
+        name: 'hermes-update',
+        ok: true,
+        pid: 810
+      })
+      // Updater already exited and gate was cleared before this observing tab's very first poll!
+      getActionStatusMock.mockResolvedValueOnce({
+        action_id: 'act-quick-cancel',
+        can_cancel: false,
+        cancelled: true,
+        cancelling: false,
+        exit_code: 1,
+        lines: ['=== hermes-update cancelled 2026-12-06 03:30:00 act-quick-cancel ==='],
+        name: 'hermes-update',
+        pid: 810,
+        running: false,
+        waiting_for_idle: false
+      } as ActionStatusResponse)
+
+      const run = applyEverythingUpdate()
+
+      await vi.advanceTimersByTimeAsync(1500)
+      await run
+
+      // Observing tab must treat the quick cancel as cancelled and NOT fan out to remaining machines!
+      expect(updateAll).not.toHaveBeenCalled()
+    } finally {
+      window.hermesDesktop = prevDesktop
+    }
+  })
+
+  it('aborts Update Everything when another tab cancels quickly and a replacement action starts before the observing tab polls', async () => {
+    const { applyEverythingUpdate } = await import('@/store/updates')
+    const updateAll = vi.fn().mockResolvedValue({ results: [] })
+    const prevDesktop = window.hermesDesktop
+    window.hermesDesktop = {
+      ...prevDesktop,
+      connections: {
+        ...prevDesktop?.connections,
+        list: vi.fn().mockResolvedValue({
+          connections: [
+            { id: 'remote-1', label: 'Primary' },
+            { id: 'peer-2', label: 'Peer 2' }
+          ]
+        }),
+        updateAll
+      }
+    } as typeof window.hermesDesktop
+
+    try {
+      updateHermesMock.mockResolvedValueOnce({
+        action_id: 'act-quick-replaced',
+        name: 'hermes-update',
+        ok: true,
+        pid: 811
+      })
+      getActionStatusMock.mockResolvedValueOnce({
+        action_id: 'act-next-run',
+        can_cancel: true,
+        cancelled: false,
+        cancelling: false,
+        exit_code: null,
+        lines: [
+          '=== hermes-update started 2026-12-06 03:30:00 act-quick-replaced ===',
+          '=== hermes-update cancelled 2026-12-06 03:30:01 act-quick-replaced ===',
+          '=== hermes-update started 2026-12-06 03:30:02 act-next-run ==='
+        ],
+        name: 'hermes-update',
+        pid: 812,
+        running: true,
+        wait_remaining_s: 900,
+        waiting_for_idle: true
+      })
+
+      const run = applyEverythingUpdate()
+
+      await vi.advanceTimersByTimeAsync(1500)
+      await run
+
+      expect(updateAll).not.toHaveBeenCalled()
+    } finally {
+      window.hermesDesktop = prevDesktop
+    }
+  })
 })

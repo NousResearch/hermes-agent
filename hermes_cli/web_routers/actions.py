@@ -393,7 +393,7 @@ async def cancel_hermes_update(request: Request):
         # Cancel durably won the gate and the updater is still winding down / rolling back:
         # report accepted-pending so Desktop suppresses follow-up legs and keeps polling until exit.
         return {"ok": True, "cancelled": True, "pending_exit": True}
-    await asyncio.to_thread(append_cancel_log, log_dir / _ACTION_LOG_FILES["hermes-update"])
+    await asyncio.to_thread(append_cancel_log, log_dir / _ACTION_LOG_FILES["hermes-update"], action_id)
     if _ACTION_PROCS.get("hermes-update") is proc:
         _finish_action("hermes-update", exit_code, pid)
     await asyncio.to_thread(clear_gate, action_id)
@@ -560,6 +560,7 @@ async def get_action_status(name: str, lines: int = 200):
 
     durable_update_action_id = None
     spawned_action_id = None
+    action_log_tail: list[str] = tail
     update_receipt_summary = action_receipt_summary = None
     if name == "hermes-update":
         # ``hermes update`` mirrors to the ROOT home's update.log (main_dashboard), never this
@@ -567,7 +568,8 @@ async def get_action_status(name: str, lines: int = 200):
         from hermes_cli.logs import log_file_path
 
         durable_update_action_id = _durable_completed_update_action_id(_tail_lines(log_file_path("update"), 2000))
-        spawned_action_id = (_latest_spawned_update_action_id(_tail_lines(log_dir / log_file_name, 2000))
+        action_log_tail = _tail_lines(log_dir / log_file_name, 2000)
+        spawned_action_id = (_latest_spawned_update_action_id(action_log_tail)
                              or _persisted_action_id(log_dir, name) or _ACTION_IDS.get(name))
         if durable_update_action_id != spawned_action_id:
             # The root log is shared by every profile: another profile's (or an older) run's
@@ -609,27 +611,39 @@ async def get_action_status(name: str, lines: int = 200):
         response.update(_import_report(log_dir / log_file_name, pid))
     if name == "hermes-update":
         from hermes_cli.web_routers.update_wait import (
+            append_cancel_log,
             collect_update_active_work,
             dedupe_drain_heartbeat_lines,
+            detect_update_cancelled,
             detect_update_wait_state,
+            has_cancel_marker_for_action,
         )
 
         response["lines"] = dedupe_drain_heartbeat_lines(tail)
         active_action_id = durable_update_action_id or (_ACTION_IDS.get(name) if running else None) or (
             spawned_action_id if running else None
         )
+        check_action_id = active_action_id or observed_exit_action_id or spawned_action_id
         if active_action_id:
             response["action_id"] = active_action_id
         active_work = await asyncio.to_thread(collect_update_active_work) if running else []
         wait_state = detect_update_wait_state(
-            tail,
+            action_log_tail,
             running=running,
             action_id=active_action_id,
+        )
+        cancelled = detect_update_cancelled(
+            action_log_tail,
+            running=running,
+            action_id=check_action_id,
         )
         response["waiting_for_idle"] = wait_state["waiting_for_idle"]
         response["can_cancel"] = wait_state["can_cancel"]
         response["cancelling"] = wait_state["cancelling"]
+        response["cancelled"] = cancelled
         response["wait_remaining_s"] = wait_state["wait_remaining_s"]
+        if cancelled and check_action_id and "action_id" not in response:
+            response["action_id"] = check_action_id
         if wait_state["waiting_for_idle"] or active_work:
             response["active_work"] = active_work
         # Clean up gate/targets ONLY on verified terminal exit of that exact action (never on
@@ -644,6 +658,8 @@ async def get_action_status(name: str, lines: int = 200):
         )
         verified_done_id = observed_exit_action_id or durable_update_action_id or terminal_receipt_id
         if not running and verified_done_id:
+            if cancelled and not has_cancel_marker_for_action(action_log_tail, verified_done_id):
+                await asyncio.to_thread(append_cancel_log, log_dir / log_file_name, verified_done_id)
             from hermes_cli.update_cancel_gate import clear_gate
             await asyncio.to_thread(clear_gate, verified_done_id)
     elif durable_update_action_id:

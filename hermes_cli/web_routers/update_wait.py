@@ -44,6 +44,8 @@ _POST_PAUSE_MARKERS = (
 )
 _SESSION_ROUTE_RE = re.compile(r"^agent:([^:]+):([^:]+):([^:]+)(?::(.+))?$")
 _UPDATE_START_PREFIX = "=== hermes-update started "
+_UPDATE_START_RE = re.compile(r"^=== hermes-update started \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?: ([A-Za-z0-9_-]{8,128}))? ===$")
+_UPDATE_CANCELLED_RE = re.compile(r"^=== hermes-update cancelled \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?: ([A-Za-z0-9_-]{8,128}))? ===$")
 
 
 def parse_session_route(session_key: Optional[str]) -> tuple[Optional[str], Optional[str], Optional[str]]:
@@ -492,9 +494,63 @@ def escalate_running_update_force(action_id: Optional[str] = None) -> bool:
         return escalated
 
 
-def append_cancel_log(log_path: Path) -> None:
-    """Append a cancellation marker line to the action log file (called off the event loop)."""
+def detect_update_cancelled(
+    lines: list[str],
+    *,
+    running: bool,
+    action_id: Optional[str] = None,
+    log_dir: Optional[Path] = None,
+) -> bool:
+    """Return True when the latest finished ``hermes-update`` run ended via cancellation.
+
+    Survives gate cleanup and rapid updater exit between client polls so an observing tab
+    running Update Everything still sees a cancelled outcome instead of an ordinary failure.
+    """
+    if running:
+        return False
+
+    from hermes_cli.update_cancel_gate import read_gate_state
+
+    if action_id and read_gate_state(action_id, log_dir=log_dir) == "cancel":
+        return True
+
+    run_lines = _current_run_lines(lines)
+    if not run_lines:
+        return False
+    if action_id:
+        hdr = _UPDATE_START_RE.match(run_lines[0].strip())
+        if hdr and hdr.group(1) and hdr.group(1) != action_id:
+            return False
+
+    cancelled = False
+    for raw in run_lines:
+        stripped = raw.strip()
+        if stripped.startswith("=== hermes-update completed "):
+            return False
+        m = _UPDATE_CANCELLED_RE.match(stripped)
+        if m:
+            line_id = m.group(1)
+            if not action_id or not line_id or line_id == action_id:
+                cancelled = True
+            continue
+        if "Update cancelled before modifying files" in stripped:
+            cancelled = True
+    return cancelled
+
+
+def has_cancel_marker_for_action(lines: list[str], action_id: str) -> bool:
+    """Return True if *lines* already contains a durable cancel marker naming *action_id*."""
+    for raw in lines:
+        m = _UPDATE_CANCELLED_RE.match(raw.strip())
+        if m and m.group(1) == action_id:
+            return True
+    return False
+
+
+def append_cancel_log(log_path: Path, action_id: Optional[str] = None) -> None:
+    """Append a cancellation marker line (with optional *action_id*) to the action log file."""
+    suffix = f" {action_id}" if action_id else ""
     with contextlib.suppress(OSError):
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with open(log_path, "ab", buffering=0) as log_file:
-            log_file.write(f"\n=== hermes-update cancelled {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n".encode())
+            log_file.write(f"\n=== hermes-update cancelled {time.strftime('%Y-%m-%d %H:%M:%S')}{suffix} ===\n".encode())

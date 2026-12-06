@@ -30,6 +30,7 @@ import {
   bumpBackendWaitCancelGeneration,
   clearBackendCancelPendingExit,
   clearBackendUpdatePreflight,
+  hasCancelledActionMarker,
   ingestBackendWaitStatus,
   invalidateBackendInstallIntent,
   isBackendCancelPendingExit,
@@ -1329,8 +1330,8 @@ async function fetchBackendPoll(ctx: BackendFollowContext): Promise<BackendPollS
 const isReplacedAction = (ctx: BackendFollowContext, polled: BackendPollStatus): boolean =>
   Boolean(ctx.actionId && polled.action_id && polled.action_id !== ctx.actionId)
 
-const hasObservedCancel = (observed: boolean, actionId?: string | null): boolean =>
-  observed || isBackendCancelPendingExit(actionId)
+const hasObservedCancel = (observed: boolean, actionId?: string | null, cancelled?: boolean): boolean =>
+  Boolean(cancelled) || observed || isBackendCancelPendingExit(actionId)
 
 async function followBackendUpdate(
   ctx: BackendFollowContext,
@@ -1359,7 +1360,7 @@ async function followBackendUpdate(
     }
 
     if (isReplacedAction(ctx, polled)) {
-      observedCancel = hasObservedCancel(observedCancel, ctx.actionId)
+      observedCancel = hasObservedCancel(observedCancel, ctx.actionId, hasCancelledActionMarker(polled.lines, ctx.actionId))
       ingestBackendWaitStatus(polled)
       break
     }
@@ -1379,7 +1380,7 @@ async function followBackendUpdate(
       continue
     }
 
-    if (hasObservedCancel(observedCancel, last.action_id ?? ctx.actionId)) { return finishObservedBackendCancel() }
+    if (hasObservedCancel(observedCancel, last.action_id ?? ctx.actionId, last.cancelled)) { return finishObservedBackendCancel() }
 
     const outcome = await resolveFinishedBackendPoll(last, ctx, cancelGen)
     if (outcome === 'continue') { continue }

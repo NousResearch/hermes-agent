@@ -264,6 +264,14 @@ export function isBackendCancelPendingExit(actionId?: string | null): boolean {
   return cancelPendingExitActionId === actionId
 }
 
+export function hasCancelledActionMarker(lines: readonly string[] | undefined, actionId?: string | null): boolean {
+  if (!actionId || !Array.isArray(lines)) {
+    return false
+  }
+
+  return lines.some(line => line.includes('=== hermes-update cancelled ') && line.includes(` ${actionId} ===`))
+}
+
 export function clearBackendCancelPendingExit(): void {
   cancelPendingExitActionId = null
 }

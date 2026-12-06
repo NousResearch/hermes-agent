@@ -1643,6 +1643,8 @@ export interface ActionStatusResponse {
   can_cancel?: boolean
   /** hermes-update only: true after Cancel won the pre-commit gate while rollback finishes. */
   cancelling?: boolean
+  /** hermes-update only: true when the finished run ended via cancellation (durable across polls/gate cleanup). */
+  cancelled?: boolean
   /** hermes-update only: remaining seconds reported in the current wait window. */
   wait_remaining_s?: number | null
   /** hermes-update only: structured active work holding the pause. */

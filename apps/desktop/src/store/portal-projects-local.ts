@@ -1,3 +1,5 @@
+import { isSessionNotFoundError } from '@hermes/shared'
+
 import { getSession } from '@/api/sessions'
 import type { SessionInfo } from '@/hermes'
 import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
@@ -79,11 +81,18 @@ function ownerRow(row: SessionInfo, owner: AgentSidebarOwner): SessionInfo {
   }
 }
 
-/** Only a not-found answer proves the chat is gone; anything else may answer on a later try. */
+/** Only a not-found answer proves the chat is gone; anything else may answer on a later try.
+ *  The lookup is a REST read on a session id, so the 4001 envelope's bare `not_found` message
+ *  arrives here too — classify it by the same predicate every other surface uses, and keep the
+ *  bare status codes for the REST paths that answer with one. */
 function isGoneLookup(error: unknown): boolean {
+  if (isSessionNotFoundError(error)) {
+    return true
+  }
+
   const message = error instanceof Error ? error.message : String(error ?? '')
 
-  return /\b(404|410)\b|session not found/i.test(message)
+  return /\b(404|410)\b/i.test(message)
 }
 
 const failureKeyFor = (key: string, sessionId: string) => `${key}\0${sessionId}`

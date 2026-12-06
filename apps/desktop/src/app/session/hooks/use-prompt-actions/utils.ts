@@ -1,5 +1,5 @@
 import type { AppendMessage } from '@assistant-ui/react'
-import { jsonRpcErrorReason, JsonRpcGatewayError } from '@hermes/shared'
+import { isSessionNotFoundError, JsonRpcGatewayError } from '@hermes/shared'
 
 import { translateNow, type Translations } from '@/i18n'
 import type { ChatMessage } from '@/lib/chat-messages'
@@ -53,20 +53,10 @@ export function inlineErrorMessage(error: unknown, fallback: string): string {
   return (raw.match(/Error invoking remote method '[^']+': Error: (.+)$/)?.[1] ?? raw).replace(/^Error:\s*/, '').trim()
 }
 
-/** A refusal that says this session id is gone. It arrives two ways: the
- *  canonical gateway refusal (`{code: 4001, message: 'not_found',
- *  data: {reason: 'not_found'}}`, gateway/session_controls.py) and the prose an
- *  older gateway — or an IPC hop that flattened the frame — leaves behind. One
- *  predicate, so every resume path agrees on what "this id is gone" means. */
-export function isSessionNotFoundError(error: unknown): boolean {
-  if (error instanceof JsonRpcGatewayError && jsonRpcErrorReason(error) === 'not_found') {
-    return true
-  }
-
-  const message = inlineErrorMessage(error, String(error))
-
-  return /session not found/i.test(message) || /^(?:4001\s*[:,-]?\s*)?not_found[.!]?$/i.test(message)
-}
+/** A refusal that says this session id is gone — defined once in `@hermes/shared` (structured
+ *  `data.reason` first, then the prose an older gateway or a flattened IPC hop leaves behind) and
+ *  re-exported here because every prompt-path caller already imports it from this module. */
+export { isSessionNotFoundError }
 
 /**
  * Thrown when a stale-session recovery resumed successfully but the caller's

@@ -119,6 +119,21 @@ describe('a local-only project after a reload', () => {
     expect(viewIds(project)).toEqual(['old-1'])
   })
 
+  it('settles a chat the gateway refuses with the canonical 4001 not_found', async () => {
+    vi.useFakeTimers()
+    const project = createPortalProject(owner, 'Notes', 'old-1')!.project
+    // The refusal's message is the bare word `not_found`; `data.reason` is the evidence. Read as a
+    // transient failure the id is retried and, if the row turns up, listed as if it were alive.
+    const refusal = Object.assign(new Error('not_found'), { code: 4001, data: { reason: 'not_found' } })
+    getSession.mockRejectedValueOnce(refusal).mockResolvedValue(row('old-1', 10))
+
+    await fetchLocalPortalProjectSessions(owner, project.id)
+    await vi.advanceTimersByTimeAsync(60_000)
+    await fetchLocalPortalProjectSessions(owner, project.id)
+
+    expect(viewIds(project)).toEqual([])
+  })
+
   it('drops a read chat from its folder-backed project once it is detached', async () => {
     const project = createPortalProject(owner, 'Notes', 'old-1', '/work/notes')!.project
     getSession.mockResolvedValue(row('old-1', 10, '/work/notes'))

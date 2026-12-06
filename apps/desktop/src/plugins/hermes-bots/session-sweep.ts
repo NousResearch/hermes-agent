@@ -7,7 +7,7 @@
  * scheduler without pulling a view in.
  */
 
-import { host } from '@hermes/plugin-sdk'
+import { host, isSessionNotFoundError } from '@hermes/plugin-sdk'
 
 import { PROFILE_SESSION_LIST_LIMIT } from './canonical-chat'
 import { $lastRoster } from './data'
@@ -180,13 +180,11 @@ function hideOwnedBotSessions() {
   return Promise.all([known, sweepBotProfileSessions().catch(() => undefined)])
 }
 
-/** A 404 from the persisted-session endpoint is an authoritative absence.
- *  Other errors can be transient (or come from older Desktop hosts), so they
- *  intentionally leave the room reference intact for a later reconciliation. */
+/** A dead session id is an authoritative absence. Other errors can be transient
+ *  (or come from older Desktop hosts), so they intentionally leave the room
+ *  reference intact for a later reconciliation. */
 function isMissingPersistedSessionError(error: unknown) {
-  const message = typeof error === 'string' ? error : (error as { message?: unknown })?.message
-
-  return typeof message === 'string' && /\b404\b/.test(message) && /session not found/i.test(message)
+  return isSessionNotFoundError(error)
 }
 
 /** Remove only the exact rejected room seat. A replacement written while the

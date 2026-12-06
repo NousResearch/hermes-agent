@@ -96,14 +96,11 @@ const NO_MESSAGES: ChatMessage[] = []
 export const WRONG_BACKEND_TILE_ERROR =
   'Wrong backend — this session lives on another connection. Reconnect to that backend to open it.'
 
-/** The tile resume path's "this session id is gone" test: the shared predicate
- *  (canonical `4001`/`not_found` plus the prose forms) and this surface's
- *  legacy bare `404`. The caller's gate and `sessionTileResumeFailure` both go
- *  through here, so a canonical refusal reaches the durable-session probe
- *  instead of painting the literal word `not_found`. */
-function tileSessionResumeNotFound(error: unknown): boolean {
-  return isSessionNotFoundError(error) || /\b404\b/i.test(inlineErrorMessage(error, String(error)))
-}
+/** The tile keeps one extra allowance on top of the shared predicate: a legacy
+ *  backend answers a dead tile with a bare `404` and no prose. The caller's gate and
+ *  `sessionTileResumeFailure` both pass it, so a canonical refusal reaches the
+ *  durable-session probe instead of painting the literal word `not_found`. */
+const TILE_NOT_FOUND = { allowBareNotFound: true } as const
 
 export function sessionTileResumeFailure(
   error: unknown,
@@ -115,7 +112,7 @@ export function sessionTileResumeFailure(
     return undefined
   }
 
-  if (!tileSessionResumeNotFound(error)) {
+  if (!isSessionNotFoundError(error, TILE_NOT_FOUND)) {
     return inlineErrorMessage(error, String(error))
   }
 
@@ -562,7 +559,7 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
         // One predicate decides "this id is gone" — the canonical
         // `{code: 4001, data: {reason: 'not_found'}}` refusal never reaches the
         // durable-session probe if this gate classifies by prose alone.
-        if (!tileSessionResumeNotFound(err)) {
+        if (!isSessionNotFoundError(err, TILE_NOT_FOUND)) {
           patchSessionTile(storedSessionId, { error: inlineErrorMessage(err, String(err)) })
 
           return

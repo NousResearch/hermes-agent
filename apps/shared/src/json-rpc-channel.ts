@@ -82,6 +82,86 @@ export function jsonRpcErrorReason(error: unknown): unknown {
   return error instanceof JsonRpcGatewayError ? (error.data as { reason?: unknown } | undefined)?.reason : undefined
 }
 
+/**
+ * Does this error say the session id it names does not exist?
+ *
+ * Two producers, one meaning, and a surface that reads only the message misses the first:
+ * `gateway/session_controls.py` answers a dead id with `{code: 4001, message: exc.reason,
+ * data: {reason: 'not_found'}}` — the message is the bare word, and the answer is in `data.reason` —
+ * while the REST transcript 404s with `Session not found`. Older gateways send no `data.reason`, and
+ * an Electron IPC hop flattens a rejection into `Error invoking remote method '<ch>': Error: <text>`,
+ * so every prose form here is load-bearing rather than legacy decoration.
+ *
+ * Only `data.reason === 'not_found'` counts. Sibling 4001 refusals (`permission_denied`,
+ * `session_read_only`, `runtime_draining`, …) are a different answer about a session that exists and
+ * must keep their own handling — a dead-id symptom with a permission cause is not a missing session.
+ */
+export function isSessionNotFoundError(error: unknown, options?: SessionNotFoundOptions): boolean {
+  const reason = (error as { data?: { reason?: unknown } } | null | undefined)?.data?.reason
+
+  if (reason === 'not_found') {
+    return true
+  }
+
+  const message = errorMessageText(error)
+
+  // `500: {"detail":"Session not found"}` is a server failure that echoes the phrase, not the
+  // backend saying this id is gone: a body word is not a verdict when the status is not a miss.
+  if (SESSION_NOT_FOUND_PHRASE.test(message) && !hasNonMissHttpStatus(message)) {
+    return true
+  }
+
+  // The canonical word alone (`not_found`, `4001: not_found`), anchored so `model_not_found` and
+  // `not_found_handler` never qualify, and read past the IPC wrapper that buries it mid-message.
+  if (CANONICAL_NOT_FOUND_MESSAGE.test(message.replace(IPC_FLATTENED_PREFIX, '').trim())) {
+    return true
+  }
+
+  return options?.allowBareNotFound === true && HTTP_NOT_FOUND.test(message)
+}
+
+export interface SessionNotFoundOptions {
+  /**
+   * Accept a bare `404` with no session-not-found phrase. Opt in only where the caller re-proves the
+   * id before discarding anything (the resume ladder, the session tile): a proxy or an unrelated
+   * resource answers 404 on its own, so the bare code is evidence of an HTTP miss, not of a dead
+   * session.
+   */
+  allowBareNotFound?: boolean
+}
+
+const SESSION_NOT_FOUND_PHRASE = /session not found/i
+/** `not_found`, `4001: not_found`, `4001 not_found`, `not_found.` — never a longer identifier. */
+const CANONICAL_NOT_FOUND_MESSAGE = /^(?:4001\s*[:,-]?\s*)?not_found[.!]?$/i
+const HTTP_NOT_FOUND = /\b404\b/
+/** The first three-digit HTTP status in a message, if it names one. */
+const HTTP_STATUS = /\b([1-5]\d{2})\b/
+
+/** A status that is not a miss (`500: …`, `403 …`). A 404/410 is a miss and may keep its phrase. */
+function hasNonMissHttpStatus(message: string): boolean {
+  const status = HTTP_STATUS.exec(message)?.[1]
+
+  return status !== undefined && status !== '404' && status !== '410'
+}
+/** Electron's IPC hop: `Error invoking remote method 'hermes:session.get': Error: not_found`. */
+const IPC_FLATTENED_PREFIX = /^Error invoking remote method '[^']*': Error:\s*/
+
+/** The message of an error, a string, or a duck-typed object — gateway errors cross realms, so
+ *  `instanceof Error` is not enough to recognise one. */
+function errorMessageText(error: unknown): string {
+  if (typeof error === 'string') {
+    return error
+  }
+
+  const message = (error as { message?: unknown } | null | undefined)?.message
+
+  if (typeof message === 'string') {
+    return message
+  }
+
+  return error === null || error === undefined ? '' : String(error)
+}
+
 /** Refusals `session.steer` / `session.redirect` answer before the text reaches any agent
  *  (gateway/session_busy_controls.py::correct): the turn the client believed busy is gone or cannot
  *  take a correction, so the words are safe to admit as the next prompt — never retried as a control. */
@@ -242,9 +322,15 @@ export class JsonRpcRequestChannel {
   private capabilitiesReady: Promise<void> | null = null
   private readonly requestHandlers: ServerRequestHandler[] = []
   private readonly options: Required<
-    Omit<JsonRpcRequestChannelOptions, 'onEvent' | 'onHeartbeatFailure' | 'onRequestHandlerError' | 'onUncorrelatedError' | 'onUnhandledRequest'>
+    Omit<
+      JsonRpcRequestChannelOptions,
+      'onEvent' | 'onHeartbeatFailure' | 'onRequestHandlerError' | 'onUncorrelatedError' | 'onUnhandledRequest'
+    >
   > &
-    Pick<JsonRpcRequestChannelOptions, 'onEvent' | 'onHeartbeatFailure' | 'onRequestHandlerError' | 'onUncorrelatedError' | 'onUnhandledRequest'>
+    Pick<
+      JsonRpcRequestChannelOptions,
+      'onEvent' | 'onHeartbeatFailure' | 'onRequestHandlerError' | 'onUncorrelatedError' | 'onUnhandledRequest'
+    >
 
   constructor(options: JsonRpcRequestChannelOptions = {}) {
     this.options = {
@@ -528,7 +614,9 @@ export class JsonRpcRequestChannel {
 
     const call = this.pending.get(id)
 
-    if (!call) { return }
+    if (!call) {
+      return
+    }
     this.lastLivenessAt = Date.now()
     this.clearPending(id)
 
@@ -614,7 +702,9 @@ export class JsonRpcRequestChannel {
   private advertiseCapabilities(): void {
     const transport = this.transport
 
-    this.capabilitiesReady = this.request<Partial<ClientCapabilitiesResult> | null>('client.capabilities', { server_requests: true })
+    this.capabilitiesReady = this.request<Partial<ClientCapabilitiesResult> | null>('client.capabilities', {
+      server_requests: true
+    })
       .then(result => {
         if (this.transport === transport) {
           this.backendCountsDeclines = result?.declines_not_shown === true
@@ -633,7 +723,9 @@ export class JsonRpcRequestChannel {
     // Which client this is, after server_requests and in a call of its own: an older backend refuses just
     // this one, which is ignored. The host may still be reading its version, so it can follow other requests.
     void Promise.resolve(this.options.clientIdentity())
-      .then(client => (client && this.transport === transport ? this.request('client.capabilities', { client }) : undefined))
+      .then(client =>
+        client && this.transport === transport ? this.request('client.capabilities', { client }) : undefined
+      )
       .catch(() => undefined)
   }
 

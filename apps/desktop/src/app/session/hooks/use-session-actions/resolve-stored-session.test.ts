@@ -1,3 +1,4 @@
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as HermesModule from '@/hermes'
@@ -8,7 +9,7 @@ import { $cronSessions, $messagingSessions, $sessions, $unlistedSessionOwnerRows
 import { $removedSessionIds, tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 import type { SessionInfo } from '@/types/hermes'
 
-import { cachedSessionRow, resolveStoredSession } from './utils'
+import { cachedSessionRow, probeStoredSession, resolveStoredSession } from './utils'
 
 vi.mock('@/hermes', async importActual => ({
   ...(await importActual<typeof HermesModule>()),
@@ -340,5 +341,58 @@ describe('cachedSessionRow owner preference', () => {
 
     expect(cachedSessionRow('s1')).toMatchObject({ cwd: '/only' })
     expect(cachedSessionRow('missing')).toBeUndefined()
+  })
+})
+
+describe('probeStoredSession reads the canonical refusal', () => {
+  beforeEach(() => {
+    $cronSessions.set([])
+    $messagingSessions.set([])
+    $sessions.set([])
+    $projectTree.set([])
+    $removedSessionIds.set(new Set())
+    $profiles.set(profiles('default'))
+    $activeGatewayProfile.set('default')
+    $unlistedSessionOwnerRows.set([])
+    mockGetSession.mockReset()
+  })
+
+  afterEach(() => {
+    $cronSessions.set([])
+    $messagingSessions.set([])
+    $sessions.set([])
+    $projectTree.set([])
+    $removedSessionIds.set(new Set())
+    $profiles.set([])
+    $activeGatewayProfile.set('default')
+    $unlistedSessionOwnerRows.set([])
+  })
+
+  // gateway/session_controls.py answers a dead id with `{code: 4001, message: 'not_found',
+  // data: {reason: 'not_found'}}`. The message alone carries no phrase, so a prose-only probe
+  // reads every rung as a plain failure and the ladder reports `inconclusive` — the id is never
+  // reaped and the stale row survives every sweep.
+  it('calls a canonical 4001 not_found refusal "gone"', async () => {
+    mockGetSession.mockRejectedValue(
+      new JsonRpcGatewayError('not_found', { code: 4001, data: { reason: 'not_found' } })
+    )
+
+    await expect(probeStoredSession('s1')).resolves.toEqual({ status: 'gone' })
+  })
+
+  it('keeps a permission refusal inconclusive, dead session or not', async () => {
+    // A dead id with a permission cause is a permission answer (#164979 scope limit 1): reaping
+    // the row would hide the real error and drop the user's drafts with it.
+    mockGetSession.mockRejectedValue(
+      new JsonRpcGatewayError('permission_denied', { code: 4001, data: { reason: 'permission_denied' } })
+    )
+
+    await expect(probeStoredSession('s1')).resolves.toEqual({ status: 'inconclusive' })
+  })
+
+  it('keeps a bare 404 from a proxy inconclusive', async () => {
+    mockGetSession.mockRejectedValue(new Error('Request failed 404'))
+
+    await expect(probeStoredSession('s1')).resolves.toEqual({ status: 'inconclusive' })
   })
 })

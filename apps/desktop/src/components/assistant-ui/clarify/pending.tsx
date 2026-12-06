@@ -191,7 +191,14 @@ export function ClarifyToolPending({
       // it lands — a reordered burst could complete the batch with a missing
       // answer. `clarify.lock` is a normal RPC; it rides the session's OWNER
       // socket (a profile / Bot Chat switch re-points ambient elsewhere).
-      for (const question of questions) {
+      // Questions the server already holds an answer for go first: an Other answer from the composer
+      // can lock a later question, and a card edit to it must land before the last open one closes
+      // the request.
+      const locked = request.lockedAnswers ?? {}
+      const held = questions.filter(question => locked[question.qid] !== undefined)
+      const open = questions.filter(question => locked[question.qid] === undefined)
+
+      for (const question of [...held, ...open]) {
         const answer = stagedAnswer(question)
 
         await requestForOwnedSession<{ remaining?: string[]; status?: string }>(

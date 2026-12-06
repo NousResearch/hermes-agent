@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from hermes_cli.config import (
@@ -234,17 +235,23 @@ def _tool_filters(cfg: dict) -> tuple[Optional[list], Optional[list]]:
         exclude if isinstance(exclude, list) else None)
 
 
-def _save_mcp_server(name: str, server_config: dict) -> bool:
+def _save_mcp_server(name: str, server_config: dict, *, authorized_pool: str = "") -> bool:
     """Add or update a server entry in config.yaml.
 
     Returns False when a high-signal exfiltration-shaped stdio command is rejected (shell+egress
-    payloads are blocked rather than whitelisting command families).
+    payloads are blocked rather than whitelisting command families). An OAuth identity change
+    (endpoint/client/transport) revokes the credentials the OLD entry resolved to — see
+    :class:`_OAuthPoolTransition` for why that revocation is scoped and deferred past the write.
+    ``authorized_pool`` is the pool an authorization of *server_config* just wrote its grant to
+    (the dashboard/TUI/connector flows save after authorizing): that pool is never revoked.
     """
     if not _validate_or_warn(name, server_config):
         return False
     config = load_config()
+    transition = _OAuthPoolTransition.for_change(
+        name, _get_mcp_servers(config).get(name), server_config, keep_pool=authorized_pool)
     config.setdefault("mcp_servers", {})[name] = server_config
-    save_config(config)
+    _save_with_oauth_transitions(config, [transition])
     return True
 
 
@@ -271,16 +278,137 @@ def _lookup_server(
 
 
 def _remove_mcp_server(name: str) -> bool:
-    """Remove a server from config.yaml.  Returns True if it existed."""
+    """Remove a server from config.yaml and revoke its OAuth state as one governed lifecycle.
+    Returns True if it existed. The pool is deleted and tombstoned only AFTER the config write
+    commits (:class:`_OAuthPoolTransition`), so a failed write leaves the still-configured server
+    with its credentials intact and no rebuild block."""
     config = load_config()
     servers = config.get("mcp_servers") or {}
     if name not in servers:
         return False
+    transition = _OAuthPoolTransition.for_removal(name, servers[name])
     del servers[name]
     if not servers:
         config.pop("mcp_servers", None)
-    save_config(config)
+    _save_with_oauth_transitions(config, [transition])
     return True
+
+
+def _oauth_storage_identity(entry: dict) -> tuple:
+    """What a stored grant is bound to: endpoint, auth mode, transport and the ``oauth:`` block
+    minus the ``share_with_profiles`` export flag and ``flow`` (the export changes WHERE the grant
+    lives and the flow HOW it is obtained, not WHAT it is for, so neither may revoke anything)."""
+    from tools.mcp.auth.storage import oauth_identity
+
+    oauth = entry.get("oauth")
+    return (entry.get("url"), entry.get("auth"), entry.get("transport"),
+            oauth_identity(oauth) if isinstance(oauth, dict) else {})
+
+
+class _OAuthPoolTransition:
+    """The credential side of one ``mcp_servers`` config mutation, applied after the write commits.
+
+    Two invariants the manager already keeps for LIVE providers must hold for config edits too:
+
+    * **Participant detach is not pool revocation.** A named profile that shares a root-exported
+      pool and changes or removes its own entry LEAVES the pool: its cached provider is evicted,
+      a changed entry resolves a local pool next time, and the root grant survives for root and
+      every sibling. Only a mutation of the pool's OWN home — the root editing/removing its export,
+      or any home changing an identity whose grant lives in its own ``mcp-tokens/`` — deletes the
+      pool, because the new identity must not reload tokens minted for the old one.
+    * **Credentials outlive a failed write.** A provisional quarantine hides the old identity
+      before ``save_config()`` publishes the new one. No credential, epoch or tombstone changes
+      until the save succeeds; failure releases only this writer's quarantine claim.
+
+    ``for_change`` / ``for_removal`` capture the OLD entry's resolved pool while the old config is
+    still on disk (a shared pool is only resolvable through it); ``commit`` targets that captured
+    path explicitly, never re-resolving through the config that has since changed.
+    """
+
+    def __init__(self, name: str, *, home: Path, pool: str = "", revoke: bool = False,
+                 tombstone: bool = False, unblock: bool = False):
+        self.name, self.home, self.pool = name, home, pool
+        self.revoke, self.tombstone, self.unblock = revoke, tombstone, unblock
+        self.quarantine_owner = None
+
+    def prepare(self) -> None:
+        """Hide the old identity before publishing config, without consuming its credentials."""
+        if self.revoke:
+            from tools.mcp.auth.storage import HermesTokenStorage
+            storage = HermesTokenStorage(self.name, token_dir=Path(self.pool).parent, canonical=True)
+            self.quarantine_owner = storage.quarantine()
+
+    def abort(self) -> None:
+        """A failed config save leaves the old grant and epoch authoritative."""
+        if self.quarantine_owner is not None:
+            from tools.mcp.auth.storage import HermesTokenStorage
+            HermesTokenStorage(self.name, token_dir=Path(self.pool).parent, canonical=True).cancel_quarantine(self.quarantine_owner)
+
+    @staticmethod
+    def _pools(name: str, home: Path) -> tuple[str, str]:
+        """``(resolved pool under the current on-disk config, this home's own local pool)``."""
+        from tools.mcp.auth.storage import HermesTokenStorage
+
+        return (HermesTokenStorage(name, hermes_home=home).pool_path,
+                HermesTokenStorage(name, hermes_home=home, token_dir=home / "mcp-tokens").pool_path)
+
+    @classmethod
+    def for_change(cls, name: str, previous: Any, new: dict, *, keep_pool: str = "") -> "_OAuthPoolTransition":
+        """Transition for upserting *new* over *previous* (None when the entry is being added).
+        ``keep_pool`` holds a grant already minted for *new*: when the old identity resolved to that
+        same pool it is not revoked (the tokens there are the new identity's, not the old one's)."""
+        home = get_hermes_home()
+        if not (isinstance(previous, dict) and previous.get("auth") == "oauth"):
+            # A fresh add (or non-OAuth → OAuth) is a deliberate re-add: lift any removal tombstone.
+            return cls(name, home=home, unblock=not keep_pool and new.get("auth") == "oauth")
+        if _oauth_storage_identity(previous) == _oauth_storage_identity(new):
+            return cls(name, home=home, unblock=not keep_pool)
+        old_pool, local_pool = cls._pools(name, home)
+        if keep_pool and old_pool == keep_pool:
+            # The pool now holds the new identity's grant: keep it, but drop the cached provider
+            # built for the old identity. Left cached, its stale URL reads as an identity change
+            # on the next connect, and the manager would wipe the grant just authorized.
+            return cls(name, home=home, pool=old_pool)
+        return cls(name, home=home, pool=old_pool, revoke=old_pool == local_pool, unblock=not keep_pool)
+
+    @classmethod
+    def for_removal(cls, name: str, previous: Any) -> "_OAuthPoolTransition":
+        """Transition for deleting *previous*: the pool is revoked AND tombstoned when it is this
+        home's own (the root removing its export revokes the grant every profile used — the owner's
+        removal is the one case where that is the intent); a participant's removal only detaches."""
+        home = get_hermes_home()
+        if not (isinstance(previous, dict) and previous.get("auth") == "oauth"):
+            return cls(name, home=home)
+        old_pool, local_pool = cls._pools(name, home)
+        owned = old_pool == local_pool
+        return cls(name, home=home, pool=old_pool, revoke=owned, tombstone=owned)
+
+    def commit(self) -> None:
+        """Apply the credential side; the config write has already succeeded."""
+        from tools.mcp.auth.coordinator import get_manager
+
+        manager = get_manager()
+        if self.revoke:
+            manager.remove(self.name, hermes_home=self.home, pool_path=self.pool, block_rebuild=self.tombstone,
+                           detach_participants=True, quarantine_owner=self.quarantine_owner)
+        elif self.pool:
+            manager.detach(self.name, hermes_home=self.home)
+        if self.unblock:
+            manager.unblock(self.name, hermes_home=self.home)
+
+
+def _save_with_oauth_transitions(config: dict, transitions: list[_OAuthPoolTransition]) -> None:
+    """Quarantine first, publish config, then revoke; failed publication restores availability."""
+    try:
+        for transition in transitions:
+            transition.prepare()
+        save_config(config)
+    except BaseException:
+        for transition in transitions:
+            transition.abort()
+        raise
+    for transition in transitions:
+        transition.commit()
 
 
 def _replace_mcp_servers(servers: dict[str, dict]) -> tuple[bool, list[str]]:
@@ -288,6 +416,8 @@ def _replace_mcp_servers(servers: dict[str, dict]) -> tuple[bool, list[str]]:
 
     Every entry is validated up front; any suspicious entry rejects the whole save (``(False,
     issues)``) so a bad paste can't be partially applied. An empty map removes the key entirely.
+    OAuth entries that vanish or change identity get the same post-commit credential transition
+    as ``_remove_mcp_server`` / ``_save_mcp_server``.
     """
     issues: list[str] = []
     for name, cfg in servers.items():
@@ -298,11 +428,17 @@ def _replace_mcp_servers(servers: dict[str, dict]) -> tuple[bool, list[str]]:
     if issues:
         return False, issues
     config = load_config()
+    existing = _get_mcp_servers(config)
+    transitions = [
+        _OAuthPoolTransition.for_change(name, previous, servers[name]) if name in servers
+        else _OAuthPoolTransition.for_removal(name, previous)
+        for name, previous in existing.items()]
+    transitions += [_OAuthPoolTransition.for_change(name, None, cfg) for name, cfg in servers.items() if name not in existing]
     if servers:
         config["mcp_servers"] = dict(servers)
     else:
         config.pop("mcp_servers", None)
-    save_config(config)
+    _save_with_oauth_transitions(config, transitions)
     return True, []
 
 
@@ -818,14 +954,17 @@ def probe_or_live_mcp_server(name: str, cfg: dict, *, refresh: bool = False) -> 
     }
 
 
-def _oauth_tokens_present(name: str) -> bool:
-    """True if an OAuth token file exists for ``name`` (a clean probe alone is not proof of auth)."""
+def _oauth_tokens_present(name: str, *, cfg: dict | None = None) -> bool:
+    """True if an OAuth token file exists for ``name`` (a clean probe alone is not proof of auth).
+    ``cfg`` is the entry being authorized when it is not the saved one yet; its pool is checked.
+    Fails CLOSED: a storage error here would otherwise report "authenticated" for a login that
+    landed no token, and the caller's rollback/hint logic keys off this answer."""
     try:
-        from tools.mcp.auth import HermesTokenStorage
-        return HermesTokenStorage(name).has_cached_tokens()
-    except Exception as exc:  # pragma: no cover — defensive
+        from tools.mcp.auth.storage import HermesTokenStorage
+        return HermesTokenStorage(name, requested=cfg).has_cached_tokens()
+    except Exception as exc:
         logger.debug("Could not check OAuth tokens for '%s': %s", name, exc)
-        return True
+        return False
 
 
 def _unwrap_exception_group(exc: BaseException) -> Exception:
@@ -845,7 +984,8 @@ def _configure_http_auth(
         oauth_ok = False
         try:
             from tools.mcp.auth.coordinator import get_manager
-            if get_manager().get_or_build_provider(name, url, server_config.get("oauth")):
+            if get_manager().get_or_build_provider(name, url, server_config.get("oauth"),
+                                                  transport=server_config.get("transport")):
                 server_config["auth"] = "oauth"
                 _success("OAuth configured (tokens will be acquired on first connection)")
                 oauth_ok = True
@@ -1046,14 +1186,14 @@ def cmd_mcp_remove(args):
     if not _confirm(f"Remove server '{name}'?", default=True):
         _info("Cancelled.")
         return
+    was_oauth = _get_mcp_servers().get(name, {}).get("auth") == "oauth"
+    # OAuth cleanup rides the config transaction (_OAuthPoolTransition): the pool is resolved
+    # under the OLD config and revoked only after the write commits, and a shared root pool
+    # this profile merely participated in is left for the remaining participants.
     _remove_mcp_server(name)
     _success(f"Removed '{name}' from config")
-    try:
-        from tools.mcp.auth.coordinator import get_manager
-        get_manager().remove(name)
+    if was_oauth:
         _success("Cleaned up OAuth tokens")
-    except Exception:
-        pass
 
 
 def cmd_mcp_list(args=None):
@@ -1236,8 +1376,7 @@ def _reauth_oauth_server(
 ) -> bool:
     """Force a fresh OAuth flow for one server. Returns True on success.
 
-    Browser login clears cached state and re-probes. Device login replaces state only after
-    approval. Both verify a token landed. Shared by ``login`` and ``reauth``.
+    Both flows stage their output and publish only after a token lands and the probe succeeds. Shared by ``login`` and ``reauth``.
     """
     from hermes_cli.profiles_run_elsewhere import run_elsewhere_for_home
     if (elsewhere := run_elsewhere_for_home(get_hermes_home())) is not None:
@@ -1266,35 +1405,60 @@ def _reauth_oauth_server(
     if selected_flow not in {"browser", "device"}:
         _error("oauth.flow must be browser or device")
         return False
-    try:
-        from tools.mcp.auth.coordinator import get_manager
-        if selected_flow == "browser":
-            # Tokens, client registration and the CIMD refusal go; the cached authorization-server
-            # metadata stays. A fresh discovery still overwrites it, but when the metadata document
-            # cannot be re-fetched (WAF-fronted split-host servers) it is the only thing that keeps
-            # the announced authorize URL off the SDK's `{mcp-origin}/authorize` guess (#115329).
-            from tools.mcp.auth import HermesTokenStorage
-            get_manager().evict(name)
-            HermesTokenStorage(name).remove(keep_metadata=True)
-    except Exception as exc:
-        _warning(f"Could not clear existing OAuth state: {exc}")
+    from tools.mcp.auth.storage import HermesTokenStorage
+    from tools.mcp.auth.transaction import OAuthAuthorization
+
+    home = get_hermes_home()
+    storage = HermesTokenStorage(name, hermes_home=home, requested=server_config, canonical=True)
+
+    def save_adopted_configuration() -> None:
+        if adopt_oauth and persist_config and not _save_mcp_server(
+            name, server_config, authorized_pool=storage.pool_path
+        ):
+            raise RuntimeError("The OAuth configuration was rejected")
 
     print()
     _info(f"Starting OAuth flow for '{name}'...")
+    try:
+        storage.prepare_authorization()
+        # Preserve browser discovery metadata for WAF-fronted authorization servers.
+        # Both flows leave the canonical grant available to peers throughout consent.
+        with OAuthAuthorization(
+            storage, str(home), name, server_config, keep_metadata=selected_flow == "browser"
+        ) as authorization:
+            tools = _run_reauth_flow(name, url, server_config, oauth_cfg, selected_flow)
+            if tools is None:
+                return False
+            with authorization.publish():
+                save_adopted_configuration()
+    except (OSError, RuntimeError) as exc:
+        _error(f"Authentication failed: {redact_mcp_probe_text(exc)}")
+        return False
+    if tools:
+        _success(f"Authenticated — {len(tools)} tool(s) available")
+    else:
+        _success("Authenticated (server reported no tools)")
+    if adopt_oauth and persist_config:
+        _success(f"Saved auth: oauth for '{name}' in {display_hermes_home()}/config.yaml")
+    return True
+
+
+def _run_reauth_flow(name: str, url: str, server_config: dict, oauth_cfg: dict, selected_flow: str) -> list | None:
+    """Return discovered tools after a token lands; None on failure."""
 
     try:
         from tools.mcp.auth import login_connect_timeout
         from tools.mcp.auth.coordinator import interactive_login
 
+        probe_config = {**server_config, "oauth": {**oauth_cfg, "flow": selected_flow}}
         if selected_flow == "device":
             from tools.mcp.auth.flows import login_device
-            asyncio.run(login_device(name, url, oauth_cfg))
-        probe_config = {**server_config, "oauth": {**oauth_cfg, "flow": selected_flow}}
+            asyncio.run(login_device(name, url, oauth_cfg, requested=probe_config))
         with interactive_login():
             tools = _probe_single_server(
                 name, probe_config, connect_timeout=login_connect_timeout(probe_config)
             )
-        if not _oauth_tokens_present(name):
+        if not _oauth_tokens_present(name, cfg=probe_config):
             _warning("Server responded, but no OAuth token was obtained — authentication did not complete.")
             print()
             _info(
@@ -1311,22 +1475,16 @@ def _reauth_oauth_server(
                 print(color(f"    {line}", Colors.DIM))
             print()
             _info("Then re-run `hermes mcp login " + name + "`.")
-            return False
-        if tools:
-            _success(f"Authenticated — {len(tools)} tool(s) available")
-        else:
-            _success("Authenticated (server reported no tools)")
-        if adopt_oauth and persist_config and _save_mcp_server(name, server_config):
-            _success(f"Saved auth: oauth for '{name}' in {display_hermes_home()}/config.yaml")
-        return True
-    except Exception as exc:
+            return None
+        return tools
+    except Exception as exc:  # health: allow BLE001 -- CLI auth boundary reports sanitized failure without token-bearing traceback
         try:
             from tools.mcp.auth import humanize_oauth_registration_error
             humanized = humanize_oauth_registration_error(name, exc, server_url=url)
-        except Exception:
+        except (TypeError, ValueError, AttributeError):
             humanized = None
         _error(f"Authentication failed: {redact_mcp_probe_text(humanized or exc)}")
-        return False
+        return None
 
 
 def cmd_mcp_login(args):
@@ -1535,20 +1693,24 @@ def cmd_mcp_get(args):
 def cmd_mcp_logout(args):
     """Clear stored OAuth tokens for one or all MCP servers without modifying config.yaml."""
     from hermes_cli.profiles_run_elsewhere import exit_if_profile_runs_elsewhere
-    from tools.mcp.auth import remove_oauth_tokens
+    from tools.mcp.auth.coordinator import get_manager
 
     exit_if_profile_runs_elsewhere("mcp logout")
-    servers, _plugins = server_configs_with_sources(_get_mcp_servers())
+    manager = get_manager()
     if getattr(args, "all", False):
-        for srv_name in sorted(servers):
-            remove_oauth_tokens(srv_name)
-        _success(f"Cleared stored OAuth tokens for {len(servers)} server(s).")
+        servers, _plugins = server_configs_with_sources(_get_mcp_servers())
+        skipped = [srv_name for srv_name in sorted(servers) if not manager.logout_profile_grant(srv_name)]
+        _success(f"Cleared stored OAuth tokens for {len(servers) - len(skipped)} server(s).")
+        if skipped:
+            _warning("Skipped root-managed shared grants: " + ", ".join(skipped))
         return 0
     name = getattr(args, "name", None)
     if not name:
         _error("Specify a server name or --all.")
         return 1
-    remove_oauth_tokens(name)
+    if not manager.logout_profile_grant(name):
+        _error("This grant is managed by the root profile. Log out there or remove this profile's server.")
+        return 1
     _success(f"Cleared stored OAuth tokens for '{name}'.")
     return 0
 

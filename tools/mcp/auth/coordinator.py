@@ -22,7 +22,11 @@ import anyio
 from tools.mcp.auth import flows as _auth_flows
 from tools.mcp.auth import storage as _auth_storage
 from tools.mcp.auth.flows import OAuthNonInteractiveError, _is_interactive, force_interactive_oauth
-from tools.mcp.auth.storage import HermesTokenStorage, _get_token_dir, _safe_filename, remove_oauth_tokens
+from tools.mcp.auth.storage import (
+    HermesTokenStorage, OAuthAuthorityUnavailableError, OAuthStorageDetachedError, PoolAuthority,
+    _get_token_dir, _load_mcp_server_config, _safe_filename, _storage_fingerprint,
+    oauth_identity, remove_oauth_tokens, staged_token_directory,
+)
 from tools.mcp.models import _sanitize_error
 
 logger = logging.getLogger(__name__)
@@ -286,7 +290,6 @@ def google_offline_access_params(context: Any) -> dict[str, str]:
 def bind_issuer_from_context(context: Any) -> None:
     """Record the discovered issuer so the next ``storage.set_tokens`` (exchange or refresh) carries
     it. No-op when metadata is not discovered yet or storage is not Hermes'."""
-    from tools.mcp.auth.storage import HermesTokenStorage
     storage = getattr(context, "storage", None)
     issuer = _metadata_issuer(context)
     if isinstance(storage, HermesTokenStorage) and issuer:
@@ -302,7 +305,6 @@ def enforce_refresh_token_issuer(context: Any) -> None:
     access token stays usable; full re-authorization happens at expiry. Token files predating the field
     adopt the current issuer once rather than forcing a re-login. Runs after ``_initialize`` restored
     tokens + metadata, before the SDK's ``can_refresh_token()`` decision."""
-    from tools.mcp.auth.storage import HermesTokenStorage
     storage = getattr(context, "storage", None)
     tokens = getattr(context, "current_tokens", None)
     if not isinstance(storage, HermesTokenStorage) or tokens is None or not getattr(tokens, "refresh_token", None):
@@ -321,10 +323,19 @@ def enforce_refresh_token_issuer(context: Any) -> None:
         tokens.refresh_token = None
 
 
-def prepare_oauth_config(server_name: str, server_url: str, oauth_config: dict | None) -> tuple[dict, HermesTokenStorage]:
+def prepare_oauth_config(server_name: str, server_url: str, oauth_config: dict | None, *,
+                         token_dir: str | Path | None = None,
+                         requested: dict | None = None) -> tuple[dict, HermesTokenStorage]:
+    """Copy the ``oauth:`` block, apply provider defaults, open its token storage. The copy
+    matters: later steps record ``_resolved_port`` / ``_cimd_url`` in the dict, which must
+    never leak back into the caller's config. ``token_dir`` pins an already-resolved pool (the
+    manager's cached entry) instead of resolving it from the current config again."""
     cfg = dict(oauth_config or {})
+    identity = _auth_storage.grant_identity(server_url, cfg)  # before defaults: the identity is the config's
     _auth_flows.apply_oauth_provider_defaults(cfg, server_name=server_name, server_url=server_url)
-    return cfg, _auth_flows.HermesTokenStorage(server_name)
+    storage = HermesTokenStorage(server_name, token_dir=token_dir, requested=requested)
+    storage.bind_identity(identity)
+    return cfg, storage
 
 
 def build_provider_kwargs(cfg: dict, storage: HermesTokenStorage, *, ssh_proxy_hint: bool) -> dict[str, Any]:
@@ -372,6 +383,8 @@ class _ProviderEntry:
     config_fingerprint: str = ""
     provider: Optional[Any] = None
     last_mtime_ns: int = 0
+    pool_path: str = ""
+    transport: str | None = None
     last_version: tuple = ()
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     pending_401: dict[str, asyncio.Future[bool]] = field(default_factory=dict)
@@ -383,6 +396,8 @@ class _ProviderEntry:
 
 class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
     _hermes_logger = logger
+    _hermes_detached = False
+    _hermes_authority: _auth_storage.PoolAuthority | None = None
 
     def __init__(
         self,
@@ -676,7 +691,6 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         if not info:
             return
         from mcp.shared.auth import OAuthClientInformationFull
-        from tools.mcp.auth.storage import HermesTokenStorage
         data = info.model_dump(mode="json", exclude_none=True)
         if HermesTokenStorage._coerce_secret_auth_method(data):
             self.context.client_info = OAuthClientInformationFull.model_validate(data)
@@ -705,6 +719,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         self._coerce_client_secret_post()
         await self._hermes_acquire_refresh_fence()
         try:
+            self._hermes_assert_authority()
             candidate = await self._hermes_rotated_candidate()
             if candidate is not None:
                 if not self._hermes_install_disk_pair(candidate):
@@ -788,7 +803,39 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         enforce_refresh_token_issuer(self.context)
         return bool(getattr(self.context.current_tokens, "refresh_token", None))
 
+    def _hermes_assert_authority(self) -> None:
+        """Fail closed when the pool's owner has withdrawn this provider's right to it (another process
+        may have done so: the check reads the on-disk tombstone and config, not in-memory state).
+        Drops the in-memory grant too, so nothing already loaded can still be presented."""
+        if self._hermes_authority is None:
+            return
+        verdict = self._hermes_authority.revocation()
+        if verdict is None:
+            return
+        reason, permanent = verdict
+        name = self._hermes_authority.server_name
+        if not permanent:
+            # Unknown is not revoked: fail this request closed, keep the provider, retry next time.
+            raise OAuthAuthorityUnavailableError(f"MCP OAuth '{name}': {reason}")
+        self.context.clear_tokens()
+        self._hermes_detached = True
+        raise OAuthStorageDetachedError(f"MCP OAuth '{name}': {reason}; reconnect to build a fresh provider")
+
     async def _store_tokens(self, token_response) -> None:
+        if self._hermes_fence is None and self._hermes_authority is not None:
+            # A fresh authorization (not a refresh, which already holds the fence and re-proved
+            # authority under it): write only while the fence excludes an owner's revocation, and only
+            # if authority still stands — a grant minted after withdrawal must not land in the pool.
+            await self._hermes_acquire_refresh_fence()
+            try:
+                self._hermes_assert_authority()
+                await self._hermes_store_tokens(token_response)
+            finally:
+                await self._hermes_release_refresh_fence()
+            return
+        await self._hermes_store_tokens(token_response)
+
+    async def _hermes_store_tokens(self, token_response) -> None:
         self.context.current_tokens = token_response
         self.context.update_token_expiry(token_response)
         bind_issuer_from_context(self.context)
@@ -1077,6 +1124,11 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 await self._hermes_release_refresh_fence()
 
     async def async_auth_flow(self, request):
+        self._hermes_assert_authority()
+        if self._hermes_detached:
+            raise OAuthStorageDetachedError(
+                f"MCP OAuth '{self._hermes_server_name}': provider detached from its token pool "
+                "(server removed or re-identified); reconnect to build a fresh one")
         try:
             await get_manager().invalidate_if_disk_changed(self._hermes_server_name, hermes_home=self._hermes_home or None)
         except Exception as exc:
@@ -1098,6 +1150,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                     except Exception:
                         await inner.aclose()
                         raise
+                self._hermes_assert_authority()
                 incoming = yield outgoing
                 if resource_lock_released:
                     await self.context.lock.acquire()
@@ -1118,10 +1171,12 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         except StopAsyncIteration:
             self._persist_oauth_metadata_if_changed()
         finally:
-            if resource_lock_released:
-                with anyio.CancelScope(shield=True):
+            with anyio.CancelScope(shield=True):
+                if resource_lock_released:
                     await self.context.lock.acquire()
+                await inner.aclose()
         if retry_after_concurrent_auth:
+            self._hermes_assert_authority()
             yield request
             self._persist_oauth_metadata_if_changed()
 
@@ -1135,22 +1190,76 @@ class MCPOAuthManager:
         self._entries_lock = threading.Lock()
         self._inflight_tasks: set[asyncio.Task] = set()
 
-    def get_or_build_provider(self, server_name: str, server_url: str, oauth_config: Optional[dict]) -> Optional[Any]:
+    def get_or_build_provider(self, server_name: str, server_url: str, oauth_config: Optional[dict], *,
+                              transport: Optional[str] = None) -> Optional[Any]:
+        """Cached OAuth provider for ``server_name``, built on first use; None if the MCP SDK's OAuth
+        support is unavailable or the pool is tombstoned (``remove(..., block_rebuild=True)``).
+
+        Rebuilt when the endpoint, the ``oauth:`` block, or the resolved pool changes. A change that
+        keeps the pool (same profile, new endpoint/client) also wipes that pool: the new identity
+        must not reload tokens minted for the old one. A change that MOVES the profile off a shared
+        root pool evicts only this provider — the root grant stays for root and sibling profiles."""
+
         key = self._key(server_name)
-        fp = _config_fingerprint(oauth_config)
+        requested = {"auth": "oauth", "url": server_url, "oauth": oauth_config, "transport": transport}
+        requested_storage = HermesTokenStorage(server_name, hermes_home=key[0], requested=requested)
+        requested_pool = requested_storage.pool_path
+        requested_config = dict(oauth_config or {})
+        if staged_token_directory(requested_pool) is not None:
+            # A probe must never install its disposable storage in the live same-profile cache.
+            entry = _ProviderEntry(server_url=server_url, oauth_config=requested_config,
+                                   pool_path=requested_pool, transport=transport)
+            provider = self._build_provider(server_name, entry, key[0])
+            if provider is not None:
+                provider._hermes_home = key[0]
+                provider._hermes_authority = PoolAuthority.capture(requested_pool, key[0], server_name, requested)
+            return provider
         with self._entries_lock:
+            if requested_storage.rebuild_blocked():
+                logger.info("MCP OAuth '%s': provider rebuild blocked after permanent removal", server_name)
+                return None
             entry = self._entries.get(key)
-            if entry is not None and (entry.server_url != server_url or entry.config_fingerprint != fp):
-                logger.info("MCP OAuth '%s': endpoint/config changed, discarding cache", server_name)
+            if entry is not None:
+                identity_changed = (entry.server_url != server_url
+                                    or oauth_identity(entry.oauth_config or {}) != oauth_identity(requested_config))
+                if identity_changed or entry.pool_path != requested_pool:
+                    logger.info("MCP OAuth '%s': server or OAuth identity changed, discarding cache", server_name)
+                    if entry.provider is not None:
+                        self._detach_provider(entry.provider)
+                    if (identity_changed and entry.pool_path == requested_pool
+                            and not requested_storage.holds_grant_for_bound_identity()):
+                        # Wipe the old identity's grant, never one already minted for the new
+                        # identity (another process may have authorized and saved the edit).
+                        HermesTokenStorage(server_name, hermes_home=key[0],
+                                           token_dir=Path(entry.pool_path).parent).remove()
+                    entry = None
+            if entry is not None and (entry.transport != transport or (entry.oauth_config or {}) != requested_config):
+                # Same endpoint, client and pool (any pool move was handled above): the grant is still
+                # valid for the new transport, flow or export flag, so keep the pool and rebuild the provider.
                 entry = None
+            if entry is not None and entry.provider is not None and self._provider_revoked(entry.provider):
+                # Fenced by a revocation (seen or not yet seen) that another process made; the pool
+                # may already hold a new grant for this same identity.
+                self._detach_provider(entry.provider)
+                if not self._saved_entry_unchanged(entry.provider, server_name, key[0]):
+                    # This home's saved entry changed after the provider was built, so the caller's
+                    # parameters may predate it. Renewing authority now would bind them to a grant
+                    # minted for the new entry. Stay fenced until the caller reloads config.
+                    logger.info("MCP OAuth '%s': reconnect predates a saved entry change, staying fenced",
+                                server_name)
+                    return entry.provider
+                logger.info("MCP OAuth '%s': cached provider lost its pool authority, rebuilding", server_name)
+                entry.provider = None
             if entry is None:
                 entry = self._entries[key] = _ProviderEntry(
-                    server_url=server_url,
-                    oauth_config=oauth_config,
-                    config_fingerprint=fp,
-                )
+                    server_url=server_url, oauth_config=requested_config, pool_path=requested_pool,
+                    transport=transport)
             if entry.provider is None:
                 entry.provider = self._build_provider(server_name, entry, key[0])
+                if entry.provider is not None:
+                    entry.provider._hermes_home = key[0]
+                    entry.provider._hermes_authority = PoolAuthority.capture(
+                        requested_pool, key[0], server_name, requested)
             return entry.provider
 
     @staticmethod
@@ -1159,6 +1268,48 @@ class MCPOAuthManager:
         home = Path(hermes_home) if hermes_home is not None else get_hermes_home()
         return (str(home.expanduser().resolve(strict=False)), server_name)
 
+    @staticmethod
+    def _clear_provider_oauth_state(provider: Any) -> None:
+        """Drop an evicted provider's in-memory tokens and force a storage reload on its next request
+        (a live session may keep the object until it reconnects; after a re-auth it must pick up
+        the rotated grant rather than present the one it was built with)."""
+        provider.context.clear_tokens()
+        provider._initialized = False  # private SDK API, stable across pinned versions
+
+    @staticmethod
+    def _provider_revoked(provider: Any) -> bool:
+        """True when *provider* is fenced or its authority is permanently gone. Authority that only
+        cannot be proved right now (an unreadable epoch or config) is not revoked: keep and retry."""
+        if getattr(provider, "_hermes_detached", False):
+            return True
+        authority = getattr(provider, "_hermes_authority", None)
+        verdict = authority.revocation() if authority is not None else None
+        return verdict is not None and verdict[1]
+
+    @staticmethod
+    def _saved_entry_unchanged(provider: Any, server_name: str, home: str) -> bool:
+        """True when this home's saved entry is the one *provider* was built against (compared
+        disk to disk, so ``${VAR}`` references compare as written)."""
+        authority = getattr(provider, "_hermes_authority", None)
+        if authority is None:
+            return False
+        return _storage_fingerprint(_load_mcp_server_config(Path(home), server_name)) == authority.saved_fingerprint
+
+    @staticmethod
+    def _detach_provider(provider: Any) -> None:
+        """Fence an evicted provider whose pool moved or was tombstoned: it must neither read the pool
+        it left nor re-authorize into it. ``async_auth_flow`` refuses every request from then on;
+        the owning session reconnects on the config change and builds a fresh provider."""
+        MCPOAuthManager._clear_provider_oauth_state(provider)
+        provider._hermes_detached = True
+
+    @staticmethod
+    def _entry_pool(entry: _ProviderEntry) -> str:
+        """The pool a cached entry reads: the live provider's storage wins over the recorded path."""
+        storage = getattr(getattr(entry.provider, "context", None), "storage", None)
+        pool = getattr(storage, "pool_path", None)
+        return pool if isinstance(pool, str) and pool else entry.pool_path
+
     def _build_provider(self, server_name: str, entry: _ProviderEntry, home_key: str) -> Optional[Any]:
         if _HERMES_PROVIDER_CLS is None:
             logger.warning("MCP OAuth '%s': SDK auth module unavailable", server_name)
@@ -1166,7 +1317,10 @@ class MCPOAuthManager:
         from tools.mcp.auth.flows import get_dashboard_oauth_flow
         if not _auth_storage._OAUTH_AVAILABLE:
             return None
-        cfg, storage = prepare_oauth_config(server_name, entry.server_url, entry.oauth_config)
+        cfg, storage = prepare_oauth_config(
+            server_name, entry.server_url, entry.oauth_config,
+            token_dir=Path(entry.pool_path).parent if entry.pool_path else None,
+        )
         if get_dashboard_oauth_flow() is None and not _is_interactive() and not storage.has_cached_tokens():
             raise OAuthNonInteractiveError(
                 f"MCP OAuth for '{server_name}': non-interactive environment and no cached tokens found. "
@@ -1180,11 +1334,88 @@ class MCPOAuthManager:
             **build_provider_kwargs(cfg, storage, ssh_proxy_hint=False),
         )
 
-    def remove(self, server_name: str, *, hermes_home: str | Path | None = None) -> _ProviderEntry | None:
-        entry = self.evict(server_name, hermes_home=hermes_home)
-        remove_oauth_tokens(server_name, hermes_home=hermes_home)
-        logger.info("MCP OAuth '%s': evicted from cache and removed from disk", server_name)
+    def remove(self, server_name: str, *, hermes_home: str | Path | None = None, pool_path: str | None = None,
+               block_rebuild: bool = False, detach_participants: bool = False,
+               quarantine_owner: str | None = None) -> _ProviderEntry | None:
+        """Evict this home's provider and delete its pool from disk. The pool is ``pool_path`` when the
+        caller captured one, else the cached provider's, else the one the current config resolves.
+
+        A re-authorization (the default: ``hermes mcp login``, the dashboard/TUI Authorize button)
+        touches only this home's entry: other cached participants of a shared pool keep their
+        providers and adopt the new grant through the disk watch once it lands. A revocation by the
+        pool's owner (``detach_participants``, implied by ``block_rebuild``) also fences every cached
+        participant — the grant is gone for good — and ``block_rebuild`` tombstones the pool so no
+        process rebuilds a provider for it until the server is re-added."""
+
+        requested_key = self._key(server_name, hermes_home)
+        with self._entries_lock:
+            entry = self._entries.pop(requested_key, None)
+            pool = pool_path or (self._entry_pool(entry) if entry is not None else "")
+            storage = HermesTokenStorage(
+                server_name, hermes_home=hermes_home,
+                token_dir=Path(pool).parent if pool else None, canonical=True,
+            )
+            target = storage.pool_path
+            fenced = 0
+            revoking = detach_participants or block_rebuild
+            if revoking:
+                siblings = [k for k, e in self._entries.items() if self._entry_pool(e) == target]
+                for participant in (entry, *(self._entries.pop(k) for k in siblings)):
+                    if participant is not None and participant.provider is not None:
+                        self._detach_provider(participant.provider)
+                        fenced += 1
+        # Disk work happens outside ``_entries_lock``: a same-process refresh holding the fence must be
+        # able to finish (it may touch the manager) before we can take the fence below.
+        if revoking:
+            # An owner revocation reaches OTHER processes through disk: the tombstone and the config
+            # the caller already saved, both re-checked by every provider before each use. Delete
+            # under the refresh fence so a participant's in-flight refresh either persists first (and
+            # is deleted here) or re-checks authority under the fence afterwards and fails closed —
+            # it can never write a rotated grant back over the revocation.
+            # Revocation is durable BEFORE we wait: once the epoch (and, for a removal, the tombstone)
+            # is on disk, every provider re-checking authority fails closed — including one whose
+            # in-flight refresh we are about to wait for, which re-checks under the fence. So even a
+            # fence timeout below leaves no participant able to use or re-mint the grant.
+            quarantine_owner = storage.quarantine(recoverable=True, owner=quarantine_owner)
+            _auth_storage.advance_pool_epoch(Path(target))
+            if block_rebuild:
+                storage.write_removal_tombstone()
+            with _auth_storage.hold_refresh_fence(Path(target)):
+                # Close the generation after taking the fence too: a snapshot captured after
+                # early withdrawal but before deletion must not label old bytes as current.
+                storage.remove(permanent=block_rebuild)
+                _auth_storage.advance_pool_epoch(Path(target))
+                storage.cancel_quarantine(quarantine_owner)
+        else:
+            storage.remove(permanent=block_rebuild)
+        logger.info("MCP OAuth '%s': removed disk state at %s (%d fenced participant provider(s))", server_name, target, fenced)
         return entry
+
+    def logout_profile_grant(self, server_name: str) -> bool:
+        """Clear this profile's grant, but never log out the owner of a shared pool."""
+        home, _ = self._key(server_name)
+        selected = HermesTokenStorage(server_name, hermes_home=home)
+        local = HermesTokenStorage(server_name, hermes_home=home, token_dir=_get_token_dir(home))
+        if selected.pool_path != local.pool_path:
+            return False
+        self.remove(server_name, hermes_home=home, pool_path=local.pool_path, detach_participants=True)
+        return True
+
+    def detach(self, server_name: str, *, hermes_home: str | Path | None = None) -> _ProviderEntry | None:
+        """Evict this home's provider AND fence it: it left its pool (the entry's identity changed or the
+        profile stopped sharing) and must not present or refresh the grant it was built with. The pool
+        itself is untouched — it belongs to whoever still resolves it."""
+        entry = self.evict(server_name, hermes_home=hermes_home)
+        if entry is not None and entry.provider is not None:
+            self._detach_provider(entry.provider)
+        return entry
+
+    def unblock(self, server_name: str, *, hermes_home: str | Path | None = None) -> None:
+        """Lift a permanent-removal tombstone: the server was deliberately re-added or re-authorized."""
+        home, _ = self._key(server_name, hermes_home)
+        HermesTokenStorage(
+            server_name, hermes_home=home, token_dir=_get_token_dir(home), canonical=True
+        ).unblock_rebuild()
 
     def restore_entry(self, server_name: str, entry: _ProviderEntry | None, *, hermes_home: str | Path | None = None) -> None:
         if entry is None:
@@ -1223,10 +1454,9 @@ class MCPOAuthManager:
             return False
         async with entry.lock:
             try:
-                version = file_cache_version(
-                    _get_token_dir(hermes_home) / f"{_safe_filename(server_name)}.json",
-                    always_digest=True,
-                )
+                pool = self._entry_pool(entry)
+                path = Path(pool) if pool else HermesTokenStorage(server_name, hermes_home=hermes_home)._tokens_path()
+                version = file_cache_version(path, always_digest=True)
             except OSError:
                 return False
             if version == entry.last_version:

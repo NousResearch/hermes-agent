@@ -4180,6 +4180,15 @@ def _housekeeping_deferred_fts_retry() -> None:
                     store_location(store.scope))
 
 
+def _housekeeping_settled_result_compaction() -> None:
+    """One bounded batch per store this process holds open: a live session's settled results past the retry
+    horizon keep their reply and lose their transcript copy. A read and no write when nothing is due."""
+    from persistence_assembly import live_stores
+    with live_stores() as stores:
+        for store in stores:
+            _housekeeping_chore("Settled result compaction", store.maintenance.compact_settled_results)
+
+
 def _housekeeping_memory_trim() -> None:
     """Messaging-gateway counterpart to the TUI idle reaper; timer lane: full GC only once idle (#139763)."""
     from hermes_cli.mem_trim import trim_memory_when_idle
@@ -4267,6 +4276,7 @@ def _start_gateway_housekeeping(
         # profile's own (get_hermes_home()/load_config_readonly() bind to the scope).
         (1, "Plugin update check", profile_scoped_chore(runner, _housekeeping_plugin_update_check)),
         (1, "Deferred FTS retry tick", _housekeeping_deferred_fts_retry),
+        (1, "Settled result compaction tick", _housekeeping_settled_result_compaction),
         (1, "gateway housekeeping memory trim", _housekeeping_memory_trim),
         (1, "MCP config reconcile", _mcp_config_reconciler(runner)),
         # One ``stat`` per served home, then a detached child: cheap enough for every tick, and the

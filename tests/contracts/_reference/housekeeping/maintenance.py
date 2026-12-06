@@ -462,6 +462,10 @@ class InMemoryMaintenance:
         rows.sort(key=lambda row: row["started_at"])
         return tuple(SessionId(row["session_id"]) for row in rows)
 
+    def compact_settled_results(self) -> int:
+        """Reference limit: stored results are kept whole (session retirement does not compact them here either)."""
+        return 0
+
     def auto_archive_lineage(self, session_id: SessionId) -> bool:
         table = self._rows()
         if session_id not in table:

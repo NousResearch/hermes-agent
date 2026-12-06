@@ -140,7 +140,15 @@ import { $archivedSessions, loadArchivedSessions } from '@/store/sidebar-archive
 import { SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
 import { $sidebarSessionRankIds } from '@/store/sidebar-sort'
 
-import { type AppView, SIDEBAR_NAV_AREA, type SidebarNavContribution } from '../../routes'
+import {
+  type AppView,
+  ARTIFACTS_ROUTE,
+  CAPABILITIES_ROUTE,
+  CRON_ROUTE,
+  MESSAGING_ROUTE,
+  SIDEBAR_NAV_AREA,
+  type SidebarNavContribution
+} from '../../routes'
 import type { SidebarNavItem } from '../../types'
 import { type NewSessionSplitHandler, startNewSessionDrag } from '../new-session-drag'
 
@@ -176,7 +184,7 @@ import {
   useRepoWorktreeMap
 } from './projects'
 import { WorktreeDialog } from './projects/worktree-dialog'
-import { searchResultToSession } from './search-result-to-session'
+import { searchResultToSession, stripFtsMarkers } from './search-result-to-session'
 import {
   hasSessionArea,
   SidebarBlankState,
@@ -187,12 +195,12 @@ import {
 } from './section-states'
 import { buildSessionByAnyId, resolvePinnedSessions } from './session-index'
 import { SidebarSessionsSection, VIRTUALIZE_THRESHOLD } from './sessions-section'
+import { NavTrailingChips } from './nav-trailing'
 import { CONTEXT_SPLIT_KIT, SplitSubmenu } from './split-submenu'
 import { useEnteredProjectSessions } from './use-entered-project-sessions'
 import { useServerSessionSearch } from './use-server-session-search'
 
 export { searchResultToSession, stripFtsMarkers } from './search-result-to-session'
-
 // Non-session groups (messaging platforms) stay compact: show a few rows up
 // front, reveal more in larger steps on demand. Keeps a busy platform from
 // dominating the sidebar before the user asks to see it.
@@ -1572,6 +1580,7 @@ export function ChatSidebar({
                         size="sm"
                       />
                     )}
+                    <NavTrailingChips item={item} />
                   </SidebarMenuButton>
                 )
 

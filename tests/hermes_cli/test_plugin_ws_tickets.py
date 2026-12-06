@@ -998,3 +998,38 @@ def test_real_kanban_plugin_events_ws_opens_with_plugin_ticket_on_webapp(tmp_pat
             assert any(e.get("task_id") == created.json()["task"]["id"] for e in frame["events"])
     finally:
         _reset_for_tests()
+
+
+def test_prefixed_root_path_plugin_ws_ticket_opens(plugin_webapp):
+    """Under a non-empty ASGI ``root_path`` (e.g. ``/hermes`` behind a reverse proxy), both
+    ``PluginApiWebSocketGate`` and ``authenticate_plugin_ws`` must match the stripped route path
+    so ``_ws_auth_ok`` accepts the redeemed ticket principal instead of closing the socket."""
+    from hermes_cli import web_server
+
+    prefixed = TestClient(web_server.app, base_url="http://localhost", root_path="/hermes")
+    ticket = _mint_plugin(plugin_webapp.client, "probe")
+    with prefixed.websocket_connect(
+        "ws://localhost/hermes/api/plugins/probe/events",
+        headers=_origin(),
+        subprotocols=_plugin_protocols(ticket),
+    ) as ws:
+        assert ws.accepted_subprotocol == _PLUGIN_PROTO
+        info = ws.receive_json()
+        assert info["home"] == str(plugin_webapp.launch)
+        assert info["secret"] == "launch-secret"
+        assert ticket not in info["seen_protocols"]
+        ws.send_text("bye")
+
+    # Spent ticket and URL token remain refused on the prefixed route.
+    _expect_refused(
+        prefixed,
+        "ws://localhost/hermes/api/plugins/probe/events",
+        headers=_origin(),
+        subprotocols=_plugin_protocols(ticket),
+    )
+    _expect_refused(
+        prefixed,
+        f"ws://localhost/hermes/api/plugins/probe/events?token={_TOKEN}",
+        headers=_origin(),
+    )
+

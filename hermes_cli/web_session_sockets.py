@@ -147,7 +147,11 @@ def validate_plugin_id(plugin: Optional[str]) -> Optional[str]:
 
 def authenticate_plugin_ws(ws) -> Optional[dict[str, Any]]:
     """The principal :func:`redeem_plugin_ws_ticket` stamped for this plugin socket, or None."""
-    if not ws.url.path.startswith("/api/plugins/"):
+    from starlette._utils import get_route_path
+
+    scope = getattr(ws, "scope", None)
+    path = get_route_path(scope) if isinstance(scope, dict) and "path" in scope else ws.url.path
+    if not path.startswith("/api/plugins/"):
         return None
     state = getattr(ws, "state", None)
     return getattr(state, "plugin_ws_ticket_principal", None) if state is not None else None

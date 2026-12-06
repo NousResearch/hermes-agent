@@ -36,7 +36,7 @@ from agent.turn_failure_copy import (
     _NONRETRYABLE_LABELS, _REASON_EXTRA_LINES, CONTENT_POLICY_NEXT_STEPS, content_policy_copy, exhausted_copy, limit_reset_copy, nonretryable_copy,
     provider_label_for, site_copy, stamp_failure,
 )
-from agent.route_verdicts import route_visit
+from agent.route_verdicts import is_streaming_refusal_error, route_visit
 from agent.turn_retry_state import TurnRetryState
 from agent.turn_recovery_codex import (
     _codex_soft_failure_error, _is_codex_token_expired, _is_xai_bad_credentials_403, _recover_stale_codex_reasoning,
@@ -425,6 +425,26 @@ _AUTH_REFRESH_NOTES = {
 }
 
 
+def _recover_streaming_refusal(agent: Any, api_error: Exception, classified: Any,
+                               _retry: TurnRetryState) -> bool:
+    """One-shot same-route non-streamed retry for an explicit streaming-channel refusal
+    (kanban t_e0499185). ``chat_completion_helpers._maybe_disable_streaming`` has already
+    latched ``_disable_streaming``, so the retry issues the SAME route non-streamed instead
+    of falling through to provider-fallback activation — whose ``Fallback activated`` line
+    trips the heartbeat's false-positive outage ONSET alert. One shot per route visit; a
+    route change re-arms it."""
+    if (classified.reason != FailoverReason.format_error
+            or not is_streaming_refusal_error(api_error)
+            or _retry.streaming_refusal_retry_visit == route_visit(agent)):
+        return False
+    _retry.streaming_refusal_retry_visit = route_visit(agent)
+    logger.info(
+        "Streaming-refusal recovery: %s/%s rejected the streaming channel — "
+        "retrying the same route non-streamed.",
+        getattr(agent, "provider", "") or "?", getattr(agent, "model", "") or "?")
+    return True
+
+
 def _recover_format_errors(
     agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState,
     messages: list[dict[str, Any]], api_messages: Any,
@@ -432,6 +452,11 @@ def _recover_format_errors(
     """One-shot format-recovery strips: thinking-signature → invalid-encrypted-content
     replay disable → native-compaction reject → llama.cpp grammar strip. Returns True when
     the request was repaired and should be retried."""
+    # Explicit provider refusal of the streaming CHANNEL (kanban t_e0499185): the ROUTE rejects
+    # the channel, not the request — re-issue the SAME route non-streamed instead of falling
+    # through to provider-fallback activation.
+    if _recover_streaming_refusal(agent, api_error, classified, _retry):
+        return True
     # Upstream mutation can invalidate a thinking signature. Native Anthropic has multiple replay
     # carriers and preserved historical blocks, so suppress the rejected opaque blocks across all
     # carriers and persist that suppression. Other transports keep their established one-request

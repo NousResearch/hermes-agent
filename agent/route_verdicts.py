@@ -13,7 +13,10 @@ The primary's own verdicts come back with it. ``_disable_streaming`` resets to t
 from __future__ import annotations
 
 import copy
+import logging
 from typing import Any
+
+logger = logging.getLogger("agent.route_verdicts")
 
 ROUTE_REJECTION_FIELDS = (
     "_reasoning_disable_rejected", "_reasoning_floor_required", "_reasoning_effort_rejected",
@@ -99,3 +102,48 @@ def primary_runtime_for_restore(agent: Any) -> Any:
     """A copy of ``agent._primary_runtime`` for a ``/model ... --once`` restore, carrying the
     primary's current verdicts (the live ones when the agent is on its primary right now)."""
     return _stamp_primary_verdicts(agent, copy.deepcopy(getattr(agent, "_primary_runtime", None)))
+
+
+# Explicit refusals of the streaming CHANNEL itself (kanban t_e0499185): a provider such
+# as dp2_router answers a streaming request with HTTP 400 {"detail":"TTC mode does not
+# support streaming"}. The ROUTE rejects the channel, not the request, so this is a route
+# verdict: ``chat_completion_helpers._maybe_disable_streaming`` latches ``_disable_streaming``
+# and ``turn_recovery`` retries the SAME route non-streamed instead of falling through to
+# provider-fallback activation (which logs ``Fallback activated`` and trips the heartbeat's
+# false-positive provider-outage ONSET alert). Narrow wordings only; never a generic
+# "... does not support X".
+_STREAMING_REFUSAL_PHRASES = (
+    "does not support streaming", "streaming not supported",
+    "streaming is not supported", "streaming unsupported", "supports no streaming",
+)
+
+
+def is_streaming_refusal_error(exc: BaseException) -> bool:
+    """True when ``exc`` explicitly states the provider rejects the streaming channel.
+
+    Status-gated (400/422) plus a narrow wording whitelist so an unrelated 400 can never
+    match: a generic "... does not support X" stays a request error.
+    """
+    response = getattr(exc, "response", None)
+    status = getattr(exc, "status_code", None) or getattr(response, "status_code", None)
+    if status not in (400, 422):
+        return False
+    lowered = str(exc).lower()
+    return any(p in lowered for p in _STREAMING_REFUSAL_PHRASES)
+
+
+def latch_streaming_refusal(agent: Any, exc: BaseException) -> None:
+    """Record an explicit streaming refusal as a route verdict: latch ``_disable_streaming``
+    (reset on route change), WARNING-log the switch, and warn the user. ``turn_recovery``'s
+    one-shot rung then re-issues the SAME route non-streamed instead of activating the
+    provider-fallback chain."""
+    agent._disable_streaming = True
+    logger.warning(
+        "Provider rejected streaming outright (%s); switching %s/%s to non-streaming on this route.",
+        exc, getattr(agent, "provider", "") or "unknown", getattr(agent, "model", "") or "unknown")
+    # Durable channel, not _buffer_status: this recovery is expected to SUCCEED, and buffered
+    # retry chatter is dropped on successful recovery. Fires at most once per route.
+    emit = getattr(agent, "_emit_warning", None)
+    if callable(emit):
+        emit("⚠️ Provider does not support streaming for this model/provider — retrying this turn "
+             "without streaming (streaming stays off on this route).")

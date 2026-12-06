@@ -30,6 +30,8 @@ from hermes_constants import PARTIAL_STREAM_STUB_ID, FINISH_REASON_LENGTH
 from agent.error_classifier import (
     FailoverReason, PROVIDER_STREAM_EMPTY_FRAME_ERROR_CODE, PROVIDER_STREAM_NON_JSON_ERROR_CODE,
     _extract_status_code)
+from agent.route_verdicts import is_streaming_refusal_error, latch_streaming_refusal
+from agent.context_estimation import estimate_request_context_tokens
 from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
 from agent.errors import EmptyStreamError
 from agent.chat_completion_local import _streams_llamacpp, stale_giveup
@@ -55,7 +57,6 @@ from agent.repetition_guard import RunawayStreamWatch, is_repetition_dominated
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
 from terminal_backends.lifecycle import is_persistent_env
 from utils import base_url_host_matches, base_url_hostname, env_float, env_int
-from session_rules.turns import _IMAGE_PART_TYPES
 
 logger = logging.getLogger(__name__)
 _OPENROUTER_PROVIDER_SORT_VALUES = {"throughput", "latency", "price"}
@@ -359,58 +360,6 @@ def _provider_stream_error_from_text(text: str, finish_reason: Optional[str], *,
     if text.strip():
         return _error({}, None)
     return None
-
-
-def _image_part_chars(part: dict[str, Any], image_cost: int) -> int:
-    """Char-equivalent of one image content part: the per-image cost learned from provider usage
-    (x4 chars/token), never the base64 payload length. A single native screenshot priced as text
-    read as ~100K+ tokens and selected the giant-conversation watchdog tiers (#63871, #76411)."""
-    text = part.get("text")
-    return image_cost * 4 + (len(text) if isinstance(text, str) else 0)
-
-
-def _payload_chars(value: Any, image_cost: int) -> int:
-    """``len(str(value))`` with image content parts priced at ``image_cost`` tokens each."""
-    if value is None:
-        return 0
-    if isinstance(value, dict):
-        part_type = value.get("type")
-        # JSON-Schema nodes may hold a sub-schema (``properties.type``) or a multi-type list
-        # under the "type" key; only scalar content-part types can ever match (#104793).
-        if isinstance(part_type, str) and part_type in _IMAGE_PART_TYPES and any(k in value for k in ("image_url", "image", "source", "file_id")):
-            return _image_part_chars(value, image_cost)
-        return sum(len(str(k)) + 6 + _payload_chars(v, image_cost) for k, v in value.items())
-    if isinstance(value, list):
-        return sum(_payload_chars(item, image_cost) for item in value) + 2 * len(value)
-    return len(str(value))
-
-
-def estimate_request_context_tokens(api_payload: Any) -> int:
-    """Cheap char/4 context estimate for the stale-call detectors. Handles both
-    wire shapes so Codex turns don't report ~0 tokens: list -> Chat ``messages``;
-    dict with ``messages`` (+``tools``); dict with ``input`` (Responses API,
-    +``instructions``/``tools``); any other dict -> sum of its values. Image parts
-    cost the learned per-image price, not their base64 length."""
-    from agent.image_token_cost import current_image_token_cost
-
-    image_cost = current_image_token_cost()
-
-    def _chars(value: Any) -> int:
-        return _payload_chars(value, image_cost)
-
-    if isinstance(api_payload, list):
-        return sum(_chars(item) for item in api_payload) // 4
-    if not isinstance(api_payload, dict):
-        return _chars(api_payload) // 4
-    messages = api_payload.get("messages")
-    if isinstance(messages, list):
-        total_chars = sum(_chars(item) for item in messages)
-        if "tools" in api_payload:
-            total_chars += _chars(api_payload.get("tools"))
-        return total_chars // 4
-    if "input" in api_payload:
-        return sum(_chars(api_payload.get(k)) for k in ("input", "instructions", "tools")) // 4
-    return sum(_chars(value) for value in api_payload.values()) // 4
 
 
 def _is_openai_codex_backend(agent) -> bool:
@@ -3431,8 +3380,9 @@ class _StreamingCall(StreamingWaitMonitor):
         """Flip to non-streaming for failures streaming itself cannot survive, or that
         re-streaming can only repeat: the provider rejecting streams outright,
         AnthropicBedrock IAM lacking InvokeModelWithResponseStream, a custom anthropic_messages
-        provider emitting SSE events out of order (#72833), or a gateway answering
-        with contentless SSE keepalive frames (a degraded gateway answers every
+        provider emitting SSE events out of order (#72833), an explicit provider refusal of
+        the streaming channel (dp2_router-style TTC aliases, kanban t_e0499185), or a gateway
+        answering with contentless SSE keepalive frames (a degraded gateway answers every
         streaming request that way, so the retry must change channel to make progress).
         llama-server stays on streaming: the router can't cancel a non-streamed request."""
         if _streams_llamacpp(self.agent):
@@ -3449,6 +3399,13 @@ class _StreamingCall(StreamingWaitMonitor):
             self.agent._emit_warning(
                 "⚠️ Provider stream returned an empty keepalive frame — retrying this turn "
                 "without streaming (streaming stays off on this route).")
+            return
+        # Explicit provider refusal of the streaming channel (kanban t_e0499185): the ROUTE
+        # rejects the channel, not the request — latch the verdict + warn; ``turn_recovery``'s
+        # one-shot rung then re-issues the SAME route non-streamed instead of activating the
+        # provider-fallback chain (which trips the heartbeat's fallback-ONSET alert).
+        if is_streaming_refusal_error(e):
+            latch_streaming_refusal(self.agent, e)
             return
         from agent.anthropic_adapter import _is_stream_unavailable_error
         if not _is_stream_unavailable_error(e):

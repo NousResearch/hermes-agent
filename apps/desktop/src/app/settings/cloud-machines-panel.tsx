@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useMemo, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { EmptyState } from '@/components/ui/empty-state'
 import { Loader } from '@/components/ui/loader'
+import type { DesktopRegistryConnection } from '@/global'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { Cloud, Loader2, MoreHorizontal, Plus, RefreshCw } from '@/lib/icons'
@@ -31,11 +32,14 @@ import { type CloudMachinesCopy, useCloudMachinesCopy } from './cloud-machines-c
 import {
   accountTeamName,
   actionErrorMessage,
+  cloudConnectionOrigins,
+  cloudMachinesBridge,
   type CloudMachinesLoad,
   machineHealthLabel,
   machineStatusKind,
   machineStatusLabel,
-  STATUS_TONE
+  STATUS_TONE,
+  useCloudMachines
 } from './cloud-machines-state'
 import { ListRow, Pill, SectionHeading } from './primitives'
 import { SettingsAddRow, SettingsCard, SettingsGroup } from './settings-card'
@@ -444,4 +448,41 @@ function hostOf(url: string): string {
   } catch {
     return url
   }
+}
+
+/**
+ * Everything the Saved connections section needs from Hermes Cloud, in one place: which saved
+ * rows are machines Desktop saved itself, the editor's Cloud tab wiring, the Remove copy for an
+ * auto-saved machine (it comes back with its account's next listing), and the section itself
+ * (hidden while the add editor's Cloud tab already offers the sign-in). Empty without a
+ * machines bridge (older main process, the Webapp).
+ */
+export function useCloudRegistryWiring(
+  editor: { id?: null | string; kind: string } | null,
+  removeConfirmDesc: (label: string) => string
+) {
+  const copy = useCloudMachinesCopy()
+  const bridge = cloudMachinesBridge()
+  const machines = useCloudMachines(bridge)
+  const snapshot = machines.load.state === 'ready' ? machines.load.snapshot : null
+  const origins = useMemo(() => cloudConnectionOrigins(snapshot), [snapshot])
+
+  const editorCloud = bridge
+    ? { autoSaved: Boolean(editor?.id && origins.has(editor.id)), bridge, load: machines.load, publish: machines.publish }
+    : undefined
+
+  const removeDescription = (target: DesktopRegistryConnection): string => {
+    const origin = origins.get(target.id)
+
+    return origin ? copy.removeAutoDesc(target.label, accountTeamName(origin.account)) : removeConfirmDesc(target.label)
+  }
+
+  const addingCloud = editor?.kind === 'cloud' && !editor.id
+
+  const section =
+    bridge && !addingCloud ? (
+      <CloudMachinesSection bridge={bridge} load={machines.load} publish={machines.publish} retry={machines.retry} />
+    ) : null
+
+  return { editorCloud, origins, removeDescription, section }
 }

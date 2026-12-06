@@ -55,6 +55,35 @@ interface CreateMachineDialogProps {
   onClose: () => void
 }
 
+/** The dialog's title and description per phase (form-like phases share the create heading). */
+function phaseHeading(phase: Phase, copy: CloudMachinesCopy, team: string): { description: string; title: string } {
+  const create = copy.create
+
+  switch (phase.kind) {
+    case 'provisioning':
+      return { description: create.provisioningDesc, title: create.provisioningTitle(phase.machine.name) }
+    case 'slow':
+      return { description: create.slowDesc, title: create.slowTitle }
+    case 'ready':
+      return { description: create.readyDesc, title: create.readyTitle }
+    case 'failed':
+      return { description: create.machineFailed, title: create.failedTitle }
+    default:
+      return { description: create.desc(team), title: create.title }
+  }
+}
+
+/** The portal's default size (else the first available one) and default model, preselected. */
+function defaultChoices({ options }: CloudMachineEligibility): { model?: string; size?: string } {
+  const sizes = options?.sizes ?? []
+  const models = options?.models ?? []
+
+  return {
+    size: (sizes.find(s => s.isDefault && s.available) ?? sizes.find(s => s.available))?.value,
+    model: (models.find(m => m.isDefault) ?? models[0])?.value
+  }
+}
+
 /**
  * Create a Hermes Cloud machine for one account: eligibility first (sizes, models, prices, what
  * blocks it), then the create, then the machine's own status until it is RUNNING with a dashboard.
@@ -79,11 +108,11 @@ export function CreateMachineDialog({ bridge, entry, open, onClose }: CreateMach
     bridge
       .eligibility(accountId)
       .then(eligibility => {
-        const options = eligibility.options
+        const choices = defaultChoices(eligibility)
 
-        setSize((options?.sizes.find(s => s.isDefault && s.available) ?? options?.sizes.find(s => s.available))?.value)
-        setModel((options?.models.find(m => m.isDefault) ?? options?.models[0])?.value)
-        setPhase({ eligibility, kind: eligibility.canCreate && options ? 'form' : 'blocked' })
+        setSize(choices.size)
+        setModel(choices.model)
+        setPhase({ eligibility, kind: eligibility.canCreate && eligibility.options ? 'form' : 'blocked' })
       })
       .catch(() => setPhase({ kind: 'optionsFailed' }))
   }, [accountId, bridge])
@@ -147,33 +176,17 @@ export function CreateMachineDialog({ bridge, entry, open, onClose }: CreateMach
     }
   }
 
-  const team = accountTeamName(entry.account)
+  const heading = phaseHeading(phase, copy, accountTeamName(entry.account))
 
   return (
     <Dialog onOpenChange={next => !next && onClose()} open={open}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle icon={Cloud}>
-            {phase.kind === 'provisioning' || phase.kind === 'slow'
-              ? phase.kind === 'slow'
-                ? copy.create.slowTitle
-                : copy.create.provisioningTitle(phase.machine.name)
-              : phase.kind === 'ready'
-                ? copy.create.readyTitle
-                : phase.kind === 'failed'
-                  ? copy.create.failedTitle
-                  : copy.create.title}
+            {heading.title}
           </DialogTitle>
           <DialogDescription>
-            {phase.kind === 'provisioning'
-              ? copy.create.provisioningDesc
-              : phase.kind === 'slow'
-                ? copy.create.slowDesc
-                : phase.kind === 'ready'
-                  ? copy.create.readyDesc
-                  : phase.kind === 'failed'
-                    ? copy.create.machineFailed
-                    : copy.create.desc(team)}
+            {heading.description}
           </DialogDescription>
         </DialogHeader>
 

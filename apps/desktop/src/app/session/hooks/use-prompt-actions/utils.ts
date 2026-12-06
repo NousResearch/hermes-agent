@@ -1,5 +1,5 @@
 import type { AppendMessage } from '@assistant-ui/react'
-import { JsonRpcGatewayError } from '@hermes/shared'
+import { jsonRpcErrorReason, JsonRpcGatewayError } from '@hermes/shared'
 
 import { translateNow, type Translations } from '@/i18n'
 import type { ChatMessage } from '@/lib/chat-messages'
@@ -54,6 +54,10 @@ export function inlineErrorMessage(error: unknown, fallback: string): string {
 }
 
 export function isSessionNotFoundError(error: unknown): boolean {
+  if (error instanceof JsonRpcGatewayError && error.code === 4001 && jsonRpcErrorReason(error) === 'not_found') {
+    return true
+  }
+
   const message = error instanceof Error ? error.message : String(error)
 
   return /session not found/i.test(message)

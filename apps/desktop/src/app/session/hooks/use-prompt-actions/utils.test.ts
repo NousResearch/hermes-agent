@@ -140,6 +140,9 @@ describe('session error classifiers', () => {
     expect(isSessionBusyError(new Error('session busy'))).toBe(true)
     expect(isSessionNotFoundError(new Error('other'))).toBe(false)
     expect(isSessionBusyError(new Error('other'))).toBe(false)
+    expect(isSessionNotFoundError(new JsonRpcGatewayError('not_found', { code: 4004, data: { reason: 'not_found' } }))).toBe(
+      false
+    )
   })
 })
 
@@ -210,6 +213,26 @@ describe('withSessionNotFoundResume', () => {
       result: `ok:${FRESH}`,
       sessionId: FRESH
     })
+    expect(call.mock.calls.map(c => c[0])).toEqual([DEAD, FRESH])
+  })
+
+  it('resumes and retries once for the canonical gateway session-not-found refusal', async () => {
+    const d = deps()
+    const refusal = new JsonRpcGatewayError('not_found', { code: 4001, data: { reason: 'not_found' } })
+    const call = vi.fn(async (sid: string) => {
+      if (sid === DEAD) {
+        throw refusal
+      }
+
+      return `ok:${sid}`
+    })
+
+    expect(await withSessionNotFoundResume(DEAD, STORED, call, d)).toEqual({
+      recovered: true,
+      result: `ok:${FRESH}`,
+      sessionId: FRESH
+    })
+    expect(d.requestGateway).toHaveBeenCalledTimes(1)
     expect(call.mock.calls.map(c => c[0])).toEqual([DEAD, FRESH])
   })
 

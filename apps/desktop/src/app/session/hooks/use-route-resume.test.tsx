@@ -971,7 +971,7 @@ describe('useRouteResume bounded auto-retry after a failed resume', () => {
 
       expect(resumeSession).toHaveBeenCalledWith('m1', true, { connectionId: 'mini', profile: 'research' })
     } finally {
-      _resetSessionOwnerHintsForTests()
+      _resetSessionOwnerHintsForTests({ storage: true })
       window.history.replaceState(null, '', '/#/')
     }
   })

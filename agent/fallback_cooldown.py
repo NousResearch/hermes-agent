@@ -64,7 +64,7 @@ def switch_deferred_by_reset(agent, reason: FailoverReason | None, reset_at) -> 
     primary instead of ever eagerly switching to ``fallback_providers`` on a rate limit."""
     if reason not in _RATE_LIMIT_FAILOVER_REASONS or getattr(agent, "_fallback_activated", False):
         return False
-    if _kanban_worker_backoff_only():
+    if reason == FailoverReason.rate_limit and _kanban_worker_backoff_only():
         logging.info(
             "Kanban worker rate-limited on primary — backing off/retrying the same model instead "
             "of switching to fallback_providers (rig-contention fix, t_d198fcea)"

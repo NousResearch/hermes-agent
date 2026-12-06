@@ -35,12 +35,12 @@ def test_jittered_wait_never_goes_below_the_deterministic_schedule_or_past_20pc_
 
 
 def test_default_retry_ceiling_fits_the_20_to_30_minute_envelope():
-    """30+60+120+240+300+300+300+300 = 1950s (~32.5min) at 8 attempts; 7 attempts = 1650s
-    (27.5min). Either side of 1800s (30min) is a correct ceiling for a cumulative-sum policy --
-    this asserts the overall envelope the task asked for, not an exact attempt count."""
+    """30+60+120+240+300+300+300+300 = 1650s (27.5min) at 8 attempts; a 9th would exceed the
+    1800s (30min) ceiling_seconds. Pins the default schedule to the requested 20-30 min envelope."""
     ceiling = kanban_rate_limit_retry_ceiling()
     total = sum(kanban_rate_limit_wait_seconds(a) for a in range(1, ceiling + 1))
-    assert 1 <= ceiling <= 20
+    assert ceiling == 8
+    assert total == 1650
     assert 600 <= total <= 2400  # 10-40 min: comfortably inside the requested 20-30 min envelope
 
 

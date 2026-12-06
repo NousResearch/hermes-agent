@@ -1480,9 +1480,11 @@ def compute_error_backoff(
     wait_time = _retry_after if _retry_after is not None else jittered_backoff(retry_count, base_delay=2.0, max_delay=60.0)
     _backoff_policy = None
     _adaptive = is_rate_limited or is_zai_coding_overload
-    if is_kanban_worker_rate_limited and is_rate_limited and _retry_after is None:
+    if is_kanban_worker_rate_limited and is_rate_limited:
         from agent.kanban_rate_limit_backoff import kanban_rate_limit_backoff
-        wait_time = kanban_rate_limit_backoff(retry_count)
+        # Retry-After is a floor, never a shortcut past the schedule: the retry ceiling is
+        # derived from the schedule's cumulative sum, so shorter waits would exhaust it early.
+        wait_time = max(kanban_rate_limit_backoff(retry_count), _retry_after or 0.0)
         _backoff_policy = "kanban_worker_backoff"
     elif _adaptive and _retry_after is None:
         wait_time, _backoff_policy = adaptive_rate_limit_backoff(
@@ -1920,7 +1922,9 @@ def route_classified_error(
     # backoff schedule (agent/kanban_rate_limit_backoff.py) that compute_error_backoff applies
     # below. Attended surfaces (no kanban task id) are unaffected.
     from agent.kanban_turn_recovery import kanban_task_id
-    _is_kanban_worker_rate_limited = is_rate_limited and kanban_task_id() is not None
+    _is_kanban_worker_rate_limited = (
+        classified.reason == FailoverReason.rate_limit and kanban_task_id() is not None
+    )
     if _is_kanban_worker_rate_limited:
         from agent.kanban_rate_limit_backoff import kanban_rate_limit_retry_ceiling
         max_retries = max(max_retries, kanban_rate_limit_retry_ceiling())

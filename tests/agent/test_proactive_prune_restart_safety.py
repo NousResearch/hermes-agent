@@ -792,10 +792,15 @@ def test_a_latched_generation_rearms_at_turn_start_and_the_prune_commits(store) 
     assert isinstance(_model_config(store, session_id)[_REARM_KEY], (int, float))
 
 
-@pytest.mark.parametrize("failure", ["raises", "grew"])
+@pytest.mark.parametrize("failure", ["raises", "grew", "reordered", "unmarked"])
 def test_a_failed_rearm_keeps_the_lockout_and_the_live_turn(store, caplog, failure) -> None:
     """Fail closed in the same direction as `_adopt_grown_durable_parent`: one more locked-out generation
-    is cheaper than a transcript that lost a row."""
+    is cheaper than a transcript that lost a row.
+
+    ``reordered`` is what a length check alone cannot catch (same ids, different order — the index the
+    caller keeps would name a different message). ``unmarked`` is a read whose rows lost the born-durable
+    marker: adopting them would hand every row to the next flush as new.
+    """
     session_id = f"PRUNE_REARM_FAIL_CLOSED_{failure.upper()}"
     agent, held = _latched_generation(store, session_id)
     durable = conversation(store, session_id, _WITH_ROW_IDS)
@@ -807,9 +812,16 @@ def test_a_failed_rearm_keeps_the_lockout_and_the_live_turn(store, caplog, failu
     if failure == "raises":
         patcher = patch("agent.conversation_compression_store._read_conversation",
                         side_effect=RuntimeError("store down"))
-    else:  # another surface appended: the rows held are no longer the whole durable generation
+    elif failure == "grew":  # another surface appended: the rows held are no longer the whole generation
         patcher = patch("agent.conversation_compression_store._read_conversation",
                         return_value=durable + [{"role": "user", "content": "appended", "_row_id": 10**7}])
+    elif failure == "reordered":  # same length, same ids, transposed: a length check alone would adopt it
+        patcher = patch("agent.conversation_compression_store._read_conversation",
+                        return_value=durable[:1] + [durable[2], durable[1]] + durable[3:])
+    else:  # same rows, born-durable marker missing
+        patcher = patch("agent.conversation_compression_store._read_conversation",
+                        return_value=[{k: v for k, v in m.items()
+                                       if k != compressor_module._DB_PERSISTED_MARKER} for m in durable])
 
     with patcher, caplog.at_level(logging.WARNING, logger="agent.context_compressor"):
         turn_start_cold_prune(agent, out, "t")

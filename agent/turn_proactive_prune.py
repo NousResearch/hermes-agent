@@ -47,7 +47,9 @@ def turn_start_cold_prune(agent: Any, out: Any, effective_task_id: Any) -> None:
                    for m in out.messages[idx:])):
         return
     prefix = out.messages[:idx]
-    rearmed = agent.context_compressor.rearm_stale_generation(prefix)
+    # A plugin ContextEngine is not a ContextCompressor and has no rearm; the hook is optional.
+    rearm = getattr(agent.context_compressor, "rearm_stale_generation", None)
+    rearmed = rearm(prefix) if callable(rearm) else None
     if isinstance(rearmed, list) and len(rearmed) == len(prefix):
         prefix = rearmed
         out.messages = prefix + out.messages[idx:]

@@ -226,8 +226,10 @@ class ProactivePruneMixin:
             return None
         if len(durable) != len(messages) or [m.get("_row_id") for m in durable] != held_ids:
             return None
-        # The prefix is durable by construction: stamp it, or the next persist walk re-inserts it as new.
-        _cc().stamp_db_persisted_markers(durable)
+        # Rows read back from the store are durable by construction (`db_persisted` defaults True, which
+        # emits the marker). Adopt only marked rows: an unmarked one would reach the next flush as new.
+        if not all(m.get(_cc()._DB_PERSISTED_MARKER) is True for m in durable):
+            return None
         latch.pop(session_id, None)
         logger.info(
             "Proactive prune re-armed for session=%s: durable prefix reloaded over held tip row %s",

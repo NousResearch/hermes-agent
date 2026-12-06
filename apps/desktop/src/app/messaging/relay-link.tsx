@@ -16,7 +16,7 @@ import {
 import { useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { Copy, ExternalLink, QrCode } from '@/lib/icons'
-import { confirm } from '@/store/confirm'
+import { confirmInScope } from '@/store/confirm'
 import { notify, notifyError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -227,7 +227,7 @@ export function RelayLinkSetup({
 
   // An unlinked account stops reaching this agent until it links again, so ask first and name it.
   const unlink = async (account: RelayLinkedAccount) => {
-    const confirmed = await confirm({
+    const confirmed = await confirmInScope({
       cancelLabel: t.common.cancel,
       confirmLabel: r.unlink,
       description: r.unlinkConfirmDesc(accountLabel(account), platform.name),

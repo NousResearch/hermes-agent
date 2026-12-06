@@ -10,7 +10,7 @@ import {
   agentPluginRestartTarget,
   clearAgentPluginRestartAfterGatewayRestart
 } from '@/store/agent-plugin-restart'
-import { confirm } from '@/store/confirm'
+import { confirmInScope } from '@/store/confirm'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { reconnectGateway } from '@/store/gateway-reconnect'
@@ -116,7 +116,7 @@ function restartMachineLabel(profile?: ProfileScope): string {
 // A restart the user picked from a menu or the palette drops every running turn on the machine, so
 // it asks first even when the gateway serves one profile, naming the machine it lands on.
 function confirmPlainGatewayRestart(profile?: ProfileScope): Promise<boolean> {
-  return confirm({
+  return confirmInScope({
     title: translateNow('shell.gatewayMenu.restartTitle'),
     description: translateNow('shell.gatewayMenu.restartBody'),
     details: [{ label: translateNow('shell.gatewayMenu.gateway'), value: restartMachineLabel(profile) }],
@@ -143,7 +143,7 @@ export async function confirmSharedGatewayRestart(
     return askAlways && !(await confirmPlainGatewayRestart(profile)) ? false : null
   }
 
-  const ok = await confirm({
+  const ok = await confirmInScope({
     title: translateNow('commandCenter.sharedGatewayRestartTitle'),
     description: translateNow('commandCenter.sharedGatewayRestartDescription', shared.join(', ')),
     details: [{ label: translateNow('shell.gatewayMenu.gateway'), value: restartMachineLabel(profile) }],

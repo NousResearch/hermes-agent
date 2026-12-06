@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { getHermesConfigDefaults, getHermesConfigRecord, saveHermesConfig } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
-import { confirm } from '@/store/confirm'
+import { confirmInScope } from '@/store/confirm'
 import { notifyError } from '@/store/notifications'
 import { $settingsRequestProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
@@ -47,7 +47,7 @@ export function useConfigTransfer(importInputRef: RefObject<HTMLInputElement | n
   const resetConfig = async () => {
     triggerHaptic('warning')
 
-    const ok = await confirm({
+    const ok = await confirmInScope({
       confirmLabel: t.settings.resetToDefaults,
       destructive: true,
       details: scopeDetails,

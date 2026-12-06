@@ -509,7 +509,31 @@ describe.each([
     dialog = await screen.findByRole('dialog')
     expect(updateAll).not.toHaveBeenCalled()
     fireEvent.click(within(dialog).getByRole('button', { name: en.settings.connections.updateAll }))
-    await waitFor(() => expect(updateAll).toHaveBeenCalledOnce())
+    // Only the machines the dialog listed: a row another window adds meanwhile is not in the plan.
+    await waitFor(() =>
+      expect(updateAll).toHaveBeenCalledExactlyOnceWith({ onlyIds: registry.connections.map(row => row.id) })
+    )
+  })
+
+  // It restarts running work on every machine, so it is a destructive confirm: the redesign opens it
+  // on Cancel, and Enter there sends nothing.
+  it.runIf(redesign)('opens on Cancel, so a stray Enter updates nothing', async () => {
+    $shellChoice.set(redesign)
+    const updateAll = vi.fn().mockResolvedValue({ ok: true, results: [] })
+    Object.assign(window.hermesDesktop.connections!, { updateAll })
+    render(
+      <>
+        <ConnectionsRegistrySection />
+        <ConfirmHost />
+      </>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: en.settings.connections.updateAll }))
+    const cancel = within(await screen.findByRole('dialog')).getByRole('button', { name: en.common.cancel })
+    // eslint-disable-next-line no-restricted-globals -- asserting real focus requires the live document
+    await waitFor(() => expect(document.activeElement).toBe(cancel))
+    fireEvent.keyDown(cancel, { key: 'Enter' })
+    expect(updateAll).not.toHaveBeenCalled()
   })
 })
 

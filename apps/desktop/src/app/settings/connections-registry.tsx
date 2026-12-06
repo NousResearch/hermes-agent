@@ -516,12 +516,16 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
       return
     }
 
-    const targets = (registry?.connections ?? []).filter(connection => connection.kind !== 'cloud')
+    // The plan the dialog names is the plan Electron runs: a machine another window adds while the
+    // dialog is open is not in `onlyIds`, so it is never updated without being listed.
+    const listed = registry?.connections ?? []
+    const targets = listed.filter(connection => connection.kind !== 'cloud')
 
     const confirmed = await confirm({
       cancelLabel: t.common.cancel,
       confirmLabel: s.updateAll,
       description: s.updateAllConfirmDesc,
+      destructive: true,
       // One row per kind, its machines one per line (the dialog keys rows by label).
       details: [...new Set(targets.map(connection => connection.kind))].map(kind => ({
         label: kindMeta[kind].label,
@@ -540,7 +544,7 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
     setUpdatingAll(true)
 
     try {
-      const { results } = await bridge.updateAll()
+      const { results } = await bridge.updateAll({ onlyIds: listed.map(connection => connection.id) })
 
       for (const row of results) {
         if (row.ok) {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 
 import { test } from 'vitest'
 
-import { updateConnectionsBeforeLocal } from './update-order'
+import { updateAllSelection, updateConnectionsBeforeLocal } from './update-order'
 
 test('a local handoff waits for remote updates that outlive its exit deadline', async () => {
   let finishRemote: () => void = () => {}
@@ -58,4 +58,18 @@ test('remote updates still run concurrently with each other', async () => {
 
   assert.deepEqual(results, ['ssh', 'remote', 'ssh'])
   assert.equal(maxRunning, 3)
+})
+
+test('update all reaches only the rows its confirm dialog listed', () => {
+  const registry = [{ id: 'local' }, { id: 'homelab' }, { id: 'added-meanwhile' }]
+
+  assert.deepEqual(
+    updateAllSelection(registry, { onlyIds: ['local', 'homelab'] }).map(row => row.id),
+    ['local', 'homelab']
+  )
+  assert.deepEqual(
+    updateAllSelection(registry, { excludeIds: ['local'] }).map(row => row.id),
+    ['homelab', 'added-meanwhile']
+  )
+  assert.deepEqual(updateAllSelection(registry, undefined), registry)
 })

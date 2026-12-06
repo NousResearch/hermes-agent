@@ -488,6 +488,34 @@ describe('MessagingView restart banner', () => {
     }
   })
 
+  // A warning stays with the profile whose save raised it: picking another profile in "Applies to"
+  // must not make its "Restart now" restart that profile (and clear the first one's warning).
+  it('keeps a pending restart with the profile that raised it across an Applies-to change', async () => {
+    getMessagingPlatforms.mockResolvedValue({ platforms: [platform({ env_vars: [tokenField] })] })
+
+    try {
+      await renderMessaging()
+
+      fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'secret-1' } })
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /Save changes/ }))
+      })
+      expect(await screen.findByRole('button', { name: 'Restart now' })).toBeTruthy()
+
+      await act(async () => $settingsScopeOverride.set('worker'))
+      await screen.findByLabelText('Token')
+      expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull()
+
+      await act(async () => $settingsScopeOverride.set(null))
+      await act(async () => {
+        fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }))
+      })
+      expect(runGatewayRestart).toHaveBeenCalledExactlyOnceWith('default')
+    } finally {
+      $settingsScopeOverride.set(null)
+    }
+  })
+
   // HADESK-57: the trash icon deletes a saved token from the profile's .env, so it asks first.
   it('clears a saved token only after the confirm naming it', async () => {
     getMessagingPlatforms.mockResolvedValue({

@@ -398,6 +398,43 @@ def test_run_closed_by_pre_pmf01_parent_is_not_reported_running(isolated_home):
     assert (closed.get("update_id"), closed.get("outcome")) == (update_id, "interrupted")
 
 
+def test_a_latest_update_write_that_fails_still_publishes_latest_json(isolated_home):
+    """Each pointer is replaced on its own: when ``latest-update.json`` cannot be replaced (on
+    Windows, a reader holding it open), ``latest.json`` still names the run."""
+    directory = _receipts_dir(isolated_home)
+    (directory / "latest-update.json").mkdir(parents=True)  # os.replace onto a directory fails
+
+    ur.begin_update_receipt()
+    update_id = ur.current_correlation_id()
+    latest = json.loads((directory / "latest.json").read_text(encoding="utf-8"))
+    assert (latest["update_id"], latest["outcome"]) == (update_id, "running")
+
+    ur.finalize_update_receipt("success", fleet=[])
+    latest = json.loads((directory / "latest.json").read_text(encoding="utf-8"))
+    assert (latest["update_id"], latest["outcome"]) == (update_id, "success")
+
+
+def test_reconcile_refreshes_latest_json_when_latest_update_write_fails(isolated_home):
+    """The post-facto writers replace each pointer on their own too: a killed run is still
+    reported and closed in ``latest.json`` when ``latest-update.json`` cannot be replaced."""
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait(timeout=10)
+    directory = _receipts_dir(isolated_home)
+    (directory / "latest-update.json").mkdir(parents=True)  # os.replace onto a directory fails
+    ur.begin_update_receipt()
+    killed_id = ur.current_correlation_id()
+    for path in (p for p in directory.glob("*.json") if p.is_file()):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data.update(pid=dead.pid, writer_pid=dead.pid, pid_create_time=None, writer_create_time=None)
+        path.write_text(json.dumps(data), encoding="utf-8")
+    ur._current.set(None)
+
+    interrupted = ur.reconcile_interrupted_runs()
+    assert [r["update_id"] for r in interrupted] == [killed_id]
+    latest = json.loads((directory / "latest.json").read_text(encoding="utf-8"))
+    assert (latest["update_id"], latest["outcome"]) == (killed_id, "interrupted")
+
+
 def test_legacy_store_recovery_when_pm_clobbered_latest_before_upgrade(isolated_home):
     directory = _receipts_dir(isolated_home)
     directory.mkdir(parents=True)

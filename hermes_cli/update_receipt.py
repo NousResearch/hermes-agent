@@ -39,6 +39,7 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Sequence
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone, UTC
 from pathlib import Path
@@ -284,6 +285,20 @@ def _write_latest(payload: bytes) -> None:
     pm_receipt.publish_pointers(_receipt_dirs(), payload, pointers=_UPDATE_POINTERS)
 
 
+def _write_update_pointers(directory: Path, payload: bytes, names: Sequence[str] = _UPDATE_POINTERS) -> None:
+    """Replace each pointer on its own (the caller holds ``directory``'s lock): a failed
+    ``latest-update.json`` replace (on Windows, a reader holding it open) must not cost ``latest.json``."""
+    for name in names:
+        with suppress(OSError):
+            pm_receipt.write_receipt_bytes(directory / name, payload)
+
+
+def _mirror_update_pointers(primary: Path, payload: bytes) -> None:
+    for mirror in _mirror_dirs(primary):
+        with suppress(OSError), pm_receipt.receipt_lock(mirror):
+            _write_update_pointers(mirror, payload)
+
+
 def _refresh_update_pointers_locked(
     directory: Path,
     payload: bytes,
@@ -305,10 +320,10 @@ def _refresh_update_pointers_locked(
             and current_latest.get("update_id") == update_id
         )
     )
-    if update_matches:
-        pm_receipt.write_receipt_bytes(directory / pm_receipt.LATEST_UPDATE_FILENAME, payload)
+    names = [pm_receipt.LATEST_UPDATE_FILENAME] if update_matches else []
     if _latest_matches_update(current_latest, update_id, legacy_match=legacy_match):
-        pm_receipt.write_receipt_bytes(directory / pm_receipt.LATEST_FILENAME, payload)
+        names.append(pm_receipt.LATEST_FILENAME)
+    _write_update_pointers(directory, payload, names)
 
 
 def _refresh_mirror_pointers(
@@ -407,12 +422,9 @@ def _persist_running(data: dict[str, Any]) -> None:
             _stamp_boot_identity(record, writer_pid, writer_create_time, "writer_boot_start")
             payload = pm_receipt.encode_receipt(record)
             pm_receipt.write_receipt_bytes(path, payload)
-            for name in _UPDATE_POINTERS:
-                pm_receipt.write_receipt_bytes(directory / name, payload)
+            _write_update_pointers(directory, payload)
         if payload is not None:
-            for mirror in _mirror_dirs(directory):
-                with suppress(OSError):
-                    pm_receipt.publish_pointers((mirror,), payload, pointers=_UPDATE_POINTERS)
+            _mirror_update_pointers(directory, payload)
 
 
 def _matches_this_process(create_time: Any, boot: Optional[float]) -> bool:
@@ -867,13 +879,9 @@ def finalize_update_receipt(outcome: str, fleet: list | None = None, stop_reason
         payload = pm_receipt.encode_receipt(receipt.data)
         with pm_receipt.receipt_lock(directory):
             pm_receipt.write_receipt_bytes(path, payload)
-            with suppress(Exception):  # stable pointers for the dashboard/desktop
-                for name in _UPDATE_POINTERS:
-                    pm_receipt.write_receipt_bytes(directory / name, payload)
+            _write_update_pointers(directory, payload)  # stable pointers for the dashboard/desktop
             _prune_old_receipts(directory)
-        for mirror in _mirror_dirs(directory):
-            with suppress(OSError):
-                pm_receipt.publish_pointers((mirror,), payload, pointers=_UPDATE_POINTERS)
+        _mirror_update_pointers(directory, payload)
         _publish_shared_metrics(receipt.data)
         return path
     except Exception as exc:

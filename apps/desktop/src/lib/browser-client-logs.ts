@@ -83,6 +83,7 @@ const SENSITIVE_ASSIGNMENT_KEYS = [
   'client_?secret',
   'private_?key',
   'secret_?key',
+  'passphrase',
   'password',
   'passwd',
   'token',
@@ -90,19 +91,53 @@ const SENSITIVE_ASSIGNMENT_KEYS = [
   'secret'
 ].join('|')
 
+const SENSITIVE_OBJECT_KEY_NAMES = new Set([
+  'accesstoken',
+  'apikey',
+  'authorization',
+  'authtoken',
+  'clientsecret',
+  'cookie',
+  'hermesdashboardsessiontoken',
+  'hermessession',
+  'idtoken',
+  'passphrase',
+  'passwd',
+  'password',
+  'privatekey',
+  'proxyauthorization',
+  'refreshtoken',
+  'secret',
+  'secretkey',
+  'sessiontoken',
+  'setcookie',
+  'ticket',
+  'token',
+  'wsticket',
+  'xaccesstoken',
+  'xapikey',
+  'xauthtoken',
+  'xgoogapikey',
+  'xhermessessiontoken'
+])
+
 const URL_USERINFO_RE = /((?:https?|wss?|ftp):\/\/[^/\s:@"'<>]+:)([^/\s@"'<>]+)(@)/gi
 const SSH_PASSWORD_TARGET_RE = /(\S+@[^\s:]+):(?!\d+\b|\[REDACTED\])[^\s:]+/g
 const API_QUERY_STRING_RE = /(\/api(?:\/[^\s?#"'<>]*)?\?)(?!\[REDACTED\](?:[\s#"'<>]|$))[^\s#"'<>]*/gi
 const RAW_URL_PARAM_RE = /([?#&;])([A-Za-z0-9_.~+%-]+)=([^?#&;\s"'<>]*)/g
 const ENCODED_URL_PARAM_RE =
   /(%(?:25)?(?:3f|23|26|3b))((?:(?!%(?:25)?3d|%(?:25)?(?:3f|23|26|3b))[^\s"'<>]){1,160}?)(%(?:25)?3d|=)(.*?)(?=%(?:25)?(?:3f|23|26|3b)|[\s"'<>]|$)/gi
+const NEXT_KV_LOOKAHEAD = '[A-Za-z_][A-Za-z0-9_.-]*(?:[ \\t]*=|:[ \\t])'
+// Disjoint non-whitespace + horizontal-space runs: linear-time capture of multi-word bare values
+// stopping cleanly before structural delimiters, newlines, or the next `key=val` / `key: val` pair.
+const BARE_VALUE_SEGMENT = `[^\\s,}\\]"';]+(?:[ \\t]+(?!${NEXT_KV_LOOKAHEAD})[^\\s,}\\]"';]+)*`
 const QUOTED_HEADER_RE = new RegExp(
   `(["']?(?:${SENSITIVE_HEADER_PATTERN})["']?\\s*[:=]\\s*)(["'])(?!\\[REDACTED\\]\\2)((?:\\\\.|[^"'\\\\\\r\\n])*)\\2`,
   'gi'
 )
 const COOKIE_HEADER_PAIRS_RE = /(\b(?:set-)?cookie\s*:\s*)(?!\[REDACTED\])([!#$%&'*+\-.^_`|~0-9A-Za-z]+=[^\r\n}"']+)/gi
 const BARE_HEADER_RE = new RegExp(
-  `(\\b(?:${SENSITIVE_HEADER_PATTERN})\\b\\s*[:=]\\s*)(?:(?:bearer|basic|digest)\\s+)?(?!\\[REDACTED\\])([^\\s,}\\]"';]+)`,
+  `(\\b(?:${SENSITIVE_HEADER_PATTERN})\\b[ \\t]*[:=][ \\t]*)(?:(?:bearer|basic|digest)[ \\t]+)?(?!\\[REDACTED\\](?=$|[\\s,}\\]"';]))(${BARE_VALUE_SEGMENT})`,
   'gi'
 )
 const BEARER_BASIC_RE =
@@ -112,7 +147,7 @@ const QUOTED_ASSIGNMENT_RE = new RegExp(
   'gi'
 )
 const BARE_ASSIGNMENT_RE = new RegExp(
-  `(\\b(?:${SENSITIVE_ASSIGNMENT_KEYS})\\b\\s*[:=]\\s*)(?!\\[REDACTED\\]|(?:undefined|null|true|false)\\b)([^\\s,}\\]"';]+)`,
+  `(\\b(?:${SENSITIVE_ASSIGNMENT_KEYS})\\b[ \\t]*[:=][ \\t]*)(?!\\[REDACTED\\](?=$|[\\s,}\\]"';])|(?:undefined|null|true|false)(?=$|[\\r\\n,}\\]"';]|[ \\t]+${NEXT_KV_LOOKAHEAD}))(${BARE_VALUE_SEGMENT})`,
   'gi'
 )
 const VENDOR_TOKEN_RE =
@@ -176,6 +211,10 @@ function redactUrlParams(input: string): string {
   return text
 }
 
+function isSensitiveObjectKey(key: string): boolean {
+  return SENSITIVE_OBJECT_KEY_NAMES.has(key.toLowerCase().replace(/[^a-z0-9]/g, ''))
+}
+
 /** Force-redact credentials, session tokens, `/api/` queries, vendor keys, and emails. */
 export function redactBrowserLogText(input: string): string {
   if (!input) {
@@ -209,6 +248,14 @@ function clampString(text: string, maxChars: number): string {
   }
 
   return maxChars > 1 ? `${text.slice(0, maxChars - 1)}…` : text.slice(0, maxChars)
+}
+
+function formatObjectPropertyValue(key: string, prop: unknown, depth: number, seen: WeakSet<object>): string {
+  if (isSensitiveObjectKey(key) && prop !== null && prop !== undefined && typeof prop !== 'boolean') {
+    return REDACTED
+  }
+
+  return formatUnknown(prop, depth + 1, seen)
 }
 
 function safeSerializeObject(value: object, depth: number, seen: WeakSet<object>): string {
@@ -246,10 +293,11 @@ function safeSerializeObject(value: object, depth: number, seen: WeakSet<object>
       try {
         prop = (value as Record<string, unknown>)[key]
       } catch {
-        prop = '[unreadable]'
+        parts.push(`${key}: [unreadable]`)
+        continue
       }
 
-      parts.push(`${key}: ${formatUnknown(prop, depth + 1, seen)}`)
+      parts.push(`${key}: ${formatObjectPropertyValue(key, prop, depth, seen)}`)
     }
 
     if (keys.length > MAX_OBJECT_KEYS) {

@@ -3,6 +3,8 @@ break, so the prune commits at a lower reclaim gate without touching the warm re
 frees counts toward the next warm gate. Replay of 80 real sessions: see PR #136488 (ledger rows D6-D9)."""
 
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -357,5 +359,183 @@ def test_legacy_session_resumed_while_warm_is_not_pruned(tmp_path, monkeypatch):
         agent.persistence = db
         run_proactive_prune(agent, _history(3, big=set()), 100_000, "t")
         assert calls == [False]
+    finally:
+        db.close()
+
+
+def _seed_cold_prune_session(db, sid: str = "s-cold-reflush") -> list[Any]:
+    from persistence.conversation.messages import NewMessage
+
+    seed_session(db, sid, "cli", model="m")
+    rows = []
+    for i in range(4):
+        rows.append(NewMessage("user", f"u{i}", timestamp=1000.0 + i * 10))
+        rows.append(NewMessage(
+            "assistant", f"calling {i}", timestamp=1001.0 + i * 10,
+            tool_calls=({"id": f"call_{i}", "type": "function",
+                         "function": {"name": "read_file", "arguments": "{}"}},),
+        ))
+        rows.append(NewMessage(
+            "tool", "X" * 40_000, timestamp=1002.0 + i * 10,
+            tool_call_id=f"call_{i}", tool_name="read_file",
+        ))
+        rows.append(NewMessage("assistant", f"a{i}", timestamp=1003.0 + i * 10))
+    db.messages.append_batch(sid, rows)
+    return list(db.messages.read_conversation(sid))
+
+
+def _resumed_history_dicts(stored: list[Any], *, with_uid: bool) -> list[dict[str, Any]]:
+    history = []
+    for msg in stored:
+        row: dict[str, Any] = {"role": msg.role, "content": msg.content}
+        if msg.tool_calls:
+            row["tool_calls"] = list(msg.tool_calls)
+        if msg.tool_call_id:
+            row["tool_call_id"] = msg.tool_call_id
+        if msg.tool_name:
+            row["tool_name"] = msg.tool_name
+        if with_uid:
+            row["message_uid"] = msg.message_uid
+            row["timestamp"] = msg.timestamp
+        history.append(row)
+    return history
+
+
+def _flushable_agent(db, sid: str, compressor: Any, user_idx: int):
+    from agent.session_persistence import SessionPersistenceMixin
+
+    class _Agent(SessionPersistenceMixin):
+        pass
+
+    agent = _Agent()
+    agent.session_id = sid
+    agent.compression_enabled = True
+    agent.compression_checkpoint_required = False
+    agent.context_compressor = compressor
+    agent._session_db = db
+    agent.persistence = db
+    agent._session_db_created = True
+    agent._persist_user_message_idx = user_idx
+    agent._pending_cli_user_message = None
+    agent._last_flushed_db_idx = 0
+    agent._flushed_db_message_ids = set()
+    agent._parent_session_id = None
+    return agent
+
+
+@pytest.mark.parametrize("with_uid", [False, True])
+def test_turn_start_cold_prune_does_not_reflush_resumed_history(tmp_path, monkeypatch, with_uid):
+    """Turn-start cold prune on a resumed session (history without _DB_PERSISTED_MARKER)
+    must rewrite pruned tool rows in place and leave _persist_turn_start writing ONLY
+    the new user row — never duplicating the entire history prefix."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    db = open_persistence(profile_scope(home=tmp_path), eager=True)
+    try:
+        sid = f"s-cold-reflush-{with_uid}"
+        before = _seed_cold_prune_session(db, sid)
+        conv_history = _resumed_history_dicts(before, with_uid=with_uid)
+        user_msg = {"role": "user", "content": "next question", "timestamp": 2000.0}
+        messages = list(conv_history) + [user_msg]
+        idx = len(conv_history)
+
+        comp = _bound(db, sid)
+        comp.protect_last_n = 4
+        agent = _flushable_agent(db, sid, comp, idx)
+        out = CompactionOutcome(
+            messages=messages, active_system_prompt="sys",
+            conversation_history=conv_history, current_turn_user_idx=idx,
+        )
+        with patch("agent.turn_proactive_prune.prompt_cache_is_cold", return_value=True), \
+             patch("agent.prompt_cache_clock.prompt_cache_is_cold", return_value=True), \
+             patch("agent.turn_context._preflight_request_tokens", return_value=100_000), \
+             patch("agent.compaction_events.publish_prune"):
+            turn_start_cold_prune(agent, out, "task-cold")
+
+        flush_ok = agent._flush_messages_to_session_db(out.messages, out.conversation_history)
+        assert flush_ok is True
+
+        after = list(db.messages.read_conversation(sid))
+        assert len(after) == len(before) + 1
+        assert after[-1].role == "user" and after[-1].content == "next question"
+        # Unchanged user/assistant rows kept their original durable identity & timestamps.
+        for orig, cur in zip(before, after[:-1]):
+            assert cur.message_uid == orig.message_uid
+            assert cur.timestamp == orig.timestamp
+        # Pruned tool outputs actually landed in the store (not silently skipped).
+        assert any(
+            orig.role == "tool" and len(cur.content) < len(orig.content)
+            for orig, cur in zip(before, after[:-1])
+        )
+    finally:
+        db.close()
+
+
+def test_turn_start_cold_prune_plugin_engine_preserves_history_identity(tmp_path, monkeypatch):
+    """Even a plugin engine returning unmarked copied dicts must not make the turn-start
+    flush re-insert the entire conversation_history."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    db = open_persistence(profile_scope(home=tmp_path), eager=True)
+    try:
+        sid = "s-cold-plugin"
+        before = _seed_cold_prune_session(db, sid)
+        conv_history = _resumed_history_dicts(before, with_uid=False)
+        user_msg = {"role": "user", "content": "plugin next", "timestamp": 2000.0}
+        messages = list(conv_history) + [user_msg]
+        idx = len(conv_history)
+
+        def plugin_prune(msgs, current_tokens=None, *, cold_cache=False):
+            return [
+                dict(m, content="[pruned]") if m.get("role") == "tool" else dict(m)
+                for m in msgs
+            ], 2
+
+        engine = SimpleNamespace(prune_tool_results_only=plugin_prune)
+        agent = _flushable_agent(db, sid, engine, idx)
+        out = CompactionOutcome(
+            messages=messages, active_system_prompt="sys",
+            conversation_history=conv_history, current_turn_user_idx=idx,
+        )
+        with patch("agent.turn_proactive_prune.prompt_cache_is_cold", return_value=True), \
+             patch("agent.prompt_cache_clock.prompt_cache_is_cold", return_value=True), \
+             patch("agent.turn_context._preflight_request_tokens", return_value=100_000), \
+             patch("agent.compaction_events.publish_prune"):
+            turn_start_cold_prune(agent, out, "task-plugin")
+
+        flush_ok = agent._flush_messages_to_session_db(out.messages, out.conversation_history)
+        assert flush_ok is True
+
+        after = list(db.messages.read_conversation(sid))
+        assert len(after) == len(before) + 1
+        assert after[-1].role == "user" and after[-1].content == "plugin next"
+    finally:
+        db.close()
+
+
+def test_in_place_rewrite_refuses_all_unmarked_history_and_commits_prune(tmp_path, monkeypatch):
+    """Direct prune_tool_results_only on wire/resumed dicts without _DB_PERSISTED_MARKER
+    must not slip through _rewrite_pruned_rows_in_place with changes=[] -> 0; the prune
+    must commit to the store and stamp _DB_PERSISTED_MARKER."""
+    from agent.context_compressor import _DB_PERSISTED_MARKER
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    db = open_persistence(profile_scope(home=tmp_path), eager=True)
+    try:
+        sid = "s-cold-offload"
+        before = _seed_cold_prune_session(db, sid)
+        unmarked = _resumed_history_dicts(before, with_uid=False)
+        assert not any(m.get(_DB_PERSISTED_MARKER) for m in unmarked)
+
+        comp = _bound(db, sid)
+        comp.protect_last_n = 4
+        pruned, count = comp.prune_tool_results_only(unmarked, current_tokens=100_000, cold_cache=True)
+        assert count > 0 and pruned is not unmarked
+        assert all(m.get(_DB_PERSISTED_MARKER) is True for m in pruned)
+
+        after = list(db.messages.read_conversation(sid))
+        assert len(after) == len(before)
+        assert any(
+            orig.role == "tool" and len(cur.content) < len(orig.content)
+            for orig, cur in zip(before, after)
+        )
     finally:
         db.close()

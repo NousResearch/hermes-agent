@@ -960,6 +960,13 @@ export function setPreviewRenderMode(tabId: string, renderMode: PreviewRenderMod
 export interface PreviewRenameOwnerScope {
   connectionId?: string
   profile?: string
+  remote?: boolean
+}
+
+export interface RetargetedHtmlTab {
+  id: RightRailTabId
+  sessionId?: string
+  target: PreviewTarget
 }
 
 let silentPreviewTabUpdate = false
@@ -992,9 +999,36 @@ function stripTrailingRenameSeparator(path: string): string {
   return isWindowsAbsolutePath(cleaned) ? cleaned.replace(/[\\/]+$/, '') : cleaned.replace(/\/+$/, '')
 }
 
+function sessionConnectionId(sessionId: null | string | undefined): string | undefined {
+  if (!sessionId) {
+    return undefined
+  }
+
+  const sid = currentSessionId(sessionId)
+
+  if (!sid) {
+    return undefined
+  }
+
+  const row = $sessions.get().find(session => sessionMatchesStoredId(session, sid))
+  const rowConnection = row?.connection_id?.trim()
+
+  if (rowConnection) {
+    return rowConnection
+  }
+
+  return getSessionOwnerHint(sid)?.connectionId?.trim() || undefined
+}
+
 function tabMatchesRenameConnection(tab: PreviewTab, targetConnectionId: string | undefined): boolean {
   if (!targetConnectionId) {
     return true
+  }
+
+  const ownerConnection = sessionConnectionId(tab.sessionId)
+
+  if (ownerConnection) {
+    return ownerConnection === targetConnectionId
   }
 
   const stamped = tab.connectionId?.trim()
@@ -1003,50 +1037,149 @@ function tabMatchesRenameConnection(tab: PreviewTab, targetConnectionId: string 
     return stamped === targetConnectionId
   }
 
-  if (tab.sessionId) {
-    const sid = currentSessionId(tab.sessionId)
+  return true
+}
 
-    if (sid) {
-      const row = $sessions.get().find(session => sessionMatchesStoredId(session, sid))
-      const rowConnection = row?.connection_id?.trim()
-
-      if (rowConnection) {
-        return rowConnection === targetConnectionId
-      }
-
-      const hintConnection = getSessionOwnerHint(sid)?.connectionId?.trim()
-
-      if (hintConnection) {
-        return hintConnection === targetConnectionId
-      }
-    }
+/** Apply asynchronously prepared metadata (such as a remote HTML `dataUrl` fetched
+ *  after renaming `.txt` to `.html`) onto a still-matching, non-dirty preview tab
+ *  without stealing focus from the active pane. */
+export function applyPreparedPreviewTarget(
+  tabId: RightRailTabId,
+  expectedUrl: string,
+  prepared: Pick<PreviewTarget, 'dataUrl' | 'renderMode' | 'transient'>
+): void {
+  if ($dirtyPreviewUrls.get()[expectedUrl]) {
+    return
   }
 
-  return true
+  const current = $previewTabs.get()
+  const index = current.findIndex(tab => tab.id === tabId && tab.target.url === expectedUrl)
+
+  if (index < 0) {
+    return
+  }
+
+  silentPreviewTabUpdate = true
+
+  try {
+    $previewTabs.set(
+      current.map((tab, i) =>
+        i === index
+          ? {
+              ...tab,
+              target: {
+                ...tab.target,
+                dataUrl: prepared.dataUrl,
+                renderMode: prepared.renderMode,
+                transient: prepared.transient
+              }
+            }
+          : tab
+      )
+    )
+  } finally {
+    silentPreviewTabUpdate = false
+  }
+}
+
+function resolveOpenPreviewConnectionId(
+  owner: null | string,
+  focusedOwner: null | string,
+  existingConnectionId: string | undefined
+): string | undefined {
+  const ownerConnectionId = sessionConnectionId(owner)
+
+  if (ownerConnectionId) {
+    return ownerConnectionId
+  }
+
+  if (owner === null || owner === focusedOwner) {
+    return existingConnectionId ?? ($connection.get()?.connectionId?.trim() || undefined)
+  }
+
+  return existingConnectionId
+}
+
+function retargetSinglePreviewTab(
+  tab: PreviewTab,
+  oldNorm: string,
+  newNorm: string,
+  dirtyUrls: Record<string, boolean>,
+  remote: boolean
+): { nextTab: PreviewTab; pendingHtml?: RetargetedHtmlTab } | null {
+  const key = canonicalFileKey(tab.target)
+  const exact = key === oldNorm
+  const descendant = !exact && isRenamedDescendantPath(key, oldNorm)
+
+  if (!exact && !descendant) {
+    return null
+  }
+
+  const nextPath = exact ? newNorm : `${newNorm}${key.slice(oldNorm.length)}`
+  const nextUrl = /^file:\/\//i.test(tab.target.url) ? pathToFileUrl(nextPath) : nextPath
+  const nextSource =
+    tab.target.source === tab.target.url
+      ? nextUrl
+      : tab.target.source === oldNorm || isRenamedDescendantPath(tab.target.source, oldNorm)
+        ? nextPath
+        : tab.target.source
+  const extChanged = exact && fileExtension(key) !== fileExtension(nextPath)
+  const reclassified = extChanged ? classifyLocalPreviewFile(nextPath) : null
+  const keepSourceWhileEditing = Boolean(dirtyUrls[tab.target.url])
+  const deferRemoteHtml = Boolean(remote && reclassified?.previewKind === 'html')
+
+  const nextTarget: PreviewTarget = {
+    ...tab.target,
+    ...(reclassified
+      ? {
+          dataUrl: undefined,
+          language: reclassified.language,
+          mimeType: undefined,
+          previewKind: reclassified.previewKind,
+          renderMode: keepSourceWhileEditing || deferRemoteHtml ? ('source' as const) : undefined,
+          transient: undefined
+        }
+      : {}),
+    label: exact ? fileBasename(nextPath) : tab.target.label,
+    missing: undefined,
+    path: nextPath,
+    source: nextSource,
+    url: nextUrl
+  }
+
+  renamedFromByTarget.set(nextTarget, tab.target.path || key)
+
+  return {
+    nextTab: { ...tab, target: nextTarget },
+    pendingHtml: deferRemoteHtml && !keepSourceWhileEditing ? { id: tab.id, sessionId: tab.sessionId, target: nextTarget } : undefined
+  }
 }
 
 /** Retarget open file preview tabs after an in-place file or folder rename so
  *  tab titles, reloads, and subsequent spot-editor saves follow the new path
- *  without duplicating or tombstoning the tab. */
+ *  without duplicating or tombstoning the tab. Returns any non-dirty tabs newly
+ *  reclassified as HTML so remote/browser mode can prepare their sanitized dataUrl. */
 export function retargetPreviewTabsForRename(
   oldPath: string,
   newPath: string,
   ownerScope?: PreviewRenameOwnerScope
-): void {
+): RetargetedHtmlTab[] {
   if (ownerScope?.profile && (normalizeProfileKey(ownerScope.profile) || 'default') !== viewKey) {
-    return
+    return []
   }
 
   const oldNorm = stripTrailingRenameSeparator(oldPath)
   const newNorm = stripTrailingRenameSeparator(newPath)
 
   if (!oldNorm || !newNorm || oldNorm === newNorm) {
-    return
+    return []
   }
 
   const targetConnectionId = ownerScope?.connectionId?.trim() || undefined
   const dirtyUrls = $dirtyPreviewUrls.get()
+  const remote = Boolean(ownerScope?.remote)
   const current = $previewTabs.get()
+  const pendingHtml: RetargetedHtmlTab[] = []
   let changed = false
 
   const next = current.map(tab => {
@@ -1054,51 +1187,19 @@ export function retargetPreviewTabsForRename(
       return tab
     }
 
-    const key = canonicalFileKey(tab.target)
-    const exact = key === oldNorm
-    const descendant = !exact && isRenamedDescendantPath(key, oldNorm)
+    const retargeted = retargetSinglePreviewTab(tab, oldNorm, newNorm, dirtyUrls, remote)
 
-    if (!exact && !descendant) {
+    if (!retargeted) {
       return tab
     }
 
     changed = true
-    const nextPath = exact ? newNorm : `${newNorm}${key.slice(oldNorm.length)}`
-    const nextUrl = /^file:\/\//i.test(tab.target.url) ? pathToFileUrl(nextPath) : nextPath
-    const nextSource =
-      tab.target.source === tab.target.url
-        ? nextUrl
-        : tab.target.source === oldNorm || isRenamedDescendantPath(tab.target.source, oldNorm)
-          ? nextPath
-          : tab.target.source
-    const extChanged = exact && fileExtension(key) !== fileExtension(nextPath)
-    const reclassified = extChanged ? classifyLocalPreviewFile(nextPath) : null
-    const keepSourceWhileEditing = Boolean(dirtyUrls[tab.target.url])
 
-    const nextTarget: PreviewTarget = {
-      ...tab.target,
-      ...(reclassified
-        ? {
-            dataUrl: undefined,
-            language: reclassified.language,
-            mimeType: undefined,
-            previewKind: reclassified.previewKind,
-            renderMode: keepSourceWhileEditing ? ('source' as const) : undefined
-          }
-        : {}),
-      label: exact ? fileBasename(nextPath) : tab.target.label,
-      missing: undefined,
-      path: nextPath,
-      source: nextSource,
-      url: nextUrl
+    if (retargeted.pendingHtml) {
+      pendingHtml.push(retargeted.pendingHtml)
     }
 
-    renamedFromByTarget.set(nextTarget, tab.target.path || key)
-
-    return {
-      ...tab,
-      target: nextTarget
-    }
+    return retargeted.nextTab
   })
 
   if (changed) {
@@ -1110,6 +1211,8 @@ export function retargetPreviewTabsForRename(
       silentPreviewTabUpdate = false
     }
   }
+
+  return pendingHtml
 }
 
 /** Open (or re-front) the tab for `target`. Re-opening an existing tab refreshes
@@ -1159,8 +1262,8 @@ export function openPreview(
   const id =
     existing?.id ?? (target.kind === 'url' ? mintBrowserTabId() : unusedTabId(previewTabId(target, owner), current))
 
-  const activeConnectionId = $connection.get()?.connectionId?.trim() || undefined
-  const tabConnectionId = existing?.connectionId ?? activeConnectionId
+  const focusedOwner = currentSessionId($focusedStoredSessionId.get())
+  const tabConnectionId = resolveOpenPreviewConnectionId(owner, focusedOwner, existing?.connectionId)
   const tab: PreviewTab = {
     ...(tabConnectionId ? { connectionId: tabConnectionId } : {}),
     id,
@@ -1175,8 +1278,6 @@ export function openPreview(
   // side panel: restore that column BEFORE the mirror docks the new pane, so
   // dismissed side panes are back in place to receive it. Background owners
   // (a tile's tab, a hidden session) never open someone else's side.
-  const focusedOwner = currentSessionId($focusedStoredSessionId.get())
-
   if (
     (Boolean(existing?.pinned) || owner === focusedOwner) &&
     $portalShell.get() &&

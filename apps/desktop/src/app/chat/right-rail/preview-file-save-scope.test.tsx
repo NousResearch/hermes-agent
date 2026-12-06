@@ -8,10 +8,12 @@ import { expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
 import type { HermesApiRequest, HermesConnection } from '@/global'
+import { executeFileRename } from '@/store/file-actions'
 import { $previewTabs, openPreview, retargetPreviewTabsForRename } from '@/store/preview'
 import { $connection } from '@/store/session'
 
 import { LocalFilePreview } from './preview-file'
+import { PreviewPane } from './preview-pane'
 
 vi.mock('@/components/chat/shiki-highlighter', () => ({
   LazyShiki: ({ code }: { code: string }) => <pre>{code}</pre>
@@ -293,5 +295,55 @@ it('preserves an unsaved draft and baseline across an in-place rename and saves 
         Reflect.deleteProperty(Range.prototype, key)
       }
     }
+  }
+})
+
+it('renders a sanitized HTML iframe in PreviewPane after renaming a remote .txt tab to .html', async () => {
+  const origin = { connectionId: 'gateway-a', mode: 'remote', profile: 'default' } as HermesConnection
+  const htmlDataUrl = `data:text/html;base64,${btoa('<!doctype html><html><body><h1>Rendered After Rename</h1></body></html>')}`
+
+  try {
+    vi.stubGlobal('hermesDesktop', {
+      api: async (request: HermesApiRequest) => {
+        if (request.path === '/api/fs/rename') {
+          return { ok: true, path: '/workspace/page.html' }
+        }
+
+        if (request.path.startsWith('/api/fs/read-data-url?')) {
+          return { dataUrl: htmlDataUrl }
+        }
+
+        throw new Error(`Unexpected request: ${request.path}`)
+      }
+    })
+    $connection.set(origin)
+    setApiRequestConnection('gateway-a')
+    setApiRequestProfile('default')
+    $previewTabs.set([])
+
+    openPreview({
+      kind: 'file',
+      label: 'page.txt',
+      language: 'text',
+      path: '/workspace/page.txt',
+      previewKind: 'text',
+      source: '/workspace/page.txt',
+      url: 'file:///workspace/page.txt'
+    })
+
+    await executeFileRename('/workspace/page.txt', 'page.html')
+    const renamedTab = $previewTabs.get()[0]!
+    const rendered = render(<PreviewPane tabId={renamedTab.id} target={renamedTab.target} />)
+    const iframe = rendered.container.querySelector('iframe[title="page.html"]')
+
+    expect(iframe).toBeTruthy()
+    expect(iframe?.getAttribute('srcdoc')).toContain('Rendered After Rename')
+  } finally {
+    cleanup()
+    $previewTabs.set([])
+    vi.unstubAllGlobals()
+    $connection.set(null)
+    setApiRequestConnection(null)
+    setApiRequestProfile(null)
   }
 })

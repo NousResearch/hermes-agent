@@ -12,9 +12,10 @@ import {
   revealDesktopPath,
   trashDesktopPath
 } from '@/lib/desktop-fs'
+import { prepareRemoteHtmlTarget } from '@/lib/local-preview'
 import { downloadGatewayFileWithFeedback } from '@/lib/media'
 import { notify, notifyError } from '@/store/notifications'
-import { retargetPreviewTabsForRename } from '@/store/preview'
+import { applyPreparedPreviewTarget, retargetPreviewTabsForRename } from '@/store/preview'
 import { $connection } from '@/store/session'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
@@ -135,13 +136,28 @@ export async function executeFileRename(
   const resolvedScope = scope ?? captureDesktopFsOperationScope()
   const renamedPath = await renameDesktopPath(path, newName, scope)
   const activeConnection = $connection.get()
+  const activeKey = desktopFsCacheKey(activeConnection)
 
-  if (!scope || scope.cacheKey === desktopFsCacheKey(activeConnection)) {
-    retargetPreviewTabsForRename(path, renamedPath, {
+  if (!scope || scope.cacheKey === activeKey) {
+    const remote = isDesktopFsRemoteMode()
+    const pendingHtmlTabs = retargetPreviewTabsForRename(path, renamedPath, {
       connectionId: resolvedScope.connectionId ?? activeConnection?.connectionId,
-      profile: resolvedScope.profile ?? activeConnection?.profile
+      profile: resolvedScope.profile ?? activeConnection?.profile,
+      remote
     })
     notifyWorkspaceChanged()
+
+    if (remote && pendingHtmlTabs.length > 0) {
+      await Promise.allSettled(
+        pendingHtmlTabs.map(async entry => {
+          const prepared = await prepareRemoteHtmlTarget(entry.target, { sessionId: entry.sessionId })
+
+          if (desktopFsCacheKey() === activeKey) {
+            applyPreparedPreviewTarget(entry.id, entry.target.url, prepared)
+          }
+        })
+      )
+    }
   }
 
   return renamedPath

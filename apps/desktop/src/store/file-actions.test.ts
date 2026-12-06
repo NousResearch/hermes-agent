@@ -151,15 +151,32 @@ describe('executeFileRename and inline rename lifecycle', () => {
     })
   })
 
-  it('reclassifies previewKind and renderMode on extension change without disturbing unrelated gateways or POSIX backslash siblings', async () => {
+  it('reclassifies previewKind and prepares remote HTML dataUrl without disturbing pooled gateways or POSIX backslash siblings', async () => {
     const { setPreviewDirty } = await import('./preview-edit')
     const { $sessions } = await import('./session')
     const { retargetPreviewTabsForRename } = await import('./preview')
 
-    const api = vi.fn(async ({ body }: { body?: { name?: string; path?: string } }) => ({
-      ok: true,
-      path: body?.path === '/work/page.txt' ? '/work/page.html' : '/work/docs-v2'
-    }))
+    const htmlDataUrl = `data:text/html;base64,${btoa('<!doctype html><html><body><h1>Hello</h1></body></html>')}`
+    let failHtmlRead = false
+    const api = vi.fn(async ({ body, path }: { body?: { name?: string; path?: string }; path?: string }) => {
+      if (path?.startsWith('/api/fs/read-data-url')) {
+        if (failHtmlRead) {
+          throw new Error('500: read failed')
+        }
+
+        return { dataUrl: htmlDataUrl }
+      }
+
+      return {
+        ok: true,
+        path:
+          body?.path === '/work/page.txt'
+            ? '/work/page.html'
+            : body?.path === '/work/fallback.txt'
+              ? '/work/fallback.html'
+              : '/work/docs-v2'
+      }
+    })
     vi.stubGlobal('hermesDesktop', { api })
 
     $sessions.set([
@@ -168,8 +185,25 @@ describe('executeFileRename and inline rename lifecycle', () => {
     ])
     $connection.set({ connectionId: 'gw-a', mode: 'remote', profile: 'default' } as never)
 
-    // Gateway A open text tab, Gateway B same-path tab, and POSIX sibling containing a literal backslash.
+    // Background pooled session on Gateway B opens a file while Gateway A is foreground (A11).
+    openPreview(
+      {
+        kind: 'file',
+        label: 'page.txt',
+        language: 'text',
+        path: '/work/page.txt',
+        previewKind: 'text',
+        source: '/work/page.txt',
+        url: 'file:///work/page.txt'
+      },
+      'sess-b'
+    )
+    const pooledTab = $previewTabs.get().find(tab => tab.sessionId === 'sess-b')
+    expect(pooledTab?.connectionId).toBe('gw-b')
+
+    // Gateway A open text tab and POSIX sibling containing a literal backslash.
     $previewTabs.set([
+      ...$previewTabs.get(),
       {
         connectionId: 'gw-a',
         id: 'file:/work/page.txt',
@@ -181,19 +215,6 @@ describe('executeFileRename and inline rename lifecycle', () => {
           path: '/work/page.txt',
           previewKind: 'text',
           renderMode: 'source',
-          source: '/work/page.txt',
-          url: 'file:///work/page.txt'
-        }
-      },
-      {
-        id: 'file:/work/page.txt#2',
-        sessionId: 'sess-b',
-        target: {
-          kind: 'file',
-          label: 'page.txt',
-          language: 'text',
-          path: '/work/page.txt',
-          previewKind: 'text',
           source: '/work/page.txt',
           url: 'file:///work/page.txt'
         }
@@ -216,8 +237,9 @@ describe('executeFileRename and inline rename lifecycle', () => {
 
     await executeFileRename('/work/page.txt', 'page.html')
     const tabA = $previewTabs.get().find(tab => tab.id === 'file:/work/page.txt')
-    const tabB = $previewTabs.get().find(tab => tab.id === 'file:/work/page.txt#2')
+    const tabB = $previewTabs.get().find(tab => tab.sessionId === 'sess-b')
     expect(tabA?.target).toMatchObject({
+      dataUrl: htmlDataUrl,
       label: 'page.html',
       language: 'html',
       path: '/work/page.html',
@@ -225,8 +247,49 @@ describe('executeFileRename and inline rename lifecycle', () => {
       renderMode: undefined,
       url: 'file:///work/page.html'
     })
-    // Gateway B's same-path tab must remain untouched.
+    // Gateway B's background pooled tab must remain untouched.
     expect(tabB?.target.path).toBe('/work/page.txt')
+
+    // When remote HTML preparation fails, fall back cleanly to source mode instead of rendering file://.
+    failHtmlRead = true
+    $previewTabs.set([
+      {
+        connectionId: 'gw-a',
+        id: 'file:/work/fallback.txt',
+        sessionId: 'sess-a',
+        target: {
+          kind: 'file',
+          label: 'fallback.txt',
+          language: 'text',
+          path: '/work/fallback.txt',
+          previewKind: 'text',
+          source: '/work/fallback.txt',
+          url: 'file:///work/fallback.txt'
+        }
+      },
+      {
+        connectionId: 'gw-a',
+        id: 'file:/work/docs\\notes.txt',
+        sessionId: 'sess-a',
+        target: {
+          kind: 'file',
+          label: 'docs\\notes.txt',
+          language: 'text',
+          path: '/work/docs\\notes.txt',
+          previewKind: 'text',
+          source: '/work/docs\\notes.txt',
+          url: 'file:///work/docs%5Cnotes.txt'
+        }
+      }
+    ])
+    await executeFileRename('/work/fallback.txt', 'fallback.html')
+    expect($previewTabs.get().find(tab => tab.id === 'file:/work/fallback.txt')?.target).toMatchObject({
+      dataUrl: undefined,
+      path: '/work/fallback.html',
+      previewKind: 'html',
+      renderMode: 'source',
+      transient: true
+    })
 
     // POSIX folder rename must not treat backslash as a path separator.
     await executeFileRename('/work/docs', 'docs-v2')
@@ -252,7 +315,12 @@ describe('executeFileRename and inline rename lifecycle', () => {
     ])
     setPreviewDirty('file:///work/draft.txt', true)
     try {
-      retargetPreviewTabsForRename('/work/draft.txt', '/work/draft.html', { connectionId: 'gw-a', profile: 'default' })
+      const pending = retargetPreviewTabsForRename('/work/draft.txt', '/work/draft.html', {
+        connectionId: 'gw-a',
+        profile: 'default',
+        remote: true
+      })
+      expect(pending).toEqual([])
       expect($previewTabs.get()[0]?.target).toMatchObject({
         path: '/work/draft.html',
         previewKind: 'html',

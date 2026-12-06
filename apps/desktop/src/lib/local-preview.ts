@@ -204,6 +204,21 @@ export function localPreviewTarget(rawTarget: string, cwd?: string | null): Prev
   }
 }
 
+export async function prepareRemoteHtmlTarget(
+  target: PreviewTarget,
+  scope?: DesktopFsSessionScope
+): Promise<PreviewTarget> {
+  try {
+    const dataUrl = validatedRemoteHtmlDataUrl(await readDesktopFileDataUrl(target.path || target.source, scope))
+
+    return dataUrl
+      ? { ...target, dataUrl, renderMode: undefined, transient: undefined }
+      : { ...target, dataUrl: undefined, renderMode: 'source', transient: true }
+  } catch {
+    return { ...target, dataUrl: undefined, renderMode: 'source', transient: true }
+  }
+}
+
 async function enrichPreviewTarget(target: PreviewTarget | null, scope?: DesktopFsSessionScope): Promise<PreviewTarget | null> {
   if (
     !isDesktopFsRemoteMode() ||
@@ -216,13 +231,7 @@ async function enrichPreviewTarget(target: PreviewTarget | null, scope?: Desktop
   }
 
   if (target.previewKind === 'html') {
-    try {
-      const dataUrl = validatedRemoteHtmlDataUrl(await readDesktopFileDataUrl(target.path || target.source, scope))
-
-      return dataUrl ? { ...target, dataUrl } : { ...target, renderMode: 'source', transient: true }
-    } catch {
-      return { ...target, renderMode: 'source', transient: true }
-    }
+    return prepareRemoteHtmlTarget(target, scope)
   }
 
   try {

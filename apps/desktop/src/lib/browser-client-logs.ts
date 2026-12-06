@@ -425,10 +425,111 @@ function safeSerializeObject(value: object, depth: number, seen: WeakSet<object>
   }
 }
 
+let cachedNativeErrorStackGetter: (() => unknown) | null | undefined
+
+function getNativeErrorStackGetter(): (() => unknown) | null {
+  if (cachedNativeErrorStackGetter !== undefined) {
+    return cachedNativeErrorStackGetter
+  }
+
+  try {
+    const sample = new Error('probe')
+    cachedNativeErrorStackGetter =
+      Object.getOwnPropertyDescriptor(sample, 'stack')?.get ??
+      Object.getOwnPropertyDescriptor(Error.prototype, 'stack')?.get ??
+      null
+  } catch {
+    cachedNativeErrorStackGetter = null
+  }
+
+  return cachedNativeErrorStackGetter
+}
+
+function readErrorStringField(target: object, key: 'message' | 'name'): { isAccessor: boolean; value: string } {
+  let current: object | null = target
+
+  for (let hop = 0; current && hop < 8; hop += 1) {
+    let desc: PropertyDescriptor | undefined
+
+    try {
+      desc = Object.getOwnPropertyDescriptor(current, key)
+    } catch {
+      return { isAccessor: true, value: '' }
+    }
+
+    if (desc) {
+      if (!('value' in desc)) {
+        return { isAccessor: true, value: '' }
+      }
+
+      return { isAccessor: false, value: typeof desc.value === 'string' ? desc.value : '' }
+    }
+
+    try {
+      current = Object.getPrototypeOf(current) as object | null
+    } catch {
+      return { isAccessor: true, value: '' }
+    }
+  }
+
+  return { isAccessor: false, value: '' }
+}
+
+function readErrorStack(error: Error, canInvokeNativeStack: boolean): string {
+  let current: object | null = error
+
+  for (let hop = 0; current && hop < 8; hop += 1) {
+    let desc: PropertyDescriptor | undefined
+
+    try {
+      desc = Object.getOwnPropertyDescriptor(current, 'stack')
+    } catch {
+      return ''
+    }
+
+    if (desc) {
+      if ('value' in desc) {
+        return typeof desc.value === 'string' ? desc.value : ''
+      }
+
+      if (!canInvokeNativeStack || !desc.get) {
+        return ''
+      }
+
+      const nativeGetter = getNativeErrorStackGetter()
+
+      if (!nativeGetter || desc.get !== nativeGetter) {
+        return ''
+      }
+
+      try {
+        const raw = desc.get.call(error)
+
+        return typeof raw === 'string' ? raw : ''
+      } catch {
+        return ''
+      }
+    }
+
+    try {
+      current = Object.getPrototypeOf(current) as object | null
+    } catch {
+      return ''
+    }
+  }
+
+  return ''
+}
+
 function formatError(error: Error, depth: number, seen: WeakSet<object>): string {
-  const header = error.message ? `${error.name || 'Error'}: ${error.message}` : error.name || 'Error'
-  const stack = typeof error.stack === 'string' && error.stack.trim() ? error.stack.trim() : header
-  const base = stack.includes(error.message) ? stack : `${header}\n${stack}`
+  const nameRead = readErrorStringField(error, 'name')
+  const messageRead = readErrorStringField(error, 'message')
+  const name = nameRead.value || 'Error'
+  const message = messageRead.value
+  const header = message ? `${name}: ${message}` : name
+  const rawStack = readErrorStack(error, !nameRead.isAccessor && !messageRead.isAccessor)
+  const stack = rawStack.trim() ? rawStack.trim() : header
+  const base = !message || stack.includes(message) ? stack : `${header}\n${stack}`
 
   if (depth < MAX_FORMAT_DEPTH) {
     const cause = readOwnDescriptor(error, 'cause')

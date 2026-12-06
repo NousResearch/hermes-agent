@@ -457,6 +457,59 @@ describe('createBrowserClientLogs', () => {
     expect(joined).not.toContain('side-effect-value')
     expect(joined).not.toContain('never-evaluated-secret')
 
+    // Capturing an Error with custom accessors on name/message/stack/cause must not invoke them.
+    let errorGetterCalls = 0
+    const customAccessorError = new Error('init')
+    Object.defineProperties(customAccessorError, {
+      cause: {
+        configurable: true,
+        get() {
+          errorGetterCalls += 1
+
+          return 'cause-side-effect'
+        }
+      },
+      message: {
+        configurable: true,
+        get() {
+          errorGetterCalls += 1
+
+          return 'message-side-effect'
+        }
+      },
+      name: {
+        configurable: true,
+        get() {
+          errorGetterCalls += 1
+
+          return 'NameSideEffect'
+        }
+      },
+      stack: {
+        configurable: true,
+        get() {
+          errorGetterCalls += 1
+
+          return 'stack-side-effect'
+        }
+      }
+    })
+    const messageGetterOnlyError = new Error('init')
+    Object.defineProperty(messageGetterOnlyError, 'message', {
+      configurable: true,
+      get() {
+        errorGetterCalls += 1
+
+        return 'v8-stack-triggered-message-getter'
+      }
+    })
+
+    fakeConsole.console.error('custom-errs', customAccessorError, messageGetterOnlyError)
+    expect(errorGetterCalls).toBe(0)
+    const afterErrors = logs.getLines().join('\n')
+    expect(afterErrors).not.toContain('side-effect')
+    expect(afterErrors).not.toContain('v8-stack-triggered-message-getter')
+
     logs.dispose()
   })
 

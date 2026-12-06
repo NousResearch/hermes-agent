@@ -5639,10 +5639,6 @@ export interface CanonicalReplaceQueuedParams {
   display_kind?: 'hidden' | null
   title_preview?: string | null
 }
-export interface CanonicalSessionParams {
-  profile?: string | null
-  session_id: string
-}
 export interface SessionWorktreesResult {
   worktrees?: SessionWorktree[]
 }

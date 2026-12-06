@@ -628,3 +628,25 @@ def test_rename_preserves_trailing_space_source_path_on_local_and_ssh(fs_workspa
     fake_env.execute.return_value = {"returncode": 0, "output": ""}
     ssh_fs = ssh_workspace_fs.SshWorkspaceFs(fake_env)
     assert ssh_fs._validate_rename_path("/srv/work/draft ") == "/srv/work/draft "
+
+
+@pytest.mark.platforms("posix")
+def test_rename_aborts_when_directory_contains_unreadable_subtree(fs_workspace):
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("root ignores directory read permission bits")
+
+    _user, _home, work, client = fs_workspace
+    outer = work / "outer"
+    locked = outer / "locked"
+    locked.mkdir(parents=True)
+    (locked / ".env").write_text("SECRET=1")
+    os.chmod(locked, 0o000)
+    try:
+        resp = _rename(client, str(outer), "outer-moved")
+        assert resp.status_code == 403
+        assert outer.is_dir()
+        assert not (work / "outer-moved").exists()
+    finally:
+        for candidate in (locked, work / "outer-moved" / "locked"):
+            if candidate.exists():
+                os.chmod(candidate, 0o700)

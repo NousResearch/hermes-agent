@@ -136,12 +136,18 @@ def _collect_footprint(target: Path) -> list[Path]:
     entries = [target]
     if target.is_symlink() or is_junction(target) or not target.is_dir():
         return entries
-    for root, dirnames, filenames in os.walk(target, topdown=True, followlinks=False):
+
+    def _on_walk_error(exc: OSError) -> None:
+        raise _map_rename_oserror(exc) from exc
+
+    for root, dirnames, filenames in os.walk(target, topdown=True, followlinks=False, onerror=_on_walk_error):
         root_path = Path(root)
         for name in (*dirnames, *filenames):
             entries.append(root_path / name)
             if len(entries) > _MAX_FOOTPRINT_ENTRIES:
                 raise HTTPException(status_code=400, detail="Directory is too large to validate for rename")
+        # Never descend into a Windows junction subdirectory during footprint traversal.
+        dirnames[:] = [d for d in dirnames if not is_junction(root_path / d)]
     return entries
 
 

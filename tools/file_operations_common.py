@@ -10,7 +10,7 @@ import re
 import stat
 import time
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Dict, List, Optional, Tuple
+from typing import Any, Callable, ClassVar, Dict, List, Optional, Tuple
 
 
 @dataclass
@@ -110,6 +110,26 @@ class SearchMatch:
     mtime: float = 0.0  # Modification time for sorting
 
 
+@dataclass(frozen=True)
+class ZeroMatchHint:
+    """One zero-match probe sentence and the per-file match counts it is formatted from."""
+    template: str
+    hits: tuple[tuple[str, int], ...]
+
+    def text(self) -> str:
+        paths = [path for path, _count in self.hits]
+        extra = len(paths) - 5
+        shown = ", ".join(paths[:5]) + (f" (+{extra} more)" if extra > 0 else "")
+        return self.template.format(total=sum(count for _path, count in self.hits), n=len(paths), paths=shown)
+
+
+def _replace_sentence(text: Optional[str], old: str, new: str) -> Optional[str]:
+    """``text`` with the space-joined sentence ``old`` replaced by ``new`` (removed when empty)."""
+    if text is None or new:
+        return text.replace(old, new) if text else text
+    return " ".join(piece.strip() for piece in text.split(old) if piece.strip()) or None
+
+
 @dataclass
 class SearchResult:
     """Result from searching."""
@@ -126,6 +146,9 @@ class SearchResult:
     # one sentence from this data instead of parsing the text. Never serialized.
     skipped_paths: list[str] = field(default_factory=list)
     skipped_omitted: int = 0
+    # Probe hits behind each zero-match hint sentence in ``warning``, so the read-block
+    # filter can drop a denied path without parsing the text. Never serialized.
+    zero_match_hints: list[ZeroMatchHint] = field(default_factory=list)
 
     # Below this many matches the verbose array is already compact enough that
     # a path-grouping header would cost more tokens than it saves.
@@ -146,6 +169,19 @@ class SearchResult:
             # rstrip only: leading indentation is meaningful code and kept verbatim.
             lines.append(f"  {m.line_number}: {m.content.rstrip()}")
         return "\n".join(lines)
+
+    def drop_hint_paths(self, blocked: Callable[[str], bool]) -> None:
+        """Remove ``blocked`` paths from every zero-match hint and recompose its sentence in
+        ``warning`` from the remaining hits; a hint left with no hit is removed outright."""
+        kept = []
+        for hint in self.zero_match_hints:
+            hits = tuple((path, count) for path, count in hint.hits if not blocked(path))
+            narrowed = ZeroMatchHint(hint.template, hits) if hits else None
+            if len(hits) != len(hint.hits):
+                self.warning = _replace_sentence(self.warning, hint.text(), narrowed.text() if narrowed else "")
+            if narrowed:
+                kept.append(narrowed)
+        self.zero_match_hints = kept
 
     def to_dict(self, densify: bool = False) -> dict:
         result: dict[str, object] = {"total_count": self.total_count}

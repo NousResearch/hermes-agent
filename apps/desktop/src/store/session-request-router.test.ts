@@ -82,6 +82,7 @@ const {
 } = await import('./gateway')
 
 const { requestForSessionProfile, sessionRpcNeedsProfileRoute } = await import('./session-request-router')
+const { requestModelOptions } = await import('@/lib/model-options')
 const { $connectionsRegistry } = await import('./connection-registry-state')
 
 function installDesktop(): void {
@@ -315,6 +316,47 @@ describe('requestForSessionProfile', () => {
     })
     expect(ambient).not.toHaveBeenCalled()
   })
+
+  it.each([
+    { authMode: 'token', sharedRemote: true, expectedProfile: 'research' },
+    { authMode: 'token', sharedRemote: false, expectedProfile: undefined },
+    { authMode: 'oauth', sharedRemote: true, expectedProfile: undefined }
+  ] as const)(
+    'routes session model options with $authMode authentication and sharedRemote=$sharedRemote',
+    async ({ authMode, sharedRemote, expectedProfile }) => {
+      const primary = makePrimary()
+      setPrimaryGateway(primary as never, 'default')
+      installDesktop()
+      vi.mocked(window.hermesDesktop!.getConnectionFor!).mockResolvedValue({
+        authMode,
+        baseUrl: 'http://localhost:6161',
+        isFullscreen: false,
+        logs: [],
+        mode: 'remote',
+        nativeOverlayWidth: 0,
+        profile: 'research',
+        sharedRemote,
+        token: 'remote-token',
+        windowButtonPosition: null,
+        wsUrl: 'ws://localhost:6161/api/ws?profile=research'
+      })
+      Object.assign(window.hermesDesktop!, {
+        getGatewayWsUrlFor: vi.fn(async () => 'ws://localhost:6161/api/ws?profile=research')
+      })
+      const owner = { connectionId: 'source-a', profile: 'research' }
+      const request = <T>(method: string, params?: Record<string, unknown>) =>
+        requestForSessionProfile<T>(owner, primary.request as never, method, params)
+
+      await requestModelOptions({ profile: 'default', request, sessionId: 'research-session' })
+
+      expect(secondaryGateways[0].request).toHaveBeenCalledWith('model.options', {
+        explicit_only: true,
+        session_id: 'research-session',
+        ...(expectedProfile ? { profile: expectedProfile } : {})
+      })
+      expect(primary.request).not.toHaveBeenCalled()
+    }
+  )
 
   it('rejects an explicit route without a connection instead of using ambient state', async () => {
     const ambient = vi.fn(async () => ({ ambient: true }))

@@ -43,6 +43,7 @@ import {
   clearSecondaryLivenessReprobe,
   clearTimer,
   isLegacySecondary,
+  requestOnSecondary,
   type Secondary
 } from '@/store/gateway-socket-entry'
 import { notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
@@ -1149,9 +1150,7 @@ export async function requestGatewayForAgent<T>(
   try {
     await openSecondaryForRequest(entry, spawnPriority)
 
-    const result = await (timeoutMs === undefined && signal === undefined
-      ? entry.gateway.request<T>(method, params)
-      : entry.gateway.request<T>(method, params, timeoutMs, signal))
+    const result = await requestOnSecondary<T>(entry, method, params, timeoutMs, signal)
 
     g.dialFailures.delete(entry.scope)
 

@@ -1,17 +1,17 @@
 name: acedatacloud
 title: Ace Data Cloud
 repo: https://github.com/AceDataCloud/AceDataCloudModelProviderHermes
-sha: 10d87168b5a6546f32a4f4585118c1ad29a1c5b8
-image: https://raw.githubusercontent.com/AceDataCloud/AceDataCloudModelProviderHermes/10d87168b5a6546f32a4f4585118c1ad29a1c5b8/assets/catalog.png
+sha: 5c46c0491b98b167fd54a3777bd684c3bf963769
+image: https://raw.githubusercontent.com/AceDataCloud/AceDataCloudModelProviderHermes/5c46c0491b98b167fd54a3777bd684c3bf963769/assets/catalog.png
 description: Chat with GPT, Claude, Gemini, GLM, DeepSeek, Grok, Kimi and MiMo models using your Ace Data Cloud application key. Requests use your Ace Data Cloud balance.
 maintainer: AceDataCloud
 tier: community
 category: models
 requires_hermes: ">=0.21.5"
-version: "1.1.0"
-docs_url: https://github.com/AceDataCloud/AceDataCloudModelProviderHermes/blob/10d87168b5a6546f32a4f4585118c1ad29a1c5b8/README.md
+version: "1.1.1"
+docs_url: https://github.com/AceDataCloud/AceDataCloudModelProviderHermes/blob/5c46c0491b98b167fd54a3777bd684c3bf963769/README.md
 known_issues:
-  - The 103 Chat Completions models use the normal provider setup. The Messages-only Claude Sonnet 5.5 model requires a Hermes release with per-model transport selection, the Anthropic SDK and the endpoint-scoped header described in the README.
+  - In automatic mode 103 models use Chat Completions. Claude Sonnet 5.5 requires Messages on a host with per-model transport selection. All 23 Claude IDs publish Messages. See the README for the SDK, endpoint-scoped Bearer header and optional explicit Hermes profile setting.
   - Catalog presence does not guarantee account access or current model availability.
 capabilities:
   provides_tools: []

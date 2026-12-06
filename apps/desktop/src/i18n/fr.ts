@@ -5657,6 +5657,9 @@ export const frOverrides = {
     sessionOwnerConflictBody:
       "Une autre discussion avec le même identifiant est déjà ouverte. Fermez-la d'abord ou ouvrez cette discussion dans une nouvelle fenêtre.",
     createSessionFailed: 'Impossible de créer une nouvelle session',
+    sendFailedTitle: 'Message non envoyé',
+    sendFailedBody:
+      'Votre message est de retour dans le compositeur. Renvoyez-le une fois la connexion rétablie.',
     promptFailed: "Échec de l'invite",
     providerCredentialRequired: "Ajoutez un identifiant de fournisseur avant d'envoyer votre premier message.",
     emptySlashCommand: 'commande slash vide',

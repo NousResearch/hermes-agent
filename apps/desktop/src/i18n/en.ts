@@ -4976,6 +4976,8 @@ export const en: Translations = {
     sessionOwnerConflictBody:
       'Another chat with the same ID is already open. Close it first, or open this chat in a new window.',
     createSessionFailed: 'Could not create a new session',
+    sendFailedTitle: 'Message not sent',
+    sendFailedBody: 'Your message is back in the composer. Send it again once the connection is restored.',
     promptFailed: 'Prompt failed',
     providerCredentialRequired: 'Add a provider credential before sending your first message.',
     emptySlashCommand: 'empty slash command',

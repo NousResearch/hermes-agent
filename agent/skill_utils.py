@@ -35,11 +35,31 @@ EXCLUDED_SKILL_DIRS = frozenset((
 # via skill_view(skill, file_path=...), never scanned as standalone skills.
 SKILL_SUPPORT_DIRS = frozenset(("references", "templates", "assets", "scripts"))
 
+def is_excluded_skill_dir(name: str) -> bool:
+    """True if *name* is a hidden or otherwise non-skill directory."""
+    return name in EXCLUDED_SKILL_DIRS or name.startswith(".")
+
+
 def is_excluded_skill_path(path, *, root: Optional[Path] = None) -> bool:
     """True if *path* should be skipped by skill scanners (VCS/dependency/cache
     dirs + support packages). Apply to every SKILL.md from a direct ``rglob``."""
-    parts = PurePath(str(path)).parts
-    return any(part in EXCLUDED_SKILL_DIRS for part in parts) or is_skill_support_path(path, root=root)
+    path_obj = Path(path) if isinstance(path, Path) else Path(str(path))
+    if root is not None:
+        try:
+            parts = path_obj.relative_to(root).parts
+        except ValueError:
+            parts = PurePath(str(path)).parts
+    else:
+        full = PurePath(str(path)).parts
+        # Absolute paths include the hidden home directory; only components below
+        # the nearest skills root are categories. Without a skills component the
+        # path may be an external skills dir under a hidden ancestor, so only the
+        # denylist applies there.
+        if "skills" in full:
+            parts = full[max(i for i, part in enumerate(full) if part == "skills") + 1:]
+        else:
+            return any(part in EXCLUDED_SKILL_DIRS for part in full) or is_skill_support_path(path, root=root)
+    return any(is_excluded_skill_dir(part) for part in parts[:-1]) or is_skill_support_path(path, root=root)
 
 
 def is_skill_support_path(path, *, root: Optional[Path] = None) -> bool:
@@ -899,7 +919,11 @@ def iter_skill_index_files(skills_dir: Path, filename: str):
     matches: list[str] = []
     for root, dirs, files in os.walk(str(skills_dir), followlinks=True):
         has_skill_md = "SKILL.md" in files
-        dirs[:] = [d for d in dirs if d not in EXCLUDED_SKILL_DIRS and not (has_skill_md and d in SKILL_SUPPORT_DIRS)]
+        dirs[:] = [
+            d for d in dirs
+            if not is_excluded_skill_dir(d)
+            and not (has_skill_md and d in SKILL_SUPPORT_DIRS)
+        ]
         if filename in files:
             matches.append(os.path.join(root, filename))
     yield from map(Path, sorted(matches))

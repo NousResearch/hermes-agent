@@ -251,21 +251,35 @@ def _partial_stream_reply(agent: Any) -> Optional[str]:
     return recovered
 
 
-def _machinery_quiet_exit(agent: Any, assistant_message: Any, finish_reason: str, messages: Any) -> bool:
-    """End a machinery turn's empty reply quietly; True when it did.
+def _intentional_quiet_exit(agent: Any, assistant_message: Any, finish_reason: str, messages: Any) -> bool:
+    """End an intentionally empty reply quietly; True when it did.
 
-    A machinery turn (a self-injected internal_notification or a background-process /
-    delegation completion the gateway staged as its own user row) answered empty means
-    "nothing to add": no nudge, no paid retries, no provider switch, no sentinel row. Only
-    when no tool ran this turn (a model that acted on the notice is mid-task) and the reply
-    did not announce a tool call: ``finish_reason="tool_calls"`` with no payload is a dropped
-    action, so it keeps the ladder below, whose re-prompt recovers it.
+    Two cases. A machinery turn (a self-injected internal_notification or a background-process /
+    delegation completion the gateway staged as its own user row) answered empty means "nothing to
+    add": no nudge, no paid retries, no provider switch, no sentinel row. Only when no tool ran this
+    turn (a model that acted on the notice is mid-task). Otherwise, an empty stop right after a tool
+    result is quiet when a plugin's ``accept_empty_reply`` hook confirms it. A reply that announced a
+    tool call (``finish_reason="tool_calls"`` with no payload) is a dropped action, so it keeps the
+    ladder below, whose re-prompt recovers it.
     """
-    if (finish_reason == "tool_calls" or not _notification_turn_without_tool_round(messages)
-            or _is_api_callers_prompt(agent, messages)):
+    if finish_reason == "tool_calls":
         return False
+    if _notification_turn_without_tool_round(messages):
+        if _is_api_callers_prompt(agent, messages):
+            return False
+    else:
+        if finish_reason != "stop" or not messages or messages[-1].get("role") != "tool":
+            return False
+        from agent.turn_finalizer import _invoke_hook_safely
+
+        decisions = _invoke_hook_safely(
+            "accept_empty_reply", logger, session_id=agent.session_id,
+            turn_id=agent._current_turn_id, platform=getattr(agent, "platform", "") or "",
+        )
+        if not any(decision is True for decision in decisions):
+            return False
     logger.info(
-        "Empty response on a machinery turn (%s): ending the turn without a reply",
+        "Intentional empty reply (display kind %s): ending the turn quietly",
         _latest_user_display_kind(messages),
     )
     # Close the turn in the transcript. The finalizer appends an assistant row only for a
@@ -312,7 +326,7 @@ def recover_empty_response(
         final_response = _recovered
         return _verdict("break")
 
-    if _machinery_quiet_exit(agent, assistant_message, finish_reason, messages):
+    if _intentional_quiet_exit(agent, assistant_message, finish_reason, messages):
         _turn_exit_reason = NOTIFICATION_NO_REPLY_EXIT
         final_response = ""
         return _verdict("break")

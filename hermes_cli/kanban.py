@@ -899,14 +899,19 @@ def _cmd_complete(args: argparse.Namespace) -> int:
         return rc
     summary = getattr(args, "summary", None)
     raw_meta = getattr(args, "metadata", None)
+    local_acc = (getattr(args, "local_acceptance_task", None)
+                 or getattr(args, "local_acceptance_card", None))
     # Handoff fields are per-run; refuse to copy them across N runs.
-    if len(ids) > 1 and (summary or raw_meta):
-        return _err("kanban: --summary / --metadata are per-task and can't be used "
-                    "with multiple ids (would apply the same handoff to every task). "
-                    "Complete tasks one at a time, or drop the flags for the bulk close.", 2)
+    if len(ids) > 1 and (summary or raw_meta or local_acc):
+        return _err("kanban: --summary / --metadata / --local-acceptance-task are per-task and can't be used "
+                    "with multiple ids.", 2)
     metadata, rc = _parse_metadata_flag(raw_meta)
     if rc:
         return rc
+    if local_acc:
+        if metadata is None:
+            metadata = {}
+        metadata.setdefault("local_acceptance_task_id", local_acc)
     fail_msg: dict[str, str] = {}
     with kbc.connect_closing() as conn:
         def op(tid):
@@ -942,6 +947,43 @@ def _cmd_complete(args: argparse.Namespace) -> int:
             return done
 
         return _bulk_apply(ids, op, lambda tid: f"Completed {tid}", fail_msg.__getitem__)
+
+
+def _cmd_record_acceptance(args: argparse.Namespace) -> int:
+    """Record governed local acceptance evidence on a task."""
+    task_id = args.task_id
+    evidence_raw = getattr(args, "local_ci_evidence", None)
+    evidence_file = getattr(args, "local_ci_evidence_file", None)
+    if evidence_file:
+        try:
+            evidence = json.loads(Path(evidence_file).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            return _err(f"kanban: cannot read evidence file: {exc}", 2)
+    elif evidence_raw:
+        try:
+            evidence = json.loads(evidence_raw)
+        except json.JSONDecodeError:
+            try:
+                evidence = json.loads(Path(evidence_raw).read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                return _err(f"kanban: invalid --local-ci-evidence: {exc}", 2)
+    else:
+        return _err("kanban: --local-ci-evidence or --local-ci-evidence-file is required", 2)
+    with kbc.connect_closing() as conn:
+        task = kb.get_task(conn, task_id)
+        if task is None:
+            return _err(f"kanban: unknown task {task_id}", 2)
+        from hermes_cli.kanban_pr_acceptance_store import record_local_acceptance
+        receipt = record_local_acceptance(
+            conn, task_id, pr_url=args.pr_url, head_sha=args.head_sha,
+            local_ci_evidence=evidence, assignee=task.assignee,
+        )
+    if receipt.get("ok"):
+        print(f"Recorded acceptance for {task_id} ({receipt.get('classification')})")
+        return 0
+    detail = receipt.get("detail") or receipt.get("classification") or "failed"
+    print(f"kanban: failed to record acceptance for {task_id}: {detail}", file=sys.stderr)
+    return 1
 
 
 def _cmd_edit(args: argparse.Namespace) -> int:
@@ -1348,6 +1390,7 @@ _HANDLERS = {
     "comment": _cmd_comment, "attach": _cmd_attach,
     "attachments": _cmd_attachments, "attach-rm": _cmd_attach_rm,
     "complete": _cmd_complete, "edit": _cmd_edit, "block": _cmd_block,
+    "record-acceptance": _cmd_record_acceptance,
     "schedule": _cmd_schedule, "unblock": _cmd_unblock,
     "request-review": _cmd_request_review, "request-changes": _cmd_request_changes,
     "reopen-review": _cmd_reopen_review, "promote": _cmd_promote,

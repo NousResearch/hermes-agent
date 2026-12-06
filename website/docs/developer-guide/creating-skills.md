@@ -265,6 +265,31 @@ See the `skills/productivity/google-workspace/SKILL.md` for a complete example u
 
 ## Skill Guidelines
 
+### Classify the content first
+
+A skill holds one of two things, and the class decides the name, the trigger, and the tier it belongs in:
+
+| Class | What it holds | How to name and trigger it |
+|---|---|---|
+| **Behavior library** | reusable procedures, pitfalls, and verification steps | the problem class (`service-unreachable-diagnostics`), not the project where the problem first appeared |
+| **Information library** | durable facts, in one of two scopes (below) | the topic, or the environment it documents |
+
+An **information library** comes in two scopes. An *owned environment* — a host, an app instance, a setup the user owns — may be named for that environment and should be updated in place when it changes. A *public topic* — a command reference, a protocol table, a set of format rules — is named for the topic and is triggered on demand rather than injected into every turn.
+
+**Flow logs are not skills.** PR numbers, apply and retirement dates, backup filenames, branch names, and one-off session state belong in the transcript or a task tracker. They are the fastest-rotting content a skill can carry: the procedure stays correct while the coordinates around it go stale, and nothing flags the drift. Keep the reusable lesson, drop the coordinates.
+
+Dated state follows the same rule — the value outlives the date:
+
+| Written as | Keep |
+|---|---|
+| `off since 2026-03-14` | the status, drop the date |
+| `parallel = 1 (applied 2026-02-02)` | the value, drop the date |
+| `verified 2026-01-09` | the rule, plus the command that re-derives the check |
+| a paragraph on what happened when it was fixed | `references/<topic>-history.md` |
+| `flags-ab-2026-02-02.md`, or `X — <source> (published <date>)` | keep — the date is the content |
+
+The same test applies to the description: the first 57 characters are what the skill index shows, so the trigger phrase has to name the problem class or topic, not the session where it came up.
+
 ### No External Dependencies
 
 Prefer stdlib Python, curl, and existing Hermes tools (`web_extract`, `terminal`, `read_file`). If a dependency is needed, document installation steps in the skill.

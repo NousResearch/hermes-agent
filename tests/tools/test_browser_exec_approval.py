@@ -369,6 +369,41 @@ def test_an_interactive_cli_session_is_not_asked_per_script(manual, harness, mon
     assert harness == [CODE]
 
 
+def test_a_local_viewers_own_turn_is_not_asked_per_script(manual, harness, monkeypatch, tmp_path):
+    """A gateway-run Desktop session's own turn keeps the interactive-CLI rule, as execute_code does."""
+    from types import SimpleNamespace
+
+    from gateway.session_authority import LiveSession
+    from gateway.session_ingress import viewer_turn
+    from gateway.session_policy import _ACTIVE_POLICY, SURFACES, LocalSessionPolicy
+
+    prompts = _api_turn(monkeypatch, notifier=True)
+    live = LiveSession(None, SESSION)
+    live.subscribers["viewer"] = SimpleNamespace(capabilities=frozenset({"session:read", "session:approve"}))
+    tokens = set_session_vars(platform="local", session_key=SESSION, session_id=SESSION)
+    policy = _ACTIVE_POLICY.set(LocalSessionPolicy(source="gui", platform=SURFACES["gui"], cwd=str(tmp_path), model="m",
+                                                   toolsets=(), config_json="{}", request_json="{}", terminal_json="{}"))
+    viewer = viewer_turn.set(live)
+    try:
+        result = _exec()
+    finally:
+        viewer_turn.reset(viewer)
+        _ACTIVE_POLICY.reset(policy)
+        clear_session_vars(tokens)
+    assert result["success"] is True and harness == [CODE] and prompts == []
+
+
+@pytest.mark.parametrize("skip", ["yolo", "off"])
+def test_yolo_and_mode_off_skip_the_prompt(gateway_user, harness, monkeypatch, skip):
+    answers, prompts = gateway_user
+    answers.append("deny")
+    if skip == "yolo":
+        monkeypatch.setattr(A, "_YOLO_MODE_FROZEN", True)
+    else:
+        monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "off")
+    assert _exec()["success"] is True and harness == [CODE] and prompts == []
+
+
 def _api_turn(monkeypatch, notifier):
     monkeypatch.setenv("HERMES_EXEC_ASK", "1")
     monkeypatch.setattr(approval_context, "_get_unattended_approval_mode", lambda: "deny")

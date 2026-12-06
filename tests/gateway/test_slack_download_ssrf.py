@@ -30,8 +30,6 @@ def _ensure_slack_mock():
             "slack_sdk.errors",
         ):
             sys.modules.setdefault(name, MagicMock())
-    if "aiohttp" not in sys.modules:
-        sys.modules.setdefault("aiohttp", MagicMock())
 
 
 _ensure_slack_mock()

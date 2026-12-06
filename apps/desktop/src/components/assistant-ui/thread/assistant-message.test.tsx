@@ -9,6 +9,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
 import { en } from '@/i18n/en'
 import type { ErrorCardCopy } from '@/i18n/types'
 import { $touchPointer } from '@/lib/touch-interaction'
@@ -836,6 +837,39 @@ describe('expired OAuth grant recovery', () => {
 
     screen.getByRole('button', { name: 'Sign in to Nous Portal again' }).click()
     expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', undefined)
+  })
+
+  it('offers Nous sign-in instead of API keys when an older backend sends a bare auth surface for a signed-out Nous turn', async () => {
+    render(
+      <MemoryRouter>
+        <LocationProbe />
+        <Harness
+          assistant={failedMessage(
+            { code: 'auth_permanent', layer: 'auth', retryable: false },
+            '⚠️ Hermes is not logged into Nous Portal.'
+          )}
+        />
+      </MemoryRouter>
+    )
+
+    expect(await screen.findByText(/Nous Portal sign-in expired/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Update API key' })).toBeNull()
+
+    const before = screen.getByTestId('location').textContent
+    screen.getByRole('button', { name: 'Sign in to Nous Portal again' }).click()
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', undefined)
+    expect(screen.getByTestId('location').textContent).toBe(before)
+  })
+
+  it('targets the Bot tile owning connection and profile instead of the active gateway', async () => {
+    render(
+      <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, connectionId: 'gw-b', profile: 'bot-b' }}>
+        <Harness assistant={oauthExpiredMessage()} />
+      </ComposerScopeProvider>
+    )
+
+    ;(await screen.findByRole('button', { name: 'Sign in to Nous Portal again' })).click()
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', { connectionId: 'gw-b', profile: 'bot-b' })
   })
 })
 

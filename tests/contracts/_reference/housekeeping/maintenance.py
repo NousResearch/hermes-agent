@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from hermes_cli.projects_db import is_active_project_id
 from persistence import Conflict, ExportTooLarge, ProfileScope, RowVisibility, SessionId
 from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptRow, TranscriptView
 from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE, END_REASON_COMPRESSION, SessionLineageKind, SessionRecord
@@ -537,8 +538,15 @@ class InMemoryMaintenance:
         return authority_state(self._backend, self._scope).transaction()
 
     @staticmethod
-    def _insert_imported(tables: dict[str, Any], raw: Mapping[str, Any], messages: Sequence[Mapping[str, Any]], session_id: str) -> None:
-        """One normalized session and its messages on the staged ``tables``; the counters count live rows."""
+    def _imported_project_id(value: Optional[str], profile_dir: Path) -> Optional[str]:
+        """The membership an imported row keeps: an explicit detach, or a project id while this profile's ``projects.db`` holds it active; anything else imports as auto."""
+        if value == "":
+            return ""
+        return value if value and is_active_project_id(profile_dir, value) else None
+
+    @staticmethod
+    def _insert_imported(tables: dict[str, Any], raw: Mapping[str, Any], messages: Sequence[Mapping[str, Any]], session_id: str, *, project_id: Optional[str] = None) -> None:
+        """One normalized session and its messages on the staged ``tables``; the counters count live rows. ``project_id`` is the membership already resolved for this profile."""
         from ..conversation.sessions import blank_session_row
 
         config = json.loads(raw["model_config"]) if raw.get("model_config") else None
@@ -550,7 +558,7 @@ class InMemoryMaintenance:
         row.update(
             source=str(raw.get("source") or "import"), system_prompt=raw.get("system_prompt"),
             started_at=datetime.fromtimestamp(time.time() if started is None else started, UTC),
-            ended_at=None if ended is None else datetime.fromtimestamp(ended, UTC), parent_session_id=None,
+            ended_at=None if ended is None else datetime.fromtimestamp(ended, UTC), parent_session_id=None, project_id=project_id,
             **{column: raw.get(column) for column in _IMPORT_PASSTHROUGH}, **flags,
         )
         tables["sessions"][session_id] = row
@@ -594,6 +602,7 @@ class InMemoryMaintenance:
         if errors:
             return ImportResult(ok=False, imported=0, skipped=0, detached=0, errors=tuple(errors))
         ids = [str(item["session"].get("id") or "").strip() for item in normalized]
+        memberships = {sid: self._imported_project_id(item["session"].get("project_id"), self._scope.profile_dir) for item, sid in zip(normalized, ids)}
         imported: list[SessionId] = []
         skipped: list[SessionId] = []
         parent_updates: list[tuple[str, str]] = []
@@ -604,7 +613,7 @@ class InMemoryMaintenance:
                 if session_id in staged.scope["sessions"]:
                     skipped.append(SessionId(session_id))
                     continue
-                self._insert_imported(staged.scope, item["session"], item["messages"], session_id)
+                self._insert_imported(staged.scope, item["session"], item["messages"], session_id, project_id=memberships[session_id])
                 if parent_id := str(item["session"].get("parent_session_id") or "").strip():
                     parent_updates.append((session_id, parent_id))
                 imported.append(SessionId(session_id))

@@ -751,7 +751,8 @@ class _PickerBuild:
         pcfg = PROVIDER_REGISTRY.get(slug)
         if not pcfg:
             return
-        url = os.environ.get(pcfg.base_url_env_var, "") if getattr(pcfg, "base_url_env_var", "") else ""
+        from hermes_cli.model_switch import _scoped_key_env
+        url = _scoped_key_env(getattr(pcfg, "base_url_env_var", "") or "")
         normed = _norm_url(url or getattr(pcfg, "inference_base_url", "") or "")
         if normed:
             self.builtin_endpoints.add(normed)
@@ -958,7 +959,8 @@ def _lap_canonical_rows(b: _PickerBuild) -> None:
         cp_config = PROVIDER_REGISTRY.get(cp.slug)
         has_creds = False
         if cp_config and cp_config.api_key_env_vars:
-            lit = {ev for ev in cp_config.api_key_env_vars if os.environ.get(ev)}
+            from hermes_cli.model_switch import _scoped_key_env
+            lit = {ev for ev in cp_config.api_key_env_vars if _scoped_key_env(ev)}
             has_creds = bool(lit)
             # A regional "-cn" twin lit only by key vars shared with its non-CN sibling is a
             # phantom row: hide it unless it is the current provider, and only when it has a
@@ -1212,15 +1214,17 @@ def _build_curated_lists(current_provider: str, current_base_url: str, current_m
     # Left live even on the non-blocking path: it is a loopback endpoint with a 1.5s timeout, so it
     # cannot be the degraded remote provider this path must never wait on.
     is_current_lmstudio = current_provider.strip().lower() == "lmstudio"
-    if "lmstudio" not in curated and (os.environ.get("LM_API_KEY") or os.environ.get("LM_BASE_URL") or is_current_lmstudio):
+    from hermes_cli.model_switch import _scoped_key_env
+    lm_key, lm_env_base = _scoped_key_env("LM_API_KEY"), _scoped_key_env("LM_BASE_URL")
+    if "lmstudio" not in curated and (lm_key or lm_env_base or is_current_lmstudio):
         from hermes_cli.models_local import fetch_lmstudio_models
         from hermes_cli.auth import AuthError
         lm_base = (
-            os.environ.get("LM_BASE_URL")
+            lm_env_base
             or (current_base_url if is_current_lmstudio and current_base_url else None)
             or "http://127.0.0.1:1234/v1")
         try:
-            live = fetch_lmstudio_models(api_key=os.environ.get("LM_API_KEY", ""), base_url=lm_base, timeout=1.5)
+            live = fetch_lmstudio_models(api_key=lm_key, base_url=lm_base, timeout=1.5)
         except AuthError:
             live = []
         if not live and is_current_lmstudio and current_model:
@@ -1485,3 +1489,74 @@ def _extra_headers_from_config(entry: Any) -> dict[str, str]:
         return {}
     from hermes_cli.config import normalize_extra_headers
     return normalize_extra_headers(entry.get("extra_headers"))
+
+
+def user_alias_table(cfg: Any, reserved: Any = ()) -> dict[str, tuple[str, Any]]:
+    """``{lowercased name: (section, raw entry)}`` for the user's direct aliases, in the ONE precedence
+    every reader uses (``model_switch._load_direct_aliases`` for the live pick, ``alias_credential_on_disk``
+    for persistence): a ``model_aliases`` entry with a ``model`` overrides a *reserved* (built-in) name and
+    a case-variant spelling listed before it; a ``model.aliases`` entry fills only a name nothing claimed
+    yet, its first spelling winning. ``section`` is ``"model_aliases"`` or ``"model.aliases"``."""
+    table: dict[str, tuple[str, Any]] = {}
+    if not isinstance(cfg, dict):
+        return table
+    top = cfg.get("model_aliases")
+    for name, entry in (top.items() if isinstance(top, dict) else ()):
+        if isinstance(entry, dict) and entry.get("model", ""):
+            table[str(name).strip().lower()] = ("model_aliases", entry)
+    model_cfg = cfg.get("model")
+    nested = model_cfg.get("aliases") if isinstance(model_cfg, dict) else None
+    for name, value in (nested.items() if isinstance(nested, dict) else ()):
+        key = str(name).strip().lower()
+        if key and key not in table and key not in reserved and (
+                (isinstance(value, dict) and str(value.get("model") or "").strip())
+                or (isinstance(value, str) and value.strip())):
+            table[key] = ("model.aliases", value)
+    return table
+
+
+def alias_route_provider(target: str, user_providers: Any) -> str:
+    """The provider a URL-bearing alias pick that brings its OWN key persists under.
+
+    A named ``providers:`` / ``custom_providers:`` route authenticates with that entry's credential
+    (``runtime_provider_custom.main_endpoint_key_for``: ``model.key_env`` never applies there), so an
+    alias landing on ``custom:<entry>`` — or naming one — at a shared URL would run on the alias key and
+    relaunch on the entry's account. Such an alias is the bare ``custom`` route at its own URL; a label
+    that is no configured entry (``custom``, ``ollama``, ``vllm``, …) stays as it is. ``user_providers``
+    None reads the active profile's raw ``providers:``."""
+    from hermes_cli.config import read_user_config_raw
+    from hermes_cli.config_providers import find_provider_entry
+    clean = str(target or "").strip()
+    if clean.lower().startswith("custom:"):
+        return "custom"
+    if clean.lower() in {"custom", "local"}:
+        return clean
+    providers = read_user_config_raw().get("providers") if user_providers is None else user_providers
+    return "custom" if find_provider_entry(providers, clean)[1] is not None else clean
+
+
+def alias_credential_on_disk(raw_cfg: Any, result: Any) -> dict[str, str]:
+    """``{"api_key": ...}`` or ``{"key_env": ...}`` from the picked user alias's on-disk entry.
+
+    A URL-bearing alias session authenticates with the alias's own credential; persisting the route
+    without it makes the next launch resolve that endpoint with no key. Only when the persisted
+    ``base_url`` IS the alias's endpoint: an alias without one keeps the session's original host,
+    and its secret must never be persisted against that foreign endpoint. Read from the raw file,
+    never from the loaded alias, whose ``api_key: "${VAR}"`` is already expanded — persisting that
+    would write the secret itself. Same lookup and precedence as ``model_switch._load_direct_aliases`` /
+    ``direct_alias_api_key``. ``raw_cfg`` None reads the active profile's raw file."""
+    from hermes_cli.config import _expand_env_vars, read_user_config_raw
+    from hermes_cli.model_switch import _BUILTIN_DIRECT_ALIASES, _clean
+    from hermes_cli.route_identity import normalize_route_base_url
+    raw_cfg = read_user_config_raw() if raw_cfg is None else raw_cfg
+    name = _clean(getattr(result, "resolved_via_alias", "")).lower()
+    # user_alias_table: the live loader's precedence, so a case-variant spelling cannot swap the key.
+    _section, entry = user_alias_table(raw_cfg, _BUILTIN_DIRECT_ALIASES).get(name, ("", None)) if name else ("", None)
+    if not isinstance(entry, dict):
+        return {}
+    # The switch matched the loaded (env-expanded) alias; compare that endpoint, copy the raw key field.
+    alias_url = normalize_route_base_url(_expand_env_vars(_clean(entry.get("base_url"))))
+    if not alias_url or alias_url != normalize_route_base_url(result.base_url):
+        return {}
+    field = next((f for f in ("api_key", "key_env") if _clean(entry.get(f))), None)
+    return {field: _clean(entry[field])} if field else {}

@@ -61,9 +61,9 @@ import contextvars
 import logging
 import threading
 import time
-from collections.abc import Callable, Iterator
-from dataclasses import asdict, dataclass
-from typing import Optional
+from collections.abc import Callable, Generator
+from dataclasses import dataclass
+from typing import Optional, TypedDict
 
 from utils import env_var_enabled
 
@@ -99,6 +99,8 @@ def set_interrupt(active: bool, thread_id: int | None = None, *, reason: str | N
     """Set or clear the interrupt for *thread_id* (default: current thread); ``reason`` is
     an optional user-safe cause. Clearing also drops a pending yield request."""
     tid = thread_id if thread_id is not None else threading.current_thread().ident
+    if tid is None:
+        return
     with _lock:
         (_interrupted_threads.add if active else _interrupted_threads.discard)(tid)
         if active and reason:
@@ -491,7 +493,7 @@ def _reporter(callback, tool_name: str, tool_call_id: str) -> ProgressReporter:
 
 
 @contextlib.contextmanager
-def bound_tool_progress(callback, tool_name: str, tool_call_id: str) -> Iterator[None]:
+def bound_tool_progress(callback, tool_name: str, tool_call_id: str) -> Generator[None, None, None]:
     """Bind this call's relay for the block (no-op when the agent has no progress callback)."""
     token = _current.set(_reporter(callback, tool_name, tool_call_id or "") if callback else None)
     try:
@@ -515,6 +517,15 @@ def tool_progress_payload(name: Optional[str], message: Optional[str], kwargs: d
 
 # --- Call identity ---
 
+class CallHookKwargs(TypedDict):
+    task_id: str
+    session_id: str
+    tool_call_id: str
+    turn_id: str
+    api_request_id: str
+    conversation_id: str
+
+
 @dataclass(frozen=True)
 class CallIds:
     """Identity fields of one tool call, threaded through hooks and middleware."""
@@ -525,6 +536,13 @@ class CallIds:
     api_request_id: Optional[str] = None
     conversation_id: Optional[str] = None  # compression-stable root (agent.prompt_cache_scope.conversation_id)
 
-    def hook_kwargs(self) -> dict[str, str]:
+    def hook_kwargs(self) -> CallHookKwargs:
         """Same fields with None -> "" (hook/middleware wire contract)."""
-        return {k: v or "" for k, v in asdict(self).items()}
+        return {
+            "task_id": self.task_id or "",
+            "session_id": self.session_id or "",
+            "tool_call_id": self.tool_call_id or "",
+            "turn_id": self.turn_id or "",
+            "api_request_id": self.api_request_id or "",
+            "conversation_id": self.conversation_id or "",
+        }

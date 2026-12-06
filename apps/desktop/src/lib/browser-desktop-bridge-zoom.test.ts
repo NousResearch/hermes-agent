@@ -1,10 +1,11 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { pageStorage } from '@/test/page-storage'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
 import { installBrowserDesktopBridge } from './browser-desktop-bridge'
-import { createBrowserZoom } from './browser-zoom'
+import { browserUiScale, createBrowserZoom } from './browser-zoom'
 
 const win = window
 
@@ -79,5 +80,31 @@ describe('browser UI scale', () => {
     zoom.setPercent(-10)
     expect((await zoom.get()).percent).toBe(100)
     vi.restoreAllMocks()
+  })
+
+  it('prefers element.currentCSSZoom over --browser-ui-scale and falls back when absent', () => {
+    document.documentElement.style.setProperty('--browser-ui-scale', '1.5')
+    const element = document.createElement('div')
+    expect(browserUiScale(element)).toBe(1.5)
+
+    Object.defineProperty(element, 'currentCSSZoom', { configurable: true, value: 1 })
+    expect(browserUiScale(element)).toBe(1)
+
+    Object.defineProperty(element, 'currentCSSZoom', { configurable: true, value: 1.25 })
+    expect(browserUiScale(element)).toBe(1.25)
+  })
+
+  it('without currentCSSZoom, converts by the zoom the element was measured at, not the stored scale', () => {
+    // WebKit has no currentCSSZoom, and in the task that set a new scale it can still measure a box
+    // at the previous one: here the stored scale says 1.25 while the box is still unzoomed.
+    document.documentElement.style.setProperty('--browser-ui-scale', '1.25')
+    const element = document.createElement('div')
+    Object.defineProperty(element, 'offsetWidth', { configurable: true, value: 800 })
+    Object.defineProperty(element, 'offsetHeight', { configurable: true, value: 186 })
+    const measure = vi.spyOn(element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 186))
+    expect(browserUiScale(element)).toBe(1)
+
+    measure.mockReturnValue(new DOMRect(0, 0, 1000, 232.5))
+    expect(browserUiScale(element)).toBe(1.25)
   })
 })

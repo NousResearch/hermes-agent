@@ -169,6 +169,7 @@ describe('Appearance overview', () => {
   it('preserves specialized subpages and the classic general page', () => {
     const { container, unmount } = renderPage('typography')
     expect(container.querySelector('[data-slot="appearance-overview"]')).toBeNull()
+    expect(container.querySelector('.global-settings-card')).toBeTruthy()
     fireEvent.click(screen.getAllByRole('button', { name: '175%' })[1]!)
     expect($chatTextScale.get()).toBe(175)
     unmount()
@@ -178,6 +179,28 @@ describe('Appearance overview', () => {
     expect(classic.container.querySelector('[data-slot="appearance-overview"]')).toBeNull()
     expect(screen.getByRole('switch', { name: 'In-App Tips' })).toBeTruthy()
     expect(screen.queryByRole('radio', { name: 'Light' })).toBeNull()
+  })
+})
+
+describe('Portal-only dead rows', () => {
+  it('omits Vibe Hearts from the Portal chat display and keeps it in classic', () => {
+    const portal = renderPage('chat-display')
+    expect(within(portal.container).queryByText(/vibe hearts/i)).toBeNull()
+    portal.unmount()
+
+    $shellChoice.set(false)
+    const classic = renderPage('chat-display')
+    expect(within(classic.container).getByText(/vibe hearts/i)).toBeTruthy()
+  })
+
+  it('omits App actions from the Portal window & layout page and keeps it in classic', () => {
+    const portal = renderPage('window-layout')
+    expect(within(portal.container).queryByText(/app actions/i)).toBeNull()
+    portal.unmount()
+
+    $shellChoice.set(false)
+    const classic = renderPage('window-layout')
+    expect(within(classic.container).getByText(/app actions/i)).toBeTruthy()
   })
 })
 
@@ -192,7 +215,7 @@ describe('Theme search', () => {
     document.documentElement.dataset.hermesDesktopHost = 'browser'
     renderPage('theme')
 
-    expect(screen.getByText('Theme')).toBeTruthy()
+    expect(screen.getAllByText('Theme').length).toBeGreaterThan(0)
     expect(search()).toBeNull()
   })
 

@@ -29,8 +29,6 @@ import {
   $newSessionTabAction,
   $paneVisible,
   adoptContributedPanes,
-  registerPaneCloser,
-  removeTreePane,
   revealTreePane,
   undismissTreePanes
 } from '@/components/pane-shell/tree/store'
@@ -42,17 +40,15 @@ import {
   type WorkspaceNewSessionTarget
 } from '@/components/pane-shell/workspace-scope'
 import { onGatewayEvent } from '@/contrib/events'
-import { registry } from '@/contrib/registry'
 import type { PluginWorkspaceOptions, WorkspaceMode } from '@/contrib/types'
 import { deleteProfile, getLogs, getStatus, hermesApi, type HermesGateway } from '@/hermes'
 import { traceIdentityChange } from '@/lib/identity-trace'
-import { completeMcpDesktopOAuth } from '@/lib/mcp-dashboard-oauth'
+import { completeMcpOAuth as completeMcpOAuthForHost } from '@/lib/mcp-oauth-host'
 import {
   $gateway,
   activeGatewayConnectionId,
   openGatewayForAgent,
   openGatewayForProfile,
-  requestGatewayForAgent,
   retainGatewayForAgent,
   retainGatewayForRelay,
   retireLocalProfileGateways
@@ -109,6 +105,7 @@ import { logBotWake } from './bot-wake-log'
 import { pluginDecisions, profiles, skills, toolsets } from './bridge'
 import { composerHost } from './composer'
 import { i18nHost } from './i18n'
+import { openPluginWorkspace } from './open-workspace'
 import { planPluginOpenSession } from './plugin-open-session-plan'
 import { profileBackendHost } from './profile-backend'
 import { dropLeftoverProfilePrefs, warmProfile } from './profile-local'
@@ -619,26 +616,10 @@ export const host = {
   /** Tail an app log file (`agent` / `errors` / `gateway` / `gui` / …). */
   logs: async (params: Parameters<typeof getLogs>[0]) => getLogs(params),
 
-  /** Complete client-local MCP sign-in for a pinned bot profile, optionally
-   *  installing its catalog entry first. Uses the same OAuth flow as Settings. */
-  completeMcpOAuth: async (options: Parameters<typeof completeMcpDesktopOAuth>[0] & { catalogPreset?: string }) => {
-    const profile = capabilityScoped(options.profile)
-
-    if (options.catalogPreset) {
-      const added = await requestGatewayForAgent<{ ok?: boolean; error?: string }>(
-        profile.connectionId ?? null,
-        profile.profile || 'default',
-        'mcp.servers.add',
-        { name: options.serverName, preset: options.catalogPreset }
-      )
-
-      if (!added.ok) {
-        throw new Error(added.error || 'Could not add server')
-      }
-    }
-
-    return completeMcpDesktopOAuth({ ...options, profile })
-  },
+  /** Complete client-local MCP sign-in for a pinned bot profile. Uses the same OAuth flow as Settings. */
+  // catalogPreset is accepted and ignored (the MCP catalog is gone); the follow-up PR drops it from the type.
+  completeMcpOAuth: async (options: Parameters<typeof completeMcpOAuthForHost>[0] & { catalogPreset?: string }) =>
+    completeMcpOAuthForHost({ ...options, profile: capabilityScoped(options.profile) }),
 
   /** Navigate the app router (hash routes, e.g. '/command-center?section=system'). */
   navigate: (path: string) => {
@@ -1177,47 +1158,7 @@ export const host = {
    *  fires `onClose`. Feature-detect on older desktops
    *  (`typeof host.openWorkspace === 'function'`) and keep an in-panel
    *  fallback. */
-  openWorkspace: (id: string, options: PluginWorkspaceOptions): (() => void) => {
-    const key = (id ?? '').trim()
-
-    if (!key || typeof options?.render !== 'function') {
-      throw new Error('openWorkspace: an id and a render function are required')
-    }
-
-    const paneId = `plugin-workspace:${key}`
-
-    const dispose = registry.register({
-      area: 'panes',
-      data: {
-        approvalScope: options.approvalScope,
-        // The session-tile shape: a full workspace surface docked beside main,
-        // closeable so it keeps its tab when it lands in a zone of its own.
-        dock: options.dock ?? { pane: 'workspace', pos: 'center' },
-        headerVeto: options.headerVeto,
-        minWidth: options.minWidth ?? '22rem',
-        placement: 'main',
-        uncloseable: options.uncloseable
-      },
-      id: paneId,
-      render: options.render,
-      title: options.title ?? key
-    })
-
-    const close = () => {
-      registerPaneCloser(paneId)
-      dispose()
-      removeTreePane(paneId)
-      options.onClose?.()
-    }
-
-    // Route the tab's Close through OUR teardown: without a closer, closing a
-    // core-sourced contributed pane only dismisses it and the registration
-    // would leak past the plugin surface that owns it.
-    registerPaneCloser(paneId, close)
-    revealTreePane(paneId)
-
-    return close
-  },
+  openWorkspace: (id: string, options: PluginWorkspaceOptions): (() => void) => openPluginWorkspace(id, options),
 
   /** Name a workspace owner on its tabs (a bot's display name). A canonical
    *  chat's STORED title is an identity the backend resolves by name; this is
@@ -1677,6 +1618,7 @@ export type { TitlebarTool } from '@/app/shell/titlebar-controls'
  * `MEDIA:` delivery directives) and the same rich Markdown/media components as
  * core chat. Prefer this over raw Streamdown for transcript-style messages. */
 export { MessageTextContent } from '@/components/assistant-ui/markdown-text'
+export { type ToolRecord, ToolRecordRows } from '@/components/assistant-ui/tool/record-rows'
 export { composerInputBacking, composerSurfaceRing } from '@/components/chat/composer-dock'
 /** The oversized Collapse lettering an empty chat is titled with — core writes
  *  "HERMES AGENT" with it, a `chat.empty` contribution writes its own name. */
@@ -1816,10 +1758,21 @@ export { type BudgetedLoop, type BudgetedLoopOptions, createBudgetedLoop } from 
 /** The blank transcript as a contribution area: claim the sessions you own and
  *  render what stands in the gap. Core's own splash keeps a fresh draft. */
 export { CHAT_EMPTY_AREA, type ChatEmptyContribution, type ChatEmptyProps } from '@/lib/chat-empty'
+/** Whose chat is open, as a contribution area: replace the stored session
+ *  title with the owner's real name + compact artwork (a bot chat's badge). */
+export {
+  CHAT_HEADER_IDENTITY_AREA,
+  type ChatHeaderIdentity,
+  type ChatHeaderIdentityContribution,
+  type ChatHeaderIdentityProps
+} from '@/lib/chat-header-identity'
 /** THE copy-to-clipboard path (CopyButton's): Electron's IPC first, the Clipboard API, and a
  *  selection copy where an insecure origin has no Clipboard API. Never call
  *  `navigator.clipboard.writeText` directly. */
 export { writeClipboardText } from '@/lib/clipboard'
+/** One short sentence for a request a proxy answered with an HTML error page, else null: show
+ *  it instead of the page's markup wherever an error's text is shown inline. */
+export { errorPageText } from '@/lib/error-page-text'
 /** THE confirm flow for guarded model switches — when a gateway model-switch
  *  RPC answers `confirm_required` (data-policy / expensive-model guard),
  *  route it through this shared applier instead of forking a per-surface
@@ -1894,12 +1847,14 @@ export {
 export { cn } from '@/lib/utils'
 export { gatewayActivationEpoch, useGatewayActivationEpoch } from '@/store/gateway'
 export {
-  defaultAvatarIndexFor,
-  formatOrbShape,
-  parseOrbShape,
-  setPortalAgentAvatar
+  defaultAvatarIndexFor, formatOrbShape, parseOrbShape, type PortalAgentAvatarConfig, setPortalAgentAvatar
 } from '@/store/portal-agent-avatar'
 export { setProfileColor } from '@/store/profile'
+/** Bot-mode scope of a chat opened as a bot's canonical forever-chat. A real
+ *  canonical Bot Chat is `hidden` and excluded from `$sessions`, so a surface
+ *  resolves its owner through this scope (or the roster's `canonical_session`),
+ *  never through the stored title alone. */
+export { $botChatScopes, $botChatSessionIds, type SessionTileWorkspaceScope } from '@/store/session-states'
 /** THE unread store behind `SessionStatusDot`'s emerald dot. A plugin that
  *  learns out-of-band that a session produced something the user hasn't seen
  *  (a roster poll's activity watermark, say) writes HERE rather than keeping

@@ -1,8 +1,9 @@
 """Per-agent iteration budget — thread-safe consume/refund counter.
 
 Each ``AIAgent`` (parent or subagent) holds its own :class:`IterationBudget`: the parent's
-cap is ``max_iterations`` (default 500), each subagent's ``delegation.max_iterations``
-(default 50), so total iterations across parent + subagents can exceed the parent's cap.
+cap is ``agent.max_turns``, each subagent's ``delegation.max_iterations`` (both unlimited by default,
+parsed by ``hermes_cli.config.resolve_turn_limit``), so total iterations across parent + subagents can
+exceed the parent's cap.
 """
 
 from __future__ import annotations

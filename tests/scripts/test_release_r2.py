@@ -425,7 +425,7 @@ class _R2StubHandler(BaseHTTPRequestHandler):
         if server.copy_failure == "denied" or (server.copy_failure == "transient" and server.copy_attempts == 1):
             code = "AccessDenied" if server.copy_failure == "denied" else "InternalError"
             return self._send(200, f"<Error><Code>{code}</Code></Error>")
-        etag = f'"{hashlib.md5(src_body).hexdigest()}"'
+        etag = f'"{hashlib.md5(src_body, usedforsecurity=False).hexdigest()}"'
         server.store[key] = (src_body, etag)
         directive = (self.headers.get("x-amz-metadata-directive") or "COPY").upper()
         if directive == "REPLACE":
@@ -463,7 +463,7 @@ class _R2StubHandler(BaseHTTPRequestHandler):
                 return self._send(400, b"InvalidRequest")
             if number == 2 and state.attempts[number] == 1:
                 return self._send(503, b"")
-            etag = '"' + hashlib.md5(data).hexdigest() + '"'
+            etag = '"' + hashlib.md5(data, usedforsecurity=False).hexdigest() + '"'
             state.parts[number] = (data, etag)
             return self._send(200, b"", {"ETag": etag})
         if self.headers.get("If-None-Match") == "*" and key in server.store:

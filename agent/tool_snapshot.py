@@ -7,7 +7,6 @@ import json
 import threading
 from collections import OrderedDict
 from typing import Optional
-from tools.mcp.common import _core
 
 logger = logging.getLogger("tools.mcp.client")
 

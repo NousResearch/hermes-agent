@@ -45,30 +45,37 @@ def _cron_job_name(job_id: str, home: Optional[Path]) -> Optional[str]:
     return None
 
 
+def _single_line(value: object) -> str:
+    """Collapse embedded newlines so untrusted active-work fields stay inside their bullet line."""
+    return " ".join(str(value).splitlines()).strip()
+
+
 def describe_active_work_unit(unit: dict, home: Optional[Path] = None) -> str:
     """One human line for one ``active_work`` entry; unknown shapes degrade to their ``kind``."""
-    kind = str(unit.get("kind") or "work")
+    kind = _single_line(unit.get("kind") or "work") or "work"
     pid = unit.get("pid")
     pid_part = f" pid {pid}" if pid else ""
     elapsed = unit.get("elapsed_s")
     elapsed_part = f", running {_fmt_elapsed(elapsed)}" if elapsed is not None else ""
     if kind == "cron":
-        job_id = str(unit.get("job_id") or "?")
-        name = _cron_job_name(job_id, home)
+        job_id = _single_line(unit.get("job_id") or "?") or "?"
+        raw_name = _cron_job_name(job_id, home)
+        name = _single_line(raw_name) if raw_name else None
         label = f"cron job {job_id}" + (f" ({name})" if name else "")
         where = f" in external worker{pid_part}" if unit.get("external") else f" in-process{pid_part}"
         return f"{label}{where}{elapsed_part}"
     if kind == "chat":
-        session = str(unit.get("session") or "?")
-        model = unit.get("model")
-        tool = unit.get("current_tool")
+        session = _single_line(unit.get("session") or "?") or "?"
+        model = _single_line(unit.get("model") or "")
+        tool = _single_line(unit.get("current_tool") or "")
         detail = ", ".join(p for p in (f"model {model}" if model else "", f"tool {tool}" if tool else "") if p)
         return f"chat turn {session}{pid_part}{elapsed_part}" + (f" [{detail}]" if detail else "")
     if kind == "delegation":
-        goal = str(unit.get("goal") or "").strip()
-        return (f"background delegation {unit.get('delegation_id') or '?'}{pid_part}{elapsed_part}"
+        goal = _single_line(unit.get("goal") or "")
+        delegation_id = _single_line(unit.get("delegation_id") or "?") or "?"
+        return (f"background delegation {delegation_id}{pid_part}{elapsed_part}"
                 + (f" [{goal}]" if goal else ""))
-    session = unit.get("session")
+    session = _single_line(unit.get("session") or "")
     return f"{kind} run" + (f" {session}" if session else "") + f"{pid_part}{elapsed_part}"
 
 

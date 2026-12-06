@@ -1,5 +1,7 @@
 import './discovery/discovery.css'
 
+import type { ReactNode } from 'react'
+
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { DialogDescription, DialogTitle } from '@/components/ui/dialog'
@@ -35,6 +37,14 @@ interface PortalUpdatePitchProps {
   notes: { items?: readonly string[]; kind?: string; url: null | string }
   /** A stable release this checkout already contains: a move back, which brings no changes. */
   rollbackTag: null | string
+  /** True when the update has already been pre-staged in the background and only needs a restart. */
+  readyToRestart?: boolean
+  /** Optional pre-flight warning (e.g. active backend turns holding restart). */
+  preflight?: ReactNode
+  /** Optional override for the primary install button label. */
+  installLabelOverride?: string
+  /** Disable the primary install button while pre-flight active-work is still loading. */
+  installDisabled?: boolean
   onInstall: () => void
   onLater: () => void
 }
@@ -55,12 +65,18 @@ function pitchItems({ changelog, notes, rollbackTag }: PortalUpdatePitchProps): 
  * notes link. The rows are the real notes (or changelog), never a fixed list.
  */
 export function PortalUpdatePitch(props: PortalUpdatePitchProps) {
-  const { body, notes, onInstall, onLater, rollbackTag, title } = props
+  const { body, installDisabled, installLabelOverride, notes, onInstall, onLater, preflight, readyToRestart, rollbackTag, title } = props
   const { t } = useI18n()
   const items = pitchItems(props)
   const notesUrl = rollbackTag ? null : notes.url
   const notesLabel = notes.kind === 'release' ? t.updates.releaseNotes : t.settings.about.channel.allChanges
-  const installLabel = rollbackTag ? t.settings.about.channel.rollbackAction(rollbackTag) : t.updates.updateNow
+
+  const installLabel = rollbackTag
+    ? t.settings.about.channel.rollbackAction(rollbackTag)
+    : readyToRestart
+      ? t.updates.restartToUpdate
+      : (installLabelOverride ?? t.updates.updateNow)
+
   const shown = items.slice(0, PITCH_ROWS)
   const more = items.length - shown.length
 
@@ -87,8 +103,9 @@ export function PortalUpdatePitch(props: PortalUpdatePitchProps) {
         </ol>
       )}
       {more > 0 && <p className="discovery-welcome-footnote">{t.updates.moreChanges(more)}</p>}
+      {preflight}
       <div className="discovery-welcome-actions">
-        <Button className="discovery-welcome-action" onClick={onInstall}>
+        <Button className="discovery-welcome-action" disabled={installDisabled} onClick={onInstall}>
           {installLabel}
         </Button>
         <Button className="discovery-welcome-action" onClick={onLater} variant="secondary">

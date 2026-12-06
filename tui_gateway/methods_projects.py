@@ -3,6 +3,10 @@ Bodies are rebound onto server.py's globals at install (method_ctx.bind_module).
 
 from __future__ import annotations
 
+import atexit
+import concurrent.futures
+import threading
+
 from .method_ctx import HandlerRegistry, bind_module
 
 _registry = HandlerRegistry()
@@ -342,15 +346,17 @@ def _project_tree_row(entry) -> dict:
         "parent_session_id": s.parent_session_id, "_reset_from": s.reset_from, "_branched_from": s.branched_from,
         "title": s.title, "preview": entry.preview,
         "started_at": s.started_at or 0, "ended_at": s.ended_at, "last_active": entry.last_active or s.started_at or 0,
-        "source": s.source, "archived": bool(s.archived),
+        "source": s.source, "archived": bool(s.archived), "pinned": bool(s.pinned),
         "message_count": s.message_count or 0, "tool_call_count": s.tool_call_count or 0,
         "input_tokens": s.input_tokens or 0, "output_tokens": s.output_tokens or 0,
         "actual_cost_usd": s.actual_cost_usd, "estimated_cost_usd": s.estimated_cost_usd, "model": s.model,
-        "is_active": False, "cwd": s.cwd, "git_branch": s.git_branch, "git_repo_root": s.git_repo_root}
+        "is_active": False, "cwd": s.cwd, "git_branch": s.git_branch, "git_repo_root": s.git_repo_root,
+        "project_id": s.project_id}
 
 
 def _project_tree_inputs(
-    persistence, session_limit: int, *, include_discovered: bool
+    persistence, session_limit: int | None, *, include_discovered: bool, include_pinned: bool = False,
+    include_preview: bool = True,
 ) -> tuple[list[dict], list[dict], list[dict], str | None]:
     """Gather (sessions, projects, discovered_repos, active_id) for build_tree.
     ``include_discovered`` is the zero-session-repo overview tier; drill-in skips it (and
@@ -359,8 +365,9 @@ def _project_tree_inputs(
     from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
     rows = persistence.sessions.list_sessions(
         SessionQuery(order=SessionOrder.LAST_ACTIVE, min_message_count=1, include_children=False,
-                     exclude_sources=tuple(_PROJECT_TREE_EXCLUDED_SOURCES), include_archived=False),
-        SessionWindow(limit=session_limit, offset=0), compact_rows=True)
+                     exclude_sources=tuple(_PROJECT_TREE_EXCLUDED_SOURCES), include_archived=False,
+                     include_pinned=include_pinned),
+        SessionWindow(limit=session_limit, offset=0), compact_rows=True, include_preview=include_preview)
     sessions = [_project_tree_row(r) for r in rows]
     # Parallel-warm the git cache so build_tree's resolver doesn't cold-probe each cwd in turn.
     git_probe.warm_roots(s["cwd"] for s in sessions if s.get("cwd"))
@@ -381,35 +388,93 @@ def _project_tree_inputs(
     return sessions, projects, discovered, active_id
 
 
-# Per-build memo for `_dir_exists_cached`; cleared by every `_build_project_tree`.
-_DIR_EXISTS_CACHE: dict[str, bool] = {}
+def _per_build_memo(fn):
+    """``fn`` memoized for one build: ``build_tree`` asks per SESSION, not per path, and each
+    check resolves symlinks. Never shared, so concurrent builds can't clear each other's."""
+    memo: dict = {}
+
+    def cached(path):
+        if path not in memo:
+            memo[path] = fn(path)
+        return memo[path]
+    return cached
 
 
-def _dir_exists_cached(path: str) -> bool:
-    """``os.path.isdir`` memoized per build — ``build_tree`` asks per SESSION, not per path."""
-    hit = _DIR_EXISTS_CACHE.get(path)
-    if hit is None:
-        hit = _DIR_EXISTS_CACHE[path] = os.path.isdir(path)
-    return hit
+def _coalesced_tree_build(key: tuple, build):
+    """Run ``build()`` for ``key`` (profile + every arg that shapes the reply), sharing it with
+    identical requests that arrive before it starts reading. A request arriving mid-build never
+    gets that build (it may predate a write the caller saw): it queues ONE follow-up build that
+    every arrival shares until that follow-up starts reading. ``_TREE_BUILD_SLOTS`` caps builds across keys, since parallel
+    builds contend for the GIL and finish later than running them in turn."""
+    with _TREE_BUILD_LOCK:
+        slot = _TREE_BUILDS.setdefault(key, {"queued": None, "running": None})
+        future, ahead = slot["queued"], slot["running"]
+        leader = future is None
+        if leader:
+            future = slot["queued"] = concurrent.futures.Future()
+    if not leader:
+        return future.result()
+    if ahead is not None:
+        concurrent.futures.wait([ahead])
+    _TREE_BUILD_SLOTS.acquire()
+    with _TREE_BUILD_LOCK:
+        slot["queued"], slot["running"] = None, future
+    # Waiters wake only after this build has left the slot and the cap: woken first, a queued
+    # follow-up could take the other permit, mark itself running, and then be wiped here.
+    try:
+        result = build()
+    except BaseException as exc:
+        _finish_tree_build(key, slot, future)
+        future.set_exception(exc)
+        raise
+    _finish_tree_build(key, slot, future)
+    future.set_result(result)
+    return result
+
+
+def _finish_tree_build(key: tuple, slot: dict, future) -> None:
+    with _TREE_BUILD_LOCK:
+        if slot["running"] is future:
+            slot["running"] = None
+        if slot["queued"] is None and slot["running"] is None and _TREE_BUILDS.get(key) is slot:
+            del _TREE_BUILDS[key]
+    _TREE_BUILD_SLOTS.release()
+
+
+# Tree RPCs run on their own workers: a request waiting for a shared build or a build slot must
+# never hold one of the shared RPC pool's workers (session.resume, session.list, ...).
+_TREE_RPC_METHODS = frozenset({"projects.tree", "projects.project_sessions"})
+_tree_pool = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="tui-tree")
+atexit.register(lambda: _tree_pool.shutdown(wait=False, cancel_futures=True))
+_TREE_BUILD_LOCK = threading.Lock()
+_TREE_BUILDS: dict[tuple, dict] = {}
+_TREE_BUILD_CAP = 2
+_TREE_BUILD_SLOTS = threading.BoundedSemaphore(_TREE_BUILD_CAP)
 
 
 def _build_project_tree(
-    db, *, preview_limit: int, hydrate: bool, session_limit: int, include_discovered: bool, persistence=None
+    db, *, preview_limit: int, hydrate: bool, session_limit: int | None, include_discovered: bool, persistence=None,
+    only_project_id: str | None = None, include_pinned: bool = False, include_lane_counts: bool = False,
+    collect_sessions: dict | None = None, fetched_count_out: list[int] | None = None, include_preview: bool = True,
 ) -> tuple[dict, str | None]:
     """Gather inputs and run the one authoritative builder. Returns (tree, active_id)."""
     from tui_gateway import project_tree
-    _DIR_EXISTS_CACHE.clear()
     with contextlib.nullcontext(persistence) if persistence is not None else _persistence_for(db) as persistence:
         sessions, projects, discovered, active_id = _project_tree_inputs(
-            persistence, session_limit, include_discovered=include_discovered)
+            persistence, session_limit, include_discovered=include_discovered, include_pinned=include_pinned,
+            include_preview=include_preview)
+    if fetched_count_out is not None:
+        fetched_count_out[:] = [len(sessions)]
     # build_tree also resolves declared project folders and discovered roots — warm them too.
     git_probe.warm_roots(
         [str(f.get("path") or "") for p in projects for f in (p.get("folders") or [])]
         + [str(r.get("root") or "") for r in discovered])
     tree = project_tree.build_tree(
         projects, sessions, discovered, git_probe.resolve, preview_limit=preview_limit,
-        hydrate=hydrate, is_junk_root=_is_repo_junk, is_junk_cwd=_is_session_cwd_junk,
-        exists=_dir_exists_cached)
+        hydrate=hydrate, is_junk_root=_per_build_memo(_is_repo_junk),
+        is_junk_cwd=_per_build_memo(_is_session_cwd_junk), exists=_per_build_memo(os.path.isdir),
+        only_project_id=only_project_id, include_lane_counts=include_lane_counts,
+        collect_sessions=collect_sessions)
     return tree, active_id
 
 

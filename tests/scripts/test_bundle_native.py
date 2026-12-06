@@ -476,14 +476,19 @@ def test_staged_cache_skips_build_inputs_before_copying(tmp_path, monkeypatch, p
     assert all((cache / relative).read_bytes() == data for relative, data in {**waste, **kept}.items())
 
 
-def test_macos_bundles_leave_chromium_to_the_first_use_install():
-    """The browser tool installs PM's pinned Chromium on first use. Shipping it pushed the macOS update
-    ZIP past 1 GiB, which Squirrel.Mac before Electron 44.7 crashes on while downloading."""
-    mac = native._bundle_package_names("darwin-arm64")
-    assert "chromium" not in mac
-    assert {"python", "uv"} <= set(mac)
-    for target in ("win32-x64", "win32-arm64", "linux-x64"):
-        assert "chromium" in native._bundle_package_names(target)
+@pytest.mark.parametrize("target", [
+    "darwin-arm64",
+    "darwin-x64",
+    "win32-x64",
+    "win32-arm64",
+    "linux-x64",
+    "linux-arm64",
+])
+def test_desktop_bundles_leave_chromium_to_the_first_use_install(target):
+    """Every desktop bundle leaves Chromium to browser.launcher's first-use install into the writable store."""
+    bundled = native._bundle_package_names(target)
+    assert "chromium" not in bundled
+    assert {"python", "uv"} <= set(bundled)
 
 
 @pytest.mark.platforms("posix")
@@ -1016,6 +1021,7 @@ def test_trim_portable_git_removes_allowlisted_docs_and_vim_while_preserving_run
         f"{mingw}/share/doc/xz/COPYING",
         f"{mingw}/share/doc/xz/COPYING.GPLv2",
         "usr/share/vim/vim92/LICENSE",
+        f"{mingw}/lib/tcl8.6/license.terms",
         f"{mingw}/share/zoneinfo/UTC",
         # Non-license siblings of the trimmed trees bound the allowlist.
         "usr/share/perl5/core_perl/strict.pm",
@@ -1026,6 +1032,10 @@ def test_trim_portable_git_removes_allowlisted_docs_and_vim_while_preserving_run
         "usr/share/vim/vim92/syntax/python.vim",
         f"{mingw}/share/doc/git-doc/git-commit.adoc",
         f"{mingw}/share/doc/git-doc/RelNotes/2.56.0.adoc",
+        f"{mingw}/lib/tcl8.6/init.tcl",
+        f"{mingw}/lib/tk8.6/tk.tcl",
+        f"{mingw}/share/git-gui/lib/about.tcl",
+        f"{mingw}/share/gitk/lib/msgs/de.msg",
     ]
     for rel in keep_files + drop_files:
         p = git_dir / rel

@@ -521,7 +521,10 @@ class SessionTranscriptMixin:
     def transcript_tail_role(self, session_id: str) -> Optional[str]:
         """Role of the newest live conversation row on the route ``load_transcript`` reads (``None``
         when empty, no DB, or the read fails — the boundary write would fail the same way)."""
-        session_id = self._compression_tip_for_session_id(self._follow_reroutes(session_id))
+        resolved_id = self._compression_tip_for_session_id(self._follow_reroutes(session_id))
+        if not resolved_id:
+            return None
+        session_id = resolved_id
         store = self._persistence_for_session_id(session_id)
         if not store:
             return None

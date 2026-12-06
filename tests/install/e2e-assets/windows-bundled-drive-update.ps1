@@ -92,20 +92,6 @@ function Find-AppWindow {
     return $null
 }
 
-function Invoke-Button($Element) {
-    $invoke = $null
-    if ($Element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
-        $invoke.Invoke()
-        return $true
-    }
-    # Fall back to a legacy click through the legacy pattern.
-    $legacy = $null
-    if ($Element.TryGetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern, [ref]$legacy)) {
-        try { $legacy.DoDefaultAction(); return $true } catch {}
-    }
-    return $false
-}
-
 # 1. the in-app Update trigger ------------------------------------------------
 
 Write-Host "[uia] waiting for the $ProcessName window and its Update now button (up to ${ButtonTimeoutSec}s) ..."
@@ -120,6 +106,7 @@ while ((Get-Date) -lt $deadline -and -not $clicked) {
     $win = Find-AppWindow -Pids $pids
     if ($win) {
         $hit = Find-InvokableButton -Root $win -Patterns @(
+            '^Restart to update',     # en: pre-staged packaged update ready for instant restart
             '^Update now',            # en: the packaged overlay's primary action
             'Update Hermes',          # en settings: About surface
             '^Update$'

@@ -8,6 +8,8 @@ import os
 import json
 import threading
 from pathlib import Path
+
+from persistence.core.io_guard import MemoryLock
 from datetime import datetime, timedelta
 from dataclasses import dataclass, field, fields
 from typing import Dict, List, Optional, Any
@@ -80,6 +82,7 @@ class SessionSource:
     user_id_alt: Optional[str] = None  # platform-specific stable alt ID (Signal UUID, Feishu union_id)
     chat_id_alt: Optional[str] = None  # Signal group internal ID
     is_bot: bool = False  # message author is a bot/webhook (Discord)
+    _transport_adapter_ref: Any = field(default=None, init=False, repr=False, compare=False)
     # Platform-neutral SCOPE discriminator (Discord guild / Slack workspace / Matrix server) driving
     # isolation. ``guild_id`` is a deprecated alias: both written, ``scope_id`` wins on read.
     scope_id: Optional[str] = None
@@ -231,7 +234,7 @@ def _slack_tools_loaded() -> bool:
     intentionally not per-session). False on any error so a bad config never promises tools.
     """
     try:
-        from tools.mcp.discovery import get_registered_mcp_server_names
+        from tools.mcp.manager import get_registered_mcp_server_names
         if any("slack" in name.lower() for name in get_registered_mcp_server_names()):
             return True
     except Exception:
@@ -720,6 +723,32 @@ def _canonical_participant(source: SessionSource) -> Optional[str]:
     return participant_id
 
 
+# Sources keyed "dm" whose chat is not one person's: an ntfy topic, a Raft channel, an A2A context
+# anyone holding the peer token can join.
+_BROADCAST_DM_PLATFORMS = frozenset({"ntfy", "raft", "a2a"})
+# Automation routes (generic and Microsoft Graph webhooks): one fixed sender id for every caller.
+_NON_PERSONAL_CHAT_TYPES = frozenset({"webhook"})
+
+
+def is_single_principal_session(
+    source: SessionSource, *, group_sessions_per_user: bool = True,
+    thread_sessions_per_user: bool = False,
+) -> bool:
+    """Whether *source*'s session belongs to its sender alone, so session-scoped security state
+    (the ``/yolo`` bypass) cannot reach anyone else in the chat. Mirrors :func:`build_session_key`'s
+    isolation rules, plus the chats whose key is per-chat but whose chat is not one person's."""
+    if getattr(source, "shared_session", False) or source.chat_type in _NON_PERSONAL_CHAT_TYPES:
+        return False  # a Slack group DM keys "dm" but is shared; Telegram observed groups/channels
+    participant = _canonical_participant(source)
+    if source.chat_type == "dm":
+        # No chat id and no sender: build_session_key's bare per-platform sink, one for everyone.
+        return source.platform.value not in _BROADCAST_DM_PLATFORMS and bool(source.chat_id or participant)
+    if not participant:
+        return False  # a participant-less group key is the whole chat's
+    thread_id = source.thread_id or source.prospective_thread_id
+    return group_sessions_per_user and (thread_sessions_per_user or not thread_id)
+
+
 def build_session_key(
     source: SessionSource, group_sessions_per_user: bool = True,
     thread_sessions_per_user: bool = False, profile: Optional[str] = None,
@@ -846,7 +875,7 @@ class SessionStore(
         # A fallback-only initial load is reconciled with state.db once the handle recovers.
         self._routing_db_loaded = False
         self._routing_fallback_baseline: Optional[dict[str, Any]] = None
-        self._lock = threading.Lock()  # guards _entries / _loaded only
+        self._lock = MemoryLock('session_store', threading.Lock())  # guards _entries / _loaded only
         self._save_lock = threading.Lock()  # whole-index persistence, never held with _lock
         # Fast (single-entry) and full saves share one generation counter so they are totally
         # ordered; _fast_persisted_entries: key -> (revision, entry_json) since the last rewrite.
@@ -1056,9 +1085,11 @@ class SessionStore(
         finally:
             if create_kwargs:
                 self._row_settled(create_kwargs["session_id"])
-        if observed is None or decision.entry.session_id != observed.session_id:
-            self._announce_route(session_key, decision.entry)
-        return decision.entry
+        entry = decision.entry
+        assert entry is not None
+        if observed is None or entry.session_id != observed.session_id:
+            self._announce_route(session_key, entry)
+        return entry
 
     def _apply_route_checks(
         self, session_key: str, checks: Optional[_RouteChecks], force_new: bool,
@@ -1186,14 +1217,29 @@ class SessionStore(
         decision.needs_save = True
         return create_kwargs if current is candidate else None
 
+    def adopt_compression_child(self, session_key: str | None, parent_session_id: str | None,
+                                child_session_id: str) -> bool:
+        """Repoint *session_key* from a compacted session to its rotation child, as one lock-held
+        compare-and-swap with the routing save: False (nothing written) once the route names another
+        session, since a /resume or /new during the summary owns the key."""
+        with self._lock:
+            entry = self._entries.get(session_key) if session_key else None
+            if entry is None or entry.session_id != parent_session_id:
+                return False
+            entry.session_id = child_session_id
+            self._save()
+            return True
+
     def update_session(
         self, session_key: str, last_prompt_tokens: int | None = None, touch_activity: bool = True,
+        expected_session_id: str | None = None,
     ) -> None:
         """Update lightweight session metadata after an interaction; internal turns pass
-        ``touch_activity=False`` so the reset-policy clock does not advance."""
+        ``touch_activity=False`` so the reset-policy clock does not advance. ``expected_session_id``:
+        only while the route still names that session (a compaction finishing after a /resume)."""
         with self._lock:
             entry = self._entry_locked(session_key)
-            if entry is None:
+            if entry is None or expected_session_id not in (None, entry.session_id):
                 return
             if touch_activity:
                 entry.updated_at = _now()

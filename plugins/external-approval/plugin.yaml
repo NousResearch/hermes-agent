@@ -1,0 +1,4 @@
+name: external-approval
+version: "1.0.0"
+description: "Generic external approval transport (transport name: external-http). Carries Hermes approval prompts to an operator-run HTTP approval service and returns its correlated decision, so an external authority — a policy service, a ticketing system, a review queue — can answer prompts instead of a Hermes surface. No policy: detection, allowed scopes, persistence and final authorization stay host-owned."
+author: "UMEBOSHIISAN"

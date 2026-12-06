@@ -1,13 +1,13 @@
 name: brain-local-memory
 repo: https://github.com/dakshbhatia/hermes-brain-local-memory
-sha: fc02281dfb5d9021a94e3b972b1fe67d47c22c28
-version: "0.3.0"
-description: "Save direct personal terminal messages and visible final Hermes replies after approval. Recall a cited promise or a uniquely linked earlier answer on a named topic in a new chat. Open individual Originals, disable capture, or erase the profile's Brain memory from the dashboard."
+sha: a798ee781a5b08611de6e72ad62f1e56a8d2f415
+version: "0.4.0"
+description: "Save personal terminal messages and final Hermes replies after approval. New chats can recall cited details and promises. Import a selected Alfred chat after reviewing its speakers and model disclosure. Open exact Originals, disable memory, or erase it in the dashboard."
 maintainer: dakshbhatia
 tier: community
 category: memory
 requires_hermes: ">=0.23.6"
-docs_url: https://github.com/dakshbhatia/hermes-brain-local-memory/blob/fc02281dfb5d9021a94e3b972b1fe67d47c22c28/README.md
+docs_url: https://github.com/dakshbhatia/hermes-brain-local-memory/blob/a798ee781a5b08611de6e72ad62f1e56a8d2f415/README.md
 known_issues:
   - "Capture supports foreground personal CLI chats on macOS and Linux. The configured model provider may receive matching quotations."
   - "Hermes permits execution middleware to inspect or replace any model call and output hooks to rewrite replies. Brain uses session and turn metadata to return a cited Original for an eligible historical lookup."

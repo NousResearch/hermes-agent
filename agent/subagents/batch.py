@@ -443,7 +443,8 @@ def _units_of(batch: _Batch) -> list[_Batch]:
         members.setdefault(key, []).append((i, t, c))
     return [replace(batch, children=ch, group=(key[1] if key[0] == "g" else None)) for key, ch in members.items()]
 
-def _dispatch_unit(unit: _Batch, unit_id: Optional[str], slot_key: Optional[str], routing: dict) -> dict:
+def _dispatch_unit(unit: _Batch, unit_id: Optional[str], slot_key: Optional[str], routing: dict,
+                   stopped_since: Optional[int] = None) -> dict:
     """Hand ONE unit to the async registry; the runner joins on that unit's children only."""
     from agent.subagents.background import dispatch_async_delegation_batch
     child_agents = [c for (_, _, c) in unit.children]
@@ -466,7 +467,7 @@ def _dispatch_unit(unit: _Batch, unit_id: Optional[str], slot_key: Optional[str]
         task_transcripts={str(i): str(unit.live_writers[i].path) for i, _, _ in unit.children
                           if i < len(unit.live_writers) and unit.live_writers[i] is not None
                           and unit.live_writers[i].path is not None},
-        progress_fn=lambda: _batch_progress_token(child_agents), **routing,
+        progress_fn=lambda: _batch_progress_token(child_agents), stopped_since=stopped_since, **routing,
     )
 
 def _restore_parent_cancellation(unit: _Batch) -> None:
@@ -508,9 +509,13 @@ def _dispatch_background(batch: _Batch) -> str:
             child._delegation_unit_id = unit_id  # its durable record names the ledger row recovery reports on
         # The worker can start before admission returns. Detach only this unit:
         # unsubmitted units must still receive parent stops while a fallback runs.
+        # A /stop between this detach and admission reaches neither the parent's fan-out nor the (not yet written)
+        # record: admission replays any stop since this marker.
+        from agent.subagents.background import stop_marker
+        stopped_since = stop_marker()
         for _, _, child in unit.children:
             _detach_child(parent_agent, child)
-        dispatch = _dispatch_unit(unit, unit_id, slot_key, routing)
+        dispatch = _dispatch_unit(unit, unit_id, slot_key, routing, stopped_since)
         if dispatch.get("status") == "dispatched":
             slot_key = slot_key or dispatch["delegation_id"]
             dispatched.append((unit, dispatch["delegation_id"]))

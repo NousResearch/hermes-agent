@@ -48,6 +48,12 @@ _records: dict[str, dict[str, Any]] = {}
 _refused: dict[Any, frozenset] = {}
 _refused_by: dict[tuple, set] = {}
 _FENCED_FIELDS = ("session_key", "parent_session_id")
+# Recent session stops (``interrupt_for_session`` / ``interrupt_all``) as ``(sequence, selectors)``; ``None`` selectors
+# mean every session. A caller that detached its children before admission asks ``stop_marker()`` first and passes it
+# as ``stopped_since``, so a stop that landed before the unit had a record (invisible to both the parent fan-out and
+# ``_session_records``) still reaches it. Bounded: only stops inside one admission window matter.
+_stop_seq = 0
+_recent_stops: collections.deque = collections.deque(maxlen=64)
 
 _DEFAULT_MAX_ASYNC_CHILDREN = 3
 # Completed records retained (in memory and in the ledger) for status queries.
@@ -810,7 +816,7 @@ def _dispatch_admitted(
     origin_session_id: str, interrupt_fn: Optional[Callable[[], None]], max_async_children: int,
     progress_fn: Optional[Callable[[], tuple]], capacity_error: str, slot_key: Optional[str] = None,
     task_indexes: Optional[list[int]] = None,
-    task_transcripts: Optional[dict[str, str]] = None,
+    task_transcripts: Optional[dict[str, str]] = None, stopped_since: Optional[int] = None,
 ) -> dict[str, Any]:
     """Shared dispatch core for single (``goals is None``) and batch units. Capacity check +
     record insert happen under ONE lock hold so concurrent dispatches can't both pass the check
@@ -849,6 +855,7 @@ def _dispatch_admitted(
         if record["slot_key"] not in active_slots and len(active_slots) >= max_async_children:
             return {"status": "rejected", "error": capacity_error}
         _records[delegation_id] = record
+        stopped = stopped_since is not None and _stopped_since_locked(stopped_since, record)
         live_units = sum(1 for r in _records.values() if r.get("status") in _LIVE_STATES)
     _persist_dispatch(record)
     # Units of one call share a slot, so live units can exceed slots: size the pool by units or a
@@ -907,6 +914,9 @@ def _dispatch_admitted(
         return {"status": "rejected", "error": f"Failed to schedule async delegation{label}: {exc}"}
     if progress_fn is not None:
         _ensure_stale_monitor()
+    if stopped:  # a /stop landed while the caller's children were detached and this unit had no record
+        _interrupt_records([record], "dispatch", "stop_command",
+                           "Interrupted %d async delegation(s) stopped during admission (%s)")
     return {"status": "dispatched", "delegation_id": delegation_id}
 
 
@@ -945,7 +955,7 @@ def dispatch_async_delegation_batch(
     max_async_children: int = _DEFAULT_MAX_ASYNC_CHILDREN, delegation_id: Optional[str] = None,
     progress_fn: Optional[Callable[[], tuple]] = None, slot_key: Optional[str] = None,
     task_indexes: Optional[list[int]] = None,
-    task_transcripts: Optional[dict[str, str]] = None,
+    task_transcripts: Optional[dict[str, str]] = None, stopped_since: Optional[int] = None,
 ) -> dict[str, Any]:
     """Dispatch a fan-out unit (a whole batch, or one ``group`` of a delegate_task call) as ONE
     background unit: ``runner`` runs its tasks and returns the combined ``{"results": [...],
@@ -963,7 +973,7 @@ def dispatch_async_delegation_batch(
         parent_session_id=parent_session_id, runner=runner,
         origin_ui_session_id=origin_ui_session_id, origin_session_id=origin_session_id,
         interrupt_fn=interrupt_fn, max_async_children=max_async_children, progress_fn=progress_fn, slot_key=slot_key,
-        task_indexes=task_indexes, task_transcripts=task_transcripts,
+        task_indexes=task_indexes, task_transcripts=task_transcripts, stopped_since=stopped_since,
         capacity_error=(
             f"Async delegation capacity reached ({max_async_children} running). Wait for one to finish "
             "(its result will re-enter the chat), or raise delegation.max_concurrent_children in "
@@ -1344,9 +1354,31 @@ def interrupt_all(reason: str = "shutdown", *, resumable: bool = False) -> int:
     if resumable:
         from agent.subagents.resumable import note_gateway_shutdown
         note_gateway_shutdown()
+    _note_stop(None)
     with _records_lock:
         targets = [r for r in _records.values() if r.get("status") in _ACTIVE_STATES]
     return _interrupt_records(targets, "interrupt_all", reason, "Interrupted %d async delegation(s) (%s)")
+
+
+def stop_marker() -> int:
+    """Opaque position in the stop sequence, to pass as ``stopped_since`` to a dispatch."""
+    with _records_lock:
+        return _stop_seq
+
+
+def _note_stop(selectors: Optional[list[tuple[str, str]]]) -> None:
+    """Remember a stop for dispatches already past their detach but not yet registered."""
+    global _stop_seq
+    with _records_lock:
+        _stop_seq += 1
+        _recent_stops.append((_stop_seq, selectors))
+
+
+def _stopped_since_locked(marker: int, record: dict[str, Any]) -> bool:
+    """Whether a stop after *marker* covers *record*'s session. Caller holds ``_records_lock``."""
+    return any(seq > marker and (selectors is None or any(
+        str(record.get(field) or "") == wanted for field, wanted in selectors))
+        for seq, selectors in _recent_stops)
 
 
 def interrupt_for_session(
@@ -1354,6 +1386,9 @@ def interrupt_for_session(
 ) -> int:
     """Signal running async delegations owned by ONE ending session to stop (any
     selector matches, see ``_session_records``). Returns how many."""
+    _note_stop([(field, wanted) for field, wanted in (
+        ("origin_ui_session_id", origin_ui_session_id), ("session_key", session_key),
+        ("parent_session_id", parent_session_id)) if wanted])
     targets = _session_records(_ACTIVE_STATES, session_key, origin_ui_session_id, parent_session_id)
     # Its children already waiting to resume must not wake up after the person stopped or closed it.
     from agent.subagents.auto_resume import supersede_for_session
@@ -1416,6 +1451,7 @@ def _reset_for_tests() -> None:
         _records.clear()
         _refused.clear()
         _refused_by.clear()
+        _recent_stops.clear()
     with _orphan_lock:
         _offered.clear()
         _startup_replayed.clear()

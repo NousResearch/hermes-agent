@@ -278,12 +278,19 @@ def test_an_edit_is_seen_by_the_next_acquire_under_a_new_token(homes):
 @pytest.mark.parametrize("user, managed_text", [(USER_DOC, MANAGED_DOC), ("a: [\n", MANAGED_DOC),
                                                 (None, MANAGED_DOC), (USER_DOC, "x: [\n"),
                                                 ("model:\n  default: {model: m, provider: p, junk: 1}\n", "")])
-def test_observer_window_has_no_effects(homes, user, managed_text):
+def test_observer_window_has_no_effects(homes, user, managed_text, monkeypatch):
     home, managed = homes
     if user is not None:
         (home / "config.yaml").write_text(user)
     (managed / "config.yaml").write_text(managed_text)
     ctx = _ctx(home, managed)
+    # Fresh writer state: a write the observer makes stays visible even when an earlier test (or an
+    # earlier window) already made the same one.
+    for module, name, empty in ((config_effective, "_LAST_GOOD_USER_RAW", {}),
+                                (config_effective, "_EFFECTIVE_CACHE", {}),
+                                (managed_scope, "_CONFIG_CACHE", {}),
+                                (config_providers, "_PROVIDER_NORMALIZE_WARNED", set())):
+        monkeypatch.setattr(module, name, empty)
     env_before = dict(os.environ)
     state_before = (dict(config_effective._LAST_GOOD_USER_RAW), dict(config_effective._EFFECTIVE_CACHE),
                     dict(managed_scope._CONFIG_CACHE), set(config_providers._PROVIDER_NORMALIZE_WARNED))

@@ -14,7 +14,21 @@ import { stubBroadcastChannels } from '@/test/webapp-windows'
 
 import { SPEECH_CLAIM_TTL_MS } from '../../electron/event-dedupe'
 
-import { ambientCueEntryStorageKey, ambientCueStorageKey } from './browser-ambient-cue'
+import { ambientCueEntryPrefix, ambientCueStorageKey } from './browser-ambient-cue'
+
+function storedEntriesForPrefix(prefix: string): Array<[string, null | string]> {
+  const matches: Array<[string, null | string]> = []
+
+  for (let index = 0; index < window.localStorage.length; index += 1) {
+    const key = window.localStorage.key(index)
+
+    if (key?.startsWith(prefix)) {
+      matches.push([key, window.localStorage.getItem(key)])
+    }
+  }
+
+  return matches
+}
 
 const { cleanup, createArbiter } = createBrowserAmbientCueTestEnv()
 
@@ -298,7 +312,7 @@ describe('browser ambient cue deduplication (IndexedDB primary ledger & mixed-ba
     let clock = 45_000
 
     const idb = installControllableIndexedDb()
-    const crashEntryKey = ambientCueEntryStorageKey('/crash-before-commit', 'speak:turn:crashed-before-commit')
+    const crashCuePrefix = ambientCueEntryPrefix('/crash-before-commit', 'speak:turn:crashed-before-commit')
     const crashingTab = createArbiter({
       basePath: '/crash-before-commit',
       contentionWindowMs: 25,
@@ -333,12 +347,12 @@ describe('browser ambient cue deduplication (IndexedDB primary ledger & mixed-ba
     // Abrupt tab close before tx.oncomplete or tx.onabort runs drops uncommitted writes and closes its channel.
     idb.dropStagedWrite()
     crashingTab.dispose()
-    expect(window.localStorage.getItem(crashEntryKey)).toBeNull()
+    expect(storedEntriesForPrefix(crashCuePrefix)).toEqual([])
 
     idb.setHoldCommit(false)
     await vi.advanceTimersByTimeAsync(60)
     expect(await survivorClaim).toBe(true)
-    expect(window.localStorage.getItem(crashEntryKey)).toBe(String(clock))
+    expect(storedEntriesForPrefix(crashCuePrefix).map(([, value]) => value)).toEqual([String(clock)])
   })
 
   it('bounds deferred waits by the cue TTL when a committing peer stalls past a short-TTL window', async () => {
@@ -397,39 +411,82 @@ describe('browser ambient cue deduplication (IndexedDB primary ledger & mixed-ba
     const duplicateCheck = tab3.claim('speak:turn:first')
     await vi.advanceTimersByTimeAsync(30)
     expect(await duplicateCheck).toBe(false)
+  })
 
-    // Sibling fallback path: unrelated fallback claims under a stale snapshot preserve each other too.
-    const fallbackA = createArbiter({
-      basePath: '/unrelated-fallback',
+  it('does not erase a renewed live claim when another tab sweeps or reads a stale expired timestamp', async () => {
+    vi.useFakeTimers()
+    const channels = stubBroadcastChannels()
+    installMockIndexedDb()
+    let clock = 50_000
+
+    // 1. Tab 1 claims a speech cue at t=50_000, then renews it once its 10-minute TTL expires and closes its channel.
+    const tab1 = createArbiter({ basePath: '/renew-race', contentionWindowMs: 25, now: () => clock, tabId: 't1' })
+    const initialWin = tab1.claim('speak:turn:renewed')
+    await vi.advanceTimersByTimeAsync(30)
+    expect(await initialWin).toBe(true)
+
+    const oldKeys = Array.from({ length: window.localStorage.length }, (_, i) => window.localStorage.key(i)!).filter(
+      k => k.includes('renew-race')
+    )
+    expect(oldKeys.length).toBeGreaterThanOrEqual(1)
+
+    clock += SPEECH_CLAIM_TTL_MS
+    const renewWin = tab1.claim('speak:turn:renewed')
+    await vi.advanceTimersByTimeAsync(30)
+    expect(await renewWin).toBe(true)
+    expect(channels.size).toBe(0)
+
+    // 2. Tab 2 commits an unrelated cue while its stale localStorage snapshot still sees only the
+    // old expired entry (key + timestamp '50000') from before Tab 1 renewed; also verify read-side
+    // checks on expired entries never call removeItem.
+    const rawGetItem = window.localStorage.getItem.bind(window.localStorage)
+    const rawKey = window.localStorage.key.bind(window.localStorage)
+    const getItemSpy = vi.spyOn(window.localStorage, 'getItem').mockImplementation(k => {
+      if (oldKeys.includes(k)) {
+        return '50000'
+      }
+
+      return k.includes('renew-race') && k.includes('renewed') ? null : rawGetItem(k)
+    })
+    const keySpy = vi.spyOn(window.localStorage, 'key').mockImplementation(i => {
+      if (i < oldKeys.length) {
+        return oldKeys[i]!
+      }
+
+      return rawKey(i)
+    })
+    const lengthSpy = vi.spyOn(Storage.prototype, 'length', 'get').mockReturnValue(oldKeys.length)
+
+    const tab2 = createArbiter({ basePath: '/renew-race', contentionWindowMs: 25, now: () => clock, tabId: 't2' })
+    const unrelatedWin = tab2.claim('sound:unrelated')
+    await vi.advanceTimersByTimeAsync(30)
+    expect(await unrelatedWin).toBe(true)
+
+    // Non-destructive read check: a peer reading the stale expired generation while losing IDB must not remove keys.
+    const removeSpy = vi.spyOn(window.localStorage, 'removeItem')
+    const staleReader = createArbiter({
+      basePath: '/renew-race',
       contentionWindowMs: 25,
       now: () => clock,
-      tabId: 'fa'
+      tabId: 't-read'
     })
-    const fbWinA = fallbackA.claim('speak:turn:fb-1')
+    const staleReadResult = staleReader.claim('speak:turn:renewed')
     await vi.advanceTimersByTimeAsync(30)
-    expect(await fbWinA).toBe(true)
+    expect(await staleReadResult).toBe(false)
+    expect(removeSpy).not.toHaveBeenCalled()
+    removeSpy.mockRestore()
 
-    const fbStaleGet = vi.spyOn(window.localStorage, 'getItem').mockReturnValue(null)
-    const fallbackB = createArbiter({
-      basePath: '/unrelated-fallback',
-      contentionWindowMs: 25,
-      now: () => clock,
-      tabId: 'fb'
-    })
-    const fbWinB = fallbackB.claim('sound:fb-2')
-    await vi.advanceTimersByTimeAsync(30)
-    expect(await fbWinB).toBe(true)
-    fbStaleGet.mockRestore()
+    getItemSpy.mockRestore()
+    keySpy.mockRestore()
+    lengthSpy.mockRestore()
 
+    // 3. Tab 3 hits a transient IndexedDB failure and checks fallback storage for Tab 1's renewed speech cue:
+    // Tab 2's sweep of the stale expired generation must NOT have erased Tab 1's live renewal.
+    installFailingIndexedDb()
     clock += 5_000
-    const fallbackC = createArbiter({
-      basePath: '/unrelated-fallback',
-      contentionWindowMs: 25,
-      now: () => clock,
-      tabId: 'fc'
-    })
-    const fbDup = fallbackC.claim('speak:turn:fb-1')
+    const tab3 = createArbiter({ basePath: '/renew-race', contentionWindowMs: 25, now: () => clock, tabId: 't3' })
+    const duplicateCheck = tab3.claim('speak:turn:renewed')
     await vi.advanceTimersByTimeAsync(30)
-    expect(await fbDup).toBe(false)
+    expect(await duplicateCheck).toBe(false)
   })
 })

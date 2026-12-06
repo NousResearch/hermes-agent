@@ -1321,9 +1321,8 @@ def _run_approval_gate(
                 message = denial.block_message(subject, noun=noun, advice=advice)
             return _blocked(message, pattern_key=pattern_key, description=description)
         if any(ctx.name == "single_query" for ctx in contexts):
-            # Return here rather than fall through: the fail-closed branch would
-            # otherwise block what single_query_mode: approve just authorized.
-            # A later deny already returned above.
+            # Keeps the single-query log line; the fail-closed branch below fires only
+            # when no unattended context is active, and any deny already returned above.
             logger.warning("%s (pattern: %s): %s — single-query auto-approve "
                            "(approvals.single_query_mode: approve).", *log_args)
             return _approved()

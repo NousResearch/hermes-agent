@@ -38,6 +38,8 @@ const TAB_QUERY = 'hermes:tab-query'
 /** Asks the active worker for this tab's WindowClient.id so clicks identify it even while suspended. */
 const CLIENT_ID_QUERY = 'hermes:client-id'
 const CLIENT_ID_TIMEOUT_MS = 250
+/** Non-secret notifier id kept in sessionStorage so a reload still answers clicks on earlier alerts. */
+const TAB_ID_STORAGE_KEY = 'hermes.webapp.notification-tab.v1'
 
 let basePath = ''
 let workerRegistration: null | Promise<null | ServiceWorkerRegistration> = null
@@ -48,9 +50,34 @@ let cachedClientId: null | string = null
 let clientIdPromise: null | Promise<null | string> = null
 let messageListenerTarget: EventTarget | null = null
 
-/** This tab's id in its notifications, so the worker can bring a click back to the tab that showed it. */
+/** This tab's id in its notifications, retained in sessionStorage across same-tab reloads so
+ *  the worker can still route clicks back to a reloaded launch-link tab after its WindowClient.id changes. */
 function thisTab(): string {
-  return (tabId ??= randomUuid())
+  if (tabId) {
+    return tabId
+  }
+
+  try {
+    const stored = window.sessionStorage.getItem(TAB_ID_STORAGE_KEY)?.trim()
+
+    if (stored) {
+      tabId = stored
+
+      return tabId
+    }
+  } catch {
+    // Private contexts or disabled storage fall back to an in-memory id.
+  }
+
+  tabId = randomUuid()
+
+  try {
+    window.sessionStorage.setItem(TAB_ID_STORAGE_KEY, tabId)
+  } catch {
+    // Best-effort persistence across reloads.
+  }
+
+  return tabId
 }
 
 export function browserNotificationPermission(): BrowserNotificationPermission {
@@ -220,13 +247,16 @@ function resolveClientId(registration: ServiceWorkerRegistration): Promise<null 
     return Promise.resolve(null)
   }
 
-  clientIdPromise ??= new Promise<null | string>(resolve => {
+  if (clientIdPromise) {
+    return clientIdPromise
+  }
+
+  const pending = new Promise<null | string>(resolve => {
     const { port1, port2 } = new MessageChannel()
 
     const finish = (id: unknown) => {
       clearTimeout(timer)
       port1.close()
-      clientIdPromise = null
       const resolved = typeof id === 'string' && id ? id : null
 
       if (resolved) {
@@ -246,7 +276,14 @@ function resolveClientId(registration: ServiceWorkerRegistration): Promise<null 
     }
   })
 
-  return clientIdPromise
+  clientIdPromise = pending
+  void pending.finally(() => {
+    if (clientIdPromise === pending) {
+      clientIdPromise = null
+    }
+  })
+
+  return pending
 }
 
 /** Wire this tab to the notification worker at *base* (the Webapp's base path): a click it routes here

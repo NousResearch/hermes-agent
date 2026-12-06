@@ -88,6 +88,7 @@ async function freshModule() {
 
 function restoreGlobals() {
   vi.unstubAllGlobals()
+  window.sessionStorage.clear()
   Reflect.deleteProperty(window.navigator, 'serviceWorker')
   Reflect.deleteProperty(window, '__HERMES_DASHBOARD_PROFILE__')
 }
@@ -389,5 +390,58 @@ describe('installBrowserNotifications', () => {
 
     expect(second).toEqual([])
     offSecond()
+  })
+
+  it('retries WindowClient.id capture on a later notification after a synchronous active.postMessage throw', async () => {
+    FakeNotification.permission = 'granted'
+    const registration = new FakeRegistration()
+    let calls = 0
+
+    Object.assign(registration.active!, {
+      postMessage: (_data: unknown, ports: readonly MessagePort[] = []) => {
+        calls += 1
+
+        if (calls === 1) {
+          throw new Error('worker restarting')
+        }
+
+        ports[0]?.postMessage('client-recovered')
+      }
+    })
+
+    stubServiceWorker(registration)
+    notifications.installBrowserNotifications('')
+
+    await notifications.showBrowserNotification({ focusSessionId: 's1', kind: 'approval', title: 'First' })
+    await notifications.showBrowserNotification({ focusSessionId: 's2', kind: 'approval', title: 'Second' })
+
+    expect((registration.shown[0].options?.data as { clientId?: string } | undefined)?.clientId).toBeUndefined()
+    expect((registration.shown[1].options?.data as { clientId?: string } | undefined)?.clientId).toBe(
+      'client-recovered'
+    )
+    expect(calls).toBe(2)
+  })
+
+  it('retains the tab notifier id in sessionStorage across a page reload', async () => {
+    FakeNotification.permission = 'granted'
+    const registration = new FakeRegistration()
+    stubServiceWorker(registration)
+    notifications.installBrowserNotifications('')
+    await notifications.showBrowserNotification({ focusSessionId: 's1', kind: 'approval', title: 'Before reload' })
+    const beforeTab = (registration.shown[0].options?.data as { tab?: string } | undefined)?.tab
+    expect(beforeTab).toBeTruthy()
+
+    // Simulate a same-tab reload: fresh JS module state, preserved sessionStorage.
+    vi.resetModules()
+    const reloaded = await import('./browser-notifications')
+    const port = { postMessage: vi.fn() }
+    const container = stubServiceWorker(new FakeRegistration())
+    reloaded.installBrowserNotifications('')
+
+    const event = new Event('message')
+    Object.defineProperties(event, { data: { value: { type: 'hermes:tab-query' } }, ports: { value: [port] } })
+    container.dispatchEvent(event)
+
+    expect(port.postMessage).toHaveBeenCalledWith(beforeTab)
   })
 })

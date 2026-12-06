@@ -459,3 +459,67 @@ def test_moving_an_adopted_row_to_another_address_lets_go_of_the_machine(gateway
     assert "cloudMachineId" not in _rows(home)[row["id"]]
     http.post("/api/cloud/machines/refresh", json={})
     assert _rows(home)[row["id"]]["url"] == "https://elsewhere.example.test"
+
+
+def test_relay_dials_an_adopted_hand_saved_remote_row_with_the_machine_pass(gateway, portal):
+    """The machine link, not ``kind``, makes a row a Cloud machine: a hand-saved ``remote`` row the
+    sync adopted keeps its kind and label and is dialled with the install account's pass."""
+    from hermes_cli import gateway_connections as store
+    from hermes_cli import webapp_relay_target as relay
+
+    (http, home), (server, _url) = gateway, portal
+    saved = store.save_connection({"kind": "remote", "label": "Mine", "url": "https://two.example.test",
+                                   "authMode": "oauth"})[0]
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m2", "https://two.example.test")]})
+    http.post("/api/cloud/machines/refresh", json={})
+    row = _rows(home)[saved["id"]]
+    assert (row["kind"], row["label"], row["cloudMachineId"]) == ("remote", "Mine", "m2")
+    target = asyncio.run(relay.resolve_target(row["id"]))
+    assert target.base_url == "https://two.example.test" and target.bearer.startswith("pass-agent:m2")
+
+
+def test_the_token_route_reuses_the_relays_cached_pass(gateway, portal):
+    """Repeat ``POST /api/cloud/agents/{id}/token`` calls cost one portal exchange, shared with the relay."""
+    from hermes_cli import webapp_relay_target as relay
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    http.post("/api/cloud/machines/refresh", json={})
+    bodies = [http.post("/api/cloud/agents/m1/token?account=user-1:o1").json() for _ in range(5)]
+    exchanges = [s for s in server.seen if s["form"].get("audience") == "agent:m1"]
+    assert len(exchanges) == 1
+    assert {b["access_token"] for b in bodies} == {bodies[0]["access_token"]}
+    assert 0 < bodies[-1]["expires_in"] <= 600 and bodies[0]["token_type"] == "Bearer"
+    row = next(iter(_rows(home).values()))
+    assert asyncio.run(relay.resolve_target(row["id"])).bearer == bodies[0]["access_token"]
+    assert len([s for s in server.seen if s["form"].get("audience") == "agent:m1"]) == 1
+
+
+def test_a_request_bound_to_a_named_profile_still_reads_the_default_profiles_nous_login(gateway, portal):
+    """The Nous sign-in is global: a request naming (or bound to) another profile, whose own auth
+    holds a different login, still lists and relays with the DEFAULT profile's login."""
+    from hermes_cli import webapp_relay_target as relay
+    from hermes_cli.web_server_profiles import _config_profile_scope
+
+    (http, home), (server, _url) = gateway, portal
+    other = _jwt({"sub": "user-2", "email": "other@example.test"})
+    coder = home / "profiles" / "coder"
+    coder.mkdir(parents=True)
+    (coder / "config.yaml").write_text("model: {}\n")
+    auth = json.loads((home / "auth.json").read_text())
+    auth["providers"]["nous"] = {**auth["providers"]["nous"], "access_token": other, "agent_key": other}
+    (coder / "auth.json").write_text(json.dumps(auth))
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    server.listings[other] = (200, {"org": TEAM_B, "agents": [_machine("m9", "https://nine.example.test")]})
+
+    snap = http.get("/api/cloud/machines?profile=coder").json()
+    snap = http.post("/api/cloud/machines/refresh?profile=coder", json={}).json()
+    assert [e["account"]["id"] for e in snap["accounts"]] == ["user-1:o1"]
+    assert [m["id"] for m in snap["accounts"][0]["machines"]] == ["m1"]
+    assert {r["cloudMachineId"] for r in _rows(home).values()} == {"m1"}  # the shared root store
+    assert not (coder / "gateway-connections.json").exists()
+    row = next(iter(_rows(home).values()))
+    with _config_profile_scope("coder"):
+        target = asyncio.run(relay.resolve_target(row["id"]))
+    assert target.bearer.startswith("pass-agent:m1")
+    assert all(s["auth"] != f"Bearer {other}" for s in server.seen)

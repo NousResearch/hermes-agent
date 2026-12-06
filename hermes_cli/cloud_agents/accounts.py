@@ -1,7 +1,10 @@
 """The Nous account this gateway lists Hermes Cloud machines for: this install's own Nous login.
 
-The install account is the model-provider sign-in of the request's profile
-(``resolve_nous_access_token()``). It is never removed here (that is ``hermes auth logout nous``).
+The install account is the DEFAULT profile's model-provider sign-in (``resolve_nous_access_token()``
+under :func:`default_scope`): the Nous sign-in is global by design (one shared grant every profile
+mirrors through ``auth_nous``'s shared store), so Cloud machines are read once for the whole Hermes,
+never per request profile; every caller binds :func:`default_scope` (the ``/api/cloud/*`` routes and
+the relay's machine passes). It is never removed here (that is ``hermes auth logout nous``).
 An account is one person in one team: key ``{sub}:{org id}``.
 
 ``<root>/cloud_install_accounts.json`` (beside the shared gateway-connections store, the ROOT home,
@@ -26,6 +29,7 @@ from typing import Any, Literal, Optional
 
 from hermes_cli import gateway_connections as store
 from hermes_cli import ui_preferences
+from hermes_cli.web_server_profiles import _config_profile_scope
 from hermes_cli.cloud_agents.portal import CloudAgentsError, Session, signin_required, token_claims
 from hermes_constants import get_hermes_home
 from utils import atomic_json_write
@@ -57,6 +61,11 @@ class Account:
     def public(self) -> dict[str, Any]:
         return {"id": self.id, "userId": self.user_id, "label": self.label, "org": self.org,
                 "source": self.source}
+
+
+def default_scope():
+    """The default profile's home and secret scope, whatever profile the caller is bound to."""
+    return _config_profile_scope("default")
 
 
 def store_path() -> Path:

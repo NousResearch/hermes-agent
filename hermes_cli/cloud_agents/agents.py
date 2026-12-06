@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from hermes_cli.cloud_agents import accounts, machines, portal
+from hermes_cli.cloud_agents import accounts, machines, passes, portal
 from hermes_cli.cloud_agents.portal import CloudAgentsError
 from hermes_cli.cloud_agents.self_id import SelfIdentity, own_identity
 
@@ -33,9 +33,7 @@ def start_agent(agent_id: str, account: Optional[str] = None,
 
 
 def mint_agent_token(agent_id: str, account: Optional[str] = None) -> dict[str, Any]:
+    """The machine pass through the relay's cache (:func:`passes.machine_pass`): repeat calls reuse
+    one pass until ~60 s before it expires."""
     owner, session = accounts.session_for(account)
-    try:
-        return portal.mint_agent_token(session, agent_id)
-    except CloudAgentsError as exc:
-        machines.note_refusal(owner.id, exc)
-        raise
+    return passes.machine_pass(owner, session, agent_id)

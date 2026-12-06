@@ -87,8 +87,10 @@ def client(tmp_path, monkeypatch, portal):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
+    from hermes_cli.cloud_agents import passes
     from hermes_cli.web_routers import cloud
 
+    passes._passes.clear()  # the process-lifetime pass cache: each test is a fresh gateway
     home = tmp_path / "hermes"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
@@ -145,7 +147,7 @@ def test_signed_out_install_is_told_to_sign_in_not_a_server_error(client, portal
     assert portal[1] == []
 
 
-def test_token_exchange_sends_the_rfc8693_form_and_is_never_cached_or_logged(client, portal, caplog):
+def test_token_exchange_sends_the_rfc8693_form_and_is_never_http_cached_or_logged(client, portal, caplog):
     http, token = client
     portal[0].answers[("POST", "/api/oauth/token")] = (200, {
         "access_token": "minted-agent-token", "expires_in": 300, "scope": "agent:connect",

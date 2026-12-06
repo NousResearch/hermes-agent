@@ -1,7 +1,8 @@
 """Machine passes: the agent-audience token a relayed request to a Cloud row carries.
 
-A saved ``cloud`` row with ``cloudAccountId`` / ``cloudMachineId`` naming this install's account is
-dialled with a pass minted for that account (RFC 8693, ``audience=agent:<machine id>``). The
+A saved row with the machine link (``cloudAccountId`` / ``cloudMachineId``, :func:`sync.machine_link`)
+naming this install's account is dialled, whatever its kind (an adopted hand-saved ``remote`` row
+too), with a pass minted for that account (RFC 8693, ``audience=agent:<machine id>``). The
 audience comes only from the account's own listing: the row's machine id must be in that account's
 latest listing (re-listed once when it is not), and the row must still name the listed dashboard
 URL, so a pass is never handed to an address the row alone claims. A machine the listing calls
@@ -11,7 +12,8 @@ is trusted to say a machine is awake. Only the user wakes one: Use machine on a 
 it through the portal first (``POST /api/cloud/agents/{id}/start``), which re-lists, so it is
 dialled. A row whose account is not this install's (a previous login) reads as one no account here
 owns. A pass is cached until ~60 s before expiry; the one a remote just rejected (401) is
-re-minted. The machine this gateway IS (by id, or by the row's or the listing's URL being one of
+re-minted; ``POST /api/cloud/agents/{id}/token`` reads the same cache (:func:`machine_pass`), so a
+looping caller cannot spend the account's exchange budget. The machine this gateway IS (by id, or by the row's or the listing's URL being one of
 this gateway's own public URLs) is never relayed to.
 """
 
@@ -35,6 +37,7 @@ _DEFAULT_TTL_S = 300.0
 class _Pass:
     token: str
     expires_at: float
+    scope: str = ""
 
 
 _passes: dict[tuple[str, str], _Pass] = {}
@@ -66,22 +69,39 @@ def _listed(account: accounts.Account, session: portal.Session, machine_id: str,
     return found
 
 
-def _mint(session: portal.Session, account_id: str, machine_id: str, rejected: str) -> str:
+def _cached(session: portal.Session, account_id: str, machine_id: str, rejected: str) -> _Pass:
+    """The held pass for the machine unless it is near expiry or *rejected*; else one portal mint.
+    Raises :class:`CloudAgentsError` (the refusal noted on the account's listing)."""
     key = (account_id, machine_id)
     with _lock:
         held = _passes.get(key)
     if held and held.token != rejected and held.expires_at - _EARLY_S > time.time():
-        return held.token
+        return held
     try:
         minted = portal.mint_agent_token(session, machine_id)
     except CloudAgentsError as exc:
         machines.note_refusal(account_id, exc)
-        raise PassRefused(str(exc)) from None
+        raise
     ttl = minted.get("expires_in")
+    fresh = _Pass(minted["access_token"], time.time() + (float(ttl) if isinstance(ttl, (int, float)) else _DEFAULT_TTL_S),
+                  str(minted.get("scope") or ""))
     with _lock:
-        _passes[key] = _Pass(minted["access_token"],
-                             time.time() + (float(ttl) if isinstance(ttl, (int, float)) else _DEFAULT_TTL_S))
-    return minted["access_token"]
+        _passes[key] = fresh
+    return fresh
+
+
+def _mint(session: portal.Session, account_id: str, machine_id: str, rejected: str) -> str:
+    try:
+        return _cached(session, account_id, machine_id, rejected).token
+    except CloudAgentsError as exc:
+        raise PassRefused(str(exc)) from None
+
+
+def machine_pass(account: accounts.Account, session: portal.Session, machine_id: str) -> dict:
+    """The route's ``{access_token, expires_in, scope, token_type}`` from the relay's cache."""
+    held = _cached(session, account.id, machine_id, "")
+    return {"access_token": held.token, "expires_in": max(0, round(held.expires_at - time.time())),
+            "scope": held.scope, "token_type": "Bearer"}
 
 
 def _account(account_id: str) -> Optional[tuple[accounts.Account, portal.Session]]:
@@ -95,10 +115,17 @@ def _account(account_id: str) -> Optional[tuple[accounts.Account, portal.Session
 
 def target(entry: dict, rejected_token: str = "") -> Optional[tuple[str, dict[str, str]]]:
     """``(base_url, headers)`` dialling *entry* with a machine pass; None for a row no account
-    here owns (it signs in on its own)."""
-    account_id, machine_id = entry.get("cloudAccountId"), entry.get("cloudMachineId")
-    if entry.get("kind") != "cloud" or not account_id or not machine_id:
+    here owns (it signs in on its own). The account is the default profile's, whichever profile
+    the relayed request is bound to (:func:`accounts.default_scope`)."""
+    with accounts.default_scope():
+        return _target(entry, rejected_token)
+
+
+def _target(entry: dict, rejected_token: str) -> Optional[tuple[str, dict[str, str]]]:
+    link = sync.machine_link(entry)
+    if link is None:
         return None
+    account_id, machine_id = link
     held = _account(account_id)
     if held is None:
         return None

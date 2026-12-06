@@ -43,6 +43,15 @@ class Listing:
     machines: tuple[dict, ...]
 
 
+def machine_link(entry: dict) -> Optional[tuple[str, str]]:
+    """``(cloudAccountId, cloudMachineId)``: the server-owned link that makes *entry* a Cloud machine
+    row, whatever its ``kind`` (an adopted hand-saved ``remote`` row keeps its own kind and fields)."""
+    account_id, machine_id = entry.get("cloudAccountId"), entry.get("cloudMachineId")
+    if isinstance(account_id, str) and account_id and isinstance(machine_id, str) and machine_id:
+        return account_id, machine_id
+    return None
+
+
 def url_key(url: object) -> Optional[str]:
     try:
         return normalize_remote_base_url(url) if url else None
@@ -123,7 +132,7 @@ def detach_account(account_id: str) -> dict:
 
 
 def rows_for(registry: dict, account_id: str) -> list[dict]:
-    return [c for c in registry["connections"] if c.get("cloudAccountId") == account_id and c.get("cloudMachineId")]
+    return [c for c in registry["connections"] if (machine_link(c) or ("",))[0] == account_id]
 
 
 def missing_rows(registry: dict, account_id: str, listed: Iterable[str]) -> list[dict]:

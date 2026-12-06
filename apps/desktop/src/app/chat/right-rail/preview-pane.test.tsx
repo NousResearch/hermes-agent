@@ -1741,6 +1741,10 @@ describe('PreviewPane browser-hosted auto-refresh', () => {
       expect(editor.dom.isConnected).toBe(true)
       expect(editor.state.doc.toString()).toBe('My unsaved user draft')
 
+      // Canceling the editor after a mid-edit watch notification must refresh the read view to disk's new text.
+      fireEvent.click(screen.getByRole('button', { name: /Cancel/ }))
+      await waitFor(() => expect(rendered.container.textContent).toContain('Agent edit on disk'))
+
       rendered.unmount()
     } finally {
       for (const key of ['getClientRects', 'getBoundingClientRect'] as const) {

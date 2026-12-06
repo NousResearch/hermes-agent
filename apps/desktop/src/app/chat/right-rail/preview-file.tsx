@@ -765,6 +765,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
   const [editing, setEditing] = useState(false)
   const editingRef = useRef(editing)
   editingRef.current = editing
+  const editStartAutoKeyRef = useRef(0)
   const draftRef = useRef('')
   const baselineRef = useRef('')
   const editorScopeRef = useRef('')
@@ -963,6 +964,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
   }, [target.url, editing, dirty])
 
   const beginEdit = () => {
+    editStartAutoKeyRef.current = autoReloadKey
     const text = state.text ?? ''
     editorScopeRef.current = fileEditScopeKey()
     baselineRef.current = text
@@ -1017,6 +1019,9 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
     setEditing(false)
     setSaveError(null)
     setConflict(false)
+    if (autoReloadKey !== editStartAutoKeyRef.current) {
+      setSelfReload(n => n + 1)
+    }
   }
 
   const discardAndReload = () => {

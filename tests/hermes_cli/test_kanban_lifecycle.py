@@ -73,7 +73,7 @@ def test_backup_import_never_restores_or_regresses_the_epoch(kanban_root, tmp_pa
     assert "kanban/lifecycle/restored.json" in skipped
     after = kl.read_epoch(board)
     assert after > before
-    record = json.loads((kanban_root / "kanban" / "lifecycle" / f"{board}.json").read_text(encoding="utf-8"))
+    record = json.loads((kanban_root / "kanban" / "lifecycle" / f"{board}.json").read_text(encoding="utf-8-sig"))
     assert record == {"epoch": after, "state": "stable"}
     with closing(kbc.connect(board=board)) as conn:
         titles = [row["title"] for row in conn.execute("SELECT title FROM tasks")]

@@ -841,7 +841,7 @@ def test_signal_ws_reuses_one_query_only_connection_per_socket(signal_client, mo
 
     assert len(opened) == 1
     with pytest.raises(sqlite3.ProgrammingError, match="closed"):
-        opened[0].in_transaction  # the property raises once the connection is closed
+        _ = opened[0].in_transaction  # the property raises once the connection is closed
     assert not has_live_connection(db_path)
 
 
@@ -1038,7 +1038,7 @@ def test_signal_active_socket_invalidates_changed_board(real_dashboard, monkeypa
             assert exc.value.code == 1008
         assert len(opened) == 1
         with pytest.raises(sqlite3.ProgrammingError, match="closed"):
-            opened[0].in_transaction
+            _ = opened[0].in_transaction
         if expected_http == 200:
             reconnect = f"{query}&since={initial['cursor']}&generation={initial['generation']}"
             with client.websocket_connect(f"/api/plugins/kanban/events?{reconnect}") as ws:

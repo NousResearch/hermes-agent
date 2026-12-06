@@ -19,6 +19,8 @@ from markdown_it import MarkdownIt
 from plugins.platforms.telegram.adapter import TelegramAdapter
 from plugins.platforms.telegram.rich_markdown import _rich_separate_ordered_lists
 
+TABLE = "| Task | Time |\n|---|---|\n| a | 1 |\n| b | 2 |"
+
 
 @pytest.fixture()
 def adapter():
@@ -76,6 +78,30 @@ class TestRichMessageTableProtection:
         md = adapter._rich_message_payload(content)["markdown"]
         assert "  \n" not in md
         assert md == content
+
+    def test_table_after_label_line_opens_its_own_block(self, adapter):
+        """A hard break before the header glues the table to the label's paragraph, so Telegram
+        renders header, delimiter and rows as one line of literal pipes."""
+        md = adapter._rich_message_payload(f"**🔴 Overdue**\n{TABLE}\n\nafter")["markdown"]
+        types = [t.type for t in MarkdownIt().enable("table").parse(md)]
+
+        assert md.startswith(f"**🔴 Overdue**\n\n{TABLE}")
+        assert "  \n|" not in md
+        assert types.count("table_open") == 1
+
+    def test_table_at_message_start_is_unchanged(self, adapter):
+        content = f"{TABLE}\n\nafter"
+        assert adapter._rich_message_payload(content)["markdown"] == content
+
+    def test_table_after_blank_line_gets_no_extra_blank_line(self, adapter):
+        content = f"intro\n\n{TABLE}"
+        assert adapter._rich_message_payload(content)["markdown"] == content
+
+    def test_labelled_tables_and_fenced_code_kept_verbatim(self, adapter):
+        fence = "```\nx | y\n|---|---|\n```"
+        md = adapter._rich_message_payload(f"**A**\n{TABLE}\n\n**B**\n{TABLE}\n\n{fence}")["markdown"]
+
+        assert md == f"**A**\n\n{TABLE}\n\n**B**\n\n{TABLE}\n\n{fence}"
 
 
 class TestRichOrderedListAfterProse:

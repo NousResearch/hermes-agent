@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 
 from cron.scheduler import _teardown_cron_agent, run_job
 from cron.scheduler_detached_worker import defer_teardown_to_running_worker
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
 _RUNTIME = {
@@ -216,6 +217,97 @@ def test_detached_worker_teardown_waits_for_future():
         future, fake_db, agent, "detached-worker", "detached worker", "cron_detached-worker") is False
 
 
+def test_detached_worker_teardown_forwards_failed_verdict():
+    """#164927: a timed-out failed worker forwards failed=True to _finalize_cron_session."""
+    future = Future()
+    fake_db = MagicMock()
+    agent = MagicMock()
+
+    with patch("cron.scheduler._finalize_cron_session") as finalize, \
+         patch("cron.scheduler._teardown_cron_agent") as teardown_agent:
+        assert defer_teardown_to_running_worker(
+            future, fake_db, agent, "detached-worker", "detached worker",
+            "cron_detached-worker", failed=True) is True
+        finalize.assert_not_called()
+        teardown_agent.assert_not_called()
+
+        future.set_result({"final_response": "late"})
+
+        finalize.assert_called_once_with(
+            fake_db, agent, "detached-worker", "detached worker",
+            "cron_detached-worker", workdir=None, failed=True)
+        teardown_agent.assert_called_once_with(agent, "detached-worker")
+
+
+def test_timed_out_detached_worker_books_incomplete_in_sqlite(tmp_path, monkeypatch):
+    """#164927 E2E: a timed-out run whose worker resolves later must book
+    cron_incomplete_no_output even when the session row ends in an assistant message."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from gateway import session_cron
+    from persistence.conversation.sessions import SessionLifecycleStatus
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+    from tests.waiting import wait_until
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    store = storage_handle(tmp_path)
+    sid = "detached-timeout-sqlite"
+    seed_session(store, sid, "cron")
+    seed_messages(
+        store, sid,
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": "⚠️ partial assistant output"},
+    )
+    assert store.sessions.lifecycle_statuses([sid])[sid] == SessionLifecycleStatus.COMPLETE
+
+    owner = SimpleNamespace(persistence=store)
+    job = {"id": "cleanup-detached-timeout", "name": "detached timeout", "prompt": "hello"}
+    worker_started = threading.Event()
+    release_worker = threading.Event()
+
+    def _stuck_worker():
+        worker_started.set()
+        release_worker.wait(5.0)
+        return {"completed": False, "failed": True, "final_response": "late"}
+
+    pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        def _timed_out_watchdog(*_args, worker_state=None, **_kwargs):
+            worker_state["future"] = pool.submit(_stuck_worker)
+            assert worker_started.wait(2.0)
+            raise TimeoutError("worker still running")
+
+        token = session_cron._execution.set((owner, sid, job["id"], "detached-fire"))
+        try:
+            with patch("cron.scheduler._get_hermes_home", return_value=tmp_path), \
+                 patch("cron.scheduler_delivery._resolve_origin", return_value=None), \
+                 patch("hermes_cli.env_loader.load_hermes_dotenv"), \
+                 patch("hermes_cli.env_loader.reset_secret_source_cache"), \
+                 patch("tools.mcp.manager.discover_mcp_tools", list), \
+                 patch("hermes_cli.runtime_provider.resolve_runtime_provider", return_value=_RUNTIME), \
+                 patch("run_agent.AIAgent") as mock_agent_cls, \
+                 patch("cron.scheduler._run_agent_with_watchdog", side_effect=_timed_out_watchdog):
+                mock_agent = MagicMock()
+                mock_agent_cls.return_value = mock_agent
+                success, _output, _final_response, error = run_job(job, execution_id="detached-fire")
+        finally:
+            session_cron._execution.reset(token)
+
+        assert success is False
+        assert error is not None and "worker still running" in error
+        assert storage_handle(tmp_path).sessions.get(sid).end_reason is None
+
+        release_worker.set()
+        wait_until(
+            lambda: storage_handle(tmp_path).sessions.get(sid).end_reason is not None,
+            what="deferred cron session end_reason",
+        )
+        assert storage_handle(tmp_path).sessions.get(sid).end_reason == "cron_incomplete_no_output"
+    finally:
+        release_worker.set()
+        pool.shutdown(wait=True)
+
+
 def test_dispatch_guard_releases_after_sessiondb_finalization_hang(tmp_path):
     """A second scheduler tick can fire the same job after cleanup times out."""
     import cron.scheduler as sched
@@ -282,7 +374,6 @@ def test_title_timeout_leaves_one_finalizer_behind_the_outstanding_write(tmp_pat
     import run_agent
     from cron.scheduler import _finalize_cron_session
     from tests.fixtures.storage_seed import seed_session
-    from tests.gateway.fixtures.storage_handles import storage_handle
 
     store = storage_handle(tmp_path)
     seed_session(store, "title-hang", "cron")

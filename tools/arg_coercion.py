@@ -42,7 +42,7 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         if not prop_schema:
             continue
         prop_schema = resolve_local_schema_ref(prop_schema, parameters)
-        expected = prop_schema.get("type")
+        expected = prop_schema.get("type") or _union_branch_types(prop_schema, parameters)
         is_container = isinstance(value, (list, tuple))
 
         # Bare non-list value for an array schema. Strings go through
@@ -85,6 +85,32 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
                 )
 
     return args
+
+
+def _union_branch_types(schema: dict, root_schema: Any) -> str | list | None:
+    """Branch types of a type-less ``anyOf``/``oneOf`` property as the equivalent ``type`` list.
+
+    A union with no top-level ``type`` (terminal ``notify: anyOf[boolean, array]``, a
+    non-nullable MCP ``Union[bool, list[str]]``) otherwise yields ``expected=None`` and
+    its string-typed values reach the handler uncoerced (#123345). Desugaring to a type
+    list reuses the type-list machinery unchanged, so ``anyOf[X, Y]`` coerces exactly
+    like ``type: [X, Y]``. Returns ``None`` (leave the value alone) when a branch has
+    no plain scalar type (nested union, dangling/cyclic ``$ref``) or any branch accepts
+    ``string``: the string is then already valid and must not be reinterpreted.
+    """
+    for union_key in ("anyOf", "oneOf"):
+        branches = schema.get(union_key)
+        if not isinstance(branches, list) or not branches:
+            continue
+        types: list[str] = []
+        for branch in branches:
+            branch_type = resolve_local_schema_ref(branch, root_schema).get("type") if isinstance(branch, dict) else None
+            if not isinstance(branch_type, str) or branch_type == "string":
+                return None
+            types.append(branch_type)
+        unique = list(dict.fromkeys(types))
+        return unique[0] if len(unique) == 1 else unique
+    return None
 
 
 def _schema_accepts_kind(
@@ -215,14 +241,29 @@ def _coerce_json(value: str, expected_python_type: type):
 
 
 def _coerce_number(value: str, integer_only: bool = False):
-    """Parse *value* as a number; original string on failure, inf/nan, or decimals when integer_only."""
+    """Parse *value* as a number; original string on failure, inf/nan, or decimals when integer_only.
+
+    Integer literals are parsed with ``int`` directly so large integers (Discord
+    snowflakes, Telegram ids) keep full precision: a ``float`` round-trip silently
+    corrupts values beyond 2**53. This guards integer branches newly coerced through
+    type-less unions (#123345) and also fixes the pre-existing precision loss for a
+    plain ``type: integer`` (which already corrupted large ids on main). The set of
+    accepted strings is unchanged — ``float`` already accepted underscores and
+    unicode digits.
+    """
+    try:
+        return int(value.strip())
+    except (ValueError, OverflowError):
+        pass
     try:
         f = float(value)
     except (ValueError, OverflowError):
         return value
     if f != f or f in (float("inf"), float("-inf")):
         return value  # not JSON-serializable
-    return int(f) if f == int(f) else value if integer_only else f
+    if f == int(f):
+        return int(f)
+    return value if integer_only else f
 
 
 def _coerce_boolean(value: str):

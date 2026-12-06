@@ -247,6 +247,7 @@ def _wait_for_server_session_ready(
     old_session: Any = None,
     timeout: float = 15.0,
     stop_on_failure_after: Optional[int] = None,
+    abort_event: Optional[threading.Event] = None,
 ) -> bool:
     step = 0.05
     iterations = max(1, int(max(float(timeout), 0.0) / step))
@@ -254,6 +255,8 @@ def _wait_for_server_session_ready(
         session = getattr(srv, "session", None)
         if session is not None and session is not old_session and _server_is_ready(srv):
             return True
+        if abort_event is not None and abort_event.is_set():
+            return False
         if stop_on_failure_after is not None and _failure_seq(srv) > stop_on_failure_after:
             return False
         shutdown = getattr(srv, "_shutdown_event", None)
@@ -262,6 +265,47 @@ def _wait_for_server_session_ready(
         if i < iterations - 1:
             time.sleep(step)
     return False
+
+
+def _wake_if_disconnected_and_wait(
+    server_name: str,
+    srv: Any,
+    *,
+    op_description: str,
+    timeout: float = 5.0,
+    stop_on_failure: bool = True,
+) -> bool:
+    """Conditional wake for on-demand revival: accept an already-ready session, join an
+    in-progress connect, refuse ineligible parks on the loop, and wake only transient parks."""
+    if getattr(srv, "session", None) is not None and _server_is_ready(srv):
+        return True
+    loop = _store.loop
+    if loop is None or not loop.is_running():
+        return False
+    start_failure_seq = _failure_seq(srv) if stop_on_failure else None
+    blocked = threading.Event()
+
+    def _wake() -> None:
+        if getattr(srv, "session", None) is not None and _server_is_ready(srv):
+            return
+        if getattr(srv, "_in_connect_attempt", False) is True:
+            return
+        if not _can_proactively_wake(srv):
+            blocked.set()
+            return
+        reconnect_event = getattr(srv, "_reconnect_event", None)
+        if hasattr(reconnect_event, "set"):
+            reconnect_event.set()
+
+    logger.info("MCP server '%s': %s requesting conditional wake", server_name, op_description)
+    loop.call_soon_threadsafe(_wake)
+    return _wait_for_server_session_ready(
+        srv,
+        old_session=None,
+        timeout=timeout,
+        stop_on_failure_after=start_failure_seq,
+        abort_event=blocked,
+    )
 
 
 def _signal_reconnect_and_wait(

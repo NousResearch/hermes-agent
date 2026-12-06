@@ -913,7 +913,7 @@ def try_revive_parked_tool(tool_name: str, *, timeout: float = 5.0) -> Optional[
     breaker = _check_circuit_breaker(server_name)
     if breaker is not None:
         return _unwrap_tool_error_message(breaker)
-    reconnected = _loop._signal_reconnect_and_wait(
+    reconnected = _loop._wake_if_disconnected_and_wait(
         server_name,
         server,
         op_description=f"on-demand revival for {tool_name}",
@@ -921,10 +921,10 @@ def try_revive_parked_tool(tool_name: str, *, timeout: float = 5.0) -> Optional[
         stop_on_failure=True,
     )
     if not reconnected:
-        _models._bump_server_error(server_name)
         refusal = _parked_tool_refusal(server_name, server)
         if refusal is not None:
             return refusal
+        _models._bump_server_error(server_name)
         return (
             f"MCP server '{server_name}' is temporarily disconnected (parked) and did not reconnect. "
             f"Do NOT retry this tool immediately — wait a few seconds or ask the user to check the server."

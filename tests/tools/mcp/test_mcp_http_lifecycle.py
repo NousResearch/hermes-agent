@@ -939,3 +939,59 @@ def test_parked_resolution_is_read_only_and_hooks_or_scope_block_before_revival(
         assert "not available in this session" in direct_blocked["error"]
         assert revive_calls == []
         assert registry.get_entry("mcp__gate_revive__read_item") is None
+
+
+def test_try_revive_parked_tool_rechecks_park_and_session_state_on_mcp_loop() -> None:
+    from tools.mcp.connection import MCPServerTask
+    from tools.mcp.manager import try_revive_parked_tool
+
+    store = get_runtime_store()
+    old_loop = store.loop
+
+    class _LoopWithPreCallback:
+        def __init__(self, before_cb) -> None:
+            self._before_cb = before_cb
+
+        def is_running(self) -> bool:
+            return True
+
+        def call_soon_threadsafe(self, fn) -> None:
+            self._before_cb()
+            fn()
+
+    srv = MCPServerTask("revive_race")
+    srv._parked_tool_names = {"mcp__revive_race__read_item"}
+    srv._park_reason = "from parked state"
+    with store.lock:
+        store.servers["revive_race"] = srv
+    try:
+        def _flip_to_auth_park() -> None:
+            srv._auth_park = (object(), "stamp")
+
+        store.loop = _LoopWithPreCallback(_flip_to_auth_park)  # type: ignore[assignment]
+        err = try_revive_parked_tool("mcp__revive_race__read_item", timeout=0.5)
+        assert err is not None and "re-authentication" in err.lower()
+        assert not srv._reconnect_event.is_set()
+
+        srv._auth_park = None
+        fresh_session = object()
+        srv.session = fresh_session
+        srv._ready.set()
+        registry.register(
+            name="mcp__revive_race__read_item",
+            toolset="mcp-revive_race",
+            schema={"name": "mcp__revive_race__read_item", "description": "t", "parameters": {"type": "object"}},
+            handler=lambda args, **kw: "ok",
+        )
+        try:
+            store.loop = _LoopWithPreCallback(lambda: None)  # type: ignore[assignment]
+            assert try_revive_parked_tool("mcp__revive_race__read_item", timeout=0.5) is None
+            assert not srv._reconnect_event.is_set()
+            assert srv.session is fresh_session
+            assert srv._ready.is_set()
+        finally:
+            registry.deregister("mcp__revive_race__read_item")
+    finally:
+        store.loop = old_loop
+        with store.lock:
+            store.servers.pop("revive_race", None)

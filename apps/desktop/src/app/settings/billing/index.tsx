@@ -227,7 +227,8 @@ function BuyCreditsRow({ billing, row }: { billing: BillingStateResponse; row: B
           />
           <Input
             aria-label={b.buyCredits.customAmount}
-            containerClassName="w-16"
+            className="[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+            containerClassName="w-24"
             disabled={controlsDisabled}
             inputMode="decimal"
             max={billing.max_usd ?? undefined}

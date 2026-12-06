@@ -46,6 +46,10 @@ _LINUX_SYS_RENAMEAT2 = {
 }
 
 
+class AtomicRenameUnsupportedError(OSError):
+    """Raised when the host filesystem lacks an atomic no-replace rename primitive."""
+
+
 def validate_rename_name(raw_name: str) -> str:
     """Validate and normalize the replacement basename for an in-place rename."""
     if not isinstance(raw_name, str) or "\x00" in raw_name:
@@ -226,20 +230,11 @@ def _rename_noreplace(source: Path, destination: Path) -> None:
             if err not in (errno.ENOSYS, errno.ENOTSUP):
                 raise OSError(err, os.strerror(err), str(source), None, str(destination))
 
-    # Regular files and symlinks (including directory symlinks) use atomic link+unlink.
-    if source.is_symlink() or not source.is_dir():
-        os.link(source, destination, follow_symlinks=False)
-        try:
-            os.unlink(source)
-        except OSError:
-            with contextlib.suppress(OSError):
-                os.unlink(destination)
-            raise
-        return
-    # Never fall back to check-then-rename for directories: a competing writer could create
-    # an empty destination directory between lexists() and os.rename(), which rename() would replace.
+    # Fail closed for every entry type (files, symlinks, directories) when no atomic
+    # no-replace rename primitive is available: link+unlink can unlink a concurrently
+    # saved replacement at source, and lexists+rename can clobber a concurrent destination.
     not_sup = getattr(errno, "ENOTSUP", errno.EOPNOTSUPP)
-    raise OSError(not_sup, "Atomic directory rename is not supported on this filesystem", str(source))
+    raise AtomicRenameUnsupportedError(not_sup, "Atomic rename is not supported on this filesystem", str(source))
 
 
 def _map_rename_oserror(exc: OSError) -> HTTPException:
@@ -252,7 +247,7 @@ def _map_rename_oserror(exc: OSError) -> HTTPException:
     if isinstance(exc, PermissionError) or exc.errno in (errno.EACCES, errno.EPERM):
         return HTTPException(status_code=403, detail="Permission denied")
     if exc.errno in {getattr(errno, "ENOTSUP", -1), getattr(errno, "EOPNOTSUPP", -1), errno.ENOSYS}:
-        return HTTPException(status_code=501, detail=exc.strerror or "Atomic rename is not supported on this filesystem")
+        raise AtomicRenameUnsupportedError(exc.errno, exc.strerror or "Atomic rename is not supported on this filesystem") from exc
     return HTTPException(status_code=400, detail=exc.strerror or str(exc) or "Could not rename path")
 
 
@@ -327,6 +322,8 @@ def rename_local(
             raise HTTPException(status_code=409, detail="Path already exists")
         try:
             _rename_noreplace(source, destination)
+        except AtomicRenameUnsupportedError:
+            raise
         except OSError as exc:
             raise _map_rename_oserror(exc) from exc
     return destination

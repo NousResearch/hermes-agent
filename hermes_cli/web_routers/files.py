@@ -54,7 +54,7 @@ from hermes_cli.web_models import (
     ChatImageUpload, FileTicketRequest, FsRename, FsWriteText, ManagedDirectoryCreate, ManagedFileDelete,
     ManagedFileUpload,
 )
-from hermes_cli.web_fs_rename import rename_local, validate_rename_name
+from hermes_cli.web_fs_rename import AtomicRenameUnsupportedError, rename_local, validate_rename_name
 from utils import atomic_write_bytes, atomic_write_text
 
 # v0.23.3 and earlier gateways cache agent.file_safety at boot before hermes_credential_homes existed.
@@ -1362,14 +1362,25 @@ async def fs_rename(
         try:
             renamed = await asyncio.to_thread(backend.rename, payload.path, name)
         except SshWorkspaceFsError as exc:
+            if exc.code == "EFS_UNSUPPORTED":
+                return JSONResponse(
+                    status_code=501,
+                    content={
+                        "code": "atomic_rename_unsupported",
+                        "detail": "Atomic rename is not supported on this filesystem",
+                    },
+                )
             _raise_fs_backend_error(exc)
         return {"ok": True, "path": renamed}
 
     configured = await asyncio.to_thread(_configured_terminal_backend, profile)
     if configured != "local":
-        raise HTTPException(
+        return JSONResponse(
             status_code=501,
-            detail=f"Filesystem rename is not supported for terminal backend '{configured}'",
+            content={
+                "code": "rename_backend_unsupported",
+                "detail": f"Filesystem rename is not supported for terminal backend '{configured}'",
+            },
         )
 
     policy = _managed_files_policy(request)
@@ -1384,7 +1395,16 @@ async def fs_rename(
                 refuse_sensitive_write=_refuse_sensitive_write,
             )
 
-    renamed_path = await asyncio.to_thread(_do_local_rename)
+    try:
+        renamed_path = await asyncio.to_thread(_do_local_rename)
+    except AtomicRenameUnsupportedError as exc:
+        return JSONResponse(
+            status_code=501,
+            content={
+                "code": "atomic_rename_unsupported",
+                "detail": exc.strerror or "Atomic rename is not supported on this filesystem",
+            },
+        )
     return {"ok": True, "path": str(renamed_path)}
 
 

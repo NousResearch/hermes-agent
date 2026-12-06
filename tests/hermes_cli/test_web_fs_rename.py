@@ -357,6 +357,8 @@ def test_rename_profile_scoping_and_backend_routing(fs_workspace, monkeypatch):
                 raise ssh_workspace_fs.SshWorkspaceFsError("EEXIST")
             if name == "unsupported.txt":
                 raise ssh_workspace_fs.SshWorkspaceFsError("EUNSUPPORTED")
+            if name == "fs_unsupported.txt":
+                raise ssh_workspace_fs.SshWorkspaceFsError("EFS_UNSUPPORTED")
             return f"/srv/work/{name}"
 
     monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: FakeSshFs())
@@ -366,6 +368,9 @@ def test_rename_profile_scoping_and_backend_routing(fs_workspace, monkeypatch):
     assert calls[0] == ("/srv/work/old.txt", "new.txt")
     assert _rename(client, "/srv/work/old.txt", "exists.txt").status_code == 409
     assert _rename(client, "/srv/work/old.txt", "unsupported.txt").status_code == 501
+    fs_unsup = _rename(client, "/srv/work/old.txt", "fs_unsupported.txt")
+    assert fs_unsup.status_code == 501
+    assert fs_unsup.json().get("code") == "atomic_rename_unsupported"
 
 
 def test_ssh_workspace_rename_guard_and_invalid_inputs():
@@ -402,6 +407,26 @@ def test_status_advertises_fs_rename_capability_for_verified_callers(fs_workspac
     monkeypatch.setattr(status_routes, "load_config", lambda: {"terminal": {"backend": "docker"}})
     docker_status = client.get("/api/status").json()
     assert docker_status["fs_rename"] is False
+
+    # SSH advertises fs_rename only when remote python3 prerequisite is available (cached per adapter).
+    monkeypatch.setattr(status_routes, "load_config", lambda: {"terminal": {"backend": "ssh"}})
+    monkeypatch.setattr(ssh_workspace_fs, "ssh_workspace_supports_rename", lambda _k, _cfg: True)
+    assert client.get("/api/status").json()["fs_rename"] is True
+    monkeypatch.setattr(ssh_workspace_fs, "ssh_workspace_supports_rename", lambda _k, _cfg: False)
+    assert client.get("/api/status").json()["fs_rename"] is False
+
+    # Direct SshWorkspaceFs.supports_rename probes command -v python3 once and caches the result.
+    env_ok = MagicMock()
+    env_ok.execute.return_value = {"returncode": 0, "output": ""}
+    ssh_ok = ssh_workspace_fs.SshWorkspaceFs(env_ok)
+    assert ssh_ok.supports_rename() is True
+    assert ssh_ok.supports_rename() is True
+    assert env_ok.execute.call_count == 1
+
+    env_no_py = MagicMock()
+    env_no_py.execute.return_value = {"returncode": 1, "output": ""}
+    ssh_no_py = ssh_workspace_fs.SshWorkspaceFs(env_no_py)
+    assert ssh_no_py.supports_rename() is False
 
     # Unverified caller behind auth_required does not receive fs_rename.
     web_server.app.state.auth_required = True
@@ -541,8 +566,17 @@ def test_rename_noreplace_uses_linux_raw_syscall_when_libc_wrapper_missing(tmp_p
 
 
 @pytest.mark.platforms("posix")
-def test_rename_noreplace_symlink_fallback_uses_atomic_link_without_os_rename(tmp_path, monkeypatch):
+def test_rename_noreplace_fails_closed_for_all_entry_types_without_atomic_primitive(fs_workspace, monkeypatch):
     from hermes_cli import web_fs_rename
+
+    _user, _home, work, client = fs_workspace
+    src_file = work / "plain.txt"
+    src_file.write_text("data")
+    src_dir = work / "folder_a"
+    src_dir.mkdir()
+    (src_dir / "keep.txt").write_text("ok")
+    src_link = work / "dir_link"
+    os.symlink(src_dir, src_link)
 
     class LibcNoRenameat:
         pass
@@ -550,27 +584,21 @@ def test_rename_noreplace_symlink_fallback_uses_atomic_link_without_os_rename(tm
     monkeypatch.setattr(web_fs_rename.ctypes, "CDLL", lambda *_a, **_kw: LibcNoRenameat())
     monkeypatch.setattr(
         web_fs_rename.os,
+        "link",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("fallback must not call os.link")),
+    )
+    monkeypatch.setattr(
+        web_fs_rename.os,
         "rename",
-        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("symlink fallback must not call os.rename")),
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("fallback must not call os.rename")),
     )
 
-    target_dir = tmp_path / "dir_target"
-    target_dir.mkdir()
-    sym_dir = tmp_path / "dir_link"
-    os.symlink(target_dir, sym_dir)
-    sym_dir_dst = tmp_path / "dir_link_renamed"
-    web_fs_rename._rename_noreplace(sym_dir, sym_dir_dst)
-    assert not os.path.lexists(sym_dir)
-    assert sym_dir_dst.is_symlink()
-    assert Path(os.readlink(sym_dir_dst)) == target_dir
-
-    # Atomic no-clobber: existing destination raises FileExistsError and stays intact.
-    existing = tmp_path / "existing.txt"
-    existing.write_text("do-not-clobber")
-    with pytest.raises(FileExistsError):
-        web_fs_rename._rename_noreplace(sym_dir_dst, existing)
-    assert existing.read_text() == "do-not-clobber"
-    assert sym_dir_dst.is_symlink()
+    for src, target_name in ((src_file, "plain2.txt"), (src_link, "dir_link2"), (src_dir, "folder_b")):
+        resp = _rename(client, str(src), target_name)
+        assert resp.status_code == 501
+        assert resp.json().get("code") == "atomic_rename_unsupported"
+        assert os.path.lexists(src)
+        assert not os.path.lexists(work / target_name)
 
 
 def test_map_rename_oserror_maps_enotdir_and_eisdir_to_409():
@@ -579,32 +607,8 @@ def test_map_rename_oserror_maps_enotdir_and_eisdir_to_409():
 
     assert web_fs_rename._map_rename_oserror(OSError(errno.ENOTDIR, "Not a directory")).status_code == 409
     assert web_fs_rename._map_rename_oserror(OSError(errno.EISDIR, "Is a directory")).status_code == 409
-    assert web_fs_rename._map_rename_oserror(OSError(errno.ENOTSUP, "Not supported")).status_code == 501
-
-
-@pytest.mark.platforms("posix")
-def test_rename_noreplace_directory_fails_closed_without_atomic_primitive(fs_workspace, monkeypatch):
-    from hermes_cli import web_fs_rename
-
-    _user, _home, work, client = fs_workspace
-    src_dir = work / "folder_a"
-    src_dir.mkdir()
-    (src_dir / "keep.txt").write_text("ok")
-
-    class LibcNoRenameat:
-        pass
-
-    monkeypatch.setattr(web_fs_rename.ctypes, "CDLL", lambda *_a, **_kw: LibcNoRenameat())
-    monkeypatch.setattr(
-        web_fs_rename.os,
-        "rename",
-        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("directory fallback must not call os.rename")),
-    )
-
-    resp = _rename(client, str(src_dir), "folder_b")
-    assert resp.status_code == 501
-    assert src_dir.is_dir()
-    assert not (work / "folder_b").exists()
+    with pytest.raises(web_fs_rename.AtomicRenameUnsupportedError):
+        web_fs_rename._map_rename_oserror(OSError(errno.ENOTSUP, "Not supported"))
 
 
 @pytest.mark.platforms("posix")
@@ -668,7 +672,7 @@ def test_rename_case_only_updates_on_disk_spelling(fs_workspace):
     assert (work / "Notes.txt").read_text() == "case-check"
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("linux")
 def test_rename_case_only_and_hardlink_conflict_distinction(fs_workspace, monkeypatch):
     from hermes_cli import web_fs_rename
 

@@ -712,7 +712,17 @@ async def get_status(profile: Optional[str] = None,
             # Server-backed File Browser rename (POST /api/fs/rename): clients check this before
             # enabling inline rename so older gateways and unsupported sandboxes keep the F2 guard.
             terminal_cfg = await run_in_threadpool(lambda: dict(load_config().get("terminal") or {}))
-            status["fs_rename"] = str(terminal_cfg.get("backend") or "local").strip().lower() in {"local", "ssh"}
+            backend_kind = str(terminal_cfg.get("backend") or "local").strip().lower()
+            if backend_kind == "local":
+                status["fs_rename"] = True
+            elif backend_kind == "ssh":
+                from hermes_cli.ssh_workspace_fs import ssh_workspace_supports_rename
+
+                status["fs_rename"] = await run_in_threadpool(
+                    ssh_workspace_supports_rename, str(get_hermes_home()), terminal_cfg
+                )
+            else:
+                status["fs_rename"] = False
 
         # Advisory only. Expose no paths or process identities on this public probe.
         from hermes_cli.shared_profile_warning import shared_profile_warning

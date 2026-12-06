@@ -62,6 +62,16 @@ class SshWorkspaceFs:
     def __init__(self, env: SSHEnvironment):
         self._env = env
         self._lock = threading.RLock()
+        self._rename_supported: bool | None = None
+
+    def supports_rename(self) -> bool:
+        """True when the remote SSH host has Python 3 available for atomic rename."""
+        with self._lock:
+            if self._rename_supported is not None:
+                return self._rename_supported
+            result = self._execute("command -v python3 >/dev/null 2>&1", timeout=5)
+            self._rename_supported = result.get("returncode") == 0
+            return self._rename_supported
 
     @property
     def cwd(self) -> str:
@@ -326,7 +336,9 @@ exit 1
             code = self._error_code(result.get("output", ""))
             if code == "EIO" and "python3" in (result.get("output") or "").lower():
                 code = "EUNSUPPORTED"
+                self._rename_supported = False
             raise SshWorkspaceFsError(code)
+        self._rename_supported = True
         return destination
 
 
@@ -445,7 +457,7 @@ def map_err(err):
     if err in (errno.EACCES, errno.EPERM):
         fail("EACCES")
     if err in (errno.ENOSYS, errno.EINVAL, getattr(errno, "ENOTSUP", -1), getattr(errno, "EOPNOTSUPP", -1)):
-        fail("EUNSUPPORTED")
+        fail("EFS_UNSUPPORTED")
     fail("EIO")
 
 if casefold_fs and src_name.casefold() == dst_name.casefold():
@@ -507,21 +519,7 @@ elif sys.platform == "darwin":
                 map_err(err)
 
 if not done:
-    if os.path.islink(src) or not os.path.isdir(src):
-        try:
-            os.link(src, dst, follow_symlinks=False)
-            try:
-                os.unlink(src)
-            except OSError:
-                try:
-                    os.unlink(dst)
-                except OSError:
-                    pass
-                raise
-        except OSError as exc:
-            map_err(exc.errno)
-    else:
-        fail("EUNSUPPORTED")
+    fail("EFS_UNSUPPORTED")
 """.strip()
 
 
@@ -578,6 +576,17 @@ def _ssh_rename_payload(source: str, destination: str, remote_home: str) -> str:
             "max_entries": 10_000,
         }
     )
+
+
+def ssh_workspace_supports_rename(profile_key: str, terminal_config: dict[str, Any]) -> bool:
+    """True when the configured SSH workspace can execute atomic rename (python3 available)."""
+    try:
+        backend = get_ssh_workspace_fs(profile_key, terminal_config)
+    except SshWorkspaceFsError:
+        return False
+    if backend is None:
+        return False
+    return backend.supports_rename()
 
 
 def get_ssh_workspace_fs(profile_key: str, terminal_config: dict[str, Any]) -> SshWorkspaceFs | None:

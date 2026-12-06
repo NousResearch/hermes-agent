@@ -18,6 +18,9 @@ _SKILL_TEMPLATE_RE = re.compile(r"\$\{(HERMES_SKILL_DIR|HERMES_SESSION_ID)\}")
 _INLINE_SHELL_RE = re.compile(r"!`([^`\n]+)`")
 # Cap inline-shell output so a runaway command can't blow out the context.
 _INLINE_SHELL_MAX_OUTPUT = 4000
+# Bytes kept per stream while the snippet runs; past it the snippet's tree is killed. Comfortably
+# above the char cap (4 bytes per char at worst), so an over-cap result is still elided as such.
+_INLINE_SHELL_CAPTURE_BYTES = 64 * 1024
 
 
 def load_skills_config() -> dict:
@@ -48,8 +51,8 @@ def run_inline_shell(command: str, cwd: Path | None, timeout: int) -> str:
     stdout is empty). Failures return an ``[inline-shell ...]`` marker instead
     of raising, so one bad snippet can't wreck the whole skill message.
 
-    The snippet runs in its own process group (a kill-on-close job on Windows), so a timeout
-    kills every process it started, not just ``bash``."""
+    The snippet runs in its own process group (a kill-on-close job on Windows): a timeout kills
+    every process it started, not just ``bash``, and output past the capture cap ends it early."""
     from agent.delegation_context import delegated_child_subprocess_env
     from tools.context import host_feature_refusal
     if refusal := host_feature_refusal("skill_inline_shell", "Inline skill shell"):
@@ -65,6 +68,7 @@ def run_inline_shell(command: str, cwd: Path | None, timeout: int) -> str:
             [bash, "-c", command],
             cwd=str(cwd) if cwd else None,
             timeout=max(1, int(timeout)),
+            max_output_bytes=_INLINE_SHELL_CAPTURE_BYTES,
             raise_on_spawn_failure=True,
             env=delegated_child_subprocess_env(),
         )

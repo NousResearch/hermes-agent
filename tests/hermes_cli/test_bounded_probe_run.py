@@ -92,6 +92,29 @@ def test_stdin_is_devnull_not_inherited():
     assert result.stdout.strip() == "''"
 
 
+def test_max_output_bytes_keeps_the_prefix_and_stops_the_writer():
+    """Past the cap the child is killed rather than read to the deadline; each stream keeps its
+    first ``max_output_bytes``."""
+    start = time.monotonic()
+    result = bounded_probe_run(
+        [_PY, "-c", "import sys, time; sys.stderr.write('e'); sys.stderr.flush(); sys.stdout.write('x' * 100000);"
+                    " sys.stdout.flush(); time.sleep(300)"],
+        timeout=60, max_output_bytes=10,
+    )
+    assert time.monotonic() - start < 30
+    assert result is not None and result.returncode != 0
+    assert result.stdout == "x" * 10 and result.stderr == "e"
+
+
+def test_max_output_bytes_under_the_cap_matches_communicate():
+    result = bounded_probe_run(
+        [_PY, "-c", "import sys; sys.stdout.write('a\\r\\nb'); sys.stdout.write(sys.stdin.read()); sys.exit(4)"],
+        timeout=30, max_output_bytes=1024, input="fed",
+    )
+    assert result is not None
+    assert (result.returncode, result.stdout) == (4, "a\nbfed")
+
+
 def test_bounded_git_probe_delegates_same_contract():
     """The historical git-probe wrapper keeps its exact contract on top of
     bounded_probe_run: stripped stdout on rc==0, '' on any failure."""

@@ -26,3 +26,13 @@ def test_timeout_leaves_no_process_the_snippet_started(tmp_path):
     assert (tmp_path / "started").exists()
     time.sleep(max(0.0, start + 6 - time.monotonic()))  # health: allow HX013 -- outwait the moment a surviving job writes
     assert not (tmp_path / "leaked").exists()
+
+
+@pytest.mark.platforms("any")
+def test_runaway_output_is_cut_at_the_cap_instead_of_buffered_to_the_deadline(tmp_path):
+    """Output used to be buffered whole until the snippet exited (or timed out) and only then cut
+    to the char cap; past the capture cap the snippet is now stopped and its prefix returned."""
+    start = time.monotonic()
+    out = run_inline_shell("yes | head -c 5000000; sleep 60", tmp_path, 30)
+    assert time.monotonic() - start < 15
+    assert out.startswith("y\ny\n") and len(out) <= 4000 and "chars omitted" in out

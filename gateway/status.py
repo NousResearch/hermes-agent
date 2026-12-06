@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- the runtime-status hot-path helpers (re-stamped process identity, in-flight count dedupe) must sit beside the canonical snapshot and lock they use; splitting status.py into a package is a separate refactor
 """Gateway runtime status helpers: PID/lock/marker files under ``{HERMES_HOME}`` (one set per
 home/profile) that tell whether the gateway daemon is running."""
 
@@ -789,6 +790,19 @@ def _build_pid_record() -> dict:
     }
 
 
+_own_start_time: tuple[int, Optional[int]] = (0, None)  # (pid, start time) this process measured itself
+
+
+def _status_process_identity() -> dict:
+    """``_build_pid_record``'s fields a status update re-stamps, without its unused realpath and pidns.
+    The start time is read once per pid, never trusted from disk (a restarted container reuses pids)."""
+    global _own_start_time
+    pid = os.getpid()
+    if _own_start_time[0] != pid or _own_start_time[1] is None:
+        _own_start_time = (pid, _get_process_start_time(pid))
+    return {"pid": pid, "kind": _GATEWAY_KIND, "argv": _record_argv(), "start_time": _own_start_time[1]}
+
+
 def _get_code_identity_fields() -> dict[str, Any]:
     """Code identity of THIS process for ``gateway_state.json`` (restart picked up new code?).
     Lazy import keeps ``gateway.status`` free of ``hermes_cli`` at import time. Never raises.
@@ -1101,7 +1115,7 @@ def _prepare_runtime_status_update(
         # submit() copies again, so the previous snapshot can be handed out as-is.
         previous_payload = _runtime_status_state
         payload = copy.deepcopy(previous_payload)
-        current_record = _build_pid_record()
+        current_record = _status_process_identity()
         payload.setdefault("platforms", {})
         if not isinstance(payload["platforms"], dict):
             payload["platforms"] = {}
@@ -1188,6 +1202,16 @@ def publish_runtime_status(**fields: Any) -> int:
         generation = _get_runtime_status_writer().submit(path, payload)
     _emit_runtime_status_transition(previous_payload, payload)
     return generation
+
+
+def publish_active_agents(count: Any) -> None:
+    """Publish the in-flight count unless the canonical snapshot already holds it: turn boundaries call
+    this many times per turn, mostly unchanged. Checked under the snapshot lock, so the value stays exact."""
+    value = parse_active_agents(count)
+    with _runtime_status_state_lock:
+        if (_runtime_status_state is None or _runtime_status_state_path != _get_runtime_status_path()
+                or _runtime_status_state.get("active_agents") != value):
+            publish_runtime_status(active_agents=value)
 
 
 def read_runtime_status(path: Optional[Path] = None) -> Optional[dict[str, Any]]:

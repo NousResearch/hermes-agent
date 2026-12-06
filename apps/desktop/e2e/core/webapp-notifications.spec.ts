@@ -198,7 +198,7 @@ test('a Webapp notification shows through its worker where the constructor throw
     await expect
       .poll(
         async () => ({
-          approval: (await shownNotifications(page)).filter(shown => shown.tag === approvalTag),
+          approval: await shownNotifications(page),
           notify: await notifyOutcomes(page)
         }),
         { timeout: 15_000, message: "the worker's registration shows the approval's notification" }

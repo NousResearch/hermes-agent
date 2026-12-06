@@ -65,33 +65,37 @@ def test_turn_in_removed_worktree_recreates_it_and_warns(tmp_path, safe_mode, re
                                 provider='custom', base_url=url, api_key='loopback-only', **launch)
             assert 'result' in created, created
             sid = created['result']['session_id']
-            if recorded:
-                _git('worktree', 'remove', '--force', str(tree), cwd=repo)
-            else:
-                shutil.rmtree(tree)  # git still registers the tree on its branch
-            assert not tree.exists()
-            notices = []
-            await ws.send(json.dumps({'jsonrpc': '2.0', 'id': 'go', 'method': 'prompt.submit',
-                                      'params': {'session_id': sid, 'input_id': 'gone', 'text': 'AFTER_REMOVE'}}))
-            async with asyncio.timeout(60):
-                while admission('gone') is None or admission('gone')[0] != 'terminal':
-                    try:
-                        frame = json.loads(await asyncio.wait_for(ws.recv(), 1))
-                    except TimeoutError:
-                        continue
-                    params = frame.get('params') or {}
-                    if params.get('type') == 'notification.show':
-                        notices.append(params['payload'])
-            await async_wait_until(lambda: admission('gone') == ('terminal', 'completed'),
-                                   timeout=30, what='turn after the worktree was recreated completed')
-            return notices
+            rounds = []
+            # Twice: the first recovery locks the new tree for the session, and a locked tree whose
+            # folder goes again must still come back.
+            for name in ('gone', 'gone_again'):
+                if recorded:  # --force twice: the tree is locked after the first recovery
+                    _git('worktree', 'remove', '--force', '--force', str(tree), cwd=repo)
+                else:
+                    shutil.rmtree(tree)  # git still registers the tree on its branch
+                assert not tree.exists()
+                notices = []
+                await ws.send(json.dumps({'jsonrpc': '2.0', 'id': name, 'method': 'prompt.submit',
+                                          'params': {'session_id': sid, 'input_id': name, 'text': name.upper()}}))
+                async with asyncio.timeout(60):
+                    while True:  # the warning precedes the turn's reply on the same socket
+                        params = json.loads(await ws.recv()).get('params') or {}
+                        if params.get('type') == 'notification.show':
+                            notices.append(params['payload'])
+                        if params.get('type') == 'message.complete':
+                            break
+                await async_wait_until(lambda: admission(name) == ('terminal', 'completed'),
+                                       timeout=30, what=f'{name}: turn after the worktree was recreated')
+                rounds.append((notices, tree.is_dir() and _git('rev-parse', 'HEAD', cwd=tree)))
+            return rounds
 
     try:
         with daemon(root, home, env, barrier=False) as (_proc, desc):
-            notices = asyncio.run(drive(desc))
+            rounds = asyncio.run(drive(desc))
     finally:
         peer.shutdown()
-    assert 'AFTER_REMOVE' in json.dumps(peer.requests)
-    assert tree.is_dir() and _git('rev-parse', 'HEAD', cwd=tree) == branch_head  # its old branch came back
-    assert [n['key'] for n in notices] == ['workspace.recreated'], notices
-    assert str(tree) in notices[0]['text'] and notices[0]['level'] == 'warn'
+    assert 'GONE_AGAIN' in json.dumps(peer.requests)
+    for notices, head in rounds:
+        assert head == branch_head  # back on its old branch, its commit with it
+        assert [n['key'] for n in notices] == ['workspace.recreated'], notices
+        assert str(tree) in notices[0]['text'] and notices[0]['level'] == 'warn'

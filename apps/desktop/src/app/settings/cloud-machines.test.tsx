@@ -273,6 +273,20 @@ describe('Hermes Cloud on the Machines page', () => {
     await waitFor(() => expect(gateway.signIn).toHaveBeenCalledTimes(2))
   })
 
+  it('says in its own words when this person already has the most sign-ins open', async () => {
+    install(snap([]))
+    gateway.signIn.mockRejectedValue(
+      new Error('429: {"detail":{"code":"too_many_sign_ins","message":"3 sign-ins are already open."}}')
+    )
+    renderPanel()
+
+    fireEvent.click(await screen.findByRole('button', { name: copy.signIn }))
+    const dialog = await screen.findByRole('dialog')
+
+    expect(await within(dialog).findByText(copy.device.tooManyDesc)).toBeTruthy()
+    expect(within(dialog).queryByText('3 sign-ins are already open.')).toBeNull()
+  })
+
   it('cancels a pending sign-in on the gateway when the dialog closes', async () => {
     install(snap([]))
     gateway.signIn.mockResolvedValue(signInStart)

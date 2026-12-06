@@ -8,8 +8,11 @@ dashboard URL, so a pass is never handed to an address the row alone claims. A m
 calls sleeping (or not RUNNING) is never dialled: any request would wake it, and background polls
 (roster, sockets) must not; a listing older than ``machines.STALE_AFTER_S`` is re-listed before it
 is trusted to say a machine is awake. Only the user wakes one: Use machine on a sleeping row starts it
-through the portal first (``POST /api/cloud/agents/{id}/start``), which re-lists, so it is dialled. A row of an
-added account another dashboard principal added is refused (:mod:`hermes_cli.cloud_agents.owner`). A pass is cached until
+through the portal first (``POST /api/cloud/agents/{id}/start``), which re-lists, so it is dialled. An added
+account another dashboard principal added is not this request's to use (``accounts.session_for``
+does not find it), and the row reads as one no account here owns; that person's own auto rows never
+reach here (``gateway_connections_reach`` finds only rows the request may see,
+:mod:`hermes_cli.cloud_agents.owner`). A pass is cached until
 ~60 s before expiry; the one a remote just rejected (401) is re-minted. The machine this gateway IS
 is never relayed to.
 """
@@ -92,8 +95,6 @@ def target(entry: dict, rejected_token: str = "") -> Optional[tuple[str, dict[st
     account_id, machine_id = entry.get("cloudAccountId"), entry.get("cloudMachineId")
     if entry.get("kind") != "cloud" or not account_id or not machine_id:
         return None
-    if accounts.owned_elsewhere(account_id):
-        raise PassRefused(f'"{entry.get("label")}" belongs to an account another person added here.')
     held = _account(account_id)
     if held is None:
         return None

@@ -10,6 +10,7 @@ import {
   preventCloseButtonAutoFocus
 } from '@/components/ui/dialog'
 import { writeClipboardText } from '@/lib/clipboard'
+import { CloudRestError } from '@/lib/cloud-machines-client'
 import { openExternalLink } from '@/lib/external-link'
 import { CheckCircle2, Loader2 } from '@/lib/icons'
 import { notify } from '@/store/notifications'
@@ -31,7 +32,10 @@ export type CloudSignInState =
   | { account: CloudAccount; phase: 'done' }
   | { phase: 'denied' }
   | { phase: 'expired' }
-  | { message: null | string; phase: 'error' }
+  | { code?: string; message: null | string; phase: 'error' }
+
+/** The gateway's refusal of a sign-in beyond the open ones a person may have (signin.MAX_PENDING). */
+const SIGN_IN_LIMIT = 'too_many_sign_ins'
 
 type PollVerdict = 'denied' | 'done' | 'error' | 'expired' | 'pending'
 
@@ -133,7 +137,11 @@ export function useCloudSignIn(bridge: CloudMachinesBridge, publish: (snapshot: 
       poll(seq, start, Date.now() + start.expiresIn * 1_000)
     } catch (error) {
       if (seq === generation.current) {
-        setState({ message: error instanceof Error ? error.message : null, phase: 'error' })
+        setState({
+          code: error instanceof CloudRestError ? error.code : undefined,
+          message: error instanceof Error ? error.message : null,
+          phase: 'error'
+        })
       }
     }
   }, [bridge, poll, stop])
@@ -243,6 +251,15 @@ const END_COPY: Record<EndPhase, (copy: CloudMachinesCopy) => { body: string; he
   expired: copy => ({ body: copy.device.expiredDesc, heading: copy.device.expiredTitle })
 }
 
+/** A failed start's own words: the localized limit for `too_many_sign_ins`, else the gateway's message. */
+function endBody(state: CloudSignInState, copy: CloudMachinesCopy): null | string {
+  if (state.phase !== 'error') {
+    return null
+  }
+
+  return state.code === SIGN_IN_LIMIT ? copy.device.tooManyDesc : state.message
+}
+
 /** The Nous device-code sign-in: code, link, waiting, then done / declined / expired / failed. */
 export function CloudSignInDialog({ onClose, onRetry, state }: CloudSignInDialogProps) {
   const copy = useCloudMachinesCopy()
@@ -277,7 +294,7 @@ export function CloudSignInDialog({ onClose, onRetry, state }: CloudSignInDialog
           </Screen>
         )}
         {end && (
-          <Screen body={state.phase === 'error' && state.message ? state.message : end.body} heading={end.heading}>
+          <Screen body={endBody(state, copy) ?? end.body} heading={end.heading}>
             <Actions>
               <Button onClick={onClose} size="sm" type="button" variant="text">
                 {copy.device.cancel}

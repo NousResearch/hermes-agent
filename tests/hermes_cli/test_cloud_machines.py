@@ -101,7 +101,7 @@ def gateway(tmp_path, monkeypatch, portal):
 
     # Process-lifetime caches of the gateway: each test is a fresh gateway.
     for cache in (machines._listings, machines._relisting, machines.no_exchange, machines.no_scope,
-                  accounts._install_orgs, passes._passes, signin._flows):
+                  machines._followers, accounts._install_orgs, passes._passes, signin._flows):
         cache.clear()
     home = tmp_path / "hermes"
     home.mkdir()
@@ -424,10 +424,10 @@ def test_an_added_account_serves_only_the_person_who_added_it(shared, portal):
     assert "user-2:o2" in json.loads((home / "cloud_accounts.json").read_text())["accounts"]
 
     # The relay dials the account's rows for alice only.
-    from hermes_cli.cloud_agents.passes import PassRefused
+    from hermes_cli import gateway_connections as store
 
     row = next(r for r in _rows(home).values() if r.get("cloudMachineId") == "m9")
-    with pytest.raises(PassRefused):
+    with pytest.raises(store.NoSuchConnection):  # exactly what a row that does not exist answers
         _resolve_as("bob", row["id"])
     base_url, headers = _resolve_as("alice", row["id"])
     assert base_url == ROW_URL and headers["Authorization"].startswith("Bearer pass-agent:m9")
@@ -527,7 +527,8 @@ def test_a_created_machine_is_followed_until_ready_and_saved_without_the_app(gat
         return real(account, session, is_self)
 
     monkeypatch.setattr(machines, "relist", relist)
-    assert machines.follow(install, "m7", own_identity(), interval_s=0.0, for_s=30.0) is True
+    machines.follow(install, "m7", own_identity(), interval_s=0.0, for_s=30.0).join(10)
+    assert "user-1:o1" not in machines._followers
     assert [r["url"] for r in _rows(home).values() if r.get("cloudMachineId") == "m7"] == ["https://seven.example.test"]
 
 
@@ -608,3 +609,108 @@ def test_a_refresh_never_overwrites_a_newer_sign_in_to_the_same_account(gateway,
     monkeypatch.setattr(accounts, "_refresh", replaced_meanwhile)
     assert accounts.added_session("user-2:o2").token == "newer"
     assert accounts._read()["user-2:o2"]["accessToken"] == "newer"
+
+
+# ---- every artifact of an added account is its owner's; background work is bounded ----
+
+
+@pytest.fixture
+def shared_webapp(shared):
+    """The shared gateway's Webapp surface: the cloud routes plus the connections list it serves."""
+    from hermes_cli.web_routers import gateway_connections
+
+    http, home = shared
+    http.app.include_router(gateway_connections.router)
+    return http, home
+
+
+def test_another_persons_added_account_rows_are_absent_from_their_list_and_relay(shared_webapp, portal):
+    from hermes_cli import webapp_relay_target as relay
+    from hermes_cli.cloud_agents import owner
+
+    (http, home), (server, _url) = shared_webapp, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    server.listings[ADDED] = (200, {"org": TEAM_B, "agents": [_machine("m9", ROW_URL)]})
+    _sign_in(_as(http, "alice"), server, ADDED)
+    _as(http, "alice").post("/api/cloud/machines/refresh", json={})
+    row = next(r for r in _rows(home).values() if r.get("cloudMachineId") == "m9")
+    assert row["cloudOwner"] == "nous||alice"
+    assert "cloudOwner" not in next(r for r in _rows(home).values() if r.get("cloudMachineId") == "m1")
+
+    def listed(user):
+        return {c["id"] for c in _as(http, user).get("/api/gateway-connections").json()["connections"]}
+
+    assert row["id"] in listed("alice")
+    assert row["id"] not in listed("bob") and len(listed("bob")) == len(listed("alice")) - 1
+    unknown = _as(http, "bob").delete("/api/gateway-connections/no-such-row")
+    hidden = _as(http, "bob").delete(f"/api/gateway-connections/{row['id']}")
+    assert hidden.status_code == unknown.status_code == 404
+    assert hidden.json()["detail"].replace(row["id"], "X") == unknown.json()["detail"].replace("no-such-row", "X")
+    assert row["id"] in _rows(home)
+
+    for user, expected in (("bob", None), ("alice", ROW_URL)):
+        owner.bind(owner.principal_of({"user_id": user, "provider": "nous"}))
+        try:
+            found = relay._resolve(row["id"], "")
+        finally:
+            owner.bind(None)
+        assert (found.base_url if found else None) == expected, user
+
+
+def _device_codes(server):
+    return sum(s["path"] == "/api/oauth/device/code" for s in server.seen)
+
+
+def test_sign_ins_are_dropped_once_settled_or_expired_and_capped_per_person(shared, portal, monkeypatch):
+    from hermes_cli.cloud_agents import signin
+
+    (http, _home), (server, _url) = shared, portal
+    server.listings[ADDED] = (200, {"org": TEAM_B, "agents": []})
+    alice = _as(http, "alice")
+    flow = alice.post("/api/cloud/accounts/sign-in").json()["flowId"]
+    server.device_answers.append((400, {"error": "access_denied"}))
+    assert alice.get(f"/api/cloud/accounts/sign-in/{flow}").json() == {"status": "denied"}
+    assert len(signin._flows) == 0  # served once, then gone
+    assert alice.get(f"/api/cloud/accounts/sign-in/{flow}").status_code == 404
+
+    flows = [alice.post("/api/cloud/accounts/sign-in").json()["flowId"] for _ in range(signin.MAX_PENDING)]
+    asked = _device_codes(server)
+    refused = alice.post("/api/cloud/accounts/sign-in")
+    assert refused.status_code == 429 and refused.json()["detail"]["code"] == "too_many_sign_ins"
+    assert _device_codes(server) == asked  # refused before any portal request
+    bob = _as(http, "bob")
+    assert bob.get(f"/api/cloud/accounts/sign-in/{flows[0]}").status_code == 404
+    bob.delete(f"/api/cloud/accounts/sign-in/{flows[0]}")
+    assert bob.post("/api/cloud/accounts/sign-in").status_code == 200  # alice's cap is hers alone
+
+    real = time.monotonic  # an hour on, every pending flow is past its deadline: the next start sweeps them
+    monkeypatch.setattr(time, "monotonic", lambda: real() + 3600)
+    assert _as(http, "alice").post("/api/cloud/accounts/sign-in").status_code == 200
+    assert len(signin._flows) == 1
+
+
+def test_creates_on_one_account_share_one_follower_that_lets_go_of_failed_machines(gateway, portal, monkeypatch):
+    from hermes_cli.cloud_agents import accounts, machines
+    from hermes_cli.cloud_agents.self_id import own_identity
+
+    (http, _home), (server, _url) = gateway, portal
+    starting = [_machine(m, f"https://{m}.example.test", status="STARTING") for m in ("m7", "m8")]
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": starting})
+    http.post("/api/cloud/machines/refresh", json={})
+    install = accounts.session_for(None)[0]
+    calls = {"n": 0}
+    real = machines.relist
+
+    def relist(account, session, is_self):
+        calls["n"] += 1
+        if calls["n"] == 2:  # both starts fail
+            server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+                {**starting[0], "status": "ERROR"}, {**starting[1], "status": "FAILED"}]})
+        return real(account, session, is_self)
+
+    monkeypatch.setattr(machines, "relist", relist)
+    first = machines.follow(install, "m7", own_identity(), interval_s=0.05, for_s=5.0)
+    assert machines.follow(install, "m8", own_identity(), interval_s=0.05, for_s=5.0) is None
+    first.join(3)
+    assert not first.is_alive() and install.id not in machines._followers
+    assert calls["n"] == 2  # one listing per interval for both machines, none after they failed

@@ -61,6 +61,8 @@ class Account:
     org: Optional[dict]
     source: Source
     portal: str
+    #: The principal that added it (an added account on a gateway with dashboard auth), else None.
+    owner: Optional[str] = None
 
     def public(self) -> dict[str, Any]:
         return {"id": self.id, "userId": self.user_id, "label": self.label, "org": self.org,
@@ -105,12 +107,6 @@ def is_held(account: Account) -> bool:
     return account.source == "install" or account.id in _read()
 
 
-def owned_elsewhere(account_id: str) -> bool:
-    """An added account this gateway holds for another principal than the current one."""
-    record = _read().get(account_id)
-    return record is not None and not owner.may_use(record)
-
-
 def _transact(fn) -> Any:
     """``fn(accounts, installs)`` under the store's directory lock; both are then written whole."""
     path = store_path()
@@ -128,7 +124,7 @@ def _change(fn) -> Any:
 
 def _added(record: dict) -> Account:
     return Account(id=record["id"], user_id=record["userId"], label=record.get("label"), org=record.get("org"),
-                   source="added", portal=record["portal"])
+                   source="added", portal=record["portal"], owner=record.get("owner"))
 
 
 def save_added(record: dict) -> Account:

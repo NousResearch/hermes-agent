@@ -4,23 +4,26 @@ The same flow as ``hermes auth login nous`` (``auth_device_flow._request_device_
 token endpoint), driven over REST: start issues the code + link, each poll asks the token endpoint
 at most once per the portal's interval, and approval stores an ``added`` account
 (:mod:`hermes_cli.cloud_agents.accounts`) keyed ``{sub}:{org id}``, lists its machines and syncs
-them. It never writes ``providers.nous``. Flows live in this process until they settle; a flow
-belongs to the dashboard principal that started it (:mod:`hermes_cli.cloud_agents.owner`), and a
-flow cancelled while its approval was being redeemed stores nothing (the store and the cancel take
-the same lock).
+them. It never writes ``providers.nous``. Flows live in a bounded table
+(:class:`hermes_cli.cloud_agents.bounded.Table`): a flow belongs to the dashboard principal that
+started it (another principal's poll or cancel is told no such sign-in), it is dropped once its
+settled answer has been served or its deadline passes, and a principal holds at most
+:data:`MAX_PENDING` at a time (one more is refused 429 ``too_many_sign_ins`` before any portal
+request). A flow cancelled while its approval was being redeemed stores nothing (the store and
+the cancel take the same lock).
 """
 
 from __future__ import annotations
 
 import secrets
-import threading
 import time
 from dataclasses import dataclass, replace
 from typing import Any, Optional
 
 import httpx
 
-from hermes_cli.cloud_agents import accounts, machines, owner, portal
+from hermes_cli.cloud_agents import accounts, machines, portal
+from hermes_cli.cloud_agents.bounded import Table
 from hermes_cli.cloud_agents.portal import CloudAgentsError, Session
 from hermes_cli.cloud_agents.self_id import SelfIdentity
 
@@ -28,6 +31,8 @@ _TIMEOUT_S = 15.0
 _DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 #: Token-endpoint ``error`` -> flow status.
 _SETTLED = {"access_denied": "denied", "expired_token": "expired"}
+#: Sign-ins one principal may have open at once (a dialog, a retry, another window).
+MAX_PENDING = 3
 
 
 @dataclass(frozen=True)
@@ -38,12 +43,14 @@ class Flow:
     interval: float
     deadline: float
     next_poll: float
-    owner: Optional[str] = None
-    result: Optional[dict] = None
 
 
-_flows: dict[str, Flow] = {}
-_lock = threading.Lock()
+_flows: Table[Flow] = Table(cap_per_owner=MAX_PENDING)
+
+
+def _too_many() -> CloudAgentsError:
+    return CloudAgentsError(f"{MAX_PENDING} sign-ins are already open. Finish or close one first.", 429,
+                            "too_many_sign_ins")
 
 
 def _scope() -> str:
@@ -57,6 +64,8 @@ def _scope() -> str:
 def start(portal_url: str) -> dict[str, Any]:
     from hermes_cli.auth_device_flow import _request_device_code
 
+    if not _flows.has_room():
+        raise _too_many()
     try:
         with httpx.Client(timeout=_TIMEOUT_S) as client:
             data = _request_device_code(client=client, portal_base_url=portal_url, client_id=portal.CLIENT_ID,
@@ -65,33 +74,31 @@ def start(portal_url: str) -> dict[str, Any]:
         raise CloudAgentsError(f"Nous Portal did not start a sign-in: {exc}", 502, "portal_unreachable") from None
     now = time.monotonic()
     flow = Flow(id=secrets.token_urlsafe(16), device_code=str(data["device_code"]), portal=portal_url,
-                interval=max(1.0, float(data["interval"])), deadline=now + float(data["expires_in"]), next_poll=now,
-                owner=owner.current())
-    with _lock:
-        _flows[flow.id] = flow
+                interval=max(1.0, float(data["interval"])), deadline=now + float(data["expires_in"]), next_poll=now)
+    if not _flows.add(flow.id, flow, flow.deadline):
+        raise _too_many()
     return {"flowId": flow.id, "userCode": data["user_code"], "verificationUri": data["verification_uri"],
             "verificationUriComplete": data["verification_uri_complete"], "expiresIn": int(data["expires_in"]),
             "interval": int(flow.interval)}
 
 
 def cancel(flow_id: str) -> None:
-    with _lock:
-        if (flow := _flows.get(flow_id)) is not None and flow.owner == owner.current():
-            del _flows[flow_id]
+    _flows.pop(flow_id)
+
+
+def _unknown() -> CloudAgentsError:
+    return CloudAgentsError("No such sign-in (it finished or was cancelled).", 404, "unknown_sign_in")
 
 
 def _get(flow_id: str) -> Flow:
-    with _lock:
-        flow = _flows.get(flow_id)
-    if flow is None or flow.owner != owner.current():
-        raise CloudAgentsError("No such sign-in (it finished or was cancelled).", 404, "unknown_sign_in")
+    flow = _flows.get(flow_id)
+    if flow is None:
+        raise _unknown()
     return flow
 
 
 def _put(flow: Flow) -> None:
-    with _lock:
-        if flow.id in _flows:
-            _flows[flow.id] = flow
+    _flows.replace(flow.id, flow)
 
 
 def _ask(flow: Flow) -> httpx.Response:
@@ -123,7 +130,7 @@ def _finish(flow: Flow, token: dict, is_self: SelfIdentity) -> dict[str, Any]:
     if not isinstance(sub, str) or not sub or not org:
         return {"status": "error", "message": "Nous Portal did not say which account and team signed in."}
     label = next((claims[k] for k in ("email", "name") if isinstance(claims.get(k), str) and claims[k]), None)
-    with _lock:
+    with _flows.lock:
         if flow.id not in _flows:  # cancelled (or replaced) while the approval was being redeemed
             return {"status": "cancelled"}
         account = accounts.save_added({
@@ -151,11 +158,9 @@ def _answer(flow: Flow, response: httpx.Response, is_self: SelfIdentity) -> Opti
 
 def poll(flow_id: str, is_self: SelfIdentity) -> dict[str, Any]:
     """``{status: pending|done|denied|expired|error, account?, message?}``; one token request at
-    most per interval, the settled answer repeated to later polls."""
+    most per interval. A settled answer is served once: the flow is gone after it."""
     flow = _get(flow_id)
     now = time.monotonic()
-    if flow.result is not None:
-        return flow.result
     if now >= flow.deadline:
         result: Optional[dict] = {"status": "expired"}
     elif now < flow.next_poll:
@@ -165,5 +170,6 @@ def poll(flow_id: str, is_self: SelfIdentity) -> dict[str, Any]:
         result = _answer(_get(flow_id), _ask(flow), is_self)
     if result is None:
         return {"status": "pending"}
-    _put(replace(_get(flow_id), result=result))
+    if _flows.pop(flow_id) is None:  # cancelled meanwhile
+        raise _unknown()
     return result

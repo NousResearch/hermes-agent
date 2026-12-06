@@ -5,7 +5,12 @@ The gateway is the only writer of auto-saved cloud rows (Electron reads the same
 - a machine with a dashboard that is not STARTING gets a ``cloud`` / ``oauth`` row carrying
   ``cloudAccountId``, ``cloudMachineId``, ``autoDiscovered: true``, labelled with its name (the team
   name is appended on a label collision);
-- a row saved by hand at the same URL is ADOPTED: it gains the ids, keeps its label and stays
+- an added account's rows carry its owner (``cloudOwner``, :mod:`hermes_cli.cloud_agents.owner`;
+  re-stamped by every listing, so a newer sign-in to the account takes them over) and are served
+  only to that principal; a listing matches and adopts only rows of its own owner, so one person's
+  account never takes over, or is hidden behind, a row another person (or everyone) sees;
+- a row saved by hand at the same URL is ADOPTED by an unowned account (the install one, or any
+  account on a gateway without dashboard auth): it gains the ids, keeps its label and stays
   ``autoDiscovered`` unset;
 - a machine whose dashboard URL changed moves its row (same id);
 - a saved machine absent from the listing is never deleted here (the snapshot reports it
@@ -23,6 +28,7 @@ from typing import Callable, Iterable, Optional
 from urllib.parse import urlsplit
 
 from hermes_cli import gateway_connections as store
+from hermes_cli.cloud_agents.owner import ROW_FIELD
 from hermes_cli.gateway_connections_normalize import (
     ConnectionStoreError,
     connection_id_for_label,
@@ -41,6 +47,7 @@ class Listing:
     account_id: str
     team_name: str
     machines: tuple[dict, ...]
+    owner: Optional[str] = None
 
 
 def url_key(url: object) -> Optional[str]:
@@ -66,12 +73,22 @@ def _label(machine: dict, team: str, taken: set[str]) -> str:
     return unique_label(candidate, taken)
 
 
+def _stamp(row: dict, owner: Optional[str]) -> None:
+    if owner is None:
+        row.pop(ROW_FIELD, None)
+    else:
+        row[ROW_FIELD] = owner
+
+
 def _place(connections: list[dict], listing: Listing, machine: dict) -> None:
     url = url_key(machine["dashboardUrl"])
-    at_url = next((c for c in connections if c.get("kind") in ("cloud", "remote") and url_key(c.get("url")) == url), None)
+    at_url = next((c for c in connections if c.get("kind") in ("cloud", "remote") and url_key(c.get("url")) == url
+                   and c.get(ROW_FIELD) == listing.owner), None)
     own = next((c for c in connections
                 if c.get("cloudAccountId") == listing.account_id and c.get("cloudMachineId") == machine["id"]), None)
     if own is not None:
+        if own.get("autoDiscovered"):
+            _stamp(own, listing.owner)
         if url_key(own.get("url")) != url and at_url is None:
             own["url"] = url
         return
@@ -82,7 +99,8 @@ def _place(connections: list[dict], listing: Listing, machine: dict) -> None:
     label = _label(machine, listing.team_name, {label_key(c["label"]) for c in connections})
     connections.append({"id": connection_id_for_label(label, [c["id"] for c in connections]), "kind": "cloud",
                         "label": label, "url": url, "authMode": "oauth", "name": machine.get("name") or machine["id"],
-                        "cloudAccountId": listing.account_id, "cloudMachineId": machine["id"], "autoDiscovered": True})
+                        "cloudAccountId": listing.account_id, "cloudMachineId": machine["id"], "autoDiscovered": True,
+                        **({ROW_FIELD: listing.owner} if listing.owner is not None else {})})
 
 
 def _without(registry: dict, drop: Callable[[dict], bool]) -> dict:
@@ -113,7 +131,7 @@ def detach_account(account_id: str) -> dict:
     """Signing an account out: its auto rows go; hand-saved rows it adopted lose the ids only."""
     def change(registry: dict):
         registry = _without(registry, lambda c: c.get("cloudAccountId") == account_id and bool(c.get("autoDiscovered")))
-        strip = ("cloudAccountId", "cloudMachineId", "autoDiscovered")
+        strip = ("cloudAccountId", "cloudMachineId", "autoDiscovered", ROW_FIELD)
         return {**registry, "connections": [
             {k: v for k, v in c.items() if k not in strip} if c.get("cloudAccountId") == account_id else c
             for c in registry["connections"]]}, None

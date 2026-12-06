@@ -264,7 +264,8 @@
           "org": "team-a",
           "cloudAccountId": "user-1:org-a",
           "cloudMachineId": "agt_1",
-          "autoDiscovered": true
+          "autoDiscovered": true,
+          "cloudOwner": "nous||alice"
         },
         {
           "id": "by-hand",
@@ -274,7 +275,8 @@
           "authMode": "oauth",
           "cloudAccountId": "user-1:org-a",
           "cloudMachineId": "agt_2",
-          "autoDiscovered": "yes"
+          "autoDiscovered": "yes",
+          "cloudOwner": 7
         },
         {
           "id": "half",
@@ -283,7 +285,8 @@
           "url": "https://a3.agents.nousresearch.com",
           "authMode": "oauth",
           "cloudAccountId": "user-1:org-a",
-          "autoDiscovered": true
+          "autoDiscovered": true,
+          "cloudOwner": "nous||alice"
         }
       ]
     }
@@ -781,7 +784,8 @@
           "org": "team-a",
           "cloudAccountId": "user-1:org-a",
           "cloudMachineId": "agt_1",
-          "autoDiscovered": true
+          "autoDiscovered": true,
+          "cloudOwner": "nous||alice"
         },
         {
           "id": "by-hand",

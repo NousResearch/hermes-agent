@@ -137,7 +137,12 @@ held by **Hermes itself**, not by the app window:
 - **Added accounts belong to the person who added them.** When the Webapp is
   behind a sign-in (a Hermes Cloud machine's Webapp shared with teammates), an
   added account is listed, used, relayed to and signed out only for the
-  signed-in person who added it; everyone else does not see it at all. Without
+  signed-in person who added it; everyone else does not see it at all. The
+  connections Hermes saves for that account's machines are that person's too:
+  they are absent from everyone else's connections list, and opening one by its
+  address answers like a connection that does not exist. A person has at most
+  three account sign-ins open at a time; a sign-in is forgotten once it has
+  finished or its code has expired. Without
   a dashboard sign-in (the Desktop app's own gateway, a loopback Webapp) there is
   one user and every added account is theirs. This Hermes's own Nous sign-in is
   the install's, shared by everyone who can use this Hermes.

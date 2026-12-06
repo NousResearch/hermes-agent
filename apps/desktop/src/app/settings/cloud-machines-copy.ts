@@ -70,6 +70,8 @@ export interface CloudMachinesCopy {
     expiredDesc: string
     errorTitle: string
     errorDesc: string
+    /** The gateway refused another sign-in (`too_many_sign_ins`): this person has three open. */
+    tooManyDesc: string
     tryAgain: string
     cancel: string
     done: string
@@ -189,6 +191,7 @@ const en: CloudMachinesCopy = {
     expiredDesc: 'Codes last a few minutes. Get a new one to try again.',
     errorTitle: 'Couldn’t sign in',
     errorDesc: 'Something went wrong. Try again.',
+    tooManyDesc: 'Three sign-ins are already open. Finish or close one, then try again.',
     tryAgain: 'Try again',
     cancel: 'Cancel',
     done: 'Done'
@@ -317,6 +320,8 @@ const de: CloudMachinesCopy = {
     expiredDesc: 'Codes gelten ein paar Minuten. Hol dir einen neuen, um es erneut zu versuchen.',
     errorTitle: 'Anmeldung fehlgeschlagen',
     errorDesc: 'Etwas ist schiefgelaufen. Versuche es erneut.',
+    tooManyDesc:
+      'Es sind bereits drei Anmeldungen offen. Schließe eine ab oder brich sie ab und versuche es dann erneut.',
     tryAgain: 'Erneut versuchen',
     cancel: 'Abbrechen',
     done: 'Fertig'
@@ -449,6 +454,7 @@ const es: CloudMachinesCopy = {
     expiredDesc: 'Los códigos duran unos minutos. Pide uno nuevo para volver a intentarlo.',
     errorTitle: 'No se pudo iniciar sesión',
     errorDesc: 'Algo salió mal. Vuelve a intentarlo.',
+    tooManyDesc: 'Ya hay tres inicios de sesión abiertos. Termina o cierra uno y vuelve a intentarlo.',
     tryAgain: 'Reintentar',
     cancel: 'Cancelar',
     done: 'Listo'
@@ -580,6 +586,7 @@ const fr: CloudMachinesCopy = {
     expiredDesc: 'Les codes durent quelques minutes. Obtenez-en un nouveau pour réessayer.',
     errorTitle: 'Connexion impossible',
     errorDesc: 'Un problème est survenu. Réessayez.',
+    tooManyDesc: 'Trois connexions sont déjà en cours. Terminez-en ou fermez-en une, puis réessayez.',
     tryAgain: 'Réessayer',
     cancel: 'Annuler',
     done: 'Terminé'
@@ -714,6 +721,7 @@ const ja: CloudMachinesCopy = {
     expiredDesc: 'コードの有効期間は数分です。新しいコードでやり直してください。',
     errorTitle: 'サインインできませんでした',
     errorDesc: '問題が発生しました。もう一度お試しください。',
+    tooManyDesc: 'すでに 3 件のサインインが進行中です。いずれかを完了するか閉じてから、もう一度お試しください。',
     tryAgain: '再試行',
     cancel: 'キャンセル',
     done: '完了'
@@ -839,6 +847,7 @@ const zh: CloudMachinesCopy = {
     expiredDesc: '代码几分钟内有效。获取新代码后重试。',
     errorTitle: '无法登录',
     errorDesc: '出了点问题。请重试。',
+    tooManyDesc: '已有三个登录正在进行。请完成或关闭其中一个后重试。',
     tryAgain: '重试',
     cancel: '取消',
     done: '完成'
@@ -958,6 +967,7 @@ const zhHant: CloudMachinesCopy = {
     expiredDesc: '代碼幾分鐘內有效。取得新代碼後重試。',
     errorTitle: '無法登入',
     errorDesc: '發生問題。請重試。',
+    tooManyDesc: '已有三個登入正在進行。請完成或關閉其中一個後再試一次。',
     tryAgain: '重試',
     cancel: '取消',
     done: '完成'
@@ -1080,6 +1090,7 @@ const ru: CloudMachinesCopy = {
     expiredDesc: 'Код действует несколько минут. Получите новый и попробуйте снова.',
     errorTitle: 'Не удалось войти',
     errorDesc: 'Что-то пошло не так. Попробуйте ещё раз.',
+    tooManyDesc: 'Уже открыты три входа. Завершите или закройте один из них и попробуйте снова.',
     tryAgain: 'Повторить',
     cancel: 'Отмена',
     done: 'Готово'
@@ -1203,6 +1214,7 @@ const ar: CloudMachinesCopy = {
     expiredDesc: 'تدوم الرموز بضع دقائق. احصل على رمز جديد لإعادة المحاولة.',
     errorTitle: 'تعذّر تسجيل الدخول',
     errorDesc: 'حدث خطأ ما. أعد المحاولة.',
+    tooManyDesc: 'هناك ثلاث عمليات تسجيل دخول مفتوحة بالفعل. أكمل إحداها أو أغلقها ثم أعد المحاولة.',
     tryAgain: 'إعادة المحاولة',
     cancel: 'إلغاء',
     done: 'تم'

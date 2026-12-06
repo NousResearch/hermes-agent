@@ -264,13 +264,16 @@ def _remote_like_clean(clean: dict, entry: dict, kind: str) -> Optional[str]:
 
 
 def _cloud_machine_fields(entry: dict) -> dict:
-    """``cloudMachineFields``: the Desktop's machine-sync link, kept only as a complete pair."""
+    """``cloudMachineFields``: the Desktop's machine-sync link, kept only as a complete pair, with
+    the owning principal of the account that saved it (``cloudOwner``, ``cloud_agents.owner``)."""
     account = js_str(entry.get("cloudAccountId")).strip()
     machine = js_str(entry.get("cloudMachineId")).strip()
     if not account or not machine:
         return {}
     auto = {"autoDiscovered": True} if entry.get("autoDiscovered") is True else {}
-    return {"cloudAccountId": account, "cloudMachineId": machine, **auto}
+    owner = entry.get("cloudOwner")
+    owned = {"cloudOwner": owner} if isinstance(owner, str) and owner else {}
+    return {"cloudAccountId": account, "cloudMachineId": machine, **auto, **owned}
 
 
 _SSH_OWNERSHIP_ID_RE = re.compile(r"^[0-9a-f]{32}$")

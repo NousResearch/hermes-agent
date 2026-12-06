@@ -126,7 +126,7 @@ def _signed_in(request: Request) -> None:
     GET here with the saved credential. A client without Fetch Metadata is not judged."""
     if getattr(request.app.state, "auth_required", False) and getattr(request.state, "session", None) is None:
         raise HTTPException(401, "Unauthorized")
-    # Rows of an account another signed-in person added are refused (``cloud_agents.passes``).
+    # Another signed-in person's added-account rows read as no such row (``cloud_agents.owner``).
     cloud_owner.bind(cloud_owner.of_request(request.app.state, request.state))
     if any(value.strip().lower() != "same-origin" for value in request.headers.getlist("sec-fetch-site")):
         raise HTTPException(403, "Relayed requests must come from this Webapp's own page.")

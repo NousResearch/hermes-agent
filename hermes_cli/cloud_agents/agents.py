@@ -2,8 +2,8 @@
 
 Each takes ``account`` (an account id from the Machines snapshot; None = the install account),
 resolves that account's bearer (:func:`accounts.session_for`) and calls the portal with it. A
-create re-lists and syncs that account, then keeps re-listing it (``machines.follow``) until the new
-machine is ready, so its row is saved even after the app stops watching.
+create re-lists and syncs that account, then the account's one follower (``machines.follow``) keeps
+re-listing it until the new machine is ready or failed, so its row is saved even after the app stops watching.
 """
 
 from __future__ import annotations
@@ -61,7 +61,7 @@ def create_agent(request: CreateRequest, account: Optional[str] = None) -> dict[
         machines.note_refusal(owner.id, exc)
         raise
     owner = machines.relist(owner, session, own_identity())
-    machines.follow_in_background(owner, created["agent"]["id"], own_identity())
+    machines.follow(owner, created["agent"]["id"], own_identity())
     return created
 
 

@@ -7,8 +7,15 @@ serve it to that principal only; anyone else is told no such account exists. Wit
 auth (local Desktop, loopback, one user) there is no principal and every added account is served
 as before. The install account (this install's own Nous login) is the install's, never owned.
 
-The principal is bound per request (:func:`bind`) by the routes that serve accounts or relay to
-their rows; worker threads see it because every hop copies the request's context.
+Every artifact derived from an added account carries its owner and is served through
+:func:`owns`: the account record and its sign-in flows (``owner``), and the connection rows the
+machine sync saves for it (``cloudOwner``, :data:`ROW_FIELD`; kept by both registry normalizers).
+A row without ``cloudOwner`` (the install account's, or one saved by hand) is everyone's. A request
+asking for another principal's artifact gets exactly the answer an unknown one gets.
+
+The principal is bound per request (:func:`bind`) by every route that serves accounts, sign-ins,
+the connections list or the relay; worker threads see it because every hop copies the request's
+context.
 """
 
 from __future__ import annotations
@@ -57,7 +64,36 @@ def current() -> Optional[str]:
     return _principal.get()
 
 
+#: The connection-row field naming the principal whose added account saved the row.
+ROW_FIELD = "cloudOwner"
+
+
+def owns(owned_by: Optional[str]) -> bool:
+    """Whether the current principal may see and use an artifact owned by *owned_by* (the one rule)."""
+    who = _principal.get()
+    return who is None or owned_by == who
+
+
 def may_use(record: dict) -> bool:
     """Whether the current principal may see and use this added-account record."""
-    who = _principal.get()
-    return who is None or record.get("owner") == who
+    return owns(record.get("owner"))
+
+
+def may_see_row(row: dict) -> bool:
+    """Whether the current principal may see this saved connection row (unowned rows are everyone's)."""
+    return ROW_FIELD not in row or owns(row[ROW_FIELD])
+
+
+def find_row(registry: dict, connection_id: object) -> Optional[dict]:
+    """The row *connection_id* names, if the current principal may see it (else None, as for no row)."""
+    return next((c for c in registry["connections"] if c["id"] == connection_id and may_see_row(c)), None)
+
+
+def visible_registry(registry: dict) -> dict:
+    """*registry* as the current principal may see it: other principals' rows are absent, and a
+    primary / last-used that named one names ``local``, as for a removed row."""
+    connections = [c for c in registry["connections"] if may_see_row(c)]
+    ids = {c["id"] for c in connections}
+    primary = registry["primary"] if registry["primary"] in ids else "local"
+    return {**registry, "connections": connections, "primary": primary,
+            "lastUsed": registry["lastUsed"] if registry["lastUsed"] in ids else primary}

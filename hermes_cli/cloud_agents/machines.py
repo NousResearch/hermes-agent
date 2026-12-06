@@ -11,6 +11,11 @@ An install account that disappears (``accounts.settle_install``: the profile sig
 is now another person or team) is detached like a removed added account (``sync.detach_account``):
 its auto rows go and rows it adopted lose the ids, so the next account that lists the same machine
 adopts them again. Every read of the snapshot and every install listing settles it.
+
+A create is followed by its account's ONE follower (:func:`follow`, a bounded table keyed by
+account): it holds the machine ids still starting, re-lists through the same single-flight path the
+snapshot uses, lets go of a machine once it is ready or failed (``ERROR`` / ``FAILED``), and ends
+when none is left, the account is signed out, or 15 minutes pass after the latest create.
 """
 
 from __future__ import annotations
@@ -22,8 +27,9 @@ from dataclasses import dataclass, replace
 from typing import Any, Optional
 
 from hermes_cli import gateway_connections as store
-from hermes_cli.cloud_agents import accounts, portal, sync
+from hermes_cli.cloud_agents import accounts, owner, portal, sync
 from hermes_cli.cloud_agents.accounts import Account
+from hermes_cli.cloud_agents.bounded import Table
 from hermes_cli.cloud_agents.portal import CloudAgentsError, Session
 from hermes_cli.cloud_agents.self_id import SelfIdentity
 
@@ -34,6 +40,8 @@ RELIST_WAIT_S = 20.0
 #: A created machine is re-listed this often, for at most this long, until it is ready.
 FOLLOW_INTERVAL_S = 10.0
 FOLLOW_FOR_S = 900.0
+#: Machine states a create ends in without becoming ready (the create dialog's failures too).
+FAILED_STATES = frozenset({"ERROR", "FAILED"})
 
 
 @dataclass(frozen=True)
@@ -104,7 +112,8 @@ def ingest(account: Account, body: dict[str, Any], is_self: SelfIdentity) -> Acc
     machines = tuple(body.get("agents") or ())
     team = ((body.get("org") or account.org or {}).get("name")) or ""
     # Signed out while this listing was in flight: its answer saves no row and no listing.
-    sync.reconcile(sync.Listing(account.id, team, machines), is_self.matches, lambda: accounts.is_held(account))
+    sync.reconcile(sync.Listing(account.id, team, machines, account.owner), is_self.matches,
+                   lambda: accounts.is_held(account))
     if accounts.is_held(account):
         no_scope.pop(account.id, None)
         _store(account.id, AccountListing(machines=machines, org=body.get("org") or account.org, listed_at=time.time()))
@@ -156,31 +165,78 @@ def relist_now(account: Account, session: Optional[Session], is_self: SelfIdenti
         thread.join(RELIST_WAIT_S)
 
 
-def _ready(account_id: str, machine_id: str) -> bool:
+@dataclass(frozen=True)
+class _Following:
+    """One account's create follower: the machines it still waits on, until *deadline*."""
+    account: Account
+    pending: frozenset[str]
+    is_self: SelfIdentity
+    deadline: float
+
+
+#: Create followers by account id: at most one per account (one thread, one re-list per interval).
+_followers: Table[_Following] = Table()
+
+
+def _settled(account_id: str, machine_id: str) -> bool:
+    """A created machine is done being followed once it is ready (its row is saved) or it failed."""
     found = next((m for m in listing(account_id).machines if m["id"] == machine_id), None)
-    return found is not None and found.get("status") == "RUNNING" and sync.connectable(found)
+    if found is None:
+        return False
+    return found.get("status") in FAILED_STATES or (found.get("status") == "RUNNING" and sync.connectable(found))
+
+
+def _still_following(account_id: str) -> Optional[_Following]:
+    """The follower's work left after the latest listing; None (and the follower dropped) when
+    every machine settled, the deadline passed or the account was signed out."""
+    with _followers.lock:
+        following = _followers.get(account_id)
+        if following is None:
+            return None
+        pending = frozenset(m for m in following.pending if not _settled(account_id, m))
+        if not pending or time.monotonic() >= following.deadline or not accounts.is_held(following.account):
+            _followers.pop(account_id)
+            return None
+        following = replace(following, pending=pending)
+        _followers.replace(account_id, following)
+        return following
+
+
+def _follow(account_id: str, interval_s: float) -> None:
+    while (following := _still_following(account_id)) is not None:
+        time.sleep(interval_s)
+        try:
+            session = accounts.session_for(account_id)[1]
+        except CloudAgentsError:
+            _followers.pop(account_id)
+            return
+        thread = _start_relist(following.account, session, following.is_self)
+        if thread is not None:
+            thread.join(RELIST_WAIT_S)
 
 
 def follow(account: Account, machine_id: str, is_self: SelfIdentity, interval_s: float = FOLLOW_INTERVAL_S,
-           for_s: float = FOLLOW_FOR_S) -> bool:
-    """Re-list *account* until a machine it just created is ready (the sync has then saved its
-    row), it is signed out, or *for_s* passes; whether it became ready. Runs whether or not any
-    app window still shows the create."""
+           for_s: float = FOLLOW_FOR_S) -> Optional[threading.Thread]:
+    """Re-list *account* (the shared :func:`_start_relist` path) until a machine it just created is
+    ready or failed, the account is signed out, or *for_s* passes; whether or not any app window
+    still shows the create. Every create of one account joins that account's one follower; the
+    thread it started, or None when one was already following."""
     deadline = time.monotonic() + for_s
-    while not _ready(account.id, machine_id):
-        if time.monotonic() >= deadline or not accounts.is_held(account):
-            return False
-        time.sleep(interval_s)
-        try:
-            relist(account, accounts.session_for(account.id)[1], is_self)
-        except CloudAgentsError:
-            return False
-    return True
 
+    def join(current: Optional[_Following]) -> _Following:
+        if current is None:
+            return _Following(account, frozenset({machine_id}), is_self, deadline)
+        return replace(current, pending=current.pending | {machine_id}, deadline=max(current.deadline, deadline))
 
-def follow_in_background(account: Account, machine_id: str, is_self: SelfIdentity) -> None:
-    threading.Thread(target=contextvars.copy_context().run, args=(follow, account, machine_id, is_self),
-                     name=f"cloud-follow-{machine_id}", daemon=True).start()
+    with _followers.lock:
+        fresh = account.id not in _followers
+        _followers.update(account.id, join, deadline)
+    if not fresh:
+        return None
+    thread = threading.Thread(target=contextvars.copy_context().run, args=(_follow, account.id, interval_s),
+                              name=f"cloud-follow-{account.id}", daemon=True)
+    thread.start()
+    return thread
 
 
 def _stale(account_id: str, now: float) -> bool:
@@ -256,7 +312,7 @@ def build(is_self: SelfIdentity) -> dict[str, Any]:
     install = next((a for a, _s in pairs if a.source == "install"), None)
     if install is not None or accounts.install_signed_out():
         _settle_install(install)
-    rows = store.read_registry()["connections"]
+    rows = owner.visible_registry(store.read_registry())["connections"]
     return {"portalBaseUrl": accounts.portal_base_url(),
             "accounts": [_account_snapshot(a, rows, is_self) for a, _s in pairs],
             "self": {"machineId": is_self.machine_id}}
@@ -265,5 +321,6 @@ def build(is_self: SelfIdentity) -> dict[str, Any]:
 def forget(account_id: str) -> None:
     with _lock:
         _listings.pop(account_id, None)
+    _followers.pop(account_id)
     no_exchange.discard(account_id)
     no_scope.pop(account_id, None)

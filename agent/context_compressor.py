@@ -3589,7 +3589,14 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             summary = _redact_compaction_text(content.strip())
             # Restore any [SKILL_PRUNED] marker the summarizer paraphrased away (#32106).
             summary = _reinject_pruned_skill_markers(summary, _pruned_skill_names)
-            summary = self._ground_historical_task_snapshot(summary, turns_to_summarize)
+            previous_task_section = None
+            if self._previous_summary:
+                # The iterative base's own task section: what this fold must not silently drop.
+                _prev_match = _HISTORICAL_TASK_SECTION_RE.search(self._previous_summary)
+                if _prev_match:
+                    previous_task_section = _prev_match.group(0).split("\n", 1)[-1].strip() or None
+            summary = self._ground_historical_task_snapshot(
+                summary, turns_to_summarize, previous_task_section=previous_task_section)
             summary = self._augment_summary_lean(summary, turns_to_summarize)
             self._validate_summary_user_provenance(summary, has_user_turn)
             # A detached stale attempt must not publish its late summary onto shared compressor state:
@@ -3998,60 +4005,6 @@ Write only the summary body. Do not include any preamble or prefix."""
         if len(focus) > _AUTO_FOCUS_MAX_CHARS:
             focus = focus[: _AUTO_FOCUS_MAX_CHARS - 1].rstrip() + "…"
         return focus
-
-    @classmethod
-    def _latest_user_task_snapshot(cls, messages: list[dict[str, Any]]) -> Optional[str]:
-        """Return a deterministic task-snapshot line from the newest real user turn.
-        The summarizer must not invent the active-task anchor from a prompt example or a stale prior
-        summary; this grounds it in the exact compacted turns."""
-        # Reuse the runtime's real-user predicate so scaffolding rows can never anchor.
-        from agent.conversation_compression import _is_real_user_message
-        for msg in reversed(messages):
-            if msg.get("role") != "user" or not _is_real_user_message(msg):
-                continue
-            text = _redact_compaction_text(_typed_user_text(_content_text_for_contains(msg.get("content"))).strip())
-            if not text:
-                continue
-            if len(text) > _ACTIVE_TASK_MAX_CHARS:
-                # Past the cap, drop a gateway reply quote first so elision cannot keep the quote
-                # and cut the request.
-                text = _redact_compaction_text(_authored_request_text(msg.get("content"))) or text
-            text = re.sub(r"\s+", " ", text)
-            # Elide AFTER repr: repr would escape the marker's "Hermes's" and hide a copy from the
-            # guard. Authored text within the cap stays whole; a longer request split out of an
-            # oversized turn is restated verbatim by _reappend_inflight_user_task, not by this snapshot.
-            text = repr(text) if len(text) <= _ACTIVE_TASK_MAX_CHARS else elide(repr(text), _ACTIVE_TASK_MAX_CHARS)
-            return (
-                f"User asked (deterministic, from compacted turns): {text}\n"
-                "Historical only; newer protected-tail messages after this summary win."
-            )
-        return None
-
-    @classmethod
-    def _ground_historical_task_snapshot(cls, summary: str, messages: list[dict[str, Any]]) -> str:
-        """Force the task snapshot section to match a real user turn when possible."""
-        snapshot = cls._latest_user_task_snapshot(messages)
-        if not snapshot:
-            return summary
-
-        body = cls._strip_summary_prefix(summary)
-        # Keep the trailing blank line: re.sub eats it, and a glued "## " heading breaks
-        # this regex on the next compaction (deleting every following section).
-        replacement = f"{HISTORICAL_TASK_HEADING}\n{snapshot}\n\n"
-        if _HISTORICAL_TASK_SECTION_RE.search(body):
-            # Replace the first task section and drop every later one: a summarizer that emits both the
-            # canonical heading and the legacy alias would otherwise leave a second, undisclaimed task section.
-            seen = False
-
-            def _collapse(_m: re.Match) -> str:
-                nonlocal seen
-                if seen:
-                    return ""
-                seen = True
-                return replacement
-
-            return _HISTORICAL_TASK_SECTION_RE.sub(_collapse, body).strip()
-        return f"{replacement}{body}".strip()
 
     @classmethod
     def _find_context_summaries(cls, messages: list[dict[str, Any]], start: int, end: int) -> list[tuple[int, str]]:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 import shlex
@@ -11,6 +12,21 @@ from hermes_constants import get_hermes_home
 from hermes_cli.secret_prompt import masked_secret_prompt
 
 _CANCELLED = -1
+# Provider name -> the loader's diagnostic, for ``memory status`` to show instead of
+# "NOT installed" for a plugin that is present on disk but failed to import/instantiate.
+_PROVIDER_LOAD_ERRORS: dict[str, str] = {}
+_logger = logging.getLogger(__name__)
+
+
+class _RecordCapture(logging.Handler):
+    """Collect the records the plugin loader logs while one provider is loaded."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
 
 
 def _curses_select(
@@ -120,7 +136,10 @@ def _schema_of(provider) -> list:
 
 
 def _get_available_providers() -> list:
-    """Discover memory providers from plugins/memory/ as ``(name, setup_hint, provider)`` tuples."""
+    """Discover loadable memory providers as ``(name, setup_hint, provider)`` tuples and
+    retain each loader failure for ``cmd_status`` to show."""
+    global _PROVIDER_LOAD_ERRORS
+    _PROVIDER_LOAD_ERRORS = {}
     try:
         from plugins.memory import discover_memory_providers, load_memory_provider
         raw = discover_memory_providers()
@@ -128,12 +147,34 @@ def _get_available_providers() -> list:
         raw = []
 
     results = []
+    logger = logging.getLogger("plugins.memory")
     for name, desc, available in raw:
+        capture = _RecordCapture()
+        previous_level = logger.level
+        previous_propagate = logger.propagate
+        logger.setLevel(logging.DEBUG)
+        logger.propagate = False
+        logger.addHandler(capture)
         try:
             provider = load_memory_provider(name)
-            if not provider:
-                continue
-        except Exception:
+        except Exception as exc:
+            # Isolate one broken plugin so the rest still list; keep its own text for status and
+            # leave the traceback in the debug log.
+            provider = None
+            _PROVIDER_LOAD_ERRORS[name] = f"{type(exc).__name__}: {exc}"
+            _logger.debug("Memory provider %s failed to load", name, exc_info=True)
+        finally:
+            logger.removeHandler(capture)
+            logger.setLevel(previous_level)
+            logger.propagate = previous_propagate
+        if not provider:
+            if name not in _PROVIDER_LOAD_ERRORS:
+                if capture.records:
+                    # The loader emits the actionable diagnostic before its generic "no provider
+                    # instance" warning; keep that first record instead of the summary warning.
+                    _PROVIDER_LOAD_ERRORS[name] = capture.records[0].getMessage()
+                else:
+                    _PROVIDER_LOAD_ERRORS[name] = "provider returned no instance"
             continue
         schema = _schema_of(provider)
         has_secrets = any(f.get("secret") for f in schema)
@@ -445,6 +486,11 @@ def cmd_status(args) -> None:
                         print(line)
                 print("  Note: systemd/gateway services do not inherit ~/.hermes/.env —")
                 print("        set any variables above in the service environment.")
+        elif provider_name in _PROVIDER_LOAD_ERRORS:
+            # The provider is on disk but failed to import/instantiate: telling the user to
+            # install it sends them in a circle; show the loader's own diagnostic instead.
+            print("\n  Plugin:    installed — LOAD FAILED ✗")
+            print(f"  Load error: {_PROVIDER_LOAD_ERRORS[provider_name]}")
         else:
             print("\n  Plugin:    NOT installed ✗")
             install = _catalog_install_hint(provider_name)

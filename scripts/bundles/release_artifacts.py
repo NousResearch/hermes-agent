@@ -772,6 +772,18 @@ def _stream_response_to_file(
     return bytes_read, digest.hexdigest()
 
 
+def _existing_regular_file_mode(target: Path) -> int | None:
+    if os.name != "posix" or not hasattr(os, "fchmod"):
+        return None
+    try:
+        st = target.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return st.st_mode & 0o777
+
+
 def _download_verified_artifact_once(
     url: str,
     target: Path,
@@ -781,47 +793,49 @@ def _download_verified_artifact_once(
     expected_size: int | None,
     timeout: float,
 ) -> None:
-    temporary: Path | None = None
-    try:
-        with _open_public_response(url, timeout=timeout, label="Artifact") as response:
-            content_length = _parse_content_length(response.headers)
-            chunked = _is_chunked_response(response)
-            if expected_size is not None and content_length is not None and content_length > expected_size:
-                raise _CompleteMismatchError(
-                    f"Artifact digest mismatch: {relative} "
-                    f"(Content-Length {content_length} exceeds expected {expected_size} bytes)"
-                )
-            with tempfile.NamedTemporaryFile(dir=target.parent, prefix=f".{target.name}.", delete=False) as output:
-                temporary = Path(output.name)
+    with _open_public_response(url, timeout=timeout, label="Artifact") as response:
+        content_length = _parse_content_length(response.headers)
+        chunked = _is_chunked_response(response)
+        if expected_size is not None and content_length is not None and content_length > expected_size:
+            raise _CompleteMismatchError(
+                f"Artifact digest mismatch: {relative} "
+                f"(Content-Length {content_length} exceeds expected {expected_size} bytes)"
+            )
+        # Stage inside a private 0700 sibling directory so open("wb") inherits the parent's
+        # creation policy (umask + default ACLs) without exposing unverified bytes.
+        with tempfile.TemporaryDirectory(dir=target.parent, prefix=f".{target.name}.") as stage_dir:
+            staged = Path(stage_dir) / target.name
+            with staged.open("wb") as output:
                 bytes_read, actual_sha = _stream_response_to_file(
                     response, output, relative, expected_size=expected_size,
                 )
-        truncated_vs_header = content_length is not None and bytes_read < content_length
-        size_mismatch = expected_size is not None and bytes_read != expected_size
-        if not (truncated_vs_header or size_mismatch or actual_sha != expected_sha256):
-            temporary.replace(target)
-            temporary = None
-            return
-        detail = _format_mismatch_detail(
-            relative,
-            bytes_read=bytes_read,
-            expected_size=expected_size,
-            content_length=content_length,
-            actual_sha=actual_sha,
-            expected_sha=expected_sha256,
-        )
-        # Premature EOF (below Content-Length, or wrong size on a close-delimited stream)
-        # indicates a dropped stream; a complete body mismatch retries once then fails fast.
-        if truncated_vs_header or (size_mismatch and content_length is None and not chunked):
-            expected_total = expected_size if expected_size is not None else content_length
-            raise _RetryableTransferError(
-                f"truncated read ({bytes_read}/{expected_total} bytes)",
-                final_error=ValueError(detail),
+                truncated_vs_header = content_length is not None and bytes_read < content_length
+                size_mismatch = expected_size is not None and bytes_read != expected_size
+                verified = not (truncated_vs_header or size_mismatch or actual_sha != expected_sha256)
+                if verified:
+                    existing_mode = _existing_regular_file_mode(target)
+                    if existing_mode is not None and hasattr(os, "fchmod"):
+                        os.fchmod(output.fileno(), existing_mode)
+            if verified:
+                staged.replace(target)
+                return
+            detail = _format_mismatch_detail(
+                relative,
+                bytes_read=bytes_read,
+                expected_size=expected_size,
+                content_length=content_length,
+                actual_sha=actual_sha,
+                expected_sha=expected_sha256,
             )
-        raise _CompleteMismatchError(detail)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+            # Premature EOF (below Content-Length, or wrong size on a close-delimited stream)
+            # indicates a dropped stream; a complete body mismatch retries once then fails fast.
+            if truncated_vs_header or (size_mismatch and content_length is None and not chunked):
+                expected_total = expected_size if expected_size is not None else content_length
+                raise _RetryableTransferError(
+                    f"truncated read ({bytes_read}/{expected_total} bytes)",
+                    final_error=ValueError(detail),
+                )
+            raise _CompleteMismatchError(detail)
 
 
 def _download_verified_artifact(

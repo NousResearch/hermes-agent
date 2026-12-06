@@ -7,7 +7,9 @@ import hashlib
 import http.client
 import io
 import ipaddress
+import os
 import ssl
+import stat
 import threading
 import time
 import urllib.error
@@ -881,3 +883,81 @@ def test_head_readback_rejects_malformed_content_length_strings(monkeypatch, raw
     with pytest.raises(ValueError, match=f'Channel read-back differs: {key}'):
         artifacts._verify_public_head_size(base, key, 1024)
     assert calls == 1 and sleeps == []
+
+
+@pytest.mark.platforms('posix')
+@pytest.mark.parametrize(('mask', 'expected_mode'), [(0o022, 0o644), (0o027, 0o640)])
+def test_materialize_preserves_umask_default_file_mode(tmp_path, monkeypatch, mask, expected_mode):
+    base = 'https://assets.example'
+    payload = b'mode-check-payload'
+    manifest = _single_file_manifest(base, payload)
+    url = manifest['files'][0]['url']
+
+    _patch_https_transport(
+        monkeypatch,
+        lambda req, timeout=None: _FakeResponse(url, [payload], headers={'Content-Length': str(len(payload))}),
+    )
+    previous_mask = os.umask(mask)
+    try:
+        out = tmp_path / f'out-{mask:03o}'
+        materialize(manifest, out, public_base=base)
+    finally:
+        os.umask(previous_mask)
+
+    target = out / manifest['files'][0]['path']
+    assert target.read_bytes() == payload
+    assert stat.S_IMODE(target.stat().st_mode) == expected_mode
+
+
+@pytest.mark.platforms('posix')
+def test_materialize_preserves_existing_regular_target_mode(tmp_path, monkeypatch):
+    base = 'https://assets.example'
+    payload = b'updated-mode-payload'
+    manifest = _single_file_manifest(base, payload)
+    url = manifest['files'][0]['url']
+
+    out = tmp_path / 'existing-0600'
+    out.mkdir()
+    target = out / manifest['files'][0]['path']
+    target.write_bytes(b'old-content')
+    os.chmod(target, 0o600)
+
+    _patch_https_transport(
+        monkeypatch,
+        lambda req, timeout=None: _FakeResponse(url, [payload], headers={'Content-Length': str(len(payload))}),
+    )
+    previous_mask = os.umask(0o022)
+    try:
+        materialize(manifest, out, public_base=base)
+    finally:
+        os.umask(previous_mask)
+
+    assert target.read_bytes() == payload
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert [p.name for p in out.iterdir()] == [target.name]
+
+
+@pytest.mark.platforms('posix')
+def test_materialize_strips_special_mode_bits_when_replacing_target(tmp_path, monkeypatch):
+    base = 'https://assets.example'
+    # Exceed io.DEFAULT_BUFFER_SIZE so write(2) flushes before fchmod rather than on close.
+    payload = b'x' * (io.DEFAULT_BUFFER_SIZE * 2)
+    manifest = _single_file_manifest(base, payload)
+    url = manifest['files'][0]['url']
+
+    out = tmp_path / 'existing-4755'
+    out.mkdir()
+    target = out / manifest['files'][0]['path']
+    target.write_bytes(b'old-content')
+    os.chmod(target, 0o4755)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o4755
+
+    _patch_https_transport(
+        monkeypatch,
+        lambda req, timeout=None: _FakeResponse(url, [payload], headers={'Content-Length': str(len(payload))}),
+    )
+    materialize(manifest, out, public_base=base)
+
+    assert target.read_bytes() == payload
+    assert stat.S_IMODE(target.stat().st_mode) == 0o755
+    assert [p.name for p in out.iterdir()] == [target.name]

@@ -37,6 +37,7 @@ import { useMediaPlaybackSrc } from '@/hooks/use-media-playback-src'
 import { detectArtifact } from '@/lib/artifact-detect'
 import { renderMediaTags } from '@/lib/chat-messages/parts'
 import { ExternalLink, normalizeExternalUrl, openExternalLink, PrettyLink } from '@/lib/external-link'
+import { parseGithubPrUrl } from '@/lib/github-pr-links'
 import { createMemoizedMathPlugin } from '@/lib/katex-memo'
 import { parseMarkdownIntoBlocksCached } from '@/lib/markdown-blocks'
 import { preprocessMarkdown } from '@/lib/markdown-preprocess'
@@ -62,6 +63,7 @@ import { useForcedTextDirection } from '@/store/text-direction'
 import { ArtifactCard } from './artifact-card'
 import { SessionRefLink } from './directive-text'
 import { detectEmbed, extractAlert, MarkdownAlert, RichCodeBlock, UrlEmbed } from './embeds'
+import { GithubPrLink } from './github-pr-link'
 import { ResizableMarkdownTable, ResizableMarkdownTh } from './markdown-table'
 import { ToolMediaSlot } from './tool-media-slot'
 import { paragraphPlainText, TranscriptDirectiveLeaf, useResolvedParagraph } from './transcript-directive'
@@ -393,6 +395,18 @@ function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a
     if (embed) {
       return <UrlEmbed descriptor={embed} />
     }
+  }
+
+  // A GitHub pull-request link: `PR #N` with its live state and a hover card. A bare URL (or a label
+  // that only restates the PR) is shortened; any other authored label is kept as written.
+  const prRef = parseGithubPrUrl(target)
+
+  if (prRef) {
+    return (
+      <GithubPrLink className={className} href={target} label={text} prRef={prRef} {...props}>
+        {children}
+      </GithubPrLink>
+    )
   }
 
   // Always pass the link's own text as the fallback label so a bare URL stays

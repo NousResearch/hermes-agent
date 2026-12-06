@@ -15,6 +15,7 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Request
 
+from hermes_cli import github_pr_preview as _github_pr_preview
 from hermes_cli import web_git as _web_git
 from hermes_cli._subprocess_compat import bounded_probe_run
 from hermes_cli.web_deps import late
@@ -104,6 +105,21 @@ async def gh_auth_status_route(refresh: bool = False):
             break
     _gh_auth_cache = (time.monotonic(), payload)
     return payload
+
+
+@router.get("/api/git/github-pr")
+async def github_pr_preview_route(owner: str = "", repo: str = "", number: str = ""):
+    """Live state + hover-card metadata for a GitHub pull-request link in chat.
+
+    Public and private repositories (the user's ``GH_TOKEN``/``GITHUB_TOKEN`` or ``gh`` login);
+    cached and coalesced in ``hermes_cli.github_pr_preview``. 400 on a malformed reference, 404 when
+    the PR does not exist or the credentials cannot see it, 502/503 when GitHub cannot answer.
+    """
+    try:
+        _github_pr_preview.validate_pr_ref(owner, repo, number)
+        return await asyncio.to_thread(_github_pr_preview.get_pr_preview, owner, repo, number)
+    except _github_pr_preview.PrPreviewError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail)
 
 
 @router.get("/api/git/worktrees")

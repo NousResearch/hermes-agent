@@ -369,6 +369,32 @@ def get_default_hermes_root(*, home: str | Path | None = None) -> Path:
     return result
 
 
+def _in_kanban_disposable_tree(parts: list[str]) -> bool:
+    """True when *parts* (components below the native home) lie inside ``cache/``,
+    ``profiles/<name>/cache/``, ``kanban/workspaces/`` or ``kanban/boards/<slug>/workspaces/``."""
+    if (len(parts) > 1 and parts[0] == "cache") or (len(parts) > 2 and parts[:2] == ["kanban", "workspaces"]):
+        return True
+    if len(parts) > 3 and parts[0] == "profiles" and not parts[1].startswith(".") and parts[2] == "cache":
+        return True
+    return len(parts) > 4 and parts[:2] == ["kanban", "boards"] and parts[3] == "workspaces"
+
+
+def kanban_probe_root() -> Path | None:
+    """Board root of a probe ``HERMES_HOME`` inside the native home's cache or Kanban workspace
+    trees, else None. Such a home is a throwaway, not a profile, so it must not use the live board."""
+    env_home = os.environ.get("HERMES_HOME", "").strip()
+    if not env_home:
+        return None
+    env_path = _expand_hermes_home(env_home)
+    resolved, native = env_path.resolve(), _get_platform_default_hermes_home().resolve()
+    if not resolved.is_relative_to(native):
+        return None
+    parts = [os.path.normcase(part) for part in resolved.relative_to(native).parts]
+    if not _in_kanban_disposable_tree(parts):
+        return None
+    return env_path.parent.parent if env_path.parent.name == "profiles" else env_path
+
+
 # Tombstone lives beside the profile dir (not inside) so a stale mkdir or rmtree cannot erase it.
 _DELETED_PROFILES_DIR = ".deleted"
 # Files marking a real Hermes home; arbitrary dirs with a ``profiles`` segment lack them.

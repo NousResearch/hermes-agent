@@ -400,14 +400,14 @@ def _require_slug(slug: str) -> str:
 
 
 def kanban_home() -> Path:
-    """``HERMES_KANBAN_HOME`` else ``get_default_hermes_root()``. Shared across
-    profiles BY DESIGN: resolving through the active profile's HERMES_HOME would
-    fork the board per profile and break the dispatcher/worker handoff."""
+    """``HERMES_KANBAN_HOME``, else a probe home's own root, else ``get_default_hermes_root()``. Shared
+    across real homes and profiles BY DESIGN (a per-profile board breaks the dispatcher/worker handoff);
+    a probe home inside a cache or Kanban workspace tree gets its own root (``kanban_probe_root``)."""
     override = os.environ.get("HERMES_KANBAN_HOME", "").strip()
     if override:
         return Path(override).expanduser()
-    from hermes_constants import get_default_hermes_root
-    return get_default_hermes_root()
+    from hermes_constants import get_default_hermes_root, kanban_probe_root
+    return kanban_probe_root() or get_default_hermes_root()
 
 
 def boards_root() -> Path:

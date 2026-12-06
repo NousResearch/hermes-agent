@@ -102,18 +102,42 @@ function hydrateRosterBot(bot: RosterRow): RosterRow {
   }
 }
 
-/** True when the session whose activity moved is already focused on screen. */
-function isActivitySessionFocused(activity: ReturnType<typeof botActivitySession>): boolean {
+/** True when the session whose activity moved is already focused on screen
+ *  under the same owning connection and profile (fails closed when the
+ *  focused owner is absent or ambiguous). */
+function isActivitySessionFocused(bot: RosterRow, activity: ReturnType<typeof botActivitySession>): boolean {
   const focused = String(host.state.focusedStoredSessionId?.get?.() || '')
 
   if (!focused || !activity) {
     return false
   }
 
-  return (
+  const idMatches =
     activity.id === focused ||
     ('resolved_id' in activity && Boolean(activity.resolved_id) && activity.resolved_id === focused)
-  )
+
+  if (!idMatches) {
+    return false
+  }
+
+  const focusedOwner = host.state.focusedSessionOwner?.get?.()
+  const ownerProfile = String(focusedOwner?.profile || '').trim()
+  const ownerConnectionId = String(focusedOwner?.connectionId || '').trim()
+
+  if (!ownerProfile || !ownerConnectionId) {
+    return false
+  }
+
+  const activeConnectionId = String(host.state.connectionId?.get?.() || 'local').trim() || 'local'
+  const botConnectionId = String(
+    bot.route?.connectionId || bot.connectionId || (bot.remoteSource ? '' : activeConnectionId)
+  ).trim()
+
+  if (!botConnectionId || ownerConnectionId !== botConnectionId) {
+    return false
+  }
+
+  return ownerProfile === botUnreadProfile(bot) || ownerProfile === bot.name
 }
 
 /** Resolve the session id that actually moved: canonical Bot Chat when it is
@@ -161,7 +185,7 @@ export function trackInboundActivity(roster: RosterRow[]) {
 
     // Activity in the exact bot owner or focused session the user is currently
     // looking at is already visible — never badge the open chat or its twin.
-    if ($selectedBot.get() === key || isActivitySessionFocused(activity)) {
+    if ($selectedBot.get() === key || isActivitySessionFocused(bot, activity)) {
       refreshOpenBotChat(bot)
 
       continue

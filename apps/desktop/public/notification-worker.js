@@ -77,6 +77,92 @@ async function readStoredClientIds(notifierId) {
   }
 }
 
+async function pruneOverflowNotifiers(db, keepKey, keys) {
+  const candidates = keys.filter(k => k !== keepKey)
+  // Read candidate id lists inside one readonly IDB transaction before any non-IDB clients.get() awaits,
+  // because real IndexedDB transactions auto-commit once yielded to non-IDB promises.
+  const readStore = db.transaction(NOTIFIER_STORE, 'readonly').objectStore(NOTIFIER_STORE)
+  const storedLists = await Promise.all(
+    candidates.map(key => idbRequest(readStore.get(key)).catch(() => []))
+  )
+
+  const candidateIds = new Map()
+  const deadKeys = []
+  const liveKeys = []
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const raw = storedLists[i]
+    const idSet = new Set(Array.isArray(raw) ? raw.filter(id => typeof id === 'string' && id) : [])
+    candidateIds.set(candidates[i], idSet)
+    const live = await liveWebappClients(idSet)
+
+    if (live.length === 0) {
+      deadKeys.push(candidates[i])
+    } else {
+      liveKeys.push(candidates[i])
+    }
+  }
+
+  const drop = []
+
+  for (const key of deadKeys) {
+    const inMem = notifierClients.get(key)
+    const freshArrival = inMem && [...inMem].some(id => !candidateIds.get(key)?.has(id))
+    if (!freshArrival) {
+      drop.push(key)
+    }
+  }
+
+  const excessLive = 1 + liveKeys.length - MAX_TRACKED_NOTIFIERS
+
+  if (excessLive > 0) {
+    drop.push(...liveKeys.slice(0, excessLive))
+  }
+
+  if (drop.length === 0) {
+    return
+  }
+
+  for (const key of drop) {
+    notifierClients.delete(key)
+  }
+
+  const deleteStore = db.transaction(NOTIFIER_STORE, 'readwrite').objectStore(NOTIFIER_STORE)
+  await Promise.all(drop.map(key => idbRequest(deleteStore.delete(key)).catch(() => undefined)))
+}
+
+async function pruneInMemoryNotifiers(keepKey) {
+  if (notifierClients.size <= MAX_TRACKED_NOTIFIERS) {
+    return
+  }
+
+  const candidates = [...notifierClients.entries()].filter(([key]) => key !== keepKey)
+  const deadKeys = []
+  const liveKeys = []
+
+  for (const [key, idSet] of candidates) {
+    const live = await liveWebappClients(idSet)
+
+    if (live.length === 0) {
+      deadKeys.push(key)
+    } else {
+      liveKeys.push(key)
+    }
+  }
+
+  for (const key of deadKeys) {
+    notifierClients.delete(key)
+  }
+
+  const excessLive = 1 + liveKeys.length - MAX_TRACKED_NOTIFIERS
+
+  if (excessLive > 0) {
+    for (const key of liveKeys.slice(0, excessLive)) {
+      notifierClients.delete(key)
+    }
+  }
+}
+
 async function writeStoredClientIds(notifierId, ids) {
   const db = await openNotifierDb()
   if (!db) {
@@ -93,13 +179,10 @@ async function writeStoredClientIds(notifierId, ids) {
     }
 
     await idbRequest(store.put(ids, notifierId))
+    const keys = typeof store.getAllKeys === 'function' ? await idbRequest(store.getAllKeys()) : null
 
-    if (typeof store.getAllKeys === 'function') {
-      const keys = await idbRequest(store.getAllKeys())
-      if (Array.isArray(keys) && keys.length > MAX_TRACKED_NOTIFIERS) {
-        const drop = keys.filter(k => k !== notifierId).slice(0, keys.length - MAX_TRACKED_NOTIFIERS)
-        await Promise.all(drop.map(k => idbRequest(store.delete(k)).catch(() => undefined)))
-      }
+    if (Array.isArray(keys) && keys.length > MAX_TRACKED_NOTIFIERS) {
+      await pruneOverflowNotifiers(db, notifierId, keys)
     }
   } catch {
     // Private contexts or quota limits fall back to the in-memory map.
@@ -131,11 +214,6 @@ function recordNotifierClient(notifierId, clientId) {
   notifierClients.delete(notifierId)
   notifierClients.set(notifierId, current)
 
-  while (notifierClients.size > MAX_TRACKED_NOTIFIERS) {
-    const oldest = notifierClients.keys().next().value
-    notifierClients.delete(oldest)
-  }
-
   const task = notifierWriteChain.then(async () => {
     const merged = new Set([...(await readStoredClientIds(notifierId)), ...(notifierClients.get(notifierId) ?? [])])
     const live = await liveWebappClients(merged)
@@ -147,6 +225,7 @@ function recordNotifierClient(notifierId, clientId) {
 
     notifierClients.set(notifierId, new Set(kept))
     await writeStoredClientIds(notifierId, kept)
+    await pruneInMemoryNotifiers(notifierId)
   })
 
   notifierWriteChain = task.catch(() => undefined)

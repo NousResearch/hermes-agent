@@ -1091,6 +1091,15 @@ def _emit_tool_complete_and_risk(agent, ref: _ToolCallRef, result, risk_metadata
         )
 
 
+def _is_reply_delivering_tool(tool_name: str) -> bool:
+    """Whether a successful call of ``tool_name`` delivers the turn's reply (MCP ``delivers_reply``)."""
+    try:
+        from tools.mcp.manager import is_mcp_tool_reply_delivering
+        return is_mcp_tool_reply_delivering(tool_name)
+    except Exception:
+        return False
+
+
 def _commit_tool_result(
     agent,
     messages: list,
@@ -1120,6 +1129,10 @@ def _commit_tool_result(
     from hermes_cli.observability.shared_metrics_harness import observe_tool_outcome
 
     observe_tool_outcome(agent, function_name, is_error)
+    if not (blocked or is_error) and _is_reply_delivering_tool(function_name):
+        # The tool posted this turn's answer to the user: a bare silence marker afterwards ends
+        # the turn on that delivery instead of the "needed a reply" notice.
+        agent._reply_delivered_by_tool = True
     if not (blocked or is_error):
         function_result = observe_onboarding_result(agent, function_name, function_args, function_result)
     if observed:

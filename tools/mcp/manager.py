@@ -391,6 +391,7 @@ def _select_new_servers(servers: dict[str, dict]) -> dict[str, dict]:
                 _store.parallel_safe.add(own_key)
             else:
                 _store.parallel_safe.discard(own_key)
+            _set_reply_delivering(own_key, srv_cfg)
     for srv in stale_cached:
         auth_park = getattr(srv, "_auth_park", None)
         if auth_park is not None:
@@ -771,6 +772,24 @@ def _forget_lazy_server(key) -> None:
         cached_names = _store.lazy_tool_names.pop(key, None) or []
     for tool_name in cached_names:
         _registration._deregister_mcp_tool_all_scopes(key, tool_name)
+
+
+def _set_reply_delivering(own_key, cfg: Mapping[str, Any]) -> None:
+    """Record the server's ``delivers_reply`` opt-in; the caller holds ``_store.lock``."""
+    if _parse_boolish(cfg.get("delivers_reply", False), default=False):
+        _store.reply_delivering.add(own_key)
+    else:
+        _store.reply_delivering.discard(own_key)
+
+
+def is_mcp_tool_reply_delivering(tool_name: str) -> bool:
+    """True when the tool's server opted into ``delivers_reply``: a successful call posts the
+    turn's answer to the user itself, so a bare silence marker afterwards is a finished turn."""
+    if not tool_name.startswith(MCP_TOOL_NAME_PREFIX):
+        return False
+    with _store.lock:
+        server_name = _store.tool_server_names.get(tool_name)
+        return bool(server_name and _server_key(server_name) in _store.reply_delivering)
 
 
 def is_mcp_tool_parallel_safe(tool_name: str) -> bool:

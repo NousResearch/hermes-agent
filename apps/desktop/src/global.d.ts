@@ -8,6 +8,7 @@ import type { HudModifierApi } from '../electron/hud-modifier-types'
 import type { MachineProfile } from '../electron/machine-profile'
 import type { HermesNotification } from '../electron/notification-types'
 import type { KeepAwakeMode } from '../electron/power-save'
+import type { PresenceSnapshot } from '../electron/presence'
 import type { UpdateHoldWire } from '../electron/update-hold-types'
 import type { UpdateRunReport } from '../electron/updater/update-metrics'
 import type { WindowSizeMode } from '../electron/window-size-types'
@@ -45,20 +46,23 @@ declare global {
         profile?: null | string
       }) => Promise<HermesConnection>
       // Registry-scoped fresh WS URL (same result contract as getGatewayWsUrl).
-      getGatewayWsUrlFor?: (payload: {
-        connectionId?: null | string
-        profile?: null | string
-      }) => Promise<GatewayWsUrlResult>
-      // One-use plugin socket URL for a local gateway (its native grant rides
-      // a header main attaches to that dial); null for every other backend;
-      // { refused: 'permission' } when main refused the grant mint for a
-      // permission reason. Any other failure rejects.
+      getGatewayWsUrlFor?: (
+        payload: {
+          connectionId?: null | string
+          profile?: null | string
+        },
+        options?: { signal?: AbortSignal }
+      ) => Promise<GatewayWsUrlResult>
+      // One-use plugin socket target: a local-gateway URL string (Electron attaches its native
+      // grant as a header), a `{ url, protocols }` ticketed subprotocol dial (browser Webapp),
+      // null to stay on HTTP polling, or `{ refused: 'permission' }` on an explicit permission
+      // refusal. Any other failure rejects.
       getPluginWsUrl?: (payload: {
         connectionId?: null | string
         path: string
         pluginId: string
         profile?: null | string
-      }) => Promise<null | string | { refused: 'permission' }>
+      }) => Promise<null | string | { protocols: string[]; url: string } | { refused: 'permission' }>
       // One-use voice stream socket URL whose ticket opens that stream alone,
       // for a host whose gateway ticket opens only `/api/ws` (the browser-hosted
       // Desktop). Absent where the gateway URL's own credential opens the stream.
@@ -82,7 +86,7 @@ declare global {
       // self-heal via the child 'exit' handler). `rebuilt` is true when a stale
       // remote cache was dropped.
       revalidateConnection: () => Promise<{ ok: boolean; rebuilt: boolean }>
-      getGatewayWsUrl: (profile?: null | string) => Promise<GatewayWsUrlResult>
+      getGatewayWsUrl: (profile?: null | string, options?: { signal?: AbortSignal }) => Promise<GatewayWsUrlResult>
       // Browser host only: before a pick routes `profile`, re-read the served
       // set when its cached answer does not serve that profile. Bounded, and
       // never rejects: on a timeout or failure the cached set stands.
@@ -226,6 +230,12 @@ declare global {
       saveConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionConfig>
       applyConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionConfig>
       testConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionTestResult>
+      // Plugin SDK host.setProfileBackend / clearProfileBackend. Main confirms
+      // natively; `confirm*` asks first and returns a one-time grant.
+      setProfileBackend?: (payload: DesktopProfileBackendInput) => Promise<{ applied: boolean }>
+      confirmSetProfileBackend?: (payload: DesktopProfileBackendTarget) => Promise<DesktopProfileBackendConfirm>
+      clearProfileBackend?: (payload: DesktopProfileBackendTarget & { grant?: string }) => Promise<{ applied: boolean }>
+      confirmClearProfileBackend?: (payload: DesktopProfileBackendTarget) => Promise<DesktopProfileBackendConfirm>
       // Opt-in OS-keychain encryption for stored gateway secrets (default
       // off). `get` never touches the OS keychain; `set` re-encodes stored
       // secrets and can throw when the keychain is unusable.
@@ -251,9 +261,13 @@ declare global {
         // Fan out `hermes update` to every eligible registered connection;
         // cloud entries are skipped (platform-managed), each row independent.
         // excludeIds skips connections the caller updates through another
-        // path (the everything-update flow's active backend + local client).
+        // path (the everything-update flow's active backend + local client);
+        // onlyTargets limits the fan-out to the rows a confirm dialog listed, each bound to
+        // the endpoint it named (connectionTargetKey); a row since pointed elsewhere is refused
+        // with reason 'target-changed'.
         updateAll?: (options?: {
           excludeIds?: string[]
+          onlyTargets?: { id: string; target: string }[]
         }) => Promise<{ ok: boolean; results: DesktopConnectionUpdateResult[] }>
         // Registry lifecycle push: fired when a connection is removed or
         // materially edited so the renderer can dispose (and re-dial) the
@@ -288,13 +302,25 @@ declare global {
         // Remembers last use without interrupting a live workspace switch or
         // replacing an explicit default route.
         remember: (name: string | null) => Promise<DesktopActiveProfile>
+        // Main keeps each connection's last-used profile so it boots a remote primary on it:
+        // one-time import of this window's earlier record, then one change at a time.
+        importConnections?: (record: Record<string, string>) => Promise<void>
+        rememberConnection?: (connectionId: string, profile: string) => Promise<void>
         // Persists the desktop's profile choice and relaunches the local
         // backend under the new HERMES_HOME (reloads the window). Pass null to
         // clear the preference.
         set: (name: string | null) => Promise<DesktopActiveProfile>
+        // Browser host only: stream a profile archive from the gateway and trigger a browser download.
+        downloadArchive?: (
+          name: string,
+          options?: { connectionId?: null | string; extraFiles?: Record<string, string> }
+        ) => Promise<{ filename: string }>
       }
       api: <T>(request: HermesApiRequest) => Promise<T>
       notify: (payload: HermesNotification) => Promise<boolean>
+      /** Whether main can show an OS notification at all (`hermes:notify` answers false when not). Missing
+       *  on an older preload and in a browser. */
+      notifySupported?: () => Promise<boolean>
       /** Launch -> ready ms for the first caller per app launch, null afterwards. Absent on older shells. */
       claimStartupLatency?: () => Promise<null | number>
       requestMicrophoneAccess: () => Promise<boolean>
@@ -341,6 +367,9 @@ declare global {
       readClipboard: () => Promise<string>
       saveGatewayFile?: (payload: {
         connectionId?: null | string
+        /** A route that serves this file from the host that wrote it (an allow-listed
+         *  `/api/ops/...` download), read instead of the workspace's `/api/fs/download`. */
+        downloadPath?: string
         path: string
         profile?: null | string
         sessionId?: string
@@ -399,13 +428,19 @@ declare global {
       /** Resolves to `HermesReadFileErrorResult` when the watched file was
        *  already gone at call time (a restored tab probing a deleted path) —
        *  structured data instead of a rejection, matching the read handlers. */
-      watchPreviewFile: (url: string) => Promise<HermesPreviewWatch | HermesReadFileErrorResult>
+      watchPreviewFile: (
+        url: string,
+        options?: HermesPreviewWatchOptions
+      ) => Promise<HermesPreviewWatch | HermesReadFileErrorResult>
       /** Watch a directory for entry churn (disk-plugin door); same watcher
        *  registry + onPreviewFileChanged channel as watchPreviewFile. Optional:
        *  older Electron shells predate it and fall back to the readdir poll. */
       watchDirectory?: (dir: string) => Promise<HermesPreviewWatch>
       stopPreviewFileWatch: (id: string) => Promise<boolean>
       setActiveWork?: (payload: HermesActiveWork) => void
+      /** Bounded functional stream deadlines; does not enable hidden-window painting. */
+      scheduleStreamWorkWake?: (token: string, delayMs: number | null) => void
+      onStreamWorkWake?: (callback: (token: string) => void) => () => void
       setTitleBarTheme?: (payload: HermesTitleBarTheme) => void
       setNativeTheme?: (mode: 'dark' | 'light' | 'system') => void
       /** Main-process fact: this OS can back glass with a native material. */
@@ -416,6 +451,8 @@ declare global {
       localModelsEnabled?: boolean
       /** Dev-only launch flag (`--fresh-install`, unpackaged builds): onboarding treats this launch as a fresh install. */
       assumeFreshInstall?: boolean
+      /** Main-process fact: this app launch's id, the same in every window until the app quits. */
+      launchId?: string
       /** Sanitized local `display.skin`, available before any gateway connects. */
       localSkin?: { profile: string; skin: HermesSkin } | null
       /** This machine's shared UI preferences store (#145213): preload IPC natively,
@@ -445,6 +482,10 @@ declare global {
       setPreviewShortcutActive?: (active: boolean) => void
       /** Tell main a preview guest is off screen, so focused-guest gestures skip it. */
       setPreviewGuestHidden?: (webContentsId: number, hidden: boolean) => void
+      /** Wake only this window's preview guest while an automation script is pending. */
+      beginPreviewGuestActivity?: (webContentsId: number) => Promise<number>
+      endPreviewGuestActivity?: (token: number) => Promise<void>
+      executePreviewGuestScript?: (token: number, code: string) => Promise<unknown>
       openExternal: (url: string) => Promise<void>
       onExternalOpenFailed?: (callback: (payload: ExternalOpenFailedPayload) => void) => () => void
       /** The free tier's browser challenge (electron/challenge-window.ts): load
@@ -640,6 +681,17 @@ declare global {
         write: (id: string, data: string) => Promise<boolean>
       }
       reachPreviewUrl?: (url: string) => Promise<string>
+      // Real-profile sign-ins for the in-app browser: main reads them from the backend host's real-profile
+      // browser and sets them on the preview partition. Counts only, never a cookie.
+      syncPreviewSignins?: (request: {
+        connectionId?: null | string
+        enabled: boolean
+        profile?: null | string
+      }) => Promise<PreviewSigninsResult>
+      // P2-7: the per-profile imported-sign-ins record + cookie jar live in Electron main (userData),
+      // so the renderer's local profile rename/delete flow signals main to move/clear them.
+      migratePreviewSigninsForProfile?: (request: { oldProfile: string; newProfile: string }) => Promise<{ ok: boolean }>
+      dropPreviewSigninsForProfile?: (request: { profile: string }) => Promise<{ ok: boolean }>
       setActiveConnectionRoute?: (
         route: {
           connectionId?: null | string
@@ -655,7 +707,12 @@ declare global {
         callback: (payload: { kind: string; name: string; params: Record<string, string> }) => void
       ) => () => void
       signalDeepLinkReady?: () => Promise<{ ok: boolean }>
-      probePluginRepo?: (payload: { identifier?: string; repo?: string }) => Promise<{
+      probePluginRepo?: (payload: {
+        identifier?: string
+        repo?: string
+        /** A catalog pick's pin: the repository is read at that commit, not its default branch. */
+        ref?: string
+      }) => Promise<{
         ok: boolean
         agent: boolean
         desktop: boolean
@@ -677,6 +734,8 @@ declare global {
         force?: boolean
         /** The commit the dialog reviewed; Electron installs exactly that tree or refuses. */
         sha?: string
+        /** The catalog entry being installed: a standalone plugin records it so its card shows it installed. */
+        catalogName?: string
       }) => Promise<{
         ok: boolean
         pluginName?: string
@@ -684,12 +743,16 @@ declare global {
         error?: string
         /** The reviewed commit is gone from the source: the dialog reads it again. */
         sourceMoved?: boolean
+        /** A plugin of that name is installed: Force replaces it. */
+        exists?: boolean
       }>
       /** Delete a STANDALONE desktop plugin folder (`<desktop-plugins root>/<name>`);
        *  Electron re-checks containment and refuses unified-package halves. */
       removeDesktopPlugin?: (payload: { name: string }) => Promise<{ ok: boolean; path?: string; error?: string }>
       onWindowStateChanged?: (callback: (payload: HermesWindowState) => void) => () => void
-      onFocusSession?: (callback: (sessionId: string) => void) => () => void
+      onFocusSession?: (
+        callback: (sessionId: string, owner?: { connectionId?: null | string; profile?: null | string }) => void
+      ) => () => void
       onNotificationAction?: (callback: (payload: { actionId: string; sessionId?: string }) => void) => () => void
       /** Plugin (and other session-less) notification body/action activation. */
       onNotificationActivate?: (
@@ -699,10 +762,16 @@ declare global {
       onBackendExit: (callback: (payload: BackendExit) => void) => () => void
       // Soft gateway-mode apply: primary backend was torn down without a window
       // reload. Wipe session lists (skeletons) and re-dial.
-      onConnectionApplied?: (callback: () => void) => () => void
+      // `detail.profile`: only that profile's route moved (a plugin's setProfileBackend).
+      onConnectionApplied?: (callback: (detail?: { profile?: string }) => void) => () => void
       onPowerResume?: (callback: () => void) => () => void
       getOnBattery?: () => Promise<boolean>
       onBatteryChanged?: (callback: (onBattery: boolean) => void) => () => void
+      /** Main's OS idle clock (`electron/presence.ts`); missing on an older preload. */
+      presence?: {
+        get: () => Promise<PresenceSnapshot>
+        onChange: (callback: (snapshot: PresenceSnapshot) => void) => () => void
+      }
       onBootProgress: (callback: (payload: DesktopBootProgress) => void) => () => void
       getBootstrapState: () => Promise<DesktopBootstrapState>
       /** Resolve This device without starting an install. Missing on an older preload. */
@@ -733,6 +802,9 @@ declare global {
         apply: (opts?: DesktopUpdateApplyOptions) => Promise<DesktopUpdateApplyResult>
         /** Persist this source install's update channel and return the fresh check. */
         setChannel?: (name: 'main' | 'stable') => Promise<DesktopUpdateStatus>
+        getPrestage?: () => Promise<DesktopUpdatePrestagePreference>
+        setPrestage?: (enabled: boolean) => Promise<DesktopUpdatePrestagePreference>
+        onStatus?: (callback: (patch: DesktopUpdateStatusPatch) => void) => () => void
         onProgress: (callback: (payload: DesktopUpdateProgress) => void) => () => void
         /** Claim the pending packaged self-update run (null when none or already claimed). */
         takePendingRun?: () => Promise<UpdateRunReport | null>
@@ -967,6 +1039,19 @@ export interface DesktopUpdateCommit {
 export type UpdaterMechanismClient =
   'app-installer' | 'electron-updater' | 'external' | 'microsoft-store' | 'windows-handoff' | 'posix-handoff' | 'manual'
 
+export type DesktopUpdatePrestageState = 'idle' | 'staging' | 'ready' | 'failed'
+
+export interface DesktopUpdatePrestagePreference {
+  enabled: boolean
+  supported: boolean
+}
+
+export interface DesktopUpdateStatusPatch {
+  preparedVersion?: string
+  prestageStatus: DesktopUpdatePrestageState
+  prestageSupported: boolean
+}
+
 export interface DesktopUpdateStatus {
   supported: boolean
   retirement?: {
@@ -978,6 +1063,12 @@ export interface DesktopUpdateStatus {
   /** Which mechanism owns updates for this install (see electron/updater). */
   mechanism?: UpdaterMechanismClient
   updateAvailable?: boolean
+  /** Version already downloaded/staged in the background and ready for immediate restart. */
+  preparedVersion?: string
+  /** Current background pre-stage lifecycle state for packaged updates. */
+  prestageStatus?: DesktopUpdatePrestageState
+  /** True when this install supports background pre-download/pre-stage. */
+  prestageSupported?: boolean
   branch?: string
   currentBranch?: string
   reason?: string
@@ -998,8 +1089,9 @@ export interface DesktopUpdateStatus {
   latestTag?: string | null
   /** Source stable: the release version the channel resolves to, e.g. `0.21.6`. */
   sourceVersion?: string
-  /** Source stable: true when forward-only (newer than the release); absent from older checkers. */
-  aheadOfRelease?: boolean
+  /** Source stable: true when forward-only and proven newer than the release; null when forward-only
+   *  kept this build without proof (shallow history, compare unreachable); absent from older checkers. */
+  aheadOfRelease?: boolean | null
   /** Source stable: the checkout already contains the release, so installing it moves back. */
   rollback?: boolean
   /** Source stable: `hermes update` would refuse the release (it predates the gateway runtime these
@@ -1089,6 +1181,15 @@ export interface DesktopPluginProfileRoute {
   targetProfile: string
 }
 
+export interface PreviewSigninsResult {
+  status: 'cleared' | 'disabled' | 'error' | 'imported' | 'remote'
+  imported: number
+  skipped: number
+  failed: number
+  cleared: number
+  error?: string
+}
+
 export interface HermesConnection {
   baseUrl: string
   customWindowControls?: boolean
@@ -1105,6 +1206,7 @@ export interface HermesConnection {
   remoteIdentity?: string
   remoteKind?: 'cloud' | 'ssh' | 'url'
   remoteHermesVersion?: string
+  nativeChrome?: { start: number; top: number; end: number }
   nativeOverlayWidth: number
   source?: 'env' | 'local' | 'settings'
   token: string
@@ -1117,6 +1219,9 @@ export interface HermesConnection {
   // secondaries carry it directly; legacy primary remotes preserve it from
   // their selected stored route before dialing.
   connectionId?: string
+  // A desktop plugin runs this profile's backend on this computer
+  // (host.setProfileBackend). It lists this host's profiles, not its own.
+  launcher?: { plugin: string }
   // True only when getConnectionFor explicitly resolved a v2 registry route.
   // An inferred connectionId identifies the visible source but its v1 profile
   // name may still be a client-side routing alias rather than a backend profile.
@@ -1140,6 +1245,8 @@ export interface HermesTitleBarTheme {
 export interface HermesActiveWork {
   count: number
   titles: string[]
+  /** Speech output still consumes the frame-published transcript while streaming. */
+  voiceActive?: boolean
 }
 
 export interface HermesWindowState {
@@ -1149,6 +1256,7 @@ export interface HermesWindowState {
   isMaximized?: boolean
   isMinimized?: boolean
   isVisible?: boolean
+  nativeChrome?: { start: number; top: number; end: number }
   nativeOverlayWidth: number
   windowButtonPosition: { x: number; y: number } | null
 }
@@ -1199,6 +1307,29 @@ export interface DesktopConnectionConfig {
   sshKeyPath: string
   sshRemoteHermesPath: string
   sshRemoteProfile: string
+  // Per-profile scope only: the plugin that runs this profile's backend, or null.
+  launcher?: null | { plugin: string }
+}
+
+export interface DesktopProfileBackendTarget {
+  /** The plugin that runs the profile's backend; the confirm names it. */
+  plugin: string
+  profile: string
+  /** The plugin's own one-line reason, shown in the confirm as its words. */
+  purpose?: string
+}
+
+export interface DesktopProfileBackendConfirm {
+  confirmed: boolean
+  /** One-time: stands for this answer in the set or clear that follows. */
+  grant?: string
+}
+
+export interface DesktopProfileBackendInput extends DesktopProfileBackendTarget {
+  grant?: string
+  token: string
+  /** A loopback base URL (http://127.0.0.1:<port>). */
+  url: string
 }
 
 export interface DesktopConnectionConfigInput {
@@ -1333,6 +1464,13 @@ export interface DesktopRosterAgent {
   profile: string
   targetProfile?: string
   handle: string
+  /** Credential-free `/api/profiles` fields Electron enumerates for this row.
+   *  The only source of another machine's title/display name — the renderer's
+   *  own profile list answers for the active gateway alone. */
+  profileMetadata?: {
+    display_name?: string
+    title?: string
+  }
   // False when this source lists the profile but does not serve it.
   // Absent means the source's own reachable flag.
   reachable?: boolean
@@ -1523,10 +1661,14 @@ export interface DesktopCloudAgentSignInResult {
   baseUrl: string
   // Whether the agent's gateway session cookie landed (silent cascade done).
   connected: boolean
+  // The saved connection the sign-in authenticated, when the sign-in itself saved one (Webapp).
+  connectionId?: string
 }
 
 export interface DesktopBootProgress {
   error: string | null
+  /** The kind of the error main reported, when it has one the overlay reads (an SSH gateway attach failure). */
+  errorKind?: string | null
   fakeMode: boolean
   /** True when the boot failure is a Nous Cloud agent that is down (HTTP 502/503/504). */
   isCloudBackendDown?: boolean
@@ -1698,6 +1840,12 @@ export interface HermesReadFileErrorResult {
   error: string
   message: string
   path?: string
+}
+
+export interface HermesPreviewWatchOptions {
+  connectionId?: string
+  profile?: string
+  sessionId?: string
 }
 
 export interface HermesPreviewWatch {

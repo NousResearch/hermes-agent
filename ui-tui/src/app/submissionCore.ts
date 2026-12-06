@@ -1,13 +1,15 @@
+import type { InputDetectDropResponse, PromptSubmitResponse, SessionActivateResponse } from '@hermes/shared/gateway-types'
 import { isUndeliveredCorrectionRefusal } from '@hermes/shared/json-rpc-channel'
 
 import type { GatewayClient } from '../gatewayClient.js'
-import type { InputDetectDropResponse, PromptSubmitResponse, SessionActivateResponse } from '../gatewayTypes.js'
 import type { QueueItem } from '../hooks/useQueue.js'
 import { t } from '../i18n/runtime.js'
 import { stageImagePath } from '../lib/imageAttachments.js'
 import { pendingInputOwner, savePendingInput } from '../lib/pendingInputs.js'
+import { markSessionPersisted } from '../lib/programResume.js'
 import type { Msg } from '../types.js'
 
+import { takePastes } from './pasteStore.js'
 import { markBubbleShown } from './pendingBubbles.js'
 import { retireCanonicalControls } from './slash/canonicalSessionControls.js'
 import { captureDestination, isCurrentDestination, type SubmissionDestination } from './submissionDestination.js'
@@ -73,18 +75,31 @@ interface SubmitPromptOpts {
 
 type PendingOwner = ReturnType<typeof pendingInputOwner>
 
+let userImageTurns = 0
+
 function beginOwnedTurn(
   deps: SubmitPromptDeps,
   text: string,
   displayOverride: string | undefined,
   displayText: string,
-  show: boolean
+  show: boolean,
+  images: string[] = []
 ): void {
   turnController.clearStatusTimer()
   deps.setLastUserMsg(text)
 
   if (show) {
-    deps.appendMessage({ role: 'user', text: displayOverride || displayText })
+    const shown = displayOverride || displayText
+    const pastes = takePastes(text)
+
+    deps.appendMessage({
+      role: 'user',
+      text: shown,
+      ...(pastes?.display === shown && { pastes: pastes.pastes }),
+      // Each sent turn is its own revision: the legacy attach path keeps the user's own file path,
+      // so a re-attached, overwritten file must not reuse the previous turn's render.
+      ...(images.length && { imageRevision: `turn-${++userImageTurns}`, images })
+    })
   }
 
   patchUiState({ busy: true, status: 'running…' })
@@ -271,12 +286,23 @@ function refreshExecutionStatus({ deps, focused, owner, sid }: AdmissionContext)
     })
 }
 
+// tui_gateway answers an inline turn's prompt.submit `streaming` only after it saved the session row
+// (methods_prompt.py _persist_session_row_for_submit): the TUI's proof that `--resume` finds it. Not proof:
+// an isolated compute-host turn (its child writes the row later), a queued prompt, a shared gateway's
+// admission receipt (no row attestation); those sessions report the bare launch until a resume shows history.
+function markSubmitPersisted(storedSid: null | string | undefined, r: null | PromptSubmitResponse | undefined): void {
+  if (r?.status === 'streaming' && !r.turn_isolation) {
+    markSessionPersisted(storedSid)
+  }
+}
+
 async function submitLegacy(
   item: QueueItem,
   sid: string,
   submitText: string,
   deps: SubmitPromptDeps,
-  focused: () => boolean
+  focused: () => boolean,
+  storedSid: null | string | undefined
 ): Promise<void> {
   if (focused()) {
     deps.sys(t('canonical.submit.legacyDelivery'))
@@ -297,6 +323,7 @@ async function submitLegacy(
     )
 
     item.settle?.(accepted)
+    markSubmitPersisted(storedSid, r)
 
     if (focused()) {
       if (r?.voice_stopped) {
@@ -375,7 +402,9 @@ export function submitPrompt(
 
   const startSubmit = (displayText: string, submitText: string, show = true) => {
     if (ownsTurn()) {
-      beginOwnedTurn(deps, text, displayOverride, displayText, show)
+      const images = (opts.queueItem?.attachments ?? opts.attachments ?? []).map(attachment => attachment.path)
+
+      beginOwnedTurn(deps, text, displayOverride, displayText, show, images)
     }
 
     const item = opts.queueItem
@@ -441,6 +470,8 @@ export function submitPrompt(
           return
         }
 
+        markSubmitPersisted(destination.storedSid, r)
+
         if (item) {
           settleAdmissionReply(item, r, { deps, destination, focused, owner, sid })
         }
@@ -453,7 +484,7 @@ export function submitPrompt(
         const preAdmissionRefusal = e.code === 4094 || (e.code === 4000 && /submission_id/.test(e.message ?? ''))
 
         if (item && preAdmissionRefusal && !deps.gw.isCanonical && !item.attachments?.length) {
-          await submitLegacy(item, sid, submitText, deps, focused)
+          await submitLegacy(item, sid, submitText, deps, focused, destination.storedSid)
 
           return
         }

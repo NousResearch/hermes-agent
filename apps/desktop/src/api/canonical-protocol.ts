@@ -1,5 +1,7 @@
-// Canonical local authority wire adapter. Remote legacy transports keep their
-// existing protocol; unsupported explicit semantics fail before network admission.
+// Canonical session authority wire adapter, for private native dials and remote owners
+// advertising session_authority in gateway.ready. Remote legacy servers keep their
+// existing protocol; wire negotiation never changes the transport's auth credentials.
+// Unsupported explicit semantics fail before network admission.
 
 import { randomUuid } from '@hermes/shared'
 
@@ -54,18 +56,25 @@ export const canonicalOwnerProfile = (value: object): string | undefined => cano
 export const recordCanonicalOwner = (value: object, profile: string): void => { canonicalOwners.set(value, profile) }
 
 // Mirrors hermes_cli/gateway_mutations.slash_mutation: the typed directives
-// that are canonical mutations, not gateway-executed slash commands. Model
-// flags (--global/--once/--refresh) have no canonical mutation and stay on the
-// exec path so the authority refuses them explicitly.
+// that are canonical mutations, not gateway-executed slash commands. `--provider`
+// (and `--session`) map onto the model mutation like the picker's value; other
+// model flags (--global/--once/--refresh) have no canonical mutation and stay on
+// the exec path so the authority refuses them explicitly.
 export function slashMutation(command: string): { operation: string; payload: Record<string, unknown> } | null {
   const [name, ...rest] = command.trim().replace(/^\/+/, '').split(/\s+/)
   const arg = rest.join(' ').trim()
 
   if (name === 'model') {
-    if (!arg || arg.startsWith('-') || /(^|\s)--/.test(arg)) { return null }
-    const [model, ...flags] = arg.split(/\s+/)
+    // The server parses flags in any order, and `--session` is a no-op on the always
+    // session-scoped mutation; one that is `--provider`'s value stays for the parser to refuse.
+    const [model, ...flags] = rest.filter((token, i) => token !== '--session' || rest[i - 1] === '--provider')
 
-    return flags.length ? null : { operation: 'model', payload: { model } }
+    if (!model || model.startsWith('-')) { return null }
+
+    if (!flags.length) { return { operation: 'model', payload: { model } } }
+    const pick = pickerModelMutation([model, ...flags].join(' '))
+
+    return pick ? { operation: 'model', payload: pick } : null
   }
 
   const field = ({ branch: 'title', compress: 'focus' } as Record<string, string>)[name]
@@ -170,12 +179,6 @@ export function splitRewindSubmit(params: Record<string, unknown>): { rewind: Re
   return { rewind: null, submit }
 }
 
-// Session verbs only the legacy sidecar implements: it looks the session up in its own table,
-// which never holds an owner session, and answers `session not found` (read by the renderer as a
-// reaped runtime). Refused by name until the owner serves them.
-// `preview.restart` is served by the owner (gateway/session_tui_side.py).
-const SIDECAR_SESSION_VERBS = new Set(['handoff.request', 'handoff.state', 'handoff.fail'])
-
 // The manage_connections card's calls the owner serves for a session-owned operation (gateway/session_connections.py); any other session-owned connector call stays refused.
 const OWNER_CONNECTION_VERBS = new Set([
   'connection.respond',
@@ -188,7 +191,7 @@ const OWNER_CONNECTION_VERBS = new Set([
 // gateway/session_tui_config.py), with the keys that take a `scope` (`reasoning --global`, the
 // Shift+click global yolo zap).
 const CANONICAL_CONFIG_KEYS = new Set([
-  'busy', 'verbose', 'yolo', 'model', 'reasoning', 'fast', 'personality', 'approvals.mode', 'voice.voice_chat_mode',
+  'busy', 'verbose', 'yolo', 'model', 'reasoning', 'fast', 'daybreak', 'personality', 'approvals.mode', 'voice.voice_chat_mode',
   'display.message_reactions', 'display.in_app_tips', 'display.in_app_tours'
 ])
 
@@ -208,7 +211,7 @@ function canonicalProducerFrame(method: string, params: Record<string, unknown>)
     (params.owner as { type?: unknown } | undefined)?.type === 'session' &&
     !OWNER_CONNECTION_VERBS.has(method)
 
-  if (SIDECAR_SESSION_VERBS.has(method) || sessionConnector) {
+  if (sessionConnector) {
     throw new Error(`${method} is not available on the shared gateway yet`)
   }
 
@@ -403,7 +406,12 @@ export class CanonicalDesktopProtocol {
     if (method === 'session.create') { return this.prepareCreate(params) }
 
     if (method === 'session.activate') {
-      return { session_id: params.session_id, source: 'desktop', ...(params.profile ? { profile: params.profile } : {}) }
+      return {
+        session_id: params.session_id,
+        source: 'desktop',
+        ...(typeof params.omit_messages === 'boolean' ? { omit_messages: params.omit_messages } : {}),
+        ...(params.profile ? { profile: params.profile } : {})
+      }
     }
 
     // N93: a watch window's legacy `lazy` attach is not in the owner's resume contract (the owner
@@ -522,8 +530,13 @@ export class CanonicalDesktopProtocol {
   // pins priority, Normal pins normal over a profile tier, omitted inherits); `cwd_explicit` is the
   // provenance that lets a named profile's own workspace beat an inherited cwd.
   private prepareCreate(input: Record<string, unknown>): Record<string, unknown> {
-    const { reasoning_effort: effort, fast, service_tier: picked, ...params } = input
+    // `room_plumbing` is the serve socket's flag for a room member session: it only skips the stored
+    // runtime overrides (serve's agent_factory), which the owner calls `follow_profile_config`. It
+    // does not imply hidden there, so `hidden` stays whatever the caller sent.
+    const { reasoning_effort: effort, fast, service_tier: picked, room_plumbing: roomPlumbing, ...params } = input
     const tier = typeof picked === 'string' && picked ? picked : fast === true ? 'priority' : fast === false ? 'normal' : undefined
+
+    if (roomPlumbing === true) { params.follow_profile_config = true }
 
     if (typeof effort === 'string' && effort) { params.reasoning = effort }
 
@@ -531,7 +544,9 @@ export class CanonicalDesktopProtocol {
 
     if (typeof params.cwd_explicit !== 'boolean') { delete params.cwd_explicit }
 
-    const allowed = new Set(['request_id', 'source', 'cwd', 'model', 'provider', 'toolsets', 'reasoning', 'profile', 'cols', 'title', 'hidden', 'follow_profile_config', 'service_tier', 'cwd_explicit'])
+    if (typeof params.project_id !== 'string' || !params.project_id.trim()) { delete params.project_id }
+
+    const allowed = new Set(['request_id', 'source', 'cwd', 'model', 'provider', 'toolsets', 'reasoning', 'profile', 'cols', 'title', 'hidden', 'follow_profile_config', 'service_tier', 'cwd_explicit', 'project_id'])
     const unsupported = Object.keys(params).filter(key => !allowed.has(key))
 
     if (unsupported.length) { throw new Error(`Canonical gateway does not support explicit session options: ${unsupported.join(', ')}`) }
@@ -539,7 +554,7 @@ export class CanonicalDesktopProtocol {
     // RT-26: the picked profile always rides, `default` included: a socket launched as a named
     // profile (active-profile.json) reads an omitted profile as its own launch profile.
     const result = Object.fromEntries(Object.entries(params).filter(([key, value]) =>
-      ['request_id', 'cwd', 'model', 'provider', 'toolsets', 'reasoning', 'title', 'hidden', 'follow_profile_config', 'service_tier', 'cwd_explicit'].includes(key) || (key === 'profile' && typeof value === 'string' && value !== '')))
+      ['request_id', 'cwd', 'model', 'provider', 'toolsets', 'reasoning', 'title', 'hidden', 'follow_profile_config', 'service_tier', 'cwd_explicit', 'project_id'].includes(key) || (key === 'profile' && typeof value === 'string' && value !== '')))
 
     const key = JSON.stringify(result)
     const requestId = params.request_id ?? this.creates.get(key) ?? randomUuid()
@@ -693,12 +708,30 @@ export class CanonicalDesktopProtocol {
     return { ...value, session_id: value.ref.session_id }
   }
 
+  // A committed policy mutation raises the session's execution generation (the owner fences the
+  // next one on it). The receipt names the value it reached; adopt it monotonically so this client
+  // never trails its own write. The `session.updated` broadcast carries the same value, but a
+  // viewer that misses that frame would otherwise send the pre-mutation generation on the next
+  // edit and be refused `stale_generation`.
+  private adoptGeneration(params: Record<string, unknown>, value: any): void {
+    if (typeof value.session_id !== 'string' || typeof value.execution_generation !== 'number') {
+      return
+    }
+
+    const owner = canonicalSessionKey(value.session_id, params.profile)
+
+    if (value.execution_generation > (this.generations.get(owner) ?? -1)) {
+      this.generations.set(owner, value.execution_generation)
+    }
+  }
+
   private mutationReceipt(method: string, params: Record<string, unknown>, value: any): any {
     if (value.session_id !== params.session_id) { throw new Error('Metadata receipt destination mismatch') }
 
     this.forgetMutation(params)
     this.settleModelConfirmation(params)
     this.retireSupersededMutations(params, value.revision)
+    this.adoptGeneration(params, value)
 
     if (params.operation === 'model' && value.status === 'confirmation_required' && typeof value.confirm === 'string') {
       // The owner wrote nothing: answer in the legacy handshake (`confirm_required` +
@@ -757,7 +790,7 @@ export class CanonicalDesktopProtocol {
       id: prompt.prompt_id, method: prompt.kind, params: canonicalPromptParams(prompt.kind, sid, prompt)
     }))]
 
-    return { ...value, open_requests, pending_approval: prompts.find((p: any) => p.kind === 'approval'), pending_clarify: prompts.find((p: any) => p.kind === 'clarify'), info: { ...value.info, stored_session_id: value.stored_session_id, pending_submissions: value.pending_submissions, replay_epoch: value.replay_epoch, last_sequence: value.last_sequence, execution_generation: value.execution_generation, running: value.running } }
+    return { ...value, open_requests, pending_approval: prompts.find((p: any) => p.kind === 'approval'), pending_clarify: prompts.find((p: any) => p.kind === 'clarify'), info: { ...value.info, stored_session_id: value.stored_session_id, pending_submissions: value.pending_submissions, ...(typeof value.queue_held === 'boolean' ? { queue_held: value.queue_held } : {}), replay_epoch: value.replay_epoch, last_sequence: value.last_sequence, execution_generation: value.execution_generation, running: value.running, ...(typeof value.revision === 'number' ? { revision: value.revision } : {}) } }
   }
 
   // The canonical compress receipt carries counts, not the retained transcript;

@@ -1,8 +1,8 @@
 name: Set up the locked PM toolchain
-description: Install Python/uv and Node/npm from pm/lock.json; cache tools and dependency downloads.
+description: Install Python/uv and Node/npm/pnpm from pm/lock.json; cache tools and dependency downloads.
 inputs:
   toolchain:
-    description: python (Python and uv), node (Node and npm), or all.
+    description: python (Python and uv), node (Node, npm and pnpm), or all.
     default: python
   packages:
     description: Comma-separated extra PM tools to install beyond the toolchain roots (e.g. ffmpeg). Rides the tools cache like npm/uv.
@@ -32,22 +32,33 @@ inputs:
     description: Save the uv cache on success. Set false for restore-only jobs.
     default: ${{ github.event_name == 'pull_request' && 'false' || 'true' }}
   cache-node:
-    description: Cache npm downloads; never cache node_modules.
+    description: Cache the package manager's downloads; never cache node_modules.
     default: 'true'
   save-node-cache:
-    description: Save the npm cache on success. Set false for restore-only jobs.
+    description: Save the node cache on success. Set false for restore-only jobs.
     default: ${{ github.event_name == 'pull_request' && 'false' || 'true' }}
   python-cache-dependency-glob:
     description: Dependency files that invalidate the uv cache.
     default: |
       pyproject.toml
       uv.lock
+  node-package-manager:
+    description: Whose downloads the node cache holds; pnpm (the workspace) or npm (website/ and the other standalone npm projects).
+    default: pnpm
   node-cache-dependency-path:
-    description: npm lockfiles that invalidate the npm download cache; supports multiline globs.
-    default: package-lock.json
+    description: Files that invalidate the node download cache; supports multiline globs.
+    default: |
+      pnpm-lock.yaml
+      pnpm-workspace.yaml
   prune-python-cache:
     description: Use uv cache prune --ci before automatic saves. Explicit bundle saves preserve downloaded wheels.
     default: 'false'
+  python-cache-contents:
+    description: >-
+      What the uv cache keeps: lock (every wheel the lock resolves, downloaded ones included) or
+      built (only wheels built from source; uv downloads the rest). built suits hosts where
+      restoring downloaded wheels is slower than fetching them, and has its own key namespace.
+    default: lock
   cache-suffix:
     description: Optional namespace for isolated cache smoke tests.
     default: ''
@@ -64,12 +75,21 @@ outputs:
   npm-version:
     description: Locked npm version.
     value: ${{ steps.prepare.outputs.npm-version }}
+  pnpm-version:
+    description: Locked pnpm version.
+    value: ${{ steps.prepare.outputs.pnpm-version }}
+  just-version:
+    description: Locked just version (empty when pm/lock.json pins no just).
+    value: ${{ steps.prepare.outputs.just-version }}
+  just-path:
+    description: The installed just binary (empty when pm/lock.json pins no just).
+    value: ${{ steps.install.outputs.just-path }}
   python-path:
     description: Interpreter for subsequent steps, including requested extras.
-    value: ${{ steps.dependencies.outputs.python-path || steps.install.outputs.python-path }}
+    value: ${{ steps.dependencies.outputs.python-path || steps.dependencies-warm.outputs.python-path || steps.install.outputs.python-path }}
   venv:
     description: Dependency environment; isolated test environment for dev, otherwise PM-selected runtime.
-    value: ${{ steps.dependencies.outputs.venv }}
+    value: ${{ steps.dependencies.outputs.venv || steps.dependencies-warm.outputs.venv }}
   target:
     description: Native PM target, independent of the bootstrap interpreter architecture.
     value: ${{ steps.prepare.outputs.target }}
@@ -80,7 +100,7 @@ outputs:
     description: Exact uv dependency cache hit.
     value: ${{ steps.python-cache.outputs.cache-hit || steps.python-cache-restore.outputs.cache-hit }}
   node-cache-hit:
-    description: Exact npm dependency cache hit.
+    description: Exact node dependency cache hit.
     value: ${{ steps.node-cache.outputs.cache-hit || steps.node-cache-restore.outputs.cache-hit }}
 runs:
   using: composite
@@ -93,8 +113,15 @@ runs:
         _PM_TOOLCHAIN: ${{ inputs.toolchain }}
         _PM_EXTRAS: ${{ inputs.extras }}
         _PM_PACKAGES: ${{ inputs.packages }}
+        _PM_CACHE_CONTENTS: ${{ inputs.python-cache-contents }}
       run: |
         set -euo pipefail
+        # Expression `==` ignores case and a typo would silently pick the lock
+        # namespace: accept exactly the two spellings the prune step accepts.
+        case "$_PM_CACHE_CONTENTS" in
+          lock|built) ;;
+          *) printf '::error::python-cache-contents must be lock or built, got %s\n' "$_PM_CACHE_CONTENTS"; exit 1 ;;
+        esac
         # Windows provides python, not necessarily python3. The host resolver
         # in PM still selects ARM64 when this bootstrap Python runs under x64.
         if [ "$RUNNER_OS" = Windows ]; then bootstrap=python; else bootstrap=python3; fi
@@ -152,14 +179,15 @@ runs:
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.install.outputs.uv-cache-path }}
-        # pruned/unpruned share one namespace: the pre-save prune is now exact
+        # lock: pruned/unpruned share one namespace: the pre-save prune is exact
         # to the lock (keeps lock-required wheels, drops superseded pins), so
-        # both variants carry the same content contract.
-        key: setup-pm-uv-v3-${{ inputs.cache-suffix || 'production' }}-${{ steps.prepare.outputs.target }}-${{ steps.prepare.outputs.os-version }}-${{ steps.prepare.outputs.python-version }}-${{ hashFiles(inputs.python-cache-dependency-glob) || 'no-dependency-glob' }}
+        # both variants carry the same content contract. built has its own
+        # namespace and is always pruned to source-built wheels before saving.
+        key: setup-pm-uv-v3-${{ inputs.cache-suffix || 'production' }}${{ inputs.python-cache-contents == 'built' && '-built' || '' }}-${{ steps.prepare.outputs.target }}-${{ steps.prepare.outputs.os-version }}-${{ steps.prepare.outputs.python-version }}-${{ hashFiles(inputs.python-cache-dependency-glob) || 'no-dependency-glob' }}
 
         # Isolated writes also need a distinct prefix: production's broad
         # fallback must not restore a smoke run's partial dependency set.
-        restore-keys: ${{ inputs.cache-suffix == '' && format('setup-pm-uv-v3-production-{0}-{1}-{2}-', steps.prepare.outputs.target, steps.prepare.outputs.os-version, steps.prepare.outputs.python-version) || '' }}
+        restore-keys: ${{ inputs.cache-suffix == '' && format('setup-pm-uv-v3-production{0}-{1}-{2}-{3}-', inputs.python-cache-contents == 'built' && '-built' || '', steps.prepare.outputs.target, steps.prepare.outputs.os-version, steps.prepare.outputs.python-version) || '' }}
 
     - name: Restore uv dependency downloads and builds
       id: python-cache-restore
@@ -167,50 +195,83 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.install.outputs.uv-cache-path }}
-        key: setup-pm-uv-v3-${{ inputs.cache-suffix || 'production' }}-${{ steps.prepare.outputs.target }}-${{ steps.prepare.outputs.os-version }}-${{ steps.prepare.outputs.python-version }}-${{ hashFiles(inputs.python-cache-dependency-glob) || 'no-dependency-glob' }}
-        restore-keys: ${{ inputs.cache-suffix == '' && format('setup-pm-uv-v3-production-{0}-{1}-{2}-', steps.prepare.outputs.target, steps.prepare.outputs.os-version, steps.prepare.outputs.python-version) || '' }}
+        key: setup-pm-uv-v3-${{ inputs.cache-suffix || 'production' }}${{ inputs.python-cache-contents == 'built' && '-built' || '' }}-${{ steps.prepare.outputs.target }}-${{ steps.prepare.outputs.os-version }}-${{ steps.prepare.outputs.python-version }}-${{ hashFiles(inputs.python-cache-dependency-glob) || 'no-dependency-glob' }}
+        restore-keys: ${{ inputs.cache-suffix == '' && format('setup-pm-uv-v3-production{0}-{1}-{2}-{3}-', inputs.python-cache-contents == 'built' && '-built' || '', steps.prepare.outputs.target, steps.prepare.outputs.os-version, steps.prepare.outputs.python-version) || '' }}
 
     # Post steps run in reverse registration order: prune before cache save.
     - name: Register uv cache pruning
-      if: inputs.toolchain != 'node' && inputs.cache-python == 'true' && inputs.save-python-cache == 'true' && inputs.prune-python-cache == 'true' && steps.python-cache.outputs.cache-hit != 'true'
+      if: inputs.toolchain != 'node' && inputs.cache-python == 'true' && inputs.save-python-cache == 'true' && (inputs.prune-python-cache == 'true' || inputs.python-cache-contents == 'built') && steps.python-cache.outputs.cache-hit != 'true'
       uses: ./.github/actions/setup-pm/prune
       with:
         python: ${{ steps.install.outputs.python-path }}
         cache: ${{ steps.install.outputs.uv-cache-path }}
         lock-source: ${{ github.workspace }}
+        contents: ${{ inputs.python-cache-contents }}
 
-    - name: Require an npm dependency lock for caching
+    - name: Require a dependency lock for caching
       if: inputs.toolchain != 'python' && inputs.cache-node == 'true' && hashFiles(inputs.node-cache-dependency-path) == ''
       shell: bash
       run: |
-        printf '%s\n' '::error::No npm lock matched node-cache-dependency-path.'
+        printf '%s\n' '::error::No lock matched node-cache-dependency-path.'
         exit 1
 
-    - name: Cache npm dependency downloads
+    # pnpm's content-addressed store, or npm's download cache for the standalone
+    # npm projects.
+    - name: Cache node dependency downloads
       id: node-cache
       if: inputs.toolchain != 'python' && inputs.cache-node == 'true' && inputs.save-node-cache == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ steps.install.outputs.npm-cache-path }}
-        key: node-cache-${{ runner.os }}-${{ steps.prepare.outputs.arch }}-npm-${{ hashFiles(inputs.node-cache-dependency-path) }}${{ inputs.cache-suffix != '' && format('-{0}', inputs.cache-suffix) || '' }}
+        path: ${{ inputs.node-package-manager == 'npm' && steps.install.outputs.npm-cache-path || steps.install.outputs.pnpm-store-path }}
+        key: node-cache-${{ runner.os }}-${{ steps.prepare.outputs.arch }}-${{ inputs.node-package-manager }}-${{ hashFiles(inputs.node-cache-dependency-path) }}${{ inputs.cache-suffix != '' && format('-{0}', inputs.cache-suffix) || '' }}
         # A lockfile bump misses the exact key, but the previous download set
-        # is still mostly valid — npm verifies every tarball it reinstalls.
+        # is still mostly valid — both verify every package they reinstall.
         restore-keys: |
-          node-cache-${{ runner.os }}-${{ steps.prepare.outputs.arch }}-npm-
+          node-cache-${{ runner.os }}-${{ steps.prepare.outputs.arch }}-${{ inputs.node-package-manager }}-
 
-    - name: Restore npm dependency downloads
+    - name: Restore node dependency downloads
       id: node-cache-restore
       if: inputs.toolchain != 'python' && inputs.cache-node == 'true' && inputs.save-node-cache == 'false'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ steps.install.outputs.npm-cache-path }}
-        key: node-cache-${{ runner.os }}-${{ steps.prepare.outputs.arch }}-npm-${{ hashFiles(inputs.node-cache-dependency-path) }}${{ inputs.cache-suffix != '' && format('-{0}', inputs.cache-suffix) || '' }}
+        path: ${{ inputs.node-package-manager == 'npm' && steps.install.outputs.npm-cache-path || steps.install.outputs.pnpm-store-path }}
+        key: node-cache-${{ runner.os }}-${{ steps.prepare.outputs.arch }}-${{ inputs.node-package-manager }}-${{ hashFiles(inputs.node-cache-dependency-path) }}${{ inputs.cache-suffix != '' && format('-{0}', inputs.cache-suffix) || '' }}
         restore-keys: |
-          node-cache-${{ runner.os }}-${{ steps.prepare.outputs.arch }}-npm-
+          node-cache-${{ runner.os }}-${{ steps.prepare.outputs.arch }}-${{ inputs.node-package-manager }}-
+
+    # On Windows ARM64 with a restored uv cache, the wheels built from source are
+    # usually already there; try installing without provisioning MSVC/vcpkg/Rust
+    # first, and fall back to setup-windows-build-deps if any sdist still needs
+    # compilation. A prefix restore counts: a lock change rarely touches the few
+    # source-built packages. (actions/cache, the saving variant, reports exact hits only.)
+    - name: Install cached Python test dependencies without native build tools
+      id: dependencies-warm
+      if: >-
+        runner.os == 'Windows' && runner.arch == 'ARM64' &&
+        inputs.test-environment == 'true' &&
+        (steps.python-cache.outputs.cache-hit == 'true' || steps.python-cache-restore.outputs.cache-matched-key != '')
+      continue-on-error: true
+      shell: bash
+      env:
+        _PM_ACTION: ${{ github.action_path }}
+        _PM_TOOLCHAIN: ${{ inputs.toolchain }}
+        _PM_EXTRAS: ${{ inputs.extras }}
+      run: |
+        "$HERMES_PYTHON" -S "$_PM_ACTION/../../../scripts/ci/setup_toolchain.py" dependencies \
+          --toolchain "$_PM_TOOLCHAIN" --extras "$_PM_EXTRAS" --home "$HERMES_HOME" \
+          --test-environment --skip-native-build
+
+    - name: Set up native ARM64 build dependencies
+      if: >-
+        runner.os == 'Windows' && runner.arch == 'ARM64' &&
+        inputs.toolchain != 'node' &&
+        (inputs.extras != '' || inputs.test-environment == 'true') &&
+        steps.dependencies-warm.outcome != 'success'
+      uses: ./.github/actions/setup-windows-build-deps
 
     - name: Install the requested Python dependencies through PM
       id: dependencies
-      if: inputs.extras != '' || inputs.test-environment == 'true'
+      if: (inputs.extras != '' || inputs.test-environment == 'true') && steps.dependencies-warm.outcome != 'success'
       shell: bash
       env:
         _PM_ACTION: ${{ github.action_path }}

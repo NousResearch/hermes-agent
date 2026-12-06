@@ -2,6 +2,9 @@
 
 The pin lives in pyproject's ``dev`` dependency group (the version CI installs); a different
 local ruff is never used silently, because rule behaviour and CC counts drift between releases.
+
+``python -m scripts.code_health.ruff_runner ARGS...`` runs that pinned ruff with ARGS from the
+current directory (the ``just fix`` and pre-commit recipes).
 """
 
 from __future__ import annotations
@@ -70,7 +73,11 @@ def resolve_ruff(repo: Path) -> list[str]:
 
 
 def run_ruff(ruff: list[str], root: Path, paths: list[str]) -> dict[str, RuffFile]:
-    """Ruff over ``paths`` (relative to ``root``), keyed by the same relative path."""
+    """Ruff over ``paths`` (relative to ``root``), keyed by the same relative path.
+
+    ``--isolated`` on purpose: the one place ruff does not read ``ruff.toml``. The ratchet must not
+    be waivable from the branch it judges, and a config edit (``ignore``, ``per-file-ignores``, a
+    wider ``dummy-variable-rgx``) would switch its rules off the same way ``# noqa`` would."""
     results: dict[str, RuffFile] = {p: RuffFile() for p in paths}
     select = ",".join(("C901", *RUFF_CODES))
     for start in range(0, len(paths), _CHUNK):
@@ -103,3 +110,12 @@ def _record(results: dict[str, RuffFile], root: Path, diag: dict) -> None:
         entry.hits.append((code, row))
     else:
         entry.errors.append(f"line {row}: {diag.get('message', 'syntax error')}")
+
+
+def main(argv: list[str]) -> int:
+    repo = Path(__file__).resolve().parents[2]
+    return subprocess.run([*resolve_ruff(repo), *argv], timeout=600, check=False).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

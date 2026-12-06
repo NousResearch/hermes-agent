@@ -171,10 +171,12 @@ export function registerTerminalIpc({
   function terminalShellEnv() {
     const env = { ...process.env }
 
-    // Electron is commonly launched through `npm run dev`; do not leak npm's
-    // managed prefix into a user's interactive shell (nvm/proto warn loudly).
+    // Electron is commonly launched through `pnpm run dev`; do not leak the
+    // package manager's settings into a user's interactive shell (nvm/proto warn
+    // loudly, and the user's own pnpm would inherit them). Package managers inject
+    // lowercase names: a user's own NPM_CONFIG_REGISTRY stays.
     for (const key of Object.keys(env)) {
-      if (key === 'npm_config_prefix' || key.startsWith('npm_config_') || key.startsWith('npm_package_')) {
+      if (key.startsWith('npm_config_') || key.startsWith('npm_package_') || key.startsWith('pnpm_config_')) {
         delete env[key]
       }
     }
@@ -383,15 +385,14 @@ export function registerTerminalIpc({
     }
 
     const { sshTarget } = resolved
-    const remote = Boolean(sshTarget)
-    const remoteState = remote ? getSshConnectionState(sshTarget.scope) : null
+    const remoteState = sshTarget ? getSshConnectionState(sshTarget.scope) : null
 
     const remoteCommand =
       remoteState?.remotePlatform === 'Windows'
         ? buildWindowsInteractiveCommand(String(payload?.cwd || '').trim())
         : undefined
 
-    const ptyProcess = remote
+    const ptyProcess = sshTarget
       ? nodePty.spawn(
           sshBinary(),
           buildInteractiveSshArgs(sshTarget.ssh, String(payload?.cwd || '').trim(), undefined, remoteCommand),
@@ -417,7 +418,7 @@ export function registerTerminalIpc({
       outputGate,
       pty: ptyProcess,
       webContentsId: event.sender.id,
-      ...(remote ? { sshScope: sshTarget.scope, remoteCwd: String(payload?.cwd || '') } : {})
+      ...(sshTarget ? { sshScope: sshTarget.scope, remoteCwd: String(payload?.cwd || '') } : {})
     })
 
     ptyProcess.onData(data => outputGate.data(data))
@@ -437,7 +438,7 @@ export function registerTerminalIpc({
     })
     event.sender.once('destroyed', () => disposeTerminalSession(id))
 
-    return { connectionId: spawnedOn(owner, sshTarget), cwd: remote ? null : cwd, id, shell: remote ? 'ssh' : name }
+    return { connectionId: spawnedOn(owner, sshTarget), cwd: sshTarget ? null : cwd, id, shell: sshTarget ? 'ssh' : name }
   })
 
   ipcMain.handle('hermes:terminal:attach', (event, id) => {

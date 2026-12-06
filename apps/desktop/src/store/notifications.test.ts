@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { beforeEach, expect, test, vi } from 'vitest'
 
@@ -201,6 +202,22 @@ test('an unrelated invalid_params keeps the generic toast', () => {
   expect(lastMessage()).toBe('invalid_params')
 })
 
+// #148486: a refused reload.mcp names the server that did not connect in data.detail; the toast
+// showed only the reason code, so the user could not tell which server blocked "Everything on".
+test('a gateway refusal toast shows the reason the gateway named', () => {
+  notifyError(
+    new JsonRpcGatewayError('mcp_servers_unavailable', {
+      code: 4001,
+      data: { reason: 'mcp_servers_unavailable', field: 'mcp_servers', detail: 'did not connect: zoho' }
+    }),
+    'MCP reload failed'
+  )
+
+  const toast = $notifications.get()[0]
+  expect(toast?.title).toBe('MCP reload failed')
+  expect(toast?.detail).toBe('did not connect: zoho')
+})
+
 // #143133: a model pick or option change on a chat whose launch API key changed showed the raw
 // `launch_credentials_unavailable` code. Every retry repeats it; a new chat runs on the current key.
 test('a launch-credentials refusal says the key changed and offers a new chat', () => {
@@ -225,4 +242,42 @@ test('a launch-credentials refusal says the key changed and offers a new chat', 
   clearNotifications()
   notifyError(new Error('launch_credentials_unavailable'), en.desktop.modelSwitchFailed)
   expect(lastMessage()).toBe(en.assistant.thread.errorCodes.launch_credentials_unavailable.body)
+})
+
+// A route that raises with a dict detail ({message, kind}: Saved connections Test and Connect on an SSH
+// row) showed the whole JSON body instead of its sentence.
+const sshTimeout = 'SSH operation to user@ssh.example.test timed out. It will be re-established on the next attempt.'
+
+const sshAuthFailed =
+  'SSH authentication to user@ssh.example.test failed. Hermes runs ssh non-interactively (BatchMode), so a key ' +
+  'requiring a passphrase or 2FA must be loaded into ssh-agent first. Original error: Permission denied (publickey).'
+
+const objectDetail = (message: string, kind: string) => `502: ${JSON.stringify({ detail: { message, kind } })}`
+
+test.each([
+  ['browser', (body: string) => body],
+  ['native IPC', (body: string) => `Error invoking remote method 'hermes:api': Error: ${body}`]
+])('a %s error with an object detail toasts its message, not the JSON', (_, wrap) => {
+  notifyError(new Error(wrap(objectDetail(sshTimeout, 'timeout'))), 'Test failed')
+
+  expect($notifications.get()[0]).toMatchObject({ message: sshTimeout, detail: undefined })
+})
+
+test('a long object-detail message keeps the fallback toast and puts the sentence in Details', () => {
+  notifyError(new Error(objectDetail(sshAuthFailed, 'auth-failed')), 'Test failed')
+
+  expect($notifications.get()[0]).toMatchObject({ message: 'Test failed', detail: sshAuthFailed })
+})
+
+test('a proxy’s HTML error page toasts as one sentence with no markup detail; other errors keep their detail', () => {
+  const page = `502: <!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body>${'<p>origin down</p>'.repeat(30)}</body></html>`
+  notifyError(new Error(`Error invoking remote method 'hermes:api': Error: ${page}`), 'Could not duplicate agent')
+
+  const [shown] = $notifications.get()
+  expect(shown?.message).toBe(en.notifications.errors.errorPage(502))
+  expect(shown?.detail).toBeUndefined()
+
+  const reason = `400: ${'Profile name is reserved by another installation on this machine. '.repeat(4)}`
+  notifyError(new Error(reason), 'Could not duplicate agent')
+  expect($notifications.get()[0]?.detail).toBe(reason.trim())
 })

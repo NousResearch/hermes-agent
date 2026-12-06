@@ -38,6 +38,18 @@ export const esNotices = {
       'Hermes puede mantener tu equipo activo mientras se ejecuta una tarea. La pantalla se sigue apagando, y con batería el equipo aún puede entrar en suspensión.',
     action: 'Mantener activo mientras trabaja'
   },
+  freePlanLimit: {
+    title: 'Has agotado tu cuota gratuita',
+    body: time =>
+      (time ? `Próxima renovación de tu cuota gratuita: ${time}. ` : '') +
+      'Los planes cuestan desde 20 USD al mes e incluyen una cuota que puedes usar con cualquier modelo. Hermes sigue trabajando en la nube aunque apagues el ordenador.',
+    status: time => (time ? `Cuota gratuita agotada · Próxima renovación: ${time}` : 'Cuota gratuita agotada'),
+    viewPlans: 'Ver planes',
+    sendWhenResets: 'Enviar cuando se renueve la cuota',
+    sendsAt: time => `Envío programado: ${time}`,
+    welcomeBack: '¡Hola de nuevo! ¿Quieres que envíe tu mensaje anterior?',
+    sendPrompt: 'Enviar el mensaje anterior'
+  },
   billingBlock: {
     titleNous: 'Sin créditos de Nous',
     titleProvider: provider => `Sin créditos — ${provider}`,
@@ -48,5 +60,5 @@ export const esNotices = {
   }
 } satisfies Pick<
   TranslationOverrides,
-  'remoteDisplayBanner' | 'butterbar' | 'promptNotices' | 'keepAwakeOffer' | 'billingBlock'
+  'remoteDisplayBanner' | 'butterbar' | 'promptNotices' | 'keepAwakeOffer' | 'billingBlock' | 'freePlanLimit'
 >

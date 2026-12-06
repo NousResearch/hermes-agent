@@ -55,7 +55,6 @@ class SkillsShSource(SkillSource):
     # Standard skill sub-paths tried before any tree/discovery walk.
     _STANDARD_BASE_PATHS = ("skills/", ".agents/skills/", ".claude/skills/")
 
-    _strip_html = staticmethod(_strip_html)
     SOURCE_ID = "skills-sh"
 
     def __init__(self, auth: GitHubAuth):
@@ -79,7 +78,7 @@ class SkillsShSource(SkillSource):
         if not query.strip():
             # Empty query = bulk catalog dump (build_skills_index.py) — walk the sitemap.
             return self._sitemap_catalog(limit)
-        cache_key = f"skills_sh_search_{hashlib.md5(f'{query}|{limit}'.encode()).hexdigest()}"
+        cache_key = f"skills_sh_search_{hashlib.md5(f'{query}|{limit}'.encode(), usedforsecurity=False).hexdigest()}"
         cached = _cached_metas(cache_key)
         if cached is not None:
             return cached[:limit]
@@ -216,7 +215,7 @@ class SkillsShSource(SkillSource):
         def compute():
             html = _get_text(f"{self.BASE_URL}/{identifier}")
             return None if html is None else self._parse_detail_page(identifier, html) or None
-        key = f"skills_sh_detail_{hashlib.md5(identifier.encode()).hexdigest()}"
+        key = f"skills_sh_detail_{hashlib.md5(identifier.encode(), usedforsecurity=False).hexdigest()}"
         return _memo_json(key, compute, valid=lambda c: isinstance(c, dict))
 
     def _parse_detail_page(self, identifier: str, html: str) -> Optional[dict]:
@@ -269,7 +268,7 @@ class SkillsShSource(SkillSource):
         # Fallback: scan repo root for directories that might contain skills.
         try:
             entries = _get_json(f"https://api.github.com/repos/{repo}/contents/",
-                                headers=self.github.auth.get_headers(), timeout=15, follow_redirects=True)
+                                headers=self.github.auth.get_headers(), timeout=15)
             for entry in entries if isinstance(entries, list) else []:
                 if entry.get("type") != "dir":
                     continue

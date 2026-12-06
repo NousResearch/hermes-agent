@@ -9,7 +9,11 @@
  * it, a plain-http LAN address does not.
  */
 
+import { sessionWindowKey } from '@/lib/browser-window'
 import { flagTabAttention } from '@/store/browser-tab-attention'
+import { $connection } from '@/store/session'
+import { runtimeSessionOwner } from '@/store/session-states'
+import { windowConnectionOverride, windowProfileOverride } from '@/store/windows'
 
 export type BrowserNotificationPermission = 'default' | 'denied' | 'granted' | 'insecure' | 'unsupported'
 
@@ -25,6 +29,11 @@ export function browserNotificationPermission(): BrowserNotificationPermission {
   return 'Notification' in window ? Notification.permission : 'unsupported'
 }
 
+/** The live permission check `showBrowserNotification` applies, readable before anything is shown. */
+export function browserNotificationsAllowed(): boolean {
+  return browserNotificationPermission() === 'granted'
+}
+
 /** Call from a click handler only. */
 export async function requestBrowserNotificationPermission(): Promise<BrowserNotificationPermission> {
   if (browserNotificationPermission() === 'default') {
@@ -34,7 +43,12 @@ export async function requestBrowserNotificationPermission(): Promise<BrowserNot
   return browserNotificationPermission()
 }
 
-type FocusSessionListener = (sessionId: string) => void
+export interface BrowserFocusSessionOwner {
+  connectionId?: null | string
+  profile?: null | string
+}
+
+type FocusSessionListener = (sessionId: string, owner?: BrowserFocusSessionOwner) => void
 
 const focusSessionListeners = new Set<FocusSessionListener>()
 
@@ -47,8 +61,10 @@ export function onBrowserFocusSession(callback: FocusSessionListener): () => voi
 
 export interface BrowserNotifyPayload {
   body?: string
+  connectionId?: null | string
   focusSessionId?: string
   kind?: string
+  profile?: null | string
   sessionId?: string
   tag?: string
   title?: string
@@ -60,16 +76,32 @@ export function showBrowserNotification(payload: BrowserNotifyPayload): boolean 
 
   flagTabAttention(title)
 
-  if (browserNotificationPermission() !== 'granted') {
+  if (!browserNotificationsAllowed()) {
     return false
   }
 
   const focusSessionId = payload.focusSessionId || payload.sessionId
+  const owner = payload.sessionId ? runtimeSessionOwner(payload.sessionId) : null
+  const ownerConnectionId = owner && typeof owner === 'object' ? owner.connectionId : null
+  const ownerProfile = owner && typeof owner === 'object' ? owner.profile : owner
+  const connection = $connection.get()
+  const notificationConnectionId =
+    payload.connectionId ?? ownerConnectionId ?? connection?.connectionId ?? windowConnectionOverride() ?? null
+  const notificationProfile =
+    payload.profile ?? ownerProfile ?? connection?.profile ?? windowProfileOverride() ?? null
+  const scopeTag = focusSessionId
+    ? sessionWindowKey({
+        connectionId: notificationConnectionId,
+        profile: notificationProfile,
+        sessionId: focusSessionId
+      })
+    : (payload.tag ?? '')
 
   const notification = new Notification(title, {
     body: payload.body,
-    // One OS entry per session+kind: a replayed event replaces, never stacks.
-    tag: `hermes:${payload.kind ?? ''}:${focusSessionId ?? payload.tag ?? ''}`
+    // One OS entry per (connectionId, profile, sessionId)+kind: a replayed event
+    // replaces, never stacks, while local and relayed sessions never collide.
+    tag: `hermes:${payload.kind ?? ''}:${scopeTag}`
   })
 
   notification.onclick = () => {
@@ -78,7 +110,12 @@ export function showBrowserNotification(payload: BrowserNotifyPayload): boolean 
     notification.close()
 
     if (focusSessionId) {
-      focusSessionListeners.forEach(listener => listener(focusSessionId))
+      const focusOwner =
+        notificationConnectionId || notificationProfile
+          ? { connectionId: notificationConnectionId, profile: notificationProfile }
+          : undefined
+
+      focusSessionListeners.forEach(listener => listener(focusSessionId, focusOwner))
     }
   }
 

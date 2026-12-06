@@ -3,6 +3,12 @@ import type { TranslationOverrides } from './define-locale'
 
 export const arAssistant = {
   assistant: {
+    mcpSetup: {
+      launchCommand: target => `يشغّل: ${target}`,
+      launchRemote: target => `يتصل بـ: ${target}`,
+      launchEnv: keys => `متغيرات البيئة: ${keys}`,
+      launchCwd: dir => `مجلد العمل: ${dir}`
+    },
     catalogInstall: {
       preparing: 'جارٍ تجهيز التثبيت…',
       install: 'تثبيت',
@@ -29,6 +35,7 @@ export const arAssistant = {
     thread: {
       loadingSession: 'جار تحميل الجلسة...',
       showEarlier: 'عرض الرسائل الأقدم',
+      showNewer: 'عرض الرسائل الأحدث',
       loadingResponse: 'جار تحميل الرد...',
       resumeWhenBackgroundDone: count =>
         count === 1 ? 'سيُستأنف عند انتهاء المهمة الخلفية' : `سيُستأنف عند انتهاء ${count} مهام خلفية`,
@@ -198,7 +205,7 @@ export const arAssistant = {
         },
         usage_window: {
           title: 'نفد الاستخدام المضمّن',
-          body: 'نفد الاستخدام المضمّن في خطتك حتى إعادة التعيين. أضف رصيدًا عبر /topup للمتابعة.'
+          body: 'نفد الاستخدام المضمّن في خطتك حتى إعادة التعيين. أضف رصيدًا عبر /billing topup للمتابعة.'
         },
         workspace_unavailable: {
           title: 'مجلد هذه المحادثة غير موجود',
@@ -263,7 +270,10 @@ export const arAssistant = {
       readAloud: 'قراءة بصوت عال',
       copyFullResponse: 'نسخ الرد الكامل',
       readAloudFullResponseHint: 'انقر مع الضغط على Shift: قراءة الرد الكامل بصوت عال',
+      contentRefusedNotice: 'رفض فلتر الأمان في النموذج هذه الرسالة — جرّب طلبًا مختلفًا.',
       editMessage: 'تحرير الرسالة',
+      pinPrompts: 'تثبيت الرسائل',
+      unpinPrompts: 'إلغاء تثبيت الرسائل',
       scrollToBottom: 'التمرير إلى الأسفل',
       stop: 'إيقاف',
       restorePrevious: 'استعادة السابق',
@@ -289,7 +299,29 @@ export const arAssistant = {
       reject: 'رفض',
       alwaysTitle: 'السماح دائما',
       alwaysDescription: pattern => `السماح دائما بالأوامر المطابقة لـ ${pattern}`,
-      alwaysAllow: 'السماح دائما'
+      alwaysAllow: 'السماح دائما',
+      deny: 'رفض',
+      allow: 'السماح',
+      allowHint: 'حتى إيقاف بيئة العزل',
+      denyReason: 'سبب الرفض',
+      denyReasonPlaceholder: 'أخبر Hermes بالسبب (اختياري)',
+      access: {
+        title: 'الوصول إلى المجلد',
+        readOnly: 'قراءة فقط',
+        readWrite: 'قراءة وكتابة',
+        timedOut: folder =>
+          `انتهت مهلة الطلب — لم يُمنح الوصول إلى المجلد ${folder}. اطلب من Hermes المحاولة مرة أخرى.`,
+        alwaysTitle: 'السماح دائمًا بهذا المجلد؟',
+        alwaysDescription:
+          'تتم إضافة المجلد إلى بيئة العزل لهذا الملف الشخصي. لن يسأل Hermes عنه مرة أخرى في أي محادثة.'
+      },
+      network: {
+        title: 'الوصول إلى موقع',
+        timedOut: site => `انتهت مهلة الطلب — لم يُمنح الوصول إلى ${site}. اطلب من Hermes المحاولة مرة أخرى.`,
+        alwaysTitle: 'السماح دائمًا بهذا الموقع؟',
+        alwaysDescription:
+          'تتم إضافة الموقع إلى المواقع المسموح بها لهذا الملف الشخصي. لن يسأل Hermes عنه مرة أخرى في أي محادثة.'
+      }
     },
     clarify: {
       notReady: 'غير جاهز',
@@ -318,6 +350,7 @@ export const arAssistant = {
       copyFile: 'نسخ الملف',
       copyPath: 'نسخ المسار',
       failedCalls: (count: number) => `عدد استدعاءات الأدوات الفاشلة: ${count}`,
+      notRecordedCalls: (count: number) => `عدد استدعاءات الأدوات الإضافية غير المسجلة: ${count}`,
       skillActivity: {
         loading: 'جارٍ تحميل المهارة',
         loaded: 'تم تحميل المهارة',
@@ -344,6 +377,12 @@ export const arAssistant = {
       resultUnavailable: 'النتيجة غير متاحة',
       resultInterrupted: 'تمت المقاطعة',
       memoryWriteNoted: 'تم تسجيل كتابة الذاكرة',
+      previewSummary: size => `عرض المعاينة (${size} إجمالاً)`,
+      previewSummaryUnknown: 'عرض المعاينة',
+      showAllOutput: 'عرض الكل',
+      loadingFullOutput: 'جارٍ التحميل…',
+      loadFullOutputFailed: 'تعذر تحميل المخرجات الكاملة',
+      retryLoadFullOutput: 'إعادة المحاولة',
       actions: {
         read: 'قراءة',
         reading: 'جار القراءة',

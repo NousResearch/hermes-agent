@@ -45,7 +45,7 @@ def _tool_progress_label(mode: str) -> str:
 
 
 def _reload_mcp_choices() -> list[tuple[str, str, str]]:
-    """(id, label, hint) rows for the /reload-mcp confirm modal, in the active language."""
+    """(id, label, hint) rows for the /reload mcp confirm modal, in the active language."""
     return [
         ("once", t("cli.reload_mcp.choice_once"), t("cli.reload_mcp.choice_once_hint")),
         ("always", t("cli.reload_mcp.choice_always"), t("cli.reload_mcp.choice_always_hint")),
@@ -105,7 +105,7 @@ class BannerPlan(NamedTuple):
 def banner_plan(cli, console) -> BannerPlan:
     """The welcome banner's plan. The compact banner (``banner_kw`` None) is for a narrow terminal,
     ``display.compact``, or a gateway session with no snapshot yet."""
-    from agent.context_pin import is_context_pinned
+    from agent.context_pin import agent_context_marker
     from hermes_cli.gateway_tools_notify import gateway_store
     store = gateway_store(cli)
     inventory = store.banner_inventory() if store is not None else None
@@ -117,8 +117,7 @@ def banner_plan(cli, console) -> BannerPlan:
     return BannerPlan(store, inventory, ctx_len, dict(
         console=console, model=cli.model, cwd=os.getenv("TERMINAL_CWD", os.getcwd()),
         enabled_toolsets=cli.enabled_toolsets, session_id=cli.session_id, context_length=ctx_len,
-        provider=cli.provider,
-        context_pinned=is_context_pinned(ctx_len, getattr(agent, "_config_context_length", None))))
+        provider=cli.provider, context_marker=agent_context_marker(agent) if agent is not None else ""))
 
 
 class CLIInfoMixin:
@@ -182,7 +181,7 @@ class CLIInfoMixin:
 
                 def _refresh_banner_snapshot() -> None:
                     try:
-                        from model_tools import get_toolset_for_tool
+                        from tools.schemas import get_toolset_for_tool
                         tools = get_tool_definitions(
                             enabled_toolsets=self.enabled_toolsets,
                             disabled_toolsets=self.disabled_toolsets, quiet_mode=True)
@@ -197,7 +196,7 @@ class CLIInfoMixin:
                 ).start()
             else:
                 # Cold path: compute live, then persist the snapshot for the next launch.
-                from model_tools import get_toolset_for_tool
+                from tools.schemas import get_toolset_for_tool
                 tools = get_tool_definitions(enabled_toolsets=self.enabled_toolsets,
                                              disabled_toolsets=self.disabled_toolsets, quiet_mode=True)
                 availability = compute_toolset_availability(self.enabled_toolsets)
@@ -211,8 +210,9 @@ class CLIInfoMixin:
         # Tool discovery is deferred on the Termux bare prompt path (warnings show once tools
         # init). On the snapshot fast path the check walks every check_fn (~180ms) — run it in
         # the background and let its output land above the prompt (patch_stdout-safe).
-        if isinstance((gateway_inventory or {}).get("tool_availability_warnings"), list):
-            self._print_gateway_tool_warnings(gateway_inventory["tool_availability_warnings"])
+        tool_warnings = (gateway_inventory or {}).get("tool_availability_warnings")
+        if isinstance(tool_warnings, list):
+            self._print_gateway_tool_warnings(tool_warnings)
         elif not on_gateway and os.environ.get("HERMES_DEFER_AGENT_STARTUP") != "1":
             if getattr(self, "_defer_tool_warnings", False):
                 threading.Thread(
@@ -223,7 +223,8 @@ class CLIInfoMixin:
                 self._show_tool_availability_warnings()
 
         # Low context warning — tied to the runtime guard so guidance cannot drift.
-        from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, is_local_endpoint
+        from agent.model_metadata import MINIMUM_CONTEXT_LENGTH
+        from agent.process_transport import is_local_server
         if ctx_len and ctx_len < MINIMUM_CONTEXT_LENGTH:
             self._console_print()
             self._console_print(f"[yellow]{t('cli.banner.context_too_low', tokens=f'{ctx_len:,}')}[/]")
@@ -238,7 +239,7 @@ class CLIInfoMixin:
                 fix = t("cli.banner.fix_ollama", tokens=str(MINIMUM_CONTEXT_LENGTH))
             elif _port == 1234:
                 fix = t("cli.banner.fix_lm_studio")
-            elif is_local_endpoint(base_url):  # llama.cpp / vLLM / any local server — not Ollama
+            elif is_local_server(base_url, getattr(self, "provider", None)):  # llama.cpp / vLLM / any local server — not Ollama
                 fix = t("cli.banner.fix_local_server",
                         tokens_k=str(MINIMUM_CONTEXT_LENGTH // 1000), tokens=str(MINIMUM_CONTEXT_LENGTH))
             else:
@@ -279,7 +280,9 @@ class CLIInfoMixin:
         except Exception:
             return False
         agent = getattr(self, "agent", None)
-        return model_supports_fast_mode(getattr(agent, "model", None) or getattr(self, "model", None))
+        def route(field):
+            return getattr(agent, field, None) or getattr(self, field, None)
+        return model_supports_fast_mode(route("model"), provider=route("provider"), base_url=route("base_url"))
 
     def _command_available(self, slash_command: str) -> bool:
         if slash_command == "/fast":
@@ -427,7 +430,7 @@ class CLIInfoMixin:
             tools, get_toolset_for_tool = remote
         else:
             from cli import get_tool_definitions
-            from model_tools import get_toolset_for_tool
+            from tools.schemas import get_toolset_for_tool
             # Pre-assembly list: /tools is a discovery surface, so it must show the full catalog
             # including tools deferred behind the tool_search bridge (users verify MCP installs here).
             tools = get_tool_definitions(enabled_toolsets=self.enabled_toolsets,
@@ -508,14 +511,47 @@ class CLIInfoMixin:
 
     def _should_handle_background_command_inline(
         self, text: str, has_images: bool = False) -> bool:
-        """Return True when /bg or /btw should be dispatched while the agent runs (their
+        """Return True when /bg, /btw or /pause should be dispatched while the agent runs (their
         ``CommandDef`` entries declare ``busy_policy="dispatch"``; the classic CLI honours it here)."""
-        return self._busy_inline_command(text, has_images, ("bg", "btw"))
+        return self._busy_inline_command(text, has_images, ("bg", "btw", "pause"))
 
     def _should_handle_stop_command_inline(self, text: str, has_images: bool = False) -> bool:
         """Return True when /stop should be dispatched while the agent runs: its ``CommandDef`` declares
         ``busy_policy="interrupt_then_dispatch"``, and queued it would only run after the turn it stops."""
         return self._busy_inline_command(text, has_images, ("stop",))
+
+    def _quick_command(self, name: str) -> tuple[str, dict] | None:
+        """The ``quick_commands`` entry ``/name`` runs → ``(key, entry)``; the typed spelling first
+        (report_now ≠ report-now). Idle dispatch tries it before any plugin command, so a quick command
+        owns its name mid-turn too, where it never dispatches beside the turn."""
+        from hermes_cli.commands import registered_command_key
+        quick = self.config.get("quick_commands", {}) or {}
+        key = registered_command_key(quick, name)
+        return None if key is None else (key, quick[key])
+
+    def _should_handle_plugin_command_inline(self, text: str, has_images: bool = False) -> bool:
+        """True for a plugin command registered with ``busy_policy="dispatch"`` typed while the agent
+        runs (a side thread beside the turn); any other plugin command, or a quick command shadowing
+        one (:meth:`_quick_command`), still waits for the turn."""
+        from cli import _looks_like_slash_command
+        if not text or has_images or not getattr(self, "_agent_running", False) or not _looks_like_slash_command(text):
+            return False
+        name = text.split(None, 1)[0].lstrip("/").lower()
+        if self._quick_command(name) is not None:
+            return False
+        from hermes_cli import gateway_plugin_commands
+        try:
+            return gateway_plugin_commands.runs_mid_turn(self, name)
+        except Exception:  # health: allow BLE001 -- an unreadable registry keeps main's queueing
+            return False
+
+    def _run_plugin_command_beside_turn(self, text: str) -> None:
+        """Run ``text`` (a mid-turn plugin command) on a thread of its own, never the UI thread: its
+        handler (on the gateway: a ``slash.exec`` with no deadline) may ask a choice through the
+        clarify panel, which the UI thread must stay free to draw and answer. Several may run at once,
+        each holding its own Ctrl+C wait (``gateway_connection.hold_wait``)."""
+        from agent.memory_provider import spawn_context_thread
+        spawn_context_thread(self.process_command, args=(text,), name="hermes-plugin-command").start()
 
     def handle_bang_shell(self, text: str) -> bool:
         """Run a ``!<command>`` submission. Returns True when it was handled.
@@ -557,7 +593,18 @@ class CLIInfoMixin:
             writer=lambda line: self._console_print(_rich_text_from_ansi(line)))
         if exit_code:
             self._console_print(f"[dim]{t('cli.shell.exited', code=str(exit_code))}[/]")
+        sync_resume = getattr(self, "_sync_program_resume", None)
+        if callable(sync_resume):
+            sync_resume(force=True)
         return True
+
+    def _cmd_platforms(self, cmd: str) -> None:
+        """``/platforms [list]`` shows status; pause/resume act on a running gateway's adapter."""
+        from hermes_cli.cli_info_lines import platforms_verb_notice
+        if notice := platforms_verb_notice(" ".join(cmd.split()[1:])):
+            print(f"  {notice}")
+            return
+        self._show_gateway_status()
 
     def _show_gateway_status(self):
         """Show status of the gateway and connected messaging platforms."""
@@ -585,12 +632,30 @@ class CLIInfoMixin:
         ``self.verbose`` or the agent's ``verbose_logging`` / ``quiet_mode`` (those belong to
         ``-v`` and ``/verbose-logging``).
         """
-        from cli import _cprint, save_config_value
         try:
             idx = _TOOL_PROGRESS_CYCLE.index(self.tool_progress_mode)
         except ValueError:
             idx = 2  # default to "all"
-        self.tool_progress_mode = _TOOL_PROGRESS_CYCLE[(idx + 1) % len(_TOOL_PROGRESS_CYCLE)]
+        self._apply_tool_progress_mode(_TOOL_PROGRESS_CYCLE[(idx + 1) % len(_TOOL_PROGRESS_CYCLE)])
+
+    def _handle_verbose_command(self, cmd_original: str) -> None:
+        """``/verbose`` cycles; ``/verbose off|new|all|verbose`` sets the level; ``/verbose focus
+        [on|off|status]`` toggles focus view (one "how much detail do I see" command)."""
+        from cli import _cprint
+        _name, word, rest = (cmd_original.strip().split(maxsplit=2) + ["", ""])[:3]
+        word = word.lower()
+        if not word:
+            return self._toggle_verbose()
+        if word in _TOOL_PROGRESS_CYCLE:
+            return self._apply_tool_progress_mode(word)
+        if word == "focus":
+            return self._handle_focus_command(f"/focus {rest}".strip())
+        _cprint(f"  {t('cli.verbose.usage')}")
+
+    def _apply_tool_progress_mode(self, mode: str) -> None:
+        """Make *mode* the live tool-progress mode and print its label (the /verbose write path)."""
+        from cli import _cprint, save_config_value
+        self.tool_progress_mode = mode
 
         # /verbose is the explicit tool-progress control, so cycling it takes ownership of the
         # mode back from focus view (else a "focus" badge + hidden-line counts would show while
@@ -600,11 +665,8 @@ class CLIInfoMixin:
             self._focus_saved_tool_progress = None
             self._focus_hidden_lines = 0
             self._focus_last_counted_tool = None
-            try:
-                from hermes_cli.focus_view import FOCUS_CONFIG_KEY
-                save_config_value(FOCUS_CONFIG_KEY, False)
-            except Exception:
-                pass
+            from hermes_cli.focus_view import FOCUS_CONFIG_KEY
+            save_config_value(FOCUS_CONFIG_KEY, False)  # reports its own failure and returns False
 
         if self.agent:
             self.agent.reasoning_callback = self._current_reasoning_callback()
@@ -625,6 +687,43 @@ class CLIInfoMixin:
             print(f"  {t('cli.usage.unknown_subcommand', args=' '.join(parts[1:]))}")
             return
         self._show_usage()
+
+    def _account_usage_view(self) -> tuple[list[str], list[str], bool, Any]:
+        """``(plan-limit lines, Nous section lines, nous_route, Nous dollar model or None)`` for `/usage`, from
+        one Nous account read. On a gateway session the owner answers for the route the session runs
+        (``session.account_usage``): this process's provider/base_url pair is not that route once /model or a
+        fallback moved the provider (the launch base_url stays). Off the gateway, the CLI's own route."""
+        from agent.billing_links import is_nous_inference_route
+        from hermes_cli.gateway_client import GatewayClientError
+        from hermes_cli.gateway_side import connection_for
+        if (connection := connection_for(self)) is not None:
+            try:
+                view = connection.call("session.account_usage", session_id=self.session_id, timeout=25) or {}
+            except GatewayClientError:
+                return [], [], False, None  # a failed read says nothing about the route: no Nous CTA
+            from agent.billing_usage import usage_model_from_wire
+            return (list(view.get("lines") or []), list(view.get("nous_lines") or []), view.get("nous_route") is True,
+                    usage_model_from_wire(view.get("nous_usage")))
+        from agent.account_usage_nous import nous_usage_view
+        provider, base_url = self._agent_or_self("provider") or "", self._agent_or_self("base_url") or ""
+        nous_route = is_nous_inference_route(provider, base_url)
+        nous_lines, usage = nous_usage_view(nous_route=nous_route,
+                                            credits_state=getattr(self.agent, "_credits_state", None) if self.agent else None)
+        return self._local_account_limit_lines(), nous_lines, nous_route, usage
+
+    def _print_usage_account_blocks(self) -> bool:
+        """`/usage`'s account blocks: the active provider's limits, then the Nous section whenever Nous is
+        signed in (its own heading off a Nous route), then the `/billing topup` CTA on a Nous route only. True if
+        anything printed."""
+        lines, nous_lines, nous_route, usage = self._account_usage_view()
+        shown = self._print_account_limits(lines)
+        if not nous_route:
+            return self._print_account_limits(nous_lines) or shown
+        # The Nous route keeps main's two-bar balance block and its call to action.
+        if self._print_nous_balance(usage, nous_lines):
+            self._print_usage_cta()
+            return True
+        return shown
 
     def _agent_or_self(self, name: str):
         """Provider-ish attribute from the live agent, falling back to the CLI's own value."""
@@ -726,13 +825,14 @@ class CLIInfoMixin:
         def _credits_or(fallback: str) -> None:
             # Account limits (e.g. Codex subscription windows) need only the configured provider
             # plus on-disk credentials, so they render without a live agent too (#42904).
-            shown = self._print_account_limits()
-            if self._print_nous_credits_block():
-                self._print_usage_cta()
-            elif not shown:
+            if not self._print_usage_account_blocks():
                 print(fallback)
 
         if not self.agent:
+            # A resumed session before its first turn: its saved cache window still says live or cold.
+            from agent.prompt_cache_clock import render_prompt_cache_state
+            if cache_state := render_prompt_cache_state(self._status_bar_cache_warm_until(None)):
+                print(f"  {t('cli.usage.label_prompt_cache'):<17} {cache_state}")
             _credits_or(t("cli.shared.no_active_agent"))
             return
         agent = self.agent
@@ -776,16 +876,16 @@ class CLIInfoMixin:
         print(f"  {'─' * 40}")
         from agent.context_breakdown import context_display_source
         mark = "~" if context_display_source(compressor) != "provider_usage" else ""
-        from agent.context_pin import context_pin_suffix
-        pin_suffix = context_pin_suffix(ctx_len, getattr(agent, '_config_context_length', None))
+        from agent.context_pin import agent_context_suffix
+        pin_suffix = agent_context_suffix(agent)  # " (pinned)" / " (fallback)"
         print(f"  {t('cli.usage.label_current_context'):<17} {mark}{last_prompt:,} / {ctx_len:,} ({mark}{pct:.0f}%){pin_suffix}")
         print(f"  {t('cli.usage.label_messages'):<17} {len(self.conversation_history)}")
         print(f"  {t('cli.usage.label_compressions'):<17} {compressor.compression_count}")
+        from agent.prompt_cache_clock import render_prompt_cache_state
+        if cache_state := render_prompt_cache_state(getattr(agent, "prompt_cache_warm_until", None)):
+            print(f"  {t('cli.usage.label_prompt_cache'):<17} {cache_state}")
 
-        self._print_account_limits()
-
-        if self._print_nous_credits_block():
-            self._print_usage_cta()
+        self._print_usage_account_blocks()
 
         if self.verbose:
             logging.getLogger().setLevel(logging.DEBUG)
@@ -794,33 +894,34 @@ class CLIInfoMixin:
         else:
             logging.getLogger().setLevel(logging.INFO)
 
-    def _print_account_limits(self) -> bool:
-        """Provider account limits block for `/usage`; True if anything printed.
-
-        Uses the live agent's route when present, else the CLI's own configured provider (the
-        TUI/Desktop slash-worker runs without an agent). Fetched off-thread with a hard timeout so
+    def _local_account_limit_lines(self) -> list[str]:
+        """This process's route's provider account limits: the live agent's, else the CLI's configured
+        provider (the TUI/Desktop slash-worker runs without an agent). Off-thread with a hard timeout so
         slow provider APIs don't hang the prompt; failures are non-fatal. Lazy import: pulls the
-        OpenAI SDK chain.
-        """
+        OpenAI SDK chain."""
         provider = self._agent_or_self("provider")
         if not provider:
-            return False
-        from agent.account_usage import fetch_account_usage, render_account_usage_lines
-        account_snapshot = None
+            return []
+        from agent.account_usage import account_limit_lines
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as _pool:
             try:
-                account_snapshot = _pool.submit(
-                    fetch_account_usage, provider, base_url=self._agent_or_self("base_url"),
+                return _pool.submit(
+                    account_limit_lines, provider, base_url=self._agent_or_self("base_url"),
                     api_key=self._agent_or_self("api_key"),
                 ).result(timeout=10.0)
-            except (concurrent.futures.TimeoutError, Exception):
-                account_snapshot = None
-        account_lines = [f"  {line}" for line in render_account_usage_lines(account_snapshot)]
-        if not account_lines:
+            except concurrent.futures.TimeoutError:
+                return []
+            except Exception:  # a provider's own fetch or render: /usage still prints the rest
+                logging.getLogger(__name__).debug("account limits for /usage failed", exc_info=True)
+                return []
+
+    def _print_account_limits(self, lines: list[str]) -> bool:
+        """The provider account limits block of `/usage`; True if anything printed."""
+        if not lines:
             return False
         print()
-        for line in account_lines:
-            print(line)
+        for line in lines:
+            print(f"  {line}")
         return True
 
     def _show_insights(self, command: str = "/insights"):
@@ -855,12 +956,12 @@ class CLIInfoMixin:
         CONFIG_WATCH_INTERVAL seconds) and react.
 
         Default (``mcp.auto_reload_on_config_change: true``) auto-triggers ``_reload_mcp()``.
-        When opted out it only notifies and points at ``/reload-mcp`` — every reload rebuilds the
+        When opted out it only notifies and points at ``/reload mcp`` — every reload rebuilds the
         tool surface and INVALIDATES the provider prompt cache (next message re-sends the full
         prefix), so silent reloads are wrong when external tooling rewrites config.yaml often.
 
-        Instead it notifies the user that the config changed and that they can apply it with ``/reload-mcp``
-        — while warning that ``/reload-mcp`` rebuilds the tool surface and **invalidates the provider prompt
+        Instead it notifies the user that the config changed and that they can apply it with ``/reload mcp``
+        — while warning that ``/reload mcp`` rebuilds the tool surface and **invalidates the provider prompt
         cache** (the next message re-sends the full input prefix, expensive on long-context / high-reasoning
         models). See #1474.
         """
@@ -903,7 +1004,7 @@ class CLIInfoMixin:
             print()
             print(t("cli.mcp_watch.changed_reload_skipped"))
             print(f"   {t('cli.mcp_watch.not_applied_run')}")
-            print("     /reload-mcp")
+            print("     /reload mcp")
             print(f"   {t('cli.mcp_watch.cache_note')}")
             return
 
@@ -913,12 +1014,12 @@ class CLIInfoMixin:
         threading.Thread(target=self._reload_mcp, daemon=True).start()
 
     def _confirm_and_reload_mcp(self, cmd_original: str = "") -> None:
-        """Interactive /reload-mcp — confirm (Approve Once / Always Approve / Cancel, gated by
+        """Interactive /reload mcp — confirm (Approve Once / Always Approve / Cancel, gated by
         ``approvals.mcp_reload_confirm``, default on), then reload. The config watcher's
         auto-reload calls ``_reload_mcp`` directly. Reloading invalidates the provider prompt cache
         (tool schemas are baked into the system prompt), hence the warning."""
         choice = _gated_confirm(
-            self, "reload-mcp", "mcp_reload_confirm",
+            self, "reload mcp", "mcp_reload_confirm",
             title=t("cli.reload_mcp.title"),
             detail=t("cli.reload_mcp.detail"),
             choices=_reload_mcp_choices(),
@@ -931,7 +1032,7 @@ class CLIInfoMixin:
             self._reload_mcp()
 
     def _reload_gateway_mcp(self, connection):
-        """``/reload-mcp`` on the shared gateway: the gateway owns the MCP servers and the session's
+        """``/reload mcp`` on the shared gateway: the gateway owns the MCP servers and the session's
         agent, so it reconciles them with config and refreshes its agents (``reload.mcp``); main's
         "Agent updated" line then counts the tools the gateway session now loads."""
         from hermes_cli.gateway_client import GatewayClientError
@@ -958,27 +1059,36 @@ class CLIInfoMixin:
         if (connection := connection_for(self)) is not None:
             return self._reload_gateway_mcp(connection)
         try:
-            from tools.mcp_tool_lifecycle import shutdown_mcp_servers
-            from tools.mcp_tool_discovery import discover_mcp_tools
-            from tools.mcp_tool_agent import reprobe_tool_availability
-            from tools.mcp_tool import _servers, _lock
-            with _lock:
-                old_servers = set(_servers.keys())
+            from tools.mcp.manager import get_mcp_manager
+            from tools.mcp.runtime import connected_mcp_server_names
+            from agent.tool_snapshot import reprobe_tool_availability
+            from tools.registry import registry
+            mgr = get_mcp_manager()
+            old_servers = connected_mcp_server_names()
             if not self._command_running:
                 print(t("cli.reload_mcp.reloading"))
 
-            shutdown_mcp_servers()
-            reprobe_tool_availability()  # explicit reload also re-probes check_fn availability
-            new_tools = discover_mcp_tools()  # reads config.yaml fresh
-
-            with _lock:
-                connected_servers = set(_servers.keys())
+            mgr.retry_connections_now()
+            reconciled = mgr.reconcile() or {}
+            woken = mgr.wake_disconnected()
+            mgr.refresh_tools()
+            reprobe_tool_availability()
+            connected_servers = connected_mcp_server_names()
+            new_tools = [
+                tool_name
+                for name in sorted(connected_servers)
+                for tool_name in registry.get_tool_names_for_toolset(f"mcp-{name}")
+            ]
+            restarted_names = (
+                (set(reconciled.get("added") or ()) & old_servers)
+                | (set(woken) & connected_servers)
+            )
             # English labels are model-facing (the [IMPORTANT: …] note below); the printed lines
             # resolve their own localized key per bucket.
             diff = {
-                "Added": connected_servers - old_servers,
+                "Added": connected_servers - old_servers - restarted_names,
                 "Removed": old_servers - connected_servers,
-                "Reconnected": connected_servers & old_servers}
+                "Reconnected": restarted_names}
             for label, key in (("Reconnected", "cli.reload_mcp.reconnected"), ("Added", "cli.reload_mcp.added"),
                                ("Removed", "cli.reload_mcp.removed")):
                 if diff[label]:
@@ -992,7 +1102,7 @@ class CLIInfoMixin:
             # gateway reload / late-binding paths (name-diff, thread-safe, additive-preserving so
             # memory-provider and context-engine tools survive the rebuild).
             if self.agent is not None:
-                from tools.mcp_tool_agent import refresh_agent_mcp_tools
+                from agent.tool_snapshot import refresh_agent_mcp_tools
                 # Pick up servers ENABLED in config this session: enabled_toolsets was resolved at
                 # startup, so merge now-connected names in (unless `all`/`*` is pinned) so a
                 # freshly-added server isn't filtered out. Mirrors startup (see __init__).
@@ -1008,23 +1118,16 @@ class CLIInfoMixin:
                 if enabled_override is not None:
                     self.enabled_toolsets = enabled_override
 
-            # Tell the model tools changed — appended at the END so the prefix cache survives.
-            change_parts = [
-                f"{label} servers: {', '.join(sorted(names))}" for label, names in diff.items() if names
-            ]
-            tool_summary = f"{len(new_tools)} MCP tool(s) now available" if new_tools else "No MCP tools available"
-            change_detail = ". ".join(change_parts) + ". " if change_parts else ""
-            self.conversation_history.append({
-                "role": "user",
-                "content": f"[IMPORTANT: MCP servers have been reloaded. {change_detail}{tool_summary}. The tool list for this conversation has been updated accordingly.]",
-            })
-
-            # Persist now so the session log reflects the refreshed tools list (best-effort).
+            from agent.plugin_live_notes import queue_plugin_notice
+            from tools.mcp.schema import format_mcp_reconcile_notice
+            notice = format_mcp_reconcile_notice(
+                added=list(diff.get("Added") or ()),
+                removed=list(diff.get("Removed") or ()),
+                restarted=list(diff.get("Reconnected") or ()),
+                tool_count=len(new_tools),
+            )
             if self.agent is not None:
-                try:
-                    self.agent._persist_session(self.conversation_history, self.conversation_history)
-                except Exception:
-                    pass
+                queue_plugin_notice(self.agent, "mcp:reconcile", notice)
 
             print(f"  {t('cli.reload_mcp.agent_updated', count=str(len(self.agent.tools if self.agent else [])))}")
         except Exception as e:

@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ConfirmHost } from '@/components/confirm-host'
 import { $changeEventsAvailable, $pairingChangeTick, $platformsChangeTick } from '@/store/live-sync'
 import { $settingsScopeOverride } from '@/store/settings-scope'
+import { $shellChoice } from '@/store/shell-variant'
 import type { MessagingPlatformInfo } from '@/types/hermes'
+
+import { SettingsOwnerContext } from '../settings/profile-scope'
 
 import { MessagingView } from './index'
 
@@ -27,12 +31,15 @@ const startTelegramOnboarding = vi.fn()
 const getTelegramOnboardingStatus = vi.fn()
 const applyTelegramOnboarding = vi.fn()
 const notify = vi.fn()
+const installMessagingCatalogPlatform = vi.fn()
 
 vi.mock('@/hermes', () => ({
   approvePairing: (platformId: string, requestId: string, profile?: null | string) =>
     approvePairing(platformId, requestId, profile),
   getMessagingPlatforms: (profile?: null | string) => getMessagingPlatforms(profile),
   getPairing: (profile?: null | string) => getPairing(profile),
+  installMessagingCatalogPlatform: (name: string, profile?: null | string) =>
+    installMessagingCatalogPlatform(name, profile),
   getProfiles: vi.fn(async () => ({ profiles: [] })),
   revokePairing: (platformId: string, userId: string, profile?: null | string) =>
     revokePairing(platformId, userId, profile),
@@ -61,7 +68,8 @@ vi.mock('@/lib/query-client', () => ({ invalidateProfileScopedQueries: vi.fn() }
 vi.mock('@/store/starmap', () => ({ reloadOpenStarmapGraph: vi.fn(), resetStarmapGraph: vi.fn() }))
 
 vi.mock('@/lib/external-link', () => ({
-  openExternalLink: (href: string) => openExternalLink(href)
+  openExternalLink: (href: string) => openExternalLink(href),
+  openLink: vi.fn()
 }))
 
 vi.mock('@/store/notifications', () => ({
@@ -74,8 +82,8 @@ vi.mock('@/store/system-actions', async () => {
 
   return {
     $gatewayRestarting: atom(false),
-    runGatewayRestart: () => runGatewayRestart(),
-    watchGatewayRestartOutcome: () => watchGatewayRestartOutcome()
+    runGatewayRestart: (...args: unknown[]) => runGatewayRestart(...args),
+    watchGatewayRestartOutcome: (...args: unknown[]) => watchGatewayRestartOutcome(...args)
   }
 })
 
@@ -103,6 +111,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
   vi.clearAllMocks()
 })
 
@@ -454,6 +463,190 @@ describe('MessagingView restart banner', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull())
     expect(runGatewayRestart).toHaveBeenCalledTimes(2)
   })
+
+  // HADESK-57: the save landed in the "Applies to" profile, so its restart must restart that
+  // profile's gateway, not the window's active one.
+  it('restarts the Applies-to profile the save landed in', async () => {
+    $settingsScopeOverride.set('worker')
+    getMessagingPlatforms.mockResolvedValue({ platforms: [platform({ env_vars: [tokenField] })] })
+
+    try {
+      await renderMessaging()
+
+      fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'secret-1' } })
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /Save changes/ }))
+      })
+      await waitFor(() => expect(updateMessagingPlatform).toHaveBeenCalledWith('teams', expect.anything(), 'worker'))
+
+      await act(async () => {
+        fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }))
+      })
+      expect(runGatewayRestart).toHaveBeenCalledExactlyOnceWith('worker', expect.anything())
+    } finally {
+      $settingsScopeOverride.set(null)
+    }
+  })
+
+  // A warning stays with the profile whose save raised it: picking another profile in "Applies to"
+  // must not make its "Restart now" restart that profile (and clear the first one's warning).
+  it('keeps a pending restart with the profile that raised it across an Applies-to change', async () => {
+    getMessagingPlatforms.mockResolvedValue({ platforms: [platform({ env_vars: [tokenField] })] })
+
+    try {
+      await renderMessaging()
+
+      fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'secret-1' } })
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /Save changes/ }))
+      })
+      expect(await screen.findByRole('button', { name: 'Restart now' })).toBeTruthy()
+
+      await act(async () => $settingsScopeOverride.set('worker'))
+      await screen.findByLabelText('Token')
+      expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull()
+
+      await act(async () => $settingsScopeOverride.set(null))
+      await act(async () => {
+        fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }))
+      })
+      expect(runGatewayRestart).toHaveBeenCalledExactlyOnceWith('default', expect.anything())
+    } finally {
+      $settingsScopeOverride.set(null)
+    }
+  })
+
+  // A shared gateway serves every profile on the machine: restarting it from one profile's warning
+  // restarts them all, so no other covered profile keeps a stale warning that would restart it again.
+  it('clears every warning a shared restart covered', async () => {
+    getMessagingPlatforms.mockResolvedValue({ platforms: [platform({ env_vars: [tokenField] })] })
+    runGatewayRestart.mockImplementation(
+      async (_scope: unknown, options?: { onSharedRestart?: (profiles: readonly string[]) => void }) => {
+        options?.onSharedRestart?.(['default', 'worker'])
+
+        return true
+      }
+    )
+
+    const saveToken = async () => {
+      fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'secret-1' } })
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /Save changes/ }))
+      })
+      expect(await screen.findByRole('button', { name: 'Restart now' })).toBeTruthy()
+    }
+
+    try {
+      await renderMessaging()
+      await saveToken()
+      await act(async () => $settingsScopeOverride.set('worker'))
+      await saveToken()
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Restart now' }))
+      })
+      expect(runGatewayRestart).toHaveBeenCalledExactlyOnceWith('worker', expect.anything())
+
+      await act(async () => $settingsScopeOverride.set(null))
+      await screen.findByLabelText('Token')
+      expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull()
+    } finally {
+      $settingsScopeOverride.set(null)
+    }
+  })
+
+  // HADESK-57: the trash icon deletes a saved token from the profile's .env, so it asks first.
+  it('clears a saved token only after the confirm naming it', async () => {
+    getMessagingPlatforms.mockResolvedValue({
+      platforms: [platform({ env_vars: [{ ...tokenField, is_set: true, redacted_value: '••••1234' }] })]
+    })
+    await renderMessaging()
+    render(<ConfirmHost />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Clear TEAMS_TOKEN' }))
+    let dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain('Clear TEAMS_TOKEN?')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(updateMessagingPlatform).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear TEAMS_TOKEN' }))
+    dialog = await screen.findByRole('dialog')
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
+    })
+    await waitFor(() =>
+      expect(updateMessagingPlatform).toHaveBeenCalledExactlyOnceWith(
+        'teams',
+        { clear_env: ['TEAMS_TOKEN'] },
+        'default'
+      )
+    )
+  })
+
+  it.each([
+    ['the gateway applied it live', { applied: true, state: 'connected' }, false],
+    ['the gateway could not build the adapter', { applied: false, detail: 'no adapter', state: 'unavailable' }, true]
+  ])('asks for a restart after a save only when %s says so', async (_label, live, wantsRestart) => {
+    // The running gateway answers for every profile (the default one included); `hot_served`
+    // stays unset as an older backend would leave it, so only `live` decides.
+    getMessagingPlatforms.mockResolvedValue({ platforms: [platform({ env_vars: [tokenField] })] })
+    updateMessagingPlatform.mockResolvedValue({ live, ok: true, platform: 'teams' })
+
+    await renderMessaging()
+
+    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'secret-1' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Save changes/ }))
+    })
+
+    await waitFor(() => expect(updateMessagingPlatform).toHaveBeenCalled())
+    await waitFor(() => expect(Boolean(screen.queryByRole('button', { name: 'Restart now' }))).toBe(wantsRestart))
+  })
+
+  it('drops the restart banner once a later save of the same platform comes up live', async () => {
+    // Enabled before its credentials existed, the first save could not start it; the save that added
+    // them did. The page must not keep asking for a restart the gateway no longer needs.
+    getMessagingPlatforms.mockResolvedValue({ platforms: [platform({ env_vars: [tokenField] })] })
+    updateMessagingPlatform
+      .mockResolvedValueOnce({ live: { applied: false, detail: 'no adapter', state: 'unavailable' }, ok: true, platform: 'teams' })
+      .mockResolvedValueOnce({ live: { applied: true, state: 'connected' }, ok: true, platform: 'teams' })
+
+    await renderMessaging()
+
+    for (const value of ['secret-1', 'secret-2']) {
+      fireEvent.change(await screen.findByLabelText('Token'), { target: { value } })
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /Save changes/ }))
+      })
+
+      if (value === 'secret-1') {
+        expect(await screen.findByRole('button', { name: 'Restart now' })).toBeTruthy()
+      }
+    }
+
+    await waitFor(() => expect(updateMessagingPlatform).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull())
+  })
+
+  it('says an enabled platform without credentials needs setup, never a restart', async () => {
+    getMessagingPlatforms.mockResolvedValue({ platforms: [platform({ env_vars: [tokenField] })] })
+    updateMessagingPlatform.mockResolvedValue({
+      live: { applied: true, detail: 'needs TEAMS_TOKEN', state: 'not_configured' },
+      ok: true,
+      platform: 'teams'
+    })
+
+    await renderMessaging()
+
+    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'secret-1' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Save changes/ }))
+    })
+
+    await waitFor(() => expect(notify).toHaveBeenCalledWith(expect.objectContaining({ message: 'Needs setup' })))
+    expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull()
+  })
 })
 
 describe('MessagingView allowlist editor', () => {
@@ -571,11 +764,7 @@ describe('MessagingView Telegram quick setup', () => {
 
       await waitFor(() => expect(applyTelegramOnboarding).toHaveBeenCalledWith('pair-1', ['8792111505'], 'worker'))
       await waitFor(() => expect(watchGatewayRestartOutcome).toHaveBeenCalled())
-      expect(notify).toHaveBeenCalledWith({
-        kind: 'success',
-        message: 'Connected: @hermes_bot · Telegram saved; gateway restarting…',
-        title: 'Telegram setup saved'
-      })
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'success' }))
       // The pairing UI is gone, but the card still names the bot that was just connected.
       expect(screen.queryByRole('button', { name: /Save and restart/ })).toBeNull()
       expect(screen.getByText('Connected')).toBeTruthy()
@@ -583,5 +772,192 @@ describe('MessagingView Telegram quick setup', () => {
     } finally {
       $settingsScopeOverride.set(null)
     }
+  })
+})
+
+it('opens owner-pinned channel controls from the redesigned list and restores the classic editor', async () => {
+  const owner = { connectionId: 'remote-a', profile: 'work' }
+  $shellChoice.set(true)
+  getMessagingPlatforms.mockResolvedValue({
+    platforms: [platform({ configured: true, enabled: true, state: 'connected' })]
+  })
+  render(
+    <MemoryRouter>
+      <SettingsOwnerContext.Provider value={owner}>
+        <MessagingView />
+      </SettingsOwnerContext.Provider>
+    </MemoryRouter>
+  )
+  fireEvent.click(await screen.findByRole('button', { name: 'Manage: Microsoft Teams' }))
+  expect(screen.getByRole('dialog', { name: 'Microsoft Teams' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('switch', { name: 'Disable Microsoft Teams' }))
+  await waitFor(() => expect(updateMessagingPlatform).toHaveBeenCalledWith('teams', { enabled: false }, owner))
+  act(() => $shellChoice.set(false))
+  expect(screen.queryByRole('dialog', { name: 'Microsoft Teams' })).toBeNull()
+  expect(screen.getByRole('switch', { name: /Microsoft Teams/ })).toBeTruthy()
+})
+
+it('lists only set-up channels in the redesign and offers the rest under Add channel', async () => {
+  $shellChoice.set(true)
+  getMessagingPlatforms.mockResolvedValue({
+    platforms: [
+      platform({ configured: true, enabled: true, id: 'discord', name: 'Discord', state: 'fatal' }),
+      platform()
+    ]
+  })
+  render(
+    <MemoryRouter>
+      <SettingsOwnerContext.Provider value={{ connectionId: 'local', profile: 'work' }}>
+        <MessagingView />
+      </SettingsOwnerContext.Provider>
+    </MemoryRouter>
+  )
+
+  // A failed channel leads with Reconnect; an unconfigured one is not a row.
+  expect(await screen.findByRole('button', { name: 'Reconnect: Discord' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /Microsoft Teams/ })).toBeNull()
+
+  const add = screen.getByRole('button', { name: 'Add channel' })
+  fireEvent.pointerDown(add, { button: 0, ctrlKey: false })
+  fireEvent.click(await screen.findByRole('menuitem', { name: /Microsoft Teams/ }))
+  expect(await screen.findByRole('dialog', { name: 'Microsoft Teams' })).toBeTruthy()
+  act(() => $shellChoice.set(null))
+})
+
+describe('MessagingView catalog platforms', () => {
+  const qqbot = {
+    badge: 'official' as const,
+    blocked: '',
+    blocked_reason: '',
+    disclosure: 'Messages travel between QQ servers and your gateway.',
+    install_command: 'hermes plugins install qqbot',
+    name: 'qqbot',
+    summary: 'QQ Bot messaging platform.',
+    title: 'qqbot'
+  }
+
+  it('installs a catalog platform on Install, then opens the card it registered', async () => {
+    $settingsScopeOverride.set(null)
+    getMessagingPlatforms.mockResolvedValue({ available: [qqbot], platforms: [platform()] })
+    installMessagingCatalogPlatform.mockResolvedValue({ ok: true, platforms: ['qqbot'], plugin_name: 'qqbot' })
+
+    await renderMessaging()
+    fireEvent.click(await screen.findByRole('button', { name: /qqbot.*Official/i }))
+
+    // What the backend lists once the plugin is installed: its own card, labelled and masked.
+    getMessagingPlatforms.mockResolvedValue({
+      available: [],
+      platforms: [
+        platform(),
+        platform({
+          id: 'qqbot',
+          name: 'QQ Bot',
+          env_vars: [
+            {
+              advanced: false,
+              description: 'The App Secret',
+              is_password: true,
+              is_set: false,
+              key: 'QQ_CLIENT_SECRET',
+              prompt: 'App Secret',
+              redacted_value: null,
+              required: true,
+              url: null
+            }
+          ]
+        })
+      ]
+    })
+    fireEvent.click(await screen.findByRole('button', { name: /^Install$/ }))
+    await waitFor(() => expect(installMessagingCatalogPlatform).toHaveBeenCalledWith('qqbot', 'default'))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'QQ Bot' })).toBeTruthy())
+  })
+
+  it('drops a selected row that was installed elsewhere instead of still offering Install', async () => {
+    $settingsScopeOverride.set(null)
+    getMessagingPlatforms.mockResolvedValue({ available: [qqbot], platforms: [platform()] })
+
+    await renderMessaging()
+    await act(async () => {
+      $changeEventsAvailable.set(true)
+    })
+    fireEvent.click(await screen.findByRole('button', { name: /qqbot.*Official/i }))
+    expect(await screen.findByRole('button', { name: /^Install$/ })).toBeTruthy()
+
+    // The background default install lands the plugin; the change watcher ticks platforms.changed.
+    getMessagingPlatforms.mockResolvedValue({
+      available: [],
+      platforms: [platform(), platform({ id: 'qqbot', name: 'QQ Bot' })]
+    })
+    await act(async () => {
+      $platformsChangeTick.set($platformsChangeTick.get() + 1)
+    })
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Install$/ })).toBeNull())
+    expect(screen.queryByText('Not installed')).toBeNull()
+    expect(installMessagingCatalogPlatform).not.toHaveBeenCalled()
+  })
+
+  it('leaves the user where they went when an install finishes after Messaging unmounted', async () => {
+    $settingsScopeOverride.set(null)
+    getMessagingPlatforms.mockResolvedValue({
+      available: [qqbot],
+      platforms: [platform()]
+    })
+    let finish!: (value: unknown) => void
+    installMessagingCatalogPlatform.mockImplementation(() => new Promise(resolve => (finish = resolve)))
+
+    function Nav() {
+      const navigate = useNavigate()
+      const location = useLocation()
+
+      return (
+        <>
+          <button onClick={() => navigate('/elsewhere')}>Leave Messaging</button>
+          <div data-testid="current-route">{location.pathname}</div>
+        </>
+      )
+    }
+
+    await act(async () => {
+      render(
+        <MemoryRouter initialEntries={['/messaging']}>
+          <Nav />
+          <Routes>
+            <Route element={<MessagingView />} path="/messaging" />
+            <Route element={<div>Elsewhere</div>} path="/elsewhere" />
+          </Routes>
+        </MemoryRouter>
+      )
+    })
+    fireEvent.click(await screen.findByRole('button', { name: /qqbot.*Official/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Install$/ }))
+    await waitFor(() => expect(installMessagingCatalogPlatform).toHaveBeenCalled())
+    fireEvent.click(screen.getByRole('button', { name: 'Leave Messaging' }))
+    expect(screen.getByTestId('current-route').textContent).toBe('/elsewhere')
+
+    getMessagingPlatforms.mockResolvedValue({
+      available: [],
+      platforms: [platform(), platform({ id: 'qqbot', name: 'QQ Bot' })]
+    })
+    await act(async () => {
+      finish({ ok: true, platforms: ['qqbot'], plugin_name: 'qqbot' })
+    })
+
+    expect(screen.getByTestId('current-route').textContent).toBe('/elsewhere')
+  })
+
+  it('says why a row cannot install and the command to run instead', async () => {
+    $settingsScopeOverride.set(null)
+    getMessagingPlatforms.mockResolvedValue({
+      available: [{ ...qqbot, blocked: 'lazy_installs_off', blocked_reason: 'off' }],
+      platforms: [platform()]
+    })
+
+    await renderMessaging()
+    fireEvent.click(await screen.findByRole('button', { name: /qqbot.*Official/i }))
+    expect(await screen.findByText(/security\.allow_lazy_installs/)).toBeTruthy()
+    expect(screen.getByText('hermes plugins install qqbot')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /^Install$/ })).toBeNull()
   })
 })

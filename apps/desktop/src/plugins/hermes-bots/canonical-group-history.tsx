@@ -1,19 +1,55 @@
 import * as sdk from '@hermes/plugin-sdk'
-import { useEffect, useRef, useState } from 'react'
+import { Codicon, Tip, type ToolRecord } from '@hermes/plugin-sdk'
+import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 
 import { type CanonicalGroupAttachment, CanonicalGroupAttachments, fetchCanonicalGroupAttachment } from './canonical-group-attachments'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
+import { ASSIGNMENT_EVENT_KIND, CanonicalGroupAssignmentRow } from './canonical-group-lead'
+import { CanonicalGroupContinuedRow, CanonicalGroupPausedRow, type CanonicalGroupPausedRowProps, CanonicalGroupRoutedRow, CONTINUED_EVENT_KIND, isBoundedActivity, pausedDiscussions, ROUTED_EVENT_KIND } from './canonical-group-routed'
 import type { CanonicalGroupBinding, CanonicalRoomMember } from './canonical-groups'
+import { groupMentionText } from './group-mention-text'
+import type { GroupReasonMessages } from './group-reason-locales'
+import { groupReasonText } from './group-reason-text'
+import { type RoomHandoff, roomHandoffs, type RoomLogEvent } from './group-room-status'
+import { fill, ROOM_AVATAR_SIZE, RoomActivityRow, RoomMessage, RoomNoticeRow } from './group-room-ui'
 
 const MessageTextContent = typeof sdk === 'undefined' ? undefined : sdk.MessageTextContent
-const Streamdown = typeof sdk === 'undefined' ? undefined : sdk.Streamdown
+// Feature-detected like the renderer above: an embedding without the shared tool rows keeps today's history.
+const ToolRecordRows = typeof sdk === 'undefined' || !('ToolRecordRows' in sdk) ? undefined : sdk.ToolRecordRows
+
+/** The gateway's display-only record of a settled reply's tool calls (``turn.tools``). */
+export const TOOLS_EVENT_KIND = 'turn.tools'
+
+/** A reply's finished tool calls, and how many past the gateway's cap were left out. */
+interface RecordedTools {
+  records: ToolRecord[]
+  omitted?: number
+}
+
+/** ``message_event_id`` -> that reply's finished tool calls; an older gateway sends none. */
+function toolRecordsByMessage(events: readonly CanonicalGroupEvent[]): Map<string, RecordedTools> {
+  const byMessage = new Map<string, RecordedTools>()
+
+  for (const event of events) {
+    const { message_event_id: messageId, omitted, tools } = event.payload
+
+    if (event.kind === TOOLS_EVENT_KIND && typeof messageId === 'string' && Array.isArray(tools)) {
+      byMessage.set(messageId, {
+        records: tools.filter((tool): tool is ToolRecord => typeof tool?.name === 'string'),
+        ...(typeof omitted === 'number' && omitted > 0 ? { omitted } : {})
+      })
+    }
+  }
+
+  return byMessage
+}
 
 export interface CanonicalGroupEvent {
   seq: number
   event_id?: string
   room_id?: string
   kind: string
-  payload: { text?: string; content?: string; attachments?: CanonicalGroupAttachment[]; member_id?: string; error?: string; reason?: string; reason_code?: string; status?: string }
+  payload: { text?: string; content?: string; attachments?: CanonicalGroupAttachment[]; member_id?: string; error?: string; reason?: string; reason_code?: string; status?: string; [key: string]: unknown }
   actor?: { kind?: string; id?: string; display_name?: string }
   created_at?: number
 }
@@ -23,9 +59,23 @@ interface CanonicalGroupHistoryProps {
   events: CanonicalGroupEvent[]
   members?: CanonicalRoomMember[]
   disabled?: boolean
+  /** Whether the room gateway offers file downloads and inline previews. */
+  downloads?: boolean
+  /** Hover Reply on a member's message: address the composer to that member. */
+  onReply?: (member: CanonicalRoomMember | undefined, text: string, thread: string | undefined, author: string) => void
+  /** A member's face; the workspace passes the Bot Mode avatar. */
+  avatarFor?: (name: string, size: number) => ReactNode
+  /** Continue/Stop for a paused discussion; absent `maxContinues` (older runtime) keeps the plain limit notice. */
+  pause?: Pick<CanonicalGroupPausedRowProps, 'busy' | 'stopping' | 'onContinue' | 'onStop'> & { maxContinues?: number }
 }
 
-function eventAuthor(event: CanonicalGroupEvent, roster: Map<string, CanonicalRoomMember>, isMessage: boolean) {
+/** The server stamps every `groups.send` from this Desktop as this principal, so it has no name of its own. */
+const isOwnDesktopMessage = (event: CanonicalGroupEvent) =>
+  event.kind === 'message.user' && event.actor?.kind === 'user' && event.actor.id === 'desktop' && !event.actor.display_name
+
+function eventAuthor(event: CanonicalGroupEvent, roster: Map<string, CanonicalRoomMember>, isMessage: boolean, you: string) {
+  if (isOwnDesktopMessage(event)) {return you}
+
   const memberId = isMessage
     ? event.actor?.kind === 'member' ? event.actor.id : undefined
     : event.payload.member_id
@@ -37,33 +87,34 @@ function eventAuthor(event: CanonicalGroupEvent, roster: Map<string, CanonicalRo
     (isMessage ? event.actor?.id : memberId)
 }
 
-function EventTime({ timestamp }: { timestamp?: number }) {
-  if (typeof timestamp !== 'number') {return null}
-  const at = new Date(timestamp * 1000)
+// The gateway stamps scheduler posts with a `cron:` / `cron-notice:` actor; a client cannot mint one.
+const isScheduledPost = (event: CanonicalGroupEvent) => event.kind === 'message.user' && /^cron(-notice)?:/.test(event.actor?.id ?? '')
 
-  if (!Number.isFinite(at.getTime())) {return null}
+function eventTimeMs(timestamp?: number) {
+  if (typeof timestamp !== 'number') {return undefined}
+  const at = timestamp * 1000
 
-  return <time className="text-[0.625rem] text-(--ui-text-quaternary)" dateTime={at.toISOString()}>{sdk.relativeTime(at.getTime())}</time>
+  return Number.isFinite(new Date(at).getTime()) ? at : undefined
 }
 
-function EventBody({ event, notice }: { event: CanonicalGroupEvent; notice?: string }) {
+function EventBody({ decorateText, event, labels, notice }: {
+  decorateText?: (children: ReactNode) => ReactNode; event: CanonicalGroupEvent; labels: GroupReasonMessages & { turnNoAnswer: string }; notice?: string
+}) {
   if (notice) {
-    const detail = event.payload.error || event.payload.reason || event.payload.reason_code
+    const reason = event.payload.error || event.payload.reason || event.payload.reason_code
+    const detail = reason === 'member_unavailable' ? labels.turnNoAnswer : groupReasonText(event.payload.error, labels) ||
+      groupReasonText(event.payload.reason, labels) || groupReasonText(event.payload.reason_code, labels)
 
-    return <p className="text-xs text-(--ui-text-secondary)" data-selectable-text="true">
-      <strong>{notice}</strong>{detail && <>: {detail}</>}
+    return <p className="min-w-0 text-[length:calc(0.6875rem*var(--conversation-meta-scale,1))] text-(--ui-text-tertiary)" data-selectable-text="true">
+      <strong className="font-medium text-(--ui-text-secondary)">{notice}</strong>{detail && <>: {detail}</>}
     </p>
   }
 
   const text = event.payload.text || event.payload.content || ''
 
-  return <div className="min-w-0 text-xs text-(--ui-text-secondary) [&_p]:mb-1 [&_p:last-child]:mb-0 [&_ul]:mb-1 [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:mb-1 [&_ol]:list-decimal [&_ol]:pl-4 [&_pre]:whitespace-pre-wrap [&_pre]:wrap-anywhere" data-selectable-text="true">
-    {/* The shared renderer (layout and large-message safeguards). media={false}: room text
-        may come from another machine, so its MEDIA: paths never resolve against this gateway;
-        room files keep their own download path below. */}
-    {MessageTextContent ? <MessageTextContent media={false} text={text} />
-      : Streamdown ? <Streamdown>{text}</Streamdown> : text}
-  </div>
+  // Remote room text cannot resolve local files, images, directives or rich fences.
+  // The shared preview renderer permits only explicit public web links, opened on a click.
+  return MessageTextContent ? <MessageTextContent decorateText={decorateText} media={false} previewOnly text={text} /> : <>{text}</>
 }
 
 // Previews download the whole file over RPC; larger or unsized images keep only Download.
@@ -153,9 +204,41 @@ function ImagePreview({ binding, eventId, attachment, disabled }: {
   return previewable ? <div ref={box}>{src && <img alt={attachment.name} className="max-h-64 max-w-full rounded object-contain" src={src} />}</div> : null
 }
 
-export function CanonicalGroupHistory({ binding, events, members = [], disabled = false }: CanonicalGroupHistoryProps) {
+export function CanonicalGroupHistory({ avatarFor, binding, events, members = [], disabled = false, downloads = true, onReply, pause }: CanonicalGroupHistoryProps) {
   const labels = useCanonicalGroupLabels()
-  const roster = new Map(members.map(member => [member.member_id, member]))
+  const historical = events.flatMap(event => event.kind === 'room.members_changed' && Array.isArray(event.payload.previous_members)
+    ? event.payload.previous_members as CanonicalRoomMember[] : [])
+
+  const roster = new Map([...historical, ...members].map(member => [member.member_id, member]))
+  const attributedMembers = [...roster.values()]
+  const mentionText = useMemo(() => {
+    if (!members.length) {return undefined}
+
+    return groupMentionText(
+      members.map(member => ({ name: member.handle || member.profile || member.member_id })),
+      { mentionBot: 'Bot', mentionEveryone: 'Everyone', mentionUser: labels.you }
+    )
+  }, [labels.you, members])
+  const maxContinues = pause?.maxContinues
+  const pauses = useMemo(() => typeof maxContinues === 'number' ? pausedDiscussions(events, maxContinues) : undefined, [events, maxContinues])
+  const toolRecords = useMemo(() => ToolRecordRows ? toolRecordsByMessage(events) : undefined, [events])
+
+  // One members × events scan per log or roster change, not per render.
+  const handoffsAfter = useMemo(() => {
+    const byEvent = new Map<number, RoomHandoff[]>()
+
+    for (const handoff of roomHandoffs(events as RoomLogEvent[], members)) {
+      const after = byEvent.get(handoff.afterSeq)
+
+      if (after) {after.push(handoff)} else {byEvent.set(handoff.afterSeq, [handoff])}
+    }
+
+    return byEvent
+  }, [events, members])
+
+  const nameOf = (id: string) => { const member = roster.get(id);
+
+ return member?.display_name || member?.handle || id }
 
   const notices = new Map([
     ['turn.failed', labels.turnFailed],
@@ -167,26 +250,115 @@ export function CanonicalGroupHistory({ binding, events, members = [], disabled 
     ['authority.lost', labels.authorityLost]
   ])
 
-  return <>{events.map(event => {
-    const notice = event.kind === 'room.activity' && event.payload.status === 'bounded'
-      ? labels.workLimitReached : notices.get(event.kind)
+  return <>{events.map(event => <Fragment key={event.seq}>
+    {event.kind === ASSIGNMENT_EVENT_KIND ? <CanonicalGroupAssignmentRow event={event} members={attributedMembers} />
+      : event.kind === ROUTED_EVENT_KIND ? <CanonicalGroupRoutedRow event={event} members={attributedMembers} />
+        : event.kind === CONTINUED_EVENT_KIND ? <CanonicalGroupContinuedRow />
+          : pause && pauses && isBoundedActivity(event)
+            ? <CanonicalGroupPausedRow busy={pause.busy} event={event} onContinue={pause.onContinue} onStop={pause.onStop} paused={pauses.get(event.seq) ?? { count: 0, actionable: false }} stopping={pause.stopping} />
+            : <HistoryRow avatarFor={avatarFor} binding={binding} decorateText={mentionText} disabled={disabled || !downloads} event={event} notices={notices} onReply={onReply} roster={roster} tools={event.event_id ? toolRecords?.get(event.event_id) : undefined} />}
+    {handoffsAfter.get(event.seq)?.map(handoff =>
+      <RoomActivityRow key={`handoff:${event.seq}:${handoff.to}`}>{fill(labels.handoff, { from: nameOf(handoff.from), to: nameOf(handoff.to) })}</RoomActivityRow>)}
+  </Fragment>)}</>
+}
 
-    const isMessage = event.kind === 'message' || event.kind === 'message.user' || event.kind === 'message.member'
+interface HistoryRowProps extends Pick<CanonicalGroupHistoryProps, 'avatarFor' | 'binding' | 'onReply'> {
+  decorateText?: (children: ReactNode) => ReactNode
+  disabled: boolean
+  event: CanonicalGroupEvent
+  notices: Map<string, string>
+  roster: Map<string, CanonicalRoomMember>
+  /** The reply's finished tool calls (``turn.tools``). */
+  tools?: RecordedTools
+}
 
-    if (!notice && !isMessage) {return null}
-    const author = eventAuthor(event, roster, isMessage)
-    const previewEventId = event.room_id === binding.roomId ? event.event_id : undefined
+function HistoryRow({ avatarFor, binding, decorateText, disabled, event, notices, onReply, roster, tools }: HistoryRowProps) {
+  const labels = useCanonicalGroupLabels()
 
-    return <div className="grid grid-cols-[minmax(0,1fr)] gap-1 px-2 py-1.5" key={event.seq}>
-    <div className="flex items-center gap-2">
-      {author && <strong className="text-[0.7rem] font-semibold text-(--ui-accent)">{author}</strong>}
-      <EventTime timestamp={event.created_at} />
-    </div>
-    <EventBody event={event} notice={notice} />
+  if (event.kind === 'room.members_changed') {
+    const { previous_members: previous, members: next } = event.payload
+
+    if (!Array.isArray(previous) || !Array.isArray(next)) {return null}
+    const before = new Map((previous as CanonicalRoomMember[]).map(member => [member.member_id, member]))
+    const after = new Map((next as CanonicalRoomMember[]).map(member => [member.member_id, member]))
+    const removed = [...before.values()].filter(member => !after.has(member.member_id))
+    const added = [...after.values()].filter(member => !before.has(member.member_id))
+
+    return <>
+      {removed.map(member => <RoomActivityRow icon="sign-out" key={member.member_id}>
+        {fill(labels.memberRemoved, { name: member.display_name || member.handle || member.member_id })}
+      </RoomActivityRow>)}
+      {added.map(member => <RoomActivityRow icon="person-add" key={member.member_id}>
+        {fill(labels.memberAdded, { name: member.display_name || member.handle || member.member_id })}
+      </RoomActivityRow>)}
+    </>
+  }
+
+  const notice = event.kind === 'room.activity' && event.payload.status === 'bounded' ? labels.workLimitReached : notices.get(event.kind)
+  const isMessage = MESSAGE_KINDS.has(event.kind)
+
+  if (!notice && !isMessage) {return null}
+  const author = eventAuthor(event, roster, isMessage, labels.you)
+  const memberId = isMessage ? (event.actor?.kind === 'member' ? event.actor.id : undefined) : event.payload.member_id
+  const member = roster.get(memberId ?? '')
+
+  if (notice) {
+    return <RoomNoticeRow avatar={member && avatarFor?.(member.profile || member.handle, 16)} kind={event.kind}>
+      {author && <span className="shrink-0 font-medium text-(--ui-text-secondary)">{author}</span>}
+      <EventBody event={event} labels={labels} notice={notice} />
+    </RoomNoticeRow>
+  }
+
+  return <MessageRow author={author} avatarFor={avatarFor} binding={binding} decorateText={decorateText} disabled={disabled} event={event} member={member} memberId={memberId} onReply={onReply} tools={tools} />
+}
+
+const MESSAGE_KINDS = new Set(['message', 'message.user', 'message.member'])
+
+function MessageRow({ author, avatarFor, binding, decorateText, disabled, event, member, memberId, onReply, tools }: Omit<HistoryRowProps, 'notices' | 'roster'> & {
+  author?: string; member?: CanonicalRoomMember; memberId?: string
+}) {
+  const labels = useCanonicalGroupLabels()
+  const isUser = event.actor?.kind !== 'member'
+  const text = event.payload.text || event.payload.content || ''
+  const canReply = !!onReply && !!text && (!!member || typeof event.payload.thread_id === 'string')
+  const face = isUser ? undefined : avatarFor?.(member?.profile || member?.handle || memberId || author || 'bot', ROOM_AVATAR_SIZE)
+
+  const badge = isScheduledPost(event)
+    ? <span className="shrink-0 rounded bg-(--ui-surface-2) px-1 text-[length:calc(0.625rem*var(--conversation-meta-scale,1))] text-(--ui-text-secondary)">{labels.scheduledPost}</span>
+    : undefined
+
+  return <RoomMessage actions={canReply ? <ReplyAction author={author ?? ''} event={event} member={isUser ? undefined : member} onReply={onReply!} text={text} /> : undefined}
+    author={author} avatar={face} badge={badge} handle={isUser ? undefined : member?.handle} isUser={isUser} timestampMs={eventTimeMs(event.created_at)}>
+    {!isUser && !!tools?.records.length && ToolRecordRows && <ToolRecordRows id={`${binding.roomId}:${event.event_id}`} omitted={tools.omitted} records={tools.records} />}
+    <EventBody decorateText={decorateText} event={event} labels={labels} />
+    <EventFiles binding={binding} disabled={disabled} event={event} />
+  </RoomMessage>
+}
+
+function EventFiles({ binding, disabled, event }: { binding: CanonicalGroupBinding; disabled: boolean; event: CanonicalGroupEvent }) {
+  const previewEventId = event.room_id === binding.roomId ? event.event_id : undefined
+
+  return <>
     {previewEventId && event.payload.attachments?.filter(a => a.kind === 'image').map(a =>
       <ImagePreview attachment={a} binding={binding} disabled={disabled} eventId={previewEventId} key={a.attachment_id ?? a.name} />)}
     {!!event.payload.attachments?.length && <CanonicalGroupAttachments
       attachments={event.payload.attachments.map(attachment => ({ ...attachment, event_id: event.event_id }))}
       binding={binding} disabled={disabled || !event.event_id || event.room_id !== binding.roomId} readOnly />}
-  </div>})}</>
+  </>
+}
+
+/** Hover Reply: continue this message's thread, addressed to its author. */
+function ReplyAction({ author, event, member, onReply, text }: {
+  author: string; event: CanonicalGroupEvent; member?: CanonicalRoomMember; text: string
+  onReply: NonNullable<CanonicalGroupHistoryProps['onReply']>
+}) {
+  const labels = useCanonicalGroupLabels()
+  const label = fill(labels.replyTo, { name: author })
+  const thread = typeof event.payload.thread_id === 'string' ? event.payload.thread_id : undefined
+
+  return <Tip label={label}>
+    <sdk.Button aria-label={label} className="text-(--ui-text-tertiary)" onClick={() => onReply(member, text, thread, author)} size="icon-xs" variant="ghost">
+      <Codicon name="reply" />
+    </sdk.Button>
+  </Tip>
 }

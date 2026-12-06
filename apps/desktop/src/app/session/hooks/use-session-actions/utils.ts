@@ -1,26 +1,24 @@
-import { mergeUsage } from '@hermes/shared'
-
 import { resolveSessionRpcOwner } from '@/app/contrib/wiring-routing'
 import { textWithoutReferenceLines } from '@/components/assistant-ui/reference-kinds'
 import { getSession } from '@/hermes'
-import { concatPartsByToolCall, sameAttachmentTurn, spliceOlderPreservedRows } from '@/lib/chat-messages'
+import { concatPartsByToolCall, keepWaitingToolCallsRunning, spliceOlderPreservedRows } from '@/lib/chat-messages'
 import {
   assistantTextPart,
   type ChatMessage,
   chatMessageText,
+  type GatewayEventPayload,
   preserveLocalAssistantErrors,
   textPart,
   toChatMessages
 } from '@/lib/chat-messages'
-import { normalizePersonalityValue } from '@/lib/chat-runtime'
 import { embeddedImageUrls, textWithoutEmbeddedImages } from '@/lib/embedded-images'
 import { parseErrorSurface } from '@/lib/error-surface'
 import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
 import { requestDesktopOnboardingForCredentialWarning } from '@/store/onboarding'
-import { pendingSnapshotFence, reconcilePendingSubmissions } from '@/store/pending-submissions'
+import { reconcileRuntimeInfoPending } from '@/store/pending-submissions'
 import { $activeGatewayProfile, $profiles, normalizeProfileKey } from '@/store/profile'
-import { $projectTree } from '@/store/projects'
+import { allProjectTreeSessions } from '@/store/project-tree'
 import {
   $cronSessions,
   $currentCwd,
@@ -36,10 +34,8 @@ import {
   setCurrentBranch,
   setCurrentCwdTransient,
   setCurrentFastMode,
-  setCurrentModel,
   setCurrentModelTransient,
   setCurrentPersonality,
-  setCurrentProvider,
   setCurrentProviderTransient,
   setCurrentReasoningEffort,
   setCurrentReasoningEffortWire,
@@ -59,7 +55,7 @@ import {
   tombstoneLifecycleChanged
 } from '@/store/session-removal'
 import type { SessionProfileRoute } from '@/store/session-request-router'
-import { runtimeSessionOwner, sessionTileOwnerRoute } from '@/store/session-states'
+import { $sessionStates, runtimeSessionOwner, sessionTileOwnerRoute } from '@/store/session-states'
 
 // Re-exported for the many session-actions/tile call sites that already import
 // it from here; the canonical definition lives in @/store/session.
@@ -69,21 +65,31 @@ import { reportBackendContract, reportInstallMethodWarning } from '@/store/updat
 import type { SessionCreateResponse, SessionInfo, SessionResumeResult, SessionRuntimeInfo } from '@/types/hermes'
 
 import type { ClientSessionState } from '../../../types'
+import { modelPickKey } from '../model-pick-ledger'
+import { fenceRuntimeSnapshotPatch, sessionInfoStatePatch } from '../use-message-stream/utils'
 
 import {
   committedReplyCovers,
   isStrictAnswerTextExtension,
-  pageReplyCommittingLiveRow,
+  livePlaceOnCommittedPage,
   replyAfterLastTool
 } from './committed-reply'
 import { chatMessageArraysEquivalent, chatMessagesEquivalent } from './message-equivalence'
+import {
+  isLiveTailRow,
+  liveOptimisticUserRun,
+  optimisticUserAlreadyRepresented,
+  optimisticUserMatchesCommitted,
+  refusedPromptCounterparts
+} from './optimistic-user-dedup'
 import {
   acknowledgedTranscriptBoundary,
   conflictingTranscriptIdentity,
   transcriptRowIds
 } from './pending-turn-identity'
+import { withoutStoredPluginCards } from './plugin-card-overlay'
 import { reconcileOwnerApprovalMode } from './runtime-owner'
-
+import { publishSessionUsage } from './session-usage'
 export {
   chatMessageArraysEquivalent,
   chatMessagesEquivalent,
@@ -111,15 +117,6 @@ function withAppendedText(message: ChatMessage, suffix: string): ChatMessage {
 /** Reasoning / tool-call parts that the gateway inflight dump cannot express. */
 function hasStructuralParts(message: ChatMessage): boolean {
   return message.parts.some(part => part.type === 'reasoning' || part.type === 'tool-call')
-}
-
-/**
- * A live-turn row — the gateway's text-only `inflight` projection, a
- * still-streaming local bubble, or an interim row sealed inside the running
- * turn — as opposed to a committed transcript row.
- */
-function isLiveTailRow(message: ChatMessage): boolean {
-  return message.pending === true || isLiveTailReplyId(message.id) || message.interim === true
 }
 
 /**
@@ -648,39 +645,7 @@ export function preserveLocalPendingTurnMessages(
   const nextIds = new Set(nextMessages.map(message => message.id))
   const previousRoleCounts = new Map<ChatMessage['role'], number>()
 
-  const newestOptimisticUser = [...previousMessages]
-    .reverse()
-    .find(message => message.role === 'user' && message.id.startsWith('user-'))
-
-  // A mid-turn redirect inserts its correction as a second optimistic user row
-  // directly before the live reply, so one turn can own a contiguous RUN of
-  // them. Preserving only the newest keeps the correction and drops the prompt
-  // that started the turn. Widen to the run — but only the contiguous one: any
-  // `user-*` row separated by an assistant reply is stale post-compression
-  // history, which is what the newest-only rule exists to discard.
-  const liveOptimisticUsers = new Set<ChatMessage>()
-
-  if (newestOptimisticUser) {
-    for (let index = previousMessages.indexOf(newestOptimisticUser); index > acknowledged.localIndex; index -= 1) {
-      const candidate = previousMessages[index]
-
-      if (candidate.role === 'user' && candidate.id.startsWith('user-')) {
-        liveOptimisticUsers.add(candidate)
-
-        continue
-      }
-
-      // Arrival-ordered mid-turn corrections sit BELOW the sealed live output
-      // (#73793): a live-tail assistant row between the prompt and its
-      // correction is still the same turn's run. Only a committed reply ends
-      // it — that is the post-compression staleness the rule exists to catch.
-      if (candidate.role === 'assistant' && isLiveTailRow(candidate)) {
-        continue
-      }
-
-      break
-    }
-  }
+  const liveOptimisticUsers = liveOptimisticUserRun(previousMessages, acknowledged.localIndex)
 
   // #121088: the acknowledged prompt's committed twin can sit anywhere in the
   // newly committed window — a compaction handoff or preserved-task notice
@@ -701,6 +666,8 @@ export function preserveLocalPendingTurnMessages(
       !isGatewaySystemMarker(message) &&
       (message.rowId !== undefined || message === newestAuthoritativeUser)
   )
+
+  const contentRefusedCounterparts = refusedPromptCounterparts(nextMessages)
 
   const preserved: ChatMessage[] = []
   // Authoritative id → richer local pending row. Replacing (not appending)
@@ -775,7 +742,10 @@ export function preserveLocalPendingTurnMessages(
       continue
     }
 
-    if (isOptimisticUser && !liveOptimisticUsers.has(message)) {
+    if (
+      isOptimisticUser &&
+      optimisticUserAlreadyRepresented(message, liveOptimisticUsers, contentRefusedCounterparts)
+    ) {
       continue
     }
 
@@ -812,18 +782,7 @@ export function preserveLocalPendingTurnMessages(
 
     if (
       isOptimisticUser &&
-      acknowledgedUserCandidates.some(
-        candidate =>
-          // #122079: the tolerant arm widens the TEXT compare only — it stays
-          // inside the identity gate, so a rowId-bearing optimistic row is
-          // never swallowed by a committed row it provably is not (a genuine
-          // repeat of the same captioned paste). The rowId-less paste from
-          // #120978 carries no identity and keeps matching tolerantly.
-          !conflictingTranscriptIdentity(message, candidate) &&
-          (textWithoutReferenceLines(chatMessageText(candidate)) ===
-            textWithoutReferenceLines(chatMessageText(message)) ||
-            sameAttachmentTurn(candidate, message))
-      )
+      acknowledgedUserCandidates.some(candidate => optimisticUserMatchesCommitted(message, candidate))
     ) {
       continue
     }
@@ -942,7 +901,7 @@ export function preserveLocalPendingTurnMessages(
   // #120978: a kept run whose rowIds predate the whole hydrated page belongs
   // earlier — splice it in front of the first newer row instead of appending it
   // below the newest turn (non-qualifying runs keep the trailing behavior).
-  return preserved.length ? spliceOlderPreservedRows(withReplacements, preserved) : withReplacements
+  return keepWaitingToolCallsRunning(spliceOlderPreservedRows(withReplacements, preserved), previousMessages)
 }
 
 /**
@@ -1513,7 +1472,7 @@ export function overlayConcurrentMessageChanges(
     // id: the prompt is represented, not a new concurrent row.
     (current.role === 'user' && representedByStoredRow(current))
 
-  for (const current of currentMessages) {
+  for (const current of withoutStoredPluginCards(nextMessages, currentMessages)) {
     const baseline = baselineById.get(current.id)
     const changedSinceBaseline = !baseline || !chatMessagesEquivalent(baseline, current)
 
@@ -1561,11 +1520,11 @@ export function overlayConcurrentMessageChanges(
 
     // The page caught this turn's reply committed before its completion
     // reached the live row: the live row takes that bubble's place.
-    const committedIndex = pageReplyCommittingLiveRow(overlaid, committedNewRow, current, currentMessages)
+    const committed = livePlaceOnCommittedPage(overlaid, committedNewRow, current, currentMessages)
 
-    if (committedIndex >= 0) {
-      nextIndexById.set(current.id, committedIndex)
-      overlaid[committedIndex] = current
+    if (committed) {
+      nextIndexById.set(current.id, committed.index)
+      overlaid[committed.index] = committed.row
       changed = true
 
       continue
@@ -1933,12 +1892,7 @@ function upsertResolvedSession(
 // the only rows guaranteed to name their owning profile (the gateway stamps
 // the request scope onto them), so owner resolution has to see them.
 function projectTreeSessions(): SessionInfo[] {
-  return $projectTree
-    .get()
-    .flatMap(project => [
-      ...(project.previewSessions ?? []),
-      ...project.repos.flatMap(repo => repo.groups.flatMap(group => group.sessions))
-    ])
+  return allProjectTreeSessions()
 }
 
 // The best cached row for a stored id, across every list that can hold one.
@@ -2147,11 +2101,13 @@ type SessionRuntimeStatePatch = Partial<
     | 'cwd'
     | 'fast'
     | 'model'
+    | 'modelRevision'
     | 'personality'
     | 'provider'
     | 'reasoningEffort'
     | 'reasoningEffortPending'
     | 'reasoningEffortWire'
+    | 'revision'
     | 'serviceTier'
     | 'usage'
     | 'yolo'
@@ -2174,17 +2130,19 @@ interface ApplyRuntimeInfoOptions {
   foreground?: boolean
   /** The backend that produced `info` when it is not the ambient gateway. */
   owner?: SessionOwnerScope
+  /** The main-pane session `info` describes, when the cache may already hold a newer revision of it. */
+  sessionId?: string
 }
 
-/** Mirror a session's runtime state into the composer atoms the MAIN pane
- *  renders from. Foreground sessions only — see ApplyRuntimeInfoOptions. */
+/** Paint foreground runtime metadata without persisting its resolved provider
+ *  class/fallback over the user's sticky composer route. */
 function publishRuntimeToComposer(state: SessionRuntimeStatePatch): void {
   if (state.model !== undefined) {
-    setCurrentModel(state.model)
+    setCurrentModelTransient(state.model)
   }
 
   if (state.provider !== undefined) {
-    setCurrentProvider(state.provider)
+    setCurrentProviderTransient(state.provider)
   }
 
   if (state.cwd !== undefined) {
@@ -2232,11 +2190,7 @@ function publishRuntimeToComposer(state: SessionRuntimeStatePatch): void {
 /** Session-independent side effects of one runtime info snapshot. */
 function reportRuntimeInfoAppState(info: SessionRuntimeInfo, owner: SessionOwnerScope): void {
   if (info.stored_session_id) {
-    reconcilePendingSubmissions(
-      info.stored_session_id,
-      info.pending_submissions,
-      pendingSnapshotFence(info.replay_epoch, info.last_sequence)
-    )
+    reconcileRuntimeInfoPending(info.stored_session_id, info)
   }
 
   // App/profile-level reporting is session-independent — a tile's runtime
@@ -2252,7 +2206,7 @@ function reportRuntimeInfoAppState(info: SessionRuntimeInfo, owner: SessionOwner
 
 export function applyRuntimeInfo(
   info: SessionRuntimeInfo | undefined,
-  { foreground = true, owner }: ApplyRuntimeInfoOptions = {}
+  { foreground = true, owner, sessionId }: ApplyRuntimeInfoOptions = {}
 ): SessionRuntimeStatePatch | null {
   if (!info) {
     return null
@@ -2260,52 +2214,15 @@ export function applyRuntimeInfo(
 
   reportRuntimeInfoAppState(info, owner)
 
-  const sessionState: SessionRuntimeStatePatch = {}
+  const sessionState: SessionRuntimeStatePatch = sessionInfoStatePatch(info as GatewayEventPayload)
 
-  if (typeof info.model === 'string') {
-    sessionState.model = info.model
-  }
-
-  if (typeof info.provider === 'string') {
-    sessionState.provider = info.provider
-  }
-
-  // Empty string is authoritative, not "no opinion": a detached/bare session
-  // reports `cwd: ''`, and the truthy-only test left `$currentCwd` — and so the
-  // Files pane — pinned to the PREVIOUS project for the rest of the session
-  // (#71254). Empty is routed through ownership release below rather than
-  // persisted, so the pane hides a path it no longer owns instead of blanking.
-  if (typeof info.cwd === 'string') {
-    sessionState.cwd = info.cwd
+  if (sessionId) {
+    // Before publishing: the composer globals and the caller's spread both read this patch.
+    fenceRuntimeSnapshotPatch(sessionState, $sessionStates.get()[sessionId], modelPickKey(sessionId, null, null))
   }
 
   if (info.branch !== undefined) {
     sessionState.branch = info.branch || ''
-  }
-
-  if (typeof info.personality === 'string') {
-    sessionState.personality = normalizePersonalityValue(info.personality)
-  }
-
-  if (typeof info.reasoning_effort === 'string') {
-    sessionState.reasoningEffort = info.reasoning_effort
-    sessionState.reasoningEffortPending = false
-  }
-
-  if (typeof info.reasoning_effort_wire === 'string') {
-    sessionState.reasoningEffortWire = info.reasoning_effort_wire
-  }
-
-  if (typeof info.service_tier === 'string') {
-    sessionState.serviceTier = info.service_tier
-  }
-
-  if (typeof info.fast === 'boolean') {
-    sessionState.fast = info.fast
-  }
-
-  if (typeof info.yolo === 'boolean') {
-    sessionState.yolo = info.yolo
   }
 
   if (info.usage) {
@@ -2326,8 +2243,8 @@ export function applyRuntimeInfo(
     publishRuntimeToComposer(sessionState)
 
     if (info.usage) {
-      // session.info/resume is an authoritative snapshot: an omitted compression count or plan gauge clears.
-      setCurrentUsage(current => ({ ...mergeUsage(current, info.usage), compressions: info.usage?.compressions }))
+      // session.info/resume is an authoritative snapshot of THIS session: an omitted readout clears.
+      publishSessionUsage(sessionState.usage)
     }
   }
 
@@ -2336,12 +2253,12 @@ export function applyRuntimeInfo(
 
 export function applyStoredSessionPreviewRuntimeInfo(
   stored: { cwd?: null | string; model?: null | string } | undefined,
-  storedSessionId: null | string
+  storedSessionId: null | string,
+  options: { sameSession?: boolean } = {}
 ) {
-  // Compression count is live runtime state, not part of a durable session row.
-  // Drop the previous session's value immediately while the selected runtime
-  // resumes; the authoritative usage snapshot will repopulate it when present.
-  setCurrentUsage(current => ({ ...current, compressions: undefined }))
+  // Compressions, cache-hit rate, t/s: live runtime state — a switch drops them (#146430), a re-resume keeps them.
+  const staleRates = options.sameSession ? {} : { avg_tps: undefined, cache_hit_pct: undefined }
+  setCurrentUsage(current => ({ ...current, ...staleRates, compressions: undefined }))
   // Transient: this is a PREVIEW painted while `session.resume` is still in
   // flight. If the resume is abandoned (user starts a new chat before it
   // returns, or the row is switched away), nothing repairs the selection

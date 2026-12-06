@@ -91,17 +91,20 @@ export async function pluginRest<T>(pluginId: string, path: string, opts: Plugin
  *  (connection, profile) scope. Every attempt is gateway traffic that keeps an idle-exit gateway awake. */
 const MAX_REFUSED_PLUGIN_DIALS = 5
 
-/** What a plugin socket dials: a URL, null to stay on polling, or main's named refusal. */
-type PluginSocketTarget = null | string | { refused: 'permission' }
+/** What a plugin socket dials: a URL, a subprotocol-authenticated dial, null to stay on polling,
+ *  or main's named refusal. */
+type PluginSocketTarget = null | string | { protocols: string[]; url: string } | { refused: 'permission' }
 
-/** The URL a plugin socket dials, or null to stay on polling. A local gateway
- *  (`authMode: 'native'`, no static token) gets a fresh one-use URL from main:
- *  its native grant rides a request header main attaches to that one dial. */
+/** The target a plugin socket dials, or null to stay on polling. A local Electron gateway
+ *  (`authMode: 'native'`) mints a one-use URL whose native grant rides a header; the browser
+ *  Webapp (`!hostHas('urlTokenAuth')`) mints a single-use scoped ticket carried via subprotocol
+ *  (never in the URL); OAuth remotes in native Electron resolve null (polling fallback). */
 async function pluginSocketUrl(connection: HermesConnection, pluginId: string, suffix: string): Promise<PluginSocketTarget> {
-  if (connection.authMode === 'native') {
+  if (connection.authMode === 'native' || !hostHas('urlTokenAuth')) {
     const mint = window.hermesDesktop.getPluginWsUrl
 
-    // An IPC round-trip with no deadline of its own, bounded like activeConnection().
+    // An IPC round-trip (Electron) or same-origin ticket mint (Webapp) with no deadline of its
+    // own, bounded like activeConnection().
     return mint
       ? withTimeout(
           mint({ connectionId: getApiRequestConnection(), path: suffix, pluginId, profile: getApiRequestProfile() }),
@@ -109,6 +112,10 @@ async function pluginSocketUrl(connection: HermesConnection, pluginId: string, s
           `Timed out preparing plugin socket "${pluginId}"`
         )
       : null
+  }
+
+  if (connection.authMode === 'oauth') {
+    return null
   }
 
   const base = connection.baseUrl.replace(/^http/, 'ws')
@@ -189,31 +196,28 @@ export function pluginSocket(pluginId: string, path: string, onMessage: (data: u
       return retry(dial, false)
     }
 
-    // OAuth cookie auth (WS tickets are single-use, core-managed) and the browser-hosted
-    // Desktop (its session token never rides a URL): stay on the polling fallback rather than
-    // half-working.
-    if (stale() || connection.authMode === 'oauth' || !hostHas('urlTokenAuth')) {
+    if (stale() || !connection) {
       return
     }
 
-    let url: PluginSocketTarget
+    let target: PluginSocketTarget
 
     try {
-      url = await pluginSocketUrl(connection, pluginId, suffix)
+      target = await pluginSocketUrl(connection, pluginId, suffix)
     } catch {
-      // The local mint failed or timed out (owner away, re-ensuring): a connection failure.
+      // The local mint or ticket request failed or timed out (owner away, re-ensuring): a connection failure.
       return retry(dial, false)
     }
 
-    if (stale() || !url) {
+    if (stale() || !target) {
       return
     }
 
-    if (typeof url !== 'string') {
+    if (typeof target === 'object' && 'refused' in target) {
       return retry(dial, true)
     }
 
-    const current = new WebSocket(url)
+    const current = typeof target === 'string' ? new WebSocket(target) : new WebSocket(target.url, target.protocols)
     socket = current
     let openedAt: null | number = null
 

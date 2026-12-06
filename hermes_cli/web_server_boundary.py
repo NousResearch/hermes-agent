@@ -26,6 +26,30 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
 _DESKTOP_ATTACHMENT_WS_MAX_BYTES = 384 * 1024 * 1024
 
 
+class DashboardAuthRefusal(SystemExit):
+    """The auth gate refused a gated bind because no sign-in provider is registered.
+
+    ``code`` is the actionable message, as for any ``SystemExit(<message>)``; the gateway's Webapp
+    listener reports it as its fallback reason. The type lets both the gateway
+    (``gateway.run_bootstrap``) and the standalone dashboard (``main_dashboard``) leave with
+    ``exit_status``: EX_CONFIG when the configuration decided it, 1 (restarted) when
+    ``retryable``, i.e. a plugin that could register a provider failed to load or plugin loading
+    had not finished.
+    """
+
+    def __init__(self, message: str, *, retryable: bool = False):
+        super().__init__(message)
+        self.retryable = retryable
+
+    @property
+    def exit_status(self) -> int:
+        """1 when a restart may register a provider, else EX_CONFIG, which the generated gateway
+        units and the Docker dashboard slot park on instead of restarting into the same refusal."""
+        from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
+
+        return 1 if self.retryable else GATEWAY_FATAL_CONFIG_EXIT_CODE
+
+
 def _dashboard_public_hosts() -> frozenset[str]:
     """Return the exact hostname declared by ``dashboard.public_url``.
 
@@ -85,12 +109,14 @@ def _is_accepted_host(
     host_header: str,
     bound_host: str,
     trusted_public_hosts: frozenset[str] = frozenset(),
+    loopback_companion: bool = False,
 ) -> bool:
     """True if the Host header targets the interface we bound to.
 
     Accepts:
     - Exact bound host (with or without port suffix)
-    - Loopback aliases when bound to loopback
+    - Loopback aliases when bound to loopback, or when the listener also binds a loopback
+      socket beside a specific address (*loopback_companion*: the gateway's Webapp)
     - Exact operator-declared public hosts (with or without port suffix)
     - Any host when bound to 0.0.0.0 (explicit opt-in to non-loopback,
       no protection possible at this layer)
@@ -103,7 +129,7 @@ def _is_accepted_host(
     if host_only in trusted_public_hosts or bound_host in {"0.0.0.0", "::"}:
         return True
     bound_lc = bound_host.lower()
-    if bound_lc in _LOOPBACK_HOST_VALUES:
+    if bound_lc in _LOOPBACK_HOST_VALUES or (loopback_companion and host_only in _LOOPBACK_HOST_VALUES):
         return host_only in _LOOPBACK_HOST_VALUES
     return host_only == bound_lc
 
@@ -155,20 +181,31 @@ def listener_auth_required(host: str, trusted_public_hosts: frozenset[str]) -> b
 
 _GATEWAY_WS_PROTOCOL = "hermes-gateway-v1"
 _GATEWAY_WS_TICKET_PROTOCOL_PREFIX = "hermes-gateway-ticket."
+_PLUGIN_WS_PROTOCOL = "hermes-plugin-v1"
+_PLUGIN_WS_TICKET_PROTOCOL_PREFIX = "hermes-plugin-ticket."
+
+
+def _ws_subprotocol_ticket(ws, base_protocol: str, ticket_prefix: str) -> tuple[str, str]:
+    """Return ``(ticket, reason)`` from an unambiguous ``Sec-WebSocket-Protocol`` set."""
+    raw = str(ws.headers.get("sec-websocket-protocol", "") or "")
+    protocols = [value.strip() for value in raw.split(",") if value.strip()]
+    ticket_protocols = [value for value in protocols if value.startswith(ticket_prefix)]
+    if not ticket_protocols:
+        return "", "none"
+    if base_protocol not in protocols or len(ticket_protocols) != 1:
+        return "", "invalid"
+    ticket = ticket_protocols[0][len(ticket_prefix):]
+    return (ticket, "ok") if ticket else ("", "invalid")
 
 
 def _gateway_ws_ticket_from_subprotocol(ws) -> tuple[str, str]:
     """Return ``(ticket, reason)`` from an unambiguous gateway protocol set."""
-    raw = str(ws.headers.get("sec-websocket-protocol", "") or "")
-    protocols = [value.strip() for value in raw.split(",") if value.strip()]
-    ticket_protocols = [
-        value for value in protocols if value.startswith(_GATEWAY_WS_TICKET_PROTOCOL_PREFIX)]
-    if not ticket_protocols:
-        return "", "none"
-    if _GATEWAY_WS_PROTOCOL not in protocols or len(ticket_protocols) != 1:
-        return "", "invalid"
-    ticket = ticket_protocols[0][len(_GATEWAY_WS_TICKET_PROTOCOL_PREFIX):]
-    return (ticket, "ok") if ticket else ("", "invalid")
+    return _ws_subprotocol_ticket(ws, _GATEWAY_WS_PROTOCOL, _GATEWAY_WS_TICKET_PROTOCOL_PREFIX)
+
+
+def _plugin_ws_ticket_from_subprotocol(ws) -> tuple[str, str]:
+    """Return ``(ticket, reason)`` from an unambiguous plugin WebSocket protocol set."""
+    return _ws_subprotocol_ticket(ws, _PLUGIN_WS_PROTOCOL, _PLUGIN_WS_TICKET_PROTOCOL_PREFIX)
 
 
 def ws_client_reason(ws, state) -> Optional[str]:
@@ -194,6 +231,60 @@ def ws_client_reason(ws, state) -> Optional[str]:
     return f"peer_not_loopback peer={client_host} bound={bound_host or '?'}"
 
 
+# CORS: this backend's own loopback origin (the port actually bound) and the desktop dev renderer it
+# was spawned for, nothing else (web-dashboard.md § CORS). allow_origins=["*"] on 0.0.0.0 would let
+# any website read/modify config and secrets; ANY local port would let a page previewed from another
+# port (an agent-built site, Live Server, a compromised dev app) read index.html's session token and
+# drive /api/pty. No fixed dev port is trusted either: 3000, 5173 and 5174 are where most local dev
+# servers land (Vite takes 5174 when 5173 is busy). The dashboard's Vite dev server proxies with
+# Host and Origin unchanged (web/vite.config.ts), so its page's upgrades name the Host they dial and
+# ws_host_origin_reason admits them; it needs no grant here. The WebSocket Origin gate applies the
+# same rule (ws_host_origin_reason).
+
+
+def _loopback_origin(origin: str) -> Optional[tuple[str, str, int]]:
+    """``(scheme, host, port)`` of an http(s) loopback origin (default port filled in), else None."""
+    try:
+        parsed = urllib.parse.urlparse(origin)
+        port = parsed.port or {"http": 80, "https": 443}.get(parsed.scheme)
+    except ValueError:  # malformed authority, out-of-range / non-numeric port
+        return None
+    if parsed.scheme not in {"http", "https"} or parsed.hostname not in _LOOPBACK_HOST_VALUES or parsed.hostname is None or port is None:
+        return None
+    return parsed.scheme, parsed.hostname, port
+
+
+def public_url_origins(public_url: str) -> frozenset[tuple[str, str, int]]:
+    """The loopback origin a ``public_url`` declares (a reverse proxy on another local port), as the
+    set :func:`is_trusted_local_origin` reads from ``state.trusted_public_origins``; empty for an
+    unset, malformed or non-loopback URL (a non-loopback Origin never meets the port check)."""
+    origin = _loopback_origin(public_url) if public_url else None
+    return frozenset({origin}) if origin else frozenset()
+
+
+def _dashboard_public_origins() -> frozenset[tuple[str, str, int]]:
+    """:func:`public_url_origins` of ``dashboard.public_url``."""
+    from hermes_cli.dashboard_auth.prefix import resolve_public_url
+
+    return public_url_origins(resolve_public_url())
+
+
+def is_trusted_local_origin(origin: str, state) -> bool:
+    """True for a loopback origin on *state*'s bound port, the exact origin of the configured public
+    URL (``state.trusted_public_origins``: a proxy at ``https://localhost:8443`` that rewrites Host to
+    the backend's), or the desktop dev renderer this backend serves. Electron hands its
+    ``HERMES_DESKTOP_DEV_SERVER`` down to the backend it spawns, and worktree-ui-dev.md's ``hgui``
+    slots run that renderer on 5174+N."""
+    loopback = _loopback_origin(origin)
+    if loopback is None:
+        return False
+    if loopback[2] == getattr(state, "bound_port", None):
+        return True
+    if loopback in (getattr(state, "trusted_public_origins", None) or frozenset()):
+        return True
+    return _loopback_origin(os.environ.get("HERMES_DESKTOP_DEV_SERVER", "")) == loopback
+
+
 def ws_host_origin_reason(ws, state) -> Optional[str]:
     """``host_mismatch …`` / ``origin_mismatch …`` under listener *state*, or None when allowed.
 
@@ -206,8 +297,9 @@ def ws_host_origin_reason(ws, state) -> Optional[str]:
     if not bound_host:
         return None
     trusted_public_hosts = getattr(state, "trusted_public_hosts", frozenset())
+    companion = bool(getattr(state, "loopback_companion", None))
     host_header = ws.headers.get("host", "")
-    if not _is_accepted_host(host_header, bound_host, trusted_public_hosts):
+    if not _is_accepted_host(host_header, bound_host, trusted_public_hosts, companion):
         return f"host_mismatch host={host_header or '?'} bound={bound_host}"
     origin = ws.headers.get("origin", "")
     if not origin:
@@ -218,6 +310,15 @@ def ws_host_origin_reason(ws, state) -> Optional[str]:
         parsed = None
     if parsed is not None and parsed.scheme not in {"http", "https"}:
         return None
-    if parsed is None or not parsed.netloc or not _is_accepted_host(parsed.netloc, bound_host, trusted_public_hosts):
+    if parsed is None or not parsed.netloc or not _is_accepted_host(parsed.netloc, bound_host, trusted_public_hosts,
+                                                                             companion):
+        return f"origin_mismatch origin={origin} bound={bound_host}"
+    # _is_accepted_host drops the port: a page on ANOTHER loopback port is a different origin, the
+    # same one CORS refuses — without this it opens /api/pty with a token it read off index.html.
+    # An Origin naming the very authority the upgrade targets is this server's own page reached
+    # through a port forward (``ssh -L 8000:localhost:9119``, ``docker -p 8080:9119``): same-origin
+    # by definition, and a page on another port cannot make the two match.
+    if (parsed.hostname in _LOOPBACK_HOST_VALUES and parsed.netloc.lower() != host_header.strip().lower()
+            and not is_trusted_local_origin(origin, state)):
         return f"origin_mismatch origin={origin} bound={bound_host}"
     return None

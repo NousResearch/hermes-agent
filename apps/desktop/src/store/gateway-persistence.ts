@@ -1,8 +1,9 @@
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
-import type { DesktopConnectionsRegistry, DesktopRegistryConnection } from '@/global'
+import type { DesktopAgentRoster, DesktopConnectionsRegistry, DesktopRegistryConnection } from '@/global'
 import { localBootstrapNeeded } from '@/lib/local-backend-probe'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $fleetRoster } from '@/store/fleet-roster'
 import { gatewayRouteState, openGatewayForAgent } from '@/store/gateway'
 import { keepRoute } from '@/store/gateway-kept-routes'
 import { $primaryGatewayRoute, type PrimaryGatewayRoute } from '@/store/gateway-primary-route'
@@ -28,9 +29,28 @@ function servedByPrimary(connection: DesktopRegistryConnection, primary: Primary
   return connection.id === LOCAL_CONNECTION_ID && primary.mode !== 'remote'
 }
 
+/** A Hermes Cloud machine the account syncs is kept only once the roster found it awake: Electron
+ *  defers a sleeping, stopped or unlisted machine (`connect-on-demand`), and a kept socket would
+ *  dial it every tick and wake it. Opening it from the UI still dials it. */
+function cloudMachineAsleep(connection: DesktopRegistryConnection, roster: DesktopAgentRoster | null): boolean {
+  if (connection.kind !== 'cloud' || !connection.cloudMachineId) {
+    return false
+  }
+
+  const source = roster?.sources.find(entry => entry.connectionId === connection.id)
+
+  return !source || source.error === 'connect-on-demand'
+}
+
 /** The registry connections that need their own kept socket. */
-function persistentGatewayIds(registry: DesktopConnectionsRegistry | null, primary: PrimaryGatewayRoute): string[] {
-  return (registry?.connections ?? []).filter(connection => !servedByPrimary(connection, primary)).map(c => c.id)
+function persistentGatewayIds(
+  registry: DesktopConnectionsRegistry | null,
+  primary: PrimaryGatewayRoute,
+  roster: DesktopAgentRoster | null
+): string[] {
+  return (registry?.connections ?? [])
+    .filter(connection => !servedByPrimary(connection, primary) && !cloudMachineAsleep(connection, roster))
+    .map(c => c.id)
 }
 
 /** A published route names the gateway the primary socket serves. Until one is
@@ -119,7 +139,7 @@ export function startPersistentGateways(): () => void {
       return
     }
 
-    const wanted = new Set(persistentGatewayIds($connectionsRegistry.get(), primary))
+    const wanted = new Set(persistentGatewayIds($connectionsRegistry.get(), primary, $fleetRoster.get()))
     const generation = localGeneration
 
     for (const [connectionId, release] of pins) {
@@ -165,12 +185,14 @@ export function startPersistentGateways(): () => void {
 
   const offRegistry = $connectionsRegistry.subscribe(recheckLocalAndReconcile)
   const offPrimary = $primaryGatewayRoute.listen(onPrimaryRoute)
+  const offRoster = $fleetRoster.listen(reconcile)
   const timer = setInterval(reconcile, REDIAL_INTERVAL_MS)
 
   return () => {
     clearInterval(timer)
     offRegistry()
     offPrimary()
+    offRoster()
 
     for (const release of pins.values()) {
       release()

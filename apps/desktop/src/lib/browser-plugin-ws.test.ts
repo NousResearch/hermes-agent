@@ -189,10 +189,13 @@ describe('browser-hosted Desktop plugin WebSockets (HADESK-149)', () => {
       }
 
       if (url.pathname === '/hermes/api/webapp/socket-ticket') {
-        return new Response(JSON.stringify({ ticket: 'relay-plg-ticket', ttl_seconds: 30 }), {
-          headers: { 'content-type': 'application/json' },
-          status: 200
-        })
+        return new Response(
+          JSON.stringify({ connection_id: 'mini', plugin: 'kanban', ticket: 'relay-plg-ticket', ttl_seconds: 30 }),
+          {
+            headers: { 'content-type': 'application/json' },
+            status: 200
+          }
+        )
       }
 
       return new Response('Not Found', { status: 404 })
@@ -332,6 +335,62 @@ describe('browser-hosted Desktop plugin WebSockets (HADESK-149)', () => {
     const launchDialed = new URL((launchReply as { url: string }).url)
     expect(launchDialed.searchParams.get('board')).toBe('main')
     expect(launchDialed.searchParams.has('profile')).toBe(false)
+  })
+
+  it('falls back cleanly to HTTP polling when an older hub returns an unscoped relay ticket', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+    const win = mutableWindow()
+    win.__HERMES_AUTH_REQUIRED__ = true
+    win.__HERMES_UI_SURFACE__ = 'webapp'
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input))
+
+      if (url.pathname === '/api/gateway-connections') {
+        return new Response(
+          JSON.stringify({
+            connections: [
+              { id: 'local', kind: 'local', label: 'Hub' },
+              { authMode: 'token', id: 'mini', kind: 'remote', label: 'Mini', url: 'https://mini.example' }
+            ],
+            lastUsed: 'local',
+            launchMode: 'primary',
+            primary: 'local'
+          }),
+          { headers: { 'content-type': 'application/json' }, status: 200 }
+        )
+      }
+
+      if (url.pathname === '/api/webapp/socket-ticket') {
+        // Pre-change hub ignores `plugin` and `connection_id` on `socket=relay` and returns an unscoped ticket.
+        return new Response(JSON.stringify({ ticket: 'legacy-unscoped-relay', ttl_seconds: 30 }), {
+          headers: { 'content-type': 'application/json' },
+          status: 200
+        })
+      }
+
+      return new Response('Not Found', { status: 404 })
+    })
+
+    vi.stubGlobal('fetch', fetchMock)
+    expect(installBrowserDesktopBridge()).toBe(true)
+    await window.hermesDesktop.connections!.list()
+    setApiRequestConnection('mini')
+
+    const dispose = pluginSocket('kanban', '/events', () => undefined)
+
+    try {
+      await vi.advanceTimersByTimeAsync(120_000)
+
+      const mintCalls = fetchMock.mock.calls.filter(([u]) =>
+        new URL(String(u)).pathname.endsWith('/api/webapp/socket-ticket')
+      )
+      expect(mintCalls).toHaveLength(1)
+      expect(FakeWebSocket.all).toHaveLength(0)
+    } finally {
+      dispose()
+    }
   })
 
   it('retries transient 503 mint failures with backoff and connects once the gateway recovers', async () => {

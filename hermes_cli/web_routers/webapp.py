@@ -224,7 +224,12 @@ def _socket_ticket_response(request: Request, identity: dict, socket: str, sessi
     ticket = mint_socket_ticket(identity, socket, session_token=session_token, sign_in=sign_in_of(request),
                                 profile_home=profile_home, plugin=plugin, remote_profile=remote_profile,
                                 connection_id=connection_id)
-    return JSONResponse({"ticket": ticket, "ttl_seconds": TTL_SECONDS}, headers={"Cache-Control": "no-store"})
+    payload: dict[str, object] = {"ticket": ticket, "ttl_seconds": TTL_SECONDS}
+    if plugin is not None:
+        payload["plugin"] = plugin
+    if connection_id is not None:
+        payload["connection_id"] = connection_id
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
 #: Every socket a Webapp page dials with a one-use ticket from ``POST /api/webapp/socket-ticket``, by

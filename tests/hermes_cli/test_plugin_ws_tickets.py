@@ -98,7 +98,7 @@ def _mint_plugin(client: TestClient, plugin: str = "probe", *, profile: str | No
     assert response.status_code == 200, response.text
     assert response.headers["cache-control"] == "no-store"
     body = response.json()
-    assert set(body) == {"ticket", "ttl_seconds"} and 0 < body["ttl_seconds"] <= 60
+    assert set(body) == {"ticket", "ttl_seconds", "plugin"} and body["plugin"] == plugin and 0 < body["ttl_seconds"] <= 60
     return body["ticket"]
 
 
@@ -668,7 +668,10 @@ def test_relayed_plugin_ws_enforces_scope_and_forwards_frames(plugin_webapp, mon
             headers=_SESSION,
         )
         assert minted.status_code == 200, minted.text
-        relay_ticket = minted.json()["ticket"]
+        minted_body = minted.json()
+        assert minted_body["plugin"] == "kanban"
+        assert minted_body["connection_id"] == cid
+        relay_ticket = minted_body["ticket"]
 
         with client.websocket_connect(
             f"ws://localhost/api/relay/{cid}/api/plugins/kanban/events?board=main",

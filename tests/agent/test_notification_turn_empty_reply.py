@@ -304,6 +304,23 @@ class TestNotificationQuietExit:
         assert verdict.final_response == ""
         assert verdict.turn_exit_reason == ter.NOTIFICATION_NO_REPLY_EXIT
 
+    def test_plugin_accepts_empty_reply_after_tool(self, monkeypatch):
+        agent = _agent()
+        agent.session_id, agent._current_turn_id, agent.platform = "session", "turn", "telegram"
+        def accept(name, **kwargs):
+            assert name == "accept_empty_reply"
+            assert kwargs == dict(session_id="session", turn_id="turn", platform="telegram")
+            return [True]
+
+        monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", accept)
+        messages = _completed_tool_round()
+        verdict = _recover(agent, messages)
+        assert verdict.action == "break"
+        assert verdict.final_response == ""
+        assert verdict.turn_exit_reason == ter.NOTIFICATION_NO_REPLY_EXIT
+        assert messages[-1]["content"] == ter.MACHINERY_NO_REPLY_ROW
+        agent._buffer_diagnostic_status.assert_not_called()
+
     def test_notification_turn_with_tool_mid_task_not_quiet_exit(self):
         """A model that acted on a notification with a tool call is mid-task;
         _notification_turn_without_tool_round is False, so the quiet exit path

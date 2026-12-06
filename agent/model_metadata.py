@@ -2181,7 +2181,6 @@ def _resolve_provider_aware_context_length(model: str, base_url: str, api_key: s
     return None
 
 
-@records_context_defaults
 def _engine_declared_context_length(model: str) -> int | None:
     """Window a plugin local engine declares for ``<engine>:<model>``; None for llama.cpp, unknown
     engines, or when the engine cannot say (the caller then behaves as before)."""
@@ -2197,6 +2196,7 @@ def _engine_declared_context_length(model: str) -> int | None:
     return declared if type(declared) is int and declared > 0 else None
 
 
+@records_context_defaults
 def get_model_context_length(
     model: str, base_url: str = "", api_key: str = "", config_context_length: int | None = None,
     provider: str = "", custom_providers: list | None = None,

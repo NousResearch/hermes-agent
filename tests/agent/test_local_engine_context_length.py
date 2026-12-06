@@ -26,3 +26,21 @@ def test_engine_without_context_length_falls_through(register_local_engine):
     with patch.object(model_metadata, "_resolve_custom_endpoint_context_length", return_value=4321) as probe:
         assert model_metadata.get_model_context_length("strata:q", base_url=_URL, provider="custom") == 4321
     probe.assert_called_once()
+
+
+def test_raising_list_models_falls_through(register_local_engine):
+    engine = register_local_engine(FakeEngine())
+
+    def boom():
+        raise RuntimeError("engine down")
+
+    engine.list_models = boom
+    with patch.object(model_metadata, "_resolve_custom_endpoint_context_length", return_value=4321):
+        assert model_metadata.get_model_context_length("strata:q", base_url=_URL, provider="custom") == 4321
+
+
+def test_unregistered_prefix_is_not_an_engine_id(register_local_engine):
+    register_local_engine(FakeEngine())
+    with patch.object(model_metadata, "_resolve_custom_endpoint_context_length", return_value=777) as probe:
+        assert model_metadata.get_model_context_length("ollama:tag", base_url=_URL, provider="custom") == 777
+    probe.assert_called_once()

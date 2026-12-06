@@ -103,6 +103,7 @@ def test_workspaces_scan_expands_tilde_roots_and_reconciles_policy_changes(clien
     empty_root.mkdir(parents=True)
 
     monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))  # what expanduser reads on Windows
     monkeypatch.setattr(Path, "home", lambda: fake_home)
 
     with pdb.connect_closing() as conn:

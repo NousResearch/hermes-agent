@@ -114,8 +114,9 @@ def _stored_transcript_kwargs(agent) -> dict[str, Any]:
 
 
 def _memory_provider_init_kwargs(agent, platform) -> dict[str, Any]:
-    """Scoping kwargs for ``MemoryManager.initialize_all`` (status_callback is CLI-only:
-    gateway status travels a different path and the indicator no-ops without it)."""
+    """Scoping kwargs for ``MemoryManager.initialize_all`` (``warning_callback``/``status_callback``
+    are CLI-only: gateway status travels a different path and the indicator no-ops without it;
+    ``notice_callback`` goes to every platform)."""
     kwargs = {
         "session_id": agent.session_id,
         "platform": platform or "cli",
@@ -131,6 +132,11 @@ def _memory_provider_init_kwargs(agent, platform) -> dict[str, Any]:
     if kwargs["platform"] == "cli":
         kwargs["warning_callback"] = agent._emit_warning
         kwargs["status_callback"] = agent._emit_status
+    # Every platform: a provider that pauses or degrades (out of credits, rejected credential) can
+    # reach the user through the same ``AgentNotice`` channel the drivers use. ``_emit_notice``
+    # resolves ``agent.notice_callback`` per call, so the gateway's per-turn wiring is picked up and
+    # platforms with no notice sink attached yet simply no-op instead of dropping the news.
+    kwargs["notice_callback"] = agent._emit_notice
     kwargs.update(_stored_transcript_kwargs(agent))
     # Session title (e.g. honcho derives chat-scoped session keys from it).
     if agent._session_db:

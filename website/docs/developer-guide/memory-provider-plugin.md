@@ -132,6 +132,7 @@ fields; callers may initialize a provider without an agent or a session database
 | `resumed` | `True` when an earlier turn of this session id ran (the agent continues a stored transcript: `--resume`, a gateway chat after a restart, a reopened Desktop/TUI session). `False` for a new session id: a subagent, a cron run, a fresh chat. A `/branch` child seeded with copied history is `True`. A mid-process `/resume` arrives through `on_session_switch()` instead. |
 | `message_count` | Messages already stored for this session id. On TUI/Desktop it can include the prompt being submitted, so a fresh chat may report `1` with `resumed` `False`. |
 | `agent_workspace`, `agent_context` | Runtime agent scope. `agent_workspace` is `hermes`; `agent_context` is `cron` for scheduler runs, `subagent` for `delegate_task` children, else `primary` — skip automatic writes for the non-primary values. |
+| `notice_callback` | Call once with an `AgentNotice` (`agent.credits_tracker.AgentNotice`) when the provider pauses or degrades for the session — out of credits, rejected credential. Passed on every platform; it resolves against the active driver's notice sink at call time and no-ops where none is attached, so the news reaches the user without the model having to relay it. Read with `kwargs.get`: older Hermes omits it. |
 
 Read optional keys with `kwargs.get(...)`; older Hermes versions omit the newer ones (`resumed`,
 `message_count`).

@@ -130,7 +130,12 @@ class MemoryProvider(ABC):
         prompt being submitted). A new session id (subagent, cron run, fresh chat) or no session
         store gives ``False`` and a count of 0 or 1; a ``/branch`` child seeded with copied history
         reports the copy. Read both with ``kwargs.get``: older Hermes omits them. A mid-process
-        ``/resume`` rebinds through :meth:`on_session_switch` instead.
+        ``/resume`` rebinds through :meth:`on_session_switch` instead. kwargs may also include
+        ``notice_callback`` — call it once with an ``AgentNotice`` (``agent.credits_tracker.AgentNotice``)
+        when the provider pauses or degrades for the session (out of credits, rejected credential).
+        Every platform passes it; it resolves against the active driver's notice sink per call and
+        no-ops where none is attached, so a gateway turn still shows the news without the model
+        having to relay it.
         """
 
     def unavailable_reason(self) -> str:

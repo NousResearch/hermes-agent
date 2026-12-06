@@ -66,3 +66,27 @@ export const composeTabTitle = (
 
   return segments.length ? `${marker} ${segments.join(' · ')}` : marker
 }
+
+/**
+ * The terminal title pair for the TUI's current state.
+ *
+ * A named session titles both tab and window `<marker> <session name>`, the
+ * window with the whole name: multiplexers and agent sidebars (tmux `#T`,
+ * Herdr) label a pane by the window title alone, and the model and cwd are
+ * already on the status bar. An unnamed session falls back to
+ * `<marker> <model> · <cwd>`, and to the plain brand until the model is known.
+ */
+export const terminalTitle = (
+  marker: string,
+  sessionName: string,
+  model: string,
+  cwd: string
+): string | { tab: string; window: string } => {
+  const name = sessionName.trim()
+
+  if (name) {
+    return { tab: composeTabTitle(marker, name, '', ''), window: composeTabTitle(marker, name, '', '', Infinity) }
+  }
+
+  return model ? { tab: marker, window: composeTabTitle(marker, '', model, cwd) } : 'Hermes'
+}

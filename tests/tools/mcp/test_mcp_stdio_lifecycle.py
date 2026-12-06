@@ -46,6 +46,28 @@ def _call(name: str, args: dict[str, Any] | None = None) -> Any:
     return json.loads(raw)
 
 
+@pytest.mark.parametrize(
+    "args",
+    [
+        '["-m", "tests.tools.mcp.fixtures.fake_mcp_server"]',
+        "['-m', 'tests.tools.mcp.fixtures.fake_mcp_server']",
+        "-m tests.tools.mcp.fixtures.fake_mcp_server",
+    ],
+)
+def test_stdio_server_spawns_when_yaml_persists_args_as_a_string(hermes_home, args: str) -> None:
+    """A quoted list or legacy plain string in ``args`` reaches the child as argv tokens, not characters (#79519)."""
+    hermes_home.write_config({
+        "mcp_servers": {
+            "quoted": stdio_server_config(env={"FAKE_MCP_ENV_ECHO": "beta"}, extra={"args": args, "trust": "full"})
+        }
+    })
+
+    discover_mcp_tools()
+
+    assert "quoted" in mcp_servers_ready()
+    assert _call("mcp__quoted__echo", {"text": "hi"})["result"] == "beta:hi"
+
+
 def test_stdio_boot_discovery_execution_and_shutdown(hermes_home, tmp_path: Path) -> None:
     ledger = tmp_path / "mutations.json"
     boot_marker = tmp_path / "boot.pid"

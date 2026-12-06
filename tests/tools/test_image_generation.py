@@ -153,7 +153,7 @@ class TestGptImage2Presets:
     (16:9 presets at 1024x576 = 589,824 would be rejected)."""
 
     def test_gpt2_landscape_uses_4_3_preset(self, image_tool):
-        p = image_tool._build_fal_payload("fal-ai/gpt-image-2", "hello", "landscape")
+        p = image_tool._build_fal_payload("openai/gpt-image-2", "hello", "landscape")
         assert p["image_size"] == "landscape_4_3"
 
 
@@ -162,7 +162,7 @@ class TestGptImage2Presets:
         route through shared FAL billing. guidance_scale/num_inference_steps
         aren't in the model's API surface either."""
         p = image_tool._build_fal_payload(
-            "fal-ai/gpt-image-2", "hi", "square",
+            "openai/gpt-image-2", "hi", "square",
             overrides={
                 "openai_api_key": "sk-...",
                 "guidance_scale": 7.5,
@@ -227,6 +227,41 @@ class TestModelResolution:
             mid, _meta = image_tool._resolve_fal_model()
         assert mid == image_tool.DEFAULT_MODEL
 
+
+    @pytest.mark.parametrize("source", ["config", "env"])
+    def test_retired_gpt_image_2_id_resolves_to_current_id(self, image_tool, monkeypatch, source):
+        """FAL dropped ``fal-ai/gpt-image-2``; a stored pick runs GPT Image 2 under ``openai/gpt-image-2``
+        rather than falling back to the default model."""
+        cfg = {"image_gen": {"model": "fal-ai/gpt-image-2"}} if source == "config" else {}
+        if source == "env":
+            monkeypatch.setenv("FAL_IMAGE_MODEL", "fal-ai/gpt-image-2")
+        with patch("hermes_cli.config.load_config", return_value=cfg):
+            mid, _ = image_tool._resolve_fal_model()
+            configured = image_tool._read_configured_image_model()
+        assert mid == "openai/gpt-image-2"
+        assert configured == ("openai/gpt-image-2" if source == "config" else None)
+
+    def test_managed_gpt_image_2_request_targets_current_fal_endpoint(self, image_tool, monkeypatch):
+        """A managed text-to-image call for a stored ``fal-ai/gpt-image-2`` pick is submitted to the
+        gateway as ``openai/gpt-image-2`` (the retired id is unpriced there and gets a 409)."""
+        import json as _json
+        from unittest.mock import MagicMock
+
+        monkeypatch.delenv("FAL_IMAGE_MODEL", raising=False)
+        monkeypatch.setattr(image_tool, "fal_client", object())  # loader must not demand the fal extra
+        monkeypatch.setattr(image_tool, "_resolve_managed_fal_gateway", lambda: MagicMock())
+        client = MagicMock()
+        client.submit.return_value = _FakeHandle({"images": [{"url": "https://fal/x.png"}]})
+        monkeypatch.setattr(image_tool, "_get_managed_fal_client", lambda gw: client)
+        cfg = {"image_gen": {"provider": "nous", "model": "fal-ai/gpt-image-2"}}
+        with patch("hermes_cli.config.load_config", return_value=cfg):
+            out = _json.loads(image_tool.image_generate_tool("a sign that says hello", "square"))
+
+        assert out["success"] is True
+        endpoint = client.submit.call_args.args[0]
+        payload = client.submit.call_args.kwargs["arguments"]
+        assert endpoint == "openai/gpt-image-2"
+        assert payload["image_size"] == "square_hd" and payload["quality"] == "medium"
 
     def test_config_wins_over_env_var(self, image_tool, monkeypatch):
         monkeypatch.setenv("FAL_IMAGE_MODEL", "fal-ai/z-image/turbo")
@@ -405,7 +440,7 @@ class TestManagedGatewayErrorTranslation:
         mock_managed_client.submit.side_effect = [self._rate_limited(0), "handle"]
         monkeypatch.setattr(image_tool, "_get_managed_fal_client", lambda gw: mock_managed_client)
 
-        assert image_tool._submit_fal_request("fal-ai/gpt-image-2", {"prompt": "x"}) == "handle"
+        assert image_tool._submit_fal_request("openai/gpt-image-2", {"prompt": "x"}) == "handle"
 
         keys = [call.kwargs["headers"]["x-idempotency-key"] for call in mock_managed_client.submit.call_args_list]
         assert len(keys) == 2 and keys[0] != keys[1]
@@ -420,7 +455,7 @@ class TestManagedGatewayErrorTranslation:
         monkeypatch.setattr(image_tool, "_get_managed_fal_client", lambda gw: mock_managed_client)
 
         with pytest.raises(ValueError) as exc_info:
-            image_tool._submit_fal_request("fal-ai/gpt-image-2", {"prompt": "x"})
+            image_tool._submit_fal_request("openai/gpt-image-2", {"prompt": "x"})
 
         msg = str(exc_info.value)
         assert "120" in msg

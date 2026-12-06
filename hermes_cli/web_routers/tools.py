@@ -441,6 +441,8 @@ async def get_toolset_models(
     if section is None:
         return _no_models(name)
 
+    from tools.image_generation_catalog import current_model_id
+
     def _read():
         with _profile_scope(profile):
             config = load_config()
@@ -455,7 +457,7 @@ async def get_toolset_models(
             if isinstance(section_cfg, dict):
                 raw = section_cfg.get("model")
                 if isinstance(raw, str) and raw.strip():
-                    current = raw.strip()
+                    current = current_model_id(raw.strip())
             if current not in catalog:
                 current = default_model if default_model in catalog else None
         models = [

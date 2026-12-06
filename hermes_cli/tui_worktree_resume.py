@@ -143,6 +143,11 @@ def recreate_tui_worktree(cwd: str, session_id: str) -> Optional[str]:
         # A deleted tree keeps its admin entry, locked when Hermes retained it for a session (an
         # earlier recovery did): unlock it so the prune drops it and the path can be added again.
         _git_quiet(["worktree", "unlock", str(tree)], repo_root, timeout=15, stdin=subprocess.DEVNULL, env=env)
+        # A staging tree an interrupted rebuild left behind still holds the branch: drop it (the
+        # branch stays), or this rebuild would fall back to a fresh branch without its commits.
+        for leftover in tree.parent.glob(f".{tree.name}.recreate-*"):
+            _git_quiet(["worktree", "remove", "--force", str(leftover)], repo_root, timeout=60,
+                       stdin=subprocess.DEVNULL, env=env)
         _git_quiet(["worktree", "prune"], repo_root, timeout=15, stdin=subprocess.DEVNULL, env=env)
         added = _add_tree(repo_root, tree, branch, env)
         if added is None:
@@ -174,11 +179,15 @@ def _add_tree(repo_root: str, tree: Path, branch: str, env) -> Optional[str]:
     else:
         logger.warning("could not recreate worktree %s: %s", tree, result.stderr.strip())
         return None
-    _copy_worktree_includes(repo_root, staging)
-    moved = _git(["worktree", "move", str(staging), str(tree)], repo_root, timeout=60,
-                 stdin=subprocess.DEVNULL, env=env)
-    if moved.returncode != 0:  # the folder appeared meanwhile: leave it, drop ours
-        logger.warning("could not move recreated worktree into %s: %s", tree, moved.stderr.strip())
+    try:
+        _copy_worktree_includes(repo_root, staging)
+        moved = _git(["worktree", "move", str(staging), str(tree)], repo_root, timeout=60,
+                     stdin=subprocess.DEVNULL, env=env)
+        error = moved.stderr.strip() if moved.returncode != 0 else None
+    except (OSError, subprocess.SubprocessError) as exc:
+        error = str(exc)
+    if error is not None:  # e.g. the folder appeared meanwhile: leave it, drop ours (not its branch)
+        logger.warning("could not move recreated worktree into %s: %s", tree, error)
         _git_quiet(["worktree", "remove", "--force", str(staging)], repo_root, timeout=60,
                    stdin=subprocess.DEVNULL, env=env)
         return None

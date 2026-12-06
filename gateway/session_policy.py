@@ -1269,19 +1269,11 @@ def recover_workspace(authority, session_id, policy) -> str | None:
     """
     if policy is None or not session_id or workspace_ready(policy) or not Path(policy.cwd).is_absolute():
         return None
-    from hermes_cli.tui_worktree_resume import recreate_tui_worktree
     # Chats sharing the folder rebuild it once; the one that waited finds it back and warns too.
     with _RECOVERY_LOCKS.setdefault(os.path.normcase(policy.cwd), threading.Lock()):
-        path = policy.cwd if workspace_ready(policy) else recreate_tui_worktree(policy.cwd, session_id)
+        path = policy.cwd if workspace_ready(policy) else _rebuild_workspace(policy, session_id)
     if path is None or not workspace_ready(policy):
         return None
-    logger.info("recreated the removed worktree of session %s at %s", session_id, path)
-    terminal = json.loads(policy.terminal_json)
-    if str(terminal.get('TERMINAL_ENV') or '').strip().lower() == 'docker' and terminal_uses_host_cwd(terminal):
-        # Its container still mounts the deleted folder; the next command makes one on the new tree.
-        from terminal_backends.docker import remove_workspace_containers
-        from tools.terminal_tool import workspace_key_for
-        remove_workspace_containers(workspace_key_for(policy.cwd))
     live = authority.sessions.get(session_id) if authority is not None else None
     if live is not None:
         from agent.i18n import t
@@ -1289,6 +1281,24 @@ def recover_workspace(authority, session_id, policy) -> str | None:
             "text": t("gateway.errors.workspace_recreated", path=path), "level": "warn", "kind": "ttl",
             "ttl_ms": 15000, "key": "workspace.recreated", "id": f"workspace.recreated.{session_id}"},
             event_type="notification.show")
+    return path
+
+
+def _rebuild_workspace(policy, session_id) -> str | None:
+    """Recreate the missing worktree *policy* names -> its path, or None. A Docker session's
+    containers still mount the deleted folder, so they are removed first, while the folder is
+    still missing, so no turn can start in it and none uses the replacement; the next command makes
+    a fresh one on the new tree ("No such container" recovery)."""
+    from hermes_cli.tui_worktree_resume import _recorded_tree_for, recreate_tui_worktree
+    terminal = json.loads(policy.terminal_json)
+    if (_recorded_tree_for(policy.cwd) is not None and terminal_uses_host_cwd(terminal)
+            and str(terminal.get('TERMINAL_ENV') or '').strip().lower() == 'docker'):
+        from terminal_backends.docker import remove_workspace_containers
+        from tools.terminal_tool import workspace_key_for
+        remove_workspace_containers(workspace_key_for(policy.cwd))
+    path = recreate_tui_worktree(policy.cwd, session_id)
+    if path is not None:
+        logger.info("recreated the removed worktree of session %s at %s", session_id, path)
     return path
 
 

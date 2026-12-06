@@ -5,11 +5,19 @@ import { useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Field, FieldHint } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+  useSheetExitPayload
+} from '@/components/ui/sheet'
 import { Textarea } from '@/components/ui/textarea'
 import { type AutomationBlueprint, createCronJob, type CronJob, getAutomationBlueprints, updateCronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { firstRunText, nextFirstRun } from '@/lib/routine-first-run'
+import { captureIaRecorder } from '@/store/ia-metrics'
 import { $interfaceMode } from '@/store/interface-mode'
 import { notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -44,6 +52,12 @@ interface RoutineSheetProps {
   onDelete: (job: CronJob) => void
 }
 
+interface ActiveRoutineSheet {
+  job: CronJob | null
+  key: string
+  sheet: SheetState
+}
+
 /** The one place a routine is created or changed (rev 1394:21355): a sheet from the stage's end, full
  *  width on compact. Esc, the scrim, × and Cancel close it; focus returns to what opened it. */
 export function RoutineSheet({ onDelete, source }: RoutineSheetProps) {
@@ -53,6 +67,10 @@ export function RoutineSheet({ onDelete, source }: RoutineSheetProps) {
   const open = sheet.mode === 'create' || editing !== null
   // Opened by a store write, not a Radix trigger: remember what had focus so closing returns there.
   const opener = useRef<HTMLElement | null>(null)
+  const liveKey = editing ? `edit:${editing.id}` : sheet.mode === 'create' ? `create:${sheet.profile ?? ''}` : null
+  const { payload: active, release } = useSheetExitPayload<ActiveRoutineSheet>(
+    open && liveKey ? { job: editing, key: liveKey, sheet } : null
+  )
 
   return (
     <Sheet onOpenChange={next => !next && closeRoutineSheet()} open={open}>
@@ -68,17 +86,18 @@ export function RoutineSheet({ onDelete, source }: RoutineSheetProps) {
 
           opener.current = null
         }}
+        onExitComplete={release}
         onOpenAutoFocus={() => {
           opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
         }}
         side="right"
       >
-        {open && (
+        {active && (
           <RoutineSheetBody
-            job={editing}
-            key={editing ? editing.id : 'create'}
+            job={active.job}
+            key={active.key}
             onDelete={onDelete}
-            sheet={sheet}
+            sheet={active.sheet}
             source={source}
           />
         )}
@@ -156,11 +175,17 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
     }
 
     setSaving(true)
+    // Saved where the list had none: the first routine (`sticking`), counted under the consent and
+    // profile the save started with.
+    const firstRoutine = !job && !source.loading && !source.error && source.jobs.length === 0
+    const recordFirstRoutine = firstRoutine ? captureIaRecorder('click') : null
 
     try {
       const saved = await save(job, draft, source)
 
       if (saved) {
+        recordFirstRoutine?.('ia.sticking.first_routine')
+
         // A new routine's toast says when it first runs (rev 1406:24302).
         const first = job ? null : nextFirstRun(draft.pick, Date.now())
         const when = first ? copy.firstRun(firstRunText(first, locale, Date.now())) : ''
@@ -182,7 +207,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
 
   return (
     <>
-      <div className="routines-sheet-scroll">
+      <div className="routines-sheet-scroll" data-sheet-scroll="">
         <SheetHeader className="routines-sheet-header">
           <SheetTitle>{job ? copy.editTitle(routineTitle(job)) : copy.createTitle}</SheetTitle>
           <SheetDescription className="sr-only">{job ? routineTitle(job) : copy.emptyDescription}</SheetDescription>

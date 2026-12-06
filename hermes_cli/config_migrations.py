@@ -654,7 +654,7 @@ def _migrate_to_46(results: dict[str, Any], quiet: bool) -> None:
     # false` (the key every reader uses) and drop `disabled`, so the editor and runtime agree.
     # `disabled: true` wins over an explicit `enabled: true`: `hermes mcp add` writes that, and the
     # old editor only added `disabled`, so letting `enabled` win would skip nearly every server.
-    from tools.mcp.state import _parse_boolish
+    from tools.mcp.models import _parse_boolish
 
     config = read_raw_config()
     servers = config.get("mcp_servers")
@@ -1045,6 +1045,15 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], bool], None]], ...] = (
     (55, _migrate_to_55),
     # 55 → 56: a MoA Codex advisor on the retired gpt-5.5 moves to gpt-6.1-sol (see _migrate_to_56).
     (56, _migrate_to_56),
+    # 56 → 57: delegation.max_iterations 250 → unset (unlimited, like agent.max_turns). 250 truncated long
+    # delegated work mid-task; a value the user picked themselves is kept.
+    (57, _rewrite_stale_default(
+        section="delegation", key="max_iterations", old=250, new=None,
+        added="removed delegation.max_iterations=250 (now unlimited)",
+        message=(
+            "  ✓ Subagents now have no iteration cap by default (delegation.max_iterations was the old "
+            "default 250, which cut long delegated tasks off mid-work). Set delegation.max_iterations "
+            "to a number to restore a cap."))),
 )
 
 #: Steps triggered by a legacy key or identifier (a renamed or retired key, a removed plugin or

@@ -13,6 +13,8 @@ the shared tolerant comparator, and an unreadable current value for a still-live
 keeps the legacy best-effort kill instead of refusing.
 """
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import os
 import signal
 from types import SimpleNamespace
@@ -97,7 +99,7 @@ def test_local_guard_unreadable_start_time_live_leader_is_best_effort(monkeypatc
 def _reset_mcp_ledgers():
     from tools.mcp.runtime import (
         _orphan_stdio_pid_servers, _orphan_stdio_pids, _stdio_pgids, _stdio_pids, _stdio_starttimes)
-    from tools.mcp.client import _lock
+    _lock = _mcp_store.lock
     with _lock:
         _stdio_pids.clear()
         _orphan_stdio_pids.clear()
@@ -108,7 +110,7 @@ def _reset_mcp_ledgers():
 
 def _stage_orphan(fake_pid: int):
     from tools.mcp.runtime import _orphan_stdio_pids, _stdio_pgids, _stdio_starttimes
-    from tools.mcp.client import _lock
+    _lock = _mcp_store.lock
     _reset_mcp_ledgers()
     with _lock:
         _orphan_stdio_pids.add(fake_pid)

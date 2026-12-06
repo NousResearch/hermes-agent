@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { memo, useEffect } from 'react'
+import { type ComponentProps, memo, useEffect } from 'react'
 
 import { PrTag } from '@/app/chat/pr-tag'
 import { StatusRow } from '@/components/chat/status-row'
@@ -16,10 +16,12 @@ import { CopyButton } from '@/components/ui/copy-button'
 import { DiffCount } from '@/components/ui/diff-count'
 import type { HermesGitBranch } from '@/global'
 import { useI18n } from '@/i18n'
-import { displayPath } from '@/lib/display-path'
+import { displayPath, pathLeaf } from '@/lib/display-path'
 import { openWorktreeDialog, registerRepoStatusCwd, repoStatusForCwd, repoWorktreesForCwd } from '@/store/coding-status'
 import { notifyError } from '@/store/notifications'
 import { $pullRequestsByBranch, branchPrKey, refreshPullRequests } from '@/store/pull-requests'
+
+import { SessionBranchesChip } from './session-branches'
 
 // Tiny uppercase section header, matching the composer "+" menu's labels.
 const MENU_SECTION = 'text-[0.625rem] font-semibold uppercase tracking-wider text-(--ui-text-tertiary)'
@@ -43,6 +45,55 @@ interface CodingStatusRowProps {
   onSwitchBranch?: (branch: string) => Promise<void>
   /** Repo root path for the worktree dialog. */
   repoPath?: null | string
+  /** The conversation whose other checkouts (its subagents' worktrees) the "N branches" chip lists. */
+  sessionId?: null | string
+}
+
+interface CodingRowIdentityProps {
+  branchLabel: string
+  onOpen?: () => void
+  pr?: ComponentProps<typeof PrTag>['pr']
+  repoPath?: string
+}
+
+/**
+ * The row's subject: folder, then the branch checked out there and its PR. The
+ * row describes ONE folder (its branch, PR and uncommitted +/-), not the
+ * conversation: an agent can work in many worktrees at once, one per subagent,
+ * and none of those show here. So the folder is named at rest and the branch
+ * reads as that folder's (glyph → folder → #number → branch).
+ */
+function CodingRowIdentity({ branchLabel, onOpen, pr, repoPath }: CodingRowIdentityProps) {
+  const { t } = useI18n()
+  const folder = repoPath ? pathLeaf(repoPath) : ''
+  const branchTitle = repoPath ? t.statusStack.coding.branchInFolder(branchLabel, displayPath(repoPath)) : branchLabel
+
+  return (
+    <>
+      {folder && (
+        <span
+          className="max-w-[45%] shrink-0 truncate text-xs font-medium text-foreground/80"
+          data-slot="coding-status-folder"
+          title={repoPath}
+        >
+          {folder}
+        </span>
+      )}
+
+      {/* The chip borrows the leading glyph instead of carrying a second icon
+          of its own (`showIcon={false}`). */}
+      {pr && <PrTag pr={pr} showIcon={false} />}
+
+      {/* Branch name — the other half of the review-pane target. `contents` so
+          the button lays out nothing of its own: the label stays the same flex
+          child it always was, and the hit area is the text. */}
+      <button aria-label={branchTitle} className="contents" onClick={onOpen} type="button">
+        <span className="min-w-0 truncate text-xs font-normal text-muted-foreground/92" title={branchTitle}>
+          {branchLabel}
+        </span>
+      </button>
+    </>
+  )
 }
 
 /**
@@ -59,7 +110,8 @@ export const CodingStatusRow = memo(function CodingStatusRow({
   onOpen,
   onOpenWorktree,
   onSwitchBranch,
-  repoPath
+  repoPath,
+  sessionId
 }: CodingStatusRowProps) {
   const { t } = useI18n()
   const s = t.statusStack.coding
@@ -220,19 +272,8 @@ export const CodingStatusRow = memo(function CodingStatusRow({
           }
         >
           <div className="flex min-w-0 flex-1 items-center gap-1">
-            {/* PR number first, right against the leading git glyph — the chip
-                borrows that icon instead of carrying a second one of its own
-                (`showIcon={false}`), so the row reads glyph → #number → branch. */}
-            {pr && <PrTag pr={pr} showIcon={false} />}
-
-            {/* Branch name — the other half of the review-pane target. `contents`
-                so the button lays out nothing of its own: the label stays the
-                same flex child it always was, and the hit area is the text. */}
-            <button className="contents" onClick={onOpen} type="button">
-              <span className="min-w-0 truncate text-xs font-normal text-muted-foreground/92" title={branchLabel}>
-                {branchLabel}
-              </span>
-            </button>
+            <CodingRowIdentity branchLabel={branchLabel} onOpen={onOpen} pr={pr} repoPath={resolvedRepoPath} />
+            <SessionBranchesChip folderBranch={current} folderPath={resolvedRepoPath} sessionId={sessionId} />
 
             {/* Worktree path + copy — plain muted text, not a chip. Always in the
                 flex so hover doesn't reflow the row; opacity alone reveals the

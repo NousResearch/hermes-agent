@@ -33,7 +33,7 @@ export const agentOverviewQueries = {
     queryFn: () => getAgentMessaging(owner)
   }),
   recent: (owner: AgentSettingsOwner) => ({
-    queryKey: [...agentSettingsKey(owner), 'recent', 5],
+    queryKey: [...agentSettingsKey(owner), 'recent', 8],
     queryFn: () => getAgentRecentSessions(owner)
   }),
   soul: (owner: AgentSettingsOwner) => ({

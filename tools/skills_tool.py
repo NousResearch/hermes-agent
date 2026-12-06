@@ -368,7 +368,7 @@ def skills_list(category: str | None = None, task_id: str | None = None) -> str:
         if category:
             all_skills = [s for s in all_skills if s.get("category") == category]
         all_skills = sort_skills(all_skills)
-        categories = sorted({s.get("category") for s in all_skills if s.get("category")})
+        categories = sorted({str(c) for s in all_skills if (c := s.get("category"))})
         return _json({
             "success": True, "skills": all_skills, "categories": categories,
             "count": len(all_skills),
@@ -402,7 +402,7 @@ def _resolve_plugin_skill(name, file_path, task_id, preprocess):
         # never holds a colon, so the remainder is the real qualified name.
         name = bare
         namespace, bare = parse_qualified_name(name)
-    if not is_valid_namespace(namespace):
+    if not namespace or not is_valid_namespace(namespace):
         return _fail(f"Invalid namespace '{namespace}' in '{name}'. Namespaces must match [a-zA-Z0-9_-]+."), None
     discover_plugins()  # idempotent
     pm = get_plugin_manager()
@@ -515,8 +515,10 @@ _LINKED_FILE_SPECS = (
 
 def _skill_linked_files(skill_dir: Optional[Path]) -> dict:
     """references/templates/assets/scripts of a directory skill (empty groups dropped)."""
+    if skill_dir is None:
+        return {}
     files: dict = {}
-    for sub, globs, recursive, files_only in _LINKED_FILE_SPECS if skill_dir else ():
+    for sub, globs, recursive, files_only in _LINKED_FILE_SPECS:
         base = skill_dir / sub
         found = [
             f.relative_to(skill_dir).as_posix() for g in globs if base.exists()

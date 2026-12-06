@@ -5,7 +5,8 @@ import type { RedesignOverlay } from './types'
 // Russian wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const ruRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: 'Когда регулярная задача завершится, её результат появится здесь.',
+    emptyDesc:
+      'Здесь показаны результаты, которые регулярные задачи этого агента отправляют во «Входящие». Настройки доставки и последние запуски задачи смотрите в разделе «Регулярные задачи».',
     newResultsTitle: (count: number) => `Новых результатов регулярных задач: ${count}`
   },
   sharedMetrics: {
@@ -630,7 +631,8 @@ export const ruRedesign: RedesignOverlay = {
     ],
     queueDroppedBody:
       'Эта фоновая запись была отброшена: её чат не удалось возобновить после нескольких попыток. Остальная очередь не затронута.',
-    browseAllSessions: 'Все чаты…'
+    browseAllSessions: 'Все чаты…',
+    sessionControls: 'Управление чатом'
   },
   statusStack: {
     coding: {

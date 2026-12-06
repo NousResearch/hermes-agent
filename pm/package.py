@@ -115,6 +115,8 @@ class Package:
         (upstream ships no artifact). Everything else is available.
     on_demand: targets where a package that is otherwise required is optional,
         with the reason. It stays available there; nothing requires it up front.
+    build_only: a build-stage tool the sealed runtime images deliberately ship
+        without, so drift() must not report it as out of sync on a sealed install.
     """
 
     name: str = ""
@@ -126,6 +128,7 @@ class Package:
     url: str = ""
     gaps: dict[str, str] = {}
     on_demand: dict[str, str] = {}
+    build_only: bool = False
     # How the lockfile `version` field labels this package for `pm update`:
     #   "semver" — one shared version across targets (node 26.7.0, uv 0.12.3).
     #   "minor"  — the version label is major.minor; each target's exact

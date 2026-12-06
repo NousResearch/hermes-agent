@@ -1176,6 +1176,10 @@ def drift(*, include_venv: bool = True) -> dict[str, str]:
             continue
         if package.is_optional(target) or package.internal:
             continue
+        if package.build_only and sealed():
+            # Sealed runtime images (docker, desktop) intentionally omit
+            # build-stage tools; "rebuild the artifact" cannot fix their absence.
+            continue
         if package.missing_reason(target) is not None:
             continue
         if _installed_location(package, lockfile, target) is None:

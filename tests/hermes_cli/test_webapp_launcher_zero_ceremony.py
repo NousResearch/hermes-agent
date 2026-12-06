@@ -180,7 +180,7 @@ def test_a_new_port_is_saved_and_a_gateway_serving_the_old_one_restarts_once(wor
     assert launcher.cmd_webapp(_args(port=9200)) == 0
     assert world["config"].read_text(encoding="utf-8") == "webapp:\n  enabled: true  # on\n  port: 9200\n"
     out = capsys.readouterr().out
-    assert "Set webapp.port: 9200" in out and "Restarting it to apply the new one" in out
+    assert "Set webapp.port: 9200" in out and "Restarting it to apply them" in out
     assert world["calls"]["restarted"] == [world["root"]] and world["calls"]["opened"] == [LINK]
 
 
@@ -252,7 +252,8 @@ def test_the_restart_runs_the_gateway_restart_command_without_input_and_reports_
     monkeypatch.setattr(launcher.subprocess, "run", run)
     assert launcher._restart_gateway(tmp_path) == "Refusing: chats are live"
     command, kwargs = seen[0]
-    assert command[-2:] == ["gateway", "restart"]
+    # --detach: a gateway started by hand is replaced in the background, never run in this piped child.
+    assert command[-3:] == ["gateway", "restart", "--detach"]
     assert kwargs["stdin"] is subprocess.DEVNULL and kwargs["timeout"] == launcher._RESTART_TIMEOUT_SECONDS
 
     def slow(command, **kwargs):
@@ -263,3 +264,48 @@ def test_the_restart_runs_the_gateway_restart_command_without_input_and_reports_
     monkeypatch.setattr(launcher.subprocess, "run",
                         lambda command, **kwargs: subprocess.CompletedProcess(command, 0, "", ""))
     assert launcher._restart_gateway(tmp_path) is None
+
+
+@pytest.mark.parametrize(("saved", "asked"), [
+    ("127.0.0.1", "0.0.0.0"), ("0.0.0.0", "127.0.0.1"), ("127.0.0.1", "::1"), ("127.0.0.1", "localhost"),
+    ("127.0.0.1", "::"),
+])
+def test_a_new_host_on_the_same_port_restarts_the_running_gateway_once(world, capsys, saved, asked):
+    """The status a gateway reports names no loopback or wildcard bind, so it cannot show the move:
+    a host this run saved restarts the running gateway, locking a wildcard bind back down included."""
+    world["config"].write_text(f"webapp:\n  enabled: true\n  host: '{saved}'\n", encoding="utf-8")
+    world["answers"]["webapp-status"] = SERVING
+    assert launcher.cmd_webapp(_args(host=asked)) == 0
+    assert world["calls"]["restarted"] == [world["root"]]
+    assert "Restarting it to apply them" in capsys.readouterr().out
+
+
+def test_a_new_host_with_no_gateway_running_starts_one_without_a_restart(world):
+    world["config"].write_text("webapp:\n  enabled: true\n", encoding="utf-8")
+    world["monkeypatch"].setattr(launcher, "_gateway_state", lambda home: "absent")
+    assert launcher.cmd_webapp(_args(host="::1")) == 0
+    assert world["calls"]["restarted"] == [] and world["calls"]["opened"] == [LINK]
+
+
+@pytest.mark.parametrize(("config", "flags", "reason"), [
+    ("webapp:\n  enabled: true\n", {"port": 9200}, "could not listen on 127.0.0.1:9120 (Address already in use)"),
+    ("webapp:\n  enabled: true\n  host: 0.0.0.0\n", {"host": "127.0.0.1"},
+     "Dashboard sign-in is required on 0.0.0.0 but no sign-in provider is registered"),
+])
+def test_a_host_or_port_that_fixes_an_unavailable_webapp_restarts_onto_it(world, config, flags, reason):
+    """A port in use, or a wildcard bind refused for want of sign-in rolled back to loopback: the
+    running gateway restarts once onto the saved fix and is asked again."""
+    world["config"].write_text(config, encoding="utf-8")
+    unavailable = {"ok": True, "result": {"state": "unavailable", "url": None, "reason": reason}}
+    world["answers"]["webapp-status"] = [unavailable, SERVING]
+    assert launcher.cmd_webapp(_args(**flags)) == 0
+    assert world["calls"]["restarted"] == [world["root"]]
+    assert _launches(world) == 1 and world["calls"]["opened"] == [LINK]
+
+
+def test_ignore_user_config_refuses_before_building(world, capsys):
+    world["monkeypatch"].setenv("HERMES_IGNORE_USER_CONFIG", "1")
+    assert launcher.cmd_webapp(_args()) == 1
+    assert "ignored in this run" in capsys.readouterr().out
+    assert world["config"].read_text(encoding="utf-8") == COMMENTED
+    assert (world["calls"]["build"], world["calls"]["ensure"]) == (0, [])

@@ -2090,9 +2090,11 @@ When `webapp.enabled` is `false` or unset, the command sets `webapp.enabled: tru
 instead when the `webapp:` block has a problem that would keep the Webapp off, when the file does not
 parse or cannot be written, when the running gateway still serves a Webapp the config turned off, and on
 an agent run by Hermes Cloud. The gateway reads these settings only when it starts: when the running
-gateway started before the Webapp was turned on, or serves it at another address than `--host` and
-`--port` now ask for, the command runs `hermes gateway restart` once, waits for the gateway and opens the
-Webapp. When that restart fails (live chats refuse it, for example), the command prints why and asks you
+gateway started before the Webapp was turned on, or `--host` or `--port` changed `webapp.host` or
+`webapp.port` while a gateway runs (this also applies a fix for a Webapp the gateway could not serve,
+such as a port in use), the command runs `hermes gateway restart --detach` once, waits for the gateway
+and opens the Webapp. `--detach` replaces a gateway started by hand in the background; a service
+manager restarts its own. When that restart fails (live chats refuse it, for example), the command prints why and asks you
 to run it. `--status`, `--sign-out` and `--build-only` never change `config.yaml`.
 
 Behind the dashboard sign-in gate (`webapp.host: 0.0.0.0`, `::` or one IP address of this machine, or
@@ -2113,7 +2115,7 @@ exception: this command builds it, and the running gateway serves it at once.
 
 | Option | Description |
 |--------|-------------|
-| `--host <address>` | Serve the Webapp on this address, saved as `webapp.host` (default `127.0.0.1`): `127.0.0.1`, `::1`, `localhost`, `0.0.0.0`, `::` or one IP address of this machine. An address beyond this machine puts the Webapp behind the dashboard sign-in, and the gateway keeps it off until a sign-in provider is set (`hermes dashboard password`) |
+| `--host <address>` | Serve the Webapp on this address, saved as `webapp.host` (default `127.0.0.1`): `127.0.0.1`, `::1`, `localhost`, `0.0.0.0`, `::` or one IP address of this machine. An address beyond this machine puts the Webapp behind the dashboard sign-in, and the gateway keeps it off until a sign-in provider is set (`hermes dashboard password`); `hermes webapp --host 127.0.0.1` moves it back |
 | `--port <port>` | Serve the Webapp on this port, saved as `webapp.port` (default `9120`) |
 | `--no-open` | Print the one-use link (or, behind the sign-in gate, the address) instead of opening a browser |
 | `--skip-build` | Use the existing `apps/desktop/dist-webapp` as is |

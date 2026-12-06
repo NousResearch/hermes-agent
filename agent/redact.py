@@ -457,6 +457,11 @@ def _looks_like_opaque_credential(value: str) -> bool:
 
 
 _CONFIG_LITERAL_VALUES = frozenset({"true", "false", "yes", "no", "on", "off", "null", "none"})
+# pg_hba authentication methods are configuration, not credentials (#164797).
+_AUTH_METHOD_KEYS = frozenset({"AUTH_METHOD", "POSTGRES_HOST_AUTH_METHOD"})
+_AUTH_METHOD_VALUES = frozenset({
+    "trust", "reject", "md5", "scram-sha-256", "password", "cert", "ident", "peer", "pam",
+    "gss", "sspi", "ldap", "radius", "krb5", "bsd", "oauth"})
 
 
 def _should_redact_assignment(key: str, value: str, *, check_keyword: bool) -> bool:
@@ -481,6 +486,11 @@ def _should_redact_assignment(key: str, value: str, *, check_keyword: bool) -> b
     if value.lower() in _CONFIG_LITERAL_VALUES:
         return False
     if check_keyword and not _key_has_secret_keyword(key):
+        return False
+    # Strip a shell prefix and statement punctuation so `export K=trust` and `K=trust;` are
+    # treated like the bare assignment.
+    key_name = key.strip().rsplit(None, 1)[-1].upper()
+    if key_name in _AUTH_METHOD_KEYS and value.rstrip(";,").lower() in _AUTH_METHOD_VALUES:
         return False
     # A shell rc's ``SSH_AUTH_SOCK=$HOME/.ssh/agent.sock`` is configuration the agent must keep
     # readable; only password-class keys mask a path/variable reference.

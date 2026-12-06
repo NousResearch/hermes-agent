@@ -11,6 +11,7 @@ docs_url: https://github.com/dakshbhatia/hermes-brain-local-memory/blob/a798ee78
 known_issues:
   - "Capture supports foreground personal CLI chats on macOS and Linux. The configured model provider may receive matching quotations."
   - "Hermes permits execution middleware to inspect or replace any model call and output hooks to rewrite replies. Brain uses session and turn metadata to return a cited Original for an eligible historical lookup."
+  - "Reenabling memory requires selecting and approving an Alfred export again before that file can supply quotations."
 capabilities:
   provides_tools: []
   provides_hooks: [pre_llm_call, transform_llm_output, post_llm_call]

@@ -5,7 +5,10 @@ from collections.abc import Iterable
 from pathlib import Path
 
 # Dependency generations, downloaded tools, and partial transfers belong to this machine.
-PM_RUNTIME_ROOT_DIRS = frozenset({"installs", "tools", "cache"})
+# ``build-tools`` is the native-dep build cache (vcpkg + static OpenSSL for win-arm64
+# ``cryptography``, ~5 GiB / 65k files) — regenerable, machine-local, and must never be
+# walked into by backups or cloned into a profile (#125237).
+PM_RUNTIME_ROOT_DIRS = frozenset({"installs", "tools", "cache", "build-tools"})
 
 # Owned by the host, not the agent, and only at the Hermes root: Hermes Cloud's recovery state (which the agent
 # may not be able to read) and a volume's lost+found/. Backups and clone-all leave them out; imports skip them.

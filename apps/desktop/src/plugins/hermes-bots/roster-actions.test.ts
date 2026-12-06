@@ -20,18 +20,20 @@ import type { RosterRow } from './types'
 
 const { hostMock, markUnreadMock, storageMock } = vi.hoisted(() => {
   let focused = ''
+  let focusedOwner: { connectionId: string; profile: string } | null = null
 
   return {
     hostMock: {
       notify: vi.fn(),
       request: vi.fn(),
-      setFocused: (id: string) => {
+      setFocused: (id: string, owner: { connectionId: string; profile: string } | null = null) => {
         focused = id
+        focusedOwner = owner
       },
       state: {
         busy: { get: () => false },
         connectionId: { get: () => 'local' },
-        focusedSessionOwner: null,
+        focusedSessionOwner: { get: () => focusedOwner },
         focusedStoredSessionId: { get: () => focused },
         profile: { get: () => 'default' }
       }
@@ -68,7 +70,7 @@ vi.mock('./shared', () => ({
 vi.mock('./canonical-chat', () => ({
   CANONICAL_CHAT_TITLE: 'Bot Chat',
   notifyBotOpenFailure: vi.fn(),
-  openBotCanonicalChat: vi.fn(),
+  openBotCanonicalChat: vi.fn(async () => undefined),
   prepareBotSource: vi.fn()
 }))
 vi.mock('./group-chat', async () => {
@@ -289,10 +291,57 @@ describe('new activity after the seed', () => {
       }) as RosterRow
 
     trackInboundActivity([busyHere(5000)])
-    hostMock.setFocused('visible-1')
+    hostMock.setFocused('visible-1', { connectionId: 'local', profile: 'home' })
     trackInboundActivity([busyHere(6000)])
 
     expect(markUnreadMock).not.toHaveBeenCalled()
+  })
+
+  it('still marks unread when a different profile or connection holds a colliding focused session id', async () => {
+    const { setActivityToasts, trackInboundActivity } = await loadActions()
+    setActivityToasts(true)
+
+    const otherProfileBot = (lastActive: number, preview: string) =>
+      ({
+        canonical_session: { id: 's1', last_active: lastActive, preview },
+        name: 'beta'
+      }) as RosterRow
+
+    const remoteSameProfileBot = (lastActive: number, preview: string) =>
+      ({
+        canonical_session: { id: 's1', last_active: lastActive, preview },
+        connectionId: 'ssh-box',
+        name: 'alpha',
+        remoteSource: true,
+        route: { connectionId: 'ssh-box', mode: 'remote', profile: 'alpha', targetProfile: 'alpha' },
+        sourceScoped: true
+      }) as RosterRow
+
+    trackInboundActivity([otherProfileBot(5000, 'older'), remoteSameProfileBot(5000, 'older')])
+    hostMock.setFocused('s1', { connectionId: 'local', profile: 'alpha' })
+    trackInboundActivity([otherProfileBot(6000, 'new dm'), remoteSameProfileBot(6000, 'remote dm')])
+
+    expect(markUnreadMock.mock.calls).toEqual([
+      ['s1', 'beta'],
+      ['s1', 'alpha']
+    ])
+    expect(hostMock.notify).toHaveBeenCalledTimes(2)
+  })
+
+  it('fails closed and keeps unread marking when focusedSessionOwner is null (ambiguous)', async () => {
+    const { trackInboundActivity } = await loadActions()
+
+    const bot = (lastActive: number) =>
+      ({
+        canonical_session: { id: 's1', last_active: lastActive, preview: 'dm' },
+        name: 'beta'
+      }) as RosterRow
+
+    trackInboundActivity([bot(5000)])
+    hostMock.setFocused('s1', null)
+    trackInboundActivity([bot(6000)])
+
+    expect(markUnreadMock.mock.calls).toEqual([['s1', 'beta']])
   })
 
   it('files unread markers under targetProfile when a remote alias differs from its backend profile', async () => {

@@ -151,6 +151,129 @@ describe('the portal picker filters the displayed catalog', () => {
     expect(select).not.toHaveBeenCalled()
   })
 
+  it('portals the Filter menu and closes only it on Escape, never the parent picker', async () => {
+    const { onOpenChange, select } = renderMenu()
+
+    await screen.findByText('Gemini 3.1 Pro')
+    onOpenChange.mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
+
+    const menu = screen.getByRole('dialog', { name: 'Filter models' })
+
+    expect(menu.closest('[data-model-picker-portal="true"]')).toBeTruthy()
+
+    fireEvent.keyDown(menu, { key: 'Escape' })
+
+    expect(screen.queryByRole('dialog', { name: 'Filter models' })).toBeNull()
+    expect(onOpenChange).not.toHaveBeenCalledWith(false)
+    expect(screen.getByRole('button', { name: 'Filter' })).toBeTruthy()
+    expect(select).not.toHaveBeenCalled()
+  })
+
+  it('does not dismiss the picker when interacting inside the portalled Filter menu', async () => {
+    const { onOpenChange } = renderMenu()
+
+    await screen.findByText('Gemini 3.1 Pro')
+    onOpenChange.mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
+
+    const checkbox = screen.getByRole('checkbox', { name: 'Favorites only' })
+
+    fireEvent.pointerDown(checkbox)
+    fireEvent.click(checkbox)
+
+    expect(screen.getByRole('dialog', { name: 'Filter models' })).toBeTruthy()
+    expect(onOpenChange).not.toHaveBeenCalledWith(false)
+  })
+
+  it('keeps the picker open when a portalled provider menu is used', async () => {
+    const { onOpenChange } = renderMenu()
+
+    await screen.findByText('Gemini 3.1 Pro')
+    onOpenChange.mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: 'All providers' }))
+    fireEvent.pointerDown(screen.getByRole('menuitemradio', { name: 'OpenRouter' }))
+
+    expect(screen.getByRole('menu', { name: 'Choose a provider' })).toBeTruthy()
+    expect(onOpenChange).not.toHaveBeenCalledWith(false)
+  })
+
+  it('gives an open benchmark help precedence over the Filter menu for Escape', async () => {
+    const { onOpenChange } = renderMenu()
+
+    await screen.findByText('Gemini 3.1 Pro')
+    onOpenChange.mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
+    fireEvent.focus(screen.getByRole('button', { name: 'About task rankings' }))
+
+    const help = screen.getByRole('dialog', { name: 'About task rankings' })
+
+    fireEvent.keyDown(help, { key: 'Escape' })
+
+    expect(screen.queryByRole('dialog', { name: 'About task rankings' })).toBeNull()
+    expect(screen.getByRole('dialog', { name: 'Filter models' })).toBeTruthy()
+    expect(onOpenChange).not.toHaveBeenCalledWith(false)
+
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Filter models' }), { key: 'Escape' })
+
+    expect(screen.queryByRole('dialog', { name: 'Filter models' })).toBeNull()
+    expect(onOpenChange).not.toHaveBeenCalledWith(false)
+  })
+
+  it('keeps the picker open when focus enters the portalled benchmark help', async () => {
+    const { onOpenChange } = renderMenu()
+
+    await screen.findByText('Gemini 3.1 Pro')
+    onOpenChange.mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
+    fireEvent.focus(screen.getByRole('button', { name: 'About task rankings' }))
+
+    const link = screen.getByRole('link', { name: 'View Hermes Bench (opens in a new tab)' })
+
+    link.focus()
+
+    expect(link.ownerDocument.activeElement).toBe(link)
+    expect(screen.getByRole('dialog', { name: 'Filter models' })).toBeTruthy()
+    expect(onOpenChange).not.toHaveBeenCalledWith(false)
+  })
+
+  it('orders favorite rows by the active benchmark sort', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        {
+          models: ['zeta', 'alpha', 'beta'],
+          name: 'Nous',
+          slug: 'nous',
+          taskRanks: { alpha: { coding: 1 }, zeta: { coding: 2 } }
+        }
+      ]
+    })
+    toggleFavoriteModel('nous', 'zeta')
+    toggleFavoriteModel('nous', 'alpha')
+
+    renderMenu()
+
+    await screen.findByText('Favorites')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Coding tasks' }))
+
+    await waitFor(() => {
+      const rows = screen
+        .getAllByRole('menuitem')
+        .map(row => row.textContent?.toLowerCase() ?? '')
+        .filter(text => /alpha|zeta/.test(text))
+
+      expect(rows[0]).toContain('alpha')
+      expect(rows[1]).toContain('zeta')
+    })
+  })
+
   it('orders ranked models by Coding tasks without fabricating scores', async () => {
     getGlobalModelOptions.mockResolvedValue({
       providers: [

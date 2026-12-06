@@ -1,10 +1,19 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { BenchmarkHelpPopover } from '../benchmark-help-popover'
 import { modelPickerCopy } from '../copy'
+import {
+  resetWebTelemetry,
+  setWebTelemetryConsent,
+  setWebTelemetrySink,
+  type WebTelemetryEvent
+} from '../telemetry'
+
+vi.mock('@/lib/platform', () => ({ isBrowserHostedDesktop: () => true }))
 
 const copy = modelPickerCopy('en')
+let events: WebTelemetryEvent[]
 
 function renderHelp() {
   const onOuterKeyDown = vi.fn()
@@ -31,6 +40,13 @@ function rect(width: number, height: number, right: number, bottom: number) {
   } as DOMRect
 }
 
+beforeEach(() => {
+  resetWebTelemetry()
+  events = []
+  setWebTelemetrySink(event => events.push(event))
+  setWebTelemetryConsent(true)
+})
+
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
@@ -48,6 +64,7 @@ describe('the About task rankings help popover', () => {
 
     expect(screen.getByText('Sorted by benchmark scores. Results may vary by task.')).toBeTruthy()
     expect(trigger.ownerDocument.activeElement).not.toBe(trigger)
+    expect(panel.closest('[data-model-picker-portal="true"]')).toBeTruthy()
     expect(panel.getAttribute('aria-modal')).toBe('false')
     expect(trigger.getAttribute('aria-expanded')).toBe('true')
     expect(trigger.getAttribute('aria-controls')).toBe(panel.id)
@@ -152,6 +169,70 @@ describe('the About task rankings help popover', () => {
 
     expect(screen.queryByRole('dialog', { name: 'About task rankings' })).toBeNull()
     expect(trigger.ownerDocument.activeElement).not.toBe(trigger)
+  })
+
+  it('emits a fresh help_open_id on each reopen but dedupes hover -> focus -> click', () => {
+    const { trigger } = renderHelp()
+
+    fireEvent.focus(trigger)
+    fireEvent.pointerEnter(trigger)
+    fireEvent.click(trigger)
+
+    const promotions = events.filter(event => event.name === 'model_picker_help_shown')
+
+    expect(promotions).toHaveLength(1)
+
+    const firstId = promotions[0].name === 'model_picker_help_shown' ? promotions[0].help_open_id : ''
+
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'About task rankings' }), { key: 'Escape' })
+    fireEvent.pointerEnter(trigger)
+
+    const reopened = events.filter(event => event.name === 'model_picker_help_shown')
+
+    expect(reopened).toHaveLength(2)
+    expect(reopened[0].name === 'model_picker_help_shown' ? reopened[0].help_open_id : '').toBe(firstId)
+    expect(reopened[1].name === 'model_picker_help_shown' ? reopened[1].help_open_id : '').not.toBe(firstId)
+  })
+
+  it('ignores touch pointer enter and reports a touch activation as touch', () => {
+    const { trigger } = renderHelp()
+
+    fireEvent.pointerEnter(trigger, { pointerType: 'touch' })
+
+    expect(screen.queryByRole('dialog', { name: 'About task rankings' })).toBeNull()
+
+    fireEvent.pointerDown(trigger, { pointerType: 'touch' })
+    fireEvent.click(trigger)
+
+    const helped = events.find(event => event.name === 'model_picker_help_shown')
+
+    expect(helped?.name).toBe('model_picker_help_shown')
+    expect(helped?.name === 'model_picker_help_shown' ? helped.trigger : null).toBe('touch')
+    expect(helped?.name === 'model_picker_help_shown' ? helped.input_method : null).toBe('touch')
+  })
+
+  it('derives the bench link input method from its own activation, not the trigger', () => {
+    const { trigger } = renderHelp()
+
+    fireEvent.pointerDown(trigger, { pointerType: 'touch' })
+    fireEvent.click(trigger)
+
+    const link = screen.getByRole('link', { name: 'View Hermes Bench (opens in a new tab)' })
+
+    fireEvent.click(link, { detail: 0 })
+
+    const keyboard = events.find(event => event.name === 'model_picker_control_activated')
+
+    expect(keyboard?.name).toBe('model_picker_control_activated')
+    expect(keyboard?.name === 'model_picker_control_activated' ? keyboard.input_method : null).toBe('keyboard')
+
+    fireEvent.pointerDown(link, { pointerType: 'pointer' })
+    fireEvent.click(link, { detail: 1 })
+
+    const pointer = events.filter(event => event.name === 'model_picker_control_activated').at(-1)
+
+    expect(pointer?.name).toBe('model_picker_control_activated')
+    expect(pointer?.name === 'model_picker_control_activated' ? pointer.input_method : null).toBe('pointer')
   })
 
   it('flips left and above when the viewport would clip it', async () => {

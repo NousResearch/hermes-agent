@@ -1,87 +1,100 @@
+import { randomUuid } from '@hermes/shared'
 import { ExternalLink, Info } from 'lucide-react'
-import { type KeyboardEvent, type PointerEvent, useId, useLayoutEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, type PointerEvent, useEffect, useId, useRef, useState } from 'react'
 
 import { cn } from '@/lib/utils'
 
 import type { ModelPickerCopy } from './copy'
+import { ModelPickerPortal } from './portal-layer'
 import { trackModelPickerControlActivated, trackModelPickerHelpShown } from './telemetry'
 import type { PickerInputMethod } from './telemetry'
 
-type HelpPlacement = 'left-above' | 'left-below' | 'right-above' | 'right-below'
-
 interface BenchmarkHelpPopoverProps {
   copy: ModelPickerCopy
+  onOpenChange?: (open: boolean) => void
   pickerOpenId: string
 }
 
 /**
  * The `Best for` rankings explainer (Figma 3136:11298). Non-modal: hover or
  * focus shows it without moving focus, an explicit click/Enter/Space/touch
- * pins it, and Escape closes ONLY this surface. It renders inline (not in a
- * portal) so interacting with it can never dismiss the model picker.
+ * pins it, and Escape closes ONLY this surface. The panel is portalled to the
+ * body so the parent menu's overflow and Dismissable Layer cannot clip or
+ * dismiss it.
  */
-export function BenchmarkHelpPopover({ copy, pickerOpenId }: BenchmarkHelpPopoverProps) {
+export function BenchmarkHelpPopover({ copy, onOpenChange, pickerOpenId }: BenchmarkHelpPopoverProps) {
   const panelId = useId()
   const titleId = useId()
-  const instanceId = useId()
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const wrapperRef = useRef<HTMLSpanElement>(null)
-  const pointerType = useRef<PickerInputMethod>('unknown')
+  const lastPointerType = useRef<PickerInputMethod>('unknown')
   const helpOpenId = useRef('')
+  const suppressedRef = useRef(false)
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
   const [pinned, setPinned] = useState(false)
   const [suppressed, setSuppressed] = useState(false)
-  const [placement, setPlacement] = useState<HelpPlacement>('right-below')
   const open = pinned || (!suppressed && (hovered || focused))
 
+  const withinHelp = (target: EventTarget | null) =>
+    (target instanceof Node && wrapperRef.current?.contains(target)) ||
+    (target instanceof Node && panelRef.current?.contains(target))
+
   const announce = (trigger: 'click' | 'focus' | 'hover' | 'touch', input: PickerInputMethod) => {
-    helpOpenId.current ||= `${pickerOpenId}:help:${instanceId}`
+    helpOpenId.current ||= `${pickerOpenId}:help:${randomUuid()}`
     trackModelPickerHelpShown({ helpOpenId: helpOpenId.current, inputMethod: input, pickerOpenId, trigger })
+  }
+
+  const suppress = (value: boolean) => {
+    suppressedRef.current = value
+    setSuppressed(value)
   }
 
   const closeHelp = () => {
     setHovered(false)
     setFocused(false)
     setPinned(false)
-    // A fresh open gets a fresh help_open_id; hover -> focus -> click within
-    // one open keeps the same id so promotions dedupe.
     helpOpenId.current = ''
   }
 
-  useLayoutEffect(() => {
+  useEffect(() => {
+    onOpenChange?.(open)
+  }, [onOpenChange, open])
+
+  // Radix's DismissableLayer binds `document` keydown in the capture phase,
+  // before React. Window capture is earlier still, so an open help panel owns
+  // its Escape and stops the picker from closing.
+  useEffect(() => {
     if (!open) {
       return
     }
 
-    const measure = () => {
-      const trigger = triggerRef.current?.getBoundingClientRect()
-      const panel = panelRef.current?.getBoundingClientRect()
-
-      if (!trigger || !panel) {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) {
         return
       }
 
-      const horizontal = trigger.right + 8 + panel.width > window.innerWidth - 8 ? 'left' : 'right'
-      const vertical = trigger.bottom + 8 + panel.height > window.innerHeight - 8 ? 'above' : 'below'
-
-      setPlacement(`${horizontal}-${vertical}` as HelpPlacement)
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      event.stopPropagation()
+      closeHelp()
+      suppress(true)
+      triggerRef.current?.focus()
     }
 
-    measure()
-    window.addEventListener('resize', measure)
+    window.addEventListener('keydown', onKeyDown, true)
 
-    return () => window.removeEventListener('resize', measure)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [open])
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (!open) {
       return
     }
 
     const onPointerDown = (event: globalThis.PointerEvent) => {
-      if (wrapperRef.current?.contains(event.target as Node)) {
+      if (withinHelp(event.target)) {
         return
       }
 
@@ -101,20 +114,23 @@ export function BenchmarkHelpPopover({ copy, pickerOpenId }: BenchmarkHelpPopove
     event.preventDefault()
     event.stopPropagation()
     closeHelp()
-    // The focus restore itself must not reopen help. It stays suppressed until
-    // the pointer re-enters or the user activates the trigger again.
-    setSuppressed(true)
+    suppress(true)
     triggerRef.current?.focus()
   }
 
   const onTriggerPointerDown = (event: PointerEvent<HTMLButtonElement>) => {
-    pointerType.current = event.pointerType === 'touch' ? 'touch' : 'pointer'
+    lastPointerType.current = event.pointerType === 'touch' ? 'touch' : 'pointer'
   }
 
   const onTriggerClick = () => {
-    const input = pointerType.current === 'touch' ? 'touch' : pointerType.current === 'pointer' ? 'pointer' : 'keyboard'
+    const input =
+      lastPointerType.current === 'touch'
+        ? 'touch'
+        : lastPointerType.current === 'pointer'
+          ? 'pointer'
+          : 'keyboard'
 
-    setSuppressed(false)
+    suppress(false)
     setPinned(true)
     setFocused(true)
     announce(input === 'touch' ? 'touch' : 'click', input)
@@ -125,19 +141,19 @@ export function BenchmarkHelpPopover({ copy, pickerOpenId }: BenchmarkHelpPopove
       className="mp-help-anchor"
       data-slot="benchmark-help"
       onBlurCapture={event => {
-        if (wrapperRef.current?.contains(event.relatedTarget as Node | null)) {
+        if (withinHelp(event.relatedTarget)) {
           return
         }
 
         setFocused(false)
-        setSuppressed(false)
+        suppress(false)
 
         if (!hovered && !pinned) {
           helpOpenId.current = ''
         }
       }}
-      onFocusCapture={() => {
-        if (suppressed) {
+      onFocusCapture={event => {
+        if (suppressedRef.current || !withinHelp(event.target)) {
           return
         }
 
@@ -145,12 +161,20 @@ export function BenchmarkHelpPopover({ copy, pickerOpenId }: BenchmarkHelpPopove
         announce('focus', 'keyboard')
       }}
       onKeyDownCapture={onWrapperKeyDown}
-      onPointerEnter={() => {
-        setSuppressed(false)
+      onPointerEnter={event => {
+        if (event.pointerType === 'touch') {
+          return
+        }
+
+        suppress(false)
         setHovered(true)
         announce('hover', 'pointer')
       }}
-      onPointerLeave={() => {
+      onPointerLeave={event => {
+        if (event.pointerType === 'touch') {
+          return
+        }
+
         setHovered(false)
 
         if (!focused && !pinned) {
@@ -173,8 +197,8 @@ export function BenchmarkHelpPopover({ copy, pickerOpenId }: BenchmarkHelpPopove
           // The native button would also emit a click; claim the key so one
           // activation pins help exactly once.
           event.preventDefault()
-          pointerType.current = 'keyboard'
-          setSuppressed(false)
+          lastPointerType.current = 'keyboard'
+          suppress(false)
           setPinned(true)
           setFocused(true)
           announce('click', 'keyboard')
@@ -186,45 +210,80 @@ export function BenchmarkHelpPopover({ copy, pickerOpenId }: BenchmarkHelpPopove
         <Info aria-hidden size={16} />
       </button>
 
-      {open ? (
-        <div
-          aria-labelledby={titleId}
-          aria-modal="false"
-          className={cn('mp-help-panel', open && 'mp-help-panel--open')}
-          data-placement={placement}
-          data-slot="benchmark-help-popover"
-          id={panelId}
-          ref={panelRef}
-          role="dialog"
+      <ModelPickerPortal
+        anchorRef={triggerRef}
+        aria-labelledby={titleId}
+        aria-modal="false"
+        className={cn('mp-help-panel', open && 'mp-help-panel--open')}
+        data-slot="benchmark-help-popover"
+        id={panelId}
+        layer="help"
+        onFocusCapture={() => {
+          if (suppressedRef.current) {
+            return
+          }
+
+          setFocused(true)
+        }}
+        onPointerEnter={event => {
+          if (event.pointerType === 'touch') {
+            return
+          }
+
+          setHovered(true)
+        }}
+        onPointerLeave={event => {
+          if (event.pointerType === 'touch') {
+            return
+          }
+
+          setHovered(false)
+
+          if (!focused && !pinned) {
+            helpOpenId.current = ''
+          }
+        }}
+        open={open}
+        panelRef={panelRef}
+        role="dialog"
+        variant="help"
+      >
+        <span aria-hidden className="mp-help-bridge" />
+        <p className="mp-help-title" id={titleId}>
+          {copy.aboutTaskRankings}
+        </p>
+        <p className="mp-help-body">{copy.taskRankingsBody}</p>
+        <a
+          aria-label={`${copy.viewBench}${copy.opensInNewTab}`}
+          className="mp-help-link"
+          href="https://portal.nousresearch.com/bench"
+          onClick={event => {
+            const input =
+              event.detail === 0
+                ? 'keyboard'
+                : lastPointerType.current === 'touch'
+                  ? 'touch'
+                  : lastPointerType.current === 'pointer'
+                    ? 'pointer'
+                    : 'unknown'
+
+            trackModelPickerControlActivated({
+              control: 'bench_link',
+              helpOpenId: helpOpenId.current,
+              inputMethod: input,
+              pickerOpenId
+            })
+          }}
+          onPointerDown={event => {
+            lastPointerType.current = event.pointerType === 'touch' ? 'touch' : 'pointer'
+          }}
+          rel="noopener noreferrer"
+          target="_blank"
         >
-          <span aria-hidden className="mp-help-bridge" />
-          <p className="mp-help-title" id={titleId}>
-            {copy.aboutTaskRankings}
-          </p>
-          <p className="mp-help-body">{copy.taskRankingsBody}</p>
-          <a
-            aria-label={`${copy.viewBench}${copy.opensInNewTab}`}
-            className="mp-help-link"
-            href="https://portal.nousresearch.com/bench"
-            onClick={() => {
-              trackModelPickerControlActivated({
-                control: 'bench_link',
-                helpOpenId: helpOpenId.current,
-                inputMethod: pointerType.current === 'touch' ? 'touch' : pointerType.current,
-                pickerOpenId
-              })
-            }}
-            onKeyDown={() => {
-              pointerType.current = 'keyboard'
-            }}
-            rel="noopener noreferrer"
-            target="_blank"
-          >
-            <span>{copy.viewBench}</span>
-            <ExternalLink aria-hidden size={14} />
-          </a>
-        </div>
-      ) : null}
+          <span>{copy.viewBench}</span>
+          <ExternalLink aria-hidden size={14} />
+        </a>
+      </ModelPickerPortal>
     </span>
   )
 }

@@ -1,4 +1,4 @@
-export type ModelPickerLocale = 'de' | 'en' | 'es' | 'fr' | 'ja' | 'ko' | 'pt' | 'zh-CN' | 'zh-TW'
+export type ModelPickerLocale = 'ar' | 'de' | 'en' | 'es' | 'fr' | 'ja' | 'ko' | 'pt' | 'ru' | 'zh-CN' | 'zh-TW'
 
 export interface ModelPickerCopy {
   allProviders: string
@@ -51,6 +51,31 @@ const copy: Record<ModelPickerLocale, ModelPickerCopy> = {
     taskFilterSort: 'Task filter: sorted by {sort}',
     taskRankingsBody: 'Sorted by benchmark scores. Results may vary by task.',
     viewBench: 'View Hermes Bench'
+  },
+  ar: {
+    aboutTaskRankings: 'حول ترتيب المهام',
+    allProviders: 'كل المزوّدين',
+    alphabetical: 'الترتيب الأبجدي',
+    bestFor: 'الأنسب لـ',
+    codingTasks: 'مهام البرمجة',
+    everydayTasks: 'المهام اليومية',
+    favoritesOnly: 'المفضلة فقط',
+    filter: 'تصفية',
+    filterMenuLabel: 'تصفية النماذج',
+    filterResults: 'نتائج التصفية',
+    mostRecentlyUsed: 'الأحدث استخدامًا',
+    opensInNewTab: ' (يفتح في علامة تبويب جديدة)',
+    providerFilterActive: 'عامل تصفية المزوّد: {provider}',
+    providerFilterAll: 'عامل تصفية المزوّد: كل المزوّدين',
+    providerMenuLabel: 'اختيار مزوّد',
+    show: 'إظهار',
+    sortBy: 'الترتيب حسب',
+    taskFilterFavorites: 'عامل تصفية المهام: المفضلة فقط',
+    taskFilterFavoritesAndSort: 'عامل تصفية المهام: المفضلة فقط، مرتبة حسب {sort}',
+    taskFilterNone: 'عامل تصفية المهام: لا يوجد',
+    taskFilterSort: 'عامل تصفية المهام: مرتبة حسب {sort}',
+    taskRankingsBody: 'مرتبة حسب درجات المعايير. قد تختلف النتائج حسب المهمة.',
+    viewBench: 'عرض Hermes Bench'
   },
   de: {
     aboutTaskRankings: 'Über Aufgaben-Rankings',
@@ -202,6 +227,31 @@ const copy: Record<ModelPickerLocale, ModelPickerCopy> = {
     taskRankingsBody: 'Ordenados por pontuações de benchmark. Os resultados podem variar conforme a tarefa.',
     viewBench: 'Ver Hermes Bench'
   },
+  ru: {
+    aboutTaskRankings: 'О рейтингах задач',
+    allProviders: 'Все провайдеры',
+    alphabetical: 'По алфавиту',
+    bestFor: 'Лучше всего для',
+    codingTasks: 'Задачи программирования',
+    everydayTasks: 'Повседневные задачи',
+    favoritesOnly: 'Только избранные',
+    filter: 'Фильтр',
+    filterMenuLabel: 'Фильтр моделей',
+    filterResults: 'Результаты фильтра',
+    mostRecentlyUsed: 'Недавно использованные',
+    opensInNewTab: ' (открывается в новой вкладке)',
+    providerFilterActive: 'Фильтр провайдера: {provider}',
+    providerFilterAll: 'Фильтр провайдера: все провайдеры',
+    providerMenuLabel: 'Выбрать провайдера',
+    show: 'Показать',
+    sortBy: 'Сортировать по',
+    taskFilterFavorites: 'Фильтр задач: только избранные',
+    taskFilterFavoritesAndSort: 'Фильтр задач: только избранные, сортировка по {sort}',
+    taskFilterNone: 'Фильтр задач: нет',
+    taskFilterSort: 'Фильтр задач: сортировка по {sort}',
+    taskRankingsBody: 'Сортировка по результатам тестов. Результаты могут зависеть от задачи.',
+    viewBench: 'Открыть Hermes Bench'
+  },
   'zh-CN': {
     aboutTaskRankings: '关于任务排名',
     allProviders: '所有提供商',
@@ -255,6 +305,10 @@ const copy: Record<ModelPickerLocale, ModelPickerCopy> = {
 }
 
 const aliases: Record<string, ModelPickerLocale> = {
+  ar: 'ar',
+  'ar-ae': 'ar',
+  'ar-eg': 'ar',
+  'ar-sa': 'ar',
   de: 'de',
   'de-at': 'de',
   'de-ch': 'de',
@@ -273,6 +327,8 @@ const aliases: Record<string, ModelPickerLocale> = {
   ko: 'ko',
   'ko-kr': 'ko',
   pt: 'pt',
+  ru: 'ru',
+  'ru-ru': 'ru',
   'pt-br': 'pt',
   'pt-pt': 'pt',
   zh: 'zh-CN',

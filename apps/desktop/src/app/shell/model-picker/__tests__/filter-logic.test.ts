@@ -131,6 +131,18 @@ describe('model picker filter state', () => {
     ).toBe('Task filter: favorites only, sorted by Everyday tasks')
   })
 
+  it('ships Arabic and Russian tables for every key alongside the other bundled locales', () => {
+    const ar = modelPickerCopy('ar')
+    const ru = modelPickerCopy('ru')
+
+    expect(Object.keys(ar).sort()).toEqual(Object.keys(copy).sort())
+    expect(Object.keys(ru).sort()).toEqual(Object.keys(copy).sort())
+    expect(ar.filter).not.toBe(copy.filter)
+    expect(ru.aboutTaskRankings).not.toBe(copy.aboutTaskRankings)
+    expect(modelPickerCopy('ar-SA').filter).toBe(ar.filter)
+    expect(modelPickerCopy('ru-RU').filter).toBe(ru.filter)
+  })
+
   it('promotes a re-used model to the front without duplicating it', () => {
     recordRecentModel('google', 'alpha', 1000)
     recordRecentModel('google', 'beta', 2000)

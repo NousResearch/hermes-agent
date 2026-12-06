@@ -97,6 +97,20 @@ describe('web-only telemetry gate', () => {
     expect(JSON.stringify(events)).not.toContain('secret-provider')
   })
 
+  it('reports a switch between two specific providers without exposing either id', () => {
+    trackModelPickerFilterChanged({
+      next: { ...DEFAULT_MODEL_PICKER_FILTER_STATE, providerId: 'provider-b' },
+      pickerOpenId: 'p',
+      previous: { ...DEFAULT_MODEL_PICKER_FILTER_STATE, providerId: 'provider-a' }
+    })
+
+    expect(events[0]).toMatchObject({
+      changed_keys: ['provider'],
+      filter_snapshot: { favorites_only: false, provider_scope: 'specific', sort: 'alphabetical' }
+    })
+    expect(JSON.stringify(events)).not.toMatch(/provider-[ab]/)
+  })
+
   it('drops a same-value filter write', () => {
     expect(
       trackModelPickerFilterChanged({

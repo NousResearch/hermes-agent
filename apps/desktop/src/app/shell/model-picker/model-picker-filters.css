@@ -15,7 +15,7 @@
   --mp-type-13: 0.8125rem;
   --mp-line-16: 16px;
   --mp-line-20: 20px;
-  --mp-layer: 2;
+  --mp-layer: 60;
 }
 
 :root[data-shell='portal'] .mp-bar {
@@ -100,8 +100,7 @@
     background: var(--mp-ink-4);
   }
 
-  :root[data-shell='portal'] .mp-option[aria-checked='true']:hover,
-  :root[data-shell='portal'] .mp-option-selected:hover {
+  :root[data-shell='portal'] .mp-option[data-selected='true']:hover {
     background: var(--mp-ink-12);
   }
 
@@ -126,7 +125,8 @@
 :root[data-shell='portal'] .mp-control:focus-visible,
 :root[data-shell='portal'] .mp-option:focus-visible,
 :root[data-shell='portal'] .mp-help-trigger:focus-visible,
-:root[data-shell='portal'] .mp-help-link:focus-visible {
+:root[data-shell='portal'] .mp-help-link:focus-visible,
+:root[data-shell='portal'] .mp-search:has(:focus-visible) {
   outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
   outline-offset: var(--portal-focus-ring-offset);
 }
@@ -152,10 +152,9 @@
 }
 
 :root[data-shell='portal'] .mp-menu {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
   z-index: var(--mp-layer);
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -225,13 +224,12 @@
   cursor: pointer;
 }
 
-:root[data-shell='portal'] .mp-option[aria-checked='true'],
-:root[data-shell='portal'] .mp-option-selected {
+:root[data-shell='portal'] .mp-option[data-selected='true'] {
   background: var(--mp-ink-10);
   font-weight: var(--portal-weight-semibold);
 }
 
-:root[data-shell='portal'] .mp-option-check[aria-checked='true'] {
+:root[data-shell='portal'] .mp-option-checkbox[aria-checked='true'] {
   background: transparent;
   font-weight: var(--portal-weight-medium);
 }
@@ -240,8 +238,7 @@
   background: var(--mp-ink-8);
 }
 
-:root[data-shell='portal'] .mp-option[aria-checked='true']:active,
-:root[data-shell='portal'] .mp-option-selected:active {
+:root[data-shell='portal'] .mp-option[data-selected='true']:active {
   background: var(--mp-ink-12);
 }
 
@@ -253,7 +250,7 @@
   white-space: nowrap;
 }
 
-:root[data-shell='portal'] .mp-option-check {
+:root[data-shell='portal'] .mp-option-check-icon {
   flex: 0 0 auto;
   margin-inline-start: auto;
   color: var(--portal-text-primary);
@@ -303,7 +300,6 @@
 }
 
 :root[data-shell='portal'] .mp-help-panel {
-  position: absolute;
   z-index: var(--mp-layer);
   display: flex;
   flex-direction: column;
@@ -318,38 +314,21 @@
   box-shadow: var(--portal-shadow-floating);
 }
 
-:root[data-shell='portal'] .mp-help-panel[data-placement^='right'] {
-  left: calc(100% + 8px);
-}
-
-:root[data-shell='portal'] .mp-help-panel[data-placement^='left'] {
-  right: calc(100% + 8px);
-  left: auto;
-}
-
-:root[data-shell='portal'] .mp-help-panel[data-placement$='below'] {
-  top: 0;
-}
-
-:root[data-shell='portal'] .mp-help-panel[data-placement$='above'] {
-  bottom: 0;
-}
-
-/* The 8px crossing between the ⓘ trigger and its panel stays a hit target, so
-   a mouse trip across the gap never counts as leaving the help region. */
+/* The 8px crossing plus the panel's 1px border stays a hit target, so a mouse
+   trip between the ⓘ trigger and its panel never crosses a dead pixel seam. */
 :root[data-shell='portal'] .mp-help-bridge {
   position: absolute;
-  top: -8px;
-  bottom: -8px;
-  width: 8px;
+  top: -9px;
+  bottom: -9px;
+  width: 9px;
 }
 
 :root[data-shell='portal'] .mp-help-panel[data-placement^='right'] .mp-help-bridge {
-  left: -8px;
+  left: -9px;
 }
 
 :root[data-shell='portal'] .mp-help-panel[data-placement^='left'] .mp-help-bridge {
-  right: -8px;
+  right: -9px;
 }
 
 :root[data-shell='portal'] .mp-help-title {

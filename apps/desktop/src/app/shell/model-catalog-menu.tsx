@@ -289,9 +289,9 @@ export function ModelCatalogMenu({
   const copy = t.shell.modelMenu
   const copyPicker = t.modelPicker
   const portal = usePortalShell()
-  const { changeFilterState, filterState, pickerCopy, pickerOpenId, searchRef, trackSelection } = useModelPickerFilterState(portal)
-  const closeMenu = useContext(ModelMenuCloseContext)
   const [search, setSearch] = useState<string>('')
+  const { changeFilterState, filterState, pickerCopy, pickerOpenId, searchRef, trackSelection } = useModelPickerFilterState(portal, search)
+  const closeMenu = useContext(ModelMenuCloseContext)
   // "Add custom model…" turns the search box into slug entry: the catalog
   // steps aside until something is typed, and the placeholder says what to
   // type. Typing a slug without this works too; the row just makes it findable.
@@ -393,8 +393,8 @@ export function ModelCatalogMenu({
   const displayedProviders = useFilteredPickerProviders({ favoriteKeys, portal, providers: pickerProviders, state: filterState })
 
   const favoriteRows = useMemo(
-    () => (q ? [] : resolveFavoriteRows(displayedProviders, favoriteKeys)),
-    [displayedProviders, favoriteKeys, q]
+    () => (q ? [] : resolveFavoriteRows(displayedProviders, favoriteKeys, portal && (filterState.favoritesOnly || filterState.sort !== 'alphabetical'))),
+    [displayedProviders, favoriteKeys, q, portal, filterState.favoritesOnly, filterState.sort]
   )
 
   // The same rows are dropped from the provider groups, so no model is ever
@@ -948,7 +948,21 @@ interface FavoriteRow {
  *  section can name a provider once rather than on every row. A key with no
  *  family in THIS catalog yields no row — and is not dropped, so it comes back
  *  when its provider reconnects. */
-function resolveFavoriteRows(providers: readonly ModelOptionProvider[], keys: readonly string[]): FavoriteRow[] {
+function resolveFavoriteRows(
+  providers: readonly ModelOptionProvider[],
+  keys: readonly string[],
+  catalogOrder = false
+): FavoriteRow[] {
+  if (catalogOrder) {
+    const favorites = new Set(keys)
+
+    return providers.flatMap(provider =>
+      collapseModelFamilies(provider.models ?? [])
+        .filter(family => favorites.has(favoriteModelKey(provider.slug, family.id)))
+        .map(family => ({ family, provider }))
+    )
+  }
+
   const byKey = new Map<string, FavoriteRow>()
 
   for (const provider of providers) {

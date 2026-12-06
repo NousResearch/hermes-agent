@@ -274,7 +274,7 @@ export function trackModelPickerFilterChanged({
   const after = snapshot(next)
   const changed: Array<'favorites_only' | 'provider' | 'sort'> = []
 
-  if (before.provider_scope !== after.provider_scope) {
+  if (previous.providerId !== next.providerId) {
     changed.push('provider')
   }
 

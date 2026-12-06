@@ -1,6 +1,6 @@
-import type { ModelOptionProvider } from '@hermes/shared'
+import { type ModelOptionProvider, randomUuid } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type RefObject, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
 import { catalogProviderMatches } from '@/lib/model-options'
@@ -24,6 +24,7 @@ import {
   scheduleModelPickerSearchCompleted,
   searchLengthBucket,
   type SelectionPhase,
+  setWebTelemetryProviderCount,
   trackModelPickerClosed,
   trackModelPickerFilterChanged,
   trackModelPickerModelSelection,
@@ -45,14 +46,16 @@ export interface ModelPickerFilterController {
  * Portal picker filter state + its telemetry lifecycle. The picker's main
  * component stays a renderer: state, recents and events live here.
  */
-export function useModelPickerFilterState(portal: boolean): ModelPickerFilterController {
+export function useModelPickerFilterState(portal: boolean, search: string): ModelPickerFilterController {
   const { locale } = useI18n()
-  const pickerOpenId = `model-picker-${useId()}`
+  const [pickerOpenId] = useState(() => `model-picker-${randomUuid()}`)
   const searchRef = useRef<HTMLInputElement>(null)
+  const hadSearchRef = useRef(false)
   const [filterState, setFilterState] = useState<ModelPickerFilterState>(DEFAULT_MODEL_PICKER_FILTER_STATE)
   const filterStateRef = useRef(filterState)
   const pickerOpenedAt = useRef(0)
   filterStateRef.current = filterState
+  hadSearchRef.current = search.length > 0
 
   const changeFilterState = useCallback(
     (next: ModelPickerFilterState, inputMethod: PickerInputMethod = 'unknown') => {
@@ -71,9 +74,13 @@ export function useModelPickerFilterState(portal: boolean): ModelPickerFilterCon
 
   const trackSelection = useCallback(
     (phase: SelectionPhase, inputMethod: PickerInputMethod = 'unknown') => {
+      if (!portal) {
+        return
+      }
+
       trackModelPickerModelSelection({ inputMethod, phase, pickerOpenId })
     },
-    [pickerOpenId]
+    [pickerOpenId, portal]
   )
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- the close event reports the filter state the user last chose; the cleanup cannot read render-time state
@@ -90,8 +97,7 @@ export function useModelPickerFilterState(portal: boolean): ModelPickerFilterCon
       trackModelPickerClosed({
         durationMs: Date.now() - pickerOpenedAt.current,
         filterState: filterStateRef.current,
-        // eslint-disable-next-line react-hooks/exhaustive-deps -- the live input value at unmount is the point; no re-subscription
-        hadSearch: (searchRef.current?.value.length ?? 0) > 0,
+        hadSearch: hadSearchRef.current,
         pickerOpenId,
         via: 'programmatic'
       })
@@ -248,7 +254,7 @@ export function usePickerProviders({
   localModelsShown: boolean
   providers: readonly ModelOptionProvider[] | undefined
 }): readonly ModelOptionProvider[] {
-  return useMemo(
+  const resolved = useMemo(
     () =>
       withCustomModels(
         providers?.filter(
@@ -263,6 +269,10 @@ export function usePickerProviders({
       ),
     [providers, localModelsShown, customModels]
   )
+
+  useEffect(() => setWebTelemetryProviderCount(resolved.length), [resolved.length])
+
+  return resolved
 }
 
 /** Custom-slug targets, current provider first; empty until a slug is typed. */

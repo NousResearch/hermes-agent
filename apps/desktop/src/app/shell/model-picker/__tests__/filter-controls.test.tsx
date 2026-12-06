@@ -84,7 +84,8 @@ describe('the portal model picker filter row', () => {
     expect(within(menu).getByText('Show')).toBeTruthy()
     expect(within(menu).getByText('Sort by')).toBeTruthy()
     expect(within(menu).getByText('Best for')).toBeTruthy()
-    expect(within(menu).getByRole('checkbox', { name: 'Favorites only' })).toBeTruthy()
+    expect(within(menu).getByRole('checkbox', { name: 'Favorites only' }).className).toContain('mp-option-checkbox')
+    expect(within(menu).getByRole('radio', { name: 'Alphabetical order' }).querySelector('.mp-option-check-icon')).toBeTruthy()
     expect(within(menu).getByRole('radio', { name: 'Most recently used' })).toBeTruthy()
     expect(within(menu).getByRole('radio', { name: 'Alphabetical order' }).getAttribute('aria-checked')).toBe('true')
     expect(within(menu).getByRole('radio', { name: 'Coding tasks' })).toBeTruthy()
@@ -145,11 +146,18 @@ describe('the portal model picker filter row', () => {
     const providerTrigger = screen.getByRole('button', { name: 'All providers' })
 
     fireEvent.click(providerTrigger)
+
+    const providerMenu = screen.getByRole('menu', { name: 'Choose a provider' })
+
+    expect(providerMenu.closest('[data-model-picker-portal="true"]')).toBeTruthy()
+    expect(providerMenu.getAttribute('aria-modal')).toBeNull()
+    expect(providerTrigger.getAttribute('aria-haspopup')).toBe('menu')
+
     fireEvent.click(screen.getByRole('menuitemradio', { name: 'Google' }))
 
     expect(screen.getByRole('button', { name: 'Google' }).getAttribute('data-applied')).toBe('true')
     expect(screen.getByRole('button', { name: 'Filter' }).getAttribute('data-applied')).toBe('false')
-    expect(screen.queryByRole('dialog', { name: 'Choose a provider' })).toBeNull()
+    expect(screen.queryByRole('menu', { name: 'Choose a provider' })).toBeNull()
 
     expect(Harness.outerKeyDown).not.toHaveBeenCalled()
   })
@@ -183,6 +191,28 @@ describe('the portal model picker filter row', () => {
 
     expect(screen.queryByRole('dialog', { name: 'Filter models' })).toBeNull()
     expect(filter.isConnected).toBe(true)
+  })
+
+  it('closes only the portalled provider menu on Escape and restores its trigger', () => {
+    render(<Harness />)
+
+    const trigger = screen.getByRole('button', { name: 'All providers' })
+
+    fireEvent.click(trigger)
+    fireEvent.keyDown(screen.getByRole('menu', { name: 'Choose a provider' }), { key: 'Escape' })
+
+    expect(screen.queryByRole('menu', { name: 'Choose a provider' })).toBeNull()
+    expect(trigger.ownerDocument.activeElement).toBe(trigger)
+    expect(Harness.outerKeyDown).not.toHaveBeenCalled()
+  })
+
+  it('keeps Arrow keys inside a child menu so the parent roving focus cannot reach model rows', () => {
+    render(<Harness />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Filter models' }), { key: 'ArrowDown' })
+
+    expect(Harness.outerKeyDown).not.toHaveBeenCalled()
   })
 
   it('keeps the filter menu open while the benchmark help is explored and escaped', () => {

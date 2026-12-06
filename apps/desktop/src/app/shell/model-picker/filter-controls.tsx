@@ -13,7 +13,6 @@ import {
 } from 'react'
 
 import { DropdownMenuSearch } from '@/components/ui/dropdown-menu'
-import { cn } from '@/lib/utils'
 
 import { BenchmarkHelpPopover } from './benchmark-help-popover'
 import type { ModelPickerCopy } from './copy'
@@ -24,6 +23,7 @@ import {
   isTaskFilterApplied,
   type ModelPickerFilterState
 } from './filter-state'
+import { ModelPickerPortal } from './portal-layer'
 import { type PickerInputMethod, trackModelPickerControlActivated } from './telemetry'
 
 const MENU_NAV_KEYS: Record<string, true> = {
@@ -93,10 +93,14 @@ export function ModelPickerFilterBar({
   const providerDescriptionId = useId()
   const [filterOpen, setFilterOpen] = useState(false)
   const [providerOpen, setProviderOpen] = useState(false)
+  const [helpOpen, setHelpOpen] = useState(false)
   const filterWrapperRef = useRef<HTMLDivElement>(null)
   const filterTriggerRef = useRef<HTMLButtonElement>(null)
+  const filterMenuRef = useRef<HTMLDivElement>(null)
   const providerWrapperRef = useRef<HTMLDivElement>(null)
   const providerTriggerRef = useRef<HTMLButtonElement>(null)
+  const providerMenuRef = useRef<HTMLDivElement>(null)
+  const lastLayerRef = useRef<'filter' | 'provider' | null>(null)
   const selectedProvider = providers.find(provider => provider.slug === state.providerId) ?? null
 
   const closeFilter = (restoreFocus: boolean) => {
@@ -119,7 +123,9 @@ export function ModelPickerFilterBar({
     }
 
     const onPointerDown = (event: PointerEvent) => {
-      if (!filterWrapperRef.current?.contains(event.target as Node)) {
+      const target = event.target as Node | null
+
+      if (!filterWrapperRef.current?.contains(target) && !filterMenuRef.current?.contains(target)) {
         closeFilter(false)
       }
     }
@@ -135,7 +141,9 @@ export function ModelPickerFilterBar({
     }
 
     const onPointerDown = (event: PointerEvent) => {
-      if (!providerWrapperRef.current?.contains(event.target as Node)) {
+      const target = event.target as Node | null
+
+      if (!providerWrapperRef.current?.contains(target) && !providerMenuRef.current?.contains(target)) {
         closeProvider(false)
       }
     }
@@ -144,6 +152,45 @@ export function ModelPickerFilterBar({
 
     return () => document.removeEventListener('pointerdown', onPointerDown, true)
   }, [providerOpen])
+
+  // Radix binds its Escape on `document` in the capture phase. Window capture
+  // runs first and owns the topmost layer so the parent picker stays open.
+  useEffect(() => {
+    if (!filterOpen && !providerOpen) {
+      return
+    }
+
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) {
+        return
+      }
+
+      // Help, whenever open, always takes precedence over the Filter menu.
+      if (helpOpen || document.querySelector('[data-model-picker-layer="help"]')) {
+        return
+      }
+
+      const layer = providerOpen && lastLayerRef.current === 'provider' ? 'provider' : filterOpen ? 'filter' : null
+
+      if (!layer) {
+        return
+      }
+
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      event.stopPropagation()
+
+      if (layer === 'provider') {
+        closeProvider(true)
+      } else {
+        closeFilter(true)
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown, true)
+
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [filterOpen, helpOpen, providerOpen])
 
   return (
     <div className="mp-bar" data-slot="model-picker-filter-bar">
@@ -170,20 +217,6 @@ export function ModelPickerFilterBar({
 
       <div
         className="mp-anchor"
-        onKeyDownCapture={event => {
-          // Help owns its Escape; the filter menu stays exactly as it was.
-          if (event.target instanceof Element && event.target.closest('[data-slot="benchmark-help"]')) {
-            return
-          }
-
-          if (event.key !== 'Escape' || !filterOpen) {
-            return
-          }
-
-          event.preventDefault()
-          event.stopPropagation()
-          closeFilter(true)
-        }}
         ref={filterWrapperRef}
       >
         <button
@@ -200,6 +233,7 @@ export function ModelPickerFilterBar({
               inputMethod: inputMethodOf(event),
               pickerOpenId
             })
+            lastLayerRef.current = 'filter'
             setFilterOpen(open => !open)
           }}
           ref={filterTriggerRef}
@@ -212,22 +246,31 @@ export function ModelPickerFilterBar({
           {describeTaskFilter(state, copy)}
         </span>
 
-        {filterOpen ? (
-          <div
-            aria-label={copy.filterMenuLabel}
-            aria-modal="false"
-            className="mp-menu"
-            data-slot="model-picker-filter-menu"
-            id={filterMenuId}
-            role="dialog"
-          >
+        <ModelPickerPortal
+          anchorRef={filterTriggerRef}
+          aria-label={copy.filterMenuLabel}
+          aria-modal="false"
+          className="mp-menu"
+          data-slot="model-picker-filter-menu"
+          id={filterMenuId}
+          layer="filter"
+          onKeyDown={event => {
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              event.stopPropagation()
+            }
+          }}
+          open={filterOpen}
+          panelRef={filterMenuRef}
+          role="dialog"
+          variant="menu"
+        >
             <div className="mp-section">
               <div className="mp-section-label" id={`${filterMenuId}-show`}>
                 {copy.show}
               </div>
               <button
                 aria-checked={state.favoritesOnly}
-                className="mp-option mp-option-check"
+                className="mp-option mp-option-checkbox"
                 onClick={event =>
                   onFilterStateChange({ ...state, favoritesOnly: !state.favoritesOnly }, inputMethodOf(event))
                 }
@@ -263,7 +306,7 @@ export function ModelPickerFilterBar({
                   <span className="mp-section-label" id={`${filterMenuId}-best`}>
                     {copy.bestFor}
                   </span>
-                  <BenchmarkHelpPopover copy={copy} pickerOpenId={pickerOpenId} />
+                  <BenchmarkHelpPopover copy={copy} onOpenChange={setHelpOpen} pickerOpenId={pickerOpenId} />
                 </div>
                 <SortOption
                   checked={state.sort === 'coding'}
@@ -277,29 +320,19 @@ export function ModelPickerFilterBar({
                 />
               </div>
             </div>
-          </div>
-        ) : null}
+        </ModelPickerPortal>
       </div>
 
       {providers.length > 1 ? (
         <div
           className="mp-anchor"
-          onKeyDownCapture={event => {
-            if (event.key !== 'Escape' || !providerOpen) {
-              return
-            }
-
-            event.preventDefault()
-            event.stopPropagation()
-            closeProvider(true)
-          }}
           ref={providerWrapperRef}
         >
           <button
             aria-controls={providerMenuId}
             aria-describedby={providerDescriptionId}
             aria-expanded={providerOpen}
-            aria-haspopup="dialog"
+            aria-haspopup="menu"
             className="mp-control mp-provider-trigger"
             data-applied={isProviderFilterApplied(state)}
             data-state={providerOpen ? 'open' : 'closed'}
@@ -309,6 +342,7 @@ export function ModelPickerFilterBar({
                 inputMethod: inputMethodOf(event),
                 pickerOpenId
               })
+              lastLayerRef.current = 'provider'
               setProviderOpen(open => !open)
             }}
             ref={providerTriggerRef}
@@ -321,17 +355,27 @@ export function ModelPickerFilterBar({
             {describeProviderFilter(state, providers, copy)}
           </span>
 
-          {providerOpen ? (
-            <div
-              aria-label={copy.providerMenuLabel}
-              aria-modal="false"
-              className="mp-menu mp-provider-menu"
-              id={providerMenuId}
-              role="menu"
-            >
+          <ModelPickerPortal
+            anchorRef={providerTriggerRef}
+            aria-label={copy.providerMenuLabel}
+            className="mp-menu mp-provider-menu"
+            data-slot="model-picker-provider-menu"
+            id={providerMenuId}
+            layer="provider"
+            onKeyDown={event => {
+              if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.stopPropagation()
+              }
+            }}
+            open={providerOpen}
+            panelRef={providerMenuRef}
+            role="menu"
+            variant="menu"
+          >
               <button
                 aria-checked={state.providerId === null}
                 className="mp-option"
+                data-selected={state.providerId === null}
                 onClick={event => {
                   onFilterStateChange({ ...state, providerId: null }, inputMethodOf(event))
                   closeProvider(true)
@@ -340,7 +384,7 @@ export function ModelPickerFilterBar({
                 type="button"
               >
                 <span className="mp-option-label">{copy.allProviders}</span>
-                {state.providerId === null ? <Check aria-hidden className="mp-option-check" size={14} /> : null}
+                {state.providerId === null ? <Check aria-hidden className="mp-option-check-icon" size={14} /> : null}
               </button>
               {providers.map(provider => {
                 const checked = state.providerId === provider.slug
@@ -349,6 +393,7 @@ export function ModelPickerFilterBar({
                   <button
                     aria-checked={checked}
                     className="mp-option"
+                    data-selected={checked}
                     key={provider.slug}
                     onClick={event => {
                       onFilterStateChange({ ...state, providerId: provider.slug }, inputMethodOf(event))
@@ -358,12 +403,11 @@ export function ModelPickerFilterBar({
                     type="button"
                   >
                     <span className="mp-option-label">{provider.name}</span>
-                    {checked ? <Check aria-hidden className="mp-option-check" size={14} /> : null}
+                    {checked ? <Check aria-hidden className="mp-option-check-icon" size={14} /> : null}
                   </button>
                 )
               })}
-            </div>
-          ) : null}
+          </ModelPickerPortal>
         </div>
       ) : null}
     </div>
@@ -382,13 +426,14 @@ function SortOption({
   return (
     <button
       aria-checked={checked}
-      className={cn('mp-option', checked && 'mp-option-selected')}
+      className="mp-option"
+      data-selected={checked}
       onClick={event => onSelect(inputMethodOf(event))}
       role="radio"
       type="button"
     >
       <span className="mp-option-label">{label}</span>
-      {checked ? <Check aria-hidden className="mp-option-check" size={14} /> : null}
+      {checked ? <Check aria-hidden className="mp-option-check-icon" size={14} /> : null}
     </button>
   )
 }

@@ -17,7 +17,7 @@ from hermes_cli._startup_fast import project_root_str
 
 
 def _noop_reap_in_background(_proc: subprocess.Popen) -> None:
-    return None
+    """Pre-update fallback: detached child stays unreaped until this process exits/restarts."""
 
 
 # v0.23.6 processes cache hermes_cli._subprocess_compat at boot before reap_in_background existed.

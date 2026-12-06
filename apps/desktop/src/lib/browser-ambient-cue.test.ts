@@ -27,34 +27,9 @@ function createArbiter(options: Parameters<typeof createBrowserAmbientCueArbiter
   return arbiter
 }
 
-/** Realistic serialized Web Locks mutex per lock name, yielding asynchronously between holders. */
-function installMockWebLocks() {
-  const tails = new Map<string, Promise<unknown>>()
-  const request = vi.fn(
-    async <T>(
-      name: string,
-      optionsOrCallback: LockOptions | ((lock: Lock | null) => Promise<T> | T),
-      maybeCallback?: (lock: Lock | null) => Promise<T> | T
-    ): Promise<T> => {
-      const callback = typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback!
-      const prior = tails.get(name) ?? Promise.resolve()
-      let release!: () => void
-      const next = new Promise<void>(resolve => {
-        release = resolve
-      })
-      const chained = prior.then(() => next)
-      tails.set(name, chained)
-
-      await prior
-      await Promise.resolve()
-
-      try {
-        return await callback({ mode: 'exclusive', name } as Lock)
-      } finally {
-        release()
-      }
-    }
-  )
+/** Spy-only Web Locks stub for asserting IndexedDB claims never touch `navigator.locks`. */
+function spyOnWebLocks() {
+  const request = vi.fn()
 
   Object.defineProperty(navigator, 'locks', {
     configurable: true,
@@ -262,7 +237,7 @@ afterEach(() => {
 describe('browser ambient cue deduplication', () => {
   describe('with IndexedDB primary ledger (secure and plain-HTTP LAN origins)', () => {
     it('lets exactly one concurrent tab win a shared key directly via IndexedDB without calling Web Locks or BroadcastChannel', async () => {
-      const { request } = installMockWebLocks()
+      const { request } = spyOnWebLocks()
       installMockIndexedDb()
       const channels = stubBroadcastChannels()
       const now = () => 1_000
@@ -293,7 +268,6 @@ describe('browser ambient cue deduplication', () => {
     })
 
     it('matches Electron TTL semantics for sound cues (1 s) vs speech cues (10 min)', async () => {
-      installMockWebLocks()
       installMockIndexedDb()
       let clock = 10_000
       const tabA = createArbiter({ basePath: '/', now: () => clock, tabId: 'tab-a' })
@@ -325,7 +299,6 @@ describe('browser ambient cue deduplication', () => {
     })
 
     it('isolates basePath scopes and normalizes trailing slashes', async () => {
-      installMockWebLocks()
       installMockIndexedDb()
       const now = () => 5_000
 
@@ -374,7 +347,6 @@ describe('browser ambient cue deduplication', () => {
     })
 
     it('recovers from malformed or future-dated IndexedDB records and ignores prototype keys', async () => {
-      installMockWebLocks()
       const idb = installMockIndexedDb()
       const clock = 10_000
       const storageKey = ambientCueStorageKey('/recover')
@@ -445,6 +417,50 @@ describe('browser ambient cue deduplication', () => {
         value: () => 'allowed'
       })
       expect(await suspendedTab.claim('sound:policy-allowed')).toBe(true)
+    })
+
+    it('keeps claims visible across transient IndexedDB failures in both fallback-to-IndexedDB and IndexedDB-to-fallback transitions', async () => {
+      vi.useFakeTimers()
+      stubBroadcastChannels()
+      let clock = 40_000
+
+      // 1. Tab A hits a transient IndexedDB failure and wins via localStorage fallback.
+      Object.defineProperty(window, 'indexedDB', {
+        configurable: true,
+        value: {
+          open: vi.fn(() => {
+            throw new DOMException('Transient IDB failure', 'AbortError')
+          })
+        }
+      })
+
+      const tabA = createArbiter({ basePath: '/bridge', contentionWindowMs: 25, now: () => clock, tabId: 'tab-a' })
+      const fallbackWin = tabA.claim('speak:turn:from-fallback')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await fallbackWin).toBe(true)
+
+      // 2. Peer Tab B has working IndexedDB and claims the same key within the TTL: must see the fallback win and lose.
+      installMockIndexedDb()
+      const tabB = createArbiter({ basePath: '/bridge', contentionWindowMs: 25, now: () => clock, tabId: 'tab-b' })
+      clock += 5_000
+      expect(await tabB.claim('speak:turn:from-fallback')).toBe(false)
+
+      // 3. Reverse direction: Tab B wins a fresh speech key via IndexedDB, then Tab A hits an IDB failure and falls back.
+      expect(await tabB.claim('speak:turn:from-idb')).toBe(true)
+
+      Object.defineProperty(window, 'indexedDB', {
+        configurable: true,
+        value: {
+          open: vi.fn(() => {
+            throw new DOMException('Transient IDB failure', 'AbortError')
+          })
+        }
+      })
+      const tabC = createArbiter({ basePath: '/bridge', contentionWindowMs: 25, now: () => clock, tabId: 'tab-c' })
+      clock += 5_000
+      const fallbackAfterIdb = tabC.claim('speak:turn:from-idb')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await fallbackAfterIdb).toBe(false)
     })
   })
 

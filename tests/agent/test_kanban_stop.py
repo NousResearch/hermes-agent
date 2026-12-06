@@ -160,3 +160,71 @@ def test_nudge_still_fires_for_non_terminal_kanban_tool(clear_kanban_env):
     # The nudge offers every worker exit, not just close-out; a card that must go
     # through review must never be steered to ``kanban_complete`` alone.
     assert "kanban_request_review" in nudge and "kanban_block" in nudge
+
+
+class _ExitRecorder:
+    def __init__(self):
+        self.codes = []
+
+    def __call__(self, code):
+        self.codes.append(code)
+
+
+def _worker_env(monkeypatch, task_id="t_zombie"):
+    """Dispatcher-owned worker context for the owned-task gates."""
+    monkeypatch.delenv("HERMES_DELEGATED_CHILD_CONTEXT", raising=False)
+    monkeypatch.setenv("HERMES_KANBAN_TASK", task_id)
+    return task_id
+
+
+def test_terminal_board_success_latches_for_owned_task_only(monkeypatch):
+    import agent.kanban_stop as ks
+    tid = _worker_env(monkeypatch)
+    ks.reset_worker_stop_state()
+    try:
+        assert not ks.terminal_board_success_done()
+        ks.note_terminal_board_success("t_other")
+        assert not ks.terminal_board_success_done(), "another card's success must not latch"
+        ks.note_terminal_board_success(tid)
+        assert ks.terminal_board_success_done()
+        ks.reset_worker_stop_state()
+        assert not ks.terminal_board_success_done()
+    finally:
+        ks.reset_worker_stop_state()
+
+
+def test_stale_run_refusals_self_terminate_at_the_bound(monkeypatch):
+    """A worker whose run was superseded can never pass the CAS again: three consecutive
+    stale-run refusals hard-exit the interpreter (the zombie's refusal trail on t_1f90d09f
+    was 3x complete + 1x heartbeat before it stopped on its own 78 minutes later)."""
+    import agent.kanban_stop as ks
+    tid = _worker_env(monkeypatch)
+    exits = _ExitRecorder()
+    monkeypatch.setattr(ks.os, "_exit", exits)
+    ks.reset_worker_stop_state()
+    try:
+        ks.note_stale_run_refusal("kanban_complete", tid, expected_run_id=7, current_run_id=9)
+        ks.note_stale_run_refusal("kanban_heartbeat", tid, expected_run_id=7, current_run_id=9)
+        assert exits.codes == [], "two refusals: warn, do not exit yet"
+        ks.note_stale_run_refusal("kanban_complete", tid, expected_run_id=7, current_run_id=9)
+        assert exits.codes == [1]
+        # A success anywhere in the lifecycle resets the streak.
+        ks.clear_stale_run_refusals()
+        exits.codes.clear()
+        ks.note_stale_run_refusal("kanban_complete", tid, expected_run_id=7, current_run_id=9)
+        ks.note_stale_run_refusal("kanban_complete", tid, expected_run_id=7, current_run_id=9)
+        assert exits.codes == [], "streak must restart after a clear"
+    finally:
+        ks.reset_worker_stop_state()
+
+
+def test_lifecycle_hooks_are_inert_without_a_worker_context(monkeypatch):
+    """Orchestrator/chat sessions carry the kanban toolset but own no card: no latch, no exit."""
+    import agent.kanban_stop as ks
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+    ks.reset_worker_stop_state()
+    try:
+        ks.note_terminal_board_success("t_any")
+        assert not ks.terminal_board_success_done()
+    finally:
+        ks.reset_worker_stop_state()

@@ -1,7 +1,10 @@
-"""Message hygiene at the resolved auxiliary client boundary."""
+"""Request shaping and route checks at the auxiliary client boundary."""
+
+import re
 
 from openai import AsyncOpenAI, OpenAI
 
+from agent.models_dev import list_provider_models
 from agent.transports.chat_completions import ChatCompletionsTransport
 
 
@@ -31,3 +34,20 @@ def relay_chat_metadata(metadata: dict) -> dict:
     request even when the adapter speaks Responses or Messages to its provider.
     """
     return {**metadata, "api_mode": "chat_completions"}
+
+
+def video_auto_route_matches_model(
+    provider: str, model: str, main_provider: str, main_model: str,
+) -> bool:
+    """Keep overrides bound to the active route or a matching provider catalog."""
+    if provider == main_provider:
+        if model == main_model:
+            return True
+        # OpenRouter is already the user's active backend. Its wire IDs are vendor/model,
+        # not provider-switch directives; accept them without requiring a warm local catalog.
+        if provider == "openrouter" and re.fullmatch(r"[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._:-]*", model):
+            return True
+    # A custom endpoint does not inherit a public provider's catalog.
+    return provider != "custom" and not provider.startswith("custom:") and model in list_provider_models(
+        provider, allow_network=False,
+    )

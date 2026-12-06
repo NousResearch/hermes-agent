@@ -934,23 +934,16 @@ async def vision_analyze_tool(
     return await _run_analysis("image", image_url, user_prompt, model, stage)
 
 
-def check_video_requirements() -> bool:
-    """True when ``call_llm(task="vision")`` could resolve a client.
-
-    Mirrors its fallback chain: explicit ``auxiliary.vision.provider``, then auto (main
-    provider → openrouter → nous) — without the auto step the tool would vanish whenever
-    the explicit name was unresolvable. Probe mode skips real SDK client construction.
-
-    See #31179.
-    """
-    from agent.auxiliary_client import aux_probe_mode, resolve_vision_provider_client
-    # No blanket except: a resolver crash must reach the registry, which logs it with a
-    # traceback; a swallowed exception reads as "no vision backend configured" (#87950).
+def _check_aux_vision_requirements(*, for_video: bool = False) -> bool:
+    """Probe the same route as execution without constructing real SDK clients."""
+    from agent.auxiliary_client import _resolve_task_provider_model, aux_probe_mode, resolve_vision_provider_client  # health: allow PLC0415 -- keep auxiliary client lazy during tool discovery
+    model = _configured_video_model() if for_video else None
     with aux_probe_mode():
-        return (
-            resolve_vision_provider_client()[1] is not None
-            or resolve_vision_provider_client(provider="auto")[1] is not None
-        )
+        if resolve_vision_provider_client(model=model, for_video=for_video)[1] is not None:
+            return True
+        if for_video and _resolve_task_provider_model("vision", model=model)[1]:
+            return False
+        return resolve_vision_provider_client(provider="auto")[1] is not None
 
 
 def check_vision_requirements() -> bool:
@@ -959,10 +952,16 @@ def check_vision_requirements() -> bool:
     provider the aux resolver does not know (OAuth, local vLLM) must not hide a working tool (#47149).
     ``video_analyze`` keeps the aux-only gate — its handler has no native path.
     """
-    return _should_use_native_vision_fast_path() or check_video_requirements()
+    return _should_use_native_vision_fast_path() or _check_aux_vision_requirements()
 
 
-from tools.registry import registry, tool_error
+from tools.registry import no_cache_check_fn, registry, tool_error
+
+
+@no_cache_check_fn
+def check_video_requirements() -> bool:
+    return _check_aux_vision_requirements(for_video=True)
+
 
 VISION_ANALYZE_SCHEMA = {
     "name": "vision_analyze",
@@ -1190,14 +1189,17 @@ VIDEO_ANALYZE_SCHEMA = {
 }
 
 
+def _configured_video_model() -> Optional[str]:
+    return _configured_aux_model(("video", "vision"), ("AUXILIARY_VIDEO_MODEL", "AUXILIARY_VISION_MODEL"))
+
+
 def _handle_video_analyze(args: dict[str, Any], **kw: Any) -> Awaitable[str]:
     video_url, question = args.get("video_url", ""), args.get("question", "")
     full_prompt = (
         "Fully describe and explain everything happening in this video, "
         "including visual content, motion, audio cues, text overlays, and scene "
         f"transitions. Then answer the following question:\n\n{question}")
-    model = _configured_aux_model(("video", "vision"), ("AUXILIARY_VIDEO_MODEL", "AUXILIARY_VISION_MODEL"))
-    return video_analyze_tool(video_url, full_prompt, model, task_id=kw.get("task_id"))
+    return video_analyze_tool(video_url, full_prompt, _configured_video_model(), task_id=kw.get("task_id"))
 
 
 registry.register(

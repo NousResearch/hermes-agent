@@ -254,8 +254,12 @@ async def test_video_override_requires_a_provider(tmp_path, hermes_home, monkeyp
     })
     clip = tmp_path / "clip.mp4"
     clip.write_bytes(b"video fixture")
-    choose = MagicMock(return_value=(None, None, None))
-    monkeypatch.setattr(aux, "_vision_auto_route", choose)
+    from tools.vision_tools import check_video_requirements
+
+    choose = MagicMock(return_value=(object(), "gpt-5.6-sol"))
+    monkeypatch.setattr(aux, "_vision_main_provider_client", choose)
+    monkeypatch.setattr(aux, "_resolve_strict_vision_backend", choose)
+    assert check_video_requirements() is False
 
     result = json.loads(await _handle_video_analyze(
         {"video_url": str(clip), "question": "What happened?"},
@@ -334,3 +338,45 @@ async def test_video_reasoning_only_retries_for_final_answer(tmp_path, monkeypat
         assert result["analysis"] == second_answer
     else:
         assert "could not be analyzed" in result["analysis"]
+
+
+@pytest.mark.parametrize("source", ["env", "vision", "default"])
+def test_video_coherent_openrouter_auto_route(tmp_path, hermes_home, fake_llm, monkeypatch, source):
+    from agent import auxiliary_client as aux, models_dev
+    from tests.fakes.fake_llm_provider import Text
+    from tools.vision_tools import check_video_requirements, registry
+
+    model = "google/gemini-2.5-flash"
+    main_model = "openai/gpt-5.4-mini"
+    cfg = {"model": {"provider": "openrouter", "default": main_model, "base_url": ""}}
+    if source == "env":
+        monkeypatch.setenv("AUXILIARY_VIDEO_MODEL", model)
+    elif source != "default":
+        cfg["auxiliary"] = {"vision": {"model": model}}
+    hermes_home.write_config(cfg, merge=False)
+    hermes_home.write_env({"OPENROUTER_API_KEY": "fake-router-key"}, export=True)
+    create_client = aux._create_openai_client
+
+    def local_openrouter(*args, **kwargs):
+        if str(kwargs.get("base_url", "")).startswith("https://openrouter.ai/"):
+            kwargs["base_url"] = fake_llm.base_url
+        return create_client(*args, **kwargs)
+
+    monkeypatch.setattr(aux, "_create_openai_client", local_openrouter)
+    monkeypatch.setattr(aux, "OPENROUTER_BASE_URL", fake_llm.base_url)
+    monkeypatch.setattr(models_dev, "_get_provider_models", lambda *a, **kw: {})
+    fake_llm.push_aux(Text("red, then blue"))
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"video fixture")
+
+    with aux.scoped_runtime_main({"provider": "openrouter", "model": main_model}):
+        assert check_video_requirements()
+        result = json.loads(registry.dispatch("video_analyze", {
+            "video_url": str(clip), "question": "First and second colors?",
+        }))
+
+    assert result == {"success": True, "analysis": "red, then blue"}
+    request, = fake_llm.aux_requests()
+    if source != "default":
+        assert request["model"] == model
+    assert request["messages"][0]["content"][1]["type"] == "video_url"

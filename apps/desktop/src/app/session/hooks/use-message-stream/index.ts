@@ -51,6 +51,7 @@ import { $autoSpeakReplies } from '@/store/voice-prefs'
 import { $voiceStreamPaintOwners } from '@/store/voice-stream-paint'
 
 import type { ClientSessionState } from '../../../types'
+import { retireStop } from '../use-prompt-actions/stop-turn'
 
 import {
   collapseDuplicateFinalAfterToolInterim,
@@ -836,6 +837,9 @@ export function useMessageStream({
       failureReason?: string
     ) => {
       let shouldHydrate = false
+
+      // The turn settled: a Stop still waiting on the gateway may no longer read it running again.
+      retireStop(sessionId)
 
       const completedState = updateSessionState(sessionId, state => {
         // A cancelled turn or a provider safety-filter refusal collapses the

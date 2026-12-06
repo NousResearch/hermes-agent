@@ -77,7 +77,7 @@ import {
 } from './rewind'
 import { useSlashCommand } from './slash'
 import { captureSteeringSession } from './steering-session'
-import { clearStoppedTurnPanels, revertStoppedTurn, stopInterruptParams, stoppedTurnState } from './stop-turn'
+import { beginStop, clearStoppedTurnPanels, finishStop, revertStoppedTurn, stopInterruptParams } from './stop-turn'
 import { captureSubmissionDestination } from './submission-destination'
 import { useSubmitPrompt } from './submit'
 import { uploadServerOwnedImage } from './upload-server-image'
@@ -765,6 +765,70 @@ export function usePromptActions({
     [copy.sttDisabled, sttEnabled]
   )
 
+  // One Stop of one chat. Its Retry is bound to that chat: clicked after switching chats, it must not
+  // stop the chat now in front. Only the foreground chat's busy flag is written into the view.
+  const stopSession = useCallback(
+    async (sessionId: string, storedSessionId: null | string) => {
+      const inFront = () => activeSessionIdRef.current === sessionId
+
+      // Frontend busy clears immediately; gateway wind-down can lag. Mark so a
+      // fast edit/resend still interrupt-first instead of racing 4009 (#83855).
+      markSessionRecentlyInterrupted(sessionId)
+
+      // Preserve delivered bytes before the interrupted gate rejects later deltas.
+      flushStreamDeltas(sessionId)
+
+      // Shared with the tiles (stop-turn.ts): Stop ends the turn, never its background processes or
+      // subagents (no resetSessionBackground() here; only the rewinds reap them).
+      const attempt = beginStop(sessionId, updater => updateSessionState(sessionId, updater))
+
+      try {
+        await withSessionNotFoundResume(
+          sessionId,
+          storedSessionId,
+          liveId => requestGateway('session.interrupt', stopInterruptParams(liveId, [storedSessionId, sessionId])),
+          {
+            requestGateway,
+            onRecovered: recoveredId => {
+              if (inFront()) {
+                activeSessionIdRef.current = recoveredId
+                setActiveSessionId(recoveredId)
+              }
+            }
+          }
+        )
+        finishStop(attempt)
+        clearStoppedTurnPanels(sessionId)
+
+        if (inFront()) {
+          setMutableRef(busyRef, false)
+          setBusy(false)
+        }
+      } catch (err) {
+        // The agent is still working: the turn reads running again, with a Retry. Not when the turn
+        // settled (or another Stop began) meanwhile: that state is newer than this Stop's.
+        const { before, stopped } = attempt
+
+        if (finishStop(attempt) && before && stopped) {
+          const reverted = updateSessionState(sessionId, current => revertStoppedTurn(current, before, stopped))
+
+          if (inFront()) {
+            setMutableRef(busyRef, reverted.busy)
+            setBusy(reverted.busy)
+          }
+        }
+
+        notifyError(err, copy.stopFailed, {
+          action: { label: copy.stopRetry, onClick: () => void stopSessionRef.current(sessionId, storedSessionId) }
+        })
+      }
+    },
+    [activeSessionIdRef, busyRef, copy.stopFailed, copy.stopRetry, requestGateway, updateSessionState]
+  )
+
+  const stopSessionRef = useRef(stopSession)
+  stopSessionRef.current = stopSession
+
   const cancelRun = useCallback(async () => {
     // Read from the ref, not the closure-captured `activeSessionId`. The
     // actions bag is a stable ref mutated in place (Object.assign on each
@@ -777,77 +841,19 @@ export function usePromptActions({
     // always reflects the current session — same pattern submitText uses.
     const sessionId = activeSessionIdRef.current
 
-    const releaseBusy = () => {
-      setMutableRef(busyRef, false)
-      setBusy(false)
-    }
-
     setAwaitingResponse(false)
     setTurnStartedAt(null)
 
     if (!sessionId) {
-      releaseBusy()
+      setMutableRef(busyRef, false)
+      setBusy(false)
       setMessages(finalizeStoppedMessages($messages.get()))
 
       return
     }
 
-    // Frontend busy clears immediately; gateway wind-down can lag. Mark so a
-    // fast edit/resend still interrupt-first instead of racing 4009 (#83855).
-    markSessionRecentlyInterrupted(sessionId)
-
-    // Preserve delivered bytes before the interrupted gate rejects later deltas.
-    flushStreamDeltas(sessionId)
-
-    // Shared with the tiles (stop-turn.ts): Stop ends the turn, never its background processes or
-    // subagents (no resetSessionBackground() here; only the rewinds reap them).
-    const stop: { before?: ClientSessionState; stopped?: ClientSessionState } = {}
-
-    updateSessionState(sessionId, state => {
-      stop.before = state
-      stop.stopped = stoppedTurnState(state)
-
-      return stop.stopped
-    })
-
-    const storedSessionId = selectedStoredSessionIdRef.current
-
-    try {
-      await withSessionNotFoundResume(
-        sessionId,
-        storedSessionId,
-        liveId => requestGateway('session.interrupt', stopInterruptParams(liveId, [storedSessionId, sessionId])),
-        {
-          requestGateway,
-          onRecovered: recoveredId => {
-            activeSessionIdRef.current = recoveredId
-            setActiveSessionId(recoveredId)
-          }
-        }
-      )
-      clearStoppedTurnPanels(sessionId)
-      releaseBusy()
-    } catch (err) {
-      // The agent is still working: the turn reads running again, with a Retry.
-      const { before, stopped } = stop
-
-      if (before && stopped) {
-        const reverted = updateSessionState(sessionId, current => revertStoppedTurn(current, before, stopped))
-
-        setMutableRef(busyRef, reverted.busy)
-        setBusy(reverted.busy)
-      } else {
-        releaseBusy()
-      }
-
-      notifyError(err, copy.stopFailed, {
-        action: { label: copy.stopRetry, onClick: () => void cancelRunRef.current() }
-      })
-    }
-  }, [activeSessionIdRef, busyRef, copy.stopFailed, copy.stopRetry, requestGateway, selectedStoredSessionIdRef, updateSessionState])
-
-  const cancelRunRef = useRef(cancelRun)
-  cancelRunRef.current = cancelRun
+    await stopSession(sessionId, selectedStoredSessionIdRef.current)
+  }, [activeSessionIdRef, busyRef, selectedStoredSessionIdRef, stopSession])
 
   // The desktop steering action is an immediate correction: the core cancels
   // model generation and rebuilds the live turn with displayed reasoning and

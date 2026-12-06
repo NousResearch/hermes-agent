@@ -3,6 +3,7 @@ import { clearClarifyRequest } from '@/store/clarify'
 import { setSessionCompacting } from '@/store/compaction'
 import { isQueueParked, ownerHoldsQueueOf } from '@/store/composer-queue'
 import { clearAllPrompts } from '@/store/prompts'
+import { $sessions, resolveComposerSessionKey } from '@/store/session'
 import { pruneFinishedSessionSubagents } from '@/store/subagents'
 import { clearSessionTodos } from '@/store/todos'
 import { setSessionDraftingTool } from '@/store/tool-drafting'
@@ -34,10 +35,57 @@ export function stoppedTurnState(state: ClientSessionState): ClientSessionState 
   }
 }
 
+/** One Stop of one session: the state it replaced and the state it wrote. */
+export interface StopAttempt {
+  sessionId: string
+  before?: ClientSessionState
+  stopped?: ClientSessionState
+}
+
+// The Stop that still owns each session's optimistic stopped state, by runtime id. The turn's own
+// settlement retires it, so a Stop refused after the turn finished cannot read it running again.
+const pendingStops = new Map<string, StopAttempt>()
+
+/** Write the stopped state through `update` and own it until the gateway answers or the turn settles. */
+export function beginStop(
+  sessionId: string,
+  update: (updater: (state: ClientSessionState) => ClientSessionState) => unknown
+): StopAttempt {
+  const attempt: StopAttempt = { sessionId }
+
+  update(state => {
+    attempt.before = state
+    attempt.stopped = stoppedTurnState(state)
+
+    return attempt.stopped
+  })
+  pendingStops.set(sessionId, attempt)
+
+  return attempt
+}
+
+/** The session's turn settled (`message.complete`): no Stop still in flight may roll it back. */
+export function retireStop(sessionId: string): void {
+  pendingStops.delete(sessionId)
+}
+
+/** The gateway answered `attempt`. True when it still owned the session's stopped state (no settle
+ *  and no newer Stop since), so a refusal may roll that state back. */
+export function finishStop(attempt: StopAttempt): boolean {
+  if (pendingStops.get(attempt.sessionId) !== attempt) {
+    return false
+  }
+
+  pendingStops.delete(attempt.sessionId)
+
+  return true
+}
+
 /**
  * Undo {@link stoppedTurnState} after a failed interrupt. `before` is the state Stop replaced and
- * `stopped` what it wrote. Anything that moved the session on since (the turn's own settle, a new
- * send) wins: the session is returned untouched.
+ * `stopped` what it wrote. Anything that moved the session on since (a new send) wins: the session
+ * is returned untouched. Callers roll back only a Stop {@link finishStop} says still owns the state,
+ * since a settled turn reads exactly like a stopped one here.
  */
 export function revertStoppedTurn(
   current: ClientSessionState,
@@ -81,7 +129,10 @@ export function clearStoppedTurnPanels(sessionId: string): void {
  * asked to (`hold_queue`) so it does not run the next queued message the panel shows paused.
  */
 export function stopInterruptParams(liveId: string, queueKeys: (null | string | undefined)[]): Record<string, unknown> {
-  const hold = queueKeys.some(key => isQueueParked(key) && ownerHoldsQueueOf(key))
+  // The composer parks a queue under its lineage root: after compression the selected id is the tip.
+  const sessions = $sessions.get()
+  const keys = queueKeys.flatMap(key => [key, resolveComposerSessionKey(key, sessions)])
+  const hold = keys.some(key => isQueueParked(key) && ownerHoldsQueueOf(key))
 
   return hold ? { session_id: liveId, hold_queue: true } : { session_id: liveId }
 }

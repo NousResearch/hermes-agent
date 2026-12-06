@@ -166,7 +166,12 @@ def observe(*, provider: str, base_url: str, model: str, explicit: bool, read: i
                 return
             if hit:
                 entry["reads"] = int(entry.get("reads", 0)) + 1
-                if gap_s is not None:
+                # A hit at/after the assumed lifetime is an artefact for lifetime learning (the prefix
+                # went untouched far longer than the cache can live, so the "hit" is a stale touch or a
+                # different entry). Recording it as the "longest hit" makes ``longest_hit < g < tier_s``
+                # unsatisfiable forever and silently kills the route's learned lifetime, so only genuine
+                # in-lifetime hits raise the lower bound.
+                if gap_s is not None and (tier_s is None or gap_s < tier_s):
                     _push(entry, "hit_gaps", gap_s)
                     entry["longest_hit"] = max(float(entry.get("longest_hit") or 0.0), round(gap_s, 1))
                 if replay and abs(write - read) <= _SAME_PREFIX_SHARE * read:
@@ -197,6 +202,12 @@ def learned_lifetime(entry: dict[str, Any], tier_s: float) -> Optional[float]:
     """The shortest miss gap past the longest hit ever seen and under the tier, when >= 2 such misses
     from >= 2 sessions agree; else None."""
     longest_hit = max([float(entry.get("longest_hit") or 0.0), *(entry.get("hit_gaps") or ())])
+    # Ignore a hit recorded at/after the tier: a store written by an older build (or before the
+    # write-side guard) can carry ``longest_hit >= tier_s``, which no miss gap can ever exceed while
+    # staying under the tier — learning would be dead for the route forever. Such a hit is not a real
+    # in-lifetime read, so it must not set the lower bound.
+    if longest_hit >= tier_s:
+        longest_hit = max([g for g in (entry.get("hit_gaps") or ()) if g < tier_s] or [0.0])
     gaps = list(entry.get("miss_gaps") or ())
     keep = [longest_hit < g < tier_s for g in gaps]
     early = [g for g, k in zip(gaps, keep) if k]

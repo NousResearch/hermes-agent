@@ -68,14 +68,22 @@ def main(argv=None):
                         help="JSON spec of slides to append")
     args = parser.parse_args(argv)
 
+    if args.add_slides:
+        from pptx_create import common_spec_error
+        with open(args.add_slides, encoding="utf-8-sig") as fh:
+            spec = json.load(fh)
+        error = common_spec_error(spec)
+        if error is not None:
+            print(json.dumps({"ok": False, "error": error}))
+            return 1
+
     prs = Presentation(args.template)
     filled = 0
     if args.values:
-        with open(args.values, encoding="utf-8") as fh:
+        with open(args.values, encoding="utf-8-sig") as fh:
             filled = fill_tokens(prs, json.load(fh))
     if args.add_slides:
-        with open(args.add_slides, encoding="utf-8") as fh:
-            add_slides(prs, json.load(fh))
+        add_slides(prs, spec)
     prs.save(args.output)
     print(json.dumps({"ok": True, "output": args.output,
                       "tokens_filled": filled}))

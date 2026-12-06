@@ -109,7 +109,7 @@ function createFakeIndexedDB() {
               objectStore: () => ({
                 delete: (key: string) => reqOf(() => void store.delete(key)),
                 get: (key: string) => reqOf(() => store.get(key)),
-                getAllKeys: () => reqOf(() => [...store.keys()]),
+                getAllKeys: () => reqOf(() => [...store.keys()].sort()),
                 put: (value: unknown, key: string) => reqOf(() => void store.set(key, structuredClone(value)))
               })
             }
@@ -628,5 +628,39 @@ describe('notification worker', () => {
       `${SCOPE}?win=secondary&connectionId=mini&profile=research#/same-id`
     )
     expect([duplicate.focused, reloaded.focused]).toEqual([0, 0])
+  })
+
+  it('prunes closed-tab records before evicting a live suspended tab across a cold worker restart', async () => {
+    const idb = createFakeIndexedDB()
+    // Lexicographically earliest key ('tab-000-live') stays live & suspended while 32 later tabs open and close.
+    const liveSuspended = new FakeWindowClient(SCOPE, null, 'client-live-reloaded')
+    const sw = await startWorker([liveSuspended], idb)
+
+    await sw.postFrom({ id: 'client-live-reloaded' }, { tab: 'tab-000-live', type: 'hermes:client-id' }, [
+      { postMessage: vi.fn() } as unknown as MessagePort
+    ])
+
+    for (let i = 1; i <= 32; i += 1) {
+      const closedTab = `tab-${String(i).padStart(3, '0')}-closed`
+      await sw.postFrom({ id: `client-closed-${i}` }, { tab: closedTab, type: 'hermes:client-id' }, [
+        { postMessage: vi.fn() } as unknown as MessagePort
+      ])
+    }
+
+    // Cold Service Worker restart with only liveSuspended still open (and suspended: id === null).
+    const swCold = await startWorker([liveSuspended], idb)
+    await swCold.click({
+      clientId: 'client-live-before-reload',
+      focusSessionId: 'stored-live-survivor',
+      profile: 'default',
+      tab: 'tab-000-live'
+    })
+
+    expect(swCold.clients.openWindow).not.toHaveBeenCalled()
+    expect([liveSuspended.focused, liveSuspended.queries, liveSuspended.messages]).toEqual([
+      1,
+      0,
+      [{ sessionId: 'stored-live-survivor', type: 'hermes:focus-session' }]
+    ])
   })
 })

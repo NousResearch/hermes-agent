@@ -476,6 +476,7 @@ def reap_terminal_workers(conn: sqlite3.Connection, *, signal_fn=None) -> list[s
     that ended less than ``TERMINAL_WORKER_REAP_GRACE_SECONDS`` ago is left
     alone so a worker still finalising after its own transition is not killed.
     One row's failure (signal, /proc probe) is logged and skips only that row.
+    Then scratch dirs held for an exited worker are removed.
     Returns the task ids whose worker was terminated."""
     rows = conn.execute(
         "SELECT id, task_id, worker_pid, worker_started_at, claim_lock FROM task_runs "
@@ -489,10 +490,9 @@ def reap_terminal_workers(conn: sqlite3.Connection, *, signal_fn=None) -> list[s
         try:
             _reap_terminal_worker_row(conn, row, host_prefix, signal_fn, reaped)
         except Exception:
-            _kb._log.debug(
-                "kanban dispatch: terminal worker reap failed for run %s (task %s)",
-                row["id"], row["task_id"], exc_info=True,
-            )
+            _kb._log.debug("kanban dispatch: terminal worker reap failed for run %s (task %s)",
+                           row["id"], row["task_id"], exc_info=True)
+    _kbw.reap_deferred_scratch_workspaces(conn)
     return reaped
 
 

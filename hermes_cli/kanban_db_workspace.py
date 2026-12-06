@@ -7,6 +7,7 @@ late-bound via ``_kb`` (import-cycle breaking) so monkeypatching
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sqlite3
@@ -336,6 +337,144 @@ def _scratch_workspace(conn: sqlite3.Connection, task_id: str) -> Optional[Path]
     return Path(row["workspace_path"]).expanduser()
 
 
+_DEFERRED_WORKER_CLEANUP = "workspace_cleanup_deferred_worker"
+_FINISHED_WORKER_CLEANUP = "workspace_cleanup_finished"
+
+
+def _latest_workspace_event_kind(conn: sqlite3.Connection, task_id: str) -> Optional[str]:
+    row = conn.execute(
+        "SELECT kind FROM task_events WHERE task_id = ? AND kind IN (?, ?) "
+        "ORDER BY id DESC LIMIT 1",
+        (task_id, _DEFERRED_WORKER_CLEANUP, _FINISHED_WORKER_CLEANUP),
+    ).fetchone()
+    return row["kind"] if row is not None else None
+
+
+def _has_pending_deferred_cleanup(conn: sqlite3.Connection, task_id: str) -> bool:
+    return _latest_workspace_event_kind(conn, task_id) == _DEFERRED_WORKER_CLEANUP
+
+
+def _record_workspace_event(
+    conn: sqlite3.Connection, task_id: str, kind: str, payload: Optional[dict] = None,
+) -> None:
+    """Append *kind* unless it is already the latest cleanup event for *task_id*."""
+    if _latest_workspace_event_kind(conn, task_id) == kind:
+        return
+    try:
+        with _kb.write_txn(conn, allow_nested=True):
+            _kb._append_event(conn, task_id, kind, payload)
+    except sqlite3.Error:
+        _kb._log.debug(
+            "Could not record %s event for task %s", kind, task_id, exc_info=True,
+        )
+
+
+def _latest_run_worker_alive(conn: sqlite3.Connection, task_id: str) -> bool:
+    """True when the task's newest run still names a live worker process.
+
+    ``complete_task`` clears ``tasks.worker_pid`` and leaves the pid and spawn
+    fingerprint on the closed ``task_runs`` row. A managed run also records, as
+    ``worker_bound``, the interpreter that ``bind_worker_context`` moved into the
+    scratch directory. It can outlive that submitter, so either one being alive
+    keeps the directory.
+    """
+    row = conn.execute(
+        "SELECT id, worker_pid, worker_started_at FROM task_runs "
+        "WHERE task_id = ? ORDER BY id DESC LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    if row is None:
+        return False
+    # kanban_db_dispatch imports this module at load time; import lazily to avoid a cycle.
+    from hermes_cli.kanban_db_dispatch import _worker_alive
+    if row["worker_pid"] and _worker_alive(int(row["worker_pid"]), row["worker_started_at"]):
+        return True
+    bound = conn.execute(
+        "SELECT payload FROM task_events WHERE task_id = ? AND run_id = ? "
+        "AND kind = 'worker_bound' ORDER BY id DESC LIMIT 1",
+        (task_id, row["id"]),
+    ).fetchone()
+    try:
+        payload = json.loads(bound["payload"]) if bound else {}
+    except (ValueError, TypeError):
+        payload = {}
+    return isinstance(payload, dict) and _worker_alive(payload.get("pid"), payload.get("started_at"))
+
+
+def _discard_scratch_dir(conn: sqlite3.Connection, task_id: str, path: str) -> bool:
+    """Remove a managed scratch directory, or leave it while its worker is alive.
+
+    Every scratch removal goes through here so none skips the worker check.
+    Returns whether the task's worker is still alive.
+    """
+    worker_alive = _latest_run_worker_alive(conn, task_id)
+    wp = Path(path)
+    if not wp.is_dir():
+        if _has_pending_deferred_cleanup(conn, task_id):
+            _record_workspace_event(conn, task_id, _FINISHED_WORKER_CLEANUP)
+        return worker_alive
+    # Containment guard: a board's ``default_workdir`` can pair
+    # ``workspace_kind='scratch'`` with a user path pointing at a real
+    # source tree; without this, completion would rmtree the user's data.
+    # See #28818. Containment runs first so an unmanaged dir that is
+    # never removed does not pay for (or log) the shared-use scan.
+    if not _is_managed_scratch_path(wp):
+        _kb._log.warning(
+            "Refusing to remove out-of-scratch workspace for task %s: %s "
+            "(workspace_kind='scratch' but path is outside any "
+            "kanban-managed workspaces root)",
+            task_id, wp,
+        )
+        return worker_alive
+    if _defer_shared_workspace_cleanup(conn, task_id, path):
+        return worker_alive
+    if worker_alive:
+        _record_workspace_event(
+            conn, task_id, _DEFERRED_WORKER_CLEANUP, {"path": str(path)},
+        )
+        _kb._log.debug(
+            "Deferring scratch cleanup for task %s: worker still alive at %s",
+            task_id, path,
+        )
+        return True
+    release_lsp_clients(str(wp))
+    shutil.rmtree(wp, ignore_errors=True)
+    if wp.exists():
+        return False
+    if _has_pending_deferred_cleanup(conn, task_id):
+        _record_workspace_event(conn, task_id, _FINISHED_WORKER_CLEANUP)
+    _kb._log.debug("Removed scratch workspace: %s", wp)
+    return False
+
+
+def reap_deferred_scratch_workspaces(conn: sqlite3.Connection) -> None:
+    """Remove scratch dirs held back because the completing worker was still alive.
+
+    The dispatcher tick calls this after it reaps terminal workers. A worker
+    that has since exited loses the directory on this pass; one that is still
+    alive keeps it; reopened non-terminal tasks keep their workspace.
+    """
+    rows = conn.execute(
+        f"""
+        SELECT e.task_id
+          FROM task_events e
+          JOIN tasks t ON t.id = e.task_id
+         WHERE e.kind = ?
+           AND t.status IN {_TERMINAL_STATUSES_SQL}
+           AND e.id = (
+               SELECT MAX(k.id)
+                 FROM task_events k
+                WHERE k.task_id = e.task_id
+                  AND k.kind IN (?, ?)
+           )
+        """,
+        (_DEFERRED_WORKER_CLEANUP, _DEFERRED_WORKER_CLEANUP, _FINISHED_WORKER_CLEANUP),
+    ).fetchall()
+    for row in rows:
+        if _is_terminal_task(conn, row["task_id"]):
+            _cleanup_workspace(conn, row["task_id"])
+
+
 def _is_managed_scratch_path(p: Path) -> bool:
     """True iff *p* is a STRICT descendant of a kanban-managed ``workspaces/``
     root (``HERMES_KANBAN_WORKSPACES_ROOT``, ``<kanban_home>/kanban/workspaces``,
@@ -387,25 +526,12 @@ def _cleanup_workspace(conn: sqlite3.Connection, task_id: str) -> None:
                 _cleanup_worktree_workspace(task_id, path, row["branch_name"])
             _try_cleanup_parent_workspaces(conn, task_id)
             return
-        wp = Path(path)
-        if wp.is_dir():
-            # Containment guard: a board's ``default_workdir`` can pair
-            # ``workspace_kind='scratch'`` with a user path pointing at a real
-            # source tree; without this, completion would rmtree the user's data.
-            # See #28818. Containment runs first so an unmanaged dir that is
-            # never removed does not pay for (or log) the shared-use scan.
-            if _is_managed_scratch_path(wp):
-                if not _defer_shared_workspace_cleanup(conn, task_id, path):
-                    release_lsp_clients(str(wp))
-                    shutil.rmtree(wp, ignore_errors=True)
-                    _kb._log.debug("Removed scratch workspace: %s", wp)
-            else:
-                _kb._log.warning(
-                    "Refusing to remove out-of-scratch workspace for task %s: %s "
-                    "(workspace_kind='scratch' but path is outside any "
-                    "kanban-managed workspaces root)",
-                    task_id, wp,
-                )
+        # A worker that just completed is still inside this directory. Removing
+        # it here makes every later step of that same process fail. The
+        # dispatcher tick removes the dir once the run's worker is gone.
+        if _discard_scratch_dir(conn, task_id, path):
+            _try_cleanup_parent_workspaces(conn, task_id)
+            return
         # Kill the owning worker's tmux session if it is now dead, then let any
         # parent whose children are all done run its deferred cleanup.
         _cleanup_worker_tmux(conn, task_id)
@@ -517,15 +643,7 @@ def _try_cleanup_parent_workspaces(conn: sqlite3.Connection, task_id: str) -> No
                     continue
                 _cleanup_worktree_workspace(parent_id, ws_path, row["branch_name"])
                 continue
-            wp = Path(ws_path)
-            if not wp.is_dir():
-                continue
-            if _is_managed_scratch_path(wp):
-                if _defer_shared_workspace_cleanup(conn, parent_id, ws_path):
-                    continue
-                release_lsp_clients(str(wp))
-                shutil.rmtree(wp, ignore_errors=True)
-                _kb._log.debug("Deferred cleanup: removed parent %s scratch workspace: %s", parent_id, wp)
+            _discard_scratch_dir(conn, parent_id, ws_path)
     except Exception:
         pass  # best-effort
 

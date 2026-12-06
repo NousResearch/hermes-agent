@@ -307,6 +307,53 @@ def test_shared_project_context_precedes_worktree_bytes(monkeypatch, tmp_path):
     assert "Shared project instructions." in common
 
 
+def _memory_agent(**overrides):
+    return _make_agent(
+        platform="cli", _memory_enabled=True, _user_profile_enabled=False,
+        _memory_store=SimpleNamespace(format_for_system_prompt=lambda _: "Remembered fact."), **overrides,
+    )
+
+
+@pytest.mark.parametrize("workspace", [False, True])
+def test_stable_only_returns_the_full_builds_stable_tier(monkeypatch, tmp_path, workspace):
+    """A workspace snapshot moves the trailing coding/surface blocks to the context tier; the
+    stable-only build must still return the full build's stable bytes either way."""
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+    (tmp_path / "AGENTS.md").write_text("Project instructions.")
+    if workspace:
+        _init_code_repo(tmp_path)
+    agent = _memory_agent(valid_tool_names=["read_file"] if workspace else [])
+    full = build_system_prompt_parts(agent)
+    assert "Project instructions." in full["context"] and "Remembered fact." in full["volatile"]
+    if workspace:
+        assert "Workspace" in full["context"]
+    assert build_system_prompt_parts(agent, stable_only=True) == {"stable": full["stable"], "context": "", "volatile": ""}
+
+
+def test_static_prefix_rebuild_skips_the_tiers_it_discards(monkeypatch, tmp_path):
+    """Every restored turn rebuilds the static prefix; context files, memory and the date line
+    only feed the tiers it throws away, so it must not read them."""
+    from agent import system_prompt as sp
+
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+    (tmp_path / "AGENTS.md").write_text("Project instructions.")
+    agent = _memory_agent()
+    parts = build_system_prompt_parts(agent)
+    agent._use_prompt_caching = True
+    agent._cached_system_prompt = "\n\n".join(p for p in parts.values() if p)
+    agent._cached_system_prompt_static = None
+    with (
+        patch.object(sp, "_context_files_part", wraps=sp._context_files_part) as context_files,
+        patch.object(sp, "_memory_parts", wraps=sp._memory_parts) as memory,
+        patch.object(sp, "_timestamp_line", wraps=sp._timestamp_line) as timestamp,
+    ):
+        sp.reconstruct_static_prefix(agent)
+    assert agent._cached_system_prompt_static == parts["stable"]
+    assert (context_files.call_count, memory.call_count, timestamp.call_count) == (0, 0, 0)
+
+
 def test_stored_prompt_cwd_ignores_project_host_decoys(monkeypatch, tmp_path):
     from agent.conversation_loop import _stored_prompt_matches_runtime
 

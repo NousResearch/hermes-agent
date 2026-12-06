@@ -297,6 +297,30 @@ function clampString(text: string, maxChars: number): string {
   return maxChars > 1 ? `${text.slice(0, maxChars - 1)}…` : text.slice(0, maxChars)
 }
 
+type DescriptorRead =
+  | { kind: 'accessor'; enumerable: boolean }
+  | { kind: 'missing' }
+  | { kind: 'unreadable' }
+  | { kind: 'value'; enumerable: boolean; value: unknown }
+
+function readOwnDescriptor(target: object, key: PropertyKey): DescriptorRead {
+  try {
+    const desc = Object.getOwnPropertyDescriptor(target, key)
+
+    if (!desc) {
+      return { kind: 'missing' }
+    }
+
+    if (!('value' in desc)) {
+      return { enumerable: Boolean(desc.enumerable), kind: 'accessor' }
+    }
+
+    return { enumerable: Boolean(desc.enumerable), kind: 'value', value: desc.value }
+  } catch {
+    return { kind: 'unreadable' }
+  }
+}
+
 function formatObjectPropertyValue(key: string, prop: unknown, depth: number, seen: WeakSet<object>): string {
   if (isSensitiveObjectKey(key) && prop !== null && prop !== undefined && typeof prop !== 'boolean') {
     return REDACTED
@@ -305,12 +329,39 @@ function formatObjectPropertyValue(key: string, prop: unknown, depth: number, se
   return formatUnknown(prop, depth + 1, seen)
 }
 
-function formatArray(value: readonly unknown[], depth: number, seen: WeakSet<object>): string {
-  if (value.length === 2 && typeof value[0] === 'string' && isSensitiveObjectKey(value[0])) {
-    return `[${value[0]}, ${formatObjectPropertyValue(value[0], value[1], depth, seen)}]`
+function formatDescriptorValue(read: DescriptorRead, key: string | null, depth: number, seen: WeakSet<object>): string {
+  if (read.kind === 'unreadable') {
+    return '[unreadable]'
   }
 
-  const items = value.slice(0, MAX_OBJECT_KEYS).map(item => formatUnknown(item, depth + 1, seen))
+  if (read.kind === 'accessor') {
+    return key && isSensitiveObjectKey(key) ? REDACTED : '[Getter]'
+  }
+
+  if (read.kind === 'missing') {
+    return 'undefined'
+  }
+
+  return key ? formatObjectPropertyValue(key, read.value, depth, seen) : formatUnknown(read.value, depth + 1, seen)
+}
+
+function formatArray(value: readonly unknown[], depth: number, seen: WeakSet<object>): string {
+  if (value.length === 2) {
+    const first = readOwnDescriptor(value, 0)
+
+    if (first.kind === 'value' && typeof first.value === 'string' && isSensitiveObjectKey(first.value)) {
+      const second = readOwnDescriptor(value, 1)
+
+      return `[${first.value}, ${formatDescriptorValue(second, first.value, depth, seen)}]`
+    }
+  }
+
+  const limit = Math.min(value.length, MAX_OBJECT_KEYS)
+  const items: string[] = []
+
+  for (let i = 0; i < limit; i += 1) {
+    items.push(formatDescriptorValue(readOwnDescriptor(value, i), null, depth, seen))
+  }
 
   if (value.length > MAX_OBJECT_KEYS) {
     items.push(`…+${value.length - MAX_OBJECT_KEYS}`)
@@ -339,24 +390,31 @@ function safeSerializeObject(value: object, depth: number, seen: WeakSet<object>
       return formatArray(value, depth, seen)
     }
 
-    const keys = Object.keys(value)
+    const names = Object.getOwnPropertyNames(value)
     const parts: string[] = []
+    let skipped = 0
 
-    for (const key of keys.slice(0, MAX_OBJECT_KEYS)) {
-      let prop: unknown
+    for (const key of names) {
+      const read = readOwnDescriptor(value, key)
 
-      try {
-        prop = (value as Record<string, unknown>)[key]
-      } catch {
-        parts.push(`${key}: [unreadable]`)
+      if (read.kind === 'missing') {
         continue
       }
 
-      parts.push(`${key}: ${formatObjectPropertyValue(key, prop, depth, seen)}`)
+      if (read.kind !== 'unreadable' && !read.enumerable) {
+        continue
+      }
+
+      if (parts.length >= MAX_OBJECT_KEYS) {
+        skipped += 1
+        continue
+      }
+
+      parts.push(`${key}: ${formatDescriptorValue(read, key, depth, seen)}`)
     }
 
-    if (keys.length > MAX_OBJECT_KEYS) {
-      parts.push(`…+${keys.length - MAX_OBJECT_KEYS}`)
+    if (skipped > 0) {
+      parts.push(`…+${skipped}`)
     }
 
     return `{${parts.join(', ')}}`
@@ -372,8 +430,16 @@ function formatError(error: Error, depth: number, seen: WeakSet<object>): string
   const stack = typeof error.stack === 'string' && error.stack.trim() ? error.stack.trim() : header
   const base = stack.includes(error.message) ? stack : `${header}\n${stack}`
 
-  if ('cause' in error && error.cause !== undefined && depth < MAX_FORMAT_DEPTH) {
-    return `${base} [cause: ${formatUnknown(error.cause, depth + 1, seen)}]`
+  if (depth < MAX_FORMAT_DEPTH) {
+    const cause = readOwnDescriptor(error, 'cause')
+
+    if (cause.kind === 'value' && cause.value !== undefined) {
+      return `${base} [cause: ${formatUnknown(cause.value, depth + 1, seen)}]`
+    }
+
+    if (cause.kind === 'accessor') {
+      return `${base} [cause: [Getter]]`
+    }
   }
 
   return base

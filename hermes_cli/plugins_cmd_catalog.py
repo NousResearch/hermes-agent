@@ -928,7 +928,8 @@ def cmd_validate(path: str, as_json: bool = False, install_deps: bool = False,
             print(f"dependency preparation failed: {exc}", file=sys.stderr)
     report = validate_plugin_dir(Path(path), probe, entry)
     if as_json:
-        print(json.dumps(report.to_dict(), indent=2))
+        # Local CLI: the user asked for the JSON validation report of their own plugin dir.
+        print(json.dumps(report.to_dict(), indent=2))  # codeql[py/clear-text-logging-sensitive-data]
         sys.exit(report.exit_code)
     from rich.markup import escape
     console = _console()

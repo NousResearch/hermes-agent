@@ -71,7 +71,8 @@ def gateway_profile_home(home: str | Path) -> Path:
     (a task dir mirroring a profile through symlinks, its ``gateway.lock`` among them) the profile its
     lock names. A client compares the owner's ``profile_id`` with this, never the overlay path.
     Not normcased: ``profile_id`` keeps the owner's own spelling (Windows)."""
-    return _overlay_owner_home(Path(home).expanduser().resolve())
+    # Callers pass the process's own hermes home or a validated profile home; this only canonicalizes.
+    return _overlay_owner_home(Path(home).expanduser().resolve())  # codeql[py/path-injection]
 
 
 class OverlayOutsideScope(Exception):

@@ -443,7 +443,7 @@ _CARD_CHILD_RX = re.compile(rf"\.(?:{_CARD_ALT})\b[^{{}}]*>")
 _SECTION_HEAD_RX = re.compile(r"\.(?:portal-section-head|global-settings-section-head|global-settings-disclosure-title)\b")
 # The one marker of a deliberate full-bleed band (page-section.css / global-overviews.css).
 _FULL_BLEED_RX = re.compile(r"calc\(\s*-1\s*\*\s*var\(\s*--portal-settings-inset\s*\)\s*\)")
-_PARTIAL_FLAT_RX = re.compile(r"^0(?:px|rem|em)?\s+\S|\s0(?:px|rem|em)?(?:\s|$)")
+_PARTIAL_FLAT_RX = re.compile(r"^(?:0(?:px|rem|em)?\s+\S)|\s0(?:px|rem|em)?(?:\s|$)")
 # A genuine negative inline outset: ``calc(-1 * <inset>)`` or ``calc(-1*<inset>)``.
 _NEGATIVE_INLINE_OUTSET_RX = re.compile(r"calc\(\s*-\s*1\s*\*")
 # A field the contract owns. Only its own identity selectors count: an ``input`` nested under a

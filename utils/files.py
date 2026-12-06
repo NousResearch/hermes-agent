@@ -5,6 +5,7 @@ import errno
 import hashlib
 import json
 import logging
+import math
 import os
 import random
 import shutil
@@ -679,7 +680,7 @@ def _same_yaml_data(a: Any, b: Any) -> bool:
         return len(a) == len(b) and all(map(_same_yaml_data, a, b))
     if isinstance(a, TaggedScalar) and isinstance(b, TaggedScalar):
         return str(a.tag) == str(b.tag) and a.value == b.value
-    if isinstance(a, float) and isinstance(b, float) and a != a and b != b:
+    if isinstance(a, float) and isinstance(b, float) and math.isnan(a) and math.isnan(b):
         return True
     return a == b and isinstance(a, bool) is isinstance(b, bool)
 

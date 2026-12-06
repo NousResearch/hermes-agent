@@ -211,7 +211,7 @@ export function mapHeadLineToBaseLine(headLine, hunks) {
 }
 
 function runGit(repoRoot, args, { encoding = 'utf8' } = {}) {
-  return execFileSync('git', ['-c', 'core.quotepath=false', ...args], {
+  return execFileSync('git', ['-c', 'core.quotepath=false', ...args], { // NOSONAR -- trusted local/CI tool; the operator's PATH is the trust boundary
     cwd: repoRoot,
     encoding,
     maxBuffer: 64 * 1024 * 1024,
@@ -220,7 +220,7 @@ function runGit(repoRoot, args, { encoding = 'utf8' } = {}) {
 }
 
 function tryGit(repoRoot, args, { encoding = 'utf8' } = {}) {
-  const res = spawnSync('git', ['-c', 'core.quotepath=false', ...args], {
+  const res = spawnSync('git', ['-c', 'core.quotepath=false', ...args], { // NOSONAR -- trusted local/CI tool; the operator's PATH is the trust boundary
     cwd: repoRoot,
     encoding,
     maxBuffer: 64 * 1024 * 1024,

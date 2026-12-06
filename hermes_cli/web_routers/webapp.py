@@ -283,7 +283,9 @@ async def issue_socket_ticket(request: Request, socket: str = "", profile: str |
         if socket == PLUGIN_SOCKET:
             if profile is not None and not _is_current_profile(profile):
                 _name, home = _cron_profile_home(profile)
-                resolved_home = home.resolve()
+                # _cron_profile_home already normalized/validated the name and confirmed the
+                # profile exists; the containment check below re-validates the resolved path.
+                resolved_home = home.resolve()  # codeql[py/path-injection]
                 from hermes_cli.profiles import _get_default_hermes_home, _get_profiles_root
 
                 if resolved_home != _get_default_hermes_home().resolve() and resolved_home.parent != _get_profiles_root().resolve():

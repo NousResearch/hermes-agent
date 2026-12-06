@@ -106,23 +106,21 @@ export function useMessagingCount(scope: ProfileScope, enabled = true): Capabili
 
     let cancelled = false
 
-    try {
-      getMessagingPlatforms(scopeRef.current)
-        .then(result => {
-          if (!cancelled) {
-            setValue(result.platforms.filter(platform => platform.configured).length)
-            setFailed(false)
-          }
-        })
-        .catch(() => {
-          if (!cancelled) {
-            setFailed(true)
-          }
-        })
-    } catch {
-      // A window without the desktop bridge (tests, a shell without messaging) has no count.
-      setFailed(true)
-    }
+    // A window without the desktop bridge (tests, a shell without messaging) has no count:
+    // the sync throw becomes a rejection the catch below records as failed.
+    void Promise.resolve()
+      .then(() => getMessagingPlatforms(scopeRef.current))
+      .then(result => {
+        if (!cancelled) {
+          setValue(result.platforms.filter(platform => platform.configured).length)
+          setFailed(false)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setFailed(true)
+        }
+      })
 
     return () => {
       cancelled = true

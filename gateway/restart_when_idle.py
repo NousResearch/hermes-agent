@@ -255,7 +255,7 @@ def request_restart(runner, *, detached: bool, via_service: bool) -> bool:
         try:
             await _restart_when_idle()
         except asyncio.CancelledError:
-            return
+            raise
         except Exception:
             # Nothing else awaits this task, so its failure is logged here, except one raised inside its
             # own stop() after the stop's guard was entered: the guard logged that one and owns the exit.

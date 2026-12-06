@@ -1082,3 +1082,30 @@ def test_release_refuses_an_unknown_lane_before_touching_git(tmp_path):
     helped = subprocess.run([sys.executable, "scripts/release.py", "release", "--help"], cwd=ROOT,
                             capture_output=True, text=True, encoding="utf-8", check=False)
     assert "termux (off)" in helped.stdout and "docker-tests" in helped.stdout
+
+
+@pytest.mark.parametrize("bad_output", ["not json at all", "{truncated", "{}"])
+def test_unparseable_gh_run_list_refuses_both_attempt_lookup_and_abandon(source, bad_output):
+    from scripts.releases.entrypoint import ReleaseRefused, abandon, waive
+
+    _claim(source, "0.21.5", git(source, "rev-parse", "HEAD"))
+    calls = []
+
+    def inspect_bad(command):
+        if command[1] == "run":
+            return bad_output
+        return json.dumps(_draft("rc.1-v0.21.5"))
+
+    with pytest.raises(ReleaseRefused, match="gh run list returned"):
+        _release(source, _advance(source, "later"), execute=lambda _cmd: bad_output)
+
+    with pytest.raises(ReleaseRefused, match="gh run list returned"):
+        waive("0.21.5", ["ci"], "flake", repo=source, remote="origin",
+              repository="example/hermes-agent", execute=calls.append, inspect=inspect_bad)
+
+    with pytest.raises(ReleaseRefused, match="gh run list returned"):
+        abandon("0.21.5", repo=source, remote="origin", repository="example/hermes-agent",
+                execute=calls.append, inspect=inspect_bad)
+
+    assert calls == []
+    assert "abandoned-rc" not in git(source, "ls-remote", "origin", "refs/tags/*")

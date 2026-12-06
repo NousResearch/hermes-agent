@@ -419,19 +419,18 @@ def _settled_api_result(authority, admission_id):
 
 
 _CONTROL_EVENTS = frozenset({'approval.request', 'approval.settled', 'clarify.request', 'clarify.settled'})
-# Live observe_api_controls() subscriptions per admission id (uuid4, unique across served profiles): a
-# client that can answer the admission's prompts. Read by api_turn_unwatched().
-_control_watchers: dict[str, int] = {}
-_control_watchers_lock = threading.Lock()
+# Admissions (uuid4 ids, unique across served profiles) a client has watched through observe_api_controls():
+# its approver. Sticky for the admission's execution, like a background child's lease.had_client: a streaming
+# client that disconnects leaves its turn running, and an exact retry rejoins and replays the parked prompt, so
+# the turn stays watched until it ends (forget_api_watch). Read by api_turn_unwatched().
+_watched_admissions: set[str] = set()
+_watched_admissions_lock = threading.Lock()
 
 
-def _watch_controls(admission_id, delta):
-    with _control_watchers_lock:
-        count = _control_watchers.get(admission_id, 0) + delta
-        if count:
-            _control_watchers[admission_id] = count
-        else:
-            _control_watchers.pop(admission_id, None)
+def forget_api_watch(admission_id):
+    """The admission's execution ended (or it settled): it has no prompts left to watch."""
+    with _watched_admissions_lock:
+        _watched_admissions.discard(admission_id)
 
 
 @contextmanager
@@ -470,9 +469,11 @@ def observe_api_controls(admitted, sink):
     # cannot invalidate setup or block scheduling an already-admitted turn.
     with events.lock:
         events.observers.add(observer)
-    _watch_controls(row['admission_id'], 1)
+    with _watched_admissions_lock:
+        _watched_admissions.add(row['admission_id'])
+    admissions = authority_persistence(authority).admissions
     try:
-        current = admission_row(authority_persistence(authority).admissions.get(admission_id=row['admission_id'])) or row
+        current = admission_row(admissions.get(admission_id=row['admission_id'])) or row
         if current['status'] == 'started':
             with events.lock:
                 for prompt in live.controls.snapshot(ref.session_id, current['generation']):
@@ -484,9 +485,13 @@ def observe_api_controls(admitted, sink):
                     sink(prompt['kind'] + '.request', prompt)
         yield
     finally:
-        _watch_controls(row['admission_id'], -1)
         with events.lock:
             events.observers.discard(observer)
+        # A client leaving mid-turn stays its approver (the mark goes when the execution ends); one leaving a
+        # settled admission (its own turn's end, or an exact retry of a settled receipt) takes the mark along.
+        settled = admissions.get(admission_id=row['admission_id'])
+        if settled is None or settled.status == 'terminal':
+            forget_api_watch(row['admission_id'])
 
 
 def prepare_api_execution(authority, ref, payload):
@@ -597,11 +602,14 @@ def publish_api_tool_event(authority, session_id, generation, event_type, call_i
 
 
 def api_turn_unwatched():
-    """True on a canonical API execution no client watches for approval prompts: a streaming chat or
+    """True on a canonical API execution no client has watched for approval prompts: a streaming chat or
     /v1/runs request observes them (observe_api_controls), a plain request does not. The TurnRunner
     registers an approval notifier for every turn, so that can't tell."""
     current = api_execution.get()
-    return current is not None and not _control_watchers.get(current['admission_id'])
+    if current is None:
+        return False
+    with _watched_admissions_lock:
+        return current['admission_id'] not in _watched_admissions
 
 
 def api_runtime_locked():

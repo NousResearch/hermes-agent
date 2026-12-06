@@ -113,13 +113,65 @@ def _conn_uses_path(
     return False
 
 
-def _sibling_board_db_files(conn: sqlite3.Connection) -> list[Path]:
-    """Every other board's ``kanban.db``. Raises ``OSError`` when the set is unknown.
+def _canonical_board_dir(child: Path) -> bool:
+    """True when *child* is a board ``list_boards`` would accept.
 
-    ``kanban_db_path`` follows ``HERMES_KANBAN_DB`` and would collapse every
-    slug onto the pinned file, so the scan uses the on-disk layout: the
-    default board at ``<home>/kanban.db`` and named boards at
+    Reserved names such as ``_archived`` fail the slug rule, and a directory
+    that only contains ``kanban.db`` is a stub (``_dir_holds_board`` requires
+    ``board.json``). Opening those files deferred every workspace cleanup
+    (#160064).
+    """
+    if not child.is_dir():
+        return False
+    try:
+        normed = _kb._normalize_board_slug(child.name)
+    except ValueError:
+        return False
+    return bool(normed) and _kb._dir_holds_board(child)
+
+
+def _is_empty_db_file(path: Path) -> bool:
+    """True for a zero-byte ``kanban.db`` with no WAL content beside it.
+
+    A file with no bytes holds no tasks, so it cannot own a workspace. Opening
+    it read-only raises ``no such table: tasks``, which used to defer every
+    cleanup (a board dir with ``board.json`` next to a truncated db). A
+    non-empty db that cannot be read is not matched here and still fails closed.
+    """
+    try:
+        if path.stat().st_size:
+            return False
+        wal = Path(str(path) + "-wal")
+        return not (wal.is_file() and wal.stat().st_size)
+    except OSError:
+        return False
+
+
+def _board_db_has_tasks_table(conn: sqlite3.Connection) -> bool:
+    """True when *conn* has a ``tasks`` table.
+
+    Raises ``sqlite3.Error`` if the schema cannot be read — the caller fails
+    closed. A readable database with no ``tasks`` table is a stub and cannot
+    own a workspace.
+    """
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks' LIMIT 1"
+    ).fetchone()
+    return row is not None
+
+
+def _sibling_board_db_files(conn: sqlite3.Connection) -> list[Path]:
+    """Every other canonical board's ``kanban.db``.
+
+    Raises ``OSError`` when the boards root cannot be listed. ``kanban_db_path``
+    follows ``HERMES_KANBAN_DB`` and would collapse every slug onto the pinned
+    file, so the scan uses the on-disk layout: the default board at
+    ``<home>/kanban.db`` and named boards at
     ``<home>/kanban/boards/<slug>/kanban.db``.
+
+    Only :func:`_canonical_board_dir` entries are included. A zero-byte db
+    with no WAL content is skipped — it holds no tasks. A real board whose
+    database cannot be read is still returned; the caller fails closed.
     """
     from hermes_cli.kanban_db_connect import _main_db_file  # late: import cycle
 
@@ -129,12 +181,12 @@ def _sibling_board_db_files(conn: sqlite3.Connection) -> list[Path]:
     root = _kb.boards_root()
     if root.is_dir():
         for child in root.iterdir():
-            if child.is_dir():
+            if _canonical_board_dir(child):
                 candidates.append(child / "kanban.db")
     found: list[Path] = []
     seen: set[Path] = set()
     for path in candidates:
-        if not path.is_file():
+        if not path.is_file() or _is_empty_db_file(path):
             continue
         resolved = path.resolve()
         if current is not None and resolved == current:
@@ -147,10 +199,17 @@ def _sibling_board_db_files(conn: sqlite3.Connection) -> list[Path]:
 
 
 def _other_board_uses_path(db_file: Path, task_id: str, key: str) -> bool:
+    """True when *db_file* has a live task using *key*.
+
+    A readable database with no ``tasks`` table is a stub and returns False.
+    Unreadable or corrupt files raise so the caller fails closed.
+    """
     uri = db_file.as_uri() + "?mode=ro"
     other = sqlite3.connect(uri, uri=True, timeout=1.0)
     try:
         other.row_factory = sqlite3.Row
+        if not _board_db_has_tasks_table(other):
+            return False
         return _conn_uses_path(other, task_id, key, exclude_task_id=False)
     finally:
         other.close()

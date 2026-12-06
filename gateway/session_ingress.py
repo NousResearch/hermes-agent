@@ -344,7 +344,7 @@ async def execute_admission(authority, ref, row):
         from gateway.session_ingress_context import restore_provenance
         home = restore_provenance(authority.runner, event.source, provenance)
     from gateway.config import Platform
-    from gateway.session_api_turn import api_execution, prepare_api_execution
+    from gateway.session_api_turn import api_execution, forget_api_watch, prepare_api_execution
     from gateway.session_results import execution_result
     is_api = live.source.platform == Platform.API_SERVER
     if not (event.internal or is_api or live.source.platform == Platform.LOCAL):
@@ -418,6 +418,9 @@ async def execute_admission(authority, ref, row):
         executing_admission.reset(token)
         execution_result.reset(result_token)
         api_execution.reset(api_token)
+        if is_api:
+            # The turn is over: a client that watched it and went away no longer answers for it.
+            forget_api_watch(row['admission_id'])
         admission_author.reset(author_token)
         viewer_turn.reset(viewer_token)
 

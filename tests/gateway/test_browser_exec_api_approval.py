@@ -32,7 +32,8 @@ def gate(monkeypatch):
 
 async def _run_api_turn(api, owner, watched, run):
     """Admit a plain API turn and execute it through the real ingress and TurnRunner approval lane; ``watched``
-    observes its prompts the way a streaming chat completion or a /v1/runs request does."""
+    observes its prompts the way a streaming chat completion or a /v1/runs request does, and ``"disconnected"``
+    is a streaming client that subscribed and went away before the turn ran (its turn keeps running)."""
     from gateway.run_turn_runner import TurnRunner
     from gateway.session_ingress import execute_admission
     from gateway.session_results import execution_result
@@ -56,14 +57,19 @@ async def _run_api_turn(api, owner, watched, run):
         return "ok"
 
     owner.runner._handle_message = handle
-    with observe_api_controls(admitted, lambda *a: None) if watched else nullcontext():
+    if watched == "disconnected":
+        with observe_api_controls(admitted, lambda *a: None):
+            pass
+    with observe_api_controls(admitted, lambda *a: None) if watched is True else nullcontext():
         assert await execute_admission(owner, ref, claim(owner, ref, row)) == "ok"
     return route
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("watched", [False, True])
+@pytest.mark.parametrize("watched", [False, True, "disconnected"])
 async def test_browser_exec_asks_only_when_the_api_client_watches_prompts(api, owner, gate, watched):
+    """A client that watched the turn's prompts stays its approver after a disconnect, as for terminal() and
+    execute_code: an exact retry rejoins and replays the parked prompt."""
     from approval import gate as A
     from approval import notify_lease as approval_notify_lease
 
@@ -75,13 +81,14 @@ async def test_browser_exec_asks_only_when_the_api_client_watches_prompts(api, o
         return {"final_response": "ok"}
 
     await _run_api_turn(api, owner, watched, run)
-    assert (gate == ["browser_exec"]) is watched
-    assert seen["result"]["approved"] is not watched
-    assert seen["had_client"] is watched
+    asked = bool(watched)
+    assert (gate == ["browser_exec"]) is asked
+    assert seen["result"]["approved"] is not asked
+    assert seen["had_client"] is asked
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("watched", [False, True])
+@pytest.mark.parametrize("watched", [False, True, "disconnected"])
 @pytest.mark.parametrize("successor", [False, True])
 async def test_a_background_child_keeps_its_parents_answer(api, owner, gate, watched, successor):
     """The parent's client stops watching when its turn ends; the child keeps its lease's answer: a watched
@@ -97,6 +104,7 @@ async def test_a_background_child_keeps_its_parents_answer(api, owner, gate, wat
         return {"final_response": "ok"}
 
     route = await _run_api_turn(api, owner, watched, run)
+    watched = bool(watched)
     from gateway.session_api_turn import api_turn_unwatched
     assert child["context"].run(api_turn_unwatched)  # the parent's client stopped watching with its turn
     if successor:

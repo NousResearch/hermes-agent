@@ -741,7 +741,14 @@ export function SourceView({ filePath, language, text }: { filePath?: string; la
 
 export type PreviewViewMode = 'diff' | 'rendered' | 'source'
 
-export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered, reloadKey, sessionId, target }: {
+export function LocalFilePreview({
+  autoReloadKey = 0,
+  onClose,
+  onSelectRendered,
+  reloadKey,
+  sessionId,
+  target
+}: {
   autoReloadKey?: number
   onClose?: () => void
   onSelectRendered?: () => void
@@ -785,7 +792,16 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
   const isImage = target.previewKind === 'image'
   const isPdf = target.previewKind === 'pdf'
 
-  useLocalFileAutoRefresh(autoReloadKey, filePath, sessionId, editingRef, baselineRef, setConflict, setSelfReload, readTextPreview)
+  useLocalFileAutoRefresh(
+    autoReloadKey,
+    filePath,
+    sessionId,
+    editingRef,
+    baselineRef,
+    setConflict,
+    setSelfReload,
+    readTextPreview
+  )
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {

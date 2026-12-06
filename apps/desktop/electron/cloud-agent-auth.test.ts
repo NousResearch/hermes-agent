@@ -1002,3 +1002,22 @@ test('agent sign-in never stores a bearer for a binding re-bound while its excha
   await expect(auth.signIn(AGENT_URL)).rejects.toThrow(CLOUD_AGENT_NOT_FOUND_MESSAGE)
   expect(made.stored.get(AGENT_URL)).toBeUndefined()
 })
+
+test('a sign-out during an in-flight exchange never stores the bearer it returns', async () => {
+  let auth: ReturnType<typeof makeAuth>['auth']
+
+  const made = makeAuth({
+    exchange: async agentId => {
+      // The user signs out while the portal is still answering.
+      auth.logout()
+
+      return agentTokens({ userId: agentId })
+    }
+  })
+
+  auth = made.auth
+  auth.reconcileDiscovered([{ id: 'agt_1', dashboardUrl: AGENT_URL }])
+
+  await expect(auth.signIn(AGENT_URL, 'agt_1')).rejects.toThrow(/signed out/i)
+  expect(made.stored.get(AGENT_URL)).toBeUndefined()
+})

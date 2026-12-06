@@ -18,11 +18,13 @@
  * strategy consults the same registry (native-token-coordinator-deps.ts).
  */
 
-import { cloudDiscoveryUnavailableError, isCloudLoginRequired } from './cloud-auth-errors'
+import { cloudDiscoveryUnavailableError, cloudLoginRequiredError, isCloudLoginRequired } from './cloud-auth-errors'
 import type { NativeTokenSet } from './native-oauth'
 import { CLOUD_AGENT_TOKEN_PROVIDER } from './portal-oauth'
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
+
+const CLOUD_SIGNED_OUT_MESSAGE = 'You signed out of Hermes Cloud while connecting. Sign in again to connect.'
 
 /**
  * Hermes Cloud dashboards are https. Plain http is allowed only on loopback,
@@ -275,6 +277,8 @@ export function createCloudAgentAuth(deps: CloudAgentAuthDeps) {
   // so a slow stale snapshot can never overwrite a newer one.
   let discoverySeq = 0
   let lastReconciledSeq = 0
+  // Bumped by every sign-out / org drop: an exchange started before one must not store its bearer.
+  let sessionGeneration = 0
 
   /**
    * Start a discovery: records its order, the org it runs under and its start
@@ -495,6 +499,7 @@ export function createCloudAgentAuth(deps: CloudAgentAuthDeps) {
     }
 
     const baseUrl = deps.normalizeBaseUrl(dashboardUrl)
+    const generation = sessionGeneration
     let agentId: null | string
 
     try {
@@ -522,6 +527,12 @@ export function createCloudAgentAuth(deps: CloudAgentAuthDeps) {
     // latest snapshot no longer vouches for.
     if (!isBindingCurrent(baseUrl, agentId)) {
       throw new Error(CLOUD_AGENT_NOT_FOUND_MESSAGE)
+    }
+
+    // A sign-out while the exchange was in flight keeps the registry (so the binding still
+    // reads current), but the bearer belongs to the session that ended: drop it.
+    if (generation !== sessionGeneration) {
+      throw cloudLoginRequiredError(CLOUD_SIGNED_OUT_MESSAGE)
     }
 
     deps.storeAgentTokens(baseUrl, tokens)
@@ -562,6 +573,7 @@ export function createCloudAgentAuth(deps: CloudAgentAuthDeps) {
    * next sign-in to the same org.
    */
   function logout(): void {
+    sessionGeneration += 1
     deps.clearPortalSession()
     clearAllAgentTokens()
   }
@@ -572,6 +584,7 @@ export function createCloudAgentAuth(deps: CloudAgentAuthDeps) {
    * through discovery instead of surfacing "You no longer have access".
    */
   function forgetAgents(): void {
+    sessionGeneration += 1
     clearAllAgentTokens()
     deps.registry.clear()
   }

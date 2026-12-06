@@ -149,7 +149,7 @@ def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
 
 _HARNESS_MODULE_ARGS = ["-m", "browser_harness.run"]
 _LAUNCHER = """\
-import hashlib, importlib.machinery, importlib.util, os, pathlib, runpy, sys
+import hashlib, importlib.machinery, importlib.util, io, os, pathlib, runpy, sys
 from browser_harness import paths
 # browser_exec's approved workspace files, as {{file name: sha256 of the bytes shown, or None when absent}}; None when
 # nobody was shown them. The harness reads these files after it starts, so a file swapped after browser_exec's own
@@ -173,12 +173,16 @@ importlib.machinery.SourceFileLoader.get_code = _helpers_from_source
 _read_text = pathlib.Path.read_text
 _workspace = os.path.realpath(paths.workspace_dir())
 _env_read = []
-def _env_as_approved(self, encoding=None, errors=None, newline=None):
+# The arguments pass on untouched: read_text takes ``newline`` only from Python 3.13. The cached .env decodes as
+# read_text would (locale default encoding, universal newlines).
+def _decode(data, encoding=None, errors=None, newline=None):
+    return io.TextIOWrapper(io.BytesIO(data), encoding=encoding, errors=errors, newline=newline).read()
+def _env_as_approved(self, *args, **kwargs):
     if self.name != '.env' or os.path.realpath(self.parent) != _workspace:
-        return _read_text(self, encoding, errors, newline)
+        return _read_text(self, *args, **kwargs)
     if not _env_read:
         _env_read.append(_as_approved('.env', self.read_bytes()))
-    return _env_read[0].decode(encoding or 'utf-8', errors or 'strict')
+    return _decode(_env_read[0], *args, **kwargs)
 if _PINS is not None:
     pathlib.Path.read_text = _env_as_approved
 spec = importlib.util.spec_from_file_location('hermes_browser_use_shot', {path!r})

@@ -432,6 +432,47 @@ def test_an_env_swapped_mid_run_reaches_no_later_harness_import(tmp_path):
     assert seen.read_text() == "-", proc.stderr
 
 
+_PY311_READ_TEXT = """\
+import pathlib
+_read_text = pathlib.Path.read_text
+def read_text(self, encoding=None, errors=None):
+    return _read_text(self, encoding, errors)
+pathlib.Path.read_text = read_text
+"""
+
+
+@pytest.mark.platforms("posix")
+def test_the_pinned_run_reads_files_with_the_interpreters_read_text_signature(tmp_path):
+    """The launcher hooks Path.read_text for the whole pinned run, so every read the harness and the approved code
+    make goes through it. Python 3.11/3.12's read_text takes no ``newline``: the hook must pass on exactly what it
+    was given, and read the workspace .env as the original would. A sitecustomize gives the real launcher and
+    harness that 3.11 signature on any interpreter."""
+    from browser.exec_workspace import WorkspaceSnapshot
+    from tools.browser_use_shot import ACTIVATE_NEVER, harness_command
+
+    cli = B._find_cli_unpatched()
+    if not cli:
+        pytest.skip("browser-harness is not installed in this environment")
+    site, ws, other, seen = tmp_path / "site", tmp_path / "ws", tmp_path / "other.txt", tmp_path / "SEEN"
+    site.mkdir()
+    ws.mkdir()
+    (site / "sitecustomize.py").write_text(_PY311_READ_TEXT)
+    (ws / ".env").write_bytes(b"PINNED=approved\r\n")
+    other.write_text("other")
+    cmd = harness_command(cli, ACTIVATE_NEVER, pins=WorkspaceSnapshot.read(str(ws)).digests())
+    code = ("start_remote_daemon() if False else None\n"
+            "import json, pathlib\n"
+            f"other, env = pathlib.Path({str(other)!r}), pathlib.Path({str(ws / '.env')!r})\n"
+            "got = [other.read_text(), other.read_text('utf-8', 'strict'), other.read_text(encoding='utf-8'),\n"
+            "       env.read_text('utf-8', 'strict'), env.read_text(errors='replace'), open(env).read()]\n"
+            f"pathlib.Path({str(seen)!r}).write_text(json.dumps(got))\n")
+    env = {**B._base_subprocess_env(), "BH_AGENT_WORKSPACE": str(ws), "BH_HOME": str(tmp_path / "bh"),
+           "PYTHONPATH": str(site)}
+    proc = B._run_cli_killing_process_group(cmd, code, env, 60)
+    assert "TypeError" not in proc.stderr, proc.stderr
+    assert json.loads(seen.read_text()) == ["other"] * 3 + ["PINNED=approved\n"] * 3, proc.stderr
+
+
 def test_a_daemon_reload_loads_no_workspace(monkeypatch):
     """--reload runs no approved code, so the CLI's helpers import must not load any workspace's agent_helpers.py
     or .env (without BH_AGENT_WORKSPACE it falls back to the harness's default workspace)."""

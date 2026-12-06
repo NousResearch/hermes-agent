@@ -1469,6 +1469,11 @@ def observe_lifecycle(hook_name: str, **kwargs: Any) -> None:
         return
     try:
         _HOOK_HANDLERS[hook_name](runtime, kwargs)
+    except RuntimeError as exc:
+        if exc.args == ("Hermes Relay session is closing",):
+            logger.debug("Ignoring shared-metrics hook during Relay session close: %s", hook_name)
+            return
+        logger.warning("Hermes shared metrics hook failed: %s", hook_name, exc_info=True)
     except Exception:
         logger.warning("Hermes shared metrics hook failed: %s", hook_name, exc_info=True)
 

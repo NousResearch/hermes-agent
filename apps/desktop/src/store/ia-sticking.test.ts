@@ -118,4 +118,43 @@ describe('the first skill Hermes saved', () => {
     expect(getSkills).not.toHaveBeenCalled()
     expect(await recorded('ia.')).toEqual({})
   })
+
+  it('counts once when two first skills finish together and each read already lists both', async () => {
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    vi.mocked(getSkills).mockResolvedValue([skill('private-a', 'agent'), skill('private-b', 'agent')])
+
+    await Promise.all([
+      noteSkillManageComplete({ action: 'create', name: 'private-a' }, created),
+      noteSkillManageComplete({ action: 'create', name: 'private-b' }, created)
+    ])
+
+    expect(await recorded('ia.sticking.')).toEqual({ 'ia.sticking.first_skill|state': 1 })
+  })
+
+  it('reads again when a creation is reported while the list is out, and never counts a later skill', async () => {
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    let answer: (skills: SkillInfo[]) => void = () => undefined
+    const both = [skill('private-a', 'agent'), skill('private-b', 'agent')]
+
+    vi.mocked(getSkills)
+      .mockImplementationOnce(() => new Promise(resolve => (answer = resolve)))
+      .mockResolvedValueOnce(both)
+
+    const first = noteSkillManageComplete({ action: 'create', name: 'private-a' }, created)
+    const second = noteSkillManageComplete({ action: 'create', name: 'private-b' }, created)
+    answer(both)
+    await Promise.all([first, second])
+
+    expect(getSkills).toHaveBeenCalledTimes(2)
+    expect(await recorded('ia.sticking.')).toEqual({ 'ia.sticking.first_skill|state': 1 })
+
+    // An older agent skill plus two new ones together is not a first.
+    vi.mocked(getSkills).mockResolvedValue([skill('old', 'agent'), ...both])
+    await Promise.all([
+      noteSkillManageComplete({ action: 'create', name: 'private-a' }, created),
+      noteSkillManageComplete({ action: 'create', name: 'private-b' }, created)
+    ])
+
+    expect(await recorded('ia.sticking.')).toEqual({ 'ia.sticking.first_skill|state': 1 })
+  })
 })

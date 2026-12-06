@@ -437,7 +437,9 @@
     max-width: none;
     height: calc(100dvh / var(--browser-ui-scale, 1));
     max-height: none;
-    translate: none;
+    /* Keep indirect: Lightning CSS drops literal `translate: none` when paired with `transform: none`. */
+    --dialog-compact-translate: none;
+    translate: var(--dialog-compact-translate);
     transform: none;
     border-width: 0;
     border-radius: 0;

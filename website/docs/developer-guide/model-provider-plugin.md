@@ -419,7 +419,7 @@ An agent CLI driven over stdio is not an HTTP endpoint. Set `auth_type="external
 
 The `process_command_env_vars` and `process_args_env_var` names are executable authority: Hermes' generic env writers (dashboard, MCP and connector installs, `save_env_value`) refuse them, so set them in `.env` or the shell.
 
-The client your `create_client` returns receives `command` and `args` in `client_kwargs`. If it is already complete and async-safe, declare `HERMES_SKIP_TRANSPORT_WRAP = True` / `HERMES_SKIP_ASYNC_WRAP = True` as class attributes so the auxiliary client does not re-dispatch it through an HTTP wire adapter.
+The client your `create_client` returns receives `command` and `args` in `client_kwargs`. If it owns its native protocol and must not be reconstructed as an HTTP client, declare `HERMES_SKIP_TRANSPORT_WRAP = True` / `HERMES_SKIP_ASYNC_WRAP = True` as class attributes. In the auxiliary async path, a synchronous `chat.completions.create` is exposed through an async proxy at client conversion; the original client and synchronous callers remain unchanged.
 
 #### The public ACP client: `agent.acp_client.ACPClient`
 

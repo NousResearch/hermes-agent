@@ -3,7 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $composerAttachments, type ComposerAttachment, updateComposerAttachment } from '@/store/composer'
-import { $notifications } from '@/store/notifications'
+import { $notifications, clearNotifications } from '@/store/notifications'
 import { $connection, $messagingSessions, $selectedStoredSessionId } from '@/store/session'
 
 import { droppedFileInlineRefs } from '../composer/inline-refs'
@@ -1035,5 +1035,131 @@ describe('resolveImageAttachmentPreview', () => {
 
     await expect(resolveImageAttachmentPreview('/tmp/shot.png', empty)).resolves.toBe(LOCAL_PREVIEW)
     expect(readFileDataUrl).toHaveBeenCalledWith('/tmp/shot.png')
+  })
+})
+
+describe('useComposerActions pickContextPaths', () => {
+  const PREVIEW = 'data:image/png;base64,c2hvdA=='
+
+  afterEach(() => {
+    $composerAttachments.set([])
+    $connection.set(null)
+    clearNotifications()
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('routes picked images to image attachments while keeping non-image files as @file: refs', async () => {
+    const selectPaths = vi.fn(async () => ['/client/shot.PNG', '/workspace/notes.txt'])
+    const readFileDataUrl = vi.fn(async () => PREVIEW)
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { readFileDataUrl, selectPaths }
+    })
+
+    const { result } = renderHook(() =>
+      useComposerActions({ activeSessionId: null, currentCwd: '/workspace', requestGateway: vi.fn() })
+    )
+
+    await act(async () => {
+      await result.current.pickContextPaths('file')
+    })
+
+    expect(selectPaths).toHaveBeenCalledWith({
+      defaultPath: '/workspace',
+      directories: false,
+      title: 'Add files as context'
+    })
+    expect(readFileDataUrl).toHaveBeenCalledTimes(1)
+    expect(readFileDataUrl).toHaveBeenCalledWith('/client/shot.PNG')
+    expect($composerAttachments.get()).toEqual([
+      expect.objectContaining({
+        detail: '/client/shot.PNG',
+        id: 'image:/client/shot.PNG',
+        kind: 'image',
+        label: 'shot.PNG',
+        path: '/client/shot.PNG',
+        thumbnailUrl: expect.stringMatching(/^data:image\//)
+      }),
+      expect.objectContaining({
+        detail: 'notes.txt',
+        id: 'file:notes.txt',
+        kind: 'file',
+        label: 'notes.txt',
+        path: '/workspace/notes.txt',
+        refText: '@file:notes.txt'
+      })
+    ])
+    expect($composerAttachments.get()[0]?.refText).toBeUndefined()
+  })
+
+  it('keeps a folder whose name ends in an image extension as a @folder: attachment', async () => {
+    const selectPaths = vi.fn(async () => ['/workspace/exports.png'])
+    const readFileDataUrl = vi.fn(async () => PREVIEW)
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { readFileDataUrl, selectPaths }
+    })
+
+    const { result } = renderHook(() =>
+      useComposerActions({ activeSessionId: null, currentCwd: '/workspace', requestGateway: vi.fn() })
+    )
+
+    await act(async () => {
+      await result.current.pickContextPaths('folder')
+    })
+
+    expect(readFileDataUrl).not.toHaveBeenCalled()
+    expect($composerAttachments.get()).toEqual([
+      expect.objectContaining({
+        detail: 'exports.png',
+        id: 'folder:exports.png',
+        kind: 'folder',
+        label: 'exports.png',
+        path: '/workspace/exports.png',
+        refText: '@folder:exports.png'
+      })
+    ])
+  })
+
+  it('keeps the original display name for a browser-staged photo without attaching file provenance', async () => {
+    const stagedPath = '/srv/hermes/uploads/web-deadbeef-photo.jpg'
+    const selectPaths = vi.fn(async () => [stagedPath])
+    const readFileDataUrl = vi.fn(async () => 'data:image/jpeg;base64,/9j/')
+    const getStagedFileDisplayName = vi.fn((filePath: string) => (filePath === stagedPath ? 'photo.jpg' : undefined))
+    const getStagedFileForAttach = vi.fn(() => ({
+      install_id: 'install-1',
+      path: stagedPath,
+      profile_home: '/srv/hermes'
+    }))
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { getStagedFileDisplayName, getStagedFileForAttach, readFileDataUrl, selectPaths }
+    })
+
+    const { result } = renderHook(() =>
+      useComposerActions({ activeSessionId: null, currentCwd: '/workspace', requestGateway: vi.fn() })
+    )
+
+    await act(async () => {
+      await result.current.pickContextPaths('file')
+    })
+
+    expect(getStagedFileForAttach).not.toHaveBeenCalled()
+    expect($composerAttachments.get()).toEqual([
+      expect.objectContaining({
+        detail: stagedPath,
+        id: `image:${stagedPath}`,
+        kind: 'image',
+        label: 'photo.jpg',
+        path: stagedPath,
+        thumbnailUrl: expect.stringMatching(/^data:image\//)
+      })
+    ])
+    expect($composerAttachments.get()[0]?.stagedUpload).toBeUndefined()
   })
 })

@@ -11033,6 +11033,21 @@
             ],
             "default": null,
             "title": "Config Warning"
+          },
+          "pending": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/AdmissionStatus"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pending"
           }
         },
         "required": [

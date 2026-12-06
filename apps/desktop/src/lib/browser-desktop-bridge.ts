@@ -113,7 +113,6 @@ export function installBrowserDesktopBridge(): boolean {
   window.addEventListener(
     'beforeunload',
     () => {
-      clientLogs.dispose()
       objectUrls.forEach(url => URL.revokeObjectURL(url))
       objectUrls.clear()
       previewUrls.clear()

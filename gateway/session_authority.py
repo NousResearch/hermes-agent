@@ -1365,7 +1365,8 @@ class SessionAuthority:
         def register():
             live.controls.register(session_id, route, generation, data, timeout_s=timeout_s)
             from gateway.session_prompt_hooks import control_opened
-            control_opened(self, session_id, live.controls, data['request_id'])
+            control_opened(self, session_id, live.controls, data['request_id'],
+                           description=data.get('scanner_description'))
 
         self.with_running_generation(session_id, generation, register)
 

@@ -380,6 +380,29 @@ def test_inline_think_reaches_reasoning_pane_unless_native_reasoning_streamed():
     assert seen == ["native"]
 
 
+def test_reasoning_only_callback_does_not_replay_streamed_reasoning():
+    agent = _agent()
+    seen = []
+    agent.reasoning_callback = seen.append
+    message = SimpleNamespace(content="The answer.", reasoning_content="Checking the details.", tool_calls=None)
+
+    for feed in (
+        lambda: agent._fire_reasoning_delta("Checking the details."),
+        lambda: agent._fire_stream_delta("<think>Checking the details.</think>The answer."),
+    ):
+        seen.clear()
+        agent._reset_stream_delivery_tracking()
+        feed()
+        row = agent._build_assistant_message(message, "stop")
+        assert row["reasoning"] == "Checking the details."
+        assert seen == ["Checking the details."]
+
+    seen.clear()
+    agent._reset_stream_delivery_tracking()
+    agent._build_assistant_message(message, "stop")
+    assert seen == ["Checking the details."]
+
+
 def test_finish_chat_stream_recovers_inline_reasoning_content():
     """#89647: with no reasoning delta, reasoning_content comes from the <think> blocks in raw content."""
     from agent import chat_completion_helpers as cch

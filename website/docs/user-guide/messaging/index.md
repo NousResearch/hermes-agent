@@ -1009,6 +1009,13 @@ Telegram is usually a mobile inbox, so the defaults are tuned for that surface:
 
 These per-platform defaults apply only while the same key is unset directly under `display:`. A global `display.tool_progress`, `display.show_reasoning`, `display.busy_ack_detail`, `display.interim_assistant_messages` or `display.long_running_notifications` applies to every platform and replaces its default. A `config.yaml` copied from an older `cli-config.yaml.example` sets all five globally, and an older first-time `hermes setup` wrote `tool_progress: all`; delete those lines to get the per-platform defaults back.
 
+Set `display.platforms.telegram.show_reasoning: true` to see reasoning from
+supported models in a separate Telegram message as it arrives. Hermes updates that
+message in place before sending the answer. To adjust how often it updates, set
+`display.platforms.telegram.reasoning_stream_interval` in seconds. It defaults to
+1.5 seconds and accepts a minimum of 0.5 seconds. `display.reasoning_stream_interval`
+provides a global default for this setting.
+
 Opt out of either of the kept-on defaults or opt back into verbose progress per platform:
 
 ```yaml

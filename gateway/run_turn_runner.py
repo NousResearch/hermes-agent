@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from agent.i18n import t
 from agent.interrupt_compat import _accepts_keyword
 from agent.replay_cleanup import canonicalize_replay_history
+from gateway.bot_peer_notices import automatic_notices_allowed
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
@@ -474,6 +475,69 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
 
         return stream_consumer, stream_delta_cb, interim_assistant_cb, want_interim_messages
 
+    async def run_worker(self, platform_key, executor_task_holder, interrupt_detected, interrupt_monitor):
+        """Run the agent worker while the gateway loop owns reasoning delivery."""
+        ctx = self._ctx
+        streamer = self._setup_reasoning_streamer(platform_key)
+        try:
+            if streamer is not None:
+                streamer.start(asyncio.get_running_loop())
+            worker = self._runner._run_agent_start_turn_worker(ctx, self.run_sync)
+            executor_task_holder[0] = worker.executor_task
+            response = await self._runner._run_agent_await_turn_worker(worker, ctx, interrupt_detected, interrupt_monitor)
+            if streamer is not None and isinstance(response, dict) and not response.get("interrupted"):
+                streamer.finish()
+                if await streamer.wait():
+                    response["reasoning_streamed_live"] = True
+            return response
+        finally:
+            if streamer is not None:
+                await streamer.cancel()
+
+    def _setup_reasoning_streamer(self, platform_key):
+        """Create the live reasoning bubble streamer for this turn, or None.
+
+        Active only when ``show_reasoning`` is on for this platform, the source is a
+        messaging platform (not a local viewer), the turn is not a scheduled heartbeat,
+        and the adapter can maintain one editable status bubble. Returns the streamer
+        (not yet started) or None.
+        """
+        ctx = self._ctx
+        if ctx.mute_notification_reply or ctx.scheduled_heartbeat or ctx.reply_expected is False:
+            return None
+        # Telegram only for now; other platforms keep the existing prepend-at-end behavior.
+        if getattr(ctx.source, "platform", None) != Platform.TELEGRAM:
+            return None
+        if not automatic_notices_allowed(ctx.source):
+            return None
+        from gateway.run_turn_progress import local_viewer_turn
+        if local_viewer_turn(self):
+            return None  # local viewers read reasoning off their event stream
+        if not self._runner._show_reasoning_for_source(ctx.source) or stream_held():
+            return None
+        try:
+            from gateway.reasoning_stream import (
+                ReasoningStreamer, reasoning_streaming_supported, resolve_reasoning_edit_interval,
+            )
+            from gateway.run import _interim_metadata
+            adapter = self._runner._delivery_adapter_for(ctx.source)
+            if not adapter or not reasoning_streaming_supported(adapter):
+                return None
+            interval = resolve_reasoning_edit_interval(ctx.user_config, platform_key)
+            streamer = ReasoningStreamer(
+                adapter=adapter,
+                chat_id=ctx.source.chat_id,
+                metadata=_interim_metadata(ctx._status_thread_metadata),
+                run_still_current=ctx._run_still_current,
+                edit_interval=interval,
+                status_key=f"reasoning_{ctx.run_generation or 0}_{ctx.session_key or 'x'}",
+            )
+            ctx.reasoning_streamer_holder[0] = streamer
+            return streamer
+        except Exception:
+            logger.debug("Could not set up reasoning streamer", exc_info=True)
+            return None
+
 
     # ── per-turn agent wiring ───────────────────────────────────────────────────────────────
 
@@ -610,6 +674,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         agent.status_callback, agent.notice_callback = ctx._status_callback_sync, (
             self._local_notice_callback_sync if local_viewer_turn(self) else self._notice_callback_sync)
         agent.reasoning_callback = None  # per turn: a reused agent never keeps an earlier API turn's sink
+        # Live reasoning bubble (messaging platforms with show_reasoning on): stream
+        # reasoning deltas into a separate, rate-limited platform message.
+        _reasoning_streamer = getattr(ctx, "reasoning_streamer_holder", [None])[0]
+        if _reasoning_streamer is not None and not local_viewer_turn(self):
+            agent.reasoning_callback = _reasoning_streamer.on_reasoning
         if self._approval_owner is not None:
             from gateway.session_api_turn import api_execution, wire_api_observers
             if api_execution.get() is not None:

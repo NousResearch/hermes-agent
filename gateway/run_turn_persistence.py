@@ -246,6 +246,10 @@ class GatewayTurnPersistenceMixin:
         last_reasoning = agent_result.get("last_reasoning")
         if not (_show_reasoning_effective and response and not _intentional_silence and last_reasoning):
             return ""
+        # Reasoning was already streamed live into its own bubble this turn — don't
+        # duplicate it above the final answer.
+        if agent_result.get("reasoning_streamed_live"):
+            return ""
         from gateway.stream_consumer_fences import escape_code_fences_for_display
         # Collapse long reasoning to keep messages readable
         lines = last_reasoning.strip().splitlines()

@@ -355,6 +355,55 @@ def test_cold_profile_hydration_retries_failed_source(tmp_path, monkeypatch):
     assert attempts == 2
 
 
+def test_cold_profile_hydration_retries_incomplete_onepassword_pull(tmp_path, monkeypatch, _fresh_registry):
+    """A routed profile whose first pull lost ``op read``s (DNS down at boot) must re-pull later.
+
+    1Password reports per-reference read failures as warnings, so the source result is still ``ok``;
+    latching the home on that kept the empty snapshot for the life of the process."""
+    import agent.secret_sources.onepassword as op_module
+
+    (tmp_path / "config.yaml").write_text(
+        "secrets:\n"
+        "  onepassword:\n"
+        "    enabled: true\n"
+        "    cache_ttl_seconds: 0\n"
+        "    env:\n"
+        "      OPENAI_API_KEY: 'op://V/OpenAI/credential'\n"
+        "      ANTHROPIC_API_KEY: 'op://V/Anthropic/credential'\n",
+        encoding="utf-8",
+    )
+    outage = True
+    reads = []
+
+    def _read(_op, reference, **_kw):
+        reads.append(reference)
+        if outage:
+            raise RuntimeError(f"op read failed for {reference!r}: dial tcp: lookup my.1password.com: no such host")
+        return f"value-of-{reference.rsplit('/', 2)[1]}"
+
+    monkeypatch.setattr(op_module, "find_op", lambda *_a, **_kw: Path("/fake/op"))
+    monkeypatch.setattr(op_module, "_run_op_read", _read)
+    clock = [1000.0]
+    monkeypatch.setattr(env_loader, "_monotonic", lambda: clock[0])
+
+    assert env_loader.hydrate_profile_secret_sources(tmp_path) == {}
+    assert len(reads) == 2
+    assert hermes_home_key(tmp_path) not in env_loader._APPLIED_HOMES
+
+    outage = False
+    # Inside the retry interval: the incomplete snapshot is served without spawning op again.
+    assert env_loader.hydrate_profile_secret_sources(tmp_path) == {}
+    assert len(reads) == 2
+
+    clock[0] += env_loader._INCOMPLETE_PULL_RETRY_SEC
+    expected = {"OPENAI_API_KEY": "value-of-OpenAI", "ANTHROPIC_API_KEY": "value-of-Anthropic"}
+    assert env_loader.hydrate_profile_secret_sources(tmp_path) == expected
+    assert len(reads) == 4
+    # A complete pull latches as before.
+    assert env_loader.hydrate_profile_secret_sources(tmp_path) == expected
+    assert len(reads) == 4
+
+
 def test_cold_profile_hydration_clears_partial_snapshot_when_sources_are_removed(
     tmp_path, monkeypatch
 ):

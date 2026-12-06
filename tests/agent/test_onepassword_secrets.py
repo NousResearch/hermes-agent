@@ -130,6 +130,33 @@ def test_fetch_read_failure_becomes_warning(monkeypatch, tmp_path):
     assert "not signed in" in warnings[0]
 
 
+def test_source_fetch_reports_unresolved_names_on_partial_pull(monkeypatch, tmp_path):
+    """A pull that lost some ``op read``s stays ``ok`` (the rest is usable) but names what it lacks,
+    so callers that cache a pull for the process do not keep the partial one."""
+    fake_op = tmp_path / "op"
+    fake_op.write_text("")
+    monkeypatch.setattr(op, "find_op", lambda binary_path="": fake_op)
+
+    def fake_run(cmd, **kwargs):
+        ref = cmd[cmd.index("--") + 1]
+        return _ok("sk-abc") if ref == "op://V/OpenAI/f" else _err(1, "[ERROR] no such host")
+
+    monkeypatch.setattr(op.subprocess, "run", fake_run)
+    result = op.OnePasswordSource().fetch(
+        {"env": {"OPENAI_API_KEY": "op://V/OpenAI/f", "ANTHROPIC_API_KEY": "op://V/Anthropic/f"},
+         "cache_ttl_seconds": 0},
+        tmp_path,
+    )
+    assert result.ok
+    assert result.secrets == {"OPENAI_API_KEY": "sk-abc"}
+    assert result.unresolved == ["ANTHROPIC_API_KEY"]
+
+    monkeypatch.setattr(op.subprocess, "run", lambda *a, **k: _ok("sk-abc"))
+    complete = op.OnePasswordSource().fetch(
+        {"env": {"OPENAI_API_KEY": "op://V/OpenAI/f"}, "cache_ttl_seconds": 0}, tmp_path)
+    assert complete.unresolved == []
+
+
 
 
 

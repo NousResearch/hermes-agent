@@ -1026,11 +1026,13 @@ export function repoDiscoveryPolicySignature(policy: RepoDiscoveryPolicy): strin
 interface RepoScanState {
   completedSignature?: string
   generation: number
+  // Generation of the scan showing progress. Profiles sharing one gateway count
+  // generations independently, so progress lives per profile, not per gateway.
+  progressGeneration?: number
   runningSignature?: string
 }
 
 const repoScanStates = new WeakMap<HermesGateway, Map<string, RepoScanState>>()
-const scanningGatewayGenerations = new WeakMap<HermesGateway, number>()
 
 function repoScanStateFor(gateway: HermesGateway, profile: string): RepoScanState {
   let byProfile = repoScanStates.get(gateway)
@@ -1052,7 +1054,21 @@ function repoScanStateFor(gateway: HermesGateway, profile: string): RepoScanStat
 
 function syncReposScanning(): void {
   const gateway = activeGateway()
-  $reposScanning.set(Boolean(gateway && scanningGatewayGenerations.has(gateway)))
+  const states = gateway ? repoScanStates.get(gateway)?.values() : undefined
+  $reposScanning.set([...(states ?? [])].some(state => state.progressGeneration !== undefined))
+}
+
+function showRepoScanProgress(state: RepoScanState, generation: number): void {
+  state.progressGeneration = generation
+  syncReposScanning()
+}
+
+function endRepoScanProgress(state: RepoScanState, generation: number | undefined): void {
+  if (state.progressGeneration === generation) {
+    state.progressGeneration = undefined
+  }
+
+  syncReposScanning()
 }
 
 $gateway.subscribe(syncReposScanning)
@@ -1111,8 +1127,7 @@ async function scanAndRecordRemoteRepos(force: boolean): Promise<void> {
 
   const generation = ++state.generation
   state.runningSignature = signature
-  scanningGatewayGenerations.set(context.gateway, generation)
-  syncReposScanning()
+  showRepoScanProgress(state, generation)
 
   try {
     const scanned = await scanRemoteReposOnHost(context)
@@ -1140,11 +1155,7 @@ async function scanAndRecordRemoteRepos(force: boolean): Promise<void> {
       state.runningSignature = undefined
     }
 
-    if (scanningGatewayGenerations.get(context.gateway) === generation) {
-      scanningGatewayGenerations.delete(context.gateway)
-    }
-
-    syncReposScanning()
+    endRepoScanProgress(state, generation)
   }
 }
 
@@ -1190,8 +1201,7 @@ export async function scanAndRecordRepos(force = false): Promise<void> {
         projectParams({ discovery_policy: policy, repos: [] }, context.profile)
       )
     } else {
-      scanningGatewayGenerations.set(context.gateway, generation)
-      syncReposScanning()
+      showRepoScanProgress(state, generation)
 
       const repos = await scan(policy.roots, {
         enabled: true,
@@ -1227,11 +1237,7 @@ export async function scanAndRecordRepos(force = false): Promise<void> {
   } finally {
     state.runningSignature = undefined
 
-    if (scanningGatewayGenerations.get(context.gateway) === generation) {
-      scanningGatewayGenerations.delete(context.gateway)
-    }
-
-    syncReposScanning()
+    endRepoScanProgress(state, generation)
   }
 }
 

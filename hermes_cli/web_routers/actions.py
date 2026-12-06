@@ -312,11 +312,13 @@ async def update_hermes(request: Request = None):  # type: ignore[assignment]
 
 @router.post("/api/hermes/update/cancel")
 async def cancel_hermes_update():
-    """Cancel an in-flight ``hermes update`` that is still waiting before the checkout moves."""
+    """Cancel an in-flight ``hermes update`` through the atomic pre-commit cancel gate."""
+    import signal
+
+    from hermes_cli.update_cancel_gate import is_commit_claimed, request_cancel
     from hermes_cli.web_routers.update_wait import (
         append_cancel_log,
         cancel_gateway_pauses,
-        collect_update_active_work,
         detect_update_wait_state,
     )
 
@@ -327,28 +329,48 @@ async def cancel_hermes_update():
     log_dir = _server_path("_ACTION_LOG_DIR")
     tail = _tail_lines(log_dir / _ACTION_LOG_FILES["hermes-update"], 2000)
     action_id = _ACTION_IDS.get("hermes-update") or _persisted_action_id(log_dir, "hermes-update")
-    receipt = _latest_update_receipt_summary(action_id)
-    active_work = await asyncio.to_thread(collect_update_active_work)
-    wait_state = detect_update_wait_state(tail, receipt, running=True, active_work=active_work)
-    if not wait_state["can_cancel"]:
+    wait_state = detect_update_wait_state(tail, running=True, action_id=action_id)
+    if not action_id or not wait_state["can_cancel"]:
         raise HTTPException(
             status_code=409,
             detail="Update has already begun modifying files and can no longer be cancelled safely.",
         )
 
+    claimed = await asyncio.to_thread(request_cancel, action_id)
+    if not claimed:
+        raise HTTPException(
+            status_code=409,
+            detail="Update has already committed and can no longer be cancelled safely.",
+        )
+
     gateway_cancelled = await asyncio.to_thread(cancel_gateway_pauses)
     pid = proc.pid
-    with contextlib.suppress(OSError):
-        proc.terminate()
+    # Wait for the updater to observe the cancel gate, roll back any paused gateways itself, and exit.
     try:
-        await asyncio.to_thread(proc.wait, 5)
+        await asyncio.to_thread(proc.wait, 15)
     except subprocess.TimeoutExpired:
+        # Still running pre-commit (e.g. blocked in git fetch before reaching arm_commit_point):
+        # send SIGINT so Python unwinds cleanly through its own atexit gateway resume.
+        if is_commit_claimed(action_id):
+            raise HTTPException(
+                status_code=409,
+                detail="Update has already committed and can no longer be cancelled safely.",
+            ) from None
         with contextlib.suppress(OSError):
-            proc.kill()
-        with contextlib.suppress(Exception):
-            await asyncio.to_thread(proc.wait, 2)
+            if hasattr(proc, "send_signal") and hasattr(signal, "SIGINT"):
+                proc.send_signal(signal.SIGINT)
+            else:
+                proc.terminate()
+        try:
+            await asyncio.to_thread(proc.wait, 5)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError):
+                proc.terminate()
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(proc.wait, 2)
     await asyncio.to_thread(append_cancel_log, log_dir / _ACTION_LOG_FILES["hermes-update"])
-    _finish_action("hermes-update", -1, pid)
+    exit_code = proc.poll()
+    _finish_action("hermes-update", exit_code if exit_code is not None else -1, pid)
     return {"ok": True, "cancelled": True, "gateway_cancelled": gateway_cancelled}
 
 
@@ -571,7 +593,11 @@ async def get_action_status(name: str, lines: int = 200):
         if active_action_id:
             response["action_id"] = active_action_id
         active_work = await asyncio.to_thread(collect_update_active_work) if running else []
-        wait_state = detect_update_wait_state(tail, update_receipt_summary, running=running, active_work=active_work)
+        wait_state = detect_update_wait_state(
+            tail,
+            running=running,
+            action_id=active_action_id,
+        )
         response["waiting_for_idle"] = wait_state["waiting_for_idle"]
         response["can_cancel"] = wait_state["can_cancel"]
         response["wait_remaining_s"] = wait_state["wait_remaining_s"]

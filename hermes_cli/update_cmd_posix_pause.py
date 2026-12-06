@@ -72,6 +72,10 @@ class StopUnsettled(PauseRefused):
     SIGKILL): nothing may be started behind it, so the update stops before the checkout moves."""
 
 
+class UpdateCancelled(PauseRefused):
+    """Dashboard requested cancel before the commit point; caller rolls back paused gateways and aborts."""
+
+
 def _empty_token() -> dict:
     return {"platform": "posix", "resume_needed": False, "profiles": {}, "unmapped_pids": [],
             "unmapped": [], "posix_units": []}
@@ -504,8 +508,16 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
         return
     print(f"  ⏳ Waiting up to {budget:.0f}s for in-flight turns on {_names(waiting)} to finish before the update...")
     ticks = [drain_progress_reporter(Path(e["home"]) if e.get("home") else None, budget_s=budget) for e in waiting]
+    from hermes_cli.update_cancel_gate import is_cancel_requested
     deadline = time.monotonic() + budget
     while waiting and time.monotonic() < deadline:
+        if is_cancel_requested():
+            from gateway.control_socket import cancel_gateway_update_pause
+            for entry in waiting:
+                if entry.get("home"):
+                    with suppress(Exception):
+                        cancel_gateway_update_pause(Path(entry["home"]), timeout=2.0)
+            raise UpdateCancelled("Update cancelled before modifying files")
         for entry in [e for e in waiting if not _alive(e["pid"], e.get("ct"))]:
             waiting.remove(entry)
             _disarm(entry)
@@ -651,8 +663,32 @@ def pause_at_commit_point() -> str | None:
     return token["posix_pause_verdict"]
 
 
+def rollback_cancelled_pause(token: dict | None = None) -> None:
+    """Resume any gateways paused in this run and clear their pause debt after a pre-commit cancel."""
+    from hermes_cli import update_pause_record as pause_record
+    active = token if token is not None else _RUN
+    if active is None or not active.get("posix_stopped"):
+        return
+    try:
+        resume_paused_set(active)
+    except Exception as exc:  # health: allow BLE001 -- keep durable debt so recovery retries
+        print(f"  ⚠ Could not restart every gateway after cancel ({exc}); next launch will recover them")
+        pause_record.sync(active)
+        return
+    for restarted in _RESTARTED.values():
+        restarted.clear()
+    active["resume_needed"] = False
+    active["posix_stopped"] = False
+    with suppress(Exception):
+        pause_record.discharge(active)
+
+
 def _pause(token: dict) -> str | None:
     from hermes_cli import update_pause_record as pause_record
+    from hermes_cli.update_cancel_gate import is_cancel_requested
+    if is_cancel_requested():
+        print("  ✕ Update cancelled before modifying files.")
+        return "Update cancelled before modifying files"
     # An adopted set an earlier ``--force`` left mid-stop: its unit reads MainPID 0, so discovery
     # skips it, and the swap plus the resume would start it behind that unfinished stop job.
     if held := [u for u in token.get("posix_units") or [] if u.get("stop_unsettled") and unit_stop_pending(u)]:
@@ -703,6 +739,10 @@ def _pause(token: dict) -> str | None:
         _stop_gateways(token, supervised + bare)
     except StopUnsettled as exc:
         return _abort_unsettled(token, str(exc))
+    except UpdateCancelled as exc:
+        print("  ✕ Update cancelled before modifying files.")
+        rollback_cancelled_pause(token)
+        return str(exc)
     except Exception as exc:  # health: allow BLE001 -- roll back: restart the stopped set, update unpaused
         print(f"  ⚠ Could not pause every gateway ({exc}); restarting them, the update continues without the pause")
         try:

@@ -53,20 +53,28 @@ def test_dedupe_drain_heartbeat_lines_keeps_only_latest_block_and_preserves_cont
     assert len(deduped) == 7
 
 
-def test_detect_update_wait_state_transitions_at_pause_boundary() -> None:
+def test_detect_update_wait_state_transitions_at_pause_and_commit_gate(tmp_path: Path) -> None:
+    from hermes_cli import update_cancel_gate
+
+    action_id = "b" * 32
     waiting_lines = [
-        "=== hermes-update started 2026-12-05 02:41:55 abcdef0123456789abcdef0123456789 ===",
+        f"=== hermes-update started 2026-12-05 02:41:55 {action_id} ===",
         "  ⏳ Waiting up to 1885s for in-flight turns on hermes-gateway to finish before the update...",
         "  ⏳ still waiting for idle — 1554s left of this wait",
     ]
-    state = update_wait.detect_update_wait_state(waiting_lines, None, running=True, active_work=[{"kind": "chat"}])
+    state = update_wait.detect_update_wait_state(waiting_lines, running=True, action_id=action_id, log_dir=tmp_path)
     assert state == {"waiting_for_idle": True, "can_cancel": True, "wait_remaining_s": 1554}
 
+    # Commit claim closes cancel immediately even before post-pause log lines flush.
+    assert update_cancel_gate.claim_commit(action_id, log_dir=tmp_path) is True
+    committed = update_wait.detect_update_wait_state(waiting_lines, running=True, action_id=action_id, log_dir=tmp_path)
+    assert committed == {"waiting_for_idle": False, "can_cancel": False, "wait_remaining_s": None}
+
     paused_lines = [*waiting_lines, "  ⏸ Paused for the update: hermes-gateway"]
-    post_pause = update_wait.detect_update_wait_state(paused_lines, None, running=True, active_work=[])
+    post_pause = update_wait.detect_update_wait_state(paused_lines, running=True, action_id="c" * 32, log_dir=tmp_path)
     assert post_pause == {"waiting_for_idle": False, "can_cancel": False, "wait_remaining_s": None}
 
-    done = update_wait.detect_update_wait_state(waiting_lines, None, running=False, active_work=[])
+    done = update_wait.detect_update_wait_state(waiting_lines, running=False, action_id="c" * 32, log_dir=tmp_path)
     assert done == {"waiting_for_idle": False, "can_cancel": False, "wait_remaining_s": None}
 
 
@@ -213,26 +221,42 @@ async def test_update_force_and_cancel_endpoints_respect_wait_and_commit_boundar
     assert len(escalated_calls) == 1
     assert len(spawned) == 1
 
-    # 4) Cancel while still in pre-pause wait terminates the process and clears gateway pause.
+    # 4) Cancel while still in pre-pause wait claims the atomic cancel gate and lets the updater exit cleanly.
+    from hermes_cli import update_cancel_gate
+
+    monkeypatch.setattr(update_cancel_gate, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(update_cancel_gate, "get_default_hermes_root", lambda home=None: tmp_path)
     gw_cancel_calls: list[bool] = []
     monkeypatch.setattr(update_wait, "cancel_gateway_pauses", lambda: (gw_cancel_calls.append(True) or True))
     proc = procs["hermes-update"]
     cancelled = await actions.cancel_hermes_update()
     assert cancelled == {"ok": True, "cancelled": True, "gateway_cancelled": True}
-    assert proc.terminated is True
+    assert update_cancel_gate.is_cancel_requested(action_id) is True
+    assert update_cancel_gate.claim_commit(action_id) is False
+    assert proc.terminated is False
     assert len(gw_cancel_calls) == 1
     assert "hermes-update" not in procs
 
-    # 5) Cancel after checkout move (`⏸ Paused for the update:`) is refused with 409.
+    # 5) Cancel after updater claimed commit is refused with 409 without signalling proc.
+    committed_id = "d" * 32
+    assert update_cancel_gate.claim_commit(committed_id) is True
     procs["hermes-update"] = _FakeProc(pid=888)
-    ids["hermes-update"] = action_id
+    ids["hermes-update"] = committed_id
+    with pytest.raises(HTTPException) as exc:
+        await actions.cancel_hermes_update()
+    assert exc.value.status_code == 409
+    assert procs["hermes-update"].terminated is False
+
+    # 5b) Cancel after checkout move (`⏸ Paused for the update:`) is also refused with 409.
+    procs["hermes-update"] = _FakeProc(pid=889)
+    ids["hermes-update"] = "e" * 32
     action_log.write_text(
         action_log.read_text(encoding="utf-8") + "  ⏸ Paused for the update: hermes-gateway\n",
         encoding="utf-8",
     )
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises(HTTPException) as exc2:
         await actions.cancel_hermes_update()
-    assert exc.value.status_code == 409
+    assert exc2.value.status_code == 409
     assert procs["hermes-update"].terminated is False
 
     # 6) Non-force update spawn keeps the backwards-compatible response keys (omits "forced").
@@ -353,3 +377,58 @@ def test_collect_update_active_work_preserves_named_owners_and_sibling_delegatio
     assert len(delegations) == 2
     assert {d["work_id"] for d in delegations} == {"del-a", "del-b"}
     assert all(d["profile"] == "dev" and d["session_id"] == "local-parent" for d in delegations)
+
+
+def test_arm_commit_point_rolls_back_paused_gateways_when_cancel_won(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hermes_cli import update_cancel_gate, update_cmd_commit, update_cmd_posix_pause
+
+    action_id = "f" * 32
+    monkeypatch.setenv("HERMES_ACTION_ID", action_id)
+    monkeypatch.setattr(update_cancel_gate, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(update_cancel_gate, "get_default_hermes_root", lambda home=None: tmp_path)
+    assert update_cancel_gate.request_cancel(action_id) is True
+
+    rolled_back: list[bool] = []
+    armed_obligations: list[bool] = []
+    monkeypatch.setattr(update_cmd_posix_pause, "pause_at_commit_point", lambda: None)
+    monkeypatch.setattr(update_cmd_posix_pause, "rollback_cancelled_pause", lambda: rolled_back.append(True))
+    monkeypatch.setattr(
+        update_cmd_commit,
+        "arm_commit_obligations",
+        lambda *_a, **_kw: armed_obligations.append(True),
+    )
+
+    refused = update_cmd_commit.arm_commit_point(
+        ["git"], tmp_path, "deadbeef", pre="cafebabe", target="deadbeef", stash=None,
+    )
+    assert refused == "Update cancelled before modifying files"
+    assert rolled_back == [True]
+    assert armed_obligations == []
+
+
+def test_stop_gateways_cancels_pending_pause_and_raises_when_cancel_requested(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hermes_cli import update_cancel_gate, update_cmd_posix_pause, update_pause_record
+
+    action_id = "9" * 32
+    monkeypatch.setenv("HERMES_ACTION_ID", action_id)
+    monkeypatch.setattr(update_cancel_gate, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(update_cancel_gate, "get_default_hermes_root", lambda home=None: tmp_path)
+    assert update_cancel_gate.request_cancel(action_id) is True
+
+    cancelled_homes: list[Path] = []
+    monkeypatch.setattr(update_pause_record, "mark_stop_sent", lambda *_a, **_kw: None)
+    monkeypatch.setattr(update_cmd_posix_pause, "_ask_to_drain", lambda _e: True)
+    monkeypatch.setattr(update_cmd_posix_pause, "_drain_budget", lambda: 60.0)
+    monkeypatch.setattr(
+        "gateway.control_socket.cancel_gateway_update_pause",
+        lambda home, timeout=2.0: cancelled_homes.append(home) or {"cancelled": True},
+    )
+
+    gw_home = tmp_path / "gw"
+    with pytest.raises(update_cmd_posix_pause.UpdateCancelled):
+        update_cmd_posix_pause._stop_gateways({}, [{"pid": 99999, "home": str(gw_home), "unit": "hermes-gateway"}])
+    assert cancelled_homes == [gw_home]

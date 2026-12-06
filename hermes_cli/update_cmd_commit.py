@@ -233,9 +233,13 @@ def arm_commit_point(git_cmd, root: Path, expected_sha: str, **move) -> str | No
     (``disarm_commit_obligations``), and the caller must stop before git writes a file.
     Linux/macOS gateways are paused first: this is every route's first checkout move.
     """
-    from hermes_cli.update_cmd_posix_pause import pause_at_commit_point
+    from hermes_cli.update_cancel_gate import claim_commit
+    from hermes_cli.update_cmd_posix_pause import pause_at_commit_point, rollback_cancelled_pause
     if refused := pause_at_commit_point():
         return refused
+    if not claim_commit():
+        rollback_cancelled_pause()
+        return "Update cancelled before modifying files"
     try:
         arm_commit_obligations(root, expected_sha)
         arm_tree_move(git_cmd, root, **move)

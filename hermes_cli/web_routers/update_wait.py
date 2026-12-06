@@ -40,13 +40,6 @@ _POST_PAUSE_MARKERS = (
     "→ Building the web UI",
     "→ Building the Webapp renderer",
 )
-_POST_PAUSE_STAGES = frozenset({
-    "Installing dependencies",
-    "Building web UI",
-    "Building TUI",
-    "Restarting Hermes services",
-    "Finishing up",
-})
 _SESSION_ROUTE_RE = re.compile(r"^agent:([^:]+):([^:]+):([^:]+):(.+)$")
 _UPDATE_START_PREFIX = "=== hermes-update started "
 
@@ -378,23 +371,21 @@ def dedupe_drain_heartbeat_lines(lines: list[str]) -> list[str]:
 
 def detect_update_wait_state(
     lines: list[str],
-    receipt: Optional[dict[str, Any]],
     *,
     running: bool,
-    active_work: list[dict[str, Any]],
+    action_id: Optional[str] = None,
+    log_dir: Optional[Path] = None,
 ) -> dict[str, Any]:
     """Classify whether an in-flight ``hermes-update`` is waiting on active work and safe to cancel."""
     if not running:
         return {"waiting_for_idle": False, "can_cancel": False, "wait_remaining_s": None}
 
+    from hermes_cli.update_cancel_gate import is_commit_claimed
+
     run_lines = _current_run_lines(lines)
-    past_pause = False
+    past_pause = is_commit_claimed(action_id, log_dir=log_dir) if action_id else False
     in_wait = False
     remaining_s: Optional[int] = None
-
-    stage = str((receipt or {}).get("stage") or "").strip()
-    if stage in _POST_PAUSE_STAGES:
-        past_pause = True
 
     for line in run_lines:
         if any(marker in line for marker in _POST_PAUSE_MARKERS):
@@ -411,8 +402,8 @@ def detect_update_wait_state(
             in_wait = True
             remaining_s = int(budget.group(1))
 
-    waiting_for_idle = (not past_pause) and (in_wait or (bool(active_work) and stage == "Downloading updates"))
-    can_cancel = not past_pause
+    waiting_for_idle = (not past_pause) and in_wait
+    can_cancel = bool(action_id) and (not past_pause)
     return {
         "waiting_for_idle": waiting_for_idle,
         "can_cancel": can_cancel,

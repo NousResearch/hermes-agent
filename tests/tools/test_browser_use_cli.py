@@ -84,6 +84,24 @@ class TestSubprocessEnvironment:
         env = bu_cli._base_subprocess_env()
         assert env["ANONYMIZED_TELEMETRY"] == "false"
 
+    def test_harness_update_check_defaults_off(self, monkeypatch):
+        """#163485: the harness prints its update notice on stderr, and browser_exec returns stderr to
+        the model, so the harness child gets BH_UPDATE_CHECK=0 unless the user chose otherwise."""
+        monkeypatch.setattr(bs, "build_browser_env", dict)
+        assert bu_cli._base_subprocess_env()["BH_UPDATE_CHECK"] == "0"
+
+    def test_harness_update_check_keeps_an_explicit_choice(self, monkeypatch):
+        monkeypatch.setattr(bs, "build_browser_env", lambda: {"BH_UPDATE_CHECK": "1"})
+        assert bu_cli._base_subprocess_env()["BH_UPDATE_CHECK"] == "1"
+
+    def test_harness_cli_child_runs_with_update_check_off(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("BH_UPDATE_CHECK", raising=False)
+        monkeypatch.setattr("hermes_cli.config_effective.load_user_config_effective", lambda: {"browser": {}})
+        cli = _fake_cli(tmp_path, 'cat > /dev/null\necho "update-check:[$BH_UPDATE_CHECK]"\n')
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+        result = json.loads(bu_cli.browser_exec("print(1)"))
+        assert "update-check:[0]" in result["output"]
+
     def test_subprocess_env_replaces_parent_python_import_paths(self, monkeypatch):
         """#83427/#84841/#86006/#86104: an inherited PYTHONPATH/PYTHONHOME must never reach the
         harness child; PYTHONPATH is replaced by the harness's own site dir, unrelated vars survive."""

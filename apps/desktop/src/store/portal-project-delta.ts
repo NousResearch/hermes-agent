@@ -2,13 +2,16 @@
  *  kept out of `portal-projects.ts` so steady-state S5 deltas stay separate from
  *  project CRUD and paging state. */
 import type { SessionInfo } from '@/hermes'
+import { cleanPath, isUnderPath } from '@/lib/path-compare'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import {
   $portalAgentProjects,
   $portalNonExplicitShelfSessions,
   $portalProjectSessions,
+  type PortalProject,
   type PortalProjectBackendSessions,
-  portalProjectCacheKey
+  portalProjectCacheKey,
+  resolvePortalProjectForSession
 } from '@/store/portal-projects'
 
 function recencyOf(row: SessionInfo): number {
@@ -21,15 +24,69 @@ function isPortalEntryTruncated(entry: PortalProjectBackendSessions): boolean {
   )
 }
 
-function portalProjectCanMatchFolder(owner: AgentSidebarOwner, projectId: string): boolean {
-  const entry = $portalAgentProjects.get()[agentSidebarKey(owner)]
-  const project = entry?.projects.find(item => item.id === projectId)
+function matchedFolderDepth(project: PortalProject | undefined, target: null | string | undefined): number {
+  const trimmed = target?.trim()
 
-  if (!project) {
-    return true
+  if (!project || !trimmed) {
+    return -1
   }
 
-  return Boolean(project.path?.trim() || project.folders?.some(folder => folder.trim()))
+  const roots = project.folders?.length ? project.folders : project.path ? [project.path] : []
+  let best = -1
+
+  for (const root of roots) {
+    if (root && isUnderPath(root, trimmed)) {
+      const length = cleanPath(root).length
+
+      if (length > best) {
+        best = length
+      }
+    }
+  }
+
+  return best
+}
+
+function resolveStalePortalProjectIds(
+  owner: AgentSidebarOwner,
+  updated: SessionInfo,
+  truncatedProjectIds: readonly string[]
+): string[] {
+  if (!truncatedProjectIds.length) {
+    return []
+  }
+
+  const agentProjects = $portalAgentProjects.get()[agentSidebarKey(owner)]
+  const hasDirectoryAnchor = Boolean(updated.cwd?.trim() || updated.git_repo_root?.trim())
+
+  if (!agentProjects?.projects.length) {
+    return updated.project_id == null && hasDirectoryAnchor ? [...truncatedProjectIds] : []
+  }
+
+  const projectById = new Map(agentProjects.projects.map(project => [project.id, project]))
+  const byCwd = resolvePortalProjectForSession(agentProjects, updated)
+  const repoRoot = updated.git_repo_root?.trim()
+  const byRepo =
+    repoRoot && repoRoot !== updated.cwd?.trim()
+      ? resolvePortalProjectForSession(agentProjects, { ...updated, cwd: repoRoot })
+      : null
+
+  let resolvedOwner = byCwd ?? byRepo
+
+  if (byCwd && byRepo && byCwd !== byRepo) {
+    // Parity with backend `_project_for_session`: longest folder prefix wins; ties keep `cwd`.
+    const cwdDepth = matchedFolderDepth(projectById.get(byCwd), updated.cwd)
+    const repoDepth = matchedFolderDepth(projectById.get(byRepo), repoRoot)
+    resolvedOwner = repoDepth > cwdDepth ? byRepo : byCwd
+  }
+
+  return truncatedProjectIds.filter(projectId => {
+    if (projectById.has(projectId)) {
+      return resolvedOwner === projectId
+    }
+
+    return updated.project_id == null && hasDirectoryAnchor
+  })
 }
 
 function mergePatchedRow(existing: SessionInfo, updated: SessionInfo): SessionInfo {
@@ -142,7 +199,7 @@ function patchNonExplicitShelfRow(
 /** Patch one updated session row across `owner`'s hydrated `$portalProjectSessions` lists
  *  in place for steady-state S5 deltas without refetching `projects.project_sessions`.
  *  Bubbles older page-2+ rows directly when `updated.project_id` names a hydrated project,
- *  and reports truncated folder-backed projects when an unclaimed `cwd` row cannot be placed. */
+ *  and reports only the truncated folder/repo owner when an unclaimed row cannot be placed. */
 export function patchPortalProjectSessionRow(
   owner: AgentSidebarOwner,
   updated: SessionInfo,
@@ -154,7 +211,7 @@ export function patchPortalProjectSessionRow(
   let matched = false
   let changedAny = false
   const next = { ...current }
-  const truncatedFolderProjects: string[] = []
+  const truncatedProjects: string[] = []
 
   for (const [key, entry] of Object.entries(current)) {
     if (!key.startsWith(prefix)) {
@@ -182,12 +239,8 @@ export function patchPortalProjectSessionRow(
       }
     }
 
-    if (
-      entry.sessions !== null &&
-      isPortalEntryTruncated(entry) &&
-      portalProjectCanMatchFolder(owner, projectId)
-    ) {
-      truncatedFolderProjects.push(projectId)
+    if (entry.sessions !== null && isPortalEntryTruncated(entry)) {
+      truncatedProjects.push(projectId)
     }
   }
 
@@ -199,8 +252,7 @@ export function patchPortalProjectSessionRow(
     matched = true
   }
 
-  const staleProjectIds =
-    !matched && updated.project_id == null && Boolean(updated.cwd?.trim()) ? truncatedFolderProjects : []
+  const staleProjectIds = matched ? [] : resolveStalePortalProjectIds(owner, updated, truncatedProjects)
 
   return { matched, staleProjectIds }
 }

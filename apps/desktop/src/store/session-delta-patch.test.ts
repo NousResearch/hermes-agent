@@ -1365,4 +1365,137 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     expect($portalProjectSessions.get()[portalKey]?.shelfSessions?.[0]?.preview).toBe('Original first prompt preview')
     expect($portalNonExplicitShelfSessions.get()[ownerKey]?.[0]?.preview).toBe('Original first prompt preview')
   })
+
+  it('scopes stale Portal project refreshes to the folder/repo owner and skips loose or unrelated projects', async () => {
+    const owner = { connectionId: 'local', profile: 'default' }
+    const ownerKey = agentSidebarKey(owner)
+    const page1Row = makeSession({ id: 's-p1', last_active: 1000, source: 'cli', title: 'Page 1 chat' })
+    const keyPaged = portalProjectCacheKey(owner, 'proj-paged')
+    const keyOther = portalProjectCacheKey(owner, 'proj-other')
+    const keyParent = portalProjectCacheKey(owner, 'proj-parent')
+    const keyFolderless = portalProjectCacheKey(owner, 'proj-folderless')
+
+    $portalAgentProjects.set({
+      [ownerKey]: {
+        projects: [
+          { backend: true, createdAt: 1, id: 'proj-paged', name: 'Paged', path: '/work/paged' },
+          { backend: true, createdAt: 2, id: 'proj-other', name: 'Other', path: '/work/other' },
+          { backend: true, createdAt: 3, id: 'proj-parent', name: 'Parent', path: '/mono' },
+          { backend: true, createdAt: 4, id: 'proj-nested', name: 'Nested', path: '/mono/sub' },
+          { backend: true, createdAt: 5, id: 'proj-collapsed', name: 'Collapsed', path: '/collapsed' },
+          { archived: true, backend: true, createdAt: 6, id: 'proj-archived', name: 'Old', path: '/old' },
+          { backend: true, createdAt: 7, id: 'proj-folderless', name: 'Notes', path: null }
+        ],
+        sessionProject: {}
+      }
+    })
+    const truncatedEntry = {
+      failed: false,
+      hasMore: true,
+      loading: false,
+      nextCursor: 'cursor-1',
+      paged: true,
+      sessionCount: 30,
+      sessionIds: ['s-p1'],
+      sessions: [page1Row]
+    }
+    $portalProjectSessions.set({
+      [keyFolderless]: truncatedEntry,
+      [keyOther]: truncatedEntry,
+      [keyPaged]: truncatedEntry,
+      [keyParent]: truncatedEntry
+    })
+
+    const runDelta = (row: SessionInfo) => {
+      getSessionMock.mockResolvedValueOnce(row)
+
+      return applySessionsChangeDelta(
+        [
+          {
+            connectionId: null,
+            deletedIds: new Set(),
+            fullRefresh: false,
+            profile: 'default',
+            sessionIds: new Set([row.id]),
+            treeChanged: false
+          }
+        ],
+        'local'
+      )
+    }
+
+    // 1. Loose chat outside every project folder -> refreshes zero Portal projects.
+    const loose = await runDelta(
+      makeSession({ cwd: '/tmp/scratch', id: 's-loose', last_active: 2000, project_id: null, title: 'Loose' })
+    )
+    expect(loose.stalePortalProjects).toEqual([])
+
+    // 2. Folder-inferred chat under /work/paged -> refreshes ONLY proj-paged (never proj-other / proj-parent / proj-folderless).
+    const underPaged = await runDelta(
+      makeSession({ cwd: '/work/paged/src', id: 's-paged-sub', last_active: 3000, project_id: null, title: 'Paged sub' })
+    )
+    expect(underPaged.stalePortalProjects).toEqual([
+      { connectionId: 'local', profile: 'default', projectId: 'proj-paged' }
+    ])
+
+    // 3. External git worktree whose cwd sits outside /work/paged but git_repo_root points at /work/paged -> refreshes ONLY proj-paged.
+    const worktree = await runDelta(
+      makeSession({
+        cwd: '/worktrees/paged-feat',
+        git_repo_root: '/work/paged',
+        id: 's-wt',
+        last_active: 4000,
+        project_id: null,
+        title: 'Worktree'
+      })
+    )
+    expect(worktree.stalePortalProjects).toEqual([
+      { connectionId: 'local', profile: 'default', projectId: 'proj-paged' }
+    ])
+
+    // 4. Nested sub-project beats parent git_repo_root (longest folder wins) -> proj-nested is collapsed so proj-parent is NOT refreshed.
+    const nested = await runDelta(
+      makeSession({
+        cwd: '/mono/sub/pkg',
+        git_repo_root: '/mono',
+        id: 's-nested',
+        last_active: 5000,
+        project_id: null,
+        title: 'Nested'
+      })
+    )
+    expect(nested.stalePortalProjects).toEqual([])
+
+    // 5. Explicitly detached chat (`project_id: ''`) inside a project folder -> refreshes zero Portal projects.
+    const detached = await runDelta(
+      makeSession({ cwd: '/work/paged/src', id: 's-detached', last_active: 6000, project_id: '', title: 'Detached' })
+    )
+    expect(detached.stalePortalProjects).toEqual([])
+
+    // 6. Explicit active project_id pointing at a collapsed project -> does NOT fall back to folder owner proj-paged.
+    const explicitCollapsed = await runDelta(
+      makeSession({
+        cwd: '/work/paged/src',
+        id: 's-explicit-other',
+        last_active: 7000,
+        project_id: 'proj-collapsed',
+        title: 'Collapsed owner'
+      })
+    )
+    expect(explicitCollapsed.stalePortalProjects).toEqual([])
+
+    // 7. Archived project_id falls through to active folder prefix -> refreshes ONLY proj-paged.
+    const archivedFallback = await runDelta(
+      makeSession({
+        cwd: '/work/paged/src',
+        id: 's-archived-proj',
+        last_active: 8000,
+        project_id: 'proj-archived',
+        title: 'Archived owner fallback'
+      })
+    )
+    expect(archivedFallback.stalePortalProjects).toEqual([
+      { connectionId: 'local', profile: 'default', projectId: 'proj-paged' }
+    ])
+  })
 })

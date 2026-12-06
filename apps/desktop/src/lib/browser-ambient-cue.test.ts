@@ -14,7 +14,7 @@ import { stubBroadcastChannels } from '@/test/webapp-windows'
 
 import { SPEECH_CLAIM_TTL_MS } from '../../electron/event-dedupe'
 
-import { ambientCueEntryPrefix, ambientCueStorageKey } from './browser-ambient-cue'
+import { ambientCueEntryPrefix, ambientCueStorageKey } from './browser-ambient-cue-store'
 
 function storedEntriesForPrefix(prefix: string): Array<[string, null | string]> {
   const matches: Array<[string, null | string]> = []

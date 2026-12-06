@@ -231,9 +231,10 @@ def _managed_config_refusal(username: str) -> Optional[str]:
     from hermes_cli import managed_scope
     from hermes_cli.config import _expand_env_vars
     pinned = managed_scope.managed_config_keys()
-    if not pinned:
+    managed_dir = managed_scope.get_managed_dir()
+    if not pinned or managed_dir is None:
         return None
-    source = managed_scope.get_managed_dir() / "config.yaml"
+    source = managed_dir / "config.yaml"
 
     def is_pinned(key: str) -> bool:
         return any(key == item or key.startswith(item + ".") for item in pinned)

@@ -1,15 +1,25 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 
 import { stubMenuDomApis } from '@/test/jsdom'
 
-import { PageHeader, PageStickyBar, type PageTab, PageTabs } from './page-header'
+import {
+  PageHeader,
+  PageHeaderSentinel,
+  PageStickyBar,
+  type PageTab,
+  PageTabs,
+  usePageStickyTitle
+} from './page-header'
 
 // A tapped tab scrolls itself into view; jsdom has no scrollIntoView.
 stubMenuDomApis()
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
 
 const TABS: PageTab[] = [
   { id: 'skills', label: 'Skills', meta: 39 },
@@ -124,4 +134,90 @@ it('pins the tabs without repeating the page title in the sticky bar (HADESK-236
   rerender(<PageStickyBar showTitle tabs={tabs} title="Capabilities" />)
   expect(bar().getAttribute('data-pinned')).toBe('')
   expect(bar().querySelector('[data-slot="page-sticky-name"]')).toBeNull()
+})
+
+// The browser's contract: the root's box, shrunk by a negative top rootMargin, is what the sentinel
+// has to stay inside. `sentinelTop` is the sentinel's offset from the scroller's top edge, and the
+// scroller is `ROOT_HEIGHT` tall.
+const ROOT_HEIGHT = 600
+const observers: { emit: (sentinelTop: number) => void }[] = []
+
+class Observer {
+  private readonly callback: IntersectionObserverCallback
+  private readonly marginTop: number
+
+  constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+    this.callback = callback
+    this.marginTop = parseFloat(options?.rootMargin ?? '0') || 0
+    observers.push(this)
+  }
+
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+  takeRecords() {
+    return []
+  }
+  emit(sentinelTop: number) {
+    const lineTop = -this.marginTop
+    const isIntersecting = sentinelTop >= lineTop && sentinelTop <= ROOT_HEIGHT
+
+    const entry = {
+      boundingClientRect: { top: sentinelTop, bottom: sentinelTop } as DOMRectReadOnly,
+      isIntersecting,
+      rootBounds: { top: lineTop, bottom: ROOT_HEIGHT } as DOMRectReadOnly
+    } as IntersectionObserverEntry
+
+    this.callback([entry], this as unknown as IntersectionObserver)
+  }
+}
+
+function StickyPage() {
+  const [root, setRoot] = useState<HTMLDivElement | null>(null)
+  const [sentinel, setSentinel] = useState<HTMLDivElement | null>(null)
+  const pinned = usePageStickyTitle(root, sentinel)
+
+  return (
+    <div ref={setRoot} style={{ paddingTop: '24px' }}>
+      <PageHeader actions={<button type="button">Refresh</button>} title="Agent" />
+      <PageHeaderSentinel ref={setSentinel} />
+      <PageStickyBar showTitle={pinned} title="Agent" />
+    </div>
+  )
+}
+
+function renderStickyPage() {
+  vi.stubGlobal('IntersectionObserver', Observer)
+  const { container } = render(<StickyPage />)
+
+  return {
+    bar: () => container.querySelector<HTMLElement>('[data-slot="page-sticky-bar"]')!,
+    observer: observers.at(-1)!
+  }
+}
+
+it('flags the bar as soon as it sticks under the scroller top padding, not a padding later (HADESK-393)', () => {
+  const { bar, observer } = renderStickyPage()
+
+  // Below the padding the bar still scrolls with the page: unflagged, see-through over the hero.
+  act(() => observer.emit(40))
+  expect(bar().getAttribute('data-pinned')).toBeNull()
+
+  // Inside the 24px band the bar is already stuck (sticky stops at the padding): it must be opaque.
+  act(() => observer.emit(10))
+  expect(bar().getAttribute('data-pinned')).toBe('')
+})
+
+it('leaves the bar unpinned at rest in a pane too short to show the sentinel', () => {
+  // A short pane at scrollTop 0: the sentinel sits below the scroller's bottom, outside the root but
+  // not scrolled past. A pinned bar paints its opaque fill up over the header and eats its clicks.
+  const { bar, observer } = renderStickyPage()
+
+  act(() => observer.emit(ROOT_HEIGHT + 100))
+  expect(bar().getAttribute('data-pinned')).toBeNull()
+  expect(bar().getAttribute('data-title-visible')).toBeNull()
+
+  // Once it does scroll past the stick line, the bar pins as before.
+  act(() => observer.emit(-50))
+  expect(bar().getAttribute('data-pinned')).toBe('')
 })

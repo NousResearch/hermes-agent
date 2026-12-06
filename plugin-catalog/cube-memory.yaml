@@ -1,0 +1,20 @@
+name: cube-memory
+title: Cube Memory
+repo: https://github.com/RonnyTome/hermes-plugin-cube-memory
+sha: d79d753d39eda5af9a29a881689349f677fbcacf
+version: "1.0.0"
+description: "Exact hybrid long-term memory provider for Hermes Agent (384D exact cosine + BM25 + RRF fusion, zero ANN approximation) with an immutable literal memory layer. Pure Python stdlib client with no third-party dependencies and no self-updating code. Registers a MemoryProvider (`memory.provider: cube-memory`) with automatic non-trivial prefetch and four memory tools (`cube_search_memory`, `cube_store_memory`, `cube_get_memory`, `cube_list_memories`). Disclosure: thin HTTPS client that sends search queries and explicit memory writes to the configured Cube Memory Gateway (`https://cubememory.com.br/gateway` by default, or any self-hosted instance via `CUBE_MEMORY_BASE_URL`), encrypted per project with AES-256-GCM using the user's API key; API keys are read from Hermes scoped secrets or environment variables and are never logged."
+maintainer: Ronny Tome (@RonnyTome)
+tier: community
+category: memory
+docs_url: https://github.com/RonnyTome/hermes-plugin-cube-memory#readme
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - CUBE_MEMORY_API_KEY
+    - CUBE_MEMORY_PROJECT_ID

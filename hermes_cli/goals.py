@@ -1134,9 +1134,11 @@ class GoalManager:
 
     # --- mutation -----------------------------------------------------
 
-    def _save(self) -> Optional[GoalState]:
-        save_goal(self.session_id, self._state)
-        return self._state
+    def _save(self) -> GoalState:
+        state = self._state
+        assert state is not None
+        save_goal(self.session_id, state)
+        return state
 
     def _require_goal(self) -> GoalState:
         if self._state is None or not self.has_goal():
@@ -1149,6 +1151,8 @@ class GoalManager:
         return self._state
 
     def _pause_state(self, reason: str) -> None:
+        if self._state is None:
+            return
         self._state.status = "paused"
         self._state.paused_reason = reason
         self._save()

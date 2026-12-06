@@ -634,6 +634,7 @@ def spawn_install(home: Optional[Path] = None) -> bool:
     recently or an install pass is running now (it reports for this revision; a boot only asks that one
     runs). *home* (a profile just created; it must allow fetching) is a rescan request: a running pass
     scans again when it finishes cleanly. Never waits."""
+    from hermes_cli._subprocess_compat import reap_in_background
     from hermes_cli.memory_provider_migration import _failed_recently
     from pm.environments import dependency_home_root
     root = Path(dependency_home_root())
@@ -648,7 +649,7 @@ def spawn_install(home: Optional[Path] = None) -> bool:
         rerun.touch()
     if _pass_in_flight(root):
         return False
-    _popen_detached(_child_argv())
+    reap_in_background(_popen_detached(_child_argv()))
     return True
 
 

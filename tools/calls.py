@@ -45,8 +45,8 @@ _AGENT_LOOP_TOOLS = {"todo_list", "memory", "session_search", "delegate_task"}
 
 # Legacy tool-name aliases accepted at every dispatch seam (old sessions/saved
 # prompts keep working); schemas advertise only new names.
-_LEGACY_TOOL_ALIASES = {
-    **dict.fromkeys(TODO_LEGACY_ALIASES, TODO_SCHEMA["name"]), "cronjob": "cronjob_manage", "process": "process_manage",
+_LEGACY_TOOL_ALIASES: dict[str, str] = {
+    **dict.fromkeys(TODO_LEGACY_ALIASES, str(TODO_SCHEMA["name"])), "cronjob": "cronjob_manage", "process": "process_manage",
     "tour": "gui_tour", "tip": "show_tip",
 }
 

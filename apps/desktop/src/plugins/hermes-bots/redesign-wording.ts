@@ -142,7 +142,7 @@ const en: BotsWording = {
     inheritLaunch: 'Inherit (launch agent)',
     inheritedModel: 'inherited from launch agent',
     mcpHint:
-      'Configured servers copy from the main agent; catalog entries are the bundled MCP menu. Entries needing API keys route through setup first (credentials follow the shared keys setting).',
+      'Configured servers copy from the main agent. Add another server from Connections or with `hermes mcp add`.',
     nameFirstHint: 'Name the agent first — a draft agent is created when you open this tab (discarded if you cancel).',
     newerGateway: 'Capability catalog needs a newer Hermes version (update Hermes, then restart it).',
     noImageModel:
@@ -245,10 +245,6 @@ const en: BotsWording = {
         : `Deleted “${name}” — ${count} ${count === 1 ? 'agent' : 'agents'} moved to Unassigned`,
     emptyHint: 'Drag agents here',
     headingTip: 'Drop agents here · double-click to rename'
-  },
-  tools: {
-    needsSetup: keys => `needs setup (${keys}) — restart Hermes to enable in-app setup`,
-    noTarget: 'No target agent'
   }
 }
 
@@ -376,7 +372,7 @@ const ja: BotsWording = {
     inheritLaunch: '継承（起動エージェント）',
     inheritedModel: '起動時のエージェントから継承',
     mcpHint:
-      '設定済みサーバーはメインエージェントからコピーされます。カタログは同梱 MCP メニューです。API キーが必要な項目は先に設定を行います（認証情報はキー共有設定に従います）。',
+      '設定済みサーバーはメインエージェントからコピーされます。別のサーバーは「接続」または `hermes mcp add` から追加できます。',
     nameFirstHint:
       '先にエージェントに名前を付けてください。このタブを開くと下書きエージェントが作成されます（キャンセルすると破棄されます）。',
     newerGateway: '機能カタログには新しいバージョンの Hermes が必要です（Hermes を更新して再起動してください）。',
@@ -482,10 +478,6 @@ const ja: BotsWording = {
         : `「${name}」を削除しました — ${count} 件のエージェントを未分類に移動しました`,
     emptyHint: 'ここにエージェントをドラッグ',
     headingTip: 'ここにエージェントをドロップ · ダブルクリックで名前を変更'
-  },
-  tools: {
-    needsSetup: keys => `設定が必要（${keys}）— アプリ内で設定するには Hermes を再起動してください`,
-    noTarget: '対象エージェントがありません'
   }
 }
 
@@ -600,7 +592,7 @@ const zh: BotsWording = {
     inheritLaunch: '继承（启动智能体）',
     inheritedModel: '继承启动时的智能体',
     mcpHint:
-      '已配置的服务器从主智能体复制；目录条目来自内置 MCP 菜单。需要 API 密钥的条目先进行设置（凭据遵循共享密钥设置）。',
+      '已配置的服务器从主智能体复制。可在“连接”页面或通过 `hermes mcp add` 添加其他服务器。',
     nameFirstHint: '请先为智能体命名，打开此标签页时将创建草稿智能体（取消时会丢弃）。',
     newerGateway: '能力目录需要更新版本的 Hermes（请更新 Hermes，然后重启 Hermes）。',
     noImageModel: '没有可用的图像模型。如果刚启用模型或更新了 Hermes，请重启 Hermes：Ctrl+K →“重启 Hermes”。',
@@ -688,10 +680,6 @@ const zh: BotsWording = {
     deleted: (name, count) => (count === 0 ? `已删除“${name}”` : `已删除“${name}” — ${count} 个智能体已移至未分类`),
     emptyHint: '将智能体拖到此处',
     headingTip: '将智能体拖放到此处 · 双击重命名'
-  },
-  tools: {
-    needsSetup: keys => `需要设置（${keys}）— 重启 Hermes 以启用应用内设置`,
-    noTarget: '没有目标智能体'
   }
 }
 
@@ -807,7 +795,7 @@ const zhHant: BotsWording = {
     inheritLaunch: '繼承（啟動智慧體）',
     inheritedModel: '繼承啟動時的智慧體',
     mcpHint:
-      '已設定的伺服器從主要智慧體複製；目錄項目來自內建 MCP 選單。需要 API 金鑰的項目先進行設定（憑證遵循共用金鑰設定）。',
+      '已設定的伺服器從主要智慧體複製。可在「連線」頁面或透過 `hermes mcp add` 新增其他伺服器。',
     nameFirstHint: '請先為智慧體命名，開啟此分頁時將建立草稿智慧體（取消時會捨棄）。',
     nameTaken: name => `名為「${name}」的智慧體已存在。`,
     nameTakenOn: (name, target) => `${target} 上已存在名為「${name}」的智慧體。`,
@@ -901,10 +889,6 @@ const zhHant: BotsWording = {
     deleted: (name, count) => (count === 0 ? `已刪除「${name}」` : `已刪除「${name}」— ${count} 個智慧體已移至未分類`),
     emptyHint: '將智慧體拖到此處',
     headingTip: '將智慧體拖放到此處 · 雙擊重新命名'
-  },
-  tools: {
-    needsSetup: keys => `需要設定（${keys}）— 重新啟動 Hermes 以啟用應用程式內設定`,
-    noTarget: '沒有目標智慧體'
   }
 }
 

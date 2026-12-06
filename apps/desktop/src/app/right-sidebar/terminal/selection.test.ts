@@ -1,8 +1,9 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 
 import { isComposerChord } from '@/lib/keybinds/chords'
 
-import { isMacPlatform, shouldOwnAddSelectionShortcut } from './selection'
+import { isMacPlatform, shouldOwnAddSelectionShortcut, terminalSelectionAnchor } from './selection'
 
 const key = (init: Partial<KeyboardEvent> & { key: string }) =>
   ({
@@ -32,5 +33,42 @@ describe('shouldOwnAddSelectionShortcut', () => {
 
     expect(shouldOwnAddSelectionShortcut(chord, { active: true, hasSelection: false })).toBe(false)
     expect(isComposerChord(chord)).toBe(true)
+  })
+})
+
+describe('terminalSelectionAnchor', () => {
+  const domRect = (left: number, top: number, width: number, height: number): DOMRect =>
+    ({
+      bottom: top + height,
+      height,
+      left,
+      right: left + width,
+      top,
+      width,
+      x: left,
+      y: top,
+      toJSON: () => ({})
+    }) as DOMRect
+
+  it('converts selection screen bounds into the scaled terminal-instance containing block space', () => {
+    const instance = document.createElement('div')
+    const host = document.createElement('div')
+    const selectionLayer = document.createElement('div')
+    selectionLayer.className = 'xterm-selection'
+    const selectionBox = document.createElement('div')
+    selectionLayer.appendChild(selectionBox)
+    host.appendChild(selectionLayer)
+    instance.appendChild(host)
+
+    // Parent instance is at 1.5× CSS zoom while host is counter-zoomed to 1×.
+    Object.defineProperty(instance, 'currentCSSZoom', { configurable: true, value: 1.5 })
+    Object.defineProperty(host, 'currentCSSZoom', { configurable: true, value: 1 })
+    instance.getBoundingClientRect = () => domRect(300, 150, 900, 600)
+    host.getBoundingClientRect = () => domRect(330, 150, 840, 582)
+    selectionBox.getBoundingClientRect = () => domRect(450, 300, 180, 24)
+
+    const anchor = terminalSelectionAnchor(host)
+    // (450 - 300) / 1.5 = 100, (324 - 150) / 1.5 + 4 = 120
+    expect(anchor).toEqual({ left: 100, top: 120 })
   })
 })

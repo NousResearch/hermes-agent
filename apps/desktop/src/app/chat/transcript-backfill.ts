@@ -251,7 +251,15 @@ function joinBoundaryToolResults(existing: ChatMessage[], newerPage: ChatMessage
         isError: part.isError,
         result: part.result,
         storedResultToolName: part.toolName,
-        toolResultMetadata: part.toolResultMetadata
+        toolResultMetadata: part.toolResultMetadata,
+        ...(part.resultTruncated
+          ? {
+              resultRowId: part.resultRowId,
+              resultTruncated: true,
+              ...(part.resultBytes !== undefined ? { resultBytes: part.resultBytes } : {}),
+              ...(part.resultChars !== undefined ? { resultChars: part.resultChars } : {})
+            }
+          : {})
       }
 
       joined[messageIndex] = {

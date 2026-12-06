@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
 
 // Cold launches must re-evaluate persisted state; a static import would reuse

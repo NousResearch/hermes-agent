@@ -41,6 +41,7 @@ CORE_RUNTIME_KEYS: dict[str, str] = {
     "code_execution.timeout": "tools/code_execution_tool.py _load_config() -> timeout",
     "computer_use.backend": "plugins/computer_use/__init__.py configured_backend_name() (unset = cua)",
     "dashboard.kanban": "plugins/kanban/dashboard/plugin_api.py (bundled dashboard tab preferences)",
+    "dashboard.sessions": "hermes_cli/web_server_session_relay.py sessions_mode() (legacy|gateway; unset = gateway, legacy on Hermes Cloud)",
     "display.busy_ack_detail": "gateway/display_config.py resolve_display_setting() + gateway/run_turn.py (busy heartbeat detail)",
     "display.cleanup_progress": "gateway/display_config.py resolve_display_setting() + gateway/run_turn.py (delete progress bubbles)",
     "display.in_app_tips": "tools/desktop_ui.py user_enabled() via tools/tip_tool.py",

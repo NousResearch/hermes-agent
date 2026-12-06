@@ -3,7 +3,8 @@ import type { RedesignOverlay } from './types'
 // Arabic wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const arRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: 'عند انتهاء مهمة روتينية، تصل نتيجتها إلى هنا.',
+    emptyDesc:
+      'يعرض صندوق الوارد هذا النتائج التي ترسلها المهام الروتينية لهذا الوكيل إلى هنا. راجع إعدادات التسليم والتشغيلات الأخيرة لأي مهمة في المهام الروتينية.',
     newResultsTitle: (count: number) => `${count} نتائج جديدة للمهام الروتينية`
   },
   sharedMetrics: {
@@ -540,7 +541,8 @@ export const arRedesign: RedesignOverlay = {
     queueDroppedBody:
       'أُسقط هذا العنصر في الخلفية لأن محادثته تعذّر استئنافها بعد محاولات متكررة. بقية قائمة الانتظار لم تتأثر.',
     dropSession: 'أفلت لربط هذه المحادثة',
-    browseAllSessions: 'تصفح كل المحادثات…'
+    browseAllSessions: 'تصفح كل المحادثات…',
+    sessionControls: 'عناصر تحكم المحادثة'
   },
   updates: {
     bundleOutOfSyncDesc:

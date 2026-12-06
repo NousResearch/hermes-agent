@@ -9,7 +9,6 @@ import type {
   McpServerSummary
 } from '@hermes/shared'
 
-import type { McpCatalogEntry } from '@/hermes'
 import { connectorTitle } from '@/lib/connector-tools'
 import { type McpServers, serverEnabled } from '@/lib/mcp-servers'
 import { readToolsFilter } from '@/lib/mcp-tool-filter'
@@ -18,8 +17,6 @@ import { canAuthenticate, canReauthenticate } from '../../mcp/mcp-status'
 import { toolRows } from '../derive-tools'
 import type {
   AccountRow,
-  BundledEntryInput,
-  ConnectorAuthType,
   HostedConnectorInput,
   LocalServerInput,
   LocalServerStatus,
@@ -229,7 +226,6 @@ export function joinHostedConnectors({
 }
 
 export interface LocalJoinInput {
-  catalog: readonly McpCatalogEntry[]
   servers: McpServers
   status: Readonly<Record<string, LocalServerStatus>>
   toolCounts?: Readonly<Record<string, { on: number; total: number }>>
@@ -255,9 +251,8 @@ const targetOf = (entry: McpServers[string]): string => {
   return [text(command) ?? '', ...parts].join(' ').trim()
 }
 
-export function joinLocalServers({ catalog, servers, status, toolCounts, usage }: LocalJoinInput): LocalServerInput[] {
+export function joinLocalServers({ servers, status, toolCounts, usage }: LocalJoinInput): LocalServerInput[] {
   return Object.entries(servers).map(([name, entry]) => {
-    const bundled = catalog.find(candidate => candidate.name === name)
     const counts = toolCounts?.[name]
     const calls = usage?.[name]
     const raw = status[name] ?? 'unknown'
@@ -265,10 +260,7 @@ export function joinLocalServers({ catalog, servers, status, toolCounts, usage }
     return {
       authType: entry.auth === 'oauth' ? 'oauth' : entry.headers instanceof Object ? 'apiKey' : 'none',
       canAuthenticate: canAuthenticate(entry, raw) || canReauthenticate(entry),
-      connectorSlug: text(bundled?.connector_slug),
-      description: text(bundled?.description),
       enabled: serverEnabled(entry),
-      inCatalog: bundled !== undefined,
       name,
       status: raw,
       target: targetOf(entry),
@@ -277,24 +269,6 @@ export function joinLocalServers({ catalog, servers, status, toolCounts, usage }
       unused: calls === undefined ? undefined : calls === 0
     }
   })
-}
-
-function authTypeOf(declared: string): ConnectorAuthType {
-  if (declared === 'api_key') {
-    return 'apiKey'
-  }
-
-  return declared === 'oauth' ? 'oauth' : 'none'
-}
-
-export function joinBundledEntries(catalog: readonly McpCatalogEntry[]): BundledEntryInput[] {
-  return catalog.map(entry => ({
-    authType: authTypeOf(entry.auth_type),
-    connectorSlug: text(entry.connector_slug),
-    description: text(entry.description),
-    name: entry.name,
-    needsEnv: entry.required_env.some(field => field.required)
-  }))
 }
 
 const RUNTIME_STATUS = {

@@ -6,7 +6,7 @@ import re
 import sqlite3
 import time
 from dataclasses import dataclass
-from typing import Any, Collection, Optional
+from typing import Any, Collection, Mapping, Optional, TypedDict
 from persistence.sqlite._state.common import fts_rebuild_admission
 from persistence.sqlite._state.errors import _DISK_IO_ERROR_MARKER
 from persistence.sqlite._state.health import note_storage_error
@@ -699,7 +699,7 @@ def search_messages(
 
 
 def _search_messages_stale(holder: StoreHolder, query: str, limit: int, offset: int, sort: Optional[str],
-                           filters: dict[str, Any], result_fields) -> list[dict[str, Any]]:
+                           filters: Mapping[str, Any], result_fields: Optional[tuple[str, ...]]) -> list[dict[str, Any]]:
     """Search canonical rows while FTS is detached. Latin retries use this path on the
     triggering and later requests: exact terms, then any term on a miss. A triggering
     CJK trigram failure uses the separate any-term fallback in _search_cjk."""
@@ -708,6 +708,23 @@ def _search_messages_stale(holder: StoreHolder, query: str, limit: int, offset: 
     if relaxed is not None:
         matches = _search_messages_like_fallback(holder, relaxed, limit=limit, offset=offset, sort=sort, **filters)
     return _finalize_search_matches(holder, matches, result_fields=result_fields)
+
+
+class _SearchFilters(TypedDict):
+    include_inactive: bool
+    source_filter: list[str] | None
+    exclude_sources: list[str] | None
+    role_filter: list[str] | None
+    after_ts: Optional[int]
+    before_ts: Optional[int]
+    session_ids: Optional[list[str]]
+    compacted_in_session: Optional[str]
+
+
+class _SearchRoute(_SearchFilters):
+    order_by_sql: str
+    limit: int
+    offset: int
 
 
 def _search_messages_impl(
@@ -731,10 +748,16 @@ def _search_messages_impl(
     query = _sanitize_fts5_query(query)
     if not query:
         return []
-    filters = dict(include_inactive=include_inactive, source_filter=source_filter,
-                   exclude_sources=exclude_sources, role_filter=role_filter,
-                   after_ts=after_ts, before_ts=before_ts, session_ids=session_ids,
-                   compacted_in_session=compacted_in_session)
+    filters: _SearchFilters = {
+        "include_inactive": include_inactive,
+        "source_filter": source_filter,
+        "exclude_sources": exclude_sources,
+        "role_filter": role_filter,
+        "after_ts": after_ts,
+        "before_ts": before_ts,
+        "session_ids": session_ids,
+        "compacted_in_session": compacted_in_session,
+    }
     # New oversized tool results index only a bounded prefix; an explicit tool-role search is the
     # opt-in full-body path and scans canonical rows via LIKE.
     if role_filter and "tool" in role_filter:
@@ -747,7 +770,19 @@ def _search_messages_impl(
         return []
 
     order_by_sql = _FTS_ORDER_BY.get(sort.strip().lower() if isinstance(sort, str) else None, _FTS_RANK_ORDER_BY)
-    route = dict(order_by_sql=order_by_sql, limit=limit, offset=offset, **filters)
+    route: _SearchRoute = {
+        "order_by_sql": order_by_sql,
+        "limit": limit,
+        "offset": offset,
+        "include_inactive": include_inactive,
+        "source_filter": source_filter,
+        "exclude_sources": exclude_sources,
+        "role_filter": role_filter,
+        "after_ts": after_ts,
+        "before_ts": before_ts,
+        "session_ids": session_ids,
+        "compacted_in_session": compacted_in_session,
+    }
     # Tool rows and FTS_TRIGRAM_EXCLUDED_SOURCES sessions are excluded from the trigram
     # index (see FTS_TRIGRAM_SQL); an explicit filter for them must scan the base table.
     wants_unindexed_rows = (bool(role_filter) and "tool" in role_filter) or (
@@ -811,7 +846,7 @@ def _search_messages_impl(
     return _finalize_search_matches(holder, matches, result_fields=result_fields)
 
 
-def _search_cjk(holder: StoreHolder, query: str, wants_unindexed_rows: bool, route: dict[str, Any]) -> list[dict[str, Any]]:
+def _search_cjk(holder: StoreHolder, query: str, wants_unindexed_rows: bool, route: _SearchRoute) -> list[dict[str, Any]]:
     """CJK routing: the unicode61 table splits CJK into single characters (false positives,
     missed phrases). Trigram serves >=3 CJK chars per token unless the query wants rows it
     excludes (role='tool', cron/subagent sources); everything else is a LIKE substring scan
@@ -825,9 +860,18 @@ def _search_cjk(holder: StoreHolder, query: str, wants_unindexed_rows: bool, rou
     non_op_tokens = _non_operator_tokens(raw_query) or [raw_query]
     like_params: list = [p for tok in non_op_tokens for p in _like_params(tok)]
     like_where = [f"({' OR '.join([_LIKE_ANY_COLUMN_SQL] * len(non_op_tokens))})"]
-    filters = {k: route[k] for k in ("include_inactive", "source_filter", "exclude_sources", "role_filter",
-                                     "after_ts", "before_ts", "session_ids", "compacted_in_session")}
-    _search_filter_clauses(like_where, like_params, **filters)
+    _search_filter_clauses(
+        like_where,
+        like_params,
+        include_inactive=route["include_inactive"],
+        source_filter=route["source_filter"],
+        exclude_sources=route["exclude_sources"],
+        role_filter=route["role_filter"],
+        after_ts=route["after_ts"],
+        before_ts=route["before_ts"],
+        session_ids=route["session_ids"],
+        compacted_in_session=route["compacted_in_session"],
+    )
     # instr() for the snippet uses the first search token.
     return _like_rows(holder, like_where, [non_op_tokens[0], *like_params, route["limit"], route["offset"]],
                            order_by="ORDER BY m.timestamp DESC", limit_sql="LIMIT ? OFFSET ?")
@@ -902,15 +946,14 @@ def rebuild_fts(holder: StoreHolder) -> int:
             return 0
         with holder._lock:
             holder._raise_if_db_replaced()
-            if holder._conn is None:
-                holder._reopen_after_close_locked(context="write")
+            conn = holder._conn if holder._conn is not None else holder._reopen_after_close_locked(context="write")
             for tbl in _present_fts_tables(holder):
                 try:
-                    holder._conn.execute(f"INSERT INTO {tbl}({tbl}) VALUES('rebuild')")
-                    holder._conn.commit()
+                    conn.execute(f"INSERT INTO {tbl}({tbl}) VALUES('rebuild')")
+                    conn.commit()
                     rebuilt += 1
                 except sqlite3.DatabaseError as exc:  # SQLITE_CORRUPT is not an OperationalError (#133375)
-                    holder._conn.rollback()
+                    conn.rollback()
                     if is_malformed_db_error(exc):
                         logger.error(
                             "FTS rebuild failed with a corruption-class error for %s: %s; "

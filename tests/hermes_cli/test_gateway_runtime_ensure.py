@@ -35,7 +35,7 @@ def test_unmanaged_runtime_drops_session_config_bypass_flags(tmp_path, monkeypat
     monkeypatch.setattr(gateway_windows, 'windowless_gateway_restart_spec',
                         lambda command: (command, None, {'RUNTIME_TEST_OVERLAY': '1'}))
     captured = {}
-    child = SimpleNamespace(pid=123)
+    child = SimpleNamespace(pid=123, wait=lambda: 0)
     def spawn(command, **kwargs):
         captured.update(kwargs)
         return child

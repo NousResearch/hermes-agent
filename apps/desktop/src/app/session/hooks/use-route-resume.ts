@@ -71,6 +71,22 @@ function dispatchRouteResume(
   }
 }
 
+/** Manual Retry on the exhausted-resume overlay: keep a secondary pop-out pinned
+ *  to its URL owner so a conflicting remembered hint for the same stored id on
+ *  another gateway cannot hijack the retry. */
+export function retryManualRouteResume(
+  resumeSession: RouteResumeOptions['resumeSession'],
+  sessionId: string
+): void {
+  const ownerRoute = secondaryWindowOwnerRoute() ?? undefined
+
+  if (ownerRoute) {
+    void resumeSession(sessionId, true, ownerRoute)
+  } else {
+    void resumeSession(sessionId, true)
+  }
+}
+
 // HashRouter boot edge case: pathname briefly reads `/` before the hash is
 // parsed. If the hash references a real session, defer; resume picks it up
 // next tick. Without this, ctrl+R on `#/:sessionId` flashes 5 loading states.

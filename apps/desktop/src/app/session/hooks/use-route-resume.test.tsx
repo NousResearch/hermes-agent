@@ -1,12 +1,18 @@
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { MutableRefObject } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { $resumeExhaustedSessionId, setResumeExhaustedSessionId } from '@/store/session'
+import { ResumeExhaustedOverlay } from '@/app/chat/resume-exhausted-overlay'
+import {
+  $resumeExhaustedSessionId,
+  _resetSessionOwnerHintsForTests,
+  setResumeExhaustedSessionId,
+  setSessionOwnerHint
+} from '@/store/session'
 import type { SessionProfileRoute } from '@/store/session-request-router'
 import { markSelectionRestore } from '@/store/session-states'
 
-import { useRouteResume } from './use-route-resume'
+import { retryManualRouteResume, useRouteResume } from './use-route-resume'
 
 // The hook only arms the boot-restore one-shot; the listener consuming it lives
 // in the real store (covered by session-states.test.ts). Mock the module so the
@@ -944,6 +950,28 @@ describe('useRouteResume bounded auto-retry after a failed resume', () => {
 
       expect(resumeSession).toHaveBeenCalledWith('m1', true, { connectionId: 'mini', profile: 'research' })
     } finally {
+      window.history.replaceState(null, '', '/#/')
+    }
+  })
+
+  it('passes the secondary pop-out URL owner on manual Retry even when a conflicting hub hint exists', () => {
+    const resumeSession = vi.fn(async () => undefined)
+    window.history.replaceState(null, '', '/?win=secondary&connectionId=mini&profile=research#/m1')
+    setSessionOwnerHint('m1', { connectionId: 'local', mode: 'local', profile: 'default' })
+
+    try {
+      render(
+        <ResumeExhaustedOverlay
+          onRetryResume={sessionId => retryManualRouteResume(resumeSession, sessionId)}
+          sessionId="m1"
+        />
+      )
+
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+
+      expect(resumeSession).toHaveBeenCalledWith('m1', true, { connectionId: 'mini', profile: 'research' })
+    } finally {
+      _resetSessionOwnerHintsForTests()
       window.history.replaceState(null, '', '/#/')
     }
   })

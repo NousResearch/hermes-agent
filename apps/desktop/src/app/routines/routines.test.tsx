@@ -252,6 +252,25 @@ describe('the first routine saved', () => {
     expect(sticking()).toEqual({})
   })
 
+  it('does not count a save started while consent was off that lands after opt-in', async () => {
+    await setMetricsGate(captureDesktopMetricsGate, 'off')
+    setCronJobs([])
+    api.getCronJobs.mockResolvedValue([])
+
+    let land: (job: CronJob) => void = () => undefined
+
+    api.createCronJob.mockImplementationOnce(() => new Promise<CronJob>(resolve => (land = resolve)))
+    renderPage()
+    await screen.findByText(en.cron.emptyTitleNew)
+    await createOne()
+
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    await act(async () => land({ ...brief, id: 'job-new', name: 'Inbox sweep' }))
+    await settleMetrics()
+
+    expect(sticking()).toEqual({})
+  })
+
   it('records nothing while consent is off', async () => {
     await setMetricsGate(captureDesktopMetricsGate, 'off')
     setCronJobs([])

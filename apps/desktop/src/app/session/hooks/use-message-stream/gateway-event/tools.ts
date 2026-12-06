@@ -127,14 +127,15 @@ export function retireTurnToolProgress(eventType: string, sessionId: string): vo
 /** The agent just created/deleted/renamed a skill, which adds or removes its `/name` command. Drop
  *  the composer's cached `/` list so the new skill is offerable now rather than after the hour-long
  *  TTL, and count a live call that saved Hermes' first skill. */
-function noteSkillManage({ event, payload }: GatewayEventContext): void {
+function noteSkillManage({ event, fromActiveSource, payload }: GatewayEventContext): void {
   if (payload?.name !== 'skill_manage') {
     return
   }
 
   invalidateSlashCompletions()
 
-  if (!event.replayed) {
+  // The count reads the focused profile's consent and skills: another profile's socket is not it.
+  if (!event.replayed && fromActiveSource()) {
     void noteSkillManageComplete(payload.args, payload.result)
   }
 }

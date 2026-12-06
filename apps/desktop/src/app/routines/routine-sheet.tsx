@@ -17,7 +17,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { type AutomationBlueprint, createCronJob, type CronJob, getAutomationBlueprints, updateCronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { firstRunText, nextFirstRun } from '@/lib/routine-first-run'
-import { recordIaAction } from '@/store/ia-metrics'
+import { captureIaRecorder } from '@/store/ia-metrics'
 import { $interfaceMode } from '@/store/interface-mode'
 import { notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -175,16 +175,16 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
     }
 
     setSaving(true)
-    // Saved where the list had none: the first routine (`sticking`).
+    // Saved where the list had none: the first routine (`sticking`), counted under the consent and
+    // profile the save started with.
     const firstRoutine = !job && !source.loading && !source.error && source.jobs.length === 0
+    const recordFirstRoutine = firstRoutine ? captureIaRecorder('click') : null
 
     try {
       const saved = await save(job, draft, source)
 
       if (saved) {
-        if (firstRoutine) {
-          recordIaAction('ia.sticking.first_routine')
-        }
+        recordFirstRoutine?.('ia.sticking.first_routine')
 
         // A new routine's toast says when it first runs (rev 1406:24302).
         const first = job ? null : nextFirstRun(draft.pick, Date.now())

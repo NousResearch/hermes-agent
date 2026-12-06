@@ -21,7 +21,7 @@ export function recordIaAction(action: IaAction, via: DesktopActionVia = 'click'
 }
 
 /** Async outcomes belong to the consenting profile that started the operation. */
-export function captureIaRecorder(): (action: IaAction) => void {
+export function captureIaRecorder(via: DesktopActionVia = 'state'): (action: IaAction) => void {
   const scope = $apiRequestScope.get()
   const generation = consentGeneration
   const enabled = desktopMetricsEnabled() && $recordsIaMetrics.get()
@@ -35,7 +35,7 @@ export function captureIaRecorder(): (action: IaAction) => void {
       scope.connectionId === current.connectionId &&
       scope.profile === current.profile
     ) {
-      recordIaAction(action, 'state')
+      recordIaAction(action, via)
     }
   }
 }

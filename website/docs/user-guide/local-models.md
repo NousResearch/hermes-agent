@@ -153,8 +153,10 @@ the model. The Local Models page has a section per engine with:
 - **Add model** and **Remove**, for engines that support adding models themselves.
 
 If you disable or uninstall an engine plugin, models you picked from it stop
-working in that profile with a message saying the engine "isn't installed or
-enabled in this profile"; pick another model with `/model`. Engines belong to the
+working in that profile; pick another model with `/model`. When another profile
+still has the engine, the error says the engine "isn't installed or enabled in
+this profile"; otherwise the request goes to llama.cpp, which reports the model
+as unknown. Engines belong to the
 profile whose plugins are enabled, so each profile lists its own.
 
 When several engines share one GPU, `local_runtime.share_gpu` (see

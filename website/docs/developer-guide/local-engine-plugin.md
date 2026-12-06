@@ -33,7 +33,7 @@ Two exceptions carry user-facing messages (shown as is):
 - The engine `name` matches `^[a-z][a-z0-9-]{1,31}$` and is lower-cased. `llamacpp` is reserved for the built-in engine; registering it from a plugin is refused. So is any provider id or alias (`custom`, `local`, `ollama`, `vllm`, `lmstudio`, `openrouter`, `anthropic`, …): `<name>:<model>` would read as that provider's model.
 - llama.cpp model ids stay bare. Every other engine's models are qualified as `<engine>:<model>` (`strata:qwen3`). Your methods always take and return your own **unqualified** ids; qualifying and splitting is the registry's job (`agent.local_engine_registry.qualify` and `split_model_id`), so never parse ids yourself. Only a prefix naming a registered non-builtin engine is split, so a bare id containing `:` stays llama.cpp's.
 - The persisted provider for every local engine model is `llamacpp`, and the qualified id is `model.default`. Desktop labels that provider "Local".
-- A chat whose model has an `<engine>:` prefix but no registered engine (plugin disabled or uninstalled in this profile) fails with "The local engine '<engine>' isn't installed or enabled in this profile" rather than being sent to llama.cpp.
+- A chat whose model has an `<engine>:` prefix naming an engine that another profile in the same process has registered, but this profile has not (plugin disabled or uninstalled here), fails with "The local engine '<engine>' isn't installed or enabled in this profile". A prefix no profile has registered is not an engine: the id goes to llama.cpp unchanged, so external llama-server aliases such as `qwen3:8b` keep working.
 
 ## What happens on a chat turn
 

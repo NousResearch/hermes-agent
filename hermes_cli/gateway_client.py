@@ -257,20 +257,32 @@ class GatewayClient:
                 future.exception()  # retrieved, so a failure nobody awaited is never logged as unretrieved
 
 
-def private_control_query(home: Path, request: bytes, timeout: float = 5) -> bytes:
+def private_control_query(home: Path, request: bytes, timeout: float = 5, *, deadline: float | None = None) -> bytes:
     """Send one request line to *home*'s gateway control socket as this OS user; the raw answer.
 
-    The socket authenticates the peer (same user only), which is what lets a private verb answer."""
+    The socket authenticates the peer (same user only), which is what lets a private verb answer.
+    With ``deadline`` (monotonic), connect, send and reply all end by it; if already exhausted
+    after connecting, it raises ``GatewayClientError`` without sending."""
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise GatewayClientError("Gateway bootstrap timed out")
+        timeout = min(timeout, remaining)
     if os.name == "nt":
         from gateway.runtime_bootstrap_windows import query_runtime_control
         return query_runtime_control(home, request, timeout)
     from hermes_cli.gateway_runtime_discovery import connect_private
-    deadline = time.monotonic() + timeout
+    query_deadline = time.monotonic() + timeout if deadline is None else min(time.monotonic() + timeout, deadline)
     with connect_private(home, timeout) as peer:
+        if deadline is not None:
+            send_budget = query_deadline - time.monotonic()
+            if send_budget <= 0:
+                raise GatewayClientError("Gateway bootstrap timed out")
+            peer.settimeout(send_budget)
         peer.sendall(request)
         data = bytearray()
         while b"\n" not in data:
-            budget = deadline - time.monotonic()
+            budget = query_deadline - time.monotonic()
             if budget <= 0:
                 raise GatewayClientError("Gateway bootstrap timed out")
             peer.settimeout(budget)
@@ -286,7 +298,8 @@ _UNKNOWN_TICKET_PARAMS = "PermissionError: invalid bootstrap parameters"
 
 
 def _session_ticket(home: Path, endpoint, *, purpose="interactive", scope=None, subject=None,
-                    refuse_restart_wait=False) -> str:
+                    refuse_restart_wait=False, deadline=None) -> str:
+    """``deadline`` (monotonic): the caller's own end, which the 5 s bootstrap wait never outlasts."""
     from hermes_cli.gateway_runtime import control_home_for
     from hermes_cli.gateway_runtime_discovery import _identify_response
     # A served secondary's ticket is minted by the multiplexer's socket, bound to the secondary.
@@ -298,14 +311,16 @@ def _session_ticket(home: Path, endpoint, *, purpose="interactive", scope=None, 
               **({"scope": scope} if scope else {}), **({"subject": subject} if subject else {}),
               **({"restart_wait": "refuse"} if refuse_restart_wait else {})}
     request = json.dumps({"protocol": 1, "id": 1, "verb": "session-ticket", "params": params}).encode() + b"\n"
-    answer = private_control_query(home, request)
+    answer = (private_control_query(home, request) if deadline is None
+              else private_control_query(home, request, deadline=deadline))
     refused = json.loads(answer.split(b"\n", 1)[0]) if refuse_restart_wait else None
     if isinstance(refused, dict) and refused.get("error") == _UNKNOWN_TICKET_PARAMS:
         # An owner older than this client (the code on disk was updated under it) cannot hold the
         # policy; refusing it outright would strand the caller until it restarts. The pre-dial check stands.
         del params["restart_wait"]
-        answer = private_control_query(home, json.dumps(
-            {"protocol": 1, "id": 1, "verb": "session-ticket", "params": params}).encode() + b"\n")
+        fallback = json.dumps({"protocol": 1, "id": 1, "verb": "session-ticket", "params": params}).encode() + b"\n"
+        answer = (private_control_query(home, fallback) if deadline is None
+                  else private_control_query(home, fallback, deadline=deadline))
     grant = _identify_response(answer)
     if any(grant.get(k) != v for k, v in {
         "profile_id": endpoint.profile_id, "instance_id": endpoint.instance_id, "runtime_protocol": 1,

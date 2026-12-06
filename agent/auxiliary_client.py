@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- SubQ provider wiring adds a temperature-omission branch to this pre-existing over-cap router module
 """Shared auxiliary client router for side tasks (compression, search, vision, ...).
 
 Text auto chain: main provider+model → OpenRouter → Nous Portal → custom endpoint →
@@ -679,6 +680,10 @@ def _fixed_temperature_for_model(
     from agent.gemini_model_family import gemini_sampling_deprecated
     if _is_openai_default_temperature_only(model) or gemini_sampling_deprecated(_bare_model(model)):
         logger.debug("Omitting temperature for %r (default-only, or Gemini 3.6+ ignores sampling)", model)
+        return OMIT_TEMPERATURE
+    if (provider or "").strip().lower() == "subq" or "api.subq.ai" in (base_url or "").lower():
+        # Savant accepts only temperature 1; omitting the key is always safe.
+        logger.debug("Omitting temperature for SubQ (Savant requires temperature 1 or omitted)")
         return OMIT_TEMPERATURE
     if (_route_key(provider, base_url), _bare_model(model)) in _TEMPERATURE_REJECTED_ROUTES:
         logger.debug("Omitting temperature for %r (route rejected it earlier)", model)

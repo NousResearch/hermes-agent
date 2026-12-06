@@ -1426,10 +1426,62 @@ async def fs_read_data_url(
     return await asyncio.to_thread(_render)
 
 
+def _fs_change_time_ns(target: Path, st: os.stat_result) -> int:
+    """Metadata change timestamp for *target* (POSIX ``st_ctime_ns``; on Windows,
+    NTFS ``FILE_BASIC_INFO.ChangeTime`` because ``st_ctime_ns`` is creation time)."""
+    if sys.platform != "win32":
+        return st.st_ctime_ns
+    import ctypes
+    from ctypes import wintypes
+
+    class _FileBasicInfo(ctypes.Structure):
+        _fields_ = [
+            ("CreationTime", ctypes.c_longlong),
+            ("LastAccessTime", ctypes.c_longlong),
+            ("LastWriteTime", ctypes.c_longlong),
+            ("ChangeTime", ctypes.c_longlong),
+            ("FileAttributes", wintypes.DWORD),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.GetFileInformationByHandleEx.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+    ]
+    kernel32.GetFileInformationByHandleEx.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    handle = kernel32.CreateFileW(
+        str(target),
+        0x0080,  # FILE_READ_ATTRIBUTES
+        0x00000007,  # FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+        None,
+        3,  # OPEN_EXISTING
+        0x02000000,  # FILE_FLAG_BACKUP_SEMANTICS
+        None,
+    )
+    invalid_handle = ctypes.c_void_p(-1).value
+    if handle in (None, 0, invalid_handle):
+        return st.st_ctime_ns
+    try:
+        info = _FileBasicInfo()
+        if kernel32.GetFileInformationByHandleEx(handle, 0, ctypes.byref(info), ctypes.sizeof(info)):
+            return int(info.ChangeTime)
+        return st.st_ctime_ns
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def _fs_stat_stamp(target: Path, st: os.stat_result) -> str:
     """Opaque change validator shared by ``/api/fs/stat`` and ``/api/fs/read-data-url`` ETag
-    (catches edits, resizes, same-size/same-mtime in-place rewrites via ctime, and atomic swaps)."""
-    identity = f"{target}\0{st.st_dev}\0{st.st_ino}\0{st.st_size}\0{st.st_mtime_ns}\0{st.st_ctime_ns}"
+    (catches edits, resizes, same-size/same-mtime in-place rewrites via change time, and atomic swaps)."""
+    change_time = _fs_change_time_ns(target, st)
+    identity = f"{target}\0{st.st_dev}\0{st.st_ino}\0{st.st_size}\0{st.st_mtime_ns}\0{change_time}"
     return hashlib.sha256(identity.encode("utf-8", "surrogateescape")).hexdigest()[:32]
 
 

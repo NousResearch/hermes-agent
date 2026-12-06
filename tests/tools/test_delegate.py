@@ -4165,15 +4165,10 @@ class TestProfileContract(unittest.TestCase):
         self.assertIn("invalid", desc.lower())
         self.assertIn("reserved", desc.lower())
 
-    def test_no_profile_used_attribute_remains(self):
-        """No reference to the old _profile_used attribute should exist in delegate_tool code."""
-        source_path = os.path.join(os.path.dirname(__file__), "..", "..", "tools", "delegate_tool.py")
-        source = open(source_path).read()
-        self.assertNotIn("_profile_used", source)
-
     def test_registry_handler_forwards_profile(self):
-        """The registry-registered handler must pass profile= to delegate_task."""
-        import inspect as _inspect
+        """The registry-registered handler must forward the profile argument
+        to delegate_task — verified by calling the handler, not by reading
+        its source (AGENTS.md: never read source code in tests)."""
         from tools.delegate_tool import registry
 
         # Find the handler registered for delegate_task
@@ -4182,10 +4177,39 @@ class TestProfileContract(unittest.TestCase):
         handler = getattr(entry, "handler", None)
         self.assertIsNotNone(handler, "handler not found in registry entry")
 
-        # Inspect the handler source — it must mention profile=
-        handler_src = _inspect.getsource(handler)
-        self.assertIn("profile=args.get", handler_src,
-                      "Registry handler must forward profile=args.get('profile')")
+        # Behavioural proof: invoke the handler and assert the forwarded kwarg.
+        with patch("tools.delegate_tool.delegate_task") as mock_dt:
+            mock_dt.return_value = json.dumps({"results": []})
+            handler({"goal": "check profile routing", "profile": "zoe"})
+        self.assertIsNotNone(mock_dt.call_args)
+        assert mock_dt.call_args is not None
+        self.assertIn(
+            "profile", mock_dt.call_args.kwargs,
+            "Registry handler must forward the profile argument to delegate_task",
+        )
+        self.assertEqual(mock_dt.call_args.kwargs["profile"], "zoe")
+
+    def test_registry_handler_forwards_tasks_profile(self):
+        """A profile inside a tasks[] batch must survive the model-facing
+        field-stripping and reach delegate_task per task."""
+        from tools.delegate_tool import registry
+
+        entry = registry._tools.get("delegate_task")
+        self.assertIsNotNone(entry, "delegate_task not found in registry")
+        handler = entry.handler
+        self.assertIsNotNone(handler, "handler not found in registry entry")
+        assert handler is not None
+
+        with patch("tools.delegate_tool.delegate_task") as mock_dt:
+            mock_dt.return_value = json.dumps({"results": []})
+            handler({"tasks": [
+                {"goal": "A", "profile": "zoe"},
+                {"goal": "B", "profile": "free"},
+            ]})
+        self.assertIsNotNone(mock_dt.call_args)
+        assert mock_dt.call_args is not None
+        forwarded = mock_dt.call_args.kwargs["tasks"]
+        self.assertEqual([t.get("profile") for t in forwarded], ["zoe", "free"])
 
     def test_profile_secret_scope_failure_is_fail_closed(self):
         """_resolve_profile_config must raise when profile secrets cannot load."""

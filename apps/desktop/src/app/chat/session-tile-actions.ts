@@ -381,14 +381,16 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
           onRecovered: bindRecoveredRuntime
         }
       )
-      finishStop(attempt)
-      clearStoppedTurnPanels(sessionId)
+      // A new send while the Stop was pending owns the tile now: leave its panels.
+      if (finishStop(attempt, readState())) {
+        clearStoppedTurnPanels(sessionId)
+      }
     } catch (err) {
       const { before, stopped } = attempt
 
       // The agent is still working: the tile reads running again, with a Retry. Not when the turn
       // settled (or another Stop began) meanwhile: that state is newer than this Stop's.
-      if (finishStop(attempt) && before && stopped) {
+      if (finishStop(attempt, readState()) && before && stopped) {
         update(current => revertStoppedTurn(current, before, stopped))
       }
 
@@ -396,7 +398,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
         action: { label: copy.stopRetry, onClick: () => void cancelRunRef.current() }
       })
     }
-  }, [bindRecoveredRuntime, copy.stopFailed, copy.stopRetry, requestSessionGateway, update])
+  }, [bindRecoveredRuntime, copy.stopFailed, copy.stopRetry, readState, requestSessionGateway, update])
 
   const cancelRunRef = useRef(cancelRun)
   cancelRunRef.current = cancelRun

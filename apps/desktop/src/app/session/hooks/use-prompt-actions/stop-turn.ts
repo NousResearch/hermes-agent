@@ -69,16 +69,17 @@ export function retireStop(sessionId: string): void {
   pendingStops.delete(sessionId)
 }
 
-/** The gateway answered `attempt`. True when it still owned the session's stopped state (no settle
- *  and no newer Stop since), so a refusal may roll that state back. */
-export function finishStop(attempt: StopAttempt): boolean {
+/** The gateway answered `attempt`. True when it still owns the session's stopped state: no settle,
+ *  no newer Stop, and no new turn since (`current` is not busy). Only then may a refusal roll that
+ *  state back, or an acceptance clear the turn's panels: either would otherwise hit newer work. */
+export function finishStop(attempt: StopAttempt, current: ClientSessionState | undefined): boolean {
   if (pendingStops.get(attempt.sessionId) !== attempt) {
     return false
   }
 
   pendingStops.delete(attempt.sessionId)
 
-  return true
+  return !current?.busy
 }
 
 /**

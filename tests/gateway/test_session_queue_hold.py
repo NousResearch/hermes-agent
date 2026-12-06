@@ -142,3 +142,42 @@ async def test_a_retried_send_of_the_held_message_does_not_resume_the_queue(tmp_
         if task is not None:
             await asyncio.wait_for(task, 30)
         assert turn.ran == ['running'], 'retrying the held message resumed the queue'
+
+
+@pytest.mark.asyncio
+async def test_a_claim_returned_to_a_hold_is_shown_queued_and_held(tmp_path, monkeypatch):
+    """The claim commits while the Stop runs: its hold can read (and publish) the row as started. The
+    returned claim must be published queued again, or viewers lose the row and its Resume."""
+    import threading
+    from gateway.session_queue_hold import hold
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    turn, frames = StoppableTurn(monkeypatch), []
+    authority.sessions['s'].event_stream.observers.add(frames.append)
+    await _submit(authority, 'running')
+    await asyncio.wait_for(turn.claimed.wait(), 30)
+    await _submit(authority, 'follow-up')
+    generation = authority._handle(REF).execution_generation
+    admissions, committed, proceed = authority.persistence.admissions, threading.Event(), threading.Event()
+    claim = admissions.claim
+
+    def claim_then_wait(**kwargs):  # the claim's write commits, then its loop-side stamp waits
+        row = claim(**kwargs)
+        if row is not None:
+            committed.set()
+            proceed.wait(30)
+        return row
+    monkeypatch.setattr(admissions, 'claim', claim_then_wait)
+    turn.release.set()
+    await asyncio.wait_for(asyncio.to_thread(committed.wait, 30), 35)
+    assert hold(authority, REF, generation)  # the Stop's hold, read while that claim is committed
+    proceed.set()
+    await asyncio.wait_for(authority.sessions['s'].task, 30)
+    with db:
+        assert turn.ran == ['running']
+        assert ('follow-up', 'queued', None) in _ledger(authority.persistence)
+    infos = [f['params']['payload'] for f in frames
+             if f['params']['type'] == 'session.info' and 'pending' in f['params']['payload']]
+    last = infos[-1]
+    assert [row['status'] for row in last['pending']] == ['queued'], last['pending']
+    assert last['queue_held'] is True

@@ -18,7 +18,11 @@ from typing import Any, Dict, List, Tuple
 
 from agent.display import KawaiiSpinner
 from agent.interrupt_control import interrupt_issuer, interrupted_during_api_call_reason
-from agent.kanban_stop import owned_kanban_task, terminal_board_success_done
+from agent.kanban_stop import (
+    board_says_run_superseded,
+    owned_kanban_task,
+    terminal_board_success_done,
+)
 from agent.turn_context_compaction import _reanchor
 from agent.turn_truncation import boosted_output_cap
 
@@ -355,6 +359,22 @@ class IterationStart:
     final_response: Any = None
 
 
+def _goal_active_for_agent(agent: Any) -> bool:
+    """Does an ACTIVE goal own this session's termination? While the goal judge is live it —
+    not the terminal-tool latch — ends goal workers (it already grades the board state each
+    turn and bounds itself with the turn budget). Fail-open: unreadable goal state counts as
+    active, so the policy stop never silently kills a turn it could not justify."""
+    sid = getattr(agent, "session_id", None)
+    if not sid:
+        return False
+    try:
+        from hermes_cli.goals import load_goal
+        state = load_goal(sid)
+    except Exception:
+        return True
+    return state is not None and getattr(state, "status", None) == "active"
+
+
 def begin_iteration(
     agent: Any, *, messages: Any, conversation_history: Any, original_user_message: Any,
     api_call_count: Any, interrupted: Any, _turn_exit_reason: Any, final_response: Any = None,
@@ -398,11 +418,16 @@ def begin_iteration(
         return _verdict("break")
 
     # F2 (t_1f90d09f): a worker whose terminal board tool already SUCCEEDED for its own card
-    # is done — the card reached its next owner and every further model turn is inference
-    # spent on an interpreter that must not touch the board again (this is what kept a zombie
-    # conversing 78 minutes past a successful kanban_block). The latch is set by the kanban
-    # tool layer when the handler's success payload lands.
-    if terminal_board_success_done():
+    # AND whose pinned run the board has since moved on from is done — the card reached its
+    # next owner, every further model turn is inference spent on an interpreter that can never
+    # touch the board again (this is what kept a zombie conversing 78 minutes past a successful
+    # kanban_block). Two exemptions keep this a POLICY stop, not a contract break: (a) a run
+    # that still owns its card may keep iterating after its own kanban_complete lands — the
+    # real-dispatcher lifecycle contract runs >=4 tool iterations through exactly that moment;
+    # (b) a live goal owns its session's termination — the judge already ends goal workers when
+    # the work is done, and preemption at the latch would skip that verdict.
+    if (terminal_board_success_done() and board_says_run_superseded()
+            and not _goal_active_for_agent(agent)):
         _turn_exit_reason = "kanban_terminal_tool_succeeded"
         if not final_response:
             final_response = (

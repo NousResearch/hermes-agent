@@ -123,11 +123,12 @@ def _terminal_agent():
 
 
 def test_terminal_board_success_breaks_the_loop_before_the_next_call(monkeypatch):
-    """F2 (t_1f90d09f): once a terminal board tool SUCCEEDED for the worker's own card, the
-    next iteration must not reach the provider — the turn ends with a policy answer."""
+    """F2 (t_1f90d09f): a landed terminal tool PLUS a board that moved on from the pinned run
+    — the next iteration must not reach the provider, the turn ends with a policy answer."""
     import agent.turn_iteration_prep as tip
 
     monkeypatch.setattr(tip, "terminal_board_success_done", lambda: True)
+    monkeypatch.setattr(tip, "board_says_run_superseded", lambda: True)
     monkeypatch.setattr(tip, "owned_kanban_task", lambda: "t_landed")
     verdict = begin_iteration(
         _terminal_agent(), messages=[], conversation_history=[], original_user_message="hi",
@@ -145,6 +146,7 @@ def test_terminal_board_success_keeps_a_real_final_response(monkeypatch):
     import agent.turn_iteration_prep as tip
 
     monkeypatch.setattr(tip, "terminal_board_success_done", lambda: True)
+    monkeypatch.setattr(tip, "board_says_run_superseded", lambda: True)
     monkeypatch.setattr(tip, "owned_kanban_task", lambda: "t_landed")
     verdict = begin_iteration(
         _terminal_agent(), messages=[], conversation_history=[], original_user_message="hi",
@@ -152,6 +154,26 @@ def test_terminal_board_success_keeps_a_real_final_response(monkeypatch):
         final_response="the real answer",
     )
     assert verdict.final_response == "the real answer"
+
+
+def test_latch_alone_never_breaks_an_owning_run(monkeypatch):
+    """The real-dispatcher contract half: the worker's OWN run keeps current_run_id after its
+    successful kanban_complete and may keep iterating — the latch alone must not stop it."""
+    import agent.turn_iteration_prep as tip
+
+    monkeypatch.setattr(tip, "terminal_board_success_done", lambda: True)
+    monkeypatch.setattr(tip, "board_says_run_superseded", lambda: False)
+    monkeypatch.setattr(tip, "owned_kanban_task", lambda: "t_landed")
+    agent = _terminal_agent()
+    agent._budget_grace_call = False
+    agent._touch_activity = lambda note: None
+    budget = SimpleNamespace(remaining=5, used=1, max_total=9, consume=lambda: True)
+    agent.iteration_budget = budget
+    verdict = begin_iteration(
+        agent, messages=[], conversation_history=[], original_user_message="hi",
+        api_call_count=3, interrupted=False, _turn_exit_reason="unknown",
+    )
+    assert verdict.action == "fallthrough"
 
 
 def test_fallthrough_passes_final_response_through_untouched(monkeypatch):
@@ -172,3 +194,29 @@ def test_fallthrough_passes_final_response_through_untouched(monkeypatch):
     )
     assert verdict.action == "fallthrough"
     assert verdict.final_response == "carry me"
+
+
+def test_active_goal_owns_termination_over_the_terminal_latch(monkeypatch):
+    """The goal judge — not the latch — ends goal-mode workers: an active goal must keep
+    continuation turns alive past a successful kanban_complete (real-dispatcher contract)."""
+    import types
+
+    import agent.turn_iteration_prep as tip
+    from hermes_cli import goals
+
+    monkeypatch.setattr(tip, "terminal_board_success_done", lambda: True)
+    monkeypatch.setattr(tip, "board_says_run_superseded", lambda: True)
+    monkeypatch.setattr(tip, "owned_kanban_task", lambda: "t_landed")
+    monkeypatch.setattr(goals, "load_goal",
+                        lambda sid: types.SimpleNamespace(status="active"))
+    agent = _terminal_agent()
+    agent._budget_grace_call = False
+    agent._touch_activity = lambda note: None
+    agent.session_id = "local-goal-session"
+    budget = SimpleNamespace(remaining=5, used=1, max_total=9, consume=lambda: True)
+    agent.iteration_budget = budget
+    verdict = begin_iteration(
+        agent, messages=[], conversation_history=[], original_user_message="hi",
+        api_call_count=1, interrupted=False, _turn_exit_reason="unknown",
+    )
+    assert verdict.action == "fallthrough", "the judge owns this session, not the latch"

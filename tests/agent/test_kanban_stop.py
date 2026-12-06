@@ -228,3 +228,50 @@ def test_lifecycle_hooks_are_inert_without_a_worker_context(monkeypatch):
         assert not ks.terminal_board_success_done()
     finally:
         ks.reset_worker_stop_state()
+
+
+def test_board_says_run_superseded_matches_the_board(tmp_path, monkeypatch):
+    """The predicate reads the real board: an owned running run must NOT fire (the
+    real-dispatcher contract after a successful kanban_complete), and the blocked/reclaimed
+    shape — no run on the card while the interpreter pins one — MUST fire (the zombie class)."""
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_DELEGATED_CHILD_CONTEXT", raising=False)
+    from pathlib import Path as _P
+    monkeypatch.setattr(_P, "home", lambda: tmp_path)
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    kb._INITIALIZED_PATHS.clear()
+    kb.init_db()
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="zombie shape", assignee="w")
+        assert kb.claim_task(conn, tid) is not None
+        run_id = kb._current_run_id(conn, tid)
+    finally:
+        conn.close()
+    import agent.kanban_stop as ks
+    monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+    monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(run_id))
+    ks.reset_worker_stop_state()
+    try:
+        assert not ks.board_says_run_superseded(), "our run owns the card: never fire"
+        conn = kbc.connect()
+        try:
+            conn.execute("UPDATE tasks SET current_run_id = NULL WHERE id = ?", (tid,))
+            conn.commit()
+        finally:
+            conn.close()
+        assert ks.board_says_run_superseded(), "board dropped the run: fire"
+        # The contract half: the terminal state my own tools landed the card in (done/review)
+        # is NOT supersession — the worker is entitled to compose its final answer.
+        conn = kbc.connect()
+        try:
+            conn.execute("UPDATE tasks SET status = 'done' WHERE id = ?", (tid,))
+            conn.commit()
+        finally:
+            conn.close()
+        assert not ks.board_says_run_superseded(), "own-success done window: never fire"
+    finally:
+        ks.reset_worker_stop_state()

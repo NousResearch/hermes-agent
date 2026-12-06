@@ -38,6 +38,42 @@ function botChatAriaProps(ariaLabel: string | undefined, nameId: string, subtitl
   }
 }
 
+function resolveAgentRosterBot(
+  agent: SimplifiedAgent,
+  roster: readonly RosterRow[]
+): { bot: RosterRow; description: string | undefined; key: string } {
+  const fallbackBot: RosterRow = {
+    name: agent.profile,
+    connectionId: agent.connectionId ?? undefined,
+    connectionKind: agent.connectionKind,
+    connectionLabel: agent.gateway,
+    targetProfile: agent.targetProfile || agent.profile,
+    sourceScoped: Boolean(agent.connectionId)
+  }
+
+  const key = botRosterKey(fallbackBot)
+  const isLocal = !agent.connectionId || agent.connectionId === 'local'
+
+  const matched =
+    roster.find(row => botRosterKey(row) === key) ??
+    (isLocal
+      ? roster.find(
+          row => (!row.connectionId || row.connectionId === 'local') && !row.remoteSource && row.name === agent.profile
+        )
+      : undefined)
+
+  const bot: RosterRow = matched
+    ? {
+        ...matched,
+        ...fallbackBot,
+        canonical_session: matched.canonical_session,
+        last_session: matched.last_session
+      }
+    : fallbackBot
+
+  return { bot, description: matched?.description, key }
+}
+
 interface SimplifiedBotChatRowProps {
   agent: SimplifiedAgent
   appearance?: 'card' | 'hidden'
@@ -67,17 +103,7 @@ export function SimplifiedBotChatRow({
   const nameId = useId()
   const subtitleId = useId()
 
-  const bot: RosterRow = {
-    name: agent.profile,
-    connectionId: agent.connectionId ?? undefined,
-    connectionKind: agent.connectionKind,
-    connectionLabel: agent.gateway,
-    targetProfile: agent.targetProfile || agent.profile,
-    sourceScoped: Boolean(agent.connectionId)
-  }
-
-  const key = botRosterKey(bot)
-  const description = roster.find(row => botRosterKey(row) === key)?.description
+  const { bot, description, key } = resolveAgentRosterBot(agent, roster)
   const subtitle = summary || (appearance === 'card' ? description || fallbackSummary : undefined)
   const loading = pending?.key === key
 

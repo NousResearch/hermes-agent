@@ -18,15 +18,28 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { RosterRow } from './types'
 
-const { hostMock, markUnreadMock, storageMock } = vi.hoisted(() => ({
-  hostMock: {
-    notify: vi.fn(),
-    request: vi.fn(),
-    state: { connectionId: { get: () => 'local' }, focusedSessionOwner: null, profile: { get: () => 'default' } }
-  },
-  markUnreadMock: vi.fn(),
-  storageMock: { get: vi.fn(), set: vi.fn() }
-}))
+const { hostMock, markUnreadMock, storageMock } = vi.hoisted(() => {
+  let focused = ''
+
+  return {
+    hostMock: {
+      notify: vi.fn(),
+      request: vi.fn(),
+      setFocused: (id: string) => {
+        focused = id
+      },
+      state: {
+        busy: { get: () => false },
+        connectionId: { get: () => 'local' },
+        focusedSessionOwner: null,
+        focusedStoredSessionId: { get: () => focused },
+        profile: { get: () => 'default' }
+      }
+    },
+    markUnreadMock: vi.fn(),
+    storageMock: { get: vi.fn(), set: vi.fn() }
+  }
+})
 
 vi.mock('@hermes/plugin-sdk', async () => {
   const { atom } = await import('nanostores')
@@ -86,6 +99,7 @@ async function loadActions() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  hostMock.setFocused('')
 })
 
 describe('the first poll only seeds watermarks', () => {
@@ -262,6 +276,42 @@ describe('new activity after the seed', () => {
     trackInboundActivity([noCanonicalId(6000)])
 
     expect(markUnreadMock.mock.calls).toEqual([['visible-1', 'worker']])
+  })
+
+  it('does not mark a visible last_session unread while it is the focused session', async () => {
+    const { trackInboundActivity } = await loadActions()
+
+    const busyHere = (visibleLastActive: number) =>
+      ({
+        canonical_session: { id: 'bot-chat', last_active: 100, preview: 'quiet' },
+        last_session: { id: 'visible-1', last_active: visibleLastActive, preview: 'reply' },
+        name: 'home'
+      }) as RosterRow
+
+    trackInboundActivity([busyHere(5000)])
+    hostMock.setFocused('visible-1')
+    trackInboundActivity([busyHere(6000)])
+
+    expect(markUnreadMock).not.toHaveBeenCalled()
+  })
+
+  it('files unread markers under targetProfile when a remote alias differs from its backend profile', async () => {
+    const { trackInboundActivity } = await loadActions()
+
+    const aliased = (lastActive: number) =>
+      ({
+        canonical_session: { id: 'bot-chat', last_active: lastActive, preview: 'ping' },
+        connectionId: 'remote-a',
+        name: 'alias-name',
+        route: { connectionId: 'remote-a', mode: 'remote', profile: 'alias-name', targetProfile: 'backend-worker' },
+        sourceScoped: true,
+        targetProfile: 'backend-worker'
+      }) as RosterRow
+
+    trackInboundActivity([aliased(5000)])
+    trackInboundActivity([aliased(6000)])
+
+    expect(markUnreadMock).toHaveBeenCalledWith('bot-chat', 'backend-worker')
   })
 
   it('tracks two same-named bots on different connections independently', async () => {

@@ -27,8 +27,9 @@ from agent.secret_scope import get_secret_str
 from hermes_cli.auth import (  # resolve_external_process_provider_credentials is read via origin by runtime_provider_backends
     ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, AuthError, DEFAULT_CODEX_BASE_URL, MODEL_RATE_LIMITED_CODE, DEFAULT_QWEN_BASE_URL, DEFAULT_XAI_OAUTH_BASE_URL,
     PROVIDER_REGISTRY, _agent_key_is_usable, _nous_inference_env_override, _qwen_base_url, format_auth_error, resolve_provider,
+    QWEN_SUBSCRIPTION_BASE_URL, _qwen_subscription_base_url,
     resolve_nous_runtime_credentials, resolve_codex_runtime_credentials, resolve_xai_oauth_runtime_credentials,
-    resolve_qwen_runtime_credentials, resolve_api_key_provider_credentials,
+    resolve_qwen_runtime_credentials, resolve_qwen_subscription_runtime_credentials, resolve_api_key_provider_credentials,
     resolve_external_process_provider_credentials,
     has_usable_secret, is_actual_local_base_url, looks_like_openrouter_key, normalize_actual_base_url,
 )
@@ -640,6 +641,7 @@ from hermes_cli.runtime_provider_backends import (
 _POOL_ENTRY_SIMPLE_MODES: dict[str, tuple] = {
     "openai-codex": ("codex_responses", DEFAULT_CODEX_BASE_URL), "xai-oauth": ("codex_responses", DEFAULT_XAI_OAUTH_BASE_URL),
     "qwen-oauth": ("chat_completions", DEFAULT_QWEN_BASE_URL), "openrouter": ("chat_completions", OPENROUTER_BASE_URL),
+    "qwen-subscription": ("chat_completions", QWEN_SUBSCRIPTION_BASE_URL),
     "minimax-oauth": ("anthropic_messages", lambda: getattr(PROVIDER_REGISTRY.get("minimax-oauth"), "inference_base_url", "")),
     "xai": ("codex_responses", ""),
 }
@@ -899,6 +901,15 @@ def _explicit_qwen(requested_provider, model_cfg, api_key, explicit_base_url, ta
                     requested_provider=requested_provider)
 
 
+def _explicit_qwen_subscription(requested_provider, model_cfg, api_key, explicit_base_url, target_model):
+    # Same rule as qwen-oauth: a supplied token wins; the CLI subscription file is read only without one.
+    api_key, base_url, expires_at_ms = _creds_fallback(
+        api_key, explicit_base_url, explicit_base_url or _qwen_subscription_base_url(),
+        None, "expires_at_ms", resolve_qwen_subscription_runtime_credentials)
+    return _runtime("qwen-subscription", "chat_completions", base_url, api_key, source="explicit", expires_at_ms=expires_at_ms,
+                    requested_provider=requested_provider)
+
+
 def _explicit_nous(requested_provider, model_cfg, api_key, explicit_base_url, target_model):
     state = auth_mod.get_provider_auth_state("nous") or {}
     base_url = (explicit_base_url or _nous_inference_env_override()
@@ -948,6 +959,7 @@ def _explicit_api_key_provider(provider, pconfig, requested_provider, model_cfg,
 # registry ``api_key`` path (or None when the provider takes no explicit creds).
 _EXPLICIT_RESOLVERS: dict[str, Callable[..., dict[str, Any]]] = {
     "anthropic": _explicit_anthropic, "openai-codex": _explicit_codex, "nous": _explicit_nous, "qwen-oauth": _explicit_qwen,
+    "qwen-subscription": _explicit_qwen_subscription,
     "azure-foundry": lambda rq, mc, key, url, tm: _resolve_azure_foundry_runtime(requested_provider=rq, model_cfg=mc,
                                                                                  explicit_api_key=key, explicit_base_url=url),
 }
@@ -995,6 +1007,8 @@ _OAUTH_RUNTIME_PROVIDERS: dict[str, _OAuthRuntimeSpec] = {
                                    "last_refresh", "Auto-detected xAI OAuth provider but credentials failed", DEFAULT_XAI_OAUTH_BASE_URL),
     "qwen-oauth": _OAuthRuntimeSpec(lambda: resolve_qwen_runtime_credentials(), "chat_completions", "qwen-cli",
                                     "expires_at_ms", "Qwen OAuth credentials failed"),
+    "qwen-subscription": _OAuthRuntimeSpec(lambda: resolve_qwen_subscription_runtime_credentials(), "chat_completions",
+                                           "qwen-cli-subscription", "expires_at_ms", "Qwen Plus subscription credentials failed"),
 }
 
 

@@ -717,9 +717,12 @@ class ProviderProfile:
         """``hermes auth remove`` of *source*: ``(sources_to_suppress, hints)``; None = generic removal."""
         return None
 
-    def refresh_runtime_credentials(self, *, reason: str) -> tuple[str, str | None] | None:
+    def refresh_runtime_credentials(self, *, reason: str, rejected_token: str | None = None) -> tuple[str, str | None] | None:
         """Re-mint the live client's ``(api_key, base_url or None)`` on ``reason`` (``unauthorized`` |
-        ``stale`` | ``auxiliary_unauthorized``); None = nothing fresher. Error path only, I/O allowed."""
+        ``stale`` | ``auxiliary_unauthorized``); None = nothing fresher. Error path only, I/O allowed.
+        ``rejected_token`` is the bearer the endpoint just refused: a provider sharing a rotating
+        credential file re-reads it and adopts a fresher token another request already minted, re-minting
+        only when the file still holds the rejected token (the CLI's getAccessToken(rejectedToken) guard)."""
         return None
 
     def is_stale_credential_error(self, *, status_code: int | None, message: str) -> bool:
@@ -729,6 +732,13 @@ class ProviderProfile:
     def credential_refresh_notice(self, *, reason: str) -> str:
         """Status line after ``refresh_runtime_credentials(reason=...)`` succeeded; "" = generic wording."""
         return ""
+
+    def credential_refresh_retry_after(self, *, reason: str) -> float | None:
+        """Seconds the provider's refresh is cooldown-gated for after ``refresh_runtime_credentials``
+        declined; None = no cooldown. The recovery path waits this out and retries instead of
+        surfacing a terminal sign-in failure. Pure read; the default None leaves other providers
+        on their existing terminal path."""
+        return None
 
     def request_rejection_hint(self, *, status_code: int | None, base_url: str) -> tuple[str, ...]:
         """User-facing lines explaining an endpoint's hard rejection of *any* route (pure); default none."""

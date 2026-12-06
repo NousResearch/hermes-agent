@@ -477,7 +477,7 @@ vertex:
 ### Qwen Portal (OAuth)
 
 :::warning Discontinued
-Qwen ended the Qwen OAuth free tier on 2026-04-15, and current Qwen CLI no longer offers the login or writes `~/.qwen/oauth_creds.json`. New logins cannot complete. To keep using Qwen models, pick an API-key provider in `hermes model`: **Alibaba Cloud (Token Plan)** (`alibaba-token-plan`), **Alibaba Cloud (Coding Plan)** (`alibaba-coding-plan`) or **Qwen Cloud** (`alibaba`, `DASHSCOPE_API_KEY`). Qwen Plus subscription logins (`~/.qwen/subscription_credentials.json`) are not supported yet ([#156945](https://github.com/NousResearch/hermes-agent/issues/156945)).
+Qwen ended the Qwen OAuth free tier on 2026-04-15, and the current Qwen CLI no longer offers the login or writes `~/.qwen/oauth_creds.json`. New logins cannot complete. To keep using Qwen models, pick an API-key provider in `hermes model`: **Alibaba Cloud (Token Plan)** (`alibaba-token-plan`), **Alibaba Cloud (Coding Plan)** (`alibaba-coding-plan`) or **Qwen Cloud** (`alibaba`, `DASHSCOPE_API_KEY`). Qwen Plus subscription logins (`~/.qwen/subscription_credentials.json`) use the separate **Qwen Plus (Qwen CLI login)** provider below. Because the portal no longer exists, picking **Qwen OAuth** in `hermes model` now routes to that Qwen CLI login instead of failing — it reuses an existing CLI login, or starts Hermes' own browser sign-in if none is present. `hermes auth add qwen-oauth` routes to the same provider and registers an independent Qwen Plus account (see below).
 :::
 
 `qwen-oauth` reads the token file the old Qwen CLI free-tier login wrote (`~/.qwen/oauth_creds.json`) and keeps working only while an existing token from that login is still accepted. Hermes refreshes that token in place but cannot create a new login.
@@ -493,6 +493,40 @@ Set `HERMES_QWEN_BASE_URL` only if the portal endpoint relocates (default: `http
 
 :::tip Qwen OAuth vs Qwen Cloud (Alibaba DashScope)
 `qwen-oauth` used the consumer Qwen Portal through the old Qwen CLI login, which is discontinued. The `alibaba` provider uses Qwen Cloud (Alibaba DashScope) with a `DASHSCOPE_API_KEY`, and `alibaba-token-plan` / `alibaba-coding-plan` use Alibaba Cloud's subscription keys. Both route to Qwen-family models but live at different endpoints.
+:::
+
+### Qwen Plus (Qwen CLI login)
+
+The paid **Qwen Plus** subscription login in the current Qwen Code CLI is a separate provider: `qwen-subscription` (aliases `qwen-plus`, `qwen-sub`, `qwen-cli-subscription`). It reads `~/.qwen/subscription_credentials.json` — the file a Qwen Plus sign-in writes — refreshes the token through `auth.qwen.ai` with the CLI's own protocol, and routes inference to `https://api.qwen.ai/compatible-mode/v1`. This is **not** the discontinued free-tier `qwen-oauth` login; the two use different files, endpoints, and billing. A Qwen Plus account billed separately from Alibaba Cloud Token Plan / Coding Plan works here on its own subscription quota.
+
+Sign in with the Qwen Code CLI (run `qwen`, then /auth) or from Hermes, then pick
+**Qwen Plus (Qwen CLI login)** in `hermes model`: the model flow reuses an existing CLI login, or
+runs Hermes' own device-code sign-in against `auth.qwen.ai` (writing a CLI-compatible
+`~/.qwen/subscription_credentials.json`, so the CLI reuses it too). That shared login is the
+provider's singleton credential.
+
+To keep a second account warm as a relay, register an additional independent account — either
+choose **Add another account (keep existing)** when picking Qwen Plus in `hermes model`, or run:
+
+```bash
+# Registers a NEW independent Qwen Plus account as its own credential-pool entry, with its own
+# refresh token. It never reuses or overwrites the shared CLI singleton, so adding a second
+# account keeps the first; the pool relays to the next healthy account when one is depleted.
+hermes auth add qwen-subscription
+```
+
+Configure `config.yaml`:
+
+```yaml
+model:
+  provider: "qwen-subscription"
+  default: "qwen4-max"
+```
+
+The model list comes live from the subscription endpoint's `/models` catalog, falling back to the ids the CLI cached in the credentials file. With neither available, the picker serves the curated static list (`qwen4-max`, `qwen3.8-max`, `qwen3.8-flash`); the `hermes model` setup flow offers `qwen3.8-max`. Set `HERMES_QWEN_SUBSCRIPTION_BASE_URL` only if the inference endpoint relocates (default: `https://api.qwen.ai/compatible-mode/v1`). Reasoning controls (`/reasoning`, `agent.reasoning_effort`) are not yet wired for this provider; mapping them to the endpoint's `enable_thinking` field is a follow-up.
+
+:::note Shared login, separate from the free tier
+The singleton credential — the Qwen CLI login reused by `hermes model` — shares one subscription login file with the Qwen Code CLI. Refreshing that singleton in Hermes updates the same file the CLI reads, and a rejected refresh token (`invalid_grant`) clears the stale login file exactly as the CLI does and asks you to sign in again rather than looping. Independent accounts registered with `hermes auth add qwen-subscription` keep their own tokens in the credential pool and never read or write that shared file. The discontinued free-tier `qwen-oauth` provider above is unaffected.
 :::
 
 ### Alibaba Cloud (Coding Plan)

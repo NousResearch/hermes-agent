@@ -55,6 +55,7 @@ _MATCHING_PREFIX_STRIP_PROVIDERS: frozenset[str] = frozenset({
     "minimax-cn",
     "alibaba",
     "qwen-oauth",
+    "qwen-subscription",
     "xiaomi",
     "arcee",
     "ollama-cloud",

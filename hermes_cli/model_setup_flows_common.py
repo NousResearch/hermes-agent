@@ -203,17 +203,22 @@ def _run_login(login_fn, *args, **kwargs) -> bool:
     return True
 
 
-def _oauth_gate(logged_in: bool, name: str, login_fn, *login_args, fresh_name: str = "", recheck=None) -> bool:
+def _oauth_gate(logged_in: bool, name: str, login_fn, *login_args, fresh_name: str = "", recheck=None,
+                add_fn=None) -> bool:
     """Login-or-reuse step for OAuth providers. Not logged in → start a login. Logged in →
-    use / reauthenticate (``force_new_login``; *recheck()* must then report logged in) /
-    cancel. Returns False when the flow must stop."""
+    use / add another account (when *add_fn* is given, keeping existing credentials) /
+    reauthenticate (``force_new_login``; *recheck()* must then report logged in) / cancel.
+    Returns False when the flow must stop."""
     if not logged_in:
         _say(f"Not logged into {name}. Starting login...", "")
         return _run_login(login_fn, *login_args)
     _say(f"  {name} credentials: ✓", "")
-    choice = _prompt_auth_credentials_choice(f"{name} credentials:")
+    choice = _prompt_auth_credentials_choice(f"{name} credentials:", allow_add=add_fn is not None)
     if choice == "cancel":
         return False
+    if choice == "add":
+        _say(f"Adding another {fresh_name or name} account (keeping existing credentials)...", "")
+        return _run_login(add_fn, *login_args)
     if choice == "reauth":
         _say(f"Starting a fresh {fresh_name or name} login...", "")
         if not _run_login(login_fn, *login_args, force_new_login=True):
@@ -314,18 +319,26 @@ def _print_numbered(title: str, rows: list, default_idx: int) -> None:
         print(f"  {marker} {i}. {row}")
 
 
-def _prompt_auth_credentials_choice(title: str) -> str:
-    """Prompt for reuse / reauthenticate / cancel with the standard radio UI.
+def _prompt_auth_credentials_choice(title: str, *, allow_add: bool = False) -> str:
+    """Prompt for reuse / add / reauthenticate / cancel with the standard radio UI.
 
-    Returns one of ``"use"``, ``"reauth"``, ``"cancel"``. Falls back to a
-    numbered prompt when curses is unavailable (piped stdin, non-TTY).
+    Returns one of ``"use"``, ``"add"`` (only when *allow_add*), ``"reauth"``, ``"cancel"``.
+    Falls back to a numbered prompt when curses is unavailable (piped stdin, non-TTY).
     """
-    choices = ["Use existing credentials", "Reauthenticate (new OAuth login)", "Cancel"]
+    choices = ["Use existing credentials"]
+    keys = ["use"]
+    if allow_add:
+        choices.append("Add another account (keep existing)")
+        keys.append("add")
+    choices += ["Reauthenticate (new OAuth login)", "Cancel"]
+    keys += ["reauth", "cancel"]
     idx = _curses_choice(title, choices, 0)
     if idx is not None and idx >= 0:
         print()
-        return ("use", "reauth", "cancel")[idx]
+        return keys[idx]
     _print_numbered(title, choices, 0)
     print()
-    choice = _ask("  Choice [1/2/3]: ", raw=True, cancel_msg=None, on_cancel="1")
-    return {"2": "reauth", "3": "cancel"}.get(choice, "use")
+    choice = _ask(f"  Choice [1/{len(choices)}]: ", raw=True, cancel_msg=None, on_cancel="1")
+    if choice and choice.isdigit() and 1 <= int(choice) <= len(choices):
+        return keys[int(choice) - 1]
+    return "use"

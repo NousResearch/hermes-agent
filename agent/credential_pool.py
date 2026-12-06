@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- growth is only the qwen-subscription seed registration; the seed logic lives in hermes_cli/auth_qwen_subscription.py
 """Persistent multi-credential pool for same-provider failover."""
 
 from __future__ import annotations
@@ -895,13 +896,19 @@ def persist_pool_entries(
 #
 # Providers whose OAuth singleton lives in auth.json ``providers.<id>.tokens`` (Codex, xAI): log names (sync-message
 # form, "<name> OAuth" form), ``hermes_cli.auth`` refresh function and terminal-error predicate (looked up at call time
-# so tests can patch them).
+# so tests can patch them). qwen-subscription shares this pure-refresh dispatch for its independent ``manual:*`` pool
+# entries; its singleton lives in the shared Qwen CLI file (not auth.json), so the auth-store sync steps below are
+# no-ops for it and an independent entry never writes back to that file.
 _TOKENS_SINGLETON_PROVIDERS: dict[str, tuple[str, str, str, str]] = {
     "openai-codex": ("Codex", "Codex", "refresh_codex_oauth_pure", "_is_terminal_codex_oauth_refresh_error"),
     "xai-oauth": ("xAI OAuth", "xAI", "refresh_xai_oauth_pure", "_is_terminal_xai_oauth_refresh_error"),
+    "qwen-subscription": ("Qwen Plus", "Qwen Plus", "refresh_qwen_subscription_oauth_pure",
+                          "_is_terminal_qwen_subscription_refresh_error"),
 }
 # Built-in providers whose pool rows are re-read under the store lock before a refresh (log name).
-_POOL_ROW_SYNC_DISPLAY = {"anthropic": "Anthropic", "openai-codex": "Codex", "xai-oauth": "xAI"}
+_POOL_ROW_SYNC_DISPLAY = {
+    "anthropic": "Anthropic", "openai-codex": "Codex", "xai-oauth": "xAI", "qwen-subscription": "Qwen Plus",
+}
 
 # Built-in providers whose pooled OAuth entries ``_refresh_entry_impl`` can actually refresh. Plugin
 # providers are refreshable when their profile ships ``refresh_credential`` (see
@@ -913,7 +920,7 @@ REFRESHABLE_OAUTH_PROVIDERS = frozenset({"anthropic", "nous", *_TOKENS_SINGLETON
 # sequence must be serialized across processes under the auth-store flock.
 # ``nous`` is deliberately absent even though it is in SINGLE_USE_REFRESH_POOL_PROVIDERS:
 # its refresh path serializes on its own auth-store lock (``_refresh_entry_impl`` nous branch).
-_SINGLE_USE_REFRESH_PROVIDERS = ("openai-codex", "xai-oauth", "anthropic")
+_SINGLE_USE_REFRESH_PROVIDERS = ("openai-codex", "xai-oauth", "anthropic", "qwen-subscription")
 
 # Lock-free window between consecutive auth-store holds in a deferred refresh sweep (_refresh_pending_entries): a waiter
 # with a shorter timeout (Desktop assistant start, AUTH_LOCK_TIMEOUT_SECONDS = 15s) can acquire between two entries'
@@ -1615,13 +1622,20 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         return updated
 
     def _post_tokens_refresh(self, entry: PooledCredential) -> PooledCredential:
-        """Codex / xAI: POST the refresh and return the rotated (unpersisted) entry."""
+        """Codex / xAI / Qwen Plus: POST the refresh and return the rotated (unpersisted) entry."""
         refresh_fn_name = _TOKENS_SINGLETON_PROVIDERS[self.provider][2]
 
         def post() -> PooledCredential:
             refreshed = getattr(auth_mod, refresh_fn_name)(entry.access_token, entry.refresh_token)
-            return replace(entry, access_token=refreshed["access_token"], refresh_token=refreshed["refresh_token"],
-                           last_refresh=refreshed.get("last_refresh"))
+            updates: dict[str, Any] = {
+                "access_token": refreshed["access_token"], "refresh_token": refreshed["refresh_token"],
+                "last_refresh": refreshed.get("last_refresh"),
+            }
+            # Expiry-stamped providers (Qwen Plus) renew expires_at_ms from the token response;
+            # JWT-exp providers (Codex/xAI) derive expiry from the access token and return none.
+            if refreshed.get("expires_at_ms") is not None:
+                updates["expires_at_ms"] = refreshed["expires_at_ms"]
+            return replace(entry, **updates)
         return self._post_outside_pool_lock(entry, post)
 
     def _refresh_entry_impl(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None):
@@ -1869,6 +1883,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             return auth_mod._xai_access_token_is_expiring(
                 entry.access_token, auth_mod._xai_proactive_refresh_skew_seconds(entry.access_token),
             )
+        if self.provider == "qwen-subscription":
+            # Only independent entries carry a refresh_token; the CLI-singleton seed row has none
+            # and is renewed by the resolver reading the shared file, not by the pool.
+            return bool(entry.refresh_token) and auth_mod._qwen_subscription_token_is_expiring(entry.expires_at_ms)
         # Nous refresh can require network access and happens when runtime
         # credentials are actually resolved, not on enumeration/selection.
         return False
@@ -2490,6 +2508,14 @@ def _seed_qwen_singleton(seed: _Seeder) -> None:
         logger.debug("Qwen OAuth token seed failed: %s", exc)
 
 
+def _seed_qwen_subscription_singleton(seed: _Seeder) -> None:
+    # Seed logic lives in hermes_cli/auth_qwen_subscription.py (offline read, boundary logging).
+    from hermes_cli.auth import qwen_subscription_pool_seed
+    entry = qwen_subscription_pool_seed()
+    if entry:
+        seed.upsert(entry[0], {"auth_type": AUTH_TYPE_OAUTH, **entry[1]})
+
+
 def _seed_minimax_singleton(seed: _Seeder) -> None:
     # Read the raw auth.json state rather than resolve_minimax_oauth_runtime_credentials,
     # which always refreshes on expiry (surprise network calls during discovery).
@@ -2556,6 +2582,8 @@ def _seed_from_singletons(provider: str, entries: list[PooledCredential]) -> tup
         _seed_nous_singleton(seed, auth_store)
     elif provider == "qwen-oauth":
         _seed_qwen_singleton(seed)
+    elif provider == "qwen-subscription":
+        _seed_qwen_subscription_singleton(seed)
     elif provider == "minimax-oauth":
         _seed_minimax_singleton(seed)
     elif provider in _TOKENS_SINGLETON_PROVIDERS:

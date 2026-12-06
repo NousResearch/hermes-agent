@@ -577,6 +577,8 @@ discord:
   history_backfill_limit: 50
 ```
 
+**Per serving profile.** When a [profile route](../multi-profile-gateways.md) sends a message to a profile other than the one that owns the bot, that profile can narrow both settings for its own turns: `discord.history_backfill: false` in its `config.yaml` gives its turns no channel history, and a lower `history_backfill_limit` there caps the scan. The bot's own values still apply (a profile can only narrow them); only the serving profile's `config.yaml` counts, not its `.env`, and if that file does not parse the turn gets no backfill. This keeps other people's channel messages out of the turns of the profile that serves, say, a server's members, while the bot's own profile keeps its backfill.
+
 #### `discord.missed_message_backfill`
 
 **Type:** object — **Default:** disabled
@@ -694,6 +696,16 @@ gateway:
 - DM admin status does not imply server-channel admin status. Each scope has its own admin list.
 
 Use `/whoami` to see the active scope, your tier (admin / user / unrestricted), and which slash commands you can run.
+
+### Slash commands in a governed server {#slash-commands-in-a-governed-server}
+
+In a server listed under [`gateway.access_groups`](../multi-profile-gateways.md#access-groups) the lists above do not apply, and gating is always on. Two tiers manage such a server:
+
+- **Bot owners**, the ids in `allow_admin_from` of the bot's own profile (put them in the root `discord:` block, which a group's `users_from: [allow_admin_from]` reads too), run every command, and `/policy` for every server. An empty list names nobody.
+- **Server admins**, the users of one of that server's `admin: true` groups who are no bot owners, run only these commands, chosen for acting on their own session, chat or server: `/approve`, `/bg`, `/branch`, `/btw`, `/compress`, `/context`, `/deny`, `/discard`, `/goal` (with `/goal add`, `/goal remove` and `/goal subgoals`), `/moa`, `/mute`, `/new`, `/plan`, `/policy`, `/queue`, `/retry`, `/review`, `/start`, `/status`, `/steer`, `/stop`, `/title`, `/undo` and `/voice`. Every other command, including commands added later, stays with the bot owners, and so do plugin and quick commands (except a plugin command named `goal-add`, the permission name of `/goal add`) and "Always" on an approval. `/new` also clears the environment passthrough and credential files skills registered in the gateway process, for every session, as it does everywhere.
+- **Everyone else** in the server runs `/help` and `/whoami`; `/status` and `/context` sent while a turn is running are answered before this gating, as in every chat.
+
+A restricted group runs no skill or bundle command (`/<skill-name>`), and a `type: exec` quick command runs for bot owners only. With `/policy`, server admins manage only their own server, and there only the restricted groups listed after every group a bot owner manages ([`/policy`](../../reference/slash-commands.md#policy-access-groups)). Discord lists `/policy` in its command menu once `gateway.access_groups` is set and the bot has connected again after that (a gateway restart); typed as a message it works at once.
 
 ## Interactive Model Picker
 
@@ -996,6 +1008,16 @@ Semantics:
 This is the preferred pattern when the moderation team churns — new moderators get access the moment the role is granted, with no `.env` edit or gateway restart.
 
 **Editing the lists in `config.yaml` takes effect on the next message.** `discord.allowed_roles`, `discord.allow_from` and the channel lists are re-read when `config.yaml` changes, with no gateway restart: a role or user you remove is refused from their next message, slash command or button click. This holds for every profile a multiplexed gateway (`gateway.multiplex_profiles`) serves, including the host profile it was started with. A value set in `.env` or an external secret source still wins over `config.yaml`; one only inherited from the gateway's process environment does not. Adding the *first* role or username to a bot connected without the Server Members intent still needs a restart, because the intent is chosen at connect. A username added later is matched only after the next reconnect resolves it to an ID.
+
+### Access groups per server
+
+When different people in a server should get different profiles (you the bot's own, members a restricted one), list the server under `gateway.access_groups` instead: each message runs in the profile of the first group that matches its sender, or is dropped. Setup, rules and a recipe are in [Access groups per server](../multi-profile-gateways.md#access-groups). In such a governed server:
+
+- **The groups are the whole admission**, for messages, slash commands and button clicks alike. `DISCORD_ALLOWED_USERS`, `DISCORD_ALLOWED_ROLES`, `allow_from`, pairing, `DISCORD_ALLOW_ALL_USERS` and `GATEWAY_ALLOW_ALL_USERS` admit nobody there. A bot or webhook needs a group that lists its id under `users` (and `DISCORD_ALLOW_BOTS` still drops what it drops); a message forwarded by a relay connector is refused.
+- **Roles count only in that server.** There is no fallback to mutual servers. Discord sends the sender's roles with each message, slash command and button click, so no extra intent is needed for them. A message whose group depends on roles (admitted through a role, or by a group listed after a role group) is checked again with a fresh member lookup before it runs, so a role taken away or given in the meantime refuses it when the sender's first matching group no longer runs in the message's profile. Message edits, deletes, thread events and voice take the roles from the bot's member cache: a member who matches only through a role and is not in the cache (the Server Members intent is off) is refused for that event.
+- **Slash commands follow two tiers**, bot owners and the server's admins ([above](#slash-commands-in-a-governed-server)).
+
+Direct messages and servers without an entry keep the rules of this page.
 
 ### Mention Control
 

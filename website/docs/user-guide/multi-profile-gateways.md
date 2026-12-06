@@ -730,7 +730,7 @@ Per-turn runtime settings follow the routed profile as well: `agent.max_turns`,
 `fallback_providers`, `file_read_max_chars`, `tool_output.*`, `browser.*`
 timeouts, `timezone` (including the `TZ` handed to `execute_code` sandboxes),
 the media-delivery policy (`gateway.strict`, `media_delivery_allow_dirs`,
-`trust_recent_files*`) and the Nous `auth.json` used for auxiliary calls are all
+`media_delivery_caches`, `trust_recent_files*`) and the Nous `auth.json` used for auxiliary calls are all
 read from the profile serving the turn, never from the profile the gateway was
 launched under. The same holds for per-profile state files (`processes.json`,
 `checkpoints/`, sandbox snapshot stores, Feishu comment rules/pairing) and for
@@ -752,7 +752,9 @@ profile and never shares with the default or any sibling:
 | HTTP endpoints (`/p/<profile>/api/...`, `/p/<profile>/webhooks/...`, platform event callbacks) | The named profile's `API_SERVER_KEY`, `profile:`-bound webhook routes, and its own adapter | `401` (API server) or `404` (webhook routes, including a bad signature); delivery without an adapter is `502`/`503`, never another profile's bot |
 | Inbound-port platforms (`/p/<profile>/webhooks/twilio`, `/p/<profile>/line/webhook`, `/p/<profile>/api/messages`, …) | The named profile's own adapter and its secret (Twilio auth token, LINE channel secret, Teams app, BlueBubbles password, …); replies leave through that adapter | `401`/`403` on a wrong secret, `404` when the profile has no such adapter — never the default profile's adapter |
 | Adapter settings (`*_REQUIRE_MENTION`, `*_REACTIONS`, `*_ALLOW_BOTS`, `*_PROXY`, Discord `allow_mentions`, Matrix `allowed_users` / `ignore_user_patterns`, webhook host/port/URL, Matrix thread/session/E2EE policy, Discord backfill/attachment caps, Buzz reply mode, A2A agent card / public URL, WhatsApp bridge policy, Yuanbao home channel) | The owning profile, in this order: explicit `.env` value → its `config.yaml` → the adapter's default | The adapter's documented default — never the default profile's setting. Single-profile installs keep env-over-YAML exactly as each platform page documents |
+| Discord channel backfill of a routed turn (`discord.history_backfill`, `history_backfill_limit`) | The receiving bot's profile, narrowed by the `config.yaml` of the profile serving the turn: `false` in either turns it off, the smaller limit applies | The bot's value; no backfill when the serving profile's `config.yaml` does not parse |
 | `MEDIA:` attachment denylist | Every home under `profiles/` plus the default home, enumerated at check time | A turn can never attach another profile's `.env`, `auth.json`, `state.db`, sessions or token stores |
+| Media caches a `MEDIA:` attachment may come from (`gateway.media_delivery_caches`) | The serving profile's `config.yaml`: `all` trusts every profile's caches and the Kanban attachments; `own` only its own `cache/{images,audio,videos,documents,screenshots,generated}`, legacy `*_cache` / `browser_screenshots` folders and connector downloads; `none` no cache. `media_delivery_allow_dirs` is trusted in every mode (list the Kanban attachments folder there to deliver Kanban artifacts under `own` or `none`) | `all`, as before. A `config.yaml` that does not parse keeps its last good value, or reads `none` if it never parsed; an unknown value reads `none`. Only the cache allowlist narrows: without `gateway.strict: true` any file outside the denylist is still delivered, other profiles' caches included, and with `gateway.trust_recent_files: true` any recent one. `own` and `none` close delivery only together with `strict: true` and `trust_recent_files: false` |
 | stdio MCP child environment | Safe baseline + the profile's scoped values for secret-source names (Hermes-managed credentials excluded) + the server's own `env:` | A name the profile lacks is absent from the child — no default-profile fallthrough |
 | Outbound egress (`send_message`, shutdown/restart/`/update` notices, `/loop` wakeups, `profile:`-bound webhook delivery, `github_comment` tokens) | The profile's own connected adapter and `.env` | Clear failure; never posts through the default profile's bot |
 | Session namespace | `agent:<profile>:…` (default keeps `agent:main:…`) | Two profiles on the same chat never share history |
@@ -898,9 +900,10 @@ broadening it to every sender on the platform.
 
 Sender routing selects a profile; it is not deny-by-default authorization. A sender that
 matches no route falls through to the default/active profile, exactly like an unrouted
-channel. To give one person a privileged profile and everyone else a restricted one, declare
-the privileged sender route first, add a platform-wide catch-all route to the restricted
-profile after it, and keep the platform's own ingress allowlist in place.
+channel, unless the platform is listed in `gateway.require_profile_route` (below). To give
+one person a privileged profile and everyone else a restricted one, declare the privileged
+sender route first, add a platform-wide catch-all route to the restricted profile after it,
+and keep the platform's own ingress allowlist in place.
 
 A route applies only to messages received by the **default profile's bot**
 unless it names another bot with `bot_profile: <profile>`. Telegram DMs use the
@@ -942,6 +945,34 @@ multiplexing off the routes are ignored. If an explicit route matches but its
 target profile is not installed (or was deleted), the gateway rejects that ingress and logs the route and target. It does not run
 the default profile. Traffic that matches no route keeps the historical
 default-profile behavior.
+
+To make a route a requirement for a platform, list the platform in
+`gateway.require_profile_route` (in the same config.yaml as `profile_routes`):
+
+```yaml
+gateway:
+  multiplex_profiles: true
+  require_profile_route: [discord]
+  profile_routes:
+    - {name: owner, platform: discord, user_id: "<your user id>", profile: default}
+    - {name: everyone-else, platform: discord, profile: restricted}
+```
+
+A message of a listed platform that reaches the default profile's bot and matches
+no route is then refused (dropped, with a warning in the gateway log) instead of
+running in the default profile. So is every such message while the gateway runs
+without multiplexing, the owner's included, and any message whose route cannot be
+resolved because of an error. A deleted, misspelled (`platform: Discord`) or
+skipped catch-all route then refuses messages instead of serving them in the
+privileged profile. Messages to a secondary profile's own bot keep running in
+that profile. Platform names are case-insensitive; a value that cannot be read as
+platform names is read as every platform, and a name that is not a known platform
+protects nothing (both are logged). The setting is read when the gateway starts. If
+the gateway cannot process config.yaml then and falls back to `.env` and
+`gateway.json`, it still reads this setting from the file, or from the file's last
+good copy when the YAML does not parse; with no good copy either, the gateway runs
+without it. It applies to new messages: it does not refuse
+a turn admitted before it took effect, or one resumed after a restart.
 
 Cron jobs owned by a routed profile deliver through the shared bot too, but
 only to targets an enabled route with a `chat_id`/`thread_id` maps to that
@@ -992,6 +1023,351 @@ profile, and a profile routed to one topic names that topic in a `send_message`
 reaction target (`telegram:<chat>:<topic>`). A plugin's
 `ctx.platform_actions.add_reaction` names no thread; when it targets the turn's
 own message, the turn's topic or thread is used.
+
+### Access groups per server (`gateway.access_groups`) {#access-groups}
+
+`profile_routes` choose a profile; they admit nobody. Access groups do both for
+one server (a Discord guild): its messages run in the profile of the first group
+that matches the sender, or not at all. A server listed here is **governed**.
+Servers that are not listed, direct messages, other platforms and messages a
+secondary profile's own bot receives keep the behaviour described above.
+
+The key lives in the same `config.yaml` as `profile_routes` (the default root's
+under multiplexing, otherwise the gateway's own home). Platform keys are the
+platform's name as Hermes spells it (`discord`) and server keys the numeric id;
+an entry under any other key governs nothing, which the gateway logs once and
+`/policy status` names:
+
+```yaml
+gateway:
+  access_groups:
+    discord:
+      "111111111111111111":            # server (guild) id
+        paused: false                  # true: only admin groups pass
+        enforce_checks: true           # false: a restricted profile failing its check only warns
+        groups:                        # 1 to 32, first match wins
+          - name: operators
+            users: ["222222222222222222"]
+            profile: default
+            restricted: false
+            admin: true
+          - name: members
+            roles: ["111111111111111111"]   # the server id is @everyone
+            profile: members
+            prompt: "You answer members of this server."
+```
+
+| Group field | Form | Default | Rule |
+|---|---|---|---|
+| `name` | `a-z`, `0-9`, `_`, `-`, up to 32 characters | required | unique in the server |
+| `users` | list of user ids | `[]` | |
+| `roles` | list of role ids in this server | `[]` | a group with roles is restricted |
+| `users_from` | `[allow_admin_from]` | `[]` | counts the ids in the root `<platform>:` block's `allow_admin_from` of the same file as `users` (the bot's owners, without repeating them per server); a list written with a `${VAR}` names nobody here |
+| `profile` | profile name | required | must be served by this gateway |
+| `restricted` | bool | `true` | `false` only for a group without roles |
+| `admin` | bool | `false` | `true` only without roles and with `restricted: false` |
+| `prompt` | text, up to 4,000 characters | `""` | |
+| `fields` | plugin id → field → value | `{}` | checked against the fields the plugin registers |
+
+A group must list `users`, `roles` or `users_from`. Two groups of one server that
+run in the same profile carry the same `prompt` and `fields` (sessions are keyed
+by profile, not group). `${VAR}` references are not allowed anywhere in an entry,
+because the table is re-read only when the file changes.
+
+Rules for a governed server:
+
+- **Groups are the whole admission.** `allow_from`, `DISCORD_ALLOWED_USERS`,
+  `DISCORD_ALLOWED_ROLES`, `GATEWAY_ALLOW_ALL_USERS`, pairing, chat allowlists and
+  `allow_bots` admit nobody there. A bot or webhook passes only a group that names
+  its id under `users`; a message that arrived over a relay connector is refused.
+- **Refused means dropped.** No matching group, a paused server (except admin
+  groups), an invalid entry, a profile this gateway does not serve, or a
+  restricted group whose profile fails its check: the message is dropped
+  silently, never run in the bot's profile. The gateway logs each sender's and
+  each group's refusal once per change.
+- **A restricted group runs only in a profile that passes the
+  [baseline check](#access-groups-baseline)** of restricted profiles; until it
+  does, that group is refused and the server's other groups keep running.
+- **An admitted message runs only in its group's profile.** A queued message or
+  an internal event (auto-resume, heartbeat, plugin injection) is checked again
+  before it runs and refused when no group of its sender runs in its profile any
+  more: the group now names another profile, the server was paused, the entry
+  became invalid, or the profile fails its check. For a message whose group
+  depends on roles (matched through a role, or by a group listed after a role
+  group the sender's roles did not match), Discord is asked for the sender's
+  roles again before it runs, and those roles must pass the groups: the classic
+  role allowlist's answer admits nothing, so a message whose server gets its
+  entry while its roles are fetched is refused; an internal event
+  carries no new input of the sender, so its roles are not looked up again. A follow-up already waiting
+  inside a running turn still runs as it was admitted.
+- **Live.** A change to the file applies without a restart, to messages that
+  arrive from about a second later on (the file is checked at most once a
+  second). If the file stops parsing, cannot be read or disappears, every server it
+  governed refuses every message until it is back (the last good copy is not used
+  here). A gateway that starts without a readable file governs nothing.
+- **A restricted group needs a profile of its own.** The baseline check fails
+  for the profile that owns the receiving bot (its adapter reads that profile's
+  own environment first), so restricted groups need multiplexing and another
+  profile.
+- **Without multiplexing** only a group whose profile is the gateway's own can
+  run; every other group is refused, and a restricted group there fails its
+  check.
+- **The platform must support it.** A listed server of a platform whose adapter
+  does not declare access-group support (Discord does) refuses every message.
+
+| Server state | Entry | Effect |
+|---|---|---|
+| not governed | none | as without access groups |
+| governed, paused | `paused: true` | only admin groups pass |
+| governed, active | `paused: false` | the rules above |
+
+#### The baseline check of restricted profiles {#access-groups-baseline}
+
+A restricted group's messages run only while the `config.yaml` of its profile
+passes eight rules. `/policy check <profile>`, `/policy status` and the gateway
+log name a failed rule as `R1` … `R8` with the key and the reason, never the
+value:
+
+| Rule | The profile's `config.yaml` | Keeps out |
+|---|---|---|
+| R1 | exists, parses and is a mapping | a profile running on defaults |
+| R2 | names the platform in `platform_toolsets_exact`, saves a `platform_toolsets.<platform>` list, and the tools that list resolves to (composites, `all` and plugin toolsets expanded, `agent.disabled_toolsets` taken off) include none of the `cronjob`, `kanban` or `connections` tools and none the platform forbids restricted profiles (Discord: its `discord` and `discord_admin` tools) | toolsets added beside the list; jobs and tasks created through those tools, which run outside the turn that made them (a cron job names its own toolsets, and a Kanban task may name any profile as its assignee, whose worker runs in that profile with its own toolsets); MCP servers and connector accounts that `manage_connections` adds to a running session; platform tools that take any channel, server or member id |
+| R3 | sets `context_references.enabled: false` | files and URLs a member names with `@` |
+| R4 | sets `gateway.media_delivery_caches` to `own` or `none`, `gateway.strict: true` and `gateway.trust_recent_files: false`, and lists in `gateway.media_delivery_allow_dirs` only directories below the profile's home | attachments from other profiles' caches and from recent files anywhere on the host |
+| R5 | holds the values the platform requires of restricted profiles (Discord: `discord.history_backfill: false`), and belongs to a profile that does not own the receiving bot | other people's channel messages; settings the bot's adapter reads from its own environment before `config.yaml` |
+| R6 | sets `terminal.cwd` to an absolute path inside the profile's home that lies in no git repository whose root is outside it | a working directory, and the project context files collected from it, outside the profile |
+| R7 | names no external `memory.provider`, or one that registered access-group fields in this profile, with valid values set by the group | a memory provider that keeps one store for every group of the profile |
+| R8 | lists nobody in `approvals.approvers` (unset, `[]` and `["*"]` pass), sets `approvals.mode: manual` (unset reads as the default, `smart`), sets none of `approvals.unattended_mode`, `approvals.cron_mode` and `approvals.single_query_mode` to approve, lists nothing in `command_allowlist`, keeps the built-in `security.approval.transport`, and the gateway does not run with `--yolo` | approvers who answer every turn of the profile; dangerous commands nobody is asked about, or only a model (`smart`), a saved allowlist or a plugin transport decides |
+
+Each rule reads its key the way the setting's own reader does, and a key written
+as a `${VAR}` reference fails its rule (the check and the turn would expand it in
+different profiles' scopes).
+
+The check runs whenever a restricted group resolves. Its result is kept until the
+profile's `config.yaml` or the managed overlay, the registered field schemas, the
+tool registry or the platform's required values or forbidden tools change, which is looked at at
+most once a second: an edit on the host reaches the next message that arrives at
+least a second later. While the profile fails and `enforce_checks` is `true`, the
+group's messages are dropped and the gateway logs the first finding once per
+change; the server's other groups keep running. `enforce_checks: false` lets the
+group run and logs a warning at most once a minute, even for a profile without a
+`config.yaml`, which then runs on Hermes' defaults; only a check that could not
+judge the profile at all refuses either way. `/policy` writes no restricted group
+whose profile fails, unless a bot owner adds `force=true`.
+
+Which tools a restricted profile gets is the operator's decision. The check
+keeps the list exact and keeps out the `cronjob`, `kanban` and `connections` tools and
+the tools the platform forbids; it does not judge whether the rest is safe. A
+profile left with terminal, file or code-execution tools reaches the host, and
+with it the `hermes cron` and `hermes kanban` commands and `cron/jobs.json`. The
+check also does not judge the profile's model and auxiliary endpoints, its system
+prompt, which plugins it loads, or cron jobs the operator creates in it.
+
+#### Commands and approvals in a governed server
+
+Slash gating is always on in a governed server, whatever `allow_admin_from`,
+`group_allow_admin_from` and `user_allowed_commands` say for the chat's scope:
+
+- **Bot owners**, the ids in `allow_admin_from` of the bot's own profile, run
+  every command.
+- **Server admins**, users of an `admin: true` group who are no bot owners, run
+  a fixed list of commands for their own session, chat and server, `/policy`
+  for their server among them
+  ([the list](messaging/discord.md#slash-commands-in-a-governed-server)).
+- **Everyone else** runs `/help` and `/whoami` (and, as in every chat, gets
+  answers to `/status` and `/context` sent while a turn is running).
+- A restricted group runs no skill or bundle command (`/<skill-name>`), and a
+  `type: exec` quick command runs for bot owners only.
+- **Approvals** raised in a governed server are answered by the requester, the
+  ids `approvals.approvers` lists (a `*` there counts for nothing) and the
+  server's admins and bot owners, in place of the platform's admin lists. For a
+  restricted group's turn the requester may only deny, as may any member the
+  server admits; approving takes a listed approver or an admin. Only a bot owner
+  approves permanently ("Always", `/approve always`). "Always" in any turn a
+  restricted profile serves (a group's, a direct-message route's, or
+  `hermes -p <profile>`) writes that profile's `command_allowlist`, which then
+  fails R8, for every server using the profile, until the entry is removed.
+
+#### Recipe: a privileged group and a restricted members group {#access-groups-recipe}
+
+One bot serves you in the default profile and the members of many servers in a
+restricted one. Access groups decide which profile serves a message; they do not
+make profiles tenants. Both profiles run in one process under one OS user, and
+what a restricted profile's tools, model endpoints and loaded plugins can reach,
+its members can reach. For members you would not trust with that, run the
+gateway in its own OS user or container
+([SECURITY.md](https://github.com/NousResearch/hermes-agent/blob/main/SECURITY.md) §2.2).
+
+The default profile, which owns the bot:
+
+```yaml
+# ~/.hermes/config.yaml
+discord:
+  allow_admin_from: ["<your user id>"]  # the bot's owners; users_from reads this block only
+gateway:
+  multiplex_profiles: true
+  require_profile_route: [discord]      # nothing on Discord falls through to this profile
+  profile_routes:                       # direct messages and servers without an entry
+    - {name: operators-dm, platform: discord, user_id: "<your user id>", profile: default}
+    - {name: dms, platform: discord, profile: members}
+  access_groups:
+    discord:
+      "<server A id>":
+        groups:
+          - {name: operators, users_from: [allow_admin_from], profile: default, restricted: false, admin: true}
+          - {name: members, roles: ["<server A id>"], profile: members}
+      "<server B id>":
+        groups:
+          - {name: operators, users_from: [allow_admin_from], profile: default, restricted: false, admin: true}
+          - {name: members, roles: ["<a role id in server B>"], profile: members}
+```
+
+The restricted profile `members`:
+
+```yaml
+# ~/.hermes/profiles/members/config.yaml
+platform_toolsets: {discord: []}       # the toolsets members may use; nothing is added beside them
+platform_toolsets_exact: [discord]
+context_references: {enabled: false}
+gateway: {strict: true, trust_recent_files: false, media_delivery_caches: none}
+discord: {history_backfill: false}
+terminal: {cwd: "<absolute path of the members profile>/workspace"}
+memory: {provider: "", memory_enabled: false, user_profile_enabled: false}
+approvals: {mode: manual}              # a person decides each flagged command (R8)
+```
+
+Four of these settings also work on their own, in any profile:
+`platform_toolsets_exact`, `context_references.enabled`,
+`gateway.media_delivery_caches` and a serving profile's
+`discord.history_backfill`. With `gateway.strict`, `gateway.trust_recent_files`,
+`terminal.cwd` and `approvals.mode` they make up the baseline the check asks for; the memory
+block is the recipe's choice (an external provider would need the group's
+fields, R7). The built-in
+memory is off because it is one store for everyone the profile serves: with it
+on, what one member tells the bot reaches the other members' turns. Sessions are
+shared the same way, so a tool such as `session_search` in the list lets one
+member read another's conversations. Everything the profile's tools read and
+write (session search, memory, skills, the profile's `.env`) is shared by every
+group and server that points to the profile: audiences that must stay apart need
+a profile each. The check does not judge which of the remaining toolsets are
+safe.
+
+Set it up in this order:
+
+1. Create the restricted profile with `hermes profile create members`, set its
+   model and the one provider key it needs (`hermes -p members setup`), and give
+   it the baseline above. Leave out `--clone`: it would also copy the default
+   profile's `.env` keys, `SOUL.md`, skills, installed plugins and its
+   `MEMORY.md` and `USER.md`. It has to be a profile of its own, because the
+   check fails for `default`, the profile that owns the bot. Create the `workspace`
+   directory; if the profile's home lies inside a git repository (a dotfiles
+   repository in your home directory, say), also run `git init` in `workspace`,
+   or R6 fails.
+2. In the default profile, list yourself in `discord.allow_admin_from` and set
+   `multiplex_profiles`, `require_profile_route` and the two routes. The
+   `operators-dm` route keeps your own direct messages out of `members`.
+3. Add the first server in the classic CLI (`hermes chat`), because a gateway
+   answers `/policy` only once `gateway.access_groups` is set:
+   `/policy enable server=<server id>`. It writes the server, paused, with a
+   group `operators` that names the bot's owners (`users_from: [allow_admin_from]`,
+   or the ids of `users=<id,…>`) and runs in the bot's profile. With an empty
+   `allow_admin_from` and no `users=` it writes nothing.
+4. `/policy group members profile=members roles=<server id> server=<server id>`
+   adds the members (a server's own id is its `@everyone` role). Nothing is
+   written while `members` fails the baseline check;
+   `/policy check members server=<server id>` lists what fails.
+5. `/policy resume server=<server id>` admits the groups.
+6. Restart the gateway. Multiplexing, the routes and `require_profile_route` are
+   read when it starts, and Discord lists `/policy` in its command menu only
+   after the bot connects again; typed as a message, `/policy` works at once.
+   From here on, changes to `gateway.access_groups` apply without a restart.
+
+The CLI writes the default profile's `config.yaml`, the file a multiplexing
+gateway reads. A gateway that runs a named profile without multiplexing reads
+that profile's own `config.yaml` instead, which the CLI's `/policy` does not
+write.
+
+To run `/policy` from a direct message, the bot must admit you there: direct
+messages keep the platform's own allowlists (`DISCORD_ALLOWED_USERS`, …), so a
+member admitted only by a group cannot write to the bot. A server admin who is
+no bot owner also needs `policy` in the direct messages' `user_allowed_commands`
+(beside `allow_admin_from`). In a server channel, `/policy` acts on that server;
+`status` and fields are shown and set only in a direct message or the CLI.
+
+Keep the platform's allowlists to the people who may reach the bot outside
+governed servers. They admit nobody in a governed server, but they decide direct
+messages and servers without an entry, and every server when the gateway starts
+without a readable `config.yaml` (then nothing is governed; see below).
+
+#### What access groups do not do {#access-groups-limits}
+
+- **Profiles are not tenants.** A model serving a restricted group reaches what
+  its profile's toolsets, model and auxiliary endpoints and loaded plugins reach,
+  inside one process and one OS user. Plugins loaded in the profile see the
+  members' messages through their hooks and may call tools without going through
+  the toolset list.
+- **Only governed servers.** Direct messages, servers without an entry, other
+  platforms and a secondary profile's own bot keep their own allowlists;
+  `require_profile_route` and a catch-all route cover direct messages and servers
+  without an entry.
+- **No other surface.** The API server, cron jobs and local CLI, TUI and Desktop
+  sessions carry no message of a governed server, so access groups do not apply
+  to them. A job the operator creates in a restricted profile runs with the
+  toolsets the job names.
+- **The tool list is the operator's.** R2 keeps the `cronjob`, `kanban` and
+  `connections` tools out of a restricted profile, not the host: a profile left with terminal, file
+  or code-execution tools can reach `hermes cron`, `hermes kanban` and
+  `cron/jobs.json` through them.
+- **`enforce_checks: false` waives the check**, for a profile without a
+  `config.yaml` too, which then runs on Hermes' defaults.
+- **Roles decide restricted groups only.** Whoever may hand out roles in a
+  Discord server can move people into its restricted groups, never into an admin
+  or unrestricted group (those list user ids, and only bot owners set them).
+- **Server admins work inside their server's profiles.** They point groups only
+  at profiles a restricted group of their server already runs in; a bot owner
+  brings a new profile into a server. Within the server they can give such a
+  profile to more members, also one a bot owner's group uses for a trusted role.
+- **Server admins set plugin fields**, all but `env_name` fields. A plugin whose
+  field selects data (a tenant, a scope) declares it `env_name`, or checks that a
+  value belongs to the group's server.
+- **A memory provider's restraint is its own.** `restricted_profile` and empty
+  `access_fields` tell a provider to read and write nothing; Hermes does not
+  enforce that.
+- **Changes reach new input.** A change to the groups or to a restricted profile
+  reaches messages that arrive at least a second later; a turn already running
+  finishes in its profile, and a follow-up already waiting inside it runs as it
+  was admitted. An approval that turn raises once no group runs it there any
+  more, or in a turn without the sender's roles (an internal event's), is
+  approved by the server's admins and bot owners only. A server admin taken out
+  of the admin group, or a bot owner taken off `allow_admin_from`, can still
+  answer an approval raised before that change, by its button or a plain-text
+  reply, until the prompt times out (`approvals.timeout`); a typed `/approve` is
+  checked against the current groups.
+- **Some commands slip past the tiers.** `/status` and `/context` sent while a
+  turn runs are answered before slash gating; Discord's native `/thread` admits
+  by group but is not part of the tiers; `/new` (open to server admins) clears
+  the skills' environment passthrough for every session of the gateway process.
+- **`/policy` and other writers.** `/policy` writes take one lock and re-check the
+  file before they replace it; a change another program writes to `config.yaml`
+  at that moment can be lost. `/policy` builds the table of the file it wrote
+  off the event loop; after a change another program writes, the next message
+  from a server builds it on the event loop (about half a second at a thousand
+  governed servers). A server admin's changes are paced by their cost
+  ([`/policy`](../reference/slash-commands.md#policy-access-groups)).
+
+When a `config.yaml` stops parsing, each setting falls back differently. The
+"last good copy" is the last copy this process parsed, else the newest good
+backup Hermes keeps of the file:
+
+| Setting | The file stops parsing | No good copy |
+|---|---|---|
+| `gateway.access_groups` (bot profile) | every server it governed refuses every message until the file parses again; a gateway that starts while it does not parse governs nothing and marks no profile restricted. No copy is used | the same |
+| `gateway.require_profile_route` (bot profile, read at start) | the last good copy | off |
+| `discord.history_backfill` (serving profile) | no backfill for its turns; no copy is used | no backfill |
+| `context_references.enabled` | the last good copy | references stay literal |
+| `gateway.media_delivery_caches` (serving profile) | the last good copy | `none` |
+| `platform_toolsets_exact` | the last good copy | unset: lists stay open |
+| the baseline check (restricted profile) | R1 fails, so with `enforce_checks: true` the profile's restricted groups are refused | the same |
 
 ## Start, stop, or restart all gateways at once
 

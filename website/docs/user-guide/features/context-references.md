@@ -140,3 +140,14 @@ Invalid references produce inline warnings rather than failures:
 | URL returns no content | Warning: "no content extracted" |
 | Sensitive path | Warning: "path is a sensitive credential file" |
 | Path outside workspace | Warning: "path is outside the allowed workspace" |
+
+## Turning References Off
+
+To keep `@` references literal in a profile, set this in that profile's `config.yaml`:
+
+```yaml
+context_references:
+  enabled: false
+```
+
+Hermes then expands no reference of any kind, plugin prefixes included: nothing is read or fetched for them, and the text stays as typed. Files attached in the TUI or Desktop are passed as `@file:` references, so in such a profile the model sees their paths, not their content. The setting belongs to the profile and holds wherever a turn runs in it: the CLI, the TUI and Desktop, and messages a gateway runs in that profile, a queued follow-up included. A `config.yaml` that stops parsing keeps the setting of its last good copy; one with no good copy, or a value that does not read as true, also keeps references literal. Sessions started with `--ignore-user-config` or `--safe-mode` do not read the profile's `config.yaml`, so the setting does not apply to them.

@@ -1,7 +1,7 @@
 """Slash-command authorization verdict for the Discord adapter: the on_message gates, side-effect free."""
 from __future__ import annotations
 
-from typing import Any, Callable, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Optional, Tuple
 
 try:
     import discord
@@ -16,6 +16,11 @@ class DiscordSlashAuthMixin:
     _get_ignored_channels: Callable[[], set]
     _is_allowed_user: Callable[..., bool]
     _refresh_live_gates: Callable[[], None]
+    _role_grant: Callable[..., bool]
+    _access_group_admission: Callable[..., Optional[tuple[bool, bool]]]
+    if TYPE_CHECKING:
+        @staticmethod
+        def _interaction_server(interaction: Any) -> Any: ...
 
     # ── Slash command authorization ─────────────────────────────────────
     # ``_check_slash_authorization`` mirrors the on_message gates one-for-one. No allowlist =>
@@ -78,6 +83,10 @@ class DiscordSlashAuthMixin:
         # guild + is_dm scope the role check so the cross-guild DM bypass can't land via slash.
         # See #12136.
         interaction_guild = getattr(interaction, "guild", None)
+        # A governed server, also one the client holds no guild object for, admits by access group alone.
+        if (access := self._access_group_admission(
+                user_id, user, None if in_dm else self._interaction_server(interaction))) is not None:
+            return (True, None) if access[0] else (False, "no access group of this server admits the user")
         if not self._is_allowed_user(
             user_id, author=user, guild=interaction_guild, is_dm=in_dm,
             channel_ids=channel_keys if not in_dm else None,
@@ -87,8 +96,10 @@ class DiscordSlashAuthMixin:
 
     def _slash_role_grant(self, interaction: discord.Interaction) -> bool:
         """``role_authorized`` for an event built from ``interaction``, with the message path's
-        meaning (_discord_message_admission): a role allowlist exists and THIS actor passes the gate.
-        Re-evaluated for the interaction instead of trusted from call order, so a builder can never
-        stamp the grant on an actor the slash gate would refuse."""
+        meaning (_discord_message_admission): THIS actor passes the gate, and a role allowlist exists
+        (in a governed server: a role group admitted it). Re-evaluated for the interaction instead of
+        trusted from call order, so a builder can never stamp the grant on an actor the slash gate would refuse."""
         allowed = self._evaluate_slash_authorization(interaction)[0]  # refreshes the gate first
-        return allowed and bool(getattr(self, "_allowed_role_ids", set()))
+        in_dm = isinstance(getattr(interaction, "channel", None), discord.DMChannel)  # ty: ignore[missing-attribute]
+        user = getattr(interaction, "user", None)
+        return allowed and user is not None and self._role_grant(str(user.id), user, None if in_dm else self._interaction_server(interaction))

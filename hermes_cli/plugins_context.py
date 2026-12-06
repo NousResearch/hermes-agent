@@ -822,6 +822,24 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         release = register_session_env(self._manager.scope_key, names, resolver, owner=self.plugin_id)
         return self._track("session_env", getattr(resolver, "__qualname__", "resolver"), release)
 
+    def register_access_fields(self, schema: Mapping[str, Mapping[str, Any]]) -> PluginRegistration:
+        """Add fields to access groups under this plugin's id (``gateway.access_groups`` …
+        ``fields: {<plugin id>: {<name>: <value>}}``); *schema* maps each name to ``{type,
+        description?, default?}`` (:mod:`hermes_cli.access_fields`). A group's values reach plugins
+        only while valid against it: the ``access_group_fields`` hook, a memory provider's
+        ``initialize(access_fields=...)`` and ``gateway.access_groups.current_access()``. Registering
+        again from this profile (a provider loads more than once) changes nothing; unloading the plugin
+        drops the fields. Raises ``ValueError`` for an invalid schema."""
+        from hermes_cli import access_fields
+        plugin_id, holder = self.plugin_id, self._manager.scope_key
+        access_fields.register(plugin_id, schema, holder=holder)
+        held = next((r for r in self._manager._ownership_ledger.get(plugin_id, ())
+                     if r.active and r.kind == "access_fields"), None)
+        if held is not None:
+            return held
+        _facade().logger.debug("Plugin %s registered access group fields", self.manifest.name)
+        return self._track("access_fields", plugin_id, lambda: access_fields.unregister(plugin_id, holder=holder))
+
     def _track_callback(
         self, kind: str, key: str, callback: Callable, mapping: dict[str, list[Callable]],
         valid: set[str],

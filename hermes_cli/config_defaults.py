@@ -29,13 +29,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "fallback": {"min_switch_reset_seconds": 0},
     "credential_pool_strategies": {},
     "toolsets": ["hermes-cli"],
+    "platform_toolsets_exact": [],  # platforms whose saved platform_toolsets list is the whole set
     # journal_mode: SQLite journal mode for every Hermes DB. "wal" default; use "delete" on
     # weak-fsync/shared filesystems where WAL is not crash-safe (macOS virtiofs, NFS, SMB).
     "database": {
         "journal_mode": "wal",
         # WAL sizing pragmas (ints). None = SQLite defaults (autocheckpoint 1000 pages, no limit).
-        "wal_autocheckpoint": None,
-        "journal_size_limit": None,
+        "wal_autocheckpoint": None, "journal_size_limit": None,
     },
     # Server-process fd soft limit (clamped to the hard limit) + glibc arena cap; 0/false/null = off.
     "runtime": {"nofile_soft_limit": 4096, "malloc_arena_max": 4},
@@ -58,9 +58,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # inside the allowed ref root, so the same profile's agent can always read its
     # own attachments back (#110662). Read per profile from that profile's config;
     # a remote (ssh) workspace keeps the profile home dir either way.
-    "attachments": {
-        "storage": "hermes-home",
-    },
+    "attachments": {"storage": "hermes-home"},
+    # false: @ references (@file:, @url:, ...) stay literal text on every surface of this profile.
+    "context_references": {"enabled": True},
     "agent": {
         # Turn cap. null = unlimited (default; caps caused silent mid-task truncation). Positive int
         # caps; "none"/"unlimited"/"inf"/0/-1 also mean unlimited (resolve_turn_limit).
@@ -2125,10 +2125,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # hand (it is not an opt-out from the one-gateway-per-host model, which has none). Only the
         # AUTOMATIC path reads this: `hermes gateway migrate --multiplex` is explicit and proceeds.
         "auto_multiplex_migration": True,
-        # Route inbound chats of the default profile's bots to another profile
-        # (gateway/profile_routing.py): [{profile, platform, chat_id|user_id|guild_id|...}].
-        # Most-specific match wins; only read by the multiplexing default gateway.
+        # Route inbound chats of the default profile's bots to another profile (gateway/profile_routing.py):
+        # [{profile, platform, chat_id|user_id|guild_id|...}]; most-specific match wins; multiplexing only.
         "profile_routes": [],
+        "require_profile_route": [],  # platforms (["discord"]) whose unrouted messages are refused
+        "access_groups": {},  # per-server access groups, {<platform>: {<server id>: {...}}} (gateway/access_groups.py)
         # Scale-to-zero idle TIMEOUT only. When an instance is opted in via the NAS "Labs" toggle
         # (HERMES_SCALE_TO_ZERO env stamp) AND messaging is relay-only/absent AND a wakeUrl is
         # registered, the relay transport goes dormant so the platform (e.g. Fly autostop) can
@@ -2158,8 +2159,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Let adapters read HTTP_PROXY/HTTPS_PROXY/NO_PROXY/SSL_CERT_FILE from the environment and
         # auto-detect generic/macOS system proxies. False when the gateway inherits a proxy it must
         # not use (e.g. a scheduled task picking up a Clash/V2Ray HTTP_PROXY -> "Cannot connect to
-        # host 127.0.0.1:7890"). Per-platform vars (DISCORD_PROXY, TELEGRAM_PROXY, ...) are still
-        # honored.
+        # host 127.0.0.1:7890"). Per-platform vars (DISCORD_PROXY, TELEGRAM_PROXY, ...) are still honored.
         "trust_env": True,
         # Media delivery. False: any emitted file path is delivered natively unless under the
         # credential/system denylist (/etc, /proc, ~/.ssh, ~/.aws, ~/.hermes/.env, auth.json). True:
@@ -2168,17 +2168,17 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # can't exfiltrate host secrets. Bridged to HERMES_MEDIA_DELIVERY_STRICT.
         "strict": False,
         # Extra roots (project/scratch dirs, mounted shares) from which bare file paths may be
-        # uploaded; the Hermes cache is always trusted. List of absolute paths or one
-        # os.pathsep-separated string; tildes expanded. Bridged to HERMES_MEDIA_ALLOW_DIRS. Honored
-        # in both modes.
+        # uploaded, in both modes. List of absolute paths or one os.pathsep-separated string; tildes
+        # expanded. Bridged to HERMES_MEDIA_ALLOW_DIRS.
         "media_delivery_allow_dirs": [],
-        # Trust files whose mtime is within trust_recent_files_seconds even outside the cache/
-        # allowlist (e.g. `pandoc -o /tmp/report.pdf`); system paths stay blocked. False =
-        # pure-allowlist mode. Bridged to HERMES_MEDIA_TRUST_RECENT_FILES. Only consulted when
-        # strict is true.
+        # Caches trusted like media_delivery_allow_dirs, read from the serving profile: all = every
+        # profile's caches + Kanban attachments, own = its own, none = none (closed only with strict).
+        "media_delivery_caches": "all",
+        # Trust files whose mtime is within trust_recent_files_seconds (600 covers a multi-tool
+        # turn) even outside the cache/allowlist (e.g. `pandoc -o /tmp/report.pdf`); system paths
+        # stay blocked. False = pure-allowlist mode. Both are consulted only when strict is true.
+        # Bridged to HERMES_MEDIA_TRUST_RECENT_FILES and HERMES_MEDIA_TRUST_RECENT_SECONDS.
         "trust_recent_files": True,
-        # Recency window in seconds; 600 covers a multi-tool turn. Bridged to
-        # HERMES_MEDIA_TRUST_RECENT_SECONDS. Only consulted when strict is true.
         "trust_recent_files_seconds": 600,
         "api_server": {  # OpenAI-compatible API server platform (gateway/platforms/api_server.py).
             # Max concurrent agent runs. Requests to /v1/chat/completions, /v1/responses, and

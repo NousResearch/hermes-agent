@@ -15,14 +15,16 @@ from gateway.config import Platform
 logger = logging.getLogger(__name__)
 
 
-async def expand_references(text, *, cwd, context_length, plugins=True):
+async def expand_references(text, *, cwd, context_length, plugins=True, honor_profile_config=True):
     """``(text, refusal)``: the expanded text, or the refusal when the injection was refused. A failed
-    expansion leaves the text as typed."""
+    expansion leaves the text as typed. ``honor_profile_config=False``: the caller applied
+    ``context_references.enabled`` from the session's own config, so the profile in scope is not read."""
     from agent.i18n import t
     try:
         from agent.context_references import preprocess_context_references_async
         expand = partial(preprocess_context_references_async, cwd=cwd, context_length=context_length, allowed_root=cwd)
-        result = await (expand(text) if plugins else expand(text, plugins=False))
+        result = await (expand(text) if plugins and honor_profile_config
+                        else expand(text, plugins=plugins, honor_profile_config=honor_profile_config))
     except Exception as exc:
         logger.warning("@ context reference expansion failed: %s", exc, exc_info=True)
         return text, None
@@ -85,15 +87,20 @@ async def turn_references(runner, event, source, session_key, text):
 
 async def managed_turn_text(authority, row, policy):
     """``(text, refusal)`` for a managed worker's admitted text, expanded against the session's
-    workspace. Built-in kinds only for a bypass session, which loads no plugins; the context length
-    is the frozen policy's, never the profile file a bypass session must not read. ``None`` text means
-    the admitted text as committed."""
+    workspace. Built-in kinds only for a bypass session, which loads no plugins; the context length and
+    ``context_references.enabled`` are the session's own policy config (what its worker reads), never
+    the profile in scope, whose file a bypass session must not read. ``None`` text means the admitted
+    text as committed."""
     text = (row.get('payload') or {}).get('text')
     if not isinstance(text, str) or "@" not in text:
         return None, None
     try:
+        from agent.context_references import context_references_enabled
         from agent.model_metadata import get_model_context_length_async
-        model_config = policy.config(authority).get('model') or {}
+        config = policy.config(authority)
+        if not context_references_enabled(config):
+            return None, None
+        model_config = config.get('model') or {}
         pinned = model_config.get('context_length') if isinstance(model_config, dict) else None
         with suppress(TypeError, ValueError):
             pinned = int(pinned) if pinned is not None else None
@@ -104,7 +111,7 @@ async def managed_turn_text(authority, row, policy):
         logger.warning("@ context reference expansion failed: %s", exc, exc_info=True)
         return text, None
     return await expand_references(text, cwd=policy.cwd, context_length=context_length,
-                                   plugins=not policy.ignore_user_config)
+                                   plugins=not policy.ignore_user_config, honor_profile_config=False)
 
 
 def refused_turn_result(row, refusal):

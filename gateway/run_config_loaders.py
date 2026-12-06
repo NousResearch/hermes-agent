@@ -39,13 +39,33 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 logger = logging.getLogger("gateway.run")
 
 
+def _platform_block(raw: dict, name: str) -> tuple:
+    """``(channel_overrides, extra)`` of platform *name* in a raw config.yaml mapping, read the way
+    the loader does: merge every nested platform block, then the block ``platform_section`` picks (a
+    top-level ``<platform>:`` block first) wins for the overrides and the platform keys it sets.
+    ``GatewayConfig.from_dict(raw)`` alone reads only the nested form."""
+    from gateway.config import PlatformConfig
+    from gateway.config_loader import merge_platform_sections, platform_section
+    gateway_section = raw.get("gateway")
+    merged = merge_platform_sections(raw, gateway_section, {}).get(name) or {}
+    overrides, extra = merged.get("channel_overrides"), PlatformConfig.from_dict(merged).extra
+    section, toplevel = platform_section(raw, name, (
+        gateway_section.get("platforms") if isinstance(gateway_section, dict) else None))
+    if isinstance(section, dict) and isinstance(section.get("channel_overrides"), dict):
+        overrides = section["channel_overrides"]
+    if toplevel and isinstance(section, dict):
+        # A root block's keys win, except over what the user authored under ``platforms.<p>.extra``.
+        authored = merged.get("extra")
+        extra = {**extra, **PlatformConfig.from_dict(section).extra,
+                 **(authored if isinstance(authored, dict) else {})}
+    return overrides, extra
+
+
 def _profile_channel_overrides(home: Path, platform: Platform):
     """A config holding only *platform*'s ``channel_overrides`` and ``allow_silence`` from *home*'s
-    config.yaml, read the way the loader does: merge every nested platform block, then the block
-    ``platform_section`` picks (a top-level ``<platform>:`` block first) wins for the overrides and
-    the platform keys it sets. ``GatewayConfig.from_dict(raw)`` alone reads only the nested form."""
-    from gateway.config import GatewayConfig, PlatformConfig
-    from gateway.config_loader import merge_platform_sections, platform_section, with_yaml_fallback
+    config.yaml (read as :func:`_platform_block` reads it)."""
+    from gateway.config import GatewayConfig
+    from gateway.config_loader import with_yaml_fallback
     from gateway.run import _load_gateway_config
     name = str(platform.value)
 
@@ -55,23 +75,29 @@ def _profile_channel_overrides(home: Path, platform: Platform):
             "allow_silence": allow_silence}}})
 
     def read() -> GatewayConfig:
-        raw = _load_gateway_config(home / "config.yaml")
-        gateway_section = raw.get("gateway")
-        merged = merge_platform_sections(raw, gateway_section, {}).get(name) or {}
-        overrides, extra = merged.get("channel_overrides"), PlatformConfig.from_dict(merged).extra
-        section, toplevel = platform_section(raw, name, (
-            gateway_section.get("platforms") if isinstance(gateway_section, dict) else None))
-        if isinstance(section, dict) and isinstance(section.get("channel_overrides"), dict):
-            overrides = section["channel_overrides"]
-        if toplevel and isinstance(section, dict):
-            # A root block's keys win, except over what the user authored under ``platforms.<p>.extra``.
-            authored = merged.get("extra")
-            extra = {**extra, **PlatformConfig.from_dict(section).extra,
-                     **(authored if isinstance(authored, dict) else {})}
+        overrides, extra = _platform_block(_load_gateway_config(home / "config.yaml"), name)
         return only(overrides, extra.get("allow_silence"))
 
     # That profile's own gateway load drops a config.yaml it cannot process, overrides included.
     return with_yaml_fallback(home, read, lambda: only(None, None))
+
+
+def _profile_history_backfill(home: Path, platform: Platform) -> Optional[int]:
+    """*home*'s own cap on a channel backfill for *platform*: 0 when its ``history_backfill`` is
+    anything but true, its ``history_backfill_limit`` when set, else None (no cap). Read fail-closed:
+    a config.yaml that does not parse raises here instead of serving a last good copy."""
+    from hermes_cli.config_effective import load_user_config_effective
+    raw = load_user_config_effective(home / "config.yaml", fail_closed=True)
+    _overrides, extra = _platform_block(raw, str(platform.value))
+    if not is_truthy_value(extra.get("history_backfill"), default=True):
+        return 0
+    limit = extra.get("history_backfill_limit")
+    if limit is None:
+        return None
+    try:
+        return max(0, int(limit))
+    except (TypeError, ValueError):
+        return 0
 
 
 DEFAULT_HUMAN_DELAY_RANGE_MS: tuple[int, int] = (800, 2500)
@@ -231,6 +257,30 @@ class GatewayConfigLoadersMixin:
         if routed or (config is None and unbound_reads_home):
             return _profile_channel_overrides(self._resolve_profile_home_for_source(source), source.platform)
         return config
+
+    def _serving_history_backfill(self, source: SessionSource) -> Optional[int]:
+        """The serving profile's cap on *source*'s channel backfill (0 = none), or None when the profile
+        owning the receiving bot serves the turn: the adapter applies that bot's ``history_backfill``
+        and limit as before and takes the smaller limit, so a profile a route sends the turn to can
+        only narrow them. Only that profile's config.yaml counts; a failed lookup is a cap of 0."""
+        from gateway.session_identity import identity_of
+        try:
+            primary = getattr(self, "_primary_profile_name", None) or "default"
+            identity = identity_of(source)
+            if identity is not None:
+                serving, receiving = identity.runtime_profile, identity.transport_profile
+            else:
+                transport = getattr(source, "_transport_adapter_ref", None)
+                bot = getattr(transport() if callable(transport) else None, "_owner_profile", None)
+                serving, receiving = source.profile or primary, bot or primary
+            if serving == receiving:
+                return None
+            home = self._resolve_profile_home_for_source(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return _profile_history_backfill(home, source.platform)
+        except Exception:
+            logger.warning("History backfill lookup failed for %s; backfilling nothing",
+                           source.chat_id, exc_info=True)
+            return 0
 
     def _silence_allowed_for_source(self, source, display_kind, reply_expected, agent_result) -> bool:
         """Evaluate existing exemptions before consulting the optional room/platform permission.

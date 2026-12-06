@@ -15,7 +15,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
@@ -31,12 +31,23 @@ logger = logging.getLogger(__name__)
 # home.
 EXECUTIONS_FILE: Optional[Path] = None
 MAX_TERMINAL_EXECUTIONS = 1000
+# Daily rollups outlive the 1000-row raw window: 7-day rates need >=7 days, and
+# 90 gives 12x headroom while staying ~1 MB per profile.
+EXECUTION_DAILY_RETENTION_DAYS = 90
+# ``day`` is a LOCAL calendar day.  ``scheduled_instant`` is UTC while
+# ``claimed_at`` carries the configured offset, so every conversion must go
+# through the profile's own zone — a bare ``.date()``/``substr()`` shifts runs
+# across midnight, and a hardcoded zone would be wrong for every other profile.
+_DAILY_BACKFILL_KEY = "execution_daily_backfill_v1"
 HANDOFF_ADOPTION_GRACE_SECONDS = 30.0
 # Floor for the live-owner stale-claim bound (#115692); see _live_owner_stale_after_seconds.
 LIVE_OWNER_STALE_CLAIM_FLOOR_SECONDS = 7200.0
 # ``cancelled``: an operator stopped the run (``hermes cron cancel``, removing the job mid-run).
 # ``missed``: never started — one row books every occurrence the scheduler skipped past.
 _TERMINAL_STATES = ("completed", "failed", "unknown", "cancelled", "missed")
+# The per-status counters of ``execution_daily``.  Settling an already-folded attempt
+# moves one count from its old bucket to the new one (see _settle_rollup_unlocked).
+_ROLLUP_BUCKETS = ("completed", "failed", "unknown", "cancelled", "missed")
 _STATUS_CHECK = "('claimed','running','completed','failed','unknown','cancelled','missed')"
 # Outcomes the attempt's own firer booked: receipt recovery, the external-worker waiter and the
 # dead-owner sweep must treat these as final, never replay or re-book them.
@@ -110,6 +121,32 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_executions_occurrence "
         "ON executions(job_id, scheduled_instant) WHERE status='completed'"
     )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS execution_daily (
+             day TEXT NOT NULL,
+             job_id TEXT NOT NULL,
+             runs INTEGER NOT NULL DEFAULT 0,
+             completed INTEGER NOT NULL DEFAULT 0,
+             failed INTEGER NOT NULL DEFAULT 0,
+             unknown INTEGER NOT NULL DEFAULT 0,
+             cancelled INTEGER NOT NULL DEFAULT 0,
+             missed INTEGER NOT NULL DEFAULT 0,
+             duration_sum_ms INTEGER NOT NULL DEFAULT 0,
+             duration_max_ms INTEGER NOT NULL DEFAULT 0,
+             first_started_at TEXT,
+             last_finished_at TEXT,
+             source TEXT NOT NULL DEFAULT 'ledger',
+             PRIMARY KEY (day, job_id)
+           )"""
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_execution_daily_day ON execution_daily(day)"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS execution_daily_meta ("
+        "  key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+    )
+    _backfill_execution_daily(conn)
 
 
 def _widen_status_check(conn: sqlite3.Connection) -> None:
@@ -138,6 +175,270 @@ def _widen_status_check(conn: sqlite3.Connection) -> None:
     except BaseException:
         conn.rollback()
         raise
+
+
+def _local_day_zone():
+    """The zone whose midnight starts a ``day``: the profile's, else the host's.
+
+    ``hermes_time.now()`` already resolves exactly that (configured ``timezone``
+    -> ``TZ`` -> server local), and every ``claimed_at`` stamp is written in the
+    same zone, so a run never lands in a different day than its own stamp.
+    """
+    return _hermes_now().tzinfo
+
+
+def _local_day(*stamps: Optional[str]) -> Optional[str]:
+    """Local calendar day of the first parseable stamp.
+
+    Callers pass ``(scheduled_instant, claimed_at)``: the instant is what the
+    occurrence was FOR, the claim stamp is the fallback for rows booked without
+    one.  Stamps that carry no offset are read in the profile's zone.
+    """
+    zone = _local_day_zone()
+    for stamp in stamps:
+        if not stamp:
+            continue
+        try:
+            value = datetime.fromisoformat(str(stamp))
+        except ValueError:
+            continue
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=zone)
+        return value.astimezone(zone).date().isoformat()
+    return None
+
+
+def _duration_ms(started_at: Optional[str], finished_at: Optional[str]) -> int:
+    """Measured run time, or 0 when either end is missing (never-started / missed)."""
+    if not started_at or not finished_at:
+        return 0
+    try:
+        delta = datetime.fromisoformat(str(finished_at)) - datetime.fromisoformat(str(started_at))
+    except (TypeError, ValueError):
+        return 0
+    return max(0, round(delta.total_seconds() * 1000))
+
+
+def _settle_rollup_unlocked(
+    conn: sqlite3.Connection,
+    day: str,
+    row: sqlite3.Row,
+    status: str,
+    previous_status: str,
+    duration: int,
+    previous_duration: int,
+) -> bool:
+    """Move one already-folded attempt from ``previous_status`` to its settled verdict.
+
+    Receipt recovery may rewrite an ``unknown`` row to the verdict the canonical
+    receipt proved.  That attempt was already folded when it became ``unknown``,
+    so a plain fold would count the same run twice and leave a stale ``unknown``
+    count behind.  Correct the existing cell instead: ``runs`` stays put, the old
+    bucket loses one, the new bucket gains one, and the durations move by the
+    delta between the two ``finished_at`` stamps.  ``duration_max_ms`` is a
+    maximum and can only grow — a correction never lowers it.
+
+    Returns False when the old bucket carries no count (the cell was pruned, or
+    its earlier fold never landed): then the attempt has not been counted yet and
+    the caller books it normally.
+    """
+    deltas = {bucket: 0 for bucket in _ROLLUP_BUCKETS}
+    deltas[previous_status] -= 1
+    deltas[status] += 1
+    finished_at = row["finished_at"]
+    cur = conn.execute(
+        f"""UPDATE execution_daily SET
+              completed = completed + ?, failed = failed + ?,
+              unknown = unknown + ?, cancelled = cancelled + ?,
+              missed = missed + ?,
+              duration_sum_ms = max(0, duration_sum_ms + ?),
+              duration_max_ms = max(duration_max_ms, ?),
+              last_finished_at = CASE
+                WHEN ? IS NULL THEN last_finished_at
+                WHEN last_finished_at IS NULL THEN ?
+                WHEN julianday(?) > julianday(last_finished_at) THEN ?
+                ELSE last_finished_at END
+            WHERE day=? AND job_id=? AND {previous_status} > 0""",
+        (
+            *(deltas[bucket] for bucket in _ROLLUP_BUCKETS),
+            duration - previous_duration,
+            duration,
+            finished_at,
+            finished_at,
+            finished_at,
+            finished_at,
+            day,
+            str(row["job_id"]),
+        ),
+    )
+    return cur.rowcount == 1
+
+
+def _rollup_terminal_unlocked(
+    conn: sqlite3.Connection,
+    execution_id: str,
+    *,
+    previous_status: Optional[str] = None,
+    previous_duration_ms: Optional[int] = None,
+) -> None:
+    """Fold ONE terminal attempt into ``execution_daily`` inside its write txn.
+
+    Every caller gates this on the terminal UPDATE actually matching a row, so a
+    replayed or late caller cannot double-count.  Counters are increments (not a
+    recomputation) precisely because ``_prune_unlocked`` drops the raw row later;
+    the aggregates are what make a 7-day view possible after the 1000-row window
+    has moved on.  A rollup failure must never abort the ledger write, so it is
+    logged and swallowed — the raw row stays the source of truth while it lives.
+
+    ``previous_status`` marks a settlement of an attempt that was ALREADY folded
+    under that terminal status (receipt recovery of an ``unknown`` row): the cell
+    is corrected in place instead of folded a second time.  When no such cell can
+    be corrected, the attempt is booked normally — nothing has counted it yet.
+    """
+    try:
+        row = conn.execute(
+            "SELECT job_id, status, claimed_at, started_at, finished_at, scheduled_instant "
+            "FROM executions WHERE id=?",
+            (str(execution_id),),
+        ).fetchone()
+        if row is None or row["status"] not in _TERMINAL_STATES:
+            return
+        day = _local_day(row["scheduled_instant"], row["claimed_at"])
+        if day is None:
+            return
+        status = row["status"]
+        duration = _duration_ms(row["started_at"], row["finished_at"])
+        if previous_status in _ROLLUP_BUCKETS and _settle_rollup_unlocked(
+            conn, day, row, status, previous_status, duration,
+            previous_duration_ms or 0,
+        ):
+            return
+        conn.execute(
+            """INSERT INTO execution_daily
+                 (day, job_id, runs, completed, failed, unknown, cancelled, missed,
+                  duration_sum_ms, duration_max_ms, first_started_at, last_finished_at, source)
+               VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ledger')
+               ON CONFLICT(day, job_id) DO UPDATE SET
+                 runs = runs + 1,
+                 completed = completed + excluded.completed,
+                 failed = failed + excluded.failed,
+                 unknown = unknown + excluded.unknown,
+                 cancelled = cancelled + excluded.cancelled,
+                 missed = missed + excluded.missed,
+                 duration_sum_ms = duration_sum_ms + excluded.duration_sum_ms,
+                 duration_max_ms = max(duration_max_ms, excluded.duration_max_ms),
+                 first_started_at = CASE
+                   WHEN excluded.first_started_at IS NULL THEN first_started_at
+                   WHEN first_started_at IS NULL THEN excluded.first_started_at
+                   WHEN julianday(excluded.first_started_at) < julianday(first_started_at)
+                     THEN excluded.first_started_at
+                   ELSE first_started_at END,
+                 last_finished_at = CASE
+                   WHEN excluded.last_finished_at IS NULL THEN last_finished_at
+                   WHEN last_finished_at IS NULL THEN excluded.last_finished_at
+                   WHEN julianday(excluded.last_finished_at) > julianday(last_finished_at)
+                     THEN excluded.last_finished_at
+                   ELSE last_finished_at END""",
+            (
+                day,
+                str(row["job_id"]),
+                int(status == "completed"),
+                int(status == "failed"),
+                int(status == "unknown"),
+                int(status == "cancelled"),
+                int(status == "missed"),
+                duration,
+                duration,
+                row["started_at"],
+                row["finished_at"],
+            ),
+        )
+    except sqlite3.Error:
+        logger.warning(
+            "execution_daily rollup skipped for %s", execution_id, exc_info=True
+        )
+
+
+def _backfill_execution_daily(conn: sqlite3.Connection) -> None:
+    """One-shot fold of the raw rows that still exist, keyed by a meta marker.
+
+    Only the surviving window can be recovered (the 1000-row cap leaves ~0.5 day
+    on the busiest profile), so the receipt must say the first FULL 7-day view
+    starts at D0+7.  Idempotent: the marker is written in the same transaction
+    and the aggregate insert is ``DO NOTHING`` on an existing (day, job_id).
+    A backfill failure is logged, not raised: it must not make the ledger
+    unopenable — the marker stays unwritten so the next open retries.
+    """
+    if conn.execute(
+        "SELECT 1 FROM execution_daily_meta WHERE key=?", (_DAILY_BACKFILL_KEY,)
+    ).fetchone():
+        return
+    conn.commit()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute(
+            "SELECT 1 FROM execution_daily_meta WHERE key=?", (_DAILY_BACKFILL_KEY,)
+        ).fetchone():
+            conn.commit()
+            return
+        rows = conn.execute(
+            """SELECT job_id, status, claimed_at, started_at, finished_at, scheduled_instant
+                 FROM executions
+                WHERE status IN ('completed','failed','unknown','cancelled','missed')"""
+        ).fetchall()
+        cells: dict[tuple[str, str], dict[str, Any]] = {}
+        for job_id, status, claimed_at, started_at, finished_at, instant in rows:
+            day = _local_day(instant, claimed_at)
+            if day is None:
+                continue
+            cell = cells.setdefault((day, str(job_id)), {
+                "runs": 0,
+                **{bucket: 0 for bucket in _ROLLUP_BUCKETS},
+                "duration_sum_ms": 0,
+                "duration_max_ms": 0,
+                "first_started_at": None,
+                "last_finished_at": None,
+            })
+            cell["runs"] += 1
+            if status in _ROLLUP_BUCKETS:
+                cell[status] += 1
+            duration = _duration_ms(started_at, finished_at)
+            cell["duration_sum_ms"] += duration
+            cell["duration_max_ms"] = max(cell["duration_max_ms"], duration)
+            if started_at and (
+                cell["first_started_at"] is None or started_at < cell["first_started_at"]
+            ):
+                cell["first_started_at"] = started_at
+            if finished_at and (
+                cell["last_finished_at"] is None or finished_at > cell["last_finished_at"]
+            ):
+                cell["last_finished_at"] = finished_at
+        for (day, job_id), cell in cells.items():
+            conn.execute(
+                """INSERT INTO execution_daily
+                     (day, job_id, runs, completed, failed, unknown, cancelled, missed,
+                      duration_sum_ms, duration_max_ms, first_started_at, last_finished_at, source)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ledger')
+                   ON CONFLICT(day, job_id) DO NOTHING""",
+                (
+                    day,
+                    job_id,
+                    cell["runs"],
+                    *(cell[bucket] for bucket in _ROLLUP_BUCKETS),
+                    cell["duration_sum_ms"],
+                    cell["duration_max_ms"],
+                    cell["first_started_at"],
+                    cell["last_finished_at"],
+                ),
+            )
+        conn.execute(
+            "INSERT INTO execution_daily_meta (key, value) VALUES (?, ?)",
+            (_DAILY_BACKFILL_KEY, _hermes_now().date().isoformat()),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        logger.warning("execution_daily backfill failed; will retry next open", exc_info=True)
 
 
 @contextmanager
@@ -250,6 +551,12 @@ def _prune_unlocked(conn: sqlite3.Connection) -> None:
            )""",
         (max(0, int(MAX_TERMINAL_EXECUTIONS)),),
     )
+    # The aggregate outlives the raw window on purpose; keep its own bound so the
+    # table holds ~90 days of rows rather than growing forever.
+    cutoff = (
+        _hermes_now() - timedelta(days=int(EXECUTION_DAILY_RETENTION_DAYS))
+    ).date().isoformat()
+    conn.execute("DELETE FROM execution_daily WHERE day < ?", (cutoff,))
 
 
 def create_execution(
@@ -379,6 +686,7 @@ def finish_execution(
         )
         if cur.rowcount != 1:
             return None
+        _rollup_terminal_unlocked(conn, execution_id)
         _prune_unlocked(conn)
         record = _fetch(conn, execution_id)
     _emit_execution_state(record, delivery_outcome=delivery_outcome)
@@ -408,6 +716,7 @@ def record_missed_occurrences(
             (execution_id, str(job_id), _PROCESS_ID, pid, _process_start_time(pid), now, now,
              f"missed \u00d7{count} ({detail})", canonical_instant(first_instant)),
         )
+        _rollup_terminal_unlocked(conn, execution_id)
         _prune_unlocked(conn)
         record = _fetch(conn, execution_id)
     _emit_execution_state(record)
@@ -418,7 +727,9 @@ def recover_receipted_execution(execution_id, job_id, *, success, error=None, de
     """Settle a verified canonical receipt after owner loss, including its unknown audit row.
 
     Terminal verdicts stay immutable. A live firer still owns its bookkeeping
-    (``execution_owner_live``).
+    (``execution_owner_live``).  An ``unknown`` row is already a terminal fold:
+    settling it corrects that fold's daily counters instead of booking the
+    attempt a second time.
     """
     from cron.jobs_error_text import sanitize_persisted_error
 
@@ -428,10 +739,21 @@ def recover_receipted_execution(execution_id, job_id, *, success, error=None, de
         row = _recoverable_row(conn, execution_id, job_id)
         if row is None or _row_owner_live(row):
             return None
-        conn.execute(
+        # ``claimed``/``running`` are settled for the first time; ``unknown`` was
+        # folded when the firer gave up / the dead-owner sweep filed it, so the
+        # rollup must correct that entry rather than add another run.
+        previous_status = row['status'] if row['status'] in _TERMINAL_STATES else None
+        previous_duration_ms = _duration_ms(row['started_at'], row['finished_at'])
+        cur = conn.execute(
             """UPDATE executions SET status=?, finished_at=?, error=?, handoff_pending=0,
                handoff_started_at=NULL, delivery_outcome=? WHERE id=?""",
             ('completed' if success else 'failed', now, detail, delivery_outcome, execution_id))
+        if cur.rowcount == 1:
+            _rollup_terminal_unlocked(
+                conn, execution_id,
+                previous_status=previous_status,
+                previous_duration_ms=previous_duration_ms,
+            )
         _prune_unlocked(conn)
         record = _fetch(conn, execution_id)
     _emit_execution_state(record, delivery_outcome=delivery_outcome)
@@ -441,7 +763,8 @@ def recover_receipted_execution(execution_id, job_id, *, success, error=None, de
 
 def _recoverable_row(conn, execution_id, job_id):
     return conn.execute(
-        """SELECT status, process_id, pid, process_started_at FROM executions
+        """SELECT status, started_at, finished_at, process_id, pid, process_started_at
+           FROM executions
            WHERE id=? AND job_id=? AND status IN ('claimed','running','unknown')""",
         (str(execution_id), str(job_id))).fetchone()
 
@@ -565,6 +888,7 @@ def recover_interrupted_executions() -> int:
             )
             changed += cur.rowcount
             if cur.rowcount:
+                _rollup_terminal_unlocked(conn, row["id"])
                 record = _fetch(conn, row["id"])
                 if record is not None:
                     recovered.append(record)
@@ -624,6 +948,7 @@ def terminalize_dead_owner(execution_id: str, *, reason: str) -> bool:
         )
         if cur.rowcount != 1:
             return False
+        _rollup_terminal_unlocked(conn, execution_id)
         record = _fetch(conn, execution_id)
         _prune_unlocked(conn)
     _emit_execution_state(record)
@@ -644,6 +969,7 @@ def give_up_execution(execution_id: str, *, reason: str) -> bool:
             (now, reason, str(execution_id), _PROCESS_ID, os.getpid()))
         if cur.rowcount != 1:
             return False
+        _rollup_terminal_unlocked(conn, str(execution_id))
         record = _fetch(conn, str(execution_id))
         _prune_unlocked(conn)
     _emit_execution_state(record)

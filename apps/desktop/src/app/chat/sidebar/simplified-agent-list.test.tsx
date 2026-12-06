@@ -6,7 +6,7 @@ import type { AgentSettingsOwner } from '@/app/agent-settings/data'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { en } from '@/i18n/en'
-import { $portalAgentsSectionOpen } from '@/store/agent-sidebar-preferences'
+import { $hiddenSidebarAgents, $portalAgentsSectionOpen, agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $connection, $gatewayState } from '@/store/session'
 import { stubMenuDomApis } from '@/test/jsdom'
@@ -77,6 +77,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $hiddenSidebarAgents.set([])
   $portalAgentsSectionOpen.set(true)
   $fleetRoster.set(null)
   $connection.set(null)
@@ -98,6 +99,20 @@ it('offers New agent in the Agents header only while no machine row is there to 
   cleanup()
   mount([STUDIO], 'defa')
   expect(fallback()).toBeNull()
+})
+
+it('keeps New agent in the Agents header when every agent is hidden', () => {
+  act(() =>
+    $hiddenSidebarAgents.set([
+      agentSidebarKey({ connectionId: 'studio', profile: 'default' }),
+      agentSidebarKey({ connectionId: 'lab', profile: 'ops' })
+    ])
+  )
+  mount([STUDIO, LAB])
+
+  expect(screen.queryByRole('group', { name: 'Studio' })).toBeNull()
+  expect(screen.queryByRole('group', { name: 'Lab box' })).toBeNull()
+  expect(fallback()).not.toBeNull()
 })
 
 it('with one machine that cannot take an agent, waits in place and says why', async () => {

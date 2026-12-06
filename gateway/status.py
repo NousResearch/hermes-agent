@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import copy
 import hashlib
+import importlib
 import json
 import logging
 import math
@@ -18,17 +19,14 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone, UTC
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple, Optional
 from hermes_dir_acl import make_user_dir
 
-from gateway.status_inline_source import (
-    command_line_runs_inline_source, inline_bootstrap_argv, inline_source_flag_index,
-)
+from gateway.status_inline_source import command_line_runs_inline_source, inline_bootstrap_argv, inline_source_flag_index
 from hermes_constants import _get_platform_default_hermes_home, get_hermes_home, get_process_hermes_home
 from hermes_cli._subprocess_compat import pid_exists_stdlib, process_start_time_stdlib
-from pm.environments import cli_launcher_names
 from gateway.status_lock_dir import unusable_lock_dir, unusable_lock_dir_recovered
 from utils import atomic_json_write
 
@@ -37,6 +35,8 @@ if sys.platform == "win32":
 else:
     import fcntl
 
+# v0.23.6 processes cache pm.environments at boot before cli_launcher_names existed.
+cli_launcher_names = getattr(importlib.import_module("pm.environments"), "cli_launcher_names", partial(frozenset, ("hermes", "hermes.exe")))
 _GATEWAY_KIND = "hermes-gateway"
 _RUNTIME_STATUS_FILE = "gateway_state.json"
 _LOCKS_DIRNAME = "gateway-locks"

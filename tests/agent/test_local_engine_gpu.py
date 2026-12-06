@@ -1,6 +1,7 @@
 """make_room: other engines' loaded models are ejected least recently used first, only while memory is short."""
 
 import logging
+import threading
 from collections import OrderedDict
 
 import pytest
@@ -166,3 +167,94 @@ def test_use_order_is_bounded(monkeypatch):
     for i in range(5):
         gpu.touch("aaa", f"m{i}")
     assert list(gpu._last_used) == ["aaa:m2", "aaa:m3", "aaa:m4"]
+
+
+def test_a_lock_held_elsewhere_makes_make_room_give_up(two_engines, monkeypatch, caplog):
+    a, b = two_engines
+    monkeypatch.setattr(gpu, "_LOCK_TIMEOUT_S", 0.05)
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with gpu._lock:
+            held.set()
+            release.wait(5)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+        assert held.wait(5)
+        with caplog.at_level(logging.WARNING, logger=gpu.logger.name):
+            assert gpu.make_room("requester", 1000, free_mib=Gpu(free_mib=0).free) == []
+    finally:
+        release.set()
+        holder.join()
+    assert "gave up waiting" in caplog.text
+    assert a.ejected == [] and b.ejected == []
+    assert gpu.make_room("requester", 1000, free_mib=Gpu(free_mib=0).free)  # the lock is usable again
+
+
+def test_a_nested_make_room_returns_at_once(hermes_home, register_local_engine):
+    inner = []
+    engine = register_local_engine(FakeEngine("aaa", models=_loaded("x")))
+    record = engine.eject
+
+    def eject(model_id):
+        inner.append(gpu.make_room("aaa", 1000, free_mib=Gpu(free_mib=0).free))
+        return record(model_id)
+
+    engine.eject = eject
+    assert gpu.make_room("requester", 1000, free_mib=Gpu(free_mib=0).free) == ["aaa:x"]
+    assert inner == [[]]
+    assert gpu.make_room("requester", 1000, free_mib=Gpu(free_mib=0).free) == ["aaa:x"]  # flag was cleared
+
+
+def test_concurrent_make_room_calls_never_overlap_while_ejecting(hermes_home, register_local_engine):
+    engine = register_local_engine(FakeEngine("aaa", models=_loaded("x")))
+    record = engine.eject
+    counter_lock = threading.Lock()
+    inside = peak = 0
+    both_started = threading.Barrier(2)
+
+    def eject(model_id):
+        nonlocal inside, peak
+        with counter_lock:
+            inside += 1
+            peak = max(peak, inside)
+        try:
+            # Gives the other thread every chance to enter while this one is mid-eject.
+            threading.Event().wait(0.05)
+            return record(model_id)
+        finally:
+            with counter_lock:
+                inside -= 1
+
+    engine.eject = eject
+
+    def call():
+        both_started.wait(5)
+        gpu.make_room("requester", 1000, free_mib=Gpu(free_mib=0).free)
+
+    threads = [threading.Thread(target=call) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert peak == 1 and engine.ejected == ["x", "x"]
+
+
+def test_an_unavailable_engine_is_not_listed(hermes_home, register_local_engine):
+    engine = register_local_engine(FakeEngine("aaa", models=_loaded("x")))
+    engine.is_available = lambda: False
+    assert gpu.make_room("requester", 1000, free_mib=Gpu(free_mib=0).free) == []
+    assert engine.list_calls == 0
+
+
+def test_an_engine_whose_availability_raises_is_skipped(hermes_home, register_local_engine):
+    engine = register_local_engine(FakeEngine("aaa", models=_loaded("x")))
+    engine.is_available = lambda: (_ for _ in ()).throw(RuntimeError("probe"))
+    assert gpu.make_room("requester", 1000, free_mib=Gpu(free_mib=0).free) == []
+
+
+def test_touch_with_an_empty_model_id_is_ignored():
+    gpu.touch("llamacpp", "")
+    assert list(gpu._last_used) == []

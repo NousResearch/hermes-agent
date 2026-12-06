@@ -107,7 +107,10 @@ class LocalEngine(ProviderBase):
 
     @abc.abstractmethod
     def list_models(self) -> list[EngineModel]:
-        """Models this engine can serve, unqualified ids."""
+        """Models this engine can serve, unqualified ids.
+
+        May run inside :func:`agent.local_engine_gpu.make_room` (which holds a module lock): do not
+        hold a lock of your own across a ``make_room`` call that this method would also take."""
 
     @abc.abstractmethod
     def ensure_ready(self, model_id: str, budget_s: float) -> EngineEndpoint:
@@ -120,7 +123,11 @@ class LocalEngine(ProviderBase):
 
     @abc.abstractmethod
     def eject(self, model_id: str) -> str:
-        """Unload a model from memory; returns a one-line result for the user."""
+        """Unload a model from memory; returns a one-line result for the user.
+
+        Runs inside :func:`agent.local_engine_gpu.make_room` when another engine needs the GPU, with its
+        module lock held: do not hold a lock of your own across a ``make_room`` call that this method
+        would also take, and do not call ``make_room`` from here (a nested call returns ``[]``)."""
 
     @abc.abstractmethod
     def start(self) -> str:

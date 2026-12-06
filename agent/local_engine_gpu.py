@@ -20,6 +20,7 @@ from typing import Any, Callable
 
 from agent.local_engine import LocalEngine
 from agent.local_engine_registry import engines, qualify
+from agent.provider_registry import is_available_safe
 from hermes_cli.config import load_config_readonly
 
 logger = logging.getLogger(__name__)
@@ -29,12 +30,15 @@ SHARE_OFF = "off"
 _MAX_TRACKED = 256
 
 # Ejecting is slow and the freed-memory reading changes under it: two chats making room at once
-# would each count the same models as theirs to eject.
+# would each count the same models as theirs to eject. The lock is taken with a timeout and never
+# re-entered by the holding thread, because it is held across plugin code (list_models, eject).
 _lock = threading.Lock()
+_LOCK_TIMEOUT_S = 60.0
+_held = threading.local()
 # A counter, not a clock: two touches inside one clock tick (Windows ~16 ms) would tie and make the
 # eviction order arbitrary.
 _tick = itertools.count(1)
-_last_used: "OrderedDict[str, int]" = OrderedDict()
+_last_used: OrderedDict[str, int] = OrderedDict()
 _use_lock = threading.Lock()
 
 
@@ -60,6 +64,8 @@ def share_gpu_mode(config: dict[str, Any] | None = None) -> str:
 
 def touch(engine: str, model_id: str) -> None:
     """Record that ``model_id`` (the engine's own id) was just used, for least-recently-used eviction."""
+    if not model_id:
+        return
     key = qualify(engine, model_id)
     with _use_lock:
         _last_used[key] = next(_tick)
@@ -72,7 +78,8 @@ def loaded_models(exclude: str) -> list[_Loaded]:
     """Models in state ``loaded`` on every engine except ``exclude``. One broken engine only hides itself."""
     out: list[_Loaded] = []
     for engine in engines():
-        if engine.name == exclude:
+        if engine.name == exclude or not is_available_safe(
+                engine, logger, "local engine %s.is_available() raised %s while making room"):
             continue
         try:
             models = engine.list_models()
@@ -93,26 +100,46 @@ def _free_vram_mib() -> int:
 def make_room(requester: str, need_mib: int, *, free_mib: Callable[[], int] | None = None) -> list[str]:
     """Eject other engines' loaded models (least recently used first) until ``need_mib`` is free or
     nothing is left to eject. Returns the qualified ids ejected. No-op when ``local_runtime.share_gpu``
-    is ``off``. ``free_mib`` defaults to the live free VRAM."""
+    is ``off``. ``free_mib`` defaults to the live free VRAM.
+
+    Calls are serialised under a module lock that is held while engines' ``list_models`` and ``eject``
+    run, so an engine must not hold a lock of its own across a ``make_room`` call that its ``eject`` or
+    ``list_models`` would also take (the two threads would wait on each other). The lock is bounded: a
+    nested call on the same thread returns ``[]`` at once, and a call that cannot get the lock within
+    ``_LOCK_TIMEOUT_S`` logs a warning and returns ``[]``; the chat then starts without making room."""
     if share_gpu_mode() == SHARE_OFF:
         return []
-    with _lock:
-        candidates = loaded_models(exclude=requester)
-        if not candidates:
-            return []
-        with _use_lock:
-            # A model never touched this session sorts before every touched one.
-            candidates.sort(key=lambda c: _last_used.get(c.qualified, 0))
-        free = free_mib or _free_vram_mib
-        ejected: list[str] = []
-        for c in candidates:
-            if free() >= need_mib:
-                break
-            try:
-                c.engine.eject(c.model_id)
-            except Exception:  # health: allow BLE001 -- a refusing engine must not block the others
-                logger.warning("local engine %s could not eject %s", c.engine.name, c.model_id, exc_info=True)
-                continue
-            ejected.append(c.qualified)
-            logger.info("ejected %s to make room for %s", c.qualified, requester)
-        return ejected
+    if getattr(_held, "active", False):
+        logger.debug("make_room(%s) called from inside make_room; not nesting", requester)
+        return []
+    if not _lock.acquire(timeout=_LOCK_TIMEOUT_S):
+        logger.warning("make_room(%s) gave up waiting %.0f s for another make_room", requester, _LOCK_TIMEOUT_S)
+        return []
+    _held.active = True
+    try:
+        return _evict_for(requester, need_mib, free_mib)
+    finally:
+        _held.active = False
+        _lock.release()
+
+
+def _evict_for(requester: str, need_mib: int, free_mib: Callable[[], int] | None) -> list[str]:
+    candidates = loaded_models(exclude=requester)
+    if not candidates:
+        return []
+    with _use_lock:
+        # A model never touched this session sorts before every touched one.
+        candidates.sort(key=lambda c: _last_used.get(c.qualified, 0))
+    free = free_mib or _free_vram_mib
+    ejected: list[str] = []
+    for c in candidates:
+        if free() >= need_mib:
+            break
+        try:
+            c.engine.eject(c.model_id)
+        except Exception:  # health: allow BLE001 -- a refusing engine must not block the others
+            logger.warning("local engine %s could not eject %s", c.engine.name, c.model_id, exc_info=True)
+            continue
+        ejected.append(c.qualified)
+        logger.info("ejected %s to make room for %s", c.qualified, requester)
+    return ejected

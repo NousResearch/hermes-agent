@@ -42,6 +42,18 @@ DEFAULT_HOST = "127.0.0.1"
 # Mirrors api_server's MAX_REQUEST_BYTES (10 MB); client_max_size bounds every read path,
 # including chunked bodies.
 MAX_REQUEST_BYTES = 10_000_000
+# Per-request upstream timeout, passed to every ClientSession.request call so the
+# shared session below carries no baked-in timeout of its own.
+_UPSTREAM_TIMEOUT = (
+    aiohttp.ClientTimeout(total=None, sock_connect=15, sock_read=300)
+    if AIOHTTP_AVAILABLE
+    else None
+)
+# One ClientSession per app (#163399): a fresh session per request pays a new DNS
+# lookup, TCP connect and TLS handshake and throws away HTTP keep-alive.
+_UPSTREAM_SESSION_KEY = (
+    web.AppKey("upstream_session", aiohttp.ClientSession) if AIOHTTP_AVAILABLE else None
+)
 
 
 def _require_aiohttp() -> None:
@@ -126,42 +138,51 @@ def _filter_headers(headers, drop: frozenset = _HOP_BY_HOP_HEADERS) -> dict:
     return {key: value for key, value in headers.items() if key.lower() not in drop}
 
 
+def _get_upstream_session(app: web.Application) -> aiohttp.ClientSession:
+    """The app's shared upstream session. Created on demand when a caller runs
+    without on_startup (a bare handler call), so _open_upstream never fails
+    on a missing session."""
+    session = app.get(_UPSTREAM_SESSION_KEY)
+    if session is None or session.closed:
+        session = aiohttp.ClientSession()
+        app[_UPSTREAM_SESSION_KEY] = session
+    return session
+
+
 async def _open_upstream(request: web.Request, rel_path: str, body: bytes, cred: UpstreamCredential):
     """Send the request upstream with ``cred``; returns ``(session, response)`` or
-    ``(error_response, None)``."""
+    ``(error_response, None)``. The session is the app's shared one: a failed
+    request never closes it, so the next request still reuses the connection."""
     upstream_url = f"{cred.base_url.rstrip('/')}{rel_path}"
     if request.query_string:  # preserved verbatim
         upstream_url = f"{upstream_url}?{request.query_string}"
     fwd_headers = _filter_headers(request.headers)
     fwd_headers["Authorization"] = f"{cred.token_type} {cred.bearer}"
     logger.debug("proxy: forwarding %s %s -> %s (body=%d bytes)", request.method, rel_path, upstream_url, len(body))
-    try:
-        session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=15, sock_read=300))
-    except Exception as exc:  # pragma: no cover - aiohttp setup issue
-        return _json_error(500, f"proxy session init failed: {exc}"), None
+    session = _get_upstream_session(request.app)
     try:
         upstream_resp = await session.request(
-            request.method, upstream_url, data=body if body else None, headers=fwd_headers, allow_redirects=False
+            request.method,
+            upstream_url,
+            data=body if body else None,
+            headers=fwd_headers,
+            allow_redirects=False,
+            timeout=_UPSTREAM_TIMEOUT,
         )
     except RuntimeError as exc:
-        await session.close()
         return _json_error(500, str(exc)), None
     except aiohttp.ClientError as exc:
-        await session.close()
         logger.warning("proxy: upstream connection failed: %s", exc)
         return _json_error(502, f"upstream connection failed: {exc}", code="upstream_unreachable"), None
     except TimeoutError:
-        await session.close()
         return _json_error(504, "upstream request timed out", code="upstream_timeout"), None
-    except Exception:
-        await session.close()
-        raise
     return session, upstream_resp
 
 
-async def _stream_back(request: web.Request, session, upstream_resp) -> web.StreamResponse:
+async def _stream_back(request: web.Request, upstream_resp) -> web.StreamResponse:
     """Relay status + filtered headers, then the body chunk-by-chunk, appending a missing SSE
-    ``[DONE]`` only after a clean EOF."""
+    ``[DONE]`` only after a clean EOF. The upstream response is released so its
+    connection returns to the shared session's pool; the session stays open."""
     resp = web.StreamResponse(
         status=upstream_resp.status, headers=_filter_headers(upstream_resp.headers, _RESPONSE_DROP_HEADERS)
     )
@@ -186,7 +207,6 @@ async def _stream_back(request: web.Request, session, upstream_resp) -> web.Stre
         logger.warning("proxy: streaming interrupted: %s", exc)
     finally:
         upstream_resp.release()
-        await session.close()
     await resp.write_eof()
     return resp
 
@@ -226,6 +246,17 @@ def create_app(adapter: UpstreamAdapter, bound_host: str = DEFAULT_HOST) -> web.
     # AppKey: forward-compat with aiohttp versions that strip bare-string keys.
     app[web.AppKey("adapter", UpstreamAdapter)] = adapter
 
+    async def _init_upstream_session(app: web.Application) -> None:
+        app[_UPSTREAM_SESSION_KEY] = aiohttp.ClientSession()
+
+    async def _close_upstream_session(app: web.Application) -> None:
+        session = app.get(_UPSTREAM_SESSION_KEY)
+        if session is not None and not session.closed:
+            await session.close()
+
+    app.on_startup.append(_init_upstream_session)
+    app.on_cleanup.append(_close_upstream_session)
+
     async def handle_health(request: web.Request) -> web.Response:
         authenticated = await asyncio.to_thread(adapter.is_authenticated)
         return web.json_response({"status": "ok", "upstream": adapter.display_name, "authenticated": authenticated})
@@ -260,11 +291,10 @@ def create_app(adapter: UpstreamAdapter, bound_host: str = DEFAULT_HOST) -> web.
                 retry_cred = None
             if retry_cred is not None:
                 upstream_resp.release()
-                await session.close()
                 session, upstream_resp = await _open_upstream(request, rel_path, body, retry_cred)
                 if upstream_resp is None:
                     return session
-        return await _stream_back(request, session, upstream_resp)
+        return await _stream_back(request, upstream_resp)
 
     app.router.add_get("/health", handle_health)  # never goes upstream
     app.router.add_route("*", "/v1/{tail:.*}", handle_proxy)  # forwards if the path is allowed

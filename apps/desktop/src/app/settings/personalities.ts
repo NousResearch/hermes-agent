@@ -172,17 +172,3 @@ export function withoutPersonality(
 
   return { config: next, unset }
 }
-
-/** Entries of the personality blocks *base* has and *next* dropped, as config key paths. The save
- *  merges its patch over the file, which keeps a key the patch leaves out, so these travel as an
- *  explicit removal. Derived from the two snapshots, so a delete, re-create and delete again
- *  between saves still ends in the removal its last snapshot implies. */
-export function removedPersonalityEntries(base: HermesConfigRecord, next: HermesConfigRecord): string[][] {
-  return BLOCKS.flatMap(block => {
-    const kept = blockAt(next, block)
-
-    return Object.keys(blockAt(base, block))
-      .filter(raw => !Object.prototype.hasOwnProperty.call(kept, raw))
-      .map(raw => [...block, raw])
-  })
-}

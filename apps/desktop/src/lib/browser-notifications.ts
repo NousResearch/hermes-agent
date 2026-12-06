@@ -17,7 +17,7 @@
  * it, a plain-http LAN address does not.
  */
 
-import { randomUuid } from '@hermes/shared'
+import { LOCAL_CONNECTION_ID, randomUuid } from '@hermes/shared'
 
 import { sessionWindowKey } from '@/lib/browser-window'
 import { browserLaunchProfileOrDefault } from '@/lib/platform'
@@ -41,6 +41,7 @@ let workerRegistration: null | Promise<null | ServiceWorkerRegistration> = null
 /** The profile this tab is on now, from the browser bridge; null when it can't name one. */
 let currentProfile: () => null | string = () => null
 let tabId: null | string = null
+let messageListenerTarget: EventTarget | null = null
 
 /** This tab's id in its notifications, so the worker can bring a click back to the tab that showed it. */
 function thisTab(): string {
@@ -100,13 +101,53 @@ function focusSession(sessionId: string, owner?: BrowserFocusSessionOwner): void
   focusSessionListeners.forEach(listener => listener(sessionId, owner))
 }
 
-/** The session a worker message asks this tab to open, or null for any other message. */
-function focusSessionRequest(data: unknown): null | string {
-  const message = (data ?? {}) as { sessionId?: unknown; type?: unknown }
+interface FocusSessionRequest {
+  owner?: BrowserFocusSessionOwner
+  sessionId: string
+}
 
-  return message.type === FOCUS_SESSION_MESSAGE && typeof message.sessionId === 'string' && message.sessionId
-    ? message.sessionId
-    : null
+/** The session and optional owner a worker message asks this tab to open, or null for any other message. */
+function focusSessionRequest(data: unknown): FocusSessionRequest | null {
+  const message = (data ?? {}) as { owner?: unknown; sessionId?: unknown; type?: unknown }
+
+  if (message.type !== FOCUS_SESSION_MESSAGE || typeof message.sessionId !== 'string' || !message.sessionId) {
+    return null
+  }
+
+  const rawOwner =
+    message.owner && typeof message.owner === 'object'
+      ? (message.owner as { connectionId?: unknown; profile?: unknown })
+      : null
+  const connectionId =
+    typeof rawOwner?.connectionId === 'string'
+      ? rawOwner.connectionId
+      : rawOwner?.connectionId === null
+        ? null
+        : undefined
+  const profile =
+    typeof rawOwner?.profile === 'string' ? rawOwner.profile : rawOwner?.profile === null ? null : undefined
+  const owner =
+    connectionId !== undefined || profile !== undefined
+      ? { connectionId: connectionId ?? null, profile: profile ?? null }
+      : undefined
+
+  return { owner, sessionId: message.sessionId }
+}
+
+function handleServiceWorkerMessage(event: Event): void {
+  const messageEvent = event as MessageEvent
+
+  if ((messageEvent.data as { type?: unknown } | null)?.type === TAB_QUERY) {
+    messageEvent.ports[0]?.postMessage(thisTab())
+
+    return
+  }
+
+  const request = focusSessionRequest(messageEvent.data)
+
+  if (request) {
+    focusSession(request.sessionId, request.owner)
+  }
 }
 
 /** *registration* once a worker of it is active: `showNotification` refuses a registration without one. */
@@ -154,20 +195,10 @@ export function installBrowserNotifications(base: string, profile: () => null | 
   basePath = base
   currentProfile = profile
 
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.addEventListener('message', event => {
-      if ((event.data as { type?: unknown } | null)?.type === TAB_QUERY) {
-        event.ports[0]?.postMessage(thisTab())
-
-        return
-      }
-
-      const sessionId = focusSessionRequest(event.data)
-
-      if (sessionId) {
-        focusSession(sessionId)
-      }
-    })
+  if ('serviceWorker' in navigator && messageListenerTarget !== navigator.serviceWorker) {
+    messageListenerTarget?.removeEventListener('message', handleServiceWorkerMessage)
+    navigator.serviceWorker.addEventListener('message', handleServiceWorkerMessage)
+    messageListenerTarget = navigator.serviceWorker
   }
 
   if (browserNotificationPermission() === 'granted') {
@@ -238,12 +269,23 @@ export async function showBrowserNotification(payload: BrowserNotifyPayload): Pr
     notificationConnectionId || notificationProfile
       ? { connectionId: notificationConnectionId, profile: notificationProfile }
       : undefined
+  const trimmedConnectionId = notificationConnectionId?.trim() || ''
+  const isRelayed = Boolean(trimmedConnectionId && trimmedConnectionId !== LOCAL_CONNECTION_ID)
+  const openProfile = isRelayed
+    ? notificationProfile?.trim() || undefined
+    : notificationProfile?.trim() || currentProfile()?.trim() || browserLaunchProfileOrDefault()
 
   const options: NotificationOptions = {
     body: payload.body,
     // The worker brings a click back to this tab; with no Webapp tab open, it opens the Webapp on this
-    // tab's profile.
-    data: { focusSessionId, profile: currentProfile() || browserLaunchProfileOrDefault(), tab: thisTab() },
+    // notification's gateway and profile.
+    data: {
+      ...(isRelayed ? { connectionId: trimmedConnectionId } : {}),
+      ...(focusOwner ? { focusOwner } : {}),
+      focusSessionId,
+      ...(openProfile ? { profile: openProfile } : {}),
+      tab: thisTab()
+    },
     // One OS entry per (connectionId, profile, sessionId)+kind: a replayed event
     // replaces, never stacks, while local and relayed sessions never collide.
     tag: `hermes:${payload.kind ?? ''}:${scopeTag}`

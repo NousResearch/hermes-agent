@@ -213,15 +213,21 @@ describe('notification worker', () => {
     ])
   })
 
-  it("opens the Webapp on the notification's profile when none of its tabs is open", async () => {
+  it("opens the Webapp on the notification's gateway and profile when none of its tabs is open", async () => {
     const worker = await startWorker([new FakeWindowClient('https://hermes.example/other/')])
 
     await worker.click({ focusSessionId: 'stored 1', profile: 'research' })
     await worker.click({ profile: 'default' })
+    await worker.click({ connectionId: 'mini', focusSessionId: 'same-id', profile: 'research' })
+    await worker.click({ connectionId: 'mini', focusSessionId: 'same-id' })
+    await worker.click({ connectionId: 'local', focusSessionId: 'local-id', profile: 'work' })
 
     expect(worker.clients.openWindow.mock.calls).toEqual([
       [`${SCOPE}?profile=research#/stored%201`],
-      [`${SCOPE}?profile=default`]
+      [`${SCOPE}?profile=default`],
+      [`${SCOPE}?connectionId=mini&profile=research#/same-id`],
+      [`${SCOPE}?connectionId=mini#/same-id`],
+      [`${SCOPE}?profile=work#/local-id`]
     ])
   })
 
@@ -292,6 +298,41 @@ describe('notification worker', () => {
 
     expect(opened).toEqual(['stored-1'])
     expect([other.focused, other.messages]).toEqual([0, []])
+    off()
+  })
+
+  it('preserves relayed (connectionId, profile) through the page-to-worker click round trip', async () => {
+    vi.stubGlobal('Notification', { permission: 'granted' })
+    vi.stubGlobal('isSecureContext', true)
+    const shown: NotificationOptions[] = []
+
+    const registration = {
+      active: {},
+      showNotification: async (_title: string, options: NotificationOptions) => void shown.push(options)
+    }
+
+    const container = Object.assign(new EventTarget(), { register: vi.fn(async () => registration) })
+    Object.defineProperty(window.navigator, 'serviceWorker', { configurable: true, value: container })
+    const tab = new FakeWindowClient(SCOPE)
+    tab.postMessage = (message, ports = []) => container.dispatchEvent(workerMessage(message, ports))
+    const worker = await startWorker([tab])
+    const page = await import('./browser-notifications')
+    const events: { id: string; owner?: { connectionId?: null | string; profile?: null | string } }[] = []
+    const off = page.onBrowserFocusSession((id, owner) => events.push({ id, owner }))
+    page.installBrowserNotifications('/hermes', () => 'default')
+
+    expect(
+      await page.showBrowserNotification({
+        connectionId: 'mini',
+        focusSessionId: 'same-id',
+        kind: 'turnDone',
+        profile: 'research',
+        title: 'Mini done'
+      })
+    ).toBe(true)
+    await worker.click(shown[0].data)
+
+    expect(events).toEqual([{ id: 'same-id', owner: { connectionId: 'mini', profile: 'research' } }])
     off()
   })
 })

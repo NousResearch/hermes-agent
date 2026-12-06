@@ -324,24 +324,37 @@ describe('installBrowserNotifications', () => {
     Object.defineProperties(event, { data: { value: { type: 'hermes:tab-query' } }, ports: { value: [port] } })
     container.dispatchEvent(event)
 
-    expect(port.postMessage.mock.calls).toEqual([[(registration.shown[0].options?.data as { tab: string }).tab]])
+    const shownData = registration.shown[0].options?.data as { tab: string } | undefined
+    expect(port.postMessage.mock.calls).toEqual([[shownData?.tab]])
     expect(opened).toEqual([])
     off()
   })
 
-  it('opens the session a notification click routes back through the worker', () => {
+  it('opens the session and captured owner a notification click routes back through the worker', () => {
     const container = stubServiceWorker(new FakeRegistration())
-    const opened: string[] = []
-    const off = notifications.onBrowserFocusSession(id => opened.push(id))
+    const opened: { id: string; owner?: { connectionId?: null | string; profile?: null | string } }[] = []
+    const off = notifications.onBrowserFocusSession((id, owner) => opened.push({ id, owner }))
 
     notifications.installBrowserNotifications('')
     container.dispatchEvent(
       new MessageEvent('message', { data: { sessionId: 'stored-1', type: 'hermes:focus-session' } })
     )
+    container.dispatchEvent(
+      new MessageEvent('message', {
+        data: {
+          owner: { connectionId: 'mini', profile: 'research' },
+          sessionId: 'stored-relayed',
+          type: 'hermes:focus-session'
+        }
+      })
+    )
     container.dispatchEvent(new MessageEvent('message', { data: { sessionId: 'stored-2', type: 'other' } }))
     container.dispatchEvent(new MessageEvent('message', { data: { type: 'hermes:focus-session' } }))
 
-    expect(opened).toEqual(['stored-1'])
+    expect(opened).toEqual([
+      { id: 'stored-1', owner: undefined },
+      { id: 'stored-relayed', owner: { connectionId: 'mini', profile: 'research' } }
+    ])
     off()
   })
 })

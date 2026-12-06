@@ -416,6 +416,11 @@ def _check_approval_required_write(paths: list[str], task_id: str = "default") -
                     "without a user present to approve it. To allow flagged "
                     "actions in single-query mode, set approvals.single_query_mode: "
                     "approve in config.yaml."),
+            # The gate's clause: an unattended platform (named) or a turn Hermes started itself.
+            unattended_deny_message=blocked.format(
+                why=f"requires approval but {_approval._unattended_clause()}. To allow "
+                    "flagged actions when no user is present, set "
+                    "approvals.unattended_mode: approve in config.yaml."),
             autoapprove_log_prefix=pattern_key,
             fail_closed_when_no_human=True,
             no_human_block_message=blocked.format(why=_NO_HUMAN))

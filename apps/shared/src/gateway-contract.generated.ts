@@ -5246,6 +5246,16 @@ export interface InboxReadResult {
   session_id: string
   unread: boolean
 }
+/** ``job_id`` scopes the bulk ack to one job's folder; omitted means the whole Inbox. */
+export interface InboxReadAllParams {
+  profile?: string | null
+  job_id?: string | null
+  read?: boolean
+}
+export interface InboxReadAllResult {
+  session_ids: string[]
+  unread_count: number
+}
 export interface KanbanRunParams {
   board: string
   task_id: string
@@ -7423,6 +7433,8 @@ export interface CanonicalRpcMethods {
   'inbox.list': { params: InboxListParams; result: InboxListResult }
   /** Mark one Inbox item read (or unread): the session's shared last_read_at watermark. */
   'inbox.read': { params: InboxReadParams; result: InboxReadResult }
+  /** Mark every Inbox item read (or unread) in one call, optionally only one job's. */
+  'inbox.read_all': { params: InboxReadAllParams; result: InboxReadAllResult }
   /** Native-owner only: admit the dispatcher's current claim on a kanban task. */
   'kanban.run': { params: KanbanRunParams; result: KanbanRunResult }
   'profiles.list': { params: CanonicalProfilesParams; result: CanonicalProfilesResult }
@@ -7507,6 +7519,7 @@ export const CANONICAL_RPC_METHODS = [
   'image.attach_bytes',
   'inbox.list',
   'inbox.read',
+  'inbox.read_all',
   'kanban.run',
   'profiles.list',
   'prompt.cancel',

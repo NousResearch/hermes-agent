@@ -1,7 +1,7 @@
 name: advanced-kanban
 title: Advanced Kanban by catduckgnaf
 repo: "https://github.com/catduckgnaf/hermes-advanced-plugins"
-sha: "e6b8d6f329702e18d35c427708bf8164824dd2df"
+sha: "da8e866f9d779b2bb0fdd914e934a30c08766f97"
 subdir: advanced-kanban
 description: "Advanced plugins by catduckgnaf. kanban_wait_then waits for CI, workflow runs, reviews, merges or time without extra cards: a worker's current card is Scheduled in place, and when the condition is met or its deadline passes it gets the outcome as a comment and returns to Ready. Chat callers get one scheduled continuation card. Disclosure: runs the gh CLI read-only under the gateway user's existing login, at most every two minutes per wait; writes wait records under plugin-data/advanced-kanban; imports private core Kanban database modules to schedule, comment on, re-assign (same profile, so core's active_pr respawn guard sees a handoff) and unblock cards. No telemetry."
 maintainer: catduckgnaf
@@ -10,7 +10,7 @@ category: automation
 requires_hermes: ">=0.23.5"
 docs_url: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-kanban#readme
 version: "1.1.2"
-image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/e6b8d6f329702e18d35c427708bf8164824dd2df/assets/advanced-kanban.jpg
+image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/da8e866f9d779b2bb0fdd914e934a30c08766f97/assets/advanced-kanban.jpg
 readme: true
 platforms: [linux, macos]
 capabilities:

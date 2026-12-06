@@ -34,11 +34,11 @@ import threading
 import time
 import weakref
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, get_type_hints
 
 from hermes_cli.plugin_host_wire import (
-    Channel, Opaque, PluginHostUnavailable, PluginHostUnsupported, declared_return, decode, encode, restore,
-    signature_from,
+    Channel, Opaque, PluginHostUnavailable, PluginHostUnsupported, declared_return, decode, describe_signature,
+    encode, is_async_callable, restore, restore_arguments, signature_from,
 )
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.plugins_loader import PluginHomeMoved
@@ -89,6 +89,11 @@ class PluginHost:
         self._load_ids = itertools.count(1)
         self._handles: dict[int, Any] = {}
         self._handle_ids = itertools.count(1)
+        # Host-side callables a hosted provider may call back (``notice_callback`` crossed inside an
+        # ``obj_invoke``), keyed per object slot so the next call's batch releases the previous one.
+        self._host_callables: dict[int, Callable[..., Any]] = {}
+        self._host_callable_ids = itertools.count(1)
+        self._slot_callables: dict[Any, list[int]] = {}
         self._base_context = self._build_base_context()
         from hermes_cli.plugin_isolation import home_moved_refusal
         # Built through the name, so kept only if it still leads here after the build (as a start's last check).
@@ -443,8 +448,36 @@ class PluginHost:
 
     def obj_invoke(self, slot: _ObjectSlot, method: str, args: tuple, kwargs: dict, returns: Any = None) -> Any:
         ref, generation = slot.live()
-        return self._call("obj_invoke", {"ref": ref, "method": method, "args": encode(list(args)),
-                                         "kwargs": encode(kwargs)}, generation=generation, returns=returns)
+        refs = self._callable_refs(slot)  # one batch per call: args and kwargs share its release group
+        return self._call("obj_invoke", {"ref": ref, "method": method,
+                                         "args": encode(list(args), refs),
+                                         "kwargs": encode(kwargs, refs)},
+                          generation=generation, returns=returns)
+
+    def _callable_refs(self, slot: _ObjectSlot) -> Callable[[Any], Optional[dict]]:
+        """Refs for one ``obj_invoke``: a host-side callable in the call's arguments (``notice_callback``)
+        registers so the hosted provider can call it back through ``host_invoke``. A bound callback pins
+        its receiver (a gateway builds a fresh agent per turn), so the next call's batch for the slot
+        releases the previous one; a provider still holding the older callable gets the released-ref
+        no-op on the child side, the same as a notice sink that is gone."""
+        batch: list[int] = []
+
+        def refs(obj: Any) -> Optional[dict]:
+            if not callable(obj) or isinstance(obj, type):
+                return None
+            ref_id = next(self._host_callable_ids)
+            if not batch:
+                for old in self._slot_callables.pop(slot, ()):
+                    self._host_callables.pop(old, None)
+                self._slot_callables[slot] = batch
+            self._host_callables[ref_id] = obj
+            batch.append(ref_id)
+            return {"__callable__": ref_id, "async": is_async_callable(obj),
+                    "sig": describe_signature(obj), "name": getattr(obj, "__name__", "callback"),
+                    "qualname": getattr(obj, "__qualname__", None),
+                    "module": getattr(obj, "__module__", None)}
+
+        return refs
 
     def obj_getattr(self, slot: _ObjectSlot, name: str, returns: Any = None) -> Any:
         ref, generation = slot.live()
@@ -475,7 +508,24 @@ class PluginHost:
             if handle is not None:
                 handle.dispose()
             return None
+        if method == "host_invoke":
+            return self._serve_host_invoke(params)
         raise ValueError(f"unknown plugin host request {method!r}")
+
+    def _serve_host_invoke(self, params: dict[str, Any]) -> Any:
+        """A hosted provider calling a host-side callable that crossed inside a call's arguments
+        (``notice_callback``). Arguments are rebuilt as the callback's declared parameter types, so
+        the ``AgentNotice`` a provider sent arrives as the real dataclass, not a ``Record``."""
+        fn = self._host_callables.get(int(params["ref"]))
+        if fn is None:
+            raise LookupError("plugin host callable was released")
+        args = decode(params.get("args") or [], self._resolve_ref)
+        kwargs = decode(params.get("kwargs") or {}, self._resolve_ref)
+        args, kwargs = _restore_callback_arguments(fn, args, kwargs)
+        result = fn(*args, **kwargs)
+        if asyncio.iscoroutine(result):
+            result = _run_on_gateway_loop(result)
+        return self._encode_for_host(result)
 
     def _plugin_ctx(self, params: dict[str, Any]) -> Any:
         ctx = self._contexts.get(str(params.get("plugin")))
@@ -656,6 +706,24 @@ class _ObjectSlot:
             if proxy is not None:
                 self.track(proxy)
         return self.ref, self.generation
+
+
+def _restore_callback_arguments(fn: Callable[..., Any], args: list, kwargs: dict) -> tuple[list, dict]:
+    """``args``/``kwargs`` for a call to the callback ``fn`` as the callback declared its parameters
+    (an ``AgentNotice`` crossed as a ``Record`` and is rebuilt as the real dataclass). Unlike
+    :func:`restore_arguments` there is no ``self`` to drop: the callback is already bound."""
+    try:
+        hints = get_type_hints(fn)
+        params = list(inspect.signature(fn).parameters.values())
+    except (NameError, TypeError, ValueError, AttributeError):
+        return args, kwargs
+    positional = [p.name for p in params
+                  if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)]
+    restored = [restore(value, hints.get(name)) for value, name in zip(args, positional)]
+    restored += list(args[len(restored):])
+    by_name = {p.name for p in params
+               if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)}
+    return restored, {k: restore(v, hints.get(k)) if k in by_name else v for k, v in kwargs.items()}
 
 
 def _holds_live_handle(value: Any) -> bool:

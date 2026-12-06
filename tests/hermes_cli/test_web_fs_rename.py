@@ -578,3 +578,29 @@ def test_map_rename_oserror_maps_enotdir_and_eisdir_to_409():
 
     assert web_fs_rename._map_rename_oserror(OSError(errno.ENOTDIR, "Not a directory")).status_code == 409
     assert web_fs_rename._map_rename_oserror(OSError(errno.EISDIR, "Is a directory")).status_code == 409
+    assert web_fs_rename._map_rename_oserror(OSError(errno.ENOTSUP, "Not supported")).status_code == 501
+
+
+@pytest.mark.platforms("posix")
+def test_rename_noreplace_directory_fails_closed_without_atomic_primitive(fs_workspace, monkeypatch):
+    from hermes_cli import web_fs_rename
+
+    _user, _home, work, client = fs_workspace
+    src_dir = work / "folder_a"
+    src_dir.mkdir()
+    (src_dir / "keep.txt").write_text("ok")
+
+    class LibcNoRenameat:
+        pass
+
+    monkeypatch.setattr(web_fs_rename.ctypes, "CDLL", lambda *_a, **_kw: LibcNoRenameat())
+    monkeypatch.setattr(
+        web_fs_rename.os,
+        "rename",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("directory fallback must not call os.rename")),
+    )
+
+    resp = _rename(client, str(src_dir), "folder_b")
+    assert resp.status_code == 501
+    assert src_dir.is_dir()
+    assert not (work / "folder_b").exists()

@@ -220,7 +220,6 @@ def _rename_noreplace(source: Path, destination: Path) -> None:
             if err not in (errno.ENOSYS, errno.ENOTSUP):
                 raise OSError(err, os.strerror(err), str(source), None, str(destination))
 
-    # Fallback when the filesystem lacks renameat2/renamex_np (e.g. older FUSE mounts).
     # Regular files and symlinks (including directory symlinks) use atomic link+unlink.
     if source.is_symlink() or not source.is_dir():
         os.link(source, destination, follow_symlinks=False)
@@ -231,11 +230,10 @@ def _rename_noreplace(source: Path, destination: Path) -> None:
                 os.unlink(destination)
             raise
         return
-    # For directories on filesystems without RENAME_NOREPLACE/RENAME_EXCL, POSIX rename(2)
-    # still atomically refuses replacing files/symlinks (ENOTDIR) and non-empty dirs (ENOTEMPTY).
-    if os.path.lexists(destination):
-        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(destination))
-    os.rename(source, destination)
+    # Never fall back to check-then-rename for directories: a competing writer could create
+    # an empty destination directory between lexists() and os.rename(), which rename() would replace.
+    not_sup = getattr(errno, "ENOTSUP", errno.EOPNOTSUPP)
+    raise OSError(not_sup, "Atomic directory rename is not supported on this filesystem", str(source))
 
 
 def _map_rename_oserror(exc: OSError) -> HTTPException:
@@ -247,6 +245,8 @@ def _map_rename_oserror(exc: OSError) -> HTTPException:
         return HTTPException(status_code=404, detail="Path not found")
     if isinstance(exc, PermissionError) or exc.errno in (errno.EACCES, errno.EPERM):
         return HTTPException(status_code=403, detail="Permission denied")
+    if exc.errno in {getattr(errno, "ENOTSUP", -1), getattr(errno, "EOPNOTSUPP", -1), errno.ENOSYS}:
+        return HTTPException(status_code=501, detail=exc.strerror or "Atomic rename is not supported on this filesystem")
     return HTTPException(status_code=400, detail=exc.strerror or str(exc) or "Could not rename path")
 
 

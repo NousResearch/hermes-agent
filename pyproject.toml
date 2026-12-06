@@ -485,7 +485,8 @@ otlp = [
   "opentelemetry-sdk==1.45.2",
   "opentelemetry-exporter-otlp-proto-http==1.45.2",
 ]
-bedrock = ["boto3==1.43.115"]
+# AWS CLI login credentials require the SDK's CRT extra.
+bedrock = ["boto3[crt]==1.43.115"]
 vertex = ["google-auth==2.62.0"]
 azure-identity = ["azure-identity==1.26.0"]
 termux = [

@@ -16,6 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from hermes_cli import config as hermes_config
 from tools.results import _coerce_int, _coerce_positive_int
 
 logger = logging.getLogger(__name__)
@@ -31,8 +32,7 @@ def get_spill_config() -> dict[str, Any]:
     """Return resolved hook output-spill config. Never raises."""
     section: dict[str, Any] = {}
     try:
-        from hermes_cli.config import load_config
-        cfg = load_config() or {}
+        cfg = hermes_config.load_config_readonly() or {}  # read only: no copy of the whole tree per API call
         hooks = cfg.get("hooks") if isinstance(cfg, dict) else None
         if isinstance(hooks, dict) and isinstance(hooks.get("output_spill"), dict):
             section = hooks["output_spill"]

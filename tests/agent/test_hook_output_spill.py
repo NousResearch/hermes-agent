@@ -13,7 +13,7 @@ from agent import hook_output_spill as hos
 
 class GetSpillConfigTests(unittest.TestCase):
     def test_defaults_when_no_config(self):
-        with patch("hermes_cli.config.load_config", return_value={}):
+        with patch("hermes_cli.config.load_config_readonly", return_value={}):
             cfg = hos.get_spill_config()
         self.assertTrue(cfg["enabled"])
         self.assertEqual(cfg["max_chars"], hos.DEFAULT_MAX_CHARS)
@@ -23,7 +23,7 @@ class GetSpillConfigTests(unittest.TestCase):
 
 
     def test_load_config_exception_is_swallowed(self):
-        with patch("hermes_cli.config.load_config", side_effect=RuntimeError("bad")):
+        with patch("hermes_cli.config.load_config_readonly", side_effect=RuntimeError("bad")):
             cfg = hos.get_spill_config()
         self.assertEqual(cfg["max_chars"], hos.DEFAULT_MAX_CHARS)
         self.assertTrue(cfg["enabled"])
@@ -76,3 +76,21 @@ class SpillIfOversizedTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_spill_config_reads_the_profile_config_and_hands_out_its_own_dict(tmp_path, monkeypatch):
+    """Read from the real config.yaml; mutating what it returns never reaches the next read (the
+    shared cached config tree is not handed out)."""
+    from hermes_cli import config as config_mod
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(
+        "hooks:\n  output_spill:\n    max_chars: 1234\n    directory: /spill\n", encoding="utf-8")
+    config_mod._LOAD_CONFIG_CACHE.clear()
+    first = hos.get_spill_config()
+    assert first["max_chars"] == 1234 and first["directory"] == "/spill"
+    first["max_chars"] = 1
+    first["directory"] = "/elsewhere"
+    again = hos.get_spill_config()
+    assert again["max_chars"] == 1234 and again["directory"] == "/spill"
+    assert config_mod.load_config()["hooks"]["output_spill"] == {"max_chars": 1234, "directory": "/spill"}

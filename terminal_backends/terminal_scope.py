@@ -17,6 +17,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, Optional
 
+from agent.secret_scope import load_env_bytes
+from hermes_cli.config_backend import read_config_doc_readonly_or_none
+
 logger = logging.getLogger(__name__)
 
 # The policy is the ``terminal`` field of the runtime scope state (``hermes_scope``):
@@ -158,7 +161,7 @@ def default_terminal_scope() -> dict[str, str]:
     from hermes_cli import managed_scope
 
     scope = _code_default_terminal_scope()
-    managed_terminal = managed_scope.apply_managed_overlay({}).get("terminal")
+    managed_terminal = managed_scope.managed_section("terminal")
     if isinstance(managed_terminal, dict):
         _apply_terminal_mapping(scope, managed_terminal)
         if managed_terminal.get("docker_image") is not None:
@@ -185,24 +188,28 @@ def build_profile_terminal_scope(
     """
     from hermes_cli import managed_scope
     from hermes_cli.config import _deep_merge
-    from hermes_cli.config_backend import config_exists
 
     home = Path(hermes_home)
     scope = _code_default_terminal_scope()
     default_image = scope.get("TERMINAL_DOCKER_IMAGE")
     env_path = home / ".env"
-    if env_path.exists():
-        # load_env_file swallows OSError by design (secret scope fails soft); an unreadable
-        # profile .env must fail closed here, unless managed scope pins the backend: a sandbox
-        # launcher withholds the .env and pins the backend there, and load_env_file reads it as {}.
-        try:
-            env_path.read_bytes()
-        except Exception as exc:
-            if not isinstance(exc, PermissionError) or managed_scope.pinned_terminal_backend() is None:
-                raise TerminalPolicyUnavailable(f"cannot read {env_path}: {exc}") from exc
-        from agent.secret_scope import load_env_file
-
-        profile_env = load_env_file(env_path)
+    # load_env_file swallows OSError by design (secret scope fails soft); an unreadable profile
+    # .env must fail closed here, unless managed scope pins the backend: a sandbox launcher
+    # withholds the .env and pins the backend there, and it then reads as {}. One read serves both
+    # the check and the values; a file that does not exist (as ``exists()`` sees it) is no .env.
+    profile_env: Optional[dict[str, str]]
+    try:
+        env_bytes = env_path.read_bytes()
+    except Exception as exc:
+        if isinstance(exc, OSError) and (isinstance(exc, FileNotFoundError) or not env_path.exists()):
+            profile_env = None
+        elif not isinstance(exc, PermissionError) or managed_scope.pinned_terminal_backend() is None:
+            raise TerminalPolicyUnavailable(f"cannot read {env_path}: {exc}") from exc
+        else:
+            profile_env = {}
+    else:
+        profile_env = load_env_bytes(env_path, env_bytes)
+    if profile_env is not None:
         scope.update((k, str(v)) for k, v in profile_env.items() if k.startswith("TERMINAL_"))
         # Provenance, not value: an image WRITTEN in the profile's .env is the user's choice even when
         # it spells the default (same rule apply_terminal_config_to_env applies to a set env var).
@@ -221,23 +228,15 @@ def build_profile_terminal_scope(
     # "unparseable" into {}): present-but-unparseable must fail closed.
     config_path = home / "config.yaml"
     try:
-        has_config = config_exists(config_path)
+        # Signature-cached: a scope is rebuilt per routed turn/poll, the file rarely changes.
+        raw = read_config_doc_readonly_or_none(config_path)
     except Exception as exc:
-        raise TerminalPolicyUnavailable(f"cannot resolve terminal config in {home}: {exc}") from exc
-    raw_terminal = None
-    if has_config:
-        from hermes_cli.config_backend import read_config_doc_readonly
-
-        try:
-            # Signature-cached: a scope is rebuilt per routed turn/poll, the file rarely changes.
-            raw = read_config_doc_readonly(config_path)
-        except Exception as exc:
-            raise TerminalPolicyUnavailable(f"cannot parse {config_path}: {exc}") from exc
-        raw_terminal = raw.get("terminal") if isinstance(raw, dict) else None
-        if isinstance(raw_terminal, dict):
-            _apply_terminal_mapping(scope, raw_terminal)
-            image_pinned = image_pinned or "docker_image" in raw_terminal
-    managed_terminal = managed_scope.apply_managed_overlay({}).get("terminal")
+        raise TerminalPolicyUnavailable(f"cannot parse {config_path}: {exc}") from exc
+    raw_terminal = raw.get("terminal") if isinstance(raw, dict) else None
+    if isinstance(raw_terminal, dict):
+        _apply_terminal_mapping(scope, raw_terminal)
+        image_pinned = image_pinned or "docker_image" in raw_terminal
+    managed_terminal = managed_scope.managed_section("terminal")
     if isinstance(managed_terminal, dict):
         # Managed scope applies last, merged per key into the profile's mapping as load_config() merges
         # them, so a managed docker_env entry keeps the profile's other entries. A null value pins nothing.

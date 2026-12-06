@@ -3,8 +3,8 @@
 DISTINCT from ``hermes_cli.config.is_managed()`` / ``HERMES_MANAGED`` (a coarse package-manager
 write-lock that blocks all mutation); this layer injects specific immutable values. The two are
 independent and may coexist. v1 enforcement is filesystem permissions only (see
-``docs/design/managed-scope.md`` §7); ``get_managed_dir()`` is the single seam for adding
-macOS / Windows native locations later.
+``docs/design/managed-scope.md`` §7); ``_managed_dir_candidate()`` (behind ``get_managed_dir()``) is
+the single seam for adding macOS / Windows native locations later.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from utils import fast_safe_load, file_cache_version, file_signature  # file_sig
 
 logger = logging.getLogger(__name__)
 
-# POSIX default. Other-platform locations belong ONLY inside get_managed_dir().
+# POSIX default. Other-platform locations belong ONLY inside _managed_dir_candidate().
 _DEFAULT_MANAGED_DIR = Path("/etc/hermes")
 
 _CACHE_LOCK = threading.Lock()
@@ -49,14 +49,36 @@ def get_managed_dir() -> Optional[Path]:
     honored only when non-empty AND the directory exists), then ``/etc/hermes`` when it exists.
     A missing directory resolves to None — the common case, so it must be cheap + side-effect-free.
     """
+    p = _managed_dir_candidate()
+    return p if p is not None and p.is_dir() else None
+
+
+def _managed_dir_candidate() -> Optional[Path]:
+    """The directory :func:`get_managed_dir` would answer if it exists, without checking that it does."""
     override = os.environ.get("HERMES_MANAGED_DIR", "").strip()
     if override:
-        p = Path(override)
-    elif _under_pytest():
+        return Path(override)
+    if _under_pytest():
         return None
-    else:
-        p = _DEFAULT_MANAGED_DIR
-    return p if p.is_dir() else None
+    return _DEFAULT_MANAGED_DIR
+
+
+def managed_file_signature(name: str) -> tuple:
+    """``file_cache_version`` of the managed scope's *name*, or ``(0, 0, 0, 0, "")`` when there is no
+    managed scope or no such file. One stat: a file found inside the directory proves it exists, so a
+    cache re-validated on every read does not check the directory first."""
+    managed_dir = _managed_dir_candidate()
+    if managed_dir is None:
+        return _NO_MANAGED_FILE
+    path = os.path.join(managed_dir, name)
+    try:
+        st = os.stat(path)  # the bare call: hosts without a managed scope take this miss on every check
+    except OSError:
+        return _NO_MANAGED_FILE
+    return file_cache_version(path, st)
+
+
+_NO_MANAGED_FILE = (0, 0, 0, 0, "")
 
 
 def _raise_if_managed_dir_unreadable() -> None:
@@ -194,6 +216,23 @@ def apply_managed_overlay(config: dict, *, strict: bool = False) -> dict:
         return config
 
 
+def managed_section(name: str) -> object:
+    """``apply_managed_overlay({}).get(name)`` for one top-level section the model normalization
+    never touches (not ``model``, nor the root keys it folds into ``model``), without expanding and
+    merging the rest of the managed config: the terminal policy reads its ``terminal:`` pins at every
+    profile bind. ``${VAR}`` refs expand exactly as the overlay expands them; None when no scope is
+    present, the section is absent, or on any error (fail-open)."""
+    try:
+        section = load_managed_config().get(name)
+        if section is None:
+            return None
+        from hermes_cli.config import _expand_env_vars
+        return _expand_env_vars(section)
+    except Exception:
+        logger.warning("managed scope: failed to read the %s section", name, exc_info=True)
+        return None
+
+
 def _flatten_keys(d: dict, prefix: str = "") -> set:
     keys: set = set()
     for k, v in d.items():
@@ -223,6 +262,6 @@ def is_env_managed(name: str) -> bool:
 def pinned_terminal_backend() -> Optional[str]:
     """The non-empty ``terminal.backend`` the managed config pins, or None. An empty or null value
     names no backend to run, so it pins nothing."""
-    terminal = apply_managed_overlay({}).get("terminal")
+    terminal = managed_section("terminal")
     backend = terminal.get("backend") if isinstance(terminal, dict) else None
     return (backend.strip() or None) if isinstance(backend, str) else None

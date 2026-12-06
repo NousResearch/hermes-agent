@@ -383,10 +383,13 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
         type: 'application/json'
       })
       fireEvent.change(importInputRef.current!, { target: { files: [file] } })
-      await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull())
+      await vi.waitFor(() => expect(confirmInScope).toHaveBeenCalled())
       await vi.advanceTimersByTimeAsync(700)
 
       await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(1))
+      // The import merges over the seeded record, so the personality block the file omits
+      // survives in the draft as well as on disk.
+      expect(screen.getByRole('button', { name: 'Edit' })).toBeTruthy()
       expect(saveHermesConfig.mock.calls[0]).toEqual([{ checkpoints: { enabled: true } }, 'research'])
     } finally {
       vi.useRealTimers()
@@ -866,5 +869,9 @@ describe('Config import', () => {
 
     await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalled())
     expect(saveHermesConfig.mock.calls[0][0]).toMatchObject({ agent: { max_turns: 7 } })
+    // A sparse export must merge over the seeded defaulted record, not replace it: the seeded
+    // checkpoints toggle survives and is not part of the save patch.
+    expect(screen.getByRole('switch', CHECKPOINTS)).toBeTruthy()
+    expect(saveHermesConfig.mock.calls[0][0]).not.toHaveProperty('checkpoints')
   })
 })

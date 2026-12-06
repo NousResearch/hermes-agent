@@ -26,7 +26,7 @@ from hermes_cli.web_server_profiles import (
     _approval_mode_of, _broadcast_gateway_session_info, _is_other_profile, _parse_model_entries,
 )
 from fastapi import HTTPException, Request
-from hermes_cli.config import DEFAULT_CONFIG, format_managed_message, is_managed, OPTIONAL_ENV_VARS, read_raw_config, require_readable_config_before_write, custom_endpoint_key_env, coerce_provider_id, find_provider_entry, get_compatible_custom_providers, _ENV_REF_RE, _deep_merge, _canonicalize_config, _is_secret_config_key
+from hermes_cli.config import DEFAULT_CONFIG, format_managed_message, is_managed, OPTIONAL_ENV_VARS, read_raw_config, require_readable_config_before_write, custom_endpoint_key_env, coerce_provider_id, find_provider_entry, get_compatible_custom_providers, _ENV_REF_RE, _deep_merge, _is_secret_config_key
 from hermes_cli.config_providers import (
     _CAMEL_ALIASES, ENDPOINT_ADDRESS_FIELDS, _canonical_api_mode, _custom_provider_entry_to_provider_config,
 )
@@ -81,96 +81,120 @@ def _env_write_errors(log_msg: str):
 
 
 _WEB_SECRET_MASK = "***"
-_WEB_API_KEY_KEYS = frozenset({"api_key", "apikey", "api-key"})
+# A secret only counts as indirection when the WHOLE value is a template (or a scheme-prefixed
+# one: ``Bearer ${TOKEN}``). A literal key that merely contains ``${...}`` must still be masked.
+_ENV_REFERENCE_RE = re.compile(r"^\s*(?:[A-Za-z0-9_.-]+\s+)?\$\{[^}]+\}\s*$")
+# Secret name leaves the generic classifier misses (``password_hash`` is a credential, not a count).
+_WEB_SECRET_EXTRA_KEYS = frozenset({"password_hash"})
 
 
 def _is_env_reference(value: Any) -> bool:
-    """True for a ``${VAR}`` / ``${env:VAR}`` template. Indirection is not the secret: the
-    dashboard must receive the reference verbatim instead of an expanded credential."""
-    return isinstance(value, str) and _ENV_REF_RE.search(value) is not None
+    """True only for a whole-value ``${VAR}`` / ``${env:VAR}`` template, optionally carrying an
+    auth scheme (``Bearer ${TOKEN}``). Indirection is not the secret, so the dashboard receives
+    it verbatim instead of an expanded credential."""
+    return isinstance(value, str) and _ENV_REFERENCE_RE.match(value) is not None
 
 
-def _mask_literal_secret(value: Any) -> Any:
-    """Mask a literal credential. Empty values and env references pass through unchanged."""
-    if isinstance(value, str) and value.strip() and not _is_env_reference(value):
+def _is_web_secret_key(key: Any) -> bool:
+    """Secret-name classifier for dashboard responses, including header-name folded forms and
+    credential leaves the shared config classifier does not list."""
+    leaf = str(key).rsplit(".", 1)[-1].lower().replace("-", "_")
+    return _is_secret_config_key(str(key)) or leaf in _WEB_SECRET_EXTRA_KEYS
+
+
+def _masked_secret_value(value: Any) -> Any:
+    """Mask one literal credential. Empty values and whole-value env references pass through;
+    YAML may parse an all-digit password as int, so numeric scalars count too."""
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, str):
+        return value if not value.strip() or _is_env_reference(value) else _WEB_SECRET_MASK
+    if isinstance(value, (int, float)):
         return _WEB_SECRET_MASK
     return value
 
 
-def _redact_api_key_fields(value: Any) -> Any:
-    """Copy *value* masking literal ``api_key`` leaves at any depth (providers, custom
-    endpoints, auxiliary tasks, ``model.api_key``). ``${...}`` references are kept."""
+def _redact_literal_secrets(value: Any) -> Any:
+    """Copy *value* masking literal credentials at every depth (dicts and lists of dicts).
+
+    Covers ``api_key`` / ``*_token`` / ``*_secret`` / ``*_password`` / ``private_key`` /
+    ``client_secret`` / ``authorization`` by name, ``password_hash``, MCP header/env maps,
+    ``webhooks.secret`` / ``webhooks.routes.*.secret``, ``hooks.outbound[*].secret``,
+    ``dashboard.basic_auth.*``, and provider/custom-endpoint ``extra_headers``. ``${VAR}`` /
+    ``${env:VAR}`` templates stay verbatim so the client round-trips indirection, never the secret.
+    """
     if isinstance(value, dict):
         out = {}
         for key, child in value.items():
-            if str(key).strip().lower() in _WEB_API_KEY_KEYS and not isinstance(child, (dict, list)):
-                out[key] = _mask_literal_secret(child)
+            if _is_web_secret_key(key) and not isinstance(child, (dict, list)):
+                out[key] = _masked_secret_value(child)
             else:
-                out[key] = _redact_api_key_fields(child)
+                out[key] = _redact_literal_secrets(child)
         return out
     if isinstance(value, list):
-        return [_redact_api_key_fields(item) for item in value]
+        return [_redact_literal_secrets(item) for item in value]
     return value
 
 
-def _redact_mcp_server(server: Any) -> Any:
-    """Mask secret values in ``mcp_servers.<name>.headers`` / ``.env`` (authorization, tokens,
-    ``*_API_KEY`` / ``*_SECRET`` / ``*_PASSWORD`` …), preserving env references."""
-    if not isinstance(server, dict):
-        return server
-    out = _redact_api_key_fields(server)
-    for field in ("headers", "env"):
-        values = out.get(field)
-        if isinstance(values, dict):
-            out[field] = {
-                name: _mask_literal_secret(value) if _is_secret_config_key(str(name)) else value
-                for name, value in values.items()
-            }
-    return out
+def _is_masked_secret(value: Any) -> bool:
+    """True for a value the dashboard emitted instead of a real credential."""
+    return isinstance(value, str) and (value == _WEB_SECRET_MASK or is_redacted_credential_preview(value))
 
 
-def _redact_literal_secrets(config: dict[str, Any]) -> dict[str, Any]:
-    """Copy *config* with credentials the dashboard must never echo masked.
+def _is_real_secret(value: Any) -> bool:
+    if value is None or isinstance(value, (dict, list, bool)):
+        return False
+    if isinstance(value, str):
+        return bool(value.strip()) and not _is_masked_secret(value)
+    return True
 
-    Env-expanded values never reach this function (``get_config`` reads the unexpanded config),
-    but literal secrets stored in ``config.yaml`` do: webhook HMAC secrets, MCP header/env
-    credentials, and literal ``api_key`` strings. ``${VAR}`` / ``${env:VAR}`` references stay
-    verbatim so the client round-trips indirection instead of the resolved secret.
+
+def _existing_item_for(item: Any, existing_items: list[Any], index: int) -> Any:
+    """Match a list entry to its on-disk counterpart by ``name`` / ``id`` / ``key`` when both
+    sides carry one (imports may reorder), else by index."""
+    if isinstance(item, dict):
+        for id_key in ("name", "id", "key"):
+            ident = item.get(id_key)
+            if ident is None:
+                continue
+            for candidate in existing_items:
+                if isinstance(candidate, dict) and candidate.get(id_key) == ident:
+                    return candidate
+    return existing_items[index] if index < len(existing_items) else None
+
+
+def _restore_masked_secrets(value: Any, existing: Any) -> Any:
+    """Rebuild a PUT body that carries dashboard masks.
+
+    A masked leaf is display-only state, never a credential: restore the real on-disk value when
+    this profile has one, or drop the leaf when it does not (importing an export into a fresh
+    profile must not persist ``\"***\"`` or trip the redacted-credential write refusal).
     """
-    redacted = _redact_api_key_fields(config)
-
-    webhooks = redacted.get("webhooks")
-    if isinstance(webhooks, dict):
-        webhooks = dict(webhooks)
-        if "secret" in webhooks:
-            webhooks["secret"] = _mask_literal_secret(webhooks["secret"])
-        routes = webhooks.get("routes")
-        if isinstance(routes, dict):
-            webhooks["routes"] = {
-                name: ({**route, "secret": _mask_literal_secret(route["secret"])}
-                       if isinstance(route, dict) and "secret" in route else route)
-                for name, route in routes.items()
-            }
-        redacted["webhooks"] = webhooks
-
-    servers = redacted.get("mcp_servers")
-    if isinstance(servers, dict):
-        redacted["mcp_servers"] = {name: _redact_mcp_server(server) for name, server in servers.items()}
-
-    return redacted
+    if isinstance(value, dict):
+        existing_dict = existing if isinstance(existing, dict) else {}
+        out = {}
+        for key, child in value.items():
+            existing_child = existing_dict.get(key)
+            if (_is_web_secret_key(key) and not isinstance(child, (dict, list))
+                    and _is_masked_secret(child)):
+                if _is_real_secret(existing_child):
+                    out[key] = copy.deepcopy(existing_child)
+                continue
+            out[key] = _restore_masked_secrets(child, existing_child)
+        return out
+    if isinstance(value, list):
+        existing_list = existing if isinstance(existing, list) else []
+        return [
+            _restore_masked_secrets(item, _existing_item_for(item, existing_list, index))
+            for index, item in enumerate(value)
+        ]
+    return value
 
 
-def _unexpanded_config_for_web(include_defaults: bool) -> dict[str, Any]:
-    """Read the user's config WITHOUT env expansion, optionally over ``DEFAULT_CONFIG``.
-
-    ``load_config()`` expands ``${VAR}`` templates, so returning it leaked every credential the
-    config referenced. Settings forms only need the saved choices plus the schema defaults.
-    """
-    raw = read_raw_config()
-    if not include_defaults:
-        return _normalize_config_for_web(raw)
-    merged = _deep_merge(copy.deepcopy(DEFAULT_CONFIG), raw)
-    return _normalize_config_for_web(_canonicalize_config(merged))
+def _config_for_web(include_defaults: bool) -> dict[str, Any]:
+    """The dashboard's config record: unexpanded templates, literal secrets masked."""
+    config = load_config(expand_env=False) if include_defaults else read_raw_config()
+    return _redact_literal_secrets(_normalize_config_for_web(config))
 
 
 @config_router.get("/api/config")
@@ -180,9 +204,7 @@ async def get_config(profile: Optional[str] = None, include_defaults: bool = Tru
     # gateway for >1s. asyncio.to_thread copies the contextvar context, so the
     # profile override stays scoped to the worker thread.
     # Opt in to saved values so clients can distinguish user choices from defaults.
-    config = await scoped_to_thread(
-        profile, lambda: _redact_literal_secrets(_unexpanded_config_for_web(include_defaults))
-    )
+    config = await scoped_to_thread(profile, lambda: _config_for_web(include_defaults))
     # Strip internal keys that the frontend shouldn't see or send back
     return {k: v for k, v in config.items() if not k.startswith("_")}
 
@@ -273,6 +295,10 @@ async def update_config(
                 # would save the PUT body alone over the whole file.
                 existing = require_readable_config_before_write()
                 incoming = _denormalize_config_from_web(body.config)
+                # The dashboard masks credentials on read. A PUT that echoes one back (GET →
+                # edit → PUT, or an exported config imported elsewhere) must not persist the
+                # display mask: restore the on-disk secret or drop the masked leaf.
+                incoming = _restore_masked_secrets(incoming, existing)
                 merged = _deep_merge(_without_paths(existing, body.unset), incoming)
                 _drop_carried_route_state(existing, merged)
                 # Compare normalized approvals.mode across the in-memory

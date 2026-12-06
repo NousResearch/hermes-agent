@@ -1,9 +1,10 @@
-"""GET /api/config must never expose expanded env secrets or literal credentials.
+"""GET /api/config must never expose expanded env secrets or literal credentials, and
+``PUT /api/config`` must not persist the display masks GET emits.
 
 The dashboard reads the user's saved config to seed its Settings forms. Returning
 ``load_config()`` handed the client every ``${VAR}`` reference already resolved against the
-environment, plus literal HMAC/MCP/API-key secrets stored in ``config.yaml``. The endpoint now
-serves the unexpanded config merged over defaults and masks literal secrets, while keeping
+environment, plus literal credentials stored in ``config.yaml``. The endpoint now serves the
+unexpanded config (with every load invariant intact) and masks literal secrets, while keeping
 ``${VAR}`` / ``${env:VAR}`` indirection verbatim.
 """
 
@@ -37,6 +38,7 @@ class TestConfigSecretRedaction:
                 "secret": "${WEBHOOK_GLOBAL_SECRET}",
                 "routes": {
                     "literal": {"secret": "raw-hmac-literal-value"},
+                    "partial": {"secret": "prefix-${PARTIAL_REF}-suffix"},
                     "reference": {"secret": "${ROUTE_HMAC_SECRET}"},
                 },
             },
@@ -46,17 +48,50 @@ class TestConfigSecretRedaction:
                         "Authorization": "Bearer ${MCP_TOKEN}",
                         "X-Api-Key": "literal-mcp-api-key",
                     },
-                    "env": {"GITHUB_TOKEN": "literal-github-token", "PATH": "/usr/bin"},
+                    "env": {
+                        "GITHUB_TOKEN": "literal-github-token",
+                        "NUMERIC_TOKEN": 123456,
+                        "PATH": "/usr/bin",
+                    },
+                }
+            },
+            "dashboard": {
+                "basic_auth": {
+                    "password": "dash-password",
+                    "password_hash": "dash-password-hash",
+                    "secret": "dash-session-secret",
+                }
+            },
+            "hooks": {
+                "outbound": [
+                    {"name": "first", "secret": "hook-secret-one"},
+                    {"name": "second", "secret": "${HOOK_REF}"},
+                ]
+            },
+            "providers": {
+                "proxy": {
+                    "base_url": "https://proxy.test/v1",
+                    "extra_headers": {
+                        "Authorization": "Bearer provider-literal",
+                        "Content-Type": "application/json",
+                        "X-Api-Key": "provider-header-key",
+                    },
                 }
             },
             "auxiliary": {"vision": {"api_key": "sk-literal-aux-key"}},
             "custom_providers": [
-                {"base_url": "https://example.test/v1", "name": "example", "api_key": "${CUSTOM_KEY}"}
+                {
+                    "base_url": "https://example.test/v1",
+                    "extra_headers": {"X-Api-Key": "custom-header-key"},
+                    "name": "example",
+                    "api_key": "${CUSTOM_KEY}",
+                }
             ],
         })
 
     def test_preserves_env_refs_and_masks_literal_secrets(self, client, monkeypatch):
-        for name in ("WEBHOOK_GLOBAL_SECRET", "ROUTE_HMAC_SECRET", "MCP_TOKEN", "CUSTOM_KEY"):
+        for name in ("WEBHOOK_GLOBAL_SECRET", "ROUTE_HMAC_SECRET", "MCP_TOKEN", "CUSTOM_KEY",
+                     "PARTIAL_REF", "HOOK_REF"):
             monkeypatch.setenv(name, f"expanded-{name.lower()}-value")
         self._seed()
 
@@ -66,24 +101,37 @@ class TestConfigSecretRedaction:
         assert body["webhooks"]["secret"] == "${WEBHOOK_GLOBAL_SECRET}"
         assert body["webhooks"]["routes"]["reference"]["secret"] == "${ROUTE_HMAC_SECRET}"
         assert body["custom_providers"][0]["api_key"] == "${CUSTOM_KEY}"
+        assert body["hooks"]["outbound"][1]["secret"] == "${HOOK_REF}"
+        assert body["mcp_servers"]["docs"]["headers"]["Authorization"] == "Bearer ${MCP_TOKEN}"
 
         # Literal credentials are masked, not echoed.
         assert body["webhooks"]["routes"]["literal"]["secret"] == "***"
+        assert body["webhooks"]["routes"]["partial"]["secret"] == "***"  # substring ref is still a literal
         assert body["mcp_servers"]["docs"]["headers"]["X-Api-Key"] == "***"
         assert body["mcp_servers"]["docs"]["env"]["GITHUB_TOKEN"] == "***"
+        assert body["mcp_servers"]["docs"]["env"]["NUMERIC_TOKEN"] == "***"  # YAML int secret
         assert body["auxiliary"]["vision"]["api_key"] == "***"
-        # Non-secret MCP header/env values stay readable for the Settings forms.
-        assert body["mcp_servers"]["docs"]["headers"]["Authorization"] == "Bearer ${MCP_TOKEN}"
-        assert body["mcp_servers"]["docs"]["env"]["PATH"] == "/usr/bin"
+        assert body["dashboard"]["basic_auth"]["password"] == "***"
+        assert body["dashboard"]["basic_auth"]["password_hash"] == "***"
+        assert body["dashboard"]["basic_auth"]["secret"] == "***"
+        assert body["hooks"]["outbound"][0]["secret"] == "***"
+        assert body["providers"]["proxy"]["extra_headers"]["Authorization"] == "***"
+        assert body["providers"]["proxy"]["extra_headers"]["X-Api-Key"] == "***"
+        assert body["custom_providers"][0]["extra_headers"]["X-Api-Key"] == "***"
 
-        # Ordinary settings and merged defaults are untouched.
+        # Non-secret fields and headers stay readable for the Settings forms.
+        assert body["mcp_servers"]["docs"]["env"]["PATH"] == "/usr/bin"
+        assert body["providers"]["proxy"]["extra_headers"]["Content-Type"] == "application/json"
         assert body["agent"]["max_turns"] == 42
         assert body["display"]["skin"] == "mono"
-        assert "approvals" in body
+        assert "approvals" in body  # DEFAULT_CONFIG merged by load_config
 
         serialized = str(body)
         for leaked in ("expanded-webhook_global_secret-value", "raw-hmac-literal-value",
-                       "literal-mcp-api-key", "literal-github-token", "sk-literal-aux-key"):
+                       "literal-mcp-api-key", "literal-github-token", "sk-literal-aux-key",
+                       "dash-password", "dash-session-secret", "hook-secret-one",
+                       "provider-literal", "provider-header-key", "custom-header-key",
+                       "expanded-partial_ref-value"):
             assert leaked not in serialized
 
     def test_defaults_can_be_omitted_without_leaking_secrets(self, client):
@@ -109,3 +157,50 @@ class TestConfigSecretRedaction:
         assert persisted["display"]["skin"] == "ocean"
         assert persisted["agent"]["max_turns"] == 42
         assert persisted["webhooks"]["routes"]["literal"]["secret"] == "raw-hmac-literal-value"
+
+    def test_get_put_roundtrip_restores_masked_secrets(self, client):
+        """A GET record PUT back unchanged (plus one edit) must keep every on-disk secret."""
+        self._seed()
+
+        record = client.get("/api/config").json()
+        record["display"]["skin"] = "ocean"
+        resp = client.put("/api/config", json={"config": record})
+
+        assert resp.status_code == 200, resp.text
+        from hermes_cli.config import read_raw_config
+
+        raw = read_raw_config()
+        assert raw["display"]["skin"] == "ocean"
+        assert raw["webhooks"]["routes"]["literal"]["secret"] == "raw-hmac-literal-value"
+        assert raw["webhooks"]["routes"]["partial"]["secret"] == "prefix-${PARTIAL_REF}-suffix"
+        assert raw["webhooks"]["routes"]["reference"]["secret"] == "${ROUTE_HMAC_SECRET}"
+        assert raw["mcp_servers"]["docs"]["headers"]["X-Api-Key"] == "literal-mcp-api-key"
+        assert raw["mcp_servers"]["docs"]["env"]["GITHUB_TOKEN"] == "literal-github-token"
+        assert raw["dashboard"]["basic_auth"]["password"] == "dash-password"
+        assert raw["dashboard"]["basic_auth"]["password_hash"] == "dash-password-hash"
+        assert raw["hooks"]["outbound"][0]["secret"] == "hook-secret-one"
+        assert raw["providers"]["proxy"]["extra_headers"]["X-Api-Key"] == "provider-header-key"
+        assert raw["custom_providers"][0]["extra_headers"]["X-Api-Key"] == "custom-header-key"
+
+    def test_put_masked_secret_without_existing_value_is_dropped(self, client):
+        """Importing an export into a profile that never had the secret must not store ``***``."""
+        from hermes_cli.config import read_raw_config, save_config
+
+        save_config({"agent": {"max_turns": 5}})
+
+        resp = client.put("/api/config", json={"config": {
+            "webhooks": {"routes": {"fresh": {"secret": "***"}}},
+            "dashboard": {"basic_auth": {"password": "***", "password_hash": "***"}},
+            "mcp_servers": {"fresh": {
+                "headers": {"X-Api-Key": "***"},
+                "env": {"GITHUB_TOKEN": "***"},
+            }},
+            "custom_providers": [{"name": "fresh", "api_key": "***"}],
+        }})
+
+        assert resp.status_code == 200, resp.text
+        raw = read_raw_config()
+        assert "***" not in str(raw)
+        assert raw["agent"]["max_turns"] == 5
+        assert "api_key" not in (raw.get("custom_providers") or [{}])[0]
+        assert "secret" not in (raw.get("webhooks", {}).get("routes", {}).get("fresh") or {})

@@ -57,6 +57,7 @@ import {
   enumOptionsFor,
   getNested,
   isExternalMemoryProvider,
+  mergeConfig,
   sectionFieldEntries,
   setConfigField,
   voiceFieldVisible
@@ -571,11 +572,13 @@ function ConfigSettingsInner({
           return
         }
 
-        updateConfig(parsed as HermesConfigRecord)
+        // The exported record is intentionally default-less. Merge it over the defaulted
+        // record this page seeded so the draft and the shared config cache keep every field
+        // the file did not mention; the autosave diff then sends only the imported keys.
+        updateConfig(mergeConfig(config ?? {}, parsed as HermesConfigRecord))
         notify({ kind: 'success', title: c.imported, message: t.common.saving })
       })()
     }
-
     reader.readAsText(file)
     e.target.value = ''
   }

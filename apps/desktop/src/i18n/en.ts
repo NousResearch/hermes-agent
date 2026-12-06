@@ -1227,7 +1227,8 @@ export const en: Translations = {
       invalidJson: 'Invalid config JSON',
       importMustBeObject: 'Config file must be a JSON object',
       importConfirmTitle: 'Import this config?',
-      importConfirmBody: 'This replaces the saved settings for this profile. Your current choices cannot be restored.',
+      importConfirmBody:
+        "The imported keys are applied over this profile's saved settings. Fields missing from the file are left unchanged.",
       toolsetsWipeConfirm:
         'Remove all enabled toolsets? This disables memory, terminal, web search, delegation, and most other tools until you re-enable them.',
       keepAwakeTitle: 'Keep computer awake',

@@ -495,3 +495,46 @@ def test_set_and_append_notes(deck, workdir):
 def test_render_help_flag():
     proc = run_raw("pptx_render.py", "--help")
     assert proc.returncode == 0 and "usage" in proc.stdout.lower()
+
+
+@pytest.mark.parametrize(("spec", "error_field"), [
+    ({"slides": [{"layout": "blank", "chart": {}}]}, "slides[0].chart"),
+    ({"slides": [{"charts": 42}]}, "slides[0].charts"),
+    ({"slides": [{"images": 42}]}, "slides[0].images"),
+    ({"slides": [{"tables": 42}]}, "slides[0].tables"),
+    ({"slides": [{"shapes": 42}]}, "slides[0].shapes"),
+    ({"slides": [{"bullets": "text"}]}, "slides[0].bullets"),
+    ({"slides": [{"charts": [42]}]}, "slides[0].charts[0]"),
+    ({"slides": [{"bullets": [42]}]}, "slides[0].bullets[0]"),
+    ({"slides": 42}, "slides"),
+    ({"slides": [42]}, "slides[0]"),
+    ([], "deck spec"),
+])
+def test_create_rejects_invalid_spec_shape(tmp_path, spec, error_field):
+    source = tmp_path / "spec.json"
+    output = tmp_path / "output.pptx"
+    write_json(source, spec)
+
+    proc = subprocess.run(
+        [sys.executable, os.path.join(SCRIPTS, "pptx_create.py"), str(source), str(output)],
+        capture_output=True, text=True, encoding="utf-8", check=False, timeout=30,
+    )
+    assert not output.exists()
+    assert proc.returncode != 0
+    assert "Traceback" not in proc.stderr
+    result = json.loads(proc.stdout)
+    assert result["ok"] is False
+    assert error_field in result["error"]
+    if error_field.endswith(".chart"):
+        assert "charts" in result["error"]
+
+
+def test_create_allows_null_bullets(tmp_path):
+    source = tmp_path / "spec.json"
+    output = tmp_path / "output.pptx"
+    write_json(source, {"slides": [{"layout": "blank", "title": "Title", "bullets": None}]})
+
+    result = run("pptx_create.py", str(source), str(output))
+
+    assert result["slides"] == 1
+    assert output.exists()

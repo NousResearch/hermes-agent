@@ -1,4 +1,4 @@
-"""Read-only canonical admission fences for dispatcher reclaim paths."""
+"""Canonical admission fences and unresolved-effect parking for dispatcher recovery."""
 import json
 from pathlib import Path
 import time
@@ -43,6 +43,28 @@ def _admission_row(receipt):
     except (OSError, KeyError, TypeError, ValueError, *STORE_FAILURES):
         return None
     return (rows[0].status, rows[0].outcome) if rows else None
+
+
+def park_unresolved_effect(conn, task_id, run_id) -> None:
+    """Release a dead attempt's capacity without authorizing a new external effect."""
+    from hermes_cli import kanban_db as kb
+    source_status = kb._task_status(conn, task_id)
+    if source_status not in {'ready', 'review'}:
+        return
+    receipt = _owner_receipt(conn, task_id)
+    if receipt is None:
+        return
+    admission = _admission_row(receipt)
+    if admission is not None and admission[0] == 'terminal' and admission[1] != 'interrupted':
+        return
+    reason = "Owner execution effect unresolved; reconcile the previous admission before unblocking."
+    row = conn.execute(
+        "SELECT block_kind, block_recurrences FROM tasks WHERE id=?", (task_id,)).fetchone()
+    status, kind, set_sql, params, payload = kb._route_block(
+        'needs_input', reason, source_status, prev_kind=row['block_kind'],
+        prev_recurrences=int(row['block_recurrences'] or 0))
+    conn.execute(f"UPDATE tasks SET status=?, {set_sql} WHERE id=?", (status, *params, task_id))
+    kb._append_event(conn, task_id, kind, payload, run_id=run_id)
 
 
 def owner_reclaim_paused(conn, task_id):

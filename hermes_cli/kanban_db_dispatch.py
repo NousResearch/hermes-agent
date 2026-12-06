@@ -1351,9 +1351,8 @@ def _record_task_failure(
     event_payload_extra: Optional[dict] = None,
     infrastructure: bool = False,
 ) -> bool:
-    """Record a non-success outcome and maybe trip the circuit breaker; every
-    non-success path funnels through here so ``consecutive_failures`` stays
-    consistent. Returns True when the task was auto-blocked.
+    """Record any non-success in ``consecutive_failures`` and maybe trip the breaker.
+    Returns True when the task was auto-blocked.
 
     ``release_claim=True, end_run=True``: spawn-failure path (task still
     running with an open run — restore source phase or ``blocked``, release
@@ -1379,11 +1378,12 @@ def _record_task_failure(
         ).fetchone()
         if row is None:
             return False
-        retry_status = (
-            _kb._retry_status_for_run(conn, task_id, row["current_run_id"])
-            if release_claim
-            else ("review" if row["status"] == "review" else "ready")
-        )
+        if release_claim:
+            retry_status = _kb._retry_status_for_run(conn, task_id, row["current_run_id"])
+        elif row["status"] == "blocked":  # Parking already released the run; keep its phase.
+            retry_status = _kb._resume_status_from_events(conn, task_id)
+        else:
+            retry_status = "review" if row["status"] == "review" else "ready"
         failures = int(row["consecutive_failures"]) + (0 if infrastructure else 1)
 
         # Per-task override wins over caller-supplied and default thresholds.
@@ -1427,7 +1427,7 @@ def _record_task_failure(
             + ("claim_lock = NULL, claim_expires = NULL, worker_pid = NULL, worker_started_at = NULL, "
                if release_claim else "")
             + "consecutive_failures = ?, last_failure_error = ? "
-            "WHERE id = ? AND status IN ('running', 'ready', 'review')",
+            "WHERE id = ? AND status IN ('running', 'ready', 'review', 'blocked')",
             (failures, error, task_id),
         )
         payload = {

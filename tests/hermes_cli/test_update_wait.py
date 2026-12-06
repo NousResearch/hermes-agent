@@ -1401,3 +1401,97 @@ async def test_a7_per_action_cancel_records_are_lock_free_and_preserve_gate_on_w
     assert status["cancelled"] is True
     gp = update_cancel_gate.gate_path(aid_fail)
     assert gp is not None and gp.exists()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_update_retries_after_exit_serialize_and_spawn_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two concurrent POST /api/hermes/update retries after a prior exit must spawn only once."""
+    import asyncio
+    import threading
+
+    from hermes_cli import update_cancel_gate
+    from hermes_cli.web_routers import actions
+
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(parents=True)
+    monkeypatch.setattr(update_cancel_gate, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(update_cancel_gate, "get_default_hermes_root", lambda home=None: tmp_path)
+    monkeypatch.setattr(actions, "_server_path", lambda _attr: log_dir)
+    monkeypatch.setattr(actions, "is_commit_build", lambda _p: False)
+    monkeypatch.setattr(actions, "_dashboard_local_update_managed_externally", lambda: False)
+    monkeypatch.setattr("hermes_cli.update_contract.evaluate_update_admission", lambda _p: None)
+
+    prev_id = "6" * 32
+
+    class _ExitedProc:
+        pid = 6001
+
+        def poll(self):
+            return 1
+
+    class _RunningProc:
+        def __init__(self, pid: int):
+            self.pid = pid
+
+        def poll(self):
+            return None
+
+    procs: dict[str, object] = {"hermes-update": _ExitedProc()}
+    ids: dict[str, str] = {"hermes-update": prev_id}
+    monkeypatch.setattr(actions, "_ACTION_PROCS", procs)
+    monkeypatch.setattr(actions, "_ACTION_IDS", ids)
+
+    entered_finalize = threading.Event()
+    release_finalize = threading.Event()
+    finalize_calls: list[str] = []
+
+    def _slow_finalize(aid: str, _log_path: Path, _tail=None) -> None:
+        finalize_calls.append(aid)
+        entered_finalize.set()
+        release_finalize.wait(timeout=2.0)
+
+    monkeypatch.setattr(actions, "_finalize_observed_update_exit", _slow_finalize)
+
+    spawned: list[tuple[int, str]] = []
+
+    def _fake_spawn(_cmd, _name, env_overrides=None):
+        pid = 6100 + len(spawned)
+        aid = (env_overrides or {}).get("HERMES_ACTION_ID", "")
+        p = _RunningProc(pid)
+        procs["hermes-update"] = p
+        ids["hermes-update"] = aid
+        (log_dir / "hermes-update.log").write_text(
+            f"=== hermes-update started 2026-12-06 04:30:00 {aid} ===\n",
+            encoding="utf-8",
+        )
+        (log_dir / "hermes-update.action_id").write_text(aid, encoding="utf-8")
+        spawned.append((pid, aid))
+        return p
+
+    monkeypatch.setattr(actions, "_spawn_hermes_action", _fake_spawn)
+
+    class _FakeReq:
+        async def json(self):
+            return {}
+
+    async def _release_soon() -> None:
+        await asyncio.to_thread(entered_finalize.wait, 2.0)
+        # Yield once so the second retry has entered update_hermes before releasing finalization.
+        await asyncio.sleep(0)
+        release_finalize.set()
+
+    t1 = asyncio.create_task(actions.update_hermes(_FakeReq()))
+    t2 = asyncio.create_task(actions.update_hermes(_FakeReq()))
+    releaser = asyncio.create_task(_release_soon())
+    r1, r2, _ = await asyncio.gather(t1, t2, releaser)
+
+    assert len(spawned) == 1
+    assert len(finalize_calls) == 1
+    live_pid, live_aid = spawned[0]
+    assert procs["hermes-update"].pid == live_pid
+    assert ids["hermes-update"] == live_aid
+    assert {r1["action_id"], r2["action_id"]} == {live_aid}
+    assert sorted([bool(r1.get("already_running")), bool(r2.get("already_running"))]) == [False, True]
+

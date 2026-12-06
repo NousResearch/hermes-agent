@@ -11,6 +11,7 @@ import re
 import secrets
 import subprocess
 import time
+import weakref
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -27,6 +28,18 @@ from hermes_cli.web_routers._common import http_failure
 _log = logging.getLogger("hermes_cli.web_server")
 router = APIRouter()
 status_router = APIRouter()
+# Per-event-loop serialization for POST /api/hermes/update check -> finalize -> spawn so
+# concurrent retries after an exit cannot both yield across exit finalization and double-spawn.
+_UPDATE_START_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
+
+
+def _update_start_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _UPDATE_START_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _UPDATE_START_LOCKS[loop] = lock
+    return lock
 
 # Late-bound so a test's monkeypatch on the owning module wins at call time.
 _dashboard_local_update_managed_externally = late("_dashboard_local_update_managed_externally", "hermes_cli.web_server_files")
@@ -344,42 +357,47 @@ async def update_hermes(request: Request):
             response["action_id"] = current_id
         return response
 
-    if existing is not None and existing.poll() is None:
-        log_dir = _server_path("_ACTION_LOG_DIR")
-        current_id, wait_state = _current_update_wait_state(log_dir)
-        if expected_action_id and current_id != expected_action_id:
-            raise HTTPException(status_code=409, detail="Update action is no longer current.")
-        escalated = False
-        if force and wait_state["waiting_for_idle"]:
-            from hermes_cli.web_routers.update_wait import escalate_running_update_force
-            escalated = await asyncio.to_thread(escalate_running_update_force, current_id)
-        response = {
-            "ok": True, "pid": existing.pid, "name": "hermes-update", "already_running": True,
-        }
-        if force:
-            response["forced"] = escalated
-        if current_id:
-            response["action_id"] = current_id
-        return response
-
-    if existing is not None and existing.poll() is not None:
-        prev_action_id = _ACTION_IDS.get("hermes-update")
-        if prev_action_id:
+    already_running_target: Optional[tuple[Any, Optional[str], dict[str, Any]]] = None
+    async with _update_start_lock():
+        existing = _ACTION_PROCS.get("hermes-update")
+        if existing is not None and existing.poll() is None:
             log_dir = _server_path("_ACTION_LOG_DIR")
-            await asyncio.to_thread(
-                _finalize_observed_update_exit,
-                prev_action_id,
-                log_dir / _ACTION_LOG_FILES["hermes-update"],
-            )
+            current_id, wait_state = _current_update_wait_state(log_dir)
+            if expected_action_id and current_id != expected_action_id:
+                raise HTTPException(status_code=409, detail="Update action is no longer current.")
+            already_running_target = (existing, current_id, wait_state)
+        else:
+            if existing is not None:
+                prev_action_id = _ACTION_IDS.get("hermes-update")
+                if prev_action_id:
+                    log_dir = _server_path("_ACTION_LOG_DIR")
+                    await asyncio.to_thread(
+                        _finalize_observed_update_exit,
+                        prev_action_id,
+                        log_dir / _ACTION_LOG_FILES["hermes-update"],
+                    )
+            action_id = secrets.token_hex(16)
+            subcommand = ["update", "--force"] if force else ["update"]
+            with http_failure("Failed to spawn hermes update", 500, "Failed to start update"):
+                proc = _spawn_hermes_action(subcommand, "hermes-update", env_overrides={"HERMES_ACTION_ID": action_id})
+            payload: dict[str, Any] = {"ok": True, "pid": proc.pid, "name": "hermes-update", "action_id": action_id}
+            if force:
+                payload["forced"] = True
+            return payload
 
-    action_id = secrets.token_hex(16)
-    subcommand = ["update", "--force"] if force else ["update"]
-    with http_failure("Failed to spawn hermes update", 500, "Failed to start update"):
-        proc = _spawn_hermes_action(subcommand, "hermes-update", env_overrides={"HERMES_ACTION_ID": action_id})
-    payload: dict[str, Any] = {"ok": True, "pid": proc.pid, "name": "hermes-update", "action_id": action_id}
+    existing, current_id, wait_state = already_running_target
+    escalated = False
+    if force and wait_state["waiting_for_idle"]:
+        from hermes_cli.web_routers.update_wait import escalate_running_update_force
+        escalated = await asyncio.to_thread(escalate_running_update_force, current_id)
+    response = {
+        "ok": True, "pid": existing.pid, "name": "hermes-update", "already_running": True,
+    }
     if force:
-        payload["forced"] = True
-    return payload
+        response["forced"] = escalated
+    if current_id:
+        response["action_id"] = current_id
+    return response
 
 
 @router.post("/api/hermes/update/cancel")

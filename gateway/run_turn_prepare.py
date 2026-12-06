@@ -859,6 +859,7 @@ class GatewayTurnPrepareMixin:
         # An unreadable store is not an empty conversation: stop before the agent invents continuity
         # from []. Restore task-local context here (before the broad cleanup finally).
         try:
+            await self._hmwa_begin_prompt_token_generation(session_entry)
             history = await self.async_session_store.load_transcript(session_entry.session_id)
             history = await self._hmwa_run_session_hygiene(
                 event, source, session_entry, session_key, history, _quick_key, run_generation,

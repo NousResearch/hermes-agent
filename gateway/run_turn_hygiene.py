@@ -166,6 +166,41 @@ class GatewayTurnHygieneMixin:
             pass
         return hs
 
+    async def _hmwa_transcript_generation(self, session_entry) -> int:
+        """``SessionStore.transcript_generation`` for the entry's session; 0 (unknown, never
+        compared) when the store cannot say."""
+        _read = getattr(getattr(self, "async_session_store", None), "transcript_generation", None)
+        return int(await _read(session_entry.session_id)) if _read else 0
+
+    async def _hmwa_begin_prompt_token_generation(self, session_entry):
+        """Turn start, before the transcript is read: drop a ``last_prompt_tokens`` measured on a
+        transcript generation that a compaction has since replaced, then record the generation this
+        turn runs on. A deferred hygiene summary commits outside any turn, so the figure stored by
+        the last turn can describe a transcript that no longer exists; trusting it compacts the
+        fresh summary again."""
+        _generation = await self._hmwa_transcript_generation(session_entry)
+        if _generation and getattr(session_entry, "prompt_tokens_generation", 0) not in (0, _generation):
+            session_entry.last_prompt_tokens = 0
+        session_entry.prompt_tokens_generation = _generation
+
+    async def _hmwa_turn_prompt_tokens(self, session_entry, agent_result):
+        """Turn end: this turn's ``last_prompt_tokens`` when it still describes the stored
+        transcript, else 0 (hygiene then falls back to the usage anchor or the estimate). A
+        compaction that committed under the running turn replaced the transcript the turn measured;
+        only the turn's own compaction (``_compressed``) leaves the figure current."""
+        _tokens = agent_result.get("last_prompt_tokens", 0)
+        _started_on = getattr(session_entry, "prompt_tokens_generation", 0)
+        _generation = await self._hmwa_transcript_generation(session_entry)
+        session_entry.prompt_tokens_generation = _generation
+        if agent_result.get("_compressed") or not _started_on or not _generation or _generation == _started_on:
+            return _tokens
+        logger.info(
+            "Session hygiene: not keeping last_prompt_tokens=%s for session %s; the transcript was "
+            "compacted while the turn that measured it was running",
+            _tokens, session_entry.session_id,
+        )
+        return 0
+
     async def _hmwa_hygiene_plan(self, hs, history, session_entry, session_key):
         """Decide whether hygiene compression fires this turn (token/message thresholds, DB-backed
         failure cooldown, in-flight compression)."""
@@ -370,7 +405,9 @@ class GatewayTurnHygieneMixin:
             # ONLY if the worker ends without committing anything.
             _sid, _skey, _agent = session_entry.session_id, session_key, attempt.agent
 
-            def _hyg_adopt_or_space_retry(_fut, _gw=self, _sid=_sid, _skey=_skey, _agent=_agent):
+            def _hyg_adopt_or_space_retry(
+                _fut, _gw=self, _sid=_sid, _skey=_skey, _agent=_agent, _entry=session_entry,
+            ):
                 try:
                     _exc = _fut.exception()
                 except (asyncio.CancelledError, Exception):
@@ -386,6 +423,8 @@ class GatewayTurnHygieneMixin:
                         "turn-hold was released — summary adopted at the watermark-fenced "
                         "commit boundary (#97963)", _sid,
                     )
+                    # Same reset as the inline adoption: the stored figure priced the old transcript.
+                    _entry.last_prompt_tokens = 0
                     try:
                         _reset_hygiene_failure_streak(_gw, _skey)
                     except Exception as _rs_err:
@@ -571,7 +610,9 @@ class GatewayTurnHygieneMixin:
 
         if _hyg_rotated or _hyg_in_place:
             # Persisted (rotation) or persisted by archive_and_compact() (in-place): reset token count.
+            # The turn continues on the compacted transcript, so that is the generation it measures.
             session_entry.last_prompt_tokens = 0
+            session_entry.prompt_tokens_generation = await self._hmwa_transcript_generation(session_entry)
             attempt.history = _compressed
             _new_count = len(_compressed)
             _new_tokens = estimate_messages_tokens_rough(_compressed)

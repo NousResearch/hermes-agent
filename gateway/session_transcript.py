@@ -534,6 +534,22 @@ class SessionTranscriptMixin:
             logger.debug("transcript tail lookup failed for %s", session_id, exc_info=True)
             return None
 
+    def transcript_generation(self, session_id: str) -> int:
+        """Lowest active row id on the route ``load_transcript`` reads (0 when empty, no DB, or the
+        read fails). Compaction archives every active row and inserts the compacted set under fresh
+        ids, so the value changes whenever a compaction commits and appended rows keep it. A figure
+        measured on one generation says nothing about the next."""
+        session_id = self._compression_tip_for_session_id(self._follow_reroutes(session_id))
+        store = self._persistence_for_session_id(session_id)
+        if not store:
+            return 0
+        try:
+            active_ids = store.messages.active_message_ids(session_id)
+        except Exception:
+            logger.debug("transcript generation lookup failed for %s", session_id, exc_info=True)
+            return 0
+        return int(active_ids[0]) if active_ids else 0
+
     def rewrite_transcript(
         self, session_id: str, messages: list[dict[str, Any]], active_only: bool = False,
         reject_active_turn_lease: bool = False) -> bool:

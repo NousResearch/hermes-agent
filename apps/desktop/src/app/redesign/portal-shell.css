@@ -1216,16 +1216,21 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   display: flex;
   flex-shrink: 0;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: flex-start;
+  gap: var(--portal-space-tight);
   padding: 0.5rem 0.75rem 0.25rem;
   pointer-events: auto;
   -webkit-app-region: no-drag;
 }
 
-/* Below wide the strip carries the trailing pane button and the leading nav button: the auto margin pins
-   the nav button to the inline start while the pane button stays right-aligned (HADESK-318). */
+/* The chip host leads the band; the nav button follows it, and the pane button keeps the trailing
+   edge (HADESK-318). */
 :root[data-shell='portal'] .portal-simple-panel-toggle-left {
-  margin-inline-end: auto;
+  margin-inline-end: 0;
+}
+
+:root[data-shell='portal'] .portal-simple-panel-toggle:not(.portal-simple-panel-toggle-left) {
+  margin-inline-start: auto;
 }
 
 @media (min-width: 640px) {
@@ -1808,8 +1813,8 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
 }
 :root[data-shell='portal'] [data-slot='bot-screen-state-card'] {
   padding: 1.25rem;
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-frame);
+  border: 0;
+  border-radius: var(--portal-radius-card);
   background-color: var(--portal-surface-card);
 }
 

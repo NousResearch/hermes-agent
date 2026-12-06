@@ -126,6 +126,11 @@ export const zhOverrides = {
     off: '关'
   },
 
+  chatAgentChip: {
+    hideAgentName: '隐藏智能体名称',
+    showAgentName: '显示智能体名称'
+  },
+
   fileMenu: {
     revealFinder: '在访达中显示',
     revealExplorer: '在文件资源管理器中显示',
@@ -3742,6 +3747,9 @@ export const zhOverrides = {
       switchTo: branch => `切换到 ${branch}`,
       switchFailed: branch => `无法切换到 ${branch}`,
       branchInFolder: (branch, folder) => `${folder} 中检出的 ${branch}`,
+      sessionBranches: count => `${count} 个分支`,
+      sessionBranchesTitle: '此对话正在处理的分支',
+      mainLane: '此对话',
       worktrees: '工作树'
     }
   },
@@ -4850,6 +4858,7 @@ export const zhOverrides = {
     setProfileFailed: '设置配置档案失败',
     sttDisabled: '设置中已禁用语音转文字。',
     stopFailed: '停止失败',
+    stopRetry: '重试',
     regenerateFailed: '重新生成失败',
     editFailed: '编辑失败',
     editTurnUnavailable: '此回合已不在服务器历史中（可能已被压缩移除）。',

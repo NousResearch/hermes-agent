@@ -85,6 +85,11 @@ export const ruOverrides = {
     on: 'Вкл',
     off: 'Выкл'
   },
+  chatAgentChip: {
+    hideAgentName: 'Скрыть имя агента',
+    showAgentName: 'Показать имя агента'
+  },
+
   fileMenu: {
     revealFinder: 'Показать в Finder',
     revealExplorer: 'Показать в Проводнике',
@@ -3069,6 +3074,9 @@ export const ruOverrides = {
       switchTo: branch => `Переключиться на ${branch}`,
       switchFailed: branch => `Не удалось переключиться на ${branch}`,
       branchInFolder: (branch, folder) => `${branch}, извлечена в ${folder}`,
+      sessionBranches: count => `Ветки: ${count}`,
+      sessionBranchesTitle: 'Ветки, с которыми работает этот чат',
+      mainLane: 'Этот чат',
       worktrees: 'Worktrees'
     }
   },
@@ -4011,6 +4019,7 @@ export const ruOverrides = {
     setProfileFailed: 'Не удалось установить профиль',
     sttDisabled: 'Распознавание речи отключено в настройках.',
     stopFailed: 'Остановка не удалась',
+    stopRetry: 'Повторить',
     regenerateFailed: 'Повторная генерация не удалась',
     editFailed: 'Изменение не удалось',
     editTurnUnavailable: 'Этого хода больше нет в истории сервера (возможно, он был сжат).',

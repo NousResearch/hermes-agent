@@ -380,6 +380,11 @@ export const deOverrides = {
     on: 'An',
     off: 'Aus'
   },
+  chatAgentChip: {
+    hideAgentName: 'Agentennamen ausblenden',
+    showAgentName: 'Agentennamen einblenden'
+  },
+
   fileMenu: {
     revealFinder: 'Im Finder anzeigen',
     revealExplorer: 'Im Datei-Explorer anzeigen',
@@ -4282,6 +4287,9 @@ export const deOverrides = {
       switchTo: branch => `Zu ${branch} wechseln`,
       switchFailed: branch => `Zu ${branch} konnte nicht gewechselt werden`,
       branchInFolder: (branch, folder) => `${branch}, ausgecheckt in ${folder}`,
+      sessionBranches: count => (count === 1 ? '1 Branch' : `${count} Branches`),
+      sessionBranchesTitle: 'Branches, an denen dieser Chat arbeitet',
+      mainLane: 'Dieser Chat',
       worktrees: 'Worktrees'
     }
   },
@@ -5649,6 +5657,7 @@ export const deOverrides = {
     setProfileFailed: 'Profil konnte nicht gesetzt werden',
     sttDisabled: 'Sprach-zu-Text ist in den Einstellungen deaktiviert.',
     stopFailed: 'Stopp fehlgeschlagen',
+    stopRetry: 'Erneut versuchen',
     regenerateFailed: 'Regenerieren fehlgeschlagen',
     editFailed: 'Bearbeiten fehlgeschlagen',
     editTurnUnavailable: 'Dieser Turn ist nicht mehr in der Server-Historie (er wurde möglicherweise komprimiert).',

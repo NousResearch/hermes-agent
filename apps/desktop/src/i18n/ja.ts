@@ -98,6 +98,11 @@ export const jaOverrides = {
     off: 'オフ'
   },
 
+  chatAgentChip: {
+    hideAgentName: 'エージェント名を隠す',
+    showAgentName: 'エージェント名を表示'
+  },
+
   fileMenu: {
     revealFinder: 'Finder で表示',
     revealExplorer: 'エクスプローラーで表示',
@@ -2813,6 +2818,9 @@ export const jaOverrides = {
       switchTo: branch => `${branch} に切り替え`,
       switchFailed: branch => `${branch} に切り替えできませんでした`,
       branchInFolder: (branch, folder) => `${folder} でチェックアウト中の ${branch}`,
+      sessionBranches: count => `${count} 個のブランチ`,
+      sessionBranchesTitle: 'このチャットが作業中のブランチ',
+      mainLane: 'このチャット',
       worktrees: 'ワークツリー'
     }
   },
@@ -3856,6 +3864,7 @@ export const jaOverrides = {
     setProfileFailed: 'プロファイルの設定に失敗しました',
     sttDisabled: '音声認識は設定で無効になっています。',
     stopFailed: '停止に失敗しました',
+    stopRetry: '再試行',
     regenerateFailed: '再生成に失敗しました',
     editFailed: '編集に失敗しました',
     editTurnUnavailable: 'このターンはサーバー履歴にありません（圧縮で削除された可能性があります）。',

@@ -383,6 +383,11 @@ export const esOverrides = {
     on: 'Activado',
     off: 'Desactivado'
   },
+  chatAgentChip: {
+    hideAgentName: 'Ocultar nombre del agente',
+    showAgentName: 'Mostrar nombre del agente'
+  },
+
   fileMenu: {
     revealFinder: 'Mostrar en Finder',
     revealExplorer: 'Mostrar en el Explorador de archivos',
@@ -4273,6 +4278,9 @@ export const esOverrides = {
       switchTo: branch => `Cambiar a ${branch}`,
       switchFailed: branch => `No se pudo cambiar a ${branch}`,
       branchInFolder: (branch, folder) => `${branch}, activa en ${folder}`,
+      sessionBranches: count => (count === 1 ? '1 rama' : `${count} ramas`),
+      sessionBranchesTitle: 'Ramas en las que trabaja este chat',
+      mainLane: 'Este chat',
       worktrees: 'Worktrees'
     }
   },
@@ -5630,6 +5638,7 @@ export const esOverrides = {
     setProfileFailed: 'No se pudo definir el perfil',
     sttDisabled: 'Voz a texto está deshabilitado en la configuración.',
     stopFailed: 'No se pudo detener',
+    stopRetry: 'Reintentar',
     regenerateFailed: 'No se pudo regenerar',
     editFailed: 'No se pudo editar',
     editTurnUnavailable: 'Este turno ya no está en el historial del servidor (puede haber sido comprimido).',

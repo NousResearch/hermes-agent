@@ -400,6 +400,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     off: string
   }
 
+  /** The chat stage's floating agent identity chip (HADESK-397). */
+  chatAgentChip: {
+    hideAgentName: string
+    showAgentName: string
+  }
+
   fileMenu: {
     revealFinder: string
     revealExplorer: string
@@ -3309,6 +3315,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       switchTo: (branch: string) => string
       switchFailed: (branch: string) => string
       branchInFolder: (branch: string, folder: string) => string
+      sessionBranches: (count: number) => string
+      sessionBranchesTitle: string
+      mainLane: string
       worktrees: string
     }
   }
@@ -4384,6 +4393,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     setProfileFailed: string
     sttDisabled: string
     stopFailed: string
+    stopRetry: string
     regenerateFailed: string
     editFailed: string
     editTurnUnavailable: string

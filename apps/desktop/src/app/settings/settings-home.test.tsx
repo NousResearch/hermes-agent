@@ -210,15 +210,25 @@ describe('the full-page Settings home (HADESK-440)', () => {
     expect($settingsHomeBannerDismissed.get()).toBe(true)
   })
 
-  it('keeps the banner approach to the active agent settings page intact', () => {
+  it('opens the Agents page from the first-visit banner', () => {
     $activeGatewayProfile.set('research')
     renderSettings('/settings')
     fireEvent.click(screen.getByRole('button', { name: copy.banner.agentSettings }))
 
     const { pathname, params } = location()
-    expect(pathname).toBe('/settings')
-    expect(params.get('agentProfile')).toBe('research')
-    expect(params.has('tab')).toBe(false)
+    expect(pathname).toBe('/profiles')
+    expect(params.toString()).toBe('')
+  })
+
+  it('opens the Agents page from the dismissed header link', () => {
+    $activeGatewayProfile.set('research')
+    renderSettings('/settings')
+    fireEvent.click(screen.getByRole('button', { name: copy.banner.dismiss }))
+    fireEvent.click(screen.getByRole('button', { name: copy.agentSettingsLink }))
+
+    const { pathname, params } = location()
+    expect(pathname).toBe('/profiles')
+    expect(params.toString()).toBe('')
   })
 
   it('accepts an explicit home state', () => {

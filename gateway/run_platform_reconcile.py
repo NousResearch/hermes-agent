@@ -225,6 +225,27 @@ def publish_runner_owned_settings(live_platforms: dict, fresh_platforms: dict) -
                 setattr(current, name, getattr(new, name))
 
 
+def profile_route_rows(routes) -> list[dict]:
+    """``gateway.profile_routes`` as ``gateway_state.json`` records it: each parsed route's set fields."""
+    from dataclasses import asdict
+    return [{k: v for k, v in asdict(r).items() if v is not None} for r in routes or []]
+
+
+def publish_profile_routes(runner, fresh) -> bool:
+    """Make a fresh load's ``gateway.profile_routes`` the live table. Every inbound message resolves its
+    profile from ``runner.config.profile_routes`` at that moment (``_profile_name_for_source``), so an
+    edited table applies to the next message with no adapter rebuild and no restart; the applied table is
+    recorded in ``gateway_state.json`` so a client can tell a saved route from an active one."""
+    new = list(getattr(fresh, "profile_routes", None) or [])
+    if new == list(getattr(runner.config, "profile_routes", None) or []):
+        return False
+    runner.config.profile_routes = new
+    logger.info("profile_routes reloaded: %d route(s) now apply", len(new))
+    from gateway.status import publish_runtime_status
+    publish_runtime_status(profile_routes=profile_route_rows(new))
+    return True
+
+
 def _read_dotenv(home: Path) -> dict:
     from agent.secret_scope import load_env_file
     return load_env_file(home / ".env")
@@ -680,6 +701,7 @@ class GatewayPlatformReconcileMixin:
             built.pop(platform, None)
         # Runner-read settings (the home channel) are live at once, whatever the adapter plan says.
         publish_runner_owned_settings(self.config.platforms, fresh.platforms)
+        publish_profile_routes(self, fresh)
         if not plan:
             return plan, installed, own_write
         self._primary_platform_plan = plan  # what a ``pending`` verb answer reports while this runs

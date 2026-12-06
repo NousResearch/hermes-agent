@@ -291,8 +291,10 @@ exit 1
         return (result.get("output") or "").strip() if result.get("returncode") == 0 else ""
 
     def _validate_rename_path(self, path: str) -> str:
-        raw = str(path or "").strip()
-        if not raw or "\x00" in raw or raw.lower().startswith("file:"):
+        if not isinstance(path, str):
+            raise SshWorkspaceFsError("EINVAL", "Invalid path")
+        raw = path
+        if not raw or not raw.strip() or "\x00" in raw or raw.lstrip().lower().startswith("file:"):
             raise SshWorkspaceFsError("EINVAL", "Invalid path")
         if any(segment in {".", ".."} for segment in raw.replace("\\", "/").split("/")):
             raise SshWorkspaceFsError("EINVAL", "Invalid path")

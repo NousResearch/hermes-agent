@@ -61,8 +61,8 @@ def _resolve_rename_source(raw_path: str, *, policy: ManagedFilesPolicy) -> Path
     traversal segments, relative paths, file: URLs, NT namespaces, and symlinked/junction parents."""
     if not isinstance(raw_path, str):
         raise HTTPException(status_code=400, detail="Invalid path")
-    raw = raw_path.strip()
-    if not raw or "\x00" in raw or raw.lower().startswith("file:"):
+    raw = raw_path
+    if not raw or not raw.strip() or "\x00" in raw or raw.lstrip().lower().startswith("file:"):
         raise HTTPException(status_code=400, detail="Invalid path")
     if get_nt_namespace_error(raw, verb="Rename"):
         raise HTTPException(status_code=400, detail="Invalid path")

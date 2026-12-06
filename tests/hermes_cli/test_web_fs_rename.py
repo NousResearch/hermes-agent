@@ -604,3 +604,27 @@ def test_rename_noreplace_directory_fails_closed_without_atomic_primitive(fs_wor
     assert resp.status_code == 501
     assert src_dir.is_dir()
     assert not (work / "folder_b").exists()
+
+
+@pytest.mark.platforms("posix")
+def test_rename_preserves_trailing_space_source_path_on_local_and_ssh(fs_workspace):
+    _user, _home, work, client = fs_workspace
+    plain = work / "draft"
+    spaced = work / "draft "
+    plain.write_text("plain-sibling")
+    spaced.write_text("spaced-target")
+
+    resp = _rename(client, str(spaced), "final.txt")
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"ok": True, "path": str(work / "final.txt")}
+    assert plain.read_text() == "plain-sibling"
+    assert not os.path.lexists(spaced)
+    assert (work / "final.txt").read_text() == "spaced-target"
+
+    fake_env = MagicMock()
+    fake_env.cwd = str(work)
+    fake_env._remote_home = str(_home)
+    fake_env.timeout = 30
+    fake_env.execute.return_value = {"returncode": 0, "output": ""}
+    ssh_fs = ssh_workspace_fs.SshWorkspaceFs(fake_env)
+    assert ssh_fs._validate_rename_path("/srv/work/draft ") == "/srv/work/draft "

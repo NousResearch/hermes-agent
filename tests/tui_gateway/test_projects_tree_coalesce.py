@@ -15,6 +15,11 @@ from tui_gateway import server
 # worker can never time out and let a wrong outcome through before an assertion gives up.
 _HOLD = 60
 
+# Everything a test holds open, released and joined at teardown even when the test fails, so a failure
+# never leaves builds holding slots into the next test.
+_HELD_BUILDS: list[_Builds] = []
+_THREADS: list[threading.Thread] = []
+
 
 def _parked(thread: threading.Thread) -> bool:
     """True once ``thread`` is blocked waiting (on a future, an event, or a semaphore)."""
@@ -31,13 +36,17 @@ class _Builds:
         self.gates: dict[int, threading.Event] = {}
         self.running = self.peak = 0
         self.fail: dict[int, BaseException] = {}
+        self.opened = False
         self._lock = threading.Lock()
+        _HELD_BUILDS.append(self)
 
     def __call__(self):
         with self._lock:
             n = len(self.started) + 1
             self.started.append(n)
             gate = self.gates.setdefault(n, threading.Event())
+            if self.opened:
+                gate.set()
             self.running += 1
             self.peak = max(self.peak, self.running)
         try:
@@ -53,6 +62,12 @@ class _Builds:
         with self._lock:
             self.gates.setdefault(n, threading.Event()).set()
 
+    def open_all(self) -> None:
+        with self._lock:
+            self.opened = True
+            for gate in self.gates.values():
+                gate.set()
+
 
 def _request(key, build, results: dict, name: str) -> threading.Thread:
     def run():
@@ -61,6 +76,7 @@ def _request(key, build, results: dict, name: str) -> threading.Thread:
         except Exception as exc:
             results[name] = exc
     thread = threading.Thread(target=run, name=name, daemon=True)
+    _THREADS.append(thread)
     thread.start()
     return thread
 
@@ -68,6 +84,12 @@ def _request(key, build, results: dict, name: str) -> threading.Thread:
 @pytest.fixture(autouse=True)
 def _clean_slots():
     yield
+    for builds in _HELD_BUILDS:
+        builds.open_all()
+    for thread in _THREADS:
+        thread.join(_HOLD)
+    _HELD_BUILDS.clear()
+    _THREADS.clear()
     assert server._TREE_BUILDS == {}
 
 

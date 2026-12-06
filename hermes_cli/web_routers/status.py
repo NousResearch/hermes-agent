@@ -27,7 +27,7 @@ from gateway.status import (
 from gateway.status_served import local_liveness_pid
 from hermes_cli import __release_date__
 from hermes_cli.browser_connect import real_profile_blocker
-from hermes_cli.config import get_config_path, get_env_path
+from hermes_cli.config import get_config_path, get_env_path, is_managed
 from hermes_cli.config_backend import supports_file_tooling
 from hermes_cli.isolated_scope import isolated_launch_profile, scope_to_launch_profile
 from hermes_cli.version_info import get_version_info
@@ -698,8 +698,9 @@ async def get_status(profile: Optional[str] = None,
             status["install_id"] = install_id
 
         # Config blocks whose entries PUT /api/config can remove (`unset`); absent on an older backend,
-        # where a client must not offer the removal (the merge would keep the entry).
-        status["config_unset"] = [".".join(block) for block in UNSETTABLE_CONFIG_BLOCKS]
+        # where a client must not offer the removal (the merge would keep the entry). None on a
+        # package-managed install, whose config.yaml PUT /api/config refuses to write.
+        status["config_unset"] = [] if is_managed() else [".".join(block) for block in UNSETTABLE_CONFIG_BLOCKS]
 
         # Whether browser.use_real_profile can work here (a supported default Chromium is installed
         # and has a profile), and if not why; false on a headless host such as a cloud agent.

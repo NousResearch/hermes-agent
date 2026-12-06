@@ -34,16 +34,17 @@ describe('saveDraftSnapshot', () => {
     expect(pending.removals).toEqual([])
   })
 
-  it('drops a removal the snapshot re-created, and keeps a later one for its own save', async () => {
-    const poet = { personalities: { poet: 'Rhyme.' } }
-    const pending = draft(poet, [
+  it('replaces an entry deleted and re-created under the same name, keeping a later removal', async () => {
+    // Merged over the old entry, the new personality kept the deleted one's tone in its prompt.
+    const pending = draft({ personalities: { poet: { description: 'Verse', system_prompt: 'old', tone: 'Stern' } } }, [
       { path: ['personalities', 'poet'], version: 1 },
       { path: ['personalities', 'poet'], version: 3 }
     ])
 
-    await saveDraftSnapshot(pending, 2, poet, 'failed')
+    const recreated = { personalities: { poet: { description: 'Verse', system_prompt: 'new' } } }
+    await saveDraftSnapshot(pending, 2, recreated, 'failed')
 
-    expect(saveHermesConfig).toHaveBeenCalledWith({}, 'research', { unset: [] })
+    expect(saveHermesConfig).toHaveBeenCalledWith(recreated, 'research', { unset: [['personalities', 'poet']] })
     expect(pending.removals).toEqual([{ path: ['personalities', 'poet'], version: 3 }])
   })
 })

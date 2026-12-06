@@ -71,6 +71,30 @@ export function findCustomPersonality(config: HermesConfigRecord, name: unknown)
   return folded ? customPersonalities(config).find(entry => entry.name === folded) : undefined
 }
 
+/** A YAML prompt value as the runtime reads it (`prompt_text`): a string, or a list of lines. */
+function promptText(value: unknown): string {
+  if (value === null || value === undefined) {
+    return ''
+  }
+
+  if (Array.isArray(value)) {
+    return value
+      .map(item => String(item).trim())
+      .filter(Boolean)
+      .join('\n')
+  }
+
+  return String(value).trim()
+}
+
+/** Whether a structured entry renders a prompt without `system_prompt`: the runtime appends its
+ *  `tone` and `style` (`render_personality_prompt`), which this form keeps but does not show. */
+function rendersWithoutPrompt(value: unknown): boolean {
+  return isRecord(value) && [value.tone, value.style].some(part => Boolean(part) && promptText(part) !== '')
+}
+
+/** Every shape the config accepts (`config_defaults`): a prompt string or list of lines, or
+ *  `{description, system_prompt, tone, style}`. */
 export function draftFromPersonality(entry?: CustomPersonality): PersonalityDraft {
   if (!entry) {
     return { name: '', description: '', systemPrompt: '' }
@@ -82,11 +106,11 @@ export function draftFromPersonality(entry?: CustomPersonality): PersonalityDraf
     return {
       name: entry.name,
       description: typeof value.description === 'string' ? value.description : '',
-      systemPrompt: typeof value.system_prompt === 'string' ? value.system_prompt : ''
+      systemPrompt: promptText(value.system_prompt)
     }
   }
 
-  return { name: entry.name, description: '', systemPrompt: typeof value === 'string' ? value : '' }
+  return { name: entry.name, description: '', systemPrompt: promptText(value) }
 }
 
 // One word the `/personality <name>` command can take back: letters, digits, `-` and `_`, starting
@@ -105,7 +129,7 @@ export function validatePersonalityDraft(
     errors.name = personalityNameError(config, draft.name)
   }
 
-  if (!draft.systemPrompt.trim()) {
+  if (!draft.systemPrompt.trim() && !rendersWithoutPrompt(editing?.value)) {
     errors.systemPrompt = 'promptRequired'
   }
 
@@ -139,11 +163,13 @@ export function withPersonality(
   const description = draft.description.trim()
   const { description: _dropped, ...rest } = kept
 
-  // A save merges the entry over the stored one, so clearing a stored description writes ''.
+  const systemPrompt = draft.systemPrompt.trim()
+
+  // A save merges the entry over the stored one, so clearing a stored field writes ''.
   const value = {
     ...rest,
     ...(description || 'description' in kept ? { description } : {}),
-    system_prompt: draft.systemPrompt.trim()
+    ...(systemPrompt || 'system_prompt' in kept ? { system_prompt: systemPrompt } : {})
   }
 
   const parent = path.slice(0, -1)

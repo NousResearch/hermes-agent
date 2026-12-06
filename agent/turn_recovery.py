@@ -1907,12 +1907,11 @@ def route_classified_error(
         or (_is_transport_failure and retry_count >= 2)
     ) and not _err_ctx.get("usage_window") and not _err_ctx.get("hook_declines_fallback")  # never switch models on a plan limit or hook opt-out
     if _should_fallback and agent._fallback_index < len(agent._fallback_chain):
-        # No eager fallback while credential pool rotation may recover. Exception: an
-        # upstream-aggregator 429 — the pool can't help, always fall back.
-        # Fixes #11314.
+        # No eager fallback while credential pool rotation may recover a rate limit.
+        # Upstream-aggregator 429s and transport failures never rotate the pool (#11314).
         _is_upstream = classified.reason == FailoverReason.upstream_rate_limit
         pool_may_recover = (
-            False if _is_upstream else _ra()._pool_may_recover_from_rate_limit(agent._credential_pool)
+            is_rate_limited and not _is_upstream and _ra()._pool_may_recover_from_rate_limit(agent._credential_pool)
         )
         if not pool_may_recover:
             agent._buffer_diagnostic_status(_eager_fallback_status(classified, _is_upstream, _is_transport_failure))

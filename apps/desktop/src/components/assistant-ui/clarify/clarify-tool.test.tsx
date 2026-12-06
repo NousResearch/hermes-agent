@@ -1045,7 +1045,7 @@ describe('ClarifyTool batch card', () => {
       sessionId: 'session-1'
     })
     renderClarify(
-      <div data-composer-target="main">
+      <div data-chat-surface="" data-composer-target="main">
         <ClarifyTool {...liveBatchProps()} clarifyRequestId="request-pets" />
       </div>
     )
@@ -1074,6 +1074,90 @@ describe('ClarifyTool batch card', () => {
     // Q0 is still open, so the card takes the keyboard back on the answered row.
     await waitFor(() => expect(petOther.textContent).toContain('a ferret'))
     expect(petOther.getAttribute('data-highlighted')).toBe('true')
+  })
+
+  /** A two-question batch whose second question the main composer is answering through Other. */
+  function renderPetsBatch(request: ReturnType<typeof vi.fn>) {
+    liveServerRequest('request-pets')
+    $activeSessionId.set('session-1')
+    $gateway.set({ request } as never)
+    setClarifyRequest({
+      questions: [
+        { choices: ['red', 'blue'], multiSelect: false, qid: 'q0', question: 'Color?' },
+        { choices: ['cat', 'dog'], multiSelect: false, qid: 'q1', question: 'Pet?' }
+      ],
+      requestId: 'request-pets',
+      sessionId: 'session-1'
+    })
+    renderClarify(
+      <div data-chat-surface="" data-composer-surface-id="surface-1" data-composer-target="main">
+        <ClarifyTool {...liveBatchProps()} clarifyRequestId="request-pets" />
+      </div>
+    )
+    fireEvent.click(screen.getAllByRole('button', { name: /Other/ })[1]!)
+  }
+
+  const petLock = (qid: string, answer: string) => [
+    'clarify.lock',
+    { answer, question_id: qid, request_id: 'request-pets' }
+  ]
+
+  it('confirms a card edit to a question the composer already answered before the last open one', async () => {
+    const request = vi.fn().mockResolvedValue({ ok: true })
+
+    renderPetsBatch(request)
+    act(() => {
+      answerParkedCard('session-1', 'a ferret')
+    })
+    await waitFor(() => expect(request).toHaveBeenCalledWith(...petLock('q1', 'a ferret')))
+
+    // Changed on the card, then the open question answered and the batch confirmed.
+    fireEvent.click(screen.getByRole('button', { name: /dog/ }))
+    fireEvent.click(screen.getByRole('button', { name: /red/ }))
+    fireEvent.submit(window.document.querySelector('form') as HTMLFormElement)
+
+    // q0 is the last open question: its lock closes the request, so the edited q1 must land first.
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(3))
+    expect(request.mock.calls.slice(1)).toEqual([petLock('q1', 'dog'), petLock('q0', 'red')])
+  })
+
+  it('keeps a failed Other answer aimed at its question, so the retried words answer it again', async () => {
+    const request = vi.fn().mockRejectedValueOnce(new Error('socket down')).mockResolvedValue({ ok: true })
+    const restored = vi.fn()
+
+    renderPetsBatch(request)
+    act(() => {
+      answerParkedCard('session-1', 'a ferret', restored)
+    })
+
+    await waitFor(() => expect(restored).toHaveBeenCalled())
+    expect(sessionClarifyOther('session-1').get()).toEqual({ choices: [], qid: 'q1', requestId: 'request-pets' })
+
+    act(() => {
+      answerParkedCard('session-1', 'a ferret')
+    })
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(2))
+    expect(request).toHaveBeenLastCalledWith(...petLock('q1', 'a ferret'))
+  })
+
+  it('gives the keyboard back on Esc from the floating composer, which lives outside the surface', async () => {
+    renderPetsBatch(vi.fn().mockResolvedValue({ ok: true }))
+    expect(sessionClarifyOther('session-1').get()?.qid).toBe('q1')
+
+    // FloatingComposerSurface portals the editor under document.body, tagged with its surface id.
+    const host = window.document.createElement('div')
+
+    host.dataset.composerOwner = 'surface-1'
+    window.document.body.append(host)
+    const editor = composerStandIn()
+
+    host.append(editor)
+    editor.focus()
+    fireEvent.keyDown(editor, { key: 'Escape' })
+
+    await waitFor(() => expect(window.document.activeElement).not.toBe(editor))
+    expect(sessionClarifyOther('session-1').get()).toBeNull()
+    host.remove()
   })
 
   it('pre-stages replayed locked answers from a reconnect', () => {

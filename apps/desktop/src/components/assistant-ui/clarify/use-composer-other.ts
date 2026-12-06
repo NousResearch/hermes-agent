@@ -3,6 +3,7 @@ import { type RefObject, useCallback, useEffect, useMemo } from 'react'
 
 import { type ComposerTarget, requestComposerFocus } from '@/app/chat/composer/focus'
 import { RICH_INPUT_SLOT } from '@/app/chat/composer/rich-editor'
+import { chatSurfaceRoot } from '@/app/chat/surface-vars'
 import {
   type ClarifyQuestion,
   type ClarifyRequest,
@@ -15,8 +16,16 @@ import {
 type Stage = Record<string, { choices: string[]; draft: string }>
 
 /** The chat surface (its composer and transcript) a card sits in. */
-const composerSurface = (formRef: RefObject<HTMLFormElement | null>) =>
-  formRef.current?.closest<HTMLElement>('[data-composer-target]') ?? null
+const composerSurface = (formRef: RefObject<HTMLFormElement | null>) => chatSurfaceRoot(formRef.current)
+
+/** The composer editor `el` sits in, when it belongs to the card's chat surface. A floating composer is
+ *  portalled under `document.body`, so ownership is the surface it answers to, not DOM containment. */
+function surfaceEditor(formRef: RefObject<HTMLFormElement | null>, el: Element | null | undefined) {
+  const editor = el?.closest?.<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`) ?? null
+  const surface = composerSurface(formRef)
+
+  return editor && (!surface || chatSurfaceRoot(editor) === surface) ? editor : null
+}
 
 interface ComposerOtherOptions {
   clearStage: (question: ClarifyQuestion) => void
@@ -88,10 +97,7 @@ export function useComposerOther({ clearStage, formRef, request, staged }: Compo
     }
 
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      const editor = (event.target as HTMLElement | null)?.closest?.(`[data-slot="${RICH_INPUT_SLOT}"]`)
-      const surface = composerSurface(formRef)
-
-      if (event.key !== 'Escape' || event.defaultPrevented || !editor || (surface && !surface.contains(editor))) {
+      if (event.key !== 'Escape' || event.defaultPrevented || !surfaceEditor(formRef, event.target as Element | null)) {
         return
       }
 
@@ -133,13 +139,7 @@ export function useClarifyOtherReturn(
 
       // After the composer's own keydown: an Enter that answered must not also activate the row.
       window.setTimeout(() => {
-        const active = formRef.current?.ownerDocument.activeElement
-        const editor = active?.closest<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)
-        const surface = composerSurface(formRef)
-
-        if (editor && (!surface || surface.contains(editor))) {
-          editor.blur()
-        }
+        surfaceEditor(formRef, formRef.current?.ownerDocument.activeElement)?.blur()
       }, 0)
     })
   }, [focusRow, formRef, questions, request])

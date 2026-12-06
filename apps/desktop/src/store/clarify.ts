@@ -301,6 +301,11 @@ export function onClarifyOtherReturn(listener: (target: ClarifyOtherTarget) => v
   return () => otherReturnListeners.delete(listener)
 }
 
+/** Whether the composer is typing an Other answer on `sessionId`: its text is then that answer, never a
+ *  slash command or side question (imperative read — the composer checks this on Enter). */
+export const hasClarifyOther = (sessionId: string | null | undefined): boolean =>
+  liveOtherTarget($clarifyRequests.get(), $clarifyOtherTargets.get(), sessionId) !== null
+
 /** Point the composer's typing at one question's Other answer, or (null) at nothing. */
 export function setClarifyOther(sessionId: string | null | undefined, target: ClarifyOtherTarget | null): void {
   const { [keyFor(sessionId)]: _previous, ...rest } = $clarifyOtherTargets.get()
@@ -349,6 +354,17 @@ function answerClarifyText(sessionId: string, text: string): null | Promise<bool
   if ($clarifyRequests.get()[keyFor(sessionId)]?.requestId === request.requestId) {
     otherReturnListeners.forEach(listener => listener(other))
   }
+
+  // The composer gives a failed answer's words back: a retry of them must answer the same question, so
+  // the target returns with them, unless another Other was picked meanwhile.
+  void sent.then(delivered => {
+    const requests = $clarifyRequests.get()
+    const open = requests[keyFor(sessionId)]?.requestId === other.requestId
+
+    if (!delivered && open && !liveOtherTarget(requests, $clarifyOtherTargets.get(), sessionId)) {
+      setClarifyOther(sessionId, other)
+    }
+  })
 
   return sent
 }

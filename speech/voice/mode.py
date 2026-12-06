@@ -968,6 +968,16 @@ def transcribe_recording(wav_path: str, model: Optional[str] = None) -> dict[str
     if result.get("success"):
         raw_transcript = result.get("transcript", "")
         if is_whisper_hallucination(raw_transcript) and not is_voice_stop_phrase(raw_transcript):
+            # An empty transcript is the signature of SILENT input, not of a broken STT engine —
+            # say so at WARNING so it shows up in errors.log instead of only as an INFO artifact
+            # from faster-whisper's own VAD line. Callers get the no_speech envelope, the same
+            # one cloud providers emit, so silence stays non-fatal (re-listen, don't error).
+            if not raw_transcript.strip():
+                logger.warning(
+                    "STT heard no speech in %s: the recording is silent. Check that the OS "
+                    "default capture device is a real microphone (not Stereo Mix/'What U Hear') "
+                    "and that it is not muted or asleep.", wav_path)
+                return {"success": True, "transcript": "", "no_speech": True, "filtered": True}
             logger.info("Filtered Whisper hallucination: %r", result["transcript"])
             return {"success": True, "transcript": "", "filtered": True}
     # no_speech = heard no words, not a failure: re-listen quietly instead of

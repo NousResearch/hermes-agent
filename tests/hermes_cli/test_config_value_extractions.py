@@ -62,6 +62,16 @@ def test_writer_model_canon_still_warns_once_per_path(caplog, monkeypatch):
     assert caplog.text.count("unsupported model.default.junk is discarded") == 1
 
 
+def test_writer_model_canon_dedups_per_discarded_path_not_per_model_key(caplog, monkeypatch):
+    from hermes_cli.config import _normalize_root_model_keys
+    monkeypatch.setattr(config_providers, "_PROVIDER_NORMALIZE_WARNED", set())
+    with caplog.at_level(logging.WARNING):
+        _normalize_root_model_keys({"model": {"default": {"model": "m", "junk": 1, "other": 2}}})
+        _normalize_root_model_keys({"model": {"default": {"model": "m", "third": 3}}})
+    for extra in ("junk", "other", "third"):
+        assert caplog.text.count(f"unsupported model.default.{extra} is discarded") == 1
+
+
 def test_overlay_managed_layer_is_the_managed_merge_without_io():
     user = {"model": "user/model", "terminal": {"backend": "docker", "cwd": "/u"}, "section": {"a": 1}}
     managed = {"model": {"provider": "managed"}, "terminal": {"backend": "local"}, "section": None}

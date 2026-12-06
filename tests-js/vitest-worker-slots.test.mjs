@@ -58,7 +58,10 @@ function killRun(run) {
 
 const waiting = run => run.held === undefined && run.stderr.includes('held by other test runs; waiting')
 
-test('runs started together never hold more slots than the pool has; the rest wait', SLOW, async () => {
+// The pool is flock(2), so it exists only on POSIX hosts; Windows keeps vitest's own sizing.
+const posixTest = test.skipIf(process.platform === 'win32')
+
+posixTest('runs started together never hold more slots than the pool has; the rest wait', SLOW, async () => {
   const runs = Array.from({ length: 6 }, () => startRun(4, 2))
   await until(() => runs.every(run => run.held !== undefined || waiting(run)), 'every run to hold slots or wait')
   const holding = runs.filter(run => run.held !== undefined)
@@ -68,7 +71,7 @@ test('runs started together never hold more slots than the pool has; the rest wa
   expect(holding.reduce((sum, run) => sum + run.held, 0)).toBeLessThanOrEqual(4)
 })
 
-test('a run alone takes its full size; a run beside it takes at most half the pool', SLOW, async () => {
+posixTest('a run alone takes its full size; a run beside it takes at most half the pool', SLOW, async () => {
   const first = startRun(8)
   await until(() => first.held !== undefined, 'the first run')
   expect(first.held).toBe(8)
@@ -81,7 +84,7 @@ test('a run alone takes its full size; a run beside it takes at most half the po
   expect(second.held).toBe(4)
 })
 
-test("a killed run's slots go to the run waiting for them", SLOW, async () => {
+posixTest("a killed run's slots go to the run waiting for them", SLOW, async () => {
   const first = startRun(2)
   await until(() => first.held !== undefined, 'the first run')
   const next = startRun(2)
@@ -92,7 +95,7 @@ test("a killed run's slots go to the run waiting for them", SLOW, async () => {
   expect(next.held).toBe(2)
 })
 
-test('a helper whose caller exits while waiting exits too, and Ctrl-C does not free held slots', SLOW, async () => {
+posixTest('a helper whose caller exits while waiting exits too, and Ctrl-C does not free held slots', SLOW, async () => {
   const hold = () => {
     const child = spawn('python3', ['-I', HELPER, 'hold', '--pool-dir', pool, '--size', '1'], { stdio: ['pipe', 'pipe', 'pipe'] })
     processes.push(child)
@@ -118,7 +121,9 @@ test('a helper whose caller exits while waiting exits too, and Ctrl-C does not f
 
 test('CI, an explicit worker count, watch mode and Windows keep vitest sizing without the helper', async () => {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-  const missing = { python: '/nonexistent/python3', args: [], argv: ['run'], interactive: false }
+  // `platform` is data here: the skip rules are host-independent, so they run on every host. Only
+  // the win32 row asks for the Windows rule; the rest describe a POSIX host.
+  const missing = { python: '/nonexistent/python3', args: [], argv: ['run'], interactive: false, platform: 'linux' }
   const skipped = [
     { env: { CI: 'true' } },
     { env: { CI: '1' } },

@@ -168,6 +168,14 @@ export function VoiceActivity({ state }: { state: VoiceActivityState }) {
   // Subscribe the meter only: the recorder publishes level at the audio rate,
   // and re-rendering the whole composer for it was measurable voice-mode CPU.
   const level = useStore(state.levelStore)
+  // One line that follows the dictation: pin the partial's horizontal scroll to
+  // its tail so the NEWEST words stay in view; `truncate` froze the first line's
+  // worth and hid exactly the words being recognized.
+  const partialRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = partialRef.current
+    if (el) el.scrollLeft = el.scrollWidth
+  }, [state.partial])
 
   if (state.status === 'idle') {
     return null
@@ -195,9 +203,14 @@ export function VoiceActivity({ state }: { state: VoiceActivityState }) {
       </div>
 
       <div className="flex min-w-0 flex-1 items-center gap-2">
-        <span className="truncate font-medium text-foreground/85" title={state.partial || undefined}>
-          {state.partial || title}
-        </span>
+        <div
+          ref={partialRef}
+          className="min-w-0 flex-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          <span className="block whitespace-nowrap font-medium text-foreground/85" title={state.partial || undefined}>
+            {state.partial || title}
+          </span>
+        </div>
         <span aria-hidden="true" className="font-mono text-[0.6875rem] text-muted-foreground/85">
           {formatElapsed(state.elapsedSeconds)}
         </span>

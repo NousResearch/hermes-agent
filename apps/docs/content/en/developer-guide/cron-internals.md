@@ -179,8 +179,10 @@ dropped silently. The mechanics, in the order the due scan applies them
    the due occurrence *before* dispatch so a crash mid-run cannot re-fire it on
    every restart. Because that leaves a window — advanced, but no fire claim yet
    (interpreter finalizing, executor refusing work, `SIGKILL`) — the due scan
-   stamps `pending_slot = {scheduled_at, at, by}` on the record in the same
-   save. `claim_job_for_fire` (the point after which side effects may exist)
+   stamps `pending_slot = {scheduled_at, at, by}` on the record. The scan's save
+   can fail while the advance's save a moment later lands, so
+   `advance_next_runs` stamps the slot itself when the record has none: the
+   advance never persists without the stamp. `claim_job_for_fire` (the point after which side effects may exist)
    and `mark_job_run` clear it; an explicit `schedule` / `next_run_at` /
    `enabled` / `state` rewrite (edit, pause, resume, run-now) drops it.
 2. **Restore once.** A later scan that finds a `pending_slot` whose owner is

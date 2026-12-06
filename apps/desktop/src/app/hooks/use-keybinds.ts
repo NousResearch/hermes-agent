@@ -34,6 +34,7 @@ import { actionAllowedInInput, comboFromEvent, IS_MAC, isEditableTarget, isFocus
 import { composerFocusKeysAllowed, isComposerFocusSoftCombo, typeToFocusChar } from '@/lib/keybinds/composer-focus-keys'
 import { markKeybindHandled } from '@/lib/keybinds/handled-keys'
 import { registerBuiltinActionRunner } from '@/lib/keybinds/plugin-actions'
+import { cachedDeclaredEffortLevels } from '@/lib/model-options'
 import { stepReasoningEffort, writeSessionReasoningEffort } from '@/lib/reasoning-step'
 import { openWorktreeDialog } from '@/store/coding-status'
 import { $commandPaletteOpen, openCommandPalettePage, toggleCommandPalette } from '@/store/command-palette'
@@ -73,6 +74,8 @@ import { openFolderAsProject } from '@/store/projects'
 import { toggleReview } from '@/store/review'
 import {
   $activeSessionId,
+  $currentModel,
+  $currentProvider,
   $currentReasoningEffort,
   $defaultReasoningEffort,
   $selectedStoredSessionId,
@@ -297,7 +300,8 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // back to the persistent profile config and would rewrite the default.
     const rollback = $currentReasoningEffort.get()
     const fallback = $defaultReasoningEffort.get() || undefined
-    const next = stepReasoningEffort(rollback, direction, fallback)
+    const levels = cachedDeclaredEffortLevels(sessionId, $currentProvider.get(), $currentModel.get())
+    const next = stepReasoningEffort(rollback, direction, fallback, levels)
 
     if (next === rollback.trim().toLowerCase()) {
       return

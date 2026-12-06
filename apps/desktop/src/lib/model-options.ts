@@ -1,6 +1,7 @@
 import type { ModelCapabilities, ModelOptionProvider, ModelOptionsResult } from '@hermes/shared'
 
 import { getGlobalModelOptions, type HermesGateway } from '@/hermes'
+import { queryClient } from '@/lib/query-client'
 
 type CatalogProviderIdentity = Partial<Pick<ModelOptionProvider, 'aliases' | 'name'>> &
   Pick<ModelOptionProvider, 'slug'>
@@ -49,6 +50,31 @@ export function currentModelCapabilities(
   model: string
 ): ModelCapabilities | undefined {
   return findCatalogProvider(options?.providers ?? [], provider)?.capabilities?.[model]
+}
+
+/** The current model's declared effort levels (`capabilities.reasoning_efforts`, #164122) from
+ *  the cached `model.options` catalogs — the session's own query first, then any other — for
+ *  callers outside the menu's React tree (the reasoning step shortcut). undefined = none known. */
+export function cachedDeclaredEffortLevels(
+  sessionId: null | string | undefined,
+  provider: string,
+  model: string
+): readonly string[] | undefined {
+  const sessionKey = sessionId || 'global'
+
+  const cached = queryClient
+    .getQueriesData<ModelOptionsResult>({ queryKey: ['model-options'] })
+    .sort(([a], [b]) => Number(b[2] === sessionKey) - Number(a[2] === sessionKey))
+
+  for (const [, data] of cached) {
+    const caps = currentModelCapabilities(data, provider, model)
+
+    if (caps) {
+      return caps.reasoning_efforts ?? undefined
+    }
+  }
+
+  return undefined
 }
 
 // A picked (provider, model) pair is never retargeted from catalog membership.

@@ -120,6 +120,23 @@ def _reset_web_server() -> None:
         da.clear_providers()
 
 
+def _no_gateway_runner() -> None:
+    return None
+
+
+def _reset_gateway_runner() -> None:
+    """Point ``gateway.run._gateway_runner_ref`` back at "no gateway", as a fresh process has it.
+
+    A file that started a real gateway leaves its stopped runner (``_draining`` set by the stop's
+    final drain) pinned by process registries (cron owners, the cron store listener); the weakref
+    then still resolves, and every API server adapter of the next file answers 503
+    ``gateway_draining``.
+    """
+    run_mod = sys.modules.get("gateway.run")
+    if run_mod is not None:
+        run_mod._gateway_runner_ref = _no_gateway_runner
+
+
 def _reset_config_backend() -> None:
     cb = sys.modules.get("hermes_cli.config_backend")
     if cb is not None:
@@ -459,6 +476,7 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
         for env_key in _LEAKED_ENV_VARS_TO_CLEAR:
             os.environ.pop(env_key, None)
         _reset_web_server()
+        _reset_gateway_runner()
         _reset_plugins_and_persistence()
         _reset_relay_and_pools()
         _reset_approval_state()

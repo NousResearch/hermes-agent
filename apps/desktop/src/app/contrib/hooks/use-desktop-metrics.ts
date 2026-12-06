@@ -29,14 +29,12 @@ import {
   trackFlow
 } from '@/store/desktop-metrics'
 import { $findInPage } from '@/store/find-in-page'
-import { observeFirstTimeSplashShown } from '@/store/first-time-splash'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { observeInstanceReady } from '@/store/ia-first-result'
 import { observeIaFlows } from '@/store/ia-flow-metrics'
 import { SESSION_SEARCH_FOCUS_EVENT } from '@/store/layout'
 import { $profiles, $profilesByConnection, normalizeProfileKey } from '@/store/profile'
-import { observeRenameSplashShown } from '@/store/rename-splash'
 import { $modelPickerOpen, $sessionPickerOpen } from '@/store/session'
 import { $switcherOpen } from '@/store/session-switcher'
 import {
@@ -238,9 +236,7 @@ export function useDesktopMetrics({
       observeSlowFrames(),
       observeOnboardingMetrics(),
       observeIaFlows(),
-      observeInstanceReady(),
-      observeFirstTimeSplashShown(),
-      observeRenameSplashShown()
+      observeInstanceReady()
     ]
 
     setDesktopBotCount(botCount())

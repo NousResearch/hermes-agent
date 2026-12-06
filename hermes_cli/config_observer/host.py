@@ -175,7 +175,7 @@ def _capture_context(home: Path, backend: Any) -> tuple[ObserverContext, frozens
         worker = None if ignore else safe_worker_policy.worker_config_snapshot()
         policy = capture_policy(ignore_user_config=ignore, worker_document=worker, budget=ACTIVITY_OBSERVER_BUDGET)
         managed_dir = managed_scope.get_managed_dir()
-        descriptor = _FILE_DESCRIPTOR if kind == "file" else backend.observer_deployment()
+        descriptor = _FILE_DESCRIPTOR if kind == "file" else DeploymentDescriptor(kind, *backend.observer_deployment())
         auth_paths = frozenset() if kind == "file" else _auth_paths()
     context = capture_observer_context(identity, deployment_env=deployment_env, descriptor=descriptor, env=env,
                                        policy=policy, managed_dir=managed_dir, budget=ACTIVITY_OBSERVER_BUDGET,

@@ -630,7 +630,7 @@ def test_activity_profile_selection_never_reads_launch_profile(activity_store):
     launch.messages.append("session-root", NewMessage("assistant", "launch answer"))
     home = path.parent / "profiles" / "alpha"
     home.mkdir(parents=True)
-    (home / "config.yaml").write_text("{}\n")
+    (home / "config.yaml").write_text("{}\n", encoding="utf-8")
     with open_persistence(profile_scope(home=home)) as other:
         other.sessions.create(NewSession("session-root", "desktop"))
         other.messages.append("session-root", NewMessage("assistant", "alpha answer"))

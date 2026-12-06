@@ -900,10 +900,10 @@ class RemoteBackend:
                               credential_timeout_seconds=credentials._HTTP_TIMEOUT_S,
                               request_timeout_seconds=client._HTTP_TIMEOUT_S)
 
-    def observer_deployment(self) -> Any:
-        """The validated plane origin (path prefix kept, user info dropped) and instance id; no auth, no network."""
-        from hermes_cli.config_observer.model import DeploymentDescriptor
-        return DeploymentDescriptor(kind=self.name, origin=client.shown_url(), instance=client.instance_id())
+    def observer_deployment(self) -> tuple[str, str]:
+        """``(origin, instance)``: the validated plane origin (path prefix kept, user info dropped) and the
+        instance id this process publishes under; no auth, no network."""
+        return client.shown_url(), client.instance_id()
 
     def observer_booted_homes(self) -> frozenset[str]:
         """Home keys present in this process's roster while a poller of THIS PID is alive; a value,

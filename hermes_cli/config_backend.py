@@ -757,8 +757,9 @@ class PublishesObserverLayers(Protocol):
 
     def observer_timing(self) -> ObserverTiming: ...
 
-    def observer_deployment(self) -> Any:
-        """The validated ``DeploymentDescriptor`` of this process's deployment (no auth, no network)."""
+    def observer_deployment(self) -> tuple[str, str]:
+        """``(origin, instance)`` of this process's deployment: the validated plane origin and the instance
+        id its generations are published under (no auth, no network)."""
         ...
 
     def observer_booted_homes(self) -> frozenset:

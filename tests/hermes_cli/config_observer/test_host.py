@@ -314,7 +314,7 @@ def test_deployment_change_requires_restart_not_relabelled_old_state(launch, mon
             return ObserverTiming(300.0, 1.1, 15.0, 15.0)
 
         def observer_deployment(self):
-            return DeploymentDescriptor("remote", "https://plane.example.test/cfg", "inst-1")
+            return "https://plane.example.test/cfg", "inst-1"
 
         def observer_booted_homes(self):
             return frozenset()

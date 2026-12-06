@@ -67,6 +67,9 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   'hermes.desktop.composerPopout.gesturesEnabled',
   'hermes.desktop.files.showIgnored',
   'hermes.desktop.keybinds',
+  // The pin, not the tree: one arrangement for every chat. A preference like
+  // interfaceMode, so it follows the user across this machine's windows.
+  'hermes.desktop.layoutLock.v1',
   'hermes.desktop.layoutPresets.v2',
   'hermes.desktop.panesFlipped',
   'hermes.desktop.tabStripDefault',

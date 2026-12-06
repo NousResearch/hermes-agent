@@ -81,8 +81,6 @@ export interface PortalSessionDependencies {
    * is left to compare against.
    */
   onSignedIn?: (orgId: null | string) => void
-  /** OAuth scope the browser sign-in requests (default PORTAL_SCOPE). */
-  scope?: string
 }
 
 export interface PortalLoginResult {
@@ -191,7 +189,7 @@ export function createPortalSession(deps: PortalSessionDependencies) {
           }
         },
         {
-          buildAuthorizeUrl: params => buildPortalAuthorizeUrl(portalBaseUrl, params, deps.scope),
+          buildAuthorizeUrl: params => buildPortalAuthorizeUrl(portalBaseUrl, params),
           redeem: async ({ code, verifier, redirectUri }) =>
             parsePortalTokenResponse(
               await deps.postJson(
@@ -233,17 +231,6 @@ export function createPortalSession(deps: PortalSessionDependencies) {
 
   function logout(): void {
     coordinator.clearTokens(portal())
-  }
-
-  /** Install a token set signed in elsewhere (a second sign-in landing on this account
-   *  replaces its tokens); epoch-fenced like a sign-in, so an older refresh cannot undo it. */
-  function adoptTokens(tokens: NativeTokenSet): void {
-    coordinator.storeTokens(portal(), tokens)
-  }
-
-  /** The stored set, for revoke-on-remove; never handed to a renderer. */
-  function storedTokens(): NativeTokenSet | null {
-    return deps.loadTokens(portal())
   }
 
   async function postExchange(subjectToken: string, agentId: string): Promise<NativeTokenSet> {
@@ -333,8 +320,6 @@ export function createPortalSession(deps: PortalSessionDependencies) {
     cancelLogin,
     pendingAuthorizeUrl,
     logout,
-    adoptTokens,
-    storedTokens,
     exchangeForAgent
   }
 }

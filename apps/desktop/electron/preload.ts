@@ -29,18 +29,6 @@ const uiPreferencesSnapshot = ipcRenderer.sendSync('hermes:ui-preferences:snapsh
 
 import { unwrapExpectedNotFound } from './api-expected-404'
 
-// Cloud machines IPC answers {ok, value} | {ok: false, error}: rejecting with the plain error
-// object keeps its `code` / `minBalanceUsd`, which an invoke rejection would drop.
-async function invokeCloudMachines(verb: string, ...args: unknown[]) {
-  const result = await ipcRenderer.invoke(`hermes:cloud:machines:${verb}`, ...args)
-
-  if (!result?.ok) {
-    throw result?.error ?? { code: 'internal_error', message: 'Hermes Cloud did not answer.' }
-  }
-
-  return result.value
-}
-
 contextBridge.exposeInMainWorld('hermesDesktop', {
   glassSupported: translucencySupport?.glass === true,
   translucencySupported: translucencySupport?.translucency === true,
@@ -355,25 +343,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     loginUrl: () => ipcRenderer.invoke('hermes:cloud:login-url'),
     logout: () => ipcRenderer.invoke('hermes:cloud:logout'),
     discover: () => ipcRenderer.invoke('hermes:cloud:discover'),
-    agentSignIn: (dashboardUrl, agentId) => ipcRenderer.invoke('hermes:cloud:agent-sign-in', dashboardUrl, agentId),
-    // Every signed-in Nous Portal account and its machines (cloud-machines-types.ts). Main
-    // answers {ok, value} | {ok: false, error}; a refusal rejects with that error object.
-    machines: {
-      snapshot: () => invokeCloudMachines('snapshot'),
-      refresh: accountId => invokeCloudMachines('refresh', accountId),
-      addAccount: options => invokeCloudMachines('add-account', options),
-      removeAccount: accountId => invokeCloudMachines('remove-account', accountId),
-      eligibility: accountId => invokeCloudMachines('eligibility', accountId),
-      createMachine: input => invokeCloudMachines('create', input),
-      getMachine: (accountId, machineId) => invokeCloudMachines('get', accountId, machineId),
-      startMachine: (accountId, machineId) => invokeCloudMachines('start', accountId, machineId),
-      onChanged: callback => {
-        const listener = (_event, snapshot) => callback(snapshot)
-        ipcRenderer.on('hermes:cloud:machines:changed', listener)
-
-        return () => ipcRenderer.removeListener('hermes:cloud:machines:changed', listener)
-      }
-    }
+    agentSignIn: (dashboardUrl, agentId) => ipcRenderer.invoke('hermes:cloud:agent-sign-in', dashboardUrl, agentId)
   },
   profile: {
     getDefault: () => ipcRenderer.invoke('hermes:profile:default:get'),

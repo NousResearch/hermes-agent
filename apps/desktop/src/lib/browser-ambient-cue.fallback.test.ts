@@ -13,7 +13,7 @@ import { stubBroadcastChannels } from '@/test/webapp-windows'
 
 import { SPEECH_CLAIM_TTL_MS } from '../../electron/event-dedupe'
 
-import { ambientCueEntryStorageKey } from './browser-ambient-cue'
+import { ambientCueEntryPrefix } from './browser-ambient-cue'
 
 const { cleanup, createArbiter } = createBrowserAmbientCueTestEnv()
 
@@ -98,16 +98,17 @@ describe('browser ambient cue deduplication (fallback & restricted environments)
       expect(channels.size).toBe(0)
     })
 
-    it('recovers from malformed localStorage values in fallback mode, prunes expired per-cue entries, and deduplicates same-tab concurrent calls', async () => {
+    it('recovers from malformed localStorage values in fallback mode, prunes expired generation entries on write, and deduplicates same-tab concurrent calls', async () => {
       vi.useFakeTimers()
       removeWebLocks()
       removeIndexedDb()
       stubBroadcastChannels()
       let clock = 1_000
-      const entryKey = ambientCueEntryStorageKey('/corrupt-ls', 'sound:s1')
-      const expiredKey = ambientCueEntryStorageKey('/corrupt-ls', 'sound:expired')
-      const emptyKey = ambientCueEntryStorageKey('/corrupt-ls', 'sound:empty')
-      window.localStorage.setItem(entryKey, '{not-valid-timestamp')
+      const s1Prefix = ambientCueEntryPrefix('/corrupt-ls', 'sound:s1')
+      const badS1Key = `${s1Prefix}corrupt`
+      const expiredKey = `${ambientCueEntryPrefix('/corrupt-ls', 'sound:expired')}100:gen-old`
+      const emptyKey = `${ambientCueEntryPrefix('/corrupt-ls', 'sound:empty')}0:gen-empty`
+      window.localStorage.setItem(badS1Key, '{not-valid-timestamp')
       window.localStorage.setItem(expiredKey, '100')
       window.localStorage.setItem(emptyKey, '')
 
@@ -116,15 +117,62 @@ describe('browser ambient cue deduplication (fallback & restricted environments)
       const pending = Promise.all([tab.claim('sound:s1'), tab.claim('sound:s1')])
       await vi.advanceTimersByTimeAsync(35)
       expect(await pending).toEqual([true, false])
-      expect(window.localStorage.getItem(entryKey)).toBe('1000')
+      expect(window.localStorage.getItem(badS1Key)).toBeNull()
       expect(window.localStorage.getItem(emptyKey)).toBeNull()
+
+      const liveS1Keys = Array.from({ length: window.localStorage.length }, (_, i) =>
+        window.localStorage.key(i)!
+      ).filter(k => k.startsWith(s1Prefix))
+      expect(liveS1Keys).toHaveLength(1)
+      expect(window.localStorage.getItem(liveS1Keys[0]!)).toBe('1000')
 
       clock += 2_000
       const next = tab.claim('sound:s2')
       await vi.advanceTimersByTimeAsync(35)
       expect(await next).toBe(true)
-      expect(window.localStorage.getItem(entryKey)).toBeNull()
+      expect(window.localStorage.getItem(liveS1Keys[0]!)).toBeNull()
       expect(window.localStorage.getItem(expiredKey)).toBeNull()
+    })
+
+    it('preserves saved fallback claims when another fallback tab concurrently commits an unrelated cue with a stale localStorage snapshot', async () => {
+      vi.useFakeTimers()
+      removeWebLocks()
+      removeIndexedDb()
+      stubBroadcastChannels()
+      let clock = 55_000
+
+      const fallbackA = createArbiter({
+        basePath: '/unrelated-fallback',
+        contentionWindowMs: 25,
+        now: () => clock,
+        tabId: 'fa'
+      })
+      const fbWinA = fallbackA.claim('speak:turn:fb-1')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await fbWinA).toBe(true)
+
+      const fbStaleGet = vi.spyOn(window.localStorage, 'getItem').mockReturnValue(null)
+      const fallbackB = createArbiter({
+        basePath: '/unrelated-fallback',
+        contentionWindowMs: 25,
+        now: () => clock,
+        tabId: 'fb'
+      })
+      const fbWinB = fallbackB.claim('sound:fb-2')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await fbWinB).toBe(true)
+      fbStaleGet.mockRestore()
+
+      clock += 5_000
+      const fallbackC = createArbiter({
+        basePath: '/unrelated-fallback',
+        contentionWindowMs: 25,
+        now: () => clock,
+        tabId: 'fc'
+      })
+      const fbDup = fallbackC.claim('speak:turn:fb-1')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await fbDup).toBe(false)
     })
   })
 

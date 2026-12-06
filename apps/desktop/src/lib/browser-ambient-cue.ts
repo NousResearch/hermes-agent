@@ -77,12 +77,10 @@ export function ambientCueStorageKey(basePath = ''): string {
   return `${STORAGE_KEY_PREFIX}${normalizeBasePath(basePath) || '/'}`
 }
 
-function ambientCueEntryStoragePrefix(basePath = ''): string {
-  return `${STORAGE_ENTRY_PREFIX}${encodeURIComponent(normalizeBasePath(basePath) || '/')}:`
-}
+export function ambientCueEntryPrefix(basePath = '', key?: string): string {
+  const scopePrefix = `${STORAGE_ENTRY_PREFIX}${encodeURIComponent(normalizeBasePath(basePath) || '/')}:`
 
-export function ambientCueEntryStorageKey(basePath: string, key: string): string {
-  return `${ambientCueEntryStoragePrefix(basePath)}${key}`
+  return key === undefined ? scopePrefix : `${scopePrefix}${encodeURIComponent(key)}:`
 }
 
 function isExpired(at: number, current: number, ttl: number): boolean {
@@ -161,6 +159,21 @@ function parseStoredTimestamp(raw: null | string): number {
   return Number(raw)
 }
 
+function decodeCueKeyFromStorageKey(storageKey: string, entryPrefix: string): null | string {
+  const remainder = storageKey.slice(entryPrefix.length)
+  const separatorIndex = remainder.indexOf(':')
+
+  if (separatorIndex < 0) {
+    return null
+  }
+
+  try {
+    return decodeURIComponent(remainder.slice(0, separatorIndex))
+  } catch {
+    return null
+  }
+}
+
 function readStoredClaim(
   entryPrefix: string,
   key: string,
@@ -173,32 +186,65 @@ function readStoredClaim(
     return { at: Number.NaN, found: false, readable: false }
   }
 
-  const entryKey = `${entryPrefix}${key}`
-  let raw: null | string
+  const cuePrefix = `${entryPrefix}${encodeURIComponent(key)}:`
+  let count = 0
 
   try {
-    raw = storage.getItem(entryKey)
+    count = storage.length
   } catch {
     return { at: Number.NaN, found: false, readable: false }
   }
 
-  if (raw === null) {
-    return { at: Number.NaN, found: false, readable: true }
-  }
-
-  const at = parseStoredTimestamp(raw)
-
-  if (isExpired(at, current, ttlFor(key))) {
+  // Probe getItem readability even when storage is empty (e.g. SecurityError on getItem).
+  if (count === 0) {
     try {
-      storage.removeItem(entryKey)
+      storage.getItem(cuePrefix)
     } catch {
-      // Best-effort cleanup of expired or malformed entry.
+      return { at: Number.NaN, found: false, readable: false }
     }
 
     return { at: Number.NaN, found: false, readable: true }
   }
 
-  return { at, found: true, readable: true }
+  let latestAt = Number.NaN
+
+  for (let index = 0; index < count; index += 1) {
+    let storageKey: null | string
+
+    try {
+      storageKey = storage.key(index)
+    } catch {
+      return { at: Number.NaN, found: false, readable: false }
+    }
+
+    if (!storageKey || !storageKey.startsWith(cuePrefix)) {
+      continue
+    }
+
+    let raw: null | string
+
+    try {
+      raw = storage.getItem(storageKey)
+    } catch {
+      return { at: Number.NaN, found: false, readable: false }
+    }
+
+    if (raw === null) {
+      continue
+    }
+
+    const at = parseStoredTimestamp(raw)
+
+    // Reads stay strictly non-destructive so a stale renderer seeing an old expired entry
+    // never deletes a peer's newer renewal.
+    if (!isExpired(at, current, ttlFor(key)) && (Number.isNaN(latestAt) || at > latestAt)) {
+      latestAt = at
+    }
+  }
+
+  return Number.isNaN(latestAt)
+    ? { at: Number.NaN, found: false, readable: true }
+    : { at: latestAt, found: true, readable: true }
 }
 
 function pruneExpiredStoredClaims(
@@ -230,7 +276,6 @@ function pruneExpiredStoredClaims(
       continue
     }
 
-    const cueKey = storageKey.slice(entryPrefix.length)
     let raw: null | string
 
     try {
@@ -239,12 +284,14 @@ function pruneExpiredStoredClaims(
       continue
     }
 
-    // Leave unreadable/unreplicated keys alone; only remove entries confirmed expired or corrupt.
+    // Leave unreadable/unreplicated keys alone; only remove generation keys confirmed expired or corrupt.
     if (raw === null) {
       continue
     }
 
-    if (isExpired(parseStoredTimestamp(raw), current, ttlFor(cueKey))) {
+    const cueKey = decodeCueKeyFromStorageKey(storageKey, entryPrefix)
+
+    if (cueKey === null || isExpired(parseStoredTimestamp(raw), current, ttlFor(cueKey))) {
       expiredKeys.push(storageKey)
     }
   }
@@ -253,7 +300,7 @@ function pruneExpiredStoredClaims(
     try {
       storage.removeItem(storageKey)
     } catch {
-      // Best-effort cleanup of expired entry.
+      // Best-effort cleanup of expired generation key.
     }
   }
 }
@@ -271,7 +318,9 @@ function writeStoredClaim(
     return false
   }
 
-  const entryKey = `${entryPrefix}${key}`
+  // Each write gets its own generation key so sweeping an expired generation in another
+  // renderer's stale snapshot can never delete this live renewal.
+  const entryKey = `${entryPrefix}${encodeURIComponent(key)}:${at}:${randomUuid()}`
   const encoded = String(at)
 
   try {
@@ -532,7 +581,7 @@ function currentTabHidden(): boolean {
 
 export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions = {}): BrowserAmbientCueArbiter {
   const scopeKey = ambientCueStorageKey(options.basePath)
-  const entryPrefix = ambientCueEntryStoragePrefix(options.basePath)
+  const entryPrefix = ambientCueEntryPrefix(options.basePath)
   const intervalMs = options.intervalMs ?? AMBIENT_CUE_TTL_MS
   const speechTtlMs = options.speechTtlMs ?? SPEECH_CLAIM_TTL_MS
   const contentionWindowMs = Math.max(0, options.contentionWindowMs ?? DEFAULT_CONTENTION_WINDOW_MS)

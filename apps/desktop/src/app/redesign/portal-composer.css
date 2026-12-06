@@ -875,8 +875,8 @@
 :root[data-shell='portal'] [data-portal-composer] [data-slot='composer-rich-input'] {
   min-height: var(--composer-input-min-height, 2.25rem);
   padding: 7px 4px;
-  font-size: var(--portal-type-composer-size);
-  line-height: var(--portal-type-composer-line);
+  font-size: calc(var(--portal-type-composer-size) * var(--chat-text-scale-relative, 1));
+  line-height: calc(var(--portal-type-composer-line) * var(--chat-text-scale-relative, 1));
   overflow-y: hidden;
   scrollbar-width: thin;
 }
@@ -995,14 +995,14 @@
   right: 4px;
   top: 50%;
   display: flex;
-  height: 22px;
+  height: calc(var(--portal-type-composer-line) * var(--chat-text-scale-relative, 1));
   align-items: center;
-  margin-top: -11px;
+  margin-top: calc(var(--portal-type-composer-line) * var(--chat-text-scale-relative, 1) * -0.5);
   overflow: hidden;
   pointer-events: none;
   color: var(--portal-composer-prompt-ink) !important;
-  font-size: var(--portal-type-composer-size);
-  line-height: var(--portal-type-composer-line);
+  font-size: calc(var(--portal-type-composer-size) * var(--chat-text-scale-relative, 1));
+  line-height: calc(var(--portal-type-composer-line) * var(--chat-text-scale-relative, 1));
   white-space: nowrap;
 }
 

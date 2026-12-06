@@ -603,6 +603,8 @@ How you get in afterwards depends on the address (details in
 The dry run's last lines and the **Move** card with its confirmation say this before anything changes.
 The `hermes update` notice says that the address will serve the Webapp and points at the dry run.
 
+An agent that Hermes Cloud runs (the Portal sets `HERMES_HOSTING=nous_cloud`) is never moved: the dry run, `--apply` (also with `--force-interrupt`) and the **Move** card answer "This agent is run by Hermes Cloud, whose Portal uses its dashboard, so it is not moved to the gateway here." and change nothing (exit 6); `--restore` and `--status` work as usual.
+
 #### Keeping or restoring the dashboard {#keeping-or-restoring-the-dashboard}
 
 - **To keep the Web Dashboard at its address, do not move it.** Nothing moves by itself: the move runs

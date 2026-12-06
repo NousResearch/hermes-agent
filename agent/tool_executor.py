@@ -397,9 +397,8 @@ def _canonical_tool_name(function_name: str) -> str:
     return mapped if isinstance(mapped := _lta.get(function_name), str) else function_name
 
 
-def _unwrap_tool_search_call(
-    agent, function_name: str, function_args: dict, *, flatten_probe: bool = False
-) -> tuple[str, dict, Optional[str]]:
+def _unwrap_tool_search_call(agent, function_name: str, function_args: dict,
+                             *, flatten_probe: bool = False) -> tuple[str, dict, Optional[str]]:
     """Peel the ``tool_call`` bridge so downstream hooks (checkpointing, guardrails, plugin
     hooks, activity feed) see the underlying tool; ``tool_call.function`` stays untouched for
     the transcript and tool_call_id pairing.
@@ -416,15 +415,15 @@ def _unwrap_tool_search_call(
         if function_name != _ts.TOOL_CALL_NAME:
             return function_name, function_args, None
         underlying, underlying_args, err = _ts.resolve_underlying_call(function_args)
-        if err or not underlying:
-            return function_name, function_args, None
-        if underlying == _ts.CONNECTOR_BATCH_SENTINEL:
-            # Both executors retain the wrapper: scope/probe/hooks run per entry
-            # in the batch dispatcher, not against a synthetic registry name.
+        # Connector batches keep the wrapper: scope/probe/hooks run per entry in the batch dispatcher.
+        if err or not underlying or underlying == _ts.CONNECTOR_BATCH_SENTINEL:
             return function_name, function_args, None
         if underlying not in _tool_search_scoped_names(agent):
-            # Session-gated GUI tools name their missing surface (#120413);
-            # anything else keeps the generic block.
+            if underlying.startswith("mcp__"):
+                from tools.mcp.manager import lookup_parked_mcp_tool  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls
+                if lookup_parked_mcp_tool(underlying) is not None:
+                    return function_name, function_args, None
+            # Session-gated GUI tools name their missing surface (#120413); anything else keeps the generic block.
             return function_name, function_args, _ts.scope_block_reason(underlying)
         # Validate before unwrapping: the generic bridge hides the concrete
         # parameter schema from provider-native tool-call validation.

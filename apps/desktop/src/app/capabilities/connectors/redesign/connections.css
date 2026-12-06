@@ -884,6 +884,11 @@
   flex-direction: column;
   gap: 2.25rem;
   min-width: 0;
+  /* The directory follows the pane, not the window: with the sidebar open or a split stage the
+     card narrows while the viewport stays wide, so the grid asks its own wrapper how much room
+     it has. (A named `container` here establishes layout containment; `.conn-sections` holds no
+     fixed or sticky descendants — the sheet portals to `<body>` — so that is inert.) */
+  container: conn-sections / inline-size;
 }
 
 :root[data-shell='portal'] .conn-section-link {
@@ -916,6 +921,18 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   column-gap: 2rem;
   row-gap: 0.25rem;
+}
+
+/* Two-up holds while the card can seat two readable rows. Below 40rem of pane the card is
+   narrower than two comfortable columns and every name truncates, so it folds to one column.
+   The breakpoint is the wrapper's inline size, not the viewport's, so a wide window with the
+   sidebar open (or a split stage) collapses exactly as a narrow window does. A one-item
+   section keeps its half-width card in the wide grid, and the fold leaves it full width, as
+   the 640px viewport rule below already does. */
+@container conn-sections (max-width: 40rem) {
+  :root[data-shell='portal'] .conn-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 :root[data-shell='portal'] .conn-app-row {

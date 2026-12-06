@@ -28,6 +28,7 @@ import { canUseHud, toggleHud } from '@/store/hud'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { usePortalShell } from '@/store/shell-variant'
+import { $tabStripDefault } from '@/store/tabstrip-prefs'
 
 import { $widthClass } from './breakpoints'
 import { isSidePanelZone } from './developer-tool-panel'
@@ -88,6 +89,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   const page = useStore($workspaceIsPage)
   const pageHasNavToggle = useStore($pageHasNavToggle)
   const conversation = usePortalConversation(options.active)
+  useStore($tabStripDefault)
   const strip = tabStripVisibleForZone({ ...options, mode: node.tabStrip })
   const sidePanel = portal && !node.minimized && isSidePanelZone(node.panes)
 

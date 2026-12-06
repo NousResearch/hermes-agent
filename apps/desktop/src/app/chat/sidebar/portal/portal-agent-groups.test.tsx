@@ -1,5 +1,6 @@
 import type * as PluginSdk from '@hermes/plugin-sdk'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { useState } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -7,11 +8,13 @@ import { $apiRequestScope } from '@/api/client'
 import { newAgentTarget } from '@/app/agent-settings/new-agent-button'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
+import type { SessionInfo } from '@/hermes'
 import { en } from '@/i18n/en'
 import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
 import { botsText } from '@/plugins/hermes-bots/i18n'
 import { rosterSectionRenderers } from '@/plugins/hermes-bots/roster-pane-sections'
 import { $botSections } from '@/plugins/hermes-bots/user-sections'
+import { $hiddenSidebarAgents } from '@/store/agent-sidebar-preferences'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $portalAgentOrderByMachine } from '@/store/portal-agent-order'
 import { $profiles } from '@/store/profile'
@@ -40,6 +43,13 @@ vi.mock('../simplified-bot-chat-row', async original => ({
   ...(await original<typeof BotChatRow>()),
   useBotModeLoaded: () => botMode.loaded
 }))
+// Opening a device dropdown reads the statusbar's live status; here the machine is simply up.
+vi.mock('@/app/shell/hooks/use-status-snapshot', () => ({
+  useStatusSnapshot: () => ({
+    inferenceStatus: { ready: true, source: 'probe' },
+    statusSnapshot: null
+  })
+}))
 vi.mock('./portal-agent-screen', async original => ({
   ...(await original<typeof AgentScreen>()),
   AgentScreenRow: ({ agent }: { agent: SimplifiedAgent }) => <i data-agent={agent.profile} data-testid="screen-row" />
@@ -62,13 +72,19 @@ function Groups(props: Omit<Parameters<typeof PortalAgentGroups>[0], 'newAgent'>
   return <PortalAgentGroups {...props} newAgent={useNewAgentOffers(props.agents)} />
 }
 
-function mount(agents: SimplifiedAgent[], expanded: Record<string, boolean> = {}, onToggle = () => {}, query = '') {
+function mount(
+  agents: SimplifiedAgent[],
+  expanded: Record<string, boolean> = {},
+  onToggle = () => {},
+  query = '',
+  sessionsByAgent: Map<string, SessionInfo[]> = new Map()
+) {
   return render(
     <MemoryRouter>
       <StableNavigateProvider>
         <RootTooltipProvider>
           <Groups
-            agents={{ agents, owner: 'studio', sessionsByAgent: new Map() }}
+            agents={{ agents, owner: 'studio', sessionsByAgent }}
             allSessions={[]}
             expanded={expanded}
             onNewAgent={onNewAgent}
@@ -89,6 +105,42 @@ function mount(agents: SimplifiedAgent[], expanded: Record<string, boolean> = {}
 const newAgentOn = (machine: string) =>
   screen.getByRole('button', { name: new RegExp(`^${en.profiles.newProfile}.*: ${machine}$`) })
 
+/** One machine whose agent disclosures and selected chats the test can actually toggle. */
+function StatefulGroups({ many }: { many: SimplifiedAgent[] }) {
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
+  const sessions = new Map(many.map(one => [agentKey(one), [{} as SessionInfo]]))
+
+  return (
+    <MemoryRouter>
+      <StableNavigateProvider>
+        <RootTooltipProvider>
+          <Groups
+            agents={{ agents: many, owner: 'studio', sessionsByAgent: sessions }}
+            allSessions={[]}
+            expanded={expanded}
+            onNewAgent={onNewAgent}
+            onOpenAgent={() => {}}
+            onResumeSession={() => {}}
+            onToggle={(id, open) => setExpanded(current => ({ ...current, [id]: !open }))}
+            pending={null}
+            query=""
+            renderSessions={(_sessions, one) => (
+              <button
+                aria-current={one.profile === 'default' ? 'page' : undefined}
+                className="portal-session-row"
+                type="button"
+              >
+                {one.profile} chat
+              </button>
+            )}
+            scrollRef={{ current: null }}
+          />
+        </RootTooltipProvider>
+      </StableNavigateProvider>
+    </MemoryRouter>
+  )
+}
+
 beforeEach(() => {
   stubMenuDomApis()
   onNewAgent.mockReset()
@@ -106,6 +158,7 @@ afterEach(() => {
   $lastRoster.set([])
   $fleetRoster.set(null)
   $portalAgentOrderByMachine.set({})
+  $hiddenSidebarAgents.set([])
   $profiles.set([])
   $connection.set(null)
   $gatewayState.set('idle')
@@ -120,6 +173,34 @@ it('gives every machine its own New agent, each for its own machine', () => {
 
   fireEvent.click(newAgentOn('Studio'))
   expect(onNewAgent).toHaveBeenLastCalledWith({ connectionId: 'studio', profile: 'default' })
+})
+
+it('counts non-hidden listed agents on a folded machine, never its chats', () => {
+  const listed = [agent('studio', 'default', 'Studio'), agent('studio', 'ops', 'Studio')]
+  $hiddenSidebarAgents.set([agentKey(listed[1]!)])
+  const chats = new Map([[agentKey(listed[0]!), [{}, {}, {}] as unknown as SessionInfo[]]])
+
+  mount(listed, { [JSON.stringify(['gateway', 'studio'])]: false }, () => {}, '', chats)
+  expect(screen.getByText('1 agent')).toBeTruthy()
+  expect(screen.queryByText('2 agents')).toBeNull()
+
+  cleanup()
+  mount(listed)
+  expect(screen.queryByText('1 agent')).toBeNull()
+})
+
+it('keeps agent and chat context menus separate from the device dropdown', async () => {
+  mount([agent('studio', 'default', 'Studio')])
+
+  const agentCard = screen.getByRole('group', { name: 'default · Studio' })
+  fireEvent.contextMenu(agentCard.querySelector('[data-slot="agent-heading"]')!)
+  expect(await screen.findByRole('menu')).toBeTruthy()
+  expect(screen.queryByRole('dialog')).toBeNull()
+
+  cleanup()
+  mount([agent('studio', 'default', 'Studio')])
+  fireEvent.contextMenu(screen.getByRole('group', { name: 'Studio' }))
+  expect(await screen.findByRole('dialog')).toBeTruthy()
 })
 
 it('makes the agent on the row’s machine while another machine’s agent is in front', () => {
@@ -660,4 +741,34 @@ it('keeps Move up, Move down, and drag-drop inside the pinned or unpinned run', 
   await screen.findByRole('menuitem', { name: 'Unpin' })
   expect(screen.queryByRole('menuitem', { name: en.sidebar.gatewayGroups.moveUp })).toBeNull()
   expect(screen.queryByRole('menuitem', { name: en.sidebar.gatewayGroups.moveDown })).toBeNull()
+})
+
+it('HADESK-436: reopening a machine keeps each agent open or closed and its selected chat intact', () => {
+  const first = agent('studio', 'default', 'Studio')
+  const second = agent('studio', 'ops', 'Studio')
+  render(<StatefulGroups many={[first, second]} />)
+
+  const collapse = en.shell.gatewayMenu.collapseAgentsFor('Studio')
+  const expand = en.shell.gatewayMenu.expandAgentsFor('Studio')
+
+  expect(screen.getByRole('button', { name: `${en.common.collapse}: default` }).getAttribute('aria-expanded')).toBe(
+    'true'
+  )
+  expect(screen.getByText('default chat').getAttribute('aria-current')).toBe('page')
+
+  fireEvent.click(screen.getByRole('button', { name: `${en.common.collapse}: ops` }))
+
+  expect(screen.queryByText('ops chat')).toBeNull()
+
+  fireEvent.click(screen.getAllByRole('button', { name: collapse })[0]!)
+  expect(screen.queryByText('default chat')).toBeNull()
+
+  fireEvent.click(screen.getAllByRole('button', { name: expand })[0]!)
+
+  expect(screen.getByText('default chat').getAttribute('aria-current')).toBe('page')
+  expect(screen.queryByText('ops chat')).toBeNull()
+  expect(screen.getByRole('button', { name: `${en.common.collapse}: default` }).getAttribute('aria-expanded')).toBe(
+    'true'
+  )
+  expect(screen.getByRole('button', { name: `${en.common.expand}: ops` }).getAttribute('aria-expanded')).toBe('false')
 })

@@ -287,6 +287,30 @@ def mkstemp_beside(target: str | Path, **kw: Any) -> tuple[int, str]:
         return tempfile.mkstemp(dir=link_dir, **kw)
 
 
+def probe_atomic_write(path: str | Path, size: int = 0) -> None:
+    """Raise the ``OSError`` an atomic write of *path* would hit creating its temp file, before anything is spent.
+
+    Stages ``size`` bytes plus the current file's size (a full disk) through :func:`mkstemp_beside` with
+    :func:`atomic_json_write`'s prefix, so it is the same create the write makes (an unwritable directory, read-only
+    mount or full disk fails here), then removes it. *path* itself is never opened. A missing directory passes: the
+    write creates it. A preflight, not a guarantee: the disk can still fill between the probe and the write.
+    """
+    path = Path(path)
+    if not path.parent.is_dir():
+        return
+    remaining = (path.stat().st_size if path.exists() else 0) + size
+    fd, temporary = mkstemp_beside(path, prefix=f".{path.stem}_", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as staged:
+            while remaining > 0:
+                remaining -= staged.write(b"\0" * min(remaining, 65536))
+            staged.flush()
+            os.fsync(staged.fileno())
+    finally:
+        with suppress(OSError):
+            os.unlink(temporary)
+
+
 def fsync_directory(path: str | Path) -> None:
     """Best-effort fsync of a directory entry so a just-renamed file survives power loss.
 
@@ -482,7 +506,7 @@ def _dump_json(data: Any, f, *, indent: int | None, ensure_ascii: bool, dump_kwa
 
 
 def atomic_json_write(
-    path: str | Path, data: Any, *, indent: int = 2, mode: int | None = None,
+    path: str | Path, data: Any, *, indent: int | None = 2, mode: int | None = None,
     ensure_ascii: bool = False, fsync_dir: bool = False, **dump_kwargs: Any,
 ) -> None:
     """Write JSON to *path* atomically (temp file + fsync + replace).

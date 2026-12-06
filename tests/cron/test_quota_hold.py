@@ -122,7 +122,7 @@ def _tick(job, home, deliveries, resolve):
          patch("hermes_cli.env_loader.load_hermes_dotenv"), \
          patch("hermes_cli.env_loader.reset_secret_source_cache"), \
          patch("persistence_assembly.open_persistence", return_value=MagicMock()) as open_store, \
-         patch("tools.mcp.discovery.discover_mcp_tools", return_value=[]), \
+         patch("tools.mcp.manager.discover_mcp_tools", return_value=[]), \
          patch("hermes_cli.runtime_provider.resolve_runtime_provider", side_effect=resolve), \
          patch("cron.delivery_queue.enqueue",
                side_effect=lambda execution_id, jb, content, **kw: (

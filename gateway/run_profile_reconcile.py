@@ -442,7 +442,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
             if not self._running or getattr(self, "_draining", False):
                 return False  # shutdown began during the preflight awaits
             from hermes_constants import hermes_home_key
-            from tools.mcp.state import rekey_unscoped_connections
+            from tools.mcp.models import rekey_unscoped_connections
             from tui_gateway.launch_profile_policy import activate_multi_profile_hosting
             activate_multi_profile_hosting()
             rekey_unscoped_connections(hermes_home_key(launch))
@@ -513,7 +513,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         loop = asyncio.get_running_loop()
         for profile_name, profile_home in profile_homes:
             try:
-                from tools.mcp.discovery import discover_mcp_tools
+                from tools.mcp.manager import discover_mcp_tools
                 with _profile_runtime_scope(Path(profile_home)), suppress_interactive_oauth():
                     await loop.run_in_executor(None, copy_context().run, discover_mcp_tools)
             except Exception:
@@ -712,7 +712,7 @@ def _mcp_config_reconciler(runner=None):
 
     def _reconcile_current(label: str) -> None:
         from tools.mcp.auth import suppress_interactive_oauth
-        from tools.mcp.discovery import reconcile_mcp_servers_with_config
+        from tools.mcp.manager import reconcile_mcp_servers_with_config
         if label not in primed:
             primed.add(label)
             return  # first tick: startup discovery already reflects this config (or is still running)

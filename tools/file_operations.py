@@ -1278,7 +1278,8 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
                        f"{_RAW_READ_MAX_BYTES:,}). Read a range with offset/limit instead."))
         data, failed = self._read_exact_bytes(path, max_bytes=_RAW_READ_MAX_BYTES)
         if data is None:
-            return ReadResult(error=f"Failed to read file: {failed.stdout}",
+            err_out = failed.stdout if failed is not None else "unknown error"
+            return ReadResult(error=f"Failed to read file: {err_out}",
                               _too_large=isinstance(failed, _TooLarge))
         # V4A writes this back, so no display cleanup (nothing has emitted the __HERMES_FENCE_ wrapper it
         # targets since d684d7ee7e; it can only eat the file's own escape bytes), and surrogateescape
@@ -1311,7 +1312,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         compact = "".join(_strip_terminal_fence_leaks(encoded.stdout).split())
         try:
             base64.b64decode(compact, validate=True)
-        except (ValueError, base64.binascii.Error):
+        except (ValueError, binascii.Error):
             return ReadResult(error=f"Backend returned invalid binary data for: {path}")
         return ReadResult(base64_content=compact, file_size=file_size, is_binary=True)
 
@@ -1579,6 +1580,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         content_verified, verify_error = self._verify_written_hash(path, content_bytes)
         if verify_error is not None:
             return verify_error
+        self._record_tool_write(path, content)
 
         lint_result = self._check_lint_delta(path, pre_content=pre_content, post_content=content)
         # LSP diagnostics are a separate channel, fired only when the syntax tier is
@@ -1646,7 +1648,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             return PatchResult(error=denied)
         data, failed = self._read_exact_bytes(path)
         if data is None:
-            return PatchResult(error=failed.cwd_error or f"Failed to read file: {path}")
+            return PatchResult(error=(failed.cwd_error if failed is not None else None) or f"Failed to read file: {path}")
         # Every line the replacement does not touch is written back, so read the exact bytes;
         # surrogateescape lets write_file restore any byte UTF-8 cannot decode (#79178).
         # Match and diff on BOM-stripped content (a phantom U+FEFF defeats an exact

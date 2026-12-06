@@ -1,6 +1,6 @@
 import { codiconIcon } from '@/components/ui/codicon'
 import type { Translations } from '@/i18n'
-import { Archive, BarChart3, Globe, type IconComponent, Info, KeyRound, Settings2, Zap } from '@/lib/icons'
+import { Activity, Archive, BarChart3, Globe, type IconComponent, Info, KeyRound, Settings2, Zap } from '@/lib/icons'
 
 import { SECTIONS } from '../settings/constants'
 import { redesignSettingsLabels, type RedesignSettingsSection } from '../settings/redesign-navigation'
@@ -17,11 +17,15 @@ type SettingsDestinationKey =
   | 'plugins'
   | 'providerAccounts'
   | 'providerApiKeys'
+  | 'system'
+  | 'usage'
 
 interface SettingsDestination {
   icon: IconComponent
   keywords?: string[]
   key: SettingsDestinationKey
+  /** Redesign-only destination (its page does not exist in classic). */
+  portalOnly?: boolean
   tab: string
 }
 
@@ -65,6 +69,20 @@ const DESTINATIONS: readonly SettingsDestination[] = [
     tab: 'sessions'
   },
   {
+    icon: BarChart3,
+    keywords: ['command center', 'usage', 'tokens', 'cost', 'analytics', 'models'],
+    key: 'usage',
+    portalOnly: true,
+    tab: 'usage'
+  },
+  {
+    icon: Activity,
+    keywords: ['command center', 'system', 'logs', 'maintenance', 'doctor', 'status', 'troubleshooting', 'health'],
+    key: 'system',
+    portalOnly: true,
+    tab: 'system'
+  },
+  {
     icon: codiconIcon('extensions'),
     keywords: ['plugins', 'plugin settings', 'plugin options', 'addons', 'add-ons', 'extensions'],
     key: 'plugins',
@@ -78,7 +96,9 @@ const REDESIGN_SECTIONS: Partial<Record<SettingsDestinationKey, RedesignSettings
   about: 'about',
   archivedChats: 'sessions',
   billing: 'billing',
-  gateway: 'gateway'
+  gateway: 'gateway',
+  system: 'system',
+  usage: 'usage'
 }
 
 export interface SettingsDestinationItem {
@@ -124,7 +144,7 @@ export function settingsDestinationItems({
         tab: `config:${section.id}`
       }
     }),
-    ...DESTINATIONS.map(entry => {
+    ...DESTINATIONS.filter(entry => portal || !entry.portalOnly).map(entry => {
       const classic = t.settings.nav[entry.key]
       const redesign = REDESIGN_SECTIONS[entry.key]
 

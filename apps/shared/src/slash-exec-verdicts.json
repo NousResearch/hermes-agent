@@ -45,6 +45,7 @@
   "/login": true,
   "/loop": true,
   "/maintenance": false,
+  "/mcp": false,
   "/memory": true,
   "/memory-graph": false,
   "/moa": true,

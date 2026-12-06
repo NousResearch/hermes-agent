@@ -541,7 +541,7 @@ def _salvage_reduce_todo_snapshot(out: list[dict[str, Any]]) -> None:
             continue
         content = msg.get("content")
         notice_idx = content.find(_PRUNED_SKILL_RELOAD_NOTICE_HEADER) if isinstance(content, str) else -1
-        if notice_idx >= 0:
+        if isinstance(content, str) and notice_idx >= 0:
             msg["content"] = content[notice_idx:]
         else:
             del out[i]
@@ -765,8 +765,8 @@ def _is_demotable_text(content: Any, min_prune_chars: int) -> bool:
 
 def _is_protected_skill_row(tool_name: str, tool_args: str, protected_skills: Optional[set[str]]) -> bool:
     """A skill_view result whose skill (lower-cased) is in ``protected_skills``; None protects nothing."""
-    skill = _json_dict(tool_args).get("name", "") if protected_skills and tool_name == "skill_view" else ""
-    return isinstance(skill, str) and bool(skill) and skill.lower() in protected_skills
+    return bool(protected_skills) and tool_name == "skill_view" and isinstance(
+        skill := _json_dict(tool_args).get("name", ""), str) and bool(skill) and skill.lower() in protected_skills
 
 
 # Shared floor; the clarify summary cap must stay strictly BELOW it so a preserved
@@ -2434,7 +2434,7 @@ class ContextCompressor(
                 state = None if cooldown is None else {
                     "cooldown_until": cooldown.until, "remaining_seconds": cooldown.until - now, "error": cooldown.error}
             else:
-                state = getter(self._session_id)
+                state = getter(self._session_id) if callable(getter) else None
         except Exception as exc:
             if refresh:
                 self._last_cooldown_refresh_was_authoritative = False

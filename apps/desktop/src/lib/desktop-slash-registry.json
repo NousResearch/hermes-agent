@@ -45,6 +45,7 @@
   "/login": "settings",
   "/loop": null,
   "/maintenance": "messaging",
+  "/mcp": "terminal",
   "/memory": null,
   "/memory-graph": null,
   "/moa": null,

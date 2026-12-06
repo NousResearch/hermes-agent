@@ -23,6 +23,7 @@ import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { activeGatewayConnectionId } from '@/store/gateway'
+import { $hydratingSecondaryConnections } from '@/store/gateway-kept-routes'
 import { notify } from '@/store/notifications'
 import {
   $portalProjectOrderByAgent,
@@ -48,6 +49,7 @@ import {
   setPortalProjectExpanded
 } from '@/store/portal-projects'
 import { $portalProjectImporting, importLegacyPortalProjectMemberships } from '@/store/portal-projects-import'
+import { fetchLocalPortalProjectSessions } from '@/store/portal-projects-local'
 import {
   addPortalProjectFolderSynced,
   deletePortalProjectSynced,
@@ -442,6 +444,17 @@ function PortalProjectRow({
 
     void fetchPortalProjectSessions(owner, project.id)
   }, [failed, gatewayOpen, hydrated, loading, open, owner, project.backend, project.id, searching])
+
+  // A remote owner still refreshing after its connect would answer lookups unreliably; wait for it.
+  const ownerConnecting = useStoreSelector($hydratingSecondaryConnections, ids =>
+    Boolean(owner.connectionId && ids.has(owner.connectionId))
+  )
+
+  useEffect(() => {
+    if (open && !project.backend && !searching && gatewayOpen && !ownerConnecting) {
+      void fetchLocalPortalProjectSessions(owner, project.id)
+    }
+  }, [gatewayOpen, open, owner, ownerConnecting, project.backend, project.id, searching])
 
   const startChatInProject = () => {
     armPortalProjectNewChat(owner, project.id, allAgentSessionIds, $selectedStoredSessionId.get(), {

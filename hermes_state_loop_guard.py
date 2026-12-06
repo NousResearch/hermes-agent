@@ -111,8 +111,8 @@ def uninstall():
     """Restore the unwrapped methods (tests)."""
     from persistence.sqlite._holder import StoreHolder
     if getattr(StoreHolder, '_loop_guard_installed', False):
-        StoreHolder._read_ctx = StoreHolder._read_ctx.__wrapped__
-        StoreHolder._execute_write = StoreHolder._execute_write.__wrapped__
+        StoreHolder._read_ctx = StoreHolder._read_ctx.__wrapped__  # ty: ignore[missing-attribute]  # __wrapped__ is set on the wrapper in install()
+        StoreHolder._execute_write = StoreHolder._execute_write.__wrapped__  # ty: ignore[missing-attribute]  # __wrapped__ is set on the wrapper in install()
         StoreHolder._loop_guard_installed = False
     _state['mode'] = None
     clear()

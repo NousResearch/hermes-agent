@@ -23,9 +23,9 @@ import time
 import uuid
 import weakref
 from collections import deque
-from contextlib import contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, suppress
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional, TypeVar, cast
+from typing import Any, Callable, Generator, Literal, Optional, Protocol, TypeVar, overload
 
 from hermes_constants import mkdir_under_hermes_home
 from persistence.sqlite._state.common import escape_like as _escape_like, stat_db_file_identity as _stat_db_file_identity
@@ -230,6 +230,16 @@ def _apply_token_delta(holder: "StoreHolder", session_id: str, kwargs: dict[str,
     _token_delta_applier(holder, session_id, kwargs)
 
 
+class ReadHolder(Protocol):
+    """Read-only holder surface shared by ``StoreHolder`` and single-connection receipt views."""
+
+    def _read_ctx(self) -> AbstractContextManager[sqlite3.Connection]: ...
+    def _read_one(self, sql: str, params: Any = ()) -> Optional[sqlite3.Row]: ...
+    def _read_all(self, sql: str, params: Any = ()) -> list[sqlite3.Row]: ...
+    def flush_token_counts(self) -> bool: ...
+    def flush_for_read(self) -> bool: ...
+
+
 class StoreHolder:
     """SQLite-backed store for one ``state.db``: many reader threads, one writer (WAL)."""
 
@@ -357,9 +367,14 @@ class StoreHolder:
         self._fts_usermerge_floor_applied = False  # one-shot usermerge-floor write guard
         self._fts_enabled = self._fts_stale = self._trigram_available = False
         self._fts_unavailable_warned = False
+        self._trigram_unavailable_warned = False
+        self._fts_deferred_holder_pids: Optional[list[int]] = None
+        self._fts_stale_retry_after = 0.0
+        self._fts_stale_retry_interval = 0.0
+        self._message_columns_cache: Optional[list[str]] = None
         # The read connection each thread's open ``transcript_read_snapshot`` pinned.
         self._snapshot_pins = threading.local()
-        self._conn = None
+        self._conn: Optional[sqlite3.Connection] = None
         # Async token accounting; distinct from self._lock so enqueue/flush never contends with writes.
         self._token_queue: deque = deque()
         self._token_queue_cond = threading.Condition(threading.Lock())
@@ -648,8 +663,13 @@ class StoreHolder:
         except queue.Empty:
             return self._get_read_conn()
 
-    @contextmanager
-    def _read_ctx(self, *, reopen: bool = True, pooled_only: bool = False) -> Iterator[sqlite3.Connection]:
+    @overload
+    def _read_ctx(self, *, reopen: bool = True, pooled_only: Literal[False] = False) -> AbstractContextManager[sqlite3.Connection]: ...
+
+    @overload
+    def _read_ctx(self, *, reopen: bool = True, pooled_only: Literal[True]) -> AbstractContextManager[Optional[sqlite3.Connection]]: ...
+
+    def _read_ctx(self, *, reopen: bool = True, pooled_only: bool = False) -> AbstractContextManager[Optional[sqlite3.Connection]]:
         """Yield a connection for read-only statements: a pooled read-only
         connection with NO lock under WAL; otherwise (non-WAL, open failure,
         ceiling reached) the writer connection under self._lock — deliberate
@@ -658,6 +678,10 @@ class StoreHolder:
         writer (an optional reader must not hold a home that is being deleted). Inside this thread's
         ``transcript_read_snapshot``: its connection, so every read there sees one generation.
         ``pooled_only``: None instead of the writer connection when no pooled reader is available."""
+        return self._read_ctx_gen(reopen=reopen, pooled_only=pooled_only)
+
+    @contextmanager
+    def _read_ctx_gen(self, *, reopen: bool = True, pooled_only: bool = False) -> Generator[Optional[sqlite3.Connection], None, None]:
         pinned = self._pinned_read_conn()
         if pinned is not None:
             yield pinned
@@ -688,8 +712,9 @@ class StoreHolder:
             if self._conn is None:  # close() raced a still-unwinding reader
                 if not reopen:
                     raise sqlite3.ProgrammingError(f"SessionDB for {self.db_path} is closed")
-                self._reopen_after_close_locked(context="read")
-            conn = cast(sqlite3.Connection, self._conn)
+                conn = self._reopen_after_close_locked(context="read")
+            else:
+                conn = self._conn
             if self._wal_active or self.read_only:  # WAL: no SHARED-lock wait; ro: opened with the read budget
                 yield conn
                 return
@@ -703,7 +728,7 @@ class StoreHolder:
                     conn.execute(f"PRAGMA busy_timeout={int(previous_ms)}")
 
     @contextmanager
-    def _read_ctx_with_timeout(self, busy_timeout_s: float) -> Iterator[sqlite3.Connection]:
+    def _read_ctx_with_timeout(self, busy_timeout_s: float) -> Generator[sqlite3.Connection, None, None]:
         """``_read_ctx`` with the caller's own lock wait: the connection waits at most ``busy_timeout_s`` on a
         busy store inside the block and gets its previous budget back after it, for reads that wait less than
         ``_READ_BUSY_TIMEOUT_S``."""
@@ -734,7 +759,7 @@ class StoreHolder:
             return conn, conn.total_changes, conn.execute("PRAGMA main.data_version").fetchone()[0]
 
     @contextmanager
-    def transcript_read_snapshot(self) -> Iterator[ReadCheck]:
+    def transcript_read_snapshot(self) -> Generator[ReadCheck, None, None]:
         """Every read this thread makes through this holder inside the block sees ONE generation: one
         read transaction on one pooled connection, which ``_read_ctx`` hands to each nested read. Yields
         ``consistent()``: false when the transaction ended early (a transient I/O error rolled it back),
@@ -777,7 +802,7 @@ class StoreHolder:
                 "flight — reopening (teardown/worker race, #94736)", self.db_path, context,
             )
 
-    def _reopen_after_close_locked(self, context: str = "write") -> None:
+    def _reopen_after_close_locked(self, context: str = "write") -> sqlite3.Connection:
         """Reopen the writer after ``close()`` raced a live caller (a teardown owner
         set ``_conn = None`` while a worker still had a transcript flush to land).
         Loud (WARNING) and bounded (only after an explicit close()). Caller holds
@@ -801,7 +826,8 @@ class StoreHolder:
             "flight — reopening (teardown/worker race, #94736)", self.db_path, context,
         )
         try:
-            self._conn = self._open_writer_conn()
+            conn = self._open_writer_conn()
+            self._conn = conn
         except Exception as exc:
             raise sqlite3.OperationalError(
                 f"state.db connection was closed while a {context} was still "
@@ -810,6 +836,7 @@ class StoreHolder:
             ) from exc
         if self._wal_active:  # a reopened writer is a live generation holder like the first open
             self._wal_lock_guard = _lockguard.hold(self.db_path)
+        return conn
 
     def _execute_write(  # health: allow CC -- lock retry, rollback and repair share one deadline
         self, fn: Callable[[sqlite3.Connection], T], patience_s: Optional[float] = None,
@@ -847,16 +874,15 @@ class StoreHolder:
             try:
                 with writer_mutex_until(self._lock, deadline, db=self, site=write_site(fn)):
                     self._raise_if_db_replaced()
-                    if self._conn is None:  # close() raced this writer
-                        self._reopen_after_close_locked(context="write")
-                    self._conn.execute("BEGIN IMMEDIATE")
+                    conn = self._conn if self._conn is not None else self._reopen_after_close_locked(context="write")
+                    conn.execute("BEGIN IMMEDIATE")
                     try:
                         fn_started = True
-                        result = fn(self._conn)
-                        self._conn.commit()
+                        result = fn(conn)
+                        conn.commit()
                     except BaseException:
                         try:
-                            self._conn.rollback()
+                            conn.rollback()
                         except Exception:  # health: allow BLE001 S110 -- a failed rollback must not hide the error re-raised
                             pass
                         raise
@@ -984,6 +1010,7 @@ class StoreHolder:
                 # writing to): publish structural damage so the list is not read as empty.
                 note_storage_error(self.db_path, exc)
                 raise
+        raise AssertionError("_read_retrying_ioerr exhausted retries without returning or raising")
 
     def _ensure_db_file_generation(self) -> None:
         """Mint a once-per-file generation stamp (state_meta + application_id). First opener wins (INSERT
@@ -1210,7 +1237,7 @@ class StoreHolder:
 
         Takes the connection as a parameter: callers are lock-held close paths, and the
         writer-conn thread-safety audit flags self._conn in functions outside `with self._lock`."""
-        if not self._connection_pinned:
+        if not self._connection_pinned and self._retire_connection is not None:
             self._retire_connection(conn)
             self._connection_pinned = True
 
@@ -1426,9 +1453,8 @@ class StoreHolder:
         """Read state_meta[key] on self._lock (not _read_ctx): fts_rebuild_step reads progress before its
         write transaction and a WAL reader would not see it."""
         with self._lock:
-            if self._conn is None:  # close() raced this reader
-                self._reopen_after_close_locked(context="meta read")
-            row = self._conn.execute("SELECT value FROM state_meta WHERE key = ?", (key,)).fetchone()
+            conn = self._conn if self._conn is not None else self._reopen_after_close_locked(context="meta read")
+            row = conn.execute("SELECT value FROM state_meta WHERE key = ?", (key,)).fetchone()
         return None if row is None else row[0]
 
     def set_meta(self, key: str, value: str, *, cursor: Optional[sqlite3.Cursor] = None) -> None:

@@ -36,7 +36,7 @@ from hermes_cli.gateway_migrate import set_multiplex_flag
 from hermes_cli.gateway_migrate_backends_plan import (
     _LEGACY_ENV_DROPIN, _SECRET_KEY, APPLY_STEPS, EXIT_BLOCKED, EXIT_OK, EXIT_UNSUPPORTED, EXIT_USAGE, BackendPlan,
     _forceable, build_plan, format_address, format_plan, is_system_launchd, manual_steps, parse_address,
-    provider_names,
+    idle_gateway, provider_names, running_on,
 )
 from hermes_cli.gateway_migrate_backends_detach import (
     clear_refusal, detach, read_refusal, record_refusal, refusal_status,
@@ -391,7 +391,7 @@ def _apply_steps(run: Run, plan: BackendPlan, *, force_interrupt: bool) -> float
     if (changed := _changed_since_check(host, rec)) is not None:
         raise StepFailed(f"the old backend changed since the check ({changed}), so the stop would reach a process "
                          f"the checks never saw. The old backend has not been stopped; run this command again.")
-    if not force_interrupt and (late := _late_activity(host, rec)) is not None:
+    if not force_interrupt and (late := _late_activity(host, rec, plan.stray_gateway)) is not None:
         raise StepFailed(f"{late} The old backend has not been stopped.")
     m["old_backend_stopped"] = None
     m["old_backend_disabled"] = False
@@ -418,8 +418,7 @@ def _apply_steps(run: Run, plan: BackendPlan, *, force_interrupt: bool) -> float
     print("  ✓ old backend stopped" + (" and disabled (unit file kept)" if rec["supervisor"] != "manual" else ""))
     if dropin is not None:
         print(f"  ✓ started by hand it exits once and stays down: {dropin}")
-    if force_interrupt:
-        _stop_stray_gateway(run)
+    _stop_stray_gateway(run, consent=force_interrupt)
     run.step("stop_old_backend", "done")
     run.step("start_gateway")
     was_active = m["gateway"]["active"]
@@ -474,24 +473,47 @@ def _turns_now(host, rec: dict) -> Optional[str]:
     return now.blockers[0] if now.blockers else None
 
 
-def _late_activity(host, rec: dict) -> Optional[str]:
-    """What started since the preflight that only consent may stop: a turn on the old backend, or a gateway of
-    this home outside its service (a chat window opened meanwhile), else None."""
+def _late_activity(host, rec: dict, seen: Optional[dict] = None) -> Optional[str]:
+    """What started since the preflight that only consent may stop: a turn on the old backend, a chat on the idle
+    gateway the plan saw (*seen*), or another gateway of this home outside its service that is not idle (a chat
+    window with a turn, one started by hand), else None."""
     if rec.get("pid") and (late := _turns_now(host, rec)) is not None:
         return late
     gs = host.gateway_state()
-    if gs["running_pid"] and not gs["active"]:
-        return (f"A gateway for this home started outside its service after the check (pid {gs['running_pid']}); "
-                f"re-run with --force-interrupt to let the move stop it.")
-    return None
+    if not gs["running_pid"] or gs["active"]:
+        return None
+    stray = host.stray_gateway(gs["running_pid"])
+    if idle_gateway(stray):
+        return None
+    if seen and seen["pid"] == stray["pid"]:
+        return (f"{_chats_started(stray)} on this home's gateway after the check (pid {stray['pid']}); wait for it "
+                f"to finish, or re-run with --force-interrupt.")
+    return (f"A gateway for this home started outside its service after the check (pid {gs['running_pid']}); "
+            f"re-run with --force-interrupt to let the move stop it.")
 
 
-def _stop_stray_gateway(run: Run) -> None:
-    """With consent: stop this home's gateway running outside its service, once the old backend (whose chat
-    may have started it) is down, so the gateway service can take its place. Nothing to put back: a chat
-    window starts one again when needed; one started by hand is named by --restore."""
+def _chats_started(stray: dict) -> str:
+    return "A chat whose state cannot be read started" if stray["chats"] is None else f"{running_on(stray)} started"
+
+
+def _stop_stray_gateway(run: Run, *, consent: bool) -> None:
+    """Stop this home's gateway running outside its service, once the old backend (whose chat may have started
+    it) is down, so the gateway service can take its place: with *consent* whatever it is doing, without it only
+    while it is still idle. Its work is read again here, because the old backend's stop and the wait for its
+    port take time: a turn that began meanwhile keeps its gateway and the move is rolled back. Nothing to put
+    back: a relaying backend or a chat window starts one again when needed; one started by hand is named by
+    --restore."""
     host, m = run.host, run.data
-    m["stopped_gateway"] = {"pid": host.gateway_state()["running_pid"]}
+    gs = host.gateway_state()
+    if not consent:
+        if not gs["running_pid"] or gs["active"]:
+            return
+        stray = host.stray_gateway(gs["running_pid"])
+        if not idle_gateway(stray):
+            what = (f"{_chats_started(stray)} on this home's gateway outside its service (pid {stray['pid']})"
+                    if stray["idle_exit"] else f"A gateway for this home started outside its service (pid {stray['pid']})")
+            raise StepFailed(f"{what} while the old backend was being stopped, so that gateway was not stopped.")
+    m["stopped_gateway"] = {"pid": gs["running_pid"]}
     run.save()
     if (pid := host.stop_stray_gateway()) is not None:
         print(f"  ✓ stopped the gateway running outside its service (pid {pid})")

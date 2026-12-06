@@ -8,6 +8,7 @@ import { setTerminalTakeover } from '@/app/right-sidebar/store'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { closeActiveTerminal, createTerminal, cycleTerminal } from '@/app/right-sidebar/terminal/terminals'
 import { appViewForPath, isOverlayView } from '@/app/routes'
+import { focusSettingsPageSearch } from '@/app/settings/page-search-focus'
 import { goBack, historyForward } from '@/app/shell/history-position'
 import {
   activateTreeTabSlot,
@@ -171,6 +172,8 @@ export interface KeybindRuntimeDeps {
 type HandlerMap = Record<string, () => unknown>
 
 const SWITCHER_MODIFIER_KEYS = new Set(['Alt', 'Control', 'Meta', 'Shift'])
+// A dialog that is open, not one animating closed (Radix flips data-state before its exit).
+const OPEN_DIALOG = '[role="dialog"][data-state="open"],[role="alertdialog"][data-state="open"]'
 
 function hasWordEraseModifier(event: KeyboardEvent): boolean {
   return IS_MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey
@@ -440,9 +443,21 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'view.closeTab': () => void closeActiveTab(id => navigate(sessionRoute(id))),
     'view.reopenTab': reopenLastClosedTile,
     'view.findInPage': () => {
-      // Suppress on overlay routes so it doesn't collide with overlay-specific
-      // search surfaces (e.g. Settings search bar).
-      if (!isOverlayView(appViewForPath(location.pathname))) {
+      const view = appViewForPath(location.pathname)
+
+      // Settings owns ⌘F: focus the page's own search when it has one, else
+      // open the settings palette, so the chord never silently does nothing
+      // there (and never reaches the browser's native find).
+      if (view === 'settings') {
+        if (!focusSettingsPageSearch()) {
+          openCommandPalettePage('settings')
+        }
+
+        return
+      }
+
+      // Other overlays have their own search surfaces; chats keep the find bar.
+      if (!isOverlayView(view)) {
         openFindBar()
       }
     },
@@ -490,11 +505,13 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
   // Deferred one frame and skipped when something else editable has claimed
   // focus, because a palette action can legitimately open a dialog or navigate
   // — the release must never steal focus from the surface it just opened.
+  // Skipped too while focus is still in an open dialog (the compact composer's
+  // controls sheet holds these pills): the composer is behind it.
   useEffect(
     () =>
       onReleaseTypingFocus(() =>
         requestAnimationFrame(() => {
-          if (!isEditableTarget(document.activeElement)) {
+          if (!isEditableTarget(document.activeElement) && !isFocusWithin(OPEN_DIALOG)) {
             requestComposerFocus('active')
           }
         })
@@ -519,6 +536,15 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
   }, [])
 
   useEffect(() => {
+    // The Linux main process forwards Ctrl/Cmd+F because some compositors grab
+    // it before the renderer sees the keydown (#81727). Run the registered
+    // action, so the IPC path and the chord share one Settings-aware handler.
+    return window.hermesDesktop?.onOpenFindBarRequested?.(() => {
+      handlersRef.current['view.findInPage']?.()
+    })
+  }, [])
+
+  useEffect(() => {
     const stopF12Shortcut = window.hermesDesktop?.onF12Shortcut?.(input => {
       const target = document.activeElement ?? document.body ?? document.documentElement
       target.dispatchEvent(
@@ -540,6 +566,64 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
   }, [])
 
   useEffect(() => {
+    // One bound action: true stops the dispatch, false tries the next action.
+    const runBoundAction = (event: KeyboardEvent, actionId: string, combo: string): boolean => {
+      if (isEditableTarget(event.target) && !actionAllowedInInput(actionId, combo)) {
+        return true
+      }
+
+      // Soft `/` / Enter: gated so dialogs/buttons/terminal keep those keys.
+      // Rebound chords fall through to the normal handler.
+      if (actionId === 'composer.focus' && isComposerFocusSoftCombo(combo)) {
+        if (!composerFocusKeysAllowed(event, combo)) {
+          return true
+        }
+
+        event.preventDefault()
+        requestComposerFocus('active', { typeChar: combo === '/' ? '/' : undefined })
+
+        return true
+      }
+
+      // The close-tab chord over a focused user terminal is the shell's word
+      // erase (readline ^W). Main already claimed the default chord on
+      // every platform (window-accelerator) and routes it through the IPC
+      // rung above, so this guards the DEFAULT binding when it reaches the
+      // dispatcher anyway, plus a chord rebound onto another key with the
+      // same bare shape. Returning without preventDefault hands the key to
+      // xterm, whose data handler writes the ^W byte to the PTY. Read-only
+      // agent mirrors carry only [data-terminal], so they keep close. A
+      // browser tab's ⌃⌘W is the close chord itself, not ^W.
+      if (
+        actionId === 'view.closeTab' &&
+        event.key.toLowerCase() === 'w' &&
+        hasWordEraseModifier(event) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        isFocusWithin('[data-interactive-terminal]')
+      ) {
+        return true
+      }
+
+      // Built-in handlers first (they carry React context); contributed
+      // actions bring their own `run` through the registry.
+      const handler = handlersRef.current[actionId] ?? contributedKeybindHandler(actionId)
+
+      if (!handler) {
+        return true
+      }
+
+      if (handler() === false && keybindAction(actionId)?.passthrough) {
+        return false
+      }
+
+      event.preventDefault()
+      markKeybindHandled(event)
+      recordAction(actionId, 'shortcut')
+
+      return true
+    }
+
     const onKeyDown = (event: KeyboardEvent) => {
       noteSwitcherKeyDown(event.code)
 
@@ -625,61 +709,9 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       // Actions bound to the chord, in registration order. The first runs; a
       // `passthrough` action that declines hands the chord to the next.
       for (const actionId of actionIds) {
-        if (isEditableTarget(event.target) && !actionAllowedInInput(actionId, combo)) {
+        if (runBoundAction(event, actionId, combo)) {
           return
         }
-
-        // Soft `/` / Enter: gated so dialogs/buttons/terminal keep those keys.
-        // Rebound chords fall through to the normal handler.
-        if (actionId === 'composer.focus' && isComposerFocusSoftCombo(combo)) {
-          if (!composerFocusKeysAllowed(event, combo)) {
-            return
-          }
-
-          event.preventDefault()
-          requestComposerFocus('active', { typeChar: combo === '/' ? '/' : undefined })
-
-          return
-        }
-
-        // The close-tab chord over a focused user terminal is the shell's word
-        // erase (readline ^W). Main already claimed the default chord on
-        // every platform (window-accelerator) and routes it through the IPC
-        // rung above, so this guards the DEFAULT binding when it reaches the
-        // dispatcher anyway, plus a chord rebound onto another key with the
-        // same bare shape. Returning without preventDefault hands the key to
-        // xterm, whose data handler writes the ^W byte to the PTY. Read-only
-        // agent mirrors carry only [data-terminal], so they keep close. A
-        // browser tab's ⌃⌘W is the close chord itself, not ^W.
-        if (
-          actionId === 'view.closeTab' &&
-          event.key.toLowerCase() === 'w' &&
-          hasWordEraseModifier(event) &&
-          !event.altKey &&
-          !event.shiftKey &&
-          isFocusWithin('[data-interactive-terminal]')
-        ) {
-          return
-        }
-
-        // Built-in handlers first (they carry React context); contributed
-        // actions bring their own `run` through the registry.
-        const handler = handlersRef.current[actionId] ?? contributedKeybindHandler(actionId)
-
-        if (!handler) {
-          return
-        }
-
-        event.preventDefault()
-
-        if (handler() === false && keybindAction(actionId)?.passthrough) {
-          continue
-        }
-
-        markKeybindHandled(event)
-        recordAction(actionId, 'shortcut')
-
-        return
       }
     }
 

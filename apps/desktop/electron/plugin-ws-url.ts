@@ -1,7 +1,7 @@
 // Relative, not `@hermes/shared`: esbuild bundles electron/ without tsconfig paths.
 import { pluginWsPath } from '../../shared/src/plugin-ws-path'
 
-import type { mintLocalGatewayTicket } from './local-gateway';
+import type { mintLocalGatewayTicket } from './local-gateway'
 import { type GatewayEndpoint, localGatewayDial } from './local-gateway'
 
 /** What the renderer's `pluginSocket` asks for: its plugin namespace, the path under it, and the
@@ -24,8 +24,11 @@ export type PluginWsUrlReply = null | string | { refused: 'permission' }
 export function isMintPermissionRefusal(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? '')
 
-  return message.startsWith('Unsafe gateway control path') || message.startsWith('Profile home is writable by a group')
-    || (error as { reason?: unknown })?.reason === 'unsafe_control_permissions'
+  return (
+    message.startsWith('Unsafe gateway control path') ||
+    message.startsWith('Profile home is writable by a group') ||
+    (error as { reason?: unknown })?.reason === 'unsafe_control_permissions'
+  )
 }
 
 interface ResolvedBackend {
@@ -42,7 +45,11 @@ export function createPluginWsUrlHandler(deps: {
   ensureBackend: (profile: unknown) => Promise<ResolvedBackend>
   ensureRegistryBackend: (connectionId: unknown, profile: unknown) => Promise<ResolvedBackend>
   forgetLocalGatewayDescriptor: (profile: unknown) => Promise<void> | void
-  forgetRegistryLocalGatewayDescriptor: (connectionId: unknown, profile: unknown, failed?: unknown) => Promise<void> | void
+  forgetRegistryLocalGatewayDescriptor: (
+    connectionId: unknown,
+    profile: unknown,
+    failed?: unknown
+  ) => Promise<void> | void
   launchHome: string
   mint?: typeof mintLocalGatewayTicket
   prepare: (origin: string, path: string, ticket: string, webContentsId: number) => string
@@ -50,7 +57,8 @@ export function createPluginWsUrlHandler(deps: {
   return async (request: PluginWsUrlRequest, webContentsId: number): Promise<PluginWsUrlReply> => {
     const path = pluginWsPath(request?.pluginId, request?.path)
     const { connectionId, profile } = request
-    const ensure = () => (connectionId ? deps.ensureRegistryBackend(connectionId, profile) : deps.ensureBackend(profile))
+    const ensure = () =>
+      connectionId ? deps.ensureRegistryBackend(connectionId, profile) : deps.ensureBackend(profile)
 
     if (!(await ensure()).gatewayEndpoint) {
       return null
@@ -59,7 +67,10 @@ export function createPluginWsUrlHandler(deps: {
     try {
       return await localGatewayDial({
         ensure,
-        forget: failed => (connectionId ? deps.forgetRegistryLocalGatewayDescriptor(connectionId, profile, failed) : deps.forgetLocalGatewayDescriptor(profile)),
+        forget: failed =>
+          connectionId
+            ? deps.forgetRegistryLocalGatewayDescriptor(connectionId, profile, failed)
+            : deps.forgetLocalGatewayDescriptor(profile),
         launchHome: deps.launchHome,
         mint: deps.mint,
         prepare: (baseUrl, ticket) => deps.prepare(baseUrl, path, ticket, webContentsId),
@@ -67,7 +78,9 @@ export function createPluginWsUrlHandler(deps: {
         purpose: 'native-http'
       })
     } catch (error) {
-      if (isMintPermissionRefusal(error)) {return { refused: 'permission' }}
+      if (isMintPermissionRefusal(error)) {
+        return { refused: 'permission' }
+      }
       throw error
     }
   }

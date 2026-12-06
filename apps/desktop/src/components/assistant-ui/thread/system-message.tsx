@@ -94,14 +94,14 @@ export const SystemMessage: FC = () => {
   const processResult = useAuiState(s => s.message.metadata.custom?.asyncResultKind === 'process')
   const pluginCard = useClaimedPluginCard()
 
-  const contentRefused = useAuiState(
-    s => s.message.metadata.custom?.contentRefused as undefined | { notice?: string }
-  )
+  const contentRefused = useAuiState(s => s.message.metadata.custom?.contentRefused as undefined | { notice?: string })
 
   // A safety-refused turn, kept for display only: the user's own message, greyed
   // and non-interactive, with a short notice. Not a user bubble, not a reply.
   if (contentRefused) {
-    return <ContentRefusedNote notice={contentRefused.notice ?? t.assistant.thread.contentRefusedNotice} userText={text} />
+    return (
+      <ContentRefusedNote notice={contentRefused.notice ?? t.assistant.thread.contentRefusedNotice} userText={text} />
+    )
   }
 
   if (!text) {
@@ -199,7 +199,11 @@ export const SystemMessage: FC = () => {
         <span className="font-mono text-muted-foreground/55">{slashStatus.groups.command}</span>
         {multiline ? (
           <LinkifiedText
-            className={cn('mt-0.5 block whitespace-pre-wrap', tabular && 'font-mono text-[length:calc(0.65rem*var(--conversation-meta-scale,1))] leading-[calc(1.15rem*var(--conversation-meta-scale,1))]')}
+            className={cn(
+              'mt-0.5 block whitespace-pre-wrap',
+              tabular &&
+                'font-mono text-[length:calc(0.65rem*var(--conversation-meta-scale,1))] leading-[calc(1.15rem*var(--conversation-meta-scale,1))]'
+            )}
             explicitOnly
             pretty={false}
             text={output}

@@ -16,10 +16,17 @@ export interface CatalogFacets {
   updatesOnly: boolean
 }
 
-export const EMPTY_FACETS: CatalogFacets = { sources: [], categories: [], tags: [], installedOnly: false, updatesOnly: false }
+export const EMPTY_FACETS: CatalogFacets = {
+  sources: [],
+  categories: [],
+  tags: [],
+  installedOnly: false,
+  updatesOnly: false
+}
 
 /** Facet value an entry files under: the normalized tier for plugins, the registry for skills. */
-export const facetSource = (entry: CatalogEntry, kind: CatalogKind) => (kind === 'plugins' ? pluginTier(entry) : entry.source)
+export const facetSource = (entry: CatalogEntry, kind: CatalogKind) =>
+  kind === 'plugins' ? pluginTier(entry) : entry.source
 
 // The facet rows below each walk the whole feed (~100k skills). They are memoized on the arguments'
 // identities, so a revisit, or a render that changes nothing they read, reuses the last rows.
@@ -42,7 +49,8 @@ export const catalogCategories = memoArgs((entries: CatalogEntry[]) => {
   return [...values].sort((a, b) => categoryRank(a) - categoryRank(b) || a[1].label.localeCompare(b[1].label))
 })
 
-const categoryRank = (row: [string, { label: string }]) => (row[0] === 'other' || row[1].label.toLowerCase() === 'other' ? 1 : 0)
+const categoryRank = (row: [string, { label: string }]) =>
+  row[0] === 'other' || row[1].label.toLowerCase() === 'other' ? 1 : 0
 
 /** The most common tags plus whatever is selected; search covers the long tail. */
 export const catalogTags = memoArgs((entries: CatalogEntry[], selected: string[], limit: number): FacetRow[] => {

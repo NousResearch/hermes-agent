@@ -591,7 +591,8 @@ describe('GitHub PR link: early hover and live refresh', () => {
 })
 
 describe('GitHub PR link: near-viewport loading', () => {
-  const THREE = 'See https://github.com/NousResearch/hermes-agent/pull/1, https://github.com/NousResearch/hermes-agent/pull/2 and https://github.com/NousResearch/hermes-agent/pull/3.'
+  const THREE =
+    'See https://github.com/NousResearch/hermes-agent/pull/1, https://github.com/NousResearch/hermes-agent/pull/2 and https://github.com/NousResearch/hermes-agent/pull/3.'
 
   it('asks for a link only once it nears the viewport, through one shared observer', async () => {
     near = 'manual'

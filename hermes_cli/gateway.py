@@ -4904,14 +4904,14 @@ def _installed_service_kind() -> str | None:
 
 def _stop_installed_service(system: bool) -> bool:
     """Stop the installed systemd/launchd/Windows service. Returns True if one was stopped."""
-    kind = _installed_service_kind()
-    if kind is None:
+    if (kind := _installed_service_kind()) is None:
         return False
     # SystemScopeRequiresRootError is a RuntimeError and must propagate from systemd_stop.
+    stop_errors = (subprocess.CalledProcessError, RuntimeError) if kind == "windows" else (subprocess.CalledProcessError,)
     try:
         _service_call(kind, "stop", system)
         return True
-    except (subprocess.CalledProcessError, *((RuntimeError,) if kind == "windows" else ())):
+    except stop_errors:
         return False
 
 

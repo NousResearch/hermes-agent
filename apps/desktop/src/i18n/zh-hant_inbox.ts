@@ -14,5 +14,8 @@ export const zhHantInbox: InboxCopy = {
   refreshing: '正在重新整理…',
   markReadFailed: '無法將結果標記為已讀',
   newResultsTitle: (count: number) => `${count} 則新的排程工作結果`,
-  newResultsBody: '開啟收件匣查看。'
+  newResultsBody: '開啟收件匣查看。',
+  markAll: '全部標為已讀',
+  markedAllTitle: '已全部標為已讀',
+  markedAllBody: '此資料夾中的結果都已標為已讀。'
 }

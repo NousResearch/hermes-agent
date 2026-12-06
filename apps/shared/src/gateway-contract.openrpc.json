@@ -22638,6 +22638,65 @@
         "title": "InboxListResult",
         "type": "object"
       },
+      "InboxReadAllParams": {
+        "additionalProperties": false,
+        "description": "``job_id`` scopes the bulk ack to one job's folder; omitted means the whole Inbox.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Job Id"
+          },
+          "read": {
+            "default": true,
+            "title": "Read",
+            "type": "boolean"
+          }
+        },
+        "title": "InboxReadAllParams",
+        "type": "object"
+      },
+      "InboxReadAllResult": {
+        "additionalProperties": false,
+        "properties": {
+          "session_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Session Ids",
+            "type": "array"
+          },
+          "unread_count": {
+            "title": "Unread Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_ids",
+          "unread_count"
+        ],
+        "title": "InboxReadAllResult",
+        "type": "object"
+      },
       "InboxReadParams": {
         "additionalProperties": false,
         "properties": {
@@ -52561,6 +52620,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/InboxReadResult"
+        }
+      }
+    },
+    {
+      "name": "inbox.read_all",
+      "summary": "Mark every Inbox item read (or unread) in one call, optionally only one job's.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/InboxReadAllParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/InboxReadAllResult"
         }
       }
     },

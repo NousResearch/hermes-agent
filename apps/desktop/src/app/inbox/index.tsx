@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import type * as React from 'react'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
@@ -19,10 +19,11 @@ import {
   $inboxLoaded,
   $inboxLoadError,
   type InboxItem,
+  markAllInboxRead,
   markInboxItemRead,
   refreshInbox
 } from '@/store/inbox'
-import { notifyError } from '@/store/notifications'
+import { notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { forgetSessionOwnerHintsForSession, requestSessionResume } from '@/store/session'
 import type { SessionInfo } from '@/types/hermes'
@@ -33,9 +34,14 @@ import { openSession } from '../open-session'
 import { PageSearchShell } from '../page-search-shell'
 import { CRON_ROUTE } from '../routes'
 
+import { type InboxFolder, inboxFolders, itemsInFolder } from './folders'
+
 type InboxRun = Pick<SessionInfo, 'ended_at' | 'id' | 'last_active' | 'profile' | 'scheduler_owned' | 'source'>
 
 type InboxViewProps = React.ComponentProps<'section'>
+
+/** The tab that shows every result; a folder tab's id is its job id. */
+const ALL_FOLDERS = 'all'
 
 /** The SessionInfo-shaped row `openCronRun` judges. A finished item is closed
  *  (writable: the first reply continues it). A running item is open and NOT
@@ -74,6 +80,14 @@ export function InboxView(props: InboxViewProps) {
   const profile = useStore($activeGatewayProfile)
   const now = useMinuteClock()
   const [refreshing, setRefreshing] = useState(false)
+  const [marking, setMarking] = useState(false)
+  const [folderId, setFolderId] = useState<null | string>(null)
+
+  const folders = useMemo(() => inboxFolders(items), [items])
+  // A folder whose last result aged out of the window must not leave the page on an empty tab.
+  const activeFolder = folders.some((folder: InboxFolder): boolean => folder.id === folderId) ? folderId : null
+  const visible = useMemo(() => itemsInFolder(items, activeFolder), [items, activeFolder])
+  const visibleUnread = visible.filter(item => item.unread).length
 
   const refresh = async () => {
     setRefreshing(true)
@@ -105,25 +119,63 @@ export function InboxView(props: InboxViewProps) {
     }
   }
 
+  // The folder's own unread results, or the whole Inbox from the "All" tab: one bulk write, and the
+  // count it reports is the receipt the user sees.
+  const markAll = async () => {
+    setMarking(true)
+
+    try {
+      await markAllInboxRead(activeFolder ?? undefined)
+      notify({ kind: 'success', message: copy.markedAllBody, title: copy.markedAllTitle })
+    } catch (error) {
+      notifyError(error, copy.markReadFailed)
+    } finally {
+      setMarking(false)
+    }
+  }
+
+  const tabs = [
+    { id: ALL_FOLDERS, label: copy.title, meta: loaded ? items.length : null },
+    ...folders.map(folder => ({ id: folder.id, label: folder.label, meta: folder.unread || undefined }))
+  ]
+
   return (
     <PageSearchShell
       {...props}
+      activeTab={activeFolder ?? ALL_FOLDERS}
+      onTabChange={id => setFolderId(id === ALL_FOLDERS ? null : id)}
       searchHidden={items.length === 0}
       searchTrailingAction={
-        <Tip label={refreshing ? copy.refreshing : copy.refresh}>
-          <Button
-            aria-label={refreshing ? copy.refreshing : copy.refresh}
-            className="text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground"
-            disabled={refreshing}
-            onClick={() => void refresh()}
-            size="icon-titlebar"
-            variant="ghost"
-          >
-            {refreshing ? <TitlebarIcon name="loading" spinning /> : <TitlebarIcon name="refresh" />}
-          </Button>
-        </Tip>
+        <div className="flex items-center gap-1">
+          {loaded && visibleUnread > 0 && (
+            <Tip label={copy.markAll}>
+              <Button
+                aria-label={copy.markAll}
+                className="text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground"
+                disabled={marking}
+                onClick={() => void markAll()}
+                size="icon-titlebar"
+                variant="ghost"
+              >
+                {marking ? <TitlebarIcon name="loading" spinning /> : <TitlebarIcon name="check-all" />}
+              </Button>
+            </Tip>
+          )}
+          <Tip label={refreshing ? copy.refreshing : copy.refresh}>
+            <Button
+              aria-label={refreshing ? copy.refreshing : copy.refresh}
+              className="text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground"
+              disabled={refreshing}
+              onClick={() => void refresh()}
+              size="icon-titlebar"
+              variant="ghost"
+            >
+              {refreshing ? <TitlebarIcon name="loading" spinning /> : <TitlebarIcon name="refresh" />}
+            </Button>
+          </Tip>
+        </div>
       }
-      tabs={[{ id: 'all', label: copy.title, meta: loaded ? items.length : null }]}
+      tabs={tabs}
     >
       {!loaded && loadError ? (
         <div className="grid h-full place-items-center px-6">
@@ -151,7 +203,7 @@ export function InboxView(props: InboxViewProps) {
       ) : (
         <div className="h-full overflow-y-auto [scrollbar-gutter:stable]">
           <ul className="mx-auto flex max-w-3xl flex-col gap-px px-3 pb-2">
-            {items.map(item => (
+            {visible.map(item => (
               <li key={item.session_id}>
                 <RowButton
                   className="flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left hover:bg-(--chrome-action-hover) focus-visible:bg-(--chrome-action-hover) focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40"

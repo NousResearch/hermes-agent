@@ -33,6 +33,7 @@ const DEFAULT_CONTENTION_WINDOW_MS = 35
 const IDB_NAME = 'hermes-browser-ambient-cues'
 const IDB_STORE_NAME = 'ledgers'
 const IDB_VERSION = 1
+const STORAGE_ENTRY_PREFIX = 'hermes:browser:ambient-cue:'
 const STORAGE_KEY_PREFIX = 'hermes:browser:ambient-cues:'
 
 type AmbientCueMessage =
@@ -74,6 +75,14 @@ export interface BrowserAmbientCueOptions {
 
 export function ambientCueStorageKey(basePath = ''): string {
   return `${STORAGE_KEY_PREFIX}${normalizeBasePath(basePath) || '/'}`
+}
+
+function ambientCueEntryStoragePrefix(basePath = ''): string {
+  return `${STORAGE_ENTRY_PREFIX}${encodeURIComponent(normalizeBasePath(basePath) || '/')}:`
+}
+
+export function ambientCueEntryStorageKey(basePath: string, key: string): string {
+  return `${ambientCueEntryStoragePrefix(basePath)}${key}`
 }
 
 function isExpired(at: number, current: number, ttl: number): boolean {
@@ -144,55 +153,142 @@ function getIndexedDbFactory(): IDBFactory | null {
   }
 }
 
-function readStoredLedger(
-  storageKey: string,
+function parseStoredTimestamp(raw: null | string): number {
+  if (raw === null || raw.trim() === '') {
+    return Number.NaN
+  }
+
+  return Number(raw)
+}
+
+function readStoredClaim(
+  entryPrefix: string,
+  key: string,
   current: number,
-  ttlFor: (key: string) => number
-): { entries: Map<string, number>; pruned: boolean; readable: boolean } {
+  ttlFor: (entryKey: string) => number
+): { at: number; found: boolean; readable: boolean } {
   const storage = getStorage()
 
   if (!storage) {
-    return { entries: new Map(), pruned: false, readable: false }
+    return { at: Number.NaN, found: false, readable: false }
   }
 
+  const entryKey = `${entryPrefix}${key}`
   let raw: null | string
 
   try {
-    raw = storage.getItem(storageKey)
+    raw = storage.getItem(entryKey)
   } catch {
-    return { entries: new Map(), pruned: false, readable: false }
+    return { at: Number.NaN, found: false, readable: false }
   }
 
-  if (!raw) {
-    return { entries: new Map(), pruned: false, readable: true }
+  if (raw === null) {
+    return { at: Number.NaN, found: false, readable: true }
   }
+
+  const at = parseStoredTimestamp(raw)
+
+  if (isExpired(at, current, ttlFor(key))) {
+    try {
+      storage.removeItem(entryKey)
+    } catch {
+      // Best-effort cleanup of expired or malformed entry.
+    }
+
+    return { at: Number.NaN, found: false, readable: true }
+  }
+
+  return { at, found: true, readable: true }
+}
+
+function pruneExpiredStoredClaims(
+  storage: Storage,
+  entryPrefix: string,
+  current: number,
+  ttlFor: (entryKey: string) => number
+): void {
+  let count = 0
 
   try {
-    const parsed = JSON.parse(raw) as unknown
-
-    return { ...parseLedgerValue(parsed, current, ttlFor), readable: true }
+    count = storage.length
   } catch {
-    return { entries: new Map(), pruned: true, readable: true }
+    return
+  }
+
+  const expiredKeys: string[] = []
+
+  for (let index = 0; index < count; index += 1) {
+    let storageKey: null | string
+
+    try {
+      storageKey = storage.key(index)
+    } catch {
+      break
+    }
+
+    if (!storageKey || !storageKey.startsWith(entryPrefix)) {
+      continue
+    }
+
+    const cueKey = storageKey.slice(entryPrefix.length)
+    let raw: null | string
+
+    try {
+      raw = storage.getItem(storageKey)
+    } catch {
+      continue
+    }
+
+    // Leave unreadable/unreplicated keys alone; only remove entries confirmed expired or corrupt.
+    if (raw === null) {
+      continue
+    }
+
+    if (isExpired(parseStoredTimestamp(raw), current, ttlFor(cueKey))) {
+      expiredKeys.push(storageKey)
+    }
+  }
+
+  for (const storageKey of expiredKeys) {
+    try {
+      storage.removeItem(storageKey)
+    } catch {
+      // Best-effort cleanup of expired entry.
+    }
   }
 }
 
-function writeStoredLedger(storageKey: string, entries: Map<string, number>): boolean {
+function writeStoredClaim(
+  entryPrefix: string,
+  key: string,
+  at: number,
+  current: number,
+  ttlFor: (entryKey: string) => number
+): boolean {
   const storage = getStorage()
 
   if (!storage) {
     return false
   }
 
+  const entryKey = `${entryPrefix}${key}`
+  const encoded = String(at)
+
   try {
-    if (entries.size === 0) {
-      storage.removeItem(storageKey)
-    } else {
-      storage.setItem(storageKey, JSON.stringify(Object.fromEntries(entries)))
-    }
+    storage.setItem(entryKey, encoded)
+    pruneExpiredStoredClaims(storage, entryPrefix, current, ttlFor)
 
     return true
   } catch {
-    return false
+    pruneExpiredStoredClaims(storage, entryPrefix, current, ttlFor)
+
+    try {
+      storage.setItem(entryKey, encoded)
+
+      return true
+    } catch {
+      return false
+    }
   }
 }
 
@@ -289,6 +385,7 @@ function createIndexedDbLedgerStore(onOpenLifecycle: () => void) {
   const runTransaction = (
     database: IDBDatabase,
     scopeKey: string,
+    entryPrefix: string,
     key: string,
     now: () => number,
     ttlFor: (k: string) => number
@@ -312,17 +409,15 @@ function createIndexedDbLedgerStore(onOpenLifecycle: () => void) {
       getReq.onsuccess = () => {
         const current = now()
         const { entries, pruned } = parseLedgerValue(getReq.result, current, ttlFor)
-        const stored = readStoredLedger(scopeKey, current, ttlFor)
+        const stored = readStoredClaim(entryPrefix, key, current, ttlFor)
         let merged = false
 
-        if (stored.readable) {
-          for (const [entryKey, at] of stored.entries) {
-            const existing = entries.get(entryKey)
+        if (stored.found) {
+          const existing = entries.get(key)
 
-            if (existing === undefined || at > existing) {
-              entries.set(entryKey, at)
-              merged = true
-            }
+          if (existing === undefined || stored.at > existing) {
+            entries.set(key, stored.at)
+            merged = true
           }
         }
 
@@ -352,6 +447,7 @@ function createIndexedDbLedgerStore(onOpenLifecycle: () => void) {
 
   const claim = async (
     scopeKey: string,
+    entryPrefix: string,
     key: string,
     now: () => number,
     ttlFor: (k: string) => number
@@ -362,7 +458,7 @@ function createIndexedDbLedgerStore(onOpenLifecycle: () => void) {
       return null
     }
 
-    const first = await runTransaction(database, scopeKey, key, now, ttlFor)
+    const first = await runTransaction(database, scopeKey, entryPrefix, key, now, ttlFor)
 
     if (first !== null) {
       return first
@@ -375,7 +471,7 @@ function createIndexedDbLedgerStore(onOpenLifecycle: () => void) {
 
     const reopened = await open()
 
-    return reopened ? runTransaction(reopened, scopeKey, key, now, ttlFor) : null
+    return reopened ? runTransaction(reopened, scopeKey, entryPrefix, key, now, ttlFor) : null
   }
 
   return { claim, close }
@@ -436,6 +532,7 @@ function currentTabHidden(): boolean {
 
 export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions = {}): BrowserAmbientCueArbiter {
   const scopeKey = ambientCueStorageKey(options.basePath)
+  const entryPrefix = ambientCueEntryStoragePrefix(options.basePath)
   const intervalMs = options.intervalMs ?? AMBIENT_CUE_TTL_MS
   const speechTtlMs = options.speechTtlMs ?? SPEECH_CLAIM_TTL_MS
   const contentionWindowMs = Math.max(0, options.contentionWindowMs ?? DEFAULT_CONTENTION_WINDOW_MS)
@@ -705,10 +802,10 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
           return 'lost'
         }
 
-        const stored = readStoredLedger(scopeKey, retryAt, ttlFor)
+        const stored = readStoredClaim(entryPrefix, normalizedKey, retryAt, ttlFor)
 
-        if (stored.readable && stored.entries.has(normalizedKey)) {
-          recordMemoryClaim(normalizedKey, stored.entries.get(normalizedKey)!)
+        if (stored.found) {
+          recordMemoryClaim(normalizedKey, stored.at)
           pendingContenders.delete(normalizedKey)
           maybeCloseIdleChannel()
 
@@ -769,7 +866,7 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
       return null
     }
 
-    const result = await idbStore.claim(scopeKey, normalizedKey, now, ttlFor)
+    const result = await idbStore.claim(scopeKey, entryPrefix, normalizedKey, now, ttlFor)
 
     if (!result) {
       return null
@@ -779,22 +876,18 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
       return false
     }
 
-    // Only publish to localStorage after tx.oncomplete; also yield if a peer without
-    // BroadcastChannel committed to localStorage while the transaction was in flight.
-    const postCommit = readStoredLedger(scopeKey, now(), ttlFor)
+    // Only publish to localStorage after tx.oncomplete, under a per-cue key so unrelated
+    // claims in other renderer processes cannot clobber this entry with a stale snapshot.
+    const commitNow = now()
+    const postCommit = readStoredClaim(entryPrefix, normalizedKey, commitNow, ttlFor)
 
-    if (postCommit.readable && postCommit.entries.has(normalizedKey)) {
-      recordMemoryClaim(normalizedKey, postCommit.entries.get(normalizedKey)!)
+    if (postCommit.found) {
+      recordMemoryClaim(normalizedKey, postCommit.at)
 
       return false
     }
 
-    let mirrored = false
-
-    if (postCommit.readable) {
-      postCommit.entries.set(normalizedKey, result.at)
-      mirrored = writeStoredLedger(scopeKey, postCommit.entries)
-    }
+    const mirrored = postCommit.readable && writeStoredClaim(entryPrefix, normalizedKey, result.at, commitNow, ttlFor)
 
     recordMemoryClaim(normalizedKey, result.at)
     post(activeChannel, { at: result.at, key: normalizedKey, tabId, type: 'owned' })
@@ -821,24 +914,15 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
       return false
     }
 
-    const latest = readStoredLedger(scopeKey, commitAt, ttlFor)
+    const latest = readStoredClaim(entryPrefix, normalizedKey, commitAt, ttlFor)
 
-    if (latest.readable && latest.entries.has(normalizedKey)) {
-      if (latest.pruned) {
-        writeStoredLedger(scopeKey, latest.entries)
-      }
-
-      recordMemoryClaim(normalizedKey, latest.entries.get(normalizedKey)!)
+    if (latest.found) {
+      recordMemoryClaim(normalizedKey, latest.at)
 
       return false
     }
 
-    let persisted = false
-
-    if (latest.readable) {
-      latest.entries.set(normalizedKey, commitAt)
-      persisted = writeStoredLedger(scopeKey, latest.entries)
-    }
+    const persisted = latest.readable && writeStoredClaim(entryPrefix, normalizedKey, commitAt, commitAt, ttlFor)
 
     recordMemoryClaim(normalizedKey, commitAt)
     post(activeChannel, { at: commitAt, key: normalizedKey, tabId, type: 'owned' })
@@ -865,14 +949,10 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
       return false
     }
 
-    const initial = readStoredLedger(scopeKey, startAt, ttlFor)
+    const initial = readStoredClaim(entryPrefix, normalizedKey, startAt, ttlFor)
 
-    if (initial.readable && initial.entries.has(normalizedKey)) {
-      if (initial.pruned) {
-        writeStoredLedger(scopeKey, initial.entries)
-      }
-
-      recordMemoryClaim(normalizedKey, initial.entries.get(normalizedKey)!)
+    if (initial.found) {
+      recordMemoryClaim(normalizedKey, initial.at)
 
       return false
     }

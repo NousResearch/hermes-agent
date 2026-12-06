@@ -437,6 +437,32 @@ describe('a live v1 marker and the latest failed receipt', () => {
     receipt(home, 'failed', minutesAgo(1))
     assert.equal(await probe(), true, 'a v2 owner whose creation time matches is the running update')
   })
+
+  test('an intervening pm sync in latest.json does not hide a failed update in latest-update.json', async () => {
+    const home = tmpHome('gate-v1-pm-sync')
+    const owner = await liveOwner()
+    fs.writeFileSync(markerPath(home), `${owner.pid}\n${minutesAgo(10)}\n`)
+    const dir = path.join(home, 'logs', 'update_receipts')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(
+      path.join(dir, 'latest-update.json'),
+      JSON.stringify({
+        kind: 'update',
+        outcome: 'failed',
+        finished_at: new Date(minutesAgo(1) * 1000).toISOString().replace('Z', '+00:00')
+      })
+    )
+    fs.writeFileSync(
+      path.join(dir, 'latest.json'),
+      JSON.stringify({
+        kind: 'sync',
+        outcome: 'ok',
+        finished_at: new Date(minutesAgo(0.5) * 1000).toISOString().replace('Z', '+00:00')
+      })
+    )
+
+    assert.equal(await liveMarkerProbe({ hermesHome: home, reclaim: null })(), false)
+  })
 })
 
 test('without a protocol-2 script the gate judges dead = not running and deletes nothing', async () => {

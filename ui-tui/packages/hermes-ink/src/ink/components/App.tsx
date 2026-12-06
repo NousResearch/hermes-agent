@@ -41,6 +41,7 @@ import {
   FOCUS_OUT
 } from '../termio/csi.js'
 import { DBP, DEC, DFE, DISABLE_MOUSE_TRACKING, EBP, EFE, SHOW_CURSOR } from '../termio/dec.js'
+import { isDashboardHosted } from '../termio/host.js'
 
 import AppContext from './AppContext.js'
 import { ClockProvider } from './ClockContext.js'
@@ -51,8 +52,16 @@ import StdinContext from './StdinContext.js'
 import { TerminalFocusProvider } from './TerminalFocusContext.js'
 import { TerminalSizeContext } from './TerminalSizeContext.js'
 
-// Platforms that support Unix-style process suspension (SIGSTOP/SIGCONT)
-const SUPPORTS_SUSPEND = false
+// Ctrl+Z job-control suspend (SIGSTOP/SIGCONT) is opt-in: by default Ctrl+Z reaches the composer, where it is
+// undo on Linux. HERMES_TUI_CTRL_Z_SUSPEND (set from display.tui_ctrl_z_suspend) hands it to the shell instead.
+// Never on Windows, and never under the dashboard PTY, which has no shell to `fg` the stopped process back.
+export const suspendOnCtrlZ = (
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform
+): boolean =>
+  platform !== 'win32' && !isDashboardHosted(env) && /^(1|true|yes|on)$/i.test(env.HERMES_TUI_CTRL_Z_SUSPEND ?? '')
+
+const SUPPORTS_SUSPEND = suspendOnCtrlZ()
 
 // After this many milliseconds of stdin silence, the next chunk triggers
 // a terminal mode re-assert (mouse tracking). Catches tmux detach→attach,
@@ -125,6 +134,13 @@ type Props = {
   // fullscreen) re-enters alt-screen + mouse tracking. Idempotent on the
   // terminal side. Optional so testing.tsx doesn't need to stub it.
   readonly onStdinResume?: () => void
+  // Called from handleSuspend, synchronously before SIGSTOP. Alt-screen has
+  // no scrollback (terminal-level, not tmux-specific) — exits it so the shell
+  // and its scrollback are usable while stopped. The SIGCONT handler in
+  // ink.tsx already expects to re-enter (its comment: "mouse tracking was
+  // disabled by handleSuspend" assumed this pairing). Optional so testing.tsx
+  // doesn't need to stub it.
+  readonly onSuspend?: () => void
   // Called for DECSET 1004 terminal focus transitions. The renderer uses
   // focus-in as a strong signal that the emulator may have coalesced hidden
   // tab writes or lost physical cursor state, so it can force one clean
@@ -686,6 +702,14 @@ export default class App extends PureComponent<Props, State> {
       this.handleSetRawMode(false)
     }
 
+    // Alt-screen has no scrollback — exit it so the shell and its
+    // scrollback are usable while stopped. ink.tsx's SIGCONT handler
+    // re-enters on resume. Must run before SHOW_CURSOR below: exiting
+    // alt-screen (DECRST 1049) restores the cursor state some terminals
+    // saved on entry, which would clobber a SHOW_CURSOR written first and
+    // leave the cursor hidden at the shell prompt.
+    this.props.onSuspend?.()
+
     // Show cursor, disable focus reporting, and disable mouse tracking
     // before suspending. DISABLE_MOUSE_TRACKING is a no-op if tracking
     // wasn't enabled, so it's safe to emit unconditionally — without
@@ -715,7 +739,14 @@ export default class App extends PureComponent<Props, State> {
     }
 
     process.on('SIGCONT', resumeHandler)
-    process.kill(process.pid, 'SIGSTOP')
+    // Stop the whole foreground process group (pid 0), not just this
+    // process. `hermes --tui` runs Node as a child of the Python launcher
+    // (subprocess.call, no new session/group), so SIGSTOP to only our own
+    // pid leaves Python running, blocked in waitpid with no WUNTRACED —
+    // it never sees the stop, the shell never reclaims the terminal, and a
+    // follow-up Ctrl+C's SIGINT then hits the whole (still-foreground)
+    // group, killing Python and the session instead of just resuming it.
+    process.kill(0, 'SIGSTOP')
   }
 }
 

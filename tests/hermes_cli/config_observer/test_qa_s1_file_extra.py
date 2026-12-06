@@ -55,7 +55,7 @@ def test_qa_managed_layer_uses_the_managed_view(tmp_path):
     home.mkdir()
     managed.mkdir()
     (home / "config.yaml").write_text("display:\n  u: ${QA_V}\n")
-    (managed / "config.yaml").write_text("display:\n  m: ${QA_V}\n")
+    (managed / "config.yaml").write_text("display:\n  m: ${QA_V}\n", encoding="utf-8")
     out = acquire_file(context(home, managed_dir=managed, user_env={"QA_V": "user-view"},
                                managed_env={"QA_V": "managed-view"}))
     assert isinstance(out, Ready)

@@ -1,5 +1,5 @@
-"""Independent QA regressions from the S1 review of 328af728 (F02, remote publication), kept verbatim (minus
-the unused ``noqa`` directives the repo's ruff refuses).
+"""Independent QA regressions from the S1 review of 328af728 (F02, remote publication), test bodies kept
+verbatim; only the fixture imports were adapted to the repo's lint gates (ruff RUF100, code-health F811).
 
 Reuses the candidate's own fixtures; adds: migration path barrier + revoke, non-_FetchFailed poll
 error, a stale postprocess after a newer install, and a concurrent poll/read/peek invariant check
@@ -15,7 +15,12 @@ from hermes_cli.config_observer.model import Ready, Reason, Unavailable
 from plugins.config_backends.remote import backend as backend_mod
 from plugins.config_backends.remote import client
 
-from .test_remote_observer_publication import Observed, _block_postprocess, observed, plane
+from . import test_remote_observer_publication as publication
+from .test_remote_observer_publication import Observed
+
+# The shared fixtures, re-bound here (an import would be an F811 redefinition at each use).
+plane = publication.plane
+observed = publication.observed
 
 
 def _latest():

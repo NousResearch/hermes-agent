@@ -66,7 +66,7 @@ def test_read_layer_bytes_fails_closed_on_a_stat_error_that_is_not_absence(tmp_p
     loop = tmp_path / "loop.yaml"
     loop.symlink_to(loop)  # ELOOP
     not_dir = tmp_path / "plain"
-    not_dir.write_text("x")
+    not_dir.write_text("x", encoding="utf-8")
     for target, error in ((loop, OSError), (not_dir / "config.yaml", NotADirectoryError)):
         with pytest.raises(error):
             read_layer_bytes(target, max_bytes=10)  # never "absent" (fail-open)

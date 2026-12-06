@@ -9,7 +9,7 @@ from jsonschema import Draft202012Validator
 import model_tools
 from tools.mcp.schema import _convert_mcp_schema
 from tools.registry import registry
-from tools.tool_search import dispatch_tool_describe
+from tools.deferral import dispatch_tool_describe
 
 
 @pytest.fixture

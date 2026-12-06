@@ -139,6 +139,11 @@ class ToolCallGuardrailConfig:
     same_tool_failure_halt_after: int = 8
     no_progress_warn_after: int = 2
     no_progress_block_after: int = 5
+    # Identical-ARGS streak (result ignored, #67889): the same (tool, args) call this many times in a row with no
+    # other call between steers the model; at the halt threshold the turn stops (controlled, any platform).
+    # 0 disables either step.
+    identical_args_steer_after: int = 8
+    identical_args_halt_after: int = 16
     idempotent_tools: frozenset[str] = field(default_factory=lambda: IDEMPOTENT_TOOL_NAMES)
     loop_caps: LoopCapConfig = field(default_factory=LoopCapConfig)
 
@@ -160,6 +165,15 @@ class ToolCallGuardrailConfig:
             return _int_at_least(nested, getattr(d, name), 1)
 
         thresholds = {name: threshold(name, *src) for name, src in _THRESHOLD_SOURCES.items()}
+
+        def args_threshold(name: str, section_name: str) -> int:
+            # Like threshold(), but 0 is allowed and means "off".
+            section = data.get(section_name)
+            nested = section.get("identical_args", data.get(name)) if isinstance(section, Mapping) else data.get(name)
+            return _int_at_least(nested, getattr(d, name), 0)
+
+        thresholds["identical_args_steer_after"] = args_threshold("identical_args_steer_after", "warn_after")
+        thresholds["identical_args_halt_after"] = args_threshold("identical_args_halt_after", "hard_stop_after")
         return cls(loop_caps=LoopCapConfig.from_mapping(data.get("loop_caps")), **flags, **thresholds)
 
 
@@ -298,6 +312,17 @@ _DECISION_MESSAGES: dict[str, str] = {
         "You have now repeated the same cycle of {period} tool calls (ending with {tool_name}) {count} "
         "times with identical arguments and identical results. " + _STEER_CHANGE_COURSE
     ),
+    "identical_args_streak_steer": (
+        "You have now made the exact same {tool_name} call {count} times in a row with nothing else in between. "
+        "Its output changes, but repeating it is not making progress: this looks like a loop. Stop and gather "
+        "yourself: re-read the task, say in a sentence or two where you are and what is blocking you, then take a "
+        "different next step (a different command or tool, or change something) or answer with what you have. "
+        "If you are waiting on a long-running process, use the process tool's wait instead of re-running a command."
+    ),
+    "identical_args_streak_halt": (
+        "Stopped: the exact same {tool_name} call ran {count} times in a row with nothing else in between, "
+        "and changing output did not turn into progress."
+    ),
     "loop_web_search_cap": (
         "Blocked web_search: this turn has already made {cap} web searches, the per-turn limit. "
         "This looks like a runaway search loop. Work with the results you already have and give the user your answer."
@@ -367,6 +392,12 @@ class ToolCallGuardrailController:
         self._identical_streak_result_hash: str = ""
         self._identical_streak_count: int = 0
         self._identical_streak_first_call_id: str = ""
+        # Identical-ARGS streak: CONSECUTIVE calls with the same (tool, canonical args), whatever they return.
+        # The result-keyed streak above never forms when a call's output differs every time (a command printing
+        # random or timestamped data, a background launch returning a fresh pid), so a model can replay one
+        # command hundreds of times unflagged (#67889).
+        self._args_streak_sig: ToolCallSignature | None = None
+        self._args_streak_count: int = 0
         # Batch-cycle loop breaker (port of can1357/oh-my-pi#10521): sequence of
         # (signature, result_hash, repeatable) for every observed call this turn, so a repeating
         # multi-call cycle (A,B,A,B,...) is caught even though it resets the consecutive streak above.
@@ -552,6 +583,12 @@ class ToolCallGuardrailController:
             self._identical_streak_first_call_id = tool_call_id or ""
         count = self._identical_streak_count
 
+        if signature == self._args_streak_sig:
+            self._args_streak_count += 1
+        else:
+            self._args_streak_sig, self._args_streak_count = signature, 1
+        args_count = self._args_streak_count
+
         notice = kind = None
         steer = None
         if not is_stall_guard_repeatable(tool_name) and count >= STALL_GUARD_IDENTICAL_CALL_THRESHOLD:
@@ -583,6 +620,19 @@ class ToolCallGuardrailController:
         if notice is None and not failed and success_count >= STALL_GUARD_IDENTICAL_CALL_THRESHOLD:
             notice = _IDENTICAL_SUCCESS_NOTICE.format(ordinal=_ordinal(success_count), tool_name=tool_name)
             kind = "identical_success_streak"
+
+        # Identical-ARGS streak (result ignored). Pollers stay exempt. Steer first; if the model keeps replaying,
+        # halt the turn (controlled: the user sees why and can say `continue`). The halt is not gated on
+        # hard_stop_enabled: a one-shot `hermes -z` run counts as attended, yet nobody may be watching it.
+        if not is_stall_guard_repeatable(tool_name):
+            steer_at = self.config.identical_args_steer_after
+            halt_at = self.config.identical_args_halt_after
+            if halt_at and args_count >= halt_at:
+                steer = self._decide("halt", "identical_args_streak_halt", tool_name, args_count, signature)
+                kind = "identical_args_streak"
+            elif steer is None and steer_at and args_count >= steer_at:
+                steer = self._steer("identical_args_streak_steer", tool_name, args_count, signature)
+                kind = kind or "identical_args_streak"
 
         stub = None
         if is_plain_str and count >= 2 and not failed and len(result) >= IDENTICAL_RESULT_STUB_MIN_CHARS:

@@ -36,8 +36,32 @@ type DesktopBridgeWindow = Window & {
   hermesDesktop?: { claimAmbientCue: (key: string) => Promise<boolean> }
 }
 
-async function installPassiveClaimRecorderOnInit(page: Page): Promise<void> {
+async function installSuspendedAutoplayAndRecorderOnInit(page: Page): Promise<void> {
   await page.addInitScript(() => {
+    // Playwright's trace snapshotter evaluates with userGesture=true and flips userActivation on
+    // every page. Override only on this peer tab to match a real never-interacted browser tab
+    // under Chromium's default autoplay policy (hasBeenActive=false, AudioContext.state=suspended).
+    Object.defineProperty(navigator, 'userActivation', {
+      configurable: true,
+      value: { hasBeenActive: false, isActive: false }
+    })
+
+    const NativeAudioContext = window.AudioContext
+
+    if (typeof NativeAudioContext === 'function') {
+      class SuspendedAudioContext {
+        state: AudioContextState = 'suspended'
+        close(): Promise<void> {
+          return Promise.resolve()
+        }
+      }
+
+      Object.defineProperty(window, 'AudioContext', {
+        configurable: true,
+        value: SuspendedAudioContext
+      })
+    }
+
     const win = window as DesktopBridgeWindow
     win.__ambientClaims = []
     let currentBridge: DesktopBridgeWindow['hermesDesktop']
@@ -54,7 +78,6 @@ async function installPassiveClaimRecorderOnInit(page: Page): Promise<void> {
             const hasBeenActive = Boolean(navigator.userActivation?.hasBeenActive)
             const won = await original(key)
             win.__ambientClaims!.push({ hasBeenActive, key, won })
-            document.documentElement.dataset.ambientClaimCount = String(win.__ambientClaims!.length)
 
             return won
           }
@@ -64,6 +87,57 @@ async function installPassiveClaimRecorderOnInit(page: Page): Promise<void> {
       }
     })
   })
+}
+
+function trackSessionResumes(page: Page): Set<string> {
+  const resumed = new Set<string>()
+  const pending = new Map<string, string>()
+
+  page.on('websocket', ws => {
+    if (!ws.url().includes('/api/ws')) {
+      return
+    }
+
+    ws.on('framesent', frame => {
+      try {
+        const msg = JSON.parse(String(frame.payload)) as {
+          id?: unknown
+          method?: string
+          params?: { session_id?: string }
+        }
+
+        if (msg.method === 'session.resume' && msg.id != null && typeof msg.params?.session_id === 'string') {
+          pending.set(String(msg.id), msg.params.session_id)
+        }
+      } catch {
+        /* ignore non-JSON frames */
+      }
+    })
+
+    ws.on('framereceived', frame => {
+      try {
+        const msg = JSON.parse(String(frame.payload)) as { error?: unknown; id?: unknown }
+
+        if (msg.id == null) {
+          return
+        }
+
+        const sid = pending.get(String(msg.id))
+
+        if (sid) {
+          pending.delete(String(msg.id))
+
+          if (!msg.error) {
+            resumed.add(sid)
+          }
+        }
+      } catch {
+        /* ignore non-JSON frames */
+      }
+    })
+  })
+
+  return resumed
 }
 
 async function claimCue(page: Page, key: string): Promise<boolean> {
@@ -131,6 +205,7 @@ test('two Webapp tabs deduplicate turn-end sound and ambient cue claims across I
       const tab1 = await context.newPage()
       const tab2 = await context.newPage()
       const ws1 = recordWebSockets(tab1)
+      const tab2Resumed = trackSessionResumes(tab2)
 
       await tab1.goto(webappLaunchLink(sandbox))
       await expect(composer(tab1)).toBeVisible({ timeout: 60_000 })
@@ -156,6 +231,24 @@ test('two Webapp tabs deduplicate turn-end sound and ambient cue claims across I
       }, sessionId)
       await expect(tab2.getByText(a1).first()).toBeVisible({ timeout: 60_000 })
       await expect(composer(tab2)).toBeVisible({ timeout: 30_000 })
+      await expect
+        .poll(() => tab2Resumed.has(sessionId), { timeout: 30_000, message: 'tab2 session.resume subscribed' })
+        .toBe(true)
+
+      // Wait until Turn 1's 1 s completion-sound dedupe window has elapsed before starting Turn 2.
+      await expect
+        .poll(
+          async () => {
+            const ledger = await readIndexedDbLedger(tab1)
+            const liveSound = Object.entries(ledger).some(
+              ([key, at]) => key.startsWith('sound:') && Date.now() - at < 1_050
+            )
+
+            return !liveSound
+          },
+          { timeout: 5_000, intervals: [150], message: 'Turn 1 sound dedupe window elapsed' }
+        )
+        .toBe(true)
 
       await installClaimRecorder(tab1)
       await installClaimRecorder(tab2)
@@ -191,38 +284,67 @@ test('two Webapp tabs deduplicate turn-end sound and ambient cue claims across I
       // 1b. A never-interacted (autoplay-suspended) tab watching the same session must not steal
       // the turn-end sound claim from an interacted playable peer tab.
       const suspendedTab = await context.newPage()
-      await installPassiveClaimRecorderOnInit(suspendedTab)
+      const suspendedResumed = trackSessionResumes(suspendedTab)
+      await installSuspendedAutoplayAndRecorderOnInit(suspendedTab)
       await suspendedTab.goto(webappLaunchLink(sandbox))
       await expect(composer(suspendedTab)).toBeVisible({ timeout: 60_000 })
-      const origin = new URL(suspendedTab.url()).origin
-      await suspendedTab.goto(`${origin}/#/${encodeURIComponent(sessionId)}`)
+      await suspendedTab.evaluate(id => {
+        window.location.hash = `#/${encodeURIComponent(id)}`
+      }, sessionId)
       await expect(suspendedTab.getByText(a2).first()).toBeVisible({ timeout: 60_000 })
+      await expect(composer(suspendedTab)).toBeVisible({ timeout: 30_000 })
+      await expect
+        .poll(() => suspendedResumed.has(sessionId), {
+          timeout: 30_000,
+          message: 'suspendedTab session.resume subscribed'
+        })
+        .toBe(true)
 
-      // Close tab2 so only interacted tab1 and never-interacted suspendedTab observe Turn 3.
+      // Direct race where suspendedTab fires first: suspendedTab yields without claiming so tab1 wins.
+      expect(await claimCue(suspendedTab, `sound:suspended-first-${nonce}`)).toBe(false)
+      expect(await claimCue(tab1, `sound:suspended-first-${nonce}`)).toBe(true)
+
+      // Wait until Turn 2's 1 s completion-sound dedupe window has elapsed before starting Turn 3.
+      await expect
+        .poll(
+          async () => {
+            const ledger = await readIndexedDbLedger(tab1)
+            const liveSound = Object.entries(ledger).some(
+              ([key, at]) => key === sharedSoundKey && Date.now() - at < 1_050
+            )
+
+            return !liveSound
+          },
+          { timeout: 5_000, intervals: [150], message: 'Turn 2 sound dedupe window elapsed' }
+        )
+        .toBe(true)
+
+      // Close tab2 so only interacted tab1 and autoplay-suspended tab observe Turn 3.
       await tab2.close()
       await installClaimRecorder(tab1)
+      await suspendedTab.evaluate(() => {
+        ;(window as DesktopBridgeWindow).__ambientClaims = []
+      })
 
       const u3 = `U3-cue${nonce}`
       const a3 = `A3-cue${nonce}`
       provider.script(u3, [{ text: [a3] }])
       await send(tab1, `${u3} playable tab wins over suspended tab`, 'Enter', ws1)
       await expect(tab1.getByText(a3).first()).toBeVisible({ timeout: 60_000 })
-      await expect(suspendedTab.getByText(a3).first()).toBeVisible({ timeout: 60_000 })
 
       await expect
         .poll(
           async () => {
-            const c1 = await readClaims(tab1)
+            const [c1, cSuspended] = await Promise.all([readClaims(tab1), readClaims(suspendedTab)])
 
-            return c1.some(entry => entry.key.startsWith('sound:'))
+            return {
+              playableObserved: c1.some(entry => entry.key.startsWith('sound:')),
+              suspendedObserved: cSuspended.some(entry => entry.key.startsWith('sound:'))
+            }
           },
-          { timeout: 15_000, message: 'interacted tab1 observed Turn 3 message.complete' }
+          { timeout: 15_000, message: 'both playable tab1 and suspendedTab observed Turn 3 message.complete' }
         )
-        .toBe(true)
-
-      await expect(suspendedTab.locator('html')).toHaveAttribute('data-ambient-claim-count', /^[1-9]/, {
-        timeout: 15_000
-      })
+        .toEqual({ playableObserved: true, suspendedObserved: true })
 
       const [t3Playable, t3Suspended] = await Promise.all([readClaims(tab1), readClaims(suspendedTab)])
       const playableSound = t3Playable.find(entry => entry.key.startsWith('sound:'))

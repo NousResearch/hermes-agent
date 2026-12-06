@@ -33,3 +33,4 @@ class NoopBackend(ComputerUseBackend):
     type_text, key, set_value = noop_stub("type", "text"), noop_stub("key", "keys"), noop_stub("set_value", "value", "element")
     list_apps, list_windows = noop_stub("list_apps", result=[]), noop_stub("list_windows", result=[])
     focus_app = noop_stub("focus_app", "app", "raise_window")
+    verify_state = noop_stub("verify_state", "expect", "pid", "window_id")

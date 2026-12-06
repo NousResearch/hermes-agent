@@ -33,6 +33,7 @@ from typing import Any, Optional
 
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
+from hermes_cli import kanban_lifecycle
 from hermes_cli.archive_safe import (
     archive_root_dirs,
     copy_regular_files,
@@ -327,32 +328,35 @@ def import_board(
 
         staged_meta = _read_board_metadata(extracted / "board.json")
 
-        board_root = kb.board_dir(target)
-        board_root.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(staged_db), str(board_root / "kanban.db"))
-        for tree in ("attachments", "logs"):
-            src = extracted / tree
-            if src.is_dir():
-                shutil.move(str(src), str(board_root / tree))
+        # Publish the slug's new lifecycle epoch before any file lands there; it
+        # stays in transition until the imported board is relocated.
+        with kanban_lifecycle.owner_transition(target):
+            board_root = kb.board_dir(target)
+            board_root.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(staged_db), str(board_root / "kanban.db"))
+            for tree in ("attachments", "logs"):
+                src = extracted / tree
+                if src.is_dir():
+                    shutil.move(str(src), str(board_root / tree))
 
-    # Rewritten rather than moved across: the archive's copy names a slug
-    # and a workdir that belong to the exporting machine.
-    name = str(staged_meta.get("name") or manifest.get("board_name") or target)
-    kb.write_board_metadata(
-        target,
-        name=name,
-        description=str(staged_meta.get("description") or ""),
-        icon=str(staged_meta.get("icon") or ""),
-        color=str(staged_meta.get("color") or ""),
-        archived=False,
-    )
-    # Bring the imported schema up to this install's version before the
-    # relocation pass writes to it.
-    kb.init_db(board=target)
+            # Rewritten rather than moved across: the archive's copy names a slug
+            # and a workdir that belong to the exporting machine.
+            name = str(staged_meta.get("name") or manifest.get("board_name") or target)
+            kb.write_board_metadata(
+                target,
+                name=name,
+                description=str(staged_meta.get("description") or ""),
+                icon=str(staged_meta.get("icon") or ""),
+                color=str(staged_meta.get("color") or ""),
+                archived=False,
+            )
+            # Bring the imported schema up to this install's version before the
+            # relocation pass writes to it.
+            kb.init_db(board=target)
 
-    with kbc.connect_closing(board=target) as conn:
-        stats, warnings = _relocate_imported_rows(conn, target)
-        counts = _count_rows(conn)
+            with kbc.connect_closing(board=target) as conn:
+                stats, warnings = _relocate_imported_rows(conn, target)
+                counts = _count_rows(conn)
 
     if activate:
         kb.set_current_board(target)

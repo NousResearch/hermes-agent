@@ -15,6 +15,8 @@ from typing import Any
 from typing import Optional
 from pathlib import Path
 
+from hermes_cli import kanban_lifecycle
+
 
 def _dir_holds_board(d: Path) -> bool:
     # ``board.json`` is the identity marker: archive/hard-delete both leave the
@@ -107,15 +109,23 @@ def create_board(
 ) -> dict:
     """Create board dir + DB + metadata (``mkdir -p`` semantics: existing board returns its metadata)."""
     normed = _kb._require_slug(slug)
-    # Explicit creation clears any archived tombstone at this slug (left by
-    # remove_board(archive=True)) — otherwise _kb.init_db() below would rightly
-    # refuse to recreate the archived board's DB (#43243).
-    meta = write_board_metadata(
-        normed, name=name, description=description, icon=icon, color=color,
-        default_workdir=default_workdir, project_id=project_id, archived=False,
-    )
-    # Touch the DB so list_boards() sees it immediately.
-    _kb.init_db(board=normed)
+
+    def _new_incarnation() -> bool:
+        # Re-creating a live board only refreshes metadata; anything else
+        # (new slug, archived tombstone, missing DB) is a new incarnation.
+        return not (_kb.board_exists(normed) and not read_board_metadata(normed).get("archived")
+                    and _kb.kanban_db_path(normed).is_file())
+
+    with kanban_lifecycle.owner_transition(normed, needed=_new_incarnation):
+        # Explicit creation clears any archived tombstone at this slug (left by
+        # remove_board(archive=True)) — otherwise _kb.init_db() below would rightly
+        # refuse to recreate the archived board's DB (#43243).
+        meta = write_board_metadata(
+            normed, name=name, description=description, icon=icon, color=color,
+            default_workdir=default_workdir, project_id=project_id, archived=False,
+        )
+        # Touch the DB so list_boards() sees it immediately.
+        _kb.init_db(board=normed)
     return meta
 
 
@@ -162,37 +172,50 @@ def remove_board(slug: str, *, archive: bool = True) -> dict:
     # the init cache first so the schema pass re-runs on it.
     _kb._INITIALIZED_PATHS.discard(str((d / "kanban.db").resolve()))
 
-    if archive:
-        # Capture display metadata before the move so the tombstone below keeps
-        # the user's board name instead of falling back to a title-cased slug.
-        prior_meta = read_board_metadata(normed)
-        archive_root = _kb.boards_root() / "_archived"
-        archive_root.mkdir(parents=True, exist_ok=True)
-        ts = int(time.time())
-        target = archive_root / f"{normed}-{ts}"
-        suffix = 1
-        while target.exists():  # rapid double-archive
-            target = archive_root / f"{normed}-{ts}-{suffix}"
-            suffix += 1
-        d.rename(target)
-        # Leave an ``archived`` tombstone at the original slug. Stale dashboard
-        # tabs / gateway pollers can keep calling connect(board=slug) after the
-        # archive; without a marker the resurrect-guard cannot tell an archived
-        # slug from a brand-new one and an empty board would reappear (#43243).
-        write_board_metadata(
-            normed,
-            name=prior_meta.get("name"),
-            description=prior_meta.get("description"),
-            icon=prior_meta.get("icon"),
-            color=prior_meta.get("color"),
-            default_workdir=prior_meta.get("default_workdir"),
-            project_id=prior_meta.get("project_id"),
-            archived=True,
-        )
-        return {"slug": normed, "action": "archived", "new_path": str(target)}
-    import shutil
-    shutil.rmtree(d)
+    # The new lifecycle epoch is published before the board's files move, so
+    # an observer admitted on this incarnation stops even if the path returns.
+    with kanban_lifecycle.owner_transition(normed, needed=d.exists) as epoch:
+        if not d.exists():
+            if epoch is None:  # a concurrent owner removed it first; nothing published
+                raise ValueError(f"board {normed!r} does not exist")
+            # Recovering an interrupted removal whose files are already gone.
+            return {"slug": normed, "action": "archived" if archive else "deleted", "new_path": ""}
+        if archive:
+            return _archive_board_dir(normed, d)
+        import shutil
+        shutil.rmtree(d)
     return {"slug": normed, "action": "deleted", "new_path": ""}
+
+
+def _archive_board_dir(normed: str, d: Path) -> dict:
+    """Move ``d`` under ``boards/_archived/`` and leave the archived tombstone."""
+    # Capture display metadata before the move so the tombstone below keeps
+    # the user's board name instead of falling back to a title-cased slug.
+    prior_meta = read_board_metadata(normed)
+    archive_root = _kb.boards_root() / "_archived"
+    archive_root.mkdir(parents=True, exist_ok=True)
+    ts = int(time.time())
+    target = archive_root / f"{normed}-{ts}"
+    suffix = 1
+    while target.exists():  # rapid double-archive
+        target = archive_root / f"{normed}-{ts}-{suffix}"
+        suffix += 1
+    d.rename(target)
+    # Leave an ``archived`` tombstone at the original slug. Stale dashboard
+    # tabs / gateway pollers can keep calling connect(board=slug) after the
+    # archive; without a marker the resurrect-guard cannot tell an archived
+    # slug from a brand-new one and an empty board would reappear (#43243).
+    write_board_metadata(
+        normed,
+        name=prior_meta.get("name"),
+        description=prior_meta.get("description"),
+        icon=prior_meta.get("icon"),
+        color=prior_meta.get("color"),
+        default_workdir=prior_meta.get("default_workdir"),
+        project_id=prior_meta.get("project_id"),
+        archived=True,
+    )
+    return {"slug": normed, "action": "archived", "new_path": str(target)}
 
 
 # Late-bound origin namespace (see module docstring); imported LAST so this

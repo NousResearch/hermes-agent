@@ -379,6 +379,18 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
             return False
 
 
+def kanban_restore_fence(dst: Path):
+    """Lifecycle fence around restoring ``dst`` when it is a live Kanban board DB.
+
+    Publishes the board's new lifecycle epoch before the pages are written, so
+    a dashboard signal socket admitted on the old content stops (no-op for any
+    other database). The lifecycle records themselves are never restored.
+    """
+    from hermes_cli.kanban_lifecycle import restore_fence
+
+    return restore_fence(dst)
+
+
 def _restore_snapshot_entry(rel: str, src: Path, dst: Path) -> bool:
     """Publish one quick-snapshot file over ``dst``; False (logged) when refused or failed."""
     try:
@@ -387,7 +399,11 @@ def _restore_snapshot_entry(rel: str, src: Path, dst: Path) -> bool:
             # (gateway, dashboard, another CLI session) see the
             # restored data instead of continuing to serve stale
             # cached pages from a replaced inode (issue #65942).
-            if not _safe_restore_db(src, dst):
+            # A Kanban board DB keeps its inode, so its lifecycle epoch is
+            # what tells observers the board's content was replaced.
+            with kanban_restore_fence(dst):
+                restored = _safe_restore_db(src, dst)
+            if not restored:
                 # Refused, failed, or source failed its integrity check:
                 # dst left as it was. Count as a failure, not a restore.
                 logger.error("Failed to restore %s: refused or source integrity check failed (see previous log)", rel)

@@ -248,6 +248,10 @@ class TestSummarizeToolResultOutcome:
         ("write_file", {"path": "a.md", "content": "line 1\nline 2"},
          {"error": "Refusing to overwrite a.md: stale", "stale_write_blocked": True},
          "[write_file] a.md FAILED: Refusing to overwrite a.md: stale"),
+        # A failed search_files call must surface the error rather than "0 matches" or "? matches".
+        ("search_files", {"pattern": "TODO", "path": "src"},
+         {"error": "Search failed: ripgrep exited with status 2"},
+         "[search_files] content search for 'TODO' in src FAILED: Search failed: ripgrep exited with status 2"),
     ])
     def test_failed_call_stub_is_marked_failed(self, tool_name, args, payload, expected):
         assert self._stub(tool_name, args, payload) == expected
@@ -257,6 +261,8 @@ class TestSummarizeToolResultOutcome:
          "[web_search] query='hermes' (31 chars result)"),
         ("write_file", {"path": "a.md", "content": "line 1\nline 2"}, {"bytes_written": 13},
          "[write_file] wrote to a.md (2 lines)"),
+        ("search_files", {"pattern": "TODO", "path": "src"}, {"matches": [], "total_count": 0},
+         "[search_files] content search for 'TODO' in src -> 0 matches"),
         ("text_to_speech", {}, {"success": True, "path": "/tmp/out.wav"}, "[text_to_speech] generated audio (41 chars)"),
         # ``job`` carries stored state from earlier runs; only this call's outcome may mark the stub.
         ("cronjob_manage", {"action": "poll"},

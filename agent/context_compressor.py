@@ -1590,11 +1590,14 @@ def _sum_write_file(name, args, content, content_len, line_count):
 
 
 def _sum_search_files(name, args, content, content_len, line_count):
-    count = m.group(1) if (m := re.search(r'"total_count"\s*:\s*(\d+)', content)) else "?"
-    return (
+    prefix = (
         f"[search_files] {args.get('target', 'content')} search for "
-        f"'{args.get('pattern', '?')}' in {args.get('path', '.')} -> {count} matches"
+        f"'{args.get('pattern', '?')}' in {args.get('path', '.')}"
     )
+    if failed := _result_failure_suffix(content):
+        return f"{prefix}{failed}"
+    count = m.group(1) if (m := re.search(r'"total_count"\s*:\s*(\d+)', content)) else "?"
+    return f"{prefix} -> {count} matches"
 
 
 def _sum_browser(name, args, content, content_len, line_count):

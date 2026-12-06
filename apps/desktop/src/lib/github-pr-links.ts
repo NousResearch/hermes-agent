@@ -8,7 +8,13 @@
 import { type QueryKey, queryOptions, useQuery } from '@tanstack/react-query'
 import { useCallback, useMemo } from 'react'
 
-import { $apiRequestScope, ambientOwnerConnectionId, getApiRequestConnection, getApiRequestProfile } from '@/api/client'
+import {
+  $apiRequestLocalMode,
+  $apiRequestScope,
+  ambientOwnerConnectionId,
+  getApiRequestConnection,
+  getApiRequestProfile
+} from '@/api/client'
 import { hermesApi } from '@/hermes'
 import { queryClient } from '@/lib/query-client'
 import { useStoresSelector } from '@/lib/use-session-slice'
@@ -158,8 +164,35 @@ export function githubPrOwner(): GithubPrOwner {
   }
 }
 
-function useGithubPrOwner(): GithubPrOwner {
-  const identity = useStoresSelector([$apiRequestScope], (): string => JSON.stringify(githubPrOwner()))
+/** A surface's own session owner (a split-pane or Bot tile), when it differs from the window's. */
+export interface GithubPrScopeOwner {
+  connectionId?: null | string
+  profile?: null | string
+}
+
+/** The window's owner with a tile's owner laid over it: a tile asks its own gateway and profile. */
+export function githubPrOwnerFor(scope?: GithubPrScopeOwner): GithubPrOwner {
+  const ambient = githubPrOwner()
+
+  if (!scope?.connectionId && !scope?.profile) {
+    return ambient
+  }
+
+  return {
+    connectionId: scope.connectionId || ambient.connectionId,
+    identity: scope.connectionId || ambient.identity,
+    profile: scope.profile ?? ambient.profile
+  }
+}
+
+function useGithubPrOwner(scope?: GithubPrScopeOwner): GithubPrOwner {
+  const scopeConnection = scope?.connectionId ?? null
+  const scopeProfile = scope?.profile ?? null
+
+  // Local mode is part of the identity (local pool vs an untagged remote primary), so it re-keys too.
+  const identity = useStoresSelector([$apiRequestScope, $apiRequestLocalMode], (): string =>
+    JSON.stringify(githubPrOwnerFor({ connectionId: scopeConnection, profile: scopeProfile }))
+  )
 
   return useMemo((): GithubPrOwner => JSON.parse(identity) as GithubPrOwner, [identity])
 }
@@ -187,12 +220,22 @@ function isPreview(value: unknown): value is GithubPrPreview {
   )
 }
 
+// Auth / not-found / bad-request answers are this owner's verdict on the PR; anything else (network,
+// timeout, 429, 5xx) is transient. Errors arrive as text that leads with or names the status.
+const DEFINITIVE_STATUS_RE = /\b(400|401|403|404)\b/
+
+interface FetchResult {
+  entry: GithubPrPreviewEntry
+  /** Whether a failure says nothing about the PR (keep the last good answer through it). */
+  transient: boolean
+}
+
 async function fetchPreview(
   owner: GithubPrOwner,
   ref: Pick<GithubPrRef, 'number' | 'owner' | 'repo'>
-): Promise<GithubPrPreviewEntry> {
+): Promise<FetchResult> {
   if (typeof window === 'undefined' || !window.hermesDesktop?.api) {
-    return ERROR
+    return { entry: ERROR, transient: false }
   }
 
   const query = new URLSearchParams({ number: String(ref.number), owner: ref.owner, repo: ref.repo })
@@ -207,24 +250,27 @@ async function fetchPreview(
       timeoutMs: 15_000
     })
 
-    return isPreview(value) ? { data: value, status: 'ready' } : ERROR
-  } catch {
-    return ERROR
+    return { entry: isPreview(value) ? { data: value, status: 'ready' } : ERROR, transient: false }
+  } catch (error) {
+    const text = error instanceof Error ? error.message : String(error ?? '')
+
+    return { entry: ERROR, transient: !DEFINITIVE_STATUS_RE.test(text) }
   }
 }
 
 /** Never rejects: a missing endpoint (an older backend), no bridge, or a GitHub failure is an
- *  `{ status: 'error' }` entry and the link stays a plain shortened chip. A failed refresh keeps the
- *  last good data instead of flashing back to error. */
+ *  `{ status: 'error' }` entry and the link stays a plain shortened chip. A transient refresh failure
+ *  keeps the last good data instead of flashing back to error; a not-found or auth answer drops it,
+ *  so a preview the owner can no longer see is not kept on screen. */
 function previewQuery(owner: GithubPrOwner, ref: Pick<GithubPrRef, 'number' | 'owner' | 'repo'>) {
   const queryKey = githubPrQueryKey(owner, ref)
 
   return queryOptions({
     queryFn: async (): Promise<GithubPrPreviewEntry> => {
-      const entry = await fetchPreview(owner, ref)
+      const { entry, transient } = await fetchPreview(owner, ref)
       const previous = queryClient.getQueryData<GithubPrPreviewEntry>(queryKey)
 
-      return entry.status === 'error' && previous?.status === 'ready' ? previous : entry
+      return entry.status === 'error' && transient && previous?.status === 'ready' ? previous : entry
     },
     // Outlives every TTL so a failed refresh still finds the last good answer to keep.
     gcTime: TTL_SETTLED_MS * 2,
@@ -259,11 +305,12 @@ export interface GithubPrPreviewHandle {
 
 const IDLE_REF = { number: 0, owner: '', repo: '' }
 
-/** Live preview entry for a PR link under the current (connection, profile). Starts (or joins) the
+/** Live preview entry for a PR link under the current (connection, profile), or the surface's own
+ *  `scope` owner (a session tile) when it has one. Starts (or joins) the
  *  lookup on mount, re-asks on its TTL while the link stays mounted (so a PR that merges while the
  *  chat is open changes its glyph, and a failed lookup retries), and `recheck` re-asks stale data. */
-export function useGithubPrPreview(ref: GithubPrRef | null): GithubPrPreviewHandle {
-  const owner = useGithubPrOwner()
+export function useGithubPrPreview(ref: GithubPrRef | null, scope?: GithubPrScopeOwner): GithubPrPreviewHandle {
+  const owner = useGithubPrOwner(scope)
   const options = previewQuery(owner, ref ?? IDLE_REF)
 
   const { data, isStale, refetch } = useQuery(
@@ -282,6 +329,13 @@ export function useGithubPrPreview(ref: GithubPrRef | null): GithubPrPreviewHand
   }, [isStale, ref, refetch])
 
   return { entry: ref ? (data ?? LOADING) : null, recheck }
+}
+
+/** Forget every preview on a gateway switch: the untagged primary keeps its cache identity across
+ *  gateways, and the previous gateway may have seen private repositories this one cannot. Mounted
+ *  links ask the new gateway. */
+export function resetGithubPrPreviews(): void {
+  void queryClient.resetQueries({ queryKey: [QUERY_ROOT] })
 }
 
 export function __resetGithubPrPreviewCache(): void {

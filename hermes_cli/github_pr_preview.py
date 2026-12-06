@@ -134,10 +134,23 @@ def _gh_path() -> Optional[str]:
     return found[0] if found else None
 
 
-def _gh_env() -> Optional[dict[str, str]]:
-    """The ``gh`` child's environment: the profile's own ``GH_CONFIG_DIR`` when it sets one."""
+# ``gh`` reads these from its environment ahead of its config directory. The process environment is
+# the launch profile's, so they never reach a ``gh`` child as they are.
+_GH_CREDENTIAL_ENV = frozenset(
+    {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_CONFIG_DIR"}
+)
+
+
+def _gh_env() -> dict[str, str]:
+    """The ``gh`` child's environment: the process environment without GitHub credentials or config
+    directory, plus the requesting profile's own ``GH_CONFIG_DIR`` when it has one. Tokens the
+    profile owns are read by ``_env_token`` before ``gh`` runs, so a routed profile never
+    authenticates as the launch profile."""
+    env = {key: value for key, value in os.environ.items() if key.upper() not in _GH_CREDENTIAL_ENV}
     config_dir = _profile_secret("GH_CONFIG_DIR")
-    return {**os.environ, "GH_CONFIG_DIR": config_dir} if config_dir else None
+    if config_dir:
+        env["GH_CONFIG_DIR"] = config_dir
+    return env
 
 
 def _read_gh_token() -> Optional[str]:

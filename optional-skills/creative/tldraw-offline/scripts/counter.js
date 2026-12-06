@@ -1,7 +1,7 @@
-// Interactive Counter — a tldraw offline document script.
+// Interactive Counter — a tldraw office document script.
 //
 // HOW TO RUN IT ON YOUR MACHINE:
-//   1. Open tldraw offline, create or open a document.
+//   1. Open tldraw office, create or open a document.
 //   2. Develop → Reveal Script…  (creates script/main.js + a workspace folder)
 //   3. Replace the contents of script/main.js with THIS file, and save.
 //   4. The app reruns the script automatically. You'll see a "Counter" panel

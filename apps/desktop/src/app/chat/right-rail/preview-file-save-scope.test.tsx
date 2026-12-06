@@ -354,3 +354,317 @@ it('renders a sanitized HTML iframe in PreviewPane after renaming a remote .txt 
     setApiRequestProfile(null)
   }
 })
+
+it('coordinates concurrent save and rename so neither recreates the old file nor loses edits', async () => {
+  const origin = { connectionId: 'gateway-a', mode: 'remote', profile: 'default' } as HermesConnection
+  const rangeDescriptors = Object.getOwnPropertyDescriptors(Range.prototype)
+
+  Object.defineProperties(Range.prototype, {
+    getClientRects: { configurable: true, value: () => [] },
+    getBoundingClientRect: { configurable: true, value: () => new DOMRect() }
+  })
+
+  try {
+    // Scenario 1: Save starts first (readTextPreview pending), then executeFileRename runs while save is in flight.
+    // executeFileRename must wait for the save to finish writing the original path before renaming it.
+    {
+      const files = new Map<string, string>([['/workspace/note.txt', 'initial']])
+      const events: string[] = []
+      let readCount = 0
+      let releaseSaveRead!: () => void
+
+      vi.stubGlobal('hermesDesktop', {
+        api: async (request: HermesApiRequest) => {
+          if (request.path.startsWith('/api/fs/read-text?')) {
+            const requestedPath = new URL(request.path, 'http://localhost').searchParams.get('path') || ''
+            readCount += 1
+
+            // Second read is saveEdit's conflict-check read; hold it open while rename arrives.
+            if (readCount === 2) {
+              events.push('save-read-start')
+              await new Promise<void>(resolve => {
+                releaseSaveRead = resolve
+              })
+              events.push('save-read-end')
+            }
+
+            const text = files.get(requestedPath)
+
+            if (text === undefined) {
+              throw new Error(`404: Path not found: ${requestedPath}`)
+            }
+
+            return { binary: false, path: requestedPath, text, truncated: false }
+          }
+
+          if (request.path === '/api/fs/write-text') {
+            const body = request.body as { content: string; path: string }
+            events.push(`write:${body.path}`)
+            files.set(body.path, body.content)
+
+            return { path: body.path }
+          }
+
+          if (request.path === '/api/fs/rename') {
+            const body = request.body as { name: string; path: string }
+            const nextPath = `/workspace/${body.name}`
+            events.push(`rename:${body.path}->${nextPath}`)
+            const existing = files.get(body.path)
+
+            if (existing !== undefined) {
+              files.delete(body.path)
+              files.set(nextPath, existing)
+            }
+
+            return { ok: true, path: nextPath }
+          }
+
+          if (request.path.startsWith('/api/fs/git-root?')) {
+            return { root: null }
+          }
+
+          throw new Error(`Unexpected request: ${request.path}`)
+        }
+      })
+
+      $connection.set(origin)
+      setApiRequestConnection('gateway-a')
+      setApiRequestProfile('default')
+      $previewTabs.set([])
+      openPreview({
+        kind: 'file',
+        label: 'note.txt',
+        language: 'text',
+        path: '/workspace/note.txt',
+        previewKind: 'text',
+        source: '/workspace/note.txt',
+        url: 'file:///workspace/note.txt'
+      })
+
+      const tab = $previewTabs.get()[0]!
+      const rendered = render(<LocalFilePreview reloadKey={0} target={tab.target} />)
+      fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+      const editor = EditorView.findFromDOM(rendered.container.querySelector('.cm-content')!)!
+      act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: 'saved before rename' } }))
+
+      fireEvent.click(screen.getByRole('button', { name: /Save/ }))
+      await vi.waitFor(() => expect(events).toContain('save-read-start'))
+
+      const renamePromise = executeFileRename('/workspace/note.txt', 'renamed.txt')
+      await Promise.resolve()
+      // Rename must not have executed while save holds the file lock.
+      expect(events.some(event => event.startsWith('rename:'))).toBe(false)
+
+      releaseSaveRead()
+      await expect(renamePromise).resolves.toBe('/workspace/renamed.txt')
+
+      expect(events.indexOf('write:/workspace/note.txt')).toBeGreaterThan(-1)
+      expect(events.indexOf('rename:/workspace/note.txt->/workspace/renamed.txt')).toBeGreaterThan(
+        events.indexOf('write:/workspace/note.txt')
+      )
+      expect(files.has('/workspace/note.txt')).toBe(false)
+      expect(files.get('/workspace/renamed.txt')).toBe('saved before rename')
+      cleanup()
+    }
+
+    // Scenario 2: Parent folder rename starts first (in flight), then Save clicks before rename settles.
+    // Save must wait for rename, abort without writing the old path, keep the draft + error visible,
+    // and succeed cleanly on a follow-up Save to the new path.
+    {
+      const files = new Map<string, string>([['/workspace/dir/note.txt', 'initial']])
+      const writes: Array<{ content: string; path: string }> = []
+      let releaseRename!: () => void
+
+      vi.stubGlobal('hermesDesktop', {
+        api: async (request: HermesApiRequest) => {
+          if (request.path.startsWith('/api/fs/read-text?')) {
+            const requestedPath = new URL(request.path, 'http://localhost').searchParams.get('path') || ''
+            const text = files.get(requestedPath)
+
+            if (text === undefined) {
+              throw new Error(`404: Path not found: ${requestedPath}`)
+            }
+
+            return { binary: false, path: requestedPath, text, truncated: false }
+          }
+
+          if (request.path === '/api/fs/write-text') {
+            const body = request.body as { content: string; path: string }
+            writes.push(body)
+            files.set(body.path, body.content)
+
+            return { path: body.path }
+          }
+
+          if (request.path === '/api/fs/rename') {
+            await new Promise<void>(resolve => {
+              releaseRename = resolve
+            })
+            const existing = files.get('/workspace/dir/note.txt')
+            files.delete('/workspace/dir/note.txt')
+
+            if (existing !== undefined) {
+              files.set('/workspace/dir-v2/note.txt', existing)
+            }
+
+            return { ok: true, path: '/workspace/dir-v2' }
+          }
+
+          if (request.path.startsWith('/api/fs/git-root?')) {
+            return { root: null }
+          }
+
+          throw new Error(`Unexpected request: ${request.path}`)
+        }
+      })
+
+      $connection.set(origin)
+      setApiRequestConnection('gateway-a')
+      setApiRequestProfile('default')
+      $previewTabs.set([])
+      openPreview({
+        kind: 'file',
+        label: 'note.txt',
+        language: 'text',
+        path: '/workspace/dir/note.txt',
+        previewKind: 'text',
+        source: '/workspace/dir/note.txt',
+        url: 'file:///workspace/dir/note.txt'
+      })
+
+      const tab = $previewTabs.get()[0]!
+      const rendered = render(<LocalFilePreview reloadKey={0} target={tab.target} />)
+      fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+      const editor = EditorView.findFromDOM(rendered.container.querySelector('.cm-content')!)!
+      act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: 'draft during rename' } }))
+
+      const renamePromise = executeFileRename('/workspace/dir', 'dir-v2')
+      await vi.waitFor(() => expect(releaseRename).toBeTypeOf('function'))
+
+      // User clicks Save while the parent folder rename is still in flight.
+      fireEvent.click(screen.getByRole('button', { name: /Save/ }))
+      releaseRename()
+      await expect(renamePromise).resolves.toBe('/workspace/dir-v2')
+
+      // Rerender with the retargeted tab and confirm the stale save aborted cleanly without writing the old path.
+      const renamedTab = $previewTabs.get()[0]!
+      rendered.rerender(<LocalFilePreview reloadKey={0} target={renamedTab.target} />)
+      await screen.findByText(/renamed while saving/i)
+
+      expect(writes).toEqual([])
+      expect(files.has('/workspace/dir/note.txt')).toBe(false)
+      expect(editor.dom.isConnected).toBe(true)
+      expect(editor.state.doc.toString()).toBe('draft during rename')
+
+      // Follow-up Save now writes cleanly to the renamed path.
+      fireEvent.click(screen.getByRole('button', { name: /Save/ }))
+      await screen.findByRole('button', { name: 'Edit' })
+      expect(writes).toEqual([{ content: 'draft during rename', path: '/workspace/dir-v2/note.txt' }])
+      expect(files.has('/workspace/dir/note.txt')).toBe(false)
+      cleanup()
+    }
+
+    // Scenario 3: Direct retargetPreviewTabsForRename while saveEdit's readTextPreview is pending (bypassing
+    // executeFileRename). Even when readTextPreview 404s, saveEdit must not write to the old path.
+    {
+      const files = new Map<string, string>([['/workspace/direct.txt', 'initial']])
+      const writes: Array<{ content: string; path: string }> = []
+      let readCount = 0
+      let releaseSaveRead!: () => void
+
+      vi.stubGlobal('hermesDesktop', {
+        api: async (request: HermesApiRequest) => {
+          if (request.path.startsWith('/api/fs/read-text?')) {
+            const requestedPath = new URL(request.path, 'http://localhost').searchParams.get('path') || ''
+            readCount += 1
+
+            if (readCount === 2) {
+              await new Promise<void>(resolve => {
+                releaseSaveRead = resolve
+              })
+            }
+
+            const text = files.get(requestedPath)
+
+            if (text === undefined) {
+              throw new Error(`404: Path not found: ${requestedPath}`)
+            }
+
+            return { binary: false, path: requestedPath, text, truncated: false }
+          }
+
+          if (request.path === '/api/fs/write-text') {
+            const body = request.body as { content: string; path: string }
+            writes.push(body)
+            files.set(body.path, body.content)
+
+            return { path: body.path }
+          }
+
+          if (request.path.startsWith('/api/fs/git-root?')) {
+            return { root: null }
+          }
+
+          throw new Error(`Unexpected request: ${request.path}`)
+        }
+      })
+
+      $connection.set(origin)
+      setApiRequestConnection('gateway-a')
+      setApiRequestProfile('default')
+      $previewTabs.set([])
+      openPreview({
+        kind: 'file',
+        label: 'direct.txt',
+        language: 'text',
+        path: '/workspace/direct.txt',
+        previewKind: 'text',
+        source: '/workspace/direct.txt',
+        url: 'file:///workspace/direct.txt'
+      })
+
+      const tab = $previewTabs.get()[0]!
+      const rendered = render(<LocalFilePreview reloadKey={0} target={tab.target} />)
+      fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+      const editor = EditorView.findFromDOM(rendered.container.querySelector('.cm-content')!)!
+      act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: 'direct draft' } }))
+
+      fireEvent.click(screen.getByRole('button', { name: /Save/ }))
+      await vi.waitFor(() => expect(releaseSaveRead).toBeTypeOf('function'))
+
+      // File is moved + tab retargeted while saveEdit's conflict read is pending.
+      files.delete('/workspace/direct.txt')
+      files.set('/workspace/direct-renamed.txt', 'initial')
+      act(() => {
+        retargetPreviewTabsForRename('/workspace/direct.txt', '/workspace/direct-renamed.txt', {
+          connectionId: 'gateway-a',
+          profile: 'default'
+        })
+      })
+      rendered.rerender(<LocalFilePreview reloadKey={0} target={$previewTabs.get()[0]!.target} />)
+
+      releaseSaveRead()
+      await screen.findByText(/renamed while saving/i)
+
+      expect(writes).toEqual([])
+      expect(files.has('/workspace/direct.txt')).toBe(false)
+      expect(editor.dom.isConnected).toBe(true)
+      expect(editor.state.doc.toString()).toBe('direct draft')
+    }
+  } finally {
+    cleanup()
+    $previewTabs.set([])
+    vi.unstubAllGlobals()
+    $connection.set(null)
+    setApiRequestConnection(null)
+    setApiRequestProfile(null)
+
+    for (const key of ['getClientRects', 'getBoundingClientRect']) {
+      if (rangeDescriptors[key]) {
+        Object.defineProperty(Range.prototype, key, rangeDescriptors[key])
+      } else {
+        Reflect.deleteProperty(Range.prototype, key)
+      }
+    }
+  }
+})

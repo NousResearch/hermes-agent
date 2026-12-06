@@ -981,6 +981,37 @@ let silentPreviewTabUpdate = false
  *  intact across an in-place rename instead of discarding unsaved text. */
 const renamedFromByTarget = new WeakMap<PreviewTarget, string>()
 
+const MAX_RECENT_PREVIEW_RENAMES = 64
+let previewRenameSeq = 0
+const recentPreviewRenames: Array<{ oldNorm: string; seq: number }> = []
+
+export function getPreviewRenameSeq(): number {
+  return previewRenameSeq
+}
+
+export function wasPreviewPathRenamedSince(sinceSeq: number, filePath: string): boolean {
+  if (previewRenameSeq === sinceSeq) {
+    return false
+  }
+
+  const oldest = recentPreviewRenames[0]
+
+  if (oldest && sinceSeq < oldest.seq - 1) {
+    return true
+  }
+
+  const candidate = stripTrailingRenameSeparator(filePath)
+
+  if (!candidate) {
+    return false
+  }
+
+  return recentPreviewRenames.some(
+    entry =>
+      entry.seq > sinceSeq && (candidate === entry.oldNorm || isRenamedDescendantPath(candidate, entry.oldNorm))
+  )
+}
+
 /** True while a background metadata rewrite (such as retargeting an open file
  *  tab after an in-place rename) is updating `$previewTabs` without intending
  *  to steal focus away from the active pane (e.g. the File Browser). */
@@ -1241,6 +1272,13 @@ export function retargetPreviewTabsForRename(
   })
 
   if (changed) {
+    previewRenameSeq += 1
+    recentPreviewRenames.push({ oldNorm, seq: previewRenameSeq })
+
+    if (recentPreviewRenames.length > MAX_RECENT_PREVIEW_RENAMES) {
+      recentPreviewRenames.shift()
+    }
+
     if (isViewBucket) {
       silentPreviewTabUpdate = true
 

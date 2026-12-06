@@ -14,6 +14,7 @@ import {
 } from '@/lib/desktop-fs'
 import { prepareRemoteHtmlTarget } from '@/lib/local-preview'
 import { downloadGatewayFileWithFeedback } from '@/lib/media'
+import { isWindowsAbsolutePath } from '@/lib/path-compare'
 import { notify, notifyError } from '@/store/notifications'
 import { applyPreparedPreviewTarget, retargetPreviewTabsForRename } from '@/store/preview'
 import { $connection } from '@/store/session'
@@ -126,6 +127,164 @@ export function toRelativePath(path: string, relativeTo: string): string {
   return path.startsWith(`${base}/`) || path.startsWith(`${base}\\`) ? path.slice(base.length + 1) : path
 }
 
+// ── Save / rename path coordination ──────────────────────────────────────────
+
+interface ActiveFileMutation {
+  done: Promise<void>
+  paths: string[]
+  scopeKey: string
+}
+
+const activeFileMutations: ActiveFileMutation[] = []
+const MAX_RECENT_FILE_RENAMES = 64
+let fileRenameSeq = 0
+const recentFileRenames: Array<{ oldPath: string; scopeKey: string; seq: number }> = []
+
+function normalizeMutationPath(raw: string): string {
+  const cleaned = raw.replace(/^file:\/\//i, '')
+
+  if (isWindowsAbsolutePath(cleaned)) {
+    const slashed = cleaned.replace(/\\/g, '/').toLowerCase()
+
+    return slashed.length > 3 ? slashed.replace(/\/+$/, '') : slashed
+  }
+
+  return cleaned.length > 1 ? cleaned.replace(/\/+$/, '') : cleaned
+}
+
+function sameOrDescendantMutationPath(candidate: string, ancestor: string): boolean {
+  if (!candidate || !ancestor) {
+    return false
+  }
+
+  if (candidate === ancestor) {
+    return true
+  }
+
+  const prefix = ancestor.endsWith('/') ? ancestor : `${ancestor}/`
+
+  return candidate.startsWith(prefix)
+}
+
+function mutationPathsOverlap(a: readonly string[], b: readonly string[]): boolean {
+  return a.some(left =>
+    b.some(right => sameOrDescendantMutationPath(left, right) || sameOrDescendantMutationPath(right, left))
+  )
+}
+
+function siblingRenameTarget(path: string, newName: string): string | null {
+  const trimmed = newName.trim()
+
+  if (!trimmed || trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('\0')) {
+    return null
+  }
+
+  const normalized = normalizeMutationPath(path)
+  const sepIndex = normalized.lastIndexOf('/')
+
+  if (sepIndex < 0) {
+    return null
+  }
+
+  const parent = sepIndex === 0 ? '/' : normalized.slice(0, sepIndex)
+
+  return parent.endsWith('/') ? `${parent}${trimmed}` : `${parent}/${trimmed}`
+}
+
+function recordCommittedFileRename(scopeKey: string, oldPath: string): void {
+  const normalized = normalizeMutationPath(oldPath)
+
+  if (!normalized) {
+    return
+  }
+
+  fileRenameSeq += 1
+  recentFileRenames.push({ oldPath: normalized, scopeKey, seq: fileRenameSeq })
+
+  if (recentFileRenames.length > MAX_RECENT_FILE_RENAMES) {
+    recentFileRenames.shift()
+  }
+}
+
+export function getFileRenameSeq(): number {
+  return fileRenameSeq
+}
+
+export function wasFilePathRenamedSince(sinceSeq: number, scopeKey: string, filePath: string): boolean {
+  if (fileRenameSeq === sinceSeq) {
+    return false
+  }
+
+  const oldest = recentFileRenames[0]
+
+  if (oldest && sinceSeq < oldest.seq - 1) {
+    return true
+  }
+
+  const candidate = normalizeMutationPath(filePath)
+
+  if (!candidate) {
+    return false
+  }
+
+  return recentFileRenames.some(
+    entry =>
+      entry.seq > sinceSeq &&
+      entry.scopeKey === scopeKey &&
+      sameOrDescendantMutationPath(candidate, entry.oldPath)
+  )
+}
+
+async function withFileMutationLock<T>(
+  scopeKey: string,
+  rawPaths: readonly string[],
+  fn: () => Promise<T>
+): Promise<T> {
+  const paths = [...new Set(rawPaths.map(normalizeMutationPath).filter(Boolean))]
+
+  if (paths.length === 0) {
+    return fn()
+  }
+
+  while (true) {
+    const blockers = activeFileMutations.filter(
+      entry => entry.scopeKey === scopeKey && mutationPathsOverlap(entry.paths, paths)
+    )
+
+    if (blockers.length === 0) {
+      break
+    }
+
+    await Promise.allSettled(blockers.map(entry => entry.done))
+  }
+
+  let release!: () => void
+  const done = new Promise<void>(resolve => {
+    release = resolve
+  })
+  const handle: ActiveFileMutation = { done, paths, scopeKey }
+  activeFileMutations.push(handle)
+
+  try {
+    return await fn()
+  } finally {
+    const idx = activeFileMutations.indexOf(handle)
+
+    if (idx >= 0) {
+      activeFileMutations.splice(idx, 1)
+    }
+
+    release()
+  }
+}
+
+/** Serialize spot-editor saves with in-flight file/folder renames for the same
+ *  connection/profile scope so a pending save cannot write to a renamed-away
+ *  path and recreate the old file. */
+export function withFileSaveLock<T>(scopeKey: string, filePath: string, fn: () => Promise<T>): Promise<T> {
+  return withFileMutationLock(scopeKey, [filePath], fn)
+}
+
 // ── Dialog-confirmed mutations (called by FileActionDialogs) ──────────────────
 
 export async function executeFileRename(
@@ -134,23 +293,42 @@ export async function executeFileRename(
   scope?: DesktopFsOperationScope
 ): Promise<string> {
   const resolvedScope = scope ?? captureDesktopFsOperationScope()
-  const renamedPath = await renameDesktopPath(path, newName, scope)
-  const activeConnection = $connection.get()
-  const activeKey = desktopFsCacheKey(activeConnection)
-  const isActiveScope = resolvedScope.cacheKey === activeKey
-  const remote = resolvedScope.mode === 'remote'
+  const targetHint = siblingRenameTarget(path, newName)
+  const lockPaths = targetHint ? [path, targetHint] : [path]
 
-  // Always retarget the original owner's stored preview tabs after the server
-  // rename succeeds — even if the user switched connections/profiles while the
-  // request was in flight — so returning to that profile never restores stale
-  // pre-rename paths. Only foreground refresh and HTML preparation depend on
-  // the currently active connection/profile.
-  const pendingHtmlTabs = retargetPreviewTabsForRename(path, renamedPath, {
-    connectionId: resolvedScope.connectionId ?? (isActiveScope ? activeConnection?.connectionId : undefined),
-    isActiveScope,
-    profile: resolvedScope.profile ?? (isActiveScope ? activeConnection?.profile : undefined),
-    remote
-  })
+  const { activeKey, isActiveScope, pendingHtmlTabs, remote, renamedPath } = await withFileMutationLock(
+    resolvedScope.cacheKey,
+    lockPaths,
+    async () => {
+      const nextPath = await renameDesktopPath(path, newName, scope)
+      recordCommittedFileRename(resolvedScope.cacheKey, path)
+
+      const activeConnection = $connection.get()
+      const currentActiveKey = desktopFsCacheKey(activeConnection)
+      const activeScope = resolvedScope.cacheKey === currentActiveKey
+      const isRemote = resolvedScope.mode === 'remote'
+
+      // Always retarget the original owner's stored preview tabs after the server
+      // rename succeeds — even if the user switched connections/profiles while the
+      // request was in flight — so returning to that profile never restores stale
+      // pre-rename paths. Only foreground refresh and HTML preparation depend on
+      // the currently active connection/profile.
+      const pending = retargetPreviewTabsForRename(path, nextPath, {
+        connectionId: resolvedScope.connectionId ?? (activeScope ? activeConnection?.connectionId : undefined),
+        isActiveScope: activeScope,
+        profile: resolvedScope.profile ?? (activeScope ? activeConnection?.profile : undefined),
+        remote: isRemote
+      })
+
+      return {
+        activeKey: currentActiveKey,
+        isActiveScope: activeScope,
+        pendingHtmlTabs: pending,
+        remote: isRemote,
+        renamedPath: nextPath
+      }
+    }
+  )
 
   if (isActiveScope) {
     notifyWorkspaceChanged()

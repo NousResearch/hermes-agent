@@ -1,7 +1,7 @@
 // scripts/vitest-worker-slots.mjs + scripts/worker_slots.py: the machine-wide cap on vitest workers.
 // Each run here is its own node process, as a vitest run is, against a private pool directory.
 import { spawn } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -117,6 +117,21 @@ posixTest('a helper whose caller exits while waiting exits too, and Ctrl-C does 
   waiter.child.stdin.end()
   await until(() => waiter.exited, 'the waiter to exit with its caller')
   expect(waiter.child.exitCode).toBe(0)
+})
+
+posixTest('a symlinked or group-writable pool directory is refused and falls back', SLOW, async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const base = { env: {}, argv: ['run'], interactive: false }
+  const target = join(pool, '..', 'target')
+  mkdirSync(target, { mode: 0o700 })
+  symlinkSync(target, pool)
+  expect(await workerSlotLimit({ ...base, args: ['--pool-dir', pool, '--size', '1'] })).toBeUndefined()
+  const shared = join(pool, '..', 'shared')
+  mkdirSync(shared)
+  chmodSync(shared, 0o770)
+  expect(await workerSlotLimit({ ...base, args: ['--pool-dir', shared, '--size', '1'] })).toBeUndefined()
+  expect(warn).toHaveBeenCalledTimes(2)
+  warn.mockRestore()
 })
 
 test('CI, an explicit worker count, watch mode and Windows keep vitest sizing without the helper', async () => {

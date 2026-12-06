@@ -9,6 +9,7 @@ possibly-completed send.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -34,10 +35,40 @@ _ACTIVE_DELIVERIES: set[str] = set()
 _TERMINAL = ("delivered", "failed", "unknown", "suppressed")
 MAX_TERMINAL_DELIVERIES = 1000
 DEFAULT_DELIVERY_WAIT_TIMEOUT_SECONDS = 300.0
+# Evidence that survives the terminal redaction: enough to say WHICH job sent
+# WHICH body, byte for byte, without keeping a second copy of the body itself.
+FINGERPRINT_FIRST_LINE_CHARS = 80
+
+
+def _content_fingerprint(content: str) -> tuple[str, str, int]:
+    """Immutable (sha256, redacted first line, byte length) of a queued body.
+
+    ``content`` is the queued body exactly as the adapter would send it (the
+    ``Cronjob Response:`` wrapper is added later, at send time), so the digest
+    can be compared byte-for-byte with ``cron/output`` bodies and chat text.
+    The first line is redacted BEFORE truncation: it survives the terminal
+    redaction, so it must never carry a secret.
+    """
+    raw = str(content)
+    encoded = raw.encode("utf-8")
+    first_line = ""
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if stripped:
+            first_line = redact_sensitive_text(
+                stripped, force=True, redact_url_credentials=True
+            )[:FINGERPRINT_FIRST_LINE_CHARS]
+            break
+    return hashlib.sha256(encoded).hexdigest(), first_line, len(encoded)
 
 
 def _prune_terminal_unlocked(conn: sqlite3.Connection) -> None:
-    """Redact terminal payloads and retain only bounded outcome metadata."""
+    """Redact terminal payloads and retain only bounded outcome metadata.
+
+    ``job_id`` / ``content_sha256`` / ``content_first_line`` / ``content_bytes``
+    are deliberately NOT in the SET list: they are the bounded evidence an audit
+    keeps after the body is gone.
+    """
     conn.execute(
         """UPDATE deliveries SET job_json='{}', content=''
            WHERE status IN ('delivered','failed','unknown','suppressed')
@@ -134,6 +165,19 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
         conn, "deliveries", "for_failure",
         "for_failure INTEGER NOT NULL DEFAULT 0",
     )
+    # Additive: old rows keep NULLs (no invented backfill); the query contract is
+    # "fingerprints are populated from D0 onward".  Redaction never touches these.
+    for column, ddl in (
+        ("job_id", "job_id TEXT"),
+        ("content_sha256", "content_sha256 TEXT"),
+        ("content_first_line", "content_first_line TEXT"),
+        ("content_bytes", "content_bytes INTEGER"),
+    ):
+        add_column_if_missing(conn, "deliveries", column, ddl)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_deliveries_job_created "
+        "ON deliveries(job_id, created_at DESC)"
+    )
 
 
 def _connect() -> sqlite3.Connection:
@@ -185,16 +229,22 @@ def enqueue(
                 "status": tombstone["terminal_status"],
                 "finished_at": tombstone["finished_at"],
             }
+        content_sha256, content_first_line, content_bytes = _content_fingerprint(content)
         conn.execute(
             """INSERT OR IGNORE INTO deliveries
-               (execution_id, job_json, content, for_failure, status, created_at)
-               VALUES (?, ?, ?, ?, 'pending', ?)""",
+               (execution_id, job_json, content, for_failure, status, created_at,
+                job_id, content_sha256, content_first_line, content_bytes)
+               VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)""",
             (
                 str(execution_id),
                 json.dumps(job, ensure_ascii=False, sort_keys=True),
                 str(content),
                 int(bool(for_failure)),
                 _hermes_now().isoformat(),
+                str(job["id"]) if job.get("id") is not None else None,
+                content_sha256,
+                content_first_line,
+                content_bytes,
             ),
         )
         row = conn.execute(

@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, List, Optional
 
+from hermes_cli.plugins_cmd_git import source_to_repo_subdir
+
 logger = logging.getLogger(__name__)
 
 _EXACT_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
@@ -423,21 +425,6 @@ def install_pack_plugins(
 
 # ── Export ──────────────────────────────────────────────────────────────────────────────────
 
-_GITHUB_HTTPS_RE = re.compile(r"^https://github\.com/(?P<owner>[^/\s]+)/(?P<repo>[^/\s#]+?)(?:\.git)?$")
-
-
-def _source_to_repo_subdir(source: str) -> tuple[Optional[str], Optional[str]]:
-    """Turn recorded install-metadata source into (repo-or-url, subdir)."""
-    if not source:
-        return None, None
-    base, _, subdir = source.partition("#")
-    subdir = subdir.strip("/") or None
-    m = _GITHUB_HTTPS_RE.match(base.strip())
-    if m:
-        return f"{m.group('owner')}/{m.group('repo')}", subdir
-    return base.strip() or None, subdir
-
-
 def _sanitized_entry_config(plugin_id: str) -> dict[str, Any]:
     """Exportable plugins.entries.<id> keys: YAML scalars/containers only, reserved and
     secret-shaped keys stripped at every depth."""
@@ -471,7 +458,7 @@ def export_pack(*, enabled_only: bool = False, pack_name: str = "my-hermes-pack"
         record = metadata.get(plugin_id) or {}
         source = record.get("source")
         revision = record.get("revision")
-        repo, subdir = _source_to_repo_subdir(str(source or ""))
+        repo, subdir = source_to_repo_subdir(str(source or ""))
         if not repo or not isinstance(revision, str) or not _EXACT_SHA_RE.fullmatch(revision):
             warnings.append(
                 f"{plugin_id}: no Git provenance (local-only or pre-metadata "

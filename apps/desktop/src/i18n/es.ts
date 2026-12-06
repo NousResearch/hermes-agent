@@ -2568,6 +2568,20 @@ export const esOverrides = {
       desktopHalfRemote: 'no disponible (backend remoto)',
       desktopHalfRemoteTip:
         'La mitad de escritorio de este paquete está en el disco del backend remoto, que esta app no puede leer. Para usarla aquí, ejecuta Instalar desde Git con la URL del repositorio del paquete y el destino Escritorio marcado; eso clona la mitad de escritorio en este equipo.',
+      desktopHalfStale: 'desactualizada',
+      desktopHalfStaleTip: (name: string) =>
+        `La mitad de escritorio de ${name} en esta app se instaló desde un commit distinto al que tiene el perfil. Reinstálala para que coincida.`,
+      installDesktopHere: 'Instalar aquí',
+      reinstallDesktopHere: 'Reinstalar',
+      installMissingDesktops: (count: number) =>
+        `Instalar ${count} ${count === 1 ? 'mitad de escritorio' : 'mitades de escritorio'}`,
+      installMissingDesktopsTip: 'Estos paquetes incluyen una interfaz de escritorio que este equipo aún no tiene.',
+      installMissingDesktopsConsent: (profile: string) =>
+        `Cada paquete se clona desde su repositorio registrado en el commit instalado en ${profile} y luego se carga aquí.`,
+      installDesktopsDone: (installed: number, failed: number) =>
+        failed
+          ? `${installed} mitades de escritorio instaladas, ${failed} fallaron.`
+          : `${installed} ${installed === 1 ? 'mitad de escritorio instalada' : 'mitades de escritorio instaladas'}.`,
       emptyAll: 'Todavía no hay plugins.',
       empty: 'No hay plugins del agente instalados para este perfil.',
       emptyHint: 'Explora el catálogo de abajo e instala un plugin revisado con un clic.',

@@ -2186,6 +2186,17 @@ export const zhOverrides = {
       desktopHalfRemote: '不可用（远程后端）',
       desktopHalfRemoteTip:
         '此包的桌面部分位于远程后端的磁盘上，本应用无法读取。要在此使用，请通过“从 Git 安装”输入该包的仓库地址并勾选桌面目标，即可将桌面部分克隆到本机。',
+      desktopHalfStale: '已过期',
+      desktopHalfStaleTip: (name: string) =>
+        `${name} 在本应用中的桌面部分来自与该配置所安装版本不同的提交。请重新安装以保持一致。`,
+      installDesktopHere: '在此安装',
+      reinstallDesktopHere: '重新安装',
+      installMissingDesktops: (count: number) => `安装 ${count} 个桌面部分`,
+      installMissingDesktopsTip: '这些包提供的桌面界面尚未安装在本机。',
+      installMissingDesktopsConsent: (profile: string) =>
+        `每个包都会从其记录的仓库中按 ${profile} 已安装的提交克隆，然后在此加载。`,
+      installDesktopsDone: (installed: number, failed: number) =>
+        failed ? `已安装 ${installed} 个桌面部分，${failed} 个失败。` : `已安装 ${installed} 个桌面部分。`,
       emptyAll: '还没有插件。',
       empty: '此配置尚未安装任何 agent 插件。',
       emptyHint: '在下方目录中浏览，一键安装经过审核的插件。',

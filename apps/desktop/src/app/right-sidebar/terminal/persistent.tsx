@@ -1,6 +1,15 @@
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
-import { type ComponentType, type CSSProperties, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+  type ComponentType,
+  type CSSProperties,
+  lazy,
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState
+} from 'react'
 
 import { isElementInHiddenPane, PANE_HIDDEN_ATTR } from '@/components/pane-shell/pane-visibility'
 import { $layoutTree } from '@/components/pane-shell/tree/store'
@@ -390,7 +399,7 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
   // conhost on Windows. After that `mounted` latches: shells persist while hidden.
   return (
     <div aria-hidden={!visible} data-persistent-terminal="" inert={!visible} style={style}>
-              {mounted && <WorkspaceHost onAddSelectionToChat={onAddSelectionToChat} />}
+      {mounted && <WorkspaceHost onAddSelectionToChat={onAddSelectionToChat} />}
     </div>
   )
 }

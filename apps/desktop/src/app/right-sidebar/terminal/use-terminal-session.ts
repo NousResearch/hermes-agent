@@ -462,7 +462,11 @@ export function useTerminalSession({
     scheduleWebglRef.current = scheduleWebgl
 
     // The PTY starts only after the host has a real box. A 0×0 spawn comes up
-    // at 80×24 and opens a visible conhost window on Windows.
+    // at 80×24 and opens a visible conhost window on Windows. It also waits for
+    // term.open: a pane can get its box while the font is still loading, and
+    // a shell started then gets xterm's default size and WebGL fails to attach.
+    // mount() schedules the start itself.
+    let mounted = false
     let shellStarted = false
     let shellWait = 0
     let shellFrame = 0
@@ -470,7 +474,7 @@ export function useTerminalSession({
     const startShell = () => {
       shellFrame = 0
 
-      if (shellStarted || disposed || !host.isConnected) {
+      if (shellStarted || !mounted || disposed || !host.isConnected) {
         return
       }
 
@@ -561,7 +565,6 @@ export function useTerminalSession({
     // picks the wrong row count, the shell boots at that size, then the real font
     // loads -> refit -> SIGWINCH -> the shell reprints its prompt lower, leaving
     // stale blank rows (and a stray selection) above it.
-    let mounted = false
     let mountWatchFrame = 0
 
     const cancelMountWatch = () => {

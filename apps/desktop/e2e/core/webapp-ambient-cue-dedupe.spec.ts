@@ -3,17 +3,18 @@
  *  - Two real Chromium tabs in the same browser context viewing the same live
  *    session both observe `message.complete`, yet exactly ONE tab wins the
  *    `sound:<sessionId>` claim while the peer stays quiet;
- *  - Simultaneous cross-tab `claimAmbientCue` races under real Chromium Web
- *    Locks + IndexedDB produce sum(winners) === 1 for both instant sound keys
- *    (1 s TTL) and speech keys (10 min TTL), distinct keys both succeed,
- *    expired sound keys are pruned from IndexedDB and become re-claimable while
- *    speech keys remain claimed, and a single tab always succeeds;
+ *  - Simultaneous cross-tab `claimAmbientCue` races under real Chromium
+ *    IndexedDB `readwrite` transactions produce sum(winners) === 1 for both
+ *    instant sound keys (1 s TTL) and speech keys (10 min TTL), distinct keys
+ *    both succeed, expired sound keys are pruned from IndexedDB and become
+ *    re-claimable while speech keys remain claimed, and a single tab always
+ *    succeeds;
  *  - Without `navigator.locks` (plain-HTTP LAN context), IndexedDB `readwrite`
  *    transactions still deduplicate concurrent tabs with sum(winners) === 1;
- *  - When both `navigator.locks` and `indexedDB` are blocked (strict privacy /
- *    sandbox), the `BroadcastChannel` + `localStorage` fallback still
- *    deduplicates concurrent tabs, and a single tab with blocked `localStorage`
- *    still fails open to `true`.
+ *  - When `indexedDB` is blocked (strict privacy / sandbox), the
+ *    `BroadcastChannel` + `localStorage` fallback still deduplicates concurrent
+ *    tabs, and a single tab with blocked `localStorage` still fails open to
+ *    `true`.
  */
 
 import { expect, type Page, test } from '@playwright/test'
@@ -84,7 +85,7 @@ async function readIndexedDbLedger(page: Page): Promise<Record<string, number>> 
   )
 }
 
-test('two Webapp tabs deduplicate turn-end sound and ambient cue claims across Web Locks, IndexedDB, and fallback paths', async () => {
+test('two Webapp tabs deduplicate turn-end sound and ambient cue claims across IndexedDB and fallback paths', async () => {
   await withWebapp('ambient-cue-dedupe', async (sandbox, provider, browser) => {
     const nonce = Math.random()
       .toString(36)
@@ -92,7 +93,7 @@ test('two Webapp tabs deduplicate turn-end sound and ambient cue claims across W
       .replace(/[^a-z0-9]/g, 'x')
       .padEnd(4, 'q')
 
-    // 1. Standard secure Webapp context: Web Locks + IndexedDB + live two-tab turn completion.
+    // 1. Standard secure Webapp context: IndexedDB primary ledger + live two-tab turn completion.
     const context = await browser.newContext({ viewport: { width: 1280, height: 860 } })
 
     try {
@@ -106,8 +107,7 @@ test('two Webapp tabs deduplicate turn-end sound and ambient cue claims across W
       await tab2.goto(webappLaunchLink(sandbox))
       await expect(composer(tab2)).toBeVisible({ timeout: 60_000 })
 
-      // Confirm real Chromium Web Locks + IndexedDB are active on this loopback origin.
-      expect(await tab1.evaluate(() => typeof navigator.locks?.request)).toBe('function')
+      // Confirm real Chromium IndexedDB is active on this loopback origin.
       expect(await tab1.evaluate(() => typeof window.indexedDB?.open)).toBe('function')
 
       // Live turn-end sound deduplication across two tabs observing the same session.
@@ -157,7 +157,7 @@ test('two Webapp tabs deduplicate turn-end sound and ambient cue claims across W
       expect(matchingClaims.length).toBeGreaterThanOrEqual(2)
       expect(matchingClaims.filter(entry => entry.won)).toHaveLength(1)
 
-      // Simultaneous two-tab races across 10 rounds under real Chromium Web Locks + IndexedDB.
+      // Simultaneous two-tab races across 10 rounds under real Chromium IndexedDB.
       for (let round = 0; round < 10; round += 1) {
         const soundKey = `sound:race-${nonce}-${round}`
         const speakKey = `speak:turn:race-${nonce}-${round}`

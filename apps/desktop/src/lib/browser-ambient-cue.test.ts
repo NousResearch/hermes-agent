@@ -239,8 +239,8 @@ afterEach(() => {
 })
 
 describe('browser ambient cue deduplication', () => {
-  describe('with IndexedDB primary ledger (Web Locks + plain-HTTP LAN)', () => {
-    it('lets exactly one concurrent tab win a shared key under Web Locks + IndexedDB without opening BroadcastChannel', async () => {
+  describe('with IndexedDB primary ledger (secure and plain-HTTP LAN origins)', () => {
+    it('lets exactly one concurrent tab win a shared key directly via IndexedDB without calling Web Locks or BroadcastChannel', async () => {
       const { request } = installMockWebLocks()
       installMockIndexedDb()
       const channels = stubBroadcastChannels()
@@ -254,11 +254,11 @@ describe('browser ambient cue deduplication', () => {
 
       expect(results.filter(Boolean)).toHaveLength(1)
       expect(results.filter(won => !won)).toHaveLength(4)
-      expect(request).toHaveBeenCalledTimes(5)
+      expect(request).not.toHaveBeenCalled()
       expect(channels.size).toBe(0)
     })
 
-    it('still serializes concurrent tabs via IndexedDB readwrite transactions when navigator.locks is absent or blocked', async () => {
+    it('serializes concurrent tabs via IndexedDB readwrite transactions when navigator.locks is absent', async () => {
       removeWebLocks()
       installMockIndexedDb()
       const channels = stubBroadcastChannels()
@@ -268,20 +268,6 @@ describe('browser ambient cue deduplication', () => {
       const tabB = createArbiter({ basePath: '/lan', now, tabId: 'b' })
       const first = await Promise.all([tabA.claim('sound:lan-1'), tabB.claim('sound:lan-1')])
       expect(first.filter(Boolean)).toHaveLength(1)
-      expect(channels.size).toBe(0)
-
-      // Even if navigator.locks exists and rejects with SecurityError, IndexedDB still resolves atomically.
-      Object.defineProperty(navigator, 'locks', {
-        configurable: true,
-        value: {
-          request: vi.fn(async () => {
-            throw new DOMException('Locks blocked', 'SecurityError')
-          })
-        }
-      })
-
-      const second = await Promise.all([tabA.claim('sound:lan-2'), tabB.claim('sound:lan-2')])
-      expect(second.filter(Boolean)).toHaveLength(1)
       expect(channels.size).toBe(0)
     })
 

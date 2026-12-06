@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { reconnectMovedCloudAgent } from '@/app/settings/cloud-team-change'
 import { $connection } from '@/store/session'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
-import { browserOpensWebappWindows } from '@/test/webapp-windows'
+import { browserOpensWebappWindows, stubBroadcastChannels } from '@/test/webapp-windows'
 
 import { disposeActiveBrowserClientLogs } from './browser-client-logs'
 import { installBrowserDesktopBridge } from './browser-desktop-bridge'
@@ -1294,6 +1294,50 @@ describe('browser-hosted Desktop bridge', () => {
       await vi.advanceTimersByTimeAsync(20_000)
       await settled
     } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('deduplicates ambient cue claims across browser tabs on the same base path', async () => {
+    vi.useFakeTimers()
+    window.localStorage.clear()
+    const channels = stubBroadcastChannels()
+
+    try {
+      const win = mutableWindow()
+      win.__HERMES_BASE_PATH__ = '/hermes'
+      seedWebappSession('served-token')
+      expect(installBrowserDesktopBridge()).toBe(true)
+      const tabA = win.hermesDesktop!.claimAmbientCue
+
+      // Simulate a second browser tab booting the same bridge on the same origin/base path.
+      Reflect.deleteProperty(win, 'hermesDesktop')
+      expect(installBrowserDesktopBridge()).toBe(true)
+      const tabB = win.hermesDesktop!.claimAmbientCue
+
+      const claimSettled = async <T>(pending: Promise<T>): Promise<T> => {
+        await vi.advanceTimersByTimeAsync(50)
+
+        return pending
+      }
+
+      const [aSound, bSound] = await claimSettled(Promise.all([tabA('sound:session-1'), tabB('sound:session-1')]))
+      expect(Number(aSound) + Number(bSound)).toBe(1)
+      expect(channels.size).toBe(0)
+
+      // Distinct keys succeed independently across tabs.
+      await expect(claimSettled(tabB('sound:session-2'))).resolves.toBe(true)
+
+      // Sound TTL expires after 1s, while speech claims stay deduplicated for the 10-minute window.
+      const [aSpeak, bSpeak] = await claimSettled(Promise.all([tabA('speak:turn:t1'), tabB('speak:turn:t1')]))
+      expect(Number(aSpeak) + Number(bSpeak)).toBe(1)
+
+      await vi.advanceTimersByTimeAsync(1_000)
+      await expect(claimSettled(tabB('sound:session-1'))).resolves.toBe(true)
+      await expect(claimSettled(tabB('speak:turn:t1'))).resolves.toBe(false)
+      expect(channels.size).toBe(0)
+    } finally {
+      window.localStorage.clear()
       vi.useRealTimers()
     }
   })

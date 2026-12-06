@@ -1,6 +1,7 @@
 import { externalUrlTarget, LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import type { HermesApiRequest } from '@/global'
+import { createBrowserAmbientCue } from '@/lib/browser-ambient-cue'
 import { BROWSER_BRIDGE_STUBS } from '@/lib/browser-bridge-stubs'
 import { createBrowserClientLogs } from '@/lib/browser-client-logs'
 import { createBrowserClipboardBridge } from '@/lib/browser-clipboard'
@@ -183,6 +184,7 @@ export function installBrowserDesktopBridge(): boolean {
   const bridge: Window['hermesDesktop'] = {
     ...BROWSER_BRIDGE_STUBS,
     ...clientLogs.bridge,
+    claimAmbientCue: createBrowserAmbientCue(bootstrap.basePath),
     cloud: createBrowserCloudBridge({ api, relays }),
     ...createBrowserClipboardBridge({ saveBuffer: uploads.saveImageBuffer }),
     ...createBrowserConnectionBridge({ api, bootstrap, relays }),

@@ -1,0 +1,612 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { stubBroadcastChannels } from '@/test/webapp-windows'
+
+import { SPEECH_CLAIM_TTL_MS } from '../../electron/event-dedupe'
+
+import {
+  ambientCueStorageKey,
+  type BrowserAmbientCueArbiter,
+  createBrowserAmbientCueArbiter
+} from './browser-ambient-cue'
+
+const originalLocks = Object.getOwnPropertyDescriptor(navigator, 'locks')
+const originalVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+const originalLocalStorage = Object.getOwnPropertyDescriptor(window, 'localStorage')
+const originalIndexedDb = Object.getOwnPropertyDescriptor(window, 'indexedDB')
+const activeArbiters: BrowserAmbientCueArbiter[] = []
+
+function createArbiter(options: Parameters<typeof createBrowserAmbientCueArbiter>[0] = {}): BrowserAmbientCueArbiter {
+  const arbiter = createBrowserAmbientCueArbiter(options)
+  activeArbiters.push(arbiter)
+
+  return arbiter
+}
+
+/** Realistic serialized Web Locks mutex per lock name, yielding asynchronously between holders. */
+function installMockWebLocks() {
+  const tails = new Map<string, Promise<unknown>>()
+  const request = vi.fn(
+    async <T>(
+      name: string,
+      optionsOrCallback: LockOptions | ((lock: Lock | null) => Promise<T> | T),
+      maybeCallback?: (lock: Lock | null) => Promise<T> | T
+    ): Promise<T> => {
+      const callback = typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback!
+      const prior = tails.get(name) ?? Promise.resolve()
+      let release!: () => void
+      const next = new Promise<void>(resolve => {
+        release = resolve
+      })
+      const chained = prior.then(() => next)
+      tails.set(name, chained)
+
+      await prior
+      await Promise.resolve()
+
+      try {
+        return await callback({ mode: 'exclusive', name } as Lock)
+      } finally {
+        release()
+      }
+    }
+  )
+
+  Object.defineProperty(navigator, 'locks', {
+    configurable: true,
+    value: { request }
+  })
+
+  return { request }
+}
+
+/**
+ * In-memory IndexedDB fake whose `readwrite` transactions serialize per store
+ * asynchronously across tabs, mirroring browser IndexedDB transaction scheduling.
+ */
+function installMockIndexedDb() {
+  const stores = new Map<string, Map<string, unknown>>()
+  let txTail: Promise<void> = Promise.resolve()
+
+  const factory = {
+    open: vi.fn((_name: string, _version?: number) => {
+      const request: Record<string, unknown> = {
+        error: null,
+        onblocked: null,
+        onerror: null,
+        onsuccess: null,
+        onupgradeneeded: null,
+        result: null
+      }
+
+      const database = {
+        close: vi.fn(),
+        createObjectStore: (storeName: string) => {
+          if (!stores.has(storeName)) {
+            stores.set(storeName, new Map())
+          }
+
+          return {}
+        },
+        objectStoreNames: {
+          contains: (storeName: string) => stores.has(storeName)
+        },
+        onclose: null as (() => void) | null,
+        onversionchange: null as (() => void) | null,
+        transaction: (storeName: string, _mode: IDBTransactionMode) => {
+          const tx: Record<string, unknown> = {
+            error: null,
+            onabort: null,
+            oncomplete: null,
+            onerror: null
+          }
+          const getQueue: Array<{ key: string; req: Record<string, unknown> }> = []
+
+          const store = {
+            delete: (key: string) => {
+              stores.get(storeName)?.delete(key)
+
+              return {}
+            },
+            get: (key: string) => {
+              const req: Record<string, unknown> = { onsuccess: null, result: undefined }
+              getQueue.push({ key, req })
+
+              return req
+            },
+            put: (value: unknown, key: string) => {
+              stores.get(storeName)?.set(key, structuredClone(value))
+
+              return {}
+            }
+          }
+
+          tx.objectStore = () => store
+
+          const prior = txTail
+          let release!: () => void
+          txTail = prior.then(
+            () =>
+              new Promise<void>(resolve => {
+                release = resolve
+              })
+          )
+
+          void prior.then(async () => {
+            await Promise.resolve()
+
+            for (const item of getQueue) {
+              const existing = stores.get(storeName)?.get(item.key)
+              item.req.result = existing === undefined ? undefined : structuredClone(existing)
+              ;(item.req.onsuccess as (() => void) | null)?.()
+            }
+
+            await Promise.resolve()
+            ;(tx.oncomplete as (() => void) | null)?.()
+            release()
+          })
+
+          return tx
+        }
+      }
+
+      queueMicrotask(() => {
+        request.result = database
+
+        if (stores.size === 0) {
+          ;(request.onupgradeneeded as (() => void) | null)?.()
+        }
+
+        ;(request.onsuccess as (() => void) | null)?.()
+      })
+
+      return request
+    })
+  }
+
+  Object.defineProperty(window, 'indexedDB', {
+    configurable: true,
+    value: factory
+  })
+
+  return {
+    factory,
+    readLedger: (key: string) => stores.get('ledgers')?.get(key) as Record<string, number> | undefined,
+    writeLedger: (key: string, value: unknown) => {
+      if (!stores.has('ledgers')) {
+        stores.set('ledgers', new Map())
+      }
+
+      stores.get('ledgers')!.set(key, value)
+    }
+  }
+}
+
+function removeWebLocks() {
+  Object.defineProperty(navigator, 'locks', {
+    configurable: true,
+    value: undefined
+  })
+}
+
+function removeIndexedDb() {
+  Object.defineProperty(window, 'indexedDB', {
+    configurable: true,
+    value: undefined
+  })
+}
+
+function setVisibility(state: DocumentVisibilityState) {
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    value: state
+  })
+}
+
+afterEach(() => {
+  while (activeArbiters.length > 0) {
+    activeArbiters.pop()!.dispose()
+  }
+
+  vi.useRealTimers()
+
+  if (originalLocks) {
+    Object.defineProperty(navigator, 'locks', originalLocks)
+  } else {
+    Reflect.deleteProperty(navigator, 'locks')
+  }
+
+  if (originalIndexedDb) {
+    Object.defineProperty(window, 'indexedDB', originalIndexedDb)
+  } else {
+    Reflect.deleteProperty(window, 'indexedDB')
+  }
+
+  if (originalVisibility) {
+    Object.defineProperty(document, 'visibilityState', originalVisibility)
+  } else {
+    Reflect.deleteProperty(document, 'visibilityState')
+  }
+
+  if (originalLocalStorage) {
+    Object.defineProperty(window, 'localStorage', originalLocalStorage)
+  }
+
+  window.localStorage.clear()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+describe('browser ambient cue deduplication', () => {
+  describe('with IndexedDB primary ledger (Web Locks + plain-HTTP LAN)', () => {
+    it('lets exactly one concurrent tab win a shared key under Web Locks + IndexedDB without opening BroadcastChannel', async () => {
+      const { request } = installMockWebLocks()
+      installMockIndexedDb()
+      const channels = stubBroadcastChannels()
+      const now = () => 1_000
+
+      const tabs = Array.from({ length: 5 }, (_, index) =>
+        createArbiter({ basePath: '/hermes', now, tabId: `tab-${index}` })
+      )
+
+      const results = await Promise.all(tabs.map(tab => tab.claim('sound:session-1')))
+
+      expect(results.filter(Boolean)).toHaveLength(1)
+      expect(results.filter(won => !won)).toHaveLength(4)
+      expect(request).toHaveBeenCalledTimes(5)
+      expect(channels.size).toBe(0)
+    })
+
+    it('still serializes concurrent tabs via IndexedDB readwrite transactions when navigator.locks is absent or blocked', async () => {
+      removeWebLocks()
+      installMockIndexedDb()
+      const channels = stubBroadcastChannels()
+      const now = () => 2_000
+
+      const tabA = createArbiter({ basePath: '/lan', now, tabId: 'a' })
+      const tabB = createArbiter({ basePath: '/lan', now, tabId: 'b' })
+      const first = await Promise.all([tabA.claim('sound:lan-1'), tabB.claim('sound:lan-1')])
+      expect(first.filter(Boolean)).toHaveLength(1)
+      expect(channels.size).toBe(0)
+
+      // Even if navigator.locks exists and rejects with SecurityError, IndexedDB still resolves atomically.
+      Object.defineProperty(navigator, 'locks', {
+        configurable: true,
+        value: {
+          request: vi.fn(async () => {
+            throw new DOMException('Locks blocked', 'SecurityError')
+          })
+        }
+      })
+
+      const second = await Promise.all([tabA.claim('sound:lan-2'), tabB.claim('sound:lan-2')])
+      expect(second.filter(Boolean)).toHaveLength(1)
+      expect(channels.size).toBe(0)
+    })
+
+    it('matches Electron TTL semantics for sound cues (1 s) vs speech cues (10 min)', async () => {
+      installMockWebLocks()
+      installMockIndexedDb()
+      let clock = 10_000
+      const tabA = createArbiter({ basePath: '/', now: () => clock, tabId: 'tab-a' })
+      const tabB = createArbiter({ basePath: '/', now: () => clock, tabId: 'tab-b' })
+
+      expect(await tabA.claim('sound:s1')).toBe(true)
+      expect(await tabA.claim('speak:turn:t1')).toBe(true)
+      expect(await tabA.claim('speak:seg-1')).toBe(true)
+
+      clock += 999
+      expect(await tabB.claim('sound:s1')).toBe(false)
+      expect(await tabB.claim('speak:turn:t1')).toBe(false)
+      expect(await tabB.claim('speak:seg-1')).toBe(false)
+
+      // Exact 1 s boundary expires sound cues while speech claims remain active.
+      clock += 1
+      expect(await tabB.claim('sound:s1')).toBe(true)
+      expect(await tabB.claim('speak:turn:t1')).toBe(false)
+      // The winning tab can still claim a later message in the same turn.
+      expect(await tabA.claim('speak:seg-2')).toBe(true)
+
+      // One ms before the 10-minute speech TTL, peers still stay silent.
+      clock = 10_000 + SPEECH_CLAIM_TTL_MS - 1
+      expect(await tabB.claim('speak:turn:t1')).toBe(false)
+
+      // At the exact 10-minute boundary, speech claims expire and can be claimed again.
+      clock = 10_000 + SPEECH_CLAIM_TTL_MS
+      expect(await tabB.claim('speak:turn:t1')).toBe(true)
+    })
+
+    it('isolates basePath scopes and normalizes trailing slashes', async () => {
+      installMockWebLocks()
+      installMockIndexedDb()
+      const now = () => 5_000
+
+      const rootA = createArbiter({ basePath: '', now })
+      const rootB = createArbiter({ basePath: '/', now })
+      const alphaA = createArbiter({ basePath: '/alpha', now })
+      const alphaB = createArbiter({ basePath: '/alpha/', now })
+      const beta = createArbiter({ basePath: '/beta', now })
+
+      expect(ambientCueStorageKey('')).toBe(ambientCueStorageKey('/'))
+      expect(ambientCueStorageKey('/alpha')).toBe(ambientCueStorageKey('/alpha/'))
+      expect(ambientCueStorageKey('/alpha')).not.toBe(ambientCueStorageKey('/beta'))
+
+      expect(await rootA.claim('sound:s1')).toBe(true)
+      expect(await rootB.claim('sound:s1')).toBe(false)
+
+      expect(await alphaA.claim('sound:s1')).toBe(true)
+      expect(await alphaB.claim('sound:s1')).toBe(false)
+
+      expect(await beta.claim('sound:s1')).toBe(true)
+    })
+
+    it('prunes expired keys from IndexedDB and caps live entries to maxEntries', async () => {
+      installMockWebLocks()
+      const idb = installMockIndexedDb()
+      let clock = 1_000
+      const storageKey = ambientCueStorageKey('/hermes')
+      const arbiter = createArbiter({ basePath: '/hermes', maxEntries: 3, now: () => clock })
+
+      expect(await arbiter.claim('sound:old')).toBe(true)
+      expect(idb.readLedger(storageKey)).toEqual({ 'sound:old': 1_000 })
+
+      // Once sound:old expires, the next claim removes it cleanly.
+      clock += 1_000
+      expect(await arbiter.claim('speak:m1')).toBe(true)
+      expect(idb.readLedger(storageKey)).toEqual({ 'speak:m1': 2_000 })
+
+      clock += 10
+      expect(await arbiter.claim('speak:m2')).toBe(true)
+      clock += 10
+      expect(await arbiter.claim('speak:m3')).toBe(true)
+      // Adding a 4th live entry evicts the oldest (speak:m1) while keeping the newest 3.
+      clock += 10
+      expect(await arbiter.claim('speak:m4')).toBe(true)
+
+      const stored = idb.readLedger(storageKey)!
+      expect(Object.keys(stored)).toEqual(['speak:m2', 'speak:m3', 'speak:m4'])
+      expect(Object.keys(stored)).toHaveLength(3)
+
+      // Even when sharing the exact same timestamp, the newly claimed entry is never evicted.
+      expect(await arbiter.claim('speak:m5')).toBe(true)
+      const afterSameTs = idb.readLedger(storageKey)!
+      expect(Object.keys(afterSameTs)).toHaveLength(3)
+      expect(afterSameTs['speak:m5']).toBe(clock)
+    })
+
+    it('recovers from malformed or future-dated IndexedDB records and ignores prototype keys', async () => {
+      installMockWebLocks()
+      const idb = installMockIndexedDb()
+      const clock = 10_000
+      const storageKey = ambientCueStorageKey('/recover')
+      const arbiter = createArbiter({ basePath: '/recover', now: () => clock })
+
+      idb.writeLedger(storageKey, ['not', 'an', 'object'])
+      expect(await arbiter.claim('sound:s1')).toBe(true)
+
+      // Future-dated or non-numeric entries cannot poison a key forever.
+      idb.writeLedger(storageKey, { 'sound:future': clock + 999_999, 'sound:nan': 'bad' })
+      expect(await arbiter.claim('sound:future')).toBe(true)
+      expect(await arbiter.claim('sound:nan')).toBe(true)
+
+      // Object.prototype property names are handled as ordinary cue keys without false collisions.
+      expect(await arbiter.claim('toString')).toBe(true)
+      expect(await arbiter.claim('toString')).toBe(false)
+      expect(await arbiter.claim('constructor')).toBe(true)
+      expect(await arbiter.claim('__proto__')).toBe(true)
+      expect(await arbiter.claim('__proto__')).toBe(false)
+    })
+  })
+
+  describe('fallback without IndexedDB (BroadcastChannel + localStorage)', () => {
+    it('deduplicates simultaneous and staggered cross-tab claims via BroadcastChannel and closes idle channels', async () => {
+      vi.useFakeTimers()
+      removeWebLocks()
+      removeIndexedDb()
+      const channels = stubBroadcastChannels()
+      let clock = 20_000
+
+      const tabA = createArbiter({ basePath: '/lan', contentionWindowMs: 30, now: () => clock, tabId: 'tab-z' })
+      const tabB = createArbiter({ basePath: '/lan', contentionWindowMs: 30, now: () => clock, tabId: 'tab-a' })
+
+      // Simultaneous race: smaller tabId ('tab-a') wins deterministically, exactly one true.
+      const race = Promise.all([tabA.claim('sound:s1'), tabB.claim('sound:s1')])
+      await vi.advanceTimersByTimeAsync(35)
+      expect(await race).toEqual([false, true])
+      expect(channels.size).toBe(0)
+
+      // Staggered race: tabA starts 15 ms before tabB, so tabA wins even with a larger tabId.
+      clock = 25_000
+      const first = tabA.claim('sound:s2')
+      await vi.advanceTimersByTimeAsync(15)
+      clock = 25_015
+      const second = tabB.claim('sound:s2')
+      await vi.advanceTimersByTimeAsync(35)
+      expect(await Promise.all([first, second])).toEqual([true, false])
+      expect(channels.size).toBe(0)
+
+      // Late arrival after localStorage is already committed loses immediately (0 ms).
+      clock = 25_200
+      expect(await tabB.claim('sound:s2')).toBe(false)
+      expect(channels.size).toBe(0)
+    })
+
+    it('prefers a visible tab over a hidden background tab during a simultaneous contention race', async () => {
+      vi.useFakeTimers()
+      removeWebLocks()
+      removeIndexedDb()
+      stubBroadcastChannels()
+      const clock = 30_000
+
+      // Hidden tab starts with a smaller tabId, yet visible tab still wins the simultaneous race.
+      const hiddenTab = createArbiter({
+        basePath: '/lan',
+        contentionWindowMs: 30,
+        isHidden: () => true,
+        now: () => clock,
+        tabId: 'tab-0'
+      })
+      const visibleTab = createArbiter({
+        basePath: '/lan',
+        contentionWindowMs: 30,
+        now: () => clock,
+        tabId: 'tab-9'
+      })
+
+      setVisibility('visible')
+      const hiddenClaim = hiddenTab.claim('sound:visible-wins')
+      const visibleClaim = visibleTab.claim('sound:visible-wins')
+
+      await vi.advanceTimersByTimeAsync(35)
+      expect(await Promise.all([hiddenClaim, visibleClaim])).toEqual([false, true])
+    })
+
+    it('falls back cleanly when indexedDB.open throws SecurityError', async () => {
+      vi.useFakeTimers()
+      removeWebLocks()
+      const channels = stubBroadcastChannels()
+      Object.defineProperty(window, 'indexedDB', {
+        configurable: true,
+        value: {
+          open: vi.fn(() => {
+            throw new DOMException('IDB disabled', 'SecurityError')
+          })
+        }
+      })
+
+      const tabA = createArbiter({ basePath: '/sandbox', contentionWindowMs: 25, now: () => 1_000, tabId: 'a' })
+      const tabB = createArbiter({ basePath: '/sandbox', contentionWindowMs: 25, now: () => 1_000, tabId: 'b' })
+
+      const pending = Promise.all([tabA.claim('sound:s1'), tabB.claim('sound:s1')])
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await pending).toEqual([true, false])
+      expect(channels.size).toBe(0)
+    })
+
+    it('recovers from malformed localStorage JSON in fallback mode and deduplicates same-tab concurrent calls', async () => {
+      vi.useFakeTimers()
+      removeWebLocks()
+      removeIndexedDb()
+      stubBroadcastChannels()
+      const storageKey = ambientCueStorageKey('/corrupt-ls')
+      window.localStorage.setItem(storageKey, '{not-valid-json')
+
+      const tab = createArbiter({ basePath: '/corrupt-ls', contentionWindowMs: 30, now: () => 1_000 })
+
+      const pending = Promise.all([tab.claim('sound:s1'), tab.claim('sound:s1')])
+      await vi.advanceTimersByTimeAsync(35)
+      expect(await pending).toEqual([true, false])
+      expect(JSON.parse(window.localStorage.getItem(storageKey)!)).toEqual({ 'sound:s1': 1_000 })
+    })
+  })
+
+  describe('storage errors and restricted environments (fail-open guarantee)', () => {
+    it('fails open for a single tab and still deduplicates two tabs over BroadcastChannel when storage throws SecurityError', async () => {
+      vi.useFakeTimers()
+      removeWebLocks()
+      removeIndexedDb()
+      const channels = stubBroadcastChannels()
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        get() {
+          throw new DOMException('Storage disabled', 'SecurityError')
+        }
+      })
+
+      let clock = 50_000
+      const tabA = createArbiter({ basePath: '/private', contentionWindowMs: 25, now: () => clock, tabId: 'a' })
+      const tabB = createArbiter({ basePath: '/private', contentionWindowMs: 25, now: () => clock, tabId: 'b' })
+
+      // Simultaneous race with storage disabled: BroadcastChannel still picks one winner.
+      const race = Promise.all([tabA.claim('speak:m1'), tabB.claim('speak:m1')])
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await race).toEqual([true, false])
+
+      // Winner keeps its channel open when storage is unavailable so late peers still hear `owned`.
+      clock += 5_000
+      const late = tabB.claim('speak:m1')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await late).toBe(false)
+
+      // Distinct key in a single tab still succeeds (fail open).
+      const single = tabA.claim('sound:solo')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await single).toBe(true)
+
+      // pagehide / dispose closes channels cleanly.
+      window.dispatchEvent(new Event('pagehide'))
+      expect(channels.size).toBe(0)
+    })
+
+    it('still yields exactly one winner in a 3-tab staggered race when localStorage is unavailable', async () => {
+      vi.useFakeTimers()
+      removeWebLocks()
+      removeIndexedDb()
+      stubBroadcastChannels()
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        get() {
+          throw new DOMException('Storage disabled', 'SecurityError')
+        }
+      })
+
+      const clock = 60_000
+      const tabA = createArbiter({ basePath: '/private-3', contentionWindowMs: 30, now: () => clock, tabId: 'tab-b' })
+      const tabB = createArbiter({ basePath: '/private-3', contentionWindowMs: 30, now: () => clock, tabId: 'tab-c' })
+      const tabC = createArbiter({ basePath: '/private-3', contentionWindowMs: 30, now: () => clock, tabId: 'tab-a' })
+
+      // Warm up tabB's open channel (simulating storage-blocked tab staying open from an earlier win).
+      const warmup = tabB.claim('sound:warmup')
+      await vi.advanceTimersByTimeAsync(35)
+      expect(await warmup).toBe(true)
+
+      // Tab A and Tab B race first (B loses to A); before A commits, Tab C enters with the best bid.
+      const claimA = tabA.claim('sound:three-way')
+      const claimB = tabB.claim('sound:three-way')
+      await vi.advanceTimersByTimeAsync(5)
+      const claimC = tabC.claim('sound:three-way')
+
+      await vi.advanceTimersByTimeAsync(40)
+      expect(await Promise.all([claimA, claimB, claimC])).toEqual([false, false, true])
+    })
+
+    it('fails open when localStorage.setItem throws QuotaExceededError and IndexedDB is absent', async () => {
+      vi.useFakeTimers()
+      removeWebLocks()
+      removeIndexedDb()
+      stubBroadcastChannels()
+      vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError')
+      })
+
+      const tabA = createArbiter({ basePath: '/quota', contentionWindowMs: 25, now: () => 1_000, tabId: 'a' })
+      const tabB = createArbiter({ basePath: '/quota', contentionWindowMs: 25, now: () => 1_000, tabId: 'b' })
+
+      const pending = Promise.all([tabA.claim('sound:quota'), tabB.claim('sound:quota')])
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await pending).toEqual([true, false])
+    })
+
+    it('always fails open for a single tab when IndexedDB, locks, BroadcastChannel, and localStorage are all unavailable', async () => {
+      removeWebLocks()
+      removeIndexedDb()
+      vi.stubGlobal('BroadcastChannel', undefined)
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        get() {
+          throw new DOMException('Storage disabled', 'SecurityError')
+        }
+      })
+
+      let clock = 1_000
+      const solo = createArbiter({ basePath: '/locked-down', now: () => clock })
+
+      expect(await solo.claim('sound:s1')).toBe(true)
+      expect(await solo.claim('sound:s1')).toBe(false)
+
+      clock += 1_000
+      expect(await solo.claim('sound:s1')).toBe(true)
+    })
+  })
+})

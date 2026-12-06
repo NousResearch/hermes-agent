@@ -3,12 +3,15 @@
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { getAudioContext } from '@/lib/audio-context'
+import { disposeActiveBrowserClientLogs } from '@/lib/browser-client-logs'
+import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
 import {
   $completionSoundVariantId,
   DEFAULT_COMPLETION_SOUND_VARIANT_ID,
   NO_COMPLETION_SOUND_VARIANT_ID
 } from '@/store/completion-sound'
 import { $hapticsMuted, setHapticsMuted } from '@/store/haptics'
+import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
 import { playCompletionSound, previewCompletionSound } from './completion-sound'
 
@@ -73,4 +76,36 @@ it('stays silent on None and never claims the cue from an audible peer', () => {
 
   expect(claim).not.toHaveBeenCalled()
   expect(getAudioContext).not.toHaveBeenCalled()
+})
+
+it('plays the turn-end sound once when two browser-bridge tabs observe the same session', async () => {
+  window.localStorage.clear()
+  seedWebappSession('served-token')
+
+  try {
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    expect(installBrowserDesktopBridge()).toBe(true)
+    const firstBridge = window.hermesDesktop!
+
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    expect(installBrowserDesktopBridge()).toBe(true)
+    const secondBridge = window.hermesDesktop!
+
+    window.hermesDesktop = firstBridge
+    playCompletionSound('shared-session')
+    window.hermesDesktop = secondBridge
+    playCompletionSound('shared-session')
+
+    await vi.waitFor(() => {
+      expect(getAudioContext).toHaveBeenCalledTimes(1)
+    })
+    // Give any duplicate async claim a chance to settle too.
+    await new Promise(resolve => setTimeout(resolve, 60))
+    expect(getAudioContext).toHaveBeenCalledTimes(1)
+  } finally {
+    disposeActiveBrowserClientLogs()
+    clearWebappSession()
+    window.localStorage.clear()
+    document.documentElement.removeAttribute('data-hermes-desktop-host')
+  }
 })

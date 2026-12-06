@@ -373,3 +373,46 @@ def test_backtick_run_kept_in_a_longer_fence_does_not_pair_with_a_later_fence():
     assert text == f"{command}\nThen this:\nlater"
     spans = [m.split(":") for m in _find_style(styles, "MONOSPACE")]
     assert [text[int(s) : int(s) + int(n)] for s, n, _ in spans] == [command, "later"]
+
+
+class TestUrlPreservation:
+    """URLs containing markdown marker characters must pass through byte-identical."""
+
+    def test_google_flights_booking_url_underscores_preserved(self):
+        url = (
+            "https://www.google.com/travel/flights/booking?tfs="
+            "CBwQAho_EgoyMDI2LTEyLTI5Ih8KA1NFQRIKMjAyNi0xMi0yORoDRFhCKgJFSzIDMjMw"
+            "agcIARIDU0VBcgcIARIDRFhCGj8SCjIwMjctMDEtMTkiHwoDRFhCEgoyMDI3LTAxLTE5"
+            "GgNTRUEqAkVLMgMyMjlqBwgBEgNEWEJyBwgBEgNTRUFAAUgBcAGCAQsI____________AZgBAQ&curr=USD"
+        )
+        text, styles = _m2s(f"Here is your **booking** link:\n\n{url}")
+        assert url in text
+        assert len(_find_style(styles, "BOLD")) == 1
+
+    def test_url_markers_do_not_corrupt_url_or_swallow_later_prose_styling(self):
+        url = "https://example.com/a__b/~~tilde~~/x*y*z?k=__v__"
+        text, styles = _m2s(f"Open {url} then __confirm__ and **book**.")
+        assert url in text
+        assert text == f"Open {url} then confirm and book."
+        assert len(_find_style(styles, "BOLD")) == 2
+        assert _find_style(styles, "STRIKETHROUGH") == []
+        assert _find_style(styles, "ITALIC") == []
+
+    def test_markdown_link_url_not_mangled(self):
+        url = "https://example.com/path/__token__/item"
+        text, styles = _m2s(f"See [**flight**]({url}) now")
+        assert url in text
+        assert len(_find_style(styles, "BOLD")) == 1
+
+    def test_backtick_wrapped_url_renders_as_monospace_intact(self):
+        url = "https://example.com/a__b__c"
+        text, styles = _m2s(f"Run `{url}` directly")
+        assert text == f"Run {url} directly"
+        assert len(_find_style(styles, "MONOSPACE")) == 1
+        assert _find_style(styles, "BOLD") == []
+
+    def test_intraword_and_repeated_underscores_not_bold(self):
+        text, styles = _m2s("Keep foo__bar__baz and ____________ literal, but __bold__ works.")
+        assert text == "Keep foo__bar__baz and ____________ literal, but bold works."
+        assert len(_find_style(styles, "BOLD")) == 1
+

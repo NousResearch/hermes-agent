@@ -691,6 +691,8 @@ describe('browser ambient cue deduplication', () => {
       await Promise.resolve()
 
       // Surviving peer arrives BEFORE crashingTab closes and receives crashingTab's `committing` ack.
+      // Even if crashingTab's IndexedDB transaction stalls past 21 deferred rounds (625 ms / > 1 s wall time)
+      // before closing, the original waiting speech claim stays eligible and wins once crashingTab disappears.
       const survivor = createArbiter({
         basePath: '/crash-before-commit',
         contentionWindowMs: 25,
@@ -703,8 +705,12 @@ describe('browser ambient cue deduplication', () => {
 
         return won
       })
-      await Promise.resolve()
-      await Promise.resolve()
+
+      for (let round = 0; round < 25; round += 1) {
+        clock += 50
+        await vi.advanceTimersByTimeAsync(25)
+      }
+
       expect(survivorSettled).toBe(false)
 
       // Now simulate abrupt tab close before tx.oncomplete or tx.onabort runs: browser drops the
@@ -720,6 +726,33 @@ describe('browser ambient cue deduplication', () => {
       expect(JSON.parse(window.localStorage.getItem(crashScopeKey)!)).toEqual({
         'speak:turn:crashed-before-commit': clock
       })
+
+      // Bounded safety valve: for a short-TTL cue (sound:*), if a committing peer stalls past the
+      // cue's own TTL without committing or closing, the waiting peer cleanly exits false instead of leaking.
+      holdCommit = true
+      const stalledTab = createArbiter({
+        basePath: '/stalled-sound-ttl',
+        contentionWindowMs: 25,
+        intervalMs: 100,
+        now: () => clock,
+        tabId: 'tab-stalled'
+      })
+      void stalledTab.claim('sound:stalled-past-ttl')
+      await vi.advanceTimersByTimeAsync(30)
+      await Promise.resolve()
+      await Promise.resolve()
+
+      const boundedWaiter = createArbiter({
+        basePath: '/stalled-sound-ttl',
+        contentionWindowMs: 25,
+        intervalMs: 100,
+        now: () => clock,
+        tabId: 'tab-bounded'
+      })
+      const boundedClaim = boundedWaiter.claim('sound:stalled-past-ttl')
+      await vi.advanceTimersByTimeAsync(150)
+      expect(await boundedClaim).toBe(false)
+      stalledTab.dispose()
     })
   })
 

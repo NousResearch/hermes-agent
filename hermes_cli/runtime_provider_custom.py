@@ -798,7 +798,7 @@ class LocalRuntimeUnavailableError(ValueError):
         self.retryable = retryable
 
 
-def _engine_missing(engine_name: str) -> "LocalRuntimeUnavailableError":
+def _engine_missing(engine_name: str) -> LocalRuntimeUnavailableError:
     return LocalRuntimeUnavailableError(f"The local engine '{engine_name}' isn't installed or enabled in this "
                                         "profile. Pick another model with /model.")
 

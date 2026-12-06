@@ -9,7 +9,19 @@ import { $sessionWorktreesBySession, liveSessionBranches } from '@/store/session
 
 const prList = vi.fn(async (_root: string, _branches: string[], _numbers: number[]) => ({ prs: [] as unknown[] }))
 
-vi.mock('@/lib/desktop-git', () => ({ desktopGit: () => ({ review: { prList } }) }))
+// Another gateway's git: what a session it owns has on that machine.
+const ownedPrList = vi.fn(async (_root: string, _branches: string[], _numbers: number[]) => ({ prs: [] as unknown[] }))
+const ownedStatus = vi.fn(async (_path: string) => null as unknown)
+const gitOwners: unknown[] = []
+
+vi.mock('@/lib/desktop-git', () => ({
+  desktopGit: () => ({ review: { prList } }),
+  desktopGitFor: (owner: unknown) => {
+    gitOwners.push(owner)
+
+    return { repoStatus: ownedStatus, review: { prList: ownedPrList } }
+  }
+}))
 
 vi.mock('@/store/coding-status', () => ({
   registerRepoStatusCwd: () => undefined,
@@ -37,8 +49,8 @@ const lane = (name: string, branch: string, subagent_id: string, goal: string) =
   subagent_id
 })
 
-function backendReports(worktrees: unknown[]) {
-  setSessionOwnerHint('chat', { connectionId: 'local', profile: 'default' })
+function backendReports(worktrees: unknown[], connectionId = 'local') {
+  setSessionOwnerHint('chat', { connectionId, profile: 'default' })
   vi.spyOn(gateway, 'requestGatewayForAgent').mockImplementation(
     async (_c, _p, method) => (method === 'session.worktrees' ? { worktrees } : {}) as never
   )
@@ -53,6 +65,9 @@ describe('the coding row of a conversation working in several checkouts', () => 
     vi.restoreAllMocks()
     prList.mockReset()
     prList.mockImplementation(async () => ({ prs: [] }))
+    ownedPrList.mockReset()
+    ownedPrList.mockImplementation(async () => ({ prs: [] }))
+    gitOwners.length = 0
   })
 
   it('counts the live checkouts in an "N branches" chip that lists each lane, its PR and its +/-', async () => {
@@ -117,6 +132,44 @@ describe('the coding row of a conversation working in several checkouts', () => 
     fireEvent.focus(window)
 
     await waitFor(() => expect(screen.queryByRole('button', { name: /branches/ })).toBeNull())
+  })
+
+  it("asks another gateway's session's PRs and +/- on that gateway, never the window's", async () => {
+    backendReports(
+      [
+        { branch: 'main', goal: null, path: '/repo', repo: '/repo', subagent_id: null },
+        lane('lane-1', 'feat/parser', 'sub-1', 'Fix the parser')
+      ],
+      'remote-1'
+    )
+    // The same path on this machine holds a same-named branch whose PR merged: it says nothing about the remote's.
+    prList.mockImplementation(async () => ({
+      prs: [{ branch: 'feat/parser', draft: false, number: 5, state: 'merged', title: 'Local', url: '' }]
+    }))
+    ownedPrList.mockImplementation(async (_root, branches) => ({
+      prs: branches.includes('feat/parser')
+        ? [{ branch: 'feat/parser', draft: false, number: 202, state: 'open', title: 'Remote', url: '' }]
+        : []
+    }))
+    ownedStatus.mockImplementation(async path => ({
+      added: path.endsWith('lane-1') ? 12 : 0,
+      ahead: 0,
+      behind: 0,
+      branch: 'feat/parser',
+      defaultBranch: 'main',
+      detached: false,
+      removed: path.endsWith('lane-1') ? 3 : 0,
+      untracked: 0
+    }))
+    // The coding row's own folder probe still asks the window: only what the chip reads is the session's.
+    prList.mockClear()
+
+    render(<CodingStatusRow onOpen={() => undefined} repoPath="/repo" sessionId="chat" />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /2 branches/ }))
+    await waitFor(() => expect(screen.getAllByRole('listitem')[1]?.textContent).toMatch(/lane-1.*202.*feat\/parser.*12.*3/))
+    expect(gitOwners).toContainEqual({ connectionId: 'remote-1', profile: 'default' })
+    expect(prList.mock.calls.some(([, branches]) => branches.includes('feat/parser'))).toBe(false)
   })
 })
 

@@ -1,9 +1,13 @@
 import type { SessionWorktree } from '@hermes/shared'
 import { atom } from 'nanostores'
 
+import { getApiRequestConnection } from '@/api/client'
 import type { HermesBranchPullRequest } from '@/global'
+import type { GitOwnerRoute } from '@/lib/desktop-git'
 
-import { branchPrKey, pullRequestBucket } from './pull-requests'
+import { branchPrKey, ownedRepoKey, pullRequestBucket } from './pull-requests'
+import { isSessionOwnerRoute } from './session-request-router'
+import { knownOwnerForSession } from './session-states'
 
 /** One lane that worked in a checkout: a delegated child, or (`subagentId: null`) the chat itself. */
 export interface SessionLane {
@@ -35,12 +39,26 @@ export function setSessionWorktrees(sessionId: string, rows: SessionWorktree[]):
 
 const trimSlash = (path: string): string => path.replace(/[\\/]+$/, '') || path
 
+/** The gateway whose machine holds a session's checkouts when it is not the window's: its PRs and
+ *  diffs are asked there. Undefined for a session on the window's own connection (any profile:
+ *  profiles share the machine's git and `gh`) or with no known connection. */
+export function sessionGitOwner(sessionId: null | string | undefined): GitOwnerRoute | undefined {
+  const owner = knownOwnerForSession(sessionId)
+
+  if (!isSessionOwnerRoute(owner) || owner.connectionId === (getApiRequestConnection() ?? 'local')) {
+    return undefined
+  }
+
+  return { connectionId: owner.connectionId, profile: owner.targetProfile ?? owner.profile }
+}
+
 /** The PR a checkout's branch has, under the repo-level key the lookups write. */
 export function sessionBranchPr(
   branch: Pick<SessionBranch, 'branch' | 'repo'>,
-  prs: Record<string, HermesBranchPullRequest>
+  prs: Record<string, HermesBranchPullRequest>,
+  owner?: GitOwnerRoute
 ): HermesBranchPullRequest | undefined {
-  return branch.branch ? prs[branchPrKey(branch.repo, branch.branch)] : undefined
+  return branch.branch ? prs[branchPrKey(ownedRepoKey(branch.repo, owner), branch.branch)] : undefined
 }
 
 /**
@@ -56,7 +74,8 @@ export function sessionBranchPr(
 export function liveSessionBranches(
   rows: readonly SessionWorktree[],
   prs: Record<string, HermesBranchPullRequest>,
-  folder?: { branch: null | string; path: string }
+  folder?: { branch: null | string; path: string },
+  owner?: GitOwnerRoute
 ): SessionBranch[] {
   const byPath = new Map<string, SessionBranch>()
   const passedThrough = new Map<string, SessionLane[]>()
@@ -113,7 +132,7 @@ export function liveSessionBranches(
           : { ...entry, lanes: passedThrough.get(entry.path) ?? [] }
       )
       .filter(entry => {
-        const bucket = pullRequestBucket(sessionBranchPr(entry, prs))
+        const bucket = pullRequestBucket(sessionBranchPr(entry, prs, owner))
 
         return bucket !== 'merged' && bucket !== 'closed'
       })

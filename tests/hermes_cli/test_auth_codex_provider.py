@@ -12,6 +12,7 @@ from hermes_cli.auth import (
     _read_codex_tokens,
     _save_codex_tokens,
     refresh_codex_oauth_pure,
+    resolve_codex_catalog_credentials,
     resolve_codex_runtime_credentials,
 )
 
@@ -637,3 +638,41 @@ def test_read_only_pool_resolution_skips_a_revoked_row(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
 
     assert resolve_codex_runtime_credentials(read_only=True)["api_key"] == "healthy" + "-token"
+
+
+def _expiring_exhausted_pool_row(row_id: str) -> dict:
+    """A row as a 401 leaves it: ``exhausted`` with a spent cooldown (not DEAD), still carrying the
+    access token the server already rejected — its JWT ``exp`` in the past."""
+    return {**_codex_pool_row(row_id, "manual:device_code", _expired_codex_jwt(), row_id + "-rt"),
+            "last_status": "exhausted", "last_error_reset_at": None}
+
+
+def test_read_only_pool_resolution_skips_an_expiring_exhausted_row(tmp_path, monkeypatch):
+    """A row a 401 marked EXHAUSTED (not DEAD), cooldown spent, still ranks ahead of a healthy login.
+    Read-only resolution cannot refresh it, and an expired token only earns the pickers the curated
+    fallback catalog and the usage endpoint a 401, so it must resolve the healthy row instead."""
+    hermes_home = tmp_path / "hermes"
+    hermes_home.mkdir(parents=True, exist_ok=True)
+    exhausted = _expiring_exhausted_pool_row("exhausted")
+    healthy = _codex_pool_row("healthy", "manual:device_code", "healthy" + "-token", "healthy" + "-rt")
+    (hermes_home / "auth.json").write_text(json.dumps({
+        "version": 1, "credential_pool": {"openai-codex": [exhausted, healthy]}}), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
+
+    assert resolve_codex_runtime_credentials(read_only=True)["api_key"] == "healthy" + "-token"
+    assert resolve_codex_catalog_credentials() == ("healthy" + "-token", DEFAULT_CODEX_BASE_URL)
+
+
+def test_read_only_pool_resolution_reports_the_stored_row_when_every_row_is_expiring(tmp_path, monkeypatch):
+    """Status and doctor read the pool read-only too: a lone login whose access token merely expired
+    (runtime would refresh it) must still be reported as present, never as no credential."""
+    hermes_home = tmp_path / "hermes"
+    hermes_home.mkdir(parents=True, exist_ok=True)
+    (hermes_home / "auth.json").write_text(json.dumps({
+        "version": 1, "credential_pool": {"openai-codex": [_expiring_exhausted_pool_row("lone")]}}),
+        encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
+
+    assert resolve_codex_runtime_credentials(read_only=True)["api_key"] == _expired_codex_jwt()

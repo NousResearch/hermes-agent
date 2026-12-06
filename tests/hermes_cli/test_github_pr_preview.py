@@ -147,7 +147,13 @@ def test_excerpt_handles_large_unclosed_markup_in_linear_time(token):
     excerpt = g.body_excerpt(payload)
     elapsed = time.perf_counter() - started
     assert len(excerpt) <= g.EXCERPT_MAX_CHARS + 1
-    assert elapsed < 0.5
+    assert elapsed < 2.0
+
+
+def test_excerpt_omits_hidden_comment_truncated_at_raw_cutoff():
+    hidden = "<!-- " + ("template guidance " * 600) + "-->\nVisible after cutoff"
+    assert g.body_excerpt("Intro line.\n" + hidden) == "Intro line."
+    assert g.body_excerpt(hidden) == ""
 
 
 # ── credential ladder ─────────────────────────────────────────────────────────

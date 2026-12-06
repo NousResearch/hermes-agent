@@ -437,7 +437,7 @@ _WS_RE = re.compile(r"\s+")
 
 
 def _strip_html_comments(text: str) -> str:
-    """Linear-time ``<!-- ... -->`` removal; stops at the first unclosed opener."""
+    """Linear-time ``<!-- ... -->`` removal; drops any trailing unclosed opener."""
     out: list[str] = []
     pos = 0
     while True:
@@ -447,7 +447,7 @@ def _strip_html_comments(text: str) -> str:
             return "".join(out)
         end = text.find("-->", start + 4)
         if end < 0:
-            out.append(text[pos:])
+            out.append(text[pos:start])
             return "".join(out)
         out.append(text[pos:start])
         out.append(" ")

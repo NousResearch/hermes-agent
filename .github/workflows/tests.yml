@@ -137,6 +137,12 @@ jobs:
           # slices' files and refreshes its own, so the cache stays complete.
           key: test-durations-${{ github.run_id }}-${{ matrix.slice }}
 
+      - name: Test the ChatKit plugin
+        if: matrix.slice == 1
+        run: |
+          uv --no-config sync --project plugins/chatkit --locked
+          HERMES_PYTHON="$PWD/plugins/chatkit/.venv/bin/python" scripts/run_tests.sh plugins/chatkit/tests/
+
       - name: Check the checkout is clean
         # Last step of every job (tests/ci/test_clean_worktree_check.py): a test or CI step that
         # leaves an untracked or modified file in the checkout is reported here. Runs only when

@@ -187,3 +187,19 @@ def test_local_provider_resolves_for_a_plugin_only_machine(hermes_home, register
 
     engine.availability = lambda: EngineAvailability(installed=False)
     assert providers._llamacpp_pdef() is None
+
+
+def test_a_broken_plugin_engine_never_breaks_provider_resolution(hermes_home, monkeypatch):
+    """The plugin check runs inside every provider resolution: a registry failure answers "no plugin
+    engine", it never raises."""
+    from hermes_cli import providers
+    from hermes_cli.local_runtime import endpoint
+
+    monkeypatch.setattr(endpoint, "resolve_llamacpp_endpoint", lambda *a, **k: None)
+
+    def broken():
+        raise RuntimeError("bad display_name")
+
+    monkeypatch.setattr(providers, "plugin_engines", broken)
+    assert providers._has_available_plugin_engine() is False
+    assert providers._llamacpp_pdef() is None

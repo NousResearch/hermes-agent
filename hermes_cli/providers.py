@@ -640,9 +640,14 @@ def _has_available_plugin_engine() -> bool:
     """True when a plugin local engine is registered and available in this profile. Persisted default
     models of every local engine use provider ``llamacpp``, so a machine with only a plugin engine
     (no GGUF, no llama server) must still resolve it. Never lists models (no engine I/O beyond
-    ``is_available``)."""
-    return any(is_available_safe(engine, logger, "local engine %s.is_available() raised %s")
-               for engine in plugin_engines())
+    ``is_available``). A broken plugin (e.g. a bad ``display_name``) answers False, never raises: this
+    runs inside every provider resolution."""
+    try:
+        return any(is_available_safe(engine, logger, "local engine %s.is_available() raised %s")
+                   for engine in plugin_engines())
+    except Exception:  # health: allow BLE001 -- provider resolution must not fail on a broken plugin
+        logger.debug("listing plugin local engines failed", exc_info=True)
+        return False
 
 
 def _llamacpp_pdef() -> Optional[ProviderDef]:

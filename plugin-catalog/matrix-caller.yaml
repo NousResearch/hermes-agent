@@ -1,7 +1,7 @@
 name: matrix-caller
 title: Matrix Caller
 repo: https://github.com/Iamlel/hermes-matrix-caller
-sha: f84862e73c7ff0e510d4183df9ebe5c294a49f3f
+sha: e381bbb6c4a51b7f19997103a673c819afc4a786
 description: Owner-only Matrix voice calls with Hermes in opt-in encrypted rooms. Requires self-hosted Synapse and LiveKit.
 maintainer: Iamlel
 tier: community

@@ -983,6 +983,11 @@ def _migrate_add_optional_columns(conn: sqlite3.Connection) -> None:
 
     # Same ordering rule as the ``tasks`` indexes above: index after column.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_events_run ON task_events(run_id, id)")
+    # task_events.acted_by: who/what wrote the event (see kanban_db.resolve_actor); NULL for
+    # events written before attribution existed. Indexed so "what did X unblock" is cheap.
+    if "acted_by" not in _column_names(conn, "task_events"):
+        _add_column_if_missing(conn, "task_events", "acted_by", "acted_by TEXT")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_events_actor ON task_events(acted_by, kind, created_at)")
 
     if _table_exists(conn, "kanban_notify_subs"):
         notify_cols = _column_names(conn, "kanban_notify_subs")
@@ -1090,10 +1095,11 @@ _REBUILD_SPECS = {
         "CREATE TABLE task_events ("
         " id INTEGER PRIMARY KEY AUTOINCREMENT,"
         " task_id TEXT NOT NULL, run_id INTEGER, kind TEXT NOT NULL,"
-        " payload TEXT, created_at INTEGER NOT NULL)",
+        " payload TEXT, created_at INTEGER NOT NULL, acted_by TEXT)",
         (
             "CREATE INDEX idx_events_task ON task_events(task_id, created_at)",
             "CREATE INDEX idx_events_run ON task_events(run_id, id)",
+            "CREATE INDEX idx_events_actor ON task_events(acted_by, kind, created_at)",
         ),
     ),
     "task_comments": (

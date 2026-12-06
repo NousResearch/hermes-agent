@@ -148,7 +148,7 @@ test('remote backend: first chat, image bytes not client paths, rename across a 
         .filter({ visible: true })
         .first()
         .click()
-      await page.getByRole('menuitem', { name: /files and photos|image/i }).first().click()
+      await page.getByRole('menuitem', { name: /^files and photos$/i }).first().click()
       await expect(page.locator('[data-slot="composer-root"]').getByText(`shot-${nonce}.png`).first()).toBeVisible()
 
       provider.script(U(2), [{ text: [`${A(2)} `, 'saw ', 'it'] }])

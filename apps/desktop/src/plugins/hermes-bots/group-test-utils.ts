@@ -23,6 +23,28 @@
 import type { PluginContext } from '@hermes/plugin-sdk'
 import { vi } from 'vitest'
 
+import type { DurableGroupChat } from './types'
+
+export const HELD_GROUP_ROOM: DurableGroupChat = {
+  log: [{ id: 'm1', thread: 't1', at: 1, from: { kind: 'user', name: 'You' }, text: '@alpha stop' }],
+  holdDetection: false,
+  heldMessages: { alpha: ['m1'] },
+  watermarks: { 't1::alpha': 1 },
+  sessions: { alpha: 'sid-alpha' },
+  sessionOwners: { alpha: { name: 'alpha', connectionId: 'owner' } },
+  stranded: { beta: 0 },
+  holds: { alpha: { at: 1 } },
+  externalCursors: { beta: 3 },
+  members: [{ name: 'alpha' }, { name: 'beta' }],
+  roomId: 'room-held',
+  engine: 'desktop',
+  image: 'data:image/png;base64,AA',
+  rosterOrder: 2,
+  pinned: true,
+  sectionId: 'work',
+  syncRevision: 4
+}
+
 /** One message in a scripted session transcript, in the gateway's own shape. */
 export interface ScriptedMessage {
   content: string
@@ -499,6 +521,7 @@ export async function pluginSdkMock(host: Record<string, unknown>) {
     randomUuid,
     CapabilitiesView: undefined,
     MessageTextContent: undefined,
+    ToolRecordRows: undefined,
     Streamdown: undefined,
     queryClient: { invalidateQueries: () => undefined },
     useQuery: () => ({ data: [], isLoading: false }),
@@ -520,6 +543,24 @@ export function scriptedStorage(storage: Map<string, unknown>): PluginContext {
   } as unknown as PluginContext
 }
 
+/** Node 26 undici timers call `.unref()` on whatever `globalThis.setTimeout` returns. */
+export function stubTimerHandle(id = 0) {
+  return {
+    ref() {
+      return this
+    },
+    refresh() {
+      return this
+    },
+    unref() {
+      return this
+    },
+    [Symbol.toPrimitive]() {
+      return id
+    }
+  }
+}
+
 /** Run the room engine's timers inline.
  *
  *  The turn poll sleeps `GROUP_TURN_POLL_MS` between resumes and the sync
@@ -530,7 +571,7 @@ export function runTimersInline() {
   vi.stubGlobal('setTimeout', (fn: () => void) => {
     fn()
 
-    return 0
+    return stubTimerHandle(0)
   })
   vi.stubGlobal('clearTimeout', () => undefined)
 }
@@ -545,7 +586,7 @@ export function deferTimers() {
   vi.stubGlobal('setTimeout', (fn: () => void) => {
     setImmediate(fn)
 
-    return 1
+    return stubTimerHandle(1)
   })
   vi.stubGlobal('clearTimeout', () => undefined)
 }

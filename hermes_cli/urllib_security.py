@@ -8,7 +8,7 @@ import ssl
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable
-from typing import Any
+from typing import Any, ClassVar
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +33,14 @@ def _strip_headers(request, keep: frozenset[str]) -> None:
     for name, _value in list(request.header_items()):
         if name.lower() not in keep:
             request.remove_header(name)
+
+
+class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect: urllib would repeat the request's headers, ``Authorization``
+    included, to wherever the reply points. The 3xx reply surfaces as an ``HTTPError``."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 class SafeCredentialRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -64,7 +72,7 @@ class _CrossOriginRequestSanitizer(urllib.request.BaseHandler):
     # installed cookie/auth/instrumentation processor cannot re-add a secret after
     # the redirect handler sanitized the new Request (stable sort keeps this
     # appended handler after another infinity-ordered one).
-    handler_order = float("inf")  # type: ignore[assignment]
+    handler_order: ClassVar[Any] = float("inf")
 
     def __init__(self, original_url: str) -> None:
         self._original_origin = url_origin(original_url)

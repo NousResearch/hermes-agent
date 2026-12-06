@@ -2,7 +2,7 @@
 
 Import-safe, stdlib-only, like ``hermes_constants``. Binding and deriving profile state from a
 scope lives in ``agent/runtime_scope.py``; this module holds only the values and the context-local
-slot, so ``hermes_constants``, ``agent.secret_scope`` and ``tools.terminal_scope`` can ask "is a
+slot, so ``hermes_constants``, ``agent.secret_scope`` and ``terminal_backends.terminal_scope`` can ask "is a
 scope bound, and for which agent?" without importing anything heavier.
 
 Every activity a gateway runs for a profile binds a :class:`Scope`: a turn, cache eviction, a
@@ -29,7 +29,7 @@ from __future__ import annotations
 import weakref
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Mapping, NamedTuple
+from typing import Any, Callable, Mapping, NamedTuple, cast
 
 LOCAL_TENANT = "local"
 
@@ -95,6 +95,10 @@ class Fence:
         _positive_int(self.generation, "Fence.generation")
 
 
+_UNSET_OWNER: Owner = cast(Owner, None)
+_UNSET_ADMIN: bool = cast(bool, None)
+
+
 @dataclass(frozen=True)
 class Scope:
     """Who an activity serves: ``(tenant, agent, actor)``, plus the agent's owner and whether the
@@ -110,8 +114,8 @@ class Scope:
     tenant: str
     agent: str
     actor: Actor
-    owner: Owner = field(default=None, kw_only=True)  # type: ignore[assignment]
-    can_administer: bool = field(default=None, kw_only=True)  # type: ignore[assignment]
+    owner: Owner = field(default=_UNSET_OWNER, kw_only=True)
+    can_administer: bool = field(default=_UNSET_ADMIN, kw_only=True)
 
     def __post_init__(self) -> None:
         if not isinstance(self.tenant, str) or not self.tenant:

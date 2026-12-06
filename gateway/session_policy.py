@@ -1,12 +1,12 @@
 """Frozen, explicit local-client launch policy for the existing TurnRunner."""
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import MISSING, dataclass, fields
 from functools import cached_property
 import contextlib
 import json
 import logging
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from persistence.core.errors import AuthorityRefusal
 
@@ -16,8 +16,8 @@ CREATE_FIELDS = frozenset({'request_id', 'source', 'cwd', 'model', 'toolsets',
                            'provider', 'base_url', 'reasoning', 'max_turns', 'ignore_rules', 'api_key', 'editor',
                            'yolo', 'safe_mode', 'ignore_user_config',
                            'skills', 'checkpoints', 'accept_hooks', 'pass_session_id', 'follow_profile_config',
-                           'service_tier', 'cwd_explicit', 'run_budget', 'verbose', 'row_cwd', 'client_env',
-                           'client'})
+                           'service_tier', 'cwd_explicit', 'run_budget', 'verbose', 'row_cwd', 'project_id',
+                           'client_env', 'client'})
 # Sections a ``follow_profile_config`` session re-reads from the owning profile's CURRENT config each
 # turn (main's Bot Chat row), credentials included: a frozen key never crosses a profile route change.
 FOLLOW_MODEL_SECTIONS = ('model', 'providers', 'custom_providers', 'fallback_providers', 'fallback_model', 'model_aliases')
@@ -199,7 +199,8 @@ class LocalSessionPolicy:
                     # An alias entry added after creation is absent from the frozen tree.
                     target = target.setdefault(key, {}) if isinstance(target, dict) else target[key]
                 target[path[-1]] = value
-            disable_dropped_secrets(config, getattr(recovered, 'dropped', ()), getattr(recovered, 'session', None))
+            disable_dropped_secrets(config, getattr(recovered, 'dropped', ()), getattr(recovered, 'session', None),
+                                    getattr(recovered, 'reported_as', None))
         model = self.model
         if live:
             frozen, request = config.get('model') or {}, json.loads(self.request_json)
@@ -433,7 +434,7 @@ def present_sections(config):
 def build_policy(params, config, *, private_secrets=None, profile_terminal=True, workspace_posture=False,
                  client_local=False):
     from agent.runtime_cwd import resolve_agent_cwd
-    from tools.terminal_scope import build_profile_terminal_scope, default_terminal_scope
+    from terminal_backends.terminal_scope import build_profile_terminal_scope, default_terminal_scope
     from hermes_constants import get_hermes_home
 
     source = params.get('source', 'cli')
@@ -460,6 +461,10 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
     row_cwd = params.get('row_cwd')
     if 'row_cwd' in params and (not isinstance(row_cwd, str) or (row_cwd and not Path(row_cwd).is_absolute())):
         _refuse('row_cwd', 'must be an absolute path when set')
+    project_id = params.get('project_id')
+    if 'project_id' in params and project_id is not None and (
+            type(project_id) is not str or not project_id.strip() or len(project_id) > 256):
+        _refuse('project_id', 'must be a non-empty string')
     if params.get('cwd_explicit') is False and 'cwd' in params:
         cwd = _profile_workspace_cwd(get_hermes_home()) or cwd
     from gateway.session_local_editor import validate_editor
@@ -671,9 +676,9 @@ def _resolve_toolsets(params, config, source, safe_mode, coding_posture=False, b
     """Validate explicit toolsets and return the session's enabled toolset set. Without a pick, a
     *coding_posture* session runs ``focus_toolsets`` instead of the profile default while the profile
     stays on ``focus``; the gateway decides it, never the client."""
-    from hermes_cli.tools_config import _get_platform_tools, enabled_mcp_server_names
+    from tools.toolsets import _get_platform_tools, enabled_mcp_server_names
     from hermes_cli.toolset_validation import saved_toolset_resolver
-    from toolsets import validate_toolset
+    from tools.toolsets import validate_toolset
     explicit = params.get('toolsets')
     if 'toolsets' in params:
         if not isinstance(explicit, list):
@@ -701,7 +706,7 @@ def _resolve_toolsets(params, config, source, safe_mode, coding_posture=False, b
         posture = focus_toolsets(config)
     enabled = set(posture) if posture is not None else _get_platform_tools(config, 'acp' if source == 'acp' else 'cli')
     if explicit is not None:
-        from toolsets import TOOLSETS, resolve_toolset
+        from tools.toolsets import TOOLSETS, resolve_toolset
         requested = {t for name in explicit for t in resolve_toolset(name)}
         dropped = _unnamed_extension_toolsets(explicit, requested, config) & enabled
         enabled -= dropped
@@ -720,13 +725,13 @@ def _resolve_toolsets(params, config, source, safe_mode, coding_posture=False, b
         # subtract again or `disabled_toolsets: [project]` is a no-op here (#54433).
         # desktop_ui is the client's own control surface, not a model toolset.
         from agent.skill_utils import parse_config_string_list
-        from toolsets import CLIENT_SURFACE_TOOLSETS
+        from tools.toolsets import CLIENT_SURFACE_TOOLSETS
         disabled = set(parse_config_string_list((config.get('agent') or {}).get('disabled_toolsets')))
         surface = set(CLIENT_SURFACE_TOOLSETS) if source == 'gui' else {'project'}
         enabled |= surface - (disabled - {'desktop_ui'})
     if safe_mode:
         # Plugin toolsets are user customizations; the safe worker never imports them.
-        from hermes_cli.tools_config import _get_plugin_toolset_keys
+        from tools.toolsets import _get_plugin_toolset_keys
         enabled -= _get_plugin_toolset_keys()
     return enabled
 
@@ -737,8 +742,8 @@ def _unnamed_extension_toolsets(explicit, requested, config):
     also got a plugin's terminal/file tools (#147832). ``all``/``*`` names everything."""
     if {'all', '*'} & set(explicit):
         return set()
-    from hermes_cli.tools_config import _get_plugin_toolset_keys, enabled_mcp_server_names
-    from toolsets import TOOLSETS, resolve_toolset
+    from tools.toolsets import _get_plugin_toolset_keys, enabled_mcp_server_names
+    from tools.toolsets import TOOLSETS, resolve_toolset
     configured = config.get('mcp_servers') if isinstance(config.get('mcp_servers'), dict) else {}
     named = set(explicit) | {n[4:] for n in explicit if n.startswith('mcp-') and n not in configured}
     plugin_keys = _get_plugin_toolset_keys()
@@ -1027,35 +1032,153 @@ def route_launch_key(authority, policy, config):
     return launch_key(authority, policy)
 
 
+def _policy_refused(field: str, detail: str) -> AuthorityRefusal:
+    """A receipt refusal that names its check. ``storage_unavailable`` stays the wire code; ``field``
+    and ``detail`` say which check fired, so an operator can tell a blank model from a bad surface
+    without reading the source (#148540)."""
+    return AuthorityRefusal('storage_unavailable', field=field, detail=detail)
+
+
+def _stored_cwd_is_absolute(cwd: str) -> bool:
+    """Whether a RECEIPT's cwd is absolute in the spelling the machine that wrote it used.
+
+    A stored cwd records where the session was created, not where this host may run it: a Windows
+    install keeps ``C:\\Users\\<user>`` (not ``Path.is_absolute()`` on POSIX) and a POSIX install keeps
+    ``/home/<user>`` (not absolute to ``WindowsPath``). Judging it with this host's ``Path`` rejected
+    the whole otherwise-valid policy, so every control on a migrated session answered
+    ``storage_unavailable``. Both pure flavours accept only a fully rooted path: a relative, a
+    drive-relative (``C:hermes``) and, unlike ``ntpath.isabs`` before Python 3.13, a drive-less
+    rooted (``\\Users\\x``) path still refuse. Running a turn in a foreign folder stays refused, by
+    name, through :func:`workspace_ready` -> ``workspace_unavailable``.
+    """
+    return PurePosixPath(cwd).is_absolute() or PureWindowsPath(cwd).is_absolute()
+
+
+_POLICY_FIELDS = frozenset(field.name for field in fields(LocalSessionPolicy))
+_REQUIRED_POLICY_FIELDS = frozenset(field.name for field in fields(LocalSessionPolicy)
+                                    if field.default is MISSING and field.default_factory is MISSING)
+# The creation label a peer-refreshed ``local`` receipt came from, read back from the platform it kept.
+_LABEL_FOR_PLATFORM = {SURFACES[label]: label for label in STORED_AS_LOCAL}
+_ADOPTED_KEY_SETS: set = set()
+
+
+def _adopt_stored_policy(data):
+    """A stored receipt's ``policy`` dict, limited to the fields THIS build defines.
+
+    A receipt is written by whatever build the session was created on: when a policy field is
+    added or dropped at a release boundary, every receipt from the other side carries (or lacks)
+    it, and constructing the dataclass verbatim answered ``TypeError`` -> ``storage_unavailable``
+    forever — the session unrecoverable and a cron delivery into it reported as a storage fault
+    (#151667). Adopting the shape an older build wrote is the same pattern as #140234; keys are
+    named in the log (never their values: a receipt's values hold credentials and routes), and a
+    genuinely incomplete receipt still refuses, because a missing required field raises below."""
+    if not isinstance(data, dict):
+        return data
+    unknown = tuple(sorted(set(data) - _POLICY_FIELDS))
+    if not unknown:
+        return data
+    # Every turn, claim and metadata read restores the policy: name each dropped key set once per process.
+    if unknown not in _ADOPTED_KEY_SETS:
+        _ADOPTED_KEY_SETS.add(unknown)
+        logger.warning("restore_policy: adopting a stored receipt whose keys this build dropped: %s",
+                       ", ".join(unknown))
+    return {key: value for key, value in data.items() if key in _POLICY_FIELDS}
+
+
+def _stored_policy(data):
+    """The receipt's policy object; a required field the receipt lacks is refused by name."""
+    if not isinstance(data, dict):
+        raise _policy_refused('policy', 'the stored policy is not an object')
+    stored = _adopt_stored_policy(data)
+    missing = sorted(_REQUIRED_POLICY_FIELDS - set(stored))
+    if missing:
+        raise _policy_refused(missing[0], 'the stored policy has no value for this required field')
+    return LocalSessionPolicy(**stored)
+
+
+def _check_stored_surface(policy) -> None:
+    """Refuse a receipt whose source/platform is not a surface pair this build knows, by name."""
+    from gateway.session_a2a import is_forward_policy
+    # The membership checks below hash these; a list or dict would raise TypeError unnamed.
+    if not isinstance(policy.source, str) or not isinstance(policy.platform, str):
+        raise _policy_refused('source', 'the stored source/platform is not a pair of names')
+    surfaces = {**SURFACES, 'cron': 'cron', 'kanban': 'cli', 'bot_room': 'bot_room'}
+    # A peer refresh relabels an interactive receipt's source to ``local`` and keeps its platform
+    # (#148473): that pair restores; a ``local`` label on any other platform still refuses.
+    source_ok = ((policy.source in surfaces and policy.platform == surfaces[policy.source])
+                 or (policy.source == 'local'
+                     and policy.platform in {SURFACES[name] for name in STORED_AS_LOCAL}))
+    if not is_forward_policy(policy) and not source_ok:
+        raise _policy_refused('source', f'stored source/platform {policy.source}/'
+                                        f'{policy.platform} is not a known surface pair')
+
+
 def restore_policy(data):
-    """Reject incomplete private policy rather than rebuilding from current defaults."""
+    """Reject incomplete private policy rather than rebuilding from current defaults.
+
+    Every refusal names the check that fired (``AuthorityRefusal.field`` / ``.detail``) so the gateway
+    log and the client can tell the reasons' many checks apart instead of reporting the bare
+    ``storage_unavailable`` (#148540). The wire code stays ``storage_unavailable``. The checks accept
+    exactly the shapes our own writers persist (an empty model, a peer-refreshed ``local`` label, a
+    cwd spelled for the other OS, a key another build wrote) and nothing looser.
+    """
     try:
-        policy = LocalSessionPolicy(**data)
-        from gateway.session_a2a import is_forward_policy
-        surfaces = {**SURFACES, 'cron': 'cron', 'kanban': 'cli', 'bot_room': 'bot_room'}
-        if ((not is_forward_policy(policy) and
-             (policy.source not in surfaces or policy.platform != surfaces[policy.source]))
-                or not isinstance(policy.cwd, str) or not Path(policy.cwd).is_absolute()
-                or not isinstance(policy.model, str) or not policy.model.strip()
-                or not isinstance(policy.toolsets, (list, tuple))
-                or any(not isinstance(name, str) for name in policy.toolsets)
-                or type(policy.safe_mode) is not bool or type(policy.ignore_user_config) is not bool
-                or not isinstance(policy.skills_prompt, (str, type(None)))
-                or type(policy.coding_posture) is not bool
-                or not _valid_client_env(policy.client_env_json) or type(policy.client_env_remote) is not bool
-                or not _valid_client_env(policy.client_env_rules_json, list)
-                or policy.edit_approval_policy not in EDIT_APPROVAL_POLICIES
-                or (policy.edit_approval_policy != 'ask' and policy.source != 'acp')
-                or (policy.safe_mode and not policy.ignore_user_config)):
-            raise ValueError('invalid policy')
+        policy = _stored_policy(data)
+        _check_stored_surface(policy)
+        if not isinstance(policy.cwd, str) or not _stored_cwd_is_absolute(policy.cwd):
+            raise _policy_refused('cwd', 'the stored working directory is missing or not absolute')
+        # model=None/'' is what our own writers persist when the model cannot be resolved (session_local
+        # ``or None``, session_kanban's raw resolution); the launch path resolves an empty policy model
+        # from the profile's config (session_hosted_rpc falls back to _resolve_gateway_model; #35381
+        # made the runtime recover it). Refusing it here stranded the session forever (#148540).
+        if policy.model not in (None, '') and (not isinstance(policy.model, str) or not policy.model.strip()):
+            raise _policy_refused('model', 'the stored model is not a model name')
+        if not isinstance(policy.toolsets, (list, tuple)) or any(
+                not isinstance(name, str) for name in policy.toolsets):
+            raise _policy_refused('toolsets', 'the stored toolsets are not a list of names')
+        if type(policy.safe_mode) is not bool or type(policy.ignore_user_config) is not bool:
+            raise _policy_refused('safe_mode' if type(policy.safe_mode) is not bool
+                                  else 'ignore_user_config', 'the stored flag is not a boolean')
+        if not isinstance(policy.skills_prompt, (str, type(None))):
+            raise _policy_refused('skills_prompt', 'the stored skills prompt is not a string')
+        if type(policy.coding_posture) is not bool:
+            raise _policy_refused('coding_posture', 'the stored flag is not a boolean')
+        if not _valid_client_env(policy.client_env_json):
+            raise _policy_refused('client_env_json', 'the stored client environment map is malformed')
+        if type(policy.client_env_remote) is not bool:
+            raise _policy_refused('client_env_remote', 'the stored flag is not a boolean')
+        if not _valid_client_env(policy.client_env_rules_json, list):
+            raise _policy_refused('client_env_rules_json', 'the stored client environment rules are '
+                                                           'malformed')
+        if not isinstance(policy.edit_approval_policy, str) or (
+                policy.edit_approval_policy not in EDIT_APPROVAL_POLICIES):
+            raise _policy_refused('edit_approval_policy', 'the stored edit approval policy is unknown')
+        if policy.edit_approval_policy != 'ask' and (policy.source, policy.platform) not in {
+                ('acp', 'acp'), ('local', 'acp')}:
+            raise _policy_refused('edit_approval_policy', 'only an acp receipt may store a non-ask '
+                                                          'edit approval policy')
+        if policy.safe_mode and not policy.ignore_user_config:
+            raise _policy_refused('safe_mode', 'safe mode requires ignore_user_config')
         from dataclasses import replace
-        for value in (policy.config_json, policy.request_json, policy.terminal_json):
-            if not isinstance(json.loads(value), dict):
-                raise ValueError('invalid policy object')
+        for name in ('config_json', 'request_json', 'terminal_json'):
+            try:
+                value = json.loads(getattr(policy, name))
+            except (TypeError, ValueError) as exc:
+                raise _policy_refused(name, 'the stored policy object is not valid JSON') from exc
+            if not isinstance(value, dict):
+                raise _policy_refused(name, 'the stored policy object is not a JSON object')
         terminal = json.loads(policy.terminal_json)
         if terminal_uses_host_cwd(terminal) and terminal.get('TERMINAL_CWD') != policy.cwd:
-            raise ValueError('terminal policy mismatch')
-        return replace(policy, toolsets=tuple(policy.toolsets))
+            raise _policy_refused('terminal_json', 'TERMINAL_CWD does not match the stored cwd')
+        # Consumers key on the creation label (``editor_scope`` installs the ACP edit approver only for
+        # ``acp``; local-interactive approval reads cli/tui/gui/acp), so a peer-refreshed ``local``
+        # receipt runs under the label its platform says it was created with.
+        source = _LABEL_FOR_PLATFORM[policy.platform] if policy.source == 'local' else policy.source
+        return replace(policy, source=source, toolsets=tuple(policy.toolsets))
+    except AuthorityRefusal:
+        # A refusal that already names its field keeps its own reason (it is a ValueError subclass,
+        # so the blanket wrap below would otherwise flatten it back to the bare code).
+        raise
     except (KeyError, TypeError, ValueError) as exc:
         raise AuthorityRefusal('storage_unavailable') from exc
 
@@ -1064,7 +1187,10 @@ def _valid_client_env(value, kind: type = str):
     """A stored client map (names to strings) or its rules (``kind=list``: rule names to string lists)."""
     if value is None:
         return True
-    env = json.loads(value) if isinstance(value, str) else None
+    try:
+        env = json.loads(value) if isinstance(value, str) else None
+    except ValueError:
+        return False
     return isinstance(env, dict) and all(isinstance(k, str) and isinstance(v, kind) and (
         kind is str or all(isinstance(item, str) for item in v)) for k, v in env.items())
 
@@ -1112,15 +1238,70 @@ def policy_for_source(runner, source):
         if policy is None:
             # Cold recovery must restore the frozen policy before executing, not
             # reinterpret a LOCAL route as a default CLI launch.
-            raise AuthorityRefusal('storage_unavailable')
+            raise AuthorityRefusal('storage_unavailable', field='policy',
+                                   detail='the session has no restored policy (its receipt was refused or not yet recovered)')
         return policy
     return None
 
 
 def workspace_ready(policy) -> bool:
     """Readiness, not structure: a removed workspace keeps the chat readable and movable, but no
-    turn runs in a missing directory."""
-    return Path(policy.cwd).is_dir()
+    turn runs in a missing directory. A cwd spelled for another OS restores (the receipt records where the
+    session was made) but is never ready here: on Windows ``/Users/x`` would resolve against the current
+    drive and bind a folder the session never named."""
+    cwd = Path(policy.cwd)
+    return cwd.is_absolute() and cwd.is_dir()
+
+
+def recover_workspace(authority, session_id, policy) -> str | None:
+    """Before a turn: a session whose Hermes worktree (``<repo>/.worktrees/<name>``) was removed
+    gets a new tree at the same path, on its old branch when that survived, and its viewers a
+    warning saying so. The path stays, so the frozen cwd and the cached prompt still hold.
+
+    -> the recreated path, or None (folder present, or not a worktree Hermes can recreate: the
+    turn is then refused ``workspace_unavailable`` as before).
+    """
+    if policy is None or not session_id or workspace_ready(policy) or not Path(policy.cwd).is_absolute():
+        return None
+    from hermes_cli.tui_worktree_resume import recorded_tree_for, tree_rebuild_lock
+    if (entry := recorded_tree_for(policy.cwd)) is None:
+        return None
+    try:
+        # The host-wide lock a CLI resume rebuilding the same tree takes too: one rebuild per tree,
+        # and a chat that waited finds it back and warns its own viewers too.
+        with tree_rebuild_lock(entry['path']):
+            path = policy.cwd if workspace_ready(policy) else _rebuild_workspace(policy, session_id)
+    except OSError as exc:  # lock timeout: another rebuild still running
+        logger.warning("worktree recovery of session %s not attempted: %s", session_id, exc)
+        return None
+    if path is None or not workspace_ready(policy):
+        return None
+    live = authority.sessions.get(session_id) if authority is not None else None
+    if live is not None:
+        from agent.i18n import t
+        live.event_stream.publish(session_id, {
+            "text": t("gateway.errors.workspace_recreated", path=path), "level": "warn", "kind": "ttl",
+            "ttl_ms": 15000, "key": "workspace.recreated", "id": f"workspace.recreated.{session_id}"},
+            event_type="notification.show")
+    return path
+
+
+def _rebuild_workspace(policy, session_id) -> str | None:
+    """Under the tree's rebuild lock: recreate the missing worktree *policy* names -> its path, or
+    None. A Docker session's containers still mount the deleted folder, so they are removed first,
+    while the folder is still missing: no turn can start in it, and none uses the replacement. The
+    next command makes a fresh container on the new tree ("No such container" recovery)."""
+    from hermes_cli.tui_worktree_resume import recreate_tui_worktree
+    terminal = json.loads(policy.terminal_json)
+    if (terminal_uses_host_cwd(terminal)
+            and str(terminal.get('TERMINAL_ENV') or '').strip().lower() == 'docker'):
+        from terminal_backends.docker import remove_workspace_containers
+        from tools.terminal_tool import workspace_key_for
+        remove_workspace_containers(workspace_key_for(policy.cwd))
+    path = recreate_tui_worktree(policy.cwd, session_id)
+    if path is not None:
+        logger.info("recreated the removed worktree of session %s at %s", session_id, path)
+    return path
 
 
 def workspace_unavailable_result(policy) -> dict:
@@ -1166,7 +1347,7 @@ def policy_scope(policy, *, authority=None, home=None):
         raise AuthorityRefusal('workspace_unavailable', field='cwd', detail=policy.cwd)
     from agent.runtime_cwd import set_session_cwd
     from agent.runtime_scope import bind_terminal_policy
-    from tools.terminal_scope import reset_terminal_scope
+    from terminal_backends.terminal_scope import reset_terminal_scope
     terminal = json.loads(policy.terminal_json)
     live = policy.read_profile(authority, for_turn=True)
     if policy.config_secret_ref is not None:
@@ -1255,11 +1436,12 @@ def release_session_workspaces(authority, session_ids):
 
 
 @contextmanager
-def profile_read_scope(policy, authority):
+def profile_read_scope(policy, authority, *, for_turn=False):
     """Hold ONE read of a following session's profile for every resolution inside, as a turn's
     ``policy_scope`` does, without that scope's workspace and terminal setup (a session control
-    reads the route, it runs nothing)."""
-    token = _TURN_PROFILE.set((policy, policy.read_profile(authority)))
+    reads the route, it runs nothing). *for_turn* reads it as the turn does (a hosted room member
+    reads its owning profile only in turn scope)."""
+    token = _TURN_PROFILE.set((policy, policy.read_profile(authority, for_turn=for_turn)))
     try:
         yield
     finally:

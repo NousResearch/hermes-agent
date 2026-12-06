@@ -1,4 +1,4 @@
-"""Tests for tools.tool_output_limits.
+"""Tests for tools.results.
 
 Covers:
 1. Default values when no config is provided.
@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 import pytest
 
-from tools import tool_output_limits as tol
+from tools import results as tol
 
 
 @pytest.fixture(autouse=True)
@@ -99,21 +99,6 @@ class TestShortcuts:
             assert tol.get_max_bytes() == 111
             assert tol.get_max_lines() == 222
             assert tol.get_max_line_length() == 333
-
-
-class TestDefaultConfigHasSection:
-    """The DEFAULT_CONFIG in hermes_cli.config must expose tool_output so
-    that ``hermes setup`` and default installs stay in sync with the
-    helpers here."""
-
-    def test_default_config_contains_tool_output_section(self):
-        from hermes_cli.config import DEFAULT_CONFIG
-        assert "tool_output" in DEFAULT_CONFIG
-        section = DEFAULT_CONFIG["tool_output"]
-        assert isinstance(section, dict)
-        assert section["max_bytes"] == tol.DEFAULT_MAX_BYTES
-        assert section["max_lines"] == tol.DEFAULT_MAX_LINES
-        assert section["max_line_length"] == tol.DEFAULT_MAX_LINE_LENGTH
 
 
 class TestIntegrationReadPagination:

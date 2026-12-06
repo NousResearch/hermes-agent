@@ -1,5 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -10,6 +11,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { useI18n } from '@/i18n'
 import { BarChart3, CreditCard, ExternalLink, Package, Wrench } from '@/lib/icons'
 import { cn } from '@/lib/utils'
+import { usePortalShell } from '@/store/shell-variant'
 
 import { useRouteEnumParam } from '../../hooks/use-route-enum-param'
 import {
@@ -20,16 +22,18 @@ import {
   SettingsContent,
   SettingsSection
 } from '../primitives'
+import { SettingsCard, SettingsGroup, SettingsOverview, SettingsPageDescription } from '../settings-card'
+import { useSettingsPagesCopy } from '../settings-pages-copy'
 
 import { RowValue } from './account-row-value'
 import { BillingApiProvider } from './api'
 import { AutoReloadRow } from './auto-reload-row'
 import { clampAmount, formatMoney } from './billing-amounts'
-import { CurrentPlanCard } from './current-plan-card'
+import { CurrentPlanCard, CurrentPlanRow } from './current-plan-card'
 import { type BillingDevFixtureName, billingDevFixtures } from './dev-fixtures'
 import { StepUpInlineAction } from './inline-feedback'
 import { KeepGoingOnCreditsRow } from './keep-going-on-credits-row'
-import { openExternal } from './open-external'
+import { externalActionLabel, openExternal } from './open-external'
 import { BillingPlansView } from './plans-view'
 import { createSimulatedBillingApi } from './simulated-api'
 import type { BillingStateResponse } from './types'
@@ -37,6 +41,7 @@ import {
   type BillingAccountRowView,
   type BillingNoticeView,
   type BillingUsageRowView,
+  type BillingView,
   deriveBillingView,
   useBillingState,
   useSubscriptionState
@@ -48,6 +53,19 @@ import { useStepUpFlow } from './use-step-up'
 // navigation). `overview` is the default landing; `plans` is the in-app catalog.
 export const BILLING_VIEWS = ['overview', 'plans'] as const
 export type BillingSubView = (typeof BILLING_VIEWS)[number]
+
+// Tag navigations that step into Plans from Overview so Portal can distinguish
+// Overview → View plans (show the back arrow) from direct menu/deep-link entry.
+const BILLING_PLANS_ORIGIN_STATE = { billingPlansOrigin: 'overview' } as const
+
+function isOpenedFromOverview(state: unknown): boolean {
+  return (
+    typeof state === 'object' &&
+    state !== null &&
+    'billingPlansOrigin' in state &&
+    (state as { billingPlansOrigin?: unknown }).billingPlansOrigin === 'overview'
+  )
+}
 
 const FEATURE_BILLING_INVOICES = false
 
@@ -73,11 +91,15 @@ function SummaryCard({ label, value, tone }: { label: string; tone?: 'muted' | '
   )
 }
 
-function NoticeCard({ notice }: { notice: BillingNoticeView }) {
+/** `inStack`: the redesign's page stack owns the spacing below the notice. */
+function NoticeCard({ inStack = false, notice }: { inStack?: boolean; notice: BillingNoticeView }) {
   const warn = notice.tone === 'warn'
 
   return (
-    <div className={cn('mb-6 rounded-xl p-4', warn ? 'bg-(--ui-yellow)/10' : 'bg-(--ui-bg-quaternary)')}>
+    <div
+      className={cn('rounded-xl p-4', !inStack && 'mb-6', warn ? 'bg-(--ui-yellow)/10' : 'bg-(--ui-bg-quaternary)')}
+      data-slot="billing-notice"
+    >
       <div
         className={cn(
           'text-[length:var(--conversation-text-font-size)] font-medium',
@@ -104,7 +126,7 @@ function NoticeCard({ notice }: { notice: BillingNoticeView }) {
             type="button"
             variant="outline"
           >
-            {notice.action.label}
+            {externalActionLabel(notice.action.label)}
             <ExternalLink className="size-3.5" />
           </Button>
         ))}
@@ -205,7 +227,8 @@ function BuyCreditsRow({ billing, row }: { billing: BillingStateResponse; row: B
           />
           <Input
             aria-label={b.buyCredits.customAmount}
-            containerClassName="w-16"
+            className="[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+            containerClassName="w-24"
             disabled={controlsDisabled}
             inputMode="decimal"
             max={billing.max_usd ?? undefined}
@@ -369,7 +392,7 @@ function UsageRow({ row }: { row: BillingUsageRowView }) {
     <div className="@container">
       <div className="grid min-w-0 gap-2 py-3 @2xl:grid-cols-[minmax(0,180px)_minmax(0,1fr)_220px] @2xl:items-center @2xl:gap-4">
         <div className="min-w-0">
-          <div className="text-[length:var(--conversation-text-font-size)] font-medium text-foreground">
+          <div className="text-[length:var(--conversation-text-font-size)] font-normal text-foreground">
             {row.title}
           </div>
           <div className="mt-1 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
@@ -381,7 +404,7 @@ function UsageRow({ row }: { row: BillingUsageRowView }) {
         </div>
         <div
           className={cn(
-            'min-w-0 whitespace-nowrap text-[length:var(--conversation-text-font-size)] font-medium tabular-nums @2xl:w-[220px] @2xl:flex-none @2xl:text-right',
+            'min-w-0 whitespace-nowrap text-[length:var(--conversation-text-font-size)] font-normal tabular-nums @2xl:w-[220px] @2xl:flex-none @2xl:text-right',
             row.bar?.state === 'danger'
               ? 'text-destructive'
               : row.bar?.state === 'warn'
@@ -495,7 +518,19 @@ function BillingSettingsContent({
 }) {
   const { t } = useI18n()
   const b = t.settings.billing
+  const redesign = usePortalShell()
+  const pages = useSettingsPagesCopy()
+  const { hash, pathname, search, state } = useLocation()
+  const navigate = useNavigate()
   const [subView, setSubView] = useRouteEnumParam<BillingSubView>('bview', BILLING_VIEWS, 'overview')
+
+  const openPlansFromOverview = () => {
+    const params = new URLSearchParams(search)
+    params.set('bview', 'plans')
+    void navigate({ hash, pathname, search: `?${params}` }, { replace: true, state: BILLING_PLANS_ORIGIN_STATE })
+  }
+
+  const returnToOverview = () => setSubView('overview')
 
   // Fixture mode flows through the SAME query path — the simulated api (supplied by
   // BillingApiProvider in the DEV wrapper) backs these fetches — so there is no
@@ -532,10 +567,31 @@ function BillingSettingsContent({
   const showPlans = subView === 'plans' && view.status === 'normal' && Boolean(view.plan?.action)
 
   if (showPlans) {
+    const showBack = !redesign || isOpenedFromOverview(state)
+
     return (
       <SettingsContent>
         <BillingHeader fixtureName={fixtureName} onFixtureChange={onFixtureChange} />
-        <BillingPlansView onBack={() => setSubView('overview')} tiers={view.tiers} />
+        <BillingPlansView
+          onBack={showBack ? returnToOverview : undefined}
+          onScheduled={returnToOverview}
+          tiers={view.tiers}
+        />
+      </SettingsContent>
+    )
+  }
+
+  if (redesign) {
+    return (
+      <SettingsContent>
+        <SettingsPageDescription>{pages.intro.account}</SettingsPageDescription>
+        <BillingHeader fixtureName={fixtureName} onFixtureChange={onFixtureChange} />
+        <RedesignBillingOverview
+          accountRows={accountRows}
+          billing={billing}
+          onViewPlans={openPlansFromOverview}
+          view={view}
+        />
       </SettingsContent>
     )
   }
@@ -556,7 +612,7 @@ function BillingSettingsContent({
 
       {view.plan && (
         <SettingsSection icon={Package} title={b.sections.plan}>
-          <CurrentPlanCard onViewPlans={() => setSubView('plans')} plan={view.plan} />
+          <CurrentPlanCard onViewPlans={openPlansFromOverview} plan={view.plan} />
           {view.planFootnote && (
             <div className="mt-1 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
               {view.planFootnote}
@@ -596,6 +652,59 @@ function BillingSettingsContent({
         ) : null
       }
     </SettingsContent>
+  )
+}
+
+interface RedesignBillingOverviewProps {
+  accountRows: BillingAccountRowView[]
+  billing?: BillingStateResponse
+  view: BillingView
+  onViewPlans: () => void
+}
+
+/** Account & Plan (856:1835): one "Plan & credits" card — plan, balance, money controls, payment
+ *  method — then usage. Same rows and actions as classic; the summary tiles become rows, minus the
+ *  plan and auto-refill tiles whose own rows already say it. */
+function RedesignBillingOverview({ accountRows, billing, view, onViewPlans }: RedesignBillingOverviewProps) {
+  const { t } = useI18n()
+  const b = t.settings.billing
+  const pages = useSettingsPagesCopy()
+
+  const summary = view.summary.filter(
+    item => !(view.plan && item.id === 'plan') && !(view.refillRow && item.id === 'autoRefill')
+  )
+
+  return (
+    <SettingsOverview>
+      {view.notice && <NoticeCard inStack notice={view.notice} />}
+      <SettingsGroup title={pages.account.planCredits}>
+        <SettingsCard>
+          {view.plan && <CurrentPlanRow onViewPlans={onViewPlans} plan={view.plan} />}
+          {summary.map(item => (
+            <ListRow
+              action={<span className={cn('billing-summary-value', item.tone && `is-${item.tone}`)}>{item.value}</span>}
+              key={item.id}
+              title={item.label}
+            />
+          ))}
+          {accountRows.map(row => (
+            <AccountRow billing={billing} key={row.id} row={row} />
+          ))}
+          {view.paymentRow && <AccountRow billing={billing} row={view.paymentRow} />}
+          {billing?.keep_going_on_credits != null && <KeepGoingOnCreditsRow enabled={billing.keep_going_on_credits} />}
+        </SettingsCard>
+        {view.planFootnote && <p className="billing-footnote">{view.planFootnote}</p>}
+      </SettingsGroup>
+      {view.usageRows.length > 0 && (
+        <SettingsGroup meta={view.usagePlanName} title={b.sections.usage}>
+          <SettingsCard className="billing-usage-card">
+            {view.usageRows.map(row => (
+              <UsageRow key={row.id} row={row} />
+            ))}
+          </SettingsCard>
+        </SettingsGroup>
+      )}
+    </SettingsOverview>
   )
 }
 

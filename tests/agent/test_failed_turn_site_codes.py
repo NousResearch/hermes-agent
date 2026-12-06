@@ -66,7 +66,7 @@ def test_context_rejection_far_below_the_window_is_not_blamed_on_the_conversatio
     """A single-slot local server rejecting a ~3k-token request (another thread held its
     context) must not read as "this conversation has grown too long": no compression, transient
     + retryable, and the gateway's overflow verdict (drop message / auto-reset) stays off."""
-    from gateway.run_turn import is_context_overflow_failure_result
+    from gateway.run_turn_context_overflow import is_context_overflow_failure_result
 
     verdict, compressed = _context_rejection(3_000)
     result = verdict.result
@@ -110,6 +110,19 @@ def test_process_transport_context_rejection_compresses_like_hosted_route(monkey
         47_000, window=1_000_000, base_url=base_url, provider=profile.name, error="prompt is too long",
     )
     assert compressed and verdict.action == "break"
+
+
+def test_unparseable_output_cap_rejection_is_not_a_gateway_overflow():
+    """An output-cap 400 with no stated limit fails fast without compressing; on a long gateway
+    session it must still take the failed-turn path (user row kept, boundary closed), not the
+    #1630 overflow skip (#134261)."""
+    from gateway.run_turn_context_overflow import is_context_overflow_failure_result
+
+    verdict, compressed = _context_rejection(
+        3_000, error="HTTP 400: max_tokens must be less than or equal to the model output limit",
+    )
+    assert not compressed and verdict.action == "return"
+    assert not is_context_overflow_failure_result(verdict.result, history_len=407)
 
 
 def test_empty_response_exhaustion_has_one_text_everywhere():

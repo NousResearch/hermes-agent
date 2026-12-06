@@ -1,9 +1,11 @@
 import { type MutableRefObject, useEffect, useRef } from 'react'
 
 import { isNewChatRoute } from '@/app/routes'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { type SessionResumeRequest, setResumeExhaustedSessionId } from '@/store/session'
 import type { SessionProfileRoute } from '@/store/session-request-router'
 import { markSelectionRestore } from '@/store/session-states'
+import { secondaryWindowOwnerRoute } from '@/store/windows'
 
 import { useResumeReattach } from './use-resume-reattach'
 import { MAX_RESUME_RETRIES, type ResumeAttemptOptions, resumeRetryDelayMs } from './use-session-actions/resume-latches'
@@ -56,7 +58,10 @@ function dispatchRouteResume(
   sessionResumeRequest: SessionResumeRequest | null,
   explicitlyRequested: boolean
 ): void {
-  const ownerRoute = sessionResumeRequest?.sessionId === routedSessionId ? sessionResumeRequest.ownerRoute : undefined
+  const ownerRoute =
+    (sessionResumeRequest?.sessionId === routedSessionId ? sessionResumeRequest.ownerRoute : undefined) ??
+    secondaryWindowOwnerRoute() ??
+    undefined
 
   if (explicitlyRequested && sessionResumeRequest?.authoritativeSnapshot) {
     void resumeSession(routedSessionId, true, ownerRoute, { authoritativeSnapshot: true })
@@ -64,6 +69,22 @@ function dispatchRouteResume(
     void resumeSession(routedSessionId, true, ownerRoute)
   } else {
     void resumeSession(routedSessionId, true)
+  }
+}
+
+/** Manual Retry on the exhausted-resume overlay: keep a secondary pop-out pinned
+ *  to its URL owner so a conflicting remembered hint for the same stored id on
+ *  another gateway cannot hijack the retry. */
+export function retryManualRouteResume(
+  resumeSession: RouteResumeOptions['resumeSession'],
+  sessionId: string
+): void {
+  const ownerRoute = isBrowserHostedDesktop() ? (secondaryWindowOwnerRoute() ?? undefined) : undefined
+
+  if (ownerRoute) {
+    void resumeSession(sessionId, true, ownerRoute)
+  } else {
+    void resumeSession(sessionId, true)
   }
 }
 
@@ -128,7 +149,7 @@ export function useRouteResume({
   const prevResumeExhaustedRef = useRef<string | null>(null)
   const handledResumeRequestRef = useRef(0)
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const gatewayOpen = gatewayState === 'open'
     const pathnameChanged = lastPathnameRef.current !== locationPathname
@@ -270,7 +291,7 @@ export function useRouteResume({
   // again. resumeSession clears resumeFailedSessionId on its next attempt; a
   // success keeps it clear (the effect's guard then no-ops), a repeat failure
   // re-arms it and we back off further, capped at MAX_RESUME_RETRIES.
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     // Detect the exhausted-latch armed->cleared edge for the current route. Only
     // resumeSession clears $resumeExhaustedSessionId (manual Retry / reconnect /
@@ -351,7 +372,13 @@ export function useRouteResume({
       // having fired. A flapping backend could then hit MAX in a couple of
       // re-renders with far fewer than MAX real attempts. (Point 3)
       retryAttemptRef.current += 1
-      void resumeSession(sessionId, true)
+      const windowOwner = secondaryWindowOwnerRoute()
+
+      if (windowOwner) {
+        void resumeSession(sessionId, true, windowOwner)
+      } else {
+        void resumeSession(sessionId, true)
+      }
     }, resumeRetryDelayMs(attempt))
 
     return () => clearTimeout(timer)

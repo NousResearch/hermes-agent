@@ -1091,11 +1091,14 @@ class GatewayAgent:
             self._todo_from_result(result)
         diff = payload.get("inline_diff")
         if isinstance(diff, str) and diff:
-            from cli import _cprint
-            from hermes_cli.cli_modern_layout import diff_printer
-            emit = diff_printer(_cprint)
-            for line in diff.rstrip("\n").splitlines():
-                emit(line)
+            # The CLI wires tool_complete_callback only when display.inline_diffs is on, and
+            # -Q sets suppress_status_output (and clears the callback), so honour both gates.
+            if not self.suppress_status_output and self.tool_complete_callback is not None:
+                from cli import _cprint
+                from hermes_cli.cli_modern_layout import diff_printer
+                emit = diff_printer(_cprint)
+                for line in diff.rstrip("\n").splitlines():
+                    emit(line)
             if name == "delegate_task" and self.tool_complete_callback is not None:
                 self.tool_complete_callback(call_id, name, args, result)
         elif self.tool_complete_callback is not None:

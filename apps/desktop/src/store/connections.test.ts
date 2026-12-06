@@ -829,37 +829,6 @@ describe('selectConnection', () => {
     expect($pendingConnectionId.get()).toBeNull()
   })
 
-  it('a machine woken for a pick that a newer pick superseded is never switched to', async () => {
-    setConnectionsRegistry(registry)
-    $connection.set({ connectionId: 'local', mode: 'local' })
-    const woken = deferred<boolean>()
-    const wake = vi.fn(() => woken.promise)
-
-    const first = selectConnection('homelab', { wake })
-    await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(1))
-    expect($pendingConnectionId.get()).toBe('homelab')
-    await selectConnection('work-vps')
-    woken.resolve(true) // the sleeping machine answers after the user chose another one
-    await first
-
-    expect(openGatewayAgent.mock.calls.map(([id]) => id)).toEqual(['work-vps'])
-    expect(ensureGatewayAgent.mock.calls.map(([id]) => id)).toEqual(['work-vps'])
-    expect($connection.get()?.connectionId).toBe('work-vps')
-    expect(setLastUsed).toHaveBeenCalledTimes(1)
-    expect($pendingConnectionId.get()).toBeNull()
-  })
-
-  it('a wake that fails ends its pick quietly and leaves the gateway in front alone', async () => {
-    setConnectionsRegistry(registry)
-    $connection.set({ connectionId: 'local', mode: 'local' })
-
-    await selectConnection('homelab', { wake: async () => false })
-
-    expect(openGatewayAgent).not.toHaveBeenCalled()
-    expect($connection.get()?.connectionId).toBe('local')
-    expect($pendingConnectionId.get()).toBeNull()
-  })
-
   it('a slow-but-healthy cold dial is not a failed pick: it caps only past the ssh layer budget', async () => {
     vi.useFakeTimers()
 

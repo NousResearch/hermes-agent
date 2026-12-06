@@ -20,8 +20,10 @@ interface RosterSourceReach {
 }
 
 /** A machine's state as the app knows it: the gateway's own for the window's machine, the roster's
- *  reach for another. A Hermes Cloud machine the roster defers (asleep or stopped: it is not asked,
- *  so it is not woken) keeps only last-known agents, so it is offline rather than Connected. */
+ *  reach for another. A sleeping Hermes Cloud machine is available like any reachable one: the
+ *  roster only stops BACKGROUND contact with it (it is not asked, so it is not woken), and opening
+ *  it or sending to it wakes it. Auto-saved and adopted rows read alike (the roster publishes both by
+ *  the machine link, `rosterSourceKind`). */
 export function machineState(
   connectionId: null | string,
   selected: boolean,
@@ -29,9 +31,8 @@ export function machineState(
   roster: null | { sources: readonly RosterSourceReach[] }
 ): MachineState {
   const source = roster?.sources.find(source => source.connectionId === connectionId)
-  const deferredCloud = source?.kind === 'cloud' && source.error === 'connect-on-demand'
 
-  return selected ? gatewayState : source ? (source.reachable && !deferredCloud ? 'open' : 'closed') : 'idle'
+  return selected ? gatewayState : source ? (source.reachable ? 'open' : 'closed') : 'idle'
 }
 
 export function useMachineStatusText(): Record<MachineState, string> {

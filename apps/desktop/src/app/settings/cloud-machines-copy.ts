@@ -28,7 +28,6 @@ export interface CloudMachinesCopy {
   start: string
   startFailed: string
   /** Use machine woke it, but it was still starting when the switch's time ran out. */
-  wakeTimedOut: string
   /** The install login predates the Cloud scope (`errorCode: cloud_scope_required`). */
   signInAgain: string
   scopeRequiredHint: string
@@ -87,7 +86,7 @@ const en: CloudMachinesCopy = {
   loading: 'Loading Hermes Cloud machines',
   loadFailed: 'Couldn’t read your Hermes Cloud accounts.',
   tooOld: 'This Hermes is too old to list your Cloud machines. Update it to see them here.',
-  noGateway: 'Hermes Cloud needs a running Hermes: neither this computer’s nor the active connection’s answered.',
+  noGateway: 'Hermes Cloud needs this computer’s Hermes running, and it did not answer.',
   retry: 'Try again',
   noMachines: 'No machines in this team yet.',
   listStale: error => `Couldn’t refresh (${error}). Showing the last list.`,
@@ -97,7 +96,6 @@ const en: CloudMachinesCopy = {
   missing: 'No longer in this team',
   start: 'Start',
   startFailed: 'Couldn’t start the machine',
-  wakeTimedOut: 'The machine is still starting. Choose Use machine again in a minute.',
   signInAgain: 'Sign in again',
   scopeRequiredHint:
     'This sign-in predates Hermes Cloud access. Sign in to Nous again (Providers settings, or `hermes auth login nous`) to open machines from this account.',
@@ -159,8 +157,7 @@ const de: CloudMachinesCopy = {
   loading: 'Hermes-Cloud-Maschinen werden geladen',
   loadFailed: 'Deine Hermes-Cloud-Konten konnten nicht gelesen werden.',
   tooOld: 'Dieses Hermes ist zu alt, um deine Cloud-Maschinen aufzulisten. Aktualisiere es, um sie hier zu sehen.',
-  noGateway:
-    'Hermes Cloud braucht ein laufendes Hermes: Weder das dieses Computers noch das der aktiven Verbindung hat geantwortet.',
+  noGateway: 'Hermes Cloud braucht das laufende Hermes dieses Computers, und es hat nicht geantwortet.',
   retry: 'Erneut versuchen',
   noMachines: 'Noch keine Maschinen in diesem Team.',
   listStale: error => `Aktualisierung fehlgeschlagen (${error}). Die letzte Liste wird angezeigt.`,
@@ -170,7 +167,6 @@ const de: CloudMachinesCopy = {
   missing: 'Nicht mehr in diesem Team',
   start: 'Starten',
   startFailed: 'Die Maschine konnte nicht gestartet werden',
-  wakeTimedOut: 'Die Maschine startet noch. Wähle in einer Minute erneut „Maschine nutzen“.',
   signInAgain: 'Erneut anmelden',
   scopeRequiredHint:
     'Diese Anmeldung ist älter als der Hermes-Cloud-Zugriff. Melde dich erneut bei Nous an (Anbieter-Einstellungen oder `hermes auth login nous`), um Maschinen mit diesem Konto zu öffnen.',
@@ -238,8 +234,7 @@ const es: CloudMachinesCopy = {
   loading: 'Cargando máquinas de Hermes Cloud',
   loadFailed: 'No se pudieron leer tus cuentas de Hermes Cloud.',
   tooOld: 'Este Hermes es demasiado antiguo para mostrar tus máquinas de Cloud. Actualízalo para verlas aquí.',
-  noGateway:
-    'Hermes Cloud necesita un Hermes en marcha: no respondió ni el de este equipo ni el de la conexión activa.',
+  noGateway: 'Hermes Cloud necesita el Hermes de este equipo en marcha, y no respondió.',
   retry: 'Reintentar',
   noMachines: 'Todavía no hay máquinas en este equipo.',
   listStale: error => `No se pudo actualizar (${error}). Se muestra la última lista.`,
@@ -249,7 +244,6 @@ const es: CloudMachinesCopy = {
   missing: 'Ya no está en este equipo',
   start: 'Iniciar',
   startFailed: 'No se pudo iniciar la máquina',
-  wakeTimedOut: 'La máquina aún se está iniciando. Vuelve a elegir Usar máquina en un minuto.',
   signInAgain: 'Volver a iniciar sesión',
   scopeRequiredHint:
     'Este inicio de sesión es anterior al acceso a Hermes Cloud. Vuelve a iniciar sesión en Nous (ajustes de Proveedores o `hermes auth login nous`) para abrir máquinas con esta cuenta.',
@@ -317,8 +311,7 @@ const fr: CloudMachinesCopy = {
   loading: 'Chargement des machines Hermes Cloud',
   loadFailed: 'Impossible de lire vos comptes Hermes Cloud.',
   tooOld: 'Ce Hermes est trop ancien pour lister vos machines Cloud. Mettez-le à jour pour les voir ici.',
-  noGateway:
-    'Hermes Cloud a besoin d’un Hermes actif : ni celui de cet ordinateur ni celui de la connexion active n’a répondu.',
+  noGateway: 'Hermes Cloud a besoin du Hermes de cet ordinateur en marche, et il n’a pas répondu.',
   retry: 'Réessayer',
   noMachines: 'Aucune machine dans cette équipe pour l’instant.',
   listStale: error => `Actualisation impossible (${error}). La dernière liste est affichée.`,
@@ -328,7 +321,6 @@ const fr: CloudMachinesCopy = {
   missing: 'Ne fait plus partie de cette équipe',
   start: 'Démarrer',
   startFailed: 'Impossible de démarrer la machine',
-  wakeTimedOut: 'La machine démarre encore. Choisissez à nouveau Utiliser la machine dans une minute.',
   signInAgain: 'Se reconnecter',
   scopeRequiredHint:
     'Cette connexion est antérieure à l’accès Hermes Cloud. Reconnectez-vous à Nous (réglages Fournisseurs, ou `hermes auth login nous`) pour ouvrir des machines avec ce compte.',
@@ -396,8 +388,7 @@ const ja: CloudMachinesCopy = {
   loading: 'Hermes Cloud のマシンを読み込み中',
   loadFailed: 'Hermes Cloud のアカウントを読み込めませんでした。',
   tooOld: 'この Hermes は古いため、Cloud マシンを一覧表示できません。更新すると、ここに表示されます。',
-  noGateway:
-    'Hermes Cloud には実行中の Hermes が必要です。このコンピューターのものも、アクティブな接続のものも応答しませんでした。',
+  noGateway: 'Hermes Cloud にはこのコンピューターで実行中の Hermes が必要ですが、応答しませんでした。',
   retry: '再試行',
   noMachines: 'このチームにはまだマシンがありません。',
   listStale: error => `更新できませんでした（${error}）。前回の一覧を表示しています。`,
@@ -407,7 +398,6 @@ const ja: CloudMachinesCopy = {
   missing: 'このチームにはもうありません',
   start: '起動',
   startFailed: 'マシンを起動できませんでした',
-  wakeTimedOut: 'マシンはまだ起動中です。1 分後にもう一度「マシンを使う」を選んでください。',
   signInAgain: 'もう一度サインイン',
   scopeRequiredHint:
     'このサインインは Hermes Cloud へのアクセスより前のものです。このアカウントでマシンを開くには、Nous にもう一度サインインしてください（プロバイダー設定、または `hermes auth login nous`）。',
@@ -472,7 +462,7 @@ const zh: CloudMachinesCopy = {
   loading: '正在加载 Hermes Cloud 机器',
   loadFailed: '无法读取你的 Hermes Cloud 账户。',
   tooOld: '此 Hermes 版本过旧，无法列出你的 Cloud 机器。更新后即可在这里看到它们。',
-  noGateway: 'Hermes Cloud 需要正在运行的 Hermes：这台电脑上的和当前连接的都没有响应。',
+  noGateway: 'Hermes Cloud 需要这台电脑上正在运行的 Hermes，但它没有响应。',
   retry: '重试',
   noMachines: '这个团队还没有机器。',
   listStale: error => `无法刷新（${error}）。正在显示上次的列表。`,
@@ -482,7 +472,6 @@ const zh: CloudMachinesCopy = {
   missing: '已不在此团队中',
   start: '启动',
   startFailed: '无法启动机器',
-  wakeTimedOut: '机器仍在启动。请一分钟后再次选择“使用机器”。',
   signInAgain: '重新登录',
   scopeRequiredHint:
     '此登录早于 Hermes Cloud 访问权限。请重新登录 Nous（在提供商设置中，或运行 `hermes auth login nous`），以便用此账户打开机器。',
@@ -539,7 +528,7 @@ const zhHant: CloudMachinesCopy = {
   loading: '正在載入 Hermes Cloud 機器',
   loadFailed: '無法讀取你的 Hermes Cloud 帳戶。',
   tooOld: '此 Hermes 版本過舊，無法列出你的 Cloud 機器。更新後即可在這裡看到它們。',
-  noGateway: 'Hermes Cloud 需要正在執行的 Hermes：這台電腦上的和目前連線的都沒有回應。',
+  noGateway: 'Hermes Cloud 需要這台電腦上正在執行的 Hermes，但它沒有回應。',
   retry: '重試',
   noMachines: '這個團隊還沒有機器。',
   listStale: error => `無法重新整理（${error}）。正在顯示上次的清單。`,
@@ -549,7 +538,6 @@ const zhHant: CloudMachinesCopy = {
   missing: '已不在此團隊中',
   start: '啟動',
   startFailed: '無法啟動機器',
-  wakeTimedOut: '機器仍在啟動。請一分鐘後再次選擇「使用機器」。',
   signInAgain: '重新登入',
   scopeRequiredHint:
     '此登入早於 Hermes Cloud 存取權限。請重新登入 Nous（在提供者設定中，或執行 `hermes auth login nous`），以便用此帳戶開啟機器。',
@@ -607,7 +595,7 @@ const ru: CloudMachinesCopy = {
   loading: 'Загрузка машин Hermes Cloud',
   loadFailed: 'Не удалось прочитать ваши аккаунты Hermes Cloud.',
   tooOld: 'Эта версия Hermes слишком старая, чтобы показать ваши машины Cloud. Обновите её, чтобы увидеть их здесь.',
-  noGateway: 'Для Hermes Cloud нужен запущенный Hermes: не ответил ни этот компьютер, ни активное подключение.',
+  noGateway: 'Для Hermes Cloud нужен запущенный Hermes на этом компьютере, но он не ответил.',
   retry: 'Повторить',
   noMachines: 'В этой команде пока нет машин.',
   listStale: error => `Не удалось обновить (${error}). Показан последний список.`,
@@ -617,7 +605,6 @@ const ru: CloudMachinesCopy = {
   missing: 'Больше не в этой команде',
   start: 'Запустить',
   startFailed: 'Не удалось запустить машину',
-  wakeTimedOut: 'Машина ещё запускается. Через минуту снова выберите «Использовать машину».',
   signInAgain: 'Войти снова',
   scopeRequiredHint:
     'Этот вход сделан до появления доступа к Hermes Cloud. Войдите в Nous снова (настройки провайдеров или `hermes auth login nous`), чтобы открывать машины с этого аккаунта.',
@@ -681,7 +668,7 @@ const ar: CloudMachinesCopy = {
   loading: 'جارٍ تحميل أجهزة Hermes Cloud',
   loadFailed: 'تعذّرت قراءة حسابات Hermes Cloud الخاصة بك.',
   tooOld: 'إصدار Hermes هذا أقدم من أن يعرض أجهزة Cloud الخاصة بك. حدّثه لتراها هنا.',
-  noGateway: 'يحتاج Hermes Cloud إلى Hermes قيد التشغيل: لم يستجب Hermes هذا الكمبيوتر ولا Hermes الاتصال النشط.',
+  noGateway: 'يحتاج Hermes Cloud إلى تشغيل Hermes على هذا الكمبيوتر، ولم يستجب.',
   retry: 'إعادة المحاولة',
   noMachines: 'لا توجد أجهزة في هذا الفريق بعد.',
   listStale: error => `تعذّر التحديث (${error}). تُعرض آخر قائمة.`,
@@ -691,7 +678,6 @@ const ar: CloudMachinesCopy = {
   missing: 'لم يعد في هذا الفريق',
   start: 'تشغيل',
   startFailed: 'تعذّر تشغيل الجهاز',
-  wakeTimedOut: 'لا يزال الجهاز قيد التشغيل. اختر «استخدام الجهاز» مرة أخرى بعد دقيقة.',
   signInAgain: 'تسجيل الدخول مجددًا',
   scopeRequiredHint:
     'تسجيل الدخول هذا أقدم من صلاحية الوصول إلى Hermes Cloud. سجّل الدخول إلى Nous مجددًا (من إعدادات المزوّدين، أو `hermes auth login nous`) لفتح الأجهزة من هذا الحساب.',

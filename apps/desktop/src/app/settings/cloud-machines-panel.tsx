@@ -13,7 +13,6 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { Loader } from '@/components/ui/loader'
 import type { DesktopRegistryConnection } from '@/global'
 import { Check, Cloud, Loader2, MoreHorizontal, RefreshCw } from '@/lib/icons'
-import { SOURCE_SWITCH_DIAL_TIMEOUT_MS } from '@/lib/with-timeout'
 import { notifyError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -46,12 +45,11 @@ import { SettingsCard, SettingsGroup } from './settings-card'
 const SCOPE_REQUIRED = 'cloud_scope_required'
 
 /** Switching to a saved Cloud row: which one is live in this window, which is mid-switch, and how.
- *  `wake` (a sleeping machine) runs inside the switch, which owns the busy state and drops it once
- *  a newer choice is made (`selectConnection`'s `wake`). */
+ *  A sleeping machine needs nothing first: the dial itself wakes it. */
 export interface CloudUseMachine {
   activeConnectionId: null | string
   connectingId: null | string
-  onUse: (connectionId: string, url?: string, wake?: () => Promise<boolean>) => void
+  onUse: (connectionId: string, url?: string) => void
 }
 
 interface CloudMachinesSectionProps {
@@ -308,11 +306,12 @@ interface CloudMachineRowProps {
 
 type MachineAction = 'none' | 'start' | 'thisDevice' | 'use'
 
-/** A machine that must be started (woken) before it answers: stopped or asleep. */
+/** A machine that is not running: an unsaved one offers Start. */
 const ASLEEP: ReadonlySet<string> = new Set(['sleeping', 'stopped'])
 
-/** What a machine row offers, first match wins. A saved machine that is asleep offers Use
- *  machine, which wakes it first; one not saved yet offers Start. */
+/** What a machine row offers, first match wins. A saved machine offers Use machine whatever its
+ *  state (a sleeping one wakes on the dial; a stopped one fails as any saved Cloud row does); one
+ *  not saved yet offers Start. */
 function machineAction(
   machine: CloudMachine,
   account: CloudAccount,
@@ -335,32 +334,18 @@ function CloudMachineRow({ account, bridge, copy, machine, publish, self, use }:
   const kind = machineStatusKind(machine)
   const health = machineHealthLabel(machine, copy)
 
-  // The user's own action is the one thing that wakes a machine: background reads never do.
-  // `untilRunning` (Use machine) resolves true only once the listing says RUNNING: the start route
-  // answers 202 while the machine is still STARTING, and a dial before then is refused.
-  const start = async (untilRunning = false): Promise<boolean> => {
+  // Start, for a machine not saved as a connection yet; a saved one is simply used (Use machine).
+  const start = async (): Promise<void> => {
     setStarting(true)
 
     try {
       await bridge.startMachine(account.id, machine.id)
-
-      return untilRunning
-        ? await waitUntilRunning(bridge, account.id, machine.id, publish, copy)
-        : (publish(await bridge.refresh(account.id)), true)
+      publish(await bridge.refresh(account.id))
     } catch (err) {
       notifyError(new Error(actionErrorMessage(err, copy)), copy.startFailed)
-
-      return false
     } finally {
       setStarting(false)
     }
-  }
-
-  const wakeFirst = account.canCreate && ASLEEP.has(kind)
-
-  const rowUse: CloudUseMachine | undefined = use && {
-    ...use,
-    onUse: (id, url) => (wakeFirst ? use.onUse(id, url, () => start(true)) : use.onUse(id, url))
   }
 
   const actions: Record<MachineAction, () => ReactNode> = {
@@ -373,8 +358,8 @@ function CloudMachineRow({ account, bridge, copy, machine, publish, self, use }:
     ),
     thisDevice: () => <Pill tone="primary">{copy.page.thisDevice}</Pill>,
     use: () =>
-      rowUse && machine.connectionId ? (
-        <UseMachineAction connectionId={machine.connectionId} url={machine.dashboardUrl ?? undefined} use={rowUse} />
+      use && machine.connectionId ? (
+        <UseMachineAction connectionId={machine.connectionId} url={machine.dashboardUrl ?? undefined} use={use} />
       ) : undefined
   }
 
@@ -402,44 +387,6 @@ function CloudMachineRow({ account, bridge, copy, machine, publish, self, use }:
       />
     </div>
   )
-}
-
-/** How often a woken machine's account is re-listed while it starts. */
-export const WAKE_POLL_MS = 3_000
-
-/**
- * Re-list the account until the machine is RUNNING (and awake), within the pick's time limit
- * (`SOURCE_SWITCH_DIAL_TIMEOUT_MS`). False, with a notice, for a machine that failed or is still
- * starting at the limit: the switch then ends quietly instead of dialling a machine that refuses.
- */
-export async function waitUntilRunning(
-  bridge: CloudMachinesBridge,
-  accountId: string,
-  machineId: string,
-  publish: (snapshot: CloudMachinesSnapshot) => void,
-  copy: CloudMachinesCopy,
-  limitMs = SOURCE_SWITCH_DIAL_TIMEOUT_MS
-): Promise<boolean> {
-  const deadline = Date.now() + limitMs
-
-  for (;;) {
-    const snapshot = await bridge.refresh(accountId)
-    publish(snapshot)
-    const listed = snapshot.accounts.find(e => e.account.id === accountId)?.machines.find(m => m.id === machineId)
-    const kind = listed ? machineStatusKind(listed) : 'unknown'
-
-    if (kind === 'running') {
-      return true
-    }
-
-    if (kind === 'error' || Date.now() + WAKE_POLL_MS > deadline) {
-      notifyError(new Error(kind === 'error' ? copy.errors.not_startable : copy.wakeTimedOut), copy.startFailed)
-
-      return false
-    }
-
-    await new Promise(resolve => setTimeout(resolve, WAKE_POLL_MS))
-  }
 }
 
 function hostOf(url: string): string {

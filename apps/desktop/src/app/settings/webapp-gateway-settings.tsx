@@ -121,11 +121,11 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
     />
   ) : null
 
-  const switchToMachine = async (id: string, wake?: () => Promise<boolean>) => {
+  const switchToMachine = async (id: string) => {
     setConnectingId(id)
 
     try {
-      await selectConnection(id, { wake })
+      await selectConnection(id)
     } catch (err) {
       notifyError(err, g.cloudConnectFailed)
     } finally {
@@ -141,7 +141,7 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
         activeConnectionId={activeConnectionId}
         connectingId={connectingId}
         connections={registry?.connections ?? []}
-        onUse={(id, _url, wake) => void switchToMachine(id, wake)}
+        onUse={id => void switchToMachine(id)}
       />
     ),
     local: () => (hostRow ? <SettingsCard>{hostRow}</SettingsCard> : null),

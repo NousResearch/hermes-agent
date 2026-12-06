@@ -26,6 +26,7 @@ import { refreshFleetRoster } from '@/store/fleet-roster'
 import { notify, notifyError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
 
+import { cloudMachineLink } from '../../../electron/cloud-machines-types'
 import { connectionTargetKey } from '../../../electron/connection-target'
 
 import { useCloudRegistryWiring } from './cloud-machines-panel'
@@ -574,7 +575,8 @@ export function ConnectionsRegistrySection({
     // led to when the dialog drew. A machine added meanwhile is not in the plan, and a listed id
     // pointed elsewhere meanwhile is refused, so nothing is updated without being named.
     const listed = registry?.connections ?? []
-    const targets = listed.filter(connection => connection.kind !== 'cloud')
+    // A Hermes Cloud machine (by its machine link: an adopted `remote` row too) is updated by the platform.
+    const targets = listed.filter(connection => connection.kind !== 'cloud' && !cloudMachineLink(connection))
 
     const confirmed = await confirm({
       cancelLabel: t.common.cancel,

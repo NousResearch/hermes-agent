@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 
 import type { DesktopRegistryConnection } from '@/global'
-import { NO_GATEWAY_CODE, routeToAnsweringGateway } from '@/lib/cloud-gateway-route'
+import { NO_GATEWAY_CODE, toLocalGateway } from '@/lib/cloud-gateway-route'
 import { createCloudMachinesClient, ROUTE_MISSING_CODE } from '@/lib/cloud-machines-client'
 import { hostHas } from '@/lib/host-capabilities'
-import { $connectionsRegistry } from '@/store/connection-registry-state'
-import { $activeConnectionId } from '@/store/connections'
 
 import type {
   CloudAccountSnapshot,
@@ -22,9 +20,8 @@ let native: null | { api: Window['hermesDesktop']['api']; bridge: CloudMachinesB
 /**
  * The one Hermes Cloud machines bridge: the renderer's REST client over the attached gateway.
  * The Webapp's browser bridge builds it over the serving gateway (`cloud.machines`); native
- * Desktop builds it here over its api transport: the local gateway (it holds the install's
- * Nous login) when it answers, else the window's active connection's gateway (never the preload's
- * own machines bridge).
+ * Desktop builds it here over its api transport, to the local gateway only (it holds the install's
+ * Nous login; `toLocalGateway`).
  */
 export function cloudMachinesBridge(): CloudMachinesBridge | undefined {
   const desktop = window.hermesDesktop
@@ -38,10 +35,7 @@ export function cloudMachinesBridge(): CloudMachinesBridge | undefined {
   }
 
   if (native?.api !== desktop.api) {
-    const active = () => $activeConnectionId.get() ?? $connectionsRegistry.get()?.primary ?? null
-    const api = routeToAnsweringGateway(desktop.api, active)
-
-    native = { api: desktop.api, bridge: createCloudMachinesClient({ api }) }
+    native = { api: desktop.api, bridge: createCloudMachinesClient({ api: toLocalGateway(desktop.api) }) }
   }
 
   return native.bridge

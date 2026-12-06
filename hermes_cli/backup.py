@@ -401,7 +401,8 @@ def _zip_sqlite_snapshot(zf: zipfile.ZipFile, abs_path: Path, rel_path: Path, ou
 
     Staged beside the output zip: /tmp may be a small tmpfs that cannot hold large databases.
     """
-    with staged_backup_file(out_path.parent, "snapshot.db") as tmp_db:
+    # Nested inside the archive stage: reclaiming here deletes the live archive on shares that grant a second flock.
+    with staged_backup_file(out_path.parent, "snapshot.db", reclaim=False) as tmp_db:
         if not _snapshot_db(abs_path, tmp_db):
             warn_legacy_backup_file(abs_path)
             return None

@@ -3,7 +3,7 @@ import { MemoryRouter, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { SimplifiedNavigationSurface } from '@/app/contrib/simplified-navigation-surface'
-import { group, split } from '@/components/pane-shell/tree/model'
+import { allPaneIds, findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
 import { $hiddenTreePanes, $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
@@ -152,6 +152,41 @@ describe('each chat keeps its own tool panel (redesign)', () => {
     expect(openTools()).toEqual([])
     focus('chat-a')
     expect(openTools()).toEqual(['terminal'])
+  })
+
+  it('heals tools trapped in the left sessions group when binding in Portal, leaving Classic untouched', () => {
+    reset()
+    $shellChoice.set(true)
+    act(() => {
+      $layoutTree.set(
+        split('row', [
+          group(['sessions', 'portal-overview', 'files'], { active: 'portal-overview', id: 'grp-sessions' }),
+          group(['workspace'], { active: 'workspace', id: 'grp-main' })
+        ])
+      )
+    })
+    focus('chat-a')
+    stops.push(bindChatToolPanels())
+
+    const portalTree = $layoutTree.get()!
+    expect(findGroupOfPane(portalTree, 'sessions')?.panes).toEqual(['sessions'])
+    expect(portalTree.type).toBe('split')
+    const row = portalTree as Extract<typeof portalTree, { type: 'split' }>
+    const mainIndex = row.children.findIndex(child => allPaneIds(child).includes('workspace'))
+    const overviewIndex = row.children.findIndex(child => allPaneIds(child).includes('portal-overview'))
+    expect(overviewIndex).toBeGreaterThan(mainIndex)
+
+    reset()
+    $shellChoice.set(false)
+    const classicQuad = split('row', [
+      group(['sessions', 'files'], { active: 'sessions', id: 'grp-sessions' }),
+      group(['workspace'], { active: 'workspace', id: 'grp-main' })
+    ])
+    act(() => $layoutTree.set(classicQuad))
+    focus('chat-a')
+    stops.push(bindChatToolPanels())
+
+    expect(findGroupOfPane($layoutTree.get()!, 'sessions')?.panes).toEqual(['sessions', 'files'])
   })
 })
 

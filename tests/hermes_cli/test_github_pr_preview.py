@@ -262,6 +262,49 @@ def test_gh_token_cache_is_per_profile(monkeypatch):
     assert len(reads) == 2
 
 
+_LAUNCH_GH_ENV = {
+    "GH_TOKEN": "launch-gh-token",
+    "GITHUB_TOKEN": "launch-github-token",
+    "GH_ENTERPRISE_TOKEN": "launch-ghe-token",
+    "GITHUB_ENTERPRISE_TOKEN": "launch-github-ghe-token",
+    "GH_CONFIG_DIR": "/launch/gh",
+}
+
+
+def test_gh_child_env_drops_the_launch_profiles_credentials_for_a_routed_profile(monkeypatch):
+    for name, value in _LAUNCH_GH_ENV.items():
+        monkeypatch.setenv(name, value)
+    env = _in_scope({}, "/profiles/work", g._gh_env)
+    assert not set(_LAUNCH_GH_ENV) & set(env)
+    assert env.get("PATH") == __import__("os").environ.get("PATH")
+
+
+def test_gh_child_env_uses_the_profiles_own_config_dir_without_launch_tokens(monkeypatch):
+    for name, value in _LAUNCH_GH_ENV.items():
+        monkeypatch.setenv(name, value)
+    env = _in_scope({"GH_CONFIG_DIR": "/profiles/work/gh"}, "/profiles/work", g._gh_env)
+    assert env["GH_CONFIG_DIR"] == "/profiles/work/gh"
+    assert not {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"} & set(env)
+
+
+def test_gh_auth_token_and_gh_api_run_with_the_scrubbed_env(monkeypatch):
+    for name, value in _LAUNCH_GH_ENV.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(g, "_gh_path", lambda: "/usr/bin/gh")
+    seen = []
+
+    def fake_run(argv, *, timeout, env=None, **kwargs):
+        seen.append((argv[1], env))  # None result: the probe "failed", which every caller handles
+
+    monkeypatch.setattr(g, "bounded_probe_run", fake_run)
+    _in_scope({}, "/profiles/work", g._read_gh_token)
+    with pytest.raises(g._UpstreamError):
+        _in_scope({}, "/profiles/work", lambda: g._gh_fetch("o", "r", 7))
+    assert [cmd for cmd, _ in seen] == ["auth", "api"]
+    for _, env in seen:
+        assert env is not None and not set(_LAUNCH_GH_ENV) & set(env)
+
+
 def test_gh_is_located_through_the_platform_resolver(monkeypatch):
     asked = []
 

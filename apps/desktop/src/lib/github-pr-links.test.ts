@@ -6,10 +6,12 @@ import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
 import {
   __resetGithubPrPreviewCache,
   githubPrKey,
+  githubPrOwnerFor,
   isRestatedPrLabel,
   loadGithubPrPreview,
   parseGithubPrUrl,
-  peekGithubPrPreview
+  peekGithubPrPreview,
+  resetGithubPrPreviews
 } from './github-pr-links'
 
 const PREVIEW = {
@@ -180,6 +182,45 @@ describe('loadGithubPrPreview', () => {
       setApiRequestConnection(null)
       setApiRequestProfile(null)
     }
+  })
+
+  it('drops the last good preview when the owner now answers not found or unauthorized', async () => {
+    for (const failure of ['404: pull request not found or not accessible', '403 Forbidden', '401: Unauthorized']) {
+      __resetGithubPrPreviewCache()
+      vi.useFakeTimers()
+      api.mockResolvedValueOnce({ ...PREVIEW, state: 'open', merged: false })
+      expect((await loadGithubPrPreview(ref)).status).toBe('ready')
+
+      vi.advanceTimersByTime(5 * 60_000 + 1)
+      api.mockRejectedValueOnce(new Error(failure))
+      expect(await loadGithubPrPreview(ref)).toEqual({ status: 'error' })
+      vi.useRealTimers()
+    }
+  })
+
+  it('a tile owner overrides the window owner; an unscoped surface keeps the window owner', () => {
+    setApiRequestConnection('local')
+    setApiRequestProfile('default')
+
+    try {
+      expect(githubPrOwnerFor({ connectionId: 'remote-1', profile: 'work' })).toEqual({
+        connectionId: 'remote-1',
+        identity: 'remote-1',
+        profile: 'work'
+      })
+      expect(githubPrOwnerFor({ profile: 'work' })).toEqual({ connectionId: 'local', identity: 'local', profile: 'work' })
+      expect(githubPrOwnerFor({})).toEqual({ connectionId: 'local', identity: 'local', profile: 'default' })
+    } finally {
+      setApiRequestConnection(null)
+      setApiRequestProfile(null)
+    }
+  })
+
+  it('resetGithubPrPreviews forgets every cached preview', async () => {
+    api.mockResolvedValueOnce(PREVIEW)
+    expect((await loadGithubPrPreview(ref)).status).toBe('ready')
+    resetGithubPrPreviews()
+    expect(peekGithubPrPreview(ref)).toEqual({ status: 'loading' })
   })
 
   it('does not call anything without a bridge', async () => {

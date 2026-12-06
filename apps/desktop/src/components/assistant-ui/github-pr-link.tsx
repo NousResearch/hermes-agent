@@ -13,6 +13,7 @@ import { atom } from 'nanostores'
 import { type ComponentProps, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
+import { useComposerScope } from '@/app/chat/composer/scope'
 import { useI18n } from '@/i18n'
 import type { GithubPrLinkCopy } from '@/i18n/types_github_pr'
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
@@ -347,7 +348,9 @@ interface GithubPrLinkProps extends Omit<ComponentProps<'a'>, 'children' | 'href
  *  like every other chat link. */
 export function GithubPrLink({ children, className, href, label, prRef, ...rest }: GithubPrLinkProps) {
   const { t } = useI18n()
-  const { entry, recheck } = useGithubPrPreview(prRef)
+  // A session tile's transcript asks its own gateway and profile, not the foreground window's.
+  const scope = useComposerScope()
+  const { entry, recheck } = useGithubPrPreview(prRef, { connectionId: scope.connectionId, profile: scope.profile })
   const data = entry?.status === 'ready' ? entry.data : null
   const state = data?.state
   const shortened = isRestatedPrLabel(label, prRef)

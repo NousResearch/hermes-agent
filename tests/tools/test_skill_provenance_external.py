@@ -144,3 +144,31 @@ class TestWebRouterProvenanceTwin:
         by_name = {s["name"]: s["provenance"] for s in resp.json()}
         assert by_name.get("ext-skill") == "external"
         assert by_name.get("my-local") == "agent"
+
+    def test_router_labels_skill_behind_dir_symlink_external(self, client, external_home, tmp_path):
+        """#165114: discovery follows directory symlinks inside an external dir, so the
+        provenance lookups must too, or a mounted skill is labelled as agent-made."""
+        _link_skill_dir_into_external(tmp_path)
+        resp = client.get("/api/skills")
+        assert resp.status_code == 200, resp.text
+        by_name = {s["name"]: s["provenance"] for s in resp.json()}
+        assert by_name.get("linked-skill") == "external"
+
+
+def _link_skill_dir_into_external(tmp_path):
+    """``vault/linked`` -> a folder outside the vault that holds the skill ``linked-skill``."""
+    target = tmp_path / "shared-skills"
+    (target / "linked-skill").mkdir(parents=True)
+    (target / "linked-skill" / "SKILL.md").write_text(
+        "---\nname: linked-skill\ndescription: Reached through a dir symlink.\n---\n\n# Linked\n",
+        encoding="utf-8")
+    (tmp_path / "vault" / "linked").symlink_to(target, target_is_directory=True)
+
+
+class TestDirSymlinkInExternalDir:
+    """#165114: a skill reached through a directory symlink inside ``skills.external_dirs``."""
+
+    def test_skill_behind_dir_symlink_classifies_as_external(self, external_home, tmp_path):
+        _link_skill_dir_into_external(tmp_path)
+        from tools.skill_usage import provenance
+        assert provenance("linked-skill") == "external"

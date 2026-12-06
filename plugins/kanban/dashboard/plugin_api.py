@@ -17,7 +17,7 @@ import re
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
@@ -1837,14 +1837,14 @@ async def stream_events(ws: WebSocket):
             )
         except (WebSocketDisconnect, asyncio.CancelledError):
             return
-        except Exception as exc:
-            # 1008: the board is gone (archived/removed); 1011: its signal
-            # state is unavailable (legacy schema, unreadable database).
+        except (OSError, sqlite3.Error, signal_api.SignalUnavailable) as exc:
+            # 1008: the board is gone (archived/removed/replaced); 1011: its
+            # signal state is unavailable (legacy schema, unreadable database,
+            # lifecycle operation in progress). Anything else propagates.
             log.warning("Kanban signal event stream error: %s", exc)
-            try:
+            # The client may already be gone; closing then has nothing to tell it.
+            with suppress(RuntimeError, OSError, WebSocketDisconnect):
                 await ws.close(code=signal_api._signal_close_code(exc))
-            except Exception:
-                pass
         return
 
     await ws.accept()

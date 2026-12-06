@@ -39,7 +39,7 @@ class _Offer(NamedTuple):
 
 
 class _CarrierState:
-    __slots__ = ("delivered", "lock", "pending", "staged")
+    __slots__ = ("delivered", "dropped", "flushed", "lock", "pending", "staged")
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -48,6 +48,12 @@ class _CarrierState:
         # Attached to a tool result but not yet persisted: acknowledged only once the caller
         # confirms the flush that wrote that result.
         self.staged: list[_Offer] = []
+        # Tool row persisted, but pre-request compaction can still prune it before the next model
+        # call: acknowledged only once ``confirm_in_api_messages`` sees the carried text survive.
+        self.flushed: list[_Offer] = []
+        # Flushed offers whose carried text was pruned before serialization; returned as
+        # undelivered by ``take_outcome`` so the original delivery stays pending for the queue.
+        self.dropped: list[_Offer] = []
 
 
 def _state(agent: Any) -> _CarrierState:
@@ -113,8 +119,9 @@ def attach_to_tool_tail(agent: Any, messages: list) -> list[_Offer]:
 def confirm_attached(agent: Any, attached: list[_Offer], persisted: bool) -> None:
     """Record the tool-progress flush outcome for offers ``attach_to_tool_tail`` staged.
 
-    A persisted flush acknowledges them; a failed one keeps them staged, so ``take_outcome`` hands
-    them back at turn end and the result arrives again instead of vanishing behind a settled claim."""
+    A persisted flush moves them from ``staged`` to ``flushed`` — still awaiting confirmation
+    that pre-request compaction did not prune the tool row before the next API request.
+    A failed flush keeps them staged so ``take_outcome`` hands them back at turn end."""
     if not attached:
         return
     state = vars(agent).get(_STATE_ATTR)
@@ -124,7 +131,46 @@ def confirm_attached(agent: Any, attached: list[_Offer], persisted: bool) -> Non
     with state.lock:
         if persisted:
             state.staged = [item for item in state.staged if id(item) not in ids]
-            state.delivered.extend(item.key for item in attached)
+            state.flushed.extend(attached)
+
+
+def _tool_message_text(api_messages: Any) -> str:
+    if not isinstance(api_messages, list):
+        return ""
+    parts: list[str] = []
+    for msg in api_messages:
+        if not isinstance(msg, dict) or msg.get("role") != "tool":
+            continue
+        content = msg.get("content")
+        if isinstance(content, str):
+            parts.append(content)
+        elif isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and isinstance(block.get("text"), str):
+                    parts.append(block["text"])
+    return "\n".join(parts)
+
+
+def confirm_in_api_messages(agent: Any, api_messages: Any) -> None:
+    """Acknowledge flushed offers whose carried text survived into the serialized request.
+
+    Pre-API compaction can prune or summarize the tool row after the DB flush succeeded.
+    Offers still present in ``api_messages`` move to ``delivered``; offers pruned away move to
+    ``dropped`` so ``take_outcome`` returns them as undelivered for the normal queue."""
+    state = vars(agent).get(_STATE_ATTR)
+    if state is None:
+        return
+    with state.lock:
+        if not state.flushed:
+            return
+        flushed, state.flushed = state.flushed, []
+        tool_text = _tool_message_text(api_messages)
+        for item in flushed:
+            needle = f"{item.marker}\n{item.text}"
+            if needle in tool_text:
+                state.delivered.append(item.key)
+            else:
+                state.dropped.append(item)
 
 
 def flush_with_attached_offers(agent: Any, messages: list) -> bool:
@@ -167,7 +213,9 @@ def take_outcome(agent: Any) -> tuple[list[Any], list[tuple[Any, str]]]:
         delivered, state.delivered = state.delivered, []
         pending, state.pending = state.pending, []
         staged, state.staged = state.staged, []
+        flushed, state.flushed = state.flushed, []
+        dropped, state.dropped = state.dropped, []
     read = [item.read() for item in pending]
     delivered += [item.key for item, was_read in zip(pending, read) if was_read]
-    undelivered = [*staged, *(item for item, was_read in zip(pending, read) if not was_read)]
+    undelivered = [*staged, *flushed, *dropped, *(item for item, was_read in zip(pending, read) if not was_read)]
     return delivered, [(item.key, item.text) for item in undelivered]

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.background_results import BACKGROUND_RESULT_MARKER, attach_to_tool_tail, confirm_attached
+from agent.background_results import BACKGROUND_RESULT_MARKER, attach_to_tool_tail, confirm_attached, confirm_in_api_messages
 from tests.gateway.test_completion_delivery import AdmittingHandler, _async_event, _runner
 
 
@@ -46,6 +46,7 @@ def test_busy_result_rides_the_running_turns_tool_result_not_a_new_turn(steering
     assert len(attached) == 1
     assert BACKGROUND_RESULT_MARKER in messages[-1]["content"] and "subagent report" in messages[-1]["content"]
     confirm_attached(agent, attached, True)  # the tool-progress flush persisted this row
+    confirm_in_api_messages(agent, messages)  # and the carried text survived into the next request
     asyncio.run(runner._settle_carried_completions())
     assert settled == [("complete", "deleg_a")]
 
@@ -60,7 +61,9 @@ def test_a_carry_that_lands_during_the_final_settle_is_still_settled(steering_ru
     runner, adapter, agent, _registry, settled = steering_runner
 
     assert asyncio.run(runner._deliver_completion_notification("subagent report", _async_event("deleg_a"))) is True
-    confirm_attached(agent, attach_to_tool_tail(agent, [{"role": "tool", "tool_call_id": "c1", "content": "out"}]), True)
+    msgs_a = [{"role": "tool", "tool_call_id": "c1", "content": "out"}]
+    confirm_attached(agent, attach_to_tool_tail(agent, msgs_a), True)
+    confirm_in_api_messages(agent, msgs_a)
 
     original = busy_result._settle_carried_completion
     landed = []
@@ -72,8 +75,10 @@ def test_a_carry_that_lands_during_the_final_settle_is_still_settled(steering_ru
         landed.append(True)
         late = CarriedCompletion(_async_event("deleg_b"), "deleg_b", "claim_b", None, ())
         offer(agent, late, "late report")
-        attached = attach_to_tool_tail(agent, [{"role": "tool", "tool_call_id": "c2", "content": "out"}])
+        msgs_b = [{"role": "tool", "tool_call_id": "c2", "content": "out"}]
+        attached = attach_to_tool_tail(agent, msgs_b)
         confirm_attached(agent, attached, True)
+        confirm_in_api_messages(agent, msgs_b)
 
     monkeypatch.setattr(busy_result, "_settle_carried_completion", settle_and_land_another)
     asyncio.run(runner._settle_carried_completions(agent, final=True))

@@ -30,9 +30,11 @@ def _light_mode_default_skin(monkeypatch):
 class _RecordingConsole:
     def __init__(self, *args, **kwargs):
         self.printed = []
+        self.print_kwargs = []
 
     def print(self, *objects, **kwargs):
         self.printed.extend(objects)
+        self.print_kwargs.append(kwargs)
 
 
 def _panels(printed):
@@ -115,3 +117,21 @@ def test_background_result_panel_leaves_body_foreground_unset():
 
     (panel,) = _panels(console.printed)
     _assert_body_unstyled(panel)
+
+
+def test_modern_layout_reply_body_leaves_foreground_unset(monkeypatch):
+    # The glyph layout (the default) prints the settled reply without a Panel; its body must not
+    # carry a style either, or a mid-session theme switch leaves it unreadable.
+    from hermes_cli.cli_chat_turn_mixin import print_reply_box
+
+    console = _RecordingConsole()
+    monkeypatch.setattr(cli_mod, "ChatConsole", lambda *a, **kw: console)
+    monkeypatch.setattr(cli_mod, "_cprint", lambda *a, **kw: None)
+    cli = cli_mod.HermesCLI.__new__(cli_mod.HermesCLI)
+    cli.final_response_markdown = "strip"
+    cli._modern_layout = True
+
+    print_reply_box(cli, "hello")
+
+    assert console.printed and not _panels(console.printed)
+    assert all(kwargs.get("style") is None for kwargs in console.print_kwargs)

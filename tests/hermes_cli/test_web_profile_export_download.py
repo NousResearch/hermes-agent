@@ -111,9 +111,44 @@ def test_export_download_streams_valid_targz_with_overlay_and_cleans_temp_dir(en
     assert "work/auth.json" not in members
     assert b"sk-proj-1234567890abcdefghijklmnop1234" not in members["work/config.yaml"]
     assert b"envelope-secret-value-9876" not in members["work/envelope.json"]
-    assert b"sk-proj-9999999999zzzzzzzzzzzzzzzz9999" not in resp.content
+    for content in members.values():
+        assert b"sk-proj-9999999999zzzzzzzzzzzzzzzz9999" not in content
 
     # Staging temp directory must be removed once the response completes.
+    assert list(env["export_tmp"].iterdir()) == []
+
+
+@pytest.mark.platforms("posix")
+def test_export_download_extra_files_replaces_symlink_and_rejects_symlinked_parent(env, tmp_path):
+    profile_dir = _seed_named_profile(env["hermes_home"], "work")
+    outside_file = tmp_path / "live-target.json"
+    outside_file.write_text('{"sentinel":"keep-me"}', encoding="utf-8")
+    (profile_dir / "desktop.json").symlink_to(outside_file)
+
+    overlay = {"version": 1, "skin": "mono"}
+    resp = env["client"].post(
+        "/api/profiles/work/export/download",
+        json={"extra_files": {"desktop.json": json.dumps(overlay)}},
+    )
+    assert resp.status_code == 200, resp.text
+    assert outside_file.read_text(encoding="utf-8") == '{"sentinel":"keep-me"}'
+
+    with tarfile.open(fileobj=io.BytesIO(resp.content), mode="r:gz") as tf:
+        info = tf.getmember("work/desktop.json")
+        assert info.isfile() and not info.issym()
+        extracted = tf.extractfile(info)
+        assert extracted is not None
+        assert json.loads(extracted.read().decode("utf-8")) == overlay
+
+    outside_dir = tmp_path / "live-dir"
+    outside_dir.mkdir()
+    (profile_dir / "linked").symlink_to(outside_dir)
+    nested_resp = env["client"].post(
+        "/api/profiles/work/export/download",
+        json={"extra_files": {"linked/nested.json": '{"bad":true}'}},
+    )
+    assert nested_resp.status_code == 400
+    assert not (outside_dir / "nested.json").exists()
     assert list(env["export_tmp"].iterdir()) == []
 
 
@@ -181,6 +216,55 @@ def test_export_download_validates_profile_and_extra_files_without_creating_prof
         json={"extra_files": {"../escape.txt": "nope"}},
     )
     assert bad_extra.status_code == 400
+    assert list(env["export_tmp"].iterdir()) == []
+
+
+def test_export_download_rejects_drive_qualified_extra_file_components(env, tmp_path):
+    from hermes_cli.archive_safe import write_staged_archive_file
+
+    _seed_named_profile(env["hermes_home"], "work")
+    staging = tmp_path / "stage"
+    staging.mkdir()
+    for rel in ("sub/D:escape.txt", "sub/D:/escape.txt", "a/c:nested/file.json"):
+        with pytest.raises(ValueError):
+            write_staged_archive_file(staging, rel, "nope")
+        resp = env["client"].post(
+            "/api/profiles/work/export/download",
+            json={"extra_files": {rel: "nope"}},
+        )
+        assert resp.status_code == 400, f"expected 400 for {rel!r}, got {resp.status_code}"
+    assert list(staging.iterdir()) == []
+    assert list(env["export_tmp"].iterdir()) == []
+
+
+@pytest.mark.platforms("posix")
+def test_export_download_preserves_posix_colon_filename_round_trip(env, tmp_path):
+    from hermes_cli import profiles as profiles_mod
+
+    profile_dir = _seed_named_profile(env["hermes_home"], "work")
+    notes_dir = profile_dir / "notes"
+    notes_dir.mkdir()
+    (notes_dir / "Q: planning.md").write_text("Quarter notes\n", encoding="utf-8")
+
+    resp = env["client"].post("/api/profiles/work/export/download", json={})
+    assert resp.status_code == 200, resp.text
+    archive = tmp_path / "work.tar.gz"
+    archive.write_bytes(resp.content)
+
+    imported_dir = profiles_mod.import_profile(str(archive), name="work-copy")
+    assert (imported_dir / "notes" / "Q: planning.md").read_text(encoding="utf-8") == "Quarter notes\n"
+
+
+@pytest.mark.platforms("windows")
+def test_export_download_windows_drive_qualified_extra_file_cannot_escape(env, tmp_path):
+    _seed_named_profile(env["hermes_home"], "work")
+    other_drive = "Z:" if env["export_tmp"].drive.upper() != "Z:" else "Y:"
+    for rel in (f"sub/{other_drive}outside-target.txt", f"sub/{tmp_path.drive}outside-target.txt"):
+        resp = env["client"].post(
+            "/api/profiles/work/export/download",
+            json={"extra_files": {rel: "overwritten"}},
+        )
+        assert resp.status_code == 400
     assert list(env["export_tmp"].iterdir()) == []
 
 

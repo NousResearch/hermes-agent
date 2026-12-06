@@ -37,6 +37,7 @@ from hermes_cli.doctor_config import (
     _check_retired_primary_model,
     _check_retired_session_reset,
 )
+from hermes_cli.doctor_gateway_liveness import _check_gateway_liveness
 from hermes_cli.doctor_platform import (
     _check_certificates,
     _check_command_installation,
@@ -121,7 +122,8 @@ DOCTOR_CHECKS = (
     ('Auth Providers', _check_auth_providers), ('Dashboard Sign-in', _check_dashboard_sign_in),
     ('Directory Structure', _check_directory_structure), (None, _check_state_db), (None, _check_cron_store),
     (None, _check_checkpoint_store),
-    (None, _check_gateway_supervision), (None, _check_command_installation),
+    (None, _check_gateway_supervision), (None, _check_gateway_liveness),
+    (None, _check_command_installation),
     ('External Tools', _check_git_and_rg), (None, _check_terminal_backend), (None, _check_node_and_browser),
     (None, _check_npm_audit), ('API Connectivity', _check_api_connectivity),
     ('Tool Availability', _check_tool_availability), ('Skills Hub', _check_skills_hub),

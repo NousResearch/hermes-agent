@@ -4815,11 +4815,11 @@ async def _host_attach_or_none(replace: bool, force: bool = False) -> Optional[b
     return None
 
 
-async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = False,
-                        verbosity: Optional[int] = 0, force: bool = False, idle_exit: bool = False, **modes) -> bool:
+async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = False, verbosity: Optional[int] = 0,
+                        force: bool = False, idle_exit: bool = False, sessions_only: bool = False) -> bool:
     """Run the process lifecycle; the runner facade remains the public entrypoint."""
     from gateway.run_bootstrap import start_gateway as bootstrap
-    return await bootstrap(config, replace, verbosity, force, idle_exit, **modes)
+    return await bootstrap(config, replace, verbosity, force, idle_exit, sessions_only)
 
 
 def _guard_corrupt_user_config() -> None:

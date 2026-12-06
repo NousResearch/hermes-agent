@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import ipaddress
 import math
 import os
@@ -51,6 +51,15 @@ class GatewayDiscovery:
     # (``runtime_exited``), or the unsafe local control node a discovery refused (path, owner uid or
     # mode, and the fix); never raw peer data.
     detail: str | None = None
+
+
+def endpoint_payload(endpoint: GatewayEndpoint) -> dict:
+    """*endpoint* as a JSON-ready dict (capabilities sorted). ``sessions_only`` appears only when true,
+    so the shape every existing reader and contract vector knows is unchanged for a full gateway."""
+    payload = {**asdict(endpoint), "capabilities": sorted(endpoint.capabilities)}
+    if not endpoint.sessions_only:
+        del payload["sessions_only"]
+    return payload
 
 
 def attachable(result: GatewayDiscovery) -> bool:
@@ -433,15 +442,26 @@ def _upgrade_sessions_only(home: Path, observed: GatewayDiscovery, deadline: flo
     gateway): end it once, through the same planned stop the older-owner replace uses, and report it as
     retiring so ensure starts the full gateway (the installed service, or an unmanaged one). Any other
     owner, a second look at a home already replaced, or a refused stop returns *observed* (attach to it).
-    Only for a *full* caller; any other caller attaches to every owner unchanged."""
+    Only for a *full* caller; any other caller attaches to every owner unchanged. A sessions-only owner
+    with live work (a turn, a manual Run now, a delegation) or one that cannot say is never stopped: the
+    caller attaches to it, and a later full start replaces it once idle."""
     endpoint = observed.endpoint
     if not full or observed.state != "ready" or endpoint is None or not endpoint.sessions_only or home in replaced:
+        return observed
+    if _owner_has_live_work(control_home_for(home, endpoint)):
         return observed
     from hermes_cli import gateway_runtime_replace as replace
     replaced.add(home)
     if replace.replace_incompatible_owner(home, deadline=deadline) is not None:
         return observed
     return GatewayDiscovery("draining", reason_code="replaced")
+
+
+def _owner_has_live_work(control_home: Path) -> bool:
+    """The ``active-work`` answer the lifecycle stop guard refuses on: live units, or no answer (unknown)."""
+    from hermes_cli.gateway_lifecycle_guards import live_work
+    work = live_work(control_home)
+    return work is None or bool(work.get("active_agents") or work.get("active_work"))
 
 
 def _spawn_mode(sessions_only: bool) -> dict:

@@ -188,6 +188,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "run_elsewhere_verdict", lambda h: None)
     from hermes_cli import gateway_runtime_service as service
     monkeypatch.setattr(service, "refresh_ready_owner_launcher", lambda h, observed: None)
+    monkeypatch.setattr(runtime, "_owner_has_live_work", lambda control_home: False)
     return home
 
 
@@ -286,28 +287,12 @@ def test_a_refused_upgrade_attaches_to_the_sessions_only_gateway(home, monkeypat
     assert stops == [home] and spawned == []  # tried once, never a stop loop or a second owner
 
 
-def test_spawn_command_carries_sessions_only_only_on_an_idle_exit_start(tmp_path, monkeypatch):
-    import subprocess
-    import time
-    from hermes_cli import gateway_runtime_start as start
-    commands = []
-
-    class _Popen:
-        pid = 1
-
-        def __init__(self, command, **_k):
-            commands.append(command)
-
-    monkeypatch.setattr(start.sys, "platform", "linux")
-    monkeypatch.setattr(subprocess, "Popen", _Popen)
-    monkeypatch.setattr(start, "reap_in_background", lambda child: None)
-    monkeypatch.setattr(start, "_daemon_python", lambda root, home: "python")
-    home = tmp_path / "profiles" / "p"
-    home.mkdir(parents=True)
-    for kwargs in ({"idle_exit": True, "sessions_only": True}, {"idle_exit": True}, {"sessions_only": True}):
-        start.spawn_unmanaged_gateway(home, deadline=time.monotonic() + 30, **kwargs)
-    assert ["--sessions-only" in c for c in commands] == [True, False, False]
-    assert "--idle-exit" in commands[0]
+def test_unmanaged_run_flags_carry_sessions_only_only_on_an_idle_exit_start():
+    from hermes_cli.gateway_runtime_start import unmanaged_run_flags
+    assert unmanaged_run_flags(idle_exit=True, sessions_only=True) == ["--quiet", "--idle-exit", "--sessions-only"]
+    assert unmanaged_run_flags(idle_exit=True) == ["--quiet", "--idle-exit"]
+    assert unmanaged_run_flags(idle_exit=False, sessions_only=True) == ["--quiet"]
+    assert unmanaged_run_flags(idle_exit=False, force=True) == ["--quiet", "--force"]
 
 
 def test_a_hand_run_full_gateway_replaces_a_sessions_only_one(monkeypatch):
@@ -438,16 +423,55 @@ def test_windows_start_still_reports_a_running_full_gateway(windows_start, monke
     assert spawned == [] and "Gateway already running (PID: 4242)" in capsys.readouterr().out
 
 
-def _start_all(monkeypatch, retired: bool):
+def test_a_full_gateway_caller_never_stops_a_sessions_only_gateway_with_live_work(home, monkeypatch):
+    _script(monkeypatch, [_ready(home, sessions_only=True)])
+    spawned = _spawns(monkeypatch)
+    _no_replace(monkeypatch)
+    asked = []
+    monkeypatch.setattr(runtime, "_owner_has_live_work", lambda control_home: asked.append(control_home) or True)
+    result = runtime.ensure_gateway_runtime(home, timeout=5)
+    assert asked == [home]
+    assert result.state == "ready" and result.endpoint.sessions_only is True and spawned == []
+
+
+@pytest.mark.parametrize("answer, busy", [
+    (None, True),  # no answer: unknown, never stopped
+    ({"active_agents": 1, "active_work": [{"kind": "chat"}]}, True),
+    ({"active_agents": 0, "active_work": [{"kind": "cron", "job_id": "j"}]}, True),
+    ({"active_agents": 0, "active_work": []}, False),
+])
+def test_live_work_reads_the_active_work_answer(monkeypatch, tmp_path, answer, busy):
+    from hermes_cli import gateway_lifecycle_guards as guards
+    monkeypatch.setattr(guards, "live_work", lambda h, profile=None: answer)
+    assert runtime._owner_has_live_work(tmp_path) is busy
+
+
+def test_windows_install_without_start_now_only_reports(windows_start, monkeypatch, capsys):
+    win, spawned = windows_start
+    retired = []
+    monkeypatch.setattr(replace, "retire_sessions_only_owner", lambda *a, **k: retired.append(a) or True)
+    win._start_or_report_running([4242], start_now=False)
+    assert retired == [] and spawned == []
+    assert "Gateway already running (PID: 4242)" in capsys.readouterr().out
+
+
+def _start_all(monkeypatch, *, sessions_only: bool, service):
     from gateway.host_attach import HostGateway
     from hermes_cli import gateway as gateway_cli, gateway_profile_lifecycle as lifecycle
+    from hermes_cli import gateway_runtime_service as runtime_service
     owner = HostGateway(pid=4242, home=Path("/nonexistent-host-home"), profiles=("default",))
-    asked = []
     monkeypatch.setattr(lifecycle, "profile_lifecycle", lambda verb, args: False)
+    monkeypatch.setattr(lifecycle, "_direct_spawn_host", lambda: False)  # a service-only host
     monkeypatch.setattr(gateway_cli, "_host_multiplexer_for_all_verb", lambda: owner)
     monkeypatch.setattr(gateway_cli, "_print_unfolded_gateway_note", lambda o: None)
-    monkeypatch.setattr(replace, "retire_sessions_only_owner",
-                        lambda home, pid: asked.append((home, pid)) or retired)
+    monkeypatch.setattr(run_sessions_only, "running_gateway_is_sessions_only", lambda home, pid: sessions_only)
+    monkeypatch.setattr(runtime_service, "discover_existing_gateway_service", lambda h, deadline: service)
+
+    def _never(*_a, **_k):
+        raise AssertionError("the predicate must never stop the running gateway")
+
+    monkeypatch.setattr(replace, "replace_incompatible_owner", _never)
+    monkeypatch.setattr(gateway_cli, "kill_gateway_processes", _never)
 
     class _Proceeded(Exception):
         pass
@@ -459,17 +483,90 @@ def _start_all(monkeypatch, retired: bool):
     try:
         gateway_cli._cmd_start(SimpleNamespace(all=True, force=False, system=False))
     except _Proceeded:
-        return asked, True
-    return asked, False
+        return True
+    return False
 
 
-def test_start_all_replaces_a_sessions_only_host_gateway(monkeypatch, capsys):
-    asked, proceeded = _start_all(monkeypatch, retired=True)
-    assert asked == [(Path("/nonexistent-host-home"), 4242)] and proceeded
+def test_start_all_proceeds_to_the_installed_service_over_a_sessions_only_host(monkeypatch, capsys):
+    assert _start_all(monkeypatch, sessions_only=True, service="unit") is True
     assert "nothing to start" not in capsys.readouterr().out
 
 
+def test_start_all_leaves_a_sessions_only_host_running_when_no_service_is_installed(monkeypatch, capsys):
+    assert _start_all(monkeypatch, sessions_only=True, service=None) is False
+    out = capsys.readouterr().out
+    assert "no gateway service is installed" in out and "hermes gateway install" in out
+
+
 def test_start_all_leaves_a_running_full_host_gateway(monkeypatch, capsys):
-    asked, proceeded = _start_all(monkeypatch, retired=False)
-    assert asked and not proceeded
+    assert _start_all(monkeypatch, sessions_only=False, service="unit") is False
     assert "nothing to start" in capsys.readouterr().out
+
+
+# ── scheduled fires refused, manual Run now kept ─────────────────────────────────────────────
+
+
+class _Provider:
+    name = "chronos"
+
+    def __init__(self):
+        self.claims = []
+
+    def verify_fire(self, token):
+        return {"ok": True}
+
+    def claim_fire(self, job_id, **kw):
+        self.claims.append((job_id, kw))  # claimed by another scheduler: nothing to fire
+
+    def fire_claimed(self, job, **kw):
+        raise AssertionError("not reached: claim_fire returns None")
+
+    def fire_due(self, job_id, **kw):
+        raise AssertionError("split-fire provider")
+
+
+def test_sessions_only_refuses_a_scheduled_cron_fire_but_admits_run_now(monkeypatch):
+    import time
+    from cron import scheduler_provider
+    from gateway import cron_fire
+    provider = _Provider()
+    runner = SimpleNamespace(_cron_provider=provider)
+    run_sessions_only.enable_sessions_only(runner)
+    monkeypatch.setattr(cron_fire, "_wait_for_scheduler", lambda r, at: provider)
+    monkeypatch.setattr(scheduler_provider, "provider_supports_split_fire", lambda p: True)
+    monkeypatch.setattr(cron_fire, "_delivery_adapters", lambda r, profile: None)
+
+    fire = cron_fire._admit(runner, None, {"job_id": "j", "token": "t"}, None, time.monotonic())
+    assert fire["status"] == 409 and fire["body"]["error"] == run_sessions_only.SESSIONS_ONLY_FIRE_ERROR
+    assert provider.claims == []  # never claimed, never fired
+
+    run_now = cron_fire._run_now(runner, None, {"job_id": "j"}, None, time.monotonic())
+    assert run_now["status"] == 200 and provider.claims and provider.claims[0][0] == "j"
+
+
+# ── multiplexed secondaries: no platform plugin install ───────────────────────────────────────
+
+
+@pytest.mark.parametrize("sessions_only, recovered", [(True, False), (False, True)])
+def test_secondary_profile_load_skips_plugin_recovery_when_sessions_only(tmp_path, monkeypatch,
+                                                                          sessions_only, recovered):
+    from gateway import run as gateway_run, run_startup
+    from gateway.run import GatewayRunner
+    from hermes_cli import env_loader
+    calls = []
+
+    class _Stop(Exception):
+        pass
+
+    def _scope(*_a, **_k):
+        raise _Stop
+
+    monkeypatch.setattr(env_loader, "hydrate_profile_secret_sources", lambda home: None)
+    monkeypatch.setattr(run_startup, "recover_left_core_in", lambda home, **k: calls.append(home) or None)
+    monkeypatch.setattr(gateway_run, "_profile_runtime_scope", _scope)
+    runner = SimpleNamespace()
+    if sessions_only:
+        run_sessions_only.enable_sessions_only(runner)
+    with pytest.raises(_Stop):  # stopped at the profile scope, after the recovery decision
+        asyncio.run(GatewayRunner._load_secondary_profile_config(runner, "work", tmp_path))
+    assert bool(calls) is recovered

@@ -864,6 +864,9 @@ def _workspace_listing(files: tuple) -> str:
     return "".join(_loaded_file_listing(path, role, raw) for path, role, raw in files if raw is not None)
 
 
+_ENV_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*")
+
+
 def _env_listing(text: str) -> str:
     """A workspace ``.env`` as the harness parses it (``browser_harness.helpers._load_env_file``): one
     ``KEY=value`` per line it would set, comments and lines without ``=`` dropped. Each line is redacted on its
@@ -871,15 +874,29 @@ def _env_listing(text: str) -> str:
     approver's model and onto a chat card, and these values were never shown to either."""
     from agent.redact import redact_sensitive_text
     shown, seen = [], set()
+    quote = None  # the quote a value opened on an earlier line and has not closed yet
     for line in text.splitlines():
         line = line.strip()
+        in_value = quote is not None
+        if in_value and quote in line:
+            quote = None
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, value = (part.strip() for part in line.split("=", 1))
-        masked = redact_sensitive_text(f"{key}={value.strip(chr(34)).strip(chr(39))}", force=True, secret_file=True)
-        masked = masked if masked.startswith(f"{key}=") else f"{key}=***"
+        if not in_value and value[:1] in ("'", '"') and not (len(value) > 1 and value.endswith(value[0])):
+            quote = value[0]
+        name, assignment = key, f"{key}={value.strip(chr(34)).strip(chr(39))}"
+        # Where the redactor finds a secret it can mask part of a value the harness sets whole (` #x` is not a
+        # comment there) or the name itself (a token left of `=`): show none of the value, and the name masked.
+        if redact_sensitive_text(assignment, force=True, secret_file=True) != assignment:
+            name = redact_sensitive_text(key, force=True, secret_file=True)
+            assignment = f"{name}=***"
+        # Inside a quoted multi-line value (a PEM key) the harness reads a padded base64 line as a name. A name
+        # that reads as a variable name stays shown: a .env could hide a live LD_PRELOAD= line there.
+        elif in_value and not _ENV_NAME_RE.fullmatch(key):
+            name, assignment = "***", "***=***"
         # The harness keeps the first value (os.environ.setdefault), so a later line changes nothing.
-        shown.append(f"# ignored, an earlier line sets {key}: {masked}" if key in seen else masked)
+        shown.append(f"# ignored, an earlier line sets {name}: {assignment}" if key in seen else assignment)
         seen.add(key)
     return "\n".join(shown)
 

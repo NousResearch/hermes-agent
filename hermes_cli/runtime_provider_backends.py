@@ -178,7 +178,11 @@ def _resolve_openrouter_runtime(
             openai_key_ok = bool(openai_origin[1]) and openai_origin == base_url_origin(base_url)
         else:
             openai_key_ok = not is_openrouter_url or rp.looks_like_openrouter_key(openai_key)
-        candidates = [explicit_api_key]
+        # A bare ``custom`` block on a trusted openrouter.ai ``model.base_url`` keeps the key declared
+        # beside it ahead of the env keys, as on any other host (an unexpanded ``${VAR}`` is none).
+        own_block = requested_norm == "custom" and use_config_base_url and base_url == cfg_base_url.strip().rstrip("/")
+        candidates = [explicit_api_key, *((cfg_api_key if "${" not in cfg_api_key else "",
+                                          _model_cfg_key_env_for(model_cfg, base_url)) if own_block else ())]
         if not declared:  # an owning entry's declared credential replaces the implicit env keys
             candidates += [get_env_value_prefer_dotenv("OPENROUTER_API_KEY"), openai_key if openai_key_ok else ""]
     else:

@@ -1,9 +1,10 @@
-import { isGatewayReauthRequired } from '@hermes/shared'
+import { GatewayReauthRequiredError, isGatewayReauthRequired } from '@hermes/shared'
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { HermesGateway } from '@/hermes'
-import { $desktopBoot } from '@/store/boot'
+import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
+import { $desktopBoot, $webappSignedOut } from '@/store/boot'
 import { $gateway, closeSecondaryGateways, setPrimaryGateway } from '@/store/gateway'
 import { endGatewaySwitch } from '@/store/gateway-switch'
 import { clearNotifications } from '@/store/notifications'
@@ -516,5 +517,54 @@ describe('useGatewayBoot primary request recovery', () => {
       heldStartupRefresh.resolve()
       await vi.advanceTimersByTimeAsync(0)
     })
+  })
+
+  it('surfaces a saved primary reauth error instead of dismissing the boot overlay when startup refreshes finish', async () => {
+    const heldStartupRefresh = deferred<void>()
+    let configCalls = 0
+    const reauthErr = new GatewayReauthRequiredError(WEBAPP_LAUNCH_REQUIRED)
+
+    const fixture = mountBootWithRequesters({
+      onMint: callNumber => (callNumber === 1 ? Promise.resolve(oauthConn.wsUrl) : Promise.reject(reauthErr)),
+      refreshHermesConfig: async () => {
+        configCalls += 1
+
+        if (configCalls === 1) {
+          await heldStartupRefresh.promise
+        }
+      }
+    })
+
+    await flushAsync()
+    expect(FakeWebSocket.instances).toHaveLength(1)
+    expect(configCalls).toBe(1)
+    expect($desktopBoot.get().running).toBe(true)
+
+    const observedPhases: string[] = []
+    const offBoot = $desktopBoot.listen(next => {
+      observedPhases.push(next.phase)
+    })
+
+    try {
+      act(() => FakeWebSocket.instances[0].drop())
+
+      const failedRequest = fixture.requestA('session.active_list').catch(err => err)
+      await flushAsync()
+      await expect(failedRequest).resolves.toBe(reauthErr)
+      expect(fixture.getMintCalls()).toBe(2)
+
+      await act(async () => {
+        heldStartupRefresh.resolve()
+        await vi.advanceTimersByTimeAsync(0)
+      })
+
+      expect($desktopBoot.get().visible).toBe(true)
+      expect($desktopBoot.get().phase).toBe('renderer.error')
+      expect($desktopBoot.get().error).toBe(WEBAPP_LAUNCH_REQUIRED)
+      expect($webappSignedOut.get()).toBe(true)
+      expect(observedPhases).not.toContain('renderer.ready')
+    } finally {
+      offBoot()
+    }
   })
 })

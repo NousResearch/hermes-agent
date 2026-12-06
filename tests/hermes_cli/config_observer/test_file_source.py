@@ -166,6 +166,75 @@ def test_unreadable_layers_are_distinct_reasons(homes):
     assert acquire_file(_ctx(home, managed)).reason is Reason.MANAGED_UNREADABLE
 
 
+@pytest.mark.parametrize("layer", ["user", "managed"])
+def test_a_layer_whose_stat_fails_is_unreadable_never_absent(homes, layer):
+    home, managed = homes
+    (home / "config.yaml").write_text("a: 1\n")
+    target = (home if layer == "user" else managed) / "config.yaml"
+    target.unlink(missing_ok=True)
+    target.symlink_to(target)  # ELOOP: not "absent", so not an empty layer
+    expected = Reason.USER_UNREADABLE if layer == "user" else Reason.MANAGED_UNREADABLE
+    assert acquire_file(_ctx(home, managed)).reason is expected
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFOs")
+@pytest.mark.parametrize("layer", ["user", "managed"])
+def test_a_fifo_layer_is_unreadable_without_blocking(homes, layer):
+    import threading
+    home, managed = homes
+    target = (home if layer == "user" else managed) / "config.yaml"
+    os.mkfifo(target)
+    box: dict = {}
+    worker = threading.Thread(target=lambda: box.setdefault("out", acquire_file(_ctx(home, managed))), daemon=True)
+    worker.start()
+    worker.join(5)
+    if worker.is_alive():
+        os.close(os.open(target, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join(5)
+        pytest.fail("acquire_file blocked on a FIFO layer")
+    expected = Reason.USER_UNREADABLE if layer == "user" else Reason.MANAGED_UNREADABLE
+    assert box["out"].reason is expected
+
+
+def test_a_path_the_os_cannot_take_is_unreadable_not_an_exception(homes):
+    from dataclasses import replace
+
+    from hermes_cli.config_observer.model import ScopeIdentity
+    home, managed = homes
+    ctx = context(home, managed_dir=managed)
+    nul_managed = replace(ctx, managed_dir=managed.with_name("bad\x00dir"))
+    nul_home = replace(ctx, scope=ScopeIdentity(home_key=str(home) + "\x00x", profile="default"))
+    assert acquire_file(nul_managed).reason is Reason.MANAGED_UNREADABLE
+    assert acquire_file(nul_home).reason is Reason.USER_UNREADABLE
+
+
+def test_the_managed_layer_applies_over_a_worker_document_like_the_writer(homes):
+    home, managed = homes
+    (managed / "config.yaml").write_text("display:\n  managed: ${OBS_MANAGED}\n  shared: managed\n")
+    outcome = acquire_file(_ctx(home, managed, worker_document={"display": {"worker": "w", "shared": "worker"}}))
+    assert dict(outcome.snapshot.document["display"]) == {"worker": "w", "managed": "managed-value",
+                                                          "shared": "managed"}
+
+
+def test_the_token_carries_the_env_generation_it_was_expanded_with(homes):
+    home, managed = homes
+    (home / "config.yaml").write_text("a: ${OBS_USER}\n")
+    ctx = _ctx(home, managed)
+    snap = acquire_file(ctx).snapshot
+    assert snap.token.env_generation == snap.env_generation == ctx.env.generation
+
+
+def test_managed_layer_notes_are_reported_on_the_managed_layer(homes):
+    home, managed = homes
+    (home / "config.yaml").write_text("a: 1\n")
+    (managed / "config.yaml").write_text(
+        "display:\n  m: ${env:OBS_MISSING}\n  v: ${vault:x}\nmodel:\n  default: {model: m, junk: 1}\n")
+    snap = acquire_file(_ctx(home, managed)).snapshot
+    codes = {(d.code, d.layer) for d in snap.diagnostics}
+    assert codes == {(Code.ENV_REF_UNSET, Layer.MANAGED), (Code.ENV_REF_NON_ENV_SOURCE, Layer.MANAGED),
+                     (Code.MODEL_KEY_DISCARDED, Layer.MANAGED)}
+
+
 def test_a_non_file_deployment_is_refused_before_any_read(homes):
     home, managed = homes
     (home / "config.yaml").write_text("broken: [\n")

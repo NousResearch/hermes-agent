@@ -7,11 +7,12 @@ assigns one new generation; nothing the caller keeps can reach the snapshot afte
 from __future__ import annotations
 
 from dataclasses import replace
+from types import MappingProxyType
 
 import pytest
 
 from hermes_cli.config_observer.file import acquire_file
-from hermes_cli.config_observer.inputs import capture_env
+from hermes_cli.config_observer.inputs import EnvInputs, capture_env
 from hermes_cli.config_observer.model import Ready
 from tests.hermes_cli.config_observer.support import context
 
@@ -70,6 +71,36 @@ def test_a_new_value_needs_a_new_capture_and_changes_the_token(tmp_path):
 def test_views_hold_strings_only(bad):
     with pytest.raises(TypeError):
         capture_env(bad, {})
+
+
+def test_direct_construction_copies_the_callers_mappings(tmp_path):
+    (tmp_path / "config.yaml").write_text("display:\n  name: ${env:OBS_NAME}\n")
+    caller = {"OBS_NAME": "one"}
+    env = EnvInputs(user=caller, managed=caller)  # no capture_env in between
+    ctx = replace(context(tmp_path), env=env)
+    before = acquire_file(ctx).snapshot
+    caller["OBS_NAME"] = "two"
+    after = acquire_file(ctx).snapshot
+    assert isinstance(env.user, MappingProxyType) and isinstance(env.managed, MappingProxyType)
+    assert env.user["OBS_NAME"] == env.managed["OBS_NAME"] == "one"
+    assert before.document == after.document and before.env_generation == after.env_generation
+
+
+def test_a_generation_cannot_be_chosen_by_the_caller():
+    with pytest.raises(TypeError):
+        EnvInputs(user={}, managed={}, generation=1)  # type: ignore[call-arg]
+    one, two = EnvInputs(user={"A": "1"}, managed={}), EnvInputs(user={"A": "1"}, managed={})
+    assert one.generation != two.generation
+    changed = replace(one, user={"A": "2"})  # new contents always come with a new generation
+    assert changed.generation not in (one.generation, two.generation)
+    with pytest.raises((TypeError, ValueError)):  # dataclasses refuses an init=False field in replace()
+        replace(one, generation=one.generation)  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize("bad", [{"A": 1}, {1: "a"}, {"A": None}])
+def test_direct_construction_holds_strings_only(bad):
+    with pytest.raises(TypeError):
+        EnvInputs(user={}, managed=bad)
 
 
 def test_equal_tokens_imply_the_same_document(tmp_path):

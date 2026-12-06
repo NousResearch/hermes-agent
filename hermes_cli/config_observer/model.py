@@ -15,7 +15,9 @@ from types import MappingProxyType
 from typing import Any, Mapping, Optional
 
 # Version of the evaluation rules a token was made under; bump when they change.
-POLICY_VERSION = 1
+# 2: unbuildable values, scalar text reached and ``${VAR}`` substitution bytes are typed refusals;
+# diagnostics are a set.
+POLICY_VERSION = 2
 
 
 class Layer(str, Enum):
@@ -36,13 +38,16 @@ class Code(str, Enum):
     ENCODING = "encoding"
     YAML_SYNTAX = "yaml_syntax"
     YAML_DUPLICATE_KEY = "yaml_duplicate_key"
+    YAML_VALUE = "yaml_value"                    # a scalar or key the loader cannot build
     ROOT_NOT_MAPPING = "root_not_mapping"
     BYTES_EXCEEDED = "bytes_exceeded"
+    EXPANDED_BYTES_EXCEEDED = "expanded_bytes_exceeded"  # scalar text reached / ${VAR} bytes inserted
     NODES_EXCEEDED = "nodes_exceeded"
     DEPTH_EXCEEDED = "depth_exceeded"
     ALIASES_EXCEEDED = "aliases_exceeded"
     CYCLE = "cycle"
     UNSUPPORTED_TYPE = "unsupported_type"
+    UNSUPPORTED_VALUE = "unsupported_value"      # a value the evaluation's value functions cannot process
     INPUT_CHANGED = "input_changed"
     DEPLOYMENT_NOT_FILE = "deployment_not_file"
     ENV_REF_UNSET = "env_ref_unset"
@@ -81,7 +86,10 @@ class Diagnostic:
 class Budget:
     """Upper bounds for one layer: raw bytes, nodes of the expanded tree (keys and scalars count;
     an aliased container counts each time it is reached), nesting depth (the root is depth 1) and
-    repeated container references (aliases). No defaults: the values are the owner's decision."""
+    repeated container references (aliases). ``max_bytes`` also bounds the scalar text the layer
+    reaches (str characters and bytes, counted at every reach, so a scalar alias counts each time;
+    an alias-free document never reaches more than its raw bytes) and, separately, the bytes its
+    ``${VAR}`` substitutions insert. No defaults: the values are the owner's decision."""
     max_bytes: int
     max_nodes: int
     max_depth: int

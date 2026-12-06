@@ -8,6 +8,9 @@ writer-owned backend offers to a host that attaches a publisher.
 from __future__ import annotations
 
 import os
+import threading
+
+import pytest
 
 from hermes_cli import config_backend
 from hermes_cli.config_backend import (
@@ -57,6 +60,45 @@ def test_read_layer_bytes_reports_a_file_that_changed_during_the_read(tmp_path, 
 
     monkeypatch.setattr(config_backend.os, "stat", shifting_stat)
     assert read_layer_bytes(path, max_bytes=100).stable is False
+
+
+def test_read_layer_bytes_fails_closed_on_a_stat_error_that_is_not_absence(tmp_path):
+    loop = tmp_path / "loop.yaml"
+    loop.symlink_to(loop)  # ELOOP
+    not_dir = tmp_path / "plain"
+    not_dir.write_text("x")
+    for target, error in ((loop, OSError), (not_dir / "config.yaml", NotADirectoryError)):
+        with pytest.raises(error):
+            read_layer_bytes(target, max_bytes=10)  # never "absent" (fail-open)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFOs")
+def test_read_layer_bytes_refuses_a_fifo_without_blocking(tmp_path):
+    fifo = tmp_path / "config.yaml"
+    os.mkfifo(fifo)
+    box: dict = {}
+
+    def read():
+        try:
+            read_layer_bytes(fifo, max_bytes=10)
+            box["out"] = "read"
+        except OSError:
+            box["out"] = "refused"
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(5)
+    if reader.is_alive():  # unblock the stuck open so the process can finish, then fail
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        reader.join(5)
+        pytest.fail("reading a FIFO layer blocked")
+    assert box["out"] == "refused"
+
+
+def test_read_layer_bytes_refuses_a_directory(tmp_path):
+    (tmp_path / "config.yaml").mkdir()
+    with pytest.raises(OSError):
+        read_layer_bytes(tmp_path / "config.yaml", max_bytes=10)
 
 
 def test_the_file_backend_publishes_nothing():

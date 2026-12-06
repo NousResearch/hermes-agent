@@ -21,9 +21,11 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import errno
 import importlib
 import os
 import re
+import stat
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -691,15 +693,23 @@ class LayerBytes:
 
 def read_layer_bytes(path: PathLike, *, max_bytes: int) -> LayerBytes:
     """Read at most ``max_bytes + 1`` bytes of a layer file: no parse, no cache, no backend
-    selection, no logging. An absent file is ``present=False``; every other ``OSError`` raises."""
+    selection, no logging. An absent file is ``present=False``; every other ``OSError`` raises,
+    including a layer that is not a regular file (opened non-blocking, so a FIFO never blocks)."""
     from utils import file_signature
     target = Path(path)
     try:
         before = file_signature(os.stat(target))
     except FileNotFoundError:
         return LayerBytes(present=False, data=b"", version=(), stable=True, truncated=False)
-    with open(target, "rb") as f:
-        data = f.read(max_bytes + 1)
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(target, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "a config layer must be a regular file")
+        with open(fd, "rb", closefd=False) as f:
+            data = f.read(max_bytes + 1)
+    finally:
+        os.close(fd)
     after = file_signature(os.stat(target))
     truncated = len(data) > max_bytes
     return LayerBytes(present=True, data=b"" if truncated else data, version=before, stable=before == after,

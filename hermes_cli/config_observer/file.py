@@ -1,11 +1,13 @@
 """The file deployment's observer source: read the user and managed layer files, evaluate, freeze.
 
 Reads go through ``hermes_cli.config_backend.read_layer_bytes`` (the one config-read seam): bounded,
-uncached, revalidated across the read. Contract, stricter than the writer's loader by approved
-decision: an unreadable, undecodable, unparsable or non-mapping user or managed layer is
-``Unavailable`` (the writer serves last-good / ignores the overlay); an ABSENT user file is an empty
-user layer; no managed directory means no managed layer. No logger, backup, cache, lock, thread,
-scope or bootstrap: the writer's caches and recovery state stay untouched.
+uncached, revalidated across the read, never blocking on a non-regular file. Contract, stricter than
+the writer's loader by approved decision: an unreadable (any stat/open/read error, a path the OS
+cannot take, a FIFO or device), undecodable, unparsable, unbuildable or non-mapping user or managed
+layer is ``Unavailable`` (the writer serves last-good / ignores the overlay); an ABSENT user file is
+an empty user layer; no managed directory means no managed layer. :func:`acquire_file` never raises
+for any file content or file-system state. No logger, backup, cache, lock, thread, scope or
+bootstrap: the writer's caches and recovery state stay untouched.
 """
 from __future__ import annotations
 
@@ -25,7 +27,7 @@ def _read_layer(path: Path, layer: Layer, ctx: ObserverContext) -> _Layer:
     """``(mapping, version)`` of one layer file (``({}, ("absent",))`` when it does not exist)."""
     try:
         read = read_layer_bytes(path, max_bytes=ctx.budget.max_bytes)
-    except OSError:
+    except (OSError, ValueError):  # ValueError: a path the OS cannot take (NUL byte, unencodable name)
         return Unavailable(_UNREADABLE[layer], refusal(Code.UNREADABLE, layer).diagnostics)
     if not read.present:
         return {}, ("absent",)
@@ -45,7 +47,10 @@ def _read_layer(path: Path, layer: Layer, ctx: ObserverContext) -> _Layer:
 
 def _user_layer(ctx: ObserverContext) -> _Layer:
     if ctx.policy.worker_document is not None:
-        return thaw(ctx.policy.worker_document), ("worker",)
+        try:
+            return thaw(ctx.policy.worker_document), ("worker",)
+        except RecursionError:  # captured within budget, but this call stack cannot recurse that deep
+            return refusal(Code.DEPTH_EXCEEDED, Layer.USER)
     if ctx.policy.ignore_user_config:
         return {}, ("ignored",)
     return _read_layer(Path(ctx.scope.home_key) / CONFIG_FILENAME, Layer.USER, ctx)

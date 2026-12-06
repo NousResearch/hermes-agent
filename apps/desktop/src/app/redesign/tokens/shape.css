@@ -11,6 +11,8 @@
   /* Media cards and the collections they sit beside (Library 1163:18113: 12px; its table draws 15,
      held to the card's step). */
   --portal-radius-tile: 12px;
+  /* Messaging platform drawer logo (HADESK-411, Figma 2936:10604: 57px tile, 10px radius). */
+  --portal-radius-sheet-tile: 0.625rem;
   /* Chat content (bubble, tool row, code card) and chat-sidebar rows (491:40655, 147:7470). */
   --portal-radius-surface: 6px;
   /* Popovers, dialogs, choice tiles (616:1685). */

@@ -119,4 +119,37 @@ describe('usePortalComposerGrown', () => {
     rerender({ count: 0 })
     expect(result.current).toBe(false)
   })
+
+  it('does not expand an empty or single-line draft at 90% text size where min-height exceeds 1.85 line-heights', () => {
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((() => ({
+      borderBottomWidth: '0px',
+      borderTopWidth: '0px',
+      boxSizing: 'border-box',
+      fontFamily: 'sans-serif',
+      fontSize: '12.27px',
+      fontStyle: 'normal',
+      fontWeight: '400',
+      letterSpacing: '0px',
+      lineHeight: '18px',
+      minHeight: '36px',
+      paddingBottom: '7px',
+      paddingTop: '7px'
+    })) as unknown as typeof window.getComputedStyle)
+
+    const editor = makeEditor('', 36)
+    const { result } = mount(editor)
+
+    expect(result.current).toBe(false)
+
+    // Short 1-line draft still sits at the 36px min-height floor; must not expand.
+    act(() => typeInto(editor, 'hello', 36))
+    expect(result.current).toBe(false)
+
+    // A genuine 2-line wrap (2 * 18px + 14px padding = 50px) expands and then collapses cleanly.
+    act(() => typeInto(editor, 'a wrapped draft that spans two lines', 50))
+    expect(result.current).toBe(true)
+
+    act(() => typeInto(editor, '', 36))
+    expect(result.current).toBe(false)
+  })
 })

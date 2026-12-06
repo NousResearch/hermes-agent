@@ -13,8 +13,13 @@ interface QuestionBlockProps {
   disabled: boolean
   onActivate: () => void
   onDraft: (value: string) => void
+  /** Picks Other: the main composer takes the typing. */
+  onOther: () => void
+  /** Focus moved into an open-ended question's own answer field. */
   onOtherFocus: () => void
   onPick: (index: number) => void
+  /** The main composer is typing this question's Other answer. */
+  otherTyping: boolean
   question: ClarifyQuestion
   staged: { choices: string[]; draft: string }
 }
@@ -25,8 +30,10 @@ export function QuestionBlock({
   disabled,
   onActivate,
   onDraft,
+  onOther,
   onOtherFocus,
   onPick,
+  otherTyping,
   question,
   staged
 }: QuestionBlockProps) {
@@ -70,29 +77,30 @@ export function QuestionBlock({
               selected={staged.choices.includes(choice)}
             />
           ))}
-          <label
-            className={cn(OPTION_ROW_CLASS, 'items-center', otherActive && 'bg-(--chrome-action-hover)')}
+          {/* Other hands typing to the main composer (no inline field): its Enter answers this question. */}
+          <button
+            aria-current={otherActive || undefined}
+            aria-keyshortcuts={cursor === null ? undefined : `${letterFor(choices.length)} ${choices.length + 1}`}
+            aria-pressed={otherTyping || Boolean(staged.draft.trim())}
+            className={cn(
+              OPTION_ROW_CLASS,
+              'text-(--ui-text-secondary) hover:bg-(--chrome-action-hover) hover:text-(--ui-text-primary)',
+              (otherActive || otherTyping) && 'bg-(--chrome-action-hover) text-(--ui-text-primary)'
+            )}
+            data-choice
+            data-clarify-other-row={question.qid}
             data-highlighted={otherActive || undefined}
+            disabled={disabled}
+            onClick={onOther}
+            type="button"
           >
             <KeyBadge
               char={letterFor(choices.length)}
-              disabled={disabled}
-              preview={otherActive}
+              preview={otherActive || otherTyping}
               selected={Boolean(staged.draft.trim())}
             />
-            <Textarea
-              aria-current={otherActive || undefined}
-              aria-keyshortcuts={cursor === null ? undefined : `${letterFor(choices.length)} ${choices.length + 1}`}
-              className={CLARIFY_TEXTAREA_CLASS}
-              disabled={disabled}
-              onChange={event => onDraft(event.target.value)}
-              onFocus={onOtherFocus}
-              placeholder={copy.other}
-              rows={1}
-              size="sm"
-              value={staged.draft}
-            />
-          </label>
+            <span className="flex-1 wrap-anywhere">{staged.draft.trim() || copy.other}</span>
+          </button>
         </div>
       ) : (
         <Textarea

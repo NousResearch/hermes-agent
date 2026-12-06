@@ -49,6 +49,11 @@ vi.mock('@/hermes', async importOriginal => ({
   setCuratorPaused: vi.fn()
 }))
 
+// MaintenancePanel gates Backup on the backend's capabilities; that status query is not under test.
+vi.mock('../../hooks/use-host-support', () => ({
+  useHostSupport: () => ({ configFile: true, realBrowserProfile: true })
+}))
+
 vi.mock('../../chat/sidebar/use-simplified-agents', () => ({
   useSimplifiedAgents: () => ({
     agents: [

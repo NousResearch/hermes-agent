@@ -578,4 +578,35 @@ describe('BootFailureOverlay', () => {
       restore()
     }
   })
+
+  it('renders captured recent logs on separate lines when expanded', async () => {
+    const restore = stubDesktop(
+      { ...remoteToken, remoteUrl: window.location.origin },
+      {
+        getRecentLogs: async () => ({
+          lines: [
+            '2026-12-06 01:02:03,001 [browser warn] first warning',
+            '2026-12-06 01:02:03,002 [browser error] second error'
+          ],
+          path: ''
+        })
+      }
+    )
+
+    globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    try {
+      render(<BootFailureOverlay />)
+      const toggle = await screen.findByRole('button', { name: en.boot.failure.showRecentLogs })
+      fireEvent.click(toggle)
+
+      const logContent = screen.getByText(/first warning/)
+      expect(logContent.textContent).toBe(
+        '2026-12-06 01:02:03,001 [browser warn] first warning\n2026-12-06 01:02:03,002 [browser error] second error'
+      )
+    } finally {
+      globalThis.document.documentElement.removeAttribute('data-hermes-desktop-host')
+      restore()
+    }
+  })
 })

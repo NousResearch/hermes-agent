@@ -210,7 +210,7 @@ def _cached_agent_for_hygiene(gateway, session_key: str):
         return None
     lock = getattr(gateway, "_agent_cache_lock", None)
     try:
-        with (lock or suppress()):
+        with (lock or nullcontext()):
             entry = cache.get(session_key)
     except Exception:
         entry = None
@@ -1285,14 +1285,13 @@ def _build_gateway_agent_history(
             entry = _build_replay_entry(role, content, msg, preserve_timestamp=(role == "user"))
             if inject_timestamps and role == "user" and isinstance(content, str) and not is_compaction_scaffolding(msg):
                 rendered = _render_msg_ts(content, replay_timestamp, tz=_msg_tz)
-                # Preserve only a sidecar matching the complete rendered message,
-                # optionally followed by the normal context separator. Cleanup
-                # above already invalidated sidecars containing stripped content.
-                sidecar = entry.get("api_content")
-                if rendered != content and sidecar and not (
-                    sidecar == rendered or sidecar.startswith(rendered + "\n\n")
-                ):
+                # Keep a sidecar sent under this stamp; re-stamp one holding the only copy of a vision note.
+                sidecar, stamp = entry.get("api_content"), rendered.removesuffix(content)
+                if rendered != content and sidecar and not (sidecar == rendered or sidecar.startswith(
+                        rendered + "\n\n") or (stamp != rendered and stamp in sidecar)):
                     entry.pop("api_content", None)
+                    if "[The user sent an image" in sidecar:  # run_inbound._enrich_message_with_vision
+                        entry["api_content"] = _render_msg_ts(_strip_msg_ts(sidecar, tz=_msg_tz)[0], replay_timestamp, tz=_msg_tz)
                 entry["content"] = rendered
             if msg.get("mirror"):
                 mirror_src = msg.get("mirror_source", "another session")
@@ -1492,7 +1491,7 @@ def _current_max_iterations() -> int:
     return _resolve_turn_limit(os.getenv("HERMES_MAX_ITERATIONS"))
 
 
-from contextlib import asynccontextmanager as _asynccontextmanager, contextmanager as _contextmanager, suppress
+from contextlib import asynccontextmanager as _asynccontextmanager, contextmanager as _contextmanager, nullcontext, suppress
 
 
 class MultiplexConfigError(RuntimeError):
@@ -4077,13 +4076,6 @@ def _housekeeping_channel_directory(adapters, loop) -> None:
             fut.result(timeout=30)
 
 
-def _housekeeping_paste_sweep() -> None:
-    from hermes_cli.debug import _sweep_expired_pastes
-    deleted, remaining = _sweep_expired_pastes()
-    if deleted:
-        logger.info("Paste sweep: deleted %d expired paste(s), %d pending", deleted, remaining)
-
-
 def _housekeeping_misfire_catch_up(cron_provider, adapters, loop) -> None:
     """External cron providers only: fire jobs whose time passed with no external fire delivered (dead
     loopback hop). No-op for the built-in ticker; enforces misfire_grace_minutes; CAS claim de-dupes."""
@@ -4236,7 +4228,9 @@ def _start_gateway_housekeeping(
     Cadences are ticks of ``interval``; inner gates own the real cadence."""
     from gateway.run_delivery_queue_watch import DRAIN_LABEL, DeliveryQueueWatch, wait_for_next_tick
     from gateway.run_profile_reconcile import _mcp_config_reconciler, profile_scoped_chore
-    from gateway.run_housekeeping_disk import housekeeping_media_caches, maybe_post_auto_prune_prompt
+    from gateway.run_housekeeping_disk import (
+        housekeeping_media_caches, housekeeping_paste_sweep,
+        housekeeping_scratch_prune, maybe_post_auto_prune_prompt)
     from hermes_cli.plugins_idle_tasks import IdleTaskFence
     chores: list[tuple[int, str, Any]] = [
         # First every tick: re-stamp ``updated_at`` in gateway_state.json so it is a real heartbeat.
@@ -4251,7 +4245,7 @@ def _start_gateway_housekeeping(
     chores += [
         (5, "Channel directory refresh", lambda: adapters and _housekeeping_channel_directory(adapters, loop)),
         (60, "Media cache cleanup", housekeeping_media_caches),
-        (60, "Paste sweep", _housekeeping_paste_sweep)]
+        (60, "Paste sweep", housekeeping_paste_sweep)]
     # Low disk + auto-prune undecided: ask on the home channel (two syscalls; snoozed per post).
     chores.append((1, "Auto-prune low-disk prompt", lambda: maybe_post_auto_prune_prompt(runner, loop)))
     if cron_provider is not None:
@@ -4275,6 +4269,9 @@ def _start_gateway_housekeeping(
         (1, "Deferred FTS retry tick", _housekeeping_deferred_fts_retry),
         (1, "gateway housekeeping memory trim", _housekeeping_memory_trim),
         (1, "MCP config reconcile", _mcp_config_reconciler(runner)),
+        # One ``stat`` per served home, then a detached child: cheap enough for every tick, and the
+        # stamp, not the tick count, owns the hourly cadence. Path-based: it needs no profile scope.
+        (1, "Scratch prune tick", lambda: housekeeping_scratch_prune(runner)),
         # Last: a real prune can hold this thread for a while; every other chore of the tick runs first.
         (1, "Checkpoint prune tick", _housekeeping_checkpoint_prune)]
 

@@ -396,19 +396,21 @@ Both roles retain `execute_code` (programmatic tool calling) so children can bat
 
 ## Max Iterations
 
-Each subagent has an iteration limit (default: 250) that controls how many tool-calling turns it can take. The limit is set globally in `config.yaml` and applies to every child; it is not a per-call parameter of `delegate_task`:
+Subagents have **no iteration limit by default**, exactly like the main agent's `agent.max_turns`: a child runs until its task is done. A finite default (250, 50 before that) cut long delegated work off mid-task. A child that stops making progress is still caught by the [inactivity guards](#child-timeout) (the heartbeat staleness monitor, and `child_timeout_seconds` when you opt in), so an unlimited budget never means a child can hang forever.
+
+To cap every child, set `delegation.max_iterations` in `config.yaml`. It takes the same values as `agent.max_turns`: a positive integer is the cap, and `null`, `"unlimited"`, `"none"`, `"inf"`, `0` or `-1` mean no limit. It is not a per-call parameter of `delegate_task`:
 
 ```yaml
 # In ~/.hermes/config.yaml
 delegation:
-  max_iterations: 60   # lower it for fleets of simple tasks, raise it for long investigations
+  max_iterations: 60   # optional cap, e.g. for cost control on fleets of simple tasks
 ```
 
-A child that exhausts its budget returns with `exit_reason: max_iterations` and `truncated: true`, so the parent can tell a budget stop from a completed task.
+A capped child that exhausts its budget returns with `exit_reason: max_iterations` and `truncated: true`, so the parent can tell a budget stop from a completed task.
 
 ## Child Timeout
 
-By default there is **no wall-clock timeout** on subagents. Children fail only from what they're actually doing — API errors, tool errors, or hitting their iteration budget — never from a delegation-level stopwatch. Earlier releases shipped a hard cap (300s, later 600s), which kept killing legitimately busy children mid-task: deep code reviews, large research fan-outs, and slow reasoning models routinely need more than 10 minutes while making steady progress the whole time.
+By default there is **no wall-clock timeout** on subagents, and no iteration cap either. Children fail only from what they're actually doing — API errors, tool errors, or an iteration cap you configured — never from a delegation-level stopwatch. Earlier releases shipped a hard cap (300s, later 600s), which kept killing legitimately busy children mid-task: deep code reviews, large research fan-outs, and slow reasoning models routinely need more than 10 minutes while making steady progress the whole time.
 
 Genuinely stuck children are still detected on every runtime, with or without a configured cap: the heartbeat staleness monitor watches each child's progress signals (API calls, tool starts, activity-timestamp ticks). A child whose progress is completely frozen past the stale threshold — 450s idle between turns, 1200s while inside a tool — is interrupted and its wait is **abandoned**: the parent gets a `status: "timeout"` entry whose error reads `Subagent stopped making progress after N API call(s) — no activity for 450s (heartbeat stale threshold); the pending worker was abandoned.` The wait ends even in one-shot runs (`hermes chat -Q`, Bot Chat one-shot, cron) that have no gateway inactivity watchdog behind them, so a wedged child can no longer hold the turn or its session lease forever. An in-flight model wait still counts as progress — subagents refresh the activity clock while waiting on the provider, so a slow local / long-prefill completion is not treated as stalled.
 
@@ -808,7 +810,7 @@ error.
 ```yaml
 # In ~/.hermes/config.yaml
 delegation:
-  max_iterations: 250                       # Max turns per child (default: 250)
+  # max_iterations: null                    # Max turns per child (default: null = unlimited; a positive int caps)
   # max_concurrent_children: 10             # Parallel children per batch (default: 10)
   # independent_completions: false          # true = each task/group returns as it finishes (default: one message per call)
   # gateway_mode: auto                      # auto | inline | background (see Messaging chats without interim messages)

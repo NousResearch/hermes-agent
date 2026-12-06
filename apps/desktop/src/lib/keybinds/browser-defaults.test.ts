@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const TAB_SLOTS = Array.from({ length: 9 }, (_, i) => i + 1)

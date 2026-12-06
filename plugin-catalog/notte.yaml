@@ -1,0 +1,16 @@
+name: notte
+title: Notte
+repo: https://github.com/nottelabs/hermes-notte
+sha: 668fe9f5a974f04d752a4ef13b21f045e30754c3
+description: "Run Hermes browser_exec on a Notte cloud browser with selectable residential proxies and session limits. The plugin sends session start and stop requests to Notte or the configured HTTPS API endpoint using the active profile's Notte API key. Hermes drives the hosted browser over the secure CDP URL returned by Notte, and sites receive traffic from that browser or its configured proxy. Sessions and proxies may use Notte credits. No subprocesses or telemetry."
+maintainer: Notte Labs
+tier: community
+category: automation
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/nottelabs/hermes-notte#readme
+version: "1.0.0"
+known_issues:
+  - "On Hermes versions that track only absolute browser expiry, leave at least 30 seconds between Hermes' inactivity timeout and a longer Notte idle timeout so Hermes can retire inactive sessions first."
+capabilities:
+  requires_env:
+    - NOTTE_API_KEY

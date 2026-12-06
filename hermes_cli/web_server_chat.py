@@ -178,8 +178,8 @@ def _ws_request_view(ws: WebSocket, app) -> Request:
 
     ``_verify_access_token`` only touches ``request.headers`` (X-Forwarded-For
     via ``client_ip``) and ``request.client`` on this path (``audit=False``,
-    no cookie/redirect work), and ``webapp_sign_in.token_works_alone`` reads
-    ``request.app.state``, so a lightweight stand-in carrying *app* avoids
+    no cookie/redirect work), and ``webapp_sign_in.token_works_alone`` (via
+    ``verify_bearer``) reads ``request.app.state``, so a lightweight stand-in carrying *app* avoids
     constructing a real ASGI request inside the upgrade. ``scan_session_providers``
     itself never sees the request — only the provider callbacks do.
     ``webapp_sign_in.token_works_alone`` reads the listener's state from *app*.
@@ -221,9 +221,9 @@ def _ws_auth_reason(ws: WebSocket, *, allow_internal: bool = False,
     user session access token (verified against the dashboard auth session
     providers — the same ``verify_session`` seam the native bearer REST leg
     uses — e.g. a token-mode Remote desktop connection; on the gateway's Webapp
-    only a token that listener gave a native app's sign-in or the deployment
-    session token, as for the bearer header,
-    ``webapp_sign_in.access_token_works_alone``). The legacy in-process
+    only a token that listener gave a native app's sign-in, the deployment
+    session token or a Portal machine pass, as for the bearer header,
+    ``dashboard_auth.middleware.verify_bearer``). The legacy in-process
     ``_SESSION_TOKEN`` is rejected in gated mode: a leaked ``_SESSION_TOKEN``
     must not grant access.
 
@@ -238,8 +238,9 @@ def _ws_auth_reason(ws: WebSocket, *, allow_internal: bool = False,
     """
     from hermes_cli.dashboard_auth.native_http import HEADER, authenticate_native_ws, redeem_audio_ws
     from hermes_cli.web_server import _SESSION_TOKEN, app
+    from hermes_cli.web_server_boundary import _PLUGIN_WS_PROTOCOL
     from hermes_cli.browser_credential import generation_of
-    from hermes_cli.web_session_sockets import OWN_TICKET_SOCKETS, track
+    from hermes_cli.web_session_sockets import OWN_TICKET_SOCKETS, authenticate_plugin_ws, track
     auth_required = bool(getattr(app.state, "auth_required", False))
     # The Webapp's own rules (socket tickets on the loopback gate, the server's credential only where
     # its spawned clients dial) apply on its listener; the standalone dashboard and serve keep main's.
@@ -254,6 +255,11 @@ def _ws_auth_reason(ws: WebSocket, *, allow_internal: bool = False,
             return "native_invalid", "native"
         ws._hermes_auth_identity = {"user_id": grant["subject"], "provider": "local"}
         return None, "native"
+    plugin_principal = authenticate_plugin_ws(ws)
+    if plugin_principal is not None:
+        ws._hermes_auth_identity = dict(plugin_principal)
+        ws._hermes_ws_subprotocol = _PLUGIN_WS_PROTOCOL
+        return None, "plugin-ticket"
     grant = redeem_audio_ws(ws)
     if grant is not None:
         ws._hermes_auth_identity = {"user_id": grant["subject"], "provider": "local"}
@@ -305,21 +311,16 @@ def _ws_auth_reason(ws: WebSocket, *, allow_internal: bool = False,
         # ``_SESSION_TOKEN`` never reaches this check: gated mode falls
         # through to the explicit rejection below (leaked-constant safety),
         # and a provider-verified token is accepted on identity merit. On the
-        # gateway's Webapp it follows the bearer header's rule: only a token this
-        # listener gave a native app's sign-in works on its own, so a browser
-        # login's tokens work only as its cookies, which sign-out ends.
+        # gateway's Webapp it follows the bearer header's rule (``verify_bearer``):
+        # only a token no browser login there can hold works on its own, so a
+        # browser login's tokens work only as its cookies, which sign-out ends.
         token = ws.query_params.get("token", "")
         if token:
-            from hermes_cli import webapp_sign_in
             from hermes_cli.dashboard_auth.base import ProviderError
-            from hermes_cli.dashboard_auth.middleware import _verify_access_token
+            from hermes_cli.dashboard_auth.middleware import verify_bearer
 
-            view = _ws_request_view(ws, app)
             try:
-                # On the gateway's Webapp a browser login's tokens work only as its cookies, which
-                # sign-out ends; only a token this listener gave a native app's sign-in works alone.
-                session = (_verify_access_token(view, access_token=token, audit=False)
-                           if webapp_sign_in.access_token_works_alone(view, token) else None)
+                session = verify_bearer(_ws_request_view(ws, app), token)
             except ProviderError as exc:
                 # All providers unreachable (IDP outage) — reject without
                 # crashing the upgrade; the REST bearer leg answers 503, and

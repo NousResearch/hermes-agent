@@ -740,10 +740,9 @@ def _trigger_cron_job_sync(job_id: str, profile: Optional[str] = None, app: Any 
     # shape; paused jobs need the explicit force flag to resume + claim atomically.
     force = not job.get("enabled", True) or job.get("state") == "paused"
     # The relay serve started with owns the decision (config is read once, at startup, as for the
-    # chats); attach-only hosts stay here.
-    from hermes_cli import web_server_session_relay as session_relay
+    # chats); per-profile attach-only and gateway ensure are handled in _run_cron_job_on_gateway.
     relay = getattr(app.state, "session_relay", None) if app is not None else None
-    if relay is not None and session_relay.attach_only_reason() is None:
+    if relay is not None:
         ran = _run_cron_job_on_gateway(selected, job["id"], force=force, relay=relay)
     else:
         ran = _fire_cron_job_for_profile(selected, job["id"], force=force)

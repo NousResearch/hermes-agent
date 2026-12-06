@@ -61,6 +61,13 @@ function upsertProjectPreviewRow(
       : [...base, updated]
   merged.sort((a, b) => recencyOf(b) - recencyOf(a))
 
+  // Cursor-backed paged projects use `previewSessions` as the page-1 backing buffer
+  // before `nextCursor`: retain every loaded page-1 row on insertion so the former
+  // tail row right before `nextCursor` is never dropped out of Show All / Load older.
+  if (project.hasMore === true || Boolean(project.nextCursor)) {
+    return merged
+  }
+
   const cap =
     base.length > 0
       ? project.sessionCount > base.length

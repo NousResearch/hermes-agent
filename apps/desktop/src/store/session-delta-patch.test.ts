@@ -1129,15 +1129,16 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     expect(explicitResult.fallbackToFullRefresh).toBe(false)
     expect(explicitResult.needsProjectTreeRefresh).toBe(false)
     expect(explicitResult.stalePortalProjects).toEqual([])
-    expect($projectTree.get()[0]?.previewSessions?.[0]?.id).toBe('s-acp-old')
+    // Cursor-backed page-1 preview retains the existing page-1 row right before `nextCursor` (A2).
+    expect($projectTree.get()[0]?.previewSessions?.map(r => r.id)).toEqual(['s-acp-old', 's-p1'])
     expect($projectTree.get()[0]?.lastActive).toBe(5000)
     expect($projectTree.get()[0]?.sessionCount).toBe(30)
-    expect($portalProjectSessions.get()[portalKey]?.sessions?.[0]?.id).toBe('s-acp-old')
+    expect($portalProjectSessions.get()[portalKey]?.sessions?.map(r => r.id)).toEqual(['s-acp-old', 's-p1'])
     expect($portalProjectSessions.get()[portalKey]?.sessionCount).toBe(30)
     expect($portalProjectSessions.get()[portalKey]?.nextCursor).toBe('cursor-1')
 
     // 2. Paged $projectTree & folder-backed Portal project + unclaimed older ACP chat (no project_id)
-    //    -> requests scoped project tree refresh and scoped Portal project refresh (skipping folderless projects).
+    //    under a remote primary -> pins refresh target explicitly to 'local' (A1) and skips folderless projects.
     const folderlessKey = portalProjectCacheKey(owner, 'proj-folderless')
     $portalAgentProjects.set({
       [ownerKey]: {
@@ -1193,13 +1194,93 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
           treeChanged: false
         }
       ],
-      'local'
+      'homelab'
     )
 
     expect(inferredResult.fallbackToFullRefresh).toBe(false)
     expect(inferredResult.needsProjectTreeRefresh).toBe(true)
     expect(inferredResult.stalePortalProjects).toEqual([
-      { connectionId: null, profile: 'default', projectId: 'proj-paged' }
+      { connectionId: 'local', profile: 'default', projectId: 'proj-paged' }
+    ])
+  })
+
+  it('patches project caches for untitled off-page local chats and continues processing subsequent ACP IDs after a flat-list fallback', async () => {
+    const owner = { connectionId: 'local', profile: 'default' }
+    const page1Row = makeSession({ id: 's-p1', last_active: 1000, source: 'cli', title: 'Page 1 chat' })
+
+    $projectTree.set([
+      {
+        hasMore: true,
+        id: 'proj-paged',
+        label: 'Paged Proj',
+        lastActive: 1000,
+        nextCursor: 'cursor-1',
+        path: '/paged',
+        previewSessions: [page1Row],
+        repos: [],
+        sessionCount: 30,
+        sessionIds: ['s-p1']
+      }
+    ])
+    const portalKey = portalProjectCacheKey(owner, 'proj-paged')
+    $portalProjectSessions.set({
+      [portalKey]: {
+        failed: false,
+        hasMore: true,
+        loading: false,
+        nextCursor: 'cursor-1',
+        paged: true,
+        sessionCount: 30,
+        sessionIds: ['s-p1'],
+        sessions: [page1Row]
+      }
+    })
+
+    // First ID is an untitled, preview-less off-page local chat (triggers flat-list fallback, A3),
+    // followed in the same batch by a page-2 ACP reply (must still be processed, A4).
+    getSessionMock
+      .mockResolvedValueOnce(
+        makeSession({
+          id: 's-untitled-old',
+          last_active: 4000,
+          preview: '',
+          project_id: 'proj-paged',
+          source: 'cli',
+          title: ''
+        })
+      )
+      .mockResolvedValueOnce(
+        makeSession({
+          id: 's-acp-after',
+          last_active: 5000,
+          project_id: 'proj-paged',
+          source: 'acp',
+          title: 'ACP after fallback'
+        })
+      )
+
+    const result = await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-untitled-old', 's-acp-after']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    expect(result.fallbackToFullRefresh).toBe(true)
+    expect(result.needsProjectTreeRefresh).toBe(false)
+    expect(result.stalePortalProjects).toEqual([])
+    expect($projectTree.get()[0]?.previewSessions?.map(r => r.id)).toEqual(['s-acp-after', 's-untitled-old', 's-p1'])
+    expect($portalProjectSessions.get()[portalKey]?.sessions?.map(r => r.id)).toEqual([
+      's-acp-after',
+      's-untitled-old',
+      's-p1'
     ])
   })
 })

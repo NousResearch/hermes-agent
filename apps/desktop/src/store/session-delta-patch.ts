@@ -431,11 +431,15 @@ function removeFromNonTargetSlices(
 function patchProjectCaches(
   owner: { connectionId: null | string; profile: string },
   row: SessionInfo,
-  allow: AllowedDeltaTargets
+  allow: AllowedDeltaTargets,
+  activeConnectionId: null | string
 ): { needsProjectTreeRefresh: boolean; stalePortalProjects: StalePortalProjectTarget[] } {
   const portal = patchPortalProjectSessionRow(owner, row, allow.isPortalProjectCurrent)
+  // Match `fetchScopeFor`: pin local secondary refreshes explicitly to `'local'`
+  // when a registry connection is active so a remote primary never serves them.
+  const routedConnectionId = owner.connectionId ?? (activeConnectionId ? 'local' : null)
   const stalePortalProjects = portal.staleProjectIds.map(projectId => ({
-    connectionId: owner.connectionId,
+    connectionId: routedConnectionId,
     profile: owner.profile,
     projectId
   }))
@@ -450,7 +454,8 @@ function routeNonSidebarLocalSource(
   owner: { connectionId: null | string; profile: string },
   row: SessionInfo,
   source: string,
-  allow: AllowedDeltaTargets
+  allow: AllowedDeltaTargets,
+  activeConnectionId: null | string
 ): { needsProjectTreeRefresh: boolean; stalePortalProjects: StalePortalProjectTarget[] } {
   if (NON_PROJECT_LOCAL_SOURCES.has(source)) {
     return {
@@ -473,14 +478,15 @@ function routeNonSidebarLocalSource(
     removeFromSlice(setMessagingSessions, owner, row.id)
   }
 
-  return patchProjectCaches(owner, row, allow)
+  return patchProjectCaches(owner, row, allow, activeConnectionId)
 }
 
 function upsertInDestinationSlice(
   owner: { connectionId: null | string; profile: string },
   row: SessionInfo,
   destination: 'cron' | 'messaging' | 'recents',
-  allow: AllowedDeltaTargets
+  allow: AllowedDeltaTargets,
+  activeConnectionId: null | string
 ): { needsProjectTreeRefresh: boolean; stalePortalProjects: StalePortalProjectTarget[] } {
   if (destination === 'cron') {
     if (allow.cron) {
@@ -502,7 +508,7 @@ function upsertInDestinationSlice(
     upsertInSlice(setSessions, owner, row)
   }
 
-  return patchProjectCaches(owner, row, allow)
+  return patchProjectCaches(owner, row, allow, activeConnectionId)
 }
 
 function routePatchedSessionRow(
@@ -510,7 +516,8 @@ function routePatchedSessionRow(
   row: SessionInfo,
   existing: SessionInfo | undefined,
   hidden: boolean,
-  allow: AllowedDeltaTargets
+  allow: AllowedDeltaTargets,
+  activeConnectionId: null | string
 ): SessionDeltaPatchResult {
   const touchedArchived = reconcileArchivedForDelta(owner, row, allow.archived)
 
@@ -523,7 +530,7 @@ function routePatchedSessionRow(
   const source = normalizeSessionSource(row.source ?? '')
 
   if (source && NON_SIDEBAR_LOCAL_SOURCES.has(source)) {
-    const projectSync = routeNonSidebarLocalSource(owner, row, source, allow)
+    const projectSync = routeNonSidebarLocalSource(owner, row, source, allow, activeConnectionId)
 
     return {
       fallbackToFullRefresh: false,
@@ -538,21 +545,27 @@ function routePatchedSessionRow(
 
   const evictionNeedsTree = removeFromNonTargetSlices(owner, row.id, destination, allow)
 
-  // A brand-new untitled chat needs its first-message preview from the list endpoint,
-  // unless a fresher refresh for that destination slice has already fenced this owner.
+  // A brand-new or off-page untitled chat needs its first-message preview from
+  // the list endpoint, unless a fresher refresh for that slice fenced this owner.
+  // For Recents rows, still patch project caches (and keep their refresh targets)
+  // because the flat-list fallback does not refresh `$projectTree` or Portal projects.
   if (!existing && !row.title?.trim() && !row.preview?.trim()) {
     const destinationAllowed =
       destination === 'cron' ? allow.cron : destination === 'messaging' ? allow.messaging : allow.recents
+    const projectSync =
+      destination === 'recents'
+        ? patchProjectCaches(owner, row, allow, activeConnectionId)
+        : { needsProjectTreeRefresh: false, stalePortalProjects: [] }
 
     return {
       fallbackToFullRefresh: destinationAllowed,
-      needsProjectTreeRefresh: evictionNeedsTree,
-      stalePortalProjects: [],
+      needsProjectTreeRefresh: evictionNeedsTree || projectSync.needsProjectTreeRefresh,
+      stalePortalProjects: projectSync.stalePortalProjects,
       touchedArchived
     }
   }
 
-  const upsertSync = upsertInDestinationSlice(owner, row, destination, allow)
+  const upsertSync = upsertInDestinationSlice(owner, row, destination, allow, activeConnectionId)
 
   return {
     fallbackToFullRefresh: false,
@@ -639,7 +652,7 @@ async function applySingleSessionDelta(
 
     const [row] = keepLandedPortalMemberships([normalized], membershipEpoch)
 
-    return routePatchedSessionRow(owner, row, existing, Boolean(raw.hidden), allow)
+    return routePatchedSessionRow(owner, row, existing, Boolean(raw.hidden), allow, activeConnectionId)
   } finally {
     endDeltaFenceRead(startedAt)
   }
@@ -654,6 +667,7 @@ export async function applySessionsChangeDelta(
   activeConnectionId: null | string
 ): Promise<SessionDeltaPatchResult> {
   const batchBootGeneration = $gatewayBootGeneration.get()
+  let fallbackToFullRefresh = false
   let touchedArchived = false
   let needsProjectTreeRefresh = false
   const stalePortalByKey = new Map<string, StalePortalProjectTarget>()
@@ -687,6 +701,7 @@ export async function applySessionsChangeDelta(
         return emptyDeltaPatchResult()
       }
 
+      fallbackToFullRefresh ||= single.fallbackToFullRefresh
       touchedArchived ||= single.touchedArchived
       needsProjectTreeRefresh ||= single.needsProjectTreeRefresh
 
@@ -697,20 +712,11 @@ export async function applySessionsChangeDelta(
           stalePortalByKey.set(key, target)
         }
       }
-
-      if (single.fallbackToFullRefresh) {
-        return {
-          fallbackToFullRefresh: true,
-          needsProjectTreeRefresh,
-          stalePortalProjects: [...stalePortalByKey.values()],
-          touchedArchived
-        }
-      }
     }
   }
 
   return {
-    fallbackToFullRefresh: false,
+    fallbackToFullRefresh,
     needsProjectTreeRefresh,
     stalePortalProjects: [...stalePortalByKey.values()],
     touchedArchived

@@ -126,24 +126,35 @@ def test_sidebar_sessions_invalidates_immediately_on_branch_and_rename(
     _seed_session(default_home, "parent-1", title="parent")
 
     reads = 0
+    scope_calls = 0
     real_read = profiles_routes._read_profile_db
+    real_scope = profiles_routes.subagent_listing_scope
 
     def counting_read(*args, **kwargs):
         nonlocal reads
         reads += 1
         return real_read(*args, **kwargs)
 
+    def counting_scope(*args, **kwargs):
+        nonlocal scope_calls
+        scope_calls += 1
+        return real_scope(*args, **kwargs)
+
     monkeypatch.setattr(profiles_routes, "_read_profile_db", counting_read)
+    monkeypatch.setattr(profiles_routes, "subagent_listing_scope", counting_scope)
 
     params = {"recents_profile": "all", "recents_limit": 21}
     first = client.get("/api/profiles/sessions/sidebar", params=params).json()
     assert _recent_ids(first) == {"parent-1"}
     reads_after_first = reads
+    scope_calls_after_first = scope_calls
     assert reads_after_first == 1
+    assert scope_calls_after_first == 1
 
     cached = client.get("/api/profiles/sessions/sidebar", params=params).json()
     assert _recent_ids(cached) == {"parent-1"}
     assert reads == reads_after_first
+    assert scope_calls == scope_calls_after_first
 
     _seed_session(
         default_home, "branch-1", parent_session_id="parent-1", title="branch",
@@ -152,6 +163,7 @@ def test_sidebar_sessions_invalidates_immediately_on_branch_and_rename(
     after_branch = client.get("/api/profiles/sessions/sidebar", params=params).json()
     assert _recent_ids(after_branch) == {"parent-1", "branch-1"}
     assert reads > reads_after_first
+    assert scope_calls > scope_calls_after_first
 
     _rename_session(default_home, "branch-1", "branch-renamed")
     after_rename = client.get("/api/profiles/sessions/sidebar", params=params).json()
@@ -167,14 +179,22 @@ def test_sidebar_sessions_invalidates_with_live_open_writer(
 
     default_home = profiles_on_disk["default"]
     reads = 0
+    scope_calls = 0
     real_read = profiles_routes._read_profile_db
+    real_scope = profiles_routes.subagent_listing_scope
 
     def counting_read(*args, **kwargs):
         nonlocal reads
         reads += 1
         return real_read(*args, **kwargs)
 
+    def counting_scope(*args, **kwargs):
+        nonlocal scope_calls
+        scope_calls += 1
+        return real_scope(*args, **kwargs)
+
     monkeypatch.setattr(profiles_routes, "_read_profile_db", counting_read)
+    monkeypatch.setattr(profiles_routes, "subagent_listing_scope", counting_scope)
 
     params = {"recents_profile": "default", "recents_limit": 26}
     with open_persistence(profile_scope(home=default_home)) as store:
@@ -184,10 +204,12 @@ def test_sidebar_sessions_invalidates_with_live_open_writer(
         first = client.get("/api/profiles/sessions/sidebar", params=params).json()
         assert _recent_ids(first) == {"live-parent"}
         assert reads == 1
+        assert scope_calls == 1
 
         cached = client.get("/api/profiles/sessions/sidebar", params=params).json()
         assert _recent_ids(cached) == {"live-parent"}
         assert reads == 1
+        assert scope_calls == 1
 
         seed_session(
             store, "live-branch", "desktop", parent_session_id="live-parent",
@@ -198,6 +220,7 @@ def test_sidebar_sessions_invalidates_with_live_open_writer(
         after_branch = client.get("/api/profiles/sessions/sidebar", params=params).json()
         assert _recent_ids(after_branch) == {"live-parent", "live-branch"}
         assert reads == 2
+        assert scope_calls == 2
 
 
 def test_sidebar_sessions_respects_profile_scope_roster_and_config_changes(
@@ -213,13 +236,20 @@ def test_sidebar_sessions_respects_profile_scope_roster_and_config_changes(
     _seed_session(worker_home, "worker-1")
 
     reads: list[str] = []
+    scope_homes: list[str] = []
     real_read = profiles_routes._read_profile_db
+    real_scope = profiles_routes.subagent_listing_scope
 
     def recording_read(name, home, errors, fn):
         reads.append(name)
         return real_read(name, home, errors, fn)
 
+    def recording_scope(home, *args, **kwargs):
+        scope_homes.append(str(home))
+        return real_scope(home, *args, **kwargs)
+
     monkeypatch.setattr(profiles_routes, "_read_profile_db", recording_read)
+    monkeypatch.setattr(profiles_routes, "subagent_listing_scope", recording_scope)
 
     all_params = {"recents_profile": "all", "recents_limit": 22}
     worker_params = {"recents_profile": "worker", "recents_limit": 22}
@@ -231,11 +261,13 @@ def test_sidebar_sessions_respects_profile_scope_roster_and_config_changes(
         "worker-1"
     }
     reads.clear()
+    scope_homes.clear()
 
     _seed_session(default_home, "default-2")
     worker_cached = client.get("/api/profiles/sessions/sidebar", params=worker_params).json()
     assert _recent_ids(worker_cached) == {"worker-1"}
     assert reads == []
+    assert scope_homes == []
 
     all_after_default = client.get("/api/profiles/sessions/sidebar", params=all_params).json()
     assert _recent_ids(all_after_default) == {"default-1", "default-2", "worker-1"}
@@ -274,6 +306,43 @@ def test_sidebar_sessions_respects_profile_scope_roster_and_config_changes(
     (worker_home / "config.yaml").write_text("sessions:\n  show_subagents: true\n", encoding="utf-8")
     after_toggle = client.get("/api/profiles/sessions/sidebar", params=sub_params).json()
     assert "worker-sub" in _recent_ids(after_toggle)
+
+
+def test_sidebar_sessions_invalidates_on_managed_config_toggle(
+    client, profiles_on_disk, tmp_path, monkeypatch
+):
+    from hermes_cli import managed_scope
+
+    worker_home = profiles_on_disk["worker"]
+    managed_dir = tmp_path / "managed"
+    managed_dir.mkdir()
+    managed_cfg = managed_dir / "config.yaml"
+    managed_cfg.write_text("sessions:\n  show_subagents: false\n", encoding="utf-8")
+
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed_dir))
+    managed_scope.invalidate_managed_cache()
+
+    _seed_session(worker_home, "worker-managed-parent")
+    _seed_session(
+        worker_home, "worker-managed-sub", source="subagent",
+        parent_session_id="worker-managed-parent",
+        model_config={"_delegate_from": "worker-managed-parent"},
+    )
+
+    params = {
+        "recents_profile": "worker",
+        "recents_limit": 27,
+        "recents_exclude": "cron,subagent",
+    }
+    try:
+        before = client.get("/api/profiles/sessions/sidebar", params=params).json()
+        assert "worker-managed-sub" not in _recent_ids(before)
+
+        managed_cfg.write_text("sessions:\n  show_subagents: true\n", encoding="utf-8")
+        after = client.get("/api/profiles/sessions/sidebar", params=params).json()
+        assert "worker-managed-sub" in _recent_ids(after)
+    finally:
+        managed_scope.invalidate_managed_cache()
 
 
 def test_sidebar_sessions_invalidates_when_storage_corrupt_latch_flips(client, profiles_on_disk):

@@ -632,7 +632,11 @@ export const itApp = {
       codeSkewRestartRequired:
         'Hermes si è aggiornato, ma esegue ancora la versione precedente. Riavvialo per completare l’aggiornamento.',
       rpcOutOfSync: 'L’app e il backend sono su versioni diverse. Aggiorna entrambi.',
-      restartHermesFailed: 'Impossibile riavviare Hermes'
+      restartHermesFailed: 'Impossibile riavviare Hermes',
+      errorPage: (status: null | number) =>
+        status === null
+          ? 'Il server ha restituito un errore. Riprova.'
+          : `Il server ha restituito un errore (${status}). Riprova.`
     },
     actions: {
       restartHermes: 'Riavvia Hermes',
@@ -1013,7 +1017,10 @@ export const itApp = {
       managedIntro: 'Gli account di questo agente si collegano da Nous Portal.',
       openPortal: 'Collega gli account in Nous Portal',
       noNewAccount: platform =>
-        `Il codice non è più attivo e non è comparso nessun nuovo account. Se il tuo account ${platform} non è in elenco, genera un nuovo codice e riprova.`
+        `Il codice non è più attivo e non è comparso nessun nuovo account. Se il tuo account ${platform} non è in elenco, genera un nuovo codice e riprova.`,
+      unlinkConfirmDesc: (account: string, platform: string) =>
+        `${account} non potrà più scrivere a Hermes su ${platform} finché non verrà collegato di nuovo.`,
+      unlinkConfirmTitle: 'Scollegare questo account?'
     },
     telegramQr: {
       title: 'Scegli come collegare il tuo bot di Telegram',
@@ -1170,7 +1177,24 @@ export const itApp = {
         help: 'Consigliato. Numeri di telefono o ID di WhatsApp (uno per casella).'
       }
     },
-    platformIntro: {}
+    platformIntro: {},
+    clearConfirmDesc: (platform: string) => `${platform} perde questo valore salvato. Incollalo di nuovo per ripristinarlo.`,
+    clearConfirmTitle: (key: string) => `Cancellare ${key}?`,
+    clearSearch: 'Cancella ricerca',
+    emptyBody: 'Prova un’altra ricerca o un altro filtro.',
+    emptyQuery: (query: string) => `Nessuna piattaforma corrisponde a «${query}».`,
+    emptyTitle: 'Nessuna piattaforma di messaggistica trovata',
+    filter: 'Filtra',
+    filterShow: 'Mostra',
+    manage: 'Gestisci',
+    noChanges: 'Nessuna modifica da salvare',
+    sections: {
+      notSetUp: 'Da configurare',
+      setUp: 'Configurate'
+    },
+    setUp: 'Configura',
+    turnOn: (name: string) => `Attiva ${name}`,
+    waitingChip: (count: number) => `${count} in attesa`
   },
   webhooks: {
     search: 'Cerca webhook…',
@@ -1796,8 +1820,44 @@ export const itApp = {
     },
     versionDetailsBackend: 'Backend connesso',
     versionDetailsClient: 'Questo dispositivo',
-
-
+    latestBodyBackendAhead: (track: string) => `Il backend è più avanti dell’ultima release (${track}).`,
+    latestBodyBackendTrack: (track: string) => `Il backend esegue l’ultima versione (${track}).`,
+    wait: {
+      cancelUnavailable: 'L’aggiornamento ha già iniziato ad applicarsi e non può più essere annullato.',
+      cancelUpdate: 'Annulla aggiornamento',
+      cancelling: 'Annullamento…',
+      continueInBackground: 'Continua in background',
+      forceAction: 'Interrompi il lavoro attivo e aggiorna ora',
+      forceConfirmAction: 'Interrompi e aggiorna ora',
+      forceConfirmBody: (count: number) =>
+        count === 1
+          ? 'Interrompe 1 attività in esecuzione, così il backend può riavviarsi subito.'
+          : `Interrompe ${count} attività in esecuzione, così il backend può riavviarsi subito.`,
+      forceConfirmTitle: 'Interrompere il lavoro attivo e aggiornare ora?',
+      forcing: 'Interruzione del lavoro attivo…',
+      keepWaiting: 'Continua ad attendere',
+      kindChat: 'Chat attiva',
+      kindProcess: 'Comando in background',
+      kindRoutine: 'Attività pianificata',
+      kindSubagent: 'Subagente',
+      kindWork: 'Attività in corso',
+      openChat: 'Apri la chat',
+      pillHint: (count: number) => (count > 0 ? `in attesa · ${count}` : 'in attesa'),
+      pillTooltip: (count: number) =>
+        count === 1
+          ? 'Aggiornamento del backend in attesa di 1 attività in corso: fai clic per vedere'
+          : `Aggiornamento del backend in attesa di ${count} attività in corso: fai clic per vedere`,
+      preflightBody: 'Il lavoro in corso non viene mai interrotto. Avviando ora l’aggiornamento, si attende che queste attività finiscano prima di riavviare.',
+      preflightErrorHeading: 'Impossibile verificare le attività in corso',
+      preflightHeading: (count: number) =>
+        count === 1 ? '1 attività in corso' : `${count} attività in corso`,
+      retryCheck: 'Ripeti il controllo',
+      updateWhenIdle: 'Aggiorna quando è inattivo',
+      waitingBody: 'Il lavoro in corso non viene mai interrotto. L’aggiornamento riprenderà automaticamente quando queste attività saranno finite.',
+      waitingCountdown: (remaining: string) => `Finestra di attesa: mancano ${remaining}`,
+      waitingForAnswer: 'Serve la tua risposta',
+      waitingTitle: 'In attesa che il lavoro in corso finisca'
+    }
   },
   install: {
     stageStates: {

@@ -293,7 +293,16 @@ export const itWorkspace = {
       actionFailed: name => `Impossibile avviare ${name}`,
       running: 'In esecuzione…',
       viewLog: 'Log delle azioni'
-    }
+    },
+    activeChats: 'Chat attive',
+    agentLabel: 'Agente',
+    allAgents: 'Tutti gli agenti',
+    logs: 'Log',
+    portalBilling: 'Fatturazione e crediti si gestiscono nel Portal',
+    status: 'Stato',
+    thisDevice: 'Questo dispositivo',
+    troubleshooting: 'Risoluzione dei problemi',
+    versionLabel: 'Versione'
   },
   sidebar: {
     filter: {
@@ -551,7 +560,8 @@ export const itWorkspace = {
       working: 'In corso',
       done: 'Completato'
     },
-    markAllRead: 'Segna tutto come letto'
+    markAllRead: 'Segna tutto come letto',
+    loadOlder: 'Carica i meno recenti'
   },
   composer: {
     message: 'Messaggio',
@@ -785,7 +795,38 @@ export const itWorkspace = {
         description: 'Illustra come funziona il codice selezionato e collega i file chiave.',
         text: 'Spiega come funziona questo e indica i file chiave.'
       }
-    }
+    },
+    addFilesOrLinks: 'Aggiungi file o link',
+    announceListening: (agent: string) => `${agent} sta ascoltando`,
+    announceTalking: (agent: string) => `${agent} sta parlando`,
+    attachTipAdvanced: '@ per i file, / per i comandi',
+    attachTipSimple: (paste: string) => `Trascina i file o incolla (${paste})`,
+    cancelDictation: 'Annulla dettatura',
+    changeModel: 'Cambia modello',
+    dictate: 'Detta',
+    dictationAdded: 'Dettatura aggiunta al messaggio',
+    dictationCanceled: 'Dettatura annullata',
+    dictationStarted: 'Dettatura avviata',
+    fileAdded: (name: string) => `${name} aggiunto`,
+    filesAndPhotos: 'File e foto',
+    hermesListening: (agent: string) => `${agent} sta ascoltando…`,
+    hermesMuted: (agent: string) => `${agent} è in muto`,
+    hermesTalking: (agent: string) => `${agent} sta parlando…`,
+    hermesWorking: 'Hermes sta lavorando',
+    link: 'Link',
+    messageHermes: 'Scrivi a Hermes',
+    moreOptions: 'Altre opzioni',
+    portalPlaceholders: ['Chiedi qualsiasi cosa a Hermes', 'Affida un compito a Hermes', 'Automatizza qualcosa con Hermes'],
+    queuedForRun: 'In coda · viene inviato al termine di questa esecuzione',
+    sessionControls: 'Controlli della sessione',
+    stopAndSend: 'Interrompi e invia',
+    stopAnnouncement: 'Interrotto',
+    talkToHermes: 'Parla con Hermes',
+    voiceConversationEnded: 'Conversazione vocale terminata',
+    voiceOptions: 'Opzioni vocali',
+    voiceSettings: 'Impostazioni vocali',
+    wakeWordHint: (phrase: string) => `Di’ «${phrase}» per iniziare`,
+    wakeWordLabel: 'Parola di attivazione'
   },
   statusStack: {
     hideStack: 'Nascondi lo stack di stato',
@@ -941,8 +982,14 @@ export const itWorkspace = {
       branchOffFrom: base => `Nuovo branch da ${base}`,
       switchTo: branch => `Passa a ${branch}`,
       switchFailed: branch => `Impossibile passare a ${branch}`,
-      worktrees: 'Worktree'
-    }
+      worktrees: 'Worktree',
+      branchInFolder: (branch: string, folder: string) => `${branch}, in uso in ${folder}`,
+      mainLane: 'Questa chat',
+      sessionBranches: (count: number) => (count === 1 ? '1 branch' : `${count} branch`),
+      sessionBranchesTitle: 'Branch su cui sta lavorando questa chat'
+    },
+    backgroundTask: 'Attività in background',
+    subagent: 'Subagente'
   },
   shell: {
     windowControls: 'Controlli finestra',
@@ -969,8 +1016,7 @@ export const itWorkspace = {
       fastFailed: 'Impossibile aggiornare la modalità veloce',
     daybreak: 'Daybreak',
     daybreakFailed: 'Aggiornamento Daybreak fallito',
-
-
+      extendedContext: (size: string) => `Contesto ${size}`
     },
     gatewayMenu: {
       connectionLabel: 'Connessione',
@@ -995,7 +1041,16 @@ export const itWorkspace = {
       machineSettings: 'Gateway',
       restartTitle: 'Riavviare il gateway?',
       restartBody:
-        'Le attività in esecuzione su questo gateway si fermano. Il gateway torna disponibile dopo pochi secondi e si riconnette da solo.'
+        'Le attività in esecuzione su questo gateway si fermano. Il gateway torna disponibile dopo pochi secondi e si riconnette da solo.',
+      address: 'Indirizzo',
+      collapseAgentsFor: (device: string) => `Comprimi gli agenti di ${device}`,
+      deviceActions: (device: string) => `Dettagli e azioni del dispositivo: ${device}`,
+      expandAgentsFor: (device: string) => `Espandi gli agenti di ${device}`,
+      openInSettings: 'Apri nelle impostazioni',
+      ordering: 'Ordinamento',
+      reconnectDevice: 'Riconnetti questo dispositivo',
+      troubleshootConnection: 'Risolvi i problemi di connessione',
+      viewActivity: 'Visualizza attività'
     },
     approvalMode: {
       perProfile: 'Per profilo',
@@ -1526,8 +1581,8 @@ export const itWorkspace = {
     },
     attachFailed: 'Collegamento fallito',
     dropFilesMore: (count) => `e altri ${count}`,
-
-
+    steerAttachmentsIgnoredBody: 'Steer non può portare allegati; usa /queue oppure invialo dopo il turno.',
+    stopRetry: 'Riprova'
   },
   gatewayGroupOpen: {
     lookupFailed: 'Impossibile cercare questo gruppo sul gateway. Riprova.',
@@ -1555,5 +1610,18 @@ export const itWorkspace = {
       description: 'Mostra la barra laterale mobile.',
       toggle: open => `${open ? 'Mostra' : 'Nascondi'} barra laterale`
     }
+  },
+  chatAgentChip: {
+    hideAgentName: 'Nascondi il nome dell’agente',
+    showAgentName: 'Mostra il nome dell’agente'
+  },
+  pageDescriptions: {
+    agent: 'Cosa può fare questo agente, cosa sa e quando lavora da solo.',
+    behavior: 'Come i tuoi agenti ti parlano e cosa mostrano in una chat.',
+    library: 'Immagini, file e link che i tuoi agenti hanno creato o salvato, tutti in un unico posto.',
+    mainModel: 'Il modello con cui iniziano le nuove chat e quanto ragiona.',
+    projectsDiscovery: 'Dove lavorano i tuoi agenti su questo computer e in quali cartelle Hermes cerca i progetti.',
+    providers: 'I servizi di IA su cui funzionano i tuoi agenti. Accedi con un account o aggiungi una chiave.',
+    toolsKeys: 'Chiavi che permettono ai tuoi agenti di usare strumenti esterni, come la ricerca web o la voce.'
   }
 } satisfies TranslationOverrides

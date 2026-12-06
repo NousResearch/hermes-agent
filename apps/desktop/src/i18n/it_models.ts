@@ -10,7 +10,14 @@ export const itSettingsModels = {
     },
     search: {
       placeholder: 'Cerca in tutte le impostazioni…',
-      pill: 'Cerca'
+      pill: 'Cerca',
+      advancedPlaceholder: 'Cerca nelle impostazioni avanzate…',
+      agentPrefix: 'Agente',
+      appearancePlaceholder: 'Cerca nell’aspetto…',
+      menuLabel: 'Cerca nelle impostazioni',
+      menuPlaceholder: 'Cerca nelle impostazioni…',
+      noResults: (query: string) => `Nessuna impostazione corrisponde a «${query}»`,
+      searchAll: 'Cerca in tutte le impostazioni'
     },
     profileScope: {
       appliesTo: 'Si applica a',
@@ -183,7 +190,9 @@ export const itSettingsModels = {
           label: 'Curatore',
           hint: 'Revisione dell’uso delle skill'
         }
-      }
+      },
+      moaNotConnected: 'Non connesso',
+      moaOpenProviders: 'Apri Provider'
     },
     localModels: {
       connectionChanged: 'La connessione dei modelli locali è cambiata',
@@ -817,7 +826,9 @@ export const itSettingsModels = {
           dontShowAgain: 'Non mostrare più',
           notNow: 'Non ora',
           enable: 'Usa il mio profilo'
-        }
+        },
+        unavailable: 'Non disponibile: la macchina che esegue Hermes non ha Chrome, Edge, Brave o Chromium come browser predefinito, quindi non c’è un profilo da copiare. Gli agenti cloud non ne hanno mai uno.',
+        unavailableNoProfile: 'Non ancora disponibile: il browser predefinito sulla macchina che esegue Hermes non è mai stato aperto, quindi non ha un profilo da copiare. Aprilo una volta per crearne uno, poi torna qui.'
       }
     }
   }

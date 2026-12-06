@@ -212,8 +212,13 @@ export const itAssistant = {
     previewScriptRevoke: (origin) => `Revoca accesso a ${origin}`,
     previewScriptRevokeUnsaved: (plugin, origin) => `Impossibile salvare la modifica, quindi dura solo fino al riavvio di Hermes. ${plugin} è bloccato su ${origin} per ora.`,
     previewScriptRevoked: (plugin, origin) => `${plugin} non può più eseguire script su ${origin}.`,
-
-
+      restartRequired: 'Riavvio necessario',
+      restartRequiredBanner: (count: number, names: string) =>
+        count === 1
+          ? `${names} richiede un riavvio di Hermes per avere effetto.`
+          : `${count} plugin richiedono un riavvio di Hermes per avere effetto: ${names}.`,
+      restartRequiredTip: 'Riavvia Hermes perché questo plugin abbia effetto.',
+      restartRequiredToast: (name: string) => `${name} è attivo. Riavvia Hermes perché abbia effetto.`
     },
     officialCatalog: 'Disponibili per l’installazione',
     officialPill: 'Ufficiale',
@@ -575,7 +580,8 @@ export const itAssistant = {
     errorRetryAtResetShort: (time) => `Riprova alle ${time}`,
     errorSetupGuideLink: 'Guida di configurazione',
     errorStartNewChatLink: 'Avvia una nuova chat',
-
+      pinPrompts: 'Fissa i prompt',
+      unpinPrompts: 'Sblocca i prompt'
     },
     approval: {
       gatewayDisconnected:
@@ -870,7 +876,15 @@ export const itAssistant = {
           pending: 'Scrivere un file',
           pendingAction: 'Scrivendo'
         }
-      }
+      },
+      loadFullOutputFailed: 'Impossibile caricare l’output completo',
+      loadingFullOutput: 'Caricamento…',
+      notRecordedCalls: (count: number) =>
+        count === 1 ? 'Un’altra chiamata a strumento non registrata' : `Altre ${count} chiamate a strumenti non registrate`,
+      previewSummary: (size: string) => `Anteprima (${size} in totale)`,
+      previewSummaryUnknown: 'Anteprima',
+      retryLoadFullOutput: 'Riprova',
+      showAllOutput: 'Mostra tutto'
     }
   },
   prompts: {

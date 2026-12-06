@@ -93,7 +93,9 @@ export const itSettings = {
       about: 'Informazioni',
       billing: 'Fatturazione',
       notifications: 'Notifiche',
-      vault: 'Password e accessi'
+      vault: 'Password e accessi',
+      system: 'Sistema',
+      usage: 'Utilizzo'
     },
     plugins: {
       title: 'Plugin desktop',
@@ -173,8 +175,7 @@ export const itSettings = {
     legacyBackendConfirm: 'Questo backend è più vecchio di questa app, quindi non può garantire che la versione che hai esaminato sia quella installata: se il repository è cambiato da allora, si installa la versione più recente. Aggiorna il backend per avere questa garanzia.',
     partialInstall: (sha) => sha ? `Solo una parte del plugin è installata: la metà agente è al commit ${sha}, ma la metà desktop non ha potuto seguire perché il repository è cambiato da quando l'hai esaminato. Attiva Reinstalla forzatamente in Avanzate per sostituire entrambe le metà con la versione mostrata, oppure Annulla per tenere solo la metà agente.` : "Solo una parte del plugin è installata: la metà agente è presente, ma la metà desktop non ha potuto seguire perché il repository è cambiato da quando l'hai esaminato. Attiva Reinstalla forzatamente in Avanzate per sostituire entrambe le metà con la versione mostrata, oppure Annulla per tenere solo la metà agente.",
     sourceMoved: (sha) => sha ? `Il repository è cambiato da quando l'hai esaminato. Esamina la nuova versione (commit ${sha}) prima di installarla.` : "Il repository è cambiato da quando l'hai esaminato. Lettura della nuova versione…",
-
-
+        runInBackground: 'Esegui in background'
       }
     },
     vault: {
@@ -1132,7 +1133,10 @@ export const itSettings = {
       save: 'Salva connessione',
       saving: 'Salvataggio…',
       cancel: 'Annulla',
-      empty: 'Non ci sono ancora connessioni registrate.'
+      empty: 'Non ci sono ancora connessioni registrate.',
+      updateAllConfirmDesc: 'Hermes si aggiorna e si riavvia su ciascuna di queste. I turni in esecuzione si fermano finché non torna disponibile.',
+      updateAllConfirmTitle: 'Aggiornare Hermes ovunque?',
+      updateSkippedTargetChanged: 'Non aggiornato: ora punta a un indirizzo diverso da quello che hai confermato'
     },
     managedUpdates: {
       title: 'Aggiornamenti gestiti',
@@ -1393,6 +1397,33 @@ export const itSettings = {
 
 
     },
-
+    personalities: {
+      cancel: 'Annulla',
+      create: 'Crea',
+      createTitle: 'Nuova personalità',
+      custom: 'Personalizzata…',
+      delete: 'Elimina',
+      deleteDescription: 'Se è selezionata, le nuove chat tornano a non avere alcuna personalità.',
+      deleteTitle: (name: string) => `Eliminare la personalità ${name}?`,
+      deleteUnsupported: 'Questo agente non può eliminare personalità da qui: il suo Hermes è più vecchio, oppure la sua configurazione è gestita da un package manager. Rimuovi la voce dove è conservata la configurazione.',
+      description: 'Descrizione',
+      descriptionPlaceholder: 'Una breve nota mostrata negli elenchi di personalità',
+      dialogDescription: 'Salvata nell’agente a cui si applicano queste impostazioni. Le nuove chat la usano finché è selezionata.',
+      edit: 'Modifica',
+      editTitle: (name: string) => `Modifica ${name}`,
+      errors: {
+        nameInvalid: 'Usa una sola parola: lettere, numeri, - o _.',
+        nameRequired: 'Inserisci un nome.',
+        nameTaken: 'Esiste già una personalità con questo nome.',
+        promptRequired: 'Inserisci un prompt di sistema.'
+      },
+      name: 'Nome',
+      nameHint: 'Una sola parola: lettere, numeri, - o _. Attivala in qualsiasi chat con /personality.',
+      namePlaceholder: 'es. poeta',
+      optional: 'opzionale',
+      save: 'Salva',
+      systemPrompt: 'Prompt di sistema',
+      systemPromptPlaceholder: 'Descrivi come Hermes dovrebbe parlare e comportarsi.'
+    }
   }
 } satisfies TranslationOverrides

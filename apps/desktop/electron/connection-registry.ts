@@ -82,6 +82,14 @@ export interface RegistryConnection {
    * fingerprint, so one shared `token` made every reconnect reap the other
    * profile's live serve (#142454). `token` stays the legacy fallback. */
   ownerTokens?: Record<string, unknown>
+  /** Hermes Cloud machine sync (cloud-machines-sync.ts): the account (`${sub}:${org}`) and
+   *  portal machine id this row stands for. Routing hints only; an exchange audience still
+   *  comes from that account's live listing. */
+  cloudAccountId?: string
+  cloudMachineId?: string
+  /** True for a row the machine sync saved itself (removed with its account); a row the
+   *  user saved by hand and the sync adopted keeps this unset. */
+  autoDiscovered?: boolean
 }
 
 const SSH_OWNERSHIP_ID_RE = /^[0-9a-f]{32}$/
@@ -779,7 +787,8 @@ export function rememberSshEnumeration(
     return { profiles: cached, error: enumeration.error }
   }
 
-  if (kind === 'ssh' && enumeration.error === 'connect-on-demand') {
+  // An undialed ssh box, or a sleeping Hermes Cloud machine never enumerated yet.
+  if ((kind === 'ssh' || kind === 'cloud') && enumeration.error === 'connect-on-demand') {
     return { profiles: ['default'], error: 'connect-on-demand' }
   }
 
@@ -1308,6 +1317,20 @@ function localEntry(label = 'This device'): RegistryConnection {
  * corrupt file degrades to a minimal local-only registry rather than
  * throwing at boot.
  */
+/** The machine-sync fields a remote/cloud row carries (absent when malformed). */
+export function cloudMachineFields(
+  entry: Record<string, unknown>
+): Pick<RegistryConnection, 'autoDiscovered' | 'cloudAccountId' | 'cloudMachineId'> {
+  const accountId = typeof entry.cloudAccountId === 'string' ? entry.cloudAccountId.trim() : ''
+  const machineId = typeof entry.cloudMachineId === 'string' ? entry.cloudMachineId.trim() : ''
+
+  if (!accountId || !machineId) {
+    return {}
+  }
+
+  return { cloudAccountId: accountId, cloudMachineId: machineId, ...(entry.autoDiscovered === true ? { autoDiscovered: true } : {}) }
+}
+
 export function normalizeRegistry(raw: unknown): ConnectionRegistry {
   const parsed = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
   const rawConnections = Array.isArray(parsed.connections) ? parsed.connections : []
@@ -1429,6 +1452,8 @@ export function normalizeRegistry(raw: unknown): ConnectionRegistry {
         if (kind === 'cloud' && org) {
           clean.org = org
         }
+
+        Object.assign(clean, cloudMachineFields(entry))
       } else if (kind === 'ssh') {
         const ssh = normalizeSshConfig({ ...entry, mode: 'ssh' })
 

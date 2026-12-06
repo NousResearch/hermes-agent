@@ -1410,6 +1410,12 @@ export interface DesktopRegistryConnection {
   // connections sharing it are one physical backend registered under two
   // addresses (display-only "Same backend as …" hint in Settings).
   installId?: string
+  // Hermes Cloud machine sync: the account (`${userId}:${orgId}`, CloudAccount.id) and the
+  // portal machine this row stands for, and whether the sync saved it (vs adopted a row the
+  // user saved by hand). See electron/cloud-machines-types.ts.
+  cloudAccountId?: string
+  cloudMachineId?: string
+  autoDiscovered?: boolean
 }
 
 export interface DesktopConnectionsRegistry {

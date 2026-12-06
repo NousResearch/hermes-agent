@@ -16,7 +16,7 @@ import threading
 from typing import Optional
 
 from agent.local_engine import LocalEngine
-from agent.provider_registry import ProviderRegistry, lower_key
+from agent.provider_registry import ProviderRegistry, is_available_safe, lower_key
 
 logger = logging.getLogger(__name__)
 
@@ -75,3 +75,16 @@ def split_model_id(model: str) -> tuple[str, str]:
 def qualify(engine_name: str, model_id: str) -> str:
     key = lower_key(engine_name)
     return model_id if key == BUILTIN else f"{key}:{model_id}"
+
+
+def local_model_ids() -> list[str]:
+    """Every available engine's models, qualified (llama.cpp's stay bare)."""
+    ids: list[str] = []
+    for engine in engines():
+        if not is_available_safe(engine, logger, "local engine %s.is_available() raised %s"):
+            continue
+        try:
+            ids += [qualify(engine.name, m.id) for m in engine.list_models()]
+        except Exception:  # health: allow BLE001 -- one broken engine must not hide the others' models
+            logger.warning("local engine %s list_models failed", engine.name, exc_info=True)
+    return ids

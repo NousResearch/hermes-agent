@@ -184,10 +184,38 @@ def scan_directory(
     return manifests
 
 
+def user_plugin_directories(user_home: Optional[Path] = None) -> list[Path]:
+    """Return user plugin directories in discovery order for an active home.
+
+    A named profile inherits the root home's installed plugins as a read-only discovery source. The
+    active profile is scanned last so its copy wins a same-key conflict. The default home is returned
+    once, and custom homes outside the profile tree remain isolated from the native root.
+    """
+    active_home = Path(user_home or get_hermes_home())
+    from hermes_cli.profiles import _get_default_hermes_home
+
+    root_home = _get_default_hermes_home()
+    active_resolved = active_home.resolve(strict=False)
+    root_resolved = root_home.resolve(strict=False)
+    homes = [active_home]
+    if active_resolved == root_resolved or root_resolved / "profiles" in active_resolved.parents:
+        homes = [root_home, active_home]
+
+    directories: list[Path] = []
+    seen: set[str] = set()
+    for home in homes:
+        key = str(home.resolve(strict=False)).casefold()
+        if key not in seen:
+            seen.add(key)
+            directories.append(home / "plugins")
+    return directories
+
+
 def collect_directory_manifests(user_home: Optional[Path] = None) -> list[PluginManifest]:
-    """Read directory manifests in full-discovery order (bundled top-level, bundled/platforms, user, opt-in
+    """Read directory manifests in full-discovery order (bundled top-level, root user, active user, opt-in
     project) without loading or mutating anything, so startup probes share the exact precedence/containment
-    rules of the real discovery sweep. *user_home* (default: the active home) holds the user plugins."""
+    rules of the real discovery sweep. *user_home* (default: the active home) holds the active profile's
+    plugins, while a named profile also sees the root home's plugins."""
     from hermes_cli import plugins as _origin  # patched names resolve through the origin
     manifests: list[PluginManifest] = []
 
@@ -203,9 +231,11 @@ def collect_directory_manifests(user_home: Optional[Path] = None) -> list[Plugin
     repo_plugins = _origin.get_bundled_plugins_dir()
     logger.debug("Scanning bundled plugins: %s", repo_plugins)
     _scan("bundled (top-level)", repo_plugins, "bundled", set(BUNDLED_OWN_DISCOVERY))
-    user_dir = (user_home or get_hermes_home()) / "plugins"
-    logger.debug("Scanning user plugins: %s", user_dir)
-    _scan("user", user_dir, "user")
+    user_dirs = user_plugin_directories(user_home)
+    for index, user_dir in enumerate(user_dirs):
+        label = "root user" if index == 0 and len(user_dirs) > 1 else "user"
+        logger.debug("Scanning %s plugins: %s", label, user_dir)
+        _scan(label, user_dir, "user")
     if _origin._env_enabled("HERMES_ENABLE_PROJECT_PLUGINS"):
         project_dir = Path.cwd() / ".hermes" / "plugins"
         logger.debug("Scanning project plugins: %s", project_dir)

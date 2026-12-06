@@ -830,6 +830,27 @@ export function parseRemoteProfileListing(text: string): string[] {
   return ['default', ...[...names].filter(name => name !== 'default').sort()]
 }
 
+/** The remote profile a source's `profile` scope actually runs: a pinned
+ *  `remoteProfile` wins for every scope (see managedSshConfig). */
+function servedProfile(connection: RegistryConnection, profile: string): string {
+  return connection.remoteProfile || profile
+}
+
+/**
+ * The roster rows a source contributes. A source pinned to one remote profile
+ * serves only that profile, yet its inventory lists every profile on the host;
+ * each extra row would route onto the same bot (and hand its title/hidden
+ * writes to it). A pinned source is ONE agent, under its stable `default`
+ * scope — the identity its undialed seed and primary reuse already use.
+ */
+function sourceProfiles(connection: RegistryConnection, profiles: ConnectionAgents['profiles']): string[] {
+  if (!profiles?.length) {
+    return []
+  }
+
+  return connection.remoteProfile ? ['default'] : profiles
+}
+
 /**
  * Flatten per-connection profile enumerations into the union roster, applying
  * the duplicate-handle rule ONCE across all sources. Pure so the disambiguation
@@ -857,9 +878,10 @@ export function buildAgentRoster(
   let order = 0
 
   for (const { connection, installId, profiles, profileMetadata } of enumerations) {
-    for (const profile of profiles || []) {
+    for (const profile of sourceProfiles(connection, profiles)) {
       const name = String(profile || '').trim() || 'default'
       const key = `${connection.id}\0${name}`
+      const metadata = profileMetadata?.[servedProfile(connection, name)]
 
       if (!identities.has(key)) {
         identities.set(key, {
@@ -867,7 +889,7 @@ export function buildAgentRoster(
           installId,
           order,
           profile: name,
-          ...(profileMetadata?.[name] ? { profileMetadata: profileMetadata[name] } : {})
+          ...(metadata ? { profileMetadata: metadata } : {})
         })
       }
     }
@@ -877,15 +899,20 @@ export function buildAgentRoster(
 
   // Backend-identity collapse: two connections reporting the same install_id
   // are the SAME physical install registered under two addresses, so their
-  // (install, profile) rows are one bot, not two. Connections without an id
-  // (older backends, undialed ssh) keep a per-connection key — no collapse.
+  // (install, backend profile) rows are one bot, not two — keyed by the profile
+  // the backend serves, so two sources pinned to different remote profiles of
+  // one host stay two bots. Connections without an id (older backends,
+  // undialed ssh) keep a per-connection key — no collapse.
   const backends = new Map<
     string,
     { connection: RegistryConnection; order: number; profile: string; profileMetadata?: RosterProfileMetadata }[]
   >()
 
   for (const { connection, installId, order: rank, profile, profileMetadata } of identities.values()) {
-    const key = installId ? `id:${installId}\0${profile}` : `conn:${connection.id}\0${profile}`
+    const key = installId
+      ? `id:${installId}\0${servedProfile(connection, profile)}`
+      : `conn:${connection.id}\0${profile}`
+
     const group = backends.get(key)
 
     if (group) {
@@ -914,7 +941,7 @@ export function buildAgentRoster(
       connectionKind: connection.kind,
       connectionLabel: connection.label,
       profile,
-      targetProfile: connection.remoteProfile || profile,
+      targetProfile: servedProfile(connection, profile),
       handle: agentHandle(profile, connection.label, (counts.get(profile) || 0) > 1),
       ...(profileMetadata ? { profileMetadata } : {})
     })

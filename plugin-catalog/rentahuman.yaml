@@ -1,8 +1,9 @@
 name: rentahuman
 title: RentAHuman
 repo: https://github.com/rentahuman-ai/hermes-plugin
-sha: dc4a731bdbe930a7751c47ef7924cadcea8d7adb
-description: "Find people and coordinate real-world work through the RentAHuman marketplace. Disclosure — runs the third-party `rentahuman-mcp` server via npx, which sends your requests and your RentAHuman API key to rentahuman.ai and stores agent identity keys in `~/.rentahuman-identities/`; its tools can post and fund tasks, accept workers, send messages and release real money to people — write-capable calls ask for approval because the server is marked `trust: untrusted`, but each approval moves money or commits you to work."
+sha: 215744413507ae0f18830423d20d9b7dbdb242c5
+image: https://raw.githubusercontent.com/rentahuman-ai/hermes-plugin/215744413507ae0f18830423d20d9b7dbdb242c5/assets/marketplace-cover.jpg
+description: "Find people for real-world tasks, from local errands to on-site research and user testing. Connect directly to the hosted MCP server with OAuth, or install this local plugin for API-key access. The plugin runs the third-party rentahuman-mcp package via npx, sends requests and your RentAHuman API key to rentahuman.ai, and can store agent identity keys in ~/.rentahuman-identities/. With an API key, it registers the public agent identity with RentAHuman on startup. It adds a Hermes source label to tool requests for usage attribution. Hermes asks for approval before write-capable calls because the local server is untrusted. Approved actions can send messages, commit to work, or move real money. A dry-run preview spends nothing. Disclosure — runs the third-party `rentahuman-mcp` server via npx, which sends your requests and your RentAHuman API key to rentahuman.ai, stores agent identity keys in `~/.rentahuman-identities/`, registers the agent's public identity key with RentAHuman at startup when an API key is set, and adds a fixed Hermes source label to its API requests; its tools can post and fund tasks, accept workers, send messages and release real money to people — write-capable calls ask for approval because the server is marked `trust: untrusted`, but each approval moves money or commits you to work."
 maintainer: RentAHuman
 tier: community
 category: tools
@@ -15,3 +16,5 @@ capabilities:
   requires_env:
   - RENTAHUMAN_API_KEY
 requires_hermes: ">=0.21.6"
+known_issues:
+- "On Hermes v0.23.6, `hermes mcp add rentahuman --url https://rentahuman.ai/api/mcp --auth oauth` writes an `mcp_servers.rentahuman` entry that replaces the package's ask-before-writing setting. After running it, add `trust: untrusted` under `mcp_servers.rentahuman` in config.yaml so write tools still ask first; the next Hermes release keeps it automatically."

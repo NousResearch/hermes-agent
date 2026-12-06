@@ -1,0 +1,17 @@
+name: hermes-glasswork
+title: Hermes Glasswork
+repo: https://github.com/Goodrich347/hermes-glasswork
+sha: f7d6ff1a8ae01a6d65723dff078950f167278697
+description: "Frosted organic noise grain, dual specular refraction lights, and pure backdrop translucency for Hermes Desktop. Full-window seamless ambient grain, customizable light points with live XY coordinates, and custom user presets."
+maintainer: Goodrich347
+tier: community
+category: desktop
+requires_hermes: ">=0.21.3"
+docs_url: https://github.com/Goodrich347/hermes-glasswork#readme
+version: "1.0.1"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

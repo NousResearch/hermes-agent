@@ -1,0 +1,21 @@
+name: saveslot
+title: SaveSlot
+repo: https://github.com/fluxvita/saveslot-hermes-plugin
+sha: 5dc1044a44479a9ba28ef239b0ded6cc93d90f82
+version: "0.3.0"
+description: "The user's own long-term record in SaveSlot (spending, budgets, workouts, measurements, tasks and anything else they track), shared by every agent they use, each value with its sources and history. Hermes reads it to answer questions about the user's own numbers and past, records what the user tells it, and drafts new tables only after the user agrees, through SaveSlot's hosted MCP server (Streamable HTTP at https://api.saveslot.ai/mcp). Bundles three skills: when to read and record, setting up a new kind of record, and a read-only progress review. Configuration only (plugin.json + mcp.json + skills/). Disclosure — hosted-only: every tool call goes to api.saveslot.ai with the user's OAuth sign-in (`hermes mcp add saveslot --url https://api.saveslot.ai/mcp --auth oauth`) or SAVESLOT_TOKEN, sent as a bearer header only to that host. The server keeps a usage log of reads, writes and errors per connection; hosted data is stored with cloud providers in Malaysia. The server is marked `trust: untrusted`, so Hermes asks before each write and refuses writes in unattended runs. Writes keep every earlier value in the record's history; there is no bulk delete. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: Fluxvita Corporation
+tier: community
+category: tools
+docs_url: https://github.com/fluxvita/saveslot-hermes-plugin
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - SAVESLOT_TOKEN
+known_issues:
+  - On Hermes v0.23.6, the `mcp_servers.saveslot` entry that `hermes mcp add saveslot` writes replaces the package's ask-before-writing setting. Run the setup's `hermes config set mcp_servers.saveslot.trust untrusted` step too, so write tools still ask first; the next Hermes release keeps it automatically.

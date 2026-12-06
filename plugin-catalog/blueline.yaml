@@ -1,0 +1,20 @@
+name: blueline
+title: Blueline
+repo: https://github.com/miffyblueboo/Blueline
+sha: 5d6522e4bf1922e87c2703c577efcabc377765f9
+description: "Comic-paper themes, model controls, and an animated companion for Hermes Desktop. Optional quota panel reads Hermes usage, local Magpie quota data, and official provider balance APIs. Disclosure — Desktop theme and companion built only on the plugin SDK (its theme CSS restyles the chat bubbles, composer and sidebar but hides nothing); its model and reasoning-effort menus change the current session's model or effort through Hermes's own config commands, exactly like /model and /reasoning; the optional quota panel reads Hermes's own read-only account usage, reads Magpie's local ~/.config/magpie files and loopback API when Magpie is installed, and, for DeepSeek, Moonshot or SiliconFlow keys already set in Hermes, sends read-only balance requests (no redirects) to those vendors' official APIs; animated tool icons need a Desktop extension point that stock Hermes does not have, added only by the repo's optional integrations/hermes-desktop/tool-row-icons.patch that the user would apply to Hermes Desktop by hand (and re-apply after updates), otherwise Hermes keeps its native icons; the catalog entry does not apply any host patch; the two CLI skins are copied in manually."
+maintainer: miffyblueboo
+tier: community
+category: desktop
+requires_hermes: ">=0.23.5"
+version: "1.0.0-beta.1"
+docs_url: https://github.com/miffyblueboo/Blueline/blob/5d6522e4bf1922e87c2703c577efcabc377765f9/README.en.md
+image: https://raw.githubusercontent.com/miffyblueboo/Blueline/3d0d669406fe099a5c3a684f36dca70b49b094a3/docs/media/blueline-cover.jpg
+screenshots:
+  - https://raw.githubusercontent.com/miffyblueboo/Blueline/3d0d669406fe099a5c3a684f36dca70b49b094a3/docs/media/paper-chat.jpg
+  - https://raw.githubusercontent.com/miffyblueboo/Blueline/3d0d669406fe099a5c3a684f36dca70b49b094a3/docs/media/context.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -1,0 +1,18 @@
+name: deepseek-cost
+title: DeepSeek Cost
+repo: https://github.com/dmrn210/hermes-deepseek-cost
+sha: f60156cbb65ebb53772ac3851ddd6cee000ff1b1
+version: "1.2.1"
+description: "A one-number status-bar chip for the running session's DeepSeek spend, plus the tariff window and the account balance in its tooltip.\n\n- Prices the session itself from its token counts (input, output, cache-hit share) and the official DeepSeek rate, so the estimate halves off-peak exactly as the bill does\n- Names the window it is pricing in: peak (01:00-04:00 and 06:00-10:00 UTC, weekdays), off-peak, or weekend\n- Shows the account balance from api.deepseek.com/user/balance, amber below CNY 5; converts to roubles in the Russian UI and to dollars elsewhere, both rates being plugin settings (config_schema) rather than hard-coded numbers\n- Reports no spend at all when the session runs on a non-DeepSeek model instead of inventing one\n- Desktop-only chip: no agent tools, hooks, middleware, database reads or telemetry\n- English and Russian follow the app language; toggles from the status bar's own visibility menu Disclosure — Makes one outbound call, GET https://api.deepseek.com/user/balance, with your DeepSeek API key as a bearer token; the key is read only through Hermes' profile-scoped secret store and never reaches the renderer, logs or disk. Reads the focused session's token counts as Desktop already shows them; no message text, no database, no telemetry."
+maintainer: dmrn210
+tier: community
+category: desktop
+docs_url: https://github.com/dmrn210/hermes-deepseek-cost
+requires_hermes: ">=0.23.4"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [DEEPSEEK_API_KEY]

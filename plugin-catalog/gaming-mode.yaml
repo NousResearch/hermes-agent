@@ -1,0 +1,22 @@
+name: gaming-mode
+repo: https://github.com/Essemito2/gaming-mode
+sha: abcc5e3ba5d14119c94bcc523fb33b5405597a75
+title: "Gaming Mode"
+description: "Pause local llama.cpp inference to free VRAM for gaming: /gaming on vetoes new local-model turns and unloads the model, a daily auto-off re-arms it, and a boot catch-up fires a late auto-off after reboots. Disclosure — local-only: reads Hermes' managed llama.cpp endpoint file (runtimes/llamacpp/server.json, including its local API key) and calls only that loopback router to list and unload models; status runs nvidia-smi, rocm-smi, free (or vm_stat/sysctl on macOS) and reads /sys/class/drm counters; the agent can also switch gaming mode through the gaming tool; one in-process daemon thread runs the auto-off timer and dies with the gateway; no third-party network calls, no telemetry."
+maintainer: Essemito2
+tier: community
+category: models
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/Essemito2/gaming-mode#readme
+version: "0.1.5"
+platforms: []
+known_issues:
+  - "Auto-off notification is not visible in terminal sessions (CLI/TUI): send /gaming on from Telegram or the Web UI to receive it. The auto-off itself always fires."
+  - "Notification requires plugins.entries.gaming-mode.allow_gateway_injection: true; without it the auto-off still fires but is log-only."
+capabilities:
+  provides_tools:
+    - gaming
+  provides_hooks:
+    - pre_llm_call
+  provides_middleware: []
+  requires_env: []

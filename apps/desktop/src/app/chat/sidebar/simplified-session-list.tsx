@@ -16,6 +16,7 @@ import type { SessionInfo } from '@/hermes'
 import { type Translations, useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
 import { MoreHorizontal } from '@/lib/icons'
+import { middleClickHandlers } from '@/lib/middle-click'
 import { SESSION_ROW_AREAS } from '@/lib/session-row-slots'
 import { coarseElapsed } from '@/lib/time'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
@@ -54,7 +55,9 @@ import {
 } from './portal/portal-subagent-popover'
 import { PortalTypeLabel } from './portal/portal-type-label'
 import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings } from './reorderable-list'
+import { $sidebarRowSelection, extendRange, selectRow, toggleRow, visibleSidebarRowKeys } from './selection'
 import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
+import { resolveSessionRowClick } from './session-row-gesture'
 import { SessionRowSlot } from './session-row-slots'
 import { sessionRowKey } from './simplified-session-identity'
 
@@ -95,15 +98,19 @@ function resolveSessionFold(
 
   const softKeep = (row: SessionInfo) =>
     (row.unread === true || isUnread(row)) && liftsFoldedUnread(row.last_active || row.started_at, now)
+
   const extra = cap.extra ?? 0
+
   const folded = capAgentChats(ordered, cap.limit + extra, keep, {
     maxSoftKeep: MAX_FOLDED_UNREAD_KEEP,
     softKeep
   })
+
   const baseFolded = capAgentChats(ordered, cap.limit, keep, {
     maxSoftKeep: MAX_FOLDED_UNREAD_KEEP,
     softKeep
   })
+
   const shown = cap.showAll ? ordered : folded
   const hiddenCount = Math.max(0, ordered.length - shown.length)
   const isExpanded = cap.showAll || extra > 0
@@ -222,11 +229,7 @@ function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotSta
   return <PortalRowMark color={color} slot="session-status" state={state} />
 }
 
-function formatRowAge(
-  row: SessionInfo,
-  now: number,
-  t: Translations
-): { absolute: string; age: string; iso: string } {
+function formatRowAge(row: SessionInfo, now: number, t: Translations): { absolute: string; age: string; iso: string } {
   const timestamp = new Date((row.last_active || row.started_at) * 1000)
   const { unit, value } = coarseElapsed(now - timestamp.getTime())
   const units = { day: t.sidebar.row.ageDay, hour: t.sidebar.row.ageHour, minute: t.sidebar.row.ageMin }
@@ -262,7 +265,8 @@ function SessionRowTrailingMeta({
   const { absolute, age, iso } = formatRowAge(row, now, t)
   const live = hasLiveTurn(dotState)
   const segments = buildRowStatusSegments(dotState, activeSubagents, mode, age, t.sidebar.row)
-  const profile = showAgent && !live ? agentLabel?.(row) || defaultAgentDisplayName(row.profile || 'default') : null
+  const profile =
+    showAgent && !live ? agentLabel?.(row) || defaultAgentDisplayName(row.profile || 'default') : null
   const label = (
     <PortalTypeLabel
       align="end"
@@ -374,8 +378,10 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
   const liveTurn = hasLiveTurn(dotState)
   const popoverEligible = isSubagentPopoverEligible(dotState, activeSubagents)
   const popoverId = subagentPopoverIdFor(row.id)
+
   const stateLabel =
     rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ?? sessionDotLabel(dotState, t.sidebar.row)
+
   const rowAccessibleName = stateLabel ? `${title}, ${stateLabel}` : title
 
   // The row element can be replaced while this row stays mounted (a twin drops its context-menu
@@ -392,7 +398,11 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
     }
   }, [])
 
-  const pinned = props.pinnedIds.has(sessionRowKey(row))
+  const rowKey = sessionRowKey(row)
+  const pinned = props.pinnedIds.has(rowKey)
+  // Multi-selection membership (shift/⌘ gestures, shared with the classic
+  // sidebar's atom); the active row keeps its own stronger aria-current paint.
+  const multiSelected = useStoreSelector($sidebarRowSelection, selection => selection.selected.has(rowKey))
   const ambiguous = props.ambiguousIds.has(row.id)
   // Carried into a pane a chat opens there (split · stack · link), as it does from classic. A row
   // whose id is live in two profiles has no single owner to open: its menu stands down too.
@@ -413,6 +423,7 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
     ownerRoute: sessionOwnerRouteFromRow(row),
     pinned,
     profile: row.profile,
+    rowKey,
     sessionId: row.id,
     title,
     unread: row.unread === true
@@ -433,25 +444,63 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
     </span>
   )
 
+  // Middle-click = open in a new tab (browser muscle memory), the classic row's rule —
+  // free now that ⌘/⌃ belongs to the selection. The row's own pointerdown (drag
+  // arming) chains this press through: JSX props would otherwise drop one of them.
+  const middleProps = middleClickHandlers(() => {
+    recordIaAction(OPEN_METRIC[surface])
+    openSession(row.id, navigate, 'tab', {
+      workspaceMode: 'sessions',
+      ownerRoute: sessionOwnerRouteFromRow(row)
+    })
+  })
+
   const button = (
     <div
       aria-current={selected ? 'page' : undefined}
       className="portal-session-row"
+      data-multi-selected={multiSelected && !selected ? 'true' : undefined}
+      data-session-row={rowKey}
       data-working={liveTurn ? 'true' : undefined}
+      {...middleProps}
       onClick={event => {
+        // Same gestures as the classic sidebar (its remap of `resolveSessionRowClick`,
+        // see session-row.tsx): ⇧ extends the multi-selection range, ⌘/⌃ toggles
+        // membership, ⌘/⌃+⇧ pops a window, ⌥+⇧ archives; a plain click resumes AND
+        // collapses any selection to this row (the new anchor).
+        const action = resolveSessionRowClick(event, { canOpenWindow: true })
+
+        if (action === 'resume') {
         recordIaAction(OPEN_METRIC[surface])
 
         if (surface === 'search') {
           recordIaAction('ia.search.selected')
         }
 
-        if (event.metaKey || event.ctrlKey) {
-          openSession(row.id, navigate, event.shiftKey ? 'window' : 'tab', {
+          if (canOpenSessionOwner(row.id, sessionOwnerRouteFromRow(row))) {
+            $sidebarRowSelection.set(selectRow(rowKey))
+            props.onResumeSession(row.id, row)
+          }
+
+          return
+        }
+
+        event.preventDefault()
+        event.stopPropagation()
+
+        if (action === 'archive') {
+          props.onArchiveSession(row.id, row)
+        } else if (action === 'pin') {
+          $sidebarRowSelection.set(
+            extendRange($sidebarRowSelection.get(), visibleSidebarRowKeys(event.currentTarget), rowKey)
+          )
+        } else if (action === 'newTab') {
+          $sidebarRowSelection.set(toggleRow($sidebarRowSelection.get(), rowKey))
+        } else {
+          openSession(row.id, navigate, 'window', {
             workspaceMode: 'sessions',
             ownerRoute: sessionOwnerRouteFromRow(row)
           })
-        } else if (canOpenSessionOwner(row.id, sessionOwnerRouteFromRow(row))) {
-          props.onResumeSession(row.id, row)
         }
       }}
       // Alt+Up/Down moves the row a place, the keyboard's way to the order a drag makes.
@@ -487,6 +536,9 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
       // Each declines where the other commits, so no timing rule arbitrates them. A press that
       // started in the row's menu or a dialog is not a grab, and a finger scrolls the list.
       onPointerDown={event => {
+        // Chain the middle-click arming (its pointerup fires on this element).
+        middleProps.onPointerDown?.(event)
+
         // Primary button only: a right/middle click never arms either drag, so neither the shared
         // session drag nor the Esc forwarder can be left listening.
         if (event.button !== 0 || !shellOwnsPress(event) || event.pointerType === 'touch') {
@@ -699,6 +751,7 @@ export function SimplifiedSessionList({
     row => (dots[row.id] ?? 'idle') === 'unread',
     now
   )
+
   const { shown } = fold
   const reorder = props.searching ? undefined : onReorder
 

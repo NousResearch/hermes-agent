@@ -3808,6 +3808,7 @@ export const esOverrides = {
     loadMore: 'Cargar más',
     loadOlder: 'Cargar anteriores',
     loadCount: step => `Cargar ${step} más`,
+    selectedCount: count => `${count} seleccionadas`,
     messageCount: (count: number) => `${count} ${count === 1 ? 'mensaje' : 'mensajes'}`,
     toolCallCount: (count: number) => `${count} ${count === 1 ? 'llamada a herramienta' : 'llamadas a herramientas'}`,
     row: {
@@ -3829,6 +3830,8 @@ export const esOverrides = {
       openInSplit: 'Abrir en vista dividida',
       copyIdFailed: 'No se pudo copiar el ID de sesión',
       sessionActions: 'Acciones de sesión',
+      selectedCount: count => `${count} seleccionadas`,
+      clearSelection: 'Deshacer selección',
       sessionRunning: 'Sesión en ejecución',
       needsInput: 'Necesita tu respuesta',
       waitingForAnswer: 'Esperando tu respuesta',

@@ -7,6 +7,7 @@ import { composerServiceTier } from '@/lib/model-status-label'
 import { normalize } from '@/lib/text'
 import { $busyInputConfig, busyInputOwnerKey, normalizeBusyInputMode } from '@/store/busy-input-mode'
 import { setDisplayTimestampsFromConfig } from '@/store/display-timestamps'
+import { seedSidebarGroupingFromConfig } from '@/store/layout'
 import { $activeGatewayProfile } from '@/store/profile'
 import { localShowReasoning, setShowReasoningFromConfig } from '@/store/reasoning-disclosure'
 import { $connection } from '@/store/session'
@@ -161,6 +162,9 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
         setShowToolActivityFromConfig(config.display?.tool_progress)
         setTerminalFontFamilyFromConfig(config.terminal?.font_family)
         setChatFontFamilyFromConfig(config.desktop?.font_family)
+        // Sidebar grouping is a default, applied once per value; the store
+        // keeps any grouping the user picked in the sidebar itself.
+        seedSidebarGroupingFromConfig(config.desktop?.sidebar_grouping)
 
         if (!canPublish()) {
           return

@@ -32,7 +32,8 @@ import {
   openProjectRename,
   revealPath,
   setActiveProject,
-  setProjectAppearance
+  setProjectAppearance,
+  setProjectPinned
 } from '@/store/projects'
 
 import { SIDEBAR_FOCUS_VISIBLE } from '../chrome'
@@ -98,6 +99,12 @@ function useProjectActions({
     ? []
     : [
         { icon: 'edit', key: 'rename', label: p.menuRename, onSelect: () => openProjectRename(target) },
+        {
+          icon: project.pinned ? 'list-ordered' : 'pin',
+          key: 'pin',
+          label: project.pinned ? p.menuUnpin : p.menuPinToTop,
+          onSelect: () => void setProjectPinned(project.id, !project.pinned)
+        },
         {
           icon: 'new-folder',
           key: 'add-folder',

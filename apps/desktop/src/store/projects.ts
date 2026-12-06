@@ -1518,6 +1518,24 @@ export async function setActiveProject(id: null | string): Promise<void> {
   $activeProjectId.set(res.active_id ?? null)
 }
 
+// Pin a project to the top of the sidebar (or unpin). Optimistic like
+// updateProject: the cached list updates instantly, the RPC reconciles, and a
+// failure rolls the cache back. The tree re-sorts on the background refresh.
+export async function setProjectPinned(id: string, pinned: boolean): Promise<void> {
+  const context = await activeProjectsContext(writableProjectProfile())
+  const snap = snapshotProjects()
+
+  $projects.set(snap.projects.map(proj => (proj.id === id ? { ...proj, pinned } : proj)))
+  await persistOrRollback(snap, () =>
+    gatewayRequestOn(
+      context.gateway,
+      'projects.set_pinned',
+      projectParams({ id, pinned }, context.profile)
+    )
+  )
+  reconcileProjects()
+}
+
 // ── Project management dialog ────────────────────────────────────────────────
 // A single dialog mounted in the sidebar reads this atom, so a project node's
 // menu can open create / rename / add-folder flows without prop threading

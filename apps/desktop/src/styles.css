@@ -348,6 +348,10 @@
        strength, so every session on screen is marked and the one you're in
        still wins. Mixed from the active token so a theme tunes both at once. */
     --ui-row-open-background: color-mix(in srgb, var(--ui-row-active-background) 28%, transparent);
+    /* Multi-selected sidebar rows (shift/⌘ click): between the open band and
+       the active band — clearly picked, never louder than the row you're in.
+       Same derivation, so a theme tunes all three together, dark and light. */
+    --ui-row-selected-background: color-mix(in srgb, var(--ui-row-active-background) 55%, transparent);
     --ui-control-hover-background: color-mix(
       in srgb,
       var(--ui-accent) var(--theme-control-hover-accent-mix),

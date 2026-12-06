@@ -304,6 +304,7 @@ describe('Portal sidebar', () => {
   it('gives session search New chat’s own row, so nothing under it moves when the field comes out', () => {
     const { container } = mount()
     const content = container.querySelector('.portal-sidebar-content')!
+
     // The slot the header hands down: New chat's row, or the search field standing in its place.
     const leadSlot = () =>
       [...content.children].findIndex(child =>
@@ -1090,7 +1091,13 @@ describe('Portal sidebar', () => {
     })
     mount()
     searchFor('remote')
-    fireEvent.click(await screen.findByText('Remote search result'), { ctrlKey: true })
+    // Portal rows share the classic gesture map now: ⌘/⌃ toggles multi-selection,
+    // middle-click opens the result in a new tab.
+    const remoteRow = await screen.findByText('Remote search result')
+
+    fireEvent.mouseDown(remoteRow, { button: 1 })
+    fireEvent.pointerDown(remoteRow, { button: 1 })
+    fireEvent.pointerUp(remoteRow, { button: 1 })
     expect($sessions.get().some(row => row.id === 'search-only-remote')).toBe(false)
     expect($sessionTiles.get()).toMatchObject([
       {
@@ -1356,6 +1363,7 @@ describe('Portal sidebar', () => {
 
     const agent = within(screen.getByRole('group', { name: /^Research ·/ }))
     const pins = within(screen.getByRole('region', { name: 'Pinned' }))
+
     const titles = () =>
       agent.getAllByText(/^(Newest|Oldest|Pinned older)$/).map(row => row.textContent)
 

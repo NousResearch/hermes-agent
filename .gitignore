@@ -344,3 +344,6 @@ infografico/
 /pm/.lock.json.lock
 
 apps/desktop/.dist-build*
+
+# e2e video captures (test:desktop output, regenerable run artifacts)
+apps/desktop/e2e/recordings/

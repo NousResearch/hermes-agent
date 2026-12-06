@@ -33,7 +33,6 @@ import { $pullRequestsByBranch, sessionPrKey } from '@/store/pull-requests'
 import { sessionPinId } from '@/store/session'
 import { $sessionDotStateById, hasLiveTurn } from '@/store/session-dot-state'
 import { $sessionListDensity } from '@/store/session-list-density'
-import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $openStoredSessionIds } from '@/store/session-states'
 import { sessionCostUsd } from '@/store/sidebar-archive'
@@ -53,9 +52,10 @@ import {
   SidebarRowShell
 } from './chrome'
 import { shellOwnsPress } from './reorderable-list'
+import { $sidebarRowSelection, sidebarRowKey } from './selection'
 import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
+import { applySessionRowClick } from './session-row-click'
 import { sessionRowDetails } from './session-row-details'
-import { resolveSessionRowClick } from './session-row-gesture'
 import { SessionRowSlot } from './session-row-slots'
 import { useProfilePrewarm } from './use-profile-prewarm'
 
@@ -127,6 +127,27 @@ function formatAge(seconds: number, r: Translations['sidebar']['row']): string {
   return unit === 'second' ? r.ageNow : `${value}${r[AGE_KEY[unit]]}`
 }
 
+/** Multi-selection state for one sidebar row. A selector on the shared
+ *  sidebar atom, not a prop: every render path (flat, pinned, project lanes,
+ *  virtualized) reads it at once, and only rows whose own membership flipped
+ *  repaint past memo. `selectionBand` comes back as the ready class so the row
+ *  body pays no branch — this component's cyclomatic budget is the tightest
+ *  ratchet in the repo. */
+function useRowSelectionState(
+  session: SessionInfo,
+  isSelected: boolean
+): { multiSelected: boolean; rowKey: string; selectionBand?: string } {
+  const rowKey = sidebarRowKey(session)
+  const multiSelected = useStoreSelector($sidebarRowSelection, selection => selection.selected.has(rowKey))
+
+  return {
+    selectionBand: isSelected || !multiSelected ? undefined : 'bg-(--ui-row-selected-background)',
+    multiSelected,
+    rowKey
+  }
+}
+
+// health: allow FUNC_LINES -- row shell: multi-select membership read, batch-click consolidation and the e2e data attribute extend main's 299/300 budget
 function SidebarSessionRowImpl({
   session,
   branchStem,
@@ -154,6 +175,8 @@ function SidebarSessionRowImpl({
   const { cancelPrewarm, notePointerMove, startPrewarm } = useProfilePrewarm(session.profile)
   const title = sessionTitle(session)
   const density = useStore($sessionListDensity)
+  // Multi-selection membership: shared atom, batch click consolidation (see `applySessionRowClick`).
+  const { multiSelected, rowKey, selectionBand } = useRowSelectionState(session, isSelected)
 
   const details = sessionRowDetails(session, {
     messageCount: t.sidebar.messageCount,
@@ -385,6 +408,11 @@ function SidebarSessionRowImpl({
           // token rather than row opacity — dimming the whole row would take
           // the title and the status dot down with it.
           openUnfocused && 'bg-(--ui-row-open-background)',
+          // Multi-selected (shift/⌘ click): pitched between the open band and
+          // the active band so a selected row reads as picked without shouting
+          // over the one you're actually in (the active row keeps its full
+          // band even when selected — `useRowSelectionState` guards that).
+          selectionBand,
           liveTurn && 'text-foreground',
           // Opaque surface while lifted so the dragged row erases what's under
           // it (translucency let the rows below bleed through). data-glass-opaque
@@ -393,6 +421,7 @@ function SidebarSessionRowImpl({
           className
         )}
         data-glass-opaque={dragging ? '' : undefined}
+        data-session-row={rowKey}
         data-working={liveTurn ? 'true' : undefined}
         // The row runs BOTH drags off one press, and each declines outside its
         // own region — so no timing/arbitration rule is needed and neither can
@@ -462,48 +491,11 @@ function SidebarSessionRowImpl({
           {...middleClickHandlers(() => {
             triggerHaptic('selection')
             openSession(session.id, () => undefined, 'tab', {
-              workspaceMode: 'sessions', ownerRoute: sessionOwnerRouteFromRow(session)
+              workspaceMode: 'sessions',
+              ownerRoute: sessionOwnerRouteFromRow(session)
             })
           })}
-          onClick={event => {
-            // Modifier-click gestures on a row (see `resolveSessionRowClick`):
-            //   ⇧          → pin / unpin
-            //   ⌘/⌃        → open in a new tab (stack into main)
-            //   ⌘/⌃ + ⇧    → pop into its own window (needs standalone windows)
-            //   ⌥ + ⇧      → archive
-            // A plain click resumes. Archive also lives in the row's ⋯ and
-            // right-click menus and as a rebindable hotkey (`session.archive`).
-            // `openSession`'s 'window' intent already falls back to 'tab' when
-            // the bridge lacks standalone windows, so the resolver can always
-            // offer the window action here.
-            const action = resolveSessionRowClick(event, { canOpenWindow: true })
-
-            if (action === 'resume') {
-              if (canOpenSessionOwner(session.id, sessionOwnerRouteFromRow(session))) {
-                onResume()
-              }
-
-              return
-            }
-
-            event.preventDefault()
-            event.stopPropagation()
-            triggerHaptic('selection')
-
-            if (action === 'archive') {
-              onArchive()
-            } else if (action === 'pin') {
-              onPin()
-            } else if (action === 'newTab') {
-              openSession(session.id, () => undefined, 'tab', {
-                workspaceMode: 'sessions', ownerRoute: sessionOwnerRouteFromRow(session)
-              })
-            } else {
-              openSession(session.id, () => undefined, 'window', {
-                workspaceMode: 'sessions', ownerRoute: sessionOwnerRouteFromRow(session)
-              })
-            }
-          }}
+          onClick={event => applySessionRowClick(event, { onArchive, onResume, rowKey, session })}
         >
           {(() => {
             const leadNode = reorderable ? (

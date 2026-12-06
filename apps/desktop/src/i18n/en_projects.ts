@@ -28,6 +28,8 @@ export const enProjects: Translations['sidebar']['projects'] = {
   noColor: 'No color',
   menuAddFolder: 'Add folder',
   menuSetActive: 'Set active',
+  menuPinToTop: 'Pin to top',
+  menuUnpin: 'Unpin',
   menuDelete: 'Delete',
   moveToProject: 'Move to project',
   movedTo: name => `Moved to ${name}`,

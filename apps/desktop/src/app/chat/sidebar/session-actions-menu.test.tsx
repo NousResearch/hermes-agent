@@ -17,11 +17,13 @@ import { restorePortalSessionMembershipSynced } from '@/store/portal-projects-sy
 import { refreshProjectTree } from '@/store/projects'
 import { $shellChoice } from '@/store/shell-variant'
 
-import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
+import { $sidebarRowSelection, EMPTY_ROW_SELECTION } from './selection'
+import { RowSelectionBatchActionsContext, SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
 
 afterEach(() => {
   cleanup()
   $shellChoice.set(null)
+  $sidebarRowSelection.set(EMPTY_ROW_SELECTION)
   $portalAgentProjects.set({})
   $portalProjectBackendSupport.set({})
   $portalProjectSessions.set({})
@@ -56,6 +58,7 @@ vi.mock('@/i18n', () => ({
       },
       errors: { genericFailure: 'Something went wrong' },
       sidebar: {
+        selectedCount: (count: number) => `${count} selected`,
         projects: {
           menuAppearance: 'Appearance',
           moveFailed: 'Could not move session',
@@ -552,4 +555,84 @@ it('reads an older project chat’s filing from its hydrated project rows, so Un
     'old-chat',
     expect.objectContaining({ backendSupported: true, storedProjectId: 'p_alpha' })
   )
+})
+
+// A ⇧/⌘ multi-selection escalates the row menu's Archive and Delete into batch
+// verbs: the label carries the count, the dispatch acts on EVERY selected row
+// through the container-provided RowSelectionBatchActions (context), and the
+// single-row callback is never called. A row outside the selection keeps the
+// plain per-row behavior (no count, `onArchive`/`onDelete` directly).
+describe('batch verbs during a multi-selection', () => {
+  it('archives the whole selection when the right-clicked row is part of it', async () => {
+    const onArchive = vi.fn()
+    const archiveRows = vi.fn()
+    $sidebarRowSelection.set({ anchor: 'p::a', selected: new Set(['p::a', 'p::b']) })
+
+    render(
+      <RowSelectionBatchActionsContext.Provider value={{ archiveRows, deleteRows: vi.fn() }}>
+        <SessionContextMenu onArchive={onArchive} rowKey="p::a" sessionId="s1" title="My session">
+          <button aria-label="Session row" type="button">
+            Row
+          </button>
+        </SessionContextMenu>
+      </RowSelectionBatchActionsContext.Provider>
+    )
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Session row' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Archive (2)' }))
+
+    expect(archiveRows).toHaveBeenCalledTimes(1)
+    expect([...(archiveRows.mock.calls[0]![0] as Set<string>)]).toEqual(['p::a', 'p::b'])
+    expect(onArchive).not.toHaveBeenCalled()
+  })
+
+  it('confirms batch Delete against the count and dispatches deleteRows', async () => {
+    const onDelete = vi.fn()
+    const deleteRows = vi.fn()
+    $sidebarRowSelection.set({ anchor: 'p::a', selected: new Set(['p::a', 'p::b', 'p::c']) })
+
+    render(
+      <RowSelectionBatchActionsContext.Provider value={{ archiveRows: vi.fn(), deleteRows }}>
+        <SessionContextMenu onDelete={onDelete} rowKey="p::a" sessionId="s1" title="My session">
+          <button aria-label="Session row" type="button">
+            Row
+          </button>
+        </SessionContextMenu>
+      </RowSelectionBatchActionsContext.Provider>
+    )
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Session row' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete (3)' }))
+
+    // The confirm names the count, not the right-clicked title.
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain('3 selected')
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+    expect(deleteRows).toHaveBeenCalledTimes(1)
+    expect((deleteRows.mock.calls[0]![0] as Set<string>).size).toBe(3)
+    expect(onDelete).not.toHaveBeenCalled()
+  })
+
+  it('stays per-row for a row outside the selection', async () => {
+    const onArchive = vi.fn()
+    const archiveRows = vi.fn()
+    $sidebarRowSelection.set({ anchor: 'p::x', selected: new Set(['p::x', 'p::y']) })
+
+    render(
+      <RowSelectionBatchActionsContext.Provider value={{ archiveRows, deleteRows: vi.fn() }}>
+        <SessionContextMenu onArchive={onArchive} rowKey="p::a" sessionId="s1" title="My session">
+          <button aria-label="Session row" type="button">
+            Row
+          </button>
+        </SessionContextMenu>
+      </RowSelectionBatchActionsContext.Provider>
+    )
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Session row' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Archive' }))
+
+    expect(onArchive).toHaveBeenCalledTimes(1)
+    expect(archiveRows).not.toHaveBeenCalled()
+  })
 })

@@ -1,6 +1,7 @@
 import { type MutableRefObject, useEffect, useRef } from 'react'
 
 import { isNewChatRoute } from '@/app/routes'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { type SessionResumeRequest, setResumeExhaustedSessionId } from '@/store/session'
 import type { SessionProfileRoute } from '@/store/session-request-router'
 import { markSelectionRestore } from '@/store/session-states'
@@ -78,7 +79,7 @@ export function retryManualRouteResume(
   resumeSession: RouteResumeOptions['resumeSession'],
   sessionId: string
 ): void {
-  const ownerRoute = secondaryWindowOwnerRoute() ?? undefined
+  const ownerRoute = isBrowserHostedDesktop() ? (secondaryWindowOwnerRoute() ?? undefined) : undefined
 
   if (ownerRoute) {
     void resumeSession(sessionId, true, ownerRoute)

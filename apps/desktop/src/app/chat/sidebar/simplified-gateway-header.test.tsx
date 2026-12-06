@@ -355,18 +355,14 @@ describe('the dropdown’s mode-appropriate contents', () => {
     await act(async () => undefined)
   })
 
-  it('keeps the existing Restart confirmation', async () => {
+  it('hands Restart to the shared restart, which asks first', () => {
     setInterfaceMode('advanced')
     mount()
     fireEvent.click(statusButton())
+    // The shared restart owns the one confirm (it names the machine, and every agent on a shared
+    // gateway); store/system-actions.test.ts covers that nothing is sent before a yes.
     fireEvent.click(screen.getByRole('button', { name: en.commandCenter.restartGateway }))
-
-    expect($confirmRequest.get()?.title).toBe(copy.restartTitle)
-    expect($confirmRequest.get()?.description).toBe(copy.restartBody)
-    expect(mocks.restart).not.toHaveBeenCalled()
-
-    await act(async () => $confirmRequest.get()!.resolve(true))
-    expect(mocks.restart).toHaveBeenCalledOnce()
+    expect(mocks.restart).toHaveBeenCalledExactlyOnceWith(undefined, { confirm: true })
   })
 
   it('preserves Move up and Move down with their disabled states', () => {

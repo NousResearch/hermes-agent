@@ -143,8 +143,10 @@ export const TABLER_PIXEL = {
   Settings: 'settings-2', // band settings (906:19488)
   Settings2: 'settings-cog',
   Shield: 'shield', // approval mode (composer pill, status bar)
+  ShieldCheck: 'shield',
   ShieldLock: 'shield',
   ShieldOff: 'shield', // the free set ships one shield; "off" reads through its slashed classic glyph
+  Star: 'star',
   SlidersHorizontal: 'sliders-horizontal',
   SmilePlusIcon: 'smile',
   Snowflake: KEEP_CLASSIC, // no snowflake glyph in the free set

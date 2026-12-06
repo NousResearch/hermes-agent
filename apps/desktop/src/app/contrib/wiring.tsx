@@ -28,6 +28,7 @@ import { SendDiagnosticsHost } from '@/components/send-diagnostics-dialog'
 import { TipHost } from '@/components/tips'
 import { UpdateHoldOverlay } from '@/components/update-hold-overlay'
 import { emitGatewayEvent } from '@/contrib/events'
+import { getLatestSessionMessages } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
 import { isMessagingSource } from '@/lib/session-source'
@@ -80,6 +81,7 @@ import {
   setBusy,
   setMessages
 } from '@/store/session'
+import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { usePortalShell } from '@/store/shell-variant'
 import { $archivedSessions } from '@/store/sidebar-archive'
@@ -145,6 +147,8 @@ import { usePreviewRouting } from '../session/hooks/use-preview-routing'
 import { usePromptActions } from '../session/hooks/use-prompt-actions'
 import { useRouteResume } from '../session/hooks/use-route-resume'
 import { useSessionActions } from '../session/hooks/use-session-actions'
+import { transcriptRestScope } from '../session/hooks/use-session-actions/provisional-transcript'
+import { ambientResumeConnectionId } from '../session/hooks/use-session-actions/resume-owner'
 import { useSessionListActions } from '../session/hooks/use-session-list-actions'
 import { useSessionStateCache } from '../session/hooks/use-session-state-cache'
 import { useTranscriptPeerSync } from '../session/hooks/use-transcript-peer-sync'
@@ -1095,7 +1099,35 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // which made a remote session click switch to the Mac backend and fail with
   // "session not found".
   const openStoredSession = (sessionId: string, session?: SessionInfo) => {
-    const ownerRoute = sessionOwnerRouteFromRow(session)
+    // An omitted row still has durable metadata in the unified list; resolve it
+    // before deciding the owner and whether a speculative read is safe.
+    const listedRow = session ?? ownerLookupSessionRows().find(row => sessionMatchesStoredId(row, sessionId))
+    const ownerRoute = sessionOwnerRouteFromRow(listedRow)
+    const hasExplicitOwner = Boolean(ownerRoute)
+    const alreadyWarm = runtimeIdByStoredSessionIdRef.current.has(sessionId)
+    const alreadyOpen = $sessionTiles.get().some(tile => tile.storedSessionId === sessionId)
+
+    // Dispatch the newest-page read at click time, before React commits the
+    // route transition (HADESK-427), but only for a row whose owner is proven
+    // and whose transcript is not already in hand. A speculative untagged read
+    // could poison another backend's tail.
+    if (
+      sessionId &&
+      hasExplicitOwner &&
+      !alreadyWarm &&
+      !alreadyOpen &&
+      sessionOwnerOpenable(sessionId, ownerRoute)
+    ) {
+      void Promise.resolve()
+        .then(() =>
+          getLatestSessionMessages(
+            sessionId,
+            transcriptRestScope(ownerRoute, listedRow, ambientResumeConnectionId()),
+            { handoff: 'seed' }
+          )
+        )
+        .catch(() => undefined)
+    }
 
     if (ownerRoute) {
       requestSessionResume(sessionId, ownerRoute)

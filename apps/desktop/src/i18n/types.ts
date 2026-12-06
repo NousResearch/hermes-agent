@@ -2342,6 +2342,18 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   }
 
   messaging: {
+    sections: { setUp: string; notSetUp: string }
+    manage: string
+    setUp: string
+    filter: string
+    filterShow: string
+    clearSearch: string
+    waitingChip: (count: number) => string
+    turnOn: (name: string) => string
+    noChanges: string
+    emptyTitle: string
+    emptyQuery: (query: string) => string
+    emptyBody: string
     catalog: {
       sectionTitle: string
       badges: { official: string; verified: string }
@@ -3150,6 +3162,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     showStack: string
     agents: string
     background: (count: number) => string
+    backgroundTask: string
+    subagent: string
     goalActive: string
     goalBlocked: string
     goalDone: string
@@ -3704,6 +3718,15 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       viewAllLogs: string
       messagingPlatforms: string
       machineStatus: (machine: string, status: string) => string
+      address: string
+      deviceActions: (device: string) => string
+      expandAgentsFor: (device: string) => string
+      collapseAgentsFor: (device: string) => string
+      openInSettings: string
+      ordering: string
+      troubleshootConnection: string
+      viewActivity: string
+      reconnectDevice: string
       checkAgain: string
       switchToMachine: string
       machineSettings: string

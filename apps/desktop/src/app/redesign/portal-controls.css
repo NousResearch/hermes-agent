@@ -599,7 +599,7 @@
     overflow: visible;
   }
 
-  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-machine-status > span:last-child {
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-machine-status .portal-status-value {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -618,6 +618,16 @@
 
   html[data-hermes-desktop-host='browser'][data-shell='portal'] #root [data-slot='composer-rich-input'] {
     font-size: max(var(--portal-type-field-touch-min), var(--conversation-text-font-size));
+  }
+
+  html[data-hermes-desktop-host='browser'][data-shell='portal']
+    :is(#root, body > :not(#root))
+    [data-portal-composer]
+    [data-slot='composer-rich-input'] {
+    font-size: max(
+      var(--portal-type-field-touch-min),
+      calc(var(--portal-type-composer-size) * var(--chat-text-scale-relative, 1))
+    );
   }
 }
 

@@ -453,18 +453,19 @@ describe('creating a routine', () => {
 
   it('opens for the agent an agent’s page asked for', async () => {
     openRoutineSheet({ mode: 'create', profile: 'ops' })
-    renderPage()
+    renderPage('/cron', { strict: true })
     const created = await screen.findByRole('dialog', { name: copy.createTitle })
 
     expect(within(created).getByRole('combobox', { name: copy.agent }).textContent).toBe('ops')
   })
 
   it('closes the sheet when the page goes away, so coming back starts clean', async () => {
-    const { unmount } = renderPage()
+    const { unmount } = renderPage('/cron', { strict: true })
     await openNewRoutine()
     expect($routineSheet.get()).toEqual({ mode: 'create', profile: null })
 
     unmount()
+    await act(() => new Promise(resolve => setTimeout(resolve)))
 
     expect($routineSheet.get()).toEqual({ mode: 'closed' })
   })

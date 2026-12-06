@@ -10,6 +10,7 @@ import {
   normalizeSessionSource
 } from '@/lib/session-source'
 import { latestCoveredRows } from '@/store/covered-session-rows'
+import { nextDeltaFenceTick } from '@/store/delta-refresh-watermarks'
 import { gatewayActivationEpoch } from '@/store/gateway'
 import { currentGatewaySwitchToken, isCurrentGatewaySwitch } from '@/store/gateway-switch'
 import { captureIaPinCounts } from '@/store/ia-pin-metrics'
@@ -75,6 +76,7 @@ import {
   sidebarRetryProfiles,
   watchSidebarFetchProfile
 } from './bot-mode-fetch-scope'
+import { recordListSliceRefreshCommit } from './session-list-refresh-coverage'
 
 // The recents list is local-only: cron rows have their own section, kanban
 // dispatcher workers are read on the board, finite one-shot runs (`hermes -z`,
@@ -153,7 +155,7 @@ function publishMessagingRefresh(
   profileScope: string,
   sessionProfile: string,
   listServer: MessagingListServer | null
-): boolean {
+): { carried: SessionInfo[]; truncated: boolean } {
   const windowEdge = messagingWindowEdge(fetched, MESSAGING_SECTION_LIMIT)
 
   const scope = {
@@ -161,13 +163,17 @@ function publishMessagingRefresh(
     profile: botModeFetchScope(profileScope)?.displayProfile ?? sessionProfile
   }
 
+  let carried: SessionInfo[] = []
   setMessagingSessions(prev => {
     const next = reconcileMessagingRefresh(prev, rows, windowEdge, scope)
+    // reconcileMessagingRefresh returns [...rows, ...paged]; everything past rows.length
+    // is a Load-more survivor carried forward from `prev` without a fresh server row.
+    carried = next.slice(rows.length)
 
     return sameCronSignature(prev, next) ? prev : next
   })
 
-  return windowEdge !== null
+  return { carried, truncated: windowEdge !== null }
 }
 
 // Rows a session refresh must preserve even if the aggregator omits them:
@@ -367,9 +373,13 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       sidebarFetchProfile(profileScopeRef.current) === sessionProfile
 
     let listServer: MessagingListServer | null = null
+    let fetchStartedAt = 0
+    let fetchConn: null | string = null
 
     const fetchPage = () => {
-      listServer = messagingListServerForFetch(sessionProfile, getApiRequestConnection())
+      fetchStartedAt = nextDeltaFenceTick()
+      fetchConn = getApiRequestConnection()
+      listServer = messagingListServerForFetch(sessionProfile, fetchConn)
 
       return listAllProfileSessions(MESSAGING_SECTION_LIMIT, 1, 'exclude', 'recent', sessionProfile, {
         excludeSources: MESSAGING_EXCLUDED_SOURCES
@@ -403,7 +413,22 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
       setMessagingListServer(listServer)
 
-      const truncated = publishMessagingRefresh(rows, result.sessions, profileScope, sessionProfile, listServer)
+      const { carried: carriedMessaging, truncated } = publishMessagingRefresh(
+        rows,
+        result.sessions,
+        profileScope,
+        sessionProfile,
+        listServer
+      )
+      recordListSliceRefreshCommit('messaging', {
+        carriedRows: carriedMessaging,
+        connectionId: fetchConn,
+        errors: result.errors,
+        fetchedRows: page,
+        sessionProfile,
+        startedAt: fetchStartedAt,
+        uncoveredConnections: result.uncovered_connections
+      })
       // Hit the cap → at least one platform may have more on disk than loaded,
       // so platform sections offer their own per-platform "load more".
       setMessagingTruncated(truncated)
@@ -595,10 +620,14 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         // source-scoped slices, instead of three separate listAllProfileSessions
         // calls that each reopened + re-counted every profile DB per refresh.
         let listServer: MessagingListServer | null = null
+        let fetchStartedAt = 0
+        let fetchConn: null | string = null
 
         const fetchPage = () => {
+          fetchStartedAt = nextDeltaFenceTick()
+          fetchConn = getApiRequestConnection()
           retargetRefreshSnapshot(snapshot, sessionProfile)
-          listServer = messagingListServerForFetch(sessionProfile, getApiRequestConnection())
+          listServer = messagingListServerForFetch(sessionProfile, fetchConn)
           membershipEpoch = captureMembershipWriteEpoch()
 
           return listSidebarSessions({
@@ -662,12 +691,15 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           // identity, or every sidebar memo keyed on $sessions recomputes and the
           // whole list re-renders once per turn/broadcast for nothing.
           let committedRecents: SessionInfo[] | null = null
+          let carriedRecents: SessionInfo[] = []
           setSessions(prev => {
             // An unverified snapshot is not a reconciliation baseline: its rows
             // may have been deleted/archived server-side, so they must not
             // survive through the pin/selection/tile keep set. Start from the
             // authoritative page instead.
             const previous = snapshot.painted ? [] : prev
+            const previousRows = new Set(previous)
+            const fetchedRows = new Set(recents.sessions ?? [])
             // A gateway this answer did not cover keeps the rows of the last answer that covered
             // it, else its rows on screen (a cache-painted list included).
             const incoming = dropTombstoned(
@@ -682,14 +714,27 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             // Filter AFTER the merge: the guard must also catch survivors
             // (a stale previous slice can still hold the doomed row through
             // the keep set once the tombstone prune has cleared membership).
-            const next = keepLandedPortalMemberships(
-              dropRemovalRaced(mergeSessionPage(previous, incoming, sessionsToKeep(sessionProfile)), removalSnapshot),
-              membershipEpoch
+            const merged = dropRemovalRaced(
+              mergeSessionPage(previous, incoming, sessionsToKeep(sessionProfile)),
+              removalSnapshot
             )
+            // Exact survivors carried from `previous` (never fetched rows, even when
+            // mergeSessionPage preserves a previous non-local connection_id on an untagged fetch).
+            carriedRecents = merged.filter(row => previousRows.has(row) && !fetchedRows.has(row))
+            const next = keepLandedPortalMemberships(merged, membershipEpoch)
 
             committedRecents = next
 
             return sameCronSignature(prev, next) ? prev : next
+          })
+          recordListSliceRefreshCommit('recents', {
+            carriedRows: carriedRecents,
+            connectionId: fetchConn,
+            errors: recentsErrors,
+            fetchedRows: recents.sessions,
+            sessionProfile,
+            startedAt: fetchStartedAt,
+            uncoveredConnections: recents.uncovered_connections
           })
           // The live page is now the cache: it replaces the snapshot (pins and
           // the selected row survive the merge) or clears it on an explicit
@@ -732,8 +777,11 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           // resolves via sessionByAnyId), signature-gated like above. The
           // optimistic tombstone applies here too — the batched page can carry
           // a cron run whose delete/archive RPC is still in flight (#50928).
+          let carriedCron: SessionInfo[] = []
           setCronSessions(prev => {
+            const previousRows = new Set(prev)
             const page = dropRemovalRaced(dropTombstoned(result.cron.sessions ?? []), removalSnapshot)
+            const fetchedRows = new Set(page)
             // Filter the carried rows too: the remembered rows can hold a run whose removal is in flight.
             const incoming = dropRemovalRaced(dropTombstoned(carryForwardFailedProfileSessions(
               latestCoveredRows('cron', prev, page, result.cron.uncovered_connections),
@@ -741,8 +789,18 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
               null,
               result.cron.uncovered_connections
             )), removalSnapshot)
+            carriedCron = incoming.filter(row => previousRows.has(row) && !fetchedRows.has(row))
 
             return sameCronSignature(prev, incoming) ? prev : incoming
+          })
+          recordListSliceRefreshCommit('cron', {
+            carriedRows: carriedCron,
+            connectionId: fetchConn,
+            errors: result.cron.errors ?? result.errors,
+            fetchedRows: result.cron.sessions,
+            sessionProfile,
+            startedAt: fetchStartedAt,
+            uncoveredConnections: result.cron.uncovered_connections
           })
 
           // Messaging sections: drop any non-messaging source the broad exclude
@@ -752,6 +810,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           const messagingPage = stampMessagingRowsWithListServer(
             (result.messaging.sessions ?? []).filter(s => isMessagingSource(s.source)), listServer
           )
+          const previousMessagingRows = new Set($messagingSessions.get())
+          const fetchedMessagingRows = new Set(messagingPage)
 
           const messagingRows = dropRemovalRaced(
             dropTombstoned(
@@ -764,16 +824,28 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             ),
             removalSnapshot
           )
+          const failedCarriedMessaging = messagingRows.filter(
+            row => previousMessagingRows.has(row) && !fetchedMessagingRows.has(row)
+          )
 
           setMessagingListServer(listServer)
 
-          const messagingCapped = publishMessagingRefresh(
+          const { carried: carriedMessaging, truncated: messagingCapped } = publishMessagingRefresh(
             messagingRows,
             result.messaging.sessions,
             profileScope,
             sessionProfile,
             listServer
           )
+          recordListSliceRefreshCommit('messaging', {
+            carriedRows: [...failedCarriedMessaging, ...carriedMessaging],
+            connectionId: fetchConn,
+            errors: messagingErrors,
+            fetchedRows: messagingPage,
+            sessionProfile,
+            startedAt: fetchStartedAt,
+            uncoveredConnections: result.messaging.uncovered_connections
+          })
 
           // Hit the cap → at least one platform may have more on disk than loaded.
           setMessagingTruncated(prev => (messagingErrors?.length ? prev : messagingCapped))

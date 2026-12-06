@@ -6,7 +6,6 @@ import {
   graftRefreshedTailOntoBackfill,
   olderPageReader
 } from '@/app/chat/transcript-backfill'
-import { sidebarFetchProfile } from '@/app/session/hooks/bot-mode-fetch-scope'
 import {
   isSessionRecentlyInterrupted,
   recentInterruptRemainingMs
@@ -24,29 +23,21 @@ import {
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { sessionListFingerprint, sessionMessagesSignature } from '@/lib/session-signatures'
 import { latestSessionTodos, latestSessionTodoSnapshot } from '@/lib/todos'
-import { normalizeChangeConnectionId } from '@/store/change-notice-keys'
 import { pendingSessionReplay } from '@/store/gateway'
 import { sharedPrimaryRoute } from '@/store/gateway-shared-route'
-import { $sidebarShowArchived } from '@/store/layout'
 import {
   $changeEventsAvailable,
   $cronChangeTick,
   $projectsChangeTick,
   $sessionsChangeTick,
-  createSessionsChangeBatch,
-  type MergedSessionsChangeBatch,
-  mergeSessionsChangeBatch,
   projectsChangeNoticeForTick,
   projectsNoticeMatchesOwner,
-  type SessionsChangeNotice,
   sessionsChangeNoticeForTick,
   sessionsNoticeMatchesOwner
 } from '@/store/live-sync'
-import { fetchPortalProjectSessions } from '@/store/portal-projects-sync'
 import { $onBattery, batteryPollInterval } from '@/store/power'
 import {
   $profileScope,
-  $sessionListProfileScope,
   ALL_PROFILES,
   normalizeProfileKey,
   refreshActiveProfile
@@ -66,12 +57,6 @@ import {
   sessionMatchesStoredId,
   setCurrentCwd
 } from '@/store/session'
-import {
-  applySessionsChangeDelta,
-  batchTouchesSession,
-  matchingBatchEntries,
-  visibleListConnectionIds
-} from '@/store/session-delta-patch'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import type { SessionOwnerRoute } from '@/store/session-request-router'
 import {
@@ -85,7 +70,6 @@ import {
   setSessionStalled
 } from '@/store/session-states'
 import { noteLiveSessionSource } from '@/store/session-unread'
-import { loadArchivedSessions } from '@/store/sidebar-archive'
 import {
   clearActiveSessionTodos,
   clearSessionTodos,
@@ -99,6 +83,7 @@ import type { ClientSessionState } from '../../types'
 import type { GatewayRequester } from '../types'
 
 import { useLiveWorkRoster } from './use-live-work-roster'
+import { useScopedSessionsChangeSync } from './use-scoped-sessions-change-sync'
 
 interface ActiveTranscriptSession {
   ownerRoute?: SessionOwnerRoute
@@ -855,11 +840,6 @@ const LIVE_SESSION_STATUS_POLL_INTERVAL_MS = 1_500
 // the interval only covers the degraded-socket edge the stream can't replay
 // (see rehydrateLiveSessionStatuses) — 30s is plenty for that.
 const LIVE_SESSION_STATUS_BACKSTOP_INTERVAL_MS = 30_000
-// Coalesce tick-driven sidebar list refreshes: sessions.changed fires (floored
-// to 2s server-side) on every state.db write during a streaming turn, and the
-// full list refresh is heavier than the active_list snapshot. Trailing-edge
-// scheduled, so the burst's last write always lands.
-const SESSIONS_LIST_TICK_GAP_MS = 10_000
 // A typing burst keeps the composer's contentEditable input handling on the
 // same renderer main thread as the list refresh above (#95033): with a large
 // session store, one refresh pass can block keystroke echo long enough that
@@ -1101,183 +1081,6 @@ async function liveStatusParams(activeGatewayProfile: string): Promise<Record<st
     normalizeProfileKey(connection.profile) === normalizeProfileKey(activeGatewayProfile)
 
   return !ownSocket && (await sharedPrimaryRoute(activeGatewayProfile)) ? { profile: activeGatewayProfile } : {}
-}
-
-function noticeRelevantToWindow(
-  notice: SessionsChangeNotice,
-  ctx: {
-    activeConnectionId: null | string
-    activeGatewayProfile: string
-    activeSessionId: null | string
-    activeStoredSessionId: null | string
-  }
-): boolean {
-  const listScope = sidebarFetchProfile($sessionListProfileScope.get())
-  const treeScope = $profileScope.get() === ALL_PROFILES ? 'all' : ctx.activeGatewayProfile
-
-  for (const conn of visibleListConnectionIds(ctx.activeConnectionId)) {
-    if (sessionsNoticeMatchesOwner(notice, conn, listScope)) {
-      return true
-    }
-  }
-
-  if (sessionsNoticeMatchesOwner(notice, ctx.activeConnectionId, treeScope)) {
-    return true
-  }
-
-  if (ctx.activeStoredSessionId && ctx.activeSessionId) {
-    const activeTarget = resolveActiveTranscriptSession(ctx.activeStoredSessionId, ctx.activeSessionId)
-    const ownerConn = activeTarget?.ownerRoute?.connectionId ?? ctx.activeConnectionId
-    const ownerProfile = activeTarget?.ownerRoute?.targetProfile ?? activeTarget?.ownerRoute?.profile ?? activeTarget?.profile ?? ctx.activeGatewayProfile
-
-    if (sessionsNoticeMatchesOwner(notice, ownerConn, ownerProfile)) {
-      return true
-    }
-  }
-
-  for (const tile of $sessionTiles.get()) {
-    const tileConn = tile.ownerRoute?.connectionId ?? ctx.activeConnectionId
-    const tileProfile = tile.ownerRoute?.targetProfile ?? tile.ownerRoute?.profile ?? ctx.activeGatewayProfile
-
-    if (sessionsNoticeMatchesOwner(notice, tileConn, tileProfile)) {
-      return true
-    }
-  }
-
-  return false
-}
-
-function executeScopedSessionsChangeBatch(
-  batch: MergedSessionsChangeBatch,
-  ctx: {
-    activeConnectionId: null | string
-    activeGatewayProfile: string
-    activeSessionId: null | string
-    activeStoredSessionId: null | string
-    refreshMessagingSessions: () => Promise<unknown> | unknown
-    refreshSessions: () => Promise<unknown> | unknown
-    requestActiveTranscriptRefresh: (preservePending: boolean) => void
-    tileRequestSequenceRef: MutableRefObject<number>
-    tileRequestSequencesRef: MutableRefObject<Map<string, number>>
-    tileSignatureRef: MutableRefObject<Map<string, string>>
-    updateSessionState: BackgroundSyncParams['updateSessionState']
-  }
-): void {
-  const runFullListRefresh = () => {
-    void ctx.refreshSessions()
-    void ctx.refreshMessagingSessions()
-
-    if ($sidebarShowArchived.get()) {
-      void loadArchivedSessions()
-    }
-  }
-
-  if (batch.unscoped) {
-    runFullListRefresh()
-    void refreshProjectTree()
-    ctx.requestActiveTranscriptRefresh(true)
-    void reconcileTileTranscripts({
-      requestSequenceRef: ctx.tileRequestSequenceRef,
-      signatureRef: ctx.tileSignatureRef,
-      tileRequestSequencesRef: ctx.tileRequestSequencesRef,
-      updateSessionState: ctx.updateSessionState
-    })
-
-    return
-  }
-
-  const listScope = sidebarFetchProfile($sessionListProfileScope.get())
-  const treeScope = $profileScope.get() === ALL_PROFILES ? 'all' : ctx.activeGatewayProfile
-  const visibleConnections = visibleListConnectionIds(ctx.activeConnectionId)
-  const listMatch = matchingBatchEntries(batch, visibleConnections, listScope)
-  const treeMatch = matchingBatchEntries(
-    batch,
-    new Set([normalizeChangeConnectionId(ctx.activeConnectionId)]),
-    treeScope
-  )
-  const treeAlreadyRefreshed = treeMatch.fullRefresh || treeMatch.treeChanged
-
-  if (listMatch.fullRefresh) {
-    runFullListRefresh()
-
-    // Preserve steady-state deltas for sibling owners (e.g. secondary Portal connections)
-    // that arrived in the same coalesced batch as a scoped full refresh on another owner.
-    const siblingDeltas = listMatch.entries.filter(
-      entry => !entry.fullRefresh && !batch.unscopedConnections.has(normalizeChangeConnectionId(entry.connectionId))
-    )
-
-    if (siblingDeltas.length > 0) {
-      void applySessionsChangeDelta(siblingDeltas, ctx.activeConnectionId).then(result => {
-        if (result.needsProjectTreeRefresh && !treeAlreadyRefreshed) {
-          void refreshProjectTree()
-        }
-
-        for (const target of result.stalePortalProjects) {
-          void fetchPortalProjectSessions(
-            { connectionId: target.connectionId, profile: target.profile },
-            target.projectId,
-            { force: true }
-          )
-        }
-      })
-    }
-  } else if (listMatch.entries.length > 0) {
-    void applySessionsChangeDelta(listMatch.entries, ctx.activeConnectionId).then(result => {
-      if (result.fallbackToFullRefresh) {
-        runFullListRefresh()
-      } else if (result.touchedArchived && $sidebarShowArchived.get()) {
-        void loadArchivedSessions()
-      }
-
-      if (result.needsProjectTreeRefresh && !treeAlreadyRefreshed) {
-        void refreshProjectTree()
-      }
-
-      for (const target of result.stalePortalProjects) {
-        void fetchPortalProjectSessions(
-          { connectionId: target.connectionId, profile: target.profile },
-          target.projectId,
-          { force: true }
-        )
-      }
-    })
-  }
-
-  if (treeAlreadyRefreshed) {
-    void refreshProjectTree()
-  }
-
-  if (ctx.activeStoredSessionId && ctx.activeSessionId) {
-    const activeTarget = resolveActiveTranscriptSession(ctx.activeStoredSessionId, ctx.activeSessionId)
-    const ownerConn = activeTarget?.ownerRoute?.connectionId ?? ctx.activeConnectionId
-    const ownerProfile =
-      activeTarget?.ownerRoute?.targetProfile ??
-      activeTarget?.ownerRoute?.profile ??
-      activeTarget?.profile ??
-      ctx.activeGatewayProfile
-
-    if (batchTouchesSession(batch, ownerConn, ownerProfile, ctx.activeStoredSessionId)) {
-      ctx.requestActiveTranscriptRefresh(true)
-    }
-  }
-
-  const matchedTiles = $sessionTiles.get().filter(tile => {
-    const tileConn = tile.ownerRoute?.connectionId ?? ctx.activeConnectionId
-    const tileProfile = tile.ownerRoute?.targetProfile ?? tile.ownerRoute?.profile ?? ctx.activeGatewayProfile
-
-    return batchTouchesSession(batch, tileConn, tileProfile, tile.storedSessionId)
-  })
-
-  if (matchedTiles.length > 0) {
-    void reconcileTileTranscripts({
-      preserveOtherSignatures: true,
-      requestSequenceRef: ctx.tileRequestSequenceRef,
-      signatureRef: ctx.tileSignatureRef,
-      tileRequestSequencesRef: ctx.tileRequestSequencesRef,
-      tiles: matchedTiles,
-      updateSessionState: ctx.updateSessionState
-    })
-  }
 }
 
 /** Forget every profile's live-runtime bookkeeping. A gateway wipe already
@@ -1726,135 +1529,29 @@ export function useBackgroundSync({
     // not create a new request (and invalidate the old result) on every tick.
   }, [activeConnectionId, activeGatewayProfile, changeEventsAvailable, gatewayState, requestGateway])
 
-  // Keep the latest selection/callbacks in a ref so switching chats or
-  // profiles never tears down the throttled sessions.changed listener and
-  // drops an armed pendingBatch whose seq has already been consumed.
-  const sessionsSyncCtxRef = useRef({
+  useScopedSessionsChangeSync({
     activeConnectionId,
     activeGatewayProfile,
     activeSessionId,
     activeStoredSessionId,
-    refreshMessagingSessions,
-    refreshSessions,
-    requestActiveTranscriptRefresh,
-    updateSessionState
-  })
-  sessionsSyncCtxRef.current = {
-    activeConnectionId,
-    activeGatewayProfile,
-    activeSessionId,
-    activeStoredSessionId,
-    refreshMessagingSessions,
-    refreshSessions,
-    requestActiveTranscriptRefresh,
-    updateSessionState
-  }
-
-  // sessions.changed also means the *stored* list may have new rows (a cron
-  // run's session, an inbound messaging turn creating a thread). The full list
-  // refresh is heavier than the active_list snapshot, so trail it on a gap
-  // instead of firing per tick. Direct atom subscription: the throttle state
-  // lives in the effect closure, not in refs synced from renders.
-  useEffect(() => {
-    if (gatewayState !== 'open' || !changeEventsAvailable) {
-      return
-    }
-
-    let lastRunAt = 0
-    let timer: null | number = null
-    let typingDeferTimer: null | number = null
-    let pendingBatch = createSessionsChangeBatch()
-
-    const run = () => {
-      const batch = pendingBatch
-      pendingBatch = createSessionsChangeBatch()
-      lastRunAt = Date.now()
-      const ctx = sessionsSyncCtxRef.current
-      executeScopedSessionsChangeBatch(batch, {
-        activeConnectionId: ctx.activeConnectionId,
-        activeGatewayProfile: ctx.activeGatewayProfile,
-        activeSessionId: ctx.activeSessionId,
-        activeStoredSessionId: ctx.activeStoredSessionId,
-        refreshMessagingSessions: ctx.refreshMessagingSessions,
-        refreshSessions: ctx.refreshSessions,
-        requestActiveTranscriptRefresh: ctx.requestActiveTranscriptRefresh,
-        tileRequestSequenceRef,
+    changeEventsAvailable,
+    gatewayState,
+    isTypingBurstActive,
+    reconcileTiles: tiles => {
+      void reconcileTileTranscripts({
+        ...(tiles ? { preserveOtherSignatures: true, tiles } : {}),
+        requestSequenceRef: tileRequestSequenceRef,
+        signatureRef: tileSignatureRef,
         tileRequestSequencesRef,
-        tileSignatureRef,
-        updateSessionState: ctx.updateSessionState
+        updateSessionState
       })
-    }
-
-    // Hold the coalesced pass while a typing burst is warm (#95033) so the
-    // heavy list work never lands under keystrokes. One timer services every
-    // caller: ticks that arrive mid-deferral find it already armed and return.
-    // Fire time is the remaining quiet window, not a poll — a later key
-    // extends lastRendererInputAt, and the firing callback re-arms if still
-    // warm. There is no starvation cap: a continuous burst keeps holding.
-    const runWhenKeyboardQuiet = () => {
-      const now = Date.now()
-
-      if (!isTypingBurstActive(now)) {
-        if (typingDeferTimer !== null) {
-          window.clearTimeout(typingDeferTimer)
-          typingDeferTimer = null
-        }
-
-        run()
-
-        return
-      }
-
-      if (typingDeferTimer === null) {
-        typingDeferTimer = window.setTimeout(() => {
-          typingDeferTimer = null
-          runWhenKeyboardQuiet()
-        }, remainingTypingQuietMs(now))
-      }
-    }
-
-    const unsubscribe = $sessionsChangeTick.listen(tick => {
-      const notice = sessionsChangeNoticeForTick(tick)
-      const ctx = sessionsSyncCtxRef.current
-
-      if (
-        !noticeRelevantToWindow(notice, {
-          activeConnectionId: ctx.activeConnectionId,
-          activeGatewayProfile: ctx.activeGatewayProfile,
-          activeSessionId: ctx.activeSessionId,
-          activeStoredSessionId: ctx.activeStoredSessionId
-        })
-      ) {
-        return
-      }
-
-      mergeSessionsChangeBatch(pendingBatch, notice)
-      const since = Date.now() - lastRunAt
-
-      if (since >= SESSIONS_LIST_TICK_GAP_MS) {
-        runWhenKeyboardQuiet()
-      } else if (typingDeferTimer === null && timer === null) {
-        // Within the gap a pass is already scheduled — trailing timer or a
-        // typing deferral. Arming another one here would stack extra passes.
-        timer = window.setTimeout(() => {
-          timer = null
-          runWhenKeyboardQuiet()
-        }, SESSIONS_LIST_TICK_GAP_MS - since)
-      }
-    })
-
-    return () => {
-      unsubscribe()
-
-      if (timer !== null) {
-        window.clearTimeout(timer)
-      }
-
-      if (typingDeferTimer !== null) {
-        window.clearTimeout(typingDeferTimer)
-      }
-    }
-  }, [changeEventsAvailable, gatewayState])
+    },
+    refreshMessagingSessions,
+    refreshSessions,
+    remainingTypingQuietMs,
+    requestActiveTranscriptRefresh,
+    resolveActiveSession: resolveActiveTranscriptSession
+  })
 
   // Keyboard warmth for the deferral above: capture phase on window. Any
   // keydown in this renderer (composer, modal, settings) counts — conservative

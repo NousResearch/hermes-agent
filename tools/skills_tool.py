@@ -598,6 +598,17 @@ def _owning_search_dir(skill_md: Path, all_dirs) -> Optional[Path]:
     return max(owners, key=lambda d: len(d.parts), default=None)
 
 
+def _skill_lookup_miss(name: str, all_dirs, available):
+    """A catalog miss is scoped to configured roots, not the whole machine."""
+    return _fail(
+        f"Skill '{name}' not found in the configured skill search paths.",
+        available_skills=available,
+        searched_dirs=[str(directory) for directory in all_dirs],
+        hint="This does not prove the skill is uninstalled: it may exist outside these search paths "
+        "(for example in another agent's skill directory). Check the existing installation and "
+        "skills.external_dirs before offering to reinstall. Use skills_list to see discoverable skills.")
+
+
 def locate_skill(name: str, local_category_name: Optional[str], roots):
     """Unique on-disk skill for *name* over ``(tier, dir)`` *roots*: cross-tier precedence
     (project > local > create_dir > external, shadowed copies logged), same-tier collision refusal,
@@ -606,8 +617,7 @@ def locate_skill(name: str, local_category_name: Optional[str], roots):
     from agent.skill_utils import AMBIGUOUS_SKILL_PREFIX, TIER_PROJECT, pick_skill_candidate, skill_candidate_rank
     all_dirs = [d for _t, d in roots]
     if not all_dirs:
-        return _fail(
-            "Skills directory does not exist yet. It will be created on first install."), None, None
+        return _skill_lookup_miss(name, [], []), None, None
     candidates = _collect_skill_candidates(name, local_category_name, all_dirs)
     tier_of = {d: t for t, d in roots}
     if len(candidates) > 1:
@@ -648,8 +658,7 @@ def locate_skill(name: str, local_category_name: Optional[str], roots):
                 "`hermes skills untrust`."), None, None
     if not skill_md or not skill_md.exists():
         available = [s["name"] for s in sort_skills(find_all_skills())[:20]]
-        return _fail(f"Skill '{name}' not found.", available_skills=available,
-                     hint="Use skills_list to see all available skills"), None, None
+        return _skill_lookup_miss(name, all_dirs, available), None, None
     return None, skill_dir, skill_md
 
 

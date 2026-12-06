@@ -85,6 +85,7 @@ describe('useTranscriptPeerSync (#65047)', () => {
     publishSessionState(RUNTIME, local)
 
     const { getLatestSessionMessages } = await import('@/hermes')
+    vi.mocked(getLatestSessionMessages).mockClear()
     vi.mocked(getLatestSessionMessages).mockResolvedValue({
       session_id: STORED,
       messages: [
@@ -277,7 +278,7 @@ describe('useTranscriptPeerSync (#65047)', () => {
     const { getLatestSessionMessages } = await import('@/hermes')
     vi.mocked(getLatestSessionMessages).mockClear()
     const { setConnection, setSessions } = await import('@/store/session')
-    const { recordSessionEventScope } = await import('@/store/session-states')
+    const { clearAllSessionStates, recordSessionEventScope } = await import('@/store/session-states')
     setConnection({ connectionId: 'local', mode: 'remote', profile: 'default' } as never)
     setSessions([
       { connection_id: 'local', id: STORED, profile: 'default', source: 'desktop' } as never,
@@ -325,6 +326,7 @@ describe('useTranscriptPeerSync (#65047)', () => {
         expect.objectContaining({ tailCapture: expect.objectContaining({ capture: expect.any(Function) }) })
       )
     } finally {
+      clearAllSessionStates()
       setSessions([])
       setConnection(null)
     }
@@ -339,7 +341,7 @@ describe('useTranscriptPeerSync (#65047)', () => {
     const { _resetSessionOwnerHintsForTests, setConnection, setSessionOwnerHint, setSessions } = await import(
       '@/store/session'
     )
-    const { recordSessionEventScope } = await import('@/store/session-states')
+    const { clearAllSessionStates, recordSessionEventScope } = await import('@/store/session-states')
     setConnection({ connectionId: 'local', mode: 'remote', profile: 'default' } as never)
     setSessions([])
     setSessionOwnerHint(STORED, { connectionId: 'local', mode: 'local', profile: 'default' })
@@ -385,7 +387,8 @@ describe('useTranscriptPeerSync (#65047)', () => {
         expect.objectContaining({ tailCapture: expect.objectContaining({ capture: expect.any(Function) }) })
       )
     } finally {
-      _resetSessionOwnerHintsForTests()
+      clearAllSessionStates()
+      _resetSessionOwnerHintsForTests({ storage: true })
       setSessions([])
       setConnection(null)
     }

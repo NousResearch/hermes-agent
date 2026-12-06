@@ -186,11 +186,13 @@ def test_the_backend_the_plugin_runs_keeps_the_four_features(home, monkeypatch):
 
 
 def test_a_marked_profiles_cron_script_and_inline_skill_shell_do_not_start(home, tmp_path, monkeypatch):
+    import subprocess
+
     from agent import skill_preprocessing
     from cron import scheduler_script
 
     _mark(home)
-    monkeypatch.setattr(skill_preprocessing.subprocess, "run",
+    monkeypatch.setattr(subprocess, "Popen",
                         lambda *a, **k: pytest.fail("inline skill shell started for a marked profile"))
     assert "runs elsewhere" in skill_preprocessing.run_inline_shell("echo hi", tmp_path, 5)
     ok, output = scheduler_script._run_job_script("job.py")

@@ -1,0 +1,41 @@
+# Nous-approved MCP catalog entry.
+# Presence in this directory = approval. Merged via PR review.
+manifest_version: 1
+
+name: converly
+connector_slug: converly
+description: Set up and check website conversion tracking for Google Ads, Meta and other ad platforms with Converly.
+source: https://github.com/converlyio/converly-mcp
+
+# Official vendor-hosted remote MCP (URL-only, Hermes never spawns a local
+# process for this entry). Native OAuth 2.1 + Dynamic Client Registration
+# (verified live 1 Dec 2026: the 401 carries RFC 9728 resource_metadata ->
+# /.well-known/oauth-protected-resource -> authorization server
+# https://app.converly.io/api/auth with registration_endpoint and S256 PKCE).
+# Hermes's MCP client + mcp_oauth_manager handle discovery, PKCE, token
+# exchange, and refresh. Callbacks are loopback, which Converly accepts.
+# `hermes mcp install converly` from this manifest, browser sign-in and a
+# tools/call round trip were verified on Hermes v0.23.3 (macOS).
+transport:
+  type: http
+  url: https://app.converly.io/mcp
+
+auth:
+  type: oauth
+
+# Tool selection: Converly's tool surface is moderate (sites, flows,
+# destinations, events). `default_enabled` is left unset so the install-time
+# checklist starts with everything pre-checked.
+
+# Composer-suggestion triggers (desktop brand pills).
+suggest:
+  keywords:
+    - converly
+  hosts:
+    - converly.io
+
+post_install: |
+  On first connection Hermes opens a browser to sign in to Converly
+  (or run `hermes mcp login converly`). Approve access, then restart
+  the session so the Converly tools load. No Converly account yet?
+  You can create one during sign-in.

@@ -10,8 +10,11 @@ import { deferred } from '@/test/deferred'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
 // Collect the component graph before the behavioral test deadline starts.
+import { cloudMachinesCopy } from './cloud-machines-copy'
 import { GatewaySettings } from './gateway-settings'
 import { SETTING_IDS, settingElementId } from './settings-manifest'
+
+const cloudCopy = cloudMachinesCopy('en')
 
 const { registry, activeId, selectConnection, notifyMock, notifyErrorMock } = vi.hoisted(() => ({
   registry: { value: null as any },
@@ -41,7 +44,9 @@ vi.mock('@/store/notifications', async importOriginal => {
   }
 })
 
-vi.mock('@nanostores/react', () => ({ useStore: (store: any) => (typeof store.get === 'function' ? store.get() : store.value) }))
+vi.mock('@nanostores/react', () => ({
+  useStore: (store: any) => (typeof store.get === 'function' ? store.get() : store.value)
+}))
 vi.mock('@/store/connections', () => ({
   $connectionsRegistry: registry,
   $activeConnectionId: activeId,
@@ -320,62 +325,6 @@ describe('GatewaySettings', () => {
       )
     )
   })
-  it('reconnects a moved agent under its new team without replacing its saved identity or changing another default', async () => {
-    const saved = {
-      id: 'saved-b',
-      kind: 'cloud',
-      label: 'My agent',
-      url: 'https://moved.example',
-      authMode: 'oauth',
-      org: 'old-team'
-    }
-
-    registry.value = { connections: [saved] }
-    getConnectionConfig.mockResolvedValue({
-      ...localConnection,
-      mode: 'cloud',
-      cloudOrg: 'old-team',
-      remoteUrl: 'https://other.example'
-    })
-    const calls: string[] = []
-
-    const oauthLogoutConnectionConfig = vi.fn(async () => {
-      calls.push('logout')
-    })
-
-    const agentSignIn = vi.fn(async () => {
-      calls.push('login')
-
-      return { connected: true }
-    })
-
-    const save = vi.fn(async () => {
-      calls.push('save')
-    })
-
-    // The session is now pinned to the new team (chosen in the browser).
-    const discover = vi.fn().mockResolvedValue({
-      agents: [{ id: 'moved', name: 'Moved agent', dashboardUrl: saved.url }],
-      org: { id: 'new-team' }
-    })
-
-    Object.assign(window.hermesDesktop, {
-      oauthLogoutConnectionConfig,
-      connections: { save },
-      cloud: { status: vi.fn().mockResolvedValue({ signedIn: true }), discover, agentSignIn }
-    })
-    render(<GatewaySettings embedded />)
-    await screen.findByRole('button', { name: en.settings.gateway.cloudUseSaved })
-    expect(screen.queryByText('Choose an organization')).toBeNull()
-    expect(save).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: en.settings.gateway.cloudUseSaved }))
-    await waitFor(() => expect(selectConnection).toHaveBeenCalledWith(saved.id))
-    expect(calls).toEqual(['logout', 'login', 'save'])
-    expect(agentSignIn).toHaveBeenCalledWith(saved.url)
-    expect(save).toHaveBeenCalledWith({ ...saved, org: 'new-team' })
-    expect(saveConnectionConfig).not.toHaveBeenCalled()
-    registry.value = null
-  })
   it('keeps saved Cloud instances usable without discovery and marks the live source, not the default', async () => {
     getConnectionConfig.mockResolvedValue({ ...localConnection, mode: 'cloud', remoteUrl: 'https://a.example' })
     registry.value = {
@@ -396,7 +345,7 @@ describe('GatewaySettings', () => {
     render(<GatewaySettings embedded />)
     const research = await screen.findByText('Research')
     const row = research.closest('[data-slot]') ?? research.parentElement!.parentElement!
-    fireEvent.click(within(row as HTMLElement).getByRole('button', { name: en.settings.gateway.cloudUseSaved }))
+    fireEvent.click(within(row as HTMLElement).getByRole('button', { name: cloudCopy.page.useMachine }))
     await waitFor(() => expect(selectConnection).toHaveBeenCalledWith('saved-a'))
     expect(screen.getByText('Active in this window')).toBeTruthy()
     expect(agentSignIn).not.toHaveBeenCalled()
@@ -427,243 +376,6 @@ describe('GatewaySettings', () => {
       registry.value = null
       activeId.value = 'saved-b'
     }
-  })
-  it('authenticates and saves only the chosen discovered instance with its friendly name', async () => {
-    registry.value = null
-    getConnectionConfig.mockResolvedValue({ ...localConnection, mode: 'cloud' })
-    const agentSignIn = vi.fn().mockResolvedValue({ connected: true })
-    const applyConnectionConfig = vi.fn().mockResolvedValue({ ...localConnection, mode: 'cloud' })
-    Object.assign(window.hermesDesktop, {
-      applyConnectionConfig,
-      cloud: {
-        status: vi.fn().mockResolvedValue({ signedIn: true }),
-        agentSignIn,
-        discover: vi.fn().mockResolvedValue({
-          agents: [
-            { id: 'new-a', name: 'Research Bot', dashboardUrl: 'https://new-a.example' },
-            { id: 'new-b', name: 'Writing Bot', dashboardUrl: 'https://new-b.example' }
-          ],
-          org: { id: 'org-a' }
-        })
-      }
-    })
-    render(<GatewaySettings embedded />)
-    const buttons = await screen.findAllByRole('button', { name: /^Connect$/ })
-    expect(agentSignIn).not.toHaveBeenCalled()
-    expect(applyConnectionConfig).not.toHaveBeenCalled()
-    fireEvent.click(buttons[0])
-    await waitFor(() =>
-      expect(applyConnectionConfig).toHaveBeenCalledWith({
-        mode: 'cloud',
-        remoteAuthMode: 'oauth',
-        remoteUrl: 'https://new-a.example',
-        cloudOrg: 'org-a',
-        cloudName: 'Research Bot'
-      })
-    )
-    // The discovered agent id rides along so main can exchange for it directly.
-    expect(agentSignIn).toHaveBeenCalledExactlyOnceWith('https://new-a.example', 'new-a')
-    expect(applyConnectionConfig).toHaveBeenCalledTimes(1)
-  })
-  it('"Change org" re-runs the browser sign-in (the session is pinned to one org) and re-discovers', async () => {
-    registry.value = null
-    getConnectionConfig.mockResolvedValue({ ...localConnection, mode: 'cloud' })
-    const login = vi.fn().mockResolvedValue({ ok: true, signedIn: true })
-    const logout = vi.fn()
-
-    const discover = vi.fn().mockResolvedValue({
-      agents: [{ id: 'a1', name: 'Team A agent', dashboardUrl: 'https://a1.example' }],
-      org: { id: 'org-a' }
-    })
-
-    Object.assign(window.hermesDesktop, {
-      cloud: { status: vi.fn().mockResolvedValue({ signedIn: true }), login, logout, discover, agentSignIn: vi.fn() }
-    })
-    render(<GatewaySettings embedded />)
-    await screen.findByText('Team A agent')
-    discover.mockResolvedValue({
-      agents: [{ id: 'b1', name: 'Team B agent', dashboardUrl: 'https://b1.example' }],
-      org: { id: 'org-b' }
-    })
-    fireEvent.click(screen.getByRole('button', { name: 'Change org' }))
-    await screen.findByText('Team B agent')
-    expect(login).toHaveBeenCalledTimes(1)
-    // The old session is replaced by the new sign-in, never torn down first.
-    expect(logout).not.toHaveBeenCalled()
-    // Discovery never sends a team: the bearer pins it.
-    expect(discover.mock.lastCall?.[0]).toBeUndefined()
-  })
-  it('"Change org" keeps the current org and agents while the browser is open, and can be cancelled', async () => {
-    registry.value = null
-    getConnectionConfig.mockResolvedValue({ ...localConnection, mode: 'cloud' })
-    let finishLogin!: (value: any) => void
-    const login = vi.fn(() => new Promise(resolve => (finishLogin = resolve)))
-
-    const cancelLogin = vi.fn(async () => {
-      finishLogin({ ok: false, signedIn: true, cancelled: true })
-
-      return { cancelled: true }
-    })
-
-    const discover = vi.fn().mockResolvedValue({
-      agents: [{ id: 'a1', name: 'Team A agent', dashboardUrl: 'https://a1.example' }],
-      org: { id: 'org-a' }
-    })
-
-    Object.assign(window.hermesDesktop, {
-      cloud: {
-        status: vi.fn().mockResolvedValue({ signedIn: true }),
-        login,
-        cancelLogin,
-        loginUrl: vi.fn().mockResolvedValue({ url: null }),
-        logout: vi.fn(),
-        discover,
-        agentSignIn: vi.fn()
-      }
-    })
-    render(<GatewaySettings embedded />)
-    await screen.findByText('Team A agent')
-    fireEvent.click(screen.getByRole('button', { name: 'Change org' }))
-
-    // The browser flow is pending: nothing is torn down meanwhile.
-    const cancel = await screen.findByRole('button', { name: 'Cancel sign-in' })
-    expect(screen.getByText('Team A agent')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Change org' })).toBeTruthy()
-
-    fireEvent.click(cancel)
-    await waitFor(() => expect(cancelLogin).toHaveBeenCalledTimes(1))
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel sign-in' })).toBeNull())
-    // Discovery re-runs after the flow ends, and the list stays populated.
-    await waitFor(() => expect(discover).toHaveBeenCalledTimes(2))
-    expect(screen.getByText('Team A agent')).toBeTruthy()
-    expect(notifyErrorMock).not.toHaveBeenCalled()
-  })
-  it('a failed or timed-out "Change org" sign-in leaves the agent list usable', async () => {
-    registry.value = null
-    getConnectionConfig.mockResolvedValue({ ...localConnection, mode: 'cloud' })
-    const login = vi.fn().mockRejectedValue(new Error('Native sign-in timed out.'))
-
-    const discover = vi.fn().mockResolvedValue({
-      agents: [{ id: 'a1', name: 'Team A agent', dashboardUrl: 'https://a1.example' }],
-      org: { id: 'org-a' }
-    })
-
-    Object.assign(window.hermesDesktop, {
-      cloud: { status: vi.fn().mockResolvedValue({ signedIn: true }), login, discover, agentSignIn: vi.fn() }
-    })
-    render(<GatewaySettings embedded />)
-    await screen.findByText('Team A agent')
-    fireEvent.click(screen.getByRole('button', { name: 'Change org' }))
-    await waitFor(() => expect(notifyErrorMock).toHaveBeenCalledTimes(1))
-    await waitFor(() => expect(discover).toHaveBeenCalledTimes(2))
-    expect(screen.getByText('Team A agent')).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Cancel sign-in' })).toBeNull()
-  })
-  it('T3/U1/U2: during "Change org" the org switch is disabled, Sign out stays idle, and focus moves to Cancel', async () => {
-    registry.value = null
-    getConnectionConfig.mockResolvedValue({ ...localConnection, mode: 'cloud' })
-
-    Object.assign(window.hermesDesktop, {
-      cloud: {
-        status: vi.fn().mockResolvedValue({ signedIn: true }),
-        login: vi.fn(() => new Promise(() => undefined)),
-        cancelLogin: vi.fn(),
-        loginUrl: vi.fn().mockResolvedValue({ url: null }),
-        logout: vi.fn(),
-        discover: vi.fn().mockResolvedValue({
-          agents: [{ id: 'a1', name: 'Team A agent', dashboardUrl: 'https://a1.example' }],
-          org: { id: 'org-a' }
-        }),
-        agentSignIn: vi.fn()
-      }
-    })
-    render(<GatewaySettings embedded />)
-    await screen.findByText('Team A agent')
-    fireEvent.click(screen.getByRole('button', { name: 'Change org' }))
-
-    const cancel = await screen.findByRole('button', { name: 'Cancel sign-in' })
-    // T3: a second "Change org" cannot start while the browser flow is open.
-    expect((screen.getByRole('button', { name: 'Change org' }) as HTMLButtonElement).disabled).toBe(true)
-    // U1: this is not a sign-out; the Sign out control is not busy or disabled.
-    expect((screen.getByRole('button', { name: 'Sign out' }) as HTMLButtonElement).disabled).toBe(false)
-    // U2: the pending row is announced, the link is not copyable yet, and
-    // keyboard focus lands on the way out.
-    const status = screen.getByRole('status')
-    expect(status.getAttribute('aria-live')).toBe('polite')
-    expect((within(status).getByRole('button', { name: 'Copy sign-in link' }) as HTMLButtonElement).disabled).toBe(true)
-    await waitFor(() => expect(globalThis.document.activeElement).toBe(cancel))
-  })
-  it('U1: signing out during a pending "Change org" cancels that browser flow and clears the pending row', async () => {
-    registry.value = null
-    getConnectionConfig.mockResolvedValue({ ...localConnection, mode: 'cloud' })
-    const cancelLogin = vi.fn().mockResolvedValue({ cancelled: true })
-
-    Object.assign(window.hermesDesktop, {
-      cloud: {
-        status: vi.fn().mockResolvedValue({ signedIn: true }),
-        login: vi.fn(() => new Promise(() => undefined)),
-        cancelLogin,
-        loginUrl: vi.fn().mockResolvedValue({ url: null }),
-        logout: vi.fn().mockResolvedValue({ ok: true, signedIn: false }),
-        discover: vi.fn().mockResolvedValue({
-          agents: [{ id: 'a1', name: 'Team A agent', dashboardUrl: 'https://a1.example' }],
-          org: { id: 'org-a' }
-        }),
-        agentSignIn: vi.fn()
-      }
-    })
-    render(<GatewaySettings embedded />)
-    await screen.findByText('Team A agent')
-    fireEvent.click(screen.getByRole('button', { name: 'Change org' }))
-    await screen.findByRole('button', { name: 'Cancel sign-in' })
-    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
-    await waitFor(() => expect(cancelLogin).toHaveBeenCalledTimes(1))
-    expect(await screen.findByRole('button', { name: 'Sign in to Hermes Cloud' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Cancel sign-in' })).toBeNull()
-  })
-  it('6: a needsCloudLogin rejection that crossed IPC (plain Error, wrapped message) flips the panel to signed out', async () => {
-    registry.value = null
-    getConnectionConfig.mockResolvedValue({ ...localConnection, mode: 'cloud' })
-
-    const ipcError = new Error(
-      "Error invoking remote method 'hermes:cloud:discover': Error: Your Hermes Cloud session has expired. Open Settings → Gateway and sign in again."
-    )
-
-    Object.assign(window.hermesDesktop, {
-      cloud: {
-        status: vi.fn().mockResolvedValue({ signedIn: true }),
-        discover: vi.fn().mockRejectedValue(ipcError),
-        agentSignIn: vi.fn()
-      }
-    })
-    render(<GatewaySettings embedded />)
-    expect(await screen.findByRole('button', { name: 'Sign in to Hermes Cloud' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull()
-  })
-  it('offers to copy the pending sign-in link when the browser did not open', async () => {
-    registry.value = null
-    getConnectionConfig.mockResolvedValue({ ...localConnection, mode: 'cloud' })
-    const writeText = vi.fn().mockResolvedValue(undefined)
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
-    const url = 'https://portal.example/oauth/authorize?client_id=hermes-desktop'
-
-    Object.assign(window.hermesDesktop, {
-      cloud: {
-        status: vi.fn().mockResolvedValue({ signedIn: false }),
-        login: vi.fn(() => new Promise(() => undefined)),
-        cancelLogin: vi.fn(),
-        loginUrl: vi.fn().mockResolvedValue({ url }),
-        discover: vi.fn(),
-        agentSignIn: vi.fn()
-      }
-    })
-    render(<GatewaySettings embedded />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Sign in to Hermes Cloud' }))
-    const copyLink = await screen.findByRole('button', { name: 'Copy sign-in link' })
-    // Enabled once main reports the authorize URL.
-    await waitFor(() => expect((copyLink as HTMLButtonElement).disabled).toBe(false))
-    fireEvent.click(copyLink)
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(url))
   })
   // #114856: an env-pinned remote (HERMES_DESKTOP_REMOTE_URL) whose session
   // lapsed could not be re-authenticated from Settings → Gateway at all — the
@@ -749,6 +461,9 @@ describe('GatewaySettings', () => {
   // mode switch, Cloud sign-in or saved connection can act there. What applies
   // is which host this is and, behind the sign-in gate, signing out of it.
   describe('in the Webapp', () => {
+    const fetchedPaths = (fetchMock: { mock: { calls: unknown[][] } }) =>
+      fetchMock.mock.calls.map(([url]) => (url as URL).pathname)
+
     // A gated host signs its browser in with a cookie; an unauthenticated one through its private launch link.
     const installWebapp = (credential: 'gated' | 'launch-link') => {
       Reflect.deleteProperty(window, 'hermesDesktop')
@@ -759,7 +474,11 @@ describe('GatewaySettings', () => {
         seedWebappSession('served-token')
       }
 
-      const fetchMock = vi.fn().mockResolvedValue(new Response('', { status: 200 }))
+      const fetchMock = vi.fn(async (url: URL) =>
+        url.pathname === '/api/cloud/machines'
+          ? Response.json({ accounts: [], portalBaseUrl: '', self: { machineId: null } })
+          : new Response('', { status: 200 })
+      )
       vi.stubGlobal('fetch', fetchMock)
       expect(installBrowserDesktopBridge()).toBe(true)
 
@@ -771,25 +490,32 @@ describe('GatewaySettings', () => {
       clearWebappSession()
     })
 
-    it.each([false, true])('offers the serving host and its sign-out only (embedded: %s)', async embedded => {
-      const fetchMock = installWebapp('gated')
-      const toLogin = vi.fn((event: Event) => event.preventDefault())
-      window.addEventListener('hermes:browser-reauth-required', toLogin, { once: true })
+    it.each([false, true])(
+      'renders the Connection mode cards and the Hermes Cloud view, with no URL form (embedded: %s)',
+      async embedded => {
+        const fetchMock = installWebapp('gated')
+        const toLogin = vi.fn((event: Event) => event.preventDefault())
+        window.addEventListener('hermes:browser-reauth-required', toLogin, { once: true })
 
-      render(<GatewaySettings embedded={embedded} />)
+        render(<GatewaySettings embedded={embedded} />)
 
-      const signOut = await screen.findByRole('button', { name: 'Sign out' })
-      expect(screen.getByText(window.location.origin)).toBeTruthy()
-      expect(screen.getAllByRole('button')).toEqual([signOut])
-      expect(fetchMock).not.toHaveBeenCalled()
+        const signOut = await screen.findByRole('button', { name: 'Sign out' })
+        expect(screen.getByText(window.location.origin)).toBeTruthy()
+        expect(screen.getByRole('button', { name: new RegExp(en.settings.gateway.cloudDesc) })).toBeTruthy()
+        // The serving gateway holds the Nous accounts: Cloud is a sign-in, never a URL and headers form.
+        expect(await screen.findByRole('button', { name: cloudCopy.signIn })).toBeTruthy()
+        expect(screen.queryByRole('textbox')).toBeNull()
+        expect(fetchedPaths(fetchMock)).toContain('/api/cloud/machines')
 
-      fireEvent.click(signOut)
+        fireEvent.click(signOut)
 
-      await waitFor(() => expect(toLogin).toHaveBeenCalledTimes(1))
-      const [requestUrl, init] = fetchMock.mock.calls[0] as [URL, RequestInit]
-      expect(requestUrl.pathname).toBe('/auth/logout')
-      expect(init.method).toBe('POST')
-    })
+        await waitFor(() => expect(toLogin).toHaveBeenCalledTimes(1))
+        const logout = (fetchMock.mock.calls as unknown as [URL, RequestInit][]).find(
+          ([url]) => url.pathname === '/auth/logout'
+        )
+        expect(logout?.[1].method).toBe('POST')
+      }
+    )
 
     it('has nothing to sign out of on a launch-link host', async () => {
       installWebapp('launch-link')
@@ -797,7 +523,7 @@ describe('GatewaySettings', () => {
       render(<GatewaySettings />)
 
       expect(await screen.findByText(window.location.origin)).toBeTruthy()
-      expect(screen.queryAllByRole('button')).toEqual([])
+      expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull()
     })
   })
 
@@ -872,7 +598,7 @@ describe('GatewaySettings', () => {
 
       render(<GatewaySettings embedded />)
       const row = (await screen.findByText('Research')).closest('[data-slot]') as HTMLElement
-      fireEvent.click(within(row).getByRole('button', { name: en.settings.gateway.cloudUseSaved }))
+      fireEvent.click(within(row).getByRole('button', { name: cloudCopy.page.useMachine }))
 
       await waitFor(() => expect(selectConnection).toHaveBeenCalledTimes(2))
       expect(selectConnection).toHaveBeenNthCalledWith(1, saved.id)
@@ -908,7 +634,7 @@ describe('GatewaySettings', () => {
 
       render(<GatewaySettings embedded />)
       const row = (await screen.findByText('Incomplete')).closest('[data-slot]') as HTMLElement
-      fireEvent.click(within(row).getByRole('button', { name: en.settings.gateway.cloudUseSaved }))
+      fireEvent.click(within(row).getByRole('button', { name: cloudCopy.page.useMachine }))
 
       await waitFor(() => expect(selectConnection).toHaveBeenCalledTimes(1))
       expect(oauthLogoutConnectionConfig).not.toHaveBeenCalled()
@@ -928,7 +654,7 @@ describe('GatewaySettings', () => {
 
       render(<GatewaySettings embedded />)
       const row = (await screen.findByText('Research')).closest('[data-slot]') as HTMLElement
-      fireEvent.click(within(row).getByRole('button', { name: en.settings.gateway.cloudUseSaved }))
+      fireEvent.click(within(row).getByRole('button', { name: cloudCopy.page.useMachine }))
 
       await waitFor(() => expect(selectConnection).toHaveBeenCalledTimes(1))
       expect(oauthLogoutConnectionConfig).not.toHaveBeenCalled()
@@ -948,7 +674,7 @@ describe('GatewaySettings', () => {
 
       render(<GatewaySettings embedded />)
       const row = (await screen.findByText('Research')).closest('[data-slot]') as HTMLElement
-      fireEvent.click(within(row).getByRole('button', { name: en.settings.gateway.cloudUseSaved }))
+      fireEvent.click(within(row).getByRole('button', { name: cloudCopy.page.useMachine }))
 
       await waitFor(() => expect(selectConnection).toHaveBeenCalledTimes(2))
       expect(window.hermesDesktop!.cloud!.login).toHaveBeenCalledTimes(1)
@@ -1055,79 +781,5 @@ describe('GatewaySettings', () => {
     fireEvent.blur(input)
     expect(await within(hostRow).findByRole('combobox')).toBeTruthy()
     expect(within(hostRow).queryByRole('textbox')).toBeNull()
-  })
-
-  it('hides an unknown cloud agent gateway status', async () => {
-    cloudDiscover.mockResolvedValue({
-      agents: [
-        {
-          dashboardGatewayState: 'unknown',
-          dashboardUrl: 'https://agent.example.com',
-          id: 'agent-1',
-          name: 'Cloud Agent',
-          status: 'active'
-        }
-      ],
-      org: null
-    })
-    getConnectionConfig.mockResolvedValue({
-      ...localConnection,
-      mode: 'cloud',
-      remoteUrl: 'https://portal.nousresearch.com'
-    })
-
-    render(<GatewaySettings />)
-
-    expect(await screen.findByText('Cloud Agent')).toBeTruthy()
-    expect(screen.queryByText('Status: unknown')).toBeNull()
-  })
-
-  it('hides an empty cloud agent gateway status', async () => {
-    cloudDiscover.mockResolvedValue({
-      agents: [
-        {
-          dashboardGatewayState: '',
-          dashboardUrl: 'https://agent.example.com',
-          id: 'agent-1',
-          name: 'Cloud Agent',
-          status: 'active'
-        }
-      ],
-      org: null
-    })
-    getConnectionConfig.mockResolvedValue({
-      ...localConnection,
-      mode: 'cloud',
-      remoteUrl: 'https://portal.nousresearch.com'
-    })
-
-    render(<GatewaySettings />)
-
-    expect(await screen.findByText('Cloud Agent')).toBeTruthy()
-    expect(screen.queryByText(/^Status:/)).toBeNull()
-  })
-
-  it('shows a known cloud agent gateway status', async () => {
-    cloudDiscover.mockResolvedValue({
-      agents: [
-        {
-          dashboardGatewayState: 'active',
-          dashboardUrl: 'https://agent.example.com',
-          id: 'agent-1',
-          name: 'Cloud Agent',
-          status: 'active'
-        }
-      ],
-      org: null
-    })
-    getConnectionConfig.mockResolvedValue({
-      ...localConnection,
-      mode: 'cloud',
-      remoteUrl: 'https://portal.nousresearch.com'
-    })
-
-    render(<GatewaySettings />)
-
-    expect(await screen.findByText('Status: active')).toBeTruthy()
   })
 })

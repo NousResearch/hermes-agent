@@ -1,15 +1,12 @@
 /**
- * The Hermes Cloud machines contract between Electron and the renderer.
+ * The Hermes Cloud machines contract between the gateway's `/api/cloud/*` routes and the renderer.
  *
- * A Nous Portal sign-in is pinned to ONE team (the portal mints a token per org), so the
- * unit Desktop holds is an *account*: one person in one team. Several can be signed in at
- * once (two people, or one person's two teams). Each account's machines are discovered with
- * its own bearer and, once listed, every connectable machine is saved as a `cloud` connection
- * by the main process, so the sidebar roster and Saved connections pick it up with no extra
- * step. Electron is the authority for accounts, discovery and the auto-saved rows; the
- * renderer reads snapshots and listens for `onChanged`.
+ * A Nous sign-in is pinned to ONE team, so the unit is an *account*: one person in one team.
+ * The gateway the app is attached to (the local gateway for Desktop, the serving gateway for the
+ * Webapp) holds every account, lists their machines and is the only writer of the auto-saved
+ * `cloud` connections. The renderer implements this bridge once over those routes
+ * (src/lib/cloud-machines-client.ts) for both shells.
  */
-
 
 export interface CloudOrg {
   id: string
@@ -30,12 +27,10 @@ export interface CloudAccount {
   org: CloudOrg
   /** True when the sign-in granted `agents:write` (create and start machines). */
   canCreate: boolean
-  /** Which sign-in this account is: `provider` = the local Hermes install's own Nous Portal
-   *  login (the model-provider sign-in, held by the local gateway, which lists, connects and
-   *  creates through `/api/cloud/agents*`; no extra browser step), or `desktop` = an extra
-   *  account added here through the `hermes-desktop` browser sign-in. The provider account is
-   *  never removed by `removeAccount` (that is `hermes auth logout nous`). */
-  source: 'desktop' | 'provider'
+  /** Which sign-in this account is: `install` = the Hermes install's own Nous login (the
+   *  model-provider sign-in the gateway holds; removed only with `hermes auth logout nous`), or
+   *  `added` = an extra Nous login added from the Machines page with the device-code sign-in. */
+  source: 'added' | 'install'
   /** False while the portal cannot yet mint machine tokens for this account's sign-in (an older
    *  portal answering `unauthorized_client` to a provider exchange): its machines list, and
    *  Connect offers the desktop sign-in instead. */
@@ -61,6 +56,8 @@ export interface CloudMachine {
   connectionId: null | string
   /** Saved earlier but missing from the account's latest listing (deleted or moved team). */
   missing: boolean
+  /** The machine the gateway answering this listing IS ("This device"); never saved as a row. */
+  self: boolean
 }
 
 export interface CloudAccountSnapshot {
@@ -76,6 +73,27 @@ export interface CloudAccountSnapshot {
 export interface CloudMachinesSnapshot {
   portalBaseUrl: string
   accounts: CloudAccountSnapshot[]
+  /** The gateway's own Hermes Cloud machine id, when it runs on one. */
+  self: { machineId: null | string }
+}
+
+/** `POST /api/cloud/accounts/sign-in`: a Nous device-code sign-in for one more account. */
+export interface CloudSignInStart {
+  flowId: string
+  userCode: string
+  verificationUri: string
+  verificationUriComplete: null | string
+  /** Seconds the code stays valid. */
+  expiresIn: number
+  /** Seconds between status polls. */
+  interval: number
+}
+
+/** `GET /api/cloud/accounts/sign-in/{flowId}`. */
+export interface CloudSignInStatus {
+  status: 'denied' | 'done' | 'error' | 'expired' | 'pending'
+  account?: CloudAccount
+  message?: string
 }
 
 /** `GET /api/agents/eligibility`'s `eligibility`, as create needs it. */
@@ -138,11 +156,12 @@ export interface CloudMachinesBridge {
   snapshot: () => Promise<CloudMachinesSnapshot>
   /** Re-list one account (or all). Resolves with the new snapshot. */
   refresh: (accountId?: string) => Promise<CloudMachinesSnapshot>
-  /** Browser sign-in for one more account/team; requests `agents:write` so create works.
-   *  `upgradeAccountId` re-runs it for an account that lacks write scope or is provider-only. */
-  addAccount: (options?: { upgradeAccountId?: string }) => Promise<{ account: CloudAccount | null; cancelled: boolean }>
-  /** Sign one account out: revokes its refresh token and removes the connections Desktop
-   *  saved for it automatically (connections the user saved by hand stay). */
+  /** Start a Nous device-code sign-in for one more account (one person in one team). */
+  startSignIn: () => Promise<CloudSignInStart>
+  pollSignIn: (flowId: string) => Promise<CloudSignInStatus>
+  cancelSignIn: (flowId: string) => Promise<void>
+  /** Sign an `added` account out: the gateway revokes it and removes the connections it saved
+   *  for it automatically (connections the user saved by hand stay). */
   removeAccount: (accountId: string) => Promise<CloudMachinesSnapshot>
   eligibility: (accountId: string) => Promise<CloudMachineEligibility>
   /** One Idempotency-Key per call, reused on its own retries. Resolves with the new

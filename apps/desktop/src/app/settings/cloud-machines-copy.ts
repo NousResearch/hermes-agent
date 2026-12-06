@@ -9,7 +9,6 @@ export interface CloudMachinesCopy {
   desc: string
   signIn: string
   signInHint: string
-  signingIn: string
   signInFailed: string
   editorSignedIn: string
   accountProvider: string
@@ -40,6 +39,38 @@ export interface CloudMachinesCopy {
   addAccount: string
   rowTeam: (team: string) => string
   removeAutoDesc: (label: string, team: string) => string
+  /** The unified Hermes Cloud view under the Connection mode cards. */
+  page: {
+    savedTitle: string
+    savedDesc: string
+    useMachine: string
+    active: string
+    thisDevice: string
+    thisDeviceDesc: string
+    signInDesc: string
+    otherModeHint: string
+  }
+  /** The Nous device-code sign-in that adds an account. */
+  device: {
+    title: string
+    desc: string
+    starting: string
+    waiting: string
+    openPage: string
+    copyCode: string
+    codeCopied: string
+    doneTitle: string
+    doneDesc: (team: string) => string
+    deniedTitle: string
+    deniedDesc: string
+    expiredTitle: string
+    expiredDesc: string
+    errorTitle: string
+    errorDesc: string
+    tryAgain: string
+    cancel: string
+    done: string
+  }
   create: {
     title: string
     desc: (team: string) => string
@@ -95,7 +126,6 @@ const en: CloudMachinesCopy = {
   desc: 'Machines your Nous account runs on Hermes Cloud. Each one is saved here, with its agents, as soon as it is ready.',
   signIn: 'Sign in to Hermes Cloud',
   signInHint: 'Signing in adds every machine in your Hermes Cloud team automatically.',
-  signingIn: 'Waiting for your browser…',
   signInFailed: 'Hermes Cloud sign-in failed',
   editorSignedIn: 'Your Hermes Cloud machines are saved automatically and listed under Hermes Cloud on this page.',
   accountProvider: "Signed in with this computer's Hermes",
@@ -128,6 +158,36 @@ const en: CloudMachinesCopy = {
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
     `“${label}” is removed from this app, but Hermes adds it back the next time it lists ${team}’s machines. To keep it away, sign out of that account under Hermes Cloud.`,
+  page: {
+    savedTitle: 'Saved Cloud machines',
+    savedDesc: 'Machines you saved by hand. Use one without changing your default.',
+    useMachine: 'Use machine',
+    active: 'Active in this window',
+    thisDevice: 'This device',
+    thisDeviceDesc: 'The machine you are using right now. It is not saved as a connection.',
+    signInDesc: 'Sign in to Hermes Cloud to discover the machines on your account.',
+    otherModeHint: 'Add one under Saved connections below.'
+  },
+  device: {
+    title: 'Sign in to Hermes Cloud',
+    desc: 'Open the sign-in page in any browser and check that it shows this code.',
+    starting: 'Getting a code…',
+    waiting: 'Waiting for you to approve…',
+    openPage: 'Open sign-in page',
+    copyCode: 'Copy code',
+    codeCopied: 'Code copied',
+    doneTitle: 'Signed in',
+    doneDesc: team => `${team} is added. Its machines are saved automatically.`,
+    deniedTitle: 'Sign-in was declined',
+    deniedDesc: 'Nothing was added. Try again to add the account.',
+    expiredTitle: 'The code expired',
+    expiredDesc: 'Codes last a few minutes. Get a new one to try again.',
+    errorTitle: 'Couldn’t sign in',
+    errorDesc: 'Something went wrong. Try again.',
+    tryAgain: 'Try again',
+    cancel: 'Cancel',
+    done: 'Done'
+  },
   create: {
     title: 'Create a machine',
     desc: team => `A new Hermes Cloud machine for ${team}.`,
@@ -189,7 +249,6 @@ const de: CloudMachinesCopy = {
   desc: 'Maschinen, die dein Nous-Konto in Hermes Cloud betreibt. Jede wird hier mit ihren Agenten gespeichert, sobald sie bereit ist.',
   signIn: 'Bei Hermes Cloud anmelden',
   signInHint: 'Nach der Anmeldung wird jede Maschine deines Hermes-Cloud-Teams automatisch hinzugefügt.',
-  signingIn: 'Schließe die Anmeldung im Browser ab…',
   signInFailed: 'Anmeldung bei Hermes Cloud fehlgeschlagen',
   editorSignedIn:
     'Deine Hermes-Cloud-Maschinen werden automatisch gespeichert und auf dieser Seite unter Hermes Cloud aufgeführt.',
@@ -224,6 +283,36 @@ const de: CloudMachinesCopy = {
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
     `„${label}“ wird aus dieser App entfernt, aber Hermes fügt es wieder hinzu, wenn es das nächste Mal die Maschinen von ${team} abruft. Damit es wegbleibt, melde dich unter Hermes Cloud von diesem Konto ab.`,
+  page: {
+    savedTitle: 'Gespeicherte Cloud-Maschinen',
+    savedDesc: 'Maschinen, die du selbst gespeichert hast. Nutze eine, ohne deinen Standard zu ändern.',
+    useMachine: 'Maschine nutzen',
+    active: 'In diesem Fenster aktiv',
+    thisDevice: 'Dieses Gerät',
+    thisDeviceDesc: 'Die Maschine, die du gerade nutzt. Sie wird nicht als Verbindung gespeichert.',
+    signInDesc: 'Melde dich bei Hermes Cloud an, um die Maschinen deines Kontos zu finden.',
+    otherModeHint: 'Füge sie unten unter Gespeicherte Verbindungen hinzu.'
+  },
+  device: {
+    title: 'Bei Hermes Cloud anmelden',
+    desc: 'Öffne die Anmeldeseite in einem beliebigen Browser und prüfe, dass sie diesen Code zeigt.',
+    starting: 'Code wird abgerufen…',
+    waiting: 'Warte auf deine Bestätigung…',
+    openPage: 'Anmeldeseite öffnen',
+    copyCode: 'Code kopieren',
+    codeCopied: 'Code kopiert',
+    doneTitle: 'Angemeldet',
+    doneDesc: team => `${team} ist hinzugefügt. Seine Maschinen werden automatisch gespeichert.`,
+    deniedTitle: 'Anmeldung abgelehnt',
+    deniedDesc: 'Es wurde nichts hinzugefügt. Versuche es erneut, um das Konto hinzuzufügen.',
+    expiredTitle: 'Der Code ist abgelaufen',
+    expiredDesc: 'Codes gelten ein paar Minuten. Hol dir einen neuen, um es erneut zu versuchen.',
+    errorTitle: 'Anmeldung fehlgeschlagen',
+    errorDesc: 'Etwas ist schiefgelaufen. Versuche es erneut.',
+    tryAgain: 'Erneut versuchen',
+    cancel: 'Abbrechen',
+    done: 'Fertig'
+  },
   create: {
     title: 'Maschine erstellen',
     desc: team => `Eine neue Hermes-Cloud-Maschine für ${team}.`,
@@ -290,7 +379,6 @@ const es: CloudMachinesCopy = {
   desc: 'Las máquinas que tu cuenta de Nous ejecuta en Hermes Cloud. Cada una se guarda aquí, con sus agentes, en cuanto está lista.',
   signIn: 'Iniciar sesión en Hermes Cloud',
   signInHint: 'Al iniciar sesión se añaden automáticamente todas las máquinas de tu equipo de Hermes Cloud.',
-  signingIn: 'Termina de iniciar sesión en tu navegador…',
   signInFailed: 'Falló el inicio de sesión en Hermes Cloud',
   editorSignedIn: 'Tus máquinas de Hermes Cloud se guardan automáticamente y aparecen en Hermes Cloud en esta página.',
   accountProvider: 'Sesión iniciada con el Hermes de este equipo',
@@ -324,6 +412,36 @@ const es: CloudMachinesCopy = {
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
     `“${label}” se quita de esta app, pero Hermes la vuelve a añadir la próxima vez que liste las máquinas de ${team}. Para que no vuelva, cierra la sesión de esa cuenta en Hermes Cloud.`,
+  page: {
+    savedTitle: 'Máquinas Cloud guardadas',
+    savedDesc: 'Máquinas que guardaste a mano. Usa una sin cambiar la predeterminada.',
+    useMachine: 'Usar máquina',
+    active: 'Activa en esta ventana',
+    thisDevice: 'Este dispositivo',
+    thisDeviceDesc: 'La máquina que estás usando ahora. No se guarda como conexión.',
+    signInDesc: 'Inicia sesión en Hermes Cloud para descubrir las máquinas de tu cuenta.',
+    otherModeHint: 'Añádela en Conexiones guardadas, abajo.'
+  },
+  device: {
+    title: 'Iniciar sesión en Hermes Cloud',
+    desc: 'Abre la página de inicio de sesión en cualquier navegador y comprueba que muestra este código.',
+    starting: 'Obteniendo un código…',
+    waiting: 'Esperando tu aprobación…',
+    openPage: 'Abrir página de inicio de sesión',
+    copyCode: 'Copiar código',
+    codeCopied: 'Código copiado',
+    doneTitle: 'Sesión iniciada',
+    doneDesc: team => `${team} se ha añadido. Sus máquinas se guardan automáticamente.`,
+    deniedTitle: 'Se rechazó el inicio de sesión',
+    deniedDesc: 'No se añadió nada. Vuelve a intentarlo para añadir la cuenta.',
+    expiredTitle: 'El código caducó',
+    expiredDesc: 'Los códigos duran unos minutos. Pide uno nuevo para volver a intentarlo.',
+    errorTitle: 'No se pudo iniciar sesión',
+    errorDesc: 'Algo salió mal. Vuelve a intentarlo.',
+    tryAgain: 'Reintentar',
+    cancel: 'Cancelar',
+    done: 'Listo'
+  },
   create: {
     title: 'Crear una máquina',
     desc: team => `Una nueva máquina de Hermes Cloud para ${team}.`,
@@ -387,7 +505,6 @@ const fr: CloudMachinesCopy = {
   desc: 'Les machines que votre compte Nous fait tourner sur Hermes Cloud. Chacune est enregistrée ici, avec ses agents, dès qu’elle est prête.',
   signIn: 'Se connecter à Hermes Cloud',
   signInHint: 'La connexion ajoute automatiquement chaque machine de votre équipe Hermes Cloud.',
-  signingIn: 'Terminez la connexion dans votre navigateur…',
   signInFailed: 'Échec de la connexion à Hermes Cloud',
   editorSignedIn:
     'Vos machines Hermes Cloud sont enregistrées automatiquement et listées sous Hermes Cloud sur cette page.',
@@ -422,6 +539,37 @@ const fr: CloudMachinesCopy = {
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
     `« ${label} » est retirée de cette app, mais Hermes la rajoute la prochaine fois qu’il liste les machines de ${team}. Pour l’écarter, déconnectez ce compte sous Hermes Cloud.`,
+  page: {
+    savedTitle: 'Machines Cloud enregistrées',
+    savedDesc:
+      'Les machines que vous avez enregistrées vous-même. Utilisez-en une sans changer votre choix par défaut.',
+    useMachine: 'Utiliser la machine',
+    active: 'Active dans cette fenêtre',
+    thisDevice: 'Cet appareil',
+    thisDeviceDesc: 'La machine que vous utilisez en ce moment. Elle n’est pas enregistrée comme connexion.',
+    signInDesc: 'Connectez-vous à Hermes Cloud pour découvrir les machines de votre compte.',
+    otherModeHint: 'Ajoutez-la sous Connexions enregistrées, plus bas.'
+  },
+  device: {
+    title: 'Se connecter à Hermes Cloud',
+    desc: 'Ouvrez la page de connexion dans n’importe quel navigateur et vérifiez qu’elle affiche ce code.',
+    starting: 'Obtention d’un code…',
+    waiting: 'En attente de votre approbation…',
+    openPage: 'Ouvrir la page de connexion',
+    copyCode: 'Copier le code',
+    codeCopied: 'Code copié',
+    doneTitle: 'Connecté',
+    doneDesc: team => `${team} est ajouté. Ses machines sont enregistrées automatiquement.`,
+    deniedTitle: 'La connexion a été refusée',
+    deniedDesc: 'Rien n’a été ajouté. Réessayez pour ajouter le compte.',
+    expiredTitle: 'Le code a expiré',
+    expiredDesc: 'Les codes durent quelques minutes. Obtenez-en un nouveau pour réessayer.',
+    errorTitle: 'Connexion impossible',
+    errorDesc: 'Un problème est survenu. Réessayez.',
+    tryAgain: 'Réessayer',
+    cancel: 'Annuler',
+    done: 'Terminé'
+  },
   create: {
     title: 'Créer une machine',
     desc: team => `Une nouvelle machine Hermes Cloud pour ${team}.`,
@@ -490,7 +638,6 @@ const ja: CloudMachinesCopy = {
   desc: 'Nous アカウントが Hermes Cloud で動かしているマシンです。準備ができたマシンはエージェントごとここに自動で保存されます。',
   signIn: 'Hermes Cloud にサインイン',
   signInHint: 'サインインすると、Hermes Cloud チームのすべてのマシンが自動で追加されます。',
-  signingIn: 'ブラウザでサインインを完了してください…',
   signInFailed: 'Hermes Cloud へのサインインに失敗しました',
   editorSignedIn: 'Hermes Cloud のマシンは自動で保存され、このページの Hermes Cloud に表示されます。',
   accountProvider: 'このコンピューターの Hermes でサインイン済み',
@@ -524,6 +671,36 @@ const ja: CloudMachinesCopy = {
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
     `「${label}」はこのアプリから削除されますが、次に ${team} のマシンを一覧するときに Hermes が再び追加します。表示しないようにするには、Hermes Cloud でそのアカウントからサインアウトしてください。`,
+  page: {
+    savedTitle: '保存済みの Cloud マシン',
+    savedDesc: '手動で保存したマシンです。既定を変えずに使えます。',
+    useMachine: 'マシンを使う',
+    active: 'このウィンドウで使用中',
+    thisDevice: 'このデバイス',
+    thisDeviceDesc: 'いま使っているマシンです。接続としては保存されません。',
+    signInDesc: 'Hermes Cloud にサインインすると、アカウントのマシンが見つかります。',
+    otherModeHint: '下の「保存済みの接続」から追加してください。'
+  },
+  device: {
+    title: 'Hermes Cloud にサインイン',
+    desc: '任意のブラウザーでサインインページを開き、このコードが表示されていることを確認してください。',
+    starting: 'コードを取得しています…',
+    waiting: '承認を待っています…',
+    openPage: 'サインインページを開く',
+    copyCode: 'コードをコピー',
+    codeCopied: 'コードをコピーしました',
+    doneTitle: 'サインインしました',
+    doneDesc: team => `${team} を追加しました。マシンは自動で保存されます。`,
+    deniedTitle: 'サインインが拒否されました',
+    deniedDesc: '何も追加されていません。もう一度お試しください。',
+    expiredTitle: 'コードの有効期限が切れました',
+    expiredDesc: 'コードの有効期間は数分です。新しいコードでやり直してください。',
+    errorTitle: 'サインインできませんでした',
+    errorDesc: '問題が発生しました。もう一度お試しください。',
+    tryAgain: '再試行',
+    cancel: 'キャンセル',
+    done: '完了'
+  },
   create: {
     title: 'マシンを作成',
     desc: team => `${team} 用の新しい Hermes Cloud マシン。`,
@@ -586,7 +763,6 @@ const zh: CloudMachinesCopy = {
   desc: '你的 Nous 账户在 Hermes Cloud 上运行的机器。每台机器准备就绪后，会连同其智能体自动保存在这里。',
   signIn: '登录 Hermes Cloud',
   signInHint: '登录后，你的 Hermes Cloud 团队中的每台机器都会自动添加。',
-  signingIn: '请在浏览器中完成登录…',
   signInFailed: 'Hermes Cloud 登录失败',
   editorSignedIn: '你的 Hermes Cloud 机器会自动保存，并列在本页的 Hermes Cloud 下。',
   accountProvider: '已通过这台电脑的 Hermes 登录',
@@ -618,6 +794,36 @@ const zh: CloudMachinesCopy = {
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
     `“${label}”会从此应用中移除，但 Hermes 下次列出 ${team} 的机器时会再次添加它。若不想再看到它，请在 Hermes Cloud 下退出该账户。`,
+  page: {
+    savedTitle: '已保存的 Cloud 机器',
+    savedDesc: '你手动保存的机器。使用其中一台不会更改默认设置。',
+    useMachine: '使用机器',
+    active: '在此窗口中使用',
+    thisDevice: '此设备',
+    thisDeviceDesc: '你当前正在使用的机器。它不会保存为连接。',
+    signInDesc: '登录 Hermes Cloud 以发现你账户中的机器。',
+    otherModeHint: '请在下方的“已保存的连接”中添加。'
+  },
+  device: {
+    title: '登录 Hermes Cloud',
+    desc: '在任意浏览器中打开登录页面，并确认它显示的是这个代码。',
+    starting: '正在获取代码…',
+    waiting: '正在等待你批准…',
+    openPage: '打开登录页面',
+    copyCode: '复制代码',
+    codeCopied: '代码已复制',
+    doneTitle: '已登录',
+    doneDesc: team => `已添加 ${team}。它的机器会自动保存。`,
+    deniedTitle: '登录被拒绝',
+    deniedDesc: '没有添加任何内容。请重试以添加账户。',
+    expiredTitle: '代码已过期',
+    expiredDesc: '代码几分钟内有效。获取新代码后重试。',
+    errorTitle: '无法登录',
+    errorDesc: '出了点问题。请重试。',
+    tryAgain: '重试',
+    cancel: '取消',
+    done: '完成'
+  },
   create: {
     title: '创建机器',
     desc: team => `为 ${team} 创建一台新的 Hermes Cloud 机器。`,
@@ -674,7 +880,6 @@ const zhHant: CloudMachinesCopy = {
   desc: '你的 Nous 帳戶在 Hermes Cloud 上執行的機器。每台機器準備就緒後，會連同其代理自動儲存在這裡。',
   signIn: '登入 Hermes Cloud',
   signInHint: '登入後，你的 Hermes Cloud 團隊中的每台機器都會自動加入。',
-  signingIn: '請在瀏覽器中完成登入…',
   signInFailed: 'Hermes Cloud 登入失敗',
   editorSignedIn: '你的 Hermes Cloud 機器會自動儲存，並列在本頁的 Hermes Cloud 下。',
   accountProvider: '已透過這台電腦的 Hermes 登入',
@@ -706,6 +911,36 @@ const zhHant: CloudMachinesCopy = {
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
     `「${label}」會從此應用程式中移除，但 Hermes 下次列出 ${team} 的機器時會再次加入。若不想再看到它，請在 Hermes Cloud 下登出該帳戶。`,
+  page: {
+    savedTitle: '已儲存的 Cloud 機器',
+    savedDesc: '你手動儲存的機器。使用其中一台不會變更預設設定。',
+    useMachine: '使用機器',
+    active: '在此視窗中使用',
+    thisDevice: '此裝置',
+    thisDeviceDesc: '你目前正在使用的機器。它不會儲存為連線。',
+    signInDesc: '登入 Hermes Cloud 以找出你帳戶中的機器。',
+    otherModeHint: '請在下方的「已儲存的連線」中新增。'
+  },
+  device: {
+    title: '登入 Hermes Cloud',
+    desc: '在任意瀏覽器中開啟登入頁面，並確認它顯示的是這組代碼。',
+    starting: '正在取得代碼…',
+    waiting: '正在等待你核准…',
+    openPage: '開啟登入頁面',
+    copyCode: '複製代碼',
+    codeCopied: '代碼已複製',
+    doneTitle: '已登入',
+    doneDesc: team => `已新增 ${team}。它的機器會自動儲存。`,
+    deniedTitle: '登入遭拒',
+    deniedDesc: '沒有新增任何內容。請重試以新增帳戶。',
+    expiredTitle: '代碼已過期',
+    expiredDesc: '代碼幾分鐘內有效。取得新代碼後重試。',
+    errorTitle: '無法登入',
+    errorDesc: '發生問題。請重試。',
+    tryAgain: '重試',
+    cancel: '取消',
+    done: '完成'
+  },
   create: {
     title: '建立機器',
     desc: team => `為 ${team} 建立一台新的 Hermes Cloud 機器。`,
@@ -762,7 +997,6 @@ const ru: CloudMachinesCopy = {
   desc: 'Машины, которые ваш аккаунт Nous запускает в Hermes Cloud. Каждая сохраняется здесь вместе со своими агентами, как только будет готова.',
   signIn: 'Войти в Hermes Cloud',
   signInHint: 'После входа каждая машина вашей команды Hermes Cloud добавляется автоматически.',
-  signingIn: 'Завершите вход в браузере…',
   signInFailed: 'Не удалось войти в Hermes Cloud',
   editorSignedIn:
     'Ваши машины Hermes Cloud сохраняются автоматически и показаны в разделе Hermes Cloud на этой странице.',
@@ -797,6 +1031,36 @@ const ru: CloudMachinesCopy = {
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
     `«${label}» будет удалена из приложения, но Hermes снова добавит её, когда в следующий раз получит список машин ${team}. Чтобы она не возвращалась, выйдите из этого аккаунта в разделе Hermes Cloud.`,
+  page: {
+    savedTitle: 'Сохранённые машины Cloud',
+    savedDesc: 'Машины, которые вы сохранили вручную. Используйте любую, не меняя основную.',
+    useMachine: 'Использовать машину',
+    active: 'Активна в этом окне',
+    thisDevice: 'Это устройство',
+    thisDeviceDesc: 'Машина, которой вы пользуетесь сейчас. Она не сохраняется как подключение.',
+    signInDesc: 'Войдите в Hermes Cloud, чтобы найти машины вашего аккаунта.',
+    otherModeHint: 'Добавьте её ниже в разделе «Сохранённые подключения».'
+  },
+  device: {
+    title: 'Вход в Hermes Cloud',
+    desc: 'Откройте страницу входа в любом браузере и проверьте, что на ней этот код.',
+    starting: 'Получаем код…',
+    waiting: 'Ждём вашего подтверждения…',
+    openPage: 'Открыть страницу входа',
+    copyCode: 'Скопировать код',
+    codeCopied: 'Код скопирован',
+    doneTitle: 'Вход выполнен',
+    doneDesc: team => `${team} добавлена. Её машины сохраняются автоматически.`,
+    deniedTitle: 'Вход отклонён',
+    deniedDesc: 'Ничего не добавлено. Попробуйте ещё раз, чтобы добавить аккаунт.',
+    expiredTitle: 'Срок действия кода истёк',
+    expiredDesc: 'Код действует несколько минут. Получите новый и попробуйте снова.',
+    errorTitle: 'Не удалось войти',
+    errorDesc: 'Что-то пошло не так. Попробуйте ещё раз.',
+    tryAgain: 'Повторить',
+    cancel: 'Отмена',
+    done: 'Готово'
+  },
   create: {
     title: 'Создать машину',
     desc: team => `Новая машина Hermes Cloud для ${team}.`,
@@ -856,7 +1120,6 @@ const ar: CloudMachinesCopy = {
   desc: 'الأجهزة التي يشغّلها حساب Nous الخاص بك على Hermes Cloud. يُحفظ كل جهاز هنا مع وكلائه بمجرد أن يصبح جاهزًا.',
   signIn: 'تسجيل الدخول إلى Hermes Cloud',
   signInHint: 'يضيف تسجيل الدخول كل جهاز في فريقك على Hermes Cloud تلقائيًا.',
-  signingIn: 'أكمل تسجيل الدخول في المتصفح…',
   signInFailed: 'فشل تسجيل الدخول إلى Hermes Cloud',
   editorSignedIn: 'تُحفظ أجهزة Hermes Cloud تلقائيًا وتظهر تحت Hermes Cloud في هذه الصفحة.',
   accountProvider: 'مسجَّل الدخول عبر Hermes على هذا الكمبيوتر',
@@ -889,6 +1152,36 @@ const ar: CloudMachinesCopy = {
   rowTeam: team => `Hermes Cloud · ${team}`,
   removeAutoDesc: (label, team) =>
     `سيُزال «${label}» من هذا التطبيق، لكن Hermes يعيد إضافته في المرة التالية التي يسرد فيها أجهزة ${team}. لإبعاده، سجّل الخروج من ذلك الحساب تحت Hermes Cloud.`,
+  page: {
+    savedTitle: 'أجهزة Cloud المحفوظة',
+    savedDesc: 'الأجهزة التي حفظتها بنفسك. استخدم أيًّا منها دون تغيير الافتراضي.',
+    useMachine: 'استخدام الجهاز',
+    active: 'نشط في هذه النافذة',
+    thisDevice: 'هذا الجهاز',
+    thisDeviceDesc: 'الجهاز الذي تستخدمه الآن. لا يُحفظ كاتصال.',
+    signInDesc: 'سجّل الدخول إلى Hermes Cloud لاكتشاف الأجهزة في حسابك.',
+    otherModeHint: 'أضفه من الاتصالات المحفوظة في الأسفل.'
+  },
+  device: {
+    title: 'تسجيل الدخول إلى Hermes Cloud',
+    desc: 'افتح صفحة تسجيل الدخول في أي متصفح وتحقق من أنها تعرض هذا الرمز.',
+    starting: 'جارٍ الحصول على رمز…',
+    waiting: 'في انتظار موافقتك…',
+    openPage: 'فتح صفحة تسجيل الدخول',
+    copyCode: 'نسخ الرمز',
+    codeCopied: 'تم نسخ الرمز',
+    doneTitle: 'تم تسجيل الدخول',
+    doneDesc: team => `تمت إضافة ${team}. تُحفظ أجهزته تلقائيًا.`,
+    deniedTitle: 'تم رفض تسجيل الدخول',
+    deniedDesc: 'لم تتم إضافة أي شيء. أعد المحاولة لإضافة الحساب.',
+    expiredTitle: 'انتهت صلاحية الرمز',
+    expiredDesc: 'تدوم الرموز بضع دقائق. احصل على رمز جديد لإعادة المحاولة.',
+    errorTitle: 'تعذّر تسجيل الدخول',
+    errorDesc: 'حدث خطأ ما. أعد المحاولة.',
+    tryAgain: 'إعادة المحاولة',
+    cancel: 'إلغاء',
+    done: 'تم'
+  },
   create: {
     title: 'إنشاء جهاز',
     desc: team => `جهاز Hermes Cloud جديد لـ ${team}.`,

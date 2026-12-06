@@ -8,9 +8,8 @@ import { Loader2 } from '@/lib/icons'
 import type { CloudMachinesBridge, CloudMachinesSnapshot } from '../../../electron/cloud-machines-types'
 
 import { useCloudMachinesCopy } from './cloud-machines-copy'
-import { useAddCloudAccount } from './cloud-machines-panel'
 import type { CloudMachinesLoad } from './cloud-machines-state'
-import { CloudSignInPendingActions } from './cloud-sign-in-pending'
+import { CloudSignInDialog, useCloudSignIn } from './cloud-sign-in-dialog'
 import type { ConnectionKindMeta } from './connection-row'
 import type { EditorState } from './connections-registry'
 import { ListRow, Pill } from './primitives'
@@ -218,25 +217,33 @@ function CloudEditorSignIn({
 }) {
   const { t } = useI18n()
   const copy = useCloudMachinesCopy()
-  const { add, pending } = useAddCloudAccount(bridge, publish)
+  const signIn = useCloudSignIn(bridge, publish)
+  const signingIn = signIn.state.phase !== 'closed'
   const signedIn = load.state === 'ready' && load.snapshot.accounts.length > 0
+
+  // A landed sign-in closes the editor with its dialog: the account and its machines are listed.
+  const closeSignIn = () => {
+    const landed = signIn.state.phase === 'done'
+    signIn.close()
+
+    if (landed) {
+      onCancel()
+    }
+  }
 
   return (
     <>
       <ListRow
         action={
-          <div className="flex items-center gap-2">
-            {pending !== null && <CloudSignInPendingActions />}
-            <Button
-              disabled={pending !== null || load.state === 'loading'}
-              onClick={() => void add().then(added => added && onCancel())}
-              size="sm"
-              variant={signedIn ? 'outline' : 'default'}
-            >
-              {pending !== null ? <Loader2 className="animate-spin" /> : null}
-              {pending !== null ? copy.signingIn : signedIn ? copy.addAccount : copy.signIn}
-            </Button>
-          </div>
+          <Button
+            disabled={signingIn || load.state === 'loading'}
+            onClick={() => void signIn.begin()}
+            size="sm"
+            variant={signedIn ? 'outline' : 'default'}
+          >
+            {signingIn ? <Loader2 className="animate-spin" /> : null}
+            {signedIn ? copy.addAccount : copy.signIn}
+          </Button>
         }
         description={signedIn ? copy.editorSignedIn : copy.signInHint}
         title={copy.title}
@@ -246,6 +253,7 @@ function CloudEditorSignIn({
           {t.settings.connections.cancel}
         </Button>
       </div>
+      <CloudSignInDialog onClose={closeSignIn} onRetry={() => void signIn.begin()} state={signIn.state} />
     </>
   )
 }

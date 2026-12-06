@@ -1,13 +1,18 @@
-import { useEffect, useState } from 'react'
+import { useStore } from '@nanostores/react'
+import { type ReactNode, useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
 import { Check, Loader2 } from '@/lib/icons'
+import { $activeConnectionId, $connectionsRegistry, selectConnection } from '@/store/connections'
 import { notifyError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
 import { clearAllSidebarSnapshots } from '@/store/sidebar-snapshot'
 
+import { useCloudMachinesCopy } from './cloud-machines-copy'
+import { CloudModePanel } from './cloud-mode-panel'
 import { ConnectionsRegistrySection } from './connections-registry'
+import { type GatewayMode, GatewayModeSection } from './gateway-mode-section'
 import { ListRow, Pill, SettingsContent } from './primitives'
 import { SettingsCard, SettingsGroup, SettingsOverview, SettingsPageDescription } from './settings-card'
 import { useSettingsPagesCopy } from './settings-pages-copy'
@@ -21,9 +26,9 @@ interface ServingHost {
 const SAVED_CONNECTIONS_POLL_MS = 5_000
 
 /**
- * Gateways in the Webapp: which host serves the page and, behind the sign-in gate, signing out of
- * it, then native Desktop's own Saved connections page over the one list this machine keeps. The
- * native connection-mode controls (local runtime, Cloud login, logs) stay with the native app.
+ * Machines in the Webapp: the same Connection mode cards and Hermes Cloud view as native Desktop
+ * (the serving gateway holds the Nous accounts), which host serves the page and signing out of it,
+ * then the Saved connections list this machine keeps. Local runtime controls and logs stay native.
  */
 export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
   const { t } = useI18n()
@@ -32,6 +37,12 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
   const redesign = usePortalShell()
   const [host, setHost] = useState<null | ServingHost>(null)
   const [signingOut, setSigningOut] = useState(false)
+  const [mode, setMode] = useState<GatewayMode>('cloud')
+  const [connectingId, setConnectingId] = useState<null | string>(null)
+  const cloudCopy = useCloudMachinesCopy()
+  const registry = useStore($connectionsRegistry)
+  const activeConnectionId = useStore($activeConnectionId)
+  const savedCloud = registry?.connections.filter(connection => connection.kind === 'cloud') ?? []
 
   useEffect(() => {
     let cancelled = false
@@ -100,6 +111,46 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
     />
   ) : null
 
+  const switchToMachine = async (id: string) => {
+    setConnectingId(id)
+
+    try {
+      await selectConnection(id)
+    } catch (err) {
+      notifyError(err, g.cloudConnectFailed)
+    } finally {
+      setConnectingId(null)
+    }
+  }
+
+  const otherMode = (
+    <SettingsCard>
+      <ListRow description={cloudCopy.page.otherModeHint} title={mode === 'ssh' ? g.sshTitle : g.remoteTitle} />
+    </SettingsCard>
+  )
+
+  // Local is the machine serving this page; Remote and SSH are added as saved connections below.
+  const modePanels: Record<GatewayMode, () => ReactNode> = {
+    cloud: () => (
+      <CloudModePanel
+        activeConnectionId={activeConnectionId}
+        connectingId={connectingId}
+        onUse={id => void switchToMachine(id)}
+        savedConnections={savedCloud}
+      />
+    ),
+    local: () => (hostRow ? <SettingsCard>{hostRow}</SettingsCard> : null),
+    remote: () => otherMode,
+    ssh: () => otherMode
+  }
+
+  const modeSection = (
+    <>
+      <GatewayModeSection disabled={false} mode={mode} onSelect={setMode} />
+      {modePanels[mode]()}
+    </>
+  )
+
   if (redesign) {
     return (
       <SettingsContent bare={embedded}>
@@ -108,6 +159,7 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
           <SettingsGroup description={g.webappHostDesc} title={pages.gateway.thisHost}>
             {hostRow && <SettingsCard>{hostRow}</SettingsCard>}
           </SettingsGroup>
+          {modeSection}
           <ConnectionsRegistrySection />
         </SettingsOverview>
       </SettingsContent>
@@ -120,6 +172,7 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
       <p className="mt-2 max-w-2xl text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">
         {g.webappHostDesc}
       </p>
+      {modeSection}
       <ConnectionsRegistrySection />
     </SettingsContent>
   )

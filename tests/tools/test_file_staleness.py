@@ -290,6 +290,82 @@ class TestPatchStaleness(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
+class TestRemoteStaleOverwriteGuard(unittest.TestCase):
+    """Non-host tasks must probe the task backend, not controller Path.exists()."""
+
+    def setUp(self):
+        _read_tracker.clear()
+        file_state.get_registry().clear()
+        self._tmpdir = tempfile.mkdtemp()
+        self._host_file = os.path.join(self._tmpdir, "synthetic-note.txt")
+        with open(self._host_file, "w") as f:
+            f.write("controller file\n")
+
+    def tearDown(self):
+        _read_tracker.clear()
+        file_state.get_registry().clear()
+        try:
+            os.unlink(self._host_file)
+            os.rmdir(self._tmpdir)
+        except OSError:
+            pass
+
+    def test_non_host_absent_allows_creation_despite_controller_file(self):
+        from tools.file_tools_write_guards import _stale_overwrite_blocker
+
+        remote_ops = MagicMock(env=object())
+        with (
+            patch("tools.file_tools._get_file_ops", return_value=remote_ops),
+            patch("tools.file_tools._file_ops_uses_host_paths", return_value=False),
+            patch("tools.file_tools_write_guards._target_regular_file_state", return_value="absent") as probe,
+        ):
+            blocker = _stale_overwrite_blocker(self._host_file, self._host_file, "remote-t1")
+
+        self.assertIsNone(blocker)
+        probe.assert_called_once_with(self._host_file, "remote-t1")
+
+    def test_non_host_existing_without_baseline_blocks(self):
+        from tools.file_tools_write_guards import _stale_overwrite_blocker
+
+        missing_on_host = os.path.join(self._tmpdir, "remote-only.txt")
+        remote_ops = MagicMock(env=object())
+        with (
+            patch("tools.file_tools._get_file_ops", return_value=remote_ops),
+            patch("tools.file_tools._file_ops_uses_host_paths", return_value=False),
+            patch("tools.file_tools_write_guards._target_regular_file_state", return_value="exists"),
+        ):
+            blocker = _stale_overwrite_blocker(missing_on_host, missing_on_host, "remote-t2")
+
+        self.assertIsNotNone(blocker)
+        self.assertIn("exists but this task has not seen its full current content", blocker)
+
+    def test_non_host_unavailable_probe_and_setup_failure_refuse(self):
+        from tools.file_tools_write_guards import _stale_overwrite_blocker
+
+        remote_ops = MagicMock(env=object())
+        with (
+            patch("tools.file_tools._get_file_ops", return_value=remote_ops),
+            patch("tools.file_tools._file_ops_uses_host_paths", return_value=False),
+            patch("tools.file_tools_write_guards._target_regular_file_state", return_value="unavailable"),
+        ):
+            blocker = _stale_overwrite_blocker(self._host_file, self._host_file, "remote-t3")
+        self.assertIsNotNone(blocker)
+        self.assertIn("backend is available", blocker)
+
+        with patch("tools.file_tools._get_file_ops", side_effect=RuntimeError("backend down")):
+            blocker = _stale_overwrite_blocker(self._host_file, self._host_file, "remote-t4")
+        self.assertIsNotNone(blocker)
+        self.assertIn("backend is available", blocker)
+
+    def test_full_baseline_short_circuits_before_probing_backend(self):
+        from tools.file_tools_write_guards import _stale_overwrite_blocker
+
+        with (
+            patch("tools.file_tools_write_guards._has_full_write_baseline", return_value=True),
+            patch("tools.file_tools._get_file_ops", side_effect=AssertionError("must not probe")),
+        ):
+            self.assertIsNone(_stale_overwrite_blocker(self._host_file, self._host_file, "remote-t5"))
+
 
 if __name__ == "__main__":
     unittest.main()

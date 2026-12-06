@@ -11,6 +11,7 @@ whole-file overwrite of content this task never saw or that changed since.
 """
 
 import fnmatch
+import logging
 import os
 import unicodedata
 from pathlib import Path
@@ -28,6 +29,8 @@ from terminal_backends.workspace_paths import (
     _expand_tilde, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
 from tools.file_tools_read_tracking import _has_full_write_baseline, _is_own_blind_patch, _read_mtime_drifted
 import itertools
+
+logger = logging.getLogger(__name__)
 
 # Prefixes matched after realpath. macOS: /private/var mirrors /var — block the
 # sensitive subtrees only; a blanket "/private/var/" refuses every temp-file
@@ -593,13 +596,31 @@ def _stale_overwrite_blocker(filepath: str, resolved: str | None, task_id: str) 
             "concurrent agent). Re-read the file before writing.")
     from terminal_backends.hosted_scope import hosted_scope
     if not resolved or hosted_scope() is not None or _has_full_write_baseline(resolved, task_id):
-        # A hosted agent's path names its sandbox, where no host baseline can exist (as for any
-        # remote backend, whose files the host-side existence check below never finds).
         return None
+    from tools.file_tools import (  # health: allow PLC0415 -- file_tools imports file_tools_write_guards at module top
+        _file_ops_uses_host_paths, _get_file_ops,
+    )
+
+    unavailable = (
+        "could not verify whether the destination exists in the task's filesystem "
+        "(the terminal environment may be starting, unreachable, or was removed). "
+        "Retry once the backend is available.")
     try:
-        exists = Path(resolved).exists()
-    except OSError:
-        return None
+        file_ops = _get_file_ops(task_id)
+    except Exception:
+        logger.debug("_get_file_ops failed during stale-overwrite check", exc_info=True)
+        return unavailable
+
+    if _file_ops_uses_host_paths(file_ops):
+        try:
+            exists = Path(resolved).exists()
+        except OSError:
+            return None
+    else:
+        state = _target_regular_file_state(resolved, task_id)
+        if state == "unavailable":
+            return unavailable
+        exists = state == "exists"
     if not exists:
         return None
     if _is_own_blind_patch(resolved, task_id):

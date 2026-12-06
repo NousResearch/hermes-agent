@@ -2577,6 +2577,7 @@ cli:
     format_markdown: "Markdown"
     save_ok: "(^_^)v 对话已保存到：{path}（{label}）"
     save_resume_hint: "恢复当前会话：hermes --resume {session_id}"
+    save_kept_existing: "{name} 已存在，因此未被改动（加上 `overwrite` 即可替换）。"
     save_failed: "(x_x) 保存失败：{error}"
     retry_no_messages: "(._.) 没有可重试的消息。"
     retry_no_user_message: "(._.) 未找到可重试的用户消息。"

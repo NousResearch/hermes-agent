@@ -99,7 +99,7 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("history", "Show conversation history", "Session",
                cli_only=True),
     CommandDef("save", "Export the current conversation (bare /save shows usage)", "Session",
-               args_hint="<json|md|html> [filename] [redact]"),
+               args_hint="<json|md|html> [filename] [redact] [overwrite]"),
     CommandDef("retry", "Retry the last message (resend to agent)", "Session"),
     CommandDef("prompt", "Compose your next prompt in $EDITOR (markdown), then send it", "Session",
                cli_only=True, args_hint="[initial text]", aliases=("compose",), desktop="terminal"),

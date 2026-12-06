@@ -2577,6 +2577,7 @@ cli:
     format_markdown: "Markdown"
     save_ok: "(^_^)v Konuşma şuraya kaydedildi: {path} ({label})"
     save_resume_hint: "Canlı oturumu sürdürmek için: hermes --resume {session_id}"
+    save_kept_existing: "{name} zaten vardı, bu yüzden dokunulmadı (değiştirmek için `overwrite` ekleyin)."
     save_failed: "(x_x) Kaydedilemedi: {error}"
     retry_no_messages: "(._.) Yeniden denenecek mesaj yok."
     retry_no_user_message: "(._.) Yeniden denenecek kullanıcı mesajı bulunamadı."

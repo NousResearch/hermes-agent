@@ -2577,6 +2577,7 @@ cli:
     format_markdown: "Markdown"
     save_ok: "(^_^)v Розмову збережено в: {path} ({label})"
     save_resume_hint: "Відновити активний сеанс: hermes --resume {session_id}"
+    save_kept_existing: "{name} уже існував і залишився без змін (додайте `overwrite`, щоб замінити його)."
     save_failed: "(x_x) Не вдалося зберегти: {error}"
     retry_no_messages: "(._.) Немає повідомлень для повторення."
     retry_no_user_message: "(._.) Не знайдено повідомлення користувача для повторення."

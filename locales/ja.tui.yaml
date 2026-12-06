@@ -963,6 +963,7 @@ slashCmd.core.rewind.noPrevious: "編集できる前のメッセージがあり�
 slashCmd.core.rewind.nothing: "巻き戻せる対象がありません"
 slashCmd.core.rewind.unsupported: "/rewind には共有ゲートウェイ (hermes serve) が必要です"
 slashCmd.core.save.failed: "保存に失敗しました"
+slashCmd.core.save.keptExisting: "{0} は既に存在するため変更していません（置き換えるには `overwrite` を付けてください）。"
 slashCmd.core.save.legacyRefused: "保存していません: このゲートウェイは /save エクスポートを提供していないため（古いゲートウェイ、またはセッション権限を持たないサイドカー）、マスク済み・名前付き・md/html のコピーを書き出せません。セッションを所有するゲートウェイに接続するか更新するか、オプションなしの /save でゲートウェイホストに生の JSON を書き出してください。"
 slashCmd.core.save.noActiveSession: "アクティブなセッションがありません — 保存するものがありません"
 slashCmd.core.save.noConversation: "まだ会話がありません"

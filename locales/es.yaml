@@ -2577,6 +2577,7 @@ cli:
     format_markdown: "Markdown"
     save_ok: "(^_^)v Conversación guardada en: {path} ({label})"
     save_resume_hint: "Reanuda la sesión activa con: hermes --resume {session_id}"
+    save_kept_existing: "{name} ya existía, así que no se modificó (añade `overwrite` para reemplazarlo)."
     save_failed: "(x_x) No se pudo guardar: {error}"
     retry_no_messages: "(._.) No hay mensajes que reintentar."
     retry_no_user_message: "(._.) No hay mensaje de usuario que reintentar."

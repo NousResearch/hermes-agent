@@ -2594,6 +2594,7 @@ cli:
     format_markdown: "Markdown"
     save_ok: "(^_^)v Beszélgetés mentve: {path} ({label})"
     save_resume_hint: "Az élő munkamenet folytatása: hermes --resume {session_id}"
+    save_kept_existing: "A(z) {name} már létezett, ezért érintetlen maradt (a cseréhez add hozzá: `overwrite`)."
     save_failed: "(x_x) A mentés nem sikerült: {error}"
     retry_no_messages: "(._.) Nincs újrapróbálható üzenet."
     retry_no_user_message: "(._.) Nem található újrapróbálható felhasználói üzenet."

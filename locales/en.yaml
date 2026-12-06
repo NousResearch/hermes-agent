@@ -2673,6 +2673,7 @@ cli:
     format_markdown: "Markdown"
     save_ok: "(^_^)v Conversation saved to: {path} ({label})"
     save_resume_hint: "Resume the live session with: hermes --resume {session_id}"
+    save_kept_existing: "{name} already existed, so it was left untouched (add `overwrite` to replace it)."
     save_failed: "(x_x) Failed to save: {error}"
     retry_no_messages: "(._.) No messages to retry."
     retry_no_user_message: "(._.) No user message found to retry."

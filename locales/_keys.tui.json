@@ -942,6 +942,7 @@
   "slashCmd.core.rewind.nothing",
   "slashCmd.core.rewind.unsupported",
   "slashCmd.core.save.failed",
+  "slashCmd.core.save.keptExisting",
   "slashCmd.core.save.legacyRefused",
   "slashCmd.core.save.noActiveSession",
   "slashCmd.core.save.noConversation",

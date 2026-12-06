@@ -117,3 +117,25 @@ def test_save_conversation_bad_format_shows_usage(hermes_home, capsys):
     assert not saved_dir.exists() or not list(saved_dir.iterdir())
     out = capsys.readouterr().out
     assert "Usage:" in out
+
+
+def test_save_named_file_never_replaces_an_existing_one_unless_overwrite(hermes_home, tmp_path, monkeypatch, capsys):
+    """`/save md notes.md` beside an existing notes.md keeps it and writes notes-2.md;
+    a trailing `overwrite` is the explicit opt-in to replace it."""
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    (work / "notes.md").write_text("MY NOTES", encoding="utf-8")
+    for mod in [m for m in sys.modules if m.startswith("cli") or m == "hermes_constants"]:
+        sys.modules.pop(mod, None)
+    import cli
+
+    stub = _make_stub_cli([{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}])
+    cli.HermesCLI.save_conversation(stub, "/save md notes.md")
+    assert (work / "notes.md").read_text(encoding="utf-8") == "MY NOTES"
+    assert "hello" in (work / "notes-2.md").read_text(encoding="utf-8")
+    assert "notes.md already existed" in capsys.readouterr().out
+
+    cli.HermesCLI.save_conversation(stub, "/save md notes.md overwrite")
+    assert "hello" in (work / "notes.md").read_text(encoding="utf-8")
+    assert not (work / "notes-3.md").exists() and not (work / "overwrite").exists()

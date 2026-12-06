@@ -963,6 +963,7 @@ slashCmd.core.rewind.noPrevious: "Níl aon teachtaireacht roimhe seo le cur in e
 slashCmd.core.rewind.nothing: "níl aon rud le casadh siar chuige"
 slashCmd.core.rewind.unsupported: "teastaíonn an gateway comhroinnte ó /rewind (hermes serve)"
 slashCmd.core.save.failed: "theip ar shábháil"
+slashCmd.core.save.keptExisting: "Bhí {0} ann cheana, mar sin fágadh gan athrú é (cuir `overwrite` leis chun é a ionadú)."
 slashCmd.core.save.legacyRefused: "níor sábháladh: ní sholáthraíonn an geata seo easpórtáil /save (geata níos sine, nó sidecar gan údarás an tseisiúin), mar sin ní féidir leis cóip chuimilte, ainmnithe nó md/html a scríobh. Ceangail leis an ngeata ar leis an seisiún nó nuashonraigh é, nó rith /save gan roghanna chun JSON amh a scríobh ar óstach an gheata."
 slashCmd.core.save.noActiveSession: "níl aon seisiún gníomhach — níl aon rud le sábháil"
 slashCmd.core.save.noConversation: "níl aon chomhrá fós"

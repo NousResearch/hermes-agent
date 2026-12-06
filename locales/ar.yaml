@@ -2577,6 +2577,7 @@ cli:
     format_markdown: "Markdown"
     save_ok: "(^_^)v حُفظت المحادثة في: {path} ({label})"
     save_resume_hint: "استأنف الجلسة الحية عبر: hermes --resume {session_id}"
+    save_kept_existing: "الملف {name} موجود مسبقًا، لذا تُرك دون تغيير (أضف `overwrite` لاستبداله)."
     save_failed: "(x_x) فشل الحفظ: {error}"
     retry_no_messages: "(._.) لا توجد رسائل لإعادة المحاولة."
     retry_no_user_message: "(._.) لم يُعثر على رسالة مستخدم لإعادة المحاولة."

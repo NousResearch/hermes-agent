@@ -963,6 +963,7 @@ slashCmd.core.rewind.noPrevious: "Немає попереднього повід
 slashCmd.core.rewind.nothing: "немає до чого повертатися"
 slashCmd.core.rewind.unsupported: "для /rewind потрібен спільний шлюз (hermes serve)"
 slashCmd.core.save.failed: "не вдалося зберегти"
+slashCmd.core.save.keptExisting: "{0} уже існував і залишився без змін (додайте `overwrite`, щоб замінити його)."
 slashCmd.core.save.legacyRefused: "не збережено: цей шлюз не підтримує експорт /save (старіший шлюз або sidecar без повноважень сеансу), тож не може записати приховану, іменовану чи md/html-копію. Під'єднайтеся до шлюзу, якому належить сеанс, або оновіть його, чи виконайте /save без параметрів, щоб записати сирий JSON на хості шлюзу."
 slashCmd.core.save.noActiveSession: "немає активного сеансу — нема що зберігати"
 slashCmd.core.save.noConversation: "розмови ще немає"

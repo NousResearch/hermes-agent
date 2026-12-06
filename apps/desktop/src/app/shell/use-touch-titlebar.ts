@@ -1,7 +1,7 @@
 import { computed } from 'nanostores'
 
 import { $widthClass } from '@/app/redesign/breakpoints'
-import { portalBandLeadingInset, titlebarBandHeight } from '@/app/shell/titlebar'
+import { portalBandLeadingInset, titlebarBandHeight, windowTopDragInset } from '@/app/shell/titlebar'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { hostHas } from '@/lib/host-capabilities'
 import { $touchPointer, TOUCH_POINTER_QUERY } from '@/lib/touch-interaction'
@@ -38,6 +38,15 @@ export function titlebarHeightNow(): number {
   return $titlebarBandHeight.get()
 }
 
+/** The deepest window-top chrome the OS drags (band + overlay overhang in classic; the redesign's
+ *  rail-top strip). Surfaces that must take pointer input clamp below it (see windowTopDragInset). */
+export function useWindowTopDragInset(): number {
+  const portal = usePortalShell()
+  const touch = useTouchTitlebar()
+
+  return windowTopDragInset({ portal, touch })
+}
+
 /** Where the redesigned band's leading cluster starts (portalBandLeadingInset), from the live
  *  window chrome facts: the titlebar clusters and every page's Back read it. */
 export const $portalBandStart = computed([$connection, $widthClass, $portalShell], (connection, width, portal) =>
@@ -61,8 +70,19 @@ export function installTitlebarBandProperty(root: HTMLElement = document.documen
 
   const stopStart = $portalBandStart.subscribe(start => root.style.setProperty('--portal-band-start', `${start}px`))
 
+  const stopChrome = $connection.subscribe(connection => {
+    const chrome = connection?.nativeChrome
+    root.style.setProperty('--window-native-start', `${chrome?.start ?? 0}px`)
+    root.style.setProperty('--window-native-top', `${chrome?.top ?? 0}px`)
+    root.style.setProperty('--window-controls-right', `${chrome?.end ?? connection?.nativeOverlayWidth ?? 0}px`)
+  })
+
   return () => {
     stopHeight()
     stopStart()
+    stopChrome()
+    root.style.removeProperty('--window-native-start')
+    root.style.removeProperty('--window-native-top')
+    root.style.removeProperty('--window-controls-right')
   }
 }

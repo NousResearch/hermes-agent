@@ -244,6 +244,16 @@ export class JsonRpcGatewayClient {
     return this.channel.clientActivity
   }
 
+  /** The connected backend supports cursor-paged `projects.tree` / `projects.project_sessions` (`client.capabilities`). */
+  get projectSessionsPaging(): boolean {
+    return this.channel.projectSessionsPaging
+  }
+
+  /** Resolves once the connected backend's `client.capabilities` handshake has settled. */
+  waitForCapabilities(): Promise<void> {
+    return this.channel.waitForCapabilities()
+  }
+
   async connect(wsUrl: string): Promise<void> {
     // Refuse garbage; WebSocket coerces non-strings into
     // `ws://<origin>/[object%20Object]` (#68250 stale-emit boot loop).

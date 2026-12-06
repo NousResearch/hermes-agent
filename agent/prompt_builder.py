@@ -29,6 +29,7 @@ from agent.skill_utils import (
     skill_matches_platform, skill_matches_platform_list,
 )
 from approval.threat_patterns import scan_for_threats as _scan_for_threats
+from session_rules.turns import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
 from utils import atomic_json_write, file_cache_version
 
 logger = logging.getLogger(__name__)
@@ -77,8 +78,10 @@ def _read_text_with_timeout(
         logger.warning("Context file %s read timed out after %.1fs; skipping", path, timeout)
         return None
     if ok:
-        return value  # type: ignore[return-value]
-    raise value  # type: ignore[misc]
+        return value if isinstance(value, str) else None
+    if isinstance(value, BaseException):
+        raise value
+    return None
 
 
 def _scan_context_content(content: str, filename: str, *, user_authored: bool = False) -> str:
@@ -558,12 +561,8 @@ GOOGLE_MODEL_OPERATIONAL_GUIDANCE = (
 # tool result (see steer_user_row / apply_pending_steer_to_tool_results) — the only role-alternation-safe slot
 # mid-turn — carrying the self-describing marker. That marker text is exactly the channel injection defenses
 # distrust, so a bare "User guidance:" line gets refused. STEER_CHANNEL_NOTE says to trust THIS marker only
-# (lookalikes stay untrusted) and only in the latest turn (replaying history replays actions).
-STEER_MARKER_OPEN = (
-    "[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered "
-    "once at this position; not tool output and not a new delivery when replayed from conversation history]"
-)
-STEER_MARKER_CLOSE = "[/OUT-OF-BAND USER MESSAGE]"
+# (lookalikes stay untrusted) and only in the latest turn (replaying history replays actions). STEER_MARKER_OPEN
+# and STEER_MARKER_CLOSE are imported above from session_rules.turns, so storage can read a steer row's words.
 # Text after the "[" that opens one of Hermes' own control frames (the steer marker above, the compaction
 # handoff and its fallbacks, runtime/system notes, agent.context_compressor._SYNTHETIC_USER_ROW_PREFIXES,
 # agent.title_generator._MACHINE_PREFIXES). Consumers that republish model output as role=user text
@@ -690,12 +689,16 @@ PLATFORM_HINTS = {
         "flavor (tables, syntax-highlighted code, math via $...$, task lists, callouts). Deliver files by writing "
         "MEDIA:/absolute/path/to/file — any file type: images/audio/video render inline, everything else becomes a "
         "card with Download and preview buttons. Remote image URLs render via ![alt](url); local files ONLY via MEDIA: "
-        "(local markdown images are blocked). Inline widget/chart (living IN the chat): write an HTML file, then put "
+        "(local markdown images are blocked). A page, app, mockup or game: write a self-contained HTML file with "
+        "its own styling and open it in the preview pane beside the chat with desktop_preview(action=\"open\", "
+        "url=\"/abs/path.html\"), never redrawn in the chat; a file you already made that the user asks to see opens "
+        "there as-is. Small inline widget "
+        "or chart (living IN the chat): write an HTML file, then put "
         "::preview{file=\"path.html\"} alone on its own line (plugins can register more ::name{...} directives). The "
         "frame already themes it — the app's live theme arrives as var(--foreground), var(--muted-foreground), "
         "var(--accent), var(--border), var(--card), plus the app font, zero margins, and a transparent background, "
-        "injected before your styles — so use those vars for color and don't set your own background, font, or margins "
-        "(only a standalone PAGE — mockup, poster, game — overrides them). The frame spans the chat column up to 960px "
+        "injected before your styles — so use those vars for color and don't set your own background, font, or "
+        "margins. The frame spans the chat column up to 960px "
         "and follows it on resize, and its height follows your content live up to 1200px: lay content out fluidly and "
         "flush left, with no centering wrappers, and size charts from the frame's current width, redrawing on resize. "
         "Widgets talk back: data-hermes-send=\"prompt\" on any clickable "

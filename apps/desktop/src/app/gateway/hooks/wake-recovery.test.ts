@@ -5,7 +5,7 @@ import { LIVENESS_REPROBE_DELAY_MS } from '@/lib/gateway-liveness-policy'
 
 import { deferred } from '../../../test/deferred'
 
-import { createWakeRecovery } from './wake-recovery'
+import { createPrimaryRecoveryHandler, createWakeRecovery } from './wake-recovery'
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -261,5 +261,108 @@ describe('createWakeRecovery', () => {
     expect(recovery.isReconnecting()).toBe(false)
     canReconnect = false
     expect(recovery.finishReconnectAttempt(disposedAttempt!)).toBe('none')
+  })
+
+  it('tracks an active dial across request-driven attempts, retains wake nudges, and settles on finish, route change, or dispose', async () => {
+    const recovery = createWakeRecovery({
+      canProbe: () => false,
+      canReconnect: () => true,
+      getWorkingSessionCount: () => 0,
+      onReprobeForceClose: vi.fn(),
+      probe: () => Promise.resolve({ ok: true })
+    })
+
+    expect(recovery.awaitActiveDial()).toBeNull()
+
+    const requestAttempt = recovery.beginReconnectAttempt('request')
+    expect(requestAttempt).not.toBeNull()
+    const dial1 = recovery.awaitActiveDial()
+    expect(dial1).not.toBeNull()
+    expect(recovery.awaitActiveDial()).toBe(dial1)
+
+    expect(recovery.noteWakeWhileReconnecting('visibility')).toBe(true)
+    expect(recovery.noteWakeWhileReconnecting('focus')).toBe(true)
+
+    recovery.settleReconnectDial(requestAttempt!, { connected: false, reauthError: null })
+    await expect(dial1).resolves.toEqual({ connected: false, reauthError: null })
+    expect(recovery.awaitActiveDial()).toBeNull()
+    expect(recovery.finishReconnectAttempt(requestAttempt!)).toBe('prompt')
+
+    const earlyExitAttempt = recovery.beginReconnectAttempt('backoff')
+    const dial2 = recovery.awaitActiveDial()
+    expect(recovery.finishReconnectAttempt(earlyExitAttempt!)).toBe('backoff')
+    await expect(dial2).resolves.toEqual({ connected: false, reauthError: null })
+
+    const routeChangeAttempt = recovery.beginReconnectAttempt('backoff')
+    const dial3 = recovery.awaitActiveDial()
+    recovery.noteRouteChange()
+    await expect(dial3).resolves.toEqual({ connected: false, reauthError: null })
+    expect(recovery.awaitActiveDial()).toBeNull()
+    expect(recovery.finishReconnectAttempt(routeChangeAttempt!)).toBe('backoff')
+
+    const disposedAttempt = recovery.beginReconnectAttempt('request')
+    const dial4 = recovery.awaitActiveDial()
+    recovery.dispose()
+    await expect(dial4).resolves.toEqual({ connected: false, reauthError: null })
+    expect(recovery.finishReconnectAttempt(disposedAttempt!)).toBe('backoff')
+  })
+
+  it('createPrimaryRecoveryHandler coalesces concurrent callers, respects reauth and availability, and skips duplicate dials during post-dial refresh', async () => {
+    let open = false
+    let unavailable = false
+    let reauthError: unknown = null
+    let started = 0
+    let activeToken: ReturnType<typeof recovery.beginReconnectAttempt> = null
+
+    const gateway = { id: 'primary' }
+    const recovery = createWakeRecovery({
+      canProbe: () => open,
+      canReconnect: () => !open && !unavailable && !reauthError,
+      getWorkingSessionCount: () => 0,
+      onReprobeForceClose: vi.fn(),
+      probe: () => Promise.resolve({ ok: true })
+    })
+
+    const recover = createPrimaryRecoveryHandler({
+      gateway,
+      getReauthError: () => reauthError,
+      isOpen: () => open,
+      isUnavailable: () => unavailable,
+      startRequestReconnect: () => {
+        started += 1
+        activeToken = recovery.beginReconnectAttempt('request')
+      },
+      wakeRecovery: recovery
+    })
+
+    const first = recover()
+    const second = recover()
+    expect(started).toBe(1)
+    expect(activeToken).not.toBeNull()
+
+    open = true
+    recovery.settleReconnectDial(activeToken!, { connected: true, reauthError: null })
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { gateway, reauthError: null },
+      { gateway, reauthError: null }
+    ])
+
+    open = false
+    await expect(recover()).resolves.toEqual({ gateway: null, reauthError: null })
+    expect(started).toBe(1)
+
+    recovery.finishReconnectAttempt(activeToken!)
+
+    reauthError = Object.assign(new Error('Sign in again'), { needsOauthLogin: true })
+    await expect(recover()).resolves.toEqual({ gateway: null, reauthError })
+    expect(started).toBe(1)
+
+    reauthError = null
+    unavailable = true
+    await expect(recover()).resolves.toEqual({ gateway: null, reauthError: null })
+    expect(started).toBe(1)
+
+    open = true
+    await expect(recover()).resolves.toEqual({ gateway, reauthError: null })
   })
 })

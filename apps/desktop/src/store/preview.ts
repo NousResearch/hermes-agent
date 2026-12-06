@@ -1,7 +1,7 @@
 import { randomUuid } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
-import { dismissTreePane, isPaneVisible } from '@/components/pane-shell/tree/store'
+import { $narrowViewport, dismissTreePane, isPaneVisible, setTreeSideCollapsed } from '@/components/pane-shell/tree/store'
 import {
   capturePreviewAnnotateDestination,
   clearPreviewAnnotateDestination,
@@ -11,7 +11,7 @@ import { readJson, writeKey } from '@/lib/storage'
 import { normalize } from '@/lib/text'
 
 import { recordFeatureUse } from './desktop-metrics'
-import { $rightRailActiveTabId, type RightRailTabId, selectRightRailTab } from './layout'
+import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
 import { clearExplicitPreviewOpen, noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX } from './preview-explicit'
 import {
   $pendingRuntimeByTab,
@@ -27,6 +27,7 @@ import {
 import { normalizeProfileKey } from './profile'
 import { $activeSessionId } from './session'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from './session-focus'
+import { $portalShell } from './shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow, openBrowserInNewWindow, windowBrowserTabId } from './windows'
 
 /**
@@ -998,6 +999,20 @@ export function openPreview(
     // re-owns it, or the session that just asked for it would not see it.
     sessionId: (existing?.pinned ? existing.sessionId : owner) ?? undefined,
     target: withRenderMode(target, existing?.target)
+  }
+
+  // An explicit open in the wide redesign is an intent to SEE the page in the
+  // side panel: restore that column BEFORE the mirror docks the new pane, so
+  // dismissed side panes are back in place to receive it. Background owners
+  // (a tile's tab, a hidden session) never open someone else's side.
+  const focusedOwner = currentSessionId($focusedStoredSessionId.get())
+
+  if (
+    (Boolean(existing?.pinned) || owner === focusedOwner) &&
+    $portalShell.get() &&
+    !$narrowViewport.get()
+  ) {
+    setTreeSideCollapsed(fileBrowserSide(), false)
   }
 
   $previewTabs.set(existing ? current.map(item => (item === existing ? tab : item)) : [...current, tab])

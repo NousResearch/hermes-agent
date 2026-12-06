@@ -907,7 +907,8 @@ def list_diagnostics(
                 "diagnostics": dl})
         sev_idx = {s: i for i, s in enumerate(kd.SEVERITY_ORDER)}
         out.sort(key=lambda row: (
-            -sev_idx.get(row["diagnostics"][0].get("severity"), -1), -(row["diagnostics"][0].get("last_seen_at") or 0)))
+            -sev_idx.get(row["diagnostics"][0].get("severity"), -1) if row["diagnostics"] else 1,
+            -(row["diagnostics"][0].get("last_seen_at") or 0) if row["diagnostics"] else 0))
         return {"diagnostics": out, "count": sum(len(d["diagnostics"]) for d in out)}
 
 

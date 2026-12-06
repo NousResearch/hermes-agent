@@ -157,6 +157,7 @@ interface SidebarSessionsSectionProps {
   // The entered project's flattened content: main-checkout sessions render
   // directly (no redundant repo/branch header); only linked worktrees nest.
   projectContent?: SidebarProjectTree
+  projectContentPaging?: { hasMore: boolean; loadingMore: boolean; loadOlder: () => void }
   // Live git lanes (`git worktree list`) for repos in the entered project —
   // a VISUAL enhancer only (empty lanes), never session membership.
   projectRepoWorktrees?: Record<string, HermesGitWorktree[]>
@@ -234,6 +235,7 @@ export function SidebarSessionsSection({
   projectsLoading = false,
   onEnterProject,
   projectContent,
+  projectContentPaging,
   projectRepoWorktrees,
   liveSessions,
   removedSessionIds,
@@ -500,9 +502,7 @@ export function SidebarSessionsSection({
   if (showProjectsSkeleton) {
     inner = <SidebarSessionSkeletons />
   } else if (projectContent) {
-    // Entered a project: the back row is always present, then either the
-    // (overlay-aware) content or a clean empty state — never a bare spinner or a
-    // blank pane while lanes hydrate.
+    // Entered a project: back row + overlay-aware content or empty state.
     inner = (
       <>
         {projectBackRow}
@@ -511,14 +511,13 @@ export function SidebarSessionsSection({
             liveSessions={liveSessions}
             onNewSession={onNewSessionInWorkspace}
             onNewSessionSplit={onNewSessionSplit}
+            paging={projectContentPaging}
             project={projectContent}
             removedSessionIds={removedSessionIds}
             renderRows={renderRowsDated}
             repoWorktrees={projectRepoWorktrees}
           />
-        ) : (
-          emptyState
-        )}
+        ) : emptyState}
       </>
     )
   } else if (showEmptyState) {

@@ -315,7 +315,9 @@ it.each(['header', 'sidebar'].flatMap(entry => ['empty', 'another room', 'peer u
   const view = entry === 'header' ? render(<GroupChatWorkspace group="Team" members={roster} />) : renderGatewayRooms()
 
   if (entry === 'header') {
-    fireEvent.click(await screen.findByRole('button', { name: 'Disband' }))
+    const disband = (await screen.findByRole('button', { name: 'Disband' })) as HTMLButtonElement
+    await waitFor(() => expect(disband.disabled).toBe(false))
+    fireEvent.click(disband)
   } else {
     fireEvent.contextMenu(await screen.findByRole('button', { name: 'Team' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Disband' }))

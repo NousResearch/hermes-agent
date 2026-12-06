@@ -14,9 +14,9 @@ from session_rules.turns import flatten_message_text, project_compaction_message
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema_ddl import _sql_json_extract
 from persistence.sqlite._state.common import _shape_preview
-from persistence.sqlite.conversation._store.compaction_display import not_a_later_tool_copy_sql
+from persistence.sqlite.conversation._store.compaction_display import display_copy_order_sql, not_a_later_tool_copy_sql
 from persistence.sqlite.conversation._store.compression import _compression_tip_on
-from persistence.sqlite.conversation._store.local import POLICY_PREFIX
+from persistence.sqlite.conversation._store.local import LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_policy_target_expr
 from persistence.sqlite.conversation._store.messages import (
     _decode_content, _dedupe_display_generations, _display_rows_from_conn, _encode_content, _fetch_conversation_rows,
     _message_column_names, _resume_lineage_ids, _row_to_message_dict, _rows_to_conversation,
@@ -61,7 +61,7 @@ _HANDOFF_SHOWN_BEFORE_SQL = (
     " AND w.display_order < :before AND w.id = (SELECT candidate.id FROM messages AS candidate"
     " WHERE candidate.session_id = :sid AND candidate.display_order = w.display_order"
     " AND (candidate.active = 1 OR candidate.compacted = 1){visible}{later}"
-    " ORDER BY candidate.active DESC, candidate.id DESC LIMIT 1) ORDER BY g.id")
+    " ORDER BY {shown_first} LIMIT 1) ORDER BY g.id")
 
 # The current display slot of the message whose first durable row is :durable: the newest shown copy of
 # its identity (the live one first; a carried tail's copy when the original is removed), else the shown
@@ -135,6 +135,8 @@ def transcript_cursor_state(holder: StoreHolder, session_id: str, through_id: in
         f" (SELECT COUNT(*) FROM messages WHERE session_id IN ({marks}) AND active = 0),"
         f" (SELECT COALESCE(SUM(transcript_revision), 0) FROM sessions WHERE id IN ({marks}))",
         (*ids, session_id, int(through_id), *ids, *ids))
+    if row is None:
+        return 0, 0, 0
     return int(row[0]), int(row[1]), int(row[2])
 
 
@@ -193,7 +195,8 @@ def transcript_handoffs_shown_before(holder: StoreHolder, segment: str, before: 
     if not match:
         return []
     sql = _HANDOFF_SHOWN_BEFORE_SQL.format(match=" OR ".join(f"({part})" for part in match), visible=DISPLAY_VISIBLE_SQL,
-                                           later=not_a_later_tool_copy_sql("candidate"))
+                                           later=not_a_later_tool_copy_sql("candidate"),
+                                           shown_first=display_copy_order_sql("candidate"))
     with holder._read_ctx() as conn:
         rows = conn.execute(sql, {"sid": segment, "before": int(before), "uids": json.dumps(uids),
                                   "contents": json.dumps(contents)}).fetchall()
@@ -338,10 +341,13 @@ def session_current_segments(holder: StoreHolder, session_ids: Iterable[str]) ->
     """``{logical id: current physical segment}`` in one store checkout: a local receipt's entry (extracted in
     SQL), else the compression tip of a row compression ended. Ids with no session row are absent."""
     with holder._read_ctx() as conn:
+        target_expr = local_policy_target_expr('m.value')
         rows = conn.execute(
-            "SELECT s.id, s.end_reason, (SELECT json_extract(m.value, '$.entry.session_id') FROM state_meta m "
-            "WHERE m.key = ? || s.id AND json_valid(m.value)) AS entry FROM sessions s "
-            "WHERE s.id IN (SELECT value FROM json_each(?))", (POLICY_PREFIX, _ids(session_ids))).fetchall()
+            f"SELECT s.id, s.end_reason, (SELECT {target_expr} FROM state_meta m "
+            f"WHERE m.key GLOB {LOCAL_POLICY_GLOB_LITERAL} "
+            "AND m.key >= ? || s.id AND m.key <= ? || s.id) AS entry FROM sessions s "
+            "WHERE s.id IN (SELECT value FROM json_each(?))",
+            (POLICY_PREFIX, POLICY_PREFIX, _ids(session_ids))).fetchall()
         # Only a row compression ended has a tip past itself: walked on this one connection.
         return {row["id"]: row["entry"] or (_compression_tip_on(holder, conn, row["id"])
                                             if row["end_reason"] == "compression" else row["id"]) for row in rows}

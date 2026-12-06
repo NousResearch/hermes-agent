@@ -126,7 +126,7 @@ it('shows and copies the real profile path, and starts deleting from the menu it
   expect(copy.textContent).toBe('Copy agent folder path')
   expect(copy.getAttribute('title')).toBe(profile.path)
   await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: /^Delete agent/ })))
-  expect(screen.getByRole('dialog', { name: en.profiles.deleteTitle })).toBeTruthy()
+  expect(screen.getByRole('dialog', { name: 'Delete Research agent?' })).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: en.common.cancel }))
   openMenu()
   await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: /Copy agent folder path/ })))
@@ -181,4 +181,13 @@ it('explicitly disables unsupported default and missing profile capabilities', (
   expect(screen.getByRole('menuitem', { name: 'Duplicate agent' }).getAttribute('aria-disabled')).toBe('true')
   expect(screen.getByRole('menuitem', { name: /Copy agent folder path/ }).getAttribute('aria-disabled')).toBe('true')
   expect(setDefault).not.toHaveBeenCalled()
+})
+
+it('recognizes a legacy null-connection local default route on the local agent owner', () => {
+  $defaultProfileRoute.set({ connectionId: null, profile: 'research' })
+  render(<AgentOverviewActions owner={{ connectionId: 'local', profile: 'research' }} profile={profile} />, {
+    wrapper: page
+  })
+  openMenu()
+  expect(screen.getByRole('menuitem', { name: en.profiles.defaultProfile }).getAttribute('aria-disabled')).toBe('true')
 })

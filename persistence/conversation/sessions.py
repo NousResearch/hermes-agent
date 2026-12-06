@@ -160,7 +160,7 @@ SESSION_ROW_COLUMNS: tuple[str, ...] = (
     "compression_failure_cooldown_until", "compression_failure_error", "compression_fallback_streak",
     "compression_ineffective_count", "compression_recovery_deadline", "compression_overload_streak", "profile_name",
     "transport_profile", "rewind_count", "archived", "auto_archived", "pinned", "hidden", "last_read_at",
-    "tool_names", "transcript_revision", "prompt_cache_clock",
+    "tool_names", "transcript_revision", "prompt_cache_clock", "project_id",
 )
 
 #: The columns a ``compact_rows`` listing does not read.
@@ -466,6 +466,8 @@ class SessionRecord:
     tool_names: Optional[str] = None
     #: The stored prompt-cache clock, the JSON text of the last applied usage delta that carried one (``None`` when none did).
     prompt_cache_clock: Optional[str] = None
+    #: Explicit tri-state project membership: ``None`` (folder-infer), ``""`` (explicitly detached), or a project id.
+    project_id: Optional[str] = None
 
     def as_session_row(self) -> dict[str, JsonValue]:
         return {**self._row_cells(), **self._marker_cells()}
@@ -1060,7 +1062,7 @@ class SessionRepository(Protocol):
         include_compression_chain: bool = False,
         media_root: str,
     ) -> DeleteManyOutcome:
-        """Delete every existing id like ``delete``, in one transaction; unknown ids are skipped. ``skip_guarded`` keeps a root whose lineage or delegate cascade holds a live lease; ``include_compression_chain`` expands each id to its compression chain; ``media_root`` as for ``delete``."""
+        """Delete every existing id like ``delete``, in one transaction; unknown ids are skipped. ``skip_guarded`` keeps a root whose lineage or delegate cascade holds a live lease or live (queued, started or unknown) ledger work; ``include_compression_chain`` expands each id to its compression chain; ``media_root`` as for ``delete``."""
         ...
 
     def delete_if_empty(self, session_id: SessionId, *, media_root: str) -> tuple[SessionId, ...]:
@@ -1195,8 +1197,13 @@ class SessionRepository(Protocol):
         window: SessionWindow = SessionWindow(limit=20),
         *,
         compact_rows: bool = False,
+        include_preview: bool = True,
     ) -> tuple[SessionListEntry, ...]:
-        """One window of the listing, ordered by ``started_at`` or by the chain's last activity, then the missed pins (archived pins included), then each compression root projected to its tip. Earlier segments of a local reset lineage are left out."""
+        """One window of the listing, ordered by ``started_at`` or by the chain's last activity, then the missed pins (archived pins included), then each compression root projected to its tip. Earlier segments of a local reset lineage are left out. Setting ``include_preview=False`` skips per-row message preview subqueries for bulk membership scans."""
+        ...
+
+    def previews_for(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:
+        """Return ``{session_id: preview}`` for the requested ids only (one batched read, empty string when none)."""
         ...
 
     def search_sessions(

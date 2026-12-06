@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import re
 import tomllib
@@ -209,7 +209,7 @@ class CoreBaseClosure:
 
     versions: Mapping[str, frozenset[str]]
     extras: frozenset[tuple[str, str]]
-    extra_targets: Mapping[tuple[str, str], frozenset[str]] = ()  # type: ignore[assignment]
+    extra_targets: Mapping[tuple[str, str], frozenset[str]] = field(default_factory=dict)
 
 
 _CORE_LOCK_CLOSURE_CACHE: dict[tuple, CoreBaseClosure | None] = {}
@@ -460,7 +460,8 @@ def _parse_core_base_closure(
 
 
 def _read_site_packages_distributions(site_dir: Path) -> dict[str, frozenset[str]] | None:
-    """Read installed distribution versions from a single ``site-packages`` directory.
+    """Read installed distribution versions from a ``site-packages`` directory and the paths its
+    ``.pth`` files add (what the environment's interpreter imports from).
 
     Returns ``None`` if *site_dir* is missing or unreadable so callers fail conservatively.
     """
@@ -468,11 +469,13 @@ def _read_site_packages_distributions(site_dir: Path) -> dict[str, frozenset[str
     from packaging.utils import canonicalize_name
     from packaging.version import InvalidVersion, Version
 
+    from pm.environments import site_import_paths
+
     try:
         if not site_dir.is_dir():
             return None
         found: dict[str, set[str]] = {}
-        for dist in importlib.metadata.distributions(path=[str(site_dir)]):
+        for dist in importlib.metadata.distributions(path=site_import_paths(site_dir)):
             raw_name = dist.metadata.get("Name") if dist.metadata is not None else None
             raw_version = dist.version
             if not raw_name or not raw_version:
@@ -482,7 +485,7 @@ def _read_site_packages_distributions(site_dir: Path) -> dict[str, frozenset[str
             except InvalidVersion:
                 continue
             found.setdefault(canonicalize_name(raw_name), set()).add(raw_version)
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     return {name: frozenset(vers) for name, vers in found.items()}
 

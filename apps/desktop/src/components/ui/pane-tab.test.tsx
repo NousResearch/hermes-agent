@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ContextMenu, ContextMenuTrigger, HERMES_CONTEXT_MENU_TRIGGER_ATTR } from './context-menu'
@@ -244,5 +244,77 @@ describe('PaneTabStrip horizontal overflow & scrolling', () => {
     // 0 is the rightmost start in RTL: left/right swap, and only the left edge remains.
     expect(list.getAttribute('data-overflow-left')).toBe('true')
     expect(list.hasAttribute('data-overflow-right')).toBe(false)
+  })
+})
+
+describe('PaneTabStrip window drag', () => {
+  it('marks only the titlebar strip as a drag container', () => {
+    const tab = (
+      <PaneTab>
+        <PaneTabLabel>chat</PaneTabLabel>
+      </PaneTab>
+    )
+    const { container, rerender } = render(<PaneTabStrip titlebar>{tab}</PaneTabStrip>)
+
+    expect(container.firstElementChild!.getAttribute('data-window-drag')).toBe('')
+
+    rerender(<PaneTabStrip>{tab}</PaneTabStrip>)
+    expect(container.firstElementChild!.getAttribute('data-window-drag')).toBeNull()
+  })
+})
+
+describe('truncated tab titles', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('reveals the full tab title on hover only when the label is cut off', () => {
+    vi.useFakeTimers()
+    const title = 'A stored session title that the strip cannot fit'
+
+    render(
+      <PaneTabStrip>
+        <PaneTab>
+          <PaneTabLabel>{title}</PaneTabLabel>
+        </PaneTab>
+      </PaneTabStrip>
+    )
+
+    const label = screen.getByText(title)
+
+    Object.defineProperty(label, 'scrollWidth', { configurable: true, value: 420 })
+    Object.defineProperty(label, 'clientWidth', { configurable: true, value: 120 })
+
+    act(() => {
+      fireEvent.pointerEnter(label)
+      vi.advanceTimersByTime(400)
+    })
+
+    expect(screen.getByRole('tooltip').textContent).toContain(title)
+  })
+
+  it('stays quiet when the tab title already fits', () => {
+    vi.useFakeTimers()
+    const title = 'Short tab'
+
+    render(
+      <PaneTabStrip>
+        <PaneTab>
+          <PaneTabLabel>{title}</PaneTabLabel>
+        </PaneTab>
+      </PaneTabStrip>
+    )
+
+    const label = screen.getByText(title)
+
+    Object.defineProperty(label, 'scrollWidth', { configurable: true, value: 80 })
+    Object.defineProperty(label, 'clientWidth', { configurable: true, value: 80 })
+
+    act(() => {
+      fireEvent.pointerEnter(label)
+      vi.advanceTimersByTime(400)
+    })
+
+    expect(screen.queryByRole('tooltip')).toBeNull()
   })
 })

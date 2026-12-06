@@ -137,6 +137,8 @@ def collect_superseded_generations(project_root: Path) -> None:
     Without this only a manual `hermes pm gc` reclaimed old environments. Safe
     right after a sync: the collectors skip leased, selected and day-young
     generations and yield to any in-flight install instead of waiting.
+    Every successful sync (launch, update, `hermes pm repair`) passes here, so it also drops a
+    failed-sync record the sync just answered.
     """
     import logging
 
@@ -144,6 +146,7 @@ def collect_superseded_generations(project_root: Path) -> None:
     from pm.environments import install_state_dir
     from pm.runtime import collect_runtime_generations
 
+    _forget_answered_sync_failure(Path(project_root))
     try:
         removed = collect_generations(project_root) + collect_runtime_generations(
             install_state_dir(project_root) / "pm-runtime")
@@ -249,6 +252,8 @@ def _record_completion_attempt(root: Path, *, failed: bool, inputs: str | None =
     if recorded is not None and recorded != (inputs or _sync_inputs_digest(root)):
         attempts = 0
     try:
+        # A sync can fail before anything created the install-state dir; it must still count.
+        record.parent.mkdir(parents=True, exist_ok=True)
         record.write_text(f"{attempts + 1}\n" + (f"{inputs}\n" if inputs else ""), encoding="utf-8")
     except OSError:
         pass  # a read-only install state degrades to unbounded retries, never blocks boot
@@ -307,6 +312,22 @@ def dependency_sync_failed(project_root: Path) -> bool:
     return attempts > 0 and inputs == _sync_inputs_digest(root)
 
 
+def _forget_answered_sync_failure(root: Path) -> None:
+    """A sync just committed an environment for the tree's current inputs: failed syncs of those
+    same inputs no longer describe it, and left on record they keep every launch announcing a
+    repair that could not finish. A record with no digest (tail failures) stays, as does the
+    pending marker; a repair that restored an older environment answers nothing."""
+    import pm
+
+    record = _completion_attempts_path(root)
+    try:
+        _attempts, inputs = _read_completion_attempts(record)
+        if inputs is not None and inputs == _sync_inputs_digest(root) and pm.venv_is_current(project_root=root):
+            record.unlink(missing_ok=True)
+    except (OSError, ValueError, RuntimeError):  # RuntimeError: a currency probe PM could not answer
+        pass  # bookkeeping never fails a committed sync
+
+
 def completion_retry_state(project_root: Path, *, now=None) -> tuple[bool, int, int]:
     """``(may_retry_now, attempts, backoff_seconds)`` for the owed tail.
 
@@ -340,6 +361,26 @@ def completion_retry_state(project_root: Path, *, now=None) -> tuple[bool, int, 
     if age >= COMPLETION_RETRY_BACKOFF_SECONDS:
         return True, attempts, COMPLETION_RETRY_BACKOFF_SECONDS
     return False, attempts, int(COMPLETION_RETRY_BACKOFF_SECONDS - age)
+
+
+def unbootable_launch_exit_code(project_root: Path) -> int:
+    """Exit status for a launch whose dependencies cannot be activated.
+
+    1 lets a service manager retry: a repair that failed while offline at boot heals on its
+    own. Once the owed repair is out of automatic retries, nothing a restart does can change
+    the answer, so a supervised launch exits EX_CONFIG: systemd, s6 and the Windows task park it
+    instead of restarting it forever (#163855). launchd still restarts it, as it did on 1.
+    """
+    from hermes_constants import GATEWAY_FATAL_CONFIG_EXIT_CODE
+
+    may_retry, attempts, _backoff = completion_retry_state(project_root)
+    if not _supervised_child() or may_retry or attempts < COMPLETION_RETRY_MAX_ATTEMPTS:
+        return 1
+    import sys
+
+    print("hermes: stopping this service until the update is finished: run `hermes update` "
+          "(or `hermes pm repair`) from a shell, then start it again", file=sys.stderr, flush=True)
+    return GATEWAY_FATAL_CONFIG_EXIT_CODE
 
 
 def clear_completion(root: Path) -> None:
@@ -618,11 +659,23 @@ def _prepare_borrowed_launch(root: Path, owner: Path, *, current: bool) -> Path 
     from hermes_cli.update_lock import UpdateLock
 
     if not current:
+        # This root's sync spends the same retry budget as the owner's: unrecorded, a sync that
+        # keeps raising re-ran on every launch, holding this home's update lock each time.
+        may_retry, attempts, backoff = completion_retry_state(root)
+        if not may_retry:
+            if attempts >= COMPLETION_RETRY_MAX_ATTEMPTS:
+                # The owner's `hermes update` does not reach this home's environment; an install does.
+                raise RuntimeError(f"dependency sync for this data root failed {attempts} times; run "
+                                   "`hermes pm install` with this HERMES_HOME to retry it")
+            raise RuntimeError(f"dependency sync for this data root failed; next attempt in {backoff}s")
         lock = UpdateLock(install_root=root, checkout_first=False)  # R6, as in prepare_launch
         if not lock.acquire():
             raise RuntimeError("an update is still running; wait for it to exit, then relaunch Hermes")
         try:
             _sync_source_dependencies(root, arm=False, borrowed_from=owner)
+        except Exception:  # not BaseException: a user's Ctrl+C does not spend the budget
+            record_failed_sync(root)
+            raise
         finally:
             lock.release()
         if not pm.venv_is_current(project_root=root):
@@ -654,12 +707,10 @@ def _finish_source_update(root: Path, *, current: bool, pending: Path) -> None:
         try:
             _sync_source_dependencies(root, arm=not completed)
         except Exception:
-            # The pending marker is armed before this sync. A sync failure is
-            # therefore an automatic completion failure too: without recording
-            # it, every Desktop relaunch bypasses the retry backoff and starts
-            # the same expensive repair again.
-            if not completed:
-                record_failed_sync(root)
+            # A sync failure is an automatic completion failure too, armed or not: without
+            # recording it, every relaunch bypasses the retry backoff and starts the same
+            # expensive repair again (a supervised gateway did so on every restart, #163855).
+            record_failed_sync(root)
             raise
         if completed:
             clear_completion(root)

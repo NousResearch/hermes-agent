@@ -1,6 +1,15 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { setApiRequestProfile } from '@/api/client'
 import type * as HermesApi from '@/hermes'
+import {
+  $agentPluginsPendingRestart,
+  clearAgentPluginRestartRequired,
+  isAgentPluginRestartRequired
+} from '@/store/agent-plugin-restart'
+import { type GatewayRequest, toggleAgentPlugin } from '@/store/agent-plugins'
+import { settleConfirm } from '@/store/confirm'
 import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 
 // The REST layer is the only seam these flows own; the confirm dialog and
@@ -8,11 +17,12 @@ import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 // confirmSharedGatewayRestart() takes the silent no-dialog path.
 const getActionStatus = vi.fn()
 const restartGateway = vi.fn()
+const getStatus = vi.fn(async (): Promise<Record<string, unknown>> => ({}))
 
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<typeof HermesApi>()),
   getActionStatus: (name: string, timeout?: number) => getActionStatus(name, timeout),
-  getStatus: async () => ({}),
+  getStatus: () => getStatus(),
   restartGateway: () => restartGateway()
 }))
 
@@ -132,6 +142,193 @@ describe('runGatewayRestart during the restart window (#123111)', () => {
     } finally {
       off()
     }
+  })
+
+  it('clears pending plugin restart state on confirmed restart and keeps it on failure', async () => {
+    clearAgentPluginRestartRequired()
+    const demoRow = { key: 'demo', name: 'demo', source: 'git', status: 'enabled', version: '1.0.0', description: '' }
+    const req = Object.assign(
+      vi.fn(async (_method: string, params?: Record<string, unknown>) =>
+        params?.action === 'toggle'
+          ? { ok: true, restart_required: true, plugin: demoRow }
+          : { plugins: [demoRow] }
+      ),
+      { ownerKey: undefined }
+    )
+    await toggleAgentPlugin(req as unknown as GatewayRequest, 'demo', true, 'Failed', 'workbot')
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', undefined)).toBe(true)
+
+    getActionStatus.mockResolvedValue({ name: 'gateway-restart', running: false, exit_code: 1, pid: null, lines: [] })
+    const failed = runGatewayRestart('workbot')
+    await settlePollWindow()
+    await expect(failed).resolves.toBe(false)
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', undefined)).toBe(true)
+
+    backendDownUntil(3)
+    const succeeded = runGatewayRestart('workbot')
+    await settlePollWindow()
+    await expect(succeeded).resolves.toBe(true)
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', undefined)).toBe(false)
+  })
+})
+
+describe('a confirmed restart clears only the plugin restarts its gateway covered', () => {
+  const remote = JSON.stringify(['conn-b', 'workbot'])
+  const pluginRow = { key: 'demo', name: 'demo', source: 'git', status: 'enabled', version: '1.0.0', description: '' }
+
+  const pluginGateway = (ownerKey?: string) =>
+    Object.assign(
+      vi.fn(async (_method: string, params?: Record<string, unknown>) =>
+        params?.action === 'toggle' ? { ok: true, restart_required: true, plugin: pluginRow } : { plugins: [pluginRow] }
+      ),
+      { ownerKey }
+    ) as unknown as GatewayRequest
+
+  // [active profile (no explicit scope), workbot, research] on this window's connection, then workbot on conn-b.
+  const stillPending = () =>
+    [
+      [null, undefined],
+      ['workbot', undefined],
+      ['research', undefined],
+      ['workbot', remote]
+    ].map(([profile, ownerKey]) =>
+      isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', profile, ownerKey ?? undefined)
+    )
+
+  beforeEach(async () => {
+    clearAgentPluginRestartRequired()
+    backendDownUntil(2)
+
+    for (const profile of [null, 'workbot', 'research']) {
+      await toggleAgentPlugin(pluginGateway(), 'demo', true, 'Failed', profile)
+    }
+
+    await toggleAgentPlugin(pluginGateway(remote), 'demo', true, 'Failed', 'workbot')
+    expect(stillPending()).toEqual([true, true, true, true])
+  })
+
+  afterEach(() => clearAgentPluginRestartRequired())
+
+  it('keeps other profiles on the same connection when one standalone gateway restarts', async () => {
+    const outcome = runGatewayRestart('workbot')
+
+    await settlePollWindow()
+    await expect(outcome).resolves.toBe(true)
+    expect(stillPending()).toEqual([true, false, true, true])
+  })
+
+  it('treats an unscoped restart as the active profile on the active connection, not every connection', async () => {
+    const outcome = runGatewayRestart()
+
+    await settlePollWindow()
+    await expect(outcome).resolves.toBe(true)
+    expect(stillPending()).toEqual([false, true, true, true])
+  })
+
+  it('resolves an unscoped restart to the profile active when it ran, not the one a toggle saw', async () => {
+    setApiRequestProfile('research')
+
+    try {
+      const outcome = runGatewayRestart()
+
+      await settlePollWindow()
+      await expect(outcome).resolves.toBe(true)
+      // The unscoped toggle reached `default` (active then), so research's restart leaves it pending.
+      expect(stillPending()).toEqual([true, true, false, true])
+    } finally {
+      setApiRequestProfile(null)
+    }
+  })
+
+  // An unscoped restart's status polls follow the active profile (#71352): after a switch they ask another
+  // gateway, whose answer confirms nothing about the restarted one, so no badge is cleared on it.
+  it('clears nothing when the active profile changes while an unscoped restart is polled', async () => {
+    const outcome = runGatewayRestart()
+
+    await vi.advanceTimersByTimeAsync(0)
+    expect(restartGateway).toHaveBeenCalledOnce()
+    setApiRequestProfile('research')
+
+    try {
+      await settlePollWindow()
+      await expect(outcome).resolves.toBe(true)
+      expect(stillPending()).toEqual([true, true, true, true])
+    } finally {
+      setApiRequestProfile(null)
+    }
+  })
+
+  // The poll that answers is the evidence: judge it by the route it was sent on, not the one active when it lands.
+  it('clears the restarted profile when its own answer lands after a switch away', async () => {
+    getActionStatus.mockImplementationOnce(async () => {
+      setApiRequestProfile('research')
+
+      return { name: 'gateway-restart', running: false, exit_code: 0, pid: null, lines: [] }
+    })
+
+    try {
+      const outcome = runGatewayRestart()
+
+      await settlePollWindow()
+      await expect(outcome).resolves.toBe(true)
+      expect(stillPending()).toEqual([false, true, true, true])
+    } finally {
+      setApiRequestProfile(null)
+    }
+  })
+
+  it('clears nothing when another profile’s answer lands after a switch back', async () => {
+    const outcome = runGatewayRestart()
+
+    await vi.advanceTimersByTimeAsync(0)
+    setApiRequestProfile('research')
+    getActionStatus.mockImplementationOnce(async () => {
+      setApiRequestProfile(null)
+
+      return { name: 'gateway-restart', running: false, exit_code: 0, pid: null, lines: [] }
+    })
+
+    try {
+      await settlePollWindow()
+      await expect(outcome).resolves.toBe(true)
+      expect(stillPending()).toEqual([true, true, true, true])
+    } finally {
+      setApiRequestProfile(null)
+    }
+  })
+
+  it('clears nothing when the active profile changes while a backend-spawned restart is watched', async () => {
+    const outcome = watchGatewayRestartOutcome()
+
+    setApiRequestProfile('research')
+
+    try {
+      await settlePollWindow()
+      await expect(outcome).resolves.toBe(true)
+      expect(stillPending()).toEqual([true, true, true, true])
+    } finally {
+      setApiRequestProfile(null)
+    }
+  })
+
+  it('clears every profile a shared multiplexer serves, and still nothing on another connection', async () => {
+    getStatus.mockResolvedValueOnce({ gateway_shared_with: ['default', 'workbot', 'research'] })
+
+    const outcome = runGatewayRestart('workbot')
+
+    await vi.advanceTimersByTimeAsync(0)
+    settleConfirm(true)
+    await settlePollWindow()
+    await expect(outcome).resolves.toBe(true)
+    expect(stillPending()).toEqual([false, false, false, true])
+  })
+
+  it('clears only its own profile after a backend-spawned restart', async () => {
+    const outcome = watchGatewayRestartOutcome('research')
+
+    await settlePollWindow()
+    await expect(outcome).resolves.toBe(true)
+    expect(stillPending()).toEqual([true, true, false, true])
   })
 })
 

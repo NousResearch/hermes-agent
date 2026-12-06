@@ -19,7 +19,7 @@ import uuid
 from collections import namedtuple
 from functools import partial
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 from hermes_dir_acl import make_user_dir
 
 from agent.image_eviction_policy import image_dimensions_from_bytes
@@ -211,7 +211,7 @@ def _get_backend(session_id: str = "") -> ComputerUseBackend:
         _stop_backend(cached, stale_lock, lambda e: None)
 
 @contextlib.contextmanager
-def _backend_for_call(session_id: str = "") -> Iterator[ComputerUseBackend]:
+def _backend_for_call(session_id: str = "") -> Generator[ComputerUseBackend, None, None]:
     """Hold a live backend through dispatch, retrying admission but never an action.
 
     A display/mode change or release can retire a backend before lock lookup or
@@ -804,11 +804,14 @@ def _write_cache_file(what: str, subdir: str, legacy: str, name: str, pattern: s
 
 def _persist_capture_image(cap: CaptureResult) -> Optional[str]:
     """Copy of the capture in Hermes' media cache so attachment surfaces can deliver it (None without an image)."""
+    png_b64 = cap.png_b64
+    if not png_b64:
+        return None
     return _write_cache_file(
         "screenshot persistence", "cache/images", "image_cache", f"computer_use_{uuid.uuid4().hex}{_capture_image_format(cap)[1]}",
         "computer_use_*.*", _MAX_CAPTURE_FILES,
-        lambda p: _write_private_bytes(p, base64.b64decode(cap.png_b64, validate=False)),
-    ) if cap.png_b64 else None
+        lambda p: _write_private_bytes(p, base64.b64decode(png_b64, validate=False)),
+    )
 
 def _spill_elements_to_file(cap: CaptureResult) -> Optional[str]:
     """FULL element tree (untruncated labels) in a cache file — the read_file/search_files escape hatch for capped text."""

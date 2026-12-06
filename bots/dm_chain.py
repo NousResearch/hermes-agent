@@ -100,7 +100,7 @@ def send_gated(targets: list[str], reply: bool, body: str, content_for, sender: 
     for target, key in notify_only:
         acks.append((key, {"to": f"@{target}", **json.loads(
             _dispatch(target, content_for(False), sender, wake="none"))}))
-    combined = json.loads(fan_out([t for t, _k in normal], content_for(reply), sender, expects_reply=reply)) \
+    combined: dict[str, Any] = json.loads(fan_out([t for t, _k in normal], content_for(reply), sender, expects_reply=reply)) \
         if normal else {"status": "queued", "fan_out": []}
     acks += list(zip([k for _t, k in normal], combined.get("fan_out", [])))
     _release_failed(admission, acks)

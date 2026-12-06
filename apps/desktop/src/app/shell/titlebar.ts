@@ -9,6 +9,11 @@ export const TOUCH_TITLEBAR_HEIGHT = 44
  *  seats native window controls in its own 60px band (electron/window-chrome.ts); the global rail's
  *  `--portal-rail-top` keeps its buttons clear of the macOS lights. */
 export const PORTAL_WORKSPACE_INSET_TOP = 6
+/** Mirror of tokens/space.css `--portal-rail-top` (4.9375rem at a 16px root): the global rail drags
+ *  from the window top down to its first destination, deeper than the inset strip or a zone header. */
+export const PORTAL_RAIL_TOP_DRAG = 79
+/** Overlay headers paint 3px past the classic band (`OverlayView`: 0.1875rem) and drag with it. */
+const TITLEBAR_DRAG_OVERHANG = 3
 /** The Engineer-mode chat bar at the top of the chat column: 48px, in flow, inside the frame. */
 export const PORTAL_CHAT_BAR_HEIGHT = 48
 
@@ -26,6 +31,21 @@ export function titlebarBandHeight({ portal, touch }: TitlebarBandInput): number
   }
 
   return PORTAL_WORKSPACE_INSET_TOP
+}
+
+/**
+ * How far down the window's native drag chrome reaches. Electron hit-tests
+ * `-webkit-app-region: drag` regions through the DOM stack, so a fixed/portalled surface that
+ * overlaps one moves the window instead of taking the click — even with `no-drag` and a higher
+ * z-index. Surfaces that can sit anywhere in the window (the floating pet) clamp below this line.
+ */
+export function windowTopDragInset({ portal, touch }: TitlebarBandInput): number {
+  if (portal) {
+    // The rail's top drag strip is deeper than the inset strip and the zone header under it.
+    return PORTAL_RAIL_TOP_DRAG
+  }
+
+  return titlebarBandHeight({ portal, touch }) + TITLEBAR_DRAG_OVERHANG
 }
 
 /** Permanent native drag target beside a top-edge tab strip. */

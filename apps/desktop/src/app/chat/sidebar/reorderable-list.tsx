@@ -5,6 +5,8 @@ import { atom } from 'nanostores'
 import type * as React from 'react'
 import { useEffect, useRef } from 'react'
 
+import { ESCAPE_PRIORITY, pushEscapeLayer } from '@/lib/escape-layers'
+
 import { PROJECT_ROW_DROP_ATTR } from '../session-drag'
 
 // Sidebar reordering is a strictly vertical list. The dragged item's transform
@@ -59,6 +61,13 @@ export function ReorderableList({
   const over = useRef<HTMLElement | null>(null)
   // Whether THIS list armed the shared pin-drag flag: only then does it clear it on teardown.
   const pinDrag = useRef(false)
+  // Claim the app's drag Escape layer for the duration of a sidebar drag so Esc only cancels the drag (HADESK-169).
+  const releaseEscapeRef = useRef<(() => void) | null>(null)
+
+  const releaseDragEscape = () => {
+    releaseEscapeRef.current?.()
+    releaseEscapeRef.current = null
+  }
 
   const mark = (target: HTMLElement | null) => {
     if (target !== over.current) {
@@ -74,6 +83,7 @@ export function ReorderableList({
     () => () => {
       over.current?.removeAttribute(PROJECT_ROW_DROP_ATTR)
       endPinDrag(pinDrag)
+      releaseDragEscape()
     },
     []
   )
@@ -81,6 +91,9 @@ export function ReorderableList({
   // The lift that can pin brings Pinned's shelf out at once (HADESK-132): its drop target must be
   // visible for `elementsFromPoint` to hit-test it, and the drag snapshots geometry on the way up.
   const handleDragStart = ({ active }: DragStartEvent) => {
+    releaseDragEscape()
+    releaseEscapeRef.current = pushEscapeLayer(ESCAPE_PRIORITY.drag)
+
     if (outside?.accepts(String(active.id))) {
       pinDrag.current = true
       $sessionListPinDragging.set(true)
@@ -115,7 +128,7 @@ export function ReorderableList({
 
     mark(null)
     endPinDrag(pinDrag)
-
+    releaseDragEscape()
     // dnd-kit only restores focus for keyboard drags; after a pointer drop the
     // browser leaves :focus on the grab handle, which keeps a focus-within
     // grabber/affordance reveal stuck "on". Drop that focus so the row returns
@@ -149,6 +162,7 @@ export function ReorderableList({
       onDragCancel={() => {
         mark(null)
         endPinDrag(pinDrag)
+        releaseDragEscape()
       }}
       onDragEnd={handleDragEnd}
       onDragMove={outside && handleDragMove}

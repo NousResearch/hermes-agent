@@ -685,7 +685,8 @@ def failed_delegations_for_session(
             status = str(entry.get("status") or state or "").lower()
             if status not in _FAILED_TASK_STATES or waiting_on_resume(entry):
                 continue
-            index = entry.get("task_index") if isinstance(entry.get("task_index"), int) else 0
+            raw_index = entry.get("task_index")
+            index = raw_index if isinstance(raw_index, int) and not isinstance(raw_index, bool) else 0
             error = entry.get("error") or result.get("error")
             failed.append({
                 "delegation_id": delegation_id, "task_index": index, "status": status,

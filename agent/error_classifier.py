@@ -697,6 +697,7 @@ _REASONING_REQUIRED_MARKERS = (
 # right recovery. Neither the strip rung nor its "unsupported" wording matches this message, so
 # without these markers the title lane fails outright instead of retrying at the floor.
 _REASONING_LEVEL_REJECTION_MARKERS = ("must be one of", "invalid value for")
+_REASONING_CONFLICT_MARKERS = ("conflicting values", "both provided", "mutually exclusive", "cannot be used together")
 
 
 def is_workspace_reasoning_rejection(error_msg: str) -> bool:
@@ -759,7 +760,13 @@ def is_reasoning_field_rejection(error_msg: str) -> bool:
     if token is None:
         return False
     near = msg[max(0, token.start() - 32):token.end() + 32]
-    return "unsupported" in near or any(m in msg for m in UNSUPPORTED_PARAM_MARKERS)
+    if "unsupported" in near or any(m in msg for m in UNSUPPORTED_PARAM_MARKERS):
+        return True
+    return any(
+        m in msg[max(0, match.start() - 64):match.end() + 96]
+        for match in _REASONING_FIELD_TOKEN.finditer(msg)
+        for m in _REASONING_CONFLICT_MARKERS
+    )
 
 
 def _billing_hints(error_msg: str) -> Verdict:
@@ -1697,6 +1704,19 @@ _STATUS_HANDLERS: dict[int, Callable[[_Ctx], Verdict]] = {
 
 _RESET_FIELDS = ("resets_in_seconds", "resets_at", "reset_at", "retry_after")
 _RESET_HEADERS = ("retry-after", "Retry-After", "x-ratelimit-reset", "X-RateLimit-Reset")
+
+
+def names_quota_exhaustion(text: str) -> bool:
+    """Whether provider error text says an allowance (usage, credits, quota, spend) is spent, as
+    opposed to a momentary throttle: the credential pool sizes a reset-less 429's bench from this
+    (an hour for a spent allowance, a short backoff for a throttle, #18697). An overload or an
+    explicit rate-limit phrase ("Rate limit exceeded" contains "limit exceeded") is a throttle."""
+    msg = (text or "").lower()
+    if not msg or any(p in msg for p in _OVERLOADED_PATTERNS):
+        return False
+    if "usage_limit_reached" in msg or any(p in msg for p in _ACCOUNT_WALL_PATTERNS):
+        return True
+    return any(p in msg for p in _USAGE_LIMIT_PATTERNS) and not any(p in msg for p in _RATE_LIMIT_PATTERNS)
 
 
 def _has_usage_limit_transient_signal(error_msg: str, body: dict, response_headers) -> bool:

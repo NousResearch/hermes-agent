@@ -642,7 +642,7 @@ async function statForIpc(fsImpl: { promises: { stat: typeof fs.promises.stat } 
   try {
     return await fsImpl.promises.stat(resolvedPath)
   } catch (error) {
-    const code = error && typeof error === 'object' ? error.code : ''
+    const code = errorCode(error) || ''
 
     if (code === 'ENOENT' || code === 'ENOTDIR') {
       throw ipcPathError(code || 'ENOENT', `${purpose} failed: ${typeLabel} does not exist.`)
@@ -666,7 +666,7 @@ async function realpathForIpc(fsImpl, resolvedPath, purpose) {
 
     return realPath
   } catch (error) {
-    const code = error && typeof error === 'object' ? error.code : ''
+    const code = errorCode(error) || ''
     throw ipcPathError(
       code || 'read-error',
       `${purpose} failed: ${error instanceof Error ? error.message : String(error)}`
@@ -802,6 +802,14 @@ function missingFileResult(requestedPath: unknown, error: unknown) {
   }
 }
 
+function errorMessage<T>(error: T): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function errorCode<T>(error: T): string | undefined {
+  return error instanceof Object && 'code' in error && error.code ? String(error.code) : undefined
+}
+
 export {
   assertExistingPathForOpen,
   ATTACHMENT_UPLOAD_DEFAULT_MAX_BYTES,
@@ -817,6 +825,8 @@ export {
   DEFAULT_FETCH_TIMEOUT_MS,
   enableBasicPasswordStoreEncryption,
   encryptDesktopSecret,
+  errorCode,
+  errorMessage,
   homeRelativeAttachmentCandidates,
   isMissingFileError,
   missingFileResult,

@@ -238,7 +238,7 @@ def _loopback_origin(origin: str) -> Optional[tuple[str, str, int]]:
         port = parsed.port or {"http": 80, "https": 443}.get(parsed.scheme)
     except ValueError:  # malformed authority, out-of-range / non-numeric port
         return None
-    if parsed.scheme not in {"http", "https"} or parsed.hostname not in _LOOPBACK_HOST_VALUES:
+    if parsed.scheme not in {"http", "https"} or parsed.hostname not in _LOOPBACK_HOST_VALUES or parsed.hostname is None or port is None:
         return None
     return parsed.scheme, parsed.hostname, port
 

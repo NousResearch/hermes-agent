@@ -35,7 +35,7 @@ from agent.compression_marker import _COMPRESSION_MARKER_PREFIX
 from agent.interrupt_control import _REASON_USER_INTERRUPT, interrupt_skip_wording
 from session_rules.turns import coalesce_tool_call_id
 from agent.onboarding import observe_tool_result as observe_onboarding_result
-from agent import plugin_live_notes
+from agent import plugin_live_notes, session_worktrees
 from agent import turn_tool_tally
 from agent.lsp import deferred as lsp_deferred
 from agent.prompt_cache_scope import conversation_id
@@ -394,12 +394,11 @@ def _canonical_tool_name(function_name: str) -> str:
     """Map legacy tool-name aliases BEFORE agent-loop dispatch."""
     from tools.calls import _LEGACY_TOOL_ALIASES as _lta
 
-    return _lta.get(function_name, function_name)
+    return mapped if isinstance(mapped := _lta.get(function_name), str) else function_name
 
 
-def _unwrap_tool_search_call(
-    agent, function_name: str, function_args: dict, *, flatten_probe: bool = False
-) -> tuple[str, dict, Optional[str]]:
+def _unwrap_tool_search_call(agent, function_name: str, function_args: dict,
+                             *, flatten_probe: bool = False) -> tuple[str, dict, Optional[str]]:
     """Peel the ``tool_call`` bridge so downstream hooks (checkpointing, guardrails, plugin
     hooks, activity feed) see the underlying tool; ``tool_call.function`` stays untouched for
     the transcript and tool_call_id pairing.
@@ -416,15 +415,15 @@ def _unwrap_tool_search_call(
         if function_name != _ts.TOOL_CALL_NAME:
             return function_name, function_args, None
         underlying, underlying_args, err = _ts.resolve_underlying_call(function_args)
-        if err or not underlying:
-            return function_name, function_args, None
-        if underlying == _ts.CONNECTOR_BATCH_SENTINEL:
-            # Both executors retain the wrapper: scope/probe/hooks run per entry
-            # in the batch dispatcher, not against a synthetic registry name.
+        # Connector batches keep the wrapper: scope/probe/hooks run per entry in the batch dispatcher.
+        if err or not underlying or underlying == _ts.CONNECTOR_BATCH_SENTINEL:
             return function_name, function_args, None
         if underlying not in _tool_search_scoped_names(agent):
-            # Session-gated GUI tools name their missing surface (#120413);
-            # anything else keeps the generic block.
+            if underlying.startswith("mcp__"):
+                from tools.mcp.manager import lookup_parked_mcp_tool  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls
+                if lookup_parked_mcp_tool(underlying) is not None:
+                    return function_name, function_args, None
+            # Session-gated GUI tools name their missing surface (#120413); anything else keeps the generic block.
             return function_name, function_args, _ts.scope_block_reason(underlying)
         # Validate before unwrapping: the generic bridge hides the concrete
         # parameter schema from provider-native tool-call validation.
@@ -760,9 +759,9 @@ def _dispatch_authorized_once(
     _advance_start_order(lambda: _begin_tool_execution(agent, ref, display_index))
     from tools.context import bound_tool_progress
     from tools.connectors.data_use import collect_data_use
-    from tools.mcp.elicitation_form import bound_form_asker  # MCP elicitation asks on this turn's clarify surface
+    from tools.mcp.elicitation import bound_form_asker
     with bound_tool_progress(agent.tool_progress_callback, ref.name, ref.call_id), collect_data_use() as data_use, \
-            bound_form_asker(getattr(agent, "clarify_callback", None)):
+            bound_form_asker(getattr(agent, "clarify_callback", None)), session_worktrees.recording_nested_calls(agent):
         try:
             return _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
         finally:
@@ -1155,14 +1154,13 @@ def _commit_tool_result(
         )
     else:
         persisted_result = maybe_persist_tool_result(
-            content=persisted_result,
-            tool_name=function_name,
-            tool_use_id=tool_call_id,
-            env=get_active_env(effective_task_id),
-            config=budget,
+            content=persisted_result, tool_name=function_name, tool_use_id=tool_call_id,
+            env=get_active_env(effective_task_id), config=budget,
         )
     _record_persisted_path_for_stub(agent, tool_call_id, persisted_result)
     note_tool_result(agent, function_name, tool_call_id, function_result, persisted_result)
+    if not blocked:  # which checkouts the conversation works in (the composer's branch list)
+        session_worktrees.note_tool_call(agent, function_name, function_args, effective_task_id, function_result)
     release_replaced_skill_view(effective_task_id, tool_call_id, persisted_result)
 
     subdir_hints = agent._subdirectory_hints.check_tool_call(function_name, function_args)

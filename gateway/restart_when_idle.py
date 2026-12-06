@@ -16,10 +16,12 @@ only means "warn and name what is still running". Only an explicit force (``paus
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import time
 
+from gateway.run_watchers_idle import any_buffered_input
 from hermes_constants import get_hermes_home
 
 logger = logging.getLogger("gateway.run")
@@ -27,6 +29,9 @@ logger = logging.getLogger("gateway.run")
 # How often the wait re-checks for idleness and refreshes the published ``active_work``.
 _POLL_S = 0.1
 _STATUS_EVERY_S = 30.0
+# Backoff after a failed Telegram transport barrier (the restart stays pending meanwhile).
+_BARRIER_RETRY_S = 5.0
+_BARRIER_RETRY_MAX_S = 60.0
 
 
 def delegation_units(now: float) -> list[dict]:
@@ -96,6 +101,94 @@ def _log_view(units: list[dict]) -> str:
 def _idle(runner) -> bool:
     """No awaitable foreground work and no background work that will deliver a turn later."""
     return runner._awaitable_work_count() <= 0 and not background_units(runner)
+
+
+def _restart_ingress_adapters(runner) -> list:
+    groups = [(None, getattr(runner, "adapters", {})), *getattr(runner, "_profile_adapters", {}).items()]
+    return [(profile, adapter) for profile, group in groups for adapter in group.values()
+            if getattr(type(adapter), "settle_inbound_for_restart", None) is not None]
+
+
+def _ingress_recovering(runner) -> bool:
+    # A connecting Telegram adapter polls before it is published in the adapter map. Only a
+    # connect in flight holds the restart: a platform queued for retry during an outage must not.
+    from gateway.run_idle_exit import _profile_start_busy
+
+    connecting = getattr(runner, "_adapters_connecting", None) or ()
+    return bool(any(getattr(type(adapter), "settle_inbound_for_restart", None) is not None
+                    for adapter in list(connecting)) or _profile_start_busy(runner))
+
+
+async def _run_in_adapter_scope(runner, profile, method):
+    if profile is None:
+        return await method()
+    from gateway.run import _profile_runtime_scope
+
+    with runner._scope_or_null(_profile_runtime_scope, runner._routed_profile_home(profile)):
+        return await method()
+
+
+def _admitted_turn_keys(runner) -> set:
+    """Session keys whose turn the runner has admitted: ``_awaitable_work_count`` judges those
+    (a wedged one does not hold the restart), so the barrier must not count them again."""
+    from gateway.session_authorities import all_authorities
+    from gateway.session_runtime_workers import executing_sessions
+
+    keys = set(getattr(runner, "_running_agents", None) or ())
+    keys.update(live.route for authority in all_authorities(runner) for _, live, _ in executing_sessions(authority))
+    return keys
+
+
+def _adapter_dispatch_busy(adapters, admitted: set) -> bool:
+    # Base-platform tasks own the input before the runner counts it, and own the reply after the
+    # runner has finished: don't stop polling while one is live outside an admitted turn.
+    return any(key not in admitted for _, adapter in adapters
+               for key in (*adapter._active_sessions, *adapter._pending_messages))
+
+
+async def _settle_unless_forced(runner, profile, adapter) -> bool:
+    """One adapter's settle, raced against a force: a force cancels the settle (the adapter undoes its
+    own poll stop) and returns False, so the restart loop proceeds to the forced stop at once."""
+    settle = asyncio.ensure_future(_run_in_adapter_scope(runner, profile, adapter.settle_inbound_for_restart))
+    forced = asyncio.ensure_future(runner._restart_force_event.wait())
+    try:
+        await asyncio.wait({settle, forced}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        forced.cancel()
+        if not settle.done():
+            settle.cancel()
+            await asyncio.gather(settle, return_exceptions=True)
+    return not settle.cancelled() and settle.result()
+
+
+async def _try_idle_cutover(runner) -> bool:
+    """Keep admission open during the transport barrier; fence only on a fresh idle verdict."""
+    adapters = _restart_ingress_adapters(runner)
+    if _ingress_recovering(runner) or _adapter_dispatch_busy(adapters, _admitted_turn_keys(runner)):
+        return False
+    settled = []
+    committed = False
+    try:
+        for profile, adapter in adapters:
+            if not await _settle_unless_forced(runner, profile, adapter):
+                return False
+            settled.append((profile, adapter))
+        # A reconnect may have replaced an adapter while the barrier awaited. And an update
+        # flushed by the barrier can have started a reply, even before the runner counts it.
+        # The fresh verdict reads every adapter's buffers, not only the settled ones.
+        if (getattr(runner, "_stop_task", None) is not None or runner._restart_force_event.is_set()
+                or _ingress_recovering(runner) or adapters != _restart_ingress_adapters(runner)
+                or not _idle(runner) or any_buffered_input(runner, admitted=_admitted_turn_keys(runner))):
+            return False
+        runner._draining = committed = True
+        return True
+    finally:
+        if not committed and settled and getattr(runner, "_stop_task", None) is None:
+            results = await asyncio.gather(*(_run_in_adapter_scope(runner, profile, adapter.resume_inbound_after_restart)
+                                             for profile, adapter in settled), return_exceptions=True)
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
 
 
 async def await_idle(runner) -> bool:
@@ -189,11 +282,26 @@ def request_restart(runner, *, detached: bool, via_service: bool) -> bool:
                     logger.warning("Could not remove the failed /restart's notice", exc_info=True)
 
     async def _restart_when_idle() -> None:
-        idle = await await_idle(runner)
-        # Close admission in the same loop tick the wait saw idle: a turn admitted during the helper
-        # launch or the yield below would otherwise be interrupted by a drain-less stop().
-        runner._draining = True
-        if not idle:
+        failures = 0
+        while await await_idle(runner):
+            if getattr(runner, "_stop_task", None) is not None:
+                return
+            try:
+                if await _try_idle_cutover(runner):
+                    break
+                delay = _POLL_S
+            except Exception as exc:
+                # A failed transport barrier keeps the restart pending (and the gateway serving);
+                # it must neither force the exit nor drop the request.
+                failures += 1
+                delay = min(_BARRIER_RETRY_MAX_S, _BARRIER_RETRY_S * 2 ** (failures - 1))
+                logger.warning("Restart cutover barrier failed (%s); still serving, retrying in %.0fs",
+                               type(exc).__name__, delay)
+                logger.debug("Restart cutover barrier failure", exc_info=True)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(runner._restart_force_event.wait(), timeout=delay)
+        else:
+            runner._draining = True
             force_stop_budgets(runner)
         # Read the plan now, not at request time: a forced update pause replaces a /restart's relaunch.
         detached, via_service = runner._restart_detached, runner._restart_via_service

@@ -40,15 +40,12 @@ import { stableArray } from '@/lib/stable-array'
 import { readJson, writeJson } from '@/lib/storage'
 import type { SessionInfo } from '@/types/hermes'
 
-import {
-  agentSidebarKey,
-  dropAgentSidebarPreferences,
-  migrateAgentSidebarPreferences
-} from './agent-sidebar-preferences'
+import { dropAgentSidebarPreferences, migrateAgentSidebarPreferences } from './agent-sidebar-preferences'
 import { dropQueuedLaunchPicksForProfile, migrateQueuedLaunchPicksForProfile } from './composer-queued-pick'
 import { dropStatusDrawersForProfile, migrateStatusDrawersForProfile } from './composer-status-drawer'
 import { registryConnectionKind } from './connection-registry-state'
 import { dropDesktopMetricsForProfile, migrateDesktopMetricsForProfile, recordDislike } from './desktop-metrics'
+import { clearDurableStatusState } from './durable-status-holds'
 import { dialedGatewayModeFor } from './gateway'
 import { dropPortalAgentProjects, rekeyPortalAgentProjects } from './portal-projects'
 import {
@@ -62,7 +59,7 @@ import { forgetPendingRuntimeTabs } from './preview-ownership'
 import { dropPreviewArtifactsForProfile, migratePreviewArtifactsForProfile } from './preview-status'
 import { $activeGatewayProfile, normalizeProfileKey } from './profile'
 import { renameLocalOwnerRoute } from './profile-owner-rename'
-import { $projectTree } from './project-tree'
+import { $projectTree, allProjectTreeSessions } from './project-tree'
 import { clearAllProviderWaits, clearSessionProviderWait } from './provider-wait'
 import {
   $activeSessionId,
@@ -114,6 +111,7 @@ import {
   toStoredTile
 } from './session-tile-identity'
 import { nextWorkspaceSession, orderTilesByTree } from './session-tile-order'
+import { flushSettledTranscriptTail } from './session-transcript-tail-flush'
 import { ackStoredSessionId, isMessagingCompletion, markSessionUnreadFinished } from './session-unread'
 import { $sessionListSpansProfiles } from './shell-policy'
 import { migrateTranscriptTailsForProfile } from './transcript-tail-cache'
@@ -977,11 +975,8 @@ export function releaseSessionTranscript(runtimeId: string, state?: ClientSessio
   if (!retained) {
     return
   }
-
-  const lightweight =
-    Array.isArray(retained.messages) && retained.messages.length === 0 ? retained : { ...retained, messages: [] }
-
-  $sessionStates.set({ ...current, [runtimeId]: lightweight })
+  flushSettledTranscriptTail(retained, runtimeSessionOwner(runtimeId), sessionNeedsInput(retained, runtimeId))
+  $sessionStates.set({ ...current, [runtimeId]: Array.isArray(retained.messages) && retained.messages.length === 0 ? retained : { ...retained, messages: [] } })
 }
 
 export function dropSessionState(runtimeId: string) {
@@ -1034,6 +1029,7 @@ export function clearAllSessionStates() {
   forgetPendingRuntimeTabs()
   $stalledSessionIds.set([])
   $sessionStates.set({})
+  clearDurableStatusState()
 }
 
 /** Downgrade cached busy/awaiting states after a gateway reconnect.
@@ -2793,10 +2789,7 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
   migrateAgentSidebarPreferences({ connectionId: null, profile: from }, to)
   // Redesign projects live under the same agent key: a rename carries them, or the
   // renamed profile opens with an empty project list while the old name keeps them.
-  rekeyPortalAgentProjects(
-    agentSidebarKey({ connectionId: null, profile: from }),
-    agentSidebarKey({ connectionId: null, profile: to })
-  )
+  rekeyPortalAgentProjects({ connectionId: null, profile: from }, { connectionId: null, profile: to })
   migrateQueuedLaunchPicksForProfile(from, to)
 }
 
@@ -2872,13 +2865,7 @@ export const $focusedSessionState = computed([$focusedRuntimeId, $sessionStates]
 function focusedSessionRow(storedSessionId: string): SessionInfo | undefined {
   return (
     ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, storedSessionId)) ??
-    $projectTree
-      .get()
-      .flatMap(project => [
-        ...(project.previewSessions ?? []),
-        ...project.repos.flatMap(repo => repo.groups.flatMap(group => group.sessions))
-      ])
-      .find(s => sessionMatchesStoredId(s, storedSessionId))
+    allProjectTreeSessions().find(s => sessionMatchesStoredId(s, storedSessionId))
   )
 }
 

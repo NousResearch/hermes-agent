@@ -310,10 +310,12 @@ async def _submit_xai_video_payload(api_key: str, base_url: str, endpoint: str, 
     if status != "done":
         message = (body.get("error", {}) or {}).get("message") or body.get("message")
         return _xai_error(message or f"xAI video request ended with status '{status}'", f"xai_{status}", prompt, model=resolved_model)
-    video = body.get("video") if isinstance(body.get("video"), dict) else {}
+    raw_video = body.get("video")
+    video: dict[str, Any] = raw_video if isinstance(raw_video, dict) else {}
     # Primary URL is the stored files-cdn HTTPS MP4 (``public_url``) when storage is enabled, else xAI's temporary
     # ``video.url``; pass it as ``video_url`` for edit/extend chaining. The temporary URL is only reported when it differs.
-    file_output = video.get("file_output") if isinstance(video.get("file_output"), dict) else {}
+    raw_file_output = video.get("file_output")
+    file_output: dict[str, Any] = raw_file_output if isinstance(raw_file_output, dict) else {}
     stored_public, temporary = (v.strip() if isinstance(v, str) else None for v in (file_output.get("public_url"), video.get("url")))
     public_video_url = stored_public or temporary or ""
     if not public_video_url:

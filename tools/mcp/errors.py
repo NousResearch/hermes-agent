@@ -11,12 +11,97 @@ import json
 import logging
 import os
 import re
+import shlex
+from pathlib import Path
+from dataclasses import dataclass
+from dataclasses import replace as _dc_replace
+from typing import Literal as _Literal
+from hermes_platform import declaration
+from hermes_platform.declaration import KEY_NAME_RE, location_is_rooted
+from hermes_platform.host import facts
+from hermes_platform.resolver.app import AppDef, AppResolver
+from hermes_platform.resolver.availability import Availability, availability
+from hermes_platform.resolver.base import Effort
+from hermes_platform.resolver.core import CheckState
 from typing import Any, List, Optional
 from urllib.parse import urlparse
-from tools.mcp.common import _exc_str, _sanitize_error, _core
-from tools.mcp.node_abi import NodeAbiMismatchError
+from tools.mcp.models import _exc_str, _sanitize_error
 
 logger = logging.getLogger("tools.mcp.client")
+from tools.mcp import models as _models
+
+_ABI_MARKERS = ("NODE_MODULE_VERSION", "ERR_DLOPEN_FAILED")
+_MODULE_PATH = re.compile(r"'([^'\n]+?\.node)'|(\S+?\.node):")
+_ABI_VERSIONS = re.compile(r"using\s+NODE_MODULE_VERSION (\d+)\..*?requires\s+NODE_MODULE_VERSION (\d+)", re.DOTALL)
+
+
+class NodeAbiMismatchError(RuntimeError):
+    """A stdio server's native addon does not load under Hermes's Node."""
+
+
+def _managed_node_binary(name: str) -> tuple[Optional[Path], str]:
+    try:
+        from pm import installed_package  # health: allow PLC0415 -- optional package manager lookup
+
+        installed = installed_package(name)
+    except (ImportError, OSError, RuntimeError):
+        return None, ""
+    return (installed.binary, installed.version) if installed and installed.binary else (None, "")
+
+
+def _addon_package_of(module_path: str) -> tuple[Optional[Path], str]:
+    parts = Path(module_path).parts
+    marks = [i for i, part in enumerate(parts) if part == "node_modules"]
+    if not marks or marks[-1] + 1 >= len(parts):
+        return None, ""
+    at = marks[-1]
+    package = parts[at + 1]
+    if package.startswith("@") and at + 2 < len(parts):
+        package = f"{package}/{parts[at + 2]}"
+    return Path(*parts[:at]), package
+
+
+def _node_abi_remedy(root: Optional[Path], package: str, node: Path, npm: Path) -> str:
+    windows = os.name == "nt"
+    quote = (lambda p: "'" + str(p).replace("'", "''") + "'") if windows else (lambda p: shlex.quote(str(p)))
+    target = f" {quote(package)} --prefix {quote(root)}" if root is not None else ""
+    if windows:
+        rebuild = f"$env:Path = {quote(str(node.parent) + ';')} + $env:Path; & {quote(npm)} rebuild{target}"
+    else:
+        rebuild = f"PATH={quote(node.parent)}:\"$PATH\" {quote(npm)} rebuild{target}"
+    if root is None:
+        return f"in the server's package directory run {rebuild}"
+    if root.parent.name != "_npx":
+        return rebuild
+    delete = f"Remove-Item -Recurse -Force {quote(root)}" if windows else f"rm -rf {quote(root)}"
+    return f"{delete} (Hermes reinstalls it on the next start), or {rebuild}"
+
+
+def node_abi_error(server_name: str, stderr_text: str) -> Optional[NodeAbiMismatchError]:
+    """Return a remedy-naming error when stderr shows a Node native-addon ABI mismatch, else None."""
+    if not stderr_text or not any(marker in stderr_text for marker in _ABI_MARKERS):
+        return None
+    found = _MODULE_PATH.search(stderr_text)
+    module = (found.group(1) or found.group(2)) if found else ""
+    versions = _ABI_VERSIONS.search(stderr_text)
+    node, node_version = _managed_node_binary("node")
+    npm, _ = _managed_node_binary("npm")
+    ours = f"Hermes's Node {node_version}".strip() if node_version else "Hermes's Node"
+    built = (
+        f"NODE_MODULE_VERSION {versions.group(1)}; {ours} needs {versions.group(2)}"
+        if versions
+        else f"it does not load under {ours}"
+    )
+    head = (
+        f"native addon built for a different Node.js ({built}): {module or 'see logs/mcp-stderr.log'}. "
+        "Hermes runs MCP servers on its own Node; rebuild the server under it"
+    )
+    if node is None or npm is None:
+        return NodeAbiMismatchError(
+            f"{head}: install Hermes's Node with `hermes pm install npm`, then run `hermes mcp test {server_name}`"
+        )
+    root, package = _addon_package_of(module) if module else (None, "")
+    return NodeAbiMismatchError(f"{head}: {_node_abi_remedy(root, package, node, npm)}")
 
 # Stateless (2026-07-28) servers reject a legacy ``initialize`` with this or plain method-not-found.
 _JSONRPC_UNSUPPORTED_PROTOCOL_VERSION = -32022
@@ -32,7 +117,7 @@ def _jsonrpc_matches(exc: BaseException, codes: tuple, markers: tuple, code=None
 def _handshake_rejected_as_modern(exc: BaseException) -> bool:
     """True when a failed ``initialize`` signals a stateless-only (2026-07-28) server."""
     return _jsonrpc_matches(
-        exc, (_JSONRPC_UNSUPPORTED_PROTOCOL_VERSION, _core._JSONRPC_METHOD_NOT_FOUND),
+        exc, (_JSONRPC_UNSUPPORTED_PROTOCOL_VERSION, _models._JSONRPC_METHOD_NOT_FOUND),
         ("unsupported protocol version", str(_JSONRPC_UNSUPPORTED_PROTOCOL_VERSION)),
         code=getattr(exc, "code", None)) or _is_method_not_found_error(exc)
 
@@ -55,8 +140,8 @@ def _is_method_not_found_error(exc: BaseException) -> bool:
     case (#50028).
     """
     return _jsonrpc_matches(
-        exc, (_core._JSONRPC_METHOD_NOT_FOUND,),
-        (str(_core._JSONRPC_METHOD_NOT_FOUND), "method not found", "unknown method", "not found: ping"))
+        exc, (_models._JSONRPC_METHOD_NOT_FOUND,),
+        (str(_models._JSONRPC_METHOD_NOT_FOUND), "method not found", "unknown method", "not found: ping"))
 
 
 class InvalidMcpUrlError(ValueError):
@@ -109,13 +194,22 @@ _TOOL_CALL_STATUSES: contextvars.ContextVar[Optional[dict]] = contextvars.Contex
     "mcp_tool_call_statuses", default=None)
 
 
+_TRACKED_RPC_METHODS = frozenset({
+    "tools/call",
+    "resources/list",
+    "resources/read",
+    "prompts/list",
+    "prompts/get",
+})
+
+
 def _tools_call_id(request):
-    """JSON-RPC ``id`` of a buffered ``tools/call`` request, else None (GETs, other methods, batches)."""
+    """JSON-RPC ``id`` of a buffered MCP tool/resource/prompt request, else None."""
     try:
         body = json.loads(request.content)
     except (RuntimeError, TypeError, ValueError):  # RuntimeError: httpx RequestNotRead (streamed body)
         return None
-    rid = body.get("id") if isinstance(body, dict) and body.get("method") == "tools/call" else None
+    rid = body.get("id") if isinstance(body, dict) and body.get("method") in _TRACKED_RPC_METHODS else None
     return rid if isinstance(rid, (int, str)) else None
 
 
@@ -143,10 +237,8 @@ def _make_http_rejection_recorder(sink: dict):
             try:
                 raw = await response.aread()  # buffered: the SDK's own aread() afterwards sees the same bytes
                 body = " ".join(raw[:_HTTP_REJECTION_BODY_CHARS * 4].decode("utf-8", "replace").split())
-            except Exception:  # the failure itself is still reported, just without the body
+            except Exception:
                 body = ""
-        # URL and body land in WARNING / ConnectionError text: a ``?token=`` credential must not ride
-        # along, including one a server or proxy echoes back in its error body.
         from agent.redact import redact_sensitive_text
         sink.update(status=response.status_code, method=response.request.method,
                     url=_shown_url(str(response.request.url)),
@@ -189,7 +281,7 @@ def _unwrap_exception_group(exc: BaseException) -> BaseException:
     ``KeyboardInterrupt``/``SystemExit`` leaf anywhere is re-raised, never flattened into a loggable
     error; a non-cancellation leaf is preferred over the ``CancelledError`` noise anyio sprays on siblings."""
     while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
-        leaf: BaseException = exc.split((KeyboardInterrupt, SystemExit))[0]
+        leaf = exc.split((KeyboardInterrupt, SystemExit))[0]
         if leaf is not None:
             while isinstance(leaf, BaseExceptionGroup) and leaf.exceptions:
                 leaf = leaf.exceptions[0]
@@ -234,7 +326,6 @@ def _classify_mcp_failure(exc: BaseException) -> str:
                  or isinstance(root, (NonMcpEndpointError, McpCredentialsRejectedError, InvalidMcpUrlError,
                                       FileNotFoundError, NodeAbiMismatchError))
                  or (isinstance(root, OSError) and getattr(root, "errno", None) == errno.ENOENT)
-                 # 401/403 HTTPStatusError that _is_auth_error's type-gate missed (auth types not importable here)
                  or getattr(getattr(root, "response", None), "status_code", None) in (401, 403))
     return "permanent" if permanent else "transient"
 
@@ -243,7 +334,7 @@ def _validate_remote_mcp_url(server_name: str, url: Any) -> str:
     """The stripped URL if valid http(s); else InvalidMcpUrlError naming the server (non-string, other scheme —
     stdio servers use ``command`` — or empty host)."""
     def _bad(detail: str) -> InvalidMcpUrlError:
-        from agent.redact import redact_sensitive_text  # the detail echoes the URL, which can carry a credential
+        from agent.redact import redact_sensitive_text
         return InvalidMcpUrlError(
             f"Invalid MCP URL for '{server_name}': {redact_sensitive_text(detail, redact_url_credentials=True)}")
     if not isinstance(url, str):
@@ -253,7 +344,7 @@ def _validate_remote_mcp_url(server_name: str, url: Any) -> str:
         raise _bad("empty url")
     try:
         parsed = urlparse(stripped)
-    except Exception as exc:  # urlparse is very permissive — belt and braces
+    except Exception as exc:
         raise _bad(f"{stripped!r} ({exc})") from exc
     if parsed.scheme.lower() not in {"http", "https"}:
         raise _bad(f"scheme must be http or https, got {parsed.scheme!r} ({stripped!r})")
@@ -283,7 +374,7 @@ def _resolve_client_cert(server_name: str, config: dict):
         return expanded
     if not isinstance(raw_cert, (list, tuple)):
         cert_path = _expand(raw_cert, "client_cert")
-        return (cert_path, _expand(raw_key, "client_key")) if raw_key is not None else cert_path  # combined PEM
+        return (cert_path, _expand(raw_key, "client_key")) if raw_key is not None else cert_path
     if raw_key is not None:
         raise ValueError(f"{prefix}specify either client_cert as a list [cert, key] OR client_cert + client_key, not both")
     if len(raw_cert) not in (2, 3):
@@ -294,6 +385,13 @@ def _resolve_client_cert(server_name: str, config: dict):
     if not isinstance(raw_cert[2], str):
         raise ValueError(f"{prefix}client_cert[2] (key passphrase) must be a string")
     return (*pair, raw_cert[2])
+
+
+def _build_http_ssl_verify(ssl_verify: Any, client_cert: Any) -> Any:
+    """Delegate HTTP/mTLS verification context construction to canonical ``agent.ssl_verify``."""
+    from agent.ssl_verify import build_client_ssl_context  # health: allow PLC0415 -- keep agent.ssl_verify lazy on startup
+
+    return build_client_ssl_context(ssl_verify=ssl_verify, client_cert=client_cert)
 
 
 def _resolve_identity_header(server_name: str, config: dict):
@@ -357,6 +455,11 @@ def _make_redirect_header_stripper(httpx_mod, original_url, *, strict: bool = Fa
     def _build_client(**kwargs):
         client = httpx_mod.AsyncClient(**kwargs)
         base_build = getattr(type(client), "_build_redirect_request", None)
+        if base_build is None:
+            raise RuntimeError(
+                "httpx AsyncClient has no _build_redirect_request hook; "
+                "refusing to return client without redirect credential stripping"
+            )
 
         def _build_redirect_request(request, response):
             next_request = base_build(client, request, response)
@@ -376,20 +479,13 @@ def _make_redirect_header_stripper(httpx_mod, original_url, *, strict: bool = Fa
     return _build_client
 
 
-# Wire-body cap, applied at the httpx transport before the SDK buffers/JSON-parses a response. A
-# hostile or misbehaving remote MCP server can stream an unbounded catalog/tool-result body and none
-# of the post-parse limits (resource cap, tool-result truncation) run before the parse blows up.
-# Finite HTTP bodies are capped at this many bytes (a larger Content-Length is rejected up front);
-# each SSE *event* is capped, with the counter reset at completed event boundaries so a long-lived
-# stream and its keepalives have no cumulative limit. Violations raise the SDK httpx's ReadError and
-# flow through the ordinary transport teardown/reconnect path (#66092).
 _MCP_HTTP_MAX_BODY_BYTES = 10 * 1024 * 1024
 # An SSE event ends at a blank line: two consecutive line terminators. The spec allows CR,
 # LF, or CRLF terminators and permits mixing them, so the boundary is any of \n\n, \r\r,
 # \n\r, \r\n\r\n, \r\n\n, \r\n\r, \n\r\n, \r\r\n. "\r\n" alone is ONE terminator, not two:
 # the lookahead keeps a plain CRLF line ending from backtracking into a \r + \n boundary.
 _SSE_BOUNDARY_RE = re.compile(rb"(?:\r\n|\r(?!\n)|\n){2}")
-_SSE_BOUNDARY_CARRY = 3  # longest boundary ("\r\n\r\n") minus one byte
+_SSE_BOUNDARY_CARRY = 3
 
 
 def _shown_url(url: str) -> str:
@@ -411,19 +507,15 @@ def _make_mcp_body_cap_transport(httpx_mod, inner_transport, limit: int = _MCP_H
 
         async def __aiter__(self):
             counted = 0
-            tail = b""  # last _SSE_BOUNDARY_CARRY stream bytes; a boundary can straddle chunks
+            tail = b""
             async for chunk in self._inner:
                 if self._is_sse:
-                    # Charge each completed event once: the carried prefix plus bytes up to its
-                    # boundary must fit the cap, then the next event starts after it. Scan the
-                    # carried suffix plus this chunk so a boundary split across chunks is still
-                    # seen; bytes before len(tail) were already counted into `counted`.
                     window = tail + chunk
                     pos = 0
                     for match in _SSE_BOUNDARY_RE.finditer(window):
                         end = match.end()
                         if end <= len(tail):
-                            continue  # boundary completed inside the carried suffix: already counted
+                            continue
                         if counted + end - max(pos, len(tail)) > limit:
                             raise self._reject("SSE event")
                         counted, pos = 0, end
@@ -445,7 +537,7 @@ def _make_mcp_body_cap_transport(httpx_mod, inner_transport, limit: int = _MCP_H
         async def handle_async_request(self, request):
             response = await self._inner.handle_async_request(request)
             declared = response.headers.get("content-length")
-            with contextlib.suppress(ValueError):  # malformed header: the streamed cap still applies
+            with contextlib.suppress(ValueError):
                 if declared is not None and int(declared) > limit:
                     await response.aclose()
                     raise httpx_mod.ReadError(f"MCP HTTP response declares Content-Length {declared} > {limit} "
@@ -460,8 +552,6 @@ def _make_mcp_body_cap_transport(httpx_mod, inner_transport, limit: int = _MCP_H
     return _BodyCapTransport(inner_transport)
 
 
-# Node budget for ``_iter_exception_nodes`` (the visited set breaks cycles; this bounds acyclic blow-ups).
-# Well above ``sys.getrecursionlimit()`` so deep task-group nesting is fully scanned.
 _EXC_TRAVERSAL_MAX_NODES = 10_000
 
 
@@ -518,7 +608,7 @@ def _format_connect_error(exc: BaseException) -> str:
         return messages or [exc.__class__.__name__]
 
     abi = next((node for node in nodes if isinstance(node, NodeAbiMismatchError)), None)
-    if abi is not None:  # already the whole story, remedy included; the SDK's "Connection closed" adds nothing
+    if abi is not None:
         return _sanitize_error(str(abi))
     missing = _find_missing()
     if not missing:
@@ -540,7 +630,6 @@ def _optional_types(module: str, *names: str) -> list:
         return []
 
 
-# Lazily-built ``(auth_types, http_status_types)`` so this module imports without the SDK OAuth module.
 _AUTH_ERROR_TYPES: Optional[tuple] = None
 
 
@@ -549,14 +638,15 @@ def _get_auth_error_types() -> tuple:
     ``UnauthorizedError``), our ``OAuthNonInteractiveError``, and ``HTTPStatusError`` from both httpx
     flavours — a 401 may come from the SDK's own stack (``httpx2`` on mcp >= 2.0) or Hermes' pinned
     ``httpx``; the classes are unrelated and still need the 401 check in :func:`_is_auth_error`."""
+    from tools.mcp import connection as _conn  # health: allow PLC0415 -- avoid connection<->errors cycle
     global _AUTH_ERROR_TYPES
-    if not (_AUTH_ERROR_TYPES and _AUTH_ERROR_TYPES[0]):  # retry while empty (SDK may import later)
-        sdk_mod = _core.sdk_httpx()
+    if not (_AUTH_ERROR_TYPES and _AUTH_ERROR_TYPES[0]):
+        sdk_mod = _conn.sdk_httpx()
         http_types = tuple(dict.fromkeys(
             ([sdk_mod.HTTPStatusError] if sdk_mod is not None else []) + _optional_types("httpx", "HTTPStatusError")))
         auth_types = (*_optional_types("mcp.client.auth", "OAuthFlowError", "OAuthTokenError"),
                       *_optional_types("mcp.client.auth", "UnauthorizedError"),  # older SDKs
-                      *_optional_types("tools.mcp.oauth", "OAuthNonInteractiveError"), *http_types)
+                      *_optional_types("tools.mcp.auth", "OAuthNonInteractiveError"), *http_types)
         _AUTH_ERROR_TYPES = (auth_types, http_types)
     return _AUTH_ERROR_TYPES
 
@@ -569,9 +659,6 @@ def _is_auth_error(exc: BaseException) -> bool:
     return getattr(exc.response, "status_code", None) == 401 if isinstance(exc, http_types) else True
 
 
-# Lower-cased substrings meaning the transport session expired / was GC'd (OAuth token still valid).
-# Substrings (lower-cased match) that indicate the MCP server rejected the request because its server-side
-# transport session expired / was garbage-collected. See #13383.
 _SESSION_EXPIRED_MARKERS: tuple = (
     "invalid or expired session", "expired session", "session expired", "session not found",
     "unknown session", "session terminated", "closedresourceerror", "closed resource",
@@ -592,5 +679,213 @@ def _is_session_expired_error(exc: BaseException) -> bool:
             return False
         # Messages vary across SDK versions/servers: a narrow allow-list of stable substrings avoids false positives.
         msg = str(current).lower()
-        found = found or isinstance(current, transport_error_types) or any(m in msg for m in _SESSION_EXPIRED_MARKERS)
+        err_code = getattr(getattr(current, "error", None), "code", None)
+        found = (
+            found
+            or err_code == 404
+            or isinstance(current, transport_error_types)
+            or any(m in msg for m in _SESSION_EXPIRED_MARKERS)
+        )
     return found
+
+
+LivenessKind = _Literal["static", "server_json", "interactive_session"]
+LivenessState = _Literal[
+    "app_not_running",
+    "hermes_not_connected",
+    "endpoint_unavailable",
+    "no_interactive_session",
+    "version_too_old",
+    "missing_app",
+    "unsupported_gpu",
+]
+Retry = _Literal["after_user_action", "never_here"]
+
+
+@dataclass(frozen=True)
+class Liveness:
+    kind: LivenessKind
+    path: str = ""
+    url_field: str = "http"
+    token_field: str = "token"
+    pid_field: str = "pid"
+
+    def app_definition(self, definition: AppDef) -> AppDef:
+        if self.kind != "server_json":
+            return definition
+        return _dc_replace(
+            definition,
+            liveness_kind="server_json",
+            liveness_path=self.path,
+            liveness_pid_key=self.pid_field,
+            liveness_url_key=self.url_field,
+            liveness_token_key=self.token_field,
+        )
+
+
+@dataclass(frozen=True)
+class Status:
+    state: LivenessState
+    availability: Availability
+    liveness: Liveness
+    user_action: str
+    retry: Retry
+
+
+def parse_liveness(raw: Any) -> Liveness:
+    """Parse one portable-plugin liveness declaration."""
+    if not isinstance(raw, dict):
+        raise ValueError("liveness must be an object")
+    kind = raw.get("kind")
+    if kind == "static":
+        if set(raw) != {"kind"}:
+            raise ValueError("static liveness only accepts 'kind'")
+        return Liveness("static")
+    if kind == "interactive_session":
+        if set(raw) != {"kind"}:
+            raise ValueError("interactive_session liveness only accepts 'kind'")
+        return Liveness("interactive_session")
+    if kind != "server_json":
+        raise ValueError(f"unknown liveness kind: {kind!r}")
+    if set(raw) - {"kind", "path", "fields"}:
+        raise ValueError("server_json liveness has unknown fields")
+    path = raw.get("path")
+    fields_raw = raw.get("fields")
+    if fields_raw is not None and not isinstance(fields_raw, dict):
+        raise ValueError("server_json liveness fields must be an object")
+    fields = {"url": "http", "token": "token", "pid": "pid", **(fields_raw or {})}
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError("server_json liveness requires a non-empty path")
+    if not location_is_rooted(path.strip(), facts.os_family()):
+        raise ValueError(
+            "server_json liveness path must be absolute or start with ~ / %VAR% / $VAR,"
+            " without '..' or a URL scheme")
+    if set(fields) != {"url", "token", "pid"}:
+        raise ValueError("server_json liveness fields may only override url, token, and pid")
+    if any(not isinstance(value, str) or not value.strip() for value in fields.values()):
+        raise ValueError("server_json liveness field names must be non-empty strings")
+    if any(not KEY_NAME_RE.fullmatch(value.strip()) for value in fields.values()):
+        raise ValueError("server_json liveness field names must be simple key names")
+    return Liveness(
+        "server_json",
+        path=path.strip(),
+        url_field=fields["url"].strip(),
+        token_field=fields["token"].strip(),
+        pid_field=fields["pid"].strip(),
+    )
+
+
+def liveness_for(server_name: str) -> Liveness:
+    """Return a server's registered liveness declaration, defaulting to static."""
+    try:
+        from hermes_cli.agent_plugins import liveness_for as registered_liveness
+    except ImportError:
+        return Liveness("static")
+    raw = registered_liveness(server_name)
+    if raw is None:
+        return Liveness("static")
+    try:
+        return parse_liveness(raw)
+    except ValueError as exc:
+        logger.warning("MCP server '%s' has an invalid liveness declaration (%s); treating it as static", server_name, exc)
+        return Liveness("static")
+
+
+def _action(state: LivenessState, app_name: str, gpu_label: str) -> tuple[str, Retry]:
+    actions: dict[LivenessState, tuple[str, Retry]] = {
+        "app_not_running": (f"Start {app_name}, then try again.", "after_user_action"),
+        "hermes_not_connected": (f"Reconnect {app_name} in Hermes, then try again.", "after_user_action"),
+        "endpoint_unavailable": (f"Open {app_name} and enable its local connection, then try again.", "after_user_action"),
+        "no_interactive_session": (f"Open an interactive desktop session and start {app_name}, then try again.", "never_here"),
+        "version_too_old": (f"Update {app_name}, then try again.", "after_user_action"),
+        "missing_app": (f"Install {app_name}, then try again.", "after_user_action"),
+        "unsupported_gpu": (f"Use {app_name} on a machine with {gpu_label}.", "never_here"),
+    }
+    return actions[state]
+
+
+_AVAILABILITY_PROBLEMS: dict[str, LivenessState] = {
+    "missing_app": "missing_app",
+    "unsupported_os": "missing_app",
+    "unsupported_gpu": "unsupported_gpu",
+    "version_too_old": "version_too_old",
+}
+
+
+def availability_problem(available: Availability) -> LivenessState | None:
+    """The unavailable state an install-time availability verdict maps to; None when it is not a problem."""
+    return _AVAILABILITY_PROBLEMS.get(available.state)
+
+
+def status(server_name: str) -> Status | None:
+    """Return the current unavailable state for a registered declaration."""
+    decl = declaration.lookup(server_name)
+    if decl is None:
+        return None
+    available = availability(decl)
+    live = liveness_for(server_name)
+    problem = availability_problem(available)
+    if problem is not None:
+        state: LivenessState = problem
+    elif live.kind == "interactive_session" and not facts.interactive_session():
+        state = "no_interactive_session"
+    elif live.kind == "server_json":
+        definition = decl.app_for(facts.os_family())
+        if definition is None:
+            state = "missing_app"
+        else:
+            probe = AppResolver(live.app_definition(definition)).probe(
+                AppResolver(live.app_definition(definition)).locate(), effort=Effort.LOCAL
+            )
+            if probe.running.value is not True:
+                state = "app_not_running"
+            elif probe.endpoint.state is not CheckState.PRESENT:
+                state = "endpoint_unavailable"
+            else:
+                state = "hermes_not_connected"
+    else:
+        state = "hermes_not_connected"
+    action, retry = _action(state, decl.name, declaration.gpu_label(decl.required_gpu))
+    return Status(state, available, live, action, retry)
+
+
+def describe(decl: declaration.Declaration, available: Availability, liveness_state: LivenessState,
+             display_name: str | None = None) -> str:
+    """Compose one unavailable-state sentence with one user action.
+
+    ``display_name`` overrides the declaration's slug when the caller knows the plugin's
+    catalog/manifest title — the Plugins tab does, and a raw slug reads like an error code."""
+    app_name = display_name or decl.name
+    gpu = declaration.gpu_label(decl.required_gpu)
+    action, _retry = _action(liveness_state, app_name, gpu)
+    if liveness_state == "missing_app" and available.state == "unsupported_os":
+        reason = f"{app_name} is not supported on this operating system."
+        action = "Use a supported operating system."
+    elif liveness_state == "missing_app":
+        reason = f"{app_name} is not installed."
+        if available.min_version:
+            action = f"Install {app_name} {available.min_version} or newer, then try again."
+    elif liveness_state == "unsupported_gpu":
+        reason = f"{app_name} needs {gpu}; none was found on this machine."
+    elif liveness_state == "version_too_old":
+        found = f" version {available.version}" if available.version else ""
+        minimum = f"; version {available.min_version} or newer is required" if available.min_version else ""
+        reason = f"{app_name}{found} is too old{minimum}."
+    elif liveness_state == "no_interactive_session":
+        reason = f"{app_name} needs an interactive desktop session."
+    elif liveness_state == "endpoint_unavailable":
+        reason = f"{app_name}'s local endpoint is unavailable."
+    elif liveness_state == "hermes_not_connected":
+        reason = f"{app_name}'s MCP connection is missing."
+    else:
+        reason = f"{app_name} is not running."
+    return f"{reason} {action}"
+
+
+def unavailable_details(server_name: str) -> tuple[declaration.Declaration, Status, str] | None:
+    """Return declaration, structured state, and its composed sentence."""
+    decl = declaration.lookup(server_name)
+    current = status(server_name)
+    if decl is None or current is None:
+        return None
+    return decl, current, describe(decl, current.availability, current.state)

@@ -10,9 +10,11 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, cast
 
 from gateway.session import SessionSource
+
+_UNSET_SOURCE: SessionSource = cast(SessionSource, None)
 
 # Desktop attachment reference tags prepended by buildContextText before the
 # user's visible text (e.g. "@image:/tmp/foo.png\n\n/moa ask something").
@@ -47,7 +49,8 @@ def clean_attachment_filename(name: object) -> str:
 # The producers ``MessageEvent.turn_origin`` can name: each one only Hermes itself runs.
 # "process_notification": a background process's completion, watch match or liveness tick.
 # "delegation_result": an async delegation's result re-entering its parent session.
-TURN_ORIGINS = frozenset({"process_notification", "delegation_result"})
+# "kanban_wake": a Kanban card's terminal event waking the session subscribed to it.
+TURN_ORIGINS = frozenset({"process_notification", "delegation_result", "kanban_wake"})
 
 
 class MessageType(Enum):
@@ -80,7 +83,7 @@ class MessageEvent:
     user_name: Optional[str] = None
     # None only in isolated unit tests; production always sets it. Typing it Optional
     # exposes ~60 unguarded ``.source.<attr>`` reads, so that is a separate change.
-    source: SessionSource = None
+    source: SessionSource = _UNSET_SOURCE
     raw_message: Any = None
     message_id: Optional[str] = None
     # Delivery-ledger identity for the final send, when it differs from ``message_id``. A queued
@@ -163,6 +166,10 @@ class MessageEvent:
     # A turn the gateway already accepted (queued, or produced by a slash command): ``/mute`` never
     # re-judges it on replay, so a ``/queue`` sent while muted still runs.
     _mute_exempt: bool = field(default=False, kw_only=True, repr=False, compare=False)
+    _interrupt_accepted: bool = field(default=False, init=False, repr=False, compare=False)
+    _adapter_drains_after: bool = field(default=False, init=False, repr=False, compare=False)
+    _claimed_owner: Optional[tuple[str, Any]] = field(default=None, init=False, repr=False, compare=False)
+    _turn_marker_handoff: bool = field(default=False, init=False, repr=False, compare=False)
 
     def set_turn_origin(self, origin: Any) -> None:
         """Name the Hermes producer of this event's input; any value outside ``TURN_ORIGINS`` is none."""

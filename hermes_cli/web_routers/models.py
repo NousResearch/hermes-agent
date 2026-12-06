@@ -21,6 +21,7 @@ from agent.process_transport import is_local_server
 from starlette.concurrency import run_in_threadpool
 from hermes_cli.web_models import ModelAssignment, MoaConfigPayload, MoaModelSlot
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
+from hermes_cli.config_worker_save import merge_partial_save
 from hermes_cli.web_routers._common import config_write_scope, http_failure
 
 _log = logging.getLogger("hermes_cli.web_server")
@@ -385,9 +386,9 @@ def set_moa_models(body: MoaConfigPayload, profile: Optional[str] = None):
                     existing_active = existing_moa.get("active_preset")
                     if isinstance(existing_active, str) and existing_active in existing_presets:
                         normalized["active_preset"] = existing_active
-            updated = config_mod._merge_partial_save(raw_cfg, {"moa": normalized})
+            updated = merge_partial_save(raw_cfg, {"moa": normalized})
             if not legacy_flat_update:
-                # ``_merge_partial_save`` retains undeclared metadata on surviving presets;
+                # ``merge_partial_save`` retains undeclared metadata on surviving presets;
                 # filter after that merge so omitted names are authoritative deletions.
                 merged_presets = updated["moa"]["presets"]
                 updated["moa"]["presets"] = {

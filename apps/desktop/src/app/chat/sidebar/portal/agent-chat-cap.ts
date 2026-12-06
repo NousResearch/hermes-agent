@@ -7,6 +7,16 @@ export const AGENT_CHAT_STEP = 10
 export const AGENT_CHAT_SNAP_REMAINING = 12
 /** Maximum extra unread rows kept above the fold when an agent is folded. */
 export const MAX_FOLDED_UNREAD_KEEP = 2
+/** Unread chats older than this stay in date order instead of jumping above newer read chats. */
+export const FOLDED_UNREAD_MAX_AGE_MS = 24 * 60 * 60 * 1000
+/** Chats opened from past the fold that stay in place after the user moves on (most recent first). */
+export const MAX_FOLDED_VISITED_KEEP = 2
+
+/** Whether an unread chat last active at `seconds` (epoch seconds) is recent enough to lift above
+ *  the fold. An undated row (an older backend) stays eligible. */
+export function liftsFoldedUnread(seconds: number, now: number): boolean {
+  return seconds <= 0 || now - seconds * 1000 <= FOLDED_UNREAD_MAX_AGE_MS
+}
 
 /** Rendered row and chrome heights (px) measured from live Chromium layout so water-fill uses
  *  real spare viewport height without overflowing sibling agents off-screen. */

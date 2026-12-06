@@ -973,12 +973,16 @@ def resume_run_record() -> Optional[Path]:
     """
     current = _current.get()
     found = read_run_record(str(current.data.get("update_id"))) if current is not None else None
-    if found is None:
+    if current is None or found is None:
         return None
     path, record = found
     if record.get("finished_at"):
+        token = getattr(current, "current_token", None)
         try:
-            _current.reset(current.current_token)
+            if token is not None:
+                _current.reset(token)
+            else:
+                _current.set(None)
         except ValueError:  # token from another context: pop THIS context only
             _current.set(None)
         return path
@@ -1005,10 +1009,12 @@ def finalize_interrupted_update_receipt(stop_reason: str, *, exit_code: int = 13
     if closed is not None:  # the completion child already closed the run
         return closed
     with suppress(Exception):
-        clone = copy.copy(_current.get())
-        clone.data = copy.deepcopy(clone.data)
-        clone.data["exit_code"] = int(exit_code)
-        _current.set(clone)
+        active = _current.get()
+        if active is not None:
+            clone = copy.copy(active)
+            clone.data = copy.deepcopy(clone.data)
+            clone.data["exit_code"] = int(exit_code)
+            _current.set(clone)
     return finalize_update_receipt("interrupted", stop_reason=stop_reason)
 
 

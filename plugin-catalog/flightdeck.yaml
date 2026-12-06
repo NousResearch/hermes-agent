@@ -1,21 +1,21 @@
 name: flightdeck
 title: Flightdeck
 repo: https://github.com/freemanconsulting/hermes-flightdeck
-sha: 120b99324f4817f5684609685cd3d68b5ebc58f7
-description: "Live air-traffic control for your agents and model servers — which agent holds which local GPU slot, who's queued, plan usage on cloud lanes, and opt-in capacity-aware subagent placement. Disclosure — records LLM request metadata (ids, profile, session, model, provider, base_url, timings, token counts, finish/error status, a clipped error message and a subagent's goal text; no prompts, message text, tool arguments or credentials) from every profile into one machine-wide SQLite file at <hermes root>/plugin-data/flightdeck/requests.db; reads every profile's config.yaml (provider base URLs, model names and its own settings only; the files can contain api_key values, which it never extracts, stores or sends) and every profile's state.db (session titles, read-only); sends GET-only metrics probes to declared model servers or to auto-discovered private/loopback provider URLs on each poll; the Desktop page reads plan usage through Hermes's model.options RPC; opt-in capacity routing (off by default) changes which local server delegate_task subagents run on."
+sha: 64df93741f1ffe7dc3e5aeea58d25b47870b1a56
+description: "Live air-traffic control for your agents and model servers — which agent holds which local GPU slot, who's queued, plan usage on cloud lanes, external CLI workers (agy, cursor, codex), and opt-in capacity-aware subagent placement. Disclosure — records LLM request metadata (ids, profile, session, model, provider, base_url, timings, token counts, finish/error status, a clipped error message and a subagent's goal text; no prompts, message text, tool arguments or credentials) from every profile into one machine-wide SQLite file at <hermes root>/plugin-data/flightdeck/requests.db; reads every profile's config.yaml (provider base URLs, model names and its own settings only; the files can contain api_key values, which it never extracts, stores or sends), state.db (session titles, read-only), processes.json, logs/process-results/proc_*.json (plus bounded stdout redirect files on exit for JSON token usage only), and Linux /proc (cmdline/stat/cwd) to surface active and recent agy/cursor/codex CLI workers without ever storing or returning prompts, raw commands, or env vars; when agy is installed and show_quota is on (the default), runs `agy --output-format json -p=/usage` on a 60 s TTL cache (zero turns/tokens) to display Antigravity plan-usage bars, and that agy process inherits Hermes' full environment, including provider API keys; sends GET-only metrics probes to declared model servers or to auto-discovered private/loopback provider URLs on each poll; the Desktop page reads plan usage through Hermes's model.options RPC; opt-in capacity routing (off by default) changes which local server delegate_task subagents run on."
 maintainer: freemanconsulting
 tier: community
 category: desktop
 requires_hermes: ">=0.22.5"
 docs_url: https://github.com/freemanconsulting/hermes-flightdeck#readme
-version: "0.1.2"
+version: "0.1.3"
 screenshots:
-  - https://raw.githubusercontent.com/freemanconsulting/hermes-flightdeck/120b99324f4817f5684609685cd3d68b5ebc58f7/docs/img/by-model.png
-  - https://raw.githubusercontent.com/freemanconsulting/hermes-flightdeck/120b99324f4817f5684609685cd3d68b5ebc58f7/docs/img/swim-lane.png
-  - https://raw.githubusercontent.com/freemanconsulting/hermes-flightdeck/120b99324f4817f5684609685cd3d68b5ebc58f7/docs/img/server-cards.png
-  - https://raw.githubusercontent.com/freemanconsulting/hermes-flightdeck/120b99324f4817f5684609685cd3d68b5ebc58f7/docs/img/cloud-cards.png
-  - https://raw.githubusercontent.com/freemanconsulting/hermes-flightdeck/120b99324f4817f5684609685cd3d68b5ebc58f7/docs/img/by-agent.png
-  - https://raw.githubusercontent.com/freemanconsulting/hermes-flightdeck/120b99324f4817f5684609685cd3d68b5ebc58f7/docs/img/routing.png
+  - https://raw.githubusercontent.com/freemanconsulting/hermes-flightdeck/64df93741f1ffe7dc3e5aeea58d25b47870b1a56/docs/img/by-model.png
+  - https://raw.githubusercontent.com/freemanconsulting/hermes-flightdeck/64df93741f1ffe7dc3e5aeea58d25b47870b1a56/docs/img/swim-lane.png
+  - https://raw.githubusercontent.com/freemanconsulting/hermes-flightdeck/64df93741f1ffe7dc3e5aeea58d25b47870b1a56/docs/img/server-cards.png
+  - https://raw.githubusercontent.com/freemanconsulting/hermes-flightdeck/64df93741f1ffe7dc3e5aeea58d25b47870b1a56/docs/img/cloud-cards.png
+  - https://raw.githubusercontent.com/freemanconsulting/hermes-flightdeck/64df93741f1ffe7dc3e5aeea58d25b47870b1a56/docs/img/by-agent.png
+  - https://raw.githubusercontent.com/freemanconsulting/hermes-flightdeck/64df93741f1ffe7dc3e5aeea58d25b47870b1a56/docs/img/routing.png
 readme: true
 platforms: []
 known_issues:

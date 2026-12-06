@@ -263,8 +263,8 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
     def _validate_update(op: PatchOperation) -> None:
         nonlocal real_change_count
         simulated, read_err = _read(op.file_path)
-        if read_err:
-            errors.append(f"{op.file_path}: {read_err}")
+        if read_err or simulated is None:
+            errors.append(f"{op.file_path}: {read_err or 'file content unavailable'}")
             return
         for hunk_index, hunk in enumerate(op.hunks, start=1):
             search_lines, replace_lines = _split_hunk(hunk)
@@ -507,9 +507,10 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
     """Apply each hunk via fuzzy replace, then write once."""
     from tools.fuzzy_match import boundary_note, fuzzy_find_and_replace, is_already_applied
     read_result = file_ops.read_file_raw(op.file_path)  # raw: no line numbers / truncation
-    if read_result.error:
-        return _fail(f"Cannot read file: {read_result.error}")
-    current_content = new_content = read_result.content
+    if read_result.error or read_result.content is None:
+        return _fail(f"Cannot read file: {read_result.error or 'file content unavailable'}")
+    current_content: str = read_result.content
+    new_content: str = current_content
     notes: list[str] = []  # escape-drift corrections, appended by fuzzy_find_and_replace
     strategies: list[str] = []  # the fuzzy strategies that located the hunks
     for hunk in op.hunks:
@@ -518,14 +519,15 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
             continue
         search_pattern, replacement = '\n'.join(search_lines), '\n'.join(replace_lines)
         if not search_lines:
-            new_content, err = _insert_addition_only(new_content, hunk, replacement)
-            if err:
-                return _fail(err)
+            inserted, err = _insert_addition_only(new_content, hunk, replacement)
+            if err or inserted is None:
+                return _fail(err or "Could not insert addition-only hunk")
+            new_content = inserted
             continue
         new_content, count, strategy, error = fuzzy_find_and_replace(
             new_content, search_pattern, replacement, replace_all=False, correction_notes=notes)
         if not (error and count == 0):
-            if count > 0:
+            if count > 0 and strategy is not None:
                 strategies.append(strategy)
             continue
         # Retry inside a window around the context hint, if any.
@@ -537,7 +539,8 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
                 new_content[window_start:window_end], search_pattern, replacement, replace_all=False,
                 correction_notes=notes)
             if count > 0:
-                strategies.append(strategy)
+                if strategy is not None:
+                    strategies.append(strategy)
                 new_content = new_content[:window_start] + window_new + new_content[window_end:]
                 error = None
         if error:

@@ -6,7 +6,11 @@ from pathlib import Path
 import subprocess
 import sys
 
-from hermes_cli._subprocess_compat import windows_detach_popen_kwargs, _WINDOWS_GATEWAY_BREAKAWAY_ENV
+from hermes_cli._subprocess_compat import (
+    _WINDOWS_GATEWAY_BREAKAWAY_ENV,
+    reap_in_background,
+    windows_detach_popen_kwargs,
+)
 from hermes_cli.gateway_launchd_runtime import GatewayJob, start_gateway_job
 from hermes_cli.gateway_runtime_service import RuntimeStartError, remaining
 from hermes_cli._startup_fast import project_root_str
@@ -68,6 +72,38 @@ CLIENT_ELEVATED_REMEDY = (
     "which locks every normal Hermes window out of it. Start Hermes from a normal (non-administrator) window")
 
 
+def _daemon_python(root: Path, home: Path) -> str:
+    """The interpreter an auto-started daemon of *home* runs on.
+
+    PM's committed Python tool when this install has a dependency environment for it to load --
+    never the invoking client's interpreter: a client shim on pre-PM Python must not decide the
+    daemon's ABI (its dependency generation, linked SQLite and logging all follow this
+    interpreter). get_python_path() falls back to sys.executable when the store records no Python.
+
+    The client's own interpreter in the two cases where the bare store Python would exit with
+    nothing to import. A launcher that named an install state (HERMES_INSTALL_STATE_DIR, inherited
+    by the child) chose this interpreter itself: under it bootstrap selects no recorded
+    environment. And an install with nothing committed under the daemon's home has no environment
+    to select: a checkout that runs on its own environment, on a computer whose tool store records
+    a Python.
+    """
+    from hermes_cli.gateway import get_python_path
+    from pm.environments import committed_venv_under, named_install_state_dir
+    if named_install_state_dir() is not None:
+        return sys.executable
+    try:
+        if committed_venv_under(root, home) is None:
+            return sys.executable
+    except (OSError, RuntimeError):
+        pass  # a record that cannot be read: the daemon's own start reports it with its remedy
+    return get_python_path()
+
+
+#: What makes a ``gateway run`` an on-demand one: no console output, and it ends by itself once idle. The
+#: update's restart of such a gateway (``gateway._gateway_run_args_for_profile``) keeps both.
+ON_DEMAND_RUN_FLAGS = ("--quiet", "--idle-exit")
+
+
 def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: bool = False,
                             force: bool = False) -> subprocess.Popen | GatewayJob:
     """Request a daemon, not readiness. Refuse Windows no-breakaway fallback.
@@ -90,18 +126,8 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
     # _apply_profile_override follows the sticky active_profile and boots the wrong
     # profile's daemon. A <root>/profiles/<name> home is already trusted as-is.
     selector = [] if home.parent.name == "profiles" else ["--profile", "default"]
-    # The daemon runs on PM's committed Python tool when one is recorded -- never the
-    # invoking client's interpreter: a client shim on pre-PM Python must not decide the
-    # daemon's ABI (its dependency generation, linked SQLite and logging all follow this
-    # interpreter). get_python_path() falls back to sys.executable when nothing is committed.
-    # A launcher that named an install state (HERMES_INSTALL_STATE_DIR, inherited by the child)
-    # chose this interpreter itself: under it bootstrap selects no recorded environment, so the
-    # bare store Python would exit with nothing to import. Keep the launcher's prepared one.
-    from hermes_cli.gateway import get_python_path
-    from pm.environments import named_install_state_dir
-    python = sys.executable if named_install_state_dir() is not None else get_python_path()
-    command = [python, "-m", "hermes_cli.main", *selector, "gateway", "run", "--quiet",
-               *(["--idle-exit"] if idle_exit else []), *(["--force"] if force else [])]
+    command = [_daemon_python(root, home), "-m", "hermes_cli.main", *selector, "gateway", "run",
+               *(ON_DEMAND_RUN_FLAGS if idle_exit else ON_DEMAND_RUN_FLAGS[:1]), *(["--force"] if force else [])]
     # The target profile's own secrets, never the launching client's: a `hermes -p work` client's
     # dotenv would otherwise become the default daemon's frozen launch env (host_gateway_child_env).
     from terminal_backends.local import gateway_child_env
@@ -136,14 +162,18 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
     with output:
         remaining(deadline)  # a spent deadline is the caller's "deadline", not a refusal
         try:
-            return subprocess.Popen(command, cwd=root, env=env, close_fds=True,
-                                    stdin=subprocess.DEVNULL, stdout=output, stderr=output,
-                                    # detached-spawn: ok — a gateway daemon launch must outlive its launcher
-                                    **windows_detach_popen_kwargs())
+            child = subprocess.Popen(command, cwd=root, env=env, close_fds=True,
+                                     stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+                                     # detached-spawn: ok — a gateway daemon launch must outlive its launcher
+                                     **windows_detach_popen_kwargs())
         except OSError as exc:
             # Only CreateProcess's own refusal is the job's verdict.
             reason = "windows_breakaway_unavailable" if sys.platform == "win32" else "spawn_failed"
             raise RuntimeStartError(reason, detail=os_refusal(exc)) from exc
+    # The caller only polls the daemon while it starts. A dashboard or attached client can outlive
+    # an idle-exit daemon, which would then stay a zombie of that client.
+    reap_in_background(child)
+    return child
 
 
 def os_refusal(exc: OSError) -> str | None:

@@ -181,35 +181,62 @@ printf '__HERMES_FS_SIZE__:%s\\n' "$size"
             raise SshWorkspaceFsError("EIO", "SSH filesystem returned invalid file data") from exc
         return data, size, target
 
-    def inspect_file(self, path: str) -> tuple[str, int]:
-        """Return a regular file's resolved remote path and size without reading it."""
+    def _probe_file(self, path: str, *, include_meta: bool = False) -> tuple[str, int, str]:
+        """Resolve a remote regular file and return ``(resolved_path, size, raw_meta)`` without reading it."""
         target = self.normalize(path)
+        if include_meta:
+            field_cmd = (
+                "meta=$(stat -c '%s %i %y %z' \"$target\" 2>/dev/null "
+                "|| stat -c '%s %i %Y %Z' \"$target\" 2>/dev/null "
+                "|| stat -f '%z %i %Fm %Fc' \"$target\" 2>/dev/null "
+                "|| stat -f '%z %i %m %c' \"$target\" 2>/dev/null) "
+                "|| { printf '__HERMES_FS_ERROR__:EACCES\\n'; exit 46; }\n"
+                "printf '__HERMES_FS_META__:%s\\n' \"$meta\""
+            )
+            marker = "__HERMES_FS_META__:"
+        else:
+            field_cmd = (
+                "size=$(stat -c %s \"$target\" 2>/dev/null || stat -f %z \"$target\" 2>/dev/null) "
+                "|| { printf '__HERMES_FS_ERROR__:EACCES\\n'; exit 46; }\n"
+                "printf '__HERMES_FS_SIZE__:%s\\n' \"$size\""
+            )
+            marker = "__HERMES_FS_SIZE__:"
         command = f"""
 p={shlex.quote(target)}
 target=$(realpath "$p" 2>/dev/null || readlink -f "$p" 2>/dev/null) || {{ printf '__HERMES_FS_ERROR__:ENOENT\\n'; exit 44; }}
+if [ ! -e "$target" ]; then printf '__HERMES_FS_ERROR__:ENOENT\\n'; exit 44; fi
 if [ ! -f "$target" ]; then printf '__HERMES_FS_ERROR__:ENOTREG\\n'; exit 45; fi
-size=$(stat -c %s "$target" 2>/dev/null || stat -f %z "$target" 2>/dev/null) || {{ printf '__HERMES_FS_ERROR__:EACCES\\n'; exit 46; }}
 printf '__HERMES_FS_TARGET__:%s\\n' "$(printf '%s' "$target" | base64 | tr -d '\\r\\n')"
-printf '__HERMES_FS_SIZE__:%s\\n' "$size"
+{field_cmd}
 """
         result = self._execute(command)
         output = result.get("output", "")
         if result.get("returncode") != 0:
             raise SshWorkspaceFsError(self._error_code(output))
         target_line = next((line for line in output.splitlines() if line.startswith("__HERMES_FS_TARGET__:")), "")
-        size_line = next((line for line in output.splitlines() if line.startswith("__HERMES_FS_SIZE__:")), "")
-        if not target_line or not size_line:
+        value_line = next((line for line in output.splitlines() if line.startswith(marker)), "")
+        if not target_line or not value_line:
             raise SshWorkspaceFsError("EIO", "SSH filesystem did not return file metadata")
         try:
             resolved = base64.b64decode(target_line.split(":", 1)[1], validate=True).decode("utf-8", errors="strict")
-            size = int(size_line.split(":", 1)[1])
-        except (ValueError, UnicodeError, binascii.Error) as exc:
+            raw_value = value_line.split(":", 1)[1].strip()
+            size = int(raw_value.split(None, 1)[0]) if include_meta else int(raw_value)
+        except (IndexError, ValueError, UnicodeError, binascii.Error) as exc:
             raise SshWorkspaceFsError("EIO", "SSH filesystem returned invalid file metadata") from exc
         # Callers vet this path, then read or stream it through normalize; a name it rewrites
         # (``.env `` loses its trailing space) would be vetted as one file and served as another.
         if self.normalize(resolved) != resolved:
             raise SshWorkspaceFsError("EINVAL", "Invalid path")
+        return resolved, size, raw_value
+
+    def inspect_file(self, path: str) -> tuple[str, int]:
+        """Return a regular file's resolved remote path and size without reading it."""
+        resolved, size, _ = self._probe_file(path, include_meta=False)
         return resolved, size
+
+    def stat_file(self, path: str) -> tuple[str, int, str]:
+        """Return a regular file's resolved remote path, size, and change stamp without reading it."""
+        return self._probe_file(path, include_meta=True)
 
     def stream_file(
         self, path: str, chunk_size: int = 64 * 1024, *, offset: int = 0, length: int | None = None,

@@ -4,12 +4,21 @@ import { atom } from 'nanostores'
 import type { ReactNode } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { focusComposerInput, onComposerFocusRequest } from '@/app/chat/composer/focus'
 import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import { hiddenPaneProps } from '@/components/pane-shell/pane-visibility'
 import { $activeTreeGroup, $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
 import { I18nProvider } from '@/i18n'
-import { $settledClarifyResults, clearClarifyRequest, setClarifyRequest } from '@/store/clarify'
+import {
+  $clarifyOtherTargets,
+  $settledClarifyResults,
+  clearClarifyRequest,
+  leaveClarifyOther,
+  sessionClarifyOther,
+  setClarifyRequest
+} from '@/store/clarify'
 import { $gateway } from '@/store/gateway'
+import { answerParkedCard } from '@/store/parked-card-answers'
 import { $profiles } from '@/store/profile'
 import { hasOpenServerRequest, rememberServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
 import { $activeSessionId, _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
@@ -53,9 +62,36 @@ beforeEach(() => {
   resetServerRequestsForTests()
 })
 
+let stopFocusListening: (() => void) | null = null
+
+/** A focused stand-in for the main composer's editor (the card hands it the typing). */
+function composerStandIn(): HTMLElement {
+  const editor = window.document.createElement('div')
+
+  editor.dataset.slot = 'composer-rich-input'
+  editor.contentEditable = 'true'
+  editor.tabIndex = 0
+  window.document.body.append(editor)
+  editor.focus()
+
+  return editor
+}
+
+/** Targets the card asks the composer focus bus to focus. */
+function composerFocusRequests(): string[] {
+  const targets: string[] = []
+
+  stopFocusListening = onComposerFocusRequest(detail => targets.push(detail.target))
+
+  return targets
+}
+
 afterEach(() => {
   cleanup()
   clearClarifyRequest()
+  $clarifyOtherTargets.set({})
+  stopFocusListening?.()
+  stopFocusListening = null
   $settledClarifyResults.set({})
   resetServerRequestsForTests()
   $activeSessionId.set(null)
@@ -201,7 +237,14 @@ describe('ClarifyTool live card stays mounted across settle', () => {
     $activeSessionId.set('session-1')
     $gateway.set({ request: vi.fn().mockResolvedValue({ ok: true }) } as never)
     setClarifyRequest({
-      questions: [{ choices: ['staging', 'production'], multiSelect: false, qid: 'request-1', question: 'Which deployment target?' }],
+      questions: [
+        {
+          choices: ['staging', 'production'],
+          multiSelect: false,
+          qid: 'request-1',
+          question: 'Which deployment target?'
+        }
+      ],
       requestId: 'request-1',
       sessionId: 'session-1'
     })
@@ -226,7 +269,14 @@ describe('ClarifyTool live card stays mounted across settle', () => {
     $activeSessionId.set('session-1')
     $gateway.set({ request: vi.fn().mockResolvedValue({ ok: true }) } as never)
     setClarifyRequest({
-      questions: [{ choices: ['staging', 'production'], multiSelect: false, qid: 'request-1', question: 'Which deployment target?' }],
+      questions: [
+        {
+          choices: ['staging', 'production'],
+          multiSelect: false,
+          qid: 'request-1',
+          question: 'Which deployment target?'
+        }
+      ],
       requestId: 'request-1',
       sessionId: 'session-1'
     })
@@ -262,7 +312,14 @@ describe('ClarifyTool live card stays mounted across settle', () => {
     $activeSessionId.set('session-1')
     $gateway.set({ request: vi.fn().mockResolvedValue({ ok: true }) } as never)
     setClarifyRequest({
-      questions: [{ choices: ['staging', 'production'], multiSelect: false, qid: 'request-1', question: 'Which deployment target?' }],
+      questions: [
+        {
+          choices: ['staging', 'production'],
+          multiSelect: false,
+          qid: 'request-1',
+          question: 'Which deployment target?'
+        }
+      ],
       requestId: 'request-1',
       sessionId: 'session-1'
     })
@@ -341,7 +398,9 @@ describe('ClarifyTool stale rows vs the session current question', () => {
       ]
     }
 
-    renderClarify(<ClarifyTool {...liveClarifyProps()} args={args} argsText={JSON.stringify(args)} toolCallId="clarify-batch" />)
+    renderClarify(
+      <ClarifyTool {...liveClarifyProps()} args={args} argsText={JSON.stringify(args)} toolCallId="clarify-batch" />
+    )
 
     expect(document.querySelector('[data-clarify-choices]')).toBeTruthy()
     expect(screen.getByText('Which region?')).toBeTruthy()
@@ -352,7 +411,9 @@ describe('ClarifyTool stale rows vs the session current question', () => {
     $activeSessionId.set('session-1')
     $gateway.set({ request: vi.fn() } as never)
     setClarifyRequest({
-      questions: [{ choices: ['staging', 'production'], multiSelect: false, qid: 'q0', question: 'Which deployment target?' }],
+      questions: [
+        { choices: ['staging', 'production'], multiSelect: false, qid: 'q0', question: 'Which deployment target?' }
+      ],
       requestId: 'request-1',
       sessionId: 'session-1'
     })
@@ -362,7 +423,10 @@ describe('ClarifyTool stale rows vs the session current question', () => {
 
     act(() => {
       $settledClarifyResults.set({
-        'request-1': { outcome: 'submitted', responses: [{ question: 'Which deployment target?', status: 'answered', user_response: 'staging' }] }
+        'request-1': {
+          outcome: 'submitted',
+          responses: [{ question: 'Which deployment target?', status: 'answered', user_response: 'staging' }]
+        }
       })
       setClarifyRequest({
         questions: [{ choices: ['us', 'eu'], multiSelect: false, qid: 'q0', question: 'Which region?' }],
@@ -432,7 +496,7 @@ describe('ClarifyTool keyboard navigation', () => {
 
     const staging = screen.getByRole('button', { name: /staging/ })
     const production = screen.getByRole('button', { name: /production/ })
-    const other = screen.getByPlaceholderText(/Other/)
+    const other = screen.getByRole('button', { name: /Other/ })
 
     expect(staging.getAttribute('data-highlighted')).toBe('true')
     expect(staging.getAttribute('aria-current')).toBe('true')
@@ -442,7 +506,7 @@ describe('ClarifyTool keyboard navigation', () => {
     expect(production.getAttribute('data-highlighted')).toBe('true')
 
     fireEvent.keyDown(window, { key: 'ArrowDown' })
-    expect(other.closest('label')?.getAttribute('data-highlighted')).toBe('true')
+    expect(other.getAttribute('data-highlighted')).toBe('true')
     expect(other.getAttribute('aria-current')).toBe('true')
     expect(other.getAttribute('aria-keyshortcuts')).toBe('C 3')
 
@@ -450,7 +514,7 @@ describe('ClarifyTool keyboard navigation', () => {
     expect(staging.getAttribute('data-highlighted')).toBe('true')
 
     fireEvent.keyDown(window, { key: 'ArrowUp' })
-    expect(other.closest('label')?.getAttribute('data-highlighted')).toBe('true')
+    expect(other.getAttribute('data-highlighted')).toBe('true')
   })
 
   it('selects by number and confirms the answer with Enter', async () => {
@@ -481,18 +545,33 @@ describe('ClarifyTool keyboard navigation', () => {
     })
   })
 
-  it('focuses Other when its number is pressed and leaves typing keys alone', () => {
-    renderLiveClarify()
+  it('hands Other to the main composer from its shortcut; Esc gives the card its keys back', async () => {
+    const focusRequests = composerFocusRequests()
+    const { request } = renderLiveClarify()
+    const other = screen.getByRole('button', { name: /Other/ })
 
-    const other = screen.getByPlaceholderText(/Other/)
+    fireEvent.keyDown(window, { key: 'c' })
 
-    fireEvent.keyDown(window, { key: '3' })
-    expect(document.activeElement).toBe(other)
+    await waitFor(() => expect(focusRequests).toEqual(['main']))
+    expect(other.getAttribute('aria-pressed')).toBe('true')
+    // No inline field: the composer is where the answer is typed.
+    expect(screen.queryByRole('textbox')).toBeNull()
 
-    fireEvent.change(other, { target: { value: 'canary' } })
-    fireEvent.keyDown(window, { key: 'ArrowUp' })
-    expect(document.activeElement).toBe(other)
-    expect((other as HTMLTextAreaElement).value).toBe('canary')
+    // Esc in the composer the card handed the typing to.
+    const editor = composerStandIn()
+
+    fireEvent.keyDown(editor, { key: 'Escape' })
+
+    await waitFor(() => expect(window.document.activeElement).not.toBe(editor))
+    expect(sessionClarifyOther('session-1').get()).toBeNull()
+    expect(other.getAttribute('data-highlighted')).toBe('true')
+    editor.remove()
+
+    // The card's other shortcuts still pick.
+    fireEvent.keyDown(window, { key: '2' })
+    fireEvent.keyDown(window, { key: 'Enter' })
+
+    await waitFor(() => expect(request).toHaveBeenCalledWith(...lock('production')))
   })
 
   it('does not intercept keyboard events while an action button has focus', () => {
@@ -920,18 +999,32 @@ describe('ClarifyTool batch card', () => {
     const { request } = renderLiveBatch(undefined, true)
 
     fireEvent.click(screen.getByRole('button', { name: /red/ }))
-    fireEvent.change(screen.getByPlaceholderText(/Other/), { target: { value: 'green' } })
+    fireEvent.click(screen.getByRole('button', { name: /Other/ }))
+    act(() => {
+      answerParkedCard('session-1', 'green')
+    })
 
     // Typing in "Other" must not silently drop the pick already made.
+    await waitFor(() => {
+      expect(request).toHaveBeenNthCalledWith(1, 'clarify.lock', {
+        answer: JSON.stringify(['red', 'green']),
+        question_id: 'q0',
+        request_id: 'request-batch'
+      })
+    })
     expect(screen.getByRole('button', { name: /red/ }).getAttribute('aria-pressed')).toBe('true')
 
     fireEvent.change(screen.getByPlaceholderText('Type your answer…'), { target: { value: 'packet' } })
     fireEvent.submit(document.querySelector('form') as HTMLFormElement)
 
     await waitFor(() => {
-      expect(request).toHaveBeenCalledTimes(2)
+      expect(request).toHaveBeenCalledWith('clarify.lock', {
+        answer: 'packet',
+        question_id: 'q1',
+        request_id: 'request-batch'
+      })
     })
-    expect(request).toHaveBeenNthCalledWith(1, 'clarify.lock', {
+    expect(request).toHaveBeenCalledWith('clarify.lock', {
       answer: JSON.stringify(['red', 'green']),
       question_id: 'q0',
       request_id: 'request-batch'
@@ -940,26 +1033,265 @@ describe('ClarifyTool batch card', () => {
 
   it('keeps a typed multi-select batch custom answer when picking a choice after typing it', async () => {
     const { request } = renderLiveBatch(undefined, true)
-    const other = screen.getByPlaceholderText(/Other/)
+    const other = screen.getByRole('button', { name: /Other/ })
 
-    fireEvent.change(other, { target: { value: 'green' } })
+    fireEvent.click(other)
+    act(() => {
+      answerParkedCard('session-1', 'green')
+    })
+    await waitFor(() => expect(other.textContent).toContain('green'))
     fireEvent.click(screen.getByRole('button', { name: /red/ }))
 
     // Picking a choice must not silently discard the text already typed.
-    expect((other as HTMLInputElement).value).toBe('green')
+    expect(other.textContent).toContain('green')
     expect(screen.getByRole('button', { name: /red/ }).getAttribute('aria-pressed')).toBe('true')
 
     fireEvent.change(screen.getByPlaceholderText('Type your answer…'), { target: { value: 'packet' } })
     fireEvent.submit(document.querySelector('form') as HTMLFormElement)
 
     await waitFor(() => {
-      expect(request).toHaveBeenCalledTimes(2)
+      expect(request).toHaveBeenCalledWith('clarify.lock', {
+        answer: JSON.stringify(['red', 'green']),
+        question_id: 'q0',
+        request_id: 'request-batch'
+      })
     })
-    expect(request).toHaveBeenNthCalledWith(1, 'clarify.lock', {
-      answer: JSON.stringify(['red', 'green']),
-      question_id: 'q0',
-      request_id: 'request-batch'
+  })
+
+  it('sends the main composer answer to the question whose Other was picked, not the first open one', async () => {
+    const focusRequests = composerFocusRequests()
+    const request = vi.fn().mockResolvedValue({ ok: true, remaining: ['q0'] })
+
+    liveServerRequest('request-pets')
+    $activeSessionId.set('session-1')
+    $gateway.set({ request } as never)
+    setClarifyRequest({
+      questions: [
+        { choices: ['red', 'blue'], multiSelect: false, qid: 'q0', question: 'Color?' },
+        { choices: ['cat', 'dog'], multiSelect: false, qid: 'q1', question: 'Pet?' }
+      ],
+      requestId: 'request-pets',
+      sessionId: 'session-1'
     })
+    renderClarify(
+      <div data-chat-surface="" data-composer-target="main">
+        <ClarifyTool {...liveBatchProps()} clarifyRequestId="request-pets" />
+      </div>
+    )
+
+    const petOther = screen.getAllByRole('button', { name: /Other/ })[1]!
+
+    fireEvent.click(petOther)
+
+    // The main composer takes the typing and asks for the answer.
+    await waitFor(() => expect(focusRequests).toEqual(['main']))
+    expect(sessionClarifyOther('session-1').get()).toEqual({ choices: [], qid: 'q1', requestId: 'request-pets' })
+
+    // The composer's Enter (use-composer-submit → answerParkedCard).
+    act(() => {
+      expect(answerParkedCard('session-1', 'a ferret')).toBe(true)
+    })
+
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith('clarify.lock', {
+        answer: 'a ferret',
+        question_id: 'q1',
+        request_id: 'request-pets'
+      })
+    )
+    expect(request).toHaveBeenCalledTimes(1)
+    // Q0 is still open, so the card takes the keyboard back on the answered row.
+    await waitFor(() => expect(petOther.textContent).toContain('a ferret'))
+    expect(petOther.getAttribute('data-highlighted')).toBe('true')
+  })
+
+  /** A two-question batch whose second question the main composer is answering through Other. */
+  function renderPetsBatch(request: ReturnType<typeof vi.fn>) {
+    liveServerRequest('request-pets')
+    $activeSessionId.set('session-1')
+    $gateway.set({ request } as never)
+    setClarifyRequest({
+      questions: [
+        { choices: ['red', 'blue'], multiSelect: false, qid: 'q0', question: 'Color?' },
+        { choices: ['cat', 'dog'], multiSelect: false, qid: 'q1', question: 'Pet?' }
+      ],
+      requestId: 'request-pets',
+      sessionId: 'session-1'
+    })
+    renderClarify(
+      <div data-chat-surface="" data-composer-surface-id="surface-1" data-composer-target="main">
+        <ClarifyTool {...liveBatchProps()} clarifyRequestId="request-pets" />
+      </div>
+    )
+    fireEvent.click(screen.getAllByRole('button', { name: /Other/ })[1]!)
+  }
+
+  const petLock = (qid: string, answer: string) => [
+    'clarify.lock',
+    { answer, question_id: qid, request_id: 'request-pets' }
+  ]
+
+  it('confirms a card edit to a question the composer already answered before the last open one', async () => {
+    const request = vi.fn().mockResolvedValue({ ok: true })
+
+    renderPetsBatch(request)
+    act(() => {
+      answerParkedCard('session-1', 'a ferret')
+    })
+    await waitFor(() => expect(request).toHaveBeenCalledWith(...petLock('q1', 'a ferret')))
+
+    // Changed on the card, then the open question answered and the batch confirmed.
+    fireEvent.click(screen.getByRole('button', { name: /dog/ }))
+    fireEvent.click(screen.getByRole('button', { name: /red/ }))
+    fireEvent.submit(window.document.querySelector('form') as HTMLFormElement)
+
+    // q0 is the last open question: its lock closes the request, so the edited q1 must land first.
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(3))
+    expect(request.mock.calls.slice(1)).toEqual([petLock('q1', 'dog'), petLock('q0', 'red')])
+  })
+
+  it('carries a card edit into the request a final composer answer closes', async () => {
+    const request = vi.fn().mockResolvedValue({ ok: true })
+
+    renderPetsBatch(request)
+    act(() => {
+      answerParkedCard('session-1', 'a ferret')
+    })
+    await waitFor(() => expect(request).toHaveBeenCalledWith(...petLock('q1', 'a ferret')))
+
+    // Changed on the card, then the last open question answered from the composer through its Other.
+    fireEvent.click(screen.getByRole('button', { name: /dog/ }))
+    expect(screen.getByRole('button', { name: /dog/ }).getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(screen.getAllByRole('button', { name: /Other/ })[0]!)
+    act(() => {
+      expect(answerParkedCard('session-1', 'green')).toBe(true)
+    })
+
+    // q0's lock closes the request, so the edited q1 must land before it.
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(3))
+    expect(request.mock.calls.slice(1)).toEqual([petLock('q1', 'dog'), petLock('q0', 'green')])
+  })
+
+  it('keeps a card edit through a failed final composer answer, so the retry sends it again', async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce({ ok: true })
+      .mockRejectedValueOnce(new Error('socket down'))
+      .mockResolvedValue({ ok: true })
+    const restored = vi.fn()
+
+    renderPetsBatch(request)
+    act(() => {
+      answerParkedCard('session-1', 'a ferret')
+    })
+    await waitFor(() => expect(request).toHaveBeenCalledWith(...petLock('q1', 'a ferret')))
+    fireEvent.click(screen.getByRole('button', { name: /dog/ }))
+    fireEvent.click(screen.getAllByRole('button', { name: /Other/ })[0]!)
+
+    // The edit lands, then the closing lock fails: the card comes back for a retry.
+    act(() => {
+      answerParkedCard('session-1', 'green', restored)
+    })
+    await waitFor(() => expect(restored).toHaveBeenCalled())
+    await waitFor(() => expect(screen.getByRole('button', { name: /dog/ }).getAttribute('aria-pressed')).toBe('true'))
+
+    act(() => {
+      expect(answerParkedCard('session-1', 'green')).toBe(true)
+    })
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(5))
+    expect(request.mock.calls.slice(3)).toEqual([petLock('q1', 'dog'), petLock('q0', 'green')])
+  })
+
+  it('keeps the keyboard on the card after a partial composer answer, past the composer refocus retries', async () => {
+    renderPetsBatch(vi.fn().mockResolvedValue({ ok: true }))
+
+    const host = window.document.createElement('div')
+
+    host.dataset.composerOwner = 'surface-1'
+    window.document.body.append(host)
+    const editor = composerStandIn()
+
+    host.append(editor)
+    editor.focus()
+
+    // The composer's Enter: answer, then refocus its editor after the send (use-composer-submit).
+    act(() => {
+      answerParkedCard('session-1', 'a ferret')
+      focusComposerInput(editor)
+    })
+
+    // Past the helper's rAF and 0ms retries.
+    await act(async () => {
+      await new Promise(resolve => window.setTimeout(resolve, 50))
+    })
+    expect(window.document.activeElement).not.toBe(editor)
+
+    // The next shortcut picks on the card instead of typing into the draft.
+    fireEvent.keyDown(window, { key: '1' })
+    expect(screen.getByRole('button', { name: /cat/ }).getAttribute('aria-pressed')).toBe('true')
+    host.remove()
+  })
+
+  it('keeps a failed Other answer aimed at its question, so the retried words answer it again', async () => {
+    const request = vi.fn().mockRejectedValueOnce(new Error('socket down')).mockResolvedValue({ ok: true })
+    const restored = vi.fn()
+
+    renderPetsBatch(request)
+    act(() => {
+      answerParkedCard('session-1', 'a ferret', restored)
+    })
+
+    await waitFor(() => expect(restored).toHaveBeenCalled())
+    expect(sessionClarifyOther('session-1').get()).toEqual({ choices: [], qid: 'q1', requestId: 'request-pets' })
+
+    act(() => {
+      answerParkedCard('session-1', 'a ferret')
+    })
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(2))
+    expect(request).toHaveBeenLastCalledWith(...petLock('q1', 'a ferret'))
+  })
+
+  it('does not bring back a failed Other answer target once the user picked another Other and left it', async () => {
+    let fail: (error: Error) => void = () => {}
+    const request = vi.fn().mockReturnValueOnce(new Promise((_, reject) => (fail = reject)))
+    const restored = vi.fn()
+
+    renderPetsBatch(request)
+    act(() => {
+      answerParkedCard('session-1', 'a ferret', restored)
+    })
+
+    // While that send is pending: Other on q0, then Esc out of it.
+    fireEvent.click(screen.getAllByRole('button', { name: /Other/ })[0]!)
+    expect(sessionClarifyOther('session-1').get()?.qid).toBe('q0')
+    act(() => {
+      leaveClarifyOther('session-1')
+    })
+
+    fail(new Error('socket down'))
+    await waitFor(() => expect(restored).toHaveBeenCalled())
+    expect(sessionClarifyOther('session-1').get()).toBeNull()
+  })
+
+  it('gives the keyboard back on Esc from the floating composer, which lives outside the surface', async () => {
+    renderPetsBatch(vi.fn().mockResolvedValue({ ok: true }))
+    expect(sessionClarifyOther('session-1').get()?.qid).toBe('q1')
+
+    // FloatingComposerSurface portals the editor under document.body, tagged with its surface id.
+    const host = window.document.createElement('div')
+
+    host.dataset.composerOwner = 'surface-1'
+    window.document.body.append(host)
+    const editor = composerStandIn()
+
+    host.append(editor)
+    editor.focus()
+    fireEvent.keyDown(editor, { key: 'Escape' })
+
+    await waitFor(() => expect(window.document.activeElement).not.toBe(editor))
+    expect(sessionClarifyOther('session-1').get()).toBeNull()
+    host.remove()
   })
 
   it('pre-stages replayed locked answers from a reconnect', () => {

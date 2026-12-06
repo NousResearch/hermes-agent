@@ -13,6 +13,9 @@ detached. The provider is the scheduler bootstrap actually started (``runner._cr
 multi-profile host that is the built-in ticker, which admits no external fire. Delivery uses the
 target profile's own adapters, as the built-in ticker's does.
 Answer: ``{"status": <http status>, "body": {...}}``, which the dashboard passes through to the caller.
+
+``cron-run-now`` (``cron_run_now_verb``) takes the dashboard's manual Run now the same way, from a serve
+that relays its chats here (``dashboard.sessions: gateway``).
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ from gateway.platforms.api_server_fire_startup import FIRE_STARTUP_WAIT_SECONDS,
 logger = logging.getLogger(__name__)
 
 FIRE_VERB = "cron-fire"
+RUN_NOW_VERB = "cron-run-now"
 _POLL_SECONDS = 0.1
 
 
@@ -165,11 +169,8 @@ def _admit(runner: Any, loop: Any, params: dict, profile: Optional[str], receive
         return _answer(202, status="accepted", job_id=job_id)
 
 
-def cron_fire_verb(runner: Any, loop: Any) -> Callable[[dict], dict]:
-    """Control-socket ``cron-fire`` handler. Params: ``token`` (the caller's bearer token), ``job_id``,
-    ``fire_at`` (the slot the caller armed, so a redelivery of a slot already run loses) and ``home``
-    (the job's profile home; a multiplexer serves several). Runs on the socket executor thread, so
-    verifying, waiting and claiming never block the gateway loop."""
+def _profile_verb(runner: Any, loop: Any, admit: Callable[..., dict]) -> Callable[[dict], dict]:
+    """A control-socket handler running *admit* in the scope of the job's profile ``home`` param."""
 
     def _handler(params: dict) -> dict:
         received_at = time.monotonic()
@@ -177,9 +178,61 @@ def cron_fire_verb(runner: Any, loop: Any) -> Callable[[dict], dict]:
         if not served:
             return _answer(503, error="profile not served by this gateway; retry", job_id=params.get("job_id"))
         if profile is None:
-            return _admit(runner, loop, params, None, received_at)
+            return admit(runner, loop, params, None, received_at)
         from gateway.run import _profile_runtime_scope
         with _profile_runtime_scope(Path(params["home"])):
-            return _admit(runner, loop, params, profile, received_at)
+            return admit(runner, loop, params, profile, received_at)
 
     return _handler
+
+
+def cron_fire_verb(runner: Any, loop: Any) -> Callable[[dict], dict]:
+    """Control-socket ``cron-fire`` handler. Params: ``token`` (the caller's bearer token), ``job_id``,
+    ``fire_at`` (the slot the caller armed, so a redelivery of a slot already run loses) and ``home``
+    (the job's profile home; a multiplexer serves several). Runs on the socket executor thread, so
+    verifying, waiting and claiming never block the gateway loop."""
+    return _profile_verb(runner, loop, _admit)
+
+
+def _run_now(runner: Any, loop: Any, params: dict, profile: Optional[str], received_at: float) -> dict:
+    """The dashboard's Run now, claimed with the in-process path's own keywords
+    (``hermes_cli.web_server_cron._fire_cron_job_for_profile``) and run detached like a fire."""
+    from cron.scheduler_provider import (provider_fire_due_accepts, provider_supports_force_fire,
+                                         provider_supports_split_fire)
+    job_id, force = params.get("job_id"), params.get("force") is True
+    if not job_id or not isinstance(job_id, str):
+        return _answer(400, error="missing job_id")
+    with _ADMISSIONS.reserve() as handoff:
+        provider = _wait_for_scheduler(runner, received_at)
+        if provider is None:
+            return _answer(503, error="gateway unreachable; retry", job_id=job_id)
+        if force and not provider_supports_force_fire(provider):
+            return _answer(409, error=f"Cron provider '{getattr(provider, 'name', 'custom')}' "
+                                      "does not support atomic forced firing of paused jobs")
+        # Off-tick: never stamp next_run_at as the occurrence (#104790).
+        claim = {"force": True} if force else {"manual": True} if provider_fire_due_accepts(provider, "manual") else {}
+        run_kwargs = {"adapters": _delivery_adapters(runner, profile), "loop": loop}
+        if not provider_supports_split_fire(provider):
+            _run_detached(job_id, _ADMISSIONS.release, provider.fire_due, job_id, **claim, **run_kwargs)
+            handoff["detached"] = True
+            return _answer(202, claimed=True, job_id=job_id)
+        try:
+            claimed_job = provider.claim_fire(job_id, **claim)
+        except Exception:
+            logger.exception("cron run-now admission failed for %s", job_id)
+            return _answer(503, error="cron run admission failed", job_id=job_id)
+        if claimed_job is None:
+            return _answer(200, claimed=False, job_id=job_id)
+        _run_detached(job_id, _ADMISSIONS.release, provider.fire_claimed, claimed_job, **run_kwargs)
+        handoff["detached"] = True
+        return _answer(202, claimed=True, job_id=job_id)
+
+
+def cron_run_now_verb(runner: Any, loop: Any) -> Callable[[dict], dict]:
+    """Control-socket ``cron-run-now`` handler: the dashboard's manual Run now from a standalone serve
+    whose chats the session relay hands to this gateway (``dashboard.sessions: gateway``), so the run
+    and its delivery live here, with the live adapters. Owner-only like the socket's other private
+    verbs; no fire token, since no external scheduler is calling. Params: ``job_id``, ``home`` (the
+    job's profile home) and ``force`` (a paused job: resume and claim atomically). Answers once the
+    claim is decided: ``claimed`` true (202) or false (200, another scheduler holds it)."""
+    return _profile_verb(runner, loop, _run_now)

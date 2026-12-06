@@ -8,13 +8,14 @@ import sys
 from collections.abc import Callable, Mapping
 
 from hermes_cli.config import DEFAULT_CONFIG
+from hermes_constants import GATEWAY_FATAL_CONFIG_EXIT_CODE
 
 # EX_TEMPFAIL (sysexits.h): ask the service manager to restart after a graceful drain/reload.
 GATEWAY_SERVICE_RESTART_EXIT_CODE = 75
 # EX_CONFIG (sysexits.h): fatal configuration error (token collision, no platforms);
 # the s6 finish script maps it to exit 125 so the supervisor stops restarting.
-# See #51228.
-GATEWAY_FATAL_CONFIG_EXIT_CODE = 78
+# See #51228. GATEWAY_FATAL_CONFIG_EXIT_CODE (78) lives in hermes_constants, imported above,
+# so a launch whose dependencies cannot load yet can park its supervisor with it too.
 
 
 def map_fatal_config_exit_for_launchd(returncode: int) -> int:

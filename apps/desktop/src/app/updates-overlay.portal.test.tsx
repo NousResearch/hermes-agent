@@ -58,6 +58,30 @@ it('pitches an update in the redesign as the changes it really brings, numbered,
   expect(within(dialog).getByRole('button', { name: en.updates.maybeLater })).toBeTruthy()
 })
 
+it('shows Restart to update in the redesign pitch when a packaged update is already pre-staged', async () => {
+  $updateStatus.set({
+    commits,
+    mechanism: 'electron-updater',
+    preparedVersion: '0.24.0',
+    prestageStatus: 'ready',
+    prestageSupported: true,
+    supported: true,
+    updateAvailable: true
+  })
+  $updateOverlayTarget.set('client')
+  $updateOverlayOpen.set(true)
+  await act(async (): Promise<void> => {
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <UpdatesOverlay />
+      </I18nProvider>
+    )
+  })
+
+  const dialog = screen.getByRole('dialog')
+  expect(within(dialog).getByRole('button', { name: en.updates.restartToUpdate })).toBeTruthy()
+})
+
 it('shows each updater stage the install has reached, the newest under way', async () => {
   $updateApply.set({
     applying: true,

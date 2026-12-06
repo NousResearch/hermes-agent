@@ -736,6 +736,14 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     check: opts => ipcRenderer.invoke('hermes:updates:check', opts),
     apply: opts => ipcRenderer.invoke('hermes:updates:apply', opts),
     setChannel: name => ipcRenderer.invoke('hermes:updates:channel:set', name),
+    getPrestage: () => ipcRenderer.invoke('hermes:updates:prestage:get'),
+    setPrestage: enabled => ipcRenderer.invoke('hermes:updates:prestage:set', enabled),
+    onStatus: callback => {
+      const listener = (_event, payload) => callback(payload)
+      ipcRenderer.on('hermes:updates:status', listener)
+
+      return () => ipcRenderer.removeListener('hermes:updates:status', listener)
+    },
     onProgress: callback => {
       const listener = (_event, payload) => callback(payload)
       ipcRenderer.on('hermes:updates:progress', listener)

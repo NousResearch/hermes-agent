@@ -1,10 +1,11 @@
 import './page-search-shell.css'
 
-import { createContext, type ReactNode, useContext, useState } from 'react'
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 import { SearchField } from '@/components/ui/search-field'
 import { ResponsiveTabs } from '@/components/ui/tab-dropdown'
+import { isEditableTarget } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -18,7 +19,48 @@ import { PageHeader, PageHeaderSentinel, PageStickyBar, PageTabs, usePageStickyT
  * The node is null for the one render before the bar's slot div mounts; the controls wait for it
  * rather than flashing in the body first.
  */
-const PageStickyControlsContext = createContext<{ node: HTMLElement | null } | null>(null)
+interface PageStickyControlsSlot {
+  node: HTMLElement | null
+  secondary: HTMLElement | null
+  secondaryEnabled: boolean
+}
+
+const PageStickyControlsContext = createContext<PageStickyControlsSlot | null>(null)
+
+/** Whether the bar mounts its second (tab tools) row. */
+function hasSecondaryRow(showStickyBar: boolean, action: ReactNode): boolean {
+  return showStickyBar && action !== undefined
+}
+
+/** The bar's second row: the tab portals its tools into `slot`; the page's own trailing action
+ *  (the inventory's agent scope) keeps the row's end. */
+function secondaryControlsRow(
+  show: boolean,
+  action: ReactNode,
+  slot: (node: HTMLDivElement | null) => void
+): ReactNode {
+  if (!show) {
+    return undefined
+  }
+
+  return (
+    <div className="portal-page-sticky-controls portal-page-sticky-controls-secondary">
+      <div className="page-sticky-slot" ref={slot} />
+      {action}
+    </div>
+  )
+}
+
+function stickyControlsValue(
+  show: boolean,
+  node: HTMLElement | null,
+  hasSecondary: boolean,
+  secondary: HTMLElement | null
+): PageStickyControlsSlot | null {
+  return show
+    ? { node, secondary: hasSecondary ? secondary : null, secondaryEnabled: hasSecondary }
+    : null
+}
 
 /** Renders a page's search/filter controls in the shell's sticky bar when there is one, and in the
  *  page body (the classic, embedded layout) when there is not. */
@@ -30,6 +72,24 @@ export function PageStickyControls({ children }: { children: ReactNode }) {
   }
 
   return slot.node ? createPortal(children, slot.node) : null
+}
+
+/** The bar's second row: a tab's own tools under the tab row (HADESK-336). Only a shell that declares
+ *  `secondaryAction` renders the row; callers that need it should gate on `usePageStickySecondary`. */
+export function PageStickySecondaryControls({ children }: { children: ReactNode }) {
+  const slot = useContext(PageStickyControlsContext)
+
+  if (!slot?.secondaryEnabled) {
+    return <>{children}</>
+  }
+
+  return slot.secondary ? createPortal(children, slot.secondary) : null
+}
+
+/** Whether the page's sticky bar carries a second (tab-tools) row. False in classic, embedded and
+ *  headerless surfaces, where those tools render in the page body. */
+export function usePageStickySecondary(): boolean {
+  return useContext(PageStickyControlsContext)?.secondaryEnabled ?? false
 }
 
 // Tabs are data, not nodes: the shell owns their presentation so every page
@@ -50,7 +110,7 @@ interface PageSearchShellProps extends React.ComponentProps<'section'> {
   hideHeader?: boolean
   /** Embedded inside a parent page tab: omit page title/description but keep search & trailing actions. */
   headerless?: boolean
-  pageDescription?: string
+  pageDescription?: ReactNode
   tabs?: PageShellTab[]
   activeTab?: string
   onTabChange?: (id: string) => void
@@ -68,6 +128,9 @@ interface PageSearchShellProps extends React.ComponentProps<'section'> {
   /** Right-aligned control in the header's trailing cell (e.g. a refresh button)
    *  so mouse users get a visible affordance for the refresh hotkey. */
   searchTrailingAction?: ReactNode
+  /** A second row under the tab row for the current tab's own tools (HADESK-336). Passing it is
+   *  what mounts the row; the tab portals its controls into it with `PageStickySecondaryControls`. */
+  secondaryAction?: ReactNode
 }
 
 function ShellTabs({
@@ -131,7 +194,7 @@ interface ShellHeaderProps {
   /** The redesigned single-scroller: the H1 scrolls, the slim bar holds tabs and search. */
   singleScroll: boolean
   pageTitle?: string
-  pageDescription?: string
+  pageDescription?: ReactNode
   search: React.ReactNode
   searchHidden: boolean
   searchTrailingAction?: React.ReactNode
@@ -220,6 +283,7 @@ export function PageSearchShell({
   searchValue,
   searchHidden = false,
   tabsAlign = 'center',
+  secondaryAction,
   searchTrailingAction,
   ...props
 }: PageSearchShellProps) {
@@ -236,10 +300,26 @@ export function PageSearchShell({
     />
   )
 
+  const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null)
+  const [sentinelNode, setSentinelNode] = useState<HTMLDivElement | null>(null)
+  const titleCollapsed = usePageStickyTitle(scrollNode, sentinelNode)
+
+  // Foundations 03.1: switching tabs while pinned keeps the bar pinned and starts the new tab at its top.
+  const handleTabChange = useCallback(
+    (id: string) => {
+      onTabChange?.(id)
+
+      if (titleCollapsed && scrollNode && sentinelNode) {
+        scrollNode.scrollTo({ top: sentinelNode.offsetTop })
+      }
+    },
+    [onTabChange, scrollNode, sentinelNode, titleCollapsed]
+  )
+
   const tabStrip = tabs?.length ? (
     <ShellTabStrip
       activeTab={activeTab}
-      onTabChange={onTabChange}
+      onTabChange={handleTabChange}
       pageTitle={pageTitle}
       redesigned={redesigned}
       tabs={tabs}
@@ -249,17 +329,48 @@ export function PageSearchShell({
 
   const singleScroll = redesigned && !headerless
   const showStickyBar =
-    singleScroll && !hideHeader && [tabs?.length, search, searchTrailingAction, filters].some(Boolean)
-
-  // The single scroller's sentinel: once it leaves the top, the sticky bar carries the page name.
-  const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null)
-  const [sentinelNode, setSentinelNode] = useState<HTMLDivElement | null>(null)
-  const titleCollapsed = usePageStickyTitle(scrollNode, sentinelNode)
+    singleScroll &&
+    !hideHeader &&
+    [tabs?.length, search, searchTrailingAction, filters, secondaryAction].some(Boolean)
+  // HADESK-336: a tab that declares its own tools gets a second row under the tab row. The row is
+  // part of the same pinned bar, so the tools stay reachable while the page scrolls.
+  const showSecondary = hasSecondaryRow(showStickyBar, secondaryAction)
 
   // A page's own search/filters (Connections, the catalog tabs) render into the bar only when there
   // is one; classic, embedded and headerless surfaces keep them in the page body, unchanged.
   const [stickySlot, setStickySlot] = useState<HTMLElement | null>(null)
+  const [secondarySlot, setSecondarySlot] = useState<HTMLElement | null>(null)
 
+  // `/` focuses the sticky bar's search field unless typing in an input or a modal/menu is open.
+  useEffect(() => {
+    if (!showStickyBar || !scrollNode) {
+      return
+    }
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== '/' || event.defaultPrevented || event.repeat || event.metaKey || event.ctrlKey || event.altKey) {
+        return
+      }
+      if (
+        isEditableTarget(event.target) ||
+        document.querySelector('[role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"], [aria-modal="true"]') !== null
+      ) {
+        return
+      }
+      const input = scrollNode.querySelector<HTMLInputElement>(
+        '[data-slot="page-sticky-bar"] input[type="search"], [data-slot="page-sticky-bar"] [data-slot="search-field"] input'
+      )
+
+      if (input) {
+        event.preventDefault()
+        input.focus()
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [scrollNode, showStickyBar])
   return (
     <section
       {...props}
@@ -303,7 +414,12 @@ export function PageSearchShell({
           {showStickyBar ? (
             <>
               <PageHeaderSentinel ref={setSentinelNode} />
-              <PageStickyBar showTitle={titleCollapsed} tabs={tabStrip} title={pageTitle}>
+              <PageStickyBar
+                secondary={secondaryControlsRow(showSecondary, secondaryAction, setSecondarySlot)}
+                showTitle={titleCollapsed}
+                tabs={tabStrip}
+                title={pageTitle}
+              >
                 <div className="page-sticky-slot" ref={setStickySlot} />
                 {search && <div className="page-header-search">{search}</div>}
                 {searchTrailingAction}
@@ -311,7 +427,9 @@ export function PageSearchShell({
               </PageStickyBar>
             </>
           ) : null}
-          <PageStickyControlsContext.Provider value={showStickyBar ? { node: stickySlot } : null}>
+          <PageStickyControlsContext.Provider
+            value={stickyControlsValue(showStickyBar, stickySlot, showSecondary, secondarySlot)}
+          >
             <div className="page-search-body">{children}</div>
           </PageStickyControlsContext.Provider>
         </div>

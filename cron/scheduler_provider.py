@@ -599,6 +599,7 @@ class InProcessCronScheduler(CronScheduler):
         from cron.jobs import clear_ticker_error, record_ticker_error, record_ticker_heartbeat
         from cron.scheduler_ownership import register_ticked_homes
         from cron.dispatch_hold import note_dispatching, note_held_profiles
+        from cron.scheduler_preflight import primary_routes_pass
 
         initial_homes = _existing_profile_homes(profile_homes)
         register_ticked_homes([_profile_entry(entry)[1] for entry in initial_homes])
@@ -613,6 +614,30 @@ class InProcessCronScheduler(CronScheduler):
             return profile_delivery_adapters(
                 profile_name, adapters=adapters, default_profile=default_profile,
                 profile_adapters=profile_adapters, profile_bot_platforms=profile_bot_platforms)
+
+        def tick_profiles(cycle_homes, profile_errors) -> BaseException | None:
+            """Tick served profiles against the same primary route snapshot (#138105)."""
+            cycle_exc: BaseException | None = None
+            with primary_routes_pass():
+                for _pname, home in cycle_homes:
+                    try:
+                        with _profile_cron_scope(home):
+                            note_dispatching()
+                            cron_tick(
+                                verbose=False, adapters=tick_adapters_for(_pname), loop=loop,
+                                sync=False, can_dispatch=can_dispatch,
+                            )
+                    except CronTickYielded as e:
+                        # Yield for THIS profile only; one fresh gateway must not stop others.
+                        logger.info("Cron tick yielded for profile at %s: %s", home, e)
+                        profile_errors[str(home)] = f"{type(e).__name__}: {e}"
+                    except BaseException as e:
+                        # THIS profile only; BaseException as in the single-profile loop.
+                        logger.error("Cron tick error for profile at %s: %s", home, e, exc_info=True)
+                        profile_errors[str(home)] = f"{type(e).__name__}: {e}"
+                        if cycle_exc is None or _is_fd_exhaustion(e):
+                            cycle_exc = e
+            return cycle_exc
 
         # Recovery + heartbeat per profile; one broken store must not abort startup for the others.
         # A profile may have been deleted since this snapshot was taken; never recreate a deleted home's
@@ -665,26 +690,7 @@ class InProcessCronScheduler(CronScheduler):
                     logger.debug("Cron dispatch paused while gateway drains existing work")
                     note_held_profiles(cycle_homes)
                 else:
-                    for _pname, home in cycle_homes:
-                        try:
-                            with _profile_cron_scope(home):
-                                note_dispatching()
-                                cron_tick(
-                                    verbose=False, adapters=tick_adapters_for(_pname), loop=loop,
-                                    sync=False, can_dispatch=can_dispatch,
-                                )
-                        except CronTickYielded as e:
-                            # Yield for THIS profile only; one fresh gateway must not stop others.
-                            logger.info("Cron tick yielded for profile at %s: %s", home, e)
-                            _profile_errors[str(home)] = f"{type(e).__name__}: {e}"
-                        except BaseException as e:
-                            # THIS profile only; BaseException as in the single-profile loop.
-                            logger.error(
-                                "Cron tick error for profile at %s: %s", home, e, exc_info=True
-                            )
-                            _profile_errors[str(home)] = f"{type(e).__name__}: {e}"
-                            if _cycle_exc is None or _is_fd_exhaustion(e):
-                                _cycle_exc = e
+                    _cycle_exc = tick_profiles(cycle_homes, _profile_errors)
                     ok = not _profile_errors
                     if _cycle_exc is not None:
                         consecutive_failures = _note_tick_failure(_cycle_exc, consecutive_failures)

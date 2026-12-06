@@ -236,6 +236,10 @@ export class JsonRpcRequestChannel {
   private announcedTo: JsonRpcTransport | null = null
   /** The bound generation's backend keeps `client.activity` reports (`client.capabilities`). */
   private backendClientActivity = false
+  /** The bound generation's backend supports cursor-paged project trees/sessions (`client.capabilities`). */
+  private backendProjectSessionsPaging = false
+  /** Settles once the bound generation's `client.capabilities` handshake completes (never rejects). */
+  private capabilitiesReady: Promise<void> | null = null
   private readonly requestHandlers: ServerRequestHandler[] = []
   private readonly options: Required<
     Omit<JsonRpcRequestChannelOptions, 'onEvent' | 'onHeartbeatFailure' | 'onRequestHandlerError' | 'onUncorrelatedError' | 'onUnhandledRequest'>
@@ -275,6 +279,16 @@ export class JsonRpcRequestChannel {
     return this.backendClientActivity
   }
 
+  /** Whether the bound generation's backend supports cursor-paged `projects.tree` / `projects.project_sessions`. */
+  get projectSessionsPaging(): boolean {
+    return this.backendProjectSessionsPaging
+  }
+
+  /** Resolves once the bound generation's `client.capabilities` answer (or refusal) has settled. */
+  waitForCapabilities(): Promise<void> {
+    return this.capabilitiesReady ?? Promise.resolve()
+  }
+
   get connected(): boolean {
     return this.transport !== null
   }
@@ -287,6 +301,8 @@ export class JsonRpcRequestChannel {
     this.backendCountsDeclines = false
     this.backendClarifyBatch = false
     this.backendClientActivity = false
+    this.backendProjectSessionsPaging = false
+    this.capabilitiesReady = null
 
     // First on the socket, before the owner's own requests: the backend reads frames in order, and its
     // answer to the boot's first onboarding.state already depends on this. A call of its own, so a
@@ -302,6 +318,8 @@ export class JsonRpcRequestChannel {
     this.transport = null
     // Nothing is known about the next backend until its own `client.capabilities` answer.
     this.backendClientActivity = false
+    this.backendProjectSessionsPaging = false
+    this.capabilitiesReady = null
     this.rejectAllPending(error)
   }
 
@@ -596,12 +614,13 @@ export class JsonRpcRequestChannel {
   private advertiseCapabilities(): void {
     const transport = this.transport
 
-    this.request<Partial<ClientCapabilitiesResult> | null>('client.capabilities', { server_requests: true })
+    this.capabilitiesReady = this.request<Partial<ClientCapabilitiesResult> | null>('client.capabilities', { server_requests: true })
       .then(result => {
         if (this.transport === transport) {
           this.backendCountsDeclines = result?.declines_not_shown === true
           this.backendClarifyBatch = result?.canonical_clarify_batch === true
           this.backendClientActivity = result?.client_activity === true
+          this.backendProjectSessionsPaging = result?.project_sessions_paging === true
         }
       })
       .catch(() => undefined)

@@ -15,7 +15,7 @@ topic the card lives in. Every other error keeps raising: a broken answer must s
 """
 
 import logging
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +62,26 @@ async def answer_callback(query: Any, text: Optional[str] = None, *, show_alert:
         logger.debug("[Telegram] callback answer refused for an expired query", exc_info=True)
         return False
     return True
+
+
+async def answer_before_card_update(
+    query: Any, text: Optional[str] = None, *, redact: Callable[[object], str] = str
+) -> bool:
+    """Ack a tap whose card still has to change. A transport failure on the way to Telegram
+    (timeout, 502 Bad Gateway, dropped connection) is logged and reported as ``False``, so the
+    caller goes on to update the card (#163613). A ``BadRequest`` keeps raising, as in
+    ``answer_callback``: Telegram received the answer and refused it."""
+    try:
+        from telegram.error import BadRequest, NetworkError
+    except ImportError:
+        return await answer_callback(query, text)
+    try:
+        return await answer_callback(query, text)
+    except NetworkError as exc:
+        if isinstance(exc, BadRequest):
+            raise
+        logger.warning("[Telegram] callback answer lost in transit, updating the card anyway: %s", redact(exc))
+        return False
 
 
 async def answer_or_note(adapter: Any, query: Any, text: str) -> None:

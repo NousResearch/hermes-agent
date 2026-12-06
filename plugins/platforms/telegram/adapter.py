@@ -218,7 +218,7 @@ from plugins.platforms.telegram.dm_topic_callbacks import DmPromptIndex
 from plugins.platforms.telegram.telegram_clarify_multi import handle_multi_token, multi_prompt_extras, resolve_clarify_choice
 from plugins.platforms.telegram.telegram_topic_transfer import TopicTransferFn, apply_root_dm_topic_transfer
 from gateway.approval_actor import picker_refusal, update_prompt_refusal
-from plugins.platforms.telegram.callback_answer import TOAST_LIMIT as _TOAST_LIMIT, answer_callback, answer_or_note, refuse_tap
+from plugins.platforms.telegram.callback_answer import TOAST_LIMIT as _TOAST_LIMIT, answer_before_card_update, answer_callback, answer_or_note, refuse_tap
 from plugins.platforms.telegram.telegram_network import (
     SEED_FALLBACK_IPS, TelegramFallbackTransport, bot_api_urls, build_ptb_requests, discover_fallback_ips,
     parse_fallback_ip_env, proxy_target_hosts, telegram_verify)
@@ -4077,7 +4077,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     async def _picker_edit(self, query, text_md: str, keyboard, *, toast: Optional[str] = None) -> None:
         """Ack first, then re-render in place (MarkdownV2): a refused edit must not leave the tap spinning."""
         from telegram.error import TelegramError
-        await answer_callback(query, toast)
+        await answer_before_card_update(query, toast, redact=_redact_telegram_error_text)
         try:
             await query.edit_message_text(text=self.format_message(text_md), parse_mode=ParseMode.MARKDOWN_V2, reply_markup=keyboard)
         except TelegramError as exc:
@@ -4145,9 +4145,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             logger.error("Model picker switch failed: %s", exc)
             result_text = t("platform.telegram.picker.switch_error", error=str(exc))
             switch_failed = True
+        self._model_picker_state.pop(chat_id, None)  # before any send: a lost answer must not leave the switch tappable
         await self._edit_result_text(query, result_text)
-        await answer_callback(query, _toast("platform.telegram.picker.switch_failed" if switch_failed else "platform.telegram.picker.switched"))
-        self._model_picker_state.pop(chat_id, None)
+        await answer_before_card_update(query, _toast("platform.telegram.picker.switch_failed" if switch_failed else "platform.telegram.picker.switched"), redact=_redact_telegram_error_text)
 
     @staticmethod
     async def _parse_page(query, raw: str) -> Optional[int]:
@@ -4230,7 +4230,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             await self._picker_show_providers(query, state, int(state.get("provider_page", 0) or 0), get_label)
         elif data == "mx":
             self._model_picker_state.pop(chat_id, None)
-            await answer_callback(query)
+            await answer_before_card_update(query, redact=_redact_telegram_error_text)
             await self._edit_result_text(query, t("platform.telegram.picker.cancelled"))
         else:
             await answer_callback(query)  # e.g. page-counter button "mx:noop"

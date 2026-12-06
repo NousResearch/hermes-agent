@@ -406,7 +406,7 @@ def detect_update_wait_state(
         return {"waiting_for_idle": False, "can_cancel": False, "cancelling": True, "wait_remaining_s": None}
 
     run_lines = _current_run_lines(lines)
-    past_pause = gate_state == "committed"
+    past_pause = gate_state in ("committed", "forced")
     in_wait = False
     remaining_s: Optional[int] = None
 
@@ -463,18 +463,21 @@ def claim_action_cancel(action_id: str) -> bool:
 
 
 def escalate_running_update_force(action_id: Optional[str] = None) -> bool:
-    """Force-stop only gateway identities this updater run actually asked to pause (serialized vs Cancel)."""
+    """Force-stop only gateway identities this updater run actually asked to pause.
+
+    Claims ``"forced"`` on the atomic per-action gate BEFORE sending any gateway force RPC,
+    making Force and Cancel strictly mutually exclusive at admission even if a gateway force
+    RPC times out with its callback already queued on the gateway event loop.
+    """
     from gateway.control_socket import pause_gateway_for_update
-    from hermes_cli.update_cancel_gate import is_cancel_requested
+    from hermes_cli.update_cancel_gate import claim_force
 
     with _ACTION_CONTROL_LOCK:
-        if action_id and is_cancel_requested(action_id):
+        if action_id and not claim_force(action_id):
             return False
 
         escalated = False
         for home in _verified_pause_targets(action_id):
-            if action_id and is_cancel_requested(action_id):
-                break
             with contextlib.suppress(Exception):
                 ack = pause_gateway_for_update(home, force=True, only_if_draining=True, timeout=5.0)
                 if isinstance(ack, dict) and not ack.get("not_draining") and (ack.get("pausing") or ack.get("force")):

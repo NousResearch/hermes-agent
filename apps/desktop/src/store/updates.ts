@@ -133,7 +133,8 @@ export function ingestUpdateStatusPatch(patch: DesktopUpdateStatusPatch): void {
 
 // Client and backend are independently updatable; each keeps its own state.
 export const $backendUpdateStatus = atom<DesktopUpdateStatus | null>(null)
-const backendStatusScopeKey = (): string => `${connectionKey($connection.get())}|${$connection.get()?.connectionId ?? ''}`
+const backendStatusScopeKey = (conn: HermesConnection | null = $connection.get()): string =>
+  `${connectionKey(conn)}|${conn?.connectionId ?? ''}`
 let backendStatusOwnerKey: string | null = null
 $backendUpdateStatus.listen((status) => {
   backendStatusOwnerKey = status ? backendStatusScopeKey() : null
@@ -1371,7 +1372,7 @@ async function followBackendUpdate(
       continue
     }
 
-    if (isBackendCancelPendingExit()) {
+    if (isBackendCancelPendingExit(last.action_id ?? ctx.actionId)) {
       pendingEverythingAfterBackend = false
       clearBackendCancelPendingExit()
       bumpBackendWaitCancelGeneration()
@@ -1930,7 +1931,7 @@ export function startUpdatePoller(): void {
   // connection resolves to remote, and again whenever the remote target
   // itself changes (switching between two remote profiles).
   connectionUnsub = $connection.subscribe((conn: HermesConnection | null): void => {
-    const key = connectionKey(conn)
+    const key = backendStatusScopeKey(conn)
 
     if (key === lastConnectionKey) {
       return

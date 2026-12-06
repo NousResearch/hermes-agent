@@ -1094,4 +1094,97 @@ describe('backend update wait store (HADESK-425)', () => {
       window.hermesDesktop = prevDesktop
     }
   })
+
+  it('retires action-scoped observed cancellation on replacement action so a later update succeeds', async () => {
+    const { isBackendCancelPendingExit } = await import('@/store/backend-update-wait')
+
+    ingestBackendWaitStatus({
+      action_id: 'act-old',
+      can_cancel: false,
+      cancelling: true,
+      exit_code: null,
+      lines: [],
+      name: 'hermes-update',
+      pid: 1,
+      running: true,
+      wait_remaining_s: null,
+      waiting_for_idle: false
+    })
+    expect(isBackendCancelPendingExit('act-old')).toBe(true)
+    expect(isBackendCancelPendingExit('act-new')).toBe(false)
+
+    // Replacement action ID retires the observed cancel state immediately.
+    ingestBackendWaitStatus({
+      action_id: 'act-new',
+      can_cancel: true,
+      cancelling: false,
+      exit_code: null,
+      lines: [],
+      name: 'hermes-update',
+      pid: 2,
+      running: true,
+      wait_remaining_s: 300,
+      waiting_for_idle: true
+    })
+    expect(isBackendCancelPendingExit('act-old')).toBe(false)
+    expect(isBackendCancelPendingExit('act-new')).toBe(false)
+  })
+
+  it('triggers backend update check and rejoin when switching between shared-URL connections with different connectionIds', async () => {
+    const { startUpdatePoller, stopUpdatePoller } = await import('@/store/updates')
+    const prevDesktop = window.hermesDesktop
+    window.hermesDesktop = {
+      ...prevDesktop,
+      updates: {
+        apply: vi.fn(),
+        check: vi.fn().mockResolvedValue({ behind: 0, commits: [], supported: true, updateAvailable: false }),
+        getPrestage: vi.fn().mockResolvedValue(null),
+        getVersion: vi.fn().mockResolvedValue({ version: '1.0.0' }),
+        onProgress: vi.fn(),
+        onStatus: vi.fn().mockReturnValue(() => undefined),
+        setPrestage: vi.fn()
+      }
+    } as unknown as typeof window.hermesDesktop
+
+    checkHermesUpdateMock.mockResolvedValue({
+      behind: 1,
+      commits: [],
+      current_version: '1.0.0',
+      install_method: 'git',
+      update_available: true
+    })
+    getActionStatusMock.mockResolvedValue({
+      exit_code: 0,
+      lines: [],
+      name: 'hermes-update',
+      pid: null,
+      running: false
+    })
+
+    try {
+      $connection.set({
+        baseUrl: 'http://shared-tunnel:8443',
+        connectionId: 'conn-A',
+        mode: 'remote',
+        profile: 'default'
+      } as never)
+      startUpdatePoller()
+      await vi.waitFor(() => expect(checkHermesUpdateMock).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() => expect(getActionStatusMock).toHaveBeenCalledTimes(1))
+
+      // Switch to conn-B sharing the exact same baseUrl and profile.
+      $connection.set({
+        baseUrl: 'http://shared-tunnel:8443',
+        connectionId: 'conn-B',
+        mode: 'remote',
+        profile: 'default'
+      } as never)
+
+      await vi.waitFor(() => expect(checkHermesUpdateMock).toHaveBeenCalledTimes(2))
+      await vi.waitFor(() => expect(getActionStatusMock).toHaveBeenCalledTimes(2))
+    } finally {
+      stopUpdatePoller()
+      window.hermesDesktop = prevDesktop
+    }
+  })
 })

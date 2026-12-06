@@ -105,6 +105,7 @@ export function setBackendUpdatePreflightInstallPending(pending: boolean): void 
 export function resetBackendUpdateWait(options?: { keepPreflight?: boolean }): void {
   const current = $backendUpdateWait.get()
 
+  cancelPendingExitActionId = null
   $backendUpdateWait.set({
     ...INITIAL_WAIT,
     preflightWork: options?.keepPreflight ? current.preflightWork : [],
@@ -136,12 +137,20 @@ export function clearBackendUpdatePreflight(): void {
   })
 }
 
+function parseWaitRemainingSeconds(waitingForIdle: boolean, raw: unknown): number | null {
+  return waitingForIdle && typeof raw === 'number' && Number.isFinite(raw)
+    ? Math.max(0, Math.round(raw))
+    : null
+}
+
 export function ingestBackendWaitStatus(status: ActionStatusResponse): void {
   const current = $backendUpdateWait.get()
 
   // Pin the followed action ID: if another tab replaced this action with a newer
-  // one between polls, retire our controls rather than transferring confirmation.
+  // one between polls, retire our controls and any observed-cancel state rather
+  // than letting them bleed onto the replacement action.
   if (current.actionId && status.action_id && status.action_id !== current.actionId) {
+    cancelPendingExitActionId = null
     $backendUpdateWait.set({
       ...current,
       waitingForIdle: false,
@@ -158,16 +167,14 @@ export function ingestBackendWaitStatus(status: ActionStatusResponse): void {
   const cancelling = Boolean(status.running && status.cancelling)
   const waitingForIdle = !cancelling && Boolean(status.running && status.waiting_for_idle)
   const canCancel = !cancelling && Boolean(status.running && status.can_cancel)
-  const waitRemainingS =
-    waitingForIdle && typeof status.wait_remaining_s === 'number' && Number.isFinite(status.wait_remaining_s)
-      ? Math.max(0, Math.round(status.wait_remaining_s))
-      : null
+  const waitRemainingS = parseWaitRemainingSeconds(waitingForIdle, status.wait_remaining_s)
   const activeWork = Array.isArray(status.active_work) ? status.active_work : []
+  const followedActionId = current.actionId ?? status.action_id ?? null
 
   if (cancelling) {
-    // Another tab's accepted Cancel won the gate: record pending-exit locally so our
-    // polling loop returns CANCELLED_RESULT on exit instead of fanning out Update Everything.
-    cancelPendingExit = true
+    // Scope the observed cross-tab cancel to this exact followed action ID so it
+    // never bleeds into a replacement or later update in the same window.
+    cancelPendingExitActionId = followedActionId ?? '__active__'
   }
 
   $backendUpdateWait.set({
@@ -177,7 +184,7 @@ export function ingestBackendWaitStatus(status: ActionStatusResponse): void {
     cancelling: cancelling || current.cancelling,
     waitRemainingS,
     activeWork,
-    actionId: current.actionId ?? status.action_id ?? null,
+    actionId: followedActionId,
     forcing: waitingForIdle ? current.forcing : false,
     cancelError: waitingForIdle || canCancel ? current.cancelError : null
   })
@@ -243,18 +250,26 @@ export async function refreshBackendUpdatePreflight(
 }
 
 let pendingCancelPromise: Promise<{ ok: boolean; pendingExit?: boolean; error?: string }> | null = null
-let cancelPendingExit = false
+let cancelPendingExitActionId: string | null = null
 
-export function isBackendCancelPendingExit(): boolean {
-  return cancelPendingExit
+export function isBackendCancelPendingExit(actionId?: string | null): boolean {
+  if (cancelPendingExitActionId === null) {
+    return false
+  }
+
+  if (!actionId || cancelPendingExitActionId === '__active__') {
+    return true
+  }
+
+  return cancelPendingExitActionId === actionId
 }
 
 export function clearBackendCancelPendingExit(): void {
-  cancelPendingExit = false
+  cancelPendingExitActionId = null
 }
 
 export async function awaitPendingBackendCancel(): Promise<boolean> {
-  if (cancelPendingExit) {
+  if (cancelPendingExitActionId !== null) {
     return true
   }
 
@@ -274,7 +289,9 @@ export function requestCancelBackendUpdate(
   const current = $backendUpdateWait.get()
 
   if (current.cancelling) {
-    return pendingCancelPromise ?? Promise.resolve({ ok: cancelPendingExit, pendingExit: cancelPendingExit })
+    const activePending = cancelPendingExitActionId !== null
+
+    return pendingCancelPromise ?? Promise.resolve({ ok: activePending, pendingExit: activePending })
   }
 
   const targetOwner = owner ?? current.owner ?? undefined
@@ -289,15 +306,15 @@ export function requestCancelBackendUpdate(
 
       if (response?.cancelled && response.pending_exit) {
         // Cancel won the gate, but the updater is still rolling back gateways: suppress follow-up
-        // legs immediately and keep polling until the updater actually exits.
-        cancelPendingExit = true
+        // legs immediately and keep polling until this exact action exits.
+        cancelPendingExitActionId = targetActionId ?? '__active__'
         $backendUpdateWait.set({ ...$backendUpdateWait.get(), cancelling: true, canCancel: false })
 
         return { ok: true, pendingExit: true }
       }
 
       if (response?.cancelled) {
-        cancelPendingExit = false
+        cancelPendingExitActionId = null
         bumpBackendWaitCancelGeneration()
         resetBackendUpdateWait()
 

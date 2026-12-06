@@ -1,23 +1,22 @@
-"""Atomic commit-vs-cancel handshake between ``hermes update`` and ``POST /api/hermes/update/cancel``.
+"""Atomic commit-vs-force-vs-cancel handshake between ``hermes update`` and dashboard controls.
 
-Both sides race on a single per-action gate file (``<root>/logs/.update-gate-<action_id>``)
-published from an already-populated sibling temp file via atomic non-replacing ``os.link``
-(with an atomic lock-directory + ``os.replace`` fallback on volumes that disallow hard links,
-such as exFAT), so the gate file never appears empty and never overwrites an existing winner:
+All claimants race on a single per-action gate file (``<root>/logs/.update-gate-<action_id>``)
+published from an already-populated sibling temp file under one universal non-replacing
+protocol: acquire a sibling lock directory via atomic ``os.mkdir``, verify the gate file does
+not yet exist, move the populated temp file into place via ``os.replace``, and release the
+lock directory. This works identically across POSIX, Windows NTFS, exFAT, and network volumes
+without ever exposing an empty gate file or overwriting an existing winner:
 
-- The dashboard cancel handler calls :func:`request_cancel` to claim ``"cancel"``.
-  If the updater already claimed ``"committed"``, cancellation is refused (HTTP 409)
-  and the updater process is never signalled.
-- The updater checks :func:`is_cancel_requested` during gateway drain waits and
-  calls :func:`claim_commit` inside ``arm_commit_point`` right before modifying the
-  checkout. If ``"cancel"`` already won, the updater rolls back any paused gateways
-  itself and exits cleanly before touching files.
+- :func:`request_cancel` claims ``"cancel"`` (fails if ``"forced"`` or ``"committed"`` won).
+- :func:`claim_force` claims ``"forced"`` before sending any gateway force RPC, making Force
+  and Cancel mutually exclusive at admission even across RPC timeouts.
+- :func:`claim_commit` claims ``"committed"`` inside ``arm_commit_point`` (succeeds when
+  ``"committed"`` or ``"forced"`` won; fails only if ``"cancel"`` won).
 """
 
 from __future__ import annotations
 
 import contextlib
-import errno
 import json
 import os
 import re
@@ -30,7 +29,9 @@ from hermes_constants import get_default_hermes_root, get_hermes_home
 
 _ACTION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
 _CANCEL = "cancel"
+_FORCED = "forced"
 _COMMITTED = "committed"
+_VALID_STATES = frozenset({_CANCEL, _FORCED, _COMMITTED})
 
 
 class CancelGateError(OSError):
@@ -109,7 +110,7 @@ def read_pause_targets(
 
 
 def read_gate_state(action_id: Optional[str] = None, *, log_dir: Optional[Path] = None) -> Optional[str]:
-    """Return ``"cancel"``, ``"committed"``, or ``None`` if neither side has claimed the gate."""
+    """Return ``"cancel"``, ``"forced"``, ``"committed"``, or ``None`` if unclaimed."""
     path = gate_path(action_id, log_dir=log_dir)
     if path is None:
         return None
@@ -117,24 +118,11 @@ def read_gate_state(action_id: Optional[str] = None, *, log_dir: Optional[Path] 
         state = path.read_text(encoding="utf-8-sig").strip()
     except OSError:
         return None
-    return state if state in (_CANCEL, _COMMITTED) else None
-
-
-_NO_HARDLINK_ERRNOS = frozenset(
-    code
-    for code in (
-        errno.EPERM,
-        errno.EOPNOTSUPP,
-        errno.ENOSYS,
-        errno.EXDEV,
-        getattr(errno, "ENOTSUP", None),
-    )
-    if code is not None
-)
+    return state if state in _VALID_STATES else None
 
 
 def _publish_via_lock_dir(tmp: Path, path: Path) -> bool:
-    """Atomic no-replace publish for writable filesystems without hard-link support (e.g. exFAT)."""
+    """Universal atomic no-replace publish across POSIX, Windows, exFAT, and network volumes."""
     lock_dir = path.parent / f"{path.name}.lock"
     deadline = time.monotonic() + 5.0
     acquired = False
@@ -162,7 +150,13 @@ def _publish_via_lock_dir(tmp: Path, path: Path) -> bool:
             os.rmdir(str(lock_dir))
 
 
-def _atomic_claim(action_id: Optional[str], state: str, *, log_dir: Optional[Path] = None) -> bool:
+def _atomic_claim(
+    action_id: Optional[str],
+    state: str,
+    *,
+    accept_existing: frozenset[str],
+    log_dir: Optional[Path] = None,
+) -> bool:
     """Publish *state* at the per-action gate path without ever exposing an empty file or replacing a winner."""
     path = gate_path(action_id, log_dir=log_dir)
     if path is None:
@@ -182,20 +176,8 @@ def _atomic_claim(action_id: Optional[str], state: str, *, log_dir: Optional[Pat
             tmp.unlink()
         raise CancelGateError(f"Could not prepare update cancel gate ({path}): {exc}") from exc
 
-    published = False
     try:
-        try:
-            # Hard-linking an already-populated temp file publishes the full payload atomically and
-            # fails with FileExistsError if the other side won first — never replacing and never empty.
-            os.link(str(tmp), str(path))
-            published = True
-        except FileExistsError:
-            published = False
-        except OSError as exc:
-            if exc.errno in _NO_HARDLINK_ERRNOS:
-                published = _publish_via_lock_dir(tmp, path)
-            else:
-                raise CancelGateError(f"Could not publish update cancel gate ({path}): {exc}") from exc
+        published = _publish_via_lock_dir(tmp, path)
     finally:
         with contextlib.suppress(OSError):
             tmp.unlink()
@@ -205,19 +187,31 @@ def _atomic_claim(action_id: Optional[str], state: str, *, log_dir: Optional[Pat
     existing = read_gate_state(action_id, log_dir=log_dir)
     if existing is None:
         raise CancelGateError(f"Update cancel gate ({path}) is unreadable or incomplete")
-    return existing == state
+    return existing in accept_existing
 
 
 def request_cancel(action_id: str, *, log_dir: Optional[Path] = None) -> bool:
-    """Atomically claim cancellation for *action_id*; returns ``False`` if commit already won."""
+    """Atomically claim cancellation for *action_id*; returns ``False`` if force or commit already won."""
     if not _resolve_action_id(action_id):
         return False
-    return _atomic_claim(action_id, _CANCEL, log_dir=log_dir)
+    return _atomic_claim(action_id, _CANCEL, accept_existing=frozenset({_CANCEL}), log_dir=log_dir)
+
+
+def claim_force(action_id: str, *, log_dir: Optional[Path] = None) -> bool:
+    """Atomically claim Force admission for *action_id*; mutually exclusive with :func:`request_cancel`."""
+    if not _resolve_action_id(action_id):
+        return False
+    return _atomic_claim(action_id, _FORCED, accept_existing=frozenset({_FORCED}), log_dir=log_dir)
 
 
 def claim_commit(action_id: Optional[str] = None, *, log_dir: Optional[Path] = None) -> bool:
-    """Atomically claim the commit boundary; returns ``False`` if cancel already won."""
-    return _atomic_claim(action_id, _COMMITTED, log_dir=log_dir)
+    """Atomically claim the commit boundary; succeeds unless :func:`request_cancel` already won."""
+    return _atomic_claim(
+        action_id,
+        _COMMITTED,
+        accept_existing=frozenset({_COMMITTED, _FORCED}),
+        log_dir=log_dir,
+    )
 
 
 def is_cancel_requested(action_id: Optional[str] = None, *, log_dir: Optional[Path] = None) -> bool:

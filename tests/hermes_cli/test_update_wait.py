@@ -902,14 +902,19 @@ def test_candidate_gateway_homes_includes_named_profiles_and_authority_profile_r
 
     assert update_wait.escalate_running_update_force(act) is True
     assert forced_homes == [dev_home]
+    # A1: once Force wins the gate, Cancel is mutually excluded (returns False) while Commit still succeeds.
+    assert update_cancel_gate.request_cancel(act) is False
+    assert update_cancel_gate.claim_commit(act) is True
 
-    # A1: once Cancel wins the gate, detect_update_wait_state withdraws waiting_for_idle and
-    # can_cancel (reporting cancelling=True) AND escalate_running_update_force refuses to force.
-    assert update_cancel_gate.request_cancel(act) is True
+    # Conversely, on a fresh action where Cancel wins first, detect_update_wait_state withdraws
+    # waiting_for_idle and can_cancel (reporting cancelling=True) AND escalate_running_update_force refuses.
+    act_cancelled = "8" * 32
+    update_cancel_gate.record_pause_targets([{"home": str(dev_home), "pid": 5555}], action_id=act_cancelled)
+    assert update_cancel_gate.request_cancel(act_cancelled) is True
     state_after_cancel = update_wait.detect_update_wait_state(
         ["  ⏳ still waiting for idle — 870s left"],
         running=True,
-        action_id=act,
+        action_id=act_cancelled,
     )
     assert state_after_cancel == {
         "waiting_for_idle": False,
@@ -918,7 +923,7 @@ def test_candidate_gateway_homes_includes_named_profiles_and_authority_profile_r
         "wait_remaining_s": None,
     }
     forced_homes.clear()
-    assert update_wait.escalate_running_update_force(act) is False
+    assert update_wait.escalate_running_update_force(act_cancelled) is False
     assert forced_homes == []
 
 
@@ -999,17 +1004,16 @@ def test_cancel_gate_atomic_publish_competing_claims(
         assert won_commit != won_cancel
         assert update_cancel_gate.read_gate_state(aid) == ("committed" if won_commit else "cancel")
 
-    # A11: on filesystems without hard-link support (e.g. exFAT returning EPERM), fall back to
-    # atomic lock-dir + os.replace while still preserving strict single-winner race semantics.
-    import errno as _errno
+    # A11/A13: universal lock-dir publish does not call os.link at all (works identically on
+    # exFAT / Windows EINVAL / POSIX with zero mixed-protocol races).
     import os as _os
 
-    def _no_hardlink(_src: str, _dst: str) -> None:
-        raise OSError(_errno.EPERM, "Operation not permitted")
+    def _forbidden_link(_src: str, _dst: str) -> None:
+        raise AssertionError("os.link must not be called")
 
-    monkeypatch.setattr(_os, "link", _no_hardlink)
+    monkeypatch.setattr(_os, "link", _forbidden_link)
     for idx in range(10):
-        aid = f"exfatrace{idx:024d}"
+        aid = f"univclaim{idx:024d}"
         with ThreadPoolExecutor(max_workers=2) as pool:
             f_commit = pool.submit(update_cancel_gate.claim_commit, aid)
             f_cancel = pool.submit(update_cancel_gate.request_cancel, aid)
@@ -1019,10 +1023,10 @@ def test_cancel_gate_atomic_publish_competing_claims(
         assert update_cancel_gate.read_gate_state(aid) == ("committed" if won_commit else "cancel")
 
 
-def test_overlapping_force_and_cancel_are_strictly_serialized(
+def test_overlapping_force_and_cancel_are_mutually_exclusive(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A1: overlapping Force escalation and Cancel claim serialize so Cancel never wins mid-RPC."""
+    """A1: Force and Cancel are mutually exclusive at gate admission even when the Force RPC times out."""
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
@@ -1037,29 +1041,24 @@ def test_overlapping_force_and_cancel_are_strictly_serialized(
     update_cancel_gate.record_pause_targets([{"home": str(gw_home), "pid": 4141}], action_id=act)
     monkeypatch.setattr("gateway.control_socket.identify_gateway", lambda _h, timeout=2.0: {"pid": 4141})
 
-    events: list[str] = []
     in_force_rpc = threading.Event()
     release_force_rpc = threading.Event()
 
-    def _slow_force(_home: Path, **_kw):
-        events.append("force_start")
+    def _timeout_force(_home: Path, **_kw):
         in_force_rpc.set()
         release_force_rpc.wait(timeout=2.0)
-        events.append("force_end")
-        return {"pausing": True, "force": True}
+        raise TimeoutError("gateway control socket timed out after callback queued")
 
-    monkeypatch.setattr("gateway.control_socket.pause_gateway_for_update", _slow_force)
+    monkeypatch.setattr("gateway.control_socket.pause_gateway_for_update", _timeout_force)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         f_force = pool.submit(update_wait.escalate_running_update_force, act)
         assert in_force_rpc.wait(timeout=2.0)
+        # Even while Force is in-flight AND after it times out, Cancel is refused because "forced" won admission!
         f_cancel = pool.submit(update_wait.claim_action_cancel, act)
-        # Cancel must wait for the in-flight force RPC to finish rather than claiming mid-RPC.
         assert not f_cancel.done()
-        assert update_cancel_gate.is_cancel_requested(act) is False
         release_force_rpc.set()
-        assert f_force.result() is True
-        assert f_cancel.result() is True
-        events.append("cancel_done")
-
-    assert events == ["force_start", "force_end", "cancel_done"]
+        assert f_force.result() is False
+        assert f_cancel.result() is False
+        assert update_cancel_gate.read_gate_state(act) == "forced"
+        assert update_cancel_gate.claim_commit(act) is True

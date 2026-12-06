@@ -77,11 +77,13 @@ async function openHermes({ connectionId, focusOwner, focusSessionId, profile, t
 
   if (!tab) {
     // The chat's route, as sessionRoute() in src/app/routes.ts builds it, on the notifying tab's gateway
-    // and profile, written out as sessionWindowTarget() does: without it the window boots on the origin's
-    // saved default.
+    // and profile. Relayed gateways boot through the secondary-window owner route (`win=secondary&connectionId=...`,
+    // matching sessionWindowTarget() in src/lib/browser-window.ts and secondaryWindowOwnerRoute() in
+    // src/store/windows.ts); local clicks open a regular Webapp tab on the serving gateway.
     const params = new URLSearchParams()
 
     if (conn && conn !== 'local') {
+      params.set('win', 'secondary')
       params.set('connectionId', conn)
     }
 

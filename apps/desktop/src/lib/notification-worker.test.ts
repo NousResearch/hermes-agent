@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { secondaryWindowOwnerRoute } from '@/store/windows'
+
 /**
  * The notification worker ships as a classic script at the root of the Webapp's dist
  * (apps/desktop/public). These tests run it the way a browser does, against a stand-in for its
@@ -57,7 +59,7 @@ async function startWorker(windows: FakeWindowClient[]) {
 
   const clients = {
     matchAll: vi.fn(async () => windows),
-    openWindow: vi.fn(async () => null)
+    openWindow: vi.fn(async (_url: string) => null)
   }
 
   vi.stubGlobal('self', {
@@ -225,10 +227,19 @@ describe('notification worker', () => {
     expect(worker.clients.openWindow.mock.calls).toEqual([
       [`${SCOPE}?profile=research#/stored%201`],
       [`${SCOPE}?profile=default`],
-      [`${SCOPE}?connectionId=mini&profile=research#/same-id`],
-      [`${SCOPE}?connectionId=mini#/same-id`],
+      [`${SCOPE}?win=secondary&connectionId=mini&profile=research#/same-id`],
+      [`${SCOPE}?win=secondary&connectionId=mini#/same-id`],
       [`${SCOPE}?profile=work#/local-id`]
     ])
+    expect(secondaryWindowOwnerRoute(new URL(worker.clients.openWindow.mock.calls[2][0]).search)).toEqual({
+      connectionId: 'mini',
+      profile: 'research'
+    })
+    expect(secondaryWindowOwnerRoute(new URL(worker.clients.openWindow.mock.calls[3][0]).search)).toEqual({
+      connectionId: 'mini',
+      profile: 'default'
+    })
+    expect(secondaryWindowOwnerRoute(new URL(worker.clients.openWindow.mock.calls[4][0]).search)).toBeNull()
   })
 
   it('opens the Webapp at its base path when no tab is open and the notification names no session', async () => {

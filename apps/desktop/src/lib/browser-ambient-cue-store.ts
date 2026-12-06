@@ -23,7 +23,7 @@ export interface StoredClaimLookup {
 }
 
 export interface BrowserAmbientCueClaimStore {
-  claimIndexedDb: (key: string) => Promise<IdBClaimResult>
+  claimIndexedDb: (key: string) => null | Promise<IdBClaimResult>
   close: () => void
   readStorage: (key: string, current: number) => StoredClaimLookup
   scopeKey: string
@@ -507,7 +507,7 @@ export function createBrowserAmbientCueStore(options: BrowserAmbientCueStoreOpti
   return {
     claimIndexedDb: (key: string) => {
       if (!getIndexedDbFactory()) {
-        return Promise.resolve(null)
+        return null
       }
 
       return idbStore.claim(scopeKey, entryPrefix, key, options.now, options.ttlFor)

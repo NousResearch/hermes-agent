@@ -440,14 +440,26 @@ export function ackStoredSessionId(storedSessionId: null | string, profileHint?:
   const profile = unlistedProfile(profileHint)
   const markers = $unreadFinishedMarkers.get()[profile]
 
-  if (!markers) {
-    return
+  if (markers) {
+    const next = markers.filter(id => id !== storedSessionId)
+
+    if (next.length !== markers.length) {
+      setMarkerBucket(profile, next)
+    }
   }
 
-  const next = markers.filter(id => id !== storedSessionId)
+  // Drop the transient dot for an unlisted (e.g. hidden Bot Chat) id once no
+  // profile still holds a marker for it — opening a compressed Bot Chat clears
+  // the live tip via markSessionRead, leaving its durable registry id stranded
+  // in $unreadFinishedSessionIds otherwise.
+  const stillMarked = Object.values($unreadFinishedMarkers.get()).some(ids => ids.includes(storedSessionId))
 
-  if (next.length !== markers.length) {
-    setMarkerBucket(profile, next)
+  if (!stillMarked) {
+    const current = $unreadFinishedSessionIds.get()
+
+    if (current.includes(storedSessionId)) {
+      $unreadFinishedSessionIds.set(current.filter(id => id !== storedSessionId))
+    }
   }
 }
 

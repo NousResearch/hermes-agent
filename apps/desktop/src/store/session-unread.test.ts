@@ -18,6 +18,7 @@ import { clearAllSessionStates } from './session-states'
 import {
   $sessionSeenCounts,
   $unreadFinishedMarkers,
+  ackStoredSessionId,
   forgetSessionUnread,
   markSessionUnreadFinished
 } from './session-unread'
@@ -214,6 +215,34 @@ describe('persisted unread (session-unread)', () => {
 
     expect($sessionSeenCounts.get()).toEqual({})
     expect($unreadFinishedMarkers.get()).toEqual({})
+  })
+
+  it('acks an unlisted hidden session from both its profile marker bucket and transient unread ids', () => {
+    $activeGatewayProfile.set('default')
+    markSessionUnreadFinished('hidden-bot-chat', 'home')
+    markSessionUnreadFinished('shared-id', 'alpha')
+    markSessionUnreadFinished('shared-id', 'beta')
+
+    expect($unreadFinishedMarkers.get()).toEqual({
+      home: ['hidden-bot-chat'],
+      alpha: ['shared-id'],
+      beta: ['shared-id']
+    })
+    expect($unreadFinishedSessionIds.get()).toEqual(['hidden-bot-chat', 'shared-id'])
+
+    // Acking home's hidden chat clears both its persisted marker and transient id.
+    ackStoredSessionId('hidden-bot-chat', 'home')
+    expect($unreadFinishedMarkers.get()).toEqual({ alpha: ['shared-id'], beta: ['shared-id'] })
+    expect($unreadFinishedSessionIds.get()).toEqual(['shared-id'])
+
+    // Acking alpha leaves beta's same-id marker AND the transient dot intact until beta is also acked.
+    ackStoredSessionId('shared-id', 'alpha')
+    expect($unreadFinishedMarkers.get()).toEqual({ beta: ['shared-id'] })
+    expect($unreadFinishedSessionIds.get()).toEqual(['shared-id'])
+
+    ackStoredSessionId('shared-id', 'beta')
+    expect($unreadFinishedMarkers.get()).toEqual({})
+    expect($unreadFinishedSessionIds.get()).toEqual([])
   })
 
   it('caps markers per profile, evicting the oldest', () => {

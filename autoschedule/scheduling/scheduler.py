@@ -478,9 +478,14 @@ class AutoScheduleScheduler:
                 elif job.status in (JobStatus.FAILED, JobStatus.BLOCKED):
                     self._fire_callback(self._on_job_fail, job, job.error or "")
             return outcome
-        except Exception:
+        except Exception as e:
+            # Report the crash as an OUTCOME, not as None: `None` is what the
+            # planning_only gate above returns, so a caller could not tell
+            # "the policy deliberately did not run" from "the pipeline blew up".
+            # Both now take distinct return shapes, so the difference is
+            # observable in the return value instead of only in the log.
             logger.exception("Tick execution failed")
-            return None
+            return TickOutcome(ran=False, reason=f"tick execution failed: {e}")
 
     @staticmethod
     def _fire_callback(callback, *args) -> None:

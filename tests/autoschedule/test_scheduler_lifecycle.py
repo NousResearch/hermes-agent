@@ -299,11 +299,12 @@ def test_planning_only_mode_never_executes_a_job(monkeypatch):
     assert job.status is JobStatus.QUEUED  # untouched
 
 
-def test_a_body_failure_returns_the_same_none_as_the_gate(monkeypatch):
-    """MEASURED, REPORTED: the same `None` for two different reasons — an
-    exploding run_tick is swallowed and returns None, indistinguishable from the
-    gate's None. Callers cannot tell 'blocked by policy' from 'execution
-    crashed'; the only signal is the logged traceback."""
+def test_a_body_failure_reports_an_outcome_the_gate_cannot(monkeypatch):
+    """Pinned against the bug this replaces: a crash used to return the SAME
+    `None` as the planning_only gate, so a caller could not tell "the policy
+    deliberately did not run" from "the pipeline blew up" — the only signal was
+    the logged traceback. The crash path now returns a TickOutcome that SAYS it
+    failed, so the two are distinguishable in the return value itself."""
     job = _job(status=JobStatus.QUEUED)
     sched = _inject(_scheduler(), queue=_FakeQueue([job]))
     monkeypatch.setattr(sched.autoschedule_config, "mode", "autonomous")
@@ -313,7 +314,12 @@ def test_a_body_failure_returns_the_same_none_as_the_gate(monkeypatch):
 
     monkeypatch.setattr("autoschedule.scheduling.scheduler.run_tick", _boom)
 
-    assert sched._execute_one_job() is None
+    outcome = sched._execute_one_job()
+
+    # distinguishable from the gate's None: an outcome that names the failure
+    assert outcome is not None
+    assert outcome.ran is False
+    assert "tick pipeline crashed" in (outcome.reason or "")
 
 
 def test_a_job_past_twice_its_estimate_is_routed_to_recovery(monkeypatch):

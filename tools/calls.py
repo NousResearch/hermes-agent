@@ -325,8 +325,9 @@ def _apply_transform_tool_result_hook(function_name: str, function_args: dict[st
                                       ids: CallIds) -> Any:
     """transform_tool_result: plugins may replace the final result string.
 
-    Runs after post_tool_call and before the result enters context. Fail-open;
-    first string return wins. Gated on has_hook so the no-listener path is cheap.
+    Runs after post_tool_call when the dispatcher owns the observer, and before
+    the result enters context. Fail-open; first string return wins. Gated on
+    has_hook so the no-listener path is cheap.
     """
     try:
         from hermes_cli.lifecycle import has_hook, invoke_hook
@@ -354,7 +355,7 @@ def handle_function_call(
     enabled_toolsets: Optional[list[str]] = None, disabled_toolsets: Optional[list[str]] = None,
     conversation_id: Optional[str] = None,
 ) -> str:
-    """Route a tool call through hooks/middleware to the registry; returns a JSON string.
+    """Route a tool call through hooks/middleware; normally returns JSON, but a transform can replace it.
 
     task_id isolates terminal/browser sessions; user_task is forwarded to every handler as a kwarg.
     enabled_tools picks execute_code's sandbox tools (default: the process-global
@@ -387,7 +388,13 @@ def handle_function_call(
     if bridged is not None:
         result, underlying = bridged
         if underlying is None:
-            return _emit(result, duration_ms=_elapsed_ms(start))
+            # Catalog reads and tool_call resolution/validation errors are final
+            # results this call returns to the model; they get the same
+            # transform_tool_result pass as the dispatched-tool path, under the
+            # bridge name (#151243).
+            duration_ms = _elapsed_ms(start)
+            return _apply_transform_tool_result_hook(
+                function_name, function_args, _emit(result, duration_ms=duration_ms), duration_ms, ids)
         from tools.connectors import CONNECTOR_BATCH_SENTINEL, dispatch_connector_batch
         if underlying[0] == CONNECTOR_BATCH_SENTINEL:
             return _emit(dispatch_connector_batch(

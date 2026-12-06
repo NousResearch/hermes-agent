@@ -28,11 +28,11 @@ const noop = () => {}
 // A real picker value (the row menu's Appearance submenu writes PROFILE_SWATCHES).
 const SWATCH = PROFILE_SWATCHES[0]
 
-function mount(sessions: SessionInfo[]) {
+function mount(sessions: SessionInfo[], activeSessionId: null | string = null) {
   return render(
     <MemoryRouter><StableNavigateProvider><RootTooltipProvider>
       <SimplifiedSessionList
-        activeSessionId={null}
+        activeSessionId={activeSessionId}
         ambiguousIds={new Set()}
         onArchiveSession={noop}
         onBranchSession={noop}
@@ -46,7 +46,10 @@ function mount(sessions: SessionInfo[]) {
   )
 }
 
-/** The innermost span of the settled mark — the element the stylesheet paints. */
+const idleMark = (container: HTMLElement) =>
+  container.querySelector<HTMLElement>('.portal-row-mark[data-state="idle"]')!
+
+/** The innermost span of the settled mark — the element the session color paints. */
 const idleInk = (container: HTMLElement) =>
   container.querySelector<HTMLElement>('.portal-row-mark[data-state="idle"] > span > span')!
 
@@ -101,8 +104,8 @@ describe('the settled row mark', () => {
     $sessions.set([session])
     const { container } = mount([session])
 
-    // No color chosen: the row keeps the stylesheet's neutral ink, no inline paint.
-    expect(idleInk(container).style.backgroundColor).toBe('')
+    // No color chosen: the settled mark keeps its slot but draws no dot (HADESK-443).
+    expect(idleMark(container).childElementCount).toBe(0)
 
     // Picking a color repaints the mark in place (no remount, no stale subscription).
     // The non-empty guard keeps the comparison honest if jsdom ever drops the value.
@@ -113,9 +116,24 @@ describe('the settled row mark', () => {
     act(() => setSessionColorOverride(sessionPinId(session), SWATCH))
     expect(idleInk(container).style.backgroundColor).toBe(expected)
 
-    // Clearing falls back to that same neutral ink.
+    // Clearing drops the dot again.
     act(() => setSessionColorOverride(sessionPinId(session), null))
-    expect(idleInk(container).style.backgroundColor).toBe('')
+    expect(idleMark(container).childElementCount).toBe(0)
+  })
+
+  it('HADESK-443: draws no dot on the open read chat either, keeping the mark slot', () => {
+    const session = makeCwdSession('/www/app', {
+      connection_id: 'local',
+      id: 'open',
+      profile: 'default',
+      title: 'Open row'
+    })
+
+    $sessions.set([session])
+    const { container } = mount([session], 'open')
+
+    expect(container.querySelector('.portal-session-row[aria-current="page"]')).not.toBeNull()
+    expect(idleMark(container).childElementCount).toBe(0)
   })
 
   it('colors a row whose color was picked under its durable lineage id', () => {

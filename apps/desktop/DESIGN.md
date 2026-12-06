@@ -375,9 +375,10 @@ no fold width, so its sash never folds.
 Below New chat the sidebar follows the same panel (Centre 16292:15509): sections under sentence-case
 mono captions with the disclosure chevron right after the label (Agents keeps its brand count badge at
 the end), separated by whitespace only, on a 32px text inset with row fills bleeding 12px past it.
-Pinned and group-chat rows are 20px of SemiBold title on a 36px pitch after a 5px leading dot (row ink
-at rest, full ink for the open chat, brand for unread news, the status tones while a turn runs or
-waits), their tags, ages and statuses in the mono font, 10px uppercase. A machine is one radius-12
+Pinned and group-chat rows are 20px of SemiBold title on a 36px pitch after a 5px leading dot slot
+(empty for a read chat, open or not, unless the user picked a session color; brand for unread news;
+the status tones while a turn runs or waits), their tags, ages and statuses in the mono font, 10px
+uppercase. A machine is one radius-12
 card at 2% ink (set 16292:15581) under a 52px header, its dot in the machine's status tone and the status
 label at the end. Closing it folds the card down to that header at the same width and height; open, the
 header sticks to the top of the list while its agents scroll under it. Agents are cards inside it (16292:15592): radius 9, the agent's 32px colour tile (in its
@@ -385,8 +386,8 @@ snapped Figma primary, `lib/portal-profile-color.ts`; Figma's character avatars 
 the name and a mono second line (roster description, else the chat count), the caret at the end and the
 CRT texture dodged into the fill. The open agent is the brand slab (white .10 / black .40 / blue), the
 others a navy card; light draws both as a pale brand card under a 1px brand rule, solid for the open
-one. An agent's chats are 40px rows across the machine card with the dot 30px in; no fill marks the
-open chat, its title and dot take full ink while the agent's other chats sit at the ladder's floor.
+one. An agent's chats are 40px rows across the machine card with the dot slot 30px in; no fill marks the
+open chat, its title takes full ink (no dot when settled) while the agent's other chats sit at the ladder's floor.
 An agent's card lists its three most recent chats (plus the open one and any running or unread)
 over a "Show all (N)" / "Show less" row remembered per agent; search lists every match. A row under
 the pointer or keyboard focus takes a 4% fill. Figma's "Recent" list is not built: it would repeat the
@@ -1282,7 +1283,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-chat-end` | `0.625rem` | ″ |  |
 | `--portal-sidebar-chat-dot-gap` | `0.625rem` | ″ |  |
 | `--portal-sidebar-chat-title` | `calc( var(--portal-sidebar-chat-start) + var(--portal-sidebar-dot) + var(--portal-sidebar-chat-dot-gap) )` | ″ |  |
-| `--portal-sidebar-dot-ink` | `var(--ui-text-quaternary)` | ″ | A settled row's dot: the row's ink, quieter than its title; the open chat's in full ink. |
+| `--portal-sidebar-dot-ink` | `var(--ui-text-quaternary)` | ″ | A draft row's ring and the project draft chat's dot; a read session row draws no dot. |
 | `--portal-sidebar-label` | `var(--ui-text-quaternary)` | ″ | Captions, tags, subtitles and ages take the ladder's floor where Figma's .3-.4 fail AA. |
 | `--portal-sidebar-meta` | `var(--ui-text-quaternary)` | ″ |  |
 | `--portal-sidebar-green` | `var(--portal-status-online)` | ″ |  |

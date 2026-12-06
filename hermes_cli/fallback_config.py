@@ -2,10 +2,22 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+# Keys whose values must never be echoed when a dropped entry is quoted in a warning or CLI
+# output: fallback entries can carry an inline ``api_key`` (see ``resolve_entry_api_key``).
+_REDACTED_KEYS = frozenset({"api_key", "api-key", "apikey", "key", "token", "secret", "password"})
+
+# Fingerprints (sha256 of the redacted raw payload) of dropped-entry configs already warned
+# about. ``get_fallback_chain`` runs on per-turn hot paths (gateway, TUI, cron, aux client),
+# so warning per call would spam once per turn; warn once per distinct raw value, and again
+# when the declared value changes.
+_WARNED_DROPPED_FINGERPRINTS: set[str] = set()
 
 
 def _normalized_base_url(value: Any) -> str:
@@ -110,21 +122,95 @@ def pre_agent_fallback_notice(
 
 
 
+def _redacted_copy(value: Any) -> Any:
+    """Copy of a raw fallback payload with credential values replaced by ``***``."""
+    if isinstance(value, dict):
+        return {
+            key: ("***" if isinstance(key, str) and key.lower() in _REDACTED_KEYS else _redacted_copy(item))
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_redacted_copy(item) for item in value]
+    return value
+
+
+def _fallback_candidates(raw: Any) -> list[Any]:
+    """Declared entries before normalization: a lone dict is one entry, a list is many,
+    ``None`` declares nothing, and any other scalar is one (unusable) declared entry."""
+    if isinstance(raw, dict):
+        return [raw]
+    if isinstance(raw, list):
+        return raw
+    return [] if raw is None else [raw]
+
+
+def _dropped_description(entry: Any) -> str | None:
+    """Why ``entry`` is dropped, or ``None`` when it is usable. Quoting is redacted: a dropped
+    entry may still carry an inline ``api_key`` that must not reach logs or terminal output."""
+    if not isinstance(entry, dict):
+        quoted = repr(_redacted_copy(entry))
+        if isinstance(entry, str):
+            return f"{quoted} (not a mapping; a string entry must be a {{provider, model}} mapping)"
+        return f"{quoted} (not a {{provider, model}} mapping)"
+    missing = [
+        key for key in ("provider", "model") if not str(entry.get(key) or "").strip()
+    ]
+    if not missing:
+        return None
+    quoted_missing = " and ".join(repr(key) for key in missing)
+    return f"{_redacted_copy(entry)!r} (missing {quoted_missing})"
+
+
+def describe_dropped_fallback_entries(config: dict[str, Any] | None) -> list[str]:
+    """Declared fallback entries (both config keys) that normalization drops, each quoted
+    redacted with the reason. Empty when nothing is declared or everything declared is usable.
+    Used by the CLI to distinguish 'nothing declared' from 'declared but 0 usable'."""
+    config = config or {}
+    dropped: list[str] = []
+    for key in ("fallback_providers", "fallback_model"):
+        for entry in _fallback_candidates(config.get(key)):
+            if (description := _dropped_description(entry)) is not None:
+                dropped.append(f"{key}: {description}")
+    return dropped
+
+
+def _warn_dropped_once(raw: Any, dropped: list[str]) -> None:
+    """Warn about dropped entries once per distinct raw payload (see
+    ``_WARNED_DROPPED_FINGERPRINTS``). The fingerprint hashes the redacted payload, so no
+    credential is retained in the module-level set."""
+    try:
+        payload = json.dumps(_redacted_copy(raw), sort_keys=True, default=repr)
+    except (TypeError, ValueError):
+        payload = repr(_redacted_copy(raw))
+    fingerprint = hashlib.sha256(payload.encode()).hexdigest()
+    if fingerprint in _WARNED_DROPPED_FINGERPRINTS:
+        return
+    _WARNED_DROPPED_FINGERPRINTS.add(fingerprint)
+    noun = "entry" if len(dropped) == 1 else "entries"
+    logger.warning(
+        "Ignoring %d unusable fallback %s declared in config: %s. Each entry must be a "
+        "mapping with non-empty 'provider' and 'model' keys; a string entry must be a "
+        "{provider, model} mapping.",
+        len(dropped), noun, "; ".join(dropped),
+    )
+
+
 def _iter_fallback_entries(raw: Any) -> list[dict[str, Any]]:
-    candidates = [raw] if isinstance(raw, dict) else raw if isinstance(raw, list) else []
     entries: list[dict[str, Any]] = []
-    for entry in candidates:
-        if not isinstance(entry, dict):
+    dropped: list[str] = []
+    for entry in _fallback_candidates(raw):
+        if (description := _dropped_description(entry)) is not None:
+            dropped.append(description)
             continue
         provider = str(entry.get("provider") or "").strip()
         model = str(entry.get("model") or "").strip()
-        if not provider or not model:
-            continue
         normalized = {**entry, "provider": provider, "model": model}
         base_url = _normalized_base_url(entry.get("base_url"))
         if base_url:
             normalized["base_url"] = base_url
         entries.append(normalized)
+    if dropped:
+        _warn_dropped_once(raw, dropped)
     return entries
 
 

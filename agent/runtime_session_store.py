@@ -257,7 +257,7 @@ class WorkerRPC:
             message = json.dumps({'jsonrpc': '2.0', 'id': request_id, 'method': method, 'params': params})
             def send(link):
                 if _attachment is not None and (getattr(link, 'attachment', None) != _attachment
-                        or self.owner_attachment() != _attachment):
+                        or self.owner_attachment is None or self.owner_attachment() != _attachment):
                     raise WorkerOwnerChanged('owner_changed_before_send')
                 link.send(request_id, message)
 

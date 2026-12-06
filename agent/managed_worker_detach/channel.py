@@ -222,7 +222,8 @@ class DetachableChannel(WorkerChannel):
                 self.epoch, self.orphaned = answer['epoch'], False
                 self.attachments += 1
                 self.reattached_at = time.monotonic()
-                self.timer.cancel()
+                if self.timer is not None:
+                    self.timer.cancel()
                 self.changed.notify_all()
             return True
         except (OSError, ValueError, EOFError):

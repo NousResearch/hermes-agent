@@ -66,6 +66,9 @@ def _completion(model):
     ("google/gemini-2.5-pro", "publishers/google/models/gemini-2.5-pro", True),
     ("publishers/google/models/gemini-2.5-pro", "google/gemini-2.5-flash", False),
     ("google/gemini-2.5-pro", "projects/p/locations/us-central1/publishers/google/models/gemini-2.5-pro", True),
+    ("hf:deepseek-ai/DeepSeek-V4.1-Flash-1017", "deepseek-ai/DeepSeek-V4.1-Flash-1017", True),
+    ("hf:deepseek-ai/DeepSeek-V4.1-Flash-1017", "zai-org/GLM-5.3-Flash", False),
+    ("hf:zai-org/GLM-5.3-Flash", "hf:zai-org/GLM-5.3-Flash", True),
 ])
 def test_answered_by_requested_model(requested, returned, ok):
     assert fc.answered_by_requested_model(requested, returned) is ok

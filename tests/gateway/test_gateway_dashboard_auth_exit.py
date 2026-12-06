@@ -115,3 +115,52 @@ def test_plugin_loading_that_never_finished_keeps_the_restartable_exit(
 
     assert code == 1
     assert "plugin loading has not finished" in err
+
+
+@pytest.mark.platforms("linux", "macos")
+@pytest.mark.parametrize("key", ["locked_signin", "auth/locked_signin"])
+def test_a_plugin_directory_discovery_could_not_read_keeps_the_restartable_exit(
+        monkeypatch, capsys, gated_without_provider, key):
+    """Discovery skips an unreadable plugin directory and still finishes: the provider it may hold
+    was never seen, so the refusal is not the configuration's verdict (#162096). A category leaf
+    (``auth/locked_signin``) sits at the depth cap, where a manifest probe that reads "missing"
+    would drop it without a word."""
+    import os
+
+    from hermes_cli.plugins import discover_plugins
+    from hermes_constants import get_hermes_home
+
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("root bypasses directory permission checks")
+    home = get_hermes_home()
+    locked = home / "plugins" / key
+    locked.mkdir(parents=True)
+    (locked / "plugin.yaml").write_text("name: locked_signin\nversion: 0.1.0\n", encoding="utf-8")
+    (locked / "__init__.py").write_text("def register(ctx):\n    pass\n", encoding="utf-8")
+    with (home / "config.yaml").open("a", encoding="utf-8") as config:
+        config.write(f"plugins:\n  enabled: [{key}]\n")
+    locked.chmod(0o000)
+    try:
+        discover_plugins(force=True)
+    finally:
+        locked.chmod(0o700)
+
+    code, err = _run_gateway_through_the_listener(monkeypatch, capsys)
+
+    assert code == 1, "a directory discovery could not read may hold a provider the next start finds"
+    assert f"plugin directory {locked} could not be read" in err
+
+
+def test_the_refusal_names_why_each_bundled_provider_declined(monkeypatch, capsys, gated_without_provider):
+    """Every bundled provider records why it declined; the refusal shows them, not only nous (#88959)."""
+    from hermes_cli.plugins import discover_plugins
+    from hermes_constants import get_hermes_home
+
+    with (get_hermes_home() / "config.yaml").open("a", encoding="utf-8") as config:
+        config.write("  basic_auth:\n    username: admin\n")
+    discover_plugins(force=True)
+
+    code, err = _run_gateway_through_the_listener(monkeypatch, capsys)
+
+    assert code == 78
+    assert "  • basic: dashboard.basic_auth.username is set but neither password_hash nor password" in err

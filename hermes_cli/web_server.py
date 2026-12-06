@@ -893,16 +893,15 @@ def _no_auth_provider_message(host: str) -> str:
     (dashboard.public_url, or webapp.public_url for the gateway's Webapp listener),
     so print the offending URL and the remove-it exit.
     Bundled providers expose ``LAST_SKIP_REASON`` so an installed-but-
-    unconfigured provider is not reported as merely "no providers".
+    unconfigured provider is not reported as merely "no providers" (#88959).
     """
-    skip_reasons: list[str] = []
-    try:
-        from plugins.dashboard_auth import nous as _nous_plugin
+    from agent.redact import redact_sensitive_text
+    from hermes_cli.plugins import loaded_plugin_modules_nowait
 
-        if _nous_plugin.LAST_SKIP_REASON:
-            skip_reasons.append(f"  • nous: {_nous_plugin.LAST_SKIP_REASON}")
-    except Exception:
-        pass
+    skip_reasons = [redact_sensitive_text(f"  • {key.partition('/')[2]}: {reason}", force=True,
+                                          redact_url_credentials=True)
+                    for key, module in loaded_plugin_modules_nowait("dashboard_auth/").items()
+                    if (reason := getattr(module, "LAST_SKIP_REASON", ""))]
 
     # A listener that declares its own public URL (the gateway's Webapp: webapp.public_url) is
     # gated by that setting, never by dashboard.public_url.
@@ -984,19 +983,20 @@ def _no_auth_provider_message(host: str) -> str:
 
 def _sign_in_plugin_load_gaps() -> list[str]:
     """Why a sign-in provider may be missing for a reason a restart can clear: each failed load of a plugin
-    that could register one (any non-bundled plugin; bundled ones only under ``dashboard_auth/``), or
-    plugin loading not finished in this process. Empty when the registry is the configuration's verdict."""
+    that could register one (any non-bundled plugin; bundled ones only under ``dashboard_auth/``), each
+    read error that made discovery skip a directory or config.yaml (#162096), or plugin loading not
+    finished in this process. Empty when the registry is the configuration's verdict."""
     from agent.redact import redact_sensitive_text
-    from hermes_cli.plugins import failed_plugin_loads_nowait
+    from hermes_cli.plugins import discovery_read_errors_nowait, failed_plugin_loads_nowait
     from hermes_cli.plugins_manifest import manifest_key
 
-    failed = failed_plugin_loads_nowait()
-    if failed is None:
+    failed, read_errors = failed_plugin_loads_nowait(), discovery_read_errors_nowait()
+    if failed is None or read_errors is None:
         return ["plugin loading has not finished in this process"]
-    return [redact_sensitive_text(f"{p.manifest.name} failed to load: {p.error or '(no error message)'}",
-                                  force=True, redact_url_credentials=True)
-            for p in failed
+    gaps = [f"{p.manifest.name} failed to load: {p.error or '(no error message)'}" for p in failed
             if p.manifest.source != "bundled" or manifest_key(p.manifest).startswith("dashboard_auth/")]
+    return [redact_sensitive_text(gap, force=True, redact_url_credentials=True)
+            for gap in (*gaps, *(f"plugin discovery: {error}" for error in read_errors))]
 
 
 def _configure_auth_gate(

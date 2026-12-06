@@ -99,6 +99,13 @@ const hermesApi = vi.mocked(hermes.hermesApi)
 const notifications = await import('@/store/notifications')
 const notify = vi.mocked(notifications.notify)
 
+// Describes that never set these would otherwise inherit a value a shuffled
+// earlier test left behind (a relayed connection id, remote mode).
+beforeEach(() => {
+  activeGatewayConnectionId.mockReturnValue(null)
+  isDesktopFsRemoteMode.mockReturnValue(false)
+})
+
 describe('project scope', () => {
   beforeEach(() => {
     window.localStorage.clear()

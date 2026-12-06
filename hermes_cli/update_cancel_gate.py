@@ -18,6 +18,7 @@ import contextlib
 import json
 import os
 import re
+import secrets
 from pathlib import Path
 from typing import Any, Optional
 
@@ -116,32 +117,40 @@ def read_gate_state(action_id: Optional[str] = None, *, log_dir: Optional[Path] 
 
 
 def _atomic_claim(action_id: Optional[str], state: str, *, log_dir: Optional[Path] = None) -> bool:
+    """Publish *state* at the per-action gate path without ever exposing an empty file or replacing a winner."""
     path = gate_path(action_id, log_dir=log_dir)
     if path is None:
         return state == _COMMITTED
+    tmp = path.parent / f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        fd = os.open(str(tmp), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        try:
+            os.write(fd, state.encode("utf-8"))
+            with contextlib.suppress(OSError):
+                os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise CancelGateError(f"Could not prepare update cancel gate ({path}): {exc}") from exc
+
+    try:
+        # Hard-linking an already-populated temp file publishes the full payload atomically and
+        # fails with FileExistsError if the other side won first — never replacing and never empty.
+        os.link(str(tmp), str(path))
+        return True
     except FileExistsError:
         existing = read_gate_state(action_id, log_dir=log_dir)
         if existing is None:
-            raise CancelGateError(f"Update cancel gate ({path}) is unreadable or incomplete")
+            raise CancelGateError(f"Update cancel gate ({path}) is unreadable or incomplete") from None
         return existing == state
     except OSError as exc:
-        # Fail closed with a distinct error so operators see the filesystem failure rather than
-        # a misleading "cancelled" message.
-        raise CancelGateError(f"Could not record update cancel gate ({path}): {exc}") from exc
-    try:
-        os.write(fd, state.encode("utf-8"))
+        raise CancelGateError(f"Could not publish update cancel gate ({path}): {exc}") from exc
+    finally:
         with contextlib.suppress(OSError):
-            os.fsync(fd)
-    except OSError as exc:
-        os.close(fd)
-        with contextlib.suppress(OSError):
-            path.unlink()
-        raise CancelGateError(f"Could not write update cancel gate ({path}): {exc}") from exc
-    os.close(fd)
-    return True
+            tmp.unlink()
 
 
 def request_cancel(action_id: str, *, log_dir: Optional[Path] = None) -> bool:

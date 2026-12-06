@@ -155,8 +155,9 @@ export function ingestBackendWaitStatus(status: ActionStatusResponse): void {
     return
   }
 
-  const waitingForIdle = Boolean(status.running && status.waiting_for_idle)
-  const canCancel = Boolean(status.running && status.can_cancel)
+  const cancelling = Boolean(status.running && status.cancelling)
+  const waitingForIdle = !cancelling && Boolean(status.running && status.waiting_for_idle)
+  const canCancel = !cancelling && Boolean(status.running && status.can_cancel)
   const waitRemainingS =
     waitingForIdle && typeof status.wait_remaining_s === 'number' && Number.isFinite(status.wait_remaining_s)
       ? Math.max(0, Math.round(status.wait_remaining_s))
@@ -167,6 +168,7 @@ export function ingestBackendWaitStatus(status: ActionStatusResponse): void {
     ...current,
     waitingForIdle,
     canCancel,
+    cancelling: cancelling || current.cancelling,
     waitRemainingS,
     activeWork,
     actionId: current.actionId ?? status.action_id ?? null,
@@ -176,6 +178,19 @@ export function ingestBackendWaitStatus(status: ActionStatusResponse): void {
 }
 
 let preflightRequestSeq = 0
+let backendInstallIntentGeneration = 0
+
+export function nextBackendInstallIntent(): number {
+  return ++backendInstallIntentGeneration
+}
+
+export function invalidateBackendInstallIntent(): void {
+  backendInstallIntentGeneration += 1
+}
+
+export function isCurrentBackendInstallIntent(intentGen: number): boolean {
+  return intentGen === backendInstallIntentGeneration
+}
 
 export async function refreshBackendUpdatePreflight(
   owner?: ResolvedOwner,

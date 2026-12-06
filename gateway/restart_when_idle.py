@@ -410,8 +410,3 @@ def cancel_update_pause(runner) -> dict[str, bool]:
         runner._scale_to_zero_status(runner._serving_state(), "restart cancel: status restore failed")
     logger.info("Cancelled pending restart-when-idle wait; gateway continues serving")
     return {"cancelled": True, "plan_restored": False}
-
-
-def cancel_pending_restart(runner) -> bool:
-    """Cancel a pending restart-when-idle wait before ``stop()`` or cutover begins."""
-    return cancel_update_pause(runner)["cancelled"]

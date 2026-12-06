@@ -1,4 +1,4 @@
-"""Behavior tests for cancel_pending_restart and waiting-prompt annotation."""
+"""Behavior tests for cancel_update_pause and waiting-prompt annotation."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from gateway.restart_when_idle import cancel_pending_restart, request_service_restart
+from gateway.restart_when_idle import cancel_update_pause, request_service_restart
 from gateway.session_runtime_workers import annotate_waiting_prompts
 
 
@@ -62,7 +62,7 @@ async def test_cancel_pending_restart_clears_wait_and_allows_future_restart() ->
     assert runner._restart_requested is True
     assert runner._restart_task is not None
 
-    assert cancel_pending_restart(runner) is True
+    assert cancel_update_pause(runner) == {"cancelled": True, "plan_restored": False}
     await asyncio.sleep(0)
     assert runner._restart_requested is False
     assert runner._restart_task_started is False
@@ -71,9 +71,9 @@ async def test_cancel_pending_restart_clears_wait_and_allows_future_restart() ->
     assert runner.stop_calls == 0
 
     # Subsequent cancellation is a clean no-op, and a new restart request works.
-    assert cancel_pending_restart(runner) is False
+    assert cancel_update_pause(runner) == {"cancelled": False, "plan_restored": False}
     assert request_service_restart(runner) is True
-    assert cancel_pending_restart(runner) is True
+    assert cancel_update_pause(runner) == {"cancelled": True, "plan_restored": False}
     await asyncio.sleep(0)
 
 
@@ -81,12 +81,12 @@ def test_cancel_pending_restart_refuses_once_draining_or_stopping() -> None:
     draining = _DummyRunner(active=1)
     draining._restart_requested = True
     draining._draining = True
-    assert cancel_pending_restart(draining) is False
+    assert cancel_update_pause(draining) == {"cancelled": False, "plan_restored": False}
 
     stopping = _DummyRunner(active=1)
     stopping._restart_requested = True
     stopping._stop_task = object()
-    assert cancel_pending_restart(stopping) is False
+    assert cancel_update_pause(stopping) == {"cancelled": False, "plan_restored": False}
 
 
 def test_annotate_waiting_prompts_marks_only_sessions_with_open_prompts() -> None:
@@ -173,7 +173,7 @@ async def test_control_socket_dispatches_cancel_update_pause_and_only_if_drainin
         assert runner._restart_detached is True
         assert runner._restart_via_service is False
         # Clean up the pending restart task before stopping the loop.
-        assert cancel_pending_restart(runner) is True
+        assert cancel_update_pause(runner) == {"cancelled": True, "plan_restored": False}
         await asyncio.sleep(0)
     finally:
         server.stop()

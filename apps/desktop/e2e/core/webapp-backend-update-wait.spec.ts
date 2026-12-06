@@ -74,7 +74,7 @@ async function installBackendUpdateRoutes(page: Page, state: MockUpdateState): P
     state.canCancel = false
 
     return route.fulfill({
-      body: JSON.stringify({ cancelled: true, gateway_cancelled: true, ok: true }),
+      body: JSON.stringify({ cancelled: true, ok: true, pending_exit: false }),
       contentType: 'application/json',
       status: 200
     })

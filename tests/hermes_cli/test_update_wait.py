@@ -63,19 +63,19 @@ def test_detect_update_wait_state_transitions_at_pause_and_commit_gate(tmp_path:
         "  ⏳ still waiting for idle — 1554s left of this wait",
     ]
     state = update_wait.detect_update_wait_state(waiting_lines, running=True, action_id=action_id, log_dir=tmp_path)
-    assert state == {"waiting_for_idle": True, "can_cancel": True, "wait_remaining_s": 1554}
+    assert state == {"waiting_for_idle": True, "can_cancel": True, "cancelling": False, "wait_remaining_s": 1554}
 
     # Commit claim closes cancel immediately even before post-pause log lines flush.
     assert update_cancel_gate.claim_commit(action_id, log_dir=tmp_path) is True
     committed = update_wait.detect_update_wait_state(waiting_lines, running=True, action_id=action_id, log_dir=tmp_path)
-    assert committed == {"waiting_for_idle": False, "can_cancel": False, "wait_remaining_s": None}
+    assert committed == {"waiting_for_idle": False, "can_cancel": False, "cancelling": False, "wait_remaining_s": None}
 
     paused_lines = [*waiting_lines, "  ⏸ Paused for the update: hermes-gateway"]
     post_pause = update_wait.detect_update_wait_state(paused_lines, running=True, action_id="c" * 32, log_dir=tmp_path)
-    assert post_pause == {"waiting_for_idle": False, "can_cancel": False, "wait_remaining_s": None}
+    assert post_pause == {"waiting_for_idle": False, "can_cancel": False, "cancelling": False, "wait_remaining_s": None}
 
     done = update_wait.detect_update_wait_state(waiting_lines, running=False, action_id="c" * 32, log_dir=tmp_path)
-    assert done == {"waiting_for_idle": False, "can_cancel": False, "wait_remaining_s": None}
+    assert done == {"waiting_for_idle": False, "can_cancel": False, "cancelling": False, "wait_remaining_s": None}
 
 
 def test_collect_update_active_work_enriches_session_titles_and_filters_restart_safe_cron(
@@ -902,3 +902,99 @@ def test_candidate_gateway_homes_includes_named_profiles_and_authority_profile_r
 
     assert update_wait.escalate_running_update_force(act) is True
     assert forced_homes == [dev_home]
+
+    # A1: once Cancel wins the gate, detect_update_wait_state withdraws waiting_for_idle and
+    # can_cancel (reporting cancelling=True) AND escalate_running_update_force refuses to force.
+    assert update_cancel_gate.request_cancel(act) is True
+    state_after_cancel = update_wait.detect_update_wait_state(
+        ["  ⏳ still waiting for idle — 870s left"],
+        running=True,
+        action_id=act,
+    )
+    assert state_after_cancel == {
+        "waiting_for_idle": False,
+        "can_cancel": False,
+        "cancelling": True,
+        "wait_remaining_s": None,
+    }
+    forced_homes.clear()
+    assert update_wait.escalate_running_update_force(act) is False
+    assert forced_homes == []
+
+
+def test_bare_route_enrichment_anonymous_work_and_stale_fallback_rejection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A4/A5/A6: bare 4-segment routes resolve transcript IDs, anonymous API runs stay distinct, and stale fallback snapshots are dropped."""
+    import sqlite3
+
+    root = tmp_path / "hermes"
+    root.mkdir()
+    db_path = root / "state.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, session_key TEXT, title TEXT, started_at REAL, last_activity_at REAL)")
+    conn.execute(
+        "INSERT INTO sessions (id, session_key, title, started_at, last_activity_at) VALUES (?, ?, ?, ?, ?)",
+        ("tg-session-42", "agent:main:telegram:dm", "Telegram DM thread", 1.0, 2.0),
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(update_wait, "_candidate_gateway_homes", lambda: [root])
+    monkeypatch.setattr(
+        "gateway.control_socket.query_gateway_control",
+        lambda _home, _verb, timeout=1.5: {
+            "pid": 5150,
+            "active_work": [
+                {"kind": "chat", "session": "agent:main:telegram:dm", "pid": 5150},
+                {"kind": "api", "pid": 5150, "elapsed_s": 10},
+                {"kind": "api", "pid": 5150, "elapsed_s": 25},
+            ],
+        },
+    )
+
+    items = update_wait.collect_update_active_work()
+    # A5: bare 4-segment route resolves to the durable transcript ID and title in default profile.
+    chats = [u for u in items if u["kind"] == "chat"]
+    assert len(chats) == 1
+    assert chats[0]["profile"] == "default"
+    assert chats[0]["session_id"] == "tg-session-42"
+    assert chats[0]["title"] == "Telegram DM thread"
+    # A4: two concurrent anonymous API runs on the same gateway PID stay distinct.
+    apis = [u for u in items if u["kind"] == "api"]
+    assert len(apis) == 2
+
+    # A6: dead/stale gateway_state.json fallback is ignored when the socket fails.
+    monkeypatch.setattr("gateway.control_socket.query_gateway_control", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        "gateway.status.read_runtime_status",
+        lambda _p: {"pid": 999999, "updated_at": "2020-01-01T00:00:00+00:00", "active_work": [{"kind": "api", "pid": 999999}]},
+    )
+    monkeypatch.setattr("gateway.status.runtime_status_pid_is_live", lambda _r: False)
+    assert update_wait.collect_update_active_work() == []
+
+    monkeypatch.setattr("gateway.status.runtime_status_pid_is_live", lambda _r: True)
+    monkeypatch.setattr("gateway.status.runtime_status_is_stale", lambda _r: True)
+    assert update_wait.collect_update_active_work() == []
+
+
+def test_cancel_gate_atomic_publish_competing_claims(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A7: competing claim_commit vs request_cancel never observes an empty gate or overwrites the winner."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from hermes_cli import update_cancel_gate
+
+    monkeypatch.setattr(update_cancel_gate, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(update_cancel_gate, "get_default_hermes_root", lambda home=None: tmp_path)
+
+    for idx in range(25):
+        aid = f"raceclaim{idx:024d}"
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_commit = pool.submit(update_cancel_gate.claim_commit, aid)
+            f_cancel = pool.submit(update_cancel_gate.request_cancel, aid)
+            won_commit = f_commit.result()
+            won_cancel = f_cancel.result()
+        assert won_commit != won_cancel
+        assert update_cancel_gate.read_gate_state(aid) == ("committed" if won_commit else "cancel")

@@ -628,6 +628,7 @@ async def get_action_status(name: str, lines: int = 200):
         )
         response["waiting_for_idle"] = wait_state["waiting_for_idle"]
         response["can_cancel"] = wait_state["can_cancel"]
+        response["cancelling"] = wait_state["cancelling"]
         response["wait_remaining_s"] = wait_state["wait_remaining_s"]
         if wait_state["waiting_for_idle"] or active_work:
             response["active_work"] = active_work

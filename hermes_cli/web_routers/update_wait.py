@@ -40,18 +40,18 @@ _POST_PAUSE_MARKERS = (
     "→ Building the web UI",
     "→ Building the Webapp renderer",
 )
-_SESSION_ROUTE_RE = re.compile(r"^agent:([^:]+):([^:]+):([^:]+):(.+)$")
+_SESSION_ROUTE_RE = re.compile(r"^agent:([^:]+):([^:]+):([^:]+)(?::(.+))?$")
 _UPDATE_START_PREFIX = "=== hermes-update started "
 
 
 def parse_session_route(session_key: Optional[str]) -> tuple[Optional[str], Optional[str], Optional[str]]:
-    """Parse ``agent:<ns>:<platform>:<chat_type>:<chat_id>`` into ``(profile, platform, chat_id)``."""
+    """Parse ``agent:<ns>:<platform>:<chat_type>[:<chat_id>]`` into ``(profile, platform, chat_id)``."""
     if not session_key or not isinstance(session_key, str):
         return None, None, None
     match = _SESSION_ROUTE_RE.match(session_key.strip())
     if not match:
         return None, None, None
-    return profile_from_session_key_namespace(match.group(1)), match.group(2), match.group(4)
+    return profile_from_session_key_namespace(match.group(1)), match.group(2), match.group(4) or None
 
 
 def _profile_name_from_home(home: Optional[Any], root_home: Path) -> Optional[str]:
@@ -151,9 +151,13 @@ def _candidate_gateway_homes() -> list[Path]:
 
 
 def _raw_active_work_units(homes: list[Path], root_home: Path) -> list[dict[str, Any]]:
-    """Query live gateways over the control socket, falling back to ``gateway_state.json``."""
+    """Query live gateways over the control socket, falling back to verified live ``gateway_state.json``."""
     from gateway.control_socket import query_gateway_control
-    from gateway.status import read_runtime_status
+    from gateway.status import (
+        read_runtime_status,
+        runtime_status_is_stale,
+        runtime_status_pid_is_live,
+    )
 
     units: list[dict[str, Any]] = []
     seen_pids: set[int] = set()
@@ -173,7 +177,13 @@ def _raw_active_work_units(homes: list[Path], root_home: Path) -> list[dict[str,
                     units.append({**raw, "_gateway_profile": fallback_profile})
             continue
         with contextlib.suppress(Exception):
-            record = read_runtime_status(home / "gateway_state.json") or {}
+            record = read_runtime_status(home / "gateway_state.json")
+            if not isinstance(record, dict):
+                continue
+            # Only trust fallback state when the recorded gateway process is live and fresh;
+            # a killed/crashed gateway must not leave ghost active work on future pre-flights.
+            if not runtime_status_pid_is_live(record) or runtime_status_is_stale(record):
+                continue
             pid = record.get("pid")
             if isinstance(pid, int) and pid in seen_pids:
                 continue
@@ -323,15 +333,12 @@ def collect_update_active_work() -> list[dict[str, Any]]:
         if unit.get("kind") == "cron" and unit.get("restart_safe"):
             continue
         enriched = _enrich_unit(unit, root_home)
-        key = (
-            enriched["kind"],
-            enriched["profile"],
-            enriched["work_id"] or enriched["session_key"] or enriched["session_id"] or enriched["title"],
-            enriched["pid"],
-        )
-        if key in seen_keys:
-            continue
-        seen_keys.add(key)
+        identity = enriched["work_id"] or enriched["session_key"] or enriched["session_id"]
+        if identity is not None:
+            key = (enriched["kind"], enriched["profile"], identity, enriched["pid"])
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
         deduped.append(enriched)
     return deduped
 
@@ -385,14 +392,20 @@ def detect_update_wait_state(
     action_id: Optional[str] = None,
     log_dir: Optional[Path] = None,
 ) -> dict[str, Any]:
-    """Classify whether an in-flight ``hermes-update`` is waiting on active work and safe to cancel."""
+    """Classify whether an in-flight ``hermes-update`` is waiting on active work, cancelling, or safe to cancel."""
     if not running:
-        return {"waiting_for_idle": False, "can_cancel": False, "wait_remaining_s": None}
+        return {"waiting_for_idle": False, "can_cancel": False, "cancelling": False, "wait_remaining_s": None}
 
-    from hermes_cli.update_cancel_gate import is_commit_claimed
+    from hermes_cli.update_cancel_gate import read_gate_state
+
+    gate_state = read_gate_state(action_id, log_dir=log_dir) if action_id else None
+    if gate_state == "cancel":
+        # Once Cancel wins the gate, surface cancelling explicitly and withdraw both waiting_for_idle
+        # and can_cancel so no tab can confirm Force or re-issue Cancel while rollback finishes.
+        return {"waiting_for_idle": False, "can_cancel": False, "cancelling": True, "wait_remaining_s": None}
 
     run_lines = _current_run_lines(lines)
-    past_pause = is_commit_claimed(action_id, log_dir=log_dir) if action_id else False
+    past_pause = gate_state == "committed"
     in_wait = False
     remaining_s: Optional[int] = None
 
@@ -416,6 +429,7 @@ def detect_update_wait_state(
     return {
         "waiting_for_idle": waiting_for_idle,
         "can_cancel": can_cancel,
+        "cancelling": False,
         "wait_remaining_s": remaining_s if waiting_for_idle else None,
     }
 
@@ -437,11 +451,17 @@ def _verified_pause_targets(action_id: Optional[str]) -> list[Path]:
 
 
 def escalate_running_update_force(action_id: Optional[str] = None) -> bool:
-    """Force-stop only gateway identities this updater run actually asked to pause."""
+    """Force-stop only gateway identities this updater run actually asked to pause (refused once cancelled)."""
     from gateway.control_socket import pause_gateway_for_update
+    from hermes_cli.update_cancel_gate import is_cancel_requested
+
+    if action_id and is_cancel_requested(action_id):
+        return False
 
     escalated = False
     for home in _verified_pause_targets(action_id):
+        if action_id and is_cancel_requested(action_id):
+            break
         with contextlib.suppress(Exception):
             ack = pause_gateway_for_update(home, force=True, only_if_draining=True, timeout=5.0)
             if isinstance(ack, dict) and not ack.get("not_draining") and (ack.get("pausing") or ack.get("force")):

@@ -1608,7 +1608,6 @@ export interface CancelUpdateResponse {
   ok: boolean
   cancelled: boolean
   pending_exit?: boolean
-  gateway_cancelled?: boolean
 }
 
 export interface UpdateReceiptSummary {
@@ -1642,6 +1641,8 @@ export interface ActionStatusResponse {
   waiting_for_idle?: boolean
   /** hermes-update only: true before checkout/package mutation begins. */
   can_cancel?: boolean
+  /** hermes-update only: true after Cancel won the pre-commit gate while rollback finishes. */
+  cancelling?: boolean
   /** hermes-update only: remaining seconds reported in the current wait window. */
   wait_remaining_s?: number | null
   /** hermes-update only: structured active work holding the pause. */

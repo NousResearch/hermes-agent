@@ -31,7 +31,10 @@ import {
   clearBackendCancelPendingExit,
   clearBackendUpdatePreflight,
   ingestBackendWaitStatus,
+  invalidateBackendInstallIntent,
   isBackendCancelPendingExit,
+  isCurrentBackendInstallIntent,
+  nextBackendInstallIntent,
   refreshBackendUpdatePreflight,
   requestCancelBackendUpdate,
   resetBackendUpdateWait,
@@ -130,6 +133,12 @@ export function ingestUpdateStatusPatch(patch: DesktopUpdateStatusPatch): void {
 
 // Client and backend are independently updatable; each keeps its own state.
 export const $backendUpdateStatus = atom<DesktopUpdateStatus | null>(null)
+const backendStatusScopeKey = (): string => `${connectionKey($connection.get())}|${$connection.get()?.connectionId ?? ''}`
+let backendStatusOwnerKey: string | null = null
+$backendUpdateStatus.listen((status) => {
+  backendStatusOwnerKey = status ? backendStatusScopeKey() : null
+})
+
 export const $backendUpdateApply = atom<UpdateApplyState>(IDLE)
 export const $backendUpdateChecking = atom<boolean>(false)
 
@@ -138,6 +147,7 @@ export const $updateOverlayTarget = atom<UpdateTarget>('client')
 
 export const setUpdateOverlayOpen = (open: boolean) => {
   if (!open && !backendUpdateInFlight) {
+    invalidateBackendInstallIntent()
     pendingEverythingAfterBackend = false
     setBackendUpdatePreflightInstallPending(false)
   }
@@ -160,6 +170,7 @@ export const openUpdateOverlayFor = (target: UpdateTarget): void => {
 }
 
 export const resetUpdateApplyState = () => {
+  invalidateBackendInstallIntent()
   pendingEverythingAfterBackend = false
   clearBackendCancelPendingExit()
   $updateApply.set(IDLE)
@@ -505,11 +516,13 @@ export function openUpdatesWindow(target: UpdateTarget = activeUpdateTarget()): 
  */
 async function startBackendUpdateWithPreflight(
   owner: ResolvedOwner,
-  ownerMode: BackendUpdateOwnerMode
+  ownerMode: BackendUpdateOwnerMode,
+  intentGen: number
 ): Promise<void> {
   const items = await refreshBackendUpdatePreflight(owner, ownerMode)
 
   if (
+    !isCurrentBackendInstallIntent(intentGen) ||
     items.length > 0 ||
     !$updateOverlayOpen.get() ||
     $updateOverlayTarget.get() !== 'backend' ||
@@ -521,23 +534,33 @@ async function startBackendUpdateWithPreflight(
   void applyBackendUpdate({ owner, ownerMode })
 }
 
-function backendKnownCurrent(): boolean {
+const backendKnownCurrent = (): boolean => {
   const status = $backendUpdateStatus.get()
 
-  return status !== null && !status.error && !status.updateAvailable && status.behind === 0
+  return (
+    status !== null &&
+    !$backendUpdateChecking.get() &&
+    backendStatusOwnerKey === backendStatusScopeKey() &&
+    !status.error &&
+    !status.updateAvailable &&
+    status.behind === 0
+  )
 }
 
 async function startEverythingWithPreflight(
   owner: ResolvedOwner,
-  ownerMode: BackendUpdateOwnerMode
+  ownerMode: BackendUpdateOwnerMode,
+  intentGen: number
 ): Promise<void> {
   const items = await refreshBackendUpdatePreflight(owner, ownerMode)
 
-  if (!$updateOverlayOpen.get() || $updateOverlayTarget.get() !== 'backend' || backendUpdateInFlight) {
-    return
-  }
-
-  if (items.length > 0) {
+  if (
+    !isCurrentBackendInstallIntent(intentGen) ||
+    !$updateOverlayOpen.get() ||
+    $updateOverlayTarget.get() !== 'backend' ||
+    backendUpdateInFlight ||
+    items.length > 0
+  ) {
     return
   }
 
@@ -560,11 +583,12 @@ export function startActiveUpdate(target?: UpdateTarget): void {
     }
 
     if (backendLegApplies() && !$backendUpdateApply.get().applying && !backendUpdateInFlight) {
+      const intentGen = nextBackendInstallIntent()
       pendingEverythingAfterBackend = true
       setBackendUpdatePreflightInstallPending(true)
       $updateOverlayTarget.set('backend')
       $updateOverlayOpen.set(true)
-      void startEverythingWithPreflight(resolveOwnerNow(), $connection.get()?.mode ?? null)
+      void startEverythingWithPreflight(resolveOwnerNow(), $connection.get()?.mode ?? null, intentGen)
 
       return
     }
@@ -581,8 +605,9 @@ export function startActiveUpdate(target?: UpdateTarget): void {
 
   if (effective === 'backend') {
     if (!$backendUpdateApply.get().applying && !backendUpdateInFlight) {
+      const intentGen = nextBackendInstallIntent()
       setBackendUpdatePreflightInstallPending(true)
-      void startBackendUpdateWithPreflight(resolveOwnerNow(), $connection.get()?.mode ?? null)
+      void startBackendUpdateWithPreflight(resolveOwnerNow(), $connection.get()?.mode ?? null, intentGen)
     }
 
     return

@@ -6,6 +6,7 @@ import { resolveVersionStatus } from '@/lib/version-status'
 import {
   $backendUpdateWait,
   formatWaitDuration,
+  ingestBackendWaitStatus,
   refreshBackendUpdatePreflight,
   resetBackendUpdateWait
 } from '@/store/backend-update-wait'
@@ -19,6 +20,7 @@ import {
   forceBackendUpdate,
   reattachRunningBackendUpdate,
   resetUpdateApplyState,
+  setUpdateOverlayOpen,
   startActiveUpdate
 } from '@/store/updates'
 import type { ActionStatusResponse } from '@/types/hermes'
@@ -164,7 +166,7 @@ describe('backend update wait store (HADESK-425)', () => {
       wait_remaining_s: 900,
       waiting_for_idle: true
     })
-    cancelHermesUpdateMock.mockResolvedValue({ cancelled: true, gateway_cancelled: true, ok: true })
+    cancelHermesUpdateMock.mockResolvedValue({ cancelled: true, ok: true, pending_exit: false })
 
     const promise = applyBackendUpdate()
 
@@ -374,7 +376,7 @@ describe('backend update wait store (HADESK-425)', () => {
       wait_remaining_s: 900,
       waiting_for_idle: true
     })
-    cancelHermesUpdateMock.mockResolvedValue({ cancelled: true, gateway_cancelled: true, ok: true })
+    cancelHermesUpdateMock.mockResolvedValue({ cancelled: true, ok: true, pending_exit: false })
 
     const run = applyBackendUpdate()
 
@@ -417,7 +419,7 @@ describe('backend update wait store (HADESK-425)', () => {
       ok: true,
       pid: 600
     })
-    cancelHermesUpdateMock.mockResolvedValue({ cancelled: true, gateway_cancelled: true, ok: true })
+    cancelHermesUpdateMock.mockResolvedValue({ cancelled: true, ok: true, pending_exit: false })
 
     // 1) Late resolving getActionStatus must not re-dirty either store after cancel.
     let resolveLate!: (v: ActionStatusResponse) => void
@@ -725,7 +727,7 @@ describe('backend update wait store (HADESK-425)', () => {
       await vi.waitFor(() => expect(getUpdateActiveWorkMock).toHaveBeenCalledTimes(1))
       await Promise.resolve()
 
-      let resolveCancel!: (v: { ok: boolean; cancelled: boolean; gateway_cancelled: boolean }) => void
+      let resolveCancel!: (v: { ok: boolean; cancelled: boolean; pending_exit?: boolean }) => void
       cancelHermesUpdateMock.mockReturnValueOnce(
         new Promise(resolve => {
           resolveCancel = resolve
@@ -779,7 +781,7 @@ describe('backend update wait store (HADESK-425)', () => {
       await vi.advanceTimersByTimeAsync(1500)
       await backendRun
 
-      resolveCancel({ cancelled: true, gateway_cancelled: true, ok: true })
+      resolveCancel({ cancelled: true, ok: true, pending_exit: false })
       await cancelPromise
       await Promise.resolve()
       await Promise.resolve()
@@ -882,5 +884,104 @@ describe('backend update wait store (HADESK-425)', () => {
     } finally {
       window.hermesDesktop = prevDesktop
     }
+  })
+
+  it('does not auto-start an update when preflight overlay is closed and reopened as status view', async () => {
+    let resolvePreflight!: (v: { active_work: never[]; count: number }) => void
+    getUpdateActiveWorkMock.mockReturnValueOnce(
+      new Promise(resolve => {
+        resolvePreflight = resolve
+      })
+    )
+
+    startActiveUpdate('backend')
+    // User closes the overlay before preflight returns, then reopens the status view without clicking install.
+    setUpdateOverlayOpen(false)
+    setUpdateOverlayOpen(true)
+
+    resolvePreflight({ active_work: [], count: 0 })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(updateHermesMock).not.toHaveBeenCalled()
+  })
+
+  it('does not skip outdated backend B after switching from an up-to-date backend A', async () => {
+    const updateAll = vi.fn().mockResolvedValue({ results: [] })
+    const prevDesktop = window.hermesDesktop
+    window.hermesDesktop = {
+      ...prevDesktop,
+      connections: {
+        ...prevDesktop?.connections,
+        list: vi.fn().mockResolvedValue({
+          connections: [
+            { id: 'conn-A', label: 'A' },
+            { id: 'conn-B', label: 'B' }
+          ]
+        }),
+        updateAll
+      }
+    } as typeof window.hermesDesktop
+
+    try {
+      // Backend A was checked and is up-to-date (behind: 0).
+      $connection.set({ connectionId: 'conn-A', mode: 'remote' } as never)
+      $backendUpdateStatus.set({
+        behind: 0,
+        branch: 'main',
+        commits: [],
+        fetchedAt: Date.now(),
+        supported: true,
+        updateAvailable: false
+      })
+      // User switches to backend B while B's check hasn't updated $backendUpdateStatus yet.
+      $connection.set({ connectionId: 'conn-B', mode: 'remote' } as never)
+
+      getUpdateActiveWorkMock.mockResolvedValueOnce({
+        active_work: [{ kind: 'chat', profile: 'default', session_id: 's-b', title: 'Live work on B' }],
+        count: 1
+      })
+
+      startActiveUpdate()
+      await vi.waitFor(() => expect(getUpdateActiveWorkMock).toHaveBeenCalledTimes(1))
+      // Must pre-flight backend B (NOT skip it using backend A's cached behind === 0)!
+      expect($backendUpdateWait.get().preflightWork).toHaveLength(1)
+      expect(updateAll).not.toHaveBeenCalled()
+    } finally {
+      window.hermesDesktop = prevDesktop
+    }
+  })
+
+  it('clears waiting/cancel controls when a status poll reports cancelling: true', () => {
+    ingestBackendWaitStatus({
+      action_id: 'act-c',
+      active_work: [{ kind: 'chat', title: 'Task' }],
+      can_cancel: true,
+      exit_code: null,
+      lines: [],
+      name: 'hermes-update',
+      pid: 1,
+      running: true,
+      wait_remaining_s: 300,
+      waiting_for_idle: true
+    })
+    expect($backendUpdateWait.get().waitingForIdle).toBe(true)
+
+    ingestBackendWaitStatus({
+      action_id: 'act-c',
+      active_work: [{ kind: 'chat', title: 'Task' }],
+      can_cancel: false,
+      cancelling: true,
+      exit_code: null,
+      lines: [],
+      name: 'hermes-update',
+      pid: 1,
+      running: true,
+      wait_remaining_s: null,
+      waiting_for_idle: false
+    })
+    expect($backendUpdateWait.get().waitingForIdle).toBe(false)
+    expect($backendUpdateWait.get().canCancel).toBe(false)
+    expect($backendUpdateWait.get().cancelling).toBe(true)
   })
 })

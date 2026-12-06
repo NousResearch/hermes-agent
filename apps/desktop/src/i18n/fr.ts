@@ -381,6 +381,11 @@ export const frOverrides = {
     on: 'Activé',
     off: 'Désactivé'
   },
+  chatAgentChip: {
+    hideAgentName: 'Masquer le nom de l’agent',
+    showAgentName: 'Afficher le nom de l’agent'
+  },
+
   fileMenu: {
     revealFinder: 'Afficher dans le Finder',
     revealExplorer: "Afficher dans l'Explorateur de fichiers",

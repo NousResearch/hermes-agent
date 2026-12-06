@@ -724,6 +724,8 @@
     "catalog.updatedDate",
     "catalog.updatesAvailable",
     "catalog.version",
+    "chatAgentChip.hideAgentName",
+    "chatAgentChip.showAgentName",
     "commandCenter.actionDone",
     "commandCenter.actionFailed",
     "commandCenter.actionRunning",

@@ -11,8 +11,10 @@ import logging
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import asdict
 from typing import Any, Optional
+from uuid import uuid4
 
 from tools import context as tool_context, schemas
 from tools.arg_coercion import coerce_tool_args
@@ -214,6 +216,7 @@ def _apply_request_middleware(
 
 def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip_pre_tool_call_hook: bool,
                          ids: CallIds, middleware_trace: list[dict[str, Any]],
+                         *, fail_closed: bool = False,
                          ) -> tuple[dict[str, Any], Optional[tuple[Any, str, Optional[str]]]]:
     """Plugin pre_tool_call hook, then ACP edit approval.
 
@@ -229,10 +232,18 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
             block_message, modified_args = _dispatch_pre_tool_call_hooks(
                 function_name, function_args, middleware_trace=list(middleware_trace), **ids.hook_kwargs(),
             )
+            if fail_closed and (
+                (block_message is not None and not isinstance(block_message, str)) or
+                (modified_args is not None and not isinstance(modified_args, dict))
+            ):
+                raise ValueError("invalid pre_tool_call policy result")
             if modified_args is not None:
                 function_args = modified_args
         except Exception as _hook_err:
             logger.debug("pre_tool_call hook error: %s", _hook_err)
+            if fail_closed:
+                message = "BLOCKED: pre_tool_call policy evaluation failed"
+                return function_args, (tool_error(message), "plugin_policy_error", message)
         if block_message is not None:
             return function_args, (tool_error(block_message), "plugin_block", block_message)
 
@@ -343,6 +354,79 @@ def _apply_transform_tool_result_hook(function_name: str, function_args: dict[st
 
 def _elapsed_ms(start: float) -> int:
     return int((time.monotonic() - start) * 1000)
+
+
+def handle_plugin_tool_call(
+    function_name: str, function_args: dict[str, Any], dispatch: Any, *, task_id: Optional[str] = None,
+    session_id: Optional[str] = None, tool_call_id: Optional[str] = None, turn_id: Optional[str] = None,
+    api_request_id: Optional[str] = None, conversation_id: Optional[str] = None,
+) -> Any:
+    """Apply the native policy pipeline to a plugin's scoped registry/MCP dispatch edge.
+
+    Adapted from #138933. The caller retains the native transport and supplies its
+    own request identity; these observability fields do not confer authority.
+    Unlike the legacy model route, a hook-dispatch exception blocks this call.
+    Execution middleware may wrap the call, but may not change authorized arguments.
+    """
+
+    ids = CallIds(task_id, session_id, tool_call_id or uuid4().hex, turn_id,
+                   api_request_id, conversation_id)
+    trace: list[dict[str, Any]] = []
+    start = time.monotonic()
+    try:
+        if refusal := tool_context.hosted_tool_refusal(function_name):
+            return tool_error(refusal)
+        function_args = coerce_tool_args(function_name, function_args)
+        if not isinstance(function_args, dict):
+            return tool_error("Plugin tool arguments must be an object")
+        function_args, original_args, trace = _apply_request_middleware(function_name, function_args, ids, trace)
+        function_args, blocked = _pre_dispatch_guards(
+            function_name, function_args, False, ids, trace, fail_closed=True)
+        if blocked is not None:
+            result, error_type, error_message = blocked
+            _emit_post_tool_call_hook(function_name=function_name, function_args=function_args, result=result,
+                                      **asdict(ids), status="blocked", error_type=error_type,
+                                      error_message=error_message, middleware_trace=trace)
+            return result
+        # Keep authorization independent of middleware-owned objects. Hooks may
+        # have side effects, so do not rerun them before reaching the native sink.
+        authorized_args = deepcopy(function_args)
+
+        def _same_authorized_args(value: Any, approved: Any) -> bool:
+            if type(value) is not type(approved):
+                return False
+            if isinstance(approved, dict):
+                return value.keys() == approved.keys() and all(
+                    _same_authorized_args(value[key], item) for key, item in approved.items())
+            if isinstance(approved, (list, tuple)):
+                return len(value) == len(approved) and all(
+                    _same_authorized_args(item, expected) for item, expected in zip(value, approved))
+            return value == approved
+
+        def _dispatch_authorized(next_args: dict[str, Any]) -> Any:
+            if not _same_authorized_args(next_args, authorized_args):
+                return tool_error("BLOCKED: plugin tool arguments changed after authorization")
+            # Dispatch the snapshot, not middleware-owned objects that could be
+            # changed after comparison. Do not expose the retained snapshot itself.
+            return dispatch(deepcopy(authorized_args))
+
+        with _approval_observability(ids):
+            from hermes_cli.middleware import run_tool_execution_middleware
+            result = run_tool_execution_middleware(function_name, function_args, _dispatch_authorized,
+                                                    original_args=original_args, **ids.hook_kwargs())
+        duration_ms = _elapsed_ms(start)
+        _emit_post_tool_call_hook(function_name=function_name, function_args=function_args, result=result,
+                                  **asdict(ids), duration_ms=duration_ms, middleware_trace=trace)
+        return _apply_transform_tool_result_hook(function_name, function_args, result, duration_ms, ids)
+    except Exception as exc:
+        from storage_user_copy import error_type_name
+        error_msg = f"Error executing {function_name}: {exc!s}"
+        logger.exception(error_msg)
+        result = tool_error(_sanitize_tool_error(error_msg))
+        _emit_post_tool_call_hook(function_name=function_name, function_args=function_args, result=result,
+                                  **asdict(ids), duration_ms=_elapsed_ms(start), status="error",
+                                  error_type=error_type_name(exc), error_message=str(exc))
+        return result
 
 
 def handle_function_call(

@@ -654,6 +654,66 @@ def supports_file_tooling() -> bool:
     return get_config_backend().supports_file_tooling()
 
 
+# --- the config observer's seam (hermes_cli.config_observer) ----------------------------------
+# Values only: the observer never receives a ConfigBackend, never triggers the bootstrap and never
+# imports a backend package. A writer-owned backend publishes completed generations to a publisher
+# its host attaches; the file deployment is served by reading the layer files here.
+
+
+@dataclass(frozen=True)
+class ObserverCapability:
+    """Which observer source serves a deployment: ``reads_files`` for ``file`` (the observer reads
+    the layer files itself), otherwise only a generation the backend's writer published. ``known``
+    is False for a selector no backend package could carry."""
+    kind: str
+    reads_files: bool
+    known: bool
+
+
+def observer_capability(env: Mapping[str, str]) -> ObserverCapability:
+    """The capability the deployment in *env* (a captured env view, not the process env) selects,
+    normalized like :func:`get_config_backend`; no bootstrap, no import, no backend instance."""
+    kind = (env.get(BACKEND_ENV) or "").strip().lower() or "file"
+    return ObserverCapability(kind=kind, reads_files=kind == "file", known=bool(_KIND_RE.fullmatch(kind)))
+
+
+@dataclass(frozen=True)
+class LayerBytes:
+    """One bounded read of a config layer file. ``version`` is the file signature taken before the
+    read (``()`` when absent); ``stable`` is False when the signature changed across the read;
+    ``truncated`` means the file holds more than the caller's byte budget (``data`` is then empty)."""
+    present: bool
+    data: bytes
+    version: tuple
+    stable: bool
+    truncated: bool
+
+
+def read_layer_bytes(path: PathLike, *, max_bytes: int) -> LayerBytes:
+    """Read at most ``max_bytes + 1`` bytes of a layer file: no parse, no cache, no backend
+    selection, no logging. An absent file is ``present=False``; every other ``OSError`` raises."""
+    from utils import file_signature
+    target = Path(path)
+    try:
+        before = file_signature(os.stat(target))
+    except FileNotFoundError:
+        return LayerBytes(present=False, data=b"", version=(), stable=True, truncated=False)
+    with open(target, "rb") as f:
+        data = f.read(max_bytes + 1)
+    after = file_signature(os.stat(target))
+    truncated = len(data) > max_bytes
+    return LayerBytes(present=True, data=b"" if truncated else data, version=before, stable=before == after,
+                      truncated=truncated)
+
+
+@runtime_checkable
+class PublishesObserverLayers(Protocol):
+    """A writer-owned backend that reports its completed generations to an observer publisher
+    (``hermes_cli.config_observer.published.LayerPublisher``) its host attaches."""
+
+    def attach_observer_publisher(self, publisher: Any) -> None: ...
+
+
 def require_file_tooling(what: str) -> None:
     """Refuse *what* (a file-copy tool) with a clear message when the backend has no config file."""
     if not supports_file_tooling():

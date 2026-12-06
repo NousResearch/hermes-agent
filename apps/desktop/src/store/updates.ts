@@ -25,7 +25,8 @@ import { persistString, storedString } from '@/lib/storage'
 import { cloudOwnsUpdates, updateTargetFor } from '@/store/cloud-updates'
 import { $connectionsRegistry, refreshConnectionsRegistry } from '@/store/connections'
 import { reconnectGateway } from '@/store/gateway-reconnect'
-import { dismissNotification, notify } from '@/store/notifications'
+import { recordIaAction } from '@/store/ia-metrics'
+import { $notifications, dismissNotification, notify } from '@/store/notifications'
 import { $connection } from '@/store/session'
 import type { BackendUpdateCheckResponse, UpdateReceiptSummary } from '@/types/hermes'
 
@@ -372,10 +373,16 @@ export function maybeNotifyUpdateAvailable(status: DesktopUpdateStatus | null, t
     return
   }
 
+  // A re-check while the toast is still up refreshes it; only a new showing is an offer.
+  if (!$notifications.get().some(notification => notification.id === UPDATE_TOAST_ID)) {
+    recordIaAction('ia.update.offered', 'state')
+  }
+
   notify({
     action: {
       label: translateNow('notifications.seeWhatsNew'),
       onClick: () => {
+        recordIaAction('ia.update.opened')
         snoozeUpdateToast()
         openUpdateOverlayFor(target)
       }

@@ -21,6 +21,7 @@ import { translateNow } from '@/i18n'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { $activeConnectionId } from '@/store/connections'
 import { requestGatewayForAgent } from '@/store/gateway'
+import { recordIaAction } from '@/store/ia-metrics'
 import {
   $changeEventsAvailable,
   $sessionsChangeTick,
@@ -171,6 +172,11 @@ function commit(response: InboxListResponse): void {
 
   if (state.settled) {
     const settled = state.settled
+
+    // The first routine result to land in an Inbox that had none (one alerting window counts it).
+    if (announces && settled.size === 0 && finished.length > 0) {
+      recordIaAction('ia.first_result.proactive', 'state')
+    }
 
     announce(finished.filter(item => item.unread && !settled.has(item.session_id)))
   }

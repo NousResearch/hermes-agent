@@ -1,0 +1,103 @@
+/**
+ * The free tier's sign-in and the update as closed IA counters (`ia.sign_in.*`, `ia.update.*`), read
+ * off the stores' own transitions; nothing here changes either flow. The update toast's offer and its
+ * "See what's new" count where the toast is raised (store/updates.ts), the Webapp notice's buttons
+ * where they are (app/discovery/update-ready-notice.tsx).
+ */
+
+import { $freeTierSignIn, type FreeTierSignInFailure, type FreeTierSignInState } from './free-tier-sign-in'
+import { recordIaAction } from './ia-metrics'
+import type { IaAction } from './ia-metrics-contract'
+import { $newVersionNoticeShown } from './new-version'
+import { $backendUpdateApply, $updateApply, type UpdateApplyState } from './updates'
+
+const SIGN_IN_FAILED: Record<FreeTierSignInFailure, IaAction> = {
+  busy: 'ia.sign_in.failed_busy',
+  error: 'ia.sign_in.failed_error',
+  timed_out: 'ia.sign_in.failed_timed_out',
+  unavailable: 'ia.sign_in.failed_unavailable',
+  unreachable: 'ia.sign_in.failed_unreachable'
+}
+
+function signInAction(prev: FreeTierSignInState, next: FreeTierSignInState): IaAction | null {
+  if (prev.status === 'closed' && (next.status === 'offer' || next.status === 'requested')) {
+    return 'ia.sign_in.shown'
+  }
+
+  // A try again from a failed screen is not a new start.
+  if (next.status === 'setting_up' && prev.status === 'offer') {
+    return 'ia.sign_in.from_offer'
+  }
+
+  if (next.status === 'setting_up' && prev.status === 'requested') {
+    return 'ia.sign_in.from_button'
+  }
+
+  if (next.status === 'completed') {
+    return 'ia.sign_in.completed'
+  }
+
+  return next.status === 'failed' ? SIGN_IN_FAILED[next.kind] : null
+}
+
+export function signInIaTransition(prev: FreeTierSignInState, next: FreeTierSignInState): void {
+  const action = prev.status === next.status ? null : signInAction(prev, next)
+
+  if (action) {
+    recordIaAction(action, 'state')
+  }
+}
+
+/** How an apply that stopped running ended: a restart hand-off is finished, as is a clean idle. */
+const APPLY_ENDED: Partial<Record<UpdateApplyState['stage'], IaAction>> = {
+  done: 'ia.update.finished',
+  error: 'ia.update.failed',
+  guiSkew: 'ia.update.manual',
+  idle: 'ia.update.finished',
+  manual: 'ia.update.manual',
+  restart: 'ia.update.finished'
+}
+
+export function updateApplyIaTransition(prev: UpdateApplyState, next: UpdateApplyState): void {
+  const action =
+    !prev.applying && next.applying
+      ? 'ia.update.started'
+      : prev.applying && !next.applying
+        ? APPLY_ENDED[next.stage]
+        : undefined
+
+  if (action) {
+    recordIaAction(action, 'state')
+  }
+}
+
+function follow<T>(
+  store: { get: () => T; listen: (cb: (next: T) => void) => () => void },
+  step: (prev: T, next: T) => void
+) {
+  let current = store.get()
+
+  return store.listen(next => {
+    const prev = current
+
+    current = next
+    step(prev, next)
+  })
+}
+
+/** Subscribe the sign-in, both update applies and the Webapp's newer-build notice; returns the
+ *  unsubscribe. */
+export function observeIaFlows(): () => void {
+  const stops = [
+    follow($freeTierSignIn, signInIaTransition),
+    follow($updateApply, updateApplyIaTransition),
+    follow($backendUpdateApply, updateApplyIaTransition),
+    follow($newVersionNoticeShown, (prev, next) => {
+      if (!prev && next) {
+        recordIaAction('ia.update.web_offered', 'state')
+      }
+    })
+  ]
+
+  return () => stops.forEach(stop => stop())
+}

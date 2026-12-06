@@ -356,7 +356,7 @@ describe('Hermes Cloud on the Machines page', () => {
     expect(row('m5').queryByRole('button', { name: copy.page.useMachine })).toBeNull()
   })
 
-  it('wakes a sleeping saved machine when the user uses it, then switches to it', async () => {
+  it('hands the switch a wake for a sleeping saved machine, which starts it and re-reads the list', async () => {
     const asleep = machine({ dashboardUrl: 'https://alpha.example', id: 'm1', isSleeping: true, name: 'Dozer' })
     install(snap([account('u1:org-a', 'Alpha', 'install', [asleep])]))
     const order: string[] = []
@@ -370,15 +370,18 @@ describe('Hermes Cloud on the Machines page', () => {
 
       return snap([account('u1:org-a', 'Alpha', 'install', [{ ...asleep, isSleeping: false }])])
     })
-    onUse.mockImplementationOnce(() => order.push('use'))
     renderPanel()
 
     await screen.findByText('Dozer')
     await waitFor(() => expect(gateway.snapshot).toHaveBeenCalledTimes(2))
     const use = await screen.findByRole('button', { name: copy.page.useMachine })
     fireEvent.click(use)
-    await waitFor(() => expect(order).toEqual(['start', 'refresh', 'use']))
-    expect(onUse).toHaveBeenCalledWith('conn-alpha', 'https://alpha.example')
+    // The panel never switches on its own after waking: the wake runs inside the shared switch.
+    expect(order).toEqual([])
+    expect(onUse).toHaveBeenCalledWith('conn-alpha', 'https://alpha.example', expect.any(Function))
+    const wake = onUse.mock.calls.at(-1)?.[2] as () => Promise<boolean>
+    await expect(wake()).resolves.toBe(true)
+    expect(order).toEqual(['start', 'refresh'])
     expect(api).toHaveBeenCalledWith(
       expect.objectContaining({ method: 'POST', path: expect.stringContaining('/m1/start') })
     )

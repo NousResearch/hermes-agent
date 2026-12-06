@@ -52,7 +52,7 @@ class Target:
 
 
 def _entry(connection_id: str) -> Optional[dict]:
-    return cloud_owner.find_row(store.read_registry(), connection_id)
+    return store.find_connection(connection_id)
 
 
 def entry_url(connection_id: str) -> Optional[str]:

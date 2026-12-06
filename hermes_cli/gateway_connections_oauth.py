@@ -30,6 +30,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 import httpx
 
 from hermes_cli import gateway_connections as store
+from hermes_cli.cloud_agents import owner
 
 NATIVE_FLOW_ID = "native_pkce"
 CALLBACK_PATH = "/webapp/gateway-connections/oauth/callback"
@@ -57,6 +58,9 @@ class _Flight:
     redirect_uri: str
     authorize_url: str
     expires_at: float
+    #: The dashboard principal that started it: its redirect completes as that principal (the
+    #: loopback callback may carry no session), and a pasted redirect only from that principal.
+    started_by: Optional[str] = None
 
 
 _flights: dict[str, _Flight] = {}  # state -> flight
@@ -188,7 +192,7 @@ def start_sign_in(connection_id: str, *, bound_host: str, bound_port: int, provi
     verifier, challenge = generate_pkce_pair()
     state = _b64url(secrets.token_bytes(24))
     flight = _Flight(connection_id=connection_id, base_url=base_url, verifier=verifier,
-                     redirect_uri=redirect_uri, expires_at=now + LOGIN_TTL_S,
+                     redirect_uri=redirect_uri, expires_at=now + LOGIN_TTL_S, started_by=owner.current(),
                      authorize_url=build_authorize_url(base_url, challenge=challenge,
                                                        redirect_uri=redirect_uri, state=state,
                                                        provider=provider))
@@ -227,7 +231,8 @@ def complete_sign_in(*, code: str, state: str, error: str = "", error_descriptio
     with _flights_lock:
         _gc_flights_locked(time.time())
         flight = _flights.get(state) if state else None
-        if flight is not None and connection_id and flight.connection_id != connection_id:
+        if flight is not None and connection_id and (flight.connection_id != connection_id
+                                                     or not owner.owns(flight.started_by)):
             raise store.ConnectionStoreError("That redirect belongs to another connection's sign-in.")
         flight = _flights.pop(state, None) if state else None
     if flight is None:
@@ -237,6 +242,11 @@ def complete_sign_in(*, code: str, state: str, error: str = "", error_descriptio
         raise OAuthSignInError(f"The gateway refused the sign-in: {error}{detail}")
     if not code:
         raise OAuthSignInError("The sign-in redirect carried no authorization code.")
+    with owner.acting_as(flight.started_by):
+        return _redeem(flight, code)
+
+
+def _redeem(flight: _Flight, code: str) -> dict:
     try:
         snap = store.dial_snapshot(flight.connection_id)
     except store.NoSuchConnection as exc:

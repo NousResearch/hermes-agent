@@ -591,6 +591,9 @@ export async function initializeConnectionsRegistry(): Promise<DesktopConnection
  * user never flips through it; one that times out loses its right to publish.
  */
 export interface SelectConnectionOptions {
+  /** Wake the target first (a sleeping Hermes Cloud machine): part of this pick, so the pick owns
+   *  the busy state while it runs and a pick made meanwhile wins. `false` ends the pick quietly. */
+  wake?: () => Promise<boolean>
   /** Land on this profile of the target source instead of the one last used
    *  there. The fleet profile rail passes the exact square the user clicked. */
   profile?: null | string
@@ -659,6 +662,25 @@ async function settleLivePair(
 
   rehomeNewChatDraft(targetProfile, false, undefined, preserveRoute)
   await rememberConnection(connectionId)
+}
+
+// A wake (a sleeping Cloud machine) is part of the pick: false, or an answer that lands after a
+// newer pick began, ends this pick quietly — a stale wake never switches back.
+async function wokenForPick(options: SelectConnectionOptions, revision: number): Promise<boolean> {
+  return !options.wake || ((await options.wake()) && revision === switchRevision)
+}
+
+// A kept socket can outlive cookie/native OAuth REST auth. Prove the cheapest
+// protected read before the draft is replaced; the exact failure reaches the
+// caller (network failures are not sign-in errors).
+async function proveRestSignIn(
+  target: { authMode?: string; id: string; kind: string },
+  profile: string,
+  timeoutMessage: string
+): Promise<void> {
+  if (target.authMode === 'oauth' && (target.kind === 'remote' || target.kind === 'cloud')) {
+    await withTimeout(getProfiles({ connectionId: target.id, profile }), SOURCE_SWITCH_DIAL_TIMEOUT_MS, timeoutMessage)
+  }
 }
 
 export async function selectConnection(connectionId: string, options: SelectConnectionOptions = {}): Promise<void> {
@@ -798,6 +820,10 @@ export async function selectConnection(connectionId: string, options: SelectConn
   }
 
   try {
+    if (!(await wokenForPick(options, revision))) {
+      return
+    }
+
     const timeoutMessage = `Timed out connecting to "${targetConnection.label}".`
     // Open the target WITHOUT activating it, so a dead gateway fails here and
     // the one in front loses nothing — not even the draft. Every registered
@@ -808,22 +834,10 @@ export async function selectConnection(connectionId: string, options: SelectConn
       return
     }
 
-    // A kept socket can outlive cookie/native OAuth REST auth. Prove the
-    // cheapest protected read before the draft is replaced; the exact failure
-    // reaches the caller (network failures are not sign-in errors).
-    if (
-      targetConnection.authMode === 'oauth' &&
-      (targetConnection.kind === 'remote' || targetConnection.kind === 'cloud')
-    ) {
-      await withTimeout(
-        getProfiles({ connectionId, profile: targetProfile }),
-        SOURCE_SWITCH_DIAL_TIMEOUT_MS,
-        timeoutMessage
-      )
+    await proveRestSignIn(targetConnection, targetProfile, timeoutMessage)
 
-      if (revision !== switchRevision) {
-        return
-      }
+    if (revision !== switchRevision) {
+      return
     }
 
     try {

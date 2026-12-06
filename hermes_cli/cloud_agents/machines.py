@@ -27,7 +27,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Optional
 
 from hermes_cli import gateway_connections as store
-from hermes_cli.cloud_agents import accounts, owner, portal, sync
+from hermes_cli.cloud_agents import accounts, portal, sync
 from hermes_cli.cloud_agents.accounts import Account
 from hermes_cli.cloud_agents.bounded import Table
 from hermes_cli.cloud_agents.portal import CloudAgentsError, Session
@@ -312,7 +312,7 @@ def build(is_self: SelfIdentity) -> dict[str, Any]:
     install = next((a for a, _s in pairs if a.source == "install"), None)
     if install is not None or accounts.install_signed_out():
         _settle_install(install)
-    rows = owner.visible_registry(store.read_registry())["connections"]
+    rows = store.read_registry()["connections"]
     return {"portalBaseUrl": accounts.portal_base_url(),
             "accounts": [_account_snapshot(a, rows, is_self) for a, _s in pairs],
             "self": {"machineId": is_self.machine_id}}

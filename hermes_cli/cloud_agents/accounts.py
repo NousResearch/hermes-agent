@@ -18,6 +18,12 @@ The file also records, per Hermes home (profile), which account that profile's i
 its last read (``installs``): an install account that disappears (signed out, or now a different
 person or team) is released like a removed added account unless something else here still holds it.
 
+Async results land only while the identity they started with is still current (one rule for every
+writer here): a refresh lands only on the refresh token it started from, and an install account's
+listing only while that profile's install login is still the one it was listed with
+(:attr:`Account.login`, compared with the login :func:`install_session` saw last); a listing that
+started before a switch to another login changes nothing.
+
 An added account belongs to the dashboard principal that added it (:mod:`hermes_cli.cloud_agents.owner`):
 on a gateway with dashboard auth every read here sees only the current principal's added accounts.
 """
@@ -27,9 +33,10 @@ from __future__ import annotations
 import json
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, Callable, ContextManager, Literal, Optional
 
 import httpx
 
@@ -47,6 +54,8 @@ _TIMEOUT_S = 15.0
 _UNKNOWN_ORG = "install"
 _refresh_locks: dict[str, threading.Lock] = {}
 _refresh_locks_guard = threading.Lock()
+#: Per Hermes home: the install login :func:`install_session` saw last (None = signed out).
+_install_logins: dict[str, Optional[str]] = {}
 #: Install sign-ins whose token carries no org claim: the org their latest listing named, by ``sub``.
 _install_orgs: dict[str, dict] = {}
 
@@ -63,6 +72,9 @@ class Account:
     portal: str
     #: The principal that added it (an added account on a gateway with dashboard auth), else None.
     owner: Optional[str] = None
+    #: An install account's login identity (``sub|org claim``): its listings land only while the
+    #: profile's install login is still this one (:func:`is_held`).
+    login: Optional[str] = None
 
     def public(self) -> dict[str, Any]:
         return {"id": self.id, "userId": self.user_id, "label": self.label, "org": self.org,
@@ -102,9 +114,13 @@ def _visible() -> dict[str, dict]:
 
 
 def is_held(account: Account) -> bool:
-    """Whether *account* is still this gateway's (the install one always is; an added one until
-    it is signed out). Read under the registry lock by a listing about to save its rows."""
-    return account.source == "install" or account.id in _read()
+    """Whether *account* is still this gateway's: an install one while the profile's install login
+    is still the one it was listed with, an added one until it is signed out. Read under the
+    registry lock by a listing about to save its rows."""
+    if account.source == "install":
+        with _refresh_locks_guard:
+            return _install_logins.get(str(get_hermes_home())) == account.login
+    return account.id in _read()
 
 
 def _transact(fn) -> Any:
@@ -127,12 +143,17 @@ def _added(record: dict) -> Account:
                    source="added", portal=record["portal"], owner=record.get("owner"))
 
 
-def save_added(record: dict) -> Account:
+def save_added(record: dict, admit: Optional[Callable[[], ContextManager[bool]]] = None) -> Optional[Account]:
     """Store (or replace, same key) one added account: ``{id, userId, label, org, portal,
-    accessToken, refreshToken, expiresAt}``, owned by the current principal (if any)."""
+    accessToken, refreshToken, expiresAt}``, owned by the current principal (if any).
+
+    *admit* is entered once this account's lock is held, never before: a caller's own lock is
+    never held while a refresh of this account is waited on. A falsy answer stores nothing (None)."""
     who = owner.current()
     record = {**record, "owner": who} if who is not None else record
-    with _lock_for(record["id"]):
+    with _lock_for(record["id"]), (admit() if admit else nullcontext(True)) as admitted:
+        if not admitted:
+            return None
         _change(lambda accounts: accounts.__setitem__(record["id"], record))
     return _added(record)
 
@@ -178,7 +199,8 @@ def _install_from_token(token: str, portal: str) -> Optional[Account]:
     org = _install_orgs.get(sub)
     org_id = _org_id_claim(claims) or (org or {}).get("id") or _UNKNOWN_ORG
     label = next((claims[k] for k in ("email", "name") if isinstance(claims.get(k), str) and claims[k]), None)
-    return Account(id=account_key(sub, org_id), user_id=sub, label=label, org=org, source="install", portal=portal)
+    return Account(id=account_key(sub, org_id), user_id=sub, label=label, org=org, source="install", portal=portal,
+                   login=f"{sub}|{_org_id_claim(claims) or ''}")
 
 
 def install_session() -> Optional[tuple[Account, Session]]:
@@ -188,9 +210,11 @@ def install_session() -> Optional[tuple[Account, Session]]:
     try:
         token = resolve_nous_access_token()
     except AuthError:
-        return None
-    portal = _install_portal()
-    account = _install_from_token(token, portal)
+        token = ""
+    portal = _install_portal() if token else ""
+    account = _install_from_token(token, portal) if token else None
+    with _refresh_locks_guard:
+        _install_logins[str(get_hermes_home())] = account.login if account else None
     return (account, Session(token, portal)) if account else None
 
 
@@ -213,6 +237,8 @@ def settle_install(install: Optional[Account]) -> Optional[str]:
         return None
 
     def settle(accounts: dict[str, dict], installs: dict[str, str]) -> Optional[str]:
+        if install is not None and not is_held(install):  # listed before a switch to another login
+            return None
         before = installs.pop(home, None)
         if now is not None:
             installs[home] = now

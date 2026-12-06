@@ -346,7 +346,7 @@ describe('GatewaySettings', () => {
     const research = await screen.findByText('Research')
     const row = research.closest('[data-slot]') ?? research.parentElement!.parentElement!
     fireEvent.click(within(row as HTMLElement).getByRole('button', { name: cloudCopy.page.useMachine }))
-    await waitFor(() => expect(selectConnection).toHaveBeenCalledWith('saved-a'))
+    await waitFor(() => expect(selectConnection).toHaveBeenCalledWith('saved-a', { wake: undefined }))
     expect(screen.getByText('Active in this window')).toBeTruthy()
     expect(agentSignIn).not.toHaveBeenCalled()
     expect(applyConnectionConfig).not.toHaveBeenCalled()
@@ -620,7 +620,7 @@ describe('GatewaySettings', () => {
       fireEvent.click(within(row).getByRole('button', { name: cloudCopy.page.useMachine }))
 
       await waitFor(() => expect(selectConnection).toHaveBeenCalledTimes(2))
-      expect(selectConnection).toHaveBeenNthCalledWith(1, saved.id)
+      expect(selectConnection).toHaveBeenNthCalledWith(1, saved.id, { wake: undefined })
       expect(selectConnection).toHaveBeenNthCalledWith(2, saved.id)
       expect(oauthLogoutConnectionConfig).toHaveBeenCalledWith(saved.url)
       expect(window.hermesDesktop!.cloud!.agentSignIn).toHaveBeenCalledWith(saved.url)

@@ -6,19 +6,22 @@ at most once per the portal's interval, and approval stores an ``added`` account
 (:mod:`hermes_cli.cloud_agents.accounts`) keyed ``{sub}:{org id}``, lists its machines and syncs
 them. It never writes ``providers.nous``. Flows live in a bounded table
 (:class:`hermes_cli.cloud_agents.bounded.Table`): a flow belongs to the dashboard principal that
-started it (another principal's poll or cancel is told no such sign-in), it is dropped once its
-settled answer has been served or its deadline passes, and a principal holds at most
-:data:`MAX_PENDING` at a time (one more is refused 429 ``too_many_sign_ins`` before any portal
-request). A flow cancelled while its approval was being redeemed stores nothing (the store and
-the cancel take the same lock).
+started it (another principal's poll or cancel is told no such sign-in), and a principal holds at
+most :data:`MAX_PENDING` pending at a time (one more is refused 429 ``too_many_sign_ins`` before any
+portal request). A settled flow keeps its answer, so a retried poll (its reply was lost) gets the
+same one, until :data:`SETTLED_KEEP_S` after it settled (or the flow's own deadline, if sooner),
+when the table sweeps it; it no longer counts against the cap. A flow cancelled while its approval was being redeemed stores nothing:
+the save checks the flow under the table lock, entered only once the account's own lock is held,
+so a cancel never waits on an account refresh (and runs off the event loop).
 """
 
 from __future__ import annotations
 
 import secrets
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 import httpx
 
@@ -33,6 +36,8 @@ _DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 _SETTLED = {"access_denied": "denied", "expired_token": "expired"}
 #: Sign-ins one principal may have open at once (a dialog, a retry, another window).
 MAX_PENDING = 3
+#: How long a settled flow keeps its answer for a retried poll.
+SETTLED_KEEP_S = 120.0
 
 
 @dataclass(frozen=True)
@@ -43,9 +48,11 @@ class Flow:
     interval: float
     deadline: float
     next_poll: float
+    #: The settled answer, served to every poll until the entry's deadline.
+    result: Optional[dict] = None
 
 
-_flows: Table[Flow] = Table(cap_per_owner=MAX_PENDING)
+_flows: Table[Flow] = Table(cap_per_owner=MAX_PENDING, counts=lambda flow: flow.result is None)
 
 
 def _too_many() -> CloudAgentsError:
@@ -110,6 +117,13 @@ def _ask(flow: Flow) -> httpx.Response:
         raise CloudAgentsError(f"Could not reach Nous Portal: {exc}", 502, "portal_unreachable") from None
 
 
+@contextmanager
+def _still_open(flow_id: str) -> Iterator[bool]:
+    """Whether *flow_id* was not cancelled, held so no cancel lands until the block ends."""
+    with _flows.lock:
+        yield flow_id in _flows
+
+
 def _org_from(session: Session, claims: dict) -> tuple[Optional[dict], dict]:
     body = portal.discover(session)
     org = body.get("org")
@@ -130,13 +144,13 @@ def _finish(flow: Flow, token: dict, is_self: SelfIdentity) -> dict[str, Any]:
     if not isinstance(sub, str) or not sub or not org:
         return {"status": "error", "message": "Nous Portal did not say which account and team signed in."}
     label = next((claims[k] for k in ("email", "name") if isinstance(claims.get(k), str) and claims[k]), None)
-    with _flows.lock:
-        if flow.id not in _flows:  # cancelled (or replaced) while the approval was being redeemed
-            return {"status": "cancelled"}
-        account = accounts.save_added({
-            "id": accounts.account_key(sub, org["id"]), "userId": sub, "label": label, "org": org,
-            "portal": flow.portal, "accessToken": access, "refreshToken": token.get("refresh_token"),
-            "scope": token.get("scope"), "expiresAt": time.time() + float(token.get("expires_in") or 900)})
+    account = accounts.save_added({
+        "id": accounts.account_key(sub, org["id"]), "userId": sub, "label": label, "org": org,
+        "portal": flow.portal, "accessToken": access, "refreshToken": token.get("refresh_token"),
+        "scope": token.get("scope"), "expiresAt": time.time() + float(token.get("expires_in") or 900)},
+        admit=lambda: _still_open(flow.id))
+    if account is None:  # cancelled while the approval was being redeemed
+        return {"status": "cancelled"}
     if not body.get("needsOrgSelection"):
         machines.ingest(account, body, is_self)
     return {"status": "done", "account": account.public()}
@@ -158,8 +172,10 @@ def _answer(flow: Flow, response: httpx.Response, is_self: SelfIdentity) -> Opti
 
 def poll(flow_id: str, is_self: SelfIdentity) -> dict[str, Any]:
     """``{status: pending|done|denied|expired|error, account?, message?}``; one token request at
-    most per interval. A settled answer is served once: the flow is gone after it."""
+    most per interval. A settled answer is kept and served again to a retried poll."""
     flow = _get(flow_id)
+    if flow.result is not None:
+        return flow.result
     now = time.monotonic()
     if now >= flow.deadline:
         result: Optional[dict] = {"status": "expired"}
@@ -170,6 +186,7 @@ def poll(flow_id: str, is_self: SelfIdentity) -> dict[str, Any]:
         result = _answer(_get(flow_id), _ask(flow), is_self)
     if result is None:
         return {"status": "pending"}
-    if _flows.pop(flow_id) is None:  # cancelled meanwhile
-        raise _unknown()
+    settled = replace(flow, result=result)
+    if not _flows.replace(flow_id, settled, deadline=min(flow.deadline, time.monotonic() + SETTLED_KEEP_S)):
+        raise _unknown()  # cancelled meanwhile
     return result

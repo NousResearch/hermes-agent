@@ -670,8 +670,8 @@ def test_sign_ins_are_dropped_once_settled_or_expired_and_capped_per_person(shar
     flow = alice.post("/api/cloud/accounts/sign-in").json()["flowId"]
     server.device_answers.append((400, {"error": "access_denied"}))
     assert alice.get(f"/api/cloud/accounts/sign-in/{flow}").json() == {"status": "denied"}
-    assert len(signin._flows) == 0  # served once, then gone
-    assert alice.get(f"/api/cloud/accounts/sign-in/{flow}").status_code == 404
+    # A retried poll (the reply was lost) gets the same answer; the settled flow no longer counts.
+    assert alice.get(f"/api/cloud/accounts/sign-in/{flow}").json() == {"status": "denied"}
 
     flows = [alice.post("/api/cloud/accounts/sign-in").json()["flowId"] for _ in range(signin.MAX_PENDING)]
     asked = _device_codes(server)
@@ -714,3 +714,206 @@ def test_creates_on_one_account_share_one_follower_that_lets_go_of_failed_machin
     first.join(3)
     assert not first.is_alive() and install.id not in machines._followers
     assert calls["n"] == 2  # one listing per interval for both machines, none after they failed
+
+
+# ---- row ownership lives in the gateway-connections store; async results never land stale ----
+
+BOB_ADDED = _jwt({"sub": "user-4", "email": "four@example.test"})
+
+
+@pytest.fixture
+def webapp(shared_webapp):
+    """The shared gateway's Webapp with the reach routes too (OAuth sign-in and SSH per row)."""
+    from hermes_cli.web_routers import gateway_connections_reach
+
+    http, home = shared_webapp
+    http.app.include_router(gateway_connections_reach.router)
+    http.app.state.bound_port = 9119
+    http.app.state.bound_host = "127.0.0.1"
+    return http, home
+
+
+def _alices_row(http, home, server):
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": []})
+    server.listings[ADDED] = (200, {"org": TEAM_B, "agents": [_machine("m9", ROW_URL)]})
+    _sign_in(_as(http, "alice"), server, ADDED)
+    return next(r for r in _rows(home).values() if r.get("cloudMachineId") == "m9")
+
+
+def _listed(http, user):
+    return {c["id"]: c for c in _as(http, user).get("/api/gateway-connections").json()["connections"]}
+
+
+def test_a_client_cannot_stamp_or_strip_the_fields_only_the_machine_sync_writes(webapp, portal):
+    (http, home), (server, _url) = webapp, portal
+    row = _alices_row(http, home, server)
+    forged = {"cloudOwner": "nous||alice", "cloudAccountId": "user-2:o2", "cloudMachineId": "m9",
+              "autoDiscovered": True}
+    made = _as(http, "bob").post("/api/gateway-connections", json={
+        "kind": "remote", "label": "Bob's", "url": "https://b.example.test", "authMode": "oauth", **forged})
+    assert made.status_code == 200, made.text
+    bobs = _rows(home)[made.json()["connection"]["id"]]
+    assert not set(forged) & set(bobs)
+    assert bobs["id"] in _listed(http, "bob") and bobs["id"] in _listed(http, "alice")
+
+    # The owner's own edit can neither drop nor re-point them: the stored row's are kept.
+    edit = {**{k: row[k] for k in ("id", "kind", "label", "url", "authMode")}, "cloudOwner": "nous||bob",
+            "cloudAccountId": "x", "autoDiscovered": False}
+    assert _as(http, "alice").post("/api/gateway-connections", json=edit).status_code == 200
+    assert {k: _rows(home)[row["id"]].get(k) for k in forged} == {k: row[k] for k in forged}
+
+
+def test_a_name_edit_keeps_a_private_cloud_row_private(webapp, portal):
+    (http, home), (server, _url) = webapp, portal
+    row = _alices_row(http, home, server)
+    renamed = _as(http, "alice").post("/api/gateway-connections", json={
+        "id": row["id"], "kind": "cloud", "label": "Renamed", "url": row["url"]})
+    assert renamed.status_code == 200, renamed.text
+    stored = _rows(home)[row["id"]]
+    assert stored["label"] == "Renamed"
+    assert {k: stored.get(k) for k in ("cloudOwner", "cloudAccountId", "cloudMachineId", "autoDiscovered")} == {
+        "cloudOwner": "nous||alice", "cloudAccountId": "user-2:o2", "cloudMachineId": "m9", "autoDiscovered": True}
+    assert row["id"] in _listed(http, "alice") and row["id"] not in _listed(http, "bob")
+
+
+def test_the_reach_routes_answer_another_persons_row_as_unknown_without_dialling_it(webapp, portal, monkeypatch):
+    (http, home), (server, _url) = webapp, portal
+    row = _alices_row(http, home, server)
+    dialled = []
+    real = httpx.HTTPTransport.handle_request
+
+    def record(transport, request):
+        dialled.append(str(request.url))
+        return real(transport, request)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", record)
+    bob = _as(http, "bob")
+    for method, suffix in (("GET", "oauth"), ("POST", "oauth/start"), ("DELETE", "oauth"), ("GET", "ssh"),
+                           ("POST", "ssh"), ("POST", "test")):
+        hidden = bob.request(method, f"/api/gateway-connections/{row['id']}/{suffix}", json={} if method == "POST" else None)
+        unknown = bob.request(method, f"/api/gateway-connections/no-such-row/{suffix}", json={} if method == "POST" else None)
+        assert hidden.status_code == unknown.status_code == 404, (method, suffix, hidden.text)
+        assert hidden.json()["detail"].replace(row["id"], "X") == unknown.json()["detail"].replace("no-such-row", "X")
+    assert not [u for u in dialled if "nine.example.test" in u]
+    assert _as(http, "alice").get(f"/api/gateway-connections/{row['id']}/oauth").status_code == 200
+
+
+def test_two_people_whose_accounts_list_one_machine_can_each_rename_their_own_row(webapp, portal):
+    (http, home), (server, _url) = webapp, portal
+    row = _alices_row(http, home, server)
+    server.listings[BOB_ADDED] = (200, {"org": TEAM_B, "agents": [_machine("m9", ROW_URL)]})
+    _sign_in(_as(http, "bob"), server, BOB_ADDED)
+    bobs = next(r for r in _rows(home).values() if r.get("cloudOwner") == "nous||bob")
+    assert bobs["url"] == row["url"] and bobs["id"] != row["id"]
+
+    for user, mine in (("alice", row), ("bob", bobs)):
+        answer = _as(http, user).post("/api/gateway-connections", json={
+            "id": mine["id"], "kind": "cloud", "label": f"{user}'s box", "url": mine["url"]})
+        assert answer.status_code == 200, (user, answer.text)
+        assert [c["label"] for c in answer.json()["registry"]["connections"] if c["kind"] == "cloud"] == [f"{user}'s box"]
+    # One person's rows still refuse a second row of their own at that URL.
+    again = _as(http, "bob").post("/api/gateway-connections", json={
+        "kind": "remote", "label": "Copy", "url": ROW_URL, "authMode": "oauth"})
+    assert again.status_code == 400 and "already exists" in again.json()["detail"]
+
+
+def test_without_dashboard_auth_every_row_is_everyones_and_edits_keep_the_sync_fields(gateway, portal):
+    from hermes_cli.web_routers import gateway_connections
+
+    (http, home), (server, _url) = gateway, portal
+    http.app.include_router(gateway_connections.router)
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    server.listings[ADDED] = (200, {"org": TEAM_B, "agents": [_machine("m9", ROW_URL)]})
+    _sign_in(http, server, ADDED)
+    http.post("/api/cloud/machines/refresh", json={})
+    rows = _rows(home)
+    assert {r["cloudMachineId"] for r in rows.values()} == {"m1", "m9"}
+    assert set(rows) <= set(_listed(http, "anyone"))
+    row = next(r for r in rows.values() if r["cloudMachineId"] == "m9")
+    assert http.post("/api/gateway-connections", json={
+        "id": row["id"], "kind": "cloud", "label": "Nine", "url": row["url"]}).status_code == 200
+    assert _rows(home)[row["id"]]["cloudAccountId"] == "user-2:o2"
+    dup = http.post("/api/gateway-connections", json={"kind": "remote", "label": "Dup", "url": ROW_URL,
+                                                       "authMode": "oauth"})
+    assert dup.status_code == 400
+    assert http.delete(f"/api/gateway-connections/{row['id']}").status_code == 200
+
+
+# ---- stale async results ----
+
+
+def test_an_install_listing_started_before_the_login_changed_saves_nothing(gateway, portal, monkeypatch):
+    from hermes_cli.cloud_agents import accounts, machines, portal as nous
+    from hermes_cli.cloud_agents.self_id import own_identity
+
+    (http, home), (server, _url) = gateway, portal
+    other = _jwt({"sub": "user-3", "email": "three@example.test"})
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    server.listings[other] = (200, {"org": TEAM_B, "agents": [_machine("m2", "https://two.example.test")]})
+    install, session = accounts.session_for(None)
+    real = nous.discover
+
+    def switched_while_listing(listed_session, org=None):
+        body = real(listed_session, org)
+        if listed_session.token == INSTALL:  # the profile signs in as B, whose listing lands first
+            _install_login(home, other)
+            http.post("/api/cloud/machines/refresh", json={})
+        return body
+
+    monkeypatch.setattr(nous, "discover", switched_while_listing)
+    machines.relist(install, session, own_identity())
+    rows = [(r.get("cloudAccountId"), r.get("cloudMachineId")) for r in _rows(home).values()]
+    assert rows == [("user-3:o2", "m2")]
+    assert json.loads((home / "cloud_accounts.json").read_text())["installs"] == {str(home): "user-3:o2"}
+    assert machines.listing(install.id).listed_at is None
+
+
+def test_a_cancel_never_waits_on_an_account_refresh_and_the_cancelled_sign_in_stores_nothing(gateway, portal,
+                                                                                         monkeypatch):
+    from hermes_cli.cloud_agents import accounts, signin
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[ADDED] = (200, {"org": TEAM_B, "agents": []})
+    flow = http.post("/api/cloud/accounts/sign-in").json()["flowId"]
+    server.device_answers.append((200, {"access_token": ADDED, "refresh_token": "rt2", "expires_in": 900}))
+    refreshing, waiting = threading.Lock(), threading.Event()
+
+    class _HeldByRefresh:
+        """The account's lock while a refresh (a Portal request) holds it: says when the save waits."""
+
+        def __enter__(self):
+            waiting.set()
+            refreshing.acquire()
+
+        def __exit__(self, *_exc):
+            refreshing.release()
+
+    real_lock_for = accounts._lock_for
+    monkeypatch.setattr(accounts, "_lock_for", lambda account_id: _HeldByRefresh() if account_id == "user-2:o2"
+                        else real_lock_for(account_id))
+    refreshing.acquire()
+    try:
+        polled = {}
+        poll = threading.Thread(target=lambda: polled.update(r=http.get(f"/api/cloud/accounts/sign-in/{flow}")))
+        poll.start()
+        assert waiting.wait(5)  # the approval is saving and waits for the account's lock
+        cancelled = threading.Thread(target=lambda: signin.cancel(flow))
+        cancelled.start()
+        cancelled.join(2.0)
+        assert not cancelled.is_alive(), "cancel blocked behind the account refresh"
+    finally:
+        refreshing.release()
+    poll.join(5)
+    assert polled["r"].status_code == 404
+    store = home / "cloud_accounts.json"
+    assert not store.exists() or json.loads(store.read_text())["accounts"] == {}
+
+
+def test_a_retried_poll_after_a_lost_reply_gets_the_same_answer(gateway, portal):
+    (http, _home), (server, _url) = gateway, portal
+    server.listings[ADDED] = (200, {"org": TEAM_B, "agents": []})
+    flow = http.post("/api/cloud/accounts/sign-in").json()["flowId"]
+    server.device_answers.append((200, {"access_token": ADDED, "refresh_token": "rt2", "expires_in": 900}))
+    first = http.get(f"/api/cloud/accounts/sign-in/{flow}").json()
+    assert first["status"] == "done"
+    assert http.get(f"/api/cloud/accounts/sign-in/{flow}").json() == first

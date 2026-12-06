@@ -49,11 +49,13 @@ import { SettingsAddRow, SettingsCard, SettingsGroup } from './settings-card'
 /** The gateway's account `errorCode` for a sign-in without the Hermes Cloud scope. */
 const SCOPE_REQUIRED = 'cloud_scope_required'
 
-/** Switching to a saved Cloud row: which one is live in this window, which is mid-switch, and how. */
+/** Switching to a saved Cloud row: which one is live in this window, which is mid-switch, and how.
+ *  `wake` (a sleeping machine) runs inside the switch, which owns the busy state and drops it once
+ *  a newer choice is made (`selectConnection`'s `wake`). */
 export interface CloudUseMachine {
   activeConnectionId: null | string
   connectingId: null | string
-  onUse: (connectionId: string, url?: string) => void
+  onUse: (connectionId: string, url?: string, wake?: () => Promise<boolean>) => void
 }
 
 interface CloudMachinesSectionProps {
@@ -481,8 +483,7 @@ function CloudMachineRow({ account, bridge, copy, machine, publish, self, use }:
 
   const rowUse: CloudUseMachine | undefined = use && {
     ...use,
-    connectingId: starting ? machine.connectionId : use.connectingId,
-    onUse: (id, url) => void (async () => (!wakeFirst || (await start())) && use.onUse(id, url))()
+    onUse: (id, url) => (wakeFirst ? use.onUse(id, url, start) : use.onUse(id, url))
   }
 
   const actions: Record<MachineAction, () => ReactNode> = {

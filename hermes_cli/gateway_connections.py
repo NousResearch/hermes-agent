@@ -20,6 +20,15 @@ lock contract: ``{"version": 1, "revision": N, "tokens": {<connection id>: Nativ
 Each set carries the ``baseUrl`` it was issued by: a set read for an entry that names another URL now
 reads as signed out, and a registry write that removes an entry or changes its ``url``/``authMode``
 drops that entry's set.
+
+Every read and write here acts as the request's dashboard principal (``cloud_agents.owner``, bound
+once per request by the routers): another principal's Cloud rows are absent from what it reads,
+lookups by id answer as for no row, and its saves, removals and primary/last-used picks see and
+change only the rows it may see (other rows are written back untouched; the URL and SSH duplicate
+checks compare only with them, as the machine sync matches). Labels stay unique store-wide, as the
+normalizer keeps them. The fields only the machine sync writes (:data:`SERVER_FIELDS`) never come
+from a client: a save drops them from the payload and an edit keeps the stored row's.
+:func:`mutate_registry` (the sync itself) sees every row.
 """
 
 from __future__ import annotations
@@ -32,6 +41,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
 from hermes_cli import ui_preferences
+from hermes_cli.cloud_agents import owner
 from hermes_cli.gateway_connections_normalize import (
     ConnectionStoreBusy,
     ConnectionStoreError,
@@ -52,6 +62,7 @@ from hermes_cli.gateway_connections_normalize import (
 from utils import atomic_json_write
 
 __all__ = [
+    "SERVER_FIELDS",
     "STORE_NAME",
     "TOKENS_NAME",
     "ConnectionStoreBusy",
@@ -61,6 +72,7 @@ __all__ = [
     "connection_secret",
     "dial_snapshot",
     "drop_tokens",
+    "find_connection",
     "mutate_registry",
     "public_registry",
     "read_registry",
@@ -81,6 +93,8 @@ _REGISTRY_KEYS = ("version", "primary", "launchMode", "lastUsed", "connections",
 #: ``quarantinedOverflow``: quarantined entries past the normalizer's cap that Desktop's import merged
 #: in; carried verbatim so no quarantined user data is lost (``importNotices`` names it).
 _CARRIED_KEYS = ("importedFrom", "importNotices", "quarantinedOverflow")
+#: Written only by the machine sync (``cloud_agents.sync``): never taken from a client's save.
+SERVER_FIELDS = ("cloudAccountId", "cloudMachineId", "autoDiscovered", owner.ROW_FIELD)
 
 
 def _root(root: Optional[Path]) -> Path:
@@ -135,10 +149,38 @@ def _replace(path: Path, doc: dict, corrupt: bool, still_ours: Callable[[], bool
     atomic_json_write(path, doc, mode=0o600)
 
 
+def _seen(registry: dict) -> dict:
+    """*registry* as the acting principal sees it: other principals' rows are absent, and a
+    primary / last-used that named one names ``local``, as for a removed row."""
+    connections = [c for c in registry["connections"] if owner.may_see_row(c)]
+    ids = {c["id"] for c in connections}
+    primary = registry["primary"] if registry["primary"] in ids else "local"
+    return {**registry, "connections": connections, "primary": primary,
+            "lastUsed": registry["lastUsed"] if registry["lastUsed"] in ids else primary}
+
+
+def _unseen_kept(full: dict, seen_before: dict, seen_after: dict) -> dict:
+    """*seen_after* (the actor's change to its view) written back over *full*: rows it may not see
+    stay where they were, and a primary / last-used it did not change keeps the stored one."""
+    after = {c["id"]: c for c in seen_after["connections"]}
+    hidden = {c["id"] for c in full["connections"] if not owner.may_see_row(c)}
+    connections = [c if c["id"] in hidden else after.pop(c["id"]) for c in full["connections"]
+                   if c["id"] in hidden or c["id"] in after]
+    connections += list(after.values())
+    picked = {k: seen_after[k] if seen_after[k] != seen_before[k] else full[k] for k in ("primary", "lastUsed")}
+    return {**seen_after, **picked, "connections": connections}
+
+
 def read_registry(path: Optional[Path] = None) -> dict:
-    """The normalized registry, secrets included (server-internal), plus ``revision``."""
+    """The normalized registry as the acting principal sees it, secrets included (server-internal),
+    plus ``revision``."""
     doc, _corrupt = _read_doc(path or store_path())
-    return {**normalize_registry(doc), "revision": _revision(doc)}
+    return {**_seen(normalize_registry(doc)), "revision": _revision(doc)}
+
+
+def find_connection(connection_id: object) -> Optional[dict]:
+    """The row *connection_id* names, if the acting principal may see it (else None, as for no row)."""
+    return next((c for c in read_registry()["connections"] if c["id"] == connection_id), None)
 
 
 def _signed_in_ids_gone(before: dict, after: dict) -> list[str]:
@@ -168,6 +210,19 @@ def _mutate(change: Callable[[dict], Any], path: Optional[Path] = None) -> tuple
     # After the store lock (one process cannot hold both); read_tokens' URL binding covers the gap.
     drop_tokens(gone, path.parent)
     return {**updated, "revision": revision}, extra
+
+
+def _mutate_seen(change: Callable[[dict, dict], Any]) -> tuple[dict, Any]:
+    """:func:`_mutate` for an actor: ``change(seen, full)`` gets the registry as the actor sees it
+    (and the whole one, read-only) and returns its change to the seen one; the answer is the
+    written registry as the actor sees it."""
+    def apply(full: dict):
+        before = _seen(full)
+        updated, extra = change(before, full)
+        return _unseen_kept(full, before, updated), extra
+
+    registry, extra = _mutate(apply)
+    return {**_seen(registry), "revision": registry["revision"]}, extra
 
 
 def _plain(secret: Any) -> str:
@@ -244,15 +299,25 @@ def _incoming_headers(raw: dict, existing: Any) -> dict:
     return out
 
 
+def _server_fields(entry: dict, existing: Optional[dict]) -> dict:
+    """*entry* with the machine-sync fields of the row it edits (none for a new row)."""
+    kept = {k: existing[k] for k in SERVER_FIELDS if existing and k in existing}
+    return {**{k: v for k, v in entry.items() if k not in SERVER_FIELDS}, **kept}
+
+
 def save_connection(payload: dict) -> tuple[dict, dict]:
     """Create or edit one connection: Electron ``saveRegistryConnection``. Returns
     ``(public connection, registry)``. Raises :class:`DuplicateConnection` on a label, URL or SSH
-    target collision and :class:`ConnectionStoreError` on any other invalid payload."""
+    target collision, :class:`NoSuchConnection` for an id the actor may not see, and
+    :class:`ConnectionStoreError` on any other invalid payload."""
     if not isinstance(payload, dict):
         raise ConnectionStoreError("A connection save needs a JSON object.")
+    payload = {k: v for k, v in payload.items() if k not in SERVER_FIELDS}
 
-    def change(registry: dict):
-        existing = next((c for c in registry["connections"] if payload.get("id") and c["id"] == payload["id"]), None)
+    def change(seen: dict, full: dict):
+        existing = next((c for c in seen["connections"] if payload.get("id") and c["id"] == payload["id"]), None)
+        if existing is None and payload.get("id") and any(c["id"] == payload["id"] for c in full["connections"]):
+            raise NoSuchConnection(f'No connection with id "{payload["id"]}".')
         data = dict(payload)
         data.pop("token", None)
         incoming = payload.get("token").strip() if isinstance(payload.get("token"), str) else ""
@@ -261,43 +326,50 @@ def save_connection(payload: dict) -> tuple[dict, dict]:
             data["token"] = token
         if isinstance(payload.get("headers"), dict):
             data["headers"] = _incoming_headers(payload["headers"], (existing or {}).get("headers"))
-        entry = normalize_connection_input(merge_connection_input(data, existing), registry)
+        # Labels are unique store-wide (ids derive from them); URL / SSH targets among the actor's rows.
+        entry = normalize_connection_input(merge_connection_input(data, existing), full, peers=seen)
         if (entry["kind"] == "remote" and entry.get("authMode") != "oauth" and not _plain(entry.get("token"))
                 and not _kept_envelope(entry.get("token"), existing)):
             raise ConnectionStoreError("Remote gateway session token is required.")
-        changed = bool(existing) and connection_dial_fields_changed(existing, entry)
-        return upsert_connection(registry, entry), (entry, changed)
+        entry = _server_fields(entry, existing)
+        return upsert_connection(seen, entry), entry
 
-    registry, (entry, _changed) = _mutate(change)
+    registry, entry = _mutate_seen(change)
     return _public_connection(entry), registry
 
 
 def mutate_registry(change: Callable[[dict], tuple[dict, Any]]) -> dict:
-    """Apply *change* (registry -> ``(registry, extra)``) under the store lock: the Cloud machine
-    sync (``hermes_cli.cloud_agents.sync``) writes its rows through this."""
+    """Apply *change* (registry -> ``(registry, extra)``) to EVERY row under the store lock: the
+    Cloud machine sync (``hermes_cli.cloud_agents.sync``) writes its rows through this."""
     return _mutate(change)[0]
 
 
-def remove_connection(connection_id: str) -> dict:
-    if not any(c["id"] == connection_id for c in read_registry()["connections"]):
+def _require_seen(reg: dict, connection_id: str) -> None:
+    if not any(c["id"] == connection_id for c in reg["connections"]):
         raise NoSuchConnection(f'No connection with id "{connection_id}".')
-    return _mutate(lambda reg: (_remove(reg, connection_id), None))[0]
+
+
+def remove_connection(connection_id: str) -> dict:
+    def change(seen: dict, _full: dict):
+        _require_seen(seen, connection_id)
+        return _remove(seen, connection_id), None
+    return _mutate_seen(change)[0]
 
 
 def set_primary(connection_id: str) -> dict:
-    return _mutate(lambda reg: (set_primary_connection(reg, connection_id), None))[0]
+    return _mutate_seen(lambda seen, _full: (set_primary_connection(seen, connection_id), None))[0]
 
 
 def set_launch_mode(mode: str) -> dict:
-    return _mutate(lambda reg: (set_connection_launch_mode(reg, mode), None))[0]
+    return _mutate_seen(lambda seen, _full: (set_connection_launch_mode(seen, mode), None))[0]
 
 
 def set_last_used(connection_id: str) -> dict:
-    return _mutate(lambda reg: (set_last_used_connection(reg, connection_id), None))[0]
+    return _mutate_seen(lambda seen, _full: (set_last_used_connection(seen, connection_id), None))[0]
 
 
 def _entry(connection_id: str) -> dict:
-    entry = next((c for c in read_registry()["connections"] if c["id"] == connection_id), None)
+    entry = find_connection(connection_id)
     if entry is None:
         raise NoSuchConnection(f'No connection with id "{connection_id}".')
     return entry

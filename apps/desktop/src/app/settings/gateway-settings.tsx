@@ -377,9 +377,9 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
   // ensure the portal session (browser sign-in, with Copy link / Cancel while
   // pending), exchange for the agent — then retry the switch once. A cancelled
   // browser sign-in ends quietly; everything else stays a plain failed switch.
-  const selectSavedCloudWithReauth = async (id: string, dashboardUrl?: string) => {
+  const selectSavedCloudWithReauth = async (id: string, dashboardUrl?: string, wake?: () => Promise<boolean>) => {
     try {
-      await selectConnection(id)
+      await selectConnection(id, { wake })
     } catch (error) {
       if (!isGatewayReauthRequired(error)) {
         throw error
@@ -415,11 +415,11 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
     }
   }
 
-  const activateSavedCloud = async (id: string, dashboardUrl?: string) => {
+  const activateSavedCloud = async (id: string, dashboardUrl?: string, wake?: () => Promise<boolean>) => {
     setCloudConnectingId(id)
 
     try {
-      await selectSavedCloudWithReauth(id, dashboardUrl)
+      await selectSavedCloudWithReauth(id, dashboardUrl, wake)
     } catch (err) {
       notifyError(err, g.cloudConnectFailed)
     } finally {
@@ -746,7 +746,7 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
             activeConnectionId={activeConnectionId}
             connectingId={cloudConnectingId}
             connections={registry?.connections ?? []}
-            onUse={(id, url) => void activateSavedCloud(id, url)}
+            onUse={(id, url, wake) => void activateSavedCloud(id, url, wake)}
             pending={cloudBrowserPending ? <CloudSignInPendingRow copy={g} /> : null}
           />
         ) : null}

@@ -19,22 +19,44 @@ of auto-saved Cloud rows.
 - ``agents``: the account-aware ``/api/cloud/agents*`` operations and account removal.
 """
 
-from hermes_cli.cloud_agents.agents import (
-    create_agent,
-    discover,
-    eligibility,
-    get_agent,
-    mint_agent_token,
-    remove_account,
-    start_agent,
-)
-from hermes_cli.cloud_agents.portal import (
-    PORTAL_SIGNIN_STATUS,
-    CloudAgentsError,
-    CreateRequest,
-    checked_agent_id,
-    checked_idempotency_key,
-)
+from importlib import import_module
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from hermes_cli.cloud_agents.agents import (
+        create_agent,
+        discover,
+        eligibility,
+        get_agent,
+        mint_agent_token,
+        remove_account,
+        start_agent,
+    )
+    from hermes_cli.cloud_agents.portal import (
+        PORTAL_SIGNIN_STATUS,
+        CloudAgentsError,
+        CreateRequest,
+        checked_agent_id,
+        checked_idempotency_key,
+    )
+
+#: Facade name -> the module that defines it. Resolved on first use (PEP 562): the
+#: gateway-connections store imports ``cloud_agents.owner``, and ``agents`` (through ``accounts``)
+#: imports that store, so importing them here would make the store's import circular.
+_SURFACE = {
+    **dict.fromkeys(("create_agent", "discover", "eligibility", "get_agent", "mint_agent_token",
+                     "remove_account", "start_agent"), "hermes_cli.cloud_agents.agents"),
+    **dict.fromkeys(("PORTAL_SIGNIN_STATUS", "CloudAgentsError", "CreateRequest", "checked_agent_id",
+                     "checked_idempotency_key"), "hermes_cli.cloud_agents.portal"),
+}
+
+
+def __getattr__(name: str) -> Any:
+    module = _SURFACE.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return getattr(import_module(module), name)
+
 
 __all__ = [
     "PORTAL_SIGNIN_STATUS",

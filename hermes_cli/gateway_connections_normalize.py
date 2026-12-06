@@ -265,7 +265,8 @@ def _remote_like_clean(clean: dict, entry: dict, kind: str) -> Optional[str]:
 
 def _cloud_machine_fields(entry: dict) -> dict:
     """``cloudMachineFields``: the Desktop's machine-sync link, kept only as a complete pair, with
-    the owning principal of the account that saved it (``cloudOwner``, ``cloud_agents.owner``)."""
+    the owning principal of the account that saved it (``cloudOwner``, ``cloud_agents.owner``).
+    Only stored rows reach this: a client's save never carries these (``gateway_connections.SERVER_FIELDS``)."""
     account = js_str(entry.get("cloudAccountId")).strip()
     machine = js_str(entry.get("cloudMachineId")).strip()
     if not account or not machine:
@@ -446,9 +447,12 @@ def _remote_input(data: dict, cid: str, kind: str, registry: dict) -> dict:
     return entry
 
 
-def normalize_connection_input(data: dict, registry: dict) -> dict:
+def normalize_connection_input(data: dict, registry: dict, *, peers: Optional[dict] = None) -> dict:
     """``normalizeConnectionInput``: validate a save payload into a registry entry. Keys absent from
-    *data* are TS ``undefined``."""
+    *data* are TS ``undefined``. *peers* (default *registry*) holds the rows the URL / SSH-target
+    duplicate check compares with: the saving principal's (``gateway_connections``); labels and
+    ids are checked against all of *registry*."""
+    peers = registry if peers is None else peers
     label = js_str(data.get("label")).strip()
     input_id = data.get("id") or None
     _check_label(label, input_id, registry)
@@ -460,9 +464,9 @@ def normalize_connection_input(data: dict, registry: dict) -> dict:
     cid = input_id or connection_id_for_label(label, [c["id"] for c in registry["connections"]])
     data = {**data, "_label": label}
     if kind == "ssh":
-        return _ssh_input(data, cid, registry)
+        return _ssh_input(data, cid, peers)
     if kind in ("remote", "cloud"):
-        return _remote_input(data, cid, kind, registry)
+        return _remote_input(data, cid, kind, peers)
     raise ConnectionStoreError(f"Unknown connection kind: {js_str(kind) if kind is not None else 'undefined'}")
 
 

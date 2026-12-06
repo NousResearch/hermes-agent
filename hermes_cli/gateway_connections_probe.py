@@ -16,7 +16,6 @@ from starlette.concurrency import run_in_threadpool
 
 from hermes_cli import gateway_connections as store
 from hermes_cli import gateway_connections_reach as reach
-from hermes_cli.cloud_agents import owner as cloud_owner
 
 _TIMEOUT_S = 8.0
 
@@ -62,7 +61,7 @@ async def _probe(base_url: str, headers: dict[str, str]) -> dict[str, Any]:
 
 async def probe_connection(connection_id: str) -> dict[str, Any]:
     """Raises the store's and the reach path's own errors; the route maps them to HTTP."""
-    entry = cloud_owner.find_row(store.read_registry(), connection_id)
+    entry = store.find_connection(connection_id)
     if entry is None:
         raise store.NoSuchConnection(f'No connection with id "{connection_id}".')
     if entry["kind"] == "local":

@@ -10,6 +10,9 @@ sign-in gate:
   address (the browser was on another machine, so the redirect reached that machine's loopback);
 - ``GET|POST|DELETE /api/gateway-connections/{id}/ssh``: tunnel status / bring it up / tear it
   down together with the owned remote serve.
+
+Every route acts as the signed-in person (:func:`act_as_dashboard_principal`), so another person's
+row answers 404 from the store before anything is dialled.
 """
 
 from __future__ import annotations
@@ -17,15 +20,16 @@ from __future__ import annotations
 import html
 from typing import Any, Callable
 
-from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from starlette.concurrency import run_in_threadpool
 
 from hermes_cli import gateway_connections as store
 from hermes_cli import gateway_connections_oauth as oauth
 from hermes_cli import gateway_connections_ssh as ssh
+from hermes_cli.web_routers._common import act_as_dashboard_principal
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(act_as_dashboard_principal)])
 
 _STATUS: tuple[tuple[type, int], ...] = (
     (store.NoSuchConnection, 404),
@@ -59,7 +63,7 @@ async def _call(fn: Callable[[], Any]) -> Any:
 
 
 def _ssh_entry(connection_id: str) -> dict:
-    entry = next((c for c in store.read_registry()["connections"] if c["id"] == connection_id), None)
+    entry = store.find_connection(connection_id)
     if entry is None:
         raise store.NoSuchConnection(f'No connection with id "{connection_id}".')
     if entry.get("kind") != "ssh":

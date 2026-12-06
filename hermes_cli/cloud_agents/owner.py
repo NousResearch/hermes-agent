@@ -9,19 +9,22 @@ as before. The install account (this install's own Nous login) is the install's,
 
 Every artifact derived from an added account carries its owner and is served through
 :func:`owns`: the account record and its sign-in flows (``owner``), and the connection rows the
-machine sync saves for it (``cloudOwner``, :data:`ROW_FIELD`; kept by both registry normalizers).
-A row without ``cloudOwner`` (the install account's, or one saved by hand) is everyone's. A request
-asking for another principal's artifact gets exactly the answer an unknown one gets.
+machine sync saves for it (``cloudOwner``, :data:`ROW_FIELD`; kept by both registry normalizers,
+never accepted from a client). A row without ``cloudOwner`` (the install account's, or one saved by
+hand) is everyone's. A request asking for another principal's artifact gets exactly the answer an
+unknown one gets. Rows are filtered in ONE place, the gateway-connections store
+(:mod:`hermes_cli.gateway_connections`), for every router that reads or writes them.
 
-The principal is bound per request (:func:`bind`) by every route that serves accounts, sign-ins,
-the connections list or the relay; worker threads see it because every hop copies the request's
-context.
+The principal is bound per request (:func:`bind`) by every router that serves accounts, sign-ins,
+the connections list, their reach routes or the relay (``web_routers._common.act_as_dashboard_principal``);
+worker threads see it because every hop copies the request's context.
 """
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 #: A request on an auth-gated gateway that carries no identity this module reads: owns nothing.
 NOBODY = "nobody:"
@@ -64,6 +67,16 @@ def current() -> Optional[str]:
     return _principal.get()
 
 
+@contextmanager
+def acting_as(principal: Optional[str]) -> Iterator[None]:
+    """Act as *principal* inside the block only (work finishing what that principal started)."""
+    token = _principal.set(principal)
+    try:
+        yield
+    finally:
+        _principal.reset(token)
+
+
 #: The connection-row field naming the principal whose added account saved the row.
 ROW_FIELD = "cloudOwner"
 
@@ -80,20 +93,6 @@ def may_use(record: dict) -> bool:
 
 
 def may_see_row(row: dict) -> bool:
-    """Whether the current principal may see this saved connection row (unowned rows are everyone's)."""
+    """Whether the current principal may see this saved connection row (unowned rows are everyone's).
+    The gateway-connections store applies it to every read and write (``gateway_connections._seen``)."""
     return ROW_FIELD not in row or owns(row[ROW_FIELD])
-
-
-def find_row(registry: dict, connection_id: object) -> Optional[dict]:
-    """The row *connection_id* names, if the current principal may see it (else None, as for no row)."""
-    return next((c for c in registry["connections"] if c["id"] == connection_id and may_see_row(c)), None)
-
-
-def visible_registry(registry: dict) -> dict:
-    """*registry* as the current principal may see it: other principals' rows are absent, and a
-    primary / last-used that named one names ``local``, as for a removed row."""
-    connections = [c for c in registry["connections"] if may_see_row(c)]
-    ids = {c["id"] for c in connections}
-    primary = registry["primary"] if registry["primary"] in ids else "local"
-    return {**registry, "connections": connections, "primary": primary,
-            "lastUsed": registry["lastUsed"] if registry["lastUsed"] in ids else primary}

@@ -135,7 +135,7 @@ def _project_tree_reader(db):
     # A large sidebar read must not borrow the launch store's writer connection
     # when all shared readers are busy. Foreign-profile calls already hold a reader.
     path = store_location(db.scope) if isinstance(db, Persistence) and not db.read_only else None
-    return open_persistence_reader(path) if path is not None else nullcontext(db)
+    return open_persistence_reader(path) if path is not None and path.is_file() else nullcontext(db)
 
 
 def _stamped_project_tree(db, params, **kwargs):

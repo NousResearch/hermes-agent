@@ -17,6 +17,7 @@ import { contextBudgetLabel, contextPickBase } from '@/lib/context-variant'
 import { ChevronDown } from '@/lib/icons'
 import { formatModelPillLabel, providerDisplayName } from '@/lib/model-status-label'
 import { cn } from '@/lib/utils'
+import { $modelSwitchPending } from '@/store/model-switch-pending'
 import { $currentModelSource, setModelPickerOpen } from '@/store/session'
 
 import { useComposerModelPillLabel } from './contrib'
@@ -70,10 +71,14 @@ export function ModelPill({
   const reasoningEffort = useStore(view.$reasoningEffort)
   const modelSource = useStore($currentModelSource)
   const runtimeId = useStore(view.$runtimeId)
+  const switchPendingBySession = useStore($modelSwitchPending)
   const [open, setOpen] = useState(false)
   const restoreSelection = useRef<(() => void) | null>(null)
   const scope = useComposerScope()
   const hasLiveMenu = Boolean(model.modelMenuContent)
+  // A live `config.set model` round trip: the name is not settled yet, so it
+  // gives way to a spinner. A draft pick never waits on the gateway.
+  const switchPending = Boolean(runtimeId && switchPendingBySession[runtimeId])
 
   // The `composer.modelPicker` hotkey, routed to exactly one surface (the pane
   // under the pointer, else the active composer — see requestModelMenuToggle).
@@ -148,7 +153,7 @@ export function ModelPill({
     <ChevronDown className="size-3.5 shrink-0 opacity-70" />
   ) : (
     <>
-      {currentModel.trim() ? (
+      {!switchPending && currentModel.trim() ? (
         <span className="portal-composer-model-name truncate">
           {pillLabel ??
             formatModelPillLabel(shownModel, {
@@ -162,7 +167,7 @@ export function ModelPill({
       ) : (
         <GlyphSpinner className="opacity-50" spinner="braille" />
       )}
-      {pillLabel ? null : <ContextChip model={currentModel} tokens={model.contextWindow} />}
+      {switchPending || pillLabel ? null : <ContextChip model={currentModel} tokens={model.contextWindow} />}
       {pinnedOverride && (
         <span
           aria-label={copy.modelPinned}
@@ -184,15 +189,24 @@ export function ModelPill({
       )
     : PILL
 
-  const baseTitle = currentProvider
-    ? copy.modelTitle(providerDisplayName(currentProvider), currentModel || copy.modelNone)
-    : copy.switchModel
+  // While pending, neither the tooltip nor the accessible name may name the
+  // model the switch is replacing.
+  const baseTitle = switchPending
+    ? copy.switchModel
+    : currentProvider
+      ? copy.modelTitle(providerDisplayName(currentProvider), currentModel || copy.modelNone)
+      : copy.switchModel
 
   const title = pinnedOverride ? `${baseTitle} — ${copy.modelPinned}` : baseTitle
 
   if (!model.modelMenuContent) {
     return (
-      <Tip delayDuration={HOVERABLE_TIP_DELAY_MS} hoverable label={pinnedOverride ? `${copy.openModelPicker} — ${copy.modelPinned}` : copy.openModelPicker} side="top">
+      <Tip
+        delayDuration={HOVERABLE_TIP_DELAY_MS}
+        hoverable
+        label={pinnedOverride ? `${copy.openModelPicker} — ${copy.modelPinned}` : copy.openModelPicker}
+        side="top"
+      >
         <Button
           aria-label={copy.openModelPicker}
           className={pillClass}

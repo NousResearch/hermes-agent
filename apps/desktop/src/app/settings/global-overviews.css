@@ -27,7 +27,7 @@
 
 :is(.global-settings-card, .global-settings-disclosure-body) [data-slot='settings-row'] > div {
   min-height: 0;
-  gap: 0.75rem 1.5rem;
+  gap: var(--portal-settings-row-pad) var(--portal-settings-inset);
   padding-block: var(--portal-settings-row-pad);
 }
 
@@ -46,7 +46,7 @@
   > div
   > div:first-child
   > div:nth-child(n + 2) {
-  margin-top: 2px;
+  margin-top: calc(var(--portal-card-pad-block) / 4);
   font-size: var(--portal-type-ui-size);
   line-height: 1.4;
 }
@@ -127,13 +127,15 @@
   display: flex;
   min-height: 0;
   align-items: center;
-  gap: 0.75rem;
+  gap: var(--portal-settings-row-pad);
   padding: var(--portal-settings-row-pad) var(--portal-settings-inset);
   border-radius: inherit;
   list-style: none;
   cursor: pointer;
 }
 
+/* token-exempt: an open disclosure is ONE card — its summary squares only its end corners so the
+   hairline between the summary and the body runs edge to edge; the card's start corners stay round. */
 .global-settings-disclosure[open] > summary {
   border-end-start-radius: 0;
   border-end-end-radius: 0;
@@ -281,7 +283,7 @@
 /* Providers ▸ Accounts (895:21016): the onboarding rows seated on the one PageCard (which supplies
    the horizontal inset). */
 .portal-provider-list > .portal-provider-row {
-  padding-block: 0.25rem;
+  padding-block: calc(var(--portal-card-pad-block) / 2);
   padding-inline: 0;
 }
 
@@ -295,7 +297,7 @@
 }
 
 .portal-provider-list > .portal-provider-row-label {
-  padding: 0.5rem 0 0.25rem;
+  padding: var(--portal-card-pad-block) 0 calc(var(--portal-card-pad-block) / 2);
   color: var(--ui-text-tertiary);
   font-size: var(--portal-type-caption-size);
   font-weight: var(--portal-weight-medium);
@@ -303,7 +305,7 @@
 }
 
 .portal-provider-list > .portal-provider-row-action {
-  padding: 0.5rem 0;
+  padding: var(--portal-card-pad-block) 0;
 }
 
 .global-shortcut-primary > div {
@@ -724,28 +726,56 @@
   z-index: -1;
   inset-block: 0;
   inset-inline: calc(-1 * var(--portal-settings-inset));
-  background: transparent;
 }
 
 :root[data-shell='portal'] .portal-credential-row[data-expanded]::before {
   background: var(--portal-surface-selected);
 }
 
-/* The API-keys list's own entry point ("Local / custom endpoint"), a row of the same card. */
-:root[data-shell='portal'] .provider-keys-card > button:first-child {
-  margin-inline: calc(-1 * var(--portal-settings-inset));
-  padding-inline: var(--portal-settings-inset);
-  border-radius: 0;
+/* A first or last expanded row carries its tint into the card's own block padding, so it clips flush
+   against the card's top/bottom corners instead of stopping on a straight interior edge. */
+:root[data-shell='portal']
+  :is(.provider-keys-card, .credential-keys-card)
+  > div:first-child
+  > .portal-credential-row::before {
+  inset-block-start: calc(-1 * var(--portal-card-pad-block));
+}
+
+:root[data-shell='portal']
+  :is(.provider-keys-card, .credential-keys-card)
+  > div:last-child
+  > .portal-credential-row::before {
+  inset-block-end: calc(-1 * var(--portal-card-pad-block));
 }
 
 /* Providers ▸ Accounts (895:21016): every row is a full-bleed band, so the featured Nous tint and a
    row's hover reach the card's edges and take the card's own corners instead of drawing an inset
    rounded rectangle on the card's text edge. Text stays on that edge: the band pads back in by the
    same inset it bleeds by. */
-:root[data-shell='portal'] .portal-provider-list > .portal-provider-row > :is(button, a) {
+:root[data-shell='portal']
+  .portal-provider-list
+  > .portal-provider-row:not(.portal-provider-row-action)
+  > :is(button, a) {
+  width: calc(100% + 2 * var(--portal-settings-inset));
   margin-inline: calc(-1 * var(--portal-settings-inset));
   padding-inline: var(--portal-settings-inset);
   border-radius: 0;
+}
+
+/* The list's first and last rows reach the card's own top/bottom edge, so the featured band and a
+   hovered row are clipped by the card's corners instead of floating off a straight tint edge. */
+:root[data-shell='portal']
+  .portal-provider-list
+  > .portal-provider-row:not(.portal-provider-row-action):first-child {
+  margin-block-start: calc(-1 * (var(--portal-card-pad-block) + var(--portal-card-pad-block) / 2));
+  padding-block-start: 0;
+}
+
+:root[data-shell='portal']
+  .portal-provider-list
+  > .portal-provider-row:not(.portal-provider-row-action):last-child {
+  margin-block-end: calc(-1 * (var(--portal-card-pad-block) + var(--portal-card-pad-block) / 2));
+  padding-block-end: 0;
 }
 
 @container (min-width: 32rem) {

@@ -19,6 +19,11 @@ export type KeyRowProps = Omit<EnvRowProps, 'info' | 'varKey'>
 /** Matches Advanced / config field controls (ListRow + Input). */
 export const CREDENTIAL_CONTROL_CLASS = cn('h-8', CONTROL_TEXT)
 
+// Classic only: the resting credential field reads as plain subtext (chrome stripped, zero box when
+// stacked). The redesign keeps every credential field on the one Portal field contract, so this is
+// never applied there — see the bare branch in KeyField.
+const CRED_BARE = 'border-0! bg-transparent! shadow-none! h-auto! p-0! @2xl:h-8! @2xl:px-2.5! @2xl:py-1.5!'
+
 export const isKeyVar = (key: string, info: EnvVarInfo) => info.is_password || /(?:_API_KEY|_TOKEN|_KEY)$/.test(key)
 
 export const friendlyFieldLabel = (key: string, info: EnvVarInfo) =>
@@ -39,6 +44,7 @@ export const credentialPlaceholder = (key: string, info: EnvVarInfo, label: stri
 // (redacted value) that edits in place on click. Save appears once typed; a set
 // key also offers Remove, and Esc cancels without closing the overlay.
 export function KeyField({
+  expanded = false,
   info,
   placeholder,
   removeControl = true,
@@ -47,6 +53,8 @@ export function KeyField({
   editKey = varKey
 }: {
   editKey?: string
+  /** Classic collapses an idle, collapsed field to plain subtext; the redesign never does. */
+  expanded?: boolean
   info: EnvVarInfo
   placeholder?: string
   /**
@@ -59,8 +67,10 @@ export function KeyField({
   varKey: string
 }) {
   const { t } = useI18n()
+  const redesign = usePortalShell()
   const { edits, onClear, onSave, saving, setEdits } = rowProps
   const editing = edits[editKey] !== undefined
+  const bare = !redesign && !editing && !expanded
   const draft = edits[editKey] ?? ''
   const dirty = draft.trim().length > 0
   const busy = saving === varKey
@@ -84,7 +94,7 @@ export function KeyField({
   if (info.is_set && !editing) {
     return (
       <Input
-        className={cn(CREDENTIAL_CONTROL_CLASS, 'cursor-pointer text-muted-foreground')}
+        className={cn(CREDENTIAL_CONTROL_CLASS, bare && CRED_BARE, 'cursor-pointer text-muted-foreground')}
         onFocus={startEdit}
         readOnly
         value={masked}
@@ -96,7 +106,7 @@ export function KeyField({
     <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
       <Input
         autoFocus={editing}
-        className={CREDENTIAL_CONTROL_CLASS}
+        className={cn(CREDENTIAL_CONTROL_CLASS, bare && CRED_BARE)}
         onChange={update}
         onFocus={() => {
           if (!editing) {
@@ -239,7 +249,13 @@ export function CredentialKeyCard({
             }
           }}
         >
-          <KeyField info={info} placeholder={placeholder} rowProps={rowProps} varKey={varKey} />
+          <KeyField
+            expanded={expanded}
+            info={info}
+            placeholder={placeholder}
+            rowProps={rowProps}
+            varKey={varKey}
+          />
         </div>
 
         {expandable && expanded && (
@@ -364,6 +380,7 @@ export function ProviderKeyRows({ expanded, group, onExpand, onToggle, rowProps 
         >
           <KeyField
             editKey={`${group.name}:${group.primary[0]}`}
+            expanded={expanded}
             info={group.primary[1]}
             placeholder={t.settings.credentials.pasteLabelKey(group.name)}
             // The row's name line already carries the Remove button for this key; a second one
@@ -392,6 +409,7 @@ export function ProviderKeyRows({ expanded, group, onExpand, onToggle, rowProps 
                   action={
                     <KeyField
                       editKey={`${group.name}:${key}`}
+                      expanded={expanded}
                       info={info}
                       placeholder={credentialPlaceholder(key, info, fieldLabel)}
                       rowProps={rowProps}

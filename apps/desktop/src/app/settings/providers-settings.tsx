@@ -661,8 +661,8 @@ function LocalEndpointRow({ onOpen }: { onOpen: (reason: null | string) => void 
       className={cn(
         'group grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1 text-left transition-colors',
         redesign
-          ? 'portal-row-bleed-hover py-2.5'
-          : 'rounded-[6px] px-3 py-2.5 hover:bg-(--ui-control-hover-background)'
+          ? 'portal-row-bleed-hover w-full py-2.5'
+          : 'w-full rounded-[6px] px-3 py-2.5 hover:bg-(--ui-control-hover-background)'
       )}
       onClick={() => onOpen(null)}
     >

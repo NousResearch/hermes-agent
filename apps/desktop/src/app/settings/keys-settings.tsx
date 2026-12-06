@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { EmptyState } from '@/components/ui/empty-state'
 import { useI18n } from '@/i18n'
+import { cn } from '@/lib/utils'
 import { $settingsRequestProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
 import type { EnvVarInfo } from '@/types/hermes'
@@ -92,7 +93,11 @@ export function KeysSettings({ view, groupBy }: KeysSettingsProps) {
         const label = credentialRowLabel(key, info)
 
         return (
-          <div className="scroll-mt-6" id={credentialElementId(key)} key={key}>
+          <div
+            className={cn('scroll-mt-6', !redesign && 'rounded-[6px]')}
+            id={credentialElementId(key)}
+            key={key}
+          >
             <CredentialKeyCard
               expanded={openKey === key}
               info={info}

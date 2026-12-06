@@ -500,7 +500,7 @@
 
 .portal-overview-row {
   display: flex;
-  width: 100%;
+  width: calc(100% + 2 * var(--overview-inset));
   min-height: var(--overview-row-height);
   align-items: center;
   gap: 0.625rem;

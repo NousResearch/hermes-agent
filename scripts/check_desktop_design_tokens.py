@@ -458,26 +458,35 @@ def _decl_prefix(block: Block, prefix: str) -> Decl | None:
     return None
 
 
+def _is_stroke_prop(prop: str) -> bool:
+    """A property that draws a box's stroke. Never a radius (``border-radius`` is shape, not stroke)."""
+    if "radius" in prop or not prop.startswith("border"):
+        return False
+    rest = prop[len("border"):].lstrip("-")
+    return rest == "" or rest.split("-")[0] in {"width", "style", "color", "top", "right", "bottom", "left", "inline", "block"}
+
+
 def _is_zero(value: str) -> bool:
     return bool(re.fullmatch(r"0(?:px|rem|em|%)?", value.strip(), re.IGNORECASE))
 
 
 def _is_flat(value: str) -> bool:
-    head = value.strip().rstrip(",")
-    return bool(re.match(r"^0(?:px|rem|em|%)?(?:\s|$)", head, re.IGNORECASE))
+    """A partial radius: at least one corner is square and at least one is not."""
+    corners = [part for part in value.split("/")[0].split() if part]
+    if len(corners) < 2:
+        return False
+    flat = [_is_zero(corner) for corner in corners]
+    return any(flat) and not all(flat)
 
 
 def _surface_removed(block: Block) -> bool:
-    border = _decl_prefix(block, "border")
-    background = _decl_prefix(block, "background")
-    box_shadow = _decl_prefix(block, "box-shadow")
-    if border is not None and _is_zero(border.value) and "width" in border.prop:
-        return True
-    if border is not None and (border.prop == "border" or border.prop.endswith("-width")) and _is_zero(border.value.split()[0]):
-        return True
-    if background is not None and background.value.strip().lower() in ("none", "transparent", "0 0", "rgba(0, 0, 0, 0)"):
-        return True
-    return box_shadow is not None and box_shadow.value.strip().lower() == "none"
+    """The rule genuinely stops drawing a surface: it removes the stroke AND the fill. Removing only
+    one of the two still leaves a box, so a flat corner on it is still a flat box in a round card."""
+    strokes = [d for d in block.decls if not d.exempt and _is_stroke_prop(d.prop.lower())]
+    fills = [d for d in block.decls if not d.exempt and d.prop.lower() in ("background", "background-color")]
+    stroke_gone = any(_is_zero(d.value.split()[0]) for d in strokes)
+    fill_gone = any(d.value.strip().lower() in ("none", "transparent", "0 0") for d in fills)
+    return stroke_gone and fill_gone
 
 
 def _card_rule_findings(rel: str, prelude: str, block: Block, radii: list[Decl]) -> list[Finding]:
@@ -512,10 +521,10 @@ def _card_rule_findings(rel: str, prelude: str, block: Block, radii: list[Decl])
 
 def _draws_surface(block: Block) -> bool:
     background = _decl_prefix(block, "background")
-    border = _decl_prefix(block, "border")
+    strokes = [d for d in block.decls if not d.exempt and _is_stroke_prop(d.prop.lower())]
     return bool(
         background is not None and background.value.strip().lower() not in ("none", "transparent", "0 0")
-    ) or bool(border is not None and not _is_zero(border.value.split()[0]))
+    ) or any(not _is_zero(stroke.value.split()[0]) for stroke in strokes)
 
 
 def _pad_is_one_sided(value: str) -> bool:
@@ -525,14 +534,29 @@ def _pad_is_one_sided(value: str) -> bool:
     return _is_zero(left) != _is_zero(right)
 
 
+_BARE_OPT_OUT_RX = re.compile(r"\[data-field=['\"]bare['\"]\]")
+
+
+def _opts_out_of_chrome(prelude: str) -> bool:
+    """The rule IS the explicit bare opt-out. A selector that merely excludes bare
+    (``[data-slot='input']:not([data-field='bare'])``) is still a rule stripping the contract's field,
+    so it must be judged like any other."""
+    for match in _BARE_OPT_OUT_RX.finditer(prelude):
+        head = prelude[:match.start()]
+        if head.rstrip().endswith(":not("):
+            continue
+        return True
+    return False
+
+
 def _field_rule_findings(rel: str, prelude: str, block: Block) -> list[Finding]:
     """A field must read the one control contract and opt out of chrome only explicitly."""
     found: list[Finding] = []
-    bare = "[data-field='bare']" in prelude
-    if rel != _FIELD_CONTRACT_FILE and _UTILITY_SNIFF_RX.search(prelude):
+    if _UTILITY_SNIFF_RX.search(prelude):
         found.append(Finding(rel, block.line, "field-utility-sniff", prelude[:120]))
     if not _FIELD_SLOT_RX.search(prelude):
         return found
+    bare = _opts_out_of_chrome(prelude)
     for decl in block.decls:
         if decl.exempt:
             continue
@@ -542,8 +566,8 @@ def _field_rule_findings(rel: str, prelude: str, block: Block) -> list[Finding]:
                 found.append(Finding(rel, decl.line, "field-adhoc-radius", f"{prelude[:100]} -> {decl.value}"))
         if bare:
             continue
-        strips_stroke = prop in ("border", "border-width") and _is_zero(decl.value.split()[0])
-        strips_fill = prop == "background" and decl.value.strip().lower() in ("transparent", "none")
+        strips_stroke = _is_stroke_prop(prop) and _is_zero(decl.value.split()[0])
+        strips_fill = prop in ("background", "background-color") and decl.value.strip().lower() in ("transparent", "none")
         if strips_stroke or strips_fill:
             found.append(Finding(rel, decl.line, "field-ghost", f"{prelude[:100]} -> {prop}: {decl.value}"))
     return found
@@ -553,9 +577,12 @@ def structure_findings(rel: str, text: str) -> list[Finding]:
     """Card-composition and field-contract findings (never ratcheted: these always fail)."""
     if rel.startswith(TOKENS):
         return []
+    whole = any(rx.match(rel) for rx in _REDESIGN_ONLY)
+    if not whole and not _GATE.search(text):
+        return []
     found: list[Finding] = []
     for block in parse_css(text).walk():
-        if block.exempt or not block.decls or not block.is_rule or not block.gated():
+        if block.exempt or not block.decls or not block.is_rule or not (whole or block.gated()):
             continue
         prelude = block.prelude
         radii = [d for d in block.decls if re.fullmatch(r"border(-[a-z]+)*-radius", d.prop.lower()) and not d.exempt]

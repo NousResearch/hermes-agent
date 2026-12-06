@@ -244,7 +244,9 @@
     .agent-settings-card,
     .global-settings-disclosure
   )
-  :is([data-slot='input'], [data-slot='input-group'], [data-slot='textarea']):not([data-field='bare']) {
+  :is([data-slot='input'], [data-slot='input-group'], [data-slot='textarea']):not([data-field='bare']):not(
+    [data-slot='input-group'] [data-slot='input']
+  ) {
   border-color: var(--portal-stroke-field);
   border-radius: var(--portal-radius-control);
   background-color: var(--portal-surface-field);
@@ -262,7 +264,9 @@
     .agent-settings-card,
     .global-settings-disclosure
   )
-  :is([data-slot='input'], [data-slot='input-group']):not([data-field='bare']) {
+  :is([data-slot='input'], [data-slot='input-group']):not([data-field='bare']):not(
+    [data-slot='input-group'] [data-slot='input']
+  ) {
   min-height: 2.25rem;
   padding-inline: 0.75rem;
 }
@@ -291,7 +295,9 @@
     .agent-settings-card,
     .global-settings-disclosure
   )
-  :is([data-slot='input'], [data-slot='input-group'], [data-slot='textarea']):not([data-field='bare']):hover {
+  :is([data-slot='input'], [data-slot='input-group'], [data-slot='textarea']):not([data-field='bare']):not(
+    [data-slot='input-group'] [data-slot='input']
+  ):hover {
   border-color: var(--portal-raw-ink-22);
 }
 
@@ -306,7 +312,7 @@
     .global-settings-disclosure
   )
   :is(
-    [data-slot='input']:not([data-field='bare']),
+    [data-slot='input']:not([data-field='bare']):not([data-slot='input-group'] [data-slot='input']),
     [data-slot='input-group']:not([data-field='bare']),
     [data-slot='textarea']:not([data-field='bare']),
     [data-slot='select-trigger']
@@ -348,7 +354,17 @@
   line-height: 1.4;
 }
 
-:root[data-shell='portal'] :is([data-page-surface], [data-slot='dialog-content']) [data-slot='select-trigger']:hover {
+:root[data-shell='portal']
+  :is(
+    [data-page-surface],
+    [data-zone-page],
+    [data-slot='dialog-content'],
+    .portal-card,
+    .global-settings-card,
+    .agent-settings-card,
+    .global-settings-disclosure
+  )
+  [data-slot='select-trigger']:hover {
   border-color: var(--portal-raw-ink-40);
 }
 

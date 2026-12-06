@@ -107,6 +107,19 @@ def _wait_gone(pid: int, seconds: float) -> bool:
     return True
 
 
+def retire_sessions_only_owner(home: Path | None = None, pid: int | None = None, *, seconds: float = 20.0) -> bool:
+    """A full start found *home*'s gateway (*pid*, else the live one) running ``--sessions-only`` (the
+    dashboard's): end it through the planned stop so the full gateway takes over. True once it is gone;
+    False when no such gateway runs or it would not stop (the caller then reports it as running)."""
+    from gateway.run_sessions_only import running_gateway_is_sessions_only
+    from hermes_constants import get_hermes_home
+    target = Path(home) if home is not None else Path(get_hermes_home())
+    if not running_gateway_is_sessions_only(target, pid):
+        return False
+    print("↻ Replacing the dashboard's sessions-only gateway with the full gateway")
+    return replace_incompatible_owner(target, deadline=time.monotonic() + seconds) is None
+
+
 def replace_incompatible_owner(home: Path, *, deadline: float) -> str | None:
     """Stop the older-Hermes gateway answering for *home*; None once it is gone, else a refusal code
     (see :data:`REFUSAL_DETAIL`). Never starts anything: the caller's ensure loop does that."""

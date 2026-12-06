@@ -74,6 +74,13 @@ def mark_planned_stop(pid: int | None = None) -> None:
         pass
 
 
+def host_needs_start(owner) -> bool:
+    """``start --all`` must still start the full host gateway: none runs, or the one running is the
+    dashboard's ``--sessions-only`` gateway, which this ends first (planned stop)."""
+    from hermes_cli.gateway_runtime_replace import retire_sessions_only_owner
+    return owner is None or retire_sessions_only_owner(owner.home, owner.pid)
+
+
 def host_scope_for_all_verb(owner):
     """Home a ``--all`` verb acts as: the live host owner's, else the default root.
 

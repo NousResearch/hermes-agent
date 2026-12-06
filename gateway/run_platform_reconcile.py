@@ -946,12 +946,15 @@ def _recover_beside_start() -> asyncio.Future:
     return future
 
 
-async def recover_plugins_for_start() -> tuple:
+async def recover_plugins_for_start(*, skip: bool = False) -> tuple:
     """Gateway start: run the plugin recovery beside the start instead of ahead of it, so an install (or a
     wait on another installer's lock) never holds back the platforms that are ready. ``(installed, rest)``:
     ``installed`` True when it finished within :data:`_RECOVERY_HEAD_START_SECS` and installed a platform
     plugin (the runner's config must be re-read); ``rest`` the recovery still running, else None (hand it
-    to :func:`start_recovered_platforms`)."""
+    to :func:`start_recovered_platforms`). ``skip``: a ``--sessions-only`` boot connects no platform, so it
+    installs no platform plugin either."""
+    if skip:
+        return False, None
     recovery = _recover_beside_start()
     done, _pending = await asyncio.wait({recovery}, timeout=_RECOVERY_HEAD_START_SECS)
     if done:

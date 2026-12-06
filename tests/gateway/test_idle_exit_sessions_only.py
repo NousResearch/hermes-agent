@@ -8,6 +8,7 @@ A full gateway the user starts later (Desktop, ``hermes webapp``, ``hermes gatew
 from __future__ import annotations
 
 import asyncio
+import json
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -326,3 +327,149 @@ def test_update_restart_keeps_a_sessions_only_gateway_sessions_only():
     assert "--sessions-only" in args and "--idle-exit" in args
     assert "--sessions-only" not in gateway_cli._gateway_run_args_for_profile("default", idle_exit=True)
     assert "--sessions-only" not in gateway_cli._gateway_run_args_for_profile("default", sessions_only=True)
+
+
+# ── idle exit: a sessions-only gateway is not held by duties it never runs ─────────────────────
+
+
+def _idle_runner(home: Path):
+    from gateway.config import Platform, PlatformConfig
+    (home / "cron").mkdir(parents=True, exist_ok=True)
+    (home / "cron" / "jobs.json").write_text(json.dumps({"jobs": [{
+        "id": "job-1", "name": "daily", "prompt": "ping", "state": "active", "enabled": True,
+        "schedule": {"kind": "interval", "minutes": 60, "display": "every 1h"}, "schedule_display": "every 1h",
+        "next_run_at": "2099-01-01T00:00:00+00:00"}]}), encoding="utf-8")
+    return SimpleNamespace(
+        _running=True, _draining=False, _idle_exit_clients=0, _idle_exit_last_activity=0.0,
+        _active_work_count=lambda: 0, _scale_to_zero_has_live_background_work=lambda: False,
+        adapters={}, _profile_adapters={}, _failed_platforms={}, _profile_failed_platforms={},
+        config=SimpleNamespace(platforms={Platform.TELEGRAM: PlatformConfig(enabled=True)}, multiplex_profiles=False),
+        session_authorities=None, session_ticket_store=None)
+
+
+@pytest.fixture
+def idle_probe(tmp_path, monkeypatch):
+    from cron import scheduler
+    from gateway import run_idle_exit
+    monkeypatch.setattr(run_idle_exit, "_served_homes", lambda r: [tmp_path])
+    monkeypatch.setattr(run_idle_exit, "_ledger_busy", lambda r: None)
+    monkeypatch.setattr(run_idle_exit, "_kanban_busy", lambda: None)
+    monkeypatch.setattr(run_idle_exit, "_store_gates_busy", lambda homes: None)
+    running: set = set()
+    monkeypatch.setattr(scheduler, "get_running_job_ids", lambda: set(running))
+    return run_idle_exit, _idle_runner(tmp_path), running
+
+
+def test_sessions_only_gateway_idle_exits_despite_configured_bots_and_scheduled_jobs(idle_probe):
+    run_idle_exit, runner, running = idle_probe
+    run_sessions_only.enable_sessions_only(runner)
+    assert run_idle_exit.busy_reason(runner, window=60.0) is None
+    assert run_idle_exit.busy_reason(runner, window=60.0, count_clients=False) is None
+    # A manual Run now in flight still holds it until the job finishes.
+    running.add("job-1")
+    assert run_idle_exit.busy_reason(runner, window=60.0) == "cron job running"
+
+
+def test_full_idle_exit_gateway_is_still_held_by_configured_bots_and_scheduled_jobs(idle_probe):
+    run_idle_exit, runner, _running = idle_probe
+    assert run_idle_exit.busy_reason(runner, window=60.0) == "messaging ['telegram']"
+    runner.config.platforms = {}
+    assert str(run_idle_exit.busy_reason(runner, window=60.0)).startswith("cron jobs scheduled in")
+
+
+def test_sessions_only_boot_skips_platform_plugin_recovery(monkeypatch):
+    from gateway import run_platform_reconcile as reconcile
+
+    def _never():
+        raise AssertionError("a sessions-only boot must not install platform plugins")
+
+    monkeypatch.setattr(reconcile, "_recover_beside_start", _never)
+    assert asyncio.run(reconcile.recover_plugins_for_start(skip=True)) == (False, None)
+
+
+# ── a full start replaces the dashboard's sessions-only gateway ──────────────────────────────
+
+
+def test_retire_stops_only_a_sessions_only_owner(tmp_path, monkeypatch):
+    from gateway import status
+    stopped = []
+    monkeypatch.setattr(replace, "replace_incompatible_owner", lambda h, *, deadline: stopped.append(h) or None)
+    monkeypatch.setattr(status, "get_running_pid", lambda *a, **k: 4242)
+    monkeypatch.setattr(status, "_read_pid_record", lambda *a, **k: {
+        "pid": 4242, "argv": ["hermes", "gateway", "run", "--replace"]})
+    assert replace.retire_sessions_only_owner(tmp_path) is False and stopped == []
+    monkeypatch.setattr(status, "_read_pid_record", lambda *a, **k: {
+        "pid": 4242, "argv": ["hermes", "gateway", "run", "--idle-exit", "--sessions-only"]})
+    assert replace.retire_sessions_only_owner(tmp_path) is True and stopped == [tmp_path]
+    monkeypatch.setattr(replace, "replace_incompatible_owner", lambda h, *, deadline: "owner_did_not_exit")
+    assert replace.retire_sessions_only_owner(tmp_path) is False
+
+
+@pytest.fixture
+def windows_start(monkeypatch):
+    from hermes_cli import gateway_windows as win
+    spawned = []
+    monkeypatch.setattr(win, "_assert_windows", lambda: None)
+    monkeypatch.setattr(win, "_print_start_attestation_warning", lambda: None)
+    monkeypatch.setattr(win, "_gateway_pids", lambda: [4242])
+    monkeypatch.setattr(win, "is_task_registered", lambda: False)
+    monkeypatch.setattr(win, "is_startup_entry_installed", lambda: False)
+    monkeypatch.setenv("HERMES_GATEWAY_INSTALL_START_ON_LOGIN", "0")
+    monkeypatch.setattr(win, "_spawn_detached", lambda *a, **k: spawned.append(a) or 9999)
+    monkeypatch.setattr(win, "_report_gateway_start", lambda via: None)
+    return win, spawned
+
+
+@pytest.mark.parametrize("entry", ["start", "_start_or_report_running"])
+def test_windows_start_replaces_a_sessions_only_gateway(windows_start, monkeypatch, capsys, entry):
+    win, spawned = windows_start
+    retired = []
+    monkeypatch.setattr(replace, "retire_sessions_only_owner", lambda *a, **k: retired.append(a) or True)
+    getattr(win, entry)()
+    assert retired and len(spawned) == 1
+    assert "already running" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("entry", ["start", "_start_or_report_running"])
+def test_windows_start_still_reports_a_running_full_gateway(windows_start, monkeypatch, capsys, entry):
+    win, spawned = windows_start
+    monkeypatch.setattr(replace, "retire_sessions_only_owner", lambda *a, **k: False)
+    getattr(win, entry)()
+    assert spawned == [] and "Gateway already running (PID: 4242)" in capsys.readouterr().out
+
+
+def _start_all(monkeypatch, retired: bool):
+    from gateway.host_attach import HostGateway
+    from hermes_cli import gateway as gateway_cli, gateway_profile_lifecycle as lifecycle
+    owner = HostGateway(pid=4242, home=Path("/nonexistent-host-home"), profiles=("default",))
+    asked = []
+    monkeypatch.setattr(lifecycle, "profile_lifecycle", lambda verb, args: False)
+    monkeypatch.setattr(gateway_cli, "_host_multiplexer_for_all_verb", lambda: owner)
+    monkeypatch.setattr(gateway_cli, "_print_unfolded_gateway_note", lambda o: None)
+    monkeypatch.setattr(replace, "retire_sessions_only_owner",
+                        lambda home, pid: asked.append((home, pid)) or retired)
+
+    class _Proceeded(Exception):
+        pass
+
+    def _scope(o):
+        raise _Proceeded
+
+    monkeypatch.setattr(lifecycle, "host_scope_for_all_verb", _scope)
+    try:
+        gateway_cli._cmd_start(SimpleNamespace(all=True, force=False, system=False))
+    except _Proceeded:
+        return asked, True
+    return asked, False
+
+
+def test_start_all_replaces_a_sessions_only_host_gateway(monkeypatch, capsys):
+    asked, proceeded = _start_all(monkeypatch, retired=True)
+    assert asked == [(Path("/nonexistent-host-home"), 4242)] and proceeded
+    assert "nothing to start" not in capsys.readouterr().out
+
+
+def test_start_all_leaves_a_running_full_host_gateway(monkeypatch, capsys):
+    asked, proceeded = _start_all(monkeypatch, retired=False)
+    assert asked and not proceeded
+    assert "nothing to start" in capsys.readouterr().out

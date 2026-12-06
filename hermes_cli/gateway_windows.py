@@ -945,7 +945,8 @@ def _start_or_report_running(running_pids: list[int] | None = None) -> None:
     """Spawn the gateway unless one is already running for this profile."""
     if running_pids is None:
         running_pids = _gateway_pids()
-    if running_pids:
+    from hermes_cli.gateway_runtime_replace import retire_sessions_only_owner  # the dashboard's: replace it
+    if running_pids and not retire_sessions_only_owner():
         _report_already_running(running_pids)
     else:
         _spawn_detached()
@@ -1787,7 +1788,8 @@ def start() -> None:
     _assert_windows()
     _print_start_attestation_warning()   # once: the LAST start's ✓ turned out to be false
     running_pids = _gateway_pids()
-    if running_pids:
+    from hermes_cli.gateway_runtime_replace import retire_sessions_only_owner  # the dashboard's: replace it
+    if running_pids and not retire_sessions_only_owner():
         _report_already_running(running_pids)
         return
 

@@ -624,6 +624,19 @@ terminal:
 #     - ~/code/my-app
 
 # =============================================================================
+# Secret names in search_files
+# =============================================================================
+# search_secret_globs:
+#   # search_files skips well-known secret names (.env, .env.*, *.pem, *.key,
+#   # *.p12, id_rsa, id_ed25519, .netrc, and anything under .ssh/, .aws/ and
+#   # .gnupg/), even when a file_glob names them. Set false to turn the list off.
+#   enabled: true
+#   # More globs to skip. A trailing / means a folder.
+#   extra: []
+#   #  - "*.token"
+#   #  - secrets/
+
+# =============================================================================
 # Browser Tool Configuration
 # =============================================================================
 browser:

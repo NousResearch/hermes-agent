@@ -142,7 +142,9 @@ held by **Hermes itself**, not by the app window:
   one user and every added account is theirs. This Hermes's own Nous sign-in is
   the install's, shared by everyone who can use this Hermes.
 - **Sign out** on an added account forgets it and removes the connections Hermes
-  saved for it automatically; connections you saved by hand stay.
+  saved for it automatically; connections you saved by hand stay. Signing this
+  Hermes out of Nous, or into another account, does the same for its own
+  account, and a machine the next account can see is linked to it again.
 
 ### Machines
 
@@ -151,7 +153,8 @@ held by **Hermes itself**, not by the app window:
   machine that is no longer listed is shown as missing, never deleted for you.
 - **Sleeping machines** are shown as **Sleeping**. Hermes never wakes one in the
   background: it does not poll a sleeping machine's agents, and shows the last
-  agents it knew. Using the machine wakes it.
+  agents it knew. **Use machine** on a sleeping machine starts it first, then
+  switches to it.
 - **Create machine** picks a size (with its price) and a model, then shows setup
   progress until the machine is running and saved.
 - **This device.** When the Webapp is served by a Hermes Cloud machine, that

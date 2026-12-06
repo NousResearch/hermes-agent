@@ -529,3 +529,82 @@ def test_a_created_machine_is_followed_until_ready_and_saved_without_the_app(gat
     monkeypatch.setattr(machines, "relist", relist)
     assert machines.follow(install, "m7", own_identity(), interval_s=0.0, for_s=30.0) is True
     assert [r["url"] for r in _rows(home).values() if r.get("cloudMachineId") == "m7"] == ["https://seven.example.test"]
+
+
+def _install_login(home, token):
+    """The profile's own Nous login becomes *token* (None = ``hermes auth logout nous``)."""
+    auth = json.loads((home / "auth.json").read_text())
+    nous = auth["providers"].pop("nous", None) or auth.pop("_signed_out")
+    if token is None:
+        auth["_signed_out"] = nous
+    else:
+        auth["providers"]["nous"] = {**nous, "access_token": token, "agent_key": token}
+    (home / "auth.json").write_text(json.dumps(auth))
+    from hermes_cli import auth as hermes_auth
+
+    with hermes_auth._RESOLVE_TOKEN_CACHE_LOCK:
+        hermes_auth._RESOLVE_TOKEN_CACHE.clear()
+
+
+def test_an_install_account_that_changes_or_signs_out_lets_go_of_its_rows_for_the_next_one(gateway, portal):
+    from hermes_cli import gateway_connections as store
+
+    (http, home), (server, _url) = gateway, portal
+    store.save_connection({"kind": "remote", "label": "Hand", "url": "https://hand.example.test", "authMode": "oauth"})
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://one.example.test"), _machine("m2", "https://hand.example.test")]})
+    http.post("/api/cloud/machines/refresh", json={})
+    assert {r.get("cloudAccountId") for r in _rows(home).values()} == {"user-1:o1"}
+
+    # The install login is now another person: its listing re-adopts the hand-saved row at once.
+    other = _jwt({"sub": "user-3", "email": "three@example.test"})
+    server.listings[other] = (200, {"org": TEAM_B, "agents": [_machine("m2", "https://hand.example.test")]})
+    _install_login(home, other)
+    snap = http.post("/api/cloud/machines/refresh", json={}).json()
+    assert [a["account"]["id"] for a in snap["accounts"]] == ["user-3:o2"]
+    rows = [(r["label"], r.get("cloudAccountId"), r.get("cloudMachineId")) for r in _rows(home).values()]
+    assert rows == [("Hand", "user-3:o2", "m2")]
+
+    _install_login(home, None)
+    assert http.get("/api/cloud/machines").json()["accounts"] == []
+    left = list(_rows(home).values())
+    assert [r["label"] for r in left] == ["Hand"] and "cloudAccountId" not in left[0]
+
+
+def test_a_refresh_never_overwrites_a_newer_sign_in_to_the_same_account(gateway, portal, monkeypatch):
+    from hermes_cli.cloud_agents import accounts
+
+    _gateway, (_server, url) = gateway, portal
+    base = {"id": "user-2:o2", "userId": "user-2", "label": None, "org": TEAM_B, "portal": url}
+    accounts.save_added({**base, "accessToken": "old", "refreshToken": "rt-old", "expiresAt": 0})
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_refresh(record):
+        entered.set()
+        release.wait(5)
+        return {**record, "accessToken": "from-old", "refreshToken": "rt-from-old", "expiresAt": time.time() + 900}
+
+    monkeypatch.setattr(accounts, "_refresh", slow_refresh)
+    refreshing = threading.Thread(target=accounts.added_session, args=("user-2:o2",))
+    refreshing.start()
+    assert entered.wait(5)
+    newer = {**base, "accessToken": "new", "refreshToken": "rt-new", "expiresAt": time.time() + 900}
+    signing_in = threading.Thread(target=accounts.save_added, args=(newer,))
+    signing_in.start()
+    signing_in.join(0.3)  # a sign-in landing while the portal answers the refresh
+    release.set()
+    refreshing.join(5)
+    signing_in.join(5)
+    assert accounts._read()["user-2:o2"]["accessToken"] == "new"
+
+    # Another process signs in again while this one refreshes: the refresh is dropped.
+    accounts._change(lambda stored: stored["user-2:o2"].update(expiresAt=0))
+
+    def replaced_meanwhile(record):
+        accounts._change(lambda stored: stored.__setitem__("user-2:o2", {
+            **record, "accessToken": "newer", "refreshToken": "rt-newer", "expiresAt": time.time() + 900}))
+        return {**record, "accessToken": "from-new", "refreshToken": "rt-x", "expiresAt": time.time() + 900}
+
+    monkeypatch.setattr(accounts, "_refresh", replaced_meanwhile)
+    assert accounts.added_session("user-2:o2").token == "newer"
+    assert accounts._read()["user-2:o2"]["accessToken"] == "newer"

@@ -7,7 +7,8 @@ account's latest listing (re-listed once when it is not), and the row must still
 dashboard URL, so a pass is never handed to an address the row alone claims. A machine the listing
 calls sleeping (or not RUNNING) is never dialled: any request would wake it, and background polls
 (roster, sockets) must not; a listing older than ``machines.STALE_AFTER_S`` is re-listed before it
-is trusted to say a machine is awake. Starting it re-lists, so it is dialled again. A row of an
+is trusted to say a machine is awake. Only the user wakes one: Use machine on a sleeping row starts it
+through the portal first (``POST /api/cloud/agents/{id}/start``), which re-lists, so it is dialled. A row of an
 added account another dashboard principal added is refused (:mod:`hermes_cli.cloud_agents.owner`). A pass is cached until
 ~60 s before expiry; the one a remote just rejected (401) is re-minted. The machine this gateway IS
 is never relayed to.
@@ -103,7 +104,7 @@ def target(entry: dict, rejected_token: str = "") -> Optional[tuple[str, dict[st
     if machine is None:
         raise PassRefused(f'"{entry.get("label")}" is not in {account.label or account.id}\'s machines any more.')
     if machine.get("isSleeping") is True or machine.get("status") != "RUNNING":
-        raise PassRefused(f'"{entry.get("label")}" is sleeping; start it from Machines to use it.')
+        raise PassRefused(f'"{entry.get("label")}" is sleeping; choose Use machine in Machines to wake it.')
     url = sync.url_key(machine.get("dashboardUrl"))
     if url is None or url != sync.url_key(entry.get("url")):
         raise PassRefused(f'"{entry.get("label")}" moved; refresh Cloud machines and try again.')

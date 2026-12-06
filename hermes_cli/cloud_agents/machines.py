@@ -6,6 +6,11 @@ starts a background re-list for any account listed more than 60 s ago (waiting a
 :func:`hermes_cli.cloud_agents.sync.reconcile`; a failed one keeps the last good machines and changes
 no row. The re-list thread runs with the caller's context copied (profile scope bound): it reads
 only the install bearer it was handed, the root accounts file and the root connections store.
+
+An install account that disappears (``accounts.settle_install``: the profile signed out, or its login
+is now another person or team) is detached like a removed added account (``sync.detach_account``):
+its auto rows go and rows it adopted lose the ids, so the next account that lists the same machine
+adopts them again. Every read of the snapshot and every install listing settles it.
 """
 
 from __future__ import annotations
@@ -84,9 +89,18 @@ def _rekeyed(account: Account, org: Optional[dict]) -> Account:
     return replace(account, id=accounts.account_key(account.user_id, org["id"]), org=org)
 
 
+def _settle_install(install: Optional[Account]) -> None:
+    gone = accounts.settle_install(install)
+    if gone is not None:
+        sync.detach_account(gone)
+        forget(gone)
+
+
 def ingest(account: Account, body: dict[str, Any], is_self: SelfIdentity) -> Account:
     """Record one successful ``discover`` answer and sync its machines; the (re-keyed) account."""
     account = _rekeyed(account, body.get("org"))
+    if account.source == "install":
+        _settle_install(account)  # the account this login replaces lets go of its rows first
     machines = tuple(body.get("agents") or ())
     team = ((body.get("org") or account.org or {}).get("name")) or ""
     # Signed out while this listing was in flight: its answer saves no row and no listing.
@@ -238,8 +252,11 @@ def _account_snapshot(account: Account, rows: list[dict], is_self: SelfIdentity)
 
 
 def build(is_self: SelfIdentity) -> dict[str, Any]:
-    rows = store.read_registry()["connections"]
     pairs = accounts.sessions()
+    install = next((a for a, _s in pairs if a.source == "install"), None)
+    if install is not None or accounts.install_signed_out():
+        _settle_install(install)
+    rows = store.read_registry()["connections"]
     return {"portalBaseUrl": accounts.portal_base_url(),
             "accounts": [_account_snapshot(a, rows, is_self) for a, _s in pairs],
             "self": {"machineId": is_self.machine_id}}

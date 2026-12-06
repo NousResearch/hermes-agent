@@ -10,7 +10,13 @@
 An account is one person in one team: key ``{sub}:{org id}``. A second sign-in to the same key
 replaces that account's tokens. An added account whose key is the install account's is shown once,
 as the install account, whose calls then carry the added sign-in's bearer (it may hold the Cloud scope the
-install login lacks). Each added account refreshes its rotating refresh token single-flight.
+install login lacks). Each added account refreshes its rotating refresh token single-flight, under the
+same per-account lock a sign-in saves it with; a refresh whose starting refresh token was replaced
+meanwhile (a newer sign-in, possibly from another process) is dropped, never written over it.
+
+The file also records, per Hermes home (profile), which account that profile's install login was at
+its last read (``installs``): an install account that disappears (signed out, or now a different
+person or team) is released like a removed added account unless something else here still holds it.
 
 An added account belongs to the dashboard principal that added it (:mod:`hermes_cli.cloud_agents.owner`):
 on a gateway with dashboard auth every read here sees only the current principal's added accounts.
@@ -31,11 +37,14 @@ from hermes_cli import gateway_connections as store
 from hermes_cli import ui_preferences
 from hermes_cli.cloud_agents import owner
 from hermes_cli.cloud_agents.portal import CLIENT_ID, CloudAgentsError, Session, signin_required, token_claims
+from hermes_constants import get_hermes_home
 from utils import atomic_json_write
 
 STORE_NAME = "cloud_accounts.json"
 _REFRESH_SKEW_S = 120.0
 _TIMEOUT_S = 15.0
+#: The org part of an install account id until a token claim or a listing names its team.
+_UNKNOWN_ORG = "install"
 _refresh_locks: dict[str, threading.Lock] = {}
 _refresh_locks_guard = threading.Lock()
 #: Install sign-ins whose token carries no org claim: the org their latest listing named, by ``sub``.
@@ -66,13 +75,23 @@ def account_key(user_id: str, org_id: str) -> str:
     return f"{user_id}:{org_id}"
 
 
-def _read() -> dict[str, dict]:
+def _read_doc() -> dict:
     try:
         doc = json.loads(store_path().read_text(encoding="utf-8-sig"))
     except (FileNotFoundError, ValueError):
         return {}
-    accounts = doc.get("accounts") if isinstance(doc, dict) else None
-    return {k: v for k, v in (accounts or {}).items() if isinstance(v, dict) and v.get("accessToken")}
+    return doc if isinstance(doc, dict) else {}
+
+
+def _read() -> dict[str, dict]:
+    accounts = _read_doc().get("accounts")
+    return {k: v for k, v in (accounts if isinstance(accounts, dict) else {}).items()
+            if isinstance(v, dict) and v.get("accessToken")}
+
+
+def _installs() -> dict[str, str]:
+    installs = _read_doc().get("installs")
+    return {k: v for k, v in (installs if isinstance(installs, dict) else {}).items() if isinstance(v, str)}
 
 
 def _visible() -> dict[str, dict]:
@@ -92,18 +111,19 @@ def owned_elsewhere(account_id: str) -> bool:
     return record is not None and not owner.may_use(record)
 
 
-def _write(accounts: dict[str, dict]) -> None:
-    atomic_json_write(store_path(), {"version": 1, "accounts": accounts}, mode=0o600)
-
-
-def _change(fn) -> Any:
+def _transact(fn) -> Any:
+    """``fn(accounts, installs)`` under the store's directory lock; both are then written whole."""
     path = store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with ui_preferences._store_lock(path):
-        accounts = _read()
-        result = fn(accounts)
-        _write(accounts)
+        accounts, installs = _read(), _installs()
+        result = fn(accounts, installs)
+        atomic_json_write(path, {"version": 1, "accounts": accounts, "installs": installs}, mode=0o600)
     return result
+
+
+def _change(fn) -> Any:
+    return _transact(lambda accounts, _installs: fn(accounts))
 
 
 def _added(record: dict) -> Account:
@@ -116,7 +136,8 @@ def save_added(record: dict) -> Account:
     accessToken, refreshToken, expiresAt}``, owned by the current principal (if any)."""
     who = owner.current()
     record = {**record, "owner": who} if who is not None else record
-    _change(lambda accounts: accounts.__setitem__(record["id"], record))
+    with _lock_for(record["id"]):
+        _change(lambda accounts: accounts.__setitem__(record["id"], record))
     return _added(record)
 
 
@@ -159,7 +180,7 @@ def _install_from_token(token: str, portal: str) -> Optional[Account]:
     if not isinstance(sub, str) or not sub:
         return None
     org = _install_orgs.get(sub)
-    org_id = _org_id_claim(claims) or (org or {}).get("id") or "install"
+    org_id = _org_id_claim(claims) or (org or {}).get("id") or _UNKNOWN_ORG
     label = next((claims[k] for k in ("email", "name") if isinstance(claims.get(k), str) and claims[k]), None)
     return Account(id=account_key(sub, org_id), user_id=sub, label=label, org=org, source="install", portal=portal)
 
@@ -175,6 +196,32 @@ def install_session() -> Optional[tuple[Account, Session]]:
     portal = _install_portal()
     account = _install_from_token(token, portal)
     return (account, Session(token, portal)) if account else None
+
+
+def install_signed_out() -> bool:
+    """Whether this profile holds no Nous login at all (not merely one that failed to refresh)."""
+    from hermes_cli.auth import get_provider_auth_state
+
+    return not get_provider_auth_state("nous")
+
+
+def settle_install(install: Optional[Account]) -> Optional[str]:
+    """Record *install* (None = signed out) as this profile's install account; the account it
+    replaces when nothing here still holds it (no added account, no other profile's install),
+    which is then signed out of this gateway. An install account whose team is not known yet
+    records nothing: its id is not final."""
+    if install is not None and install.id == account_key(install.user_id, _UNKNOWN_ORG):
+        return None
+    home, now = str(get_hermes_home()), install.id if install else None
+    if _installs().get(home) == now:
+        return None
+
+    def settle(accounts: dict[str, dict], installs: dict[str, str]) -> Optional[str]:
+        before = installs.pop(home, None)
+        if now is not None:
+            installs[home] = now
+        return before if before and before != now and before not in accounts and before not in installs.values() else None
+    return _transact(settle)
 
 
 def _expired(record: dict) -> bool:
@@ -218,8 +265,17 @@ def added_session(account_id: str) -> Session:
         if record is None:
             raise CloudAgentsError("No such Nous account here.", 404, "unknown_account")
         if _expired(record) and record.get("refreshToken"):
-            record = _refresh(record)
-            _change(lambda accounts: accounts.__setitem__(account_id, record) if account_id in accounts else None)
+            started, fresh = record["refreshToken"], _refresh(record)
+
+            # Lands only on the record it started from: a newer sign-in (or a removal) wins.
+            def land(accounts: dict[str, dict]) -> Optional[dict]:
+                current = accounts.get(account_id)
+                if current is not None and current.get("refreshToken") == started:
+                    accounts[account_id] = current = fresh
+                return current
+            record = _change(land)
+            if record is None:
+                raise CloudAgentsError("No such Nous account here.", 404, "unknown_account")
         return Session(record["accessToken"], record["portal"])
 
 

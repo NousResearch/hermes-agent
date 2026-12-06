@@ -138,11 +138,11 @@ def _drop_carried_route_state(existing: dict, merged: dict) -> None:
 
 
 def _unset_paths(merged: dict, paths: list[list[str]]) -> None:
-    """Drop each key path from *merged*, copying the dicts on the way so ``existing`` (which the
-    shallow merge shares nested dicts with) keeps its own. A missing path is already unset."""
+    """Drop each key path (``ConfigUpdate`` admits only ``UNSETTABLE_CONFIG_BLOCKS`` entries) from
+    *merged*, copying the dicts on the way so ``existing`` (which the shallow merge shares nested
+    dicts with) keeps its own. A missing path is already unset. The caller saves through
+    ``save_config`` → ``atomic_config_replace``, the full-state writer a deliberate removal takes."""
     for path in paths:
-        if not path:
-            continue
         node = merged
         for key in path[:-1]:
             child = node.get(key)

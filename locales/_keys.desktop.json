@@ -4339,6 +4339,7 @@
     "settings.personalities.delete",
     "settings.personalities.deleteDescription",
     "settings.personalities.deleteTitle",
+    "settings.personalities.deleteUnsupported",
     "settings.personalities.description",
     "settings.personalities.descriptionPlaceholder",
     "settings.personalities.dialogDescription",

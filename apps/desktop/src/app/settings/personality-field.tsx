@@ -12,9 +12,12 @@ import {
 import { Field, FieldHint } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
+import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { confirm } from '@/store/confirm'
 import type { HermesConfigRecord } from '@/types/hermes'
+
+import { useHostSupport } from '../hooks/use-host-support'
 
 import { ConfigField, type ConfigFieldProps } from './config-field'
 import { setConfigField } from './helpers'
@@ -34,18 +37,29 @@ const CUSTOM_OPTION = '__custom_personality__'
 
 interface PersonalityFieldProps extends Omit<ConfigFieldProps, 'onChange'> {
   config: HermesConfigRecord
-  /** Applies an edit to the page draft; `unset` names config keys the save must remove. */
-  onConfigChange: (next: HermesConfigRecord, unset?: string[][]) => void
+  /** The agent whose backend saves the edit: it decides whether Delete can work. */
+  profile?: ProfileScope
+  /** Applies an edit to the page draft; its save sends a dropped entry as a removal. */
+  onConfigChange: (next: HermesConfigRecord) => void
 }
 
 /** `display.personality`: the picker plus a "Custom…" entry, and Edit/Delete for the selected
  *  user-defined personality. Every write goes through the page draft, so it lands on the profile
  *  the page's "Applies to" names. */
-export function PersonalityField({ config, onConfigChange, ...props }: PersonalityFieldProps) {
+export function PersonalityField({ config, onConfigChange, profile, ...props }: PersonalityFieldProps) {
   const { t } = useI18n()
   const p = t.settings.personalities
   const [dialog, setDialog] = useState<null | { editing?: CustomPersonality }>(null)
+  const support = useHostSupport(profile)
   const selected = findCustomPersonality(config, props.value)
+
+  // A backend that cannot unset keeps the entry its merge never drops, so the Delete would only
+  // look done: offer it only where every block holding the name is removable.
+  const deletable =
+    selected !== undefined &&
+    withoutPersonality(config, selected.name).unset.every(path =>
+      support.configUnset.includes(path.slice(0, -1).join('.'))
+    )
 
   const remove = async (entry: CustomPersonality) => {
     const ok = await confirm({
@@ -56,8 +70,7 @@ export function PersonalityField({ config, onConfigChange, ...props }: Personali
     })
 
     if (ok) {
-      const { config: next, unset } = withoutPersonality(config, entry.name)
-      onConfigChange(next, unset)
+      onConfigChange(withoutPersonality(config, entry.name).config)
     }
   }
 
@@ -71,9 +84,15 @@ export function PersonalityField({ config, onConfigChange, ...props }: Personali
               <Button onClick={() => setDialog({ editing: selected })} size="inline" variant="textStrong">
                 {p.edit}
               </Button>
-              <Button onClick={() => void remove(selected)} size="inline" variant="textStrong">
+              <Button
+                disabled={!deletable}
+                onClick={() => void remove(selected)}
+                size="inline"
+                variant="textStrong"
+              >
                 {p.delete}
               </Button>
+              {!deletable && !support.pending && <span data-slot="personality-delete-reason">{p.deleteUnsupported}</span>}
             </span>
           ) : undefined
         }

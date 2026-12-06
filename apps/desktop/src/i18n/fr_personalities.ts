@@ -25,5 +25,6 @@ export const frPersonalities: PersonalitiesTranslations = {
   create: 'Créer',
   save: 'Enregistrer',
   deleteTitle: name => `Supprimer la personnalité ${name} ?`,
-  deleteDescription: 'Si elle est sélectionnée, les nouvelles discussions repartent sans personnalité.'
+  deleteDescription: 'Si elle est sélectionnée, les nouvelles discussions repartent sans personnalité.',
+  deleteUnsupported: 'La suppression demande un Hermes plus récent sur cet agent. Mettez-le à jour ou retirez l’entrée de son config.yaml.'
 }

@@ -7,7 +7,7 @@ import { updateDebt } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { CANONICAL_GATEWAY_PROTOCOL } from '@/api/canonical-protocol'
-import { $apiRequestScope, connectionScoped, profileScoped } from '@/api/client'
+import { $apiRequestScope, connectionScoped, profileScoped, type ResolvedOwner, resolveOwnerNow } from '@/api/client'
 import type {
   DesktopUpdateApplyOptions,
   DesktopUpdateApplyResult,
@@ -23,13 +23,16 @@ import { checkHermesUpdate, getActionStatus, updateHermes } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { persistString, storedString } from '@/lib/storage'
 import {
+  $backendUpdateWait,
+  type BackendUpdateOwnerMode,
   backendWaitCancelGeneration,
   clearBackendUpdatePreflight,
   ingestBackendWaitStatus,
   refreshBackendUpdatePreflight,
   requestCancelBackendUpdate,
   resetBackendUpdateWait,
-  setBackendUpdateForcing
+  setBackendUpdateForcing,
+  setBackendUpdateWaitOwner
 } from '@/store/backend-update-wait'
 import { cloudOwnsUpdates, updateTargetFor } from '@/store/cloud-updates'
 import { $connectionsRegistry, refreshConnectionsRegistry } from '@/store/connections'
@@ -484,6 +487,24 @@ export function openUpdatesWindow(target: UpdateTarget = activeUpdateTarget()): 
  * An explicit `target` opts out of both: the caller is acting on one named
  * machine's status and must not fan out to the others.
  */
+async function startBackendUpdateWithPreflight(
+  owner: ResolvedOwner,
+  ownerMode: BackendUpdateOwnerMode
+): Promise<void> {
+  const items = await refreshBackendUpdatePreflight(owner, ownerMode)
+
+  if (
+    items.length > 0 ||
+    !$updateOverlayOpen.get() ||
+    $updateOverlayTarget.get() !== 'backend' ||
+    backendUpdateInFlight
+  ) {
+    return
+  }
+
+  void applyBackendUpdate({ owner, ownerMode })
+}
+
 export function startActiveUpdate(target?: UpdateTarget): void {
   if (cloudOwnsUpdates(target ?? activeUpdateTarget())) {
     return
@@ -499,7 +520,16 @@ export function startActiveUpdate(target?: UpdateTarget): void {
   const effective = target ?? activeUpdateTarget()
   $updateOverlayTarget.set(effective)
   $updateOverlayOpen.set(true)
-  void (effective === 'backend' ? applyBackendUpdate() : applyUpdates())
+
+  if (effective === 'backend') {
+    if (!$backendUpdateApply.get().applying && !backendUpdateInFlight) {
+      void startBackendUpdateWithPreflight(resolveOwnerNow(), $connection.get()?.mode ?? null)
+    }
+
+    return
+  }
+
+  void applyUpdates()
 }
 
 /**
@@ -1093,7 +1123,25 @@ function legacyBackendReachedTarget(
 }
 
 let backendUpdateInFlight: Promise<DesktopUpdateApplyResult> | null = null
+let backendUpdateOwner: ResolvedOwner | null = null
 let backendUpdateCancelWake: (() => void) | null = null
+
+const CANCELLED_RESULT: DesktopUpdateApplyResult = {
+  ok: false,
+  error: 'cancelled',
+  message: 'Backend update cancelled.'
+}
+
+function isBackendFollowCancelled(cancelGen: number): boolean {
+  return backendWaitCancelGeneration() !== cancelGen
+}
+
+function releaseBackendUpdateInFlight(run: Promise<DesktopUpdateApplyResult>): void {
+  if (backendUpdateInFlight === run) {
+    backendUpdateInFlight = null
+    backendUpdateOwner = null
+  }
+}
 
 function waitForBackendPollTick(ms: number): Promise<void> {
   return new Promise(resolve => {
@@ -1115,14 +1163,20 @@ interface BackendFollowContext {
   actionId?: string
   applyStartedAtMs: number
   name: string
+  owner: ResolvedOwner
   previousVersion?: string
   requestedTargetSha?: string
 }
 
 async function resolveFinishedBackendPoll(
   last: Awaited<ReturnType<typeof getActionStatus>>,
-  ctx: BackendFollowContext
+  ctx: BackendFollowContext,
+  cancelGen: number
 ): Promise<DesktopUpdateApplyResult | 'continue' | 'break'> {
+  if (isBackendFollowCancelled(cancelGen)) {
+    return CANCELLED_RESULT
+  }
+
   if (last.exit_code === 0 || (last.exit_code === null && completedAfterRestart(last, ctx.actionId))) {
     return finishBackendApply(true, last.receipt, ctx.actionId)
   }
@@ -1137,21 +1191,27 @@ async function resolveFinishedBackendPoll(
 
   if (!ctx.actionId && last.exit_code === null) {
     try {
-      const status = await checkHermesUpdate(true)
+      const status = await checkHermesUpdate(true, ctx.owner)
+
+      if (isBackendFollowCancelled(cancelGen)) {
+        return CANCELLED_RESULT
+      }
 
       if (legacyBackendReachedTarget(status, ctx.requestedTargetSha, ctx.previousVersion)) {
         return finishBackendApply(true)
       }
     } catch {
-      return 'continue'
+      return isBackendFollowCancelled(cancelGen) ? CANCELLED_RESULT : 'continue'
     }
   }
 
   return last.exit_code !== null ? 'break' : 'continue'
 }
 
-async function followBackendUpdate(ctx: BackendFollowContext): Promise<DesktopUpdateApplyResult> {
-  const cancelGen = backendWaitCancelGeneration()
+async function followBackendUpdate(
+  ctx: BackendFollowContext,
+  cancelGen = backendWaitCancelGeneration()
+): Promise<DesktopUpdateApplyResult> {
   let last: Awaited<ReturnType<typeof getActionStatus>> | null = null
   let actionDeadline = Date.now() + BACKEND_ACTION_MAX_MS
   let deadline = actionDeadline
@@ -1160,15 +1220,25 @@ async function followBackendUpdate(ctx: BackendFollowContext): Promise<DesktopUp
   while (Date.now() < deadline) {
     await waitForBackendPollTick(BACKEND_ACTION_POLL_MS)
 
-    if (backendWaitCancelGeneration() !== cancelGen) {
-      return { ok: false, error: 'cancelled', message: 'Backend update cancelled.' }
+    if (isBackendFollowCancelled(cancelGen)) {
+      return CANCELLED_RESULT
     }
 
     try {
-      last = await getActionStatus(ctx.name, 2000)
+      const polled = await getActionStatus(ctx.name, 2000, undefined, ctx.owner)
+
+      if (isBackendFollowCancelled(cancelGen)) {
+        return CANCELLED_RESULT
+      }
+
+      last = polled
       ingestBackendActionStatus(last)
       ingestBackendWaitStatus(last)
     } catch {
+      if (isBackendFollowCancelled(cancelGen)) {
+        return CANCELLED_RESULT
+      }
+
       if (!reconnecting) {
         reconnecting = true
         deadline = Date.now() + BACKEND_RETURN_MAX_MS
@@ -1181,10 +1251,6 @@ async function followBackendUpdate(ctx: BackendFollowContext): Promise<DesktopUp
       }
 
       continue
-    }
-
-    if (backendWaitCancelGeneration() !== cancelGen) {
-      return { ok: false, error: 'cancelled', message: 'Backend update cancelled.' }
     }
 
     if (last.running) {
@@ -1207,7 +1273,7 @@ async function followBackendUpdate(ctx: BackendFollowContext): Promise<DesktopUp
       continue
     }
 
-    const outcome = await resolveFinishedBackendPoll(last, ctx)
+    const outcome = await resolveFinishedBackendPoll(last, ctx, cancelGen)
 
     if (outcome === 'continue') {
       continue
@@ -1220,6 +1286,10 @@ async function followBackendUpdate(ctx: BackendFollowContext): Promise<DesktopUp
     return outcome
   }
 
+  if (isBackendFollowCancelled(cancelGen)) {
+    return CANCELLED_RESULT
+  }
+
   return failBackendApply(
     { shown: translateNow('updates.applyStatus.failed'), result: 'Backend update failed.' },
     last,
@@ -1227,9 +1297,21 @@ async function followBackendUpdate(ctx: BackendFollowContext): Promise<DesktopUp
   )
 }
 
-async function runBackendUpdate(options?: { force?: boolean }): Promise<DesktopUpdateApplyResult> {
+export interface ApplyBackendUpdateOptions {
+  force?: boolean
+  owner?: ResolvedOwner
+  ownerMode?: BackendUpdateOwnerMode
+}
+
+async function runBackendUpdate(
+  owner: ResolvedOwner,
+  ownerMode: BackendUpdateOwnerMode,
+  options?: ApplyBackendUpdateOptions
+): Promise<DesktopUpdateApplyResult> {
+  const cancelGen = backendWaitCancelGeneration()
   dismissNotification(UPDATE_TOAST_ID)
   clearBackendUpdatePreflight()
+  setBackendUpdateWaitOwner(owner, ownerMode)
   $backendUpdateApply.set({
     ...IDLE,
     applying: true,
@@ -1245,7 +1327,12 @@ async function runBackendUpdate(options?: { force?: boolean }): Promise<DesktopU
       ? previousStatus.targetSha.slice('backend:'.length)
       : undefined
 
-    const started = await updateHermes(options?.force ? { force: true } : undefined)
+    const started = await updateHermes({ ...(options?.force ? { force: true } : {}), owner })
+
+    if (isBackendFollowCancelled(cancelGen)) {
+      return CANCELLED_RESULT
+    }
+
     const applyStartedAtMs = Date.now()
 
     if (!started.ok) {
@@ -1267,14 +1354,22 @@ async function runBackendUpdate(options?: { force?: boolean }): Promise<DesktopU
       message: translateNow('updates.applyStatus.pulling')
     })
 
-    return await followBackendUpdate({
-      actionId: started.action_id,
-      applyStartedAtMs,
-      name: started.name,
-      previousVersion,
-      requestedTargetSha
-    })
+    return await followBackendUpdate(
+      {
+        actionId: started.action_id,
+        applyStartedAtMs,
+        name: started.name,
+        owner,
+        previousVersion,
+        requestedTargetSha
+      },
+      cancelGen
+    )
   } catch (error) {
+    if (isBackendFollowCancelled(cancelGen)) {
+      return CANCELLED_RESULT
+    }
+
     const message = error instanceof Error ? error.message : String(error)
     $backendUpdateApply.set({
       ...$backendUpdateApply.get(),
@@ -1289,7 +1384,7 @@ async function runBackendUpdate(options?: { force?: boolean }): Promise<DesktopU
   }
 }
 
-export function applyBackendUpdate(options?: { force?: boolean }): Promise<DesktopUpdateApplyResult> {
+export function applyBackendUpdate(options?: ApplyBackendUpdateOptions): Promise<DesktopUpdateApplyResult> {
   if (cloudOwnsUpdates('backend')) {
     return Promise.resolve(CLOUD_OWNED)
   }
@@ -1298,10 +1393,12 @@ export function applyBackendUpdate(options?: { force?: boolean }): Promise<Deskt
     return backendUpdateInFlight
   }
 
-  const run = runBackendUpdate(options).finally(() => {
-    if (backendUpdateInFlight === run) {
-      backendUpdateInFlight = null
-    }
+  const owner = options?.owner ?? resolveOwnerNow()
+  const ownerMode = options?.ownerMode ?? $connection.get()?.mode ?? null
+  backendUpdateOwner = owner
+
+  const run = runBackendUpdate(owner, ownerMode, options).finally(() => {
+    releaseBackendUpdateInFlight(run)
   })
 
   backendUpdateInFlight = run
@@ -1310,10 +1407,12 @@ export function applyBackendUpdate(options?: { force?: boolean }): Promise<Deskt
 }
 
 export async function cancelBackendUpdate(): Promise<{ ok: boolean; error?: string }> {
-  const result = await requestCancelBackendUpdate()
+  const owner = backendUpdateOwner ?? $backendUpdateWait.get().owner ?? undefined
+  const result = await requestCancelBackendUpdate(owner)
 
   if (result.ok) {
     backendUpdateInFlight = null
+    backendUpdateOwner = null
     backendUpdateCancelWake?.()
     $backendUpdateApply.set(IDLE)
     setUpdateOverlayOpen(false)
@@ -1329,10 +1428,11 @@ export async function forceBackendUpdate(): Promise<DesktopUpdateApplyResult> {
   }
 
   if (backendUpdateInFlight) {
+    const owner = backendUpdateOwner ?? $backendUpdateWait.get().owner ?? undefined
     setBackendUpdateForcing(true)
 
     try {
-      await updateHermes({ force: true })
+      await updateHermes({ force: true, ...(owner ? { owner } : {}) })
     } catch {
       setBackendUpdateForcing(false)
     }
@@ -1340,7 +1440,13 @@ export async function forceBackendUpdate(): Promise<DesktopUpdateApplyResult> {
     return backendUpdateInFlight
   }
 
-  return applyBackendUpdate({ force: true })
+  const wait = $backendUpdateWait.get()
+
+  return applyBackendUpdate({
+    force: true,
+    owner: wait.preflightOwner ?? undefined,
+    ownerMode: wait.preflightOwnerMode
+  })
 }
 
 /** Rejoin an already-running backend update after a tab reload or reconnect
@@ -1350,13 +1456,18 @@ export async function reattachRunningBackendUpdate(): Promise<boolean> {
     return false
   }
 
+  const owner = resolveOwnerNow()
+  const ownerMode = $connection.get()?.mode ?? null
+
   try {
-    const status = await getActionStatus('hermes-update', 200)
+    const status = await getActionStatus('hermes-update', 200, undefined, owner)
 
     if (!status.running || backendUpdateInFlight) {
       return false
     }
 
+    backendUpdateOwner = owner
+    setBackendUpdateWaitOwner(owner, ownerMode)
     $backendUpdateApply.set({
       ...IDLE,
       applying: true,
@@ -1369,11 +1480,10 @@ export async function reattachRunningBackendUpdate(): Promise<boolean> {
     const run = followBackendUpdate({
       actionId: status.action_id,
       applyStartedAtMs: Date.now(),
-      name: status.name || 'hermes-update'
+      name: status.name || 'hermes-update',
+      owner
     }).finally(() => {
-      if (backendUpdateInFlight === run) {
-        backendUpdateInFlight = null
-      }
+      releaseBackendUpdateInFlight(run)
     })
 
     backendUpdateInFlight = run

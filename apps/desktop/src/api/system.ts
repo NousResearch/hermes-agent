@@ -152,44 +152,60 @@ export function restartGateway(profile?: ProfileScope): Promise<ActionResponse> 
   })
 }
 
-export function updateHermes(options?: { force?: boolean }): Promise<ActionResponse> {
-  return hermesApi<ActionResponse>({
-    ...profileScoped(),
+export function updateHermes(options?: { force?: boolean; owner?: ResolvedOwner }): Promise<ActionResponse> {
+  const request = {
     path: '/api/hermes/update',
-    method: 'POST',
+    method: 'POST' as const,
     ...(options?.force ? { body: { force: true } } : {})
-  })
+  }
+
+  return options?.owner
+    ? hermesApiAs<ActionResponse>(options.owner, request)
+    : hermesApi<ActionResponse>({ ...profileScoped(), ...request })
 }
 
-export function getUpdateActiveWork(): Promise<UpdateActiveWorkResponse> {
-  return hermesApi<UpdateActiveWorkResponse>({
-    ...profileScoped(),
-    path: '/api/hermes/update/active-work'
-  })
+export function getUpdateActiveWork(owner?: ResolvedOwner): Promise<UpdateActiveWorkResponse> {
+  const request = { path: '/api/hermes/update/active-work' }
+
+  return owner
+    ? hermesApiAs<UpdateActiveWorkResponse>(owner, request)
+    : hermesApi<UpdateActiveWorkResponse>({ ...profileScoped(), ...request })
 }
 
-export function cancelHermesUpdate(): Promise<CancelUpdateResponse> {
-  return hermesApi<CancelUpdateResponse>({
-    ...profileScoped(),
-    path: '/api/hermes/update/cancel',
-    method: 'POST'
-  })
+export function cancelHermesUpdate(owner?: ResolvedOwner): Promise<CancelUpdateResponse> {
+  const request = { path: '/api/hermes/update/cancel', method: 'POST' as const }
+
+  return owner
+    ? hermesApiAs<CancelUpdateResponse>(owner, request)
+    : hermesApi<CancelUpdateResponse>({ ...profileScoped(), ...request })
 }
 
 /** Query the connected backend's own update state. In remote mode this is the
  *  authoritative source for the backend's behind-count + "what's changed",
  *  distinct from the Electron client clone's git state. */
-export function checkHermesUpdate(force = false): Promise<BackendUpdateCheckResponse> {
-  return hermesApi<BackendUpdateCheckResponse>({
-    ...profileScoped(),
-    path: `/api/hermes/update/check${force ? '?force=true' : ''}`
-  })
+export function checkHermesUpdate(force = false, owner?: ResolvedOwner): Promise<BackendUpdateCheckResponse> {
+  const request = { path: `/api/hermes/update/check${force ? '?force=true' : ''}` }
+
+  return owner
+    ? hermesApiAs<BackendUpdateCheckResponse>(owner, request)
+    : hermesApi<BackendUpdateCheckResponse>({ ...profileScoped(), ...request })
 }
 
-export function getActionStatus(name: string, lines = 200, profile?: ProfileScope): Promise<ActionStatusResponse> {
+export function getActionStatus(
+  name: string,
+  lines = 200,
+  profile?: ProfileScope,
+  owner?: ResolvedOwner
+): Promise<ActionStatusResponse> {
+  const path = `/api/actions/${encodeURIComponent(name)}/status?lines=${Math.max(1, lines)}`
+
+  if (owner) {
+    return hermesApiAs<ActionStatusResponse>(owner, { path })
+  }
+
   return window.hermesDesktop.api<ActionStatusResponse>({
     ...capabilityScoped(profile),
-    path: `/api/actions/${encodeURIComponent(name)}/status?lines=${Math.max(1, lines)}`
+    path
   })
 }
 

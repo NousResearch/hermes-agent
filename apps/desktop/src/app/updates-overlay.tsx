@@ -58,7 +58,6 @@ import {
   sourceUpdateChannel,
   type UpdateApplyState
 } from '@/store/updates'
-import type { UpdateActiveWorkUnit } from '@/types/hermes'
 
 import { BackendUpdatePreflightNotice, BackendUpdateWaitingView } from './backend-update-wait-panel'
 import { DiscontinuedNotice } from './retirement-view'
@@ -228,19 +227,24 @@ function OverlayApplyingPhase({
 
 function buildPreflightPitch(
   target: UpdateTarget,
-  preflightWork: readonly UpdateActiveWorkUnit[],
-  preflightForcing: boolean,
+  backendWait: ReturnType<typeof $backendUpdateWait.get>,
   onForceInstall: (() => void) | undefined,
   updateWhenIdleLabel: string
 ): { installLabelOverride?: string; notice: React.ReactNode } {
-  if (target !== 'backend' || preflightWork.length === 0 || !onForceInstall) {
+  if (target !== 'backend' || backendWait.preflightWork.length === 0 || !onForceInstall) {
     return { notice: null }
   }
 
   return {
     installLabelOverride: updateWhenIdleLabel,
     notice: (
-      <BackendUpdatePreflightNotice forcing={preflightForcing} items={preflightWork} onForceUpdate={onForceInstall} />
+      <BackendUpdatePreflightNotice
+        forcing={backendWait.forcing}
+        items={backendWait.preflightWork}
+        onForceUpdate={onForceInstall}
+        owner={backendWait.preflightOwner}
+        ownerMode={backendWait.preflightOwnerMode}
+      />
     )
   }
 }
@@ -333,6 +337,7 @@ function OverlayBody({
 
   return (
     <IdleView
+      backendWait={backendWait}
       behind={behind}
       checking={checking}
       commits={status?.commits ?? []}
@@ -340,8 +345,6 @@ function OverlayBody({
       onInstall={onInstall}
       onLater={onClose}
       onRetryCheck={onCheck}
-      preflightForcing={backendWait.forcing}
-      preflightWork={isBackend ? backendWait.preflightWork : []}
       status={status}
       target={target}
       updateAvailable={updateAvailable}
@@ -404,6 +407,15 @@ export function UpdatesOverlay() {
   }
 
   const handleInstall = () => {
+    if (isBackend) {
+      void applyBackendUpdate({
+        owner: backendWait.preflightOwner ?? undefined,
+        ownerMode: backendWait.preflightOwnerMode
+      })
+
+      return
+    }
+
     void install()
   }
 
@@ -464,6 +476,7 @@ function idleInstallLabel(
 }
 
 function IdleView({
+  backendWait,
   behind,
   checking,
   commits,
@@ -471,13 +484,12 @@ function IdleView({
   onInstall,
   onLater,
   onRetryCheck,
-  preflightForcing,
-  preflightWork,
   status,
   target,
   updateAvailable,
   version
 }: {
+  backendWait: ReturnType<typeof $backendUpdateWait.get>
   behind: number
   checking: boolean
   commits: readonly DesktopUpdateCommit[]
@@ -485,8 +497,6 @@ function IdleView({
   onInstall: () => void
   onLater: () => void
   onRetryCheck: () => void
-  preflightForcing: boolean
-  preflightWork: readonly UpdateActiveWorkUnit[]
   status: DesktopUpdateStatus | null
   target: UpdateTarget
   updateAvailable: boolean
@@ -623,13 +633,7 @@ function IdleView({
   const handleCopyFullLog = () => formatFullChangelogText(commits, behind, status.branch)
   const readyToRestart = target === 'client' && Boolean(status.preparedVersion)
 
-  const preflight = buildPreflightPitch(
-    target,
-    preflightWork,
-    preflightForcing,
-    onForceInstall,
-    u.wait.updateWhenIdle
-  )
+  const preflight = buildPreflightPitch(target, backendWait, onForceInstall, u.wait.updateWhenIdle)
 
   if (portal) {
     return (

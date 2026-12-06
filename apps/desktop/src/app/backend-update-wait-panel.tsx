@@ -1,5 +1,6 @@
 import { useState } from 'react'
 
+import type { ResolvedOwner } from '@/api/client'
 import { openSession } from '@/app/open-session'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -8,7 +9,11 @@ import { Progress } from '@/components/ui/progress'
 import { useI18n } from '@/i18n'
 import type { UpdateWaitCopy } from '@/i18n/types_update_wait'
 import { AlertCircle } from '@/lib/icons'
-import { type BackendUpdateWaitState, formatWaitDuration } from '@/store/backend-update-wait'
+import {
+  type BackendUpdateOwnerMode,
+  type BackendUpdateWaitState,
+  formatWaitDuration
+} from '@/store/backend-update-wait'
 import { $connection } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 import { setUpdateOverlayOpen } from '@/store/updates'
@@ -63,17 +68,24 @@ function workRowSubtitle(unit: UpdateActiveWorkUnit): string {
   return parts.join(' · ')
 }
 
-function openWorkUnitSession(unit: UpdateActiveWorkUnit): void {
+function openWorkUnitSession(
+  unit: UpdateActiveWorkUnit,
+  owner?: ResolvedOwner | null,
+  ownerMode?: BackendUpdateOwnerMode
+): void {
   if (!unit.session_id) {
     return
   }
 
   setUpdateOverlayOpen(false)
   const conn = $connection.get()
+  const connectionId = owner?.connectionId ?? conn?.connectionId ?? null
+  const mode = ownerMode ?? conn?.mode
 
-  const ownerRoute = conn?.connectionId
-    ? { connectionId: conn.connectionId, mode: conn.mode, profile: unit.profile || 'default' }
-    : undefined
+  const ownerRoute =
+    connectionId && mode
+      ? { connectionId, mode, profile: unit.profile || 'default' }
+      : undefined
 
   openSession(
     unit.session_id,
@@ -85,7 +97,17 @@ function openWorkUnitSession(unit: UpdateActiveWorkUnit): void {
   )
 }
 
-function ActiveWorkList({ items }: { items: readonly UpdateActiveWorkUnit[] }) {
+function ActiveWorkList({
+  embedded = false,
+  items,
+  owner,
+  ownerMode
+}: {
+  embedded?: boolean
+  items: readonly UpdateActiveWorkUnit[]
+  owner?: ResolvedOwner | null
+  ownerMode?: BackendUpdateOwnerMode
+}) {
   const { t } = useI18n()
   const w = t.updates.wait
 
@@ -93,11 +115,12 @@ function ActiveWorkList({ items }: { items: readonly UpdateActiveWorkUnit[] }) {
     return null
   }
 
+  const listClass = embedded
+    ? 'grid max-h-56 divide-y divide-amber-500/20 overflow-y-auto border-t border-amber-500/20 pt-1 text-left'
+    : 'grid max-h-56 divide-y divide-border/50 overflow-y-auto rounded-lg border border-border/70 bg-muted/30 px-2.5 text-left'
+
   return (
-    <ul
-      className="grid max-h-56 gap-1.5 overflow-y-auto rounded-lg border border-border/70 bg-muted/30 p-2 text-left"
-      data-testid="backend-update-active-work"
-    >
+    <ul className={listClass} data-testid="backend-update-active-work">
       {items.map((unit, index) => {
         const title = workRowTitle(unit, w)
         const subtitle = workRowSubtitle(unit)
@@ -105,8 +128,8 @@ function ActiveWorkList({ items }: { items: readonly UpdateActiveWorkUnit[] }) {
 
         return (
           <li
-            className="flex items-center justify-between gap-2 rounded-md border border-border/50 bg-background/80 px-2.5 py-2"
-            key={`${unit.kind}:${unit.session_key ?? unit.session_id ?? unit.job_id ?? index}`}
+            className="flex items-center justify-between gap-2 py-2"
+            key={`${unit.kind}:${unit.profile ?? ''}:${unit.work_id ?? unit.session_key ?? unit.session_id ?? unit.job_id ?? index}`}
           >
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
@@ -124,7 +147,7 @@ function ActiveWorkList({ items }: { items: readonly UpdateActiveWorkUnit[] }) {
             {canOpen && (
               <Button
                 className="h-7 shrink-0 px-2 text-xs"
-                onClick={() => openWorkUnitSession(unit)}
+                onClick={() => openWorkUnitSession(unit, owner, ownerMode)}
                 size="sm"
                 type="button"
                 variant={unit.waiting_for_user ? 'default' : 'secondary'}
@@ -141,23 +164,25 @@ function ActiveWorkList({ items }: { items: readonly UpdateActiveWorkUnit[] }) {
 
 function ForceConfirmBlock({
   count,
+  embedded = false,
   forcing,
   onCancel,
   onConfirm
 }: {
   count: number
+  embedded?: boolean
   forcing: boolean
   onCancel: () => void
   onConfirm: () => void
 }) {
   const { t } = useI18n()
   const w = t.updates.wait
+  const boxClass = embedded
+    ? 'grid gap-2.5 border-t border-destructive/30 pt-2.5 text-left'
+    : 'grid gap-2.5 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-left'
 
   return (
-    <div
-      className="grid gap-2.5 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-left"
-      data-testid="backend-update-force-confirm"
-    >
+    <div className={boxClass} data-testid="backend-update-force-confirm">
       <p className="text-xs font-semibold text-foreground">{w.forceConfirmTitle}</p>
       <p className="text-xs leading-relaxed text-muted-foreground">{w.forceConfirmBody(Math.max(1, count))}</p>
       <div className="flex flex-wrap gap-2">
@@ -175,11 +200,15 @@ function ForceConfirmBlock({
 export function BackendUpdatePreflightNotice({
   forcing,
   items,
-  onForceUpdate
+  onForceUpdate,
+  owner,
+  ownerMode
 }: {
   forcing: boolean
   items: readonly UpdateActiveWorkUnit[]
   onForceUpdate: () => void
+  owner?: ResolvedOwner | null
+  ownerMode?: BackendUpdateOwnerMode
 }) {
   const { t } = useI18n()
   const w = t.updates.wait
@@ -202,11 +231,12 @@ export function BackendUpdatePreflightNotice({
         </div>
       </div>
 
-      <ActiveWorkList items={items} />
+      <ActiveWorkList embedded items={items} owner={owner} ownerMode={ownerMode} />
 
       {confirmForce ? (
         <ForceConfirmBlock
           count={items.length}
+          embedded
           forcing={forcing}
           onCancel={() => setConfirmForce(false)}
           onConfirm={onForceUpdate}
@@ -264,7 +294,7 @@ export function BackendUpdateWaitingView({
         {remaining && <p className="text-xs text-muted-foreground">{w.waitingCountdown(remaining)}</p>}
       </div>
 
-      <ActiveWorkList items={wait.activeWork} />
+      <ActiveWorkList items={wait.activeWork} owner={wait.owner} ownerMode={wait.ownerMode} />
 
       <div className={portal ? 'updates-portal-progress' : ''}>
         <Progress aria-label={w.waitingTitle} indeterminate value={0} />

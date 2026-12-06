@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $apiRequestScope } from '@/api/client'
 import { resolveVersionStatus } from '@/lib/version-status'
 import {
   $backendUpdateWait,
@@ -16,7 +17,8 @@ import {
   cancelBackendUpdate,
   forceBackendUpdate,
   reattachRunningBackendUpdate,
-  resetUpdateApplyState
+  resetUpdateApplyState,
+  startActiveUpdate
 } from '@/store/updates'
 import type { ActionStatusResponse } from '@/types/hermes'
 
@@ -244,7 +246,7 @@ describe('backend update wait store (HADESK-425)', () => {
     forced = true
     const forcePromise = forceBackendUpdate()
 
-    expect(updateHermesMock).toHaveBeenLastCalledWith({ force: true })
+    expect(updateHermesMock).toHaveBeenLastCalledWith(expect.objectContaining({ force: true }))
     await vi.advanceTimersByTimeAsync(1500)
 
     const [applyRes, forceRes] = await Promise.all([promise, forcePromise])
@@ -340,5 +342,155 @@ describe('backend update wait store (HADESK-425)', () => {
 
     expect(pill.label).toBe('backend 0.23.6 · waiting · 2')
     expect(pill.tooltip).toContain('Backend update waiting on 2 active tasks')
+  })
+
+  it('pins polling, force, and cancel to the starting backend after switching connections', async () => {
+    $apiRequestScope.set({ connectionId: 'conn-A', profile: 'alpha' })
+    updateHermesMock.mockResolvedValue({
+      action_id: 'act-owner',
+      name: 'hermes-update',
+      ok: true,
+      pid: 500
+    })
+    getActionStatusMock.mockResolvedValue({
+      action_id: 'act-owner',
+      active_work: [{ kind: 'chat', profile: 'alpha', session_id: 's-a', title: 'Task A' }],
+      can_cancel: true,
+      exit_code: null,
+      lines: ['  ⏳ still waiting for idle — 900s left'],
+      name: 'hermes-update',
+      pid: 500,
+      running: true,
+      wait_remaining_s: 900,
+      waiting_for_idle: true
+    })
+    cancelHermesUpdateMock.mockResolvedValue({ cancelled: true, gateway_cancelled: true, ok: true })
+
+    const run = applyBackendUpdate()
+
+    await vi.advanceTimersByTimeAsync(1500)
+    expect($backendUpdateWait.get().owner).toEqual({ connectionId: 'conn-A', profile: 'alpha' })
+
+    // Switch ambient scope to backend B while A continues waiting in the background.
+    $apiRequestScope.set({ connectionId: 'conn-B', profile: 'beta' })
+
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(getActionStatusMock).toHaveBeenLastCalledWith('hermes-update', 2000, undefined, {
+      connectionId: 'conn-A',
+      profile: 'alpha'
+    })
+
+    // Confirming force or cancel while viewing B must still target A.
+    void forceBackendUpdate()
+    expect(updateHermesMock).toHaveBeenLastCalledWith({
+      force: true,
+      owner: { connectionId: 'conn-A', profile: 'alpha' }
+    })
+
+    const cancelled = await cancelBackendUpdate()
+
+    expect(cancelled.ok).toBe(true)
+    expect(cancelHermesUpdateMock).toHaveBeenLastCalledWith({ connectionId: 'conn-A', profile: 'alpha' })
+    await run
+    $apiRequestScope.set({ connectionId: null, profile: null })
+  })
+
+  it('ignores late status resolve and reject replies arriving after cancelBackendUpdate', async () => {
+    updateHermesMock.mockResolvedValue({
+      action_id: 'act-race',
+      name: 'hermes-update',
+      ok: true,
+      pid: 600
+    })
+    cancelHermesUpdateMock.mockResolvedValue({ cancelled: true, gateway_cancelled: true, ok: true })
+
+    // 1) Late resolving getActionStatus must not re-dirty either store after cancel.
+    let resolveLate!: (v: ActionStatusResponse) => void
+    const latePromise = new Promise<ActionStatusResponse>(resolve => {
+      resolveLate = resolve
+    })
+
+    getActionStatusMock.mockReturnValueOnce(latePromise)
+    const run1 = applyBackendUpdate()
+
+    await vi.advanceTimersByTimeAsync(1500)
+    await cancelBackendUpdate()
+
+    resolveLate({
+      action_id: 'act-race',
+      active_work: [{ kind: 'chat', session_id: 's-late', title: 'Stale' }],
+      can_cancel: true,
+      exit_code: null,
+      lines: ['  ⏳ still waiting for idle — 900s left'],
+      name: 'hermes-update',
+      pid: 600,
+      running: true,
+      wait_remaining_s: 900,
+      waiting_for_idle: true
+    })
+    const res1 = await run1
+
+    expect(res1.error).toBe('cancelled')
+    expect($backendUpdateApply.get().applying).toBe(false)
+    expect($backendUpdateApply.get().stage).toBe('idle')
+    expect($backendUpdateWait.get().waitingForIdle).toBe(false)
+
+    // 2) Late rejecting getActionStatus must not flip the cancelled update into `stage: 'restart'`.
+    let rejectLate!: (e: Error) => void
+    const lateErrPromise = new Promise<ActionStatusResponse>((_resolve, reject) => {
+      rejectLate = reject
+    })
+
+    getActionStatusMock.mockReturnValueOnce(lateErrPromise)
+    const run2 = applyBackendUpdate()
+
+    await vi.advanceTimersByTimeAsync(1500)
+    await cancelBackendUpdate()
+
+    rejectLate(new Error('network blip'))
+    const res2 = await run2
+
+    expect(res2.error).toBe('cancelled')
+    expect($backendUpdateApply.get().applying).toBe(false)
+    expect($backendUpdateApply.get().stage).toBe('idle')
+  })
+
+  it('pauses on pre-flight warning when startActiveUpdate("backend") sees active work and starts immediately when idle', async () => {
+    getUpdateActiveWorkMock.mockResolvedValueOnce({
+      active_work: [{ kind: 'chat', profile: 'default', session_id: 's-busy', title: 'Busy run' }],
+      count: 1
+    })
+
+    startActiveUpdate('backend')
+    await vi.waitFor(() => expect(getUpdateActiveWorkMock).toHaveBeenCalledTimes(1))
+    await Promise.resolve()
+
+    expect($updateOverlayOpen.get()).toBe(true)
+    expect($backendUpdateApply.get().applying).toBe(false)
+    expect($backendUpdateWait.get().preflightWork).toHaveLength(1)
+    expect(updateHermesMock).not.toHaveBeenCalled()
+
+    // When idle, startActiveUpdate('backend') proceeds directly to applyBackendUpdate.
+    getUpdateActiveWorkMock.mockResolvedValueOnce({ active_work: [], count: 0 })
+    updateHermesMock.mockResolvedValueOnce({
+      action_id: 'act-idle',
+      name: 'hermes-update',
+      ok: true,
+      pid: 700
+    })
+    getActionStatusMock.mockResolvedValueOnce({
+      action_id: 'act-idle',
+      can_cancel: false,
+      exit_code: 0,
+      lines: ['✓ Update complete!'],
+      name: 'hermes-update',
+      pid: 700,
+      running: false,
+      waiting_for_idle: false
+    })
+
+    startActiveUpdate('backend')
+    await vi.waitFor(() => expect(updateHermesMock).toHaveBeenCalledTimes(1))
+    await vi.advanceTimersByTimeAsync(1500)
   })
 })

@@ -147,15 +147,7 @@ function AppUpdateCard({ close, unseen }: TrayCardProps) {
         label: copy.action,
         run: () => {
           close()
-          const target = $pendingUpdate.get()?.target
-
-          if (target === 'backend') {
-            openUpdateOverlayFor('backend')
-
-            return
-          }
-
-          startActiveUpdate(target)
+          startActiveUpdate($pendingUpdate.get()?.target)
         }
       }}
       description={copy.description}

@@ -167,7 +167,11 @@ describe('backend update waiting card in the notifications tray', () => {
         cancelling: false,
         canCancel: true,
         forcing: false,
+        owner: null,
+        ownerMode: null,
         preflightLoading: false,
+        preflightOwner: null,
+        preflightOwnerMode: null,
         preflightWork: [],
         waitRemainingS: 900,
         waitingForIdle: true

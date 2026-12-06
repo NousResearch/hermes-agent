@@ -300,9 +300,11 @@ test('Portal Webapp backend update wait flow: pre-flight, waiting, open chat, tr
       expect(state.cancelCalls).toBe(1)
       await expect(page.getByText('Update didn’t finish')).toHaveCount(0)
 
-      // 7) Restart update from About and confirm Force stop -> escalates with `{ force: true }` and finishes.
+      // 7) Restart update from About -> pre-flight warning also protects Settings -> About; start then confirm Force stop.
       await expect(page.getByRole('button', { name: 'Update now' })).toBeVisible({ timeout: 30_000 })
       await page.getByRole('button', { name: 'Update now' }).click()
+      await expect(dialog.getByTestId('backend-update-preflight')).toBeVisible({ timeout: 30_000 })
+      await dialog.getByRole('button', { name: 'Update when idle' }).click()
       await expect(dialog.getByText('Waiting for active work to finish')).toBeVisible({ timeout: 30_000 })
 
       await dialog.getByRole('button', { name: 'Stop active work & update now' }).click()

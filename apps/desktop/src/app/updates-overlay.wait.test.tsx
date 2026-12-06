@@ -122,6 +122,14 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Stop active work & update now' }))
       expect(screen.getByText('Stop active work and update now?')).toBeTruthy()
       expect(updateHermesMock).not.toHaveBeenCalled()
+
+      // DESIGN.md: flat hairline list inside the single outer pre-flight box (no nested rounded boxes).
+      const list = screen.getByTestId('backend-update-active-work')
+      const confirm = screen.getByTestId('backend-update-force-confirm')
+
+      expect(list.className).not.toMatch(/\brounded-/)
+      expect(confirm.className).not.toMatch(/\brounded-/)
+      expect(list.querySelector('li')?.className ?? '').not.toMatch(/\brounded-/)
     }
   )
 
@@ -154,12 +162,17 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
         cancelling: false,
         canCancel: true,
         forcing: false,
+        owner: { connectionId: 'conn-A', profile: 'dev' },
+        ownerMode: 'remote',
         preflightLoading: false,
+        preflightOwner: null,
+        preflightOwnerMode: null,
         preflightWork: [],
         waitRemainingS: 1554,
         waitingForIdle: true
       })
 
+      // Ambient connection moved to remote-1, while the waiting update is owned by conn-A.
       renderOverlay()
 
       expect(screen.getByText('Waiting for active work to finish')).toBeTruthy()
@@ -168,7 +181,7 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
       expect(screen.getByText('Needs your answer')).toBeTruthy()
       expect(screen.getByRole('button', { name: 'Cancel update' })).toBeTruthy()
 
-      // Clicking Open chat closes the modal and navigates directly to the blocking session.
+      // Clicking Open chat closes the modal and navigates directly to the owning connection (conn-A).
       fireEvent.click(screen.getByRole('button', { name: 'Open chat' }))
       expect($updateOverlayOpen.get()).toBe(false)
       expect(openSessionMock).toHaveBeenCalledWith(
@@ -176,7 +189,7 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
         expect.any(Function),
         'in-place',
         expect.objectContaining({
-          ownerRoute: expect.objectContaining({ connectionId: 'remote-1', profile: 'dev' }),
+          ownerRoute: expect.objectContaining({ connectionId: 'conn-A', mode: 'remote', profile: 'dev' }),
           workspaceMode: 'sessions'
         })
       )
@@ -199,7 +212,11 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
       cancelling: false,
       canCancel: false,
       forcing: false,
+      owner: null,
+      ownerMode: null,
       preflightLoading: false,
+      preflightOwner: null,
+      preflightOwnerMode: null,
       preflightWork: [],
       waitRemainingS: null,
       waitingForIdle: true

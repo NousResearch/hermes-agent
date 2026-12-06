@@ -8,8 +8,12 @@
 
 import { atom } from 'nanostores'
 
+import { type ResolvedOwner, resolveOwnerNow } from '@/api/client'
 import { cancelHermesUpdate, getUpdateActiveWork } from '@/hermes'
+import { $connection } from '@/store/session'
 import type { ActionStatusResponse, UpdateActiveWorkUnit } from '@/types/hermes'
+
+export type BackendUpdateOwnerMode = 'local' | 'remote' | null
 
 export interface BackendUpdateWaitState {
   waitingForIdle: boolean
@@ -19,8 +23,12 @@ export interface BackendUpdateWaitState {
   cancelling: boolean
   forcing: boolean
   cancelError: string | null
+  owner: ResolvedOwner | null
+  ownerMode: BackendUpdateOwnerMode
   preflightWork: readonly UpdateActiveWorkUnit[]
   preflightLoading: boolean
+  preflightOwner: ResolvedOwner | null
+  preflightOwnerMode: BackendUpdateOwnerMode
 }
 
 const INITIAL_WAIT: BackendUpdateWaitState = {
@@ -31,8 +39,12 @@ const INITIAL_WAIT: BackendUpdateWaitState = {
   cancelling: false,
   forcing: false,
   cancelError: null,
+  owner: null,
+  ownerMode: null,
   preflightWork: [],
-  preflightLoading: false
+  preflightLoading: false,
+  preflightOwner: null,
+  preflightOwnerMode: null
 }
 
 export const $backendUpdateWait = atom<BackendUpdateWaitState>(INITIAL_WAIT)
@@ -51,23 +63,36 @@ export function bumpBackendWaitCancelGeneration(): number {
   return cancelGeneration
 }
 
+export function setBackendUpdateWaitOwner(owner: ResolvedOwner | null, ownerMode: BackendUpdateOwnerMode): void {
+  const current = $backendUpdateWait.get()
+  $backendUpdateWait.set({ ...current, owner, ownerMode })
+}
+
 export function resetBackendUpdateWait(options?: { keepPreflight?: boolean }): void {
   const current = $backendUpdateWait.get()
 
   $backendUpdateWait.set({
     ...INITIAL_WAIT,
-    preflightWork: options?.keepPreflight ? current.preflightWork : []
+    preflightWork: options?.keepPreflight ? current.preflightWork : [],
+    preflightOwner: options?.keepPreflight ? current.preflightOwner : null,
+    preflightOwnerMode: options?.keepPreflight ? current.preflightOwnerMode : null
   })
 }
 
 export function clearBackendUpdatePreflight(): void {
   const current = $backendUpdateWait.get()
 
-  if (current.preflightWork.length === 0 && !current.preflightLoading) {
+  if (current.preflightWork.length === 0 && !current.preflightLoading && !current.preflightOwner) {
     return
   }
 
-  $backendUpdateWait.set({ ...current, preflightWork: [], preflightLoading: false })
+  $backendUpdateWait.set({
+    ...current,
+    preflightWork: [],
+    preflightLoading: false,
+    preflightOwner: null,
+    preflightOwnerMode: null
+  })
 }
 
 export function ingestBackendWaitStatus(status: ActionStatusResponse): void {
@@ -93,39 +118,62 @@ export function ingestBackendWaitStatus(status: ActionStatusResponse): void {
 
 let preflightRequestSeq = 0
 
-export async function refreshBackendUpdatePreflight(): Promise<readonly UpdateActiveWorkUnit[]> {
+export async function refreshBackendUpdatePreflight(
+  owner?: ResolvedOwner,
+  ownerMode?: BackendUpdateOwnerMode
+): Promise<readonly UpdateActiveWorkUnit[]> {
   const seq = ++preflightRequestSeq
-  $backendUpdateWait.set({ ...$backendUpdateWait.get(), preflightLoading: true })
+  const resolvedOwner = owner ?? resolveOwnerNow()
+  const resolvedMode = ownerMode ?? $connection.get()?.mode ?? null
+  $backendUpdateWait.set({
+    ...$backendUpdateWait.get(),
+    preflightLoading: true,
+    preflightOwner: resolvedOwner,
+    preflightOwnerMode: resolvedMode
+  })
 
   try {
-    const response = await getUpdateActiveWork()
+    const response = await getUpdateActiveWork(resolvedOwner)
     const items = Array.isArray(response?.active_work) ? response.active_work : []
 
     if (seq === preflightRequestSeq) {
-      $backendUpdateWait.set({ ...$backendUpdateWait.get(), preflightLoading: false, preflightWork: items })
+      $backendUpdateWait.set({
+        ...$backendUpdateWait.get(),
+        preflightLoading: false,
+        preflightWork: items,
+        preflightOwner: resolvedOwner,
+        preflightOwnerMode: resolvedMode
+      })
     }
 
     return items
   } catch {
     if (seq === preflightRequestSeq) {
-      $backendUpdateWait.set({ ...$backendUpdateWait.get(), preflightLoading: false, preflightWork: [] })
+      $backendUpdateWait.set({
+        ...$backendUpdateWait.get(),
+        preflightLoading: false,
+        preflightWork: [],
+        preflightOwner: resolvedOwner,
+        preflightOwnerMode: resolvedMode
+      })
     }
 
     return []
   }
 }
 
-export async function requestCancelBackendUpdate(): Promise<{ ok: boolean; error?: string }> {
+export async function requestCancelBackendUpdate(owner?: ResolvedOwner): Promise<{ ok: boolean; error?: string }> {
   const current = $backendUpdateWait.get()
 
   if (current.cancelling) {
     return { ok: false }
   }
 
+  const targetOwner = owner ?? current.owner ?? undefined
   $backendUpdateWait.set({ ...current, cancelling: true, cancelError: null })
 
   try {
-    const response = await cancelHermesUpdate()
+    const response = await cancelHermesUpdate(targetOwner)
 
     if (response?.cancelled) {
       bumpBackendWaitCancelGeneration()

@@ -275,8 +275,8 @@ class ACPClient:
     attributes below are only the fallback when a caller passes neither.
     """
 
-    # Declared for agent/auxiliary_client.py: this shim drives an ACP subprocess over stdio, so it is
-    # already a complete client (never re-dispatch through a wire adapter) and async-safe as-is.
+    # This is a complete native client: never rebuild it over HTTP. The auxiliary async path
+    # adapts a synchronous chat create at its client-conversion seam without mutating this client.
     HERMES_SKIP_TRANSPORT_WRAP = True
     HERMES_SKIP_ASYNC_WRAP = True
 

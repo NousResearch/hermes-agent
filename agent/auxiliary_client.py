@@ -33,6 +33,8 @@ from agent.error_classifier import (
     is_reasoning_field_rejection,
     is_reasoning_required_rejection,
 )
+from agent.auxiliary_async_compat import async_client_for_opted_out_sync_client
+from agent.auxiliary_client_registry import _effective_provider_for_client
 from agent.auxiliary_custom_credentials import (
     _normalize_api_key, declared_custom_credential_identity, declared_custom_key_for_base_url, entry_pool_key,
     fast_catalog_provider)
@@ -4437,14 +4439,6 @@ def _resolve_auto_route(
     return _try_discovery_chain()
 
 
-def _effective_provider_for_client(client: Any, fallback: str) -> str:
-    """Return the concrete provider selected for an auto-routed client."""
-    effective_provider = getattr(client, "_hermes_aux_effective_provider", "")
-    if isinstance(effective_provider, str) and effective_provider:
-        return effective_provider
-    return str(fallback or "")
-
-
 def _classification_provider(client: Any, fallback: str, main_runtime: Optional[dict[str, Any]] = None) -> str:
     """The provider a failure on ``client`` is classified on: the one discovery built it for, else its route. A route
     label (``custom``, ``auto``, ``api-key``) names no profile: the pool recovery would act on stands in, so the one
@@ -4477,9 +4471,9 @@ def _to_async_client(sync_client, model: str, is_vision: bool = False):
     async_cls = getattr(type(sync_client), "HERMES_ASYNC_CLIENT", None)
     if callable(async_cls):
         return async_cls(sync_client), model
-    # ACP shims (subprocess, not an HTTP pool) are already async-safe and opt out of the wrapper.
+    # Keep the native client intact; only adapt its async call surface, not its sync callers.
     if _client_declares(sync_client, "HERMES_SKIP_ASYNC_WRAP"):
-        return sync_client, model
+        return async_client_for_opted_out_sync_client(sync_client), model
     sync_base_url = str(sync_client.base_url)
     # A key_cmd/Entra client keeps its credential in the SDK's per-request provider slot, not in
     # ``.api_key`` (which stays ""); rebuilding from the snapshot alone ships NO Authorization

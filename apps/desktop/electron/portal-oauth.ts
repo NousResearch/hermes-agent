@@ -20,6 +20,8 @@ import type { NativeTokenSet } from './native-oauth'
 
 export const PORTAL_CLIENT_ID = 'hermes-desktop'
 export const PORTAL_SCOPE = 'agents:read agents:connect'
+/** A Machines-page account sign-in also creates and starts machines. */
+export const PORTAL_ACCOUNT_SCOPE = 'agents:read agents:connect agents:write'
 export const TOKEN_EXCHANGE_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:token-exchange'
 export const ACCESS_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:access_token'
 
@@ -44,7 +46,8 @@ function trimBase(portalBaseUrl: string): string {
 /** §1 — the URL the system browser opens. Space in scope is %20, per contract. */
 export function buildPortalAuthorizeUrl(
   portalBaseUrl: string,
-  params: { challenge: string; redirectUri: string; state: string }
+  params: { challenge: string; redirectUri: string; state: string },
+  scope: string = PORTAL_SCOPE
 ): string {
   const query = [
     ['response_type', 'code'],
@@ -53,7 +56,7 @@ export function buildPortalAuthorizeUrl(
     ['state', params.state],
     ['code_challenge', params.challenge],
     ['code_challenge_method', 'S256'],
-    ['scope', PORTAL_SCOPE]
+    ['scope', scope]
   ]
     .map(([key, value]) => `${key}=${encodeURIComponent(value)}`)
     .join('&')
@@ -208,6 +211,34 @@ export function retryAfterSeconds(error: unknown, nowMs: number): number {
   }
 
   return Math.min(MAX_RETRY_AFTER_SECONDS, Math.max(1, seconds))
+}
+
+/** Who a desktop token belongs to, read from its (unverified, our own) claims: the person
+ *  (`sub`), the team it is pinned to (`org_id`), its granted scopes and a display label. */
+export interface PortalTokenIdentity {
+  userId: string
+  orgId: string
+  scopes: string[]
+  label: null | string
+}
+
+export function portalTokenIdentity(accessToken: string): null | PortalTokenIdentity {
+  const claims = jwtClaims(accessToken)
+  const sub = claims?.sub
+  const orgId = claims?.org_id
+
+  if (typeof sub !== 'string' || !sub || typeof orgId !== 'string' || !orgId) {
+    return null
+  }
+
+  const label = [claims?.email, claims?.name].find(value => typeof value === 'string' && value.trim())
+
+  return {
+    userId: sub,
+    orgId,
+    scopes: typeof claims?.scope === 'string' ? claims.scope.split(/\s+/).filter(Boolean) : [],
+    label: typeof label === 'string' ? label.trim() : null
+  }
 }
 
 /** The org the desktop token is pinned to (`org_id` claim), for display only. */

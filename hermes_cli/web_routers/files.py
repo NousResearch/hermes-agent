@@ -47,13 +47,14 @@ from hermes_cli.web_upload_limit import CHAT_IMAGE_MAX_BYTES
 from hermes_cli.web_server_surface import route_on
 from hermes_cli.web_server_files import (
     SANDBOX_NOT_FOUND, _agent_fs_path, _agent_path_scope, _file_url_path, _fs_path, _hosted_fs_read_guard,
-    _is_unmapped_container_path, _managed_file_entry, _managed_response_meta, _resolve_managed_path,
-    _session_workspace,
+    _is_unmapped_container_path, _managed_file_entry, _managed_files_policy, _managed_response_meta,
+    _resolve_managed_path, _session_workspace,
 )
 from hermes_cli.web_models import (
-    ChatImageUpload, FileTicketRequest, FsWriteText, ManagedDirectoryCreate, ManagedFileDelete,
+    ChatImageUpload, FileTicketRequest, FsRename, FsWriteText, ManagedDirectoryCreate, ManagedFileDelete,
     ManagedFileUpload,
 )
+from hermes_cli.web_fs_rename import rename_local, validate_rename_name
 from utils import atomic_write_bytes, atomic_write_text
 
 # v0.23.3 and earlier gateways cache agent.file_safety at boot before hermes_credential_homes existed.
@@ -516,20 +517,24 @@ def _raise_fs_backend_error(exc: Exception) -> None:
     status = {
         "EACCES": 403,
         "ECONN": 503,
+        "EEXIST": 409,
         "EFBIG": 413,
         "EINVAL": 400,
         "EIO": 502,
         "ENOENT": 404,
         "ENOTREG": 400,
+        "EUNSUPPORTED": 501,
     }.get(exc.code, 400)
     detail = {
         "EACCES": "File is not readable",
         "ECONN": "SSH workspace is unavailable",
+        "EEXIST": "Path already exists",
         "EFBIG": "File too large",
         "EINVAL": "Invalid path",
         "EIO": "SSH workspace request failed",
         "ENOENT": "File not found",
         "ENOTREG": "Only regular files can be read",
+        "EUNSUPPORTED": "SSH rename requires Python 3 and atomic no-replace rename support on the remote host",
     }.get(exc.code, str(exc) or "Filesystem request failed")
     raise HTTPException(status_code=status, detail=detail)
 
@@ -1332,6 +1337,55 @@ async def fs_write_text(payload: FsWriteText, profile: Optional[str] = None):
     with _io_errors("File is not writable", "Could not write file"):
         atomic_write_text(target, text, preserve_mode=True)
     return {"ok": True, "path": str(target), "byteSize": len(text.encode("utf-8"))}
+
+
+def _configured_terminal_backend(profile: Optional[str] = None) -> str:
+    with _profile_scope(profile):
+        terminal = dict(load_config().get("terminal") or {})
+    return str(terminal.get("backend") or "local").strip().lower()
+
+
+@router.post("/api/fs/rename")
+async def fs_rename(
+    payload: FsRename,
+    request: Request,
+    profile: Optional[str] = None,
+):
+    """Rename a workspace file or directory in place (server-backed File Browser rename)."""
+    _require_token(request)
+    profile_home = _fs_profile_home(profile)
+    backend = await asyncio.to_thread(_fs_backend, profile)
+    if backend is not None:
+        from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError
+
+        name = validate_rename_name(payload.name)
+        try:
+            renamed = await asyncio.to_thread(backend.rename, payload.path, name)
+        except SshWorkspaceFsError as exc:
+            _raise_fs_backend_error(exc)
+        return {"ok": True, "path": renamed}
+
+    configured = await asyncio.to_thread(_configured_terminal_backend, profile)
+    if configured != "local":
+        raise HTTPException(
+            status_code=501,
+            detail=f"Filesystem rename is not supported for terminal backend '{configured}'",
+        )
+
+    policy = _managed_files_policy(request)
+
+    def _do_local_rename() -> Path:
+        with _config_profile_scope(profile):
+            return rename_local(
+                payload.path,
+                payload.name,
+                policy=policy,
+                profile_home=profile_home,
+                refuse_sensitive_write=_refuse_sensitive_write,
+            )
+
+    renamed_path = await asyncio.to_thread(_do_local_rename)
+    return {"ok": True, "path": str(renamed_path)}
 
 
 async def _fs_download_path(

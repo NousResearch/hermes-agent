@@ -945,6 +945,106 @@ export function setPreviewRenderMode(tabId: string, renderMode: PreviewRenderMod
   $previewTabs.set(current.map((item, i) => (i === index ? { ...item, target: { ...item.target, renderMode } } : item)))
 }
 
+function renamedFileUrl(path: string): string {
+  const isWindowsUnc = path.startsWith('\\\\')
+  const normalized = isWindowsUnc || /^[a-z]:[\\/]/i.test(path) ? path.replace(/\\/g, '/') : path
+  const encoded = normalized
+    .split('/')
+    .map(part => encodeURIComponent(part))
+    .join('/')
+
+  if (isWindowsUnc) {
+    return `file://${encoded.slice(2)}`
+  }
+
+  return `file://${encoded.startsWith('/') ? encoded : `/${encoded}`}`
+}
+
+function fileBasename(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() || path
+}
+
+function fileExtension(path: string): string {
+  const base = fileBasename(path)
+  const dot = base.lastIndexOf('.')
+
+  return dot > 0 ? base.slice(dot).toLowerCase() : ''
+}
+
+let silentPreviewTabUpdate = false
+
+/** True while a background metadata rewrite (such as retargeting an open file
+ *  tab after an in-place rename) is updating `$previewTabs` without intending
+ *  to steal focus away from the active pane (e.g. the File Browser). */
+export function isSilentPreviewTabUpdate(): boolean {
+  return silentPreviewTabUpdate
+}
+
+/** Retarget open file preview tabs after an in-place file or folder rename so
+ *  tab titles, reloads, and subsequent spot-editor saves follow the new path
+ *  without duplicating or tombstoning the tab. */
+export function retargetPreviewTabsForRename(oldPath: string, newPath: string): void {
+  const oldNorm = oldPath.replace(/^file:\/\//, '').replace(/[\\/]+$/, '')
+  const newNorm = newPath.replace(/^file:\/\//, '').replace(/[\\/]+$/, '')
+
+  if (!oldNorm || !newNorm || oldNorm === newNorm) {
+    return
+  }
+
+  const current = $previewTabs.get()
+  let changed = false
+
+  const next = current.map(tab => {
+    if (tab.target.kind !== 'file') {
+      return tab
+    }
+
+    const key = canonicalFileKey(tab.target)
+    const exact = key === oldNorm
+    const descendant = !exact && (key.startsWith(`${oldNorm}/`) || key.startsWith(`${oldNorm}\\`))
+
+    if (!exact && !descendant) {
+      return tab
+    }
+
+    changed = true
+    const nextPath = exact ? newNorm : `${newNorm}${key.slice(oldNorm.length)}`
+    const nextUrl = /^file:\/\//i.test(tab.target.url) ? renamedFileUrl(nextPath) : nextPath
+    const nextSource =
+      tab.target.source === tab.target.url
+        ? nextUrl
+        : tab.target.source === oldNorm ||
+            tab.target.source.startsWith(`${oldNorm}/`) ||
+            tab.target.source.startsWith(`${oldNorm}\\`)
+          ? nextPath
+          : tab.target.source
+    const extChanged = exact && fileExtension(key) !== fileExtension(nextPath)
+
+    return {
+      ...tab,
+      target: {
+        ...tab.target,
+        label: exact ? fileBasename(nextPath) : tab.target.label,
+        language: extChanged ? undefined : tab.target.language,
+        missing: undefined,
+        path: nextPath,
+        source: nextSource,
+        url: nextUrl
+      }
+    }
+  })
+
+  if (changed) {
+    silentPreviewTabUpdate = true
+
+    try {
+      $previewTabs.set(next)
+    } finally {
+      silentPreviewTabUpdate = false
+    }
+  }
+}
+
 /** Open (or re-front) the tab for `target`. Re-opening an existing tab refreshes
  *  its target so a stale label/path can't outlive the thing it points at. The
  *  only way anything reaches a preview.

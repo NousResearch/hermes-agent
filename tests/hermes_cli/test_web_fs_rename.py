@@ -1,0 +1,459 @@
+"""Behavior contracts for server-backed POST /api/fs/rename, /api/status fs_rename, and Webapp relay."""
+
+from __future__ import annotations
+
+import errno
+import os
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import httpx
+import pytest
+from starlette.testclient import TestClient
+
+from hermes_cli import ssh_workspace_fs, web_server
+from hermes_cli.sqlite_safe_read import connect_tracked
+from hermes_cli.web_routers import files as file_routes
+from hermes_cli.web_routers import webapp_relay_proxy
+from tests.hermes_cli.test_webapp_socket_tickets import _SESSION, serve_webapp
+
+
+@pytest.fixture
+def fs_workspace(tmp_path, monkeypatch):
+    user = tmp_path / "user"
+    home = user / ".hermes"
+    home.mkdir(parents=True)
+    work = user / "workspace"
+    work.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: user)
+    monkeypatch.setenv("HOME", str(user))
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_DASHBOARD_FILES_ROOT", raising=False)
+    monkeypatch.delenv("HERMES_WRITE_SAFE_ROOT", raising=False)
+    monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: None)
+    monkeypatch.setattr(file_routes, "load_config", lambda: {"terminal": {"backend": "local"}})
+    previous_auth_required = getattr(web_server.app.state, "auth_required", None)
+    web_server.app.state.auth_required = False
+    client = TestClient(web_server.app)
+    client.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
+    try:
+        yield user, home, work, client
+    finally:
+        client.close()
+        if previous_auth_required is None:
+            if hasattr(web_server.app.state, "auth_required"):
+                delattr(web_server.app.state, "auth_required")
+        else:
+            web_server.app.state.auth_required = previous_auth_required
+
+
+def _rename(client: TestClient, path: Path | str, name: str, *, profile: str | None = None):
+    params = {"profile": profile} if profile is not None else None
+    return client.post("/api/fs/rename", json={"path": str(path), "name": name}, params=params)
+
+
+def test_rename_requires_authentication(fs_workspace):
+    _user, _home, work, _client = fs_workspace
+    target = work / "notes.txt"
+    target.write_text("hello")
+    with TestClient(web_server.app) as anon:
+        response = anon.post("/api/fs/rename", json={"path": str(target), "name": "renamed.txt"})
+    assert response.status_code == 401
+    assert target.read_text() == "hello"
+    assert not (work / "renamed.txt").exists()
+
+
+def test_rename_regular_file_and_directory_in_place(fs_workspace):
+    _user, _home, work, client = fs_workspace
+    src_file = work / "draft.md"
+    src_file.write_text("# draft")
+
+    resp = _rename(client, src_file, "final.md")
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"ok": True, "path": str(work / "final.md")}
+    assert not src_file.exists()
+    assert (work / "final.md").read_text() == "# draft"
+
+    src_dir = work / "folder"
+    src_dir.mkdir()
+    (src_dir / "nested.txt").write_text("nested-body")
+
+    dir_resp = _rename(client, src_dir, "renamed-folder")
+    assert dir_resp.status_code == 200, dir_resp.text
+    assert dir_resp.json() == {"ok": True, "path": str(work / "renamed-folder")}
+    assert not src_dir.exists()
+    assert (work / "renamed-folder" / "nested.txt").read_text() == "nested-body"
+
+
+def test_rename_same_name_checks_existence_first(fs_workspace):
+    _user, _home, work, client = fs_workspace
+    existing = work / "same.txt"
+    existing.write_text("keep")
+
+    ok = _rename(client, existing, "same.txt")
+    assert ok.status_code == 200
+    assert ok.json() == {"ok": True, "path": str(existing)}
+    assert existing.read_text() == "keep"
+
+    missing = work / "missing.txt"
+    miss = _rename(client, missing, "missing.txt")
+    assert miss.status_code == 404
+
+
+def test_rename_missing_source_returns_404(fs_workspace):
+    _user, _home, work, client = fs_workspace
+    resp = _rename(client, work / "nope.txt", "still-nope.txt")
+    assert resp.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "bad_name",
+    ["", "   ", ".", "..", "a/b", "a\\b", "../escape", "sub/file.txt", "null\x00byte"],
+)
+def test_rename_rejects_invalid_basenames(fs_workspace, bad_name):
+    _user, _home, work, client = fs_workspace
+    src = work / "keep.txt"
+    src.write_text("safe")
+    resp = _rename(client, src, bad_name)
+    assert resp.status_code == 400
+    assert src.read_text() == "safe"
+
+
+@pytest.mark.parametrize(
+    "bad_path_factory",
+    [
+        lambda _w: "",
+        lambda _w: "relative.txt",
+        lambda w: f"file://{w}/keep.txt",
+        lambda w: f"{w}/sub/../keep.txt",
+        lambda w: f"{w}/./keep.txt",
+        lambda w: f"{w}/keep\x00.txt",
+        lambda _w: r"\\?\C:\Windows\System32\drivers\etc\hosts",
+    ],
+)
+def test_rename_rejects_traversal_and_invalid_source_paths(fs_workspace, bad_path_factory):
+    _user, _home, work, client = fs_workspace
+    (work / "sub").mkdir()
+    src = work / "keep.txt"
+    src.write_text("safe")
+    resp = _rename(client, bad_path_factory(work), "other.txt")
+    assert resp.status_code == 400
+    assert src.read_text() == "safe"
+    assert not (work / "other.txt").exists()
+
+
+def test_rename_refuses_existing_destination_file_dir_and_dangling_link(fs_workspace):
+    _user, _home, work, client = fs_workspace
+    src = work / "src.txt"
+    src.write_text("src")
+
+    dst_file = work / "existing.txt"
+    dst_file.write_text("existing")
+    assert _rename(client, src, dst_file.name).status_code == 409
+    assert src.read_text() == "src"
+    assert dst_file.read_text() == "existing"
+
+    dst_dir = work / "existing_dir"
+    dst_dir.mkdir()
+    assert _rename(client, src, dst_dir.name).status_code == 409
+    assert src.read_text() == "src"
+    assert dst_dir.is_dir()
+
+    if os.name != "nt":
+        dangling = work / "dangling_link"
+        dangling.symlink_to(work / "does_not_exist")
+        assert _rename(client, src, dangling.name).status_code == 409
+        assert src.read_text() == "src"
+        assert dangling.is_symlink()
+
+
+@pytest.mark.platforms("posix")
+def test_rename_rejects_symlinked_parent_directory(fs_workspace):
+    user, _home, work, client = fs_workspace
+    outside = user / "outside"
+    outside.mkdir()
+    secret = outside / "target.txt"
+    secret.write_text("untouched")
+    escape_dir = work / "linkdir"
+    escape_dir.symlink_to(outside, target_is_directory=True)
+
+    resp = _rename(client, escape_dir / "target.txt", "hijacked.txt")
+    assert resp.status_code == 400
+    assert secret.read_text() == "untouched"
+    assert not (outside / "hijacked.txt").exists()
+
+
+@pytest.mark.platforms("posix")
+def test_rename_handles_final_symlink_entry_and_blocks_locked_root_escape(fs_workspace, monkeypatch):
+    user, _home, work, client = fs_workspace
+    outside = user / "outside"
+    outside.mkdir()
+    outside_file = outside / "outside.txt"
+    outside_file.write_text("outside")
+
+    referent = work / "referent.txt"
+    referent.write_text("inside")
+    inside_link = work / "inside_link.txt"
+    inside_link.symlink_to(referent)
+
+    dangling = work / "dangling.txt"
+    dangling.symlink_to(work / "missing_referent.txt")
+
+    # Unlocked workspace: ordinary and dangling symlinks rename lexically without touching referent.
+    r1 = _rename(client, inside_link, "inside_link_renamed.txt")
+    assert r1.status_code == 200, r1.text
+    assert not os.path.lexists(inside_link)
+    assert (work / "inside_link_renamed.txt").is_symlink()
+    assert referent.read_text() == "inside"
+
+    r2 = _rename(client, dangling, "dangling_renamed.txt")
+    assert r2.status_code == 200, r2.text
+    assert not os.path.lexists(dangling)
+    assert (work / "dangling_renamed.txt").is_symlink()
+
+    # Locked managed root: symlink escaping locked_root is refused, inside symlink still allowed.
+    monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", str(work))
+    escape_link = work / "escape_link.txt"
+    escape_link.symlink_to(outside_file)
+
+    assert _rename(client, escape_link, "escape_renamed.txt").status_code == 403
+    assert os.path.lexists(escape_link)
+    assert not os.path.lexists(work / "escape_renamed.txt")
+
+    nested = work / "nested_escape_dir"
+    nested.mkdir()
+    (nested / "bad_link").symlink_to(outside_file)
+    assert _rename(client, nested, "nested_renamed").status_code == 403
+    assert nested.is_dir()
+
+    assert _rename(client, outside_file, "moved.txt").status_code == 403
+    assert outside_file.read_text() == "outside"
+
+    assert _rename(client, work, "work_renamed").status_code == 400
+    assert work.is_dir()
+
+    assert _rename(client, work / "inside_link_renamed.txt", "inside_link_v2.txt").status_code == 200
+    assert (work / "inside_link_v2.txt").is_symlink()
+
+
+def test_rename_refuses_protected_roots_and_sensitive_paths(fs_workspace, monkeypatch):
+    user, home, work, client = fs_workspace
+
+    # Protected roots and ancestors
+    assert _rename(client, Path(work.anchor), "root2").status_code == 400
+    assert _rename(client, user, "user2").status_code == 400
+    assert _rename(client, home, "hermes2").status_code == 400
+
+    # Sensitive source and destination basenames
+    env_file = work / ".env"
+    env_file.write_text("SECRET=1")
+    assert _rename(client, env_file, "plain.txt").status_code == 403
+    assert env_file.read_text() == "SECRET=1"
+
+    plain = work / "plain.txt"
+    plain.write_text("hello")
+    assert _rename(client, plain, ".env").status_code == 403
+    assert _rename(client, plain, "config.yaml").status_code == 403
+    assert _rename(client, plain, "auth.json").status_code == 403
+    assert plain.read_text() == "hello"
+
+    # Approval-gated login shell rc under HOME
+    bashrc = user / ".bashrc"
+    bashrc.write_text("# rc")
+    assert _rename(client, bashrc, "bashrc.bak").status_code == 403
+    assert bashrc.read_text() == "# rc"
+
+    # Nested sensitive entry inside renamed directory
+    tree = work / "project_tree"
+    (tree / "sub").mkdir(parents=True)
+    (tree / "sub" / ".env.local").write_text("TOKEN=x")
+    assert _rename(client, tree, "project_tree_2").status_code == 403
+    assert tree.is_dir()
+
+    # Symlink pointing to sensitive file
+    if os.name != "nt":
+        link_to_env = work / "alias.txt"
+        link_to_env.symlink_to(env_file)
+        assert _rename(client, link_to_env, "alias2.txt").status_code == 403
+        assert os.path.lexists(link_to_env)
+
+    # HERMES_WRITE_SAFE_ROOT confinement
+    safe_dir = work / "safe_only"
+    safe_dir.mkdir()
+    monkeypatch.setenv("HERMES_WRITE_SAFE_ROOT", str(safe_dir))
+    assert _rename(client, plain, "plain2.txt").status_code == 403
+    safe_file = safe_dir / "ok.txt"
+    safe_file.write_text("ok")
+    assert _rename(client, safe_file, "ok2.txt").status_code == 200
+    assert (safe_dir / "ok2.txt").read_text() == "ok"
+
+
+def test_rename_refuses_live_tracked_sqlite_database_and_parent_dir(fs_workspace):
+    _user, _home, work, client = fs_workspace
+    db_dir = work / "db_tree"
+    db_dir.mkdir()
+    db_path = db_dir / "live.sqlite"
+    conn = connect_tracked(db_path)
+    try:
+        conn.execute("CREATE TABLE items (v TEXT)")
+        conn.execute("INSERT INTO items VALUES ('ok')")
+        conn.commit()
+        assert _rename(client, db_path, "live2.sqlite").status_code == 409
+        assert _rename(client, db_dir, "db_tree_2").status_code == 409
+        assert conn.execute("SELECT v FROM items").fetchone() == ("ok",)
+    finally:
+        conn.close()
+
+
+def test_rename_atomic_noreplace_race_and_exdev_handling(fs_workspace, monkeypatch):
+    _user, _home, work, client = fs_workspace
+    src = work / "race_src.txt"
+    src.write_text("src")
+    dst = work / "race_dst.txt"
+
+    from hermes_cli import web_fs_rename
+
+    real_noreplace = web_fs_rename._rename_noreplace
+
+    def racy_rename(source: Path, destination: Path) -> None:
+        destination.write_text("concurrent-winner")
+        real_noreplace(source, destination)
+
+    monkeypatch.setattr(web_fs_rename, "_rename_noreplace", racy_rename)
+    assert _rename(client, src, dst.name).status_code == 409
+    assert src.read_text() == "src"
+    assert dst.read_text() == "concurrent-winner"
+
+    def exdev_rename(_source: Path, _destination: Path) -> None:
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    monkeypatch.setattr(web_fs_rename, "_rename_noreplace", exdev_rename)
+    exdev_resp = _rename(client, src, "other_name.txt")
+    assert exdev_resp.status_code == 409
+    assert src.read_text() == "src"
+
+
+def test_rename_profile_scoping_and_backend_routing(fs_workspace, monkeypatch):
+    _user, _home, work, client = fs_workspace
+    src = work / "item.txt"
+    src.write_text("body")
+
+    # Unknown profile fails cleanly with 404.
+    assert _rename(client, src, "item2.txt", profile="does-not-exist").status_code == 404
+    assert src.exists()
+
+    # Non-local unsupported terminal backend refuses with 501.
+    monkeypatch.setattr(file_routes, "load_config", lambda: {"terminal": {"backend": "docker"}})
+    assert _rename(client, src, "item2.txt").status_code == 501
+    assert src.exists()
+
+    # SSH backend routes through backend.rename and maps backend error codes.
+    calls = []
+
+    class FakeSshFs:
+        def rename(self, path: str, name: str) -> str:
+            calls.append((path, name))
+            if name == "exists.txt":
+                raise ssh_workspace_fs.SshWorkspaceFsError("EEXIST")
+            if name == "unsupported.txt":
+                raise ssh_workspace_fs.SshWorkspaceFsError("EUNSUPPORTED")
+            return f"/srv/work/{name}"
+
+    monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: FakeSshFs())
+    ok = _rename(client, "/srv/work/old.txt", "new.txt")
+    assert ok.status_code == 200
+    assert ok.json() == {"ok": True, "path": "/srv/work/new.txt"}
+    assert calls[0] == ("/srv/work/old.txt", "new.txt")
+    assert _rename(client, "/srv/work/old.txt", "exists.txt").status_code == 409
+    assert _rename(client, "/srv/work/old.txt", "unsupported.txt").status_code == 501
+
+
+def test_ssh_workspace_rename_guard_and_invalid_inputs():
+    fake_env = MagicMock()
+    fake_env.cwd = "/srv/project"
+    fake_env._remote_home = "/home/dev"
+    fake_env.timeout = 30
+    fake_env.execute.return_value = {"returncode": 0, "output": ""}
+    fs = ssh_workspace_fs.SshWorkspaceFs(fake_env)
+
+    assert fs.rename("/srv/project/old.txt", "new.txt") == "/srv/project/new.txt"
+    cmd = fake_env.execute.call_args[0][0]
+    assert "renameat2" in cmd
+    assert "__HERMES_FS_ERROR__" in cmd
+
+    with pytest.raises(ssh_workspace_fs.SshWorkspaceFsError) as bad_path:
+        fs.rename("/srv/project/../escape.txt", "new.txt")
+    assert bad_path.value.code == "EINVAL"
+
+    with pytest.raises(ssh_workspace_fs.SshWorkspaceFsError) as bad_name:
+        fs.rename("/srv/project/old.txt", "../bad")
+    assert bad_name.value.code == "EINVAL"
+
+
+def test_status_advertises_fs_rename_capability_for_verified_callers(fs_workspace, monkeypatch):
+    _user, _home, _work, client = fs_workspace
+    from hermes_cli.web_routers import status as status_routes
+
+    monkeypatch.setattr(status_routes, "load_config", lambda: {"terminal": {"backend": "local"}})
+    local_status = client.get("/api/status").json()
+    assert local_status["fs_rename"] is True
+
+    monkeypatch.setattr(status_routes, "load_config", lambda: {"terminal": {"backend": "docker"}})
+    docker_status = client.get("/api/status").json()
+    assert docker_status["fs_rename"] is False
+
+    # Unverified caller behind auth_required does not receive fs_rename.
+    web_server.app.state.auth_required = True
+    with TestClient(web_server.app) as anon:
+        anon_status = anon.get("/api/status").json()
+    assert "fs_rename" not in anon_status
+
+
+def test_webapp_relay_forwards_fs_rename_to_saved_gateway(tmp_path, monkeypatch):
+    from hermes_cli import gateway_connections
+
+    serving_dir = tmp_path / "serving"
+    serving_dir.mkdir()
+    served = serve_webapp(serving_dir, monkeypatch)
+    remote_work = tmp_path / "remote_work"
+    remote_work.mkdir()
+    remote_file = remote_work / "relayed.txt"
+    remote_file.write_text("from-remote")
+
+    monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: None)
+    monkeypatch.setattr(file_routes, "load_config", lambda: {"terminal": {"backend": "local"}})
+
+    remote_transport = httpx.ASGITransport(app=served.server.app)
+    monkeypatch.setattr(
+        webapp_relay_proxy,
+        "relay_client",
+        lambda _state: httpx.AsyncClient(transport=remote_transport, follow_redirects=False),
+    )
+    saved, _registry = gateway_connections.save_connection(
+        {
+            "kind": "remote",
+            "label": "Remote Box",
+            "url": "http://127.0.0.1:8000",
+            "authMode": "token",
+            "token": web_server._SESSION_TOKEN,
+        }
+    )
+
+    with TestClient(served.server.app, base_url="http://localhost", headers=_SESSION) as browser:
+        relayed_status = browser.get(
+            f"/api/relay/{saved['id']}/api/status",
+            headers={"Sec-Fetch-Site": "same-origin"},
+        )
+        assert relayed_status.status_code == 200, relayed_status.text
+        assert relayed_status.json().get("fs_rename") is True
+
+        relayed_rename = browser.post(
+            f"/api/relay/{saved['id']}/api/fs/rename",
+            json={"path": str(remote_file), "name": "relayed_renamed.txt"},
+            headers={"Sec-Fetch-Site": "same-origin"},
+        )
+        assert relayed_rename.status_code == 200, relayed_rename.text
+        assert relayed_rename.json() == {"ok": True, "path": str(remote_work / "relayed_renamed.txt")}
+
+    assert not remote_file.exists()
+    assert (remote_work / "relayed_renamed.txt").read_text() == "from-remote"

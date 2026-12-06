@@ -1441,6 +1441,9 @@ export interface StatusResponse {
   /** False on a config backend with no config.yaml (Remote Config): backup and restore copy that
    *  file and the backend refuses them. Signed-in callers only; absent on an older backend. */
   config_file_tooling?: boolean
+  /** Whether server-backed File Browser rename (`POST /api/fs/rename`) is supported for the
+   *  requested profile. Signed-in callers only; absent on an older backend. */
+  fs_rename?: boolean
   config_path: string
   config_version: number
   env_path: string

@@ -5,20 +5,25 @@ import { setApiRequestConnection } from '@/api/client'
 import { $connection } from '@/store/session'
 
 import {
+  canRenameDesktopFiles,
+  captureDesktopFsOperationScope,
   createRemoteDir,
   desktopDefaultCwd,
   desktopFileDiff,
   DesktopFileMissingError,
   desktopFsCacheKey,
   desktopGitRoot,
+  ensureRemoteFsRenameSupport,
   readDesktopDir,
   readDesktopFileDataUrl,
   readDesktopFileDataUrlLocalFirst,
   readDesktopFileText,
+  renameDesktopPath,
   selectDesktopPaths,
   setDesktopFsRemotePicker
 } from './desktop-fs'
 import { isBrowserHostedDesktop } from './platform'
+import { markRemoteFsRenameSupport, resetRemoteFsRenameSupport } from './remote-fs-rename'
 
 const readDir = vi.fn(async () => ({ entries: [{ name: 'local', path: '/local', isDirectory: true }] }))
 const readFileText = vi.fn(async (): Promise<unknown> => ({ path: '/local/file.txt', text: 'local', byteSize: 5 }))
@@ -26,7 +31,7 @@ const readFileDataUrl = vi.fn(async (): Promise<unknown> => 'data:text/plain;bas
 const gitRoot = vi.fn(async () => '/local')
 const selectPaths = vi.fn(async () => ['/local'])
 
-const api = vi.fn(async ({ path }: { path: string }) => {
+const api = vi.fn(async ({ path }: { path: string }): Promise<unknown> => {
   if (path.startsWith('/api/fs/list?')) {
     return { entries: [{ name: 'remote', path: '/remote', isDirectory: true }] }
   }
@@ -86,6 +91,7 @@ describe('desktop filesystem facade', () => {
     setApiRequestConnection(null)
     delete document.documentElement.dataset.hermesDesktopHost
     setDesktopFsRemotePicker(null)
+    resetRemoteFsRenameSupport()
   })
 
   it('uses local Electron filesystem methods in local mode', async () => {
@@ -396,5 +402,70 @@ describe('desktop filesystem facade', () => {
     })
 
     await expect(readDesktopFileText('/gone.txt')).rejects.toBeInstanceOf(DesktopFileMissingError)
+  })
+
+  it('routes remote/browser renameDesktopPath through POST /api/fs/rename with connection & profile scope', async () => {
+    $connection.set({ connectionId: 'relayed-box', mode: 'remote', profile: 'ops' } as never)
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    api.mockImplementationOnce(async () => ({ ok: true, path: '/srv/work/renamed.md' }))
+
+    const scope = captureDesktopFsOperationScope()
+    await expect(renameDesktopPath('/srv/work/draft.md', '  renamed.md  ', scope)).resolves.toBe(
+      '/srv/work/renamed.md'
+    )
+
+    expect(api).toHaveBeenCalledWith({
+      body: { name: 'renamed.md', path: '/srv/work/draft.md' },
+      connectionId: 'relayed-box',
+      method: 'POST',
+      path: '/api/fs/rename',
+      profile: 'ops'
+    })
+  })
+
+  it('rejects unsafe basenames and stale connection scopes before calling /api/fs/rename', async () => {
+    $connection.set({ connectionId: 'box-a', mode: 'remote', profile: 'default' } as never)
+
+    for (const bad of ['', '   ', '.', '..', 'a/b', 'a\\b', 'bad\0name']) {
+      await expect(renameDesktopPath('/srv/a.txt', bad)).rejects.toThrow('Invalid name')
+    }
+
+    const scopeA = captureDesktopFsOperationScope()
+    $connection.set({ connectionId: 'box-b', mode: 'remote', profile: 'default' } as never)
+    await expect(renameDesktopPath('/srv/a.txt', 'b.txt', scopeA)).rejects.toThrow(
+      'Workspace connection changed while renaming'
+    )
+    expect(api).not.toHaveBeenCalled()
+  })
+
+  it('gates remote rename per connection/profile via /api/status and fails closed on older gateways', async () => {
+    // Primary new gateway advertises fs_rename: true.
+    $connection.set({ connectionId: 'new-gw', mode: 'remote', profile: 'default' } as never)
+    expect(canRenameDesktopFiles()).toBe(false)
+    api.mockImplementationOnce(async () => ({ fs_rename: true }))
+    await expect(ensureRemoteFsRenameSupport()).resolves.toBe(true)
+    expect(canRenameDesktopFiles()).toBe(true)
+
+    // Switching to an older relayed gateway (no fs_rename key) immediately re-engages the guard.
+    $connection.set({ connectionId: 'old-gw', mode: 'remote', profile: 'default' } as never)
+    expect(canRenameDesktopFiles()).toBe(false)
+    api.mockImplementationOnce(async () => ({ version: '0.20.0' }))
+    await expect(ensureRemoteFsRenameSupport()).resolves.toBe(false)
+    expect(canRenameDesktopFiles()).toBe(false)
+
+    // Switching back to the new gateway restores cached support without re-probing.
+    $connection.set({ connectionId: 'new-gw', mode: 'remote', profile: 'default' } as never)
+    expect(canRenameDesktopFiles()).toBe(true)
+
+    // A 405 Method Not Allowed from POST /api/fs/rename immediately downgrades that gateway to unsupported.
+    api.mockRejectedValueOnce(Object.assign(new Error('405: {"detail":"Method Not Allowed"}'), { status: 405 }))
+    await expect(renameDesktopPath('/srv/a.txt', 'b.txt')).rejects.toThrow('Rename is not supported by this gateway')
+    expect(canRenameDesktopFiles()).toBe(false)
+
+    // A 404 "Path not found" (missing file, not missing route) keeps rename enabled.
+    markRemoteFsRenameSupport(desktopFsCacheKey(), true)
+    api.mockRejectedValueOnce(Object.assign(new Error('404: {"detail":"Path not found"}'), { status: 404 }))
+    await expect(renameDesktopPath('/srv/missing.txt', 'b.txt')).rejects.toThrow('Path not found')
+    expect(canRenameDesktopFiles()).toBe(true)
   })
 })

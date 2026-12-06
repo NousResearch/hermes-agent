@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 import posixpath
 import shlex
 import subprocess
@@ -288,6 +289,120 @@ exit 1
         target = self.normalize(path)
         result = self._execute(f"git -C {shlex.quote(target)} branch --show-current 2>/dev/null")
         return (result.get("output") or "").strip() if result.get("returncode") == 0 else ""
+
+    def _validate_rename_path(self, path: str) -> str:
+        raw = str(path or "").strip()
+        if not raw or "\x00" in raw or raw.lower().startswith("file:"):
+            raise SshWorkspaceFsError("EINVAL", "Invalid path")
+        if any(segment in {".", ".."} for segment in raw.replace("\\", "/").split("/")):
+            raise SshWorkspaceFsError("EINVAL", "Invalid path")
+        if not raw.startswith("/"):
+            raise SshWorkspaceFsError("EINVAL", "Invalid path")
+        cleaned = posixpath.normpath(raw)
+        if cleaned == "/" or not posixpath.basename(cleaned):
+            raise SshWorkspaceFsError("EINVAL", "Invalid path")
+        return cleaned
+
+    def rename(self, path: str, name: str) -> str:
+        """Atomically rename *path* to *name* within its parent directory on the SSH host."""
+        source = self._validate_rename_path(path)
+        if not isinstance(name, str) or "\x00" in name:
+            raise SshWorkspaceFsError("EINVAL", "Invalid name")
+        cleaned_name = name.strip()
+        if not cleaned_name or cleaned_name in {".", ".."} or "/" in cleaned_name or "\\" in cleaned_name:
+            raise SshWorkspaceFsError("EINVAL", "Invalid name")
+        parent = posixpath.dirname(source) or "/"
+        destination = posixpath.join(parent, cleaned_name)
+        remote_home = str(getattr(self._env, "_remote_home", "") or "").rstrip("/")
+        if source in {"/", remote_home} or destination in {"/", remote_home}:
+            raise SshWorkspaceFsError("EINVAL", "Refusing to rename a protected directory")
+
+        from hermes_cli.web_routers.files import (
+            _SENSITIVE_MANAGED_DIR_PARTS,
+            _SENSITIVE_MANAGED_DIR_SEQUENCES,
+            _SENSITIVE_MANAGED_FILE_BASENAMES,
+        )
+
+        dir_seqs = [list(seq) for seq in (*_SENSITIVE_MANAGED_DIR_PARTS, *_SENSITIVE_MANAGED_DIR_SEQUENCES)]
+        payload = json.dumps(
+            {
+                "source": source,
+                "destination": destination,
+                "remote_home": remote_home,
+                "sensitive_files": sorted(_SENSITIVE_MANAGED_FILE_BASENAMES),
+                "sensitive_dir_seqs": dir_seqs,
+            }
+        )
+        script = (
+            "import ctypes, errno, json, os, sys\n"
+            "cfg = json.loads(sys.stdin.read())\n"
+            "src = cfg['source']\n"
+            "dst = cfg['destination']\n"
+            "home = os.path.realpath(cfg['remote_home'] or os.path.expanduser('~'))\n"
+            "sfiles = set(cfg['sensitive_files'])\n"
+            "sseqs = [tuple(s) for s in cfg['sensitive_dir_seqs']]\n"
+            "def fail(code):\n"
+            "    print('__HERMES_FS_ERROR__:' + code)\n"
+            "    sys.exit(42)\n"
+            "def is_sensitive(p):\n"
+            "    base = os.path.basename(p).lower()\n"
+            "    if base == '.env' or base.startswith('.env.') or base == '.envrc' or base in sfiles:\n"
+            "        return True\n"
+            "    parts = tuple(part.lower() for part in p.split('/') if part)\n"
+            "    return any(parts[i:i+len(seq)] == seq for seq in sseqs for i in range(len(parts)-len(seq)+1))\n"
+            "parent = os.path.dirname(src) or '/'\n"
+            "probe = parent\n"
+            "while probe and probe != '/':\n"
+            "    if os.path.islink(probe):\n"
+            "        fail('EINVAL')\n"
+            "    probe = os.path.dirname(probe)\n"
+            "if not os.path.isdir(parent):\n"
+            "    fail('ENOENT')\n"
+            "if not os.path.lexists(src):\n"
+            "    fail('ENOENT')\n"
+            "for p in (src, dst):\n"
+            "    real = os.path.realpath(p)\n"
+            "    if p in ('/', home) or real in ('/', home) or home.startswith(real + '/'):\n"
+            "        fail('EINVAL')\n"
+            "    if is_sensitive(p) or is_sensitive(real):\n"
+            "        fail('EACCES')\n"
+            "if os.path.isdir(src) and not os.path.islink(src):\n"
+            "    for root, dirs, files in os.walk(src, followlinks=False):\n"
+            "        for item in (*dirs, *files):\n"
+            "            full = os.path.join(root, item)\n"
+            "            if is_sensitive(full) or is_sensitive(os.path.realpath(full)):\n"
+            "                fail('EACCES')\n"
+            "if dst == src:\n"
+            "    sys.exit(0)\n"
+            "if os.path.lexists(dst):\n"
+            "    fail('EEXIST')\n"
+            "libc = ctypes.CDLL(None, use_errno=True)\n"
+            "fn = getattr(libc, 'renameat2', None)\n"
+            "if fn is None:\n"
+            "    fail('EUNSUPPORTED')\n"
+            "fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]\n"
+            "fn.restype = ctypes.c_int\n"
+            "rc = fn(-100, os.fsencode(src), -100, os.fsencode(dst), 1)\n"
+            "if rc != 0:\n"
+            "    err = ctypes.get_errno()\n"
+            "    if err in (errno.EEXIST, errno.ENOTEMPTY):\n"
+            "        fail('EEXIST')\n"
+            "    if err == errno.ENOENT:\n"
+            "        fail('ENOENT')\n"
+            "    if err in (errno.EACCES, errno.EPERM):\n"
+            "        fail('EACCES')\n"
+            "    if err in (errno.ENOSYS, errno.EINVAL):\n"
+            "        fail('EUNSUPPORTED')\n"
+            "    fail('EIO')\n"
+        )
+        command = f"python3 -c {shlex.quote(script)}"
+        result = self._execute(command, stdin_data=payload)
+        if result.get("returncode") != 0 or result.get("stdin_error"):
+            code = self._error_code(result.get("output", ""))
+            if code == "EIO" and "python3" in (result.get("output") or "").lower():
+                code = "EUNSUPPORTED"
+            raise SshWorkspaceFsError(code)
+        return destination
 
 
 def get_ssh_workspace_fs(profile_key: str, terminal_config: dict[str, Any]) -> SshWorkspaceFs | None:

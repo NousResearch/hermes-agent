@@ -114,9 +114,11 @@ describe('ProjectTree context-menu clicks', () => {
     expect(onPreviewFile).toHaveBeenCalledWith('/w/a.ts')
   })
 
-  it('HADESK-135: suppresses F2 inline rename in remote/browser mode', async () => {
+  it('HADESK-135: suppresses F2 inline rename and hides Rename in remote/browser mode on older gateways', async () => {
     const { $renamingPath } = await import('@/store/file-actions')
+    const { resetRemoteFsRenameSupport } = await import('@/lib/remote-fs-rename')
     const { $connection } = await import('@/store/session')
+    resetRemoteFsRenameSupport()
     $renamingPath.set(null)
     $connection.set({ mode: 'remote' } as never)
 
@@ -129,9 +131,82 @@ describe('ProjectTree context-menu clicks', () => {
       fireEvent.click(screen.getByText('a.ts'))
       fireEvent.keyDown(screen.getByText('a.ts'), { key: 'F2' })
       expect($renamingPath.get()).toBeNull()
+
+      fireEvent.contextMenu(screen.getByText('a.ts'))
+      await screen.findByText('Copy path')
+      expect(screen.queryByText('Rename…')).toBeNull()
+      expect(screen.queryByText('Delete')).toBeNull()
     } finally {
       $connection.set(null)
       $renamingPath.set(null)
+      resetRemoteFsRenameSupport()
+    }
+  })
+
+  it('HADESK-147: enables browser/remote F2 and context-menu Rename (without Delete) when gateway advertises fs_rename', async () => {
+    const { $renamingPath } = await import('@/store/file-actions')
+    const { canRenameDesktopFiles } = await import('@/lib/desktop-fs')
+    const { resetRemoteFsRenameSupport } = await import('@/lib/remote-fs-rename')
+    const { $connection } = await import('@/store/session')
+    resetRemoteFsRenameSupport()
+    $renamingPath.set(null)
+
+    const api = vi.fn(async ({ path }: { path: string }) => {
+      if (path === '/api/status') {
+        return { fs_rename: true }
+      }
+
+      if (path === '/api/fs/rename') {
+        return { ok: true, path: '/w/renamed.ts' }
+      }
+
+      return {}
+    })
+    vi.stubGlobal('hermesDesktop', { api })
+    globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    $connection.set({ connectionId: 'web-local', mode: 'local', profile: 'default' } as never)
+
+    try {
+      renderTree()
+      await waitFor(() => {
+        expect(screen.getByText('a.ts')).toBeTruthy()
+        expect(canRenameDesktopFiles()).toBe(true)
+      })
+
+      // Context menu offers Rename (and Download) while keeping Remote Trash (Delete) hidden.
+      fireEvent.contextMenu(screen.getByText('a.ts'))
+      const renameItem = await screen.findByText('Rename…')
+      expect(renameItem).toBeTruthy()
+      expect(screen.queryByText('Delete')).toBeNull()
+
+      // Clicking Rename opens the inline editor and submits POST /api/fs/rename on Enter.
+      fireEvent.click(renameItem)
+      const input = await screen.findByLabelText('New name')
+      fireEvent.change(input, { target: { value: 'renamed.ts' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+
+      await waitFor(() => {
+        expect(api).toHaveBeenCalledWith(
+          expect.objectContaining({
+            body: { name: 'renamed.ts', path: '/w/a.ts' },
+            connectionId: 'web-local',
+            method: 'POST',
+            path: '/api/fs/rename',
+            profile: 'default'
+          })
+        )
+      })
+      expect($renamingPath.get()).toBeNull()
+
+      // F2 shortcut also triggers inline rename once fs_rename is confirmed.
+      fireEvent.click(screen.getByText('a.ts'))
+      fireEvent.keyDown(screen.getByText('a.ts'), { key: 'F2' })
+      expect($renamingPath.get()).toBe('/w/a.ts')
+    } finally {
+      delete globalThis.document.documentElement.dataset.hermesDesktopHost
+      $connection.set(null)
+      $renamingPath.set(null)
+      resetRemoteFsRenameSupport()
     }
   })
 })

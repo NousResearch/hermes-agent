@@ -709,6 +709,10 @@ async def get_status(profile: Optional[str] = None,
             status["real_browser_profile"] = blocker is None
             if blocker:
                 status["real_browser_profile_blocker"] = blocker
+            # Server-backed File Browser rename (POST /api/fs/rename): clients check this before
+            # enabling inline rename so older gateways and unsupported sandboxes keep the F2 guard.
+            terminal_cfg = await run_in_threadpool(lambda: dict(load_config().get("terminal") or {}))
+            status["fs_rename"] = str(terminal_cfg.get("backend") or "local").strip().lower() in {"local", "ssh"}
 
         # Advisory only. Expose no paths or process identities on this public probe.
         from hermes_cli.shared_profile_warning import shared_profile_warning

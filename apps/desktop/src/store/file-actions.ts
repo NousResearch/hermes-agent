@@ -3,7 +3,11 @@ import { atom } from 'nanostores'
 
 import { translateNow } from '@/i18n'
 import {
+  canRenameDesktopFiles,
+  captureDesktopFsOperationScope,
   copyTextToClipboard,
+  desktopFsCacheKey,
+  type DesktopFsOperationScope,
   isDesktopFsRemoteMode,
   renameDesktopPath,
   revealDesktopPath,
@@ -11,6 +15,8 @@ import {
 } from '@/lib/desktop-fs'
 import { downloadGatewayFileWithFeedback } from '@/lib/media'
 import { notify, notifyError } from '@/store/notifications'
+import { retargetPreviewTabsForRename } from '@/store/preview'
+import { $connection } from '@/store/session'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
 // Shared file-row actions for BOTH trees (the file browser + the review/git
@@ -46,14 +52,25 @@ export function closeFileActionDialog(): void {
 // path matches renders an edit input in place of its label; F2 / Enter (on a
 // focused row) and the context-menu "Rename" all set this.
 export const $renamingPath = atom<null | string>(null)
+export const $renamingScope = atom<DesktopFsOperationScope | null>(null)
 
 export function beginInlineRename(path: string): void {
+  $renamingScope.set(captureDesktopFsOperationScope())
   $renamingPath.set(path)
 }
 
 export function cancelInlineRename(): void {
   $renamingPath.set(null)
+  $renamingScope.set(null)
 }
+
+// Switching connections or profiles invalidates any in-progress inline rename
+// so an editor opened for gateway A can never submit a path against gateway B.
+$connection.listen(() => {
+  if ($renamingPath.get()) {
+    cancelInlineRename()
+  }
+})
 
 // ── Direct (no-dialog) actions ───────────────────────────────────────────────
 
@@ -87,9 +104,16 @@ export function shouldOfferLocalReveal(
   return tagged ? tagged === LOCAL_CONNECTION_ID : !primaryRemote
 }
 
-/** Remote Files panel can list gateway files but Reveal/Rename/Delete are local-only.
- *  Download is the local-copy affordance. Folders stay out — `/api/fs/download`
- *  streams a single file. */
+/** Whether Rename should be offered for the active File Browser target: always
+ *  in local Electron mode, and in remote/browser mode once `/api/status`
+ *  confirms `fs_rename: true` for the active gateway and profile. */
+export function shouldOfferFileRename(canRename = canRenameDesktopFiles()): boolean {
+  return canRename
+}
+
+/** Remote Files panel can list gateway files; Reveal and Delete (OS Trash) are
+ *  local-only, while Download saves a local copy and Rename uses `/api/fs/rename`
+ *  when supported. Folders stay out — `/api/fs/download` streams a single file. */
 export function shouldOfferRemoteFileDownload(isDirectory: boolean, remote = isDesktopFsRemoteMode()): boolean {
   return remote && !isDirectory
 }
@@ -111,9 +135,19 @@ export function toRelativePath(path: string, relativeTo: string): string {
 
 // ── Dialog-confirmed mutations (called by FileActionDialogs) ──────────────────
 
-export async function executeFileRename(path: string, newName: string): Promise<void> {
-  await renameDesktopPath(path, newName)
-  notifyWorkspaceChanged()
+export async function executeFileRename(
+  path: string,
+  newName: string,
+  scope?: DesktopFsOperationScope
+): Promise<string> {
+  const renamedPath = await renameDesktopPath(path, newName, scope)
+
+  if (!scope || scope.cacheKey === desktopFsCacheKey()) {
+    retargetPreviewTabsForRename(path, renamedPath)
+    notifyWorkspaceChanged()
+  }
+
+  return renamedPath
 }
 
 export async function executeFileDelete(path: string): Promise<void> {

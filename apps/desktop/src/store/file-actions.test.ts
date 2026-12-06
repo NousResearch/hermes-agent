@@ -2,8 +2,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $notifications, clearNotifications } from '@/store/notifications'
+import { $previewTabs, openPreview } from '@/store/preview'
+import { $connection } from '@/store/session'
+import { $workspaceChangeTick } from '@/store/workspace-events'
 
-import { downloadRemoteFile, shouldOfferLocalReveal, shouldOfferRemoteFileDownload } from './file-actions'
+import {
+  $renamingPath,
+  beginInlineRename,
+  cancelInlineRename,
+  downloadRemoteFile,
+  executeFileRename,
+  shouldOfferFileRename,
+  shouldOfferLocalReveal,
+  shouldOfferRemoteFileDownload
+} from './file-actions'
 
 describe('shouldOfferRemoteFileDownload', () => {
   it('is only for files on a remote backend', () => {
@@ -66,5 +78,85 @@ describe('downloadRemoteFile', () => {
 
     expect($notifications.get()[0]?.kind).toBe('error')
     expect($notifications.get()[0]?.title).toBe('Download failed')
+  })
+})
+
+describe('executeFileRename and inline rename lifecycle', () => {
+  beforeEach(() => {
+    $previewTabs.set([])
+    $connection.set(null)
+    cancelInlineRename()
+  })
+
+  afterEach(() => {
+    $previewTabs.set([])
+    $connection.set(null)
+    cancelInlineRename()
+    vi.unstubAllGlobals()
+  })
+
+  it('retargets open file and folder-descendant preview tabs and bumps workspaceChangeTick', async () => {
+    const api = vi.fn(async ({ body }: { body?: { name?: string; path?: string } }) => ({
+      ok: true,
+      path: body?.path === '/work/notes.txt' ? '/work/notes.md' : '/work/docs-v2'
+    }))
+    vi.stubGlobal('hermesDesktop', { api })
+    $connection.set({ connectionId: 'gw-1', mode: 'remote', profile: 'default' } as never)
+
+    openPreview({
+      kind: 'file',
+      label: 'notes.txt',
+      language: 'text',
+      path: '/work/notes.txt',
+      previewKind: 'text',
+      source: '/work/notes.txt',
+      url: 'file:///work/notes.txt'
+    })
+    openPreview({
+      kind: 'file',
+      label: 'guide.md',
+      language: 'markdown',
+      path: '/work/docs/guide.md',
+      previewKind: 'text',
+      source: '/work/docs/guide.md',
+      url: 'file:///work/docs/guide.md'
+    })
+
+    const beforeTick = $workspaceChangeTick.get()
+    await expect(executeFileRename('/work/notes.txt', 'notes.md')).resolves.toBe('/work/notes.md')
+
+    expect($workspaceChangeTick.get()).toBeGreaterThan(beforeTick)
+    const renamedFileTab = $previewTabs.get().find(tab => tab.target.path === '/work/notes.md')
+    expect(renamedFileTab?.target).toMatchObject({
+      label: 'notes.md',
+      language: undefined,
+      path: '/work/notes.md',
+      source: '/work/notes.md',
+      url: 'file:///work/notes.md'
+    })
+
+    await expect(executeFileRename('/work/docs', 'docs-v2')).resolves.toBe('/work/docs-v2')
+    const descendantTab = $previewTabs.get().find(tab => tab.target.path === '/work/docs-v2/guide.md')
+    expect(descendantTab?.target).toMatchObject({
+      label: 'guide.md',
+      language: 'markdown',
+      path: '/work/docs-v2/guide.md',
+      source: '/work/docs-v2/guide.md',
+      url: 'file:///work/docs-v2/guide.md'
+    })
+  })
+
+  it('cancels active inline rename when switching connections or profiles', () => {
+    $connection.set({ connectionId: 'gw-1', mode: 'remote', profile: 'default' } as never)
+    beginInlineRename('/work/notes.txt')
+    expect($renamingPath.get()).toBe('/work/notes.txt')
+
+    $connection.set({ connectionId: 'gw-2', mode: 'remote', profile: 'default' } as never)
+    expect($renamingPath.get()).toBeNull()
+  })
+
+  it('reflects server rename capability via shouldOfferFileRename', () => {
+    expect(shouldOfferFileRename(true)).toBe(true)
+    expect(shouldOfferFileRename(false)).toBe(false)
   })
 })

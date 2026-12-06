@@ -1057,6 +1057,48 @@ describe('useComposerActions pickContextPaths', () => {
     vi.restoreAllMocks()
   })
 
+  it('keeps classic file picks as @file: refs unless attachImages is opted in, and keeps unsupported image formats as @file:', async () => {
+    const selectPaths = vi.fn(async () => ['/client/shot.PNG', '/workspace/icon.svg', '/workspace/fav.ico', '/workspace/scan.tiff'])
+    const readFileDataUrl = vi.fn(async () => PREVIEW)
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { readFileDataUrl, selectPaths }
+    })
+
+    const { result } = renderHook(() =>
+      useComposerActions({ activeSessionId: null, currentCwd: '/workspace', requestGateway: vi.fn() })
+    )
+
+    // Classic "Files" command calls pickContextPaths('file') without attachImages -> stays @file:.
+    await act(async () => {
+      await result.current.pickContextPaths('file')
+    })
+
+    expect(readFileDataUrl).not.toHaveBeenCalled()
+    expect($composerAttachments.get().map(a => ({ id: a.id, kind: a.kind }))).toEqual([
+      { id: 'file:/client/shot.PNG', kind: 'file' },
+      { id: 'file:icon.svg', kind: 'file' },
+      { id: 'file:fav.ico', kind: 'file' },
+      { id: 'file:scan.tiff', kind: 'file' }
+    ])
+
+    // Portal "Files and photos" opts into attachImages: only image-upload-supported formats become image chips.
+    $composerAttachments.set([])
+    await act(async () => {
+      await result.current.pickContextPaths('file', { attachImages: true })
+    })
+
+    expect(readFileDataUrl).toHaveBeenCalledTimes(1)
+    expect(readFileDataUrl).toHaveBeenCalledWith('/client/shot.PNG')
+    expect($composerAttachments.get().map(a => ({ id: a.id, kind: a.kind }))).toEqual([
+      { id: 'image:/client/shot.PNG', kind: 'image' },
+      { id: 'file:icon.svg', kind: 'file' },
+      { id: 'file:fav.ico', kind: 'file' },
+      { id: 'file:scan.tiff', kind: 'file' }
+    ])
+  })
+
   it('routes picked images to image attachments while keeping non-image files as @file: refs', async () => {
     const selectPaths = vi.fn(async () => ['/client/shot.PNG', '/workspace/notes.txt'])
     const readFileDataUrl = vi.fn(async () => PREVIEW)
@@ -1071,7 +1113,7 @@ describe('useComposerActions pickContextPaths', () => {
     )
 
     await act(async () => {
-      await result.current.pickContextPaths('file')
+      await result.current.pickContextPaths('file', { attachImages: true })
     })
 
     expect(selectPaths).toHaveBeenCalledWith({
@@ -1116,7 +1158,7 @@ describe('useComposerActions pickContextPaths', () => {
     )
 
     await act(async () => {
-      await result.current.pickContextPaths('folder')
+      await result.current.pickContextPaths('folder', { attachImages: true })
     })
 
     expect(readFileDataUrl).not.toHaveBeenCalled()
@@ -1153,7 +1195,7 @@ describe('useComposerActions pickContextPaths', () => {
     )
 
     await act(async () => {
-      await result.current.pickContextPaths('file')
+      await result.current.pickContextPaths('file', { attachImages: true })
     })
 
     expect(getStagedFileForAttach).not.toHaveBeenCalled()
@@ -1190,7 +1232,7 @@ describe('useComposerActions pickContextPaths', () => {
     let pickPromise!: Promise<void>
 
     await act(async () => {
-      pickPromise = result.current.pickContextPaths('file')
+      pickPromise = result.current.pickContextPaths('file', { attachImages: true })
       await Promise.resolve()
       await Promise.resolve()
     })

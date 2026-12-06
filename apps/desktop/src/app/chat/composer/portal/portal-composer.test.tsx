@@ -123,6 +123,7 @@ describe('simplified composer (HADESK-378)', () => {
           onInsertText={() => {}}
           onOpenUrlDialog={() => {}}
           onPickFiles={() => void composer.pickContextPaths('file')}
+          onPickFilesOrPhotos={() => void composer.pickContextPaths('file', { attachImages: true })}
           onPickFolders={() => void composer.pickContextPaths('folder')}
           onPickImages={() => void composer.pickImages()}
         />

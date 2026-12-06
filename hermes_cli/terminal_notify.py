@@ -33,6 +33,9 @@ _WARP_LAST_BROKEN = {"stable": "v0.2026.03.25.08.24.stable_05", "preview": "v0.2
 _PROGRAM_STATES = frozenset({"idle", "working", "done", "blocked", "error"})
 _PROGRAM_KINDS = frozenset({"permission", "question", "auth"})
 _PROGRAM_MESSAGE_LIMIT = 2048
+_PROGRAM_TITLE_LIMIT = 192
+# One id segment as the spec allows it; a helper id outside this is hashed (the TUI's programStatusId agrees).
+_PROGRAM_RECORD_ID = re.compile(r"[A-Za-z0-9_.+-]{1,32}")
 # OSC 7501 discards a whole report whose decoded msg holds C0, DEL or C1 controls.
 _PROGRAM_MSG_CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
 
@@ -64,27 +67,52 @@ def osc9(body: str) -> str:
     return f"\x1b]9;{_C0_AND_DEL.sub('', body)}\x07"
 
 
-def program_status_sequence(state: str, *, kind: str = "", message: str = "") -> str:
-    """Encode one OSC 7501 Program Status Protocol report for Hermes' root record."""
+def _program_line(text: str, limit: int) -> str:
+    """One line of printable text, cut to the spec's decoded byte cap without splitting a code point."""
+    line = " ".join(_PROGRAM_MSG_CONTROLS.sub(" ", text).split())
+    return line.encode("utf-8")[:limit].decode("utf-8", "ignore")
+
+
+def _base64(text: str) -> str:
+    return b64encode(text.encode("utf-8")).decode("ascii")
+
+
+def program_status_id(raw: str) -> str:
+    """A helper's record id: its own id when the spec accepts it, else a stable digest of it."""
+    if _PROGRAM_RECORD_ID.fullmatch(raw):
+        return raw
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def program_status_sequence(state: str, *, kind: str = "", message: str = "", record_id: str = "",
+                            title: str = "") -> str:
+    """Encode one OSC 7501 Program Status Protocol report: Hermes' root record, or with *record_id*
+    a child record (a delegated helper)."""
     if state not in _PROGRAM_STATES:
         raise ValueError(f"unsupported program status state: {state}")
     # The spec treats a kind on any other state, or an unknown kind, as absent; the TUI encoder agrees.
     if state != "blocked" or kind not in _PROGRAM_KINDS:
         kind = ""
-    pairs = [f"state={state}", "app=hermes"]
+    pairs = [f"state={state}"]
+    if record_id:
+        pairs.append(f"id={program_status_id(record_id)}")
+    pairs.append("app=hermes")
     if kind:
         pairs.append(f"kind={kind}")
-    clean_message = " ".join(_PROGRAM_MSG_CONTROLS.sub(" ", message).split())
+    clean_title = _program_line(title, _PROGRAM_TITLE_LIMIT)
+    if clean_title:
+        pairs.append(f"title={_base64(clean_title)}")
+    clean_message = _program_line(message, _PROGRAM_MESSAGE_LIMIT)
     if clean_message:
-        message_bytes = clean_message.encode("utf-8")[:_PROGRAM_MESSAGE_LIMIT]
-        clean_message = message_bytes.decode("utf-8", "ignore")
-        encoded = b64encode(clean_message.encode("utf-8")).decode("ascii")
-        pairs.append(f"msg={encoded}")
+        pairs.append(f"msg={_base64(clean_message)}")
     return f"\x1b]7501;{':'.join(pairs)}\x1b\\"
 
 
-def program_status_clear_sequence() -> str:
-    """OSC 7501 ``state=clear`` with no id: removes every record this program left on the terminal."""
+def program_status_clear_sequence(record_id: str = "") -> str:
+    """OSC 7501 ``state=clear``: with *record_id*, removes that helper's record (and any below it);
+    with none, removes every record this program left on the terminal."""
+    if record_id:
+        return f"\x1b]7501;state=clear:id={program_status_id(record_id)}\x1b\\"
     return "\x1b]7501;state=clear\x1b\\"
 
 

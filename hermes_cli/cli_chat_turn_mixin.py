@@ -140,20 +140,25 @@ class CLIChatTurnMixin:
     # (state, msg) of the last finished turn; None = no outcome to show (fresh, early return, lost result).
     _program_turn_outcome: tuple[str, str] | None = None
     _program_status_last = None
+    # Raw subagent id -> goal of each helper record last reported; None = none reported.
+    _program_helpers_last: dict[str, str] | None = None
     # Set on quit: the record is cleared and nothing may report again (a turn settling during shutdown).
     _program_status_closed = False
+    # The spinner thread's dock tick syncs too, so a stale roster read cannot re-report a cleared helper.
+    _program_status_lock = threading.Lock()
 
     def _clear_program_status(self) -> None:
         """Quit: clear the record this CLI reported. idle/done/error outlive the process under the spec,
         so without this a pane back at its shell keeps listing Hermes as an agent."""
-        if self._program_status_closed:
-            return
-        self._program_status_closed = True
-        if self._program_status_last is None:
-            return
-        self._program_status_last = None
-        from hermes_cli.terminal_notify import program_status_clear_sequence
-        self._write_program_status(program_status_clear_sequence())
+        with self._program_status_lock:
+            if self._program_status_closed:
+                return
+            self._program_status_closed = True
+            if self._program_status_last is None:
+                return
+            self._program_status_last = self._program_helpers_last = None
+            from hermes_cli.terminal_notify import program_status_clear_sequence
+            self._write_program_status(program_status_clear_sequence())
 
     def _program_prompt_status(self):
         """(kind, msg) for the blocking prompt on screen, or None. Connection cards block only while
@@ -178,19 +183,38 @@ class CLIChatTurnMixin:
         """Report what the screen shows: a blocking prompt, else a running turn, else the last turn's
         outcome (idle when none). One owner, called on every modal repaint and turn boundary, so no
         prompt or exit path has to remember its own transition."""
-        if self._program_status_closed:
-            return
-        prompt = self._program_prompt_status()
-        if prompt:
-            key = ("blocked", prompt[0], prompt[1])
-        elif getattr(self, "_agent_running", False):
-            key = ("working", "", "")
-        else:
-            state, message = self._program_turn_outcome or ("idle", "")
-            key = (state, "", message)
-        if key != self._program_status_last:
-            self._program_status_last = key
-            self._report_program_status(key[0], kind=key[1], message=key[2])
+        with self._program_status_lock:
+            if self._program_status_closed:
+                return
+            prompt = self._program_prompt_status()
+            if prompt:
+                key = ("blocked", prompt[0], prompt[1])
+            elif getattr(self, "_agent_running", False):
+                key = ("working", "", "")
+            else:
+                state, message = self._program_turn_outcome or ("idle", "")
+                key = (state, "", message)
+            if key != self._program_status_last:
+                self._program_status_last = key
+                self._report_program_status(key[0], kind=key[1], message=key[2])
+            self._sync_program_helpers()
+
+    def _sync_program_helpers(self) -> None:
+        """One record per live helper in the dock, titled with its goal, cleared when it leaves. A helper
+        runs on after the turn that spawned it ends, so without these the terminal shows Hermes as done.
+        A child waiting on an automatic resume is not running and gets no record."""
+        monitor = getattr(self, "_subagent_monitor", None)
+        rows = monitor.entries if monitor is not None else ()
+        helpers = {str(row["subagent_id"]): str(row.get("goal") or "") for row in rows
+                   if row.get("subagent_id") and row.get("status") != "waiting_to_resume"}
+        last = self._program_helpers_last or {}
+        from hermes_cli.terminal_notify import program_status_clear_sequence, program_status_sequence
+        for sid, goal in helpers.items():
+            if last.get(sid) != goal:
+                self._write_program_status(program_status_sequence("working", record_id=sid, title=goal))
+        for sid in last.keys() - helpers.keys():
+            self._write_program_status(program_status_clear_sequence(sid))
+        self._program_helpers_last = helpers
 
     def _sync_fallback_chain_with_config(self, agent) -> None:
         """Adopt ``fallback_providers`` edits made while this chat is open (#95066) — the same

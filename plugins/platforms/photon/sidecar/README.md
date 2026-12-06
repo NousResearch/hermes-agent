@@ -37,6 +37,19 @@ In normal use, the Python adapter supervises this process — start,
 restart on crash, kill on shutdown — and never asks the user to run
 it by hand.
 
+## Message stream health
+
+The watchdog starts on the first read of each live message subscription. If
+that subscription waits 110 seconds without a frame, the sidecar requests a
+supervised restart. Heartbeats on poll streams or other lines, successful unary
+probes, and time spent delivering a message downstream do not count toward or
+reset that subscription's wait. A heartbeat proves stream progress, not message
+delivery.
+
+`/healthz` reports the watchdog mode and an aggregate heartbeat count. The
+pinned SDK hook runs in memory and does not modify the installed SDK. If the
+hook is unavailable, the sidecar logs once and uses the silence-probe watchdog.
+
 ## Why a sidecar at all?
 
 Photon's Spectrum send path is exposed through the TypeScript SDK's

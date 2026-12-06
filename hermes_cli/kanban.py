@@ -1294,8 +1294,9 @@ def _run_triage_sweep(args: argparse.Namespace, verb: str, mod, run_one, json_ke
         return _err(f"kanban: {verb} requires a task id or --all", 2)
 
     ok_count = 0
+    force = bool(getattr(args, "force", False))
     for tid in ids:
-        outcome = run_one(tid, author=author)
+        outcome = run_one(tid, author=author, allow_loop_parked=force)
         if outcome.ok:
             ok_count += 1
         if want_json:

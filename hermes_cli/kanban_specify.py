@@ -192,13 +192,27 @@ def specify_task(
     *,
     author: Optional[str] = None,
     timeout: Optional[int] = None,
+    allow_loop_parked: bool = False,
 ) -> SpecifyOutcome:
     """Specify one triage task and promote it to ``todo``. Expected failures
     (not in triage, no aux client, API error, malformed reply) surface as
-    ``ok=False`` so an ``--all`` sweep continues."""
+    ``ok=False`` so an ``--all`` sweep continues.
+
+    A loop-parked card (block-loop breaker routed it to ``triage`` for a
+    human) is refused before any aux-LLM spend unless *allow_loop_parked* is
+    set; automatic sweeps never list parked cards (see :func:`list_triage_ids`).
+    """
     task, reason = _load_triage_task(task_id)
     if task is None:
         return SpecifyOutcome(task_id, False, reason)
+    if not allow_loop_parked:
+        with kbc.connect_closing() as conn:
+            if kb.is_loop_parked(conn, task_id):
+                return SpecifyOutcome(
+                    task_id, False,
+                    "task is loop-parked (block_loop_detected); "
+                    "use --force to requeue intentionally",
+                )
 
     raw, reason = _call_aux(
         "specify", task_id, aux_task="triage_specifier", system=_SYSTEM_PROMPT,
@@ -227,15 +241,22 @@ def specify_task(
             title=new_title,
             body=new_body,
             author=author or _profile_author(),
+            allow_loop_parked=allow_loop_parked,
         )
     if not ok:
-        # Race: promoted/archived between our read and the write.
+        # Race: promoted/archived/parked between our read and the write.
         return SpecifyOutcome(task_id, False, "task moved out of triage before promotion")
     return SpecifyOutcome(task_id, True, "specified", new_title=new_title)
 
 
 def list_triage_ids(*, tenant: Optional[str] = None) -> list[str]:
-    """Task ids in the triage column; ``tenant`` narrows the sweep."""
+    """Task ids in the triage column; ``tenant`` narrows the sweep.
+
+    Loop-parked cards (newest lifecycle decision is ``block_loop_detected``)
+    are excluded: the triage column doubles as the auto-promoter input queue,
+    and a card the block-loop breaker parked for a human must not be swept
+    back into work automatically.
+    """
     with kbc.connect_closing() as conn:
         tasks = kb.list_tasks(conn, status="triage", tenant=tenant, include_archived=False)
-    return [t.id for t in tasks]
+        return [t.id for t in tasks if not kb.is_loop_parked(conn, t.id)]

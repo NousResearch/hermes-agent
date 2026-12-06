@@ -264,16 +264,29 @@ def _find_skill(name: str) -> Optional[dict[str, Any]]:
     skill's directory. A display name held by two or more distinct skills resolves to
     nothing: like skill_view's same-tier collision refusal, refusing to guess beats
     silently mutating the wrong skill; the directory name still resolves."""
-    from agent.skill_utils import get_all_skills_dirs
-    local_root = None
+    from agent.skill_utils import get_all_skills_dirs, get_skill_create_dir
+    # A categorized name (``category/skill``) is relative to any root that can
+    # hold created skills: the local skills dir AND ``skills.create_dir``.
+    # Creation routes to create_dir via _resolve_skill_dir, so a lookup that
+    # only checks the local root can never find the skill it just created
+    # Fix for #161547: both roots are checked before the frontmatter-name fallback.
+    categorized_roots: list[Path] = []
     if "/" in name or "\\" in name:
         try:
-            local_root = _skills_dir().resolve()
-        except OSError:
-            logger.debug(
-                "skills dir resolve failed; categorized lookups fall back to the unresolved path",
-                exc_info=True)
-            local_root = _skills_dir()
+            create_dir = get_skill_create_dir()
+        except Exception:
+            logger.debug("skills.create_dir lookup failed in _find_skill", exc_info=True)
+            create_dir = None
+        for root in (_skills_dir(), create_dir):
+            if root is None:
+                continue
+            try:
+                categorized_roots.append(root.resolve())
+            except OSError:
+                logger.debug(
+                    "skills dir resolve failed; categorized lookups fall back to the unresolved path",
+                    exc_info=True)
+                categorized_roots.append(root)
     display_matches: list[Path] = []
     seen_display: set = set()
     for skills_dir in get_all_skills_dirs():
@@ -282,11 +295,12 @@ def _find_skill(name: str) -> Optional[dict[str, Any]]:
         for skill_dir in _iter_skill_dirs(skills_dir):
             if skill_dir.name == name:
                 return {"path": skill_dir}
-            if local_root is not None:
+            if categorized_roots:
                 resolved = skill_dir.resolve()
-                if (resolved.is_relative_to(local_root)
-                        and resolved.relative_to(local_root).as_posix() == name):  # POSIX form
-                    return {"path": skill_dir}
+                for root in categorized_roots:
+                    if (resolved.is_relative_to(root)
+                            and resolved.relative_to(root).as_posix() == name):  # POSIX form
+                        return {"path": skill_dir}
             if _read_frontmatter_name(skill_dir / "SKILL.md") == name:
                 key = skill_dir / "SKILL.md"
                 with suppress(Exception):

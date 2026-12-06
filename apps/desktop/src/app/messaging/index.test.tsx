@@ -715,6 +715,18 @@ describe('MessagingView catalog platforms', () => {
     title: 'qqbot'
   }
 
+  it('lets users read the remaining disclosure before installing', async () => {
+    const disclosure_more = 'A local webhook receives callbacks.'
+    getMessagingPlatforms.mockResolvedValue({ available: [{ ...qqbot, disclosure_more }], platforms: [platform()] })
+    await renderMessaging()
+    fireEvent.click(await screen.findByRole('button', { name: /qqbot.*Official/i }))
+    const details = screen.getByText(disclosure_more).closest('details')
+    expect(details?.open).toBe(false)
+    fireEvent.click(details!.querySelector('summary')!)
+    expect(details?.open).toBe(true)
+    expect(installMessagingCatalogPlatform).not.toHaveBeenCalled()
+  })
+
   it('installs a catalog platform on Install, then opens the card it registered', async () => {
     $settingsScopeOverride.set(null)
     getMessagingPlatforms.mockResolvedValue({ available: [qqbot], platforms: [platform()] })

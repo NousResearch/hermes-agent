@@ -22,7 +22,7 @@ def fixture_catalog(monkeypatch):
     from hermes_cli.plugin_catalog import PluginCatalogEntry
 
     def entry(name, tier, repo="https://github.com/NousResearch/hermes-official-plugins", category="platform"):
-        return PluginCatalogEntry(name=name, repo=repo, sha="1" * 40, description=f"{name} platform. More words.",
+        return PluginCatalogEntry(name=name, repo=repo, sha="1" * 40, description=f"{name} platform. Disclosure — Sends messages. Opens a local webhook.",
                                   maintainer="Nous Research", tier=tier, category=category)
 
     entries = [entry("chatone", "official"), entry("chattwo", "verified"), entry("labschat", "community", repo=LABS),
@@ -42,6 +42,9 @@ def test_only_supported_catalog_platforms_are_offered_not_labs_or_community(fixt
     assert rows["chatone"].badge == "official" and rows["chattwo"].badge == "verified"
     assert rows["chatone"].install_command == "hermes plugins install chatone"
     assert rows["chatone"].summary == "chatone platform." and rows["chatone"].blocked == ""
+    assert rows["chatone"].disclosure == "Sends messages. Opens a local webhook."
+    wire = rows["chatone"].to_dict()
+    assert (wire["disclosure"], wire["disclosure_more"]) == ("Sends messages.", "Opens a local webhook.")
     assert "chatone" not in {row.name for row in available_catalog_platforms(provided={"chatone"})}
     for name in ("labschat", "commchat"):  # a hand-crafted request does not get past the list's rule
         refused = install_catalog_platform(name)

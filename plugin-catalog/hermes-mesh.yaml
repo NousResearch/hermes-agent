@@ -1,0 +1,43 @@
+name: hermes-mesh
+title: Hermes Mesh
+repo: https://github.com/MeshChiefOfficial/hermes-mesh
+sha: "25b9f3c35099d106375d98b99f66f7a9d496bcee"
+version: "1.10.0"
+description: |
+  Mobile and web companion host for Hermes Agent with per-project chats, stylized
+  character bot avatars (plus custom image upload) & subtle thread backgrounds,
+  thread-level cron scheduling with an automatic System bucket, an automatic
+  Plan -> Execute -> Review -> Auto-Replan Kanban board, Command Palette (Ctrl+K),
+  live SSE updates, and optional MeshChief 1-tap live browser tab takeover.
+
+  - Native CLI: `hermes mesh open`, `hermes mesh setup`, `hermes mesh pair`, `hermes mesh serve`, `hermes mesh status`, `hermes mesh doctor`, `hermes mesh ext`
+  - In-session slash command: `/mesh [open | status | <project>]` (auto-starts host and returns a 1-tap Magic Link)
+  - Read-only & workspace Hermes tools: `mesh_project_status`, `mesh_host_info`, `mesh_create_decision`, `mesh_list_decisions`, `mesh_create_bot`, `mesh_link_routine`
+  - App Studio (System Bot + Plugin Bot) and in-app extensions with Safe Mode, snapshots, and rollback
+  - Human 4-step & autonomous MCP-style onboarding (`AGENT_SETUP.md`)
+  - Optional MeshChief integration via your own configured `meshchief` MCP server
+
+  Disclosures
+  - Local companion server runs on the host you configure (127.0.0.1 by default, or private Tailscale Serve when enabled during `hermes mesh setup`).
+  - Stores project chats, custom bot avatars, generated files, and paired device sessions locally under `~/.local/share/bot-desk/state`.
+  - No self-updater or third-party cloud relay; updates follow normal `hermes plugins update hermes-mesh`.
+maintainer: MeshChiefOfficial
+tier: community
+category: platform
+docs_url: https://meshchief.com/hermes/
+requires_hermes: ">=0.23.0"
+image: https://raw.githubusercontent.com/MeshChiefOfficial/hermes-mesh/main/assets/icon.png
+readme: true
+platforms:
+  - linux
+capabilities:
+  provides_tools:
+    - mesh_project_status
+    - mesh_host_info
+    - mesh_create_decision
+    - mesh_list_decisions
+    - mesh_create_bot
+    - mesh_link_routine
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

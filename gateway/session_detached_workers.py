@@ -184,7 +184,7 @@ class AdoptedProcess:
             try:
                 proc.wait(timeout)
             except psutil.TimeoutExpired as exc:
-                raise subprocess.TimeoutExpired(str(self.pid), timeout) from exc
+                raise subprocess.TimeoutExpired(str(self.pid), timeout or 0.0) from exc
             except psutil.Error:
                 pass
         self.returncode = -1 if self.returncode is None else self.returncode

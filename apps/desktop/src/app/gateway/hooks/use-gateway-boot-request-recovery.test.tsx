@@ -580,10 +580,17 @@ describe('useGatewayBoot primary request recovery', () => {
   it('discards a stale-route reauth error that settles after a soft switch opened a newer gateway', async () => {
     const staleMintA = deferred<string>()
     const heldRefreshB = deferred<void>()
+    const gatewayBWsUrl = 'wss://gateway-b.example.com/api/ws?token=b'
     let configCalls = 0
 
     const fixture = mountBootWithRequesters({
-      onMint: callNumber => (callNumber === 2 ? staleMintA.promise : Promise.resolve(oauthConn.wsUrl)),
+      onMint: callNumber => {
+        if (callNumber === 2) {
+          return staleMintA.promise
+        }
+
+        return Promise.resolve(callNumber === 3 ? gatewayBWsUrl : oauthConn.wsUrl)
+      },
       refreshHermesConfig: async () => {
         configCalls += 1
 
@@ -607,7 +614,7 @@ describe('useGatewayBoot primary request recovery', () => {
       ...oauthConn,
       baseUrl: 'https://gateway-b.example.com',
       connectionId: 'gateway-b',
-      wsUrl: 'wss://gateway-b.example.com/api/ws?token=b'
+      wsUrl: gatewayBWsUrl
     })
 
     act(() => fixture.emitConnectionApplied())
@@ -616,6 +623,7 @@ describe('useGatewayBoot primary request recovery', () => {
 
     await expect(failedRequestA).resolves.toBeInstanceOf(Error)
     expect(FakeWebSocket.instances).toHaveLength(2)
+    expect(FakeWebSocket.instances[1].url).toBe(gatewayBWsUrl)
     expect($gatewayState.get()).toBe('open')
     expect(configCalls).toBe(2)
 

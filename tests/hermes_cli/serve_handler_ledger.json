@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 357
+   "undecided": 358
   },
   "rpc": {
    "authority": 117,
@@ -318,6 +318,7 @@
   {"current_path": "hermes_cli.web_routers.profiles:post_profiles_sessions_pull_requests", "decision": "undecided", "handler": "POST /api/profiles/sessions/pull-requests", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:describe_profile_auto_endpoint", "decision": "undecided", "handler": "POST /api/profiles/{name}/describe-auto", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:export_profile_endpoint", "decision": "undecided", "handler": "POST /api/profiles/{name}/export", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.profiles:download_profile_export_endpoint", "decision": "undecided", "handler": "POST /api/profiles/{name}/export/download", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.profiles:open_profile_terminal_endpoint", "decision": "undecided", "handler": "POST /api/profiles/{name}/open-terminal", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.config_env:upsert_custom_endpoint", "decision": "undecided", "handler": "POST /api/providers/custom-endpoints", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.config_env:validate_custom_endpoint", "decision": "undecided", "handler": "POST /api/providers/custom-endpoints/validate", "kind": "http", "ref": ""},

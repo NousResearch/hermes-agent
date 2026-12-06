@@ -53,16 +53,16 @@ declare global {
         },
         options?: { signal?: AbortSignal }
       ) => Promise<GatewayWsUrlResult>
-      // One-use plugin socket URL for a local gateway (its native grant rides
-      // a header main attaches to that dial); null for every other backend;
-      // { refused: 'permission' } when main refused the grant mint for a
-      // permission reason. Any other failure rejects.
+      // One-use plugin socket target: a local-gateway URL string (Electron attaches its native
+      // grant as a header), a `{ url, protocols }` ticketed subprotocol dial (browser Webapp),
+      // null to stay on HTTP polling, or `{ refused: 'permission' }` on an explicit permission
+      // refusal. Any other failure rejects.
       getPluginWsUrl?: (payload: {
         connectionId?: null | string
         path: string
         pluginId: string
         profile?: null | string
-      }) => Promise<null | string | { refused: 'permission' }>
+      }) => Promise<null | string | { protocols: string[]; url: string } | { refused: 'permission' }>
       // One-use voice stream socket URL whose ticket opens that stream alone,
       // for a host whose gateway ticket opens only `/api/ws` (the browser-hosted
       // Desktop). Absent where the gateway URL's own credential opens the stream.

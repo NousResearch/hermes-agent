@@ -117,7 +117,30 @@ def _socket_credential(target: Target, path: str) -> tuple[str, str]:
     return "token", target.headers.get(reach.SESSION_TOKEN_HEADER, "")
 
 
+def _plugin_socket_credential(target: Target, plugin_name: str, profile: Optional[str] = None) -> tuple[str, str]:
+    """Mint a scoped plugin WebSocket ticket on *target* when it supports ``socket=plugin``, else
+    fall back to the remote's existing socket credential (OAuth ticket or session token)."""
+    params = {"socket": "plugin", "plugin": plugin_name}
+    if profile:
+        params["profile"] = profile
+    with httpx.Client(timeout=8.0, trust_env=False, follow_redirects=False) as client:
+        response = client.post(f"{target.base_url}/api/webapp/socket-ticket", params=params, headers=target.headers)
+    if response.status_code == 200:
+        ticket = response.json().get("ticket")
+        if isinstance(ticket, str) and ticket:
+            return "subprotocol", ticket
+    if response.status_code in (400, 404):
+        return _socket_credential(target, f"/api/plugins/{plugin_name}/")
+    raise Unreachable(f"{target.label} did not issue a plugin ticket for {plugin_name} ({response.status_code}).")
+
+
 async def socket_credential(target: Target, path: str) -> tuple[str, str]:
     """The ``(query name, value)`` that opens *path*'s socket on *target* for one dial: the session
     token (token mode, SSH), or a one-use ticket (oauth mode, and the host terminal everywhere)."""
     return await asyncio.wrap_future(_submit(_socket_credential, target, path))
+
+
+async def plugin_socket_credential(target: Target, plugin_name: str, profile: Optional[str] = None) -> tuple[str, str]:
+    """The ``("subprotocol" | "ticket" | "token", value)`` credential that opens a relayed plugin
+    WebSocket on *target* for *plugin_name*."""
+    return await asyncio.wrap_future(_submit(_plugin_socket_credential, target, plugin_name, profile))

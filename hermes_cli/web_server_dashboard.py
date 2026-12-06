@@ -7,7 +7,7 @@ import json
 import os
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hermes_yaml as yaml
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
@@ -1106,21 +1106,69 @@ class PluginApiWebSocketGate:
         self.app = app
 
     async def __call__(self, scope, receive, send) -> None:
+        from hermes_cli.dashboard_auth.native_http import HEADER
+        from hermes_cli.web_server_boundary import _plugin_ws_ticket_from_subprotocol
         from hermes_cli.web_server_chat import _ws_request_is_allowed
         from hermes_cli.web_server_plugin_profiles import plugin_request_scope, refuse_secondary_plugin_socket
         name = _plugin_api_name(scope) if scope["type"] == "websocket" else ""
         if not name:
             await self.app(scope, receive, send)
             return
-        if not _ws_request_is_allowed(WebSocket(scope, receive, send)):
+        ws = WebSocket(scope, receive, send)
+        if not _ws_request_is_allowed(ws):
             await send({"type": "websocket.close", "code": 4403})
             return
+        if HEADER not in ws.headers:
+            if _plugin_ws_ticket_from_subprotocol(ws)[1] != "none":
+                await self._handle_plugin_ticket_ws(scope, receive, send, ws, name)
+                return
+            app_state = getattr(scope.get("app"), "state", None)
+            if getattr(app_state, "ui_surface", None) == "webapp":
+                # On the Webapp surface, browser plugin sockets authenticate only via scoped
+                # single-use subprotocol tickets; URL tokens and query tickets are forbidden.
+                await send({"type": "websocket.close", "code": 4401, "reason": "auth: plugin_ticket_required"})
+                return
         with _native_ws_scope(scope) as admitted, plugin_request_scope(scope):
             if admitted and not await _plugin_api_request_refused(name):
                 if not await refuse_secondary_plugin_socket(scope, receive, send, name):
                     await self.app(scope, receive, send)
                 return
         await send({"type": "websocket.close", "code": status.WS_1008_POLICY_VIOLATION})
+
+    async def _handle_plugin_ticket_ws(self, scope, receive, send, ws: WebSocket, name: str) -> None:
+        from hermes_cli.web_server_plugin_profiles import plugin_request_scope, refuse_secondary_plugin_socket
+        from hermes_cli.web_server_profiles import _config_profile_scope, _hermes_home_scope
+        from hermes_cli.web_session_sockets import (
+            admitted_with,
+            redeem_plugin_ws_ticket,
+            strip_plugin_ticket_scope,
+            track,
+            wrap_plugin_ws_send,
+        )
+        app_state = getattr(scope.get("app"), "state", None)
+        auth_required = bool(getattr(app_state, "auth_required", False))
+        info, close_code, close_reason = redeem_plugin_ws_ticket(ws, name, auth_required=auth_required)
+        if info is None:
+            await send({"type": "websocket.close", "code": close_code, "reason": close_reason})
+            return
+        wrapped_scope = strip_plugin_ticket_scope(scope)
+        state = dict(wrapped_scope.get("state") or {})
+        principal = {"user_id": info.get("user_id"), "provider": info.get("provider")}
+        if info.get("issuer"):
+            principal["issuer"] = info["issuer"]
+        state["plugin_ws_ticket_principal"] = principal
+        wrapped_scope["state"] = state
+        wrapped_send, tracked = wrap_plugin_ws_send(send)
+        if (admitted := admitted_with(info)) is not None:
+            track(tracked, admitted)
+        profile_home = info.get("profile_home")
+        home_ctx = _hermes_home_scope(profile_home) if profile_home else nullcontext()
+        with home_ctx, _config_profile_scope(None), plugin_request_scope(wrapped_scope):
+            if not await _plugin_api_request_refused(name):
+                if not await refuse_secondary_plugin_socket(wrapped_scope, receive, wrapped_send, name):
+                    await self.app(wrapped_scope, receive, wrapped_send)
+                return
+        await wrapped_send({"type": "websocket.close", "code": status.WS_1008_POLICY_VIOLATION})
 
 
 @contextmanager

@@ -1,8 +1,10 @@
 import type { HermesApiRequest, HermesReadFileTextResult } from '@/global'
+import { createBrowserPluginWsUrl } from '@/lib/browser-plugin-ws'
 
 type DesktopPluginsBridge = Pick<
   Window['hermesDesktop'],
   | 'desktopPluginsRoot'
+  | 'getPluginWsUrl'
   | 'readDir'
   | 'readFileText'
   | 'readPluginSource'
@@ -44,6 +46,7 @@ export function createBrowserDesktopPluginsBridge({ api, files }: BrowserDesktop
 
       return root
     },
+    getPluginWsUrl: createBrowserPluginWsUrl({ api }),
     readDir: path => (inside(path) ? get('list', path) : files.readDir(path)),
     readFileText: path => (inside(path) ? readFile(path) : files.readFileText(path)),
     readPluginSource: readFile,

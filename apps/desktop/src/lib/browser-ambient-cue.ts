@@ -7,8 +7,7 @@ import { SPEECH_CLAIM_TTL_MS } from '../../electron/event-dedupe'
  *
  * Matches Electron's `electron/event-dedupe.ts` semantics: `speak:*` keys hold
  * for `SPEECH_CLAIM_TTL_MS` (10 min), everything else keeps the 1 s window, and
- * expired entries are pruned on every claim with a bounded cap so storage never
- * grows unbounded.
+ * expired entries are pruned by TTL on every claim without evicting live keys.
  *
  * Coordination ladder:
  * 1. Atomic IndexedDB `readwrite` transaction scoped by `basePath`. Unlike
@@ -27,7 +26,6 @@ import { SPEECH_CLAIM_TTL_MS } from '../../electron/event-dedupe'
 
 const AMBIENT_CUE_TTL_MS = 1_000
 const DEFAULT_CONTENTION_WINDOW_MS = 35
-const DEFAULT_MAX_ENTRIES = 256
 const IDB_NAME = 'hermes-browser-ambient-cues'
 const IDB_STORE_NAME = 'ledgers'
 const IDB_VERSION = 1
@@ -60,8 +58,6 @@ export interface BrowserAmbientCueOptions {
   intervalMs?: number
   /** Injectable visibility probe for deterministic tests. */
   isHidden?: () => boolean
-  /** Maximum live claim entries retained in storage and memory. */
-  maxEntries?: number
   /** Injectable clock for deterministic tests. */
   now?: () => number
   /** TTL (ms) for `speak:*` keys. */
@@ -89,27 +85,6 @@ function pruneLedger(entries: Map<string, number>, current: number, ttlFor: (key
   }
 
   return changed
-}
-
-function capLedger(entries: Map<string, number>, maxEntries: number, protectedKey?: string): void {
-  if (entries.size <= maxEntries) {
-    return
-  }
-
-  const evictable = [...entries.entries()]
-    .filter(([entryKey]) => entryKey !== protectedKey)
-    .sort((left, right) => left[1] - right[1])
-
-  let excess = entries.size - maxEntries
-
-  for (const [entryKey] of evictable) {
-    if (excess <= 0) {
-      break
-    }
-
-    entries.delete(entryKey)
-    excess -= 1
-  }
 }
 
 function parseLedgerValue(
@@ -310,8 +285,7 @@ function createIndexedDbLedgerStore(onOpenLifecycle: () => void) {
     scopeKey: string,
     key: string,
     now: () => number,
-    ttlFor: (k: string) => number,
-    maxEntries: number
+    ttlFor: (k: string) => number
   ): Promise<IdBClaimResult> =>
     new Promise<IdBClaimResult>(resolve => {
       let tx: IDBTransaction
@@ -348,7 +322,6 @@ function createIndexedDbLedgerStore(onOpenLifecycle: () => void) {
         }
 
         entries.set(key, current)
-        capLedger(entries, maxEntries, key)
         store.put(Object.fromEntries(entries), scopeKey)
         result = { at: current, outcome: 'claimed' }
       }
@@ -362,8 +335,7 @@ function createIndexedDbLedgerStore(onOpenLifecycle: () => void) {
     scopeKey: string,
     key: string,
     now: () => number,
-    ttlFor: (k: string) => number,
-    maxEntries: number
+    ttlFor: (k: string) => number
   ): Promise<IdBClaimResult> => {
     const database = await open()
 
@@ -371,7 +343,7 @@ function createIndexedDbLedgerStore(onOpenLifecycle: () => void) {
       return null
     }
 
-    const first = await runTransaction(database, scopeKey, key, now, ttlFor, maxEntries)
+    const first = await runTransaction(database, scopeKey, key, now, ttlFor)
 
     if (first !== null) {
       return first
@@ -384,7 +356,7 @@ function createIndexedDbLedgerStore(onOpenLifecycle: () => void) {
 
     const reopened = await open()
 
-    return reopened ? runTransaction(reopened, scopeKey, key, now, ttlFor, maxEntries) : null
+    return reopened ? runTransaction(reopened, scopeKey, key, now, ttlFor) : null
   }
 
   return { claim, close }
@@ -438,7 +410,6 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
   const speechTtlMs = options.speechTtlMs ?? SPEECH_CLAIM_TTL_MS
   const contentionWindowMs = Math.max(0, options.contentionWindowMs ?? DEFAULT_CONTENTION_WINDOW_MS)
   const isHidden = options.isHidden ?? currentTabHidden
-  const maxEntries = Math.max(1, Math.floor(options.maxEntries ?? DEFAULT_MAX_ENTRIES))
   const now = options.now ?? (() => Date.now())
   const tabId = options.tabId ?? randomUuid()
 
@@ -453,7 +424,6 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
 
   const recordMemoryClaim = (key: string, at: number) => {
     memoryClaims.set(key, at)
-    capLedger(memoryClaims, maxEntries, key)
   }
 
   const post = (target: BroadcastChannel | null, message: AmbientCueMessage) => {
@@ -641,7 +611,7 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
       return null
     }
 
-    const result = await idbStore.claim(scopeKey, normalizedKey, now, ttlFor, maxEntries)
+    const result = await idbStore.claim(scopeKey, normalizedKey, now, ttlFor)
 
     if (!result) {
       return null
@@ -681,7 +651,6 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
     if (!activeChannel) {
       if (initial.readable) {
         initial.entries.set(normalizedKey, startAt)
-        capLedger(initial.entries, maxEntries, normalizedKey)
         writeStoredLedger(scopeKey, initial.entries)
       }
 
@@ -761,7 +730,6 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
 
     if (latest.readable) {
       latest.entries.set(normalizedKey, commitAt)
-      capLedger(latest.entries, maxEntries, normalizedKey)
       persisted = writeStoredLedger(scopeKey, latest.entries)
     }
 

@@ -327,38 +327,29 @@ describe('browser ambient cue deduplication', () => {
       expect(await beta.claim('sound:s1')).toBe(true)
     })
 
-    it('prunes expired keys from IndexedDB and caps live entries to maxEntries', async () => {
-      installMockWebLocks()
+    it('prunes expired keys from IndexedDB without evicting older live claims within their TTL', async () => {
       const idb = installMockIndexedDb()
       let clock = 1_000
       const storageKey = ambientCueStorageKey('/hermes')
-      const arbiter = createArbiter({ basePath: '/hermes', maxEntries: 3, now: () => clock })
+      const tabA = createArbiter({ basePath: '/hermes', now: () => clock })
+      const tabB = createArbiter({ basePath: '/hermes', now: () => clock })
 
-      expect(await arbiter.claim('sound:old')).toBe(true)
+      expect(await tabA.claim('sound:old')).toBe(true)
       expect(idb.readLedger(storageKey)).toEqual({ 'sound:old': 1_000 })
 
       // Once sound:old expires, the next claim removes it cleanly.
       clock += 1_000
-      expect(await arbiter.claim('speak:m1')).toBe(true)
-      expect(idb.readLedger(storageKey)).toEqual({ 'speak:m1': 2_000 })
+      expect(await tabA.claim('speak:m0')).toBe(true)
+      expect(idb.readLedger(storageKey)).toEqual({ 'speak:m0': 2_000 })
 
-      clock += 10
-      expect(await arbiter.claim('speak:m2')).toBe(true)
-      clock += 10
-      expect(await arbiter.claim('speak:m3')).toBe(true)
-      // Adding a 4th live entry evicts the oldest (speak:m1) while keeping the newest 3.
-      clock += 10
-      expect(await arbiter.claim('speak:m4')).toBe(true)
+      // Claiming >256 distinct live speech keys inside the 10-minute window must not evict the oldest live claim.
+      for (let i = 1; i <= 260; i += 1) {
+        clock += 10
+        expect(await tabA.claim(`speak:m${i}`)).toBe(true)
+      }
 
-      const stored = idb.readLedger(storageKey)!
-      expect(Object.keys(stored)).toEqual(['speak:m2', 'speak:m3', 'speak:m4'])
-      expect(Object.keys(stored)).toHaveLength(3)
-
-      // Even when sharing the exact same timestamp, the newly claimed entry is never evicted.
-      expect(await arbiter.claim('speak:m5')).toBe(true)
-      const afterSameTs = idb.readLedger(storageKey)!
-      expect(Object.keys(afterSameTs)).toHaveLength(3)
-      expect(afterSameTs['speak:m5']).toBe(clock)
+      expect(await tabB.claim('speak:m0')).toBe(false)
+      expect(Object.keys(idb.readLedger(storageKey)!)).toHaveLength(261)
     })
 
     it('recovers from malformed or future-dated IndexedDB records and ignores prototype keys', async () => {

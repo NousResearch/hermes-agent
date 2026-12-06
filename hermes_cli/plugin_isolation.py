@@ -102,16 +102,30 @@ def _plugins_config(config: Optional[Mapping[str, Any]] = None) -> Mapping[str, 
 HOST_PROCESS_ENV = "HERMES_PLUGIN_HOST_PROCESS"
 
 
+def parse_isolation(raw: Any) -> Optional[str]:
+    """The mode a ``plugins.isolation`` value names (unset or empty means the in-process default), or
+    ``None`` when it names none: case and ``-``/``_`` are forgiven, anything else is not guessed at."""
+    mode = str(raw or ISOLATION_IN_PROCESS).strip().lower().replace("-", "_")
+    return mode if mode in _ISOLATION_MODES else None
+
+
 def isolation_mode(config: Optional[Mapping[str, Any]] = None) -> str:
-    """``plugins.isolation`` for the active profile; an unknown value warns and means in-process."""
+    """``plugins.isolation`` for the active profile.
+
+    An unknown value (a typo such as ``hos``, a spelling from a newer Hermes) means ``host``, with an
+    error naming it: the value exists to keep plugin code out of a shared process, so a mistake in it
+    must not quietly import every user plugin into that process. ``validate_config_structure``
+    reports the same value in ``hermes doctor`` and the startup config warnings.
+    """
     if os.environ.get(HOST_PROCESS_ENV) == "1":
         return ISOLATION_IN_PROCESS
-    raw = _plugins_config(config).get("isolation", ISOLATION_IN_PROCESS)
-    mode = str(raw or ISOLATION_IN_PROCESS).strip().lower().replace("-", "_")
-    if mode not in _ISOLATION_MODES:
-        logger.warning("plugins.isolation=%r is not one of %s; loading plugins in-process",
-                       raw, ", ".join(sorted(_ISOLATION_MODES)))
-        return ISOLATION_IN_PROCESS
+    raw = _plugins_config(config).get("isolation")
+    mode = parse_isolation(raw)
+    if mode is None:
+        logger.error("plugins.isolation=%r is not one of %s; running third-party plugins in the plugin "
+                     "host as if it were 'host'. Set plugins.isolation to one of those values.",
+                     raw, ", ".join(sorted(_ISOLATION_MODES)))
+        return ISOLATION_HOST
     return mode
 
 

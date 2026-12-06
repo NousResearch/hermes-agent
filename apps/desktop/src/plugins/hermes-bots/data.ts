@@ -1166,6 +1166,20 @@ export function mergeMultiSourceRoster(
     }
   }
 
+  // Native enumeration collapses address aliases to the registry primary,
+  // which need not be the address this window is viewing. Only a reported
+  // installation identity proves those connection ids own the same profiles.
+  const sources = Array.isArray(union?.sources) ? union.sources : []
+  const activeInstallId = sources.find(source => source.connectionId === activeId)?.installId
+
+  const activeSourceIds = new Set(
+    sources
+      .filter(source => source.connectionId === activeId || (activeInstallId && source.installId === activeInstallId))
+      .map(source => source.connectionId)
+  )
+
+  activeSourceIds.add(activeId)
+
   const activeByName = new Map<string, RosterRow>()
 
   // Treat the rich list as one row per active-source profile. Clone every
@@ -1215,7 +1229,7 @@ export function mergeMultiSourceRoster(
     // desktop) would be appended as phantom duplicates — every bot listed
     // twice. Older Electron builds predate the connection ids; fall back to
     // the legacy local-source rule so single-source behavior stays intact.
-    const isActiveSource = activeId ? connectionId === activeId : agent.connectionKind === 'local'
+    const isActiveSource = activeId ? activeSourceIds.has(connectionId) : agent.connectionKind === 'local'
     const row = isActiveSource ? activeByName.get(profile) : null
 
     if (row) {
@@ -1272,6 +1286,11 @@ export function mergeMultiSourceRoster(
   // local agent does not empty Bot Mode.
   if (Array.isArray(previous) && previous.length > 0) {
     const present = new Set(profiles.map(row => `${row.connectionId || ''}::${row.name}`))
+    // Rich profiles also cover their proven address aliases. Retention must
+    // not resurrect an old alias after the union picks a canonical address.
+    activeByName.forEach((_, name) => {
+      activeSourceIds.forEach(connectionId => present.add(`${connectionId}::${name}`))
+    })
     const unionSourceIds = new Set(agents.map(agent => String(agent?.connectionId || '').trim()).filter(Boolean))
 
     const omitted = new Set(

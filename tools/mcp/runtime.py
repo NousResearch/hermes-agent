@@ -165,6 +165,40 @@ def _signal_reconnect(server: Any) -> bool:
     return True
 
 
+def _can_proactively_wake(server: Any) -> bool:
+    if getattr(server, "_in_connect_attempt", False) is True:
+        return False
+    if isinstance(getattr(server, "_auth_park", None), tuple):
+        return False
+    if isinstance(getattr(server, "_header_auth_park", None), str):
+        return False
+    if getattr(server, "_park_quiet", False) is True:
+        return False
+    park_reason = getattr(server, "_park_reason", None)
+    return not (isinstance(park_reason, str) and "permanent" in park_reason)
+
+
+def _wake_if_disconnected(server: Any) -> bool:
+    """Wake a server task only if it is still disconnected and wake-eligible when the loop runs."""
+    event = getattr(server, "_reconnect_event", None)
+    if event is None:
+        return False
+
+    def _wake() -> None:
+        if getattr(server, "session", None) is not None and _server_is_ready(server):
+            return
+        if not _can_proactively_wake(server):
+            return
+        event.set()
+
+    loop = _store.loop
+    if isinstance(event, asyncio.Event) and loop is not None and loop.is_running():
+        loop.call_soon_threadsafe(_wake)
+    else:
+        _wake()
+    return True
+
+
 def reconnect_mcp_server(server_name: str) -> bool:
     with _store.lock:
         server = _store.servers.get(_resolve_server_key(server_name))

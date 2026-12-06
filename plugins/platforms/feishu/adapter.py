@@ -3620,8 +3620,21 @@ class FeishuAdapter(FeishuChoiceCardsMixin, FeishuSyntheticEventsMixin, BasePlat
             request = self._build_reply_message_request(effective_reply_to, body)
             return await self._run_blocking(self._client.im.v1.message.reply, request)
         if thread_id:
-            # reply→create fallback inside a topic: thread_id as receive_id keeps it in the topic.
-            receive_id, receive_id_type = thread_id, "thread_id"
+            # The create API rejects ``receive_id_type=thread_id`` with 99992402 (field validation
+            # failed), and a dropped reply leaves the topic silent. Reply to the thread's last
+            # message to stay inside the topic; when that lookup or the reply fails, post to the
+            # chat instead — a reply outside the topic beats no reply at all.
+            last = await self._fetch_last_message_in_thread(thread_id)
+            if last:
+                try:
+                    body = self._build_reply_message_body(
+                        content=payload, msg_type=msg_type, reply_in_thread=True, uuid_value=str(uuid.uuid4()),
+                    )
+                    return await self._run_blocking(self._client.im.v1.message.reply,
+                                                     self._build_reply_message_request(last, body))
+                except Exception as exc:
+                    logger.warning("[Feishu] in-thread reply failed (%s), falling back to chat", exc)
+            receive_id, receive_id_type = chat_id, "chat_id"
         elif chat_id.startswith("feishu_user_id:"):
             receive_id, receive_id_type = chat_id.split(":", 1)[1], "user_id"
         else:

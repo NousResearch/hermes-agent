@@ -34,6 +34,7 @@ import { AlertCircle, Check, Copy, ExternalLink, Terminal } from '@/lib/icons'
 import { resolveUpdateCopy, rollbackRelease, type UpdateTarget } from '@/lib/update-copy'
 import { fetchUpdateNoteItems, updateNotesSource, updateNotesUrl, updateReleaseTag } from '@/lib/update-notes'
 import { cn } from '@/lib/utils'
+import { $backendUpdateWait, refreshBackendUpdatePreflight } from '@/store/backend-update-wait'
 import { usePortalShell } from '@/store/shell-variant'
 import {
   $backendUpdateApply,
@@ -47,15 +48,19 @@ import {
   $updateStatus,
   applyBackendUpdate,
   applyUpdates,
+  cancelBackendUpdate,
   checkBackendUpdates,
   checkUpdates,
   dismissDiscontinuedNotice,
+  forceBackendUpdate,
   resetUpdateApplyState,
   setUpdateOverlayOpen,
   sourceUpdateChannel,
   type UpdateApplyState
 } from '@/store/updates'
+import type { UpdateActiveWorkUnit } from '@/types/hermes'
 
+import { BackendUpdatePreflightNotice, BackendUpdateWaitingView } from './backend-update-wait-panel'
 import { DiscontinuedNotice } from './retirement-view'
 import { UpdateErrorReport } from './update-error-report'
 import { PortalUpdateApplying, PortalUpdatePitch, updatesDialogClass } from './updates-portal-views'
@@ -182,6 +187,169 @@ function overlayPhase(apply: UpdateApplyState): 'idle' | 'applying' | 'manual' |
   return apply.stage === 'error' ? 'error' : 'idle'
 }
 
+function canResetApplyOnClose(next: boolean, phase: string, stage: DesktopUpdateStage): boolean {
+  if (next || phase === 'applying') {
+    return false
+  }
+
+  return stage === 'error' || stage === 'restart' || stage === 'manual' || stage === 'guiSkew'
+}
+
+function OverlayApplyingPhase({
+  apply,
+  backendWait,
+  isBackend,
+  onCancelWait,
+  onClose,
+  onForceInstall,
+  statusMechanism
+}: {
+  apply: UpdateApplyState
+  backendWait: ReturnType<typeof $backendUpdateWait.get>
+  isBackend: boolean
+  onCancelWait: () => void
+  onClose: () => void
+  onForceInstall: () => void
+  statusMechanism?: UpdaterMechanismClient
+}) {
+  if (isBackend && backendWait.waitingForIdle) {
+    return (
+      <BackendUpdateWaitingView
+        onCancel={onCancelWait}
+        onContinueInBackground={onClose}
+        onForce={onForceInstall}
+        wait={backendWait}
+      />
+    )
+  }
+
+  return <ApplyingView apply={apply} isBackend={isBackend} statusMechanism={statusMechanism} />
+}
+
+function buildPreflightPitch(
+  target: UpdateTarget,
+  preflightWork: readonly UpdateActiveWorkUnit[],
+  preflightForcing: boolean,
+  onForceInstall: (() => void) | undefined,
+  updateWhenIdleLabel: string
+): { installLabelOverride?: string; notice: React.ReactNode } {
+  if (target !== 'backend' || preflightWork.length === 0 || !onForceInstall) {
+    return { notice: null }
+  }
+
+  return {
+    installLabelOverride: updateWhenIdleLabel,
+    notice: (
+      <BackendUpdatePreflightNotice forcing={preflightForcing} items={preflightWork} onForceUpdate={onForceInstall} />
+    )
+  }
+}
+
+interface OverlayBodyProps {
+  apply: UpdateApplyState
+  backendWait: ReturnType<typeof $backendUpdateWait.get>
+  behind: number
+  checking: boolean
+  desktopVersion: DesktopVersionInfo | null
+  isBackend: boolean
+  onCancelWait: () => void
+  onCheck: () => void
+  onClose: () => void
+  onForceInstall: () => void
+  onInstall: () => void
+  phase: ReturnType<typeof overlayPhase>
+  status: DesktopUpdateStatus | null
+  target: UpdateTarget
+  updateAvailable: boolean
+}
+
+function OverlayBody({
+  apply,
+  backendWait,
+  behind,
+  checking,
+  desktopVersion,
+  isBackend,
+  onCancelWait,
+  onCheck,
+  onClose,
+  onForceInstall,
+  onInstall,
+  phase,
+  status,
+  target,
+  updateAvailable
+}: OverlayBodyProps) {
+  if (phase === 'applying') {
+    return (
+      <OverlayApplyingPhase
+        apply={apply}
+        backendWait={backendWait}
+        isBackend={isBackend}
+        onCancelWait={onCancelWait}
+        onClose={onClose}
+        onForceInstall={onForceInstall}
+        statusMechanism={status?.mechanism}
+      />
+    )
+  }
+
+  if (phase === 'manual') {
+    return <ManualView command={apply.command ?? null} isBackend={isBackend} message={apply.message} onDone={onClose} />
+  }
+
+  if (phase === 'guiSkew') {
+    return <GuiSkewView message={apply.message} onDone={onClose} />
+  }
+
+  if (phase === 'error') {
+    return (
+      <ErrorView
+        // One report per failure: switching target remounts the box.
+        key={target}
+        log={apply.log.map(entry => entry.message)}
+        message={apply.message}
+        onDismiss={onClose}
+        onRetry={onInstall}
+      />
+    )
+  }
+
+  if (!isBackend && status?.retirement?.state === 'discontinued') {
+    return (
+      <DiscontinuedNotice
+        onDismiss={() => {
+          dismissDiscontinuedNotice(status.retirement!)
+          onClose()
+        }}
+        retirement={status.retirement}
+      />
+    )
+  }
+
+  if (!isBackend && status?.retirement) {
+    return null
+  }
+
+  return (
+    <IdleView
+      behind={behind}
+      checking={checking}
+      commits={status?.commits ?? []}
+      onForceInstall={isBackend ? onForceInstall : undefined}
+      onInstall={onInstall}
+      onLater={onClose}
+      onRetryCheck={onCheck}
+      preflightForcing={backendWait.forcing}
+      preflightWork={isBackend ? backendWait.preflightWork : []}
+      status={status}
+      target={target}
+      updateAvailable={updateAvailable}
+      version={desktopVersion}
+    />
+  )
+}
+
 export function UpdatesOverlay() {
   const open = useStore($updateOverlayOpen)
   const target = useStore($updateOverlayTarget)
@@ -192,6 +360,7 @@ export function UpdatesOverlay() {
   const backendStatus = useStore($backendUpdateStatus)
   const backendChecking = useStore($backendUpdateChecking)
   const backendApply = useStore($backendUpdateApply)
+  const backendWait = useStore($backendUpdateWait)
   const desktopVersion = useStore($desktopVersion)
 
   const isBackend = target === 'backend'
@@ -213,25 +382,37 @@ export function UpdatesOverlay() {
   const phase = overlayPhase(apply)
   const portal = usePortalShell()
 
+  useEffect(() => {
+    if (open && isBackend && phase === 'idle') {
+      void refreshBackendUpdatePreflight()
+    }
+  }, [isBackend, open, phase])
+
+  const canCloseApplying = isBackend
   const dialogClassName = updatesDialogClass(portal, phase, status, updateAvailable, isBackend)
 
   const handleClose = (next: boolean) => {
-    if (phase === 'applying') {
+    if (phase === 'applying' && !canCloseApplying) {
       return
     }
 
     setUpdateOverlayOpen(next)
 
-    if (
-      !next &&
-      (apply.stage === 'error' || apply.stage === 'restart' || apply.stage === 'manual' || apply.stage === 'guiSkew')
-    ) {
+    if (canResetApplyOnClose(next, phase, apply.stage)) {
       resetUpdateApplyState()
     }
   }
 
   const handleInstall = () => {
     void install()
+  }
+
+  const handleForceInstall = () => {
+    void forceBackendUpdate()
+  }
+
+  const handleCancelWait = () => {
+    void cancelBackendUpdate()
   }
 
   return (
@@ -241,60 +422,28 @@ export function UpdatesOverlay() {
       <DialogContent
         // The error box grows (output, inline report notice): let the body
         // scroll there so short windows still reach Upload.
-        bodyClassName={cn('p-0 gap-0', phase !== 'error' && 'overflow-hidden')}
+        bodyClassName={cn('p-0 gap-0', phase !== 'error' && !isBackend && 'overflow-hidden')}
         className={dialogClassName}
         onOpenAutoFocus={preventCloseButtonAutoFocus}
-        showCloseButton={phase !== 'applying'}
+        showCloseButton={phase !== 'applying' || canCloseApplying}
       >
-        {phase === 'applying' && (
-          <ApplyingView apply={apply} isBackend={isBackend} statusMechanism={status?.mechanism} />
-        )}
-
-        {phase === 'manual' && (
-          <ManualView
-            command={apply.command ?? null}
-            isBackend={isBackend}
-            message={apply.message}
-            onDone={() => handleClose(false)}
-          />
-        )}
-
-        {phase === 'guiSkew' && <GuiSkewView message={apply.message} onDone={() => handleClose(false)} />}
-
-        {phase === 'error' ? (
-          <ErrorView
-            // One report per failure: switching target remounts the box.
-            key={target}
-            log={apply.log.map(entry => entry.message)}
-            message={apply.message}
-            onDismiss={() => handleClose(false)}
-            onRetry={handleInstall}
-          />
-        ) : null}
-
-        {phase === 'idle' && !isBackend && status?.retirement?.state === 'discontinued' && (
-          <DiscontinuedNotice
-            onDismiss={() => {
-              dismissDiscontinuedNotice(status.retirement!)
-              handleClose(false)
-            }}
-            retirement={status.retirement}
-          />
-        )}
-        {phase === 'idle' && (isBackend || !status?.retirement) && (
-          <IdleView
-            behind={behind}
-            checking={checking}
-            commits={status?.commits ?? []}
-            onInstall={handleInstall}
-            onLater={() => handleClose(false)}
-            onRetryCheck={() => void check()}
-            status={status}
-            target={target}
-            updateAvailable={updateAvailable}
-            version={desktopVersion}
-          />
-        )}
+        <OverlayBody
+          apply={apply}
+          backendWait={backendWait}
+          behind={behind}
+          checking={checking}
+          desktopVersion={desktopVersion}
+          isBackend={isBackend}
+          onCancelWait={handleCancelWait}
+          onCheck={() => void check()}
+          onClose={() => handleClose(false)}
+          onForceInstall={handleForceInstall}
+          onInstall={handleInstall}
+          phase={phase}
+          status={status}
+          target={target}
+          updateAvailable={updateAvailable}
+        />
       </DialogContent>
     </Dialog>
   )
@@ -318,9 +467,12 @@ function IdleView({
   behind,
   checking,
   commits,
+  onForceInstall,
   onInstall,
   onLater,
   onRetryCheck,
+  preflightForcing,
+  preflightWork,
   status,
   target,
   updateAvailable,
@@ -329,9 +481,12 @@ function IdleView({
   behind: number
   checking: boolean
   commits: readonly DesktopUpdateCommit[]
+  onForceInstall?: () => void
   onInstall: () => void
   onLater: () => void
   onRetryCheck: () => void
+  preflightForcing: boolean
+  preflightWork: readonly UpdateActiveWorkUnit[]
   status: DesktopUpdateStatus | null
   target: UpdateTarget
   updateAvailable: boolean
@@ -468,14 +623,24 @@ function IdleView({
   const handleCopyFullLog = () => formatFullChangelogText(commits, behind, status.branch)
   const readyToRestart = target === 'client' && Boolean(status.preparedVersion)
 
+  const preflight = buildPreflightPitch(
+    target,
+    preflightWork,
+    preflightForcing,
+    onForceInstall,
+    u.wait.updateWhenIdle
+  )
+
   if (portal) {
     return (
       <PortalUpdatePitch
         body={body}
         changelog={groups.flatMap(group => group.items)}
+        installLabelOverride={preflight.installLabelOverride}
         notes={notes}
         onInstall={onInstall}
         onLater={onLater}
+        preflight={preflight.notice}
         readyToRestart={readyToRestart}
         rollbackTag={rollbackTag}
         title={title}
@@ -499,9 +664,17 @@ function IdleView({
         rollback={Boolean(rollbackTag)}
       />
 
+      {preflight.notice}
+
       <div className="grid gap-2">
         <Button className="font-semibold" onClick={onInstall} size="lg">
-          {idleInstallLabel(rollbackTag, readyToRestart, channelCopy.rollbackAction, u.restartToUpdate, u.updateNow)}
+          {idleInstallLabel(
+            rollbackTag,
+            readyToRestart,
+            channelCopy.rollbackAction,
+            u.restartToUpdate,
+            preflight.installLabelOverride ?? u.updateNow
+          )}
         </Button>
         <Button className="font-medium" onClick={onLater} type="button" variant="text">
           {u.maybeLater}

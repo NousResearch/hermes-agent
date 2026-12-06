@@ -6,12 +6,14 @@ import type {
   AudioTranscriptionResponse,
   AudioTtsLeaseResponse,
   BackendUpdateCheckResponse,
+  CancelUpdateResponse,
   CuratorStatusResponse,
   DebugShareResponse,
   ElevenLabsVoicesResponse,
   MemoryProviderConfig,
   MemoryProviderOAuthStatus,
-  MemoryStatusResponse
+  MemoryStatusResponse,
+  UpdateActiveWorkResponse
 } from '@/types/hermes'
 
 import {
@@ -150,10 +152,26 @@ export function restartGateway(profile?: ProfileScope): Promise<ActionResponse> 
   })
 }
 
-export function updateHermes(): Promise<ActionResponse> {
+export function updateHermes(options?: { force?: boolean }): Promise<ActionResponse> {
   return hermesApi<ActionResponse>({
     ...profileScoped(),
     path: '/api/hermes/update',
+    method: 'POST',
+    ...(options?.force ? { body: { force: true } } : {})
+  })
+}
+
+export function getUpdateActiveWork(): Promise<UpdateActiveWorkResponse> {
+  return hermesApi<UpdateActiveWorkResponse>({
+    ...profileScoped(),
+    path: '/api/hermes/update/active-work'
+  })
+}
+
+export function cancelHermesUpdate(): Promise<CancelUpdateResponse> {
+  return hermesApi<CancelUpdateResponse>({
+    ...profileScoped(),
+    path: '/api/hermes/update/cancel',
     method: 'POST'
   })
 }

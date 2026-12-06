@@ -30,6 +30,7 @@ import { zhProjects } from './zh_projects'
 import { zhSharedMetrics } from './zh_shared_metrics'
 import { zhThemePicker } from './zh_theme_picker'
 import { zhUpdateChannel } from './zh_update_channel'
+import { zhUpdateWait } from './zh_update_wait'
 
 export const zhOverrides = {
   simplifiedAgents: simplifiedAgentsCopy['zh'],
@@ -3826,6 +3827,7 @@ export const zhOverrides = {
     changeLogOther: '其他改进',
     changeLogFallbackLabel: '本次更新',
     changeLogFallbackItem: '改进与修复',
+    wait: zhUpdateWait,
     applyStatus: {
       preparing: '正在更新后端…',
       pulling: '后端更新中…',

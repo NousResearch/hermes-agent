@@ -22,6 +22,15 @@ import type {
 import { checkHermesUpdate, getActionStatus, updateHermes } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { persistString, storedString } from '@/lib/storage'
+import {
+  backendWaitCancelGeneration,
+  clearBackendUpdatePreflight,
+  ingestBackendWaitStatus,
+  refreshBackendUpdatePreflight,
+  requestCancelBackendUpdate,
+  resetBackendUpdateWait,
+  setBackendUpdateForcing
+} from '@/store/backend-update-wait'
 import { cloudOwnsUpdates, updateTargetFor } from '@/store/cloud-updates'
 import { $connectionsRegistry, refreshConnectionsRegistry } from '@/store/connections'
 import { reconnectGateway } from '@/store/gateway-reconnect'
@@ -127,11 +136,16 @@ export const openUpdateOverlayFor = (target: UpdateTarget): void => {
   $updateOverlayTarget.set(target)
   $updateOverlayOpen.set(true)
   void (target === 'backend' ? checkBackendUpdates({ force: true }) : checkUpdates({ force: true }))
+
+  if (target === 'backend' && !$backendUpdateApply.get().applying) {
+    void refreshBackendUpdatePreflight()
+  }
 }
 
 export const resetUpdateApplyState = () => {
   $updateApply.set(IDLE)
   $backendUpdateApply.set(IDLE)
+  resetBackendUpdateWait()
 }
 
 const UPDATE_TOAST_ID = 'desktop-update-available'
@@ -957,6 +971,7 @@ function failBackendApply(
     error: 'apply-failed',
     message
   })
+  resetBackendUpdateWait()
 
   return { ok: false, error: 'apply-failed', message: owed ? message : fallback.result }
 }
@@ -968,6 +983,7 @@ function finishBackendApply(
 ): DesktopUpdateApplyResult {
   if (returned) {
     $backendUpdateApply.set(IDLE)
+    resetBackendUpdateWait()
     setUpdateOverlayOpen(false)
     void checkBackendUpdates({ force: true })
     // The update restarted the gateway process, which strands this window's
@@ -1077,9 +1093,143 @@ function legacyBackendReachedTarget(
 }
 
 let backendUpdateInFlight: Promise<DesktopUpdateApplyResult> | null = null
+let backendUpdateCancelWake: (() => void) | null = null
 
-async function runBackendUpdate(): Promise<DesktopUpdateApplyResult> {
+function waitForBackendPollTick(ms: number): Promise<void> {
+  return new Promise(resolve => {
+    const finish = () => {
+      if (backendUpdateCancelWake === finish) {
+        backendUpdateCancelWake = null
+      }
+
+      globalThis.clearTimeout(timer)
+      resolve()
+    }
+
+    const timer = globalThis.setTimeout(finish, ms)
+    backendUpdateCancelWake = finish
+  })
+}
+
+interface BackendFollowContext {
+  actionId?: string
+  applyStartedAtMs: number
+  name: string
+  previousVersion?: string
+  requestedTargetSha?: string
+}
+
+async function resolveFinishedBackendPoll(
+  last: Awaited<ReturnType<typeof getActionStatus>>,
+  ctx: BackendFollowContext
+): Promise<DesktopUpdateApplyResult | 'continue' | 'break'> {
+  if (last.exit_code === 0 || (last.exit_code === null && completedAfterRestart(last, ctx.actionId))) {
+    return finishBackendApply(true, last.receipt, ctx.actionId)
+  }
+
+  // #91277 bullet 3: the backend now attaches the durable update
+  // receipt to the status. A receipt whose run STARTED after we kicked
+  // this update off is authoritative — read its outcome instead of
+  // inferring from log markers or timing out across the restart gap.
+  if (last.exit_code === null && receiptProvesOutcome(last, ctx.applyStartedAtMs, ctx.actionId)) {
+    return finishBackendApply(last.receipt!.outcome === 'success', last.receipt, ctx.actionId)
+  }
+
+  if (!ctx.actionId && last.exit_code === null) {
+    try {
+      const status = await checkHermesUpdate(true)
+
+      if (legacyBackendReachedTarget(status, ctx.requestedTargetSha, ctx.previousVersion)) {
+        return finishBackendApply(true)
+      }
+    } catch {
+      return 'continue'
+    }
+  }
+
+  return last.exit_code !== null ? 'break' : 'continue'
+}
+
+async function followBackendUpdate(ctx: BackendFollowContext): Promise<DesktopUpdateApplyResult> {
+  const cancelGen = backendWaitCancelGeneration()
+  let last: Awaited<ReturnType<typeof getActionStatus>> | null = null
+  let actionDeadline = Date.now() + BACKEND_ACTION_MAX_MS
+  let deadline = actionDeadline
+  let reconnecting = false
+
+  while (Date.now() < deadline) {
+    await waitForBackendPollTick(BACKEND_ACTION_POLL_MS)
+
+    if (backendWaitCancelGeneration() !== cancelGen) {
+      return { ok: false, error: 'cancelled', message: 'Backend update cancelled.' }
+    }
+
+    try {
+      last = await getActionStatus(ctx.name, 2000)
+      ingestBackendActionStatus(last)
+      ingestBackendWaitStatus(last)
+    } catch {
+      if (!reconnecting) {
+        reconnecting = true
+        deadline = Date.now() + BACKEND_RETURN_MAX_MS
+        $backendUpdateApply.set({
+          ...$backendUpdateApply.get(),
+          applying: true,
+          stage: 'restart',
+          message: translateNow('updates.applyStatus.restarting')
+        })
+      }
+
+      continue
+    }
+
+    if (backendWaitCancelGeneration() !== cancelGen) {
+      return { ok: false, error: 'cancelled', message: 'Backend update cancelled.' }
+    }
+
+    if (last.running) {
+      if (last.waiting_for_idle) {
+        actionDeadline = Date.now() + BACKEND_ACTION_MAX_MS
+        deadline = actionDeadline
+      }
+
+      if (reconnecting) {
+        reconnecting = false
+        deadline = actionDeadline
+        $backendUpdateApply.set({
+          ...$backendUpdateApply.get(),
+          applying: true,
+          stage: 'pull',
+          message: translateNow('updates.applyStatus.pulling')
+        })
+      }
+
+      continue
+    }
+
+    const outcome = await resolveFinishedBackendPoll(last, ctx)
+
+    if (outcome === 'continue') {
+      continue
+    }
+
+    if (outcome === 'break') {
+      break
+    }
+
+    return outcome
+  }
+
+  return failBackendApply(
+    { shown: translateNow('updates.applyStatus.failed'), result: 'Backend update failed.' },
+    last,
+    ctx.actionId
+  )
+}
+
+async function runBackendUpdate(options?: { force?: boolean }): Promise<DesktopUpdateApplyResult> {
   dismissNotification(UPDATE_TOAST_ID)
+  clearBackendUpdatePreflight()
   $backendUpdateApply.set({
     ...IDLE,
     applying: true,
@@ -1095,7 +1245,7 @@ async function runBackendUpdate(): Promise<DesktopUpdateApplyResult> {
       ? previousStatus.targetSha.slice('backend:'.length)
       : undefined
 
-    const started = await updateHermes()
+    const started = await updateHermes(options?.force ? { force: true } : undefined)
     const applyStartedAtMs = Date.now()
 
     if (!started.ok) {
@@ -1105,6 +1255,7 @@ async function runBackendUpdate(): Promise<DesktopUpdateApplyResult> {
       // view. Only a field absent from an older backend falls back.
       const command = ((started as { update_command?: string | null }).update_command ?? 'hermes update') || null
       $backendUpdateApply.set({ ...IDLE, applying: false, stage: 'manual', message, command })
+      resetBackendUpdateWait()
 
       return { ok: false, error: 'manual', manual: true, message, command: command ?? undefined }
     }
@@ -1116,83 +1267,13 @@ async function runBackendUpdate(): Promise<DesktopUpdateApplyResult> {
       message: translateNow('updates.applyStatus.pulling')
     })
 
-    let last: Awaited<ReturnType<typeof getActionStatus>> | null = null
-    // Backups, dependency repair, and builds can legitimately take several
-    // minutes. Keep the generous cap only as a guard against a stuck action.
-    const actionDeadline = Date.now() + BACKEND_ACTION_MAX_MS
-    let deadline = actionDeadline
-    let reconnecting = false
-
-    while (Date.now() < deadline) {
-      await new Promise(resolve => globalThis.setTimeout(resolve, BACKEND_ACTION_POLL_MS))
-
-      try {
-        last = await getActionStatus(started.name, 2000)
-        ingestBackendActionStatus(last)
-      } catch {
-        if (!reconnecting) {
-          reconnecting = true
-          deadline = Date.now() + BACKEND_RETURN_MAX_MS
-          $backendUpdateApply.set({
-            ...$backendUpdateApply.get(),
-            applying: true,
-            stage: 'restart',
-            message: translateNow('updates.applyStatus.restarting')
-          })
-        }
-
-        continue
-      }
-
-      if (last.running) {
-        if (reconnecting) {
-          reconnecting = false
-          deadline = actionDeadline
-          $backendUpdateApply.set({
-            ...$backendUpdateApply.get(),
-            applying: true,
-            stage: 'pull',
-            message: translateNow('updates.applyStatus.pulling')
-          })
-        }
-
-        continue
-      }
-
-      if (last.exit_code === 0 || (last.exit_code === null && completedAfterRestart(last, started.action_id))) {
-        return finishBackendApply(true, last.receipt, started.action_id)
-      }
-
-      // #91277 bullet 3: the backend now attaches the durable update
-      // receipt to the status. A receipt whose run STARTED after we kicked
-      // this update off is authoritative — read its outcome instead of
-      // inferring from log markers or timing out across the restart gap.
-      if (last.exit_code === null && receiptProvesOutcome(last, applyStartedAtMs, started.action_id)) {
-        return finishBackendApply(last.receipt!.outcome === 'success', last.receipt, started.action_id)
-      }
-
-      if (!started.action_id && last.exit_code === null) {
-        try {
-          const status = await checkHermesUpdate(true)
-
-          if (legacyBackendReachedTarget(status, requestedTargetSha, previousVersion)) {
-            return finishBackendApply(true)
-          }
-        } catch {
-          continue
-        }
-      }
-
-      if (last.exit_code !== null) {
-        break
-      }
-    }
-
-    return failBackendApply(
-      { shown: translateNow('updates.applyStatus.failed'), result: 'Backend update failed.' },
-      last,
-      started.action_id
-    )
+    return await followBackendUpdate({
+      actionId: started.action_id,
+      applyStartedAtMs,
+      name: started.name,
+      previousVersion,
+      requestedTargetSha
+    })
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     $backendUpdateApply.set({
@@ -1202,12 +1283,13 @@ async function runBackendUpdate(): Promise<DesktopUpdateApplyResult> {
       error: 'apply-failed',
       message
     })
+    resetBackendUpdateWait()
 
     return { ok: false, error: 'apply-failed', message }
   }
 }
 
-export function applyBackendUpdate(): Promise<DesktopUpdateApplyResult> {
+export function applyBackendUpdate(options?: { force?: boolean }): Promise<DesktopUpdateApplyResult> {
   if (cloudOwnsUpdates('backend')) {
     return Promise.resolve(CLOUD_OWNED)
   }
@@ -1216,11 +1298,90 @@ export function applyBackendUpdate(): Promise<DesktopUpdateApplyResult> {
     return backendUpdateInFlight
   }
 
-  backendUpdateInFlight = runBackendUpdate().finally(() => {
-    backendUpdateInFlight = null
+  const run = runBackendUpdate(options).finally(() => {
+    if (backendUpdateInFlight === run) {
+      backendUpdateInFlight = null
+    }
   })
 
-  return backendUpdateInFlight
+  backendUpdateInFlight = run
+
+  return run
+}
+
+export async function cancelBackendUpdate(): Promise<{ ok: boolean; error?: string }> {
+  const result = await requestCancelBackendUpdate()
+
+  if (result.ok) {
+    backendUpdateInFlight = null
+    backendUpdateCancelWake?.()
+    $backendUpdateApply.set(IDLE)
+    setUpdateOverlayOpen(false)
+    void checkBackendUpdates({ force: true })
+  }
+
+  return result
+}
+
+export async function forceBackendUpdate(): Promise<DesktopUpdateApplyResult> {
+  if (cloudOwnsUpdates('backend')) {
+    return CLOUD_OWNED
+  }
+
+  if (backendUpdateInFlight) {
+    setBackendUpdateForcing(true)
+
+    try {
+      await updateHermes({ force: true })
+    } catch {
+      setBackendUpdateForcing(false)
+    }
+
+    return backendUpdateInFlight
+  }
+
+  return applyBackendUpdate({ force: true })
+}
+
+/** Rejoin an already-running backend update after a tab reload or reconnect
+ *  without popping the modal open; the statusbar pill surfaces live wait state. */
+export async function reattachRunningBackendUpdate(): Promise<boolean> {
+  if (cloudOwnsUpdates('backend') || !isRemoteMode() || backendUpdateInFlight) {
+    return false
+  }
+
+  try {
+    const status = await getActionStatus('hermes-update', 200)
+
+    if (!status.running || backendUpdateInFlight) {
+      return false
+    }
+
+    $backendUpdateApply.set({
+      ...IDLE,
+      applying: true,
+      stage: 'pull',
+      message: translateNow('updates.applyStatus.pulling')
+    })
+    ingestBackendActionStatus(status)
+    ingestBackendWaitStatus(status)
+
+    const run = followBackendUpdate({
+      actionId: status.action_id,
+      applyStartedAtMs: Date.now(),
+      name: status.name || 'hermes-update'
+    }).finally(() => {
+      if (backendUpdateInFlight === run) {
+        backendUpdateInFlight = null
+      }
+    })
+
+    backendUpdateInFlight = run
+
+    return true
+  } catch {
+    return false
+  }
 }
 
 // ── Update everything: the client + every registered backend in one action ──
@@ -1483,6 +1644,7 @@ export function startUpdatePoller(): void {
 
     if (conn?.mode === 'remote') {
       void checkBackendUpdates()
+      void reattachRunningBackendUpdate()
     }
   })
 

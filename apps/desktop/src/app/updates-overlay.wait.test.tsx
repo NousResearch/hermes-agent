@@ -1,0 +1,215 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { I18nProvider } from '@/i18n'
+import { $backendUpdateWait, resetBackendUpdateWait } from '@/store/backend-update-wait'
+import { $connection } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
+import {
+  $backendUpdateApply,
+  $backendUpdateStatus,
+  $updateOverlayOpen,
+  $updateOverlayTarget,
+  resetUpdateApplyState
+} from '@/store/updates'
+
+import { UpdatesOverlay } from './updates-overlay'
+
+const openSessionMock = vi.fn()
+const updateHermesMock = vi.fn()
+const getActionStatusMock = vi.fn()
+const getUpdateActiveWorkMock = vi.fn()
+const cancelHermesUpdateMock = vi.fn()
+const checkHermesUpdateMock = vi.fn()
+
+vi.mock('@/app/open-session', () => ({
+  openSession: (...args: unknown[]) => openSessionMock(...args)
+}))
+
+vi.mock('@/hermes', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>()
+
+  return {
+    ...actual,
+    cancelHermesUpdate: (...args: unknown[]) => cancelHermesUpdateMock(...args),
+    checkHermesUpdate: (...args: unknown[]) => checkHermesUpdateMock(...args),
+    getActionStatus: (...args: unknown[]) => getActionStatusMock(...args),
+    getUpdateActiveWork: (...args: unknown[]) => getUpdateActiveWorkMock(...args),
+    updateHermes: (...args: unknown[]) => updateHermesMock(...args)
+  }
+})
+
+vi.mock('@/lib/update-notes', () => ({
+  fetchUpdateNoteItems: vi.fn().mockResolvedValue([]),
+  updateNotesSource: () => null,
+  updateNotesUrl: () => null,
+  updateReleaseTag: () => null
+}))
+
+function renderOverlay() {
+  return render(
+    <I18nProvider>
+      <UpdatesOverlay />
+    </I18nProvider>
+  )
+}
+
+describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    $connection.set({
+      baseUrl: 'http://remote:8443',
+      connectionId: 'remote-1',
+      isFullscreen: false,
+      logs: [],
+      mode: 'remote',
+      nativeOverlayWidth: 0,
+      profile: 'default',
+      token: 'tok',
+      windowButtonPosition: { x: 0, y: 0 },
+      wsUrl: 'ws://remote:8443/api/ws'
+    })
+    $updateOverlayTarget.set('backend')
+    $updateOverlayOpen.set(true)
+    resetUpdateApplyState()
+    resetBackendUpdateWait()
+    getUpdateActiveWorkMock.mockResolvedValue({ active_work: [], count: 0 })
+    $backendUpdateStatus.set({
+      behind: 3,
+      commits: [{ at: 1, author: 'alice', sha: 'abcdef1', summary: 'fix: sample' }],
+      fetchedAt: Date.now(),
+      supported: true,
+      updateAvailable: true
+    })
+  })
+
+  afterEach(() => {
+    cleanup()
+    $shellChoice.set(false)
+    resetUpdateApplyState()
+    resetBackendUpdateWait()
+    $updateOverlayOpen.set(false)
+  })
+
+  it.each([false, true] as const)(
+    'shows pre-flight active tasks and Update when idle (portal=%s)',
+    async portal => {
+      $shellChoice.set(portal)
+      getUpdateActiveWorkMock.mockResolvedValue({
+        active_work: [
+          {
+            current_tool: 'process_manage',
+            elapsed_s: 1500,
+            kind: 'chat',
+            profile: 'hermes-contributor',
+            session_id: 'local-abc',
+            title: 'Long PR verification',
+            waiting_for_user: true
+          }
+        ],
+        count: 1
+      })
+
+      renderOverlay()
+
+      expect(await screen.findByText('1 active task is running')).toBeTruthy()
+      expect(screen.getByText('Long PR verification')).toBeTruthy()
+      expect(screen.getByText('Needs your answer')).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Update when idle' })).toBeTruthy()
+
+      // Clicking "Stop active work & update now" requires explicit confirmation first.
+      fireEvent.click(screen.getByRole('button', { name: 'Stop active work & update now' }))
+      expect(screen.getByText('Stop active work and update now?')).toBeTruthy()
+      expect(updateHermesMock).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([false, true] as const)(
+    'renders waiting view with Open chat, Continue in background, Cancel, and Force (portal=%s)',
+    portal => {
+      $shellChoice.set(portal)
+      $backendUpdateApply.set({
+        applying: true,
+        command: null,
+        error: null,
+        log: [],
+        message: 'Waiting for active work…',
+        percent: null,
+        stage: 'pull'
+      })
+      $backendUpdateWait.set({
+        activeWork: [
+          {
+            current_tool: 'terminal',
+            elapsed_s: 3120,
+            kind: 'chat',
+            profile: 'dev',
+            session_id: 'local-blocked',
+            title: 'Deploy approval check',
+            waiting_for_user: true
+          }
+        ],
+        cancelError: null,
+        cancelling: false,
+        canCancel: true,
+        forcing: false,
+        preflightLoading: false,
+        preflightWork: [],
+        waitRemainingS: 1554,
+        waitingForIdle: true
+      })
+
+      renderOverlay()
+
+      expect(screen.getByText('Waiting for active work to finish')).toBeTruthy()
+      expect(screen.getByText('Waiting window: 25m left')).toBeTruthy()
+      expect(screen.getByText('Deploy approval check')).toBeTruthy()
+      expect(screen.getByText('Needs your answer')).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Cancel update' })).toBeTruthy()
+
+      // Clicking Open chat closes the modal and navigates directly to the blocking session.
+      fireEvent.click(screen.getByRole('button', { name: 'Open chat' }))
+      expect($updateOverlayOpen.get()).toBe(false)
+      expect(openSessionMock).toHaveBeenCalledWith(
+        'local-blocked',
+        expect.any(Function),
+        'in-place',
+        expect.objectContaining({
+          ownerRoute: expect.objectContaining({ connectionId: 'remote-1', profile: 'dev' }),
+          workspaceMode: 'sessions'
+        })
+      )
+    }
+  )
+
+  it('keeps the update running when clicking Continue in background and hides Cancel past pause', () => {
+    $backendUpdateApply.set({
+      applying: true,
+      command: null,
+      error: null,
+      log: [],
+      message: 'Waiting…',
+      percent: null,
+      stage: 'pull'
+    })
+    $backendUpdateWait.set({
+      activeWork: [{ kind: 'cron', title: 'Nightly sync' }],
+      cancelError: null,
+      cancelling: false,
+      canCancel: false,
+      forcing: false,
+      preflightLoading: false,
+      preflightWork: [],
+      waitRemainingS: null,
+      waitingForIdle: true
+    })
+
+    renderOverlay()
+
+    expect(screen.queryByRole('button', { name: 'Cancel update' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue in background' }))
+    expect($updateOverlayOpen.get()).toBe(false)
+    expect($backendUpdateApply.get().applying).toBe(true)
+  })
+})

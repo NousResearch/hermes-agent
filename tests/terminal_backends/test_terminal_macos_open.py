@@ -145,6 +145,25 @@ def test_ladder_reports_distinct_outcomes_from_final_state():
     # The not-front branch names whichever application actually holds focus.
     assert "name of first application process whose frontmost is true" in transformed
 
+
+def test_trailing_semicolon_is_not_doubled_and_targets_the_real_file():
+    transformed = macos_open._transform_macos_open_command("open /path/to/file.pdf;", system="Darwin")
+    assert transformed is not None
+    assert ";;" not in transformed
+    assert "open /path/to/file.pdf; " in transformed
+    # The ladder must not carry the separator as part of the filename.
+    assert "echo open: /path/to/file.pdf is now frontmost" in transformed
+
+
+def test_open_dash_a_trailing_semicolon_is_not_doubled():
+    transformed = macos_open._transform_macos_open_command(
+        "open -a Preview /path/to/file.pdf;", system="Darwin"
+    )
+    assert transformed is not None
+    assert ";;" not in transformed
+    assert "echo open: /path/to/file.pdf is now frontmost" in transformed
+
+
 def test_ladder_is_valid_shell_syntax_for_quoting_edge_cases():
     import subprocess
 
@@ -153,6 +172,8 @@ def test_ladder_is_valid_shell_syntax_for_quoting_edge_cases():
         "open '/Users/some one/file name.pdf'",
         'open -a "Google Chrome" "/path/to/file.pdf"',
         "open -a Preview file.txt",
+        "open /path/to/file.pdf;",
+        r"open /path/to/report\;",
     ):
         transformed = macos_open._transform_macos_open_command(command, system="Darwin")
         assert transformed is not None and transformed != command, command

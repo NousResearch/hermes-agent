@@ -130,6 +130,23 @@ def _build_macos_open_raise_ladder(app: str | None, file: str) -> str:
     )
 
 
+def _strip_trailing_command_separator(command: str) -> str:
+    """Drop one unquoted trailing ``;`` before the ladder appends its own separator.
+
+    ``shlex.split`` keeps an unquoted ``;`` attached to the last word, and appending
+    ``"; "`` to a command that already ends in ``;`` produces ``;;`` - a bash syntax
+    error outside a ``case``. An escaped ``\\;`` is a literal filename character, not
+    a separator, so it is left alone.
+    """
+    stripped = command.rstrip()
+    if not stripped.endswith(";"):
+        return command
+    backslashes = len(stripped[:-1]) - len(stripped[:-1].rstrip("\\"))
+    if backslashes % 2:
+        return command
+    return stripped[:-1].rstrip()
+
+
 def _transform_macos_open_command(command: str | None, system: str | None = None) -> str | None:
     """Append a frontmost raise-ladder to a macOS ``open`` command.
 
@@ -149,12 +166,13 @@ def _transform_macos_open_command(command: str | None, system: str | None = None
     ``open -a <App> <file>``. Never transforms ``open`` with no args, the
     non-file-opening flags (``-R``/``-e``/``-t``/``-f``/``-W``/``-n``/``-g``/
     ``-h``/``-b``/``-D``), ``open -a <App>`` with no file, compound commands,
-    or any non-``open`` command. The original ``open`` runs exactly as written.
+    or any non-``open`` command. A trailing command separator is preserved once.
     """
     if (system if system is not None else platform.system()) != "Darwin":
         return command
     if command is None:
         return command
+    command = _strip_trailing_command_separator(command)
     try:
         tokens = shlex.split(command)
     except ValueError:

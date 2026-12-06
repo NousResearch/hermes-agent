@@ -49,12 +49,12 @@ _TELEGRAM_VOICE_EXTS = frozenset({'.ogg', '.opus'})
 
 
 def transcode_to_ogg_opus(path: str, *, bitrate: str = "32k", timeout: int = 60,
-                          output_path: str | None = None) -> str | None:
-    """Best-effort ffmpeg transcode to Ogg/Opus (voip-tuned) for native voice bubbles: the written
-    ``.ogg`` path (a NEW temp file unless ``output_path`` is given; caller cleans up), or None when
-    ffmpeg is missing/fails. ``output_path`` may equal ``path`` (in-place container repair) — the
-    encode goes through a sidecar so a failed run never truncates the source. Blocking (to_thread)."""
+                          output_path: str | None = None, pad_tail: bool = True) -> str | None:
+    """Best-effort ffmpeg Ogg/Opus (voip-tuned) transcode for voice bubbles: the written ``.ogg`` path (a NEW temp
+    file unless ``output_path``; caller cleans up) or None. ``output_path`` may equal ``path`` (in place, via a sidecar
+    so a failure never truncates the source). ``pad_tail`` adds the clean voice-note ending. Blocking (to_thread)."""
     import shutil as _shutil
+    from speech.synthesis.delivery import VOICE_TAIL_FILTER
     ffmpeg = _shutil.which("ffmpeg")
     if not ffmpeg:
         return None
@@ -67,7 +67,7 @@ def transcode_to_ogg_opus(path: str, *, bitrate: str = "32k", timeout: int = 60,
     work_path = ogg_path + ".tmp.ogg" if in_place else ogg_path
     try:
         result = subprocess.run(
-            [ffmpeg, "-v", "error", "-y", "-i", str(path),
+            [ffmpeg, "-v", "error", "-y", "-i", str(path), *(["-af", VOICE_TAIL_FILTER] if pad_tail else []),
              "-acodec", "libopus", "-ac", "1", "-b:a", bitrate, "-vbr", "on",
              "-application", "voip", "-compression_level", "10", "-f", "ogg", work_path],
             capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL, check=False)

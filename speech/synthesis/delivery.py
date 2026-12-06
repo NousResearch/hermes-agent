@@ -101,6 +101,14 @@ def _resolve_max_text_length(provider: Optional[str], tts_config: Optional[dict[
 # PCM output specs for Gemini TTS (fixed by the API): 24kHz mono 16-bit (L16).
 GEMINI_TTS_SAMPLE_RATE, GEMINI_TTS_CHANNELS, GEMINI_TTS_SAMPLE_WIDTH = 24000, 1, 2
 
+# Voice-note ending (``transcode_to_ogg_opus(pad_tail=True)``): trim trailing hiss below -50 dB
+# (keeping 30 ms), fade the last 80 ms, then pad 0.5 s of digital silence. TTS engines often stop
+# mid-waveform (a click and a clipped last syllable) and some players drop the final few hundred ms
+# of an Opus stream. Works on the reversed signal so no duration probe is needed; trimming before
+# padding means a second pass replaces the silence instead of stacking it.
+VOICE_TAIL_FILTER = (
+    "areverse,silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.03:detection=peak,"
+    "afade=t=in:d=0.08,areverse,apad=pad_dur=0.5")
 # ffmpeg args producing the Ogg/Opus voice-bubble encoding Telegram & co expect.
 _OPUS_VOICE_ARGS = [
     "-acodec", "libopus", "-ac", "1", "-b:a", "48k", "-vbr", "on",
@@ -287,9 +295,22 @@ def _write_wav_bytes_as(wav_bytes: bytes, output_path: str) -> str:
 
 
 def _convert_to_opus(mp3_path: str) -> Optional[str]:
-    """Convert any ffmpeg-readable audio file to OGG Opus next to it; None on failure."""
+    """Convert any ffmpeg-readable audio file to OGG Opus next to it; None on failure. Per-chunk
+    encode: the voice-note ending is added once to the final file (``_finish_voice_note``)."""
     from gateway.platforms.base import transcode_to_ogg_opus
-    return transcode_to_ogg_opus(mp3_path, bitrate="48k", timeout=30, output_path=mp3_path.rsplit(".", 1)[0] + ".ogg")
+    return transcode_to_ogg_opus(
+        mp3_path, bitrate="48k", timeout=30, output_path=mp3_path.rsplit(".", 1)[0] + ".ogg", pad_tail=False)
+
+
+def _finish_voice_note(path: str) -> str:
+    """Give a final voice-bubble ``.ogg`` its clean ending (``VOICE_TAIL_FILTER``) in place.
+    Best-effort: on failure the file is delivered unchanged."""
+    from gateway.platforms.base import transcode_to_ogg_opus
+    if not path.lower().endswith((".ogg", ".opus")):
+        return path
+    if transcode_to_ogg_opus(path, bitrate="48k", timeout=30, output_path=path) is None:
+        logger.warning("Could not add the voice-note ending to %s; sending it unchanged", path)
+    return path
 
 
 # --- Container sniffing / repair ---
@@ -315,7 +336,7 @@ def _repair_ogg_container(file_str: str) -> str:
         return file_str
     logger.info("TTS wrote %s bytes into a .ogg path (%s) — transcoding to real Ogg/Opus", container, file_str)
     from gateway.platforms.base import transcode_to_ogg_opus
-    repaired = transcode_to_ogg_opus(file_str, bitrate="48k", timeout=30, output_path=file_str)
+    repaired = transcode_to_ogg_opus(file_str, bitrate="48k", timeout=30, output_path=file_str, pad_tail=False)
     if repaired:
         return repaired
     honest = f"{file_str[:-4]}.{container}"

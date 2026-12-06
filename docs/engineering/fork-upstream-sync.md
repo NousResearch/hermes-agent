@@ -43,6 +43,27 @@ Per sync:
 Recorded resolutions live in `.git/rr-cache` and are local. Forget a bad one with
 `git rerere forget <file>`.
 
+## 3. Cheap compare: look only at files both sides changed
+
+Do not diff or rewrite the whole tree on each sync. Only a file changed on both sides since the merge base can
+have a content conflict. Renames are listed as delete plus add, so a file renamed on one side and edited on the other
+is still in the list. A new file added on both sides under the same path is too. Anything else git reports as
+unmerged after the merge starts is handled by hand. Everything else either merges in untouched or stays as the fork has it.
+
+    git fetch https://github.com/NousResearch/hermes-agent.git main:refs/remotes/upstream/main
+    scripts/fork_sync_touchpoints.sh refs/remotes/upstream/main
+
+The script is read-only. It prints the files changed on both sides (stdout) and the counts (stderr). With merge base
+31cbf71 and upstream 67ebeaa6 it printed 54 files out of 1548 changed upstream and 478 changed in the fork.
+
+Per sync:
+
+1. Run the setup script once. Run `scripts/fork_sync_touchpoints.sh` BEFORE merging (it compares HEAD with the
+   upstream ref, so after the merge starts the list is stale). Then `git merge --no-commit --no-ff <upstream-sha>`.
+2. Open only the files from the list that git reports as unmerged. Skip the rest of the list unless a test fails.
+3. rerere replays recorded resolutions (section 2). Read them with `git diff` before `git add`.
+4. Do not reformat, rename or "tidy" files that are not in the list.
+
 ## Checking the effect
 
 Replaying the 31cbf71 reconcile (`9321ff1b52`) with the driver on: `.github/CODEOWNERS` no longer

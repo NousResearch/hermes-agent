@@ -444,8 +444,9 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
 
   const memoryClaims = new Map<string, number>()
   const pendingContenders = new Map<string, Contender>()
+  const unpersistedClaims = new Set<string>()
   let channel: BroadcastChannel | null = null
-  let keepChannelOpenForMemory = false
+  let memoryChannelTimer: ReturnType<typeof setTimeout> | null = null
   let pageHideCleanup: (() => void) | null = null
 
   const ttlFor = (key: string): number => (key.startsWith('speak:') ? speechTtlMs : intervalMs)
@@ -467,8 +468,16 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
     }
   }
 
+  const clearMemoryChannelTimer = () => {
+    if (memoryChannelTimer !== null) {
+      clearTimeout(memoryChannelTimer)
+      memoryChannelTimer = null
+    }
+  }
+
   const closeChannel = () => {
-    keepChannelOpenForMemory = false
+    clearMemoryChannelTimer()
+    unpersistedClaims.clear()
 
     if (!channel) {
       return
@@ -510,9 +519,43 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
   const idbStore = createIndexedDbLedgerStore(ensurePageHideListener)
 
   const maybeCloseIdleChannel = () => {
-    if (!keepChannelOpenForMemory && pendingContenders.size === 0) {
+    if (unpersistedClaims.size === 0 && pendingContenders.size === 0) {
       closeChannel()
     }
+  }
+
+  const scheduleMemoryChannelCleanup = () => {
+    clearMemoryChannelTimer()
+    const current = now()
+    pruneLedger(memoryClaims, current, ttlFor)
+    let maxRemaining = 0
+
+    for (const claimKey of unpersistedClaims) {
+      const at = memoryClaims.get(claimKey)
+
+      if (at === undefined) {
+        unpersistedClaims.delete(claimKey)
+        continue
+      }
+
+      const remaining = at + ttlFor(claimKey) - current
+
+      if (remaining > maxRemaining) {
+        maxRemaining = remaining
+      }
+    }
+
+    if (maxRemaining <= 0) {
+      unpersistedClaims.clear()
+      maybeCloseIdleChannel()
+
+      return
+    }
+
+    memoryChannelTimer = setTimeout(() => {
+      memoryChannelTimer = null
+      scheduleMemoryChannelCleanup()
+    }, maxRemaining)
   }
 
   const handleMessage = (event: MessageEvent) => {
@@ -726,8 +769,9 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
     post(activeChannel, { at: commitAt, key: normalizedKey, tabId, type: 'owned' })
 
     if (!persisted) {
-      // Without cross-tab storage, keep listening so late peer tabs hear `owned`.
-      keepChannelOpenForMemory = true
+      // Without cross-tab storage, keep listening only while unpersisted claims stay live.
+      unpersistedClaims.add(normalizedKey)
+      scheduleMemoryChannelCleanup()
     } else {
       maybeCloseIdleChannel()
     }

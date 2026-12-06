@@ -525,6 +525,66 @@ describe('browser ambient cue deduplication', () => {
       expect(channels.size).toBe(0)
     })
 
+    it('closes the fallback BroadcastChannel automatically once the last unpersisted claim expires and reschedules on longer claims', async () => {
+      vi.useFakeTimers()
+      removeWebLocks()
+      removeIndexedDb()
+      const channels = stubBroadcastChannels()
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        get() {
+          throw new DOMException('Storage disabled', 'SecurityError')
+        }
+      })
+
+      let clock = 80_000
+      const tabA = createArbiter({ basePath: '/expiry-close', contentionWindowMs: 25, now: () => clock, tabId: 'a' })
+      const tabB = createArbiter({ basePath: '/expiry-close', contentionWindowMs: 25, now: () => clock, tabId: 'b' })
+
+      // Single 1 s sound claim holds the channel open only while live, then closes automatically.
+      const soundClaim = tabA.claim('sound:short')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await soundClaim).toBe(true)
+      expect(channels.size).toBe(1)
+
+      // Mid-TTL: channel is still open and answers a peer with `owned`.
+      clock += 500
+      await vi.advanceTimersByTimeAsync(500)
+      expect(channels.size).toBe(1)
+      const peerDuringTtl = tabB.claim('sound:short')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await peerDuringTtl).toBe(false)
+
+      // Once the 1 s sound TTL elapses, the idle channel closes without pagehide/dispose.
+      clock += 500
+      await vi.advanceTimersByTimeAsync(500)
+      expect(channels.size).toBe(0)
+
+      // A later 10-minute speech claim reschedules cleanup past the earlier sound window.
+      const sound2 = tabA.claim('sound:short-2')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await sound2).toBe(true)
+
+      clock += 400
+      await vi.advanceTimersByTimeAsync(400)
+      const speechClaim = tabA.claim('speak:long-1')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await speechClaim).toBe(true)
+
+      // Past sound:short-2's expiry, the channel stays open for speak:long-1 and still answers peers.
+      clock += 1_000
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(channels.size).toBe(1)
+      const peerSpeech = tabB.claim('speak:long-1')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await peerSpeech).toBe(false)
+
+      // Once speak:long-1's full speech TTL elapses, the channel closes automatically.
+      clock += SPEECH_CLAIM_TTL_MS
+      await vi.advanceTimersByTimeAsync(SPEECH_CLAIM_TTL_MS)
+      expect(channels.size).toBe(0)
+    })
+
     it('still yields exactly one winner in a 3-tab staggered race when localStorage is unavailable', async () => {
       vi.useFakeTimers()
       removeWebLocks()

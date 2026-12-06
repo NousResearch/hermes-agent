@@ -130,6 +130,12 @@ class SkillSource(ABC):
 
     SOURCE_ID: str = ""
     TRUST_LEVEL: str = "community"
+    # Identifier namespace a source owns (e.g. "ss33:"): such identifiers resolve through that source only.
+    IDENTIFIER_PREFIX: str = ""
+    # False for opt-in sources, which general searches skip unless they are named with --source.
+    search_by_default: bool = True
+    # Set by search() when results were cut short for a reason the user should hear (a rate limit).
+    search_notice: str = ""
     # Consecutive failed fetches of one catalog page/shard before a walk gives up as partial.
     CATALOG_PAGE_RETRIES = 5
 
@@ -147,6 +153,11 @@ class SkillSource(ABC):
 
     def source_id(self) -> str:
         return self.SOURCE_ID
+
+    def resolve(self, identifier: str) -> tuple[Optional[SkillMeta], Optional[SkillBundle]]:
+        """(meta, bundle) for an identifier in this source's namespace. Sources whose metadata
+        arrives with the bundle override this to fetch once."""
+        return self.inspect(identifier), self.fetch(identifier)
 
     def trust_level_for(self, identifier: str) -> str:
         return self.TRUST_LEVEL

@@ -1394,6 +1394,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Skills — external skill directories shared across tools/agents. Paths are expanded (~, ${VAR})
     # and resolved; read-only — creation goes to ~/.hermes/skills/ unless create_dir redirects it.
     "skills": {
+        "ss33_search": False,  # Include SS33 in general Hub searches (sends search terms to SS33).
         "external_dirs": [],   # e.g. ["~/.agents/skills", "/shared/team-skills"]
         "index_desc_limit": 60,  # skill-index description chars (60..1024); wider routes better, costs tokens
         # Where skill_manage-created skills go (empty = profile-local dir). When set, new skills land here
@@ -1402,14 +1403,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # In a git checkout, <root>/.hermes/skills/ and <root>/.agents/skills/ load as the highest-precedence
         # tier — ONLY if the root is in trusted_project_dirs. false = no scan, no untrusted-skills notice.
         "project_discovery": True,
-        # Trusted project roots; managed by `hermes skills trust` / `untrust`.
-        "trusted_project_dirs": [],
+        "trusted_project_dirs": [],  # Trusted project roots; managed by `hermes skills trust` / `untrust`.
         # Skill names pinned as fully loaded in every new session (CLI, TUI, gateway, cron, API).
         # Resolved once when the agent's prompt is first built; missing/disabled names warn and
         # skip; HERMES_IGNORE_RULES suppresses the list like the other auto-injected context.
         "auto_load": [],
-        # Substitute ${HERMES_SKILL_DIR} / ${HERMES_SESSION_ID} in SKILL.md content.
-        "template_vars": True,
+        "template_vars": True,  # Substitute ${HERMES_SKILL_DIR} / ${HERMES_SESSION_ID} in SKILL.md content.
         # Pre-execute !`cmd` snippets in SKILL.md, inlining stdout (dates, git state...). Off:
         # host-unapproved skill-author code; community hub installs never auto-execute (#63307).
         "inline_shell": False,
@@ -2867,6 +2866,7 @@ OPTIONAL_ENV_VARS = OptionalEnvVars({
         "https://console.picovoice.ai/"),
     "GITHUB_TOKEN": _tool("GitHub token for Skills Hub (higher API rate limits, skill publish)",
         "GitHub Token", "https://github.com/settings/tokens"),
+    "SS33_API_KEY": _tool("Skill Store 33 key for Skills Hub (higher search limits)", "SS33 API key", "https://ss33.ai/skills/account"),
     # ── Bundled skills (opt-in) ── category="skill" (not "tool") so the sandbox env blocklist in
     # terminal_backends/local.py does NOT rewrite them; skills need them passed through to curl
     # via terminal_backends/env_passthrough.py.

@@ -56,6 +56,7 @@ def _install_fake_sources(monkeypatch, *, github_count,
     monkeypatch.setattr(build_mod, "ClawHubSource", lambda: _FakeSource("clawhub", 69000))
     monkeypatch.setattr(build_mod, "LobeHubSource", lambda: _FakeSource("lobehub", 500))
     monkeypatch.setattr(build_mod, "BrowseShSource", lambda: _FakeSource("browse-sh", 380))
+    monkeypatch.setattr(build_mod, "SS33Source", lambda: _FakeSource("ss33", 2000))
     monkeypatch.setattr(
         build_mod, "crawl_skills_sh",
         lambda source: [build_mod._meta_to_dict(m) for m in source.search("", 0)],

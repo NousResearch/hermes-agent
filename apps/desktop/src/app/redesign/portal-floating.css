@@ -405,10 +405,13 @@
 }
 
 /* The Portal picker's search row (40px search + 40px Filter + 30px provider selector) does not fit
-   21rem: the search collapses to about 60px and clips its placeholder. 24rem is the width this file
-   already uses once pricing tags render, and the available-width cap above still bounds it. */
+   21rem: the search collapses to 62px and clips its placeholder to five characters. 26rem gives the
+   search a readable width beside the fixed 96px Filter button and the provider selector, and the
+   stable gutter keeps the row from shifting when the catalog list starts or stops scrolling. The
+   available-width cap above still bounds both on narrow viewports. */
 :root[data-shell='portal'] [data-slot='dropdown-menu-content']:has([data-slot='model-picker-filter-bar']) {
-  width: 24rem;
+  width: 26rem;
+  scrollbar-gutter: stable;
 }
 
 :root[data-shell='portal'] :is([data-slot='context-menu-content'], [data-slot='context-menu-sub-content']) {

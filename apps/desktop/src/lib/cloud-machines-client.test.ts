@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { HermesApiRequest } from '@/global'
 
-import { CloudRestError, createCloudMachinesClient } from './cloud-machines-client'
+import { CloudRestError, cloudRestError, createCloudMachinesClient, ROUTE_MISSING_CODE } from './cloud-machines-client'
 
 const wireSnapshot = {
   accounts: [
@@ -109,5 +109,18 @@ describe('createCloudMachinesClient', () => {
     expect(seen).toHaveBeenCalledTimes(1)
     expect(seen.mock.calls[0][0]).toMatchObject({ accounts: [] })
     stop()
+  })
+})
+
+describe('cloudRestError', () => {
+  it('reads a 404 with no error code as a missing route, and keeps a 404 the route answered', () => {
+    expect(cloudRestError(new Error('404: {"detail":"Not Found"}')).code).toBe(ROUTE_MISSING_CODE)
+    expect(cloudRestError(new Error('Error invoking remote method: 404: {"detail":"Not Found"}')).code).toBe(
+      ROUTE_MISSING_CODE
+    )
+    expect(cloudRestError(new Error('404: {"detail":{"code":"unknown_account","message":"No"}}')).code).toBe(
+      'unknown_account'
+    )
+    expect(cloudRestError(new Error('409: {"detail":"Conflict"}')).code).toBe('refused')
   })
 })

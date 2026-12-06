@@ -39,6 +39,10 @@ export class CloudRestError extends Error implements CloudMachineActionError {
 
 export const CLOUD_SNAPSHOT_POLL_MS = 30_000
 
+/** A 404 that names no error code: the gateway has no such route (it predates `/api/cloud/*`),
+ *  unlike a 404 the route itself answers (`unknown_account`, `agent_not_found`). */
+export const ROUTE_MISSING_CODE = 'route_missing'
+
 const text = (value: unknown, fallback: string): string => (typeof value === 'string' && value ? value : fallback)
 const record = (value: unknown): Record<string, any> =>
   value && typeof value === 'object' ? (value as Record<string, any>) : {}
@@ -70,7 +74,16 @@ export function cloudRestError(error: unknown): CloudRestError {
 
   const { body, status } = readFailure(error)
   const detail = record(body.detail ?? body)
-  const fallback = status >= 500 ? 'temporarily_unavailable' : Number.isFinite(status) ? 'refused' : 'internal_error'
+  const named = typeof (detail.code ?? detail.error) === 'string'
+
+  const fallback =
+    status === 404 && !named
+      ? ROUTE_MISSING_CODE
+      : status >= 500
+        ? 'temporarily_unavailable'
+        : Number.isFinite(status)
+          ? 'refused'
+          : 'internal_error'
   const code = text(detail.code ?? detail.error, fallback)
   const message = text(detail.message, error instanceof Error ? error.message : String(error))
   const min = detail.minBalanceUsd ?? detail.min_balance_usd

@@ -13,6 +13,7 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { Loader } from '@/components/ui/loader'
 import type { DesktopRegistryConnection } from '@/global'
 import { Check, Cloud, Loader2, MoreHorizontal, RefreshCw } from '@/lib/icons'
+import { SOURCE_SWITCH_DIAL_TIMEOUT_MS } from '@/lib/with-timeout'
 import { notifyError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -110,6 +111,10 @@ export function CloudMachinesSection({ bridge, load, publish, retry, use }: Clou
         <div className="flex justify-center py-4">
           <Loader className="size-6 text-(--ui-text-tertiary)" label={copy.loading} type="rose-curve" />
         </div>
+      </SettingsCard>
+    ) : load.state === 'tooOld' ? (
+      <SettingsCard classicClassName="">
+        <EmptyState title={copy.tooOld} />
       </SettingsCard>
     ) : load.state === 'error' || load.state === 'unreachable' ? (
       <SettingsCard classicClassName="">
@@ -331,14 +336,17 @@ function CloudMachineRow({ account, bridge, copy, machine, publish, self, use }:
   const health = machineHealthLabel(machine, copy)
 
   // The user's own action is the one thing that wakes a machine: background reads never do.
-  const start = async (): Promise<boolean> => {
+  // `untilRunning` (Use machine) resolves true only once the listing says RUNNING: the start route
+  // answers 202 while the machine is still STARTING, and a dial before then is refused.
+  const start = async (untilRunning = false): Promise<boolean> => {
     setStarting(true)
 
     try {
       await bridge.startMachine(account.id, machine.id)
-      publish(await bridge.refresh(account.id))
 
-      return true
+      return untilRunning
+        ? await waitUntilRunning(bridge, account.id, machine.id, publish, copy)
+        : (publish(await bridge.refresh(account.id)), true)
     } catch (err) {
       notifyError(new Error(actionErrorMessage(err, copy)), copy.startFailed)
 
@@ -352,7 +360,7 @@ function CloudMachineRow({ account, bridge, copy, machine, publish, self, use }:
 
   const rowUse: CloudUseMachine | undefined = use && {
     ...use,
-    onUse: (id, url) => (wakeFirst ? use.onUse(id, url, start) : use.onUse(id, url))
+    onUse: (id, url) => (wakeFirst ? use.onUse(id, url, () => start(true)) : use.onUse(id, url))
   }
 
   const actions: Record<MachineAction, () => ReactNode> = {
@@ -394,6 +402,44 @@ function CloudMachineRow({ account, bridge, copy, machine, publish, self, use }:
       />
     </div>
   )
+}
+
+/** How often a woken machine's account is re-listed while it starts. */
+export const WAKE_POLL_MS = 3_000
+
+/**
+ * Re-list the account until the machine is RUNNING (and awake), within the pick's time limit
+ * (`SOURCE_SWITCH_DIAL_TIMEOUT_MS`). False, with a notice, for a machine that failed or is still
+ * starting at the limit: the switch then ends quietly instead of dialling a machine that refuses.
+ */
+export async function waitUntilRunning(
+  bridge: CloudMachinesBridge,
+  accountId: string,
+  machineId: string,
+  publish: (snapshot: CloudMachinesSnapshot) => void,
+  copy: CloudMachinesCopy,
+  limitMs = SOURCE_SWITCH_DIAL_TIMEOUT_MS
+): Promise<boolean> {
+  const deadline = Date.now() + limitMs
+
+  for (;;) {
+    const snapshot = await bridge.refresh(accountId)
+    publish(snapshot)
+    const listed = snapshot.accounts.find(e => e.account.id === accountId)?.machines.find(m => m.id === machineId)
+    const kind = listed ? machineStatusKind(listed) : 'unknown'
+
+    if (kind === 'running') {
+      return true
+    }
+
+    if (kind === 'error' || Date.now() + WAKE_POLL_MS > deadline) {
+      notifyError(new Error(kind === 'error' ? copy.errors.not_startable : copy.wakeTimedOut), copy.startFailed)
+
+      return false
+    }
+
+    await new Promise(resolve => setTimeout(resolve, WAKE_POLL_MS))
+  }
 }
 
 function hostOf(url: string): string {

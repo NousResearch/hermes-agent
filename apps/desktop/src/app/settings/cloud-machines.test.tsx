@@ -240,6 +240,74 @@ describe('Hermes Cloud on the Machines page', () => {
     )
   })
 
+  it('Use machine on a STARTING machine dials only once the listing says RUNNING', async () => {
+    const asleep = machine({ dashboardUrl: 'https://alpha.example', id: 'm1', isSleeping: true, name: 'Dozer' })
+    install(snap([account('u1:org-a', 'Alpha', [asleep])]))
+    const starting = { ...asleep, isSleeping: null, status: 'STARTING' }
+    const listings = [starting, starting, { ...asleep, isSleeping: false, status: 'RUNNING' }]
+    gateway.start.mockResolvedValue({ agent: starting })
+    gateway.refresh.mockImplementation(async () => snap([account('u1:org-a', 'Alpha', [listings.shift() ?? asleep])]))
+    renderPanel()
+
+    await screen.findByText('Dozer')
+    await waitFor(() => expect(gateway.snapshot).toHaveBeenCalledTimes(2))
+    fireEvent.click(await screen.findByRole('button', { name: copy.page.useMachine }))
+    const wake = onUse.mock.calls.at(-1)?.[2] as () => Promise<boolean>
+    vi.useFakeTimers()
+
+    try {
+      let woke: boolean | null = null
+      const done = wake().then(value => (woke = value))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(woke).toBeNull() // STARTING after the start: not yet
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(woke).toBeNull()
+      await vi.advanceTimersByTimeAsync(3_000)
+      await done
+      expect(woke).toBe(true)
+      expect(gateway.refresh).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ends the pick quietly when the machine is still STARTING at the time limit', async () => {
+    const { waitUntilRunning } = await import('./cloud-machines-panel')
+    const starting = machine({ dashboardUrl: 'https://alpha.example', id: 'm1', name: 'Dozer', status: 'STARTING' })
+    const bridge = { refresh: vi.fn(async () => snap([account('u1:org-a', 'Alpha', [starting])])) }
+    vi.useFakeTimers()
+
+    try {
+      const done = waitUntilRunning(bridge as never, 'u1:org-a', 'm1', () => undefined, copy, 7_000)
+      await vi.advanceTimersByTimeAsync(10_000)
+      await expect(done).resolves.toBe(false)
+      expect(bridge.refresh).toHaveBeenCalledTimes(3) // at 0, 3 and 6 s; a fourth would pass the limit
+      expect($notifications.get().at(-1)).toMatchObject({ kind: 'error', message: copy.wakeTimedOut })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('says the Hermes is too old, with no Retry, when it has no /api/cloud/machines route', async () => {
+    install(snap([]))
+    gateway.snapshot.mockRejectedValue(new Error('404: {"detail":"Not Found"}'))
+    renderPanel()
+
+    expect(await screen.findByText(copy.tooOld)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: copy.retry })).toBeNull()
+    expect(screen.queryByText(copy.loadFailed)).toBeNull()
+  })
+
+  it('keeps the generic failure (with Retry) for a 404 the route itself answers with a code', async () => {
+    install(snap([]))
+    gateway.snapshot.mockRejectedValue(new Error('404: {"detail":{"code":"unknown_account","message":"No"}}'))
+    renderPanel()
+
+    expect(await screen.findByText(copy.loadFailed)).toBeTruthy()
+    expect(screen.getByRole('button', { name: copy.retry })).toBeTruthy()
+    expect(screen.queryByText(copy.tooOld)).toBeNull()
+  })
+
   it.each([
     [
       'insufficient_balance',

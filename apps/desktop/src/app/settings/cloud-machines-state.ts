@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 
 import type { DesktopRegistryConnection } from '@/global'
 import { NO_GATEWAY_CODE, routeToAnsweringGateway } from '@/lib/cloud-gateway-route'
-import { createCloudMachinesClient } from '@/lib/cloud-machines-client'
+import { createCloudMachinesClient, ROUTE_MISSING_CODE } from '@/lib/cloud-machines-client'
 import { hostHas } from '@/lib/host-capabilities'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
@@ -49,9 +49,17 @@ export function cloudMachinesBridge(): CloudMachinesBridge | undefined {
 
 export type CloudMachinesLoad =
   | { state: 'error' }
+  | { state: 'tooOld' }
   | { state: 'unreachable' }
   | { state: 'loading' }
   | { snapshot: CloudMachinesSnapshot; state: 'ready' }
+
+/** A failed first read, by code: no gateway at all, or one too old to have `/api/cloud/machines`
+ *  (Desktop and its Hermes update separately; a Retry cannot add the route). */
+const FAILED_STATES: Record<string, Exclude<CloudMachinesLoad['state'], 'loading' | 'ready'>> = {
+  [NO_GATEWAY_CODE]: 'unreachable',
+  [ROUTE_MISSING_CODE]: 'tooOld'
+}
 
 /**
  * The signed-in Hermes Cloud account and its machines. The first read is the main process's
@@ -71,9 +79,7 @@ export function useCloudMachines(bridge: CloudMachinesBridge | undefined) {
       .snapshot()
       .then(snapshot => live && setLoad({ snapshot, state: 'ready' }))
       .catch((error: unknown) => {
-        const failed: CloudMachinesLoad = {
-          state: actionErrorCode(error) === NO_GATEWAY_CODE ? 'unreachable' : 'error'
-        }
+        const failed: CloudMachinesLoad = { state: FAILED_STATES[actionErrorCode(error) ?? ''] ?? 'error' }
         live && setLoad(current => (current.state === 'ready' ? current : failed))
       })
 

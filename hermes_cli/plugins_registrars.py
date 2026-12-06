@@ -90,6 +90,13 @@ _SCOPED_PROVIDER_REGISTRARS: tuple[tuple[str, str, str, str, str, str, dict[str,
      "``delegation.backend``. It decides each ``delegate_task`` task's route (model/provider or a Hermes "
      "profile) and may add per-task schema parameters; core keeps the subagent lifecycle.",
      {"normalize": "lower"}),
+    ("register_local_engine", "local_engine", "agent.local_engine_registry",
+     "agent.local_engine:LocalEngine", "local engine",
+     "Register an :class:`agent.local_engine.LocalEngine` so its models appear in Local Models and the "
+     "model picker's Local group (ids ``<engine.name>:<model>``) and chats on them start through it. "
+     "``llamacpp`` is reserved for the built-in engine.",
+     {"normalize": "lower", "identity": "validate_plugin_engine",
+      "reject_message": "Plugin '%s' local engine rejected: %s"}),
 )
 
 _NAME_NORMALIZERS: dict[Optional[str], Optional[Callable[[str], str]]] = {

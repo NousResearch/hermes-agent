@@ -575,22 +575,13 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
     site = dependency_site(venv_dir, python_fact["version"], current_target())
     (site / "hermes-agent.pth").write_text(
         Path(os.path.relpath(repo_dir, site)).as_posix() + "\n", encoding="utf-8")
-    # An MSIX holds no links, and uv's Windows cache uses pointer files instead.
-    if not current_target().startswith("win32-"):
-        linked = link_cache_to_venv(payload_cache, site)
-        print(f"✓ uv-cache: {linked} files the venv holds byte for byte ship once, as links into it")
-    from scripts.bundles.payload import relativize_links
-    relativize_links(out)
-    from scripts.bundles.bytecode import bake_bytecode
-    baked = bake_bytecode(out, python_bin)
-    print(f"✓ baked bytecode ({baked['modules']} modules, unchecked-hash, owner-writable caches)")
-    if current_target().startswith("win32-"):
-        from scripts.bundles.hpkg_packages import pack_pilot_site_packages
-        for info in pack_pilot_site_packages(site, python_bin):
-            print(
-                f"✓ hpkg: packed {info['package']} into {info['archive']} "
-                f"({info['members']} members, {info['pyc_checked']} unchecked-hash pycs verified)"
-            )
+    _seal_prepared_site(
+        out=out,
+        site=site,
+        payload_cache=payload_cache,
+        python_bin=python_bin,
+        target=current_target(),
+    )
     inputs = AgentInputs(
         project=repo_dir / "pyproject.toml", code=repo_dir, repo="hermes-agent",
         placement="contained", target=current_target(), python=python_bin,
@@ -600,6 +591,37 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
         features=out / "enabled-features.json",
     )
     return publish_prepared(out, source, revision, inputs)
+
+
+def _seal_prepared_site(
+    *,
+    out: Path,
+    site: Path,
+    payload_cache: Path,
+    python_bin: Path,
+    target: str,
+) -> dict:
+    from scripts.bundles.bytecode import bake_bytecode
+    from scripts.bundles.hpkg_packages import hpkg_enabled_for_target, pack_pilot_site_packages
+    from scripts.bundles.payload import relativize_links
+
+    relativize_links(out)
+    baked = bake_bytecode(out, python_bin)
+    print(f"✓ baked bytecode ({baked['modules']} modules, unchecked-hash, owner-writable caches)")
+    packed: list[dict] = []
+    if hpkg_enabled_for_target(target):
+        packed = pack_pilot_site_packages(site, python_bin)
+        for info in packed:
+            print(
+                f"✓ hpkg: packed {info['package']} into {info['archive']} "
+                f"({info['members']} members, {info['pyc_checked']} unchecked-hash pycs verified)"
+            )
+    linked = 0
+    # Run after .hpkg packing so uv-cache never symlinks into a loose tree that packing removes.
+    if not target.startswith("win32-"):
+        linked = link_cache_to_venv(payload_cache, site)
+        print(f"✓ uv-cache: {linked} files the venv holds byte for byte ship once, as links into it")
+    return {"baked": baked, "packed": packed, "linked": linked}
 
 
 def finish_native(prepared: Path, frontends: dict[str, Path]) -> int:

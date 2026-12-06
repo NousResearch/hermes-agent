@@ -314,3 +314,133 @@ def test_pack_site_package_hpkg_verifies_pep420_namespace_packages(tmp_path: Pat
     )
     proc = subprocess.run([sys.executable, "-I", "-S", "-c", probe, str(site)], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("target, expected", [
+    ("win32-x64", True),
+    ("win32-arm64", True),
+    ("darwin-arm64", True),
+    ("darwin-x64", True),
+    ("linux-x64", False),
+    ("linux-arm64", False),
+    ("linux-arm64-bionic", False),
+])
+def test_hpkg_enabled_for_target_gates_windows_and_macos_only(target: str, expected: bool):
+    from scripts.bundles import hpkg_packages
+
+    assert hpkg_packages.hpkg_enabled_for_target(target) is expected
+
+
+@pytest.mark.platforms("posix")
+def test_pack_site_package_hpkg_sets_owner_writable_world_readable_posix_mode(tmp_path: Path):
+    """mkstemp creates 0o600 files on POSIX; packed .hpkg archives and _hermes_hpkg.pth must be
+    0o644 so Squirrel.Mac ShipIt sees owner-write and shared /Applications installs stay readable."""
+    from scripts.bundles import hpkg_packages
+
+    site = _make_baked_lark_site(tmp_path)
+    previous_umask = os.umask(0o077)
+    try:
+        assert hpkg_packages.pack_site_package_hpkg(site, "lark_oapi", Path(sys.executable)) is not None
+    finally:
+        os.umask(previous_umask)
+
+    archive_mode = (site / "lark_oapi.hpkg").stat().st_mode & 0o777
+    pth_mode = (site / hpkg_packages.HPKG_PTH_NAME).stat().st_mode & 0o777
+    assert archive_mode == 0o644
+    assert pth_mode == 0o644
+
+
+def test_pack_site_package_hpkg_rejects_multi_dist_shared_namespace_and_extra_record_roots(tmp_path: Path):
+    """A namespace directory shared across multiple distributions (such as vercel + vercel_blob)
+    or a dist-info whose RECORD claims another top-level package must fail closed."""
+    from scripts.bundles import hpkg_packages
+
+    shared_site = _make_baked_lark_site(tmp_path / "shared")
+    (shared_site / "lark_oapi-1.7.5.dist-info" / "RECORD").write_text(
+        "lark_oapi/__init__.py,sha256=aaa,10\nlark_oapi-1.7.5.dist-info/METADATA,sha256=bbb,10\n",
+        encoding="utf-8",
+    )
+    sibling = shared_site / "lark_oapi_extra-1.0.0.dist-info"
+    sibling.mkdir()
+    (sibling / "RECORD").write_text(
+        "lark_oapi/extra.py,sha256=ccc,10\nlark_oapi_extra-1.0.0.dist-info/METADATA,sha256=ddd,10\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="shared by multiple distributions"):
+        hpkg_packages.pack_site_package_hpkg(shared_site, "lark_oapi", Path(sys.executable))
+    assert (shared_site / "lark_oapi" / "__init__.py").is_file()
+    assert not (shared_site / "lark_oapi.hpkg").exists()
+
+    extra_root_site = _make_baked_lark_site(tmp_path / "extra-root")
+    (extra_root_site / "lark_oapi-1.7.5.dist-info" / "top_level.txt").unlink()
+    (extra_root_site / "lark_oapi-1.7.5.dist-info" / "RECORD").write_text(
+        "lark_oapi/__init__.py,sha256=aaa,10\nsibling_pkg/__init__.py,sha256=bbb,10\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="unexpected top-level entries in RECORD"):
+        hpkg_packages.pack_site_package_hpkg(extra_root_site, "lark_oapi", Path(sys.executable))
+    assert (extra_root_site / "lark_oapi" / "__init__.py").is_file()
+    assert not (extra_root_site / "lark_oapi.hpkg").exists()
+
+
+def test_pack_pilot_site_packages_covers_expanded_pure_python_sdks_and_rejects_data_sdks(tmp_path: Path):
+    """Expanded audited pure-Python SDKs pack cleanly via pack_pilot_site_packages while data-heavy
+    SDKs that open files via __file__ (botocore, googleapiclient) stay excluded and fail closed."""
+    from scripts.bundles import bytecode, hpkg_packages
+
+    expanded = (
+        ("slack_bolt", "1.30.0"),
+        ("daytona_api_client", "0.225.0"),
+        ("daytona_api_client_async", "0.225.0"),
+        ("daytona_toolbox_api_client", "0.225.0"),
+        ("daytona_toolbox_api_client_async", "0.225.0"),
+        ("openpyxl", "3.1.5"),
+        ("oauthlib", "4.0.1"),
+        ("python_socks", "2.8.2"),
+    )
+    site = tmp_path / "site-packages"
+    for pkg_name, version in expanded:
+        pkg = site / pkg_name
+        pkg.mkdir(parents=True)
+        (pkg / "__init__.py").write_text(f'"""Synthetic {pkg_name}."""\nVERSION = "{version}"\n', encoding="utf-8")
+        (pkg / "py.typed").write_text("", encoding="utf-8")
+        dist = site / f"{pkg_name}-{version}.dist-info"
+        dist.mkdir()
+        (dist / "METADATA").write_text(
+            f"Metadata-Version: 2.1\nName: {pkg_name.replace('_', '-')}\nVersion: {version}\n",
+            encoding="utf-8",
+        )
+        (dist / "RECORD").write_text(
+            f"{pkg_name}/__init__.py,sha256=aaa,10\n{pkg_name}-{version}.dist-info/METADATA,sha256=bbb,10\n",
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [sys.executable, "-I", "-m", "compileall", "-q", "-f",
+             "--invalidation-mode", "unchecked-hash", str(pkg)],
+            check=True,
+        )
+
+    packed = hpkg_packages.pack_pilot_site_packages(site, Path(sys.executable))
+    assert [entry["package"] for entry in packed] == [name for name, _ in expanded]
+    missing, unparseable = bytecode._uncovered(site, Path(sys.executable))
+    assert missing == [] and unparseable == 0
+
+    assert "botocore" not in hpkg_packages.HPKG_PILOT_PACKAGES
+    assert "googleapiclient" not in hpkg_packages.HPKG_PILOT_PACKAGES
+    for bad_pkg, data_rel in (("botocore", "data/endpoints.json"), ("googleapiclient", "discovery_cache/documents/drive.v3.json")):
+        bad_site = tmp_path / f"bad-{bad_pkg}"
+        pkg = bad_site / bad_pkg
+        (pkg / data_rel).parent.mkdir(parents=True)
+        (pkg / "__init__.py").write_text("X = 1\n", encoding="utf-8")
+        (pkg / data_rel).write_text("{}", encoding="utf-8")
+        dist = bad_site / f"{bad_pkg}-1.0.0.dist-info"
+        dist.mkdir()
+        (dist / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {bad_pkg}\nVersion: 1.0.0\n", encoding="utf-8")
+        subprocess.run(
+            [sys.executable, "-I", "-m", "compileall", "-q", "-f",
+             "--invalidation-mode", "unchecked-hash", str(pkg)],
+            check=True,
+        )
+        with pytest.raises(ValueError, match="ineligible non-Python"):
+            hpkg_packages.pack_site_package_hpkg(bad_site, bad_pkg, Path(sys.executable))
+        assert not (bad_site / f"{bad_pkg}.hpkg").exists()

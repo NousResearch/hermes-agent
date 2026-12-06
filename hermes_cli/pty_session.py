@@ -575,6 +575,25 @@ class PtySessionRegistry:
         Read from other threads: a ``len`` and a flag read, never an iteration."""
         return len(self._sessions) + (1 if self._spawn_lock.locked() else 0)
 
+    def live_session(self, prefix: str, *, active_session_file: Path) -> Optional[PtySession]:
+        """The live keep-alive session keyed ``prefix`` or ``prefix\0…`` that owns
+        ``active_session_file``, or None.
+
+        Read-only, for a client that must never respawn: no registry session is
+        reaped, closed or created, and a terminal whose child or bridge has died
+        (``is_alive`` is a WNOHANG waitpid) is not live.
+        Call on the registry's event loop: it iterates the live table."""
+        for key, session in self._sessions.items():
+            if key != prefix and not key.startswith(prefix + "\0"):
+                continue
+            if (
+                session.active_session_file == active_session_file
+                and session.alive
+                and session.bridge.is_alive()
+            ):
+                return session
+        return None
+
     def detach(self, key: str, ws) -> None:
         s = self._sessions.get(key)
         if s is not None:

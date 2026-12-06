@@ -238,13 +238,21 @@ def read_plain_rows_with_preview(
     after_id: Optional[int],
     tool_preview_chars: int,
     extra_whole_tool_names: frozenset[str],
+    before_id: Optional[int] = None,
 ) -> list[Any]:
     """Plain single-segment read with SQL tool-output preview slicing."""
     cols_sql, preview_params = build_tool_preview_select(
         conn, "messages", limit=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names)
-    sql = (f"SELECT {cols_sql} FROM messages WHERE session_id = ?{active_clause}"
-           f"{' AND id > ?' if after_id is not None else ''} ORDER BY id {'DESC' if latest else 'ASC'}")
-    params: list[Any] = [*preview_params, session_id] if after_id is None else [*preview_params, session_id, after_id]
+    bound_clause = ""
+    bound_params: list[Any] = []
+    if after_id is not None:
+        bound_clause = " AND id > ?"
+        bound_params.append(after_id)
+    elif before_id is not None:
+        bound_clause = " AND id < ?"
+        bound_params.append(before_id)
+    sql = f"SELECT {cols_sql} FROM messages WHERE session_id = ?{active_clause}{bound_clause} ORDER BY id {'DESC' if latest else 'ASC'}"
+    params: list[Any] = [*preview_params, session_id, *bound_params]
     if limit is not None or offset:
         sql += " LIMIT ? OFFSET ?"
         params.extend([-1 if limit is None else limit, offset])

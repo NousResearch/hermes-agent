@@ -20,6 +20,7 @@ import { useShortViewport } from '@/lib/short-viewport'
 import { $touchPointer } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
 import { $currentModelSource, setModelPickerOpen } from '@/store/session'
+import { usePortalShell } from '@/store/shell-variant'
 
 import { useComposerModelPillLabel } from './contrib'
 import { type ComposerTarget, onComposerModelMenuRequest } from './focus'
@@ -90,6 +91,7 @@ export function ModelPill({
   const copy = useI18n().t.shell.statusbar
   const touchPointer = useStore($touchPointer)
   const short = useShortViewport()
+  const portal = usePortalShell()
   // The phone footer may yield its model label to quota values. Keep the
   // current choice readable at normal height; if a short viewport keeps an
   // already-open compact pill mounted, drop back to the chevron.
@@ -272,7 +274,7 @@ export function ModelPill({
   }
 
   return (
-    <DropdownMenu onOpenChange={setMenuOpen} open={open}>
+    <DropdownMenu modal={!portal} onOpenChange={setMenuOpen} open={open}>
       <Tip delayDuration={HOVERABLE_TIP_DELAY_MS} hoverable label={title} side="top">
         <DropdownMenuTrigger asChild>
           <Button

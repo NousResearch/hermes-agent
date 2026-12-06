@@ -8,7 +8,7 @@ import {
   type ServerRequest,
   type ServerRequestHandler
 } from '@hermes/shared'
-import { map, type MapStore } from 'nanostores'
+import { atom, map, type MapStore } from 'nanostores'
 
 import type { HermesApiRequest } from '@/global'
 import { desktopClientIdentity } from '@/lib/client-identity'
@@ -76,6 +76,7 @@ const ATTACH_REQUIRED = new Set([
   'session.rewind',
   'prompt.steer_queued',
   'prompt.replace_queued',
+  'prompt.resume_queue',
   'file.attach',
   'image.attach_bytes',
   'prompt.btw',
@@ -99,7 +100,9 @@ const LEGACY_STRIP: Record<string, string[]> = {
   'session.create': ['request_id'],
   'session.branch_stored': ['request_id'],
   'session.branch': ['through_message_id'],
-  'prompt.submit': ['attachments']
+  'prompt.submit': ['attachments'],
+  // A Stop's queue hold is an owner FIFO verb; a legacy peer's queue lives in the renderer.
+  'session.interrupt': ['hold_queue']
 }
 
 function legacyParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
@@ -985,8 +988,12 @@ export function connectionScoped(): { connectionId?: string } {
 // through @/hermes.
 let _apiLocalMode = false
 
+/** Reactive twin of the local-mode flag, for caches keyed by the serving connection. */
+export const $apiRequestLocalMode = atom(false)
+
 export function setApiRequestLocalMode(local: boolean): void {
   _apiLocalMode = local
+  $apiRequestLocalMode.set(local)
 }
 
 /** The connection an ambient (untagged) request is served by: the registry

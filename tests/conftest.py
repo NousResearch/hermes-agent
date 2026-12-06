@@ -209,6 +209,12 @@ from tests._fixtures.child_lazy_install_fence import install as _install_child_l
 
 _install_child_lazy_install_fence()
 
+# Storage I/O under an in-memory-only lock (the session stream lock, the routing index lock) fails the
+# test that does it, unless its critical section is known debt (persistence/core/io_guard_allowlist.txt).
+from persistence.core.io_guard import set_mode as _set_io_guard_mode
+
+_set_io_guard_mode("raise")
+
 #: HERMES_HOME as it stood when conftest was imported - i.e. before any test
 #: module could import code that configures logging. Recorded so the guard in
 #: tests/test_log_isolation.py can assert the sandbox existed AT THAT MOMENT.
@@ -479,6 +485,19 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     # the generic credential-shaped env-var filter above.
     monkeypatch.delenv("GMI_API_KEY", raising=False)
     monkeypatch.delenv("GMI_BASE_URL", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _standalone_serve_keeps_legacy_sessions(request, monkeypatch):
+    """``dashboard.sessions`` defaults to ``gateway``: a standalone app's lifespan (``with
+    TestClient(web_server.app)``) would start the session relay's keeper, which ensures (spawns) a real
+    gateway for the test home. Unit tests keep ``legacy``; tests of the switch itself use the
+    ``real_sessions_mode`` marker, and relay tests patch ``sessions_mode`` themselves."""
+    if request.node.get_closest_marker("real_sessions_mode"):
+        return
+    from hermes_cli import web_server_session_relay
+
+    monkeypatch.setattr(web_server_session_relay, "sessions_mode", lambda: web_server_session_relay.LEGACY)
 
 
 # Backward-compat alias — old tests reference this fixture name. Keep it
@@ -764,7 +783,8 @@ def scratch_prune_spawns(monkeypatch):
     import hermes_constants_scratch_detach
 
     spawned: list = []
-    monkeypatch.setattr(hermes_constants_scratch_detach, "spawn_prune", spawned.append)
+    monkeypatch.setattr(hermes_constants_scratch_detach, "spawn_prune",
+                        lambda scratch, **_who_collects: spawned.append(scratch))
     return spawned
 
 
@@ -1311,6 +1331,9 @@ def pytest_configure(config):
     )
     config.addinivalue_line(
         "markers", "real_release_channels: keep the real R2 channel reader (no local source-branch stub)."
+    )
+    config.addinivalue_line(
+        "markers", "real_sessions_mode: keep the real dashboard.sessions reader (no legacy stub)."
     )
     config.addinivalue_line(
         "markers",

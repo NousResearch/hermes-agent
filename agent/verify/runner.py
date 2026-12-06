@@ -26,7 +26,7 @@ DEFAULT_READY_TIMEOUT = 60.0
 _TAIL_CHARS = 2000
 PHASE_ORDER = ("bootstrap", "build", "test")
 # Project-authored shell commands; see module docstring.
-_SUBPROCESS_KW: dict[str, Any] = dict(
+_SUBPROCESS_KW: dict[str, Any] = dict(  # noqa: S604 -- the project's own recipe commands, same trust as the terminal tool (module docstring)
     shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     text=True, errors="replace",
 )

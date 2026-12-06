@@ -183,6 +183,7 @@ import {
   rememberResolvedResumeOwner,
   resolveResumeOwner
 } from './resume-owner'
+import { coldTranscriptPrefetch, startHoistedTranscriptPrefetch } from './resume-prefetch'
 import {
   livePromptStreamId,
   liveTurnSettledDuringResume,
@@ -1291,7 +1292,9 @@ export function useSessionActions({
       )
 
       const listedStored = ownerLookupSessionRows().find(session => sessionMatchesStoredId(session, storedSessionId))
-
+      const hoistedColdPrefetch = startHoistedTranscriptPrefetch(storedSessionId, transcriptRestScope(ownerRoute, listedStored, ambientConnectionId), {
+        authoritativeSnapshot: options?.authoritativeSnapshot, warmAtEntry: warmAtEntry !== null, watchWindow: isWatchWindow()
+      })
       if (ownerRoute || listedStored?.profile) {
         provisional.paint(transcriptRestScope(ownerRoute, listedStored, ambientConnectionId))
       }
@@ -1970,10 +1973,7 @@ export function useSessionActions({
         // max(prefetch, resume) instead of their sum. The prefetch paints the
         // transcript as soon as it lands; the RPC binds the runtime id.
         // Watch windows skip the prefetch — lazy resume attaches the live mirror.
-        const prefetchPromise =
-          watchWindow || options?.authoritativeSnapshot
-            ? null
-            : getLatestSessionMessages(storedSessionId, sessionRestScope)
+        const prefetchPromise = coldTranscriptPrefetch(storedSessionId, hoistedColdPrefetch, sessionRestScope, { authoritativeSnapshot: options?.authoritativeSnapshot, watchWindow })
 
         let resumeRuntimeBaselineMessages: ChatMessage[] = []
         const resumeStartedAt = Date.now() / 1000

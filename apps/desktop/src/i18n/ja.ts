@@ -21,6 +21,7 @@ import { jaModelSettings } from './ja_model_settings'
 import { jaNotices } from './ja_notices'
 import { jaNotifications } from './ja_notifications'
 import { jaOnboarding } from './ja_onboarding'
+import { jaPersonalities } from './ja_personalities'
 import { jaPluginPreviewAccess } from './ja_plugin_preview_access'
 import { jaPluginUpdateAll } from './ja_plugin_update_all'
 import { jaPluginSettings, jaPluginsTab } from './ja_plugins'
@@ -29,10 +30,19 @@ import { jaProjects } from './ja_projects'
 import { jaSharedMetrics } from './ja_shared_metrics'
 import { jaThemePicker } from './ja_theme_picker'
 import { jaUpdateChannel } from './ja_update_channel'
+import { jaUpdateWait } from './ja_update_wait'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const jaOverrides = {
+  githubPrLink: {
+    stateMerged: 'マージ済み',
+    stateOpen: 'オープン',
+    stateDraft: 'ドラフト',
+    stateClosed: 'クローズ',
+    branch: 'ブランチ',
+    privateRepo: 'プライベートリポジトリ'
+  },
   simplifiedAgents: simplifiedAgentsCopy['ja'],
   keybinds: {
     actions: { 'agents.new': '新しいプロファイル（プロファイルページ）', 'nav.back': '戻る', 'nav.forward': '進む' }
@@ -96,6 +106,11 @@ export const jaOverrides = {
     tryHint: term => `「${term}」を試す`,
     on: 'オン',
     off: 'オフ'
+  },
+
+  chatAgentChip: {
+    hideAgentName: 'エージェント名を隠す',
+    showAgentName: 'エージェント名を表示'
   },
 
   fileMenu: {
@@ -273,7 +288,13 @@ export const jaOverrides = {
   },
 
   settings: {
+    connections: {
+      updateAllConfirmTitle: 'すべての場所で Hermes を更新しますか？',
+      updateAllConfirmDesc: 'これらすべてで Hermes が更新・再起動されます。実行中のターンは復帰するまで停止します。',
+      updateSkippedTargetChanged: '更新されていません: 確認したアドレスとは別のアドレスを指しています'
+    },
     memoryLayers: jaMemoryLayers,
+    personalities: jaPersonalities,
     // Window plans (Nous subscription with included usage). Other billing strings: overlay-gaps.json.
     billing: {
       keepGoingOnCredits: {
@@ -1280,6 +1301,10 @@ export const jaOverrides = {
       updateDirFailed: 'デフォルトディレクトリを更新できませんでした',
       clearDirFailed: 'デフォルトディレクトリをクリアできませんでした'
     },
+    backup: {
+      unavailableHere:
+        'このエージェントでは使用できません。設定はマシン上の設定ファイルではなくリモート構成に保存されており、バックアップと転送はそのファイルをコピーするためです。'
+    },
     toolsets: {
       loadingConfig: '設定を読み込み中',
       savedTitle: '認証情報を保存しました',
@@ -1357,6 +1382,10 @@ export const jaOverrides = {
         needsSetupConfirmAction: 'それでも選択する'
       },
       browserRealProfile: {
+        unavailable:
+          '使用できません。Hermes を実行しているマシンに既定ブラウザとして Chrome、Edge、Brave、Chromium のいずれも設定されていないため、コピーするプロファイルがありません。クラウドエージェントには常にありません。',
+        unavailableNoProfile:
+          'まだ使用できません。Hermes を実行しているマシンの既定ブラウザが一度も起動されていないため、コピーするプロファイルがありません。一度起動してプロファイルを作成してから、もう一度お試しください。',
         label: '実際のブラウザプロファイルを使用',
         description:
           '既定ブラウザのログイン情報と Cookie を管理されたスナップショットにコピーし、エージェントはそれを使ってブラウジングします。アプリ内ブラウザにもそれでログインします。実際のプロファイルが直接開かれることはありません。新しいセッションに適用されます。',
@@ -1676,6 +1705,18 @@ export const jaOverrides = {
   },
 
   messaging: {
+    sections: { setUp: '設定済み', notSetUp: '未設定' },
+    manage: '管理',
+    setUp: '設定',
+    filter: 'フィルター',
+    filterShow: '表示',
+    clearSearch: '検索をクリア',
+    waitingChip: count => `${count} 件待機中`,
+    turnOn: name => `${name} をオンにする`,
+    noChanges: '保存する変更はありません',
+    emptyTitle: 'メッセージングプラットフォームが見つかりません',
+    emptyQuery: query => `「${query}」に一致するプラットフォームはありません。`,
+    emptyBody: '別の検索語またはフィルターをお試しください。',
     catalog: {
       sectionTitle: 'インストール可能',
       badges: { official: '公式', verified: '検証済み' },
@@ -1729,6 +1770,9 @@ export const jaOverrides = {
       linkedAccounts: 'リンク済みアカウント',
       unlink: 'リンク解除',
       unlinkFailed: 'アカウントのリンクを解除できませんでした',
+      unlinkConfirmTitle: 'このアカウントのリンクを解除しますか？',
+      unlinkConfirmDesc: (account, platform) =>
+        `${account} は再度リンクするまで ${platform} で Hermes にメッセージを送れなくなります。`,
       stepOpen: (platform: string) => `1. スマートフォンでコードを読み取るか、${platform} でボットを開きます。`,
       stepSend: '2. リンクしたいアカウントから、ボットに次のメッセージを送ります:',
       open: (platform: string) => `${platform} を開く`,
@@ -1798,6 +1842,9 @@ export const jaOverrides = {
     replaceValue: '現在の値を置き換え',
     openDocs: 'ドキュメントを開く',
     clearField: key => `${key} をクリア`,
+    clearConfirmTitle: key => `${key} をクリアしますか？`,
+    clearConfirmDesc: platform =>
+      `${platform} からこの保存済みの値が削除されます。元に戻すには再度貼り付けてください。`,
     addListEntry: '追加',
     removeListEntry: '削除',
     listEntryPlaceholder: 'ID を入力',
@@ -2338,6 +2385,7 @@ export const jaOverrides = {
     showMoreIn: (count, label) => `${label} でさらに ${count} 件を表示`,
     loading: '読み込み中…',
     loadMore: 'さらに読み込む',
+    loadOlder: '過去のチャットを読み込む',
     loadCount: step => `さらに ${step} 件を読み込む`,
     messageCount: count => `${count} 件のメッセージ`,
     toolCallCount: count => `${count} 件のツール呼び出し`,
@@ -2642,6 +2690,8 @@ export const jaOverrides = {
     showStack: 'ステータススタックを表示',
     agents: 'エージェント',
     background: count => `バックグラウンド ${count} 件`,
+    backgroundTask: 'バックグラウンドタスク',
+    subagent: 'サブエージェント',
     goalActive: '目標進行中',
     goalBlocked: '目標がブロックされています',
     goalDone: '目標達成',
@@ -2789,6 +2839,10 @@ export const jaOverrides = {
       branchOffFrom: base => `${base} から新しいブランチ`,
       switchTo: branch => `${branch} に切り替え`,
       switchFailed: branch => `${branch} に切り替えできませんでした`,
+      branchInFolder: (branch, folder) => `${folder} でチェックアウト中の ${branch}`,
+      sessionBranches: count => `${count} 個のブランチ`,
+      sessionBranchesTitle: 'このチャットが作業中のブランチ',
+      mainLane: 'このチャット',
       worktrees: 'ワークツリー'
     }
   },
@@ -2894,6 +2948,7 @@ export const jaOverrides = {
     changeLogOther: 'その他の改善',
     changeLogFallbackLabel: '今回の更新',
     changeLogFallbackItem: '改善と修正',
+    wait: jaUpdateWait,
     applyStatus: {
       preparing: 'バックエンドを更新しています…',
       pulling: 'バックエンドを更新中…',
@@ -3111,6 +3166,16 @@ export const jaOverrides = {
       viewAllLogs: 'すべてのログを見る →',
       messagingPlatforms: 'メッセージングプラットフォーム',
       machineStatus: (machine, status) => `${machine} の状態: ${status}`,
+
+      address: 'アドレス',
+      deviceActions: device => `${device} のデバイス詳細と操作`,
+      expandAgentsFor: device => `${device} のエージェントを展開`,
+      collapseAgentsFor: device => `${device} のエージェントを折りたたむ`,
+      openInSettings: '設定で開く',
+      ordering: '並び順',
+      troubleshootConnection: '接続のトラブルシューティング',
+      viewActivity: 'アクティビティを表示',
+      reconnectDevice: 'このデバイスに再接続',
       checkAgain: '再確認',
       switchToMachine: 'このゲートウェイに切り替える',
       machineSettings: 'ゲートウェイ',
@@ -3822,6 +3887,7 @@ export const jaOverrides = {
     setProfileFailed: 'プロファイルの設定に失敗しました',
     sttDisabled: '音声認識は設定で無効になっています。',
     stopFailed: '停止に失敗しました',
+    stopRetry: '再試行',
     regenerateFailed: '再生成に失敗しました',
     editFailed: '編集に失敗しました',
     editTurnUnavailable: 'このターンはサーバー履歴にありません（圧縮で削除された可能性があります）。',

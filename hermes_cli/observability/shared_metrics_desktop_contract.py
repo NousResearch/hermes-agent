@@ -53,6 +53,12 @@ DESKTOP_IA_ACTIONS = {
                  'open_tour'),
     "developer_view": ('offered', 'previewed', 'accepted', 'declined'),
     "alias_search": ('sessions', 'profiles', 'artifacts', 'cron', 'gateways'),
+    "sign_in": ('shown', 'from_offer', 'from_button', 'completed', 'failed_busy', 'failed_error',
+                'failed_timed_out', 'failed_unavailable', 'failed_unreachable'),
+    "first_result": ('instance_ready', 'message', 'task_finished', 'proactive'),
+    "sticking": ('first_routine', 'first_skill'),
+    "update": ('offered', 'opened', 'started', 'finished', 'manual', 'failed', 'web_offered',
+               'web_refresh', 'web_later'),
 }
 DESKTOP_IA_AREAS = (
     "chat", "profiles", "capabilities", "artifacts", "cron", "settings", "command-center", "plugin", "other",

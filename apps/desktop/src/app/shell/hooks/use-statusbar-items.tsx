@@ -47,6 +47,7 @@ import { resolveVersionStatus } from '@/lib/version-status'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
 import type { ApprovalModeRequester } from '@/store/approval-mode'
 import { $backendTransitions, backendTransitionLabel, transitionProfileKey } from '@/store/backend-transition'
+import { $backendUpdateWait } from '@/store/backend-update-wait'
 import { $cloudOwnsUpdates } from '@/store/cloud-updates'
 import { copyFilePath, revealFile, shouldOfferLocalReveal } from '@/store/file-actions'
 import { $freeTierSignInOpen, $freeTierStatus, FREE_TIER_MODEL } from '@/store/free-tier'
@@ -223,6 +224,7 @@ export function useStatusbarItems({
   const updateApply = useStore($updateApply)
   const backendUpdateStatus = useStore($backendUpdateStatus)
   const backendUpdateApply = useStore($backendUpdateApply)
+  const backendUpdateWait = useStore($backendUpdateWait)
   const desktopVersion = useStore($desktopVersion)
   const connection = useStore($connection)
   const cloudOwnsUpdates = useStore($cloudOwnsUpdates)
@@ -499,6 +501,12 @@ export function useStatusbarItems({
     }
 
     const applying = backendUpdateApply.applying || backendUpdateApply.stage === 'restart'
+    const waitingCount = backendUpdateWait.activeWork.length
+    const waitingHint = backendUpdateWait.waitingForIdle ? t.updates.wait.pillHint(waitingCount) : undefined
+
+    const waitingTooltip = backendUpdateWait.waitingForIdle
+      ? t.updates.wait.pillTooltip(Math.max(1, waitingCount))
+      : undefined
 
     const status = resolveVersionStatus({
       applying,
@@ -510,7 +518,9 @@ export function useStatusbarItems({
       rollback: rollbackSentence(backendUpdateStatus, rollbackBody),
       target: 'backend',
       updateAvailable: backendUpdateStatus?.updateAvailable,
-      version: statusSnapshot?.version
+      version: statusSnapshot?.version,
+      waitingHint,
+      waitingTooltip
     })
 
     return versionItem('backend', status, applying, copy.toggleBackendVersion)
@@ -523,7 +533,10 @@ export function useStatusbarItems({
     backendUpdateApply.applying,
     backendUpdateApply.message,
     backendUpdateApply.stage,
-    copy
+    backendUpdateWait.activeWork.length,
+    backendUpdateWait.waitingForIdle,
+    copy,
+    t.updates.wait
   ])
 
   const showLegacySelectors = sessionsShowing && !simplifiedAgents

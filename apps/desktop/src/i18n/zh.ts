@@ -22,6 +22,7 @@ import { zhModelSettings } from './zh_model_settings'
 import { zhNotices } from './zh_notices'
 import { zhNotifications } from './zh_notifications'
 import { zhOnboarding } from './zh_onboarding'
+import { zhPersonalities } from './zh_personalities'
 import { zhPluginPreviewAccess } from './zh_plugin_preview_access'
 import { zhPluginUpdate } from './zh_plugin_update'
 import { zhPluginUpdateAll } from './zh_plugin_update_all'
@@ -30,8 +31,17 @@ import { zhProjects } from './zh_projects'
 import { zhSharedMetrics } from './zh_shared_metrics'
 import { zhThemePicker } from './zh_theme_picker'
 import { zhUpdateChannel } from './zh_update_channel'
+import { zhUpdateWait } from './zh_update_wait'
 
 export const zhOverrides = {
+  githubPrLink: {
+    stateMerged: '已合并',
+    stateOpen: '开放',
+    stateDraft: '草稿',
+    stateClosed: '已关闭',
+    branch: '分支',
+    privateRepo: '私有仓库'
+  },
   simplifiedAgents: simplifiedAgentsCopy['zh'],
   gatewayGroupOpen: {
     opening: '正在打开群聊…',
@@ -124,6 +134,11 @@ export const zhOverrides = {
     tryHint: term => `试试“${term}”`,
     on: '开',
     off: '关'
+  },
+
+  chatAgentChip: {
+    hideAgentName: '隐藏智能体名称',
+    showAgentName: '显示智能体名称'
   },
 
   fileMenu: {
@@ -488,6 +503,7 @@ export const zhOverrides = {
 
   settings: {
     memoryLayers: zhMemoryLayers,
+    personalities: zhPersonalities,
     subpages: {
       appearanceTheme: '主题',
       appearanceTypography: '字体与缩放',
@@ -1399,7 +1415,10 @@ export const zhOverrides = {
       updateAllRunning: '正在更新所有实例…',
       updateAllDone: '更新已分发',
       updateAllFailed: '批量更新失败',
+      updateAllConfirmTitle: '要在所有地方更新 Hermes 吗？',
+      updateAllConfirmDesc: 'Hermes 将在以下每一项上更新并重启。正在运行的轮次会停止，直到它恢复。',
       updateSkippedCloud: '由 Hermes Cloud 托管',
+      updateSkippedTargetChanged: '未更新：它现在指向的地址与你确认的不同',
       kindLocal: '本地',
       kindRemote: '远程网关',
       kindCloud: 'Hermes Cloud',
@@ -1966,6 +1985,10 @@ export const zhOverrides = {
       updateDirFailed: '无法更新默认目录',
       clearDirFailed: '无法清除默认目录'
     },
+    backup: {
+      unavailableHere:
+        '此智能体不可用：它的设置保存在远程配置中，而不是其机器上的设置文件，而备份和迁移需要复制该文件。'
+    },
     toolsets: {
       loadingConfig: '正在加载配置',
       savedTitle: '凭据已保存',
@@ -2048,6 +2071,10 @@ export const zhOverrides = {
         needsSetupConfirmAction: '仍然选择'
       },
       browserRealProfile: {
+        unavailable:
+          '不可用：运行 Hermes 的机器没有将 Chrome、Edge、Brave 或 Chromium 设为默认浏览器，因此没有可复制的配置文件。云端智能体始终没有。',
+        unavailableNoProfile:
+          '暂不可用：运行 Hermes 的机器上的默认浏览器从未打开过，因此没有可复制的配置文件。请先打开一次以创建配置文件，然后再回来。',
         label: '使用我的真实浏览器配置文件',
         description:
           '将默认浏览器的登录信息和 Cookie 复制到托管快照中，代理使用该快照进行浏览，应用内浏览器也会用它们登录。绝不会直接打开你的真实配置文件。将应用于新会话。',
@@ -2523,6 +2550,18 @@ export const zhOverrides = {
   },
 
   messaging: {
+    sections: { setUp: '已设置', notSetUp: '未设置' },
+    manage: '管理',
+    setUp: '设置',
+    filter: '筛选',
+    filterShow: '显示',
+    clearSearch: '清除搜索',
+    waitingChip: count => `${count} 个等待中`,
+    turnOn: name => `开启 ${name}`,
+    noChanges: '没有要保存的更改',
+    emptyTitle: '未找到消息平台',
+    emptyQuery: query => `没有平台与“${query}”匹配。`,
+    emptyBody: '请尝试其他搜索或筛选条件。',
     catalog: {
       sectionTitle: '可安装',
       badges: { official: '官方', verified: '已验证' },
@@ -2580,6 +2619,8 @@ export const zhOverrides = {
     replaceValue: '替换当前值',
     openDocs: '打开文档',
     clearField: key => `清除 ${key}`,
+    clearConfirmTitle: key => `要清除 ${key} 吗？`,
+    clearConfirmDesc: platform => `${platform} 将失去这个已保存的值。要恢复，请重新粘贴。`,
     addListEntry: '再添加一个',
     removeListEntry: '移除',
     listEntryPlaceholder: '输入 ID',
@@ -2628,6 +2669,8 @@ export const zhOverrides = {
       linkedAccounts: '已关联账号',
       unlink: '取消关联',
       unlinkFailed: '无法取消关联该账号',
+      unlinkConfirmTitle: '要取消关联此账号吗？',
+      unlinkConfirmDesc: (account, platform) => `重新关联之前，${account} 将无法在 ${platform} 上给 Hermes 发消息。`,
       stepOpen: (platform: string) => `1. 用手机扫描二维码，或在 ${platform} 中打开机器人。`,
       stepSend: '2. 用要关联的账号向机器人发送这条消息：',
       open: (platform: string) => `打开 ${platform}`,
@@ -3260,6 +3303,7 @@ export const zhOverrides = {
     showMoreIn: (count, label) => `在 ${label} 中再显示 ${count} 个`,
     loading: '加载中…',
     loadMore: '加载更多',
+    loadOlder: '加载更早对话',
     loadCount: step => `再加载 ${step} 个`,
     messageCount: count => `${count} 条消息`,
     toolCallCount: count => `${count} 次工具调用`,
@@ -3573,6 +3617,8 @@ export const zhOverrides = {
     showStack: '显示状态面板',
     agents: '代理',
     background: count => `${count} 个后台任务`,
+    backgroundTask: '后台任务',
+    subagent: '子代理',
     goalActive: '目标进行中',
     goalBlocked: '目标受阻',
     goalDone: '目标已完成',
@@ -3718,6 +3764,10 @@ export const zhOverrides = {
       branchOffFrom: base => `从 ${base} 新建分支`,
       switchTo: branch => `切换到 ${branch}`,
       switchFailed: branch => `无法切换到 ${branch}`,
+      branchInFolder: (branch, folder) => `${folder} 中检出的 ${branch}`,
+      sessionBranches: count => `${count} 个分支`,
+      sessionBranchesTitle: '此对话正在处理的分支',
+      mainLane: '此对话',
       worktrees: '工作树'
     }
   },
@@ -3816,6 +3866,7 @@ export const zhOverrides = {
     changeLogOther: '其他改进',
     changeLogFallbackLabel: '本次更新',
     changeLogFallbackItem: '改进与修复',
+    wait: zhUpdateWait,
     applyStatus: {
       preparing: '正在更新后端…',
       pulling: '后端更新中…',
@@ -4113,6 +4164,16 @@ export const zhOverrides = {
       viewAllLogs: '查看全部日志 →',
       messagingPlatforms: '消息平台',
       machineStatus: (machine, status) => `${machine} 状态：${status}`,
+
+      address: '地址',
+      deviceActions: device => `${device} 的设备详情和操作`,
+      expandAgentsFor: device => `展开 ${device} 的智能体`,
+      collapseAgentsFor: device => `收起 ${device} 的智能体`,
+      openInSettings: '在设置中打开',
+      ordering: '排序',
+      troubleshootConnection: '排查连接问题',
+      viewActivity: '查看活动',
+      reconnectDevice: '重新连接此设备',
       checkAgain: '重新检查',
       switchToMachine: '切换到这个网关',
       machineSettings: '网关',
@@ -4816,6 +4877,7 @@ export const zhOverrides = {
     setProfileFailed: '设置配置档案失败',
     sttDisabled: '设置中已禁用语音转文字。',
     stopFailed: '停止失败',
+    stopRetry: '重试',
     regenerateFailed: '重新生成失败',
     editFailed: '编辑失败',
     editTurnUnavailable: '此回合已不在服务器历史中（可能已被压缩移除）。',

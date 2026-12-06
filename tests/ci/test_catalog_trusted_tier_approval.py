@@ -7,6 +7,8 @@ import sys
 import urllib.parse
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts" / "ci"))
 
@@ -170,3 +172,30 @@ def test_the_head_needs_a_named_standing_approval_on_a_pr_into_main(monkeypatch)
     assert _status(monkeypatch, fetch, posted, relayed=7) == "success"
     fetch, posted = _github(base, head, [approved, duplicate], search_status=403)
     assert _status(monkeypatch, fetch, posted, relayed=9) == "failure"
+
+def test_reviewed_scan_findings_need_a_named_approval_when_added_changed_or_carried_to_a_new_pin():
+    """The list lets a scanner finding through at a pin: adding it, editing it or bumping the pin under
+    it is a maintainer's review of that commit, never an author's own call."""
+    review = [{"pattern_id": "env_exfil_curl", "file": "SKILL.md", "lines": [4], "reason": "vendor key to vendor API"}]
+    old = {"name": "p", "sha": "a" * 40}
+    assert gate._grant(old, {**old, "reviewed_scan_findings": review}) == "reviewed_scan_findings applied at this pin"
+    reviewed = {**old, "reviewed_scan_findings": review}
+    assert gate._grant(reviewed, {**reviewed, "sha": "b" * 40}) == "reviewed_scan_findings applied at this pin"
+    assert gate._grant(reviewed, {**reviewed, "reviewed_scan_findings": review * 2}) is not None
+    # Unchanged list at the same pin, or the list dropped: grants nothing.
+    assert gate._grant(reviewed, {**reviewed, "description": "x"}) is None
+    assert gate._grant(reviewed, {**old, "sha": "b" * 40}) is None
+
+
+@pytest.mark.parametrize(("change", "gated"), [
+    ({"subdir": "plugins/other"}, True),
+    ({"repo": "https://github.com/someone-else/p"}, True),
+    ({"some_future_key": "x"}, True),
+    ({"description": "reworded", "screenshots": ["https://github.com/o/p/raw/a/s.png"]}, False),
+])
+def test_a_reviewed_entry_needs_approval_for_any_change_beyond_display_keys(change, gated):
+    """The exemption covers one plugin's content: re-pointing the entry at another directory or repo at
+    the same sha (or any key not known to be display-only) reuses it for content no maintainer read."""
+    reviewed = {"name": "p", "repo": "https://github.com/o/p", "sha": "a" * 40, "subdir": "plugins/p",
+                "reviewed_scan_findings": [{"pattern_id": "env_exfil_curl", "file": "SKILL.md", "lines": [4], "reason": "r"}]}
+    assert (gate._grant(reviewed, {**reviewed, **change}) is not None) is gated

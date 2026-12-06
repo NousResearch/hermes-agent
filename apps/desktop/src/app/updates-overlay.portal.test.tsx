@@ -58,6 +58,35 @@ it('pitches an update in the redesign as the changes it really brings, numbered,
   expect(within(dialog).getByRole('button', { name: en.updates.maybeLater })).toBeTruthy()
 })
 
+it('shows the whole error of a failed check in a scrolling, selectable box, and lets the dialog body scroll', async () => {
+  const traceback = [
+    'Traceback (most recent call last):',
+    ...Array.from({ length: 40 }, (_, i) => `  line ${i}`),
+    'yaml.ScannerError: bad config.yaml'
+  ].join('\n')
+  $updateStatus.set({ behind: 0, commits: [], error: traceback, message: 'Update check failed', supported: true })
+  $updateOverlayTarget.set('client')
+  $updateOverlayOpen.set(true)
+  await act(async (): Promise<void> => {
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <UpdatesOverlay />
+      </I18nProvider>
+    )
+  })
+
+  const dialog = screen.getByRole('dialog')
+  const box = within(dialog).getByText(/yaml\.ScannerError: bad config\.yaml/)
+  expect(box.textContent).toContain('Traceback (most recent call last):')
+  expect(box.getAttribute('data-selectable-text')).toBe('true')
+  expect(box.className).toContain('overflow-auto')
+  expect(box.className).toMatch(/max-h-/)
+  // The dialog body (DialogContent's scroll container) keeps scrolling instead of clipping.
+  const body = box.closest<HTMLElement>('.min-h-0.grid')
+  expect(body?.className).toContain('overflow-y-auto')
+  expect(body?.className).not.toContain('overflow-hidden')
+})
+
 it('shows Restart to update in the redesign pitch when a packaged update is already pre-staged', async () => {
   $updateStatus.set({
     commits,

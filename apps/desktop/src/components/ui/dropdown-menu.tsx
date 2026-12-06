@@ -246,9 +246,16 @@ function DropdownMenuSearch({
   )
 }
 
+function isModelPickerPortal(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest('[data-model-picker-portal="true"]'))
+}
+
 function DropdownMenuContent({
   className,
   collisionPadding = 8,
+  onFocusOutside,
+  onInteractOutside,
+  onPointerDownOutside,
   portalContainer,
   sideOffset = 4,
   ...props
@@ -278,6 +285,33 @@ function DropdownMenuContent({
             // (avoidCollisions defaults on); the padding stops it kissing the edge.
             collisionPadding={collisionPadding}
             data-slot="dropdown-menu-content"
+            onFocusOutside={event => {
+              if (isModelPickerPortal(event.target)) {
+                event.preventDefault()
+
+                return
+              }
+
+              onFocusOutside?.(event)
+            }}
+            onInteractOutside={event => {
+              if (isModelPickerPortal(event.target)) {
+                event.preventDefault()
+
+                return
+              }
+
+              onInteractOutside?.(event)
+            }}
+            onPointerDownOutside={event => {
+              if (isModelPickerPortal(event.target)) {
+                event.preventDefault()
+
+                return
+              }
+
+              onPointerDownOutside?.(event)
+            }}
             sideOffset={sideOffset}
             {...props}
           />

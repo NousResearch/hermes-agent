@@ -27,6 +27,9 @@ vi.mock('@/hermes', async importActual => ({
   getLatestSessionMessages: vi.fn(async () => ({ messages: [], session_id: '' })),
   getSession: vi.fn()
 }))
+const noteSentMessage = vi.hoisted(() => vi.fn())
+
+vi.mock('@/store/ia-first-result', () => ({ noteSentMessage }))
 vi.mock('@/store/confirm', () => ({ confirm: vi.fn(async () => false) }))
 vi.mock('@/store/gateway', async importActual => ({
   ...(await importActual<Record<string, unknown>>()),
@@ -1193,6 +1196,25 @@ describe('useSessionTileDelegate read-only cron run (#88443)', () => {
 
     expect(promptSubmitted('still running, send it')).toBe(true)
     expect($notifications.get().some(note => note.kind === 'info')).toBe(false)
+  })
+})
+
+describe('useSessionTileDelegate sent-message count', () => {
+  beforeEach(() => noteSentMessage.mockClear())
+
+  // A sent message (and a newcomer's first one) is one the backend took: a refused send spends nothing.
+  it('counts a tile send only once prompt.submit acknowledges it', async () => {
+    const refused = vi.fn(async () => {
+      throw new Error('session busy')
+    })
+
+    renderTile(refused)
+    await expect(sessionTileDelegate()!.submitToSession('runtime-loose', 'refused send')).rejects.toThrow()
+    expect(noteSentMessage).not.toHaveBeenCalled()
+
+    renderTile(vi.fn(async () => ({}) as never))
+    await sessionTileDelegate()!.submitToSession('runtime-loose', 'accepted send')
+    expect(noteSentMessage).toHaveBeenCalledExactlyOnceWith('sessions')
   })
 })
 

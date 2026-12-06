@@ -333,6 +333,7 @@ function PortalMoveToProjectItems({
   const optimistic = optimisticMap[portalOptimisticKey(owner, sessionId)]
   const sessionProbe = {
     cwd: session?.cwd,
+    git_repo_root: session?.git_repo_root,
     id: sessionId,
     ...(session && Object.hasOwn(session, 'project_id') ? { project_id: session.project_id } : {})
   }

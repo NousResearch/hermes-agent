@@ -1,6 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useStore } from '@nanostores/react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
+import { useSessionView } from '@/app/chat/session-view'
 import { useI18n } from '@/i18n'
+import { sessionClarifyOther } from '@/store/clarify'
 import { usePortalShell } from '@/store/shell-variant'
 
 /** True when motion is off for this window: the OS preference OR the renderer's own pause switch. */
@@ -61,10 +64,14 @@ const EXIT_MS = 300
 /**
  * The composer's resting headline. Three phrases hold 9.6s each; the outgoing line fades as a
  * whole while the incoming one rises word by word (260ms first-word delay, 45ms stagger), so the
- * crossfade never shows an empty composer. Any interaction pins the first phrase forever.
+ * crossfade never shows an empty composer. Any interaction pins the first phrase forever. While the
+ * composer types a waiting question's "Other" answer, it holds still and asks for that answer.
  */
 export function useCyclingPlaceholder({ scopeKey, stopped }: CyclingPlaceholderOptions): CyclingPlaceholderState {
   const { t } = useI18n()
+  const runtimeId = useStore(useSessionView().$runtimeId)
+  const $clarifyOther = useMemo(() => sessionClarifyOther(runtimeId), [runtimeId])
+  const answeringOther = Boolean(useStore($clarifyOther))
   const redesign = usePortalShell()
   const motionDisabled = useAnimationsDisabled()
   const phrases = t.composer.portalPlaceholders
@@ -125,6 +132,10 @@ export function useCyclingPlaceholder({ scopeKey, stopped }: CyclingPlaceholderO
       }
     }
   }, [motionDisabled, phrases, redesign, stopped])
+
+  if (answeringOther) {
+    return { animated: false, leaving: null, phrase: t.assistant.clarify.placeholder }
+  }
 
   return {
     animated: !stopped && !motionDisabled && cycled,

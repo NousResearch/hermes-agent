@@ -7,12 +7,17 @@ import { $apiRequestScope } from '@/api/client'
 import { $activeGatewayProfile } from '@/store/profile'
 import { makeSessionInfo } from '@/test/session-info'
 
+import { openSession } from '../open-session'
+
 import { AgentHistory } from './history'
 import type * as HistoryData from './history-data'
 import { deleteHistorySelection, mutateHistorySession, previewHistoryCleanup } from './history-data'
 import { HistoryCleanupDialog } from './history-dialogs'
 
-const { requests } = vi.hoisted(() => ({ requests: [] as { offset: number; filters: HistoryData.HistoryFilters }[] }))
+const { requests, pageMessageCount } = vi.hoisted(() => ({
+  requests: [] as { offset: number; filters: HistoryData.HistoryFilters }[],
+  pageMessageCount: { value: 0 }
+}))
 vi.mock('../open-session', () => ({ openSession: vi.fn() }))
 vi.mock('./history-data', async importOriginal => ({
   ...(await importOriginal<typeof HistoryData>()),
@@ -54,7 +59,8 @@ vi.mock('./history-data', async importOriginal => ({
         id: `history-${offset + index}`,
         title: `History entry ${offset + index}`,
         profile: 'research',
-        source: 'desktop'
+        source: 'desktop',
+        message_count: pageMessageCount.value
       })
     )
 
@@ -65,7 +71,8 @@ vi.mock('./history-data', async importOriginal => ({
           title: 'History entry 499',
           profile: 'research',
           pinned: true,
-          source: 'desktop'
+          source: 'desktop',
+          message_count: pageMessageCount.value
         })
       )
     }
@@ -81,6 +88,8 @@ afterEach(() => {
   $apiRequestScope.set({ profile: null, connectionId: null })
   $activeGatewayProfile.set('default')
   requests.length = 0
+  pageMessageCount.value = 0
+  vi.mocked(openSession).mockReset()
   vi.mocked(previewHistoryCleanup).mockReset()
   vi.mocked(deleteHistorySelection).mockReset()
   vi.mocked(mutateHistorySession).mockReset()
@@ -121,88 +130,114 @@ it('keeps earlier history reachable beyond 500 rows and deduplicates pinned back
 it('searches the remaining pages instead of calling a loaded-subset miss empty history', async () => {
   renderHistory()
   await screen.findByText('History entry 24')
-  fireEvent.change(screen.getByRole('textbox', { name: 'Search titles, previews, or IDs' }), {
+  fireEvent.change(screen.getByRole('textbox', { name: /Search .* chats/ }), {
     target: { value: 'History entry 500' }
   })
   await screen.findByText('History entry 500', {}, { timeout: 15_000 })
   expect(screen.queryByText('History entry 24')).toBeNull()
-  expect(screen.getByText('All chats loaded')).toBeTruthy()
 }, 20_000)
 
-it('applies source unions and archive boundaries to backfilled pins without exposing canonical chats', async () => {
+it('filters with Show instead of the old chips, without exposing canonical chats', async () => {
   renderHistory()
   await screen.findByText('History entry 24')
-  fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Show: All' }))
   fireEvent.click(screen.getByRole('checkbox', { name: 'Routine' }))
   await screen.findByText('Scheduled run')
   expect(screen.queryByText('Discord thread')).toBeNull()
-  expect(screen.queryByText('Live pinned backfill')).toBeNull()
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Discord' }))
-  await screen.findByText('Discord thread')
-  fireEvent.click(screen.getByRole('button', { name: 'Reset' }))
-  fireEvent.click(screen.getByRole('radio', { name: 'Only' }))
-  await screen.findByText('Archived conversation')
-  expect(screen.queryByText('Live pinned backfill')).toBeNull()
   expect(screen.queryByText('Bot Chat')).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: 'Done' }))
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Select visible chats' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
-  const confirmation = await screen.findByRole('dialog')
-  expect(within(confirmation).getByText('Archived conversation')).toBeTruthy()
-  expect(within(confirmation).queryByText('Live pinned backfill')).toBeNull()
-  fireEvent.click(within(confirmation).getByRole('button', { name: 'Cancel' }))
-  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 
-it('removes applied filter chips independently without resetting the other filters', async () => {
+it('enters Select on the first checkbox and leaves on Escape without moving titles', async () => {
   renderHistory()
   await screen.findByText('History entry 24')
-  fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Routine' }))
-  fireEvent.click(screen.getByRole('radio', { name: 'Include' }))
-  fireEvent.click(screen.getByRole('radio', { name: 'None' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Done' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Source: Routine' }))
-  expect(screen.queryByRole('button', { name: 'Source: Routine' })).toBeNull()
-  expect(screen.getByRole('button', { name: 'Archived: Include' })).toBeTruthy()
-  expect(screen.getByRole('button', { name: 'Group by: None' })).toBeTruthy()
-  fireEvent.click(screen.getByRole('button', { name: 'Archived: Include' }))
-  expect(screen.queryByRole('button', { name: 'Archived: Include' })).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: 'Group by: None' }))
-  expect(screen.queryByRole('button', { name: 'Group by: None' })).toBeNull()
-  expect(screen.getByRole('button', { name: 'Filter' })).toBeTruthy()
+  const select = screen.getByRole('button', { name: 'Select' })
+  expect(select.getAttribute('aria-pressed')).toBe('false')
+  fireEvent.click(select)
+  expect(select.getAttribute('aria-pressed')).toBe('true')
+
+  const boxes = await screen.findAllByRole('checkbox', { name: /Selected:/ })
+  expect(window.document.activeElement).toBe(boxes[0])
+  fireEvent.click(boxes[0])
+  expect(screen.getByText('1 selected')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Select all' }))
+  expect(screen.getByText(/\d+ selected/)).toBeTruthy()
+
+  fireEvent.keyDown(window.document, { key: 'Escape' })
+  expect(screen.queryByRole('checkbox', { name: /Selected:/ })).toBeNull()
+  expect(select.getAttribute('aria-pressed')).toBe('false')
 })
 
-it('reports a finished delete as a status naming only what happened, until it is dismissed', async () => {
+it('stops Escape from reaching the app while leaving Select mode', async () => {
+  renderHistory()
+  await screen.findByText('History entry 24')
+  fireEvent.click(screen.getByRole('button', { name: 'Select' }))
+  const external = vi.fn()
+  window.document.addEventListener('keydown', external)
+  const inner = screen.getByRole('button', { name: 'Select' })
+  const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' })
+
+  fireEvent(inner, event)
+
+  window.document.removeEventListener('keydown', external)
+  expect(event.defaultPrevented).toBe(true)
+  expect(external).not.toHaveBeenCalled()
+  expect(screen.queryByRole('checkbox', { name: /Selected:/ })).toBeNull()
+  expect(screen.getByLabelText('History')).toBeTruthy()
+})
+
+it('titles the delete confirmation by what will be deleted and names a running item it skips', async () => {
   vi.mocked(deleteHistorySelection).mockResolvedValue({ deleted: ['history-0'], running: [], changed: [], errors: [] })
   renderHistory()
   await screen.findByText('History entry 24')
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Selected: History entry 0' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Select' }))
+  fireEvent.click(await screen.findByRole('checkbox', { name: 'Selected: History entry 0' }))
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Selected: History entry 1' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Delete…' }))
   const confirmation = await screen.findByRole('dialog')
-  fireEvent.click(within(confirmation).getByRole('button', { name: 'Delete 1 item' }))
-
-  const report = await screen.findByText('Deleted: 1')
-  const status = report.closest('[role="status"]') as HTMLElement
-  expect(status).toBeTruthy()
-  expect(within(status).queryByText(/Errors/)).toBeNull()
-  fireEvent.click(within(status).getByRole('button', { name: 'Close' }))
-  expect(screen.queryByText('Deleted: 1')).toBeNull()
+  expect(within(confirmation).getByRole('heading', { name: 'Delete 2 items?' })).toBeTruthy()
+  fireEvent.click(within(confirmation).getByRole('button', { name: 'Delete 2 items' }))
+  await waitFor(() => expect(deleteHistorySelection).toHaveBeenCalledOnce())
 })
 
-it('shows partial selection and selects or clears the visible history together', async () => {
+it('applies bulk Archive only to the selected owner-qualified sessions', async () => {
+  vi.mocked(mutateHistorySession).mockResolvedValue({ ok: true })
   renderHistory()
   await screen.findByText('History entry 24')
-  const all = screen.getByRole('checkbox', { name: 'Select visible chats' })
-  const row = screen.getByRole('checkbox', { name: 'Selected: History entry 0' })
-  fireEvent.click(row)
-  expect(all.getAttribute('aria-checked')).toBe('mixed')
-  fireEvent.click(all)
-  expect(all.getAttribute('aria-checked')).toBe('true')
-  expect(row.getAttribute('aria-checked')).toBe('true')
-  fireEvent.click(all)
-  expect(all.getAttribute('aria-checked')).toBe('false')
-  expect(row.getAttribute('aria-checked')).toBe('false')
+  fireEvent.click(screen.getByRole('button', { name: 'Select' }))
+  fireEvent.click(await screen.findByRole('checkbox', { name: 'Selected: History entry 0' }))
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Selected: History entry 1' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+  await waitFor(() => expect(mutateHistorySession).toHaveBeenCalledTimes(2))
+  expect(
+    vi.mocked(mutateHistorySession).mock.calls.map(([owner, id, method, payload]) => ({ owner, id, method, payload }))
+  ).toEqual(
+    ['history-0', 'history-1'].map(id => ({
+      owner: { connectionId: 'alpha', profile: 'research' },
+      id,
+      method: 'PATCH',
+      payload: { archived: true, pinned: false }
+    }))
+  )
+})
+
+it('reports deleted empty chats in a green live region until dismissed or the next action', async () => {
+  const empty = makeSessionInfo({ id: 'empty', title: 'Empty conversation', message_count: 0 })
+  vi.mocked(previewHistoryCleanup).mockResolvedValue({
+    candidates: [empty],
+    running: [],
+    criteria: { days: 0, messages: 'empty', source: 'all', includeArchived: false },
+    now: Date.now() / 1000
+  })
+  vi.mocked(deleteHistorySelection).mockResolvedValue({ deleted: ['empty'], running: [], changed: [], errors: [] })
+  renderHistory()
+  await screen.findByText('History entry 24')
+  fireEvent.click(screen.getByRole('button', { name: 'Delete them' }))
+  const dialog = await screen.findByRole('dialog')
+  fireEvent.click(await within(dialog).findByRole('button', { name: 'Delete 1 item' }))
+  const banner = await screen.findByText('1 empty chat was deleted.')
+  expect(banner.closest('[aria-live="polite"]')).toBeTruthy()
+  fireEvent.click(within(banner.closest('[role="status"]') as HTMLElement).getByRole('button', { name: 'Dismiss' }))
+  expect(screen.queryByText('1 empty chat was deleted.')).toBeNull()
 })
 
 it('previews clean-up live as the options change and deletes only the preview of the current options', async () => {
@@ -238,7 +273,6 @@ it('previews clean-up live as the options change and deletes only the preview of
       />
     </QueryClientProvider>
   )
-  // The dry run starts with the dialog: no separate preview step.
   await screen.findByText('Old conversation')
   expect(screen.getByText('1 item will be deleted')).toBeTruthy()
   expect(screen.getByText('Running conversation')).toBeTruthy()
@@ -246,7 +280,6 @@ it('previews clean-up live as the options change and deletes only the preview of
   expect(deleteHistorySelection).not.toHaveBeenCalled()
 
   fireEvent.click(screen.getByRole('button', { name: 'Empty only' }))
-  // While the new options are counted the old list stays, but it can no longer be confirmed.
   await waitFor(() => expect(previewHistoryCleanup).toHaveBeenCalledTimes(2))
   expect(screen.getByRole('button', { name: 'Delete 1 item' }).hasAttribute('disabled')).toBe(true)
   release()
@@ -266,56 +299,23 @@ it('previews clean-up live as the options change and deletes only the preview of
   expect(onClose).toHaveBeenCalledOnce()
 })
 
-it('titles the delete confirmation by what will be deleted and names the running item it skips', async () => {
-  vi.mocked(deleteHistorySelection).mockResolvedValue({ deleted: ['history-1'], running: [], changed: [], errors: [] })
+it('hides the empty-chats cleanup line when nothing is empty', async () => {
+  pageMessageCount.value = 4
   renderHistory()
   await screen.findByText('History entry 24')
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Selected: History entry 0' }))
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Selected: History entry 1' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
-  const confirmation = await screen.findByRole('dialog')
-  expect(within(confirmation).getByRole('heading', { name: 'Delete 2 items?' })).toBeTruthy()
-  expect(within(confirmation).getAllByText('Chat · 0 messages')).toHaveLength(2)
-  expect(within(confirmation).queryByText(/still running/)).toBeNull()
-  expect(within(confirmation).queryByRole('button', { name: 'Close' })).toBeNull()
-  fireEvent.click(within(confirmation).getByRole('button', { name: 'Delete 2 items' }))
-  await waitFor(() => expect(deleteHistorySelection).toHaveBeenCalledOnce())
+  expect(screen.queryByText(/have no messages/)).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Delete them' })).toBeNull()
+  // The general Clean up dialog stays reachable even with no empty chats.
+  expect(screen.getByRole('button', { name: 'Clean up…' })).toBeTruthy()
 })
 
-it.each([
-  ['Pin', { pinned: true }],
-  ['Archive', { archived: true, pinned: false }]
-] as const)('applies bulk %s only to the selected owner-qualified sessions', async (action, patch) => {
-  vi.mocked(mutateHistorySession).mockResolvedValue({ ok: true })
+it('toggles selection instead of opening a chat while Select mode is on', async () => {
   renderHistory()
   await screen.findByText('History entry 24')
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Selected: History entry 0' }))
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Selected: History entry 1' }))
-  fireEvent.click(screen.getByRole('button', { name: action }))
-  await waitFor(() => expect(mutateHistorySession).toHaveBeenCalledTimes(2))
-  expect(
-    vi.mocked(mutateHistorySession).mock.calls.map(([owner, id, method, payload]) => ({ owner, id, method, payload }))
-  ).toEqual(
-    ['history-0', 'history-1'].map(id => ({
-      owner: { connectionId: 'alpha', profile: 'research' },
-      id,
-      method: 'PATCH',
-      payload: patch
-    }))
-  )
-})
+  fireEvent.click(screen.getByRole('button', { name: 'Select' }))
+  const title = await screen.findByText('History entry 0')
+  fireEvent.click(title.closest('button')!)
 
-it('renders its loading summary as valid markup (no block skeleton inside a paragraph)', async () => {
-  const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
-  const { container } = renderHistory()
-
-  try {
-    // While the first page loads the summary line is a skeleton bar.
-    expect(container.querySelector('.agent-history-stats [data-slot="skeleton"]')).not.toBeNull()
-    expect(container.querySelector('p [data-slot="skeleton"], p div')).toBeNull()
-    await screen.findByText('History entry 24')
-    expect(errors.mock.calls.flat().join(' ')).not.toMatch(/cannot be a descendant|cannot contain a nested/)
-  } finally {
-    errors.mockRestore()
-  }
+  expect(screen.getByRole('checkbox', { name: 'Selected: History entry 0' }).getAttribute('aria-checked')).toBe('true')
+  expect(openSession).not.toHaveBeenCalled()
 })

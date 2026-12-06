@@ -4,8 +4,12 @@
 ``tier: official`` and ``tier: verified`` are a trust claim Hermes shows at install time (and the
 only tiers that may set ``default: true``, which installs an entry in every home), so only Nous
 may grant them. A PR needs an approval from one of ``APPROVERS`` when it grants that trust: adds
-an entry at a trusted tier, moves an entry onto one, or newly sets ``default: true``. Pin bumps
-and other edits of an entry already at its tier do not. A rename counts as a new entry. An entry
+an entry at a trusted tier, moves an entry onto one, or newly sets ``default: true``. The same holds
+for ``reviewed_scan_findings`` (scanner findings a maintainer read and let through at the pin): a PR
+that leaves an entry carrying the list and changes anything in it beyond display-only keys (the
+list itself, repo, sha, subdir, ...) is a maintainer's review statement about that content, so a
+named approver makes it. Pin bumps and other edits of an
+entry already at its tier do not. A rename counts as a new entry. An entry
 that cannot be read, or a PR file list GitHub truncated, is gated (fail closed).
 
 The verdict is a commit status (``CONTEXT``) on the head commit, so it is shared by every open PR
@@ -108,7 +112,23 @@ def _grant(old: dict | str | None, new: dict | str) -> str | None:
         return f"{old_tier if before else 'new entry'} -> {tier}"
     if new.get("default") is True and before.get("default") is not True:
         return "default: true newly set"
+    if new.get("reviewed_scan_findings") and _beyond_display(before, new):
+        return "reviewed_scan_findings applied at this pin"
     return None
+
+
+# Keys that only change how an entry is shown, never what is cloned, scanned, installed or loaded.
+# An allowlist rather than a list of locating keys: a key added to the schema later (or one this
+# gate has not heard of) changes a reviewed entry only with a named approval, so it fails closed.
+DISPLAY_ONLY_KEYS = frozenset(
+    {"description", "title", "category", "docs_url", "image", "screenshots", "readme", "known_issues"})
+
+
+def _beyond_display(before: dict, new: dict) -> bool:
+    """Whether ``new`` differs from ``before`` in any key outside ``DISPLAY_ONLY_KEYS``: a
+    reviewed exemption is a statement about one plugin's content (repo, sha and subdir together),
+    so moving any of them points it at content no maintainer read."""
+    return any(before.get(key) != new.get(key) for key in (set(before) | set(new)) - DISPLAY_ONLY_KEYS)
 
 
 def _is_entry(path: str) -> bool:
@@ -172,7 +192,7 @@ def verdict(fetch: Fetch, repo: str, prs: list[dict]) -> tuple[str, str]:
         # Paths are PR-controlled; printed plainly, never inside a workflow command.
         print(f"{judged[0]['head']['sha']} trusted tier: {line}")
     if not gated:
-        return "success", "No catalog entry moves onto a trusted tier or default: true"
+        return "success", "No catalog entry moves onto a trusted tier, default: true or reviewed scan findings"
     approvers = sorted({name for pr in judged for name in
                         approved_by(_pages(fetch, f"/repos/{repo}/pulls/{pr['number']}/reviews"),
                                     pr["head"]["sha"])})

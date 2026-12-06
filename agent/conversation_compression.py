@@ -2141,26 +2141,8 @@ def _message_contains_busy_steer(message: Any) -> bool:
 
 def _extract_steer_text_from_message(message: Any) -> Optional[str]:
     """Extract the inner user text from a steer marker, or None."""
-    text = _message_text(message)
-    if not text:
-        return None
-    open_marker, close_marker = _steer_markers()
-    start = text.find(open_marker)
-    if start == -1:
-        # Fallback: marker wording may evolve; look for the stable prefix, then skip to the end of the opening line.
-        start = text.find(_STEER_FALLBACK_OPEN)
-        if start == -1:
-            return None
-        nl = text.find("\n", start)
-        start = nl + 1 if nl != -1 else start + len(_STEER_FALLBACK_OPEN)
-    else:
-        start += len(open_marker)
-    end = text.find(close_marker, start)
-    if end == -1:
-        end = text.find(_STEER_FALLBACK_CLOSE, start)
-        if end == -1:
-            return None
-    return text[start:end].strip() or None
+    from session_rules.turns import steer_marker_text
+    return steer_marker_text(_message_text(message))
 
 
 def _compressed_has_busy_steer(messages: list) -> bool:

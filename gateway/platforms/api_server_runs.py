@@ -1494,10 +1494,10 @@ async def _handle_steer_run(self, request: web.Request, *, _api_server) -> web.R
         authority, row = owned
         sid, latched = row['target_session_id'], False
         try:
-            with authority.sessions[sid].event_stream.lock:
-                authority.check_approval_generation(sid, row['generation'])
-                # Before the claimed turn adopts its agent the steer is latched for that agent.
-                agent, latched = authority.steer_agent(SessionRef(authority.profile_id, sid), row['generation'], steer_text)
+            # Before the claimed turn adopts its agent the steer is latched for that agent.
+            agent, latched = await authority.with_running_generation_async(
+                sid, row['generation'],
+                lambda: authority.steer_agent(SessionRef(authority.profile_id, sid), row['generation'], steer_text))
         except (KeyError, AuthorityRefusal):
             agent = None
         if not latched and not hasattr(agent, "steer"):

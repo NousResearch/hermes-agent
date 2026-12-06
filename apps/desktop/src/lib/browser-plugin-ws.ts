@@ -85,9 +85,9 @@ async function mintPluginWsTicket(
     }
 
     if (error instanceof BrowserApiError) {
-      // Older gateway or non-Webapp surface without `socket=plugin` (400/404), or unauthenticated (401):
-      // stay cleanly on HTTP polling instead of spinning retries.
-      if (error.status === 400 || error.status === 401 || error.status === 404) {
+      // Older gateway or non-Webapp surface without `socket=plugin` (400/404, or 405 from a
+      // GET-only SPA catch-all), or unauthenticated (401): stay cleanly on HTTP polling instead of spinning retries.
+      if (error.status === 400 || error.status === 401 || error.status === 404 || error.status === 405) {
         return null
       }
 

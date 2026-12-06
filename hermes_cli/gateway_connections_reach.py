@@ -123,8 +123,11 @@ def mint_ws_ticket(connection_id: str, *, for_base_url: Optional[str] = None) ->
 
 def _plugin_ticket_unsupported(response: httpx.Response) -> bool:
     """True when *response* shows the remote gateway predates ``socket=plugin`` (or serves a
-    non-Webapp surface like ``hermes serve`` / SSH), as opposed to a modern Webapp refusing a
-    missing profile (404 ``Profile ... not found``)."""
+    non-Webapp surface like ``hermes serve`` / SSH, whose GET-only SPA catch-all answers 405 to
+    ``POST /api/webapp/socket-ticket``), as opposed to a modern Webapp refusing a missing profile
+    (404 ``Profile ... not found``)."""
+    if response.status_code == 405:
+        return True
     if response.status_code not in (400, 404):
         return False
     try:

@@ -233,7 +233,8 @@ describe('browser-hosted Desktop plugin WebSockets (HADESK-149)', () => {
 
   it.each([
     [400, 'Unknown socket'],
-    [404, 'Webapp plugin tickets are unavailable on this surface']
+    [404, 'Webapp plugin tickets are unavailable on this surface'],
+    [405, 'Method Not Allowed']
   ])('falls back cleanly to HTTP polling without dialing when gateway answers %d', async (status, body) => {
     vi.useFakeTimers()
     vi.stubGlobal('WebSocket', FakeWebSocket)
@@ -246,11 +247,15 @@ describe('browser-hosted Desktop plugin WebSockets (HADESK-149)', () => {
     expect(installBrowserDesktopBridge()).toBe(true)
 
     const dispose = pluginSocket('kanban', '/events', () => undefined)
-    await vi.advanceTimersByTimeAsync(120_000)
 
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(FakeWebSocket.all).toHaveLength(0)
-    dispose()
+    try {
+      await vi.advanceTimersByTimeAsync(120_000)
+
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(FakeWebSocket.all).toHaveLength(0)
+    } finally {
+      dispose()
+    }
   })
 
   it('stops after bounded refusals when ticket mint returns 403 and leaves polling fallback active', async () => {

@@ -80,7 +80,7 @@ def _mint_plugin(client: TestClient, plugin: str = "probe", *, profile: str | No
     assert response.status_code == 200, response.text
     assert response.headers["cache-control"] == "no-store"
     body = response.json()
-    assert set(body) == {"ticket", "ttl_seconds", "plugin"} and body["plugin"] == plugin and 0 < body["ttl_seconds"] <= 60
+    assert set(body) == {"ticket", "ttl_seconds", "plugin"} and body["plugin"] == plugin and body["ttl_seconds"] == 30
     return body["ticket"]
 
 

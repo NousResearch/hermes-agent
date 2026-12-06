@@ -264,11 +264,12 @@ def test_relayed_plugin_ws_enforces_scope_and_forwards_frames(plugin_webapp, mon
         thread.join(10)
 
 
-def test_relayed_plugin_ws_falls_back_to_legacy_remote_token_auth(plugin_webapp):
-    """When a saved remote gateway predates ``socket=plugin`` (404), the relay still requires a
-    plugin-scoped subprotocol ticket from the browser, falls back server-to-server to the saved
-    token without forwarding ``hermes-plugin-v1``, and negotiates ``hermes-plugin-v1`` with the
-    browser."""
+@pytest.mark.parametrize("legacy_mode", ["not_found_404", "catch_all_405"])
+def test_relayed_plugin_ws_falls_back_to_legacy_remote_token_auth(plugin_webapp, legacy_mode):
+    """When a saved remote gateway predates ``socket=plugin`` (404, or 405 from a GET-only SPA
+    catch-all), the relay still requires a plugin-scoped subprotocol ticket from the browser, falls
+    back server-to-server to the saved token without forwarding ``hermes-plugin-v1``, and negotiates
+    ``hermes-plugin-v1`` with the browser."""
     from hermes_cli import gateway_connections
     from hermes_cli.web_routers import webapp_relay_proxy
 
@@ -289,8 +290,16 @@ def test_relayed_plugin_ws_falls_back_to_legacy_remote_token_auth(plugin_webapp)
         # Non-dict JSON body on 404 (e.g., proxy returning a JSON string) must still fall back cleanly.
         return JSONResponse("not found", status_code=404)
 
+    async def spa_catch_all(_request):
+        return JSONResponse({"ok": True})
+
+    if legacy_mode == "catch_all_405":
+        http_route = Route("/{full_path:path}", spa_catch_all, methods=["GET"])
+    else:
+        http_route = Route("/api/webapp/socket-ticket", legacy_not_found, methods=["POST"])
+
     remote_app = Starlette(routes=[
-        Route("/api/webapp/socket-ticket", legacy_not_found, methods=["POST"]),
+        http_route,
         WebSocketRoute("/api/plugins/kanban/events", legacy_events),
     ])
     port = _free_port()

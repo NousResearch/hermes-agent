@@ -71,7 +71,7 @@ def test_expired_plugin_ticket_is_rejected(plugin_webapp, monkeypatch):
     now = [1_700_000_000.0]
     monkeypatch.setattr(ws_tickets.time, "time", lambda: now[0])
     ticket = _mint_plugin(plugin_webapp.client, "probe")
-    now[0] += ws_tickets.TTL_SECONDS + 1
+    now[0] += 31
 
     _expect_refused(
         plugin_webapp.client,

@@ -43,10 +43,13 @@ def test_a_machine_pass_works_on_its_own_and_a_browser_logins_token_does_not(gat
     assert me.json()["provider"] == "nous"
     assert gated.browser().post("/api/auth/ws-ticket", headers=_bearer(machine_pass)).status_code == 200
 
-    browser_login = _mint_token(rsa_keypair, extra_claims={"sid": "acg_browserlogin1"})
-    assert portal.verify_session(access_token=browser_login) is not None  # refused for being a login's, not invalid
-    _refused(gated.browser().get("/api/auth/me", headers=_bearer(browser_login)))
-    _refused(gated.browser().post("/api/auth/ws-ticket", headers=_bearer(browser_login)))
+    # A browser login's token is refused for being a login's, not for being invalid, and an ``act``
+    # claim does not turn it into a pass.
+    for login_claims in ({"sid": "acg_browserlogin1"}, {"sid": "acg_browserlogin1", "act": {"client_id": "hermes-cli"}}):
+        browser_login = _mint_token(rsa_keypair, extra_claims=login_claims)
+        assert portal.verify_session(access_token=browser_login) is not None
+        _refused(gated.browser().get("/api/auth/me", headers=_bearer(browser_login)))
+        _refused(gated.browser().post("/api/auth/ws-ticket", headers=_bearer(browser_login)))
 
     # Admission is this provider's own answer: a look-alike from another issuer or for another
     # machine is not its pass, whatever another stacked provider would make of it.
@@ -62,6 +65,8 @@ def test_a_machine_pass_works_on_its_own_and_a_browser_logins_token_does_not(gat
 def test_a_machine_pass_opens_the_gateway_socket_and_a_browser_logins_token_does_not(gated, portal, rsa_keypair):
     assert _gateway_socket_with(gated, _mint_token(rsa_keypair, extra_claims=PASSES["desktop"])) is None
     assert _gateway_socket_with(gated, _mint_token(rsa_keypair, extra_claims={"sid": "acg_browserlogin1"})) == 4401
+    acg_with_act = {"sid": "acg_browserlogin1", "act": {"client_id": "hermes-cli"}}
+    assert _gateway_socket_with(gated, _mint_token(rsa_keypair, extra_claims=acg_with_act)) == 4401
 
 
 def test_a_native_app_answer_counts_only_from_the_provider_that_verifies_the_token(gated, portal, rsa_keypair):

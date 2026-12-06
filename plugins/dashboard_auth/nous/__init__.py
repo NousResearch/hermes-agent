@@ -43,6 +43,8 @@ _EXPECTED_CONTRACT_VERSION = 1  # contract C11
 #: ``sid`` prefixes of the sessions the Portal's token exchange (RFC 8693) opens for its native apps:
 #: Hermes Desktop and the Hermes mobile apps. A browser login's auth-code grant carries ``acg_``.
 _NATIVE_APP_SID_PREFIXES = ("hdk_", "hmb_")
+#: The auth-code grant's session: a browser login on this listener can hold its token.
+_BROWSER_LOGIN_SID_PREFIX = "acg_"
 
 LAST_SKIP_REASON: str = ""  # cleared on every register() so restarts don't leak stale reasons
 
@@ -114,22 +116,27 @@ class NousDashboardAuthProvider(JwtOAuthProvider):
 
     def issued_to_native_app(self, *, token: str) -> bool:
         """A Portal machine pass: minted by the token exchange for a native app (``sid`` of a Desktop
-        or mobile session) or derived from a Hermes install's login (the RFC 8693 ``act`` claim).
-        Read from the UNVERIFIED claims: this only admits the token, ``verify_session`` verifies it."""
+        or mobile session) or derived from a Hermes install's login (the RFC 8693 ``act`` claim). A
+        browser login's token (``sid`` ``acg_``, the auth-code grant) is never one, whatever else it
+        carries. Read from the UNVERIFIED claims: this only admits the token, ``verify_session``
+        verifies it."""
         import jwt  # lazy, as verify_jwt
 
         try:
             claims = jwt.decode(token, options={"verify_signature": False})
         except jwt.InvalidTokenError:
             return False
+        sid = claims.get("sid")
+        sid = sid if isinstance(sid, str) else ""
+        if sid.startswith(_BROWSER_LOGIN_SID_PREFIX):
+            return False
+        if not (sid.startswith(_NATIVE_APP_SID_PREFIXES) or isinstance(claims.get("act"), dict)):
+            return False
         # Only a pass THIS provider would verify: another stacked session provider's browser login
         # with a look-alike sid or ``act`` must not be admitted here and then verified elsewhere.
         audience = claims.get("aud")
         audiences = audience if isinstance(audience, list) else [audience]
-        if claims.get("iss") != self._portal_url or self._client_id not in audiences:
-            return False
-        sid = claims.get("sid")
-        return (isinstance(sid, str) and sid.startswith(_NATIVE_APP_SID_PREFIXES)) or isinstance(claims.get("act"), dict)
+        return claims.get("iss") == self._portal_url and self._client_id in audiences
 
     def verify_peer_pass(self, *, token: str) -> Optional[TokenPrincipal]:
         try:

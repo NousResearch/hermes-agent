@@ -448,57 +448,116 @@ describe('browser ambient cue deduplication', () => {
       expect(await fallbackAfterIdb).toBe(false)
     })
 
-    it('arbitrates mixed-backend claims even when both reads see empty localStorage before either write, and never publishes uncommitted claims on tab close', async () => {
+    it('arbitrates mixed-backend claims even when both reads see empty localStorage before either write, keeps unmirrored IndexedDB wins audible to fallback peers, and lets an already-waiting peer take over if the committing tab closes', async () => {
       vi.useFakeTimers()
-      stubBroadcastChannels()
-      const clock = 45_000
-      const scopeKey = ambientCueStorageKey('/mixed-atomic')
+      const channels = stubBroadcastChannels()
+      let clock = 45_000
 
-      // Part 1 (A3): Both tabs read empty localStorage before either write propagates (modeling
-      // two separate Chromium renderer processes with async localStorage replication):
-      // Tab A hits transient IndexedDB failure; Tab B uses working IndexedDB.
+      // Part 1 (A3 + A9): Both tabs read empty localStorage before either write propagates (modeling
+      // two separate Chromium renderer processes with async localStorage replication).
+      // Keep the failing IndexedDB factory visible to the winning fallback tab through its backend attempt.
       let freezeStorageReads = true
       const rawGetItem = window.localStorage.getItem.bind(window.localStorage)
-      vi.spyOn(window.localStorage, 'getItem').mockImplementation(key => (freezeStorageReads ? null : rawGetItem(key)))
+      const getItemSpy = vi
+        .spyOn(window.localStorage, 'getItem')
+        .mockImplementation(key => (freezeStorageReads ? null : rawGetItem(key)))
 
+      const workingIdb = installMockIndexedDb()
+      const workingOpen = workingIdb.factory.open
+      let failingOpenCalls = 0
+      let failNextOpens = 1
       Object.defineProperty(window, 'indexedDB', {
         configurable: true,
         value: {
-          open: vi.fn(() => {
-            throw new DOMException('Transient IDB failure', 'AbortError')
+          open: vi.fn((name: string, version?: number) => {
+            if (failNextOpens > 0) {
+              failNextOpens -= 1
+              failingOpenCalls += 1
+              throw new DOMException('Transient IDB failure', 'AbortError')
+            }
+
+            return workingOpen(name, version)
           })
         }
       })
+
       const tabA = createArbiter({
         basePath: '/mixed-atomic',
         contentionWindowMs: 25,
         now: () => clock,
         tabId: 'tab-a'
       })
-      const claimA = tabA.claim('speak:turn:both-read-first')
-
-      installMockIndexedDb()
       const tabB = createArbiter({
         basePath: '/mixed-atomic',
         contentionWindowMs: 25,
         now: () => clock,
         tabId: 'tab-b'
       })
+      const claimA = tabA.claim('speak:turn:both-read-first')
       const claimB = tabB.claim('speak:turn:both-read-first')
 
       await vi.advanceTimersByTimeAsync(35)
       freezeStorageReads = false
 
       const [aWon, bWon] = await Promise.all([claimA, claimB])
-      expect(Number(aWon) + Number(bWon)).toBe(1)
+      expect([aWon, bWon]).toEqual([true, false])
+      expect(failingOpenCalls).toBe(1)
+      getItemSpy.mockRestore()
 
-      // Part 2 (A3 staggered): Tab A finishes contention and is mid-commit (slow failing IDB open)
-      // while Tab B (working IDB) arrives before Tab A has written localStorage.
-      let rejectSlowOpen!: () => void
+      // Part 1b (A3 quota mirror): Tab A wins via IndexedDB while localStorage is full (QuotaExceededError).
+      // Its channel stays open until TTL expiry so a later peer whose IndexedDB fails still hears `owned`.
+      installMockIndexedDb()
+      const setItemSpy = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError')
+      })
+      const quotaWinner = createArbiter({
+        basePath: '/quota-mirror',
+        contentionWindowMs: 25,
+        now: () => clock,
+        tabId: 'tab-idb'
+      })
+      const quotaWin = quotaWinner.claim('speak:turn:quota-mirror')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await quotaWin).toBe(true)
+      expect(channels.size).toBe(1)
+
+      let quotaPeerOpenCalls = 0
       Object.defineProperty(window, 'indexedDB', {
         configurable: true,
         value: {
           open: vi.fn(() => {
+            quotaPeerOpenCalls += 1
+            throw new DOMException('Transient IDB failure', 'AbortError')
+          })
+        }
+      })
+      clock += 5_000
+      const quotaPeer = createArbiter({
+        basePath: '/quota-mirror',
+        contentionWindowMs: 25,
+        now: () => clock,
+        tabId: 'tab-fallback'
+      })
+      const quotaPeerClaim = quotaPeer.claim('speak:turn:quota-mirror')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await quotaPeerClaim).toBe(false)
+      expect(quotaPeerOpenCalls).toBe(0)
+
+      // Once the speech TTL expires, the unmirrored IndexedDB winner closes its channel automatically.
+      clock += SPEECH_CLAIM_TTL_MS
+      await vi.advanceTimersByTimeAsync(SPEECH_CLAIM_TTL_MS)
+      expect(channels.size).toBe(0)
+      setItemSpy.mockRestore()
+
+      // Part 2 (A3 staggered): Tab A finishes contention and is mid-commit (slow failing IDB open)
+      // while Tab B (working IDB) arrives before Tab A has written localStorage.
+      let rejectSlowOpen!: () => void
+      let slowOpenCalls = 0
+      Object.defineProperty(window, 'indexedDB', {
+        configurable: true,
+        value: {
+          open: vi.fn(() => {
+            slowOpenCalls += 1
             const req: Record<string, unknown> = {
               error: new DOMException('Slow transient IDB failure', 'AbortError'),
               onblocked: null,
@@ -521,6 +580,7 @@ describe('browser ambient cue deduplication', () => {
       })
       const staggerClaimA = staggerA.claim('speak:turn:stagger-commit')
       await vi.advanceTimersByTimeAsync(30)
+      expect(slowOpenCalls).toBe(1)
       expect(rejectSlowOpen).toBeTypeOf('function')
 
       // Tab A is now in its commit phase awaiting slow IDB failure; Tab B arrives with a better tabId.
@@ -534,12 +594,13 @@ describe('browser ambient cue deduplication', () => {
       const staggerClaimB = staggerB.claim('speak:turn:stagger-commit')
       await vi.advanceTimersByTimeAsync(30)
       rejectSlowOpen()
+      await vi.advanceTimersByTimeAsync(30)
 
       expect(await Promise.all([staggerClaimA, staggerClaimB])).toEqual([true, false])
 
-      // Part 3 (A8): If a tab closes after IndexedDB getReq.onsuccess but before tx.oncomplete
-      // (rollback handler never runs), no uncommitted reservation is published to localStorage and
-      // a surviving peer takes over cleanly instead of staying silent for 10 minutes.
+      // Part 3 (A8 + A10): If a tab closes after IndexedDB getReq.onsuccess and before tx.oncomplete
+      // (rollback handler never runs), no uncommitted reservation is published to localStorage AND
+      // an already-waiting peer that arrived BEFORE the crash stays eligible, retries, and takes over.
       const uncommittedStores = new Map<string, Map<string, unknown>>([['ledgers', new Map()]])
       let stagedWrite: { key: string; value: unknown } | null = null
       let holdCommit = true
@@ -629,25 +690,36 @@ describe('browser ambient cue deduplication', () => {
       await Promise.resolve()
       await Promise.resolve()
 
-      // Simulate abrupt tab close before tx.oncomplete or tx.onabort runs: browser drops the
-      // uncommitted IndexedDB write and closes the tab's BroadcastChannel.
-      stagedWrite = null
-      crashingTab.dispose()
-
-      expect(window.localStorage.getItem(crashScopeKey)).toBeNull()
-
-      // Surviving peer (with normal committing IDB) must take over cleanly.
-      holdCommit = false
+      // Surviving peer arrives BEFORE crashingTab closes and receives crashingTab's `committing` ack.
       const survivor = createArbiter({
         basePath: '/crash-before-commit',
         contentionWindowMs: 25,
         now: () => clock,
         tabId: 'tab-survivor'
       })
-      const survivorClaim = survivor.claim('speak:turn:crashed-before-commit')
-      await vi.advanceTimersByTimeAsync(30)
+      let survivorSettled = false
+      const survivorClaim = survivor.claim('speak:turn:crashed-before-commit').then(won => {
+        survivorSettled = true
+
+        return won
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(survivorSettled).toBe(false)
+
+      // Now simulate abrupt tab close before tx.oncomplete or tx.onabort runs: browser drops the
+      // uncommitted IndexedDB write and closes crashingTab's BroadcastChannel.
+      stagedWrite = null
+      crashingTab.dispose()
+      expect(window.localStorage.getItem(crashScopeKey)).toBeNull()
+
+      // Allow the survivor's own IndexedDB commit to succeed once it retries after crashingTab disappears.
+      holdCommit = false
+      await vi.advanceTimersByTimeAsync(60)
       expect(await survivorClaim).toBe(true)
-      expect(window.localStorage.getItem(scopeKey)).not.toBeNull()
+      expect(JSON.parse(window.localStorage.getItem(crashScopeKey)!)).toEqual({
+        'speak:turn:crashed-before-commit': clock
+      })
     })
   })
 

@@ -33,6 +33,7 @@ const DEFAULT_CONTENTION_WINDOW_MS = 35
 const IDB_NAME = 'hermes-browser-ambient-cues'
 const IDB_STORE_NAME = 'ledgers'
 const IDB_VERSION = 1
+const MAX_COMMIT_WAIT_ROUNDS = 20
 const STORAGE_KEY_PREFIX = 'hermes:browser:ambient-cues:'
 
 type AmbientCueMessage =
@@ -45,6 +46,7 @@ type IdBClaimResult = { at: number; outcome: 'claimed' } | { outcome: 'duplicate
 interface Contender {
   at: number
   committing: boolean
+  deferred: boolean
   hidden: boolean
   lost: boolean
   settleEarly: () => void
@@ -595,7 +597,7 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
 
     const contender = pendingContenders.get(message.key)
 
-    if (!contender) {
+    if (!contender || contender.deferred) {
       return
     }
 
@@ -619,8 +621,9 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
         tabId
       })
     ) {
-      contender.lost = true
-      contender.settleEarly()
+      // Defer instead of returning false before a peer actually commits, so an already-waiting
+      // peer can retry and take over if the favored/committing tab closes before commit.
+      contender.deferred = true
     }
   }
 
@@ -663,6 +666,7 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
     const contender: Contender = {
       at: startAt,
       committing: false,
+      deferred: false,
       hidden,
       lost: false,
       settleEarly: () => {
@@ -683,26 +687,69 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
 
     pendingContenders.set(normalizedKey, contender)
 
-    await new Promise<void>(resolve => {
-      finish = resolve
-      post(activeChannel, { at: startAt, hidden, key: normalizedKey, tabId, type: 'claim' })
-      timer = setTimeout(() => {
-        timer = null
-        settled = true
-        resolve()
-      }, contentionWindowMs)
-    })
+    for (let round = 0; round <= MAX_COMMIT_WAIT_ROUNDS; round += 1) {
+      if (round > 0) {
+        const retryAt = now()
+        pruneLedger(memoryClaims, retryAt, ttlFor)
 
-    if (contender.lost || disposed) {
-      pendingContenders.delete(normalizedKey)
-      maybeCloseIdleChannel()
+        if (memoryClaims.has(normalizedKey)) {
+          pendingContenders.delete(normalizedKey)
+          maybeCloseIdleChannel()
 
-      return 'lost'
+          return 'lost'
+        }
+
+        const stored = readStoredLedger(scopeKey, retryAt, ttlFor)
+
+        if (stored.readable && stored.entries.has(normalizedKey)) {
+          recordMemoryClaim(normalizedKey, stored.entries.get(normalizedKey)!)
+          pendingContenders.delete(normalizedKey)
+          maybeCloseIdleChannel()
+
+          return 'lost'
+        }
+
+        contender.at = retryAt
+        contender.deferred = false
+        contender.hidden = isHidden()
+      }
+
+      settled = false
+
+      await new Promise<void>(resolve => {
+        finish = resolve
+        post(activeChannel, {
+          at: contender.at,
+          hidden: contender.hidden,
+          key: normalizedKey,
+          tabId,
+          type: 'claim'
+        })
+        timer = setTimeout(() => {
+          timer = null
+          settled = true
+          resolve()
+        }, contentionWindowMs)
+      })
+
+      if (contender.lost || disposed) {
+        pendingContenders.delete(normalizedKey)
+        maybeCloseIdleChannel()
+
+        return 'lost'
+      }
+
+      if (!contender.deferred) {
+        contender.committing = true
+
+        return { activeChannel, contender }
+      }
     }
 
-    contender.committing = true
+    pendingContenders.delete(normalizedKey)
+    maybeCloseIdleChannel()
 
-    return { activeChannel, contender }
+    return 'lost'
   }
 
   const commitWithIndexedDb = async (
@@ -734,13 +781,22 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
       return false
     }
 
+    let mirrored = false
+
     if (postCommit.readable) {
       postCommit.entries.set(normalizedKey, result.at)
-      writeStoredLedger(scopeKey, postCommit.entries)
+      mirrored = writeStoredLedger(scopeKey, postCommit.entries)
     }
 
     recordMemoryClaim(normalizedKey, result.at)
     post(activeChannel, { at: result.at, key: normalizedKey, tabId, type: 'owned' })
+
+    if (!mirrored && activeChannel) {
+      // Without a localStorage mirror, keep listening only until live unmirrored claims expire
+      // so a later peer whose IndexedDB fails still receives `owned`.
+      unpersistedClaims.add(normalizedKey)
+      scheduleMemoryChannelCleanup()
+    }
 
     return true
   }

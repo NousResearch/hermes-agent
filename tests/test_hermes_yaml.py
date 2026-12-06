@@ -145,3 +145,24 @@ def test_a_released_instance_can_load_again(pure):
     assert instance.load("one: 1\n") == {"one": 1}
     yaml._release_loader(instance)
     assert instance.load("two: 2\n") == {"two": 2}
+
+
+def test_roundtrip_deleting_sole_key_under_commented_section_produces_valid_yaml():
+    sample = (
+        "delegation:  # section note\n"
+        "  # comment above\n"
+        "  max_iterations: 250\n"
+        "  # comment below\n"
+        "# keep display note\n"
+        "display:\n"
+        "  compact: false\n"
+    )
+    rt = yaml.roundtrip_yaml()
+    doc = rt.load(sample)
+    del doc["delegation"]["max_iterations"]
+    buf = io.StringIO()
+    rt.dump(doc, buf)
+    out = buf.getvalue()
+    assert "# keep display note" in out
+    assert yaml.safe_load(out) == {"delegation": {}, "display": {"compact": False}}
+

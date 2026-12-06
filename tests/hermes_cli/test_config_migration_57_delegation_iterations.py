@@ -38,3 +38,28 @@ def test_the_old_default_250_is_dropped_and_children_run_unlimited(tmp_path):
 @pytest.mark.parametrize("value", [60, 500, "unlimited"])
 def test_a_user_cap_survives(tmp_path, value):
     assert _run(tmp_path / "pinned", value)["max_iterations"] == value
+
+
+def test_sole_key_under_commented_delegation_migrates_to_valid_yaml(tmp_path):
+    from hermes_cli.config_migrations import run_migrations
+
+    home = tmp_path / "commented_sole_key"
+    home.mkdir()
+    config_file = home / "config.yaml"
+    config_file.write_text(
+        "_config_version: 56\n"
+        "delegation:\n"
+        "  # comment above\n"
+        "  max_iterations: 250\n"
+        "  # comment below\n"
+        "display:\n"
+        "  compact: false\n",
+        encoding="utf-8",
+    )
+    results = {"env_added": [], "config_added": [], "warnings": []}
+    with patch.dict(os.environ, {"HERMES_HOME": str(home)}, clear=False):
+        assert run_migrations(56, results, quiet=True) is None
+    parsed = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    assert "max_iterations" not in (parsed.get("delegation") or {})
+    assert parsed["display"] == {"compact": False}
+

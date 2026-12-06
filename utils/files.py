@@ -578,10 +578,18 @@ def _roundtrip_load(path: Path):
 
 
 def _roundtrip_dump(path: Path, yaml_rt, config, *, extra_content: str | None = None) -> None:
+    from io import StringIO
+
+    buf = StringIO()
+    yaml_rt.dump(config, buf)
+    rendered = buf.getvalue()
+    if extra_content:
+        rendered += extra_content
+    # Refuse to overwrite an existing config file with unparseable YAML (#164823).
+    fast_safe_load(rendered)
+
     def _write(f) -> None:
-        yaml_rt.dump(config, f)
-        if extra_content:
-            f.write(extra_content)
+        f.write(rendered)
 
     _atomic_write(path, _write, prefix=f".{path.stem}_", mode=preserve_file_mode(path))
 

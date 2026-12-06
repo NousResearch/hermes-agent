@@ -126,9 +126,95 @@ def safe_dump(
 ROUNDTRIP_YAML_WIDTH = 2**31 - 1
 
 
+def _flatten_comment_tokens(obj: Any) -> list[Any]:
+    from ruamel.yaml.tokens import CommentToken
+
+    if obj is None:
+        return []
+    if isinstance(obj, CommentToken):
+        return [obj]
+    if isinstance(obj, list):
+        tokens: list[Any] = []
+        for item in obj:
+            tokens.extend(_flatten_comment_tokens(item))
+        return tokens
+    return []
+
+
+def _sanitize_empty_containers(node: Any) -> None:
+    """Emit emptied commented mappings/sequences as inline flow ``{}``/``[]`` while keeping comments.
+
+    When the last entry of a commented block mapping or sequence is deleted in round-trip mode,
+    ruamel emits the pre-value comment token with its trailing newline and then writes ``{}`` or
+    ``[]`` at column 0 on the next line, corrupting the document (#164823). Switching the emptied
+    container to flow style and moving pre-value and orphaned child-key comments after ``{}``/``[]``
+    keeps user comments intact and produces valid YAML.
+    """
+    from ruamel.yaml.comments import CommentedMap, CommentedSeq
+    from ruamel.yaml.error import CommentMark
+    from ruamel.yaml.tokens import CommentToken
+
+    if isinstance(node, CommentedMap):
+        if len(node) == 0:
+            node.fa.set_flow_style()
+            return
+        for key in list(node.keys()):
+            value = node[key]
+            _sanitize_empty_containers(value)
+            if isinstance(value, (CommentedMap, CommentedSeq)) and len(value) == 0:
+                value.fa.set_flow_style()
+                extra_lines: list[str] = []
+                entry = node.ca.items.get(key)
+                if entry and entry[3]:
+                    for tok in _flatten_comment_tokens(entry[3]):
+                        extra_lines.append(tok.value)
+                    entry[3] = None
+                if value.ca.comment and len(value.ca.comment) > 1 and value.ca.comment[1]:
+                    value.ca.comment[1] = None
+                if hasattr(value.ca, "items") and value.ca.items:
+                    for _child_key, child_slots in list(value.ca.items.items()):
+                        for tok in _flatten_comment_tokens(child_slots):
+                            extra_lines.append(tok.value)
+                    value.ca.items.clear()
+                if extra_lines:
+                    combined = "".join(extra_lines)
+                    if not combined.endswith("\n"):
+                        combined += "\n"
+                    if entry is None:
+                        entry = [None, None, None, None]
+                        node.ca.items[key] = entry
+                    if entry[2] is not None:
+                        existing = entry[2].value
+                        if not existing.endswith("\n"):
+                            existing += "\n"
+                        entry[2] = CommentToken(
+                            existing + combined.lstrip("\n"),
+                            entry[2].start_mark or CommentMark(0),
+                        )
+                    else:
+                        entry[2] = CommentToken("\n" + combined.lstrip("\n"), CommentMark(0))
+                    value.ca.comment = [entry[2], None]
+    elif isinstance(node, CommentedSeq):
+        if len(node) == 0:
+            node.fa.set_flow_style()
+            return
+        for idx, value in enumerate(node):
+            _sanitize_empty_containers(value)
+            if isinstance(value, (CommentedMap, CommentedSeq)) and len(value) == 0:
+                value.fa.set_flow_style()
+                if idx in node.ca.items and node.ca.items[idx][3]:
+                    node.ca.items[idx][3] = None
+
+
+class _RoundTripYAML(YAML):
+    def dump(self, data: Any, stream: Any = None, **kw: Any) -> Any:
+        _sanitize_empty_containers(data)
+        return super().dump(data, stream=stream, **kw)
+
+
 def roundtrip_yaml() -> YAML:
     """Create a fresh comment/quote-preserving editor for user-authored YAML."""
-    yaml = YAML(typ="rt")
+    yaml = _RoundTripYAML(typ="rt")
     yaml.width = ROUNDTRIP_YAML_WIDTH
     yaml.Resolver = _Yaml11Resolver
     yaml.preserve_quotes = True

@@ -478,6 +478,46 @@ function idleInstallLabel(
   return readyToRestart ? restartToUpdate : updateNow
 }
 
+function BackendPreflightStatusFallback({
+  backendWait,
+  onForceInstall,
+  onInstall,
+  onLater,
+  target
+}: {
+  backendWait: ReturnType<typeof $backendUpdateWait.get>
+  onForceInstall?: () => void
+  onInstall: () => void
+  onLater: () => void
+  target: UpdateTarget
+}) {
+  const { t } = useI18n()
+
+  if (target !== 'backend' || backendWait.preflightWork.length === 0 || !onForceInstall) {
+    return null
+  }
+
+  return (
+    <div className="grid gap-3">
+      <BackendUpdatePreflightNotice
+        forcing={backendWait.forcing}
+        items={backendWait.preflightWork}
+        onForceUpdate={onForceInstall}
+        owner={backendWait.preflightOwner}
+        ownerMode={backendWait.preflightOwnerMode}
+      />
+      <div className="grid gap-2">
+        <Button className="font-semibold" disabled={backendWait.preflightLoading} onClick={onInstall} size="lg">
+          {t.updates.wait.updateWhenIdle}
+        </Button>
+        <Button className="font-medium" onClick={onLater} type="button" variant="text">
+          {t.updates.maybeLater}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 function IdleView({
   backendWait,
   behind,
@@ -592,6 +632,13 @@ function IdleView({
           version={version}
         />
         <UpdateStatusCard target={target} version={version} />
+        <BackendPreflightStatusFallback
+          backendWait={backendWait}
+          onForceInstall={onForceInstall}
+          onInstall={onInstall}
+          onLater={onLater}
+          target={target}
+        />
         <SyncStatusCard />
         {details}
       </div>

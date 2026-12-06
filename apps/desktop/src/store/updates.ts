@@ -521,12 +521,6 @@ function backendKnownCurrent(): boolean {
   return status !== null && !status.error && !status.updateAvailable && status.behind === 0
 }
 
-function backendCanShowPreflightPitch(): boolean {
-  const status = $backendUpdateStatus.get()
-
-  return Boolean(status?.supported && !status.error && (status.updateAvailable || (status.behind ?? 0) > 0))
-}
-
 async function startEverythingWithPreflight(
   owner: ResolvedOwner,
   ownerMode: BackendUpdateOwnerMode
@@ -537,7 +531,7 @@ async function startEverythingWithPreflight(
     return
   }
 
-  if (items.length > 0 && backendCanShowPreflightPitch()) {
+  if (items.length > 0) {
     return
   }
 

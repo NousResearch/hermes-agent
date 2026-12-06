@@ -152,5 +152,27 @@ async def test_control_socket_dispatches_cancel_update_pause_and_only_if_drainin
         assert isinstance(cancelled, dict)
         assert cancelled.get("cancelled") is True
         assert runner._restart_requested is False
+
+        # A6: adopting a pre-existing user `/restart` reports adopted_existing=True and cancelling
+        # the update pause restores the user's prior detached plan instead of erasing `/restart`.
+        from gateway.restart_when_idle import request_restart
+        assert request_restart(runner, detached=True, via_service=False) is True
+        await asyncio.sleep(0)
+        adopted = await asyncio.to_thread(pause_gateway_for_update, tmp_path, timeout=3.0)
+        assert isinstance(adopted, dict)
+        assert adopted.get("pausing") is True
+        assert adopted.get("adopted_existing") is True
+        assert runner._restart_detached is False
+        assert runner._restart_via_service is True
+
+        restored = await asyncio.to_thread(cancel_gateway_update_pause, tmp_path, timeout=3.0)
+        assert isinstance(restored, dict)
+        assert restored.get("cancelled") is False
+        assert runner._restart_requested is True
+        assert runner._restart_detached is True
+        assert runner._restart_via_service is False
+        # Clean up the pending restart task before stopping the loop.
+        assert cancel_pending_restart(runner) is True
+        await asyncio.sleep(0)
     finally:
         server.stop()

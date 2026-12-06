@@ -354,8 +354,14 @@ async def cancel_hermes_update(request: Request):
     """Cancel an in-flight ``hermes update`` through the atomic pre-commit cancel gate."""
     import signal
 
-    from hermes_cli.update_cancel_gate import CancelGateError, clear_gate, is_commit_claimed, request_cancel
-    from hermes_cli.web_routers.update_wait import append_cancel_log, cancel_gateway_pauses
+    from hermes_cli.update_cancel_gate import (
+        CancelGateError,
+        clear_gate,
+        is_commit_claimed,
+        read_pause_targets,
+        request_cancel,
+    )
+    from hermes_cli.web_routers.update_wait import append_cancel_log
 
     body = await _read_json_dict(request)
     raw_action_id = body.get("action_id")
@@ -386,20 +392,24 @@ async def cancel_hermes_update(request: Request):
         )
 
     pid = proc.pid
-    # Let the updater itself observe the cancel gate, cancel its owned gateway pauses with exact
-    # acknowledgements, roll back any paused gateways, and exit cleanly (avoiding a route/updater race).
-    gateway_cancelled = True
+    # Leave gateway cancellation and rollback exclusively to the updater so the HTTP route never
+    # races gateway acknowledgements or interrupts an active rollback across slow gateways.
     try:
         await asyncio.to_thread(proc.wait, 15)
     except subprocess.TimeoutExpired:
-        # Still running pre-commit (e.g. blocked in git fetch before reaching the drain loop):
-        # fall back to clearing any recorded gateway pauses and sending SIGINT.
         if is_commit_claimed(action_id):
             raise HTTPException(
                 status_code=409,
                 detail="Update has already committed and can no longer be cancelled safely.",
             ) from None
-        gateway_cancelled = await asyncio.to_thread(cancel_gateway_pauses, action_id)
+        if await asyncio.to_thread(read_pause_targets, action_id):
+            # Updater has paused/drained gateways and may be rolling them back right now: never
+            # send a second gateway cancel or signal/interrupt its active rollback.
+            raise HTTPException(
+                status_code=504,
+                detail="Cancellation requested; updater is still finishing gateway rollback.",
+            ) from None
+        # Still pre-pause (e.g. blocked in git fetch before pausing any gateway): SIGINT cleanly.
         with contextlib.suppress(OSError):
             if hasattr(proc, "send_signal") and hasattr(signal, "SIGINT"):
                 proc.send_signal(signal.SIGINT)
@@ -422,7 +432,7 @@ async def cancel_hermes_update(request: Request):
     if _ACTION_PROCS.get("hermes-update") is proc:
         _finish_action("hermes-update", exit_code, pid)
     await asyncio.to_thread(clear_gate, action_id)
-    return {"ok": True, "cancelled": True, "gateway_cancelled": gateway_cancelled}
+    return {"ok": True, "cancelled": True}
 
 
 _NON_APPLYABLE_MESSAGES = {
@@ -613,6 +623,7 @@ async def get_action_status(name: str, lines: int = 200):
             action_receipt_summary = update_receipt_summary
 
     proc = _ACTION_PROCS.get(name)
+    observed_exit_action_id = None
     if proc is None:
         result = _ACTION_RESULTS.get(name)
         running = False
@@ -623,6 +634,7 @@ async def get_action_status(name: str, lines: int = 200):
         running = exit_code is None
         pid = proc.pid
         if exit_code is not None:
+            observed_exit_action_id = _ACTION_IDS.get(name)
             with contextlib.suppress(Exception):
                 proc.wait(timeout=1)
             _finish_action(name, exit_code, pid)
@@ -654,9 +666,16 @@ async def get_action_status(name: str, lines: int = 200):
         response["wait_remaining_s"] = wait_state["wait_remaining_s"]
         if wait_state["waiting_for_idle"] or active_work:
             response["active_work"] = active_work
-        if not running and spawned_action_id:
+        # Clean up gate/targets ONLY on verified exit of that exact action (never on mere absence
+        # from _ACTION_PROCS after a dashboard restart while a detached updater may still be alive).
+        verified_done_id = (
+            observed_exit_action_id
+            or durable_update_action_id
+            or (action_receipt_summary.get("action_id") if isinstance(action_receipt_summary, dict) else None)
+        )
+        if not running and verified_done_id:
             from hermes_cli.update_cancel_gate import clear_gate
-            await asyncio.to_thread(clear_gate, spawned_action_id)
+            await asyncio.to_thread(clear_gate, verified_done_id)
     elif durable_update_action_id:
         response["action_id"] = durable_update_action_id
     if update_receipt_summary is not None:

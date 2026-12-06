@@ -374,9 +374,12 @@ async def _start_gateway_start_control_socket(runner):
                     if only_if_draining and not getattr(runner, "_restart_requested", False):
                         accepted_box.append("not_draining")
                         return
+                    was_waiting = bool(getattr(runner, "_restart_requested", False))
                     from gateway.restart_when_idle import force_restart, request_service_restart
-                    accepted_box.append(force_restart(runner) if force else request_service_restart(runner))
+                    accepted = force_restart(runner) if force else request_service_restart(runner)
+                    accepted_box.append(accepted)
                     accepted_box.append(runner._describe_active_work())
+                    accepted_box.append(bool(accepted and not force and was_waiting))
                 finally:
                     _done.set()
 
@@ -388,8 +391,10 @@ async def _start_gateway_start_control_socket(runner):
                     "pid": os.getpid(), "drain_timeout": _drain, "force": False,
                     "not_draining": True, "waiting_on": []}
             accepted = bool(accepted_box and accepted_box[0])
+            adopted = bool(len(accepted_box) > 2 and accepted_box[2])
             return {
                 "pausing": accepted, "already_stopping": not accepted,
+                "adopted_existing": adopted,
                 "pid": os.getpid(), "drain_timeout": _drain, "force": force,
                 "waiting_on": accepted_box[1] if len(accepted_box) > 1 else []}
 

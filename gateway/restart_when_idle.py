@@ -346,9 +346,15 @@ def request_service_restart(runner) -> bool:
     hears ``pausing`` instead of stopping a gateway that is still doing work. False only once the
     stop has begun (``_run_restart`` closes admission in the tick it reads the plan)."""
     if request_restart(runner, detached=False, via_service=True):
+        runner.__dict__.pop("_adopted_restart_plan", None)
         return True
     if getattr(runner, "_stop_task", None) is not None or getattr(runner, "_draining", False):
         return False
+    # Preserve the prior restart's relaunch plan so cancelling an update pause restores it intact.
+    runner.__dict__.setdefault(
+        "_adopted_restart_plan",
+        (bool(getattr(runner, "_restart_detached", False)), bool(getattr(runner, "_restart_via_service", False))),
+    )
     runner._restart_detached, runner._restart_via_service = False, True
     return True
 
@@ -378,6 +384,13 @@ def cancel_pending_restart(runner) -> bool:
     if not getattr(runner, "_restart_requested", False):
         return False
     if getattr(runner, "_stop_task", None) is not None or getattr(runner, "_draining", False):
+        return False
+    # If this update pause adopted a pre-existing user restart (e.g. `/restart`), cancelling the
+    # update pause restores the user's prior restart plan instead of erasing it.
+    prior_plan = runner.__dict__.pop("_adopted_restart_plan", None)
+    if prior_plan is not None:
+        runner._restart_detached, runner._restart_via_service = prior_plan
+        logger.info("Restored prior pending restart plan after update-pause cancel")
         return False
     task = getattr(runner, "_restart_task", None)
     if task is not None and not task.done():

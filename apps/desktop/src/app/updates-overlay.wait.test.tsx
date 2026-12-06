@@ -309,9 +309,9 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
     }
   })
 
-  it('does not skip the backend leg when remote status has behind: null (unknown/failed check)', async () => {
+  it('shows busy confirmation independently when remote status has behind: null and waits for user confirmation', async () => {
     const prevDesktop = window.hermesDesktop
-    const { $updateStatus, requestActiveUpdate } = await import('@/store/updates')
+    const { $updateEverything, $updateStatus, requestActiveUpdate } = await import('@/store/updates')
 
     $connection.set({ connectionId: 'remote-1', mode: 'remote' } as never)
     $backendUpdateStatus.set({
@@ -342,11 +342,15 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
     })
 
     try {
-      const { $updateEverything } = await import('@/store/updates')
       renderOverlay()
       requestActiveUpdate()
 
-      // Must NOT skip the backend leg when behind is null (unknown/failed check).
+      // Busy confirmation renders even when the version check errored — NO update POST until confirmed!
+      expect(await screen.findByText('Unknown backend task')).toBeTruthy()
+      expect(updateHermesMock).not.toHaveBeenCalled()
+
+      // Clicking "Update when idle" confirms and starts the backend leg (plus remaining everything-flow legs).
+      fireEvent.click(screen.getByRole('button', { name: 'Update when idle' }))
       await vi.waitFor(() => expect(updateHermesMock).toHaveBeenCalledTimes(1))
       await vi.waitFor(() => expect($updateEverything.get().running).toBe(false))
     } finally {

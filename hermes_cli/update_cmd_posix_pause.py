@@ -463,10 +463,14 @@ def _ask_to_drain(entry: dict) -> bool:
     if not isinstance(ack, dict):
         return False
     if ack.get("pausing"):
-        entry["_pause_owned"] = True
+        # An adopted pre-existing `/restart` belongs to that restart, not this update's controls.
+        adopted = bool(ack.get("adopted_existing"))
+        entry["_pause_owned"] = not adopted
+        entry["_pause_adopted"] = adopted
         return True
     if ack.get("already_stopping"):
         entry["_pause_owned"] = False
+        entry["_pause_adopted"] = False
         return True
     return False
 
@@ -534,9 +538,19 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
     while waiting and time.monotonic() < deadline:
         if is_cancel_requested():
             from gateway.control_socket import cancel_gateway_update_pause
-            drop_from_token: set[str] = set(pre_stopping)
+            # Drop a pre-existing restart from rollback ONLY while it is still waiting (not yet
+            # exited and disarmed by `_disarm`); a disarmed service stays in `token` so rollback
+            # brings it back up.
+            still_waiting_pids = {str(e["pid"]) for e in waiting}
+            drop_from_token: set[str] = {pid for pid in pre_stopping if pid in still_waiting_pids}
             for entry in waiting:
                 if entry["pid"] not in owned_pauses:
+                    # Adopted `/restart` entries receive cancel-update-pause so the gateway restores
+                    # its prior relaunch plan (detached/via_service); unrelated `already_stopping`
+                    # entries are never touched.
+                    if entry.get("home") and entry.get("_pause_adopted"):
+                        with suppress(Exception):
+                            cancel_gateway_update_pause(Path(entry["home"]), timeout=2.0)
                     continue
                 ack = None
                 if entry.get("home"):

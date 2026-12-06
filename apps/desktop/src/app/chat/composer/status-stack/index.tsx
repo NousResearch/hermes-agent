@@ -119,9 +119,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   // sessions' activity, and the durable stored-id projection covers the
   // rebind gap where the route names a chat whose runtime is not bound yet.
   const { actionSessionId, items, seededSubagents } = useDurableStatusItems(sessionId, statusTarget)
-  const subagentSummary = useStoreSelector($sessionSubagentSummaryById, map =>
-    durableId ? map[durableId] : undefined
-  )
+  const subagentSummary = useStoreSelector($sessionSubagentSummaryById, map => (durableId ? map[durableId] : undefined))
   const retainedTodos = useSessionSlice($retainedTodosBySession, sessionId)
   const busy = useStore(view.$busy)
   const previews = useSessionSlice($previewStatusBySession, sessionId)

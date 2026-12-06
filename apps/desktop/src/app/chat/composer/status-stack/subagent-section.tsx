@@ -32,7 +32,11 @@ interface SeedRowModel {
   status: 'queued' | 'running'
 }
 
-function seedRowModels(sessionId: null | string, seedCount: number, seedTasks: readonly SubagentPopoverTask[]): SeedRowModel[] {
+function seedRowModels(
+  sessionId: null | string,
+  seedCount: number,
+  seedTasks: readonly SubagentPopoverTask[]
+): SeedRowModel[] {
   const models: SeedRowModel[] = seedTasks.slice(0, seedCount).map(task => ({
     goal: task.goal,
     id: `roster-subagent:${task.id}`,
@@ -164,7 +168,9 @@ export function SubagentSection({ seedCount = 0, seedTasks = [], sessionId }: Su
       <StatusSection
         collapsedIndicator={
           <GlyphSpinner
-            ariaLabel={live.some(item => item.status === 'running') || seeds.length > 0 ? t.agents.running : t.agents.queued}
+            ariaLabel={
+              live.some(item => item.status === 'running') || seeds.length > 0 ? t.agents.running : t.agents.queued
+            }
             className="text-(--ui-purple)"
             spinner="braille"
           />

@@ -42,7 +42,9 @@ describe('releaseSessionTranscript durable tail flush (HADESK-427)', () => {
 
     releaseSessionTranscript('rt')
 
-    expect(loadTranscriptTail(STORED, { connectionId: 'local', profile: 'default' })?.map(message => message.id)).toEqual(['m1'])
+    expect(
+      loadTranscriptTail(STORED, { connectionId: 'local', profile: 'default' })?.map(message => message.id)
+    ).toEqual(['m1'])
     expect($sessionStates.get().rt?.messages).toEqual([])
     // Status fields survive the release.
     expect($sessionStates.get().rt).toMatchObject({ busy: false, storedSessionId: STORED })
@@ -67,7 +69,9 @@ describe('releaseSessionTranscript durable tail flush (HADESK-427)', () => {
 
     releaseSessionTranscript('rt', evicted)
 
-    expect(loadTranscriptTail(STORED, { connectionId: 'local', profile: 'default' })?.map(message => message.id)).toEqual(['evicted'])
+    expect(
+      loadTranscriptTail(STORED, { connectionId: 'local', profile: 'default' })?.map(message => message.id)
+    ).toEqual(['evicted'])
   })
 
   it.each([

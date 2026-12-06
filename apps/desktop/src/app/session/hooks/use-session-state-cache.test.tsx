@@ -1045,9 +1045,9 @@ describe('useSessionStateCache — cross-thread error isolation', () => {
 
     expect(cache.sessionStateByRuntimeIdRef.current.has('tail-runtime-0')).toBe(false)
     expect(loadTranscriptTail('tail-stored-0', { profile: 'default' })).toBeNull()
-    expect(loadTranscriptTail('tail-stored-0', { connectionId: 'local', profile: 'default' })?.map(message => message.id)).toEqual(
-      settledTail.map(message => message.id)
-    )
+    expect(
+      loadTranscriptTail('tail-stored-0', { connectionId: 'local', profile: 'default' })?.map(message => message.id)
+    ).toEqual(settledTail.map(message => message.id))
   })
 
   it('only returns a runtime whose cached state owns the requested stored session', () => {

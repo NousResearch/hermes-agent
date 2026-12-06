@@ -38,10 +38,7 @@ export function flushSettledTranscriptTail(
     return
   }
 
-  const scope =
-    typeof ownerScope === 'object'
-      ? ownerScope
-      : { profile: normalizeProfileKey(ownerScope) || 'default' }
+  const scope = typeof ownerScope === 'object' ? ownerScope : { profile: normalizeProfileKey(ownerScope) || 'default' }
 
   if (!scope.connectionId && !scope.profile) {
     return

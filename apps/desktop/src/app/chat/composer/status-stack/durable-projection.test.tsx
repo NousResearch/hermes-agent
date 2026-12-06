@@ -183,8 +183,7 @@ describe('ComposerStatusStack durable projection', () => {
   it('keeps the runtime authoritative when compression rotates the stored id', () => {
     const routeId = 'stored-A'
     const nextId = 'stored-A-next'
-    const lineageRow = (id: string) =>
-      ({ _lineage_ids: [routeId, nextId], _lineage_root_id: routeId, id }) as never
+    const lineageRow = (id: string) => ({ _lineage_ids: [routeId, nextId], _lineage_root_id: routeId, id }) as never
 
     setSelectedStoredSessionId(routeId)
     setSessions([lineageRow(routeId), lineageRow(nextId)])

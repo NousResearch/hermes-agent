@@ -67,28 +67,31 @@ function scheduleExpiry(): void {
     return
   }
 
-  expiryTimer = setTimeout(() => {
-    expiryTimer = null
+  expiryTimer = setTimeout(
+    () => {
+      expiryTimer = null
 
-    const now = Date.now()
-    const current = $heldBackgroundByStoredId.get()
-    const next: Record<string, HeldBackgroundRows> = {}
-    let changed = false
+      const now = Date.now()
+      const current = $heldBackgroundByStoredId.get()
+      const next: Record<string, HeldBackgroundRows> = {}
+      let changed = false
 
-    for (const [storedId, held] of Object.entries(current)) {
-      if (held.expiresAt <= now) {
-        changed = true
-      } else {
-        next[storedId] = held
+      for (const [storedId, held] of Object.entries(current)) {
+        if (held.expiresAt <= now) {
+          changed = true
+        } else {
+          next[storedId] = held
+        }
       }
-    }
 
-    if (changed) {
-      $heldBackgroundByStoredId.set(next)
-    }
+      if (changed) {
+        $heldBackgroundByStoredId.set(next)
+      }
 
-    scheduleExpiry()
-  }, Math.max(0, earliest - Date.now()))
+      scheduleExpiry()
+    },
+    Math.max(0, earliest - Date.now())
+  )
 }
 
 /** Insert or refresh a hold. `heardAt` is the backend publish time behind the

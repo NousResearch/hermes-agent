@@ -151,7 +151,11 @@ describe('untagged resume ambient owner', () => {
         'session.resume',
         expect.objectContaining({ session_id: 'stored' })
       )
-      expect(getLatestSessionMessages).toHaveBeenCalledWith('stored', { connectionId, profile: 'default' }, { handoff: 'consume' })
+      expect(getLatestSessionMessages).toHaveBeenCalledWith(
+        'stored',
+        { connectionId, profile: 'default' },
+        { handoff: 'consume' }
+      )
       await gateways.ensureGatewayForAgent('home', 'default')
       await requestForOwnedSession('runtime', ambientRequest, 'prompt.submit', {
         session_id: 'runtime',

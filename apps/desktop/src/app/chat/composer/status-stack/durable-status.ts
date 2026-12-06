@@ -49,10 +49,7 @@ interface DurableStatusSlice {
 /** Merge the live runtime slice with the stored-id durable projection.
  *  While the route's chat does not own the runtime yet, the previous chat's
  *  slice is ignored instead of painting under the new route. */
-export function useDurableStatusItems(
-  sessionId: null | string,
-  target: DurableStatusTarget
-): DurableStatusSlice {
+export function useDurableStatusItems(sessionId: null | string, target: DurableStatusTarget): DurableStatusSlice {
   const { durableId, runtimeBelongsToRoute } = target
   const runtimeItems = useSessionSlice($statusItemsBySession, sessionId)
   const durableItems = useSessionSlice($durableStatusItemsByStoredSession, durableId)
@@ -117,7 +114,5 @@ export function buildVisibleGroups(allGroups: StatusGroup[], options: VisibleGro
 
   const seeded: StatusGroup = { items: [], type: 'subagent' }
 
-  return [...visible, seeded].sort(
-    (a, b) => GROUP_ORDER.indexOf(a.type) - GROUP_ORDER.indexOf(b.type)
-  )
+  return [...visible, seeded].sort((a, b) => GROUP_ORDER.indexOf(a.type) - GROUP_ORDER.indexOf(b.type))
 }

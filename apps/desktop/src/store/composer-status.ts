@@ -94,8 +94,7 @@ const runningBackgroundRows = (items: readonly ComposerStatusItem[] | undefined)
       item.type === 'background' && item.state === 'running'
   )
 
-const storedIdForRuntime = (runtimeId: string): string =>
-  $sessionStates.get()[runtimeId]?.storedSessionId ?? runtimeId
+const storedIdForRuntime = (runtimeId: string): string => $sessionStates.get()[runtimeId]?.storedSessionId ?? runtimeId
 
 /** A runtime's snapshot with no RUNNING row is authoritative evidence the
  *  stored conversation has nothing left to retain. Release the matching hold. */
@@ -360,7 +359,10 @@ export const sameStatusItem = (a: ComposerStatusItem, b: ComposerStatusItem) =>
   a.sessionId === b.sessionId &&
   a.placeholder === b.placeholder
 
-export const stabilizeItems = (prev: ComposerStatusItem[] | undefined, next: ComposerStatusItem[]): ComposerStatusItem[] => {
+export const stabilizeItems = (
+  prev: ComposerStatusItem[] | undefined,
+  next: ComposerStatusItem[]
+): ComposerStatusItem[] => {
   if (!prev) {
     return next
   }

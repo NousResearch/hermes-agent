@@ -115,10 +115,7 @@ function normalizedScope(scope?: TranscriptTailScope): { connectionId: string; p
 }
 
 /** True when two REST transcript scopes normalize to the same backend entry. */
-export function sameTranscriptScope(
-  a: TranscriptTailScope | undefined,
-  b: TranscriptTailScope | undefined
-): boolean {
+export function sameTranscriptScope(a: TranscriptTailScope | undefined, b: TranscriptTailScope | undefined): boolean {
   return JSON.stringify(normalizedScope(a)) === JSON.stringify(normalizedScope(b))
 }
 

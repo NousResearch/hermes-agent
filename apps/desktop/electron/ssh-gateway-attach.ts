@@ -371,9 +371,14 @@ export interface SshGatewayTickets {
 export function createSshGatewayTickets(
   ssh: SshGatewayExec,
   hermes: RemoteHermesCommand,
-  endpoint: GatewayEndpoint,
+  // A getter lets the command open before attach has answered (connectSshGateway's parallel mode):
+  // a hello that arrives while it returns null skips the gateway check, which that caller then
+  // makes itself; every hello after that is checked here.
+  endpoint: GatewayEndpoint | (() => GatewayEndpoint | null),
   { profile = '', requestTimeoutMs, helloTimeoutMs }: { profile?: string; requestTimeoutMs?: number; helloTimeoutMs?: number } = {}
 ): SshGatewayTickets & { channel: SshLineChannel } {
+  const expected = () => (typeof endpoint === 'function' ? endpoint() : endpoint)
+
   const channel = createSshLineChannel({
     open: () => ssh.openLines(ticketsServeCommand(hermes, profile)),
     helloTimeoutMs,
@@ -387,7 +392,9 @@ export function createSshGatewayTickets(
         throw attachError('Gateway ticket channel answered with an unknown hello.', 'gateway-changed')
       }
 
-      if (hello.endpoint?.instance_id !== endpoint.instance_id) {
+      const known = expected()
+
+      if (known && hello.endpoint?.instance_id !== known.instance_id) {
         throw attachError('Gateway ticket channel reached another gateway than attach did.', 'gateway-changed')
       }
     }
@@ -459,6 +466,12 @@ export interface ConnectSshGatewayDeps {
   /** When the whole flow must have ended (default: SSH_GATEWAY_CONNECT_DEADLINE_MS from now). */
   deadlineAt?: number
   now?: () => number
+  /**
+   * Run probe, `attach --start` and `tickets --serve` together instead of one after another. Only
+   * for a Linux/macOS host (never a Windows service session, so attach always asks to start, as
+   * the sequential path does there). Ignored when the caller already probed.
+   */
+  parallel?: boolean
 }
 
 /**
@@ -472,6 +485,10 @@ export async function connectSshGateway(deps: ConnectSshGatewayDeps): Promise<nu
   // An invalid profile is refused before anything runs on the host.
   profileArgs(deps.profile ?? '')
   const deadlineAt = deps.deadlineAt ?? now() + SSH_GATEWAY_CONNECT_DEADLINE_MS
+
+  if (deps.parallel && deps.probe === undefined) {
+    return connectSshGatewayParallel(deps, deadlineAt, now, log)
+  }
 
   const probe =
     deps.probe === undefined ? await probeSshGateway(deps.ssh, deps.hermes, { assertCurrent: deps.assertCurrent, deadlineAt, now }) : deps.probe
@@ -534,6 +551,128 @@ export async function connectSshGateway(deps: ConnectSshGatewayDeps): Promise<nu
   }
 }
 
+/**
+ * connectSshGateway's parallel mode. On a slow host every `hermes` call spends seconds starting
+ * Python before it answers, and probe, attach and the ticket command need nothing from each other
+ * to begin, so they start together; the connect then waits for the slowest instead of their sum.
+ * The verdicts keep the sequential path's order: a probe that is not `supported` still decides
+ * (null keeps the private serve, indeterminate fails the connect), attach's endpoint is what gets
+ * forwarded, and the ticket command's hello must name that same gateway; a hello that came too
+ * early (no gateway yet, or another one) is opened again once attach has answered.
+ */
+async function connectSshGatewayParallel(
+  deps: ConnectSshGatewayDeps,
+  deadlineAt: number,
+  now: () => number,
+  log: (message: string) => void
+): Promise<null | SshGatewayConnection> {
+  const began = now()
+  const took = () => `${now() - began} ms`
+  const attachTimeoutMs = Math.min(deps.attachTimeoutMs ?? ATTACH_TIMEOUT_MS, deadlineAt - now() - ATTACH_FOLLOW_UP_RESERVE_MS)
+
+  if (attachTimeoutMs < ATTACH_MIN_MS) {
+    throw attachError('Hermes on this host took too long to answer before Desktop could attach. Retry the connection.', 'gateway-attach-retry')
+  }
+
+  let attached: GatewayEndpoint | null = null
+  const probeRun = probeSshGateway(deps.ssh, deps.hermes, { assertCurrent: deps.assertCurrent, deadlineAt, now })
+  const attachRun = attachSshGateway(deps.ssh, deps.hermes, { profile: deps.profile, start: true, timeoutMs: attachTimeoutMs })
+  let tickets = createSshGatewayTickets(deps.ssh, deps.hermes, () => attached, { profile: deps.profile })
+  const earlyHello = tickets.channel.hello()
+  // Each is awaited below or settled on the way out; none may surface as an unhandled rejection.
+  probeRun.catch(() => undefined)
+  attachRun.catch(() => undefined)
+  earlyHello.catch(() => undefined)
+
+  const abandon = async () => {
+    await tickets.close().catch(() => undefined)
+    await attachRun.catch(() => undefined)
+  }
+
+  let probe: GatewayTicketsProbe | null
+
+  try {
+    probe = await probeRun
+  } catch (error) {
+    await abandon()
+    throw error
+  }
+
+  if (!probe) {
+    await abandon()
+    log('host has no usable hermes gateway tickets; keeping the private serve path')
+
+    return null
+  }
+
+  if (probe.windowsServiceSession) {
+    // Not a Linux/macOS host after all: never keep a gateway this mode asked to start there.
+    await abandon()
+    throw attachError('The host reported a Windows service session to a Linux/macOS connect. Retry the connection.', 'gateway-attach-retry')
+  }
+
+  let endpoint: GatewayEndpoint
+
+  try {
+    deps.assertCurrent?.()
+    ;({ endpoint } = await attachRun)
+    deps.assertCurrent?.()
+  } catch (error) {
+    await tickets.close().catch(() => undefined)
+    throw error
+  }
+
+  attached = endpoint
+  log(`probe and attach answered (${took()})`)
+  const origin = new URL(endpoint.api_origin)
+  const remotePort = Number(origin.port)
+  const remoteHost = origin.hostname
+  let localPort: number
+
+  try {
+    localPort = await deps.openForward(remotePort, remoteHost)
+  } catch (error) {
+    await tickets.close().catch(() => undefined)
+    throw error
+  }
+
+  const detach = async () => {
+    await tickets.close().catch(() => undefined)
+    await deps.cancelForward(localPort, remotePort, remoteHost).catch(() => undefined)
+  }
+
+  try {
+    const hello = await earlyHello.catch(() => null)
+
+    if (hello?.endpoint?.instance_id !== endpoint.instance_id) {
+      log('ticket command answered before attach named its gateway; opening it again')
+      await tickets.close().catch(() => undefined)
+      tickets = createSshGatewayTickets(deps.ssh, deps.hermes, endpoint, { profile: deps.profile })
+      await tickets.channel.hello()
+    }
+
+    deps.assertCurrent?.()
+  } catch (error) {
+    await detach()
+    throw error
+  }
+
+  log(`attached to gateway ${endpoint.instance_id} at ${remoteHost}:${remotePort} (local ${localPort}, ${took()})`)
+
+  return {
+    baseUrl: `http://127.0.0.1:${localPort}`,
+    localPort,
+    remotePort,
+    remoteHost,
+    endpoint,
+    probe,
+    started: true,
+    // Final by now: a reopen only happens above.
+    tickets,
+    detach
+  }
+}
+
 export interface PosixSshGatewayResult {
   gateway: SshGatewayConnection
   hermesPath: string
@@ -549,19 +688,25 @@ export async function connectPosixSshGateway(
   deps: Omit<ConnectSshGatewayDeps, 'hermes' | 'ssh'> & { ssh: any; remoteHermesPath?: string }
 ): Promise<null | PosixSshGatewayResult> {
   const { ssh } = deps
+  const now = deps.now ?? Date.now
+  const began = now()
   // The deadline covers the lookups below too.
-  const deadlineAt = deps.deadlineAt ?? (deps.now ?? Date.now)() + SSH_GATEWAY_CONNECT_DEADLINE_MS
-  const hermesHome = await probeRemoteHermesHome(ssh)
-  await assertRemoteInstallUpdateClear(ssh, hermesHome)
-  const hermesPath = await locateHermes(ssh, deps.remoteHermesPath || '')
+  const deadlineAt = deps.deadlineAt ?? now() + SSH_GATEWAY_CONNECT_DEADLINE_MS
+  // Each ssh call is its own connection on Windows (no ControlMaster), so the two read-only
+  // lookups go together, and the update gate runs once, after them, over the install root AND the
+  // located checkout (a superset of the root-only gate the private serve path also runs first).
+  const [hermesHome, hermesPath] = await Promise.all([probeRemoteHermesHome(ssh), locateHermes(ssh, deps.remoteHermesPath || '')])
   await assertRemoteInstallUpdateClear(ssh, hermesHome, hermesPath)
-  const gateway = await connectSshGateway({ ...deps, ssh, hermes: expandRemotePath(hermesPath), deadlineAt })
+  deps.rememberLog?.(`[ssh-gateway] host checks done (${now() - began} ms)`)
+  // Only feeds the connection log line: it runs beside the attach instead of after it.
+  const versionRun = probeHermesVersion(ssh, hermesPath).catch(() => '')
+  const gateway = await connectSshGateway({ ...deps, ssh, hermes: expandRemotePath(hermesPath), deadlineAt, parallel: true })
 
   if (!gateway) {
     return null
   }
 
-  const hermesVersion = (await probeHermesVersion(ssh, hermesPath).catch(() => '')) || ''
+  const hermesVersion = (await versionRun) || ''
 
   return { gateway, hermesPath, hermesHome, hermesVersion }
 }

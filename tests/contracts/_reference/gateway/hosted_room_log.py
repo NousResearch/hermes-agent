@@ -180,9 +180,10 @@ class HostedRoomLogMixin:
             settings = [row for row in room_events(tables, room_id) if row["kind"] == CONTEXT_EVENT_KIND]
             current = {**_EMPTY_CONTEXT, **original} if original is not None else context_from_payload(json.loads(settings[-1]["payload_json"]) if settings else None)
             context = validate_context(purpose, notes, current["routing"] if routing is None else routing, current["lead_member_id"] if lead_member_id is None else lead_member_id)
-            active = {member["member_id"] for member in json.loads(room_row(tables, room_id, include_disbanded=False)["members_json"])}
-            if first is None and context["routing"] == "lead" and context["lead_member_id"] not in set(seated_member_ids) & active:
-                raise HostedRoomError("the lead must be a member of this Group Chat")
+            if first is None and context["routing"] == "lead":
+                active = {member["member_id"] for member in json.loads(room_row(tables, room_id, include_disbanded=False)["members_json"])}
+                if context["lead_member_id"] not in set(seated_member_ids) & active:
+                    raise HostedRoomError("the lead must be a member of this Group Chat")
             payload = context if original is None else retry_fields(context, original)
             event = _append_locked(tables, room_id=room_id, event_id=event_id, kind=CONTEXT_EVENT_KIND, actor=actor, actor_json=actor_json, payload_json=rules.payload_json(payload), authority_gateway_id=authority_gateway_id, authority_epoch=authority_epoch, expected_latest_seq=None, control_reserve=False, timestamp=timestamp)
         return {"context": context, "event": event}

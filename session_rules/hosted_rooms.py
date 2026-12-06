@@ -212,6 +212,11 @@ def _legacy_members_match(existing_json: str, proposed: list[dict[str, Any]]) ->
     return True
 
 
+def _kept_seat_gains_local_target(old: Mapping[str, Any], member: Mapping[str, Any]) -> bool:
+    """An older seat stored without a target may only gain its own local target, never a peer's."""
+    return old.get("target") in (None, {}) and {**old, "target": {"kind": "local", "profile": old["profile"]}} == member
+
+
 def check_member_edit(members: list[dict[str, Any]], previous: list[dict[str, Any]],
                       former_rosters: Iterable[list[dict[str, Any]]], context: Mapping[str, str]) -> None:
     """Refuse a roster edit that changes a kept seat, adds or drops a peer seat, gives a former
@@ -221,10 +226,13 @@ def check_member_edit(members: list[dict[str, Any]], previous: list[dict[str, An
     retained = {member["member_id"].casefold(): member for member in previous}
     for member_id, member in proposed.items():
         old = retained.get(member_id)
-        if old is not None and old != member and not _legacy_members_match(json.dumps([old]), [member]):
-            raise RoomMembershipIdentityError("Existing member identities must be kept unchanged.")
-        if old is None and (member.get("target") or {}).get("kind") == "peer":
+        if old == member:
+            continue
+        if (member.get("target") or {}).get("kind") == "peer" and (
+                old is None or (old.get("target") or {}).get("kind") != "peer"):
             raise RoomMembershipPeerError("Adding a Bot from another gateway is only available when creating a room.")
+        if old is not None and not _kept_seat_gains_local_target(old, member):
+            raise RoomMembershipIdentityError("Existing member identities must be kept unchanged.")
     if any((member.get("target") or {}).get("kind") == "peer" and member_id not in proposed
            for member_id, member in retained.items()):
         raise RoomMembershipPeerError("A Bot from another gateway cannot be removed from this room yet.")

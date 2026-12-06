@@ -11,7 +11,13 @@ import logging
 from typing import Any, Dict
 
 from tools.registry import registry
-from tools.schema_sanitizer import preserve_root_union_properties, resolve_local_schema_ref
+from tools.schema_sanitizer import (
+    _union_rename_candidates,
+    preserve_root_union_properties,
+    resolve_local_schema_ref,
+    sanitize_tool_schemas,
+    unrename_tool_args,
+)
 
 # Logger name kept as "model_tools": these messages were always emitted under
 # that name and log-based tooling filters on it.
@@ -33,7 +39,6 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
     # Decode against the model's exposed schema so nested encoded containers
     # participate in the same single reversal as native objects.
     try:
-        from tools.schema_sanitizer import sanitize_tool_schemas, unrename_tool_args
         exposed = sanitize_tool_schemas([{"function": {"parameters": parameters}}])[0]["function"]["parameters"]
         # Decode while keys still match the model schema, then reverse exactly once.
         args = _normalize_json_strings_for_schema(args, exposed, preserve_strings=True)
@@ -143,8 +148,6 @@ def _schema_may_accept_string(schema: Any, root: Any, seen: frozenset = frozense
 
 
 def _normalize_union_containers(value: Any, schema: dict, root: dict, seen: frozenset) -> Any:
-    from tools.schema_sanitizer import _union_rename_candidates
-
     candidates = _union_rename_candidates(schema, value, root)
     outputs = [_normalize_json_strings_for_schema(
         value, branch, root, preserve_strings=True, union_seen=seen) for branch in candidates]

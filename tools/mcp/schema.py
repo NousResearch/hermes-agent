@@ -10,6 +10,7 @@ import json
 import base64
 import mimetypes
 from tools.results import truncate_head_tail
+from tools.schema_sanitizer import preserve_root_union_properties
 import re
 import threading
 import time
@@ -128,7 +129,6 @@ def _repair_object_shape(node, *, _object_root=False):
             required = repaired.get("required")
             props = repaired.get("properties") or {}
             if _object_root:
-                from tools.schema_sanitizer import preserve_root_union_properties
                 props = preserve_root_union_properties(repaired).get("properties", props)
             repaired["required"] = ([r for r in required if isinstance(r, str) and r in props]
                                     if isinstance(required, list) else [])

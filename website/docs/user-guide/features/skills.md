@@ -735,7 +735,8 @@ hermes skills install https://example.com/SKILL.md --name my-skill # Override na
 hermes skills list --source hub                   # List hub-installed skills
 hermes skills check                               # Check installed hub skills for upstream updates
 hermes skills update                              # Reinstall hub skills with upstream changes when needed
-hermes skills audit                               # Re-scan all hub skills for security
+hermes skills audit                               # Re-scan hub skills and record verdicts in the lockfile
+hermes skills audit --no-write                    # Print the same report without writing the lockfile
 hermes skills uninstall k8s                       # Remove a hub skill
 hermes skills reset google-workspace              # Un-stick a bundled skill from "user-modified" (see below)
 hermes skills reset google-workspace --restore    # Also restore the bundled version, deleting your local edits

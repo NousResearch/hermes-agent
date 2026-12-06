@@ -1175,13 +1175,30 @@ def do_update(name: Optional[str] = None, console: Optional[Console] = None,
     return None
 
 
+def _audit_summary(tally: dict[str, int], written: int, *, write: bool) -> str:
+    """One line under the per-skill reports: what was scanned, and whether the lock moved."""
+    if not write:
+        return "[dim]Display only (--no-write): nothing recorded in the lockfile.[/]"
+    counts = ", ".join(f"{tally[verdict]} {verdict}" for verdict in sorted(tally))
+    noun = "entry" if written == 1 else "entries"
+    return (f"[dim]Scanned {sum(tally.values())} skill(s): {counts}; "
+            f"{written} lock {noun} updated.[/]")
+
+
 def do_audit(name: Optional[str] = None, console: Optional[Console] = None,
-             deep: bool = False) -> None:
-    """Re-scan installed hub skills; ``deep`` adds an AST diagnostic (review aid, not a gate)."""
-    from tools.skills_hub import HubLockFile, SKILLS_DIR
-    from tools.skills_guard import scan_skill, format_scan_report
+             deep: bool = False, write: bool = True) -> None:
+    """Re-scan installed hub skills; ``deep`` adds an AST diagnostic (review aid, not a gate).
+
+    The verdict and its provenance are written back to the hub lock, so a skill that scans
+    clean stops being reported as ``backfilled`` (#156226). ``write=False`` (``--no-write``)
+    prints the same report and leaves the lockfile alone. Recording a dangerous verdict does
+    not quarantine the skill — that stays an explicit decision.
+    """
+    from tools.skills_hub import HUB_DIR, HubLockFile, SKILLS_DIR
+    from tools.skills_guard import format_scan_report, scan_skill, scan_skill_cached
     c = console or _console
-    installed = HubLockFile().list_installed()
+    lock = HubLockFile()
+    installed = lock.list_installed()
     if not installed:
         c.print("[dim]No hub-installed skills to audit.[/]\n")
         return
@@ -1192,15 +1209,34 @@ def do_audit(name: Optional[str] = None, console: Optional[Console] = None,
     c.print(f"\n[bold]Auditing {len(targets)} skill(s)...[/]\n")
     if deep:
         from tools.skills_ast_audit import ast_scan_path, format_ast_report
+    tally: dict[str, int] = {}
+    written = 0
     for entry in targets:
         skill_path = SKILLS_DIR / entry["install_path"]
         if not skill_path.exists():
             c.print(f"[yellow]Warning:[/] {entry['name']} — path missing: {entry['install_path']}")
             continue
-        c.print(format_scan_report(scan_skill(skill_path, source=_untrusted_scan_source(
-            entry.get("identifier", ""), entry.get("source", "")))))
+        source = _untrusted_scan_source(entry.get("identifier", ""), entry.get("source", ""))
+        # The cache makes a second audit of unchanged content cheap. --no-write stays read-only,
+        # so it uses the uncached scan and never touches scan-cache or the lock.
+        if write:
+            result, provenance = scan_skill_cached(
+                skill_path, source=source, source_url=entry.get("identifier", ""),
+                cache_dir=HUB_DIR / "scan-cache")
+        else:
+            result, provenance = scan_skill(skill_path, source=source), None
+        c.print(format_scan_report(result))
         if deep:
             c.print(format_ast_report(ast_scan_path(skill_path), skill_name=entry["name"]))
+        tally[result.verdict] = tally.get(result.verdict, 0) + 1
+        if write:
+            try:
+                written += bool(lock.record_scan(entry["name"], result.verdict, provenance))
+            except OSError:
+                c.print(f"[yellow]Warning:[/] {entry['name']} — verdict not persisted to the lockfile")
+        c.print()
+    if tally:
+        c.print(_audit_summary(tally, written, write=write))
         c.print()
 
 
@@ -1632,7 +1668,8 @@ _CLI_ACTIONS = {
                               enabled_only=getattr(a, "enabled_only", False)),
     "check": lambda a: do_check(name=getattr(a, "name", None)),
     "update": lambda a: do_update(name=getattr(a, "name", None), force=getattr(a, "force", False)),
-    "audit": lambda a: do_audit(name=getattr(a, "name", None), deep=getattr(a, "deep", False)),
+    "audit": lambda a: do_audit(name=getattr(a, "name", None), deep=getattr(a, "deep", False),
+                                write=not getattr(a, "no_write", False)),
     "uninstall": lambda a: do_uninstall(a.name, skip_confirm=getattr(a, "yes", False)),
     "reset": lambda a: do_reset(a.name, restore=getattr(a, "restore", False),
                                 skip_confirm=getattr(a, "yes", False)),
@@ -1735,7 +1772,7 @@ _SLASH_ACTIONS = {
         name=next((a for a in args if not a.startswith("--")), None), console=c,
         force="--force" in args),
     "audit": lambda args, c: do_audit(name=_first_positional(args), console=c,
-                                      deep="--deep" in args),
+                                      deep="--deep" in args, write="--no-write" not in args),
     "uninstall": lambda args, c: do_uninstall(
         args[0], console=c, skip_confirm=True, invalidate_cache="--now" in args),
     "reset": lambda args, c: do_reset(
@@ -1801,7 +1838,7 @@ def _print_skills_help(console: Console) -> None:
         "       List installed skills; --enabled-only filters to the active profile's live set\n"
         "  [cyan]check[/] [name]                Check hub skills for upstream updates\n"
         "  [cyan]update[/] [name]               Update hub skills with upstream changes\n"
-        "  [cyan]audit[/] [name]                Re-scan hub skills for security\n"
+        "  [cyan]audit[/] [name] [--no-write]   Re-scan hub skills and record verdicts\n"
         "  [cyan]uninstall[/] <name>            Remove a hub-installed skill\n"
         "  [cyan]list-modified[/]               List bundled skills you've edited (kept by update)\n"
         "  [cyan]diff[/] <name>                 Diff your copy of a bundled skill vs the stock version\n"

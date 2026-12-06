@@ -225,12 +225,16 @@ def select_variant(entry: CatalogEntry, budget: HardwareBudget) -> VariantChoice
 # QUALITY is a judgment made once at authoring time (entry.quality). SPEED is physics per machine:
 # decode is memory-bound, so predicted tok/s ≈ bandwidth / bytes-read-per-token (build size scaled
 # by decode fraction). The bandwidth axis is the `uma` flag: every discrete card that matters is
-# 900+ GB/s GDDR while the unified-memory class measures ~1/5th of that. A measured per-machine
-# bandwidth could replace these class constants without touching the rule; predictions order
-# candidates and gate the floor — they are not display values.
+# 900+ GB/s GDDR while the unified-memory class measures ~1/5th of that. The CPU engine has its
+# own figure: on a 24-core quad-channel workstation and a 28-core dual-channel desktop, b12969's
+# CPU build decoded 384-token turns at 49 to 79% of the unified-memory prediction, and Flash
+# Next, predicted at 28 tok/s, ran at 14. A measured per-machine bandwidth could replace these
+# class constants without touching the rule; predictions order candidates and gate the floor —
+# they are not display values.
 
 _DISCRETE_BANDWIDTH_GB_S = 1000.0   # representative GDDR6X/GDDR7 class
 _UMA_BANDWIDTH_GB_S = 210.0         # measured on unified-memory NVIDIA
+_CPU_BANDWIDTH_GB_S = 105.0         # the slowest of the CPU-engine readings (Flash Next, workstation)
 _HOST_BANDWIDTH_GB_S = 80.0         # spilled weights stream over host DRAM
 
 # Below this predicted decode speed a model stops feeling pleasant for agentic use (roughly
@@ -278,6 +282,7 @@ def predicted_decode_tok_s(entry: CatalogEntry, variant: QuantVariant, budget: H
     if budget.uma and entry.mtp and not spilled and (measured := _MEASURED_DECODE_TOK_S.get(key)) is not None:
         return measured
     bandwidth = (_HOST_BANDWIDTH_GB_S if spilled
+                 else _CPU_BANDWIDTH_GB_S if budget.cpu_engine
                  else _UMA_BANDWIDTH_GB_S if budget.uma
                  else _DISCRETE_BANDWIDTH_GB_S)
     bytes_per_token = max(1.0, variant.size_bytes * entry.decode_fraction)

@@ -405,13 +405,13 @@ def test_recovery_of_a_stuck_job_writes_the_reason_on_the_job(monkeypatch):
     assert job in sched.job_queue.updated
 
 
-def test_a_failed_recovery_is_logged_and_does_not_raise(monkeypatch):
-    """MEASURED, REPORTED: `update_job` sits INSIDE the try, so an exploding
-    engine means the reason is written to the in-memory job but NEVER persisted
-    — the queue still holds the old record. The in-memory `job.error` is the only
-    trace, and the status stays RUNNING, so the job is stuck forever: the
-    exception handler logs and swallows, and nothing moves the job out of the
-    queue."""
+def test_a_failed_recovery_persists_the_cause_and_does_not_raise(monkeypatch):
+    """Pinned against the bug this replaces: the cause used to be persisted only
+    by the update_job INSIDE the recovery try, so an exploding engine left the
+    queue holding the pre-stuck record — a job stuck RUNNING forever with no
+    trace of why. The cause is now written BEFORE recovery in its own guard, so
+    the queue always carries it. The status stays RUNNING (recovery never ran),
+    which is exactly the trace the operator needs."""
     job = _job(status=JobStatus.RUNNING)
     sched = _inject(_scheduler(), queue=_FakeQueue(), workload=_FakeWorkload())
 
@@ -426,9 +426,56 @@ def test_a_failed_recovery_is_logged_and_does_not_raise(monkeypatch):
     sched._recover_stuck_job(job, 99.0)
 
     assert job.error is not None
-    # NOT persisted: update_job never runs when the engine raises
-    assert job not in sched.job_queue.updated
+    # The cause IS persisted, even though recovery itself blew up.
+    assert job in sched.job_queue.updated
     assert job.status is JobStatus.RUNNING
+
+
+def test_a_failing_queue_write_does_not_block_recovery(monkeypatch):
+    """The new pre-recovery write is best-effort: a queue that raises on the
+    first update_job must not prevent the recovery attempt, and the recovery's
+    own update is then what persists."""
+    job = _job(status=JobStatus.RUNNING)
+    queue = _FakeQueue()
+    writes: list[int] = []
+
+    def _boom_update(j):
+        writes.append(1)
+        raise RuntimeError("disk full")
+
+    queue.update_job = _boom_update  # type: ignore[method-assign]
+    sched = _inject(_scheduler(), queue=queue, workload=_FakeWorkload())
+    attempts: list[str] = []
+
+    class _Engine:
+        def analyze_failure(self, j, reason):
+            attempts.append("analyze")
+            return object()
+
+        def determine_recovery(self, ctx):
+            return type(
+                "A",
+                (),
+                {
+                    "strategy": type("S", (), {"value": "retry"})(),
+                    "description": "retry once",
+                },
+            )()
+
+        def execute_recovery(self, ctx, action):
+            attempts.append("execute")
+            job.status = JobStatus.FAILED
+
+    monkeypatch.setattr(
+        "autoschedule.scheduling.scheduler.RecoveryEngine", lambda: _Engine()
+    )
+
+    sched._recover_stuck_job(job, 42.0)
+
+    # recovery still ran despite the first write blowing up
+    assert attempts == ["analyze", "execute"]
+    assert job.status is JobStatus.FAILED
+    assert job.error is not None and "42 min" in job.error
 
 
 # --- the small helpers ----------------------------------------------------------------------

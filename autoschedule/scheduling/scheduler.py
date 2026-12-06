@@ -375,6 +375,15 @@ class AutoScheduleScheduler:
         # Persist the cause on the job itself: the operator must see WHY a
         # RUNNING job left the queue, not just find it in RETRYING.
         job.error = reason
+        # Persist the cause BEFORE recovery, in its own guard: update_job below
+        # sits inside the try, so a recovery engine that explodes used to leave
+        # the queue holding the pre-stuck record — a job stuck RUNNING forever
+        # with no trace of why. This write is best-effort; a failing queue write
+        # must not also stop the recovery attempt.
+        try:
+            self.job_queue.update_job(job)
+        except Exception:
+            logger.exception(f"Persisting stuck job {job.job_id} cause failed")
         try:
             engine = RecoveryEngine()
             context = engine.analyze_failure(job, reason)

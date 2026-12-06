@@ -536,6 +536,7 @@ __all__ = [
     "rejected_reasoning_carriers",
     "route_reasoning_carriers",
     "sanitize_outbound_kwargs",
+    "agent_stale_thinking_reaches_wire",
     "stale_thinking_reaches_wire",
     "strip_images_for_rejecting_model",
     "strip_internal_markup",
@@ -785,14 +786,16 @@ def reasoning_replay_route(
     return ReasoningReplayRoute(pad and RC in carriers, carriers)
 
 
-def stale_thinking_reaches_wire(api_mode: Any, provider: Any, model: Any, base_url: Any) -> bool:
-    """True when stale assistant reasoning text is actually replayed on the wire for the route.
+def _stale_thinking_answer(api_mode: Any, provider: Any, model: Any, base_url: Any,
+                           route_fn: Callable[[], Any]) -> bool:
+    """Shared wire-truth answer for a computed route.
 
-    The single wire-truth predicate the compaction TRIGGER estimator and the tail-budget
-    walks must share: if they disagree, a reasoning-heavy session can look over-threshold
-    to preflight yet fully tail-protected to the walk — an infinite compaction loop.
-    ``codex_responses`` never reads the text keys (continuity rides the encrypted sidecar).
-    A runtime rejection is not visible here; both sides then over-charge identically.
+    The host-policy branches come FIRST and are answered from the route's facts, not
+    from its carrier set, so they are the same for every caller:
+      * ``anthropic_messages`` on a native-thinking route preserves the thinking, so the
+        text keys are not what travels;
+      * a route with no facts at all (a bare compressor) can only be judged by the
+        must-echo tier.
     """
     if (api_mode or "") == "anthropic_messages":
         from agent.anthropic_thinking_policy import native_anthropic_preserves_prior_thinking
@@ -801,10 +804,62 @@ def stale_thinking_reaches_wire(api_mode: Any, provider: Any, model: Any, base_u
     if not api_mode:
         # No route facts (a bare compressor): only the must-echo tier is known to replay.
         return needs_reasoning_echo(provider, model, base_url)
-    route = reasoning_replay_route(api_mode, provider, model, base_url)
+    route = route_fn()
     if route.carriers is None:
         return (api_mode or "") != "codex_responses" and route.pad
     return bool(route.carriers & {RC, R})
+
+
+def stale_thinking_reaches_wire(api_mode: Any, provider: Any, model: Any, base_url: Any, *,
+                                rejected: Iterable[str] = ()) -> bool:
+    """True when stale assistant reasoning text is actually replayed on the wire for the route.
+
+    The single wire-truth predicate the compaction TRIGGER estimator and the tail-budget
+    walks must share: if they disagree, a reasoning-heavy session can look over-threshold
+    to preflight yet fully tail-protected to the walk — an infinite compaction loop.
+    ``codex_responses`` never reads the text keys (continuity rides the encrypted sidecar).
+    A runtime rejection is visible here only when ``rejected`` carries it; the two branches
+    that answer from host policy rather than from the route's carrier set (the
+    ``anthropic_messages`` native-thinking preservation check, and the route-factless
+    ``not api_mode`` case) are deliberately unaffected by ``rejected``.
+    """
+    return _stale_thinking_answer(
+        api_mode, provider, model, base_url,
+        lambda: reasoning_replay_route(api_mode, provider, model, base_url, rejected=rejected),
+    )
+
+
+def agent_stale_thinking_reaches_wire(agent: Any) -> bool:
+    """Wire-truth predicate for the agent's ACTIVE route.
+
+    Single source of truth shared by the compaction TRIGGER estimate (preflight) and the
+    tail-budget walk — they MUST agree or compaction loops forever.
+
+    Reads the agent's live rejection set, so a carrier the runtime rejected mid-session
+    stops counting the moment the rejection is recorded. The agent's own route
+    (``_reasoning_replay_route``) already applies the rejection set and the must-echo
+    opt-in, so preferring it keeps both consumers on one answer.
+    """
+    try:
+        route_fn = getattr(agent, "_reasoning_replay_route", None)
+        if callable(route_fn):
+            return _stale_thinking_answer(
+                getattr(agent, "api_mode", None) or "",
+                getattr(agent, "provider", None) or "",
+                getattr(agent, "model", None) or "",
+                getattr(agent, "base_url", None) or "",
+                route_fn,
+            )
+        rejected = rejected_reasoning_carriers(agent)
+        return stale_thinking_reaches_wire(
+            getattr(agent, "api_mode", None) or "",
+            getattr(agent, "provider", None) or "",
+            getattr(agent, "model", None) or "",
+            getattr(agent, "base_url", None) or "",
+            rejected=rejected,
+        )
+    except Exception:
+        return True                              # conservative: charge the thinking
 
 
 def _orphaned_tool_calls(messages: list[Any], i: int) -> bool:

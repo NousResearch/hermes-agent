@@ -9,10 +9,16 @@ remembers the first non-null pid it saw; evidence cleared after having been seen
 pid dead, is death. A live remembered pid beside a NULLed column must NOT kill the watcher
 (the reclaim path NULLs the column while the worker may still be alive; liveness is the
 authority).
+
+Event-synced (tests/AGENTS: no sleep-based timing): the tick counter wraps the watcher's
+sqlite connection (each execute == one poll) and the liveness probe is a recording spy —
+synchronization is on probe/tick/exit counts, never on wall-clock windows.
 """
 import os
+import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -22,15 +28,6 @@ from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
 from tests.waiting import wait_until
-
-_CHILD = """
-import sys, time
-from pathlib import Path
-from gateway.session_kanban import _watch_submitter
-_watch_submitter(Path(sys.argv[1]), int(sys.argv[2]))
-time.sleep(30)
-sys.exit(42)
-"""
 
 
 @pytest.fixture
@@ -51,7 +48,7 @@ def _sleeper():
         [sys.executable, "-c", "import time; time.sleep(120)"],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
-    time.sleep(0.2)
+    time.sleep(0.2)  # settle so the first liveness probe sees a fully-spawned child
     return proc
 
 
@@ -63,58 +60,123 @@ def _running_card_with_recorded_submitter(conn, submitter_pid):
     return tid, run_id
 
 
-def _spawn_watcher(db_path, run_id):
-    env = dict(os.environ, HERMES_DISABLE_LAZY_INSTALLS="1")
-    return subprocess.Popen([sys.executable, "-c", _CHILD, str(db_path), str(run_id)], env=env,
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
+class _Harness:
+    """Run ``_watch_submitter`` in-process with observable ticks, a recording liveness spy,
+    and a captured ``os._exit`` (the hard-exit under test must not kill pytest)."""
+
+    def __init__(self, monkeypatch):
+        self.ticks = 0
+        self.probes = []
+        self.exits = []
+        self._real_alive = kbd._worker_alive
+        self._real_connect = sqlite3.connect
+        harness = self
+
+        class _Conn:
+            def __init__(self, *a, **kw):
+                self._c = harness._real_connect(*a, **kw)
+
+            def execute(self, *a, **kw):
+                harness.ticks += 1
+                return self._c.execute(*a, **kw)
+
+            def close(self):
+                self._c.close()
+
+        # Scoped to the watcher module's own ``sqlite3`` name — patching sqlite3.connect
+        # globally would break hermes_cli.sqlite_safe_read's tracking-connection wrapper.
+        import gateway.session_kanban as sk
+
+        class _SkSqlite:
+            Error = sqlite3.Error
+
+            @staticmethod
+            def connect(*a, **kw):
+                return _Conn(*a, **kw)
+
+        monkeypatch.setattr(sk, "sqlite3", _SkSqlite)
+
+        def spy(pid, started_at):
+            self.probes.append((pid, started_at))
+            return self._real_alive(pid, started_at)
+
+        monkeypatch.setattr(kbd, "_worker_alive", spy)
+        monkeypatch.setattr(os, "_exit", lambda code: self.exits.append(code))
+        # Fresh tick event per harness so teardown can END the watcher thread: a leaked
+        # watcher from a prior test keeps probing and books exits into the next harness.
+        self._done = threading.Event()
+        import gateway.session_kanban as sk
+        monkeypatch.setattr(sk, "_TURNS_DONE", self._done)
+
+    def stop(self):
+        """End the watcher loop (the daemon thread exits on its next tick)."""
+        self._done.set()
+
+    def start(self, run_id):
+        from gateway.session_kanban import _watch_submitter
+        _watch_submitter(Path(str(kb.kanban_db_path(board="default"))), run_id)
+
+    def null_evidence(self, run_id):
+        conn = kbc.connect()
+        try:
+            conn.execute("UPDATE task_runs SET worker_pid = NULL, worker_started_at = NULL "
+                         "WHERE id=?", (run_id,))
+            conn.commit()
+        finally:
+            conn.close()
 
 
-def test_reaped_submitter_terminates_the_bound_interpreter(conn):
-    """Submitter killed + evidence NULLed (the reap): the watcher exits non-zero, not lives on."""
+def test_reaped_submitter_terminates_the_bound_interpreter(conn, monkeypatch):
+    """Submitter killed + evidence NULLed (the reap): the watcher hard-exits, not lives on."""
     submitter = _sleeper()
     _tid, run_id = _running_card_with_recorded_submitter(conn, submitter.pid)
-    child = _spawn_watcher(kb.kanban_db_path(board="default"), run_id)
-    # Let the watcher observe the recorded pid at least once (1 s poll).
-    time.sleep(1.5)
+    h = _Harness(monkeypatch)
+    h.start(run_id)
+    # Event sync 1: the liveness probe fired — the watcher has RECORDED the pid at least once.
+    wait_until(lambda: len(h.probes) >= 1, timeout=15,
+               what="watcher records the non-null submitter pid")
     # Simulate the reaper: kill the submitter, then NULL the evidence (the race the old code lost).
     submitter.terminate()
     submitter.wait(timeout=5)
-    conn.execute("UPDATE task_runs SET worker_pid = NULL, worker_started_at = NULL WHERE id=?",
-                 (run_id,))
-    conn.commit()
-    try:
-        rc = wait_until(lambda: child.poll(), timeout=15,
-                        what="watcher exits after the submitter's evidence is cleared")
-    finally:
-        child.kill()
-    assert rc == 1, f"hard-exit like the dead-pid path (rc={rc})"
+    h.null_evidence(run_id)
+    # Event sync 2: the exit is booked by the watcher thread's own probe pass.
+    wait_until(lambda: len(h.exits) >= 1, timeout=20,
+               what="watcher exits after the submitter's evidence is cleared")
+    h.stop()
+    assert h.exits and set(h.exits) == {1}, \
+        f"hard-exit(1) like the dead-pid path (got {h.exits})"
 
 
-def test_live_submitter_with_cleared_evidence_is_not_killed(conn):
+def test_live_submitter_with_cleared_evidence_is_not_killed(conn, monkeypatch):
     """A NULLed column beside a still-living remembered pid is reclaim noise, not death:
     liveness remains the sole authority (never false-kill a working attempt)."""
     submitter = _sleeper()
-    _tid, run_id = _running_card_with_recorded_submitter(conn, submitter.pid)
-    child = _spawn_watcher(kb.kanban_db_path(board="default"), run_id)
-    time.sleep(1.5)
-    conn.execute("UPDATE task_runs SET worker_pid = NULL, worker_started_at = NULL WHERE id=?",
-                 (run_id,))
-    conn.commit()
-    time.sleep(4)  # several watcher polls with NULL column + live remembered pid
-    assert child.poll() is None, "must keep watching while the remembered submitter is alive"
-    child.kill()
-    submitter.kill()
-    submitter.wait(timeout=5)
+    h = _Harness(monkeypatch)
+    try:
+        _tid, run_id = _running_card_with_recorded_submitter(conn, submitter.pid)
+        h.start(run_id)
+        wait_until(lambda: len(h.probes) >= 1, timeout=15, what="pid recorded")
+        h.null_evidence(run_id)
+        # Event sync: several further probe passes with the column NULLed...
+        wait_until(lambda: len(h.probes) >= 4, timeout=20,
+                   what="watcher keeps probing the remembered live pid")
+        assert h.exits == [], "live remembered pid: must NOT hard-exit"
+        assert h.probes[-1][0] == submitter.pid, "probes carry the remembered pid, not None"
+    finally:
+        h.stop()
+        submitter.kill()
+        submitter.wait(timeout=5)
 
 
-def test_boot_case_null_before_first_record_is_tolerated(conn):
-    """The case the original comment guards: pid not yet recorded at bind — the watcher must
-    poll quietly, never exit (seen stays None)."""
+def test_boot_case_null_before_first_record_is_tolerated(conn, monkeypatch):
+    """The case the docstring guards: pid not yet recorded at bind — the watcher polls
+    quietly (seen stays None), never probes, never exits."""
     tid = kb.create_task(conn, title="unrecorded", assignee="coder")
     kb.claim_task(conn, tid, claimer=kb._claimer_id())
     run_id = kb._current_run_id(conn, tid)  # worker_pid still NULL
-    child = _spawn_watcher(kb.kanban_db_path(board="default"), run_id)
-    time.sleep(4)
-    assert child.poll() is None
-    child.kill()
+    h = _Harness(monkeypatch)
+    h.start(run_id)
+    wait_until(lambda: h.ticks >= 3, timeout=20, what="watcher ticks with no pid recorded")
+    h.stop()
+    assert h.probes == [], "nothing recorded yet: no liveness probe (seen stays None)"
+    assert h.exits == []

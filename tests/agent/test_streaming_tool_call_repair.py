@@ -41,6 +41,30 @@ def test_streamed_mid_string_cut_stays_unrepairable():
     assert calls[0].function.arguments == '{"q": "unterminated string'
 
 
+def test_streamed_closed_but_invalid_arguments_are_not_flagged_truncated():
+    # The provider finished the call (args end with "}") but the model wrote invalid JSON.
+    # That is a model mistake, not an output-length cut: the raw args go on to
+    # validate_tool_calls, which answers with the invalid-JSON error so the model retries.
+    raw = '{"keywords": auto merge, no waiting}'
+    assert _repair_tool_call_arguments(raw, "edit") == "{}"
+    calls, truncated = _StreamingCall._assemble_tool_calls(_accumulated(raw), "tool_calls")
+    assert truncated is False
+    assert calls and calls[0].function.arguments == raw
+
+
+def test_streamed_closed_but_invalid_arguments_on_length_finish_stay_truncated():
+    # finish_reason="length" is the provider's own verdict: keep the truncation path.
+    raw = '{"keywords": auto merge, no waiting}'
+    _calls, truncated = _StreamingCall._assemble_tool_calls(_accumulated(raw), "length")
+    assert truncated is True
+
+
+def test_streamed_unclosed_unrepairable_arguments_with_finish_reason_stay_truncated():
+    # A cut inside a string on a normal finish (routers rewrite "length") is still a cut.
+    _calls, truncated = _StreamingCall._assemble_tool_calls(_accumulated('{"q": "unterminated string'), "stop")
+    assert truncated is True
+
+
 class TestStreamingAssemblyRepair:
     """Verify that _repair_tool_call_arguments is applied to streaming tool
     call arguments before they're assembled into mock_tool_calls.

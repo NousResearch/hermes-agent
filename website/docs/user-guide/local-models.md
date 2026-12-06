@@ -132,6 +132,35 @@ models** section on the same page searches all of Hugging Face:
   your library without copying it (the original stays where it is), and
   it's usable immediately.
 
+## Engines
+
+An **engine** is the program that actually runs a model on your machine. llama.cpp
+is built in and is what the rest of this page describes. A plugin can add others
+(for example an Ollama-style server); their models then appear on the same page
+and in the model picker's **Local** group, labelled with the engine that serves
+them. Chats on any of them use the `llamacpp` provider ("Local" in Desktop); a
+model from a plugin engine is stored as `<engine>:<model>` (for example
+`strata:qwen3`), while llama.cpp models keep their plain ids.
+
+Each model runs on the engine it belongs to, so you choose the engine by choosing
+the model. The Local Models page has a section per engine with:
+
+- **Start** and **Stop** for the engine's server.
+- **Load** to put a model into memory ahead of time, and **Eject** to free that
+  memory. A chat on a model that is not loaded loads it first, which can take a
+  moment; if the engine is still starting you get a "try again shortly" message.
+- **Use** to make a model the default for new chats.
+- **Add model** and **Remove**, for engines that support adding models themselves.
+
+If you disable or uninstall an engine plugin, models you picked from it stop
+working in that profile with a message saying the engine "isn't installed or
+enabled in this profile"; pick another model with `/model`. Engines belong to the
+profile whose plugins are enabled, so each profile lists its own.
+
+When several engines share one GPU, `local_runtime.share_gpu` (see
+[Configuration](#configuration)) controls whether Hermes ejects another engine's
+loaded model to make room for the one you are about to chat with.
+
 ## Using your own llama-server
 
 If a llama-server is already running on your machine, Hermes detects it

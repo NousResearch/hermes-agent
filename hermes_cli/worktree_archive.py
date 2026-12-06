@@ -34,11 +34,8 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 ARCHIVE_PREFIX = "refs/hermes/archive/"
-_SUBJECT = "hermes worktree archive: "
-_IDENTITY = {
-    "GIT_AUTHOR_NAME": "Hermes worktree archive", "GIT_AUTHOR_EMAIL": "hermes-archive@localhost",
-    "GIT_COMMITTER_NAME": "Hermes worktree archive", "GIT_COMMITTER_EMAIL": "hermes-archive@localhost",
-}
+# The message names only the tree. An automated commit carries no tool or AI attribution.
+_SUBJECT = "worktree archive: "
 # Raw bytes in, raw bytes out: no line-ending conversion on either side of the round trip.
 _RAW_CONFIG = (("core.autocrlf", "false"), ("core.safecrlf", "false"), ("core.eol", "lf"))
 
@@ -62,7 +59,6 @@ def _env(cwd, index: Optional[str] = None) -> dict:
     env = noninteractive_repo_git_env(cwd)
     if env is None:
         raise ArchiveError("git filter discovery failed")
-    env.update(_IDENTITY)
     start = int(env["GIT_CONFIG_COUNT"])
     for offset, (key, value) in enumerate(_RAW_CONFIG):
         env[f"GIT_CONFIG_KEY_{start + offset}"] = key
@@ -70,6 +66,24 @@ def _env(cwd, index: Optional[str] = None) -> dict:
     env["GIT_CONFIG_COUNT"] = str(start + len(_RAW_CONFIG))
     if index:
         env["GIT_INDEX_FILE"] = index
+    return env
+
+
+def _commit_env(cwd, index: Optional[str] = None) -> dict:
+    """``_env`` plus the repo's own git identity — the environment for a commit this module writes.
+
+    The identity is ``web_git.resolve_commit_identity``, the resolution ``_review_commit_env`` uses
+    for the desktop Review pane's commit: the author is whatever ``git var`` answers for this
+    checkout — repo config, a conditional include, or the caller's environment — never a name or an
+    address written here. When nothing resolves, the archive is refused and the tree is kept: an
+    archive with an invented author is not a substitute for the author the repo actually has.
+    """
+    from hermes_cli.web_git import resolve_commit_identity
+    env = _env(cwd, index)
+    try:
+        env.update(resolve_commit_identity(cwd))
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        raise ArchiveError(f"git identity could not be resolved for {cwd}: {exc}") from exc
     return env
 
 
@@ -259,7 +273,7 @@ def snapshot_worktree(repo_root: str, wt_path, *, reason: str, max_untracked_mb:
     Never writes the tree's real index or working files (temporary ``GIT_INDEX_FILE`` only).
     """
     wt = Path(wt_path)
-    env = _env(wt)
+    env = _commit_env(wt)
     # Shared refusal point (sweep, exit-time Archive, subagent finalization).
     unsafe = submodule_work(wt)
     if unsafe:

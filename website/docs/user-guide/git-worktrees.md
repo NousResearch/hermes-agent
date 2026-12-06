@@ -230,7 +230,11 @@ An archive is a commit stored at `refs/hermes/archive/<tree>` holding the
 tree's `HEAD`, staged changes, unstaged changes and untracked files (files your
 `.gitignore` excludes, such as `node_modules/` or `.venv/`, are not captured).
 It is built with a temporary index, so the tree itself is never modified; if
-the archive cannot be built, the tree is kept. If the tree is entered or its
+the archive cannot be built, the tree is kept. Its author is the checkout's own
+git identity — whatever `git var GIT_AUTHOR_IDENT` answers for that repo — never
+an identity the code supplies, and its message names only the tree, with no tool
+or AI attribution. A checkout with no resolvable identity is refused, which keeps
+the tree. If the tree is entered or its
 staged changes move (`git add`, `git apply --cached`) while the archive is
 being built, the archive is saved and the tree is kept too. File bytes are stored and
 restored exactly: no `.gitattributes`, `info/attributes`, `core.attributesFile`

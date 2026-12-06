@@ -394,21 +394,23 @@ def _has_staged(raw: str) -> bool:
     return any(_entry_staged(tag, xy) for tag, xy, _ in _walk_entries(raw))
 
 
-def _review_commit_env(cwd: str) -> dict[str, str]:
-    """Carry Git's effective identity into an otherwise isolated commit.
+def resolve_commit_identity(cwd: str, base: dict[str, str] | None = None) -> dict[str, str]:
+    """The repo's effective author/committer identity as ``GIT_*`` env vars.
 
-    Only read-only ``git var`` queries see the original config files. Git resolves
-    local/conditional config and author/committer environment precedence in *cwd*;
-    status, staging and the commit itself retain all noninteractive isolation.
+    Only read-only ``git var`` queries see the original config files: Git resolves local and
+    conditional config, plus author/committer environment precedence, in *cwd*. Raises
+    ``RuntimeError`` when nothing resolves — an automated commit carries the identity the repo
+    actually has, or it does not run at all, so a caller refuses the commit rather than
+    substituting an invented author.
     """
-    base = dict(os.environ)
-    env = noninteractive_git_env(base)
-    probe_env = dict(env)
+    base = dict(base if base is not None else os.environ)
+    probe_env = noninteractive_git_env(base)
     for key in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"):
         if key in base:
             probe_env[key] = base[key]
         else:
             probe_env.pop(key, None)
+    identity: dict[str, str] = {}
     for role in ("AUTHOR", "COMMITTER"):
         proc = _run(["git", "var", f"GIT_{role}_IDENT"], cwd, 5, probe_env)
         if proc is None:
@@ -418,7 +420,20 @@ def _review_commit_env(cwd: str) -> dict[str, str]:
         ident = re.fullmatch(r"(.*) <([^<>]*)> -?\d+ [+-]\d{4}", proc.stdout.strip())
         if ident is None:
             raise RuntimeError("git returned an invalid commit identity")
-        env[f"GIT_{role}_NAME"], env[f"GIT_{role}_EMAIL"] = ident.groups()
+        identity[f"GIT_{role}_NAME"], identity[f"GIT_{role}_EMAIL"] = ident.groups()
+    return identity
+
+
+def _review_commit_env(cwd: str) -> dict[str, str]:
+    """Carry Git's effective identity into an otherwise isolated commit.
+
+    The isolation is the static hardened environment; the identity is the repo's own, resolved by
+    ``resolve_commit_identity`` — the same resolution the worktree archive commit uses, so both
+    automated commit paths answer to one identity rule.
+    """
+    base = dict(os.environ)
+    env = noninteractive_git_env(base)
+    env.update(resolve_commit_identity(cwd, base))
     return env
 
 
@@ -691,8 +706,15 @@ def _ensure_repo(cwd: str) -> None:
     else:
         needs_root = not _ref_exists(cwd, "HEAD", run=_git_write)
     if needs_root:
-        _git_ok(cwd, ["-c", "user.email=hermes@localhost", "-c", "user.name=Hermes",
-                      "commit", "--allow-empty", "-m", "Initial commit"])
+        # A root commit is a commit like any other here: the repo's own identity through
+        # ``_review_commit_env``, not a name and address written in this module. A folder whose
+        # identity cannot be resolved is refused — the caller toasts it — rather than being given
+        # an invented author.
+        env = _review_commit_env(cwd)
+        proc = _run(["git", *harden_git_argv(["commit", "--allow-empty", "-m", "Initial commit"])],
+                    cwd, _GIT_TIMEOUT, env)
+        if proc is None or proc.returncode != 0:
+            raise RuntimeError((proc.stderr.strip() if proc is not None else "") or "git commit failed")
 
 
 def _unique_dir(base: str) -> str:

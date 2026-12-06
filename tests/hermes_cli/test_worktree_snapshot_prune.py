@@ -32,6 +32,10 @@ def repo(tmp_path):
     _git(["init", "-q", "--bare", "-b", "main", str(origin)], tmp_path)
     clone = tmp_path / "repo"
     _git(["init", "-q", "-b", "main", str(clone)], tmp_path)
+    # The archive commit is authored by the repo's own identity, so the test repo needs one —
+    # the same thing a real checkout has. Without it the archive is refused and the tree kept.
+    _git(["config", "user.name", "test identity"], clone)
+    _git(["config", "user.email", "t@t"], clone)
     (clone / ".gitignore").write_text(".worktrees/\nnode_modules/\n", encoding="utf-8")
     (clone / ".gitattributes").write_text("*.txt text eol=crlf\n", encoding="utf-8")
     (clone / "a.txt").write_text("one\ntwo\n", encoding="utf-8")

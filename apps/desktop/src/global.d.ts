@@ -424,7 +424,10 @@ declare global {
       /** Resolves to `HermesReadFileErrorResult` when the watched file was
        *  already gone at call time (a restored tab probing a deleted path) —
        *  structured data instead of a rejection, matching the read handlers. */
-      watchPreviewFile: (url: string) => Promise<HermesPreviewWatch | HermesReadFileErrorResult>
+      watchPreviewFile: (
+        url: string,
+        options?: HermesPreviewWatchOptions
+      ) => Promise<HermesPreviewWatch | HermesReadFileErrorResult>
       /** Watch a directory for entry churn (disk-plugin door); same watcher
        *  registry + onPreviewFileChanged channel as watchPreviewFile. Optional:
        *  older Electron shells predate it and fall back to the readdir poll. */
@@ -1833,6 +1836,12 @@ export interface HermesReadFileErrorResult {
   error: string
   message: string
   path?: string
+}
+
+export interface HermesPreviewWatchOptions {
+  connectionId?: string
+  profile?: string
+  sessionId?: string
 }
 
 export interface HermesPreviewWatch {

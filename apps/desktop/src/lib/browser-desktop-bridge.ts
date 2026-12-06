@@ -10,6 +10,7 @@ import { createBrowserDesktopPluginsBridge } from '@/lib/browser-desktop-plugins
 import { createBrowserFilesBridge } from '@/lib/browser-files'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 import { onBrowserFocusSession, showBrowserNotification } from '@/lib/browser-notifications'
+import { createBrowserPreviewWatchBridge } from '@/lib/browser-preview-watch'
 import { createBrowserProfileBridge } from '@/lib/browser-profile'
 import { type BrowserSavedConnections, createBrowserSavedConnections } from '@/lib/browser-saved-connections'
 import { browserFolderBasePath, createBrowserSettings } from '@/lib/browser-settings'
@@ -109,6 +110,11 @@ export function installBrowserDesktopBridge(): boolean {
   const objectUrls = new Set<string>()
   const previewUrls = new Set<string>()
   const clientLogs = createBrowserClientLogs()
+  const previewWatch = createBrowserPreviewWatchBridge({
+    api: activeApi,
+    currentConnectionId: activeConnectionId,
+    currentProfile
+  })
 
   window.addEventListener(
     'beforeunload',
@@ -119,6 +125,27 @@ export function installBrowserDesktopBridge(): boolean {
     },
     { once: true }
   )
+
+  const onPageHide = (event: PageTransitionEvent) => {
+    if (event.persisted) {
+      previewWatch.pause()
+
+      return
+    }
+
+    previewWatch.dispose()
+    window.removeEventListener('pagehide', onPageHide)
+    window.removeEventListener('pageshow', onPageShow)
+  }
+
+  const onPageShow = (event: PageTransitionEvent) => {
+    if (event.persisted) {
+      previewWatch.resume()
+    }
+  }
+
+  window.addEventListener('pagehide', onPageHide)
+  window.addEventListener('pageshow', onPageShow)
 
   const openWindow = createBrowserWindowOpener({
     api,
@@ -161,7 +188,8 @@ export function installBrowserDesktopBridge(): boolean {
     ...createBrowserConnectionBridge({ api, bootstrap, relays }),
     ...(relays ? { connections: relays.connections } : {}),
     ...files,
-    ...createBrowserDesktopPluginsBridge({ api, files }),
+    ...previewWatch.bridge,
+    ...createBrowserDesktopPluginsBridge({ api, files, previews: previewWatch.bridge }),
     ...uploads,
     api: rendererApi,
     // This renderer is built from the serving checkout, so its version is the

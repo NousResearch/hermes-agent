@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { DesktopConnectionsRegistry } from '@/global'
@@ -130,19 +131,19 @@ const eligibility: CloudMachineEligibility = {
   waitlisted: false
 }
 
-let changed: ((snapshot: CloudMachinesSnapshot) => void) | null = null
+const listeners = new Set<(snapshot: CloudMachinesSnapshot) => void>()
+const emitChanged = (snapshot: CloudMachinesSnapshot) => listeners.forEach(listener => listener(snapshot))
 
 const machines = {
   addAccount: vi.fn(),
   createMachine: vi.fn(),
   eligibility: vi.fn(),
   getMachine: vi.fn(),
+  // Like the preload: every subscriber gets each change; unsubscribing removes only itself.
   onChanged: vi.fn((callback: (snapshot: CloudMachinesSnapshot) => void) => {
-    changed = callback
+    listeners.add(callback)
 
-    return () => {
-      changed = null
-    }
+    return () => void listeners.delete(callback)
   }),
   refresh: vi.fn(),
   removeAccount: vi.fn(),
@@ -170,7 +171,12 @@ function install(snapshot: CloudMachinesSnapshot) {
 }
 
 function renderPage() {
-  const view = render(<ConnectionsRegistrySection />)
+  // StrictMode like main.tsx: its simulated remount is what a dev build runs.
+  const view = render(
+    <StrictMode>
+      <ConnectionsRegistrySection />
+    </StrictMode>
+  )
 
   const cloud = async () => {
     await screen.findByText(copy.desc)
@@ -190,7 +196,7 @@ afterEach(() => {
   $shellChoice.set(null)
   cleanup()
   vi.clearAllMocks()
-  changed = null
+  listeners.clear()
 })
 
 describe('Hermes Cloud machines on the Machines page', () => {
@@ -263,8 +269,9 @@ describe('Hermes Cloud machines on the Machines page', () => {
     renderPage()
 
     await screen.findByText(copy.noMachines)
+    const reads = machines.snapshot.mock.calls.length
     act(() =>
-      changed?.({
+      emitChanged({
         accounts: [
           account('u1:org-a', 'Alpha', 'desktop', [machine({ id: 'm9', name: 'Fresh one', status: 'STARTING' })])
         ],
@@ -275,7 +282,7 @@ describe('Hermes Cloud machines on the Machines page', () => {
     expect(screen.getByText('Fresh one')).toBeTruthy()
     expect(screen.getByText(copy.status.starting)).toBeTruthy()
     expect(screen.queryByLabelText(copy.loading)).toBeNull()
-    expect(machines.snapshot).toHaveBeenCalledTimes(1)
+    expect(machines.snapshot).toHaveBeenCalledTimes(reads)
   })
 
   it('creates a machine with the default size preselected and polls until it is running', async () => {
@@ -336,6 +343,7 @@ describe('Hermes Cloud machines on the Machines page', () => {
 
     fireEvent.click(await within(dialog).findByRole('button', { name: copy.create.submit }))
     expect((await within(dialog).findByRole('alert')).textContent).toContain('$5.00')
+    expect(within(dialog).getByRole('button', { name: copy.create.addCredits })).toBeTruthy()
   })
 
   it('shows the blocked-by-balance state with the minimum and a way to add credits', async () => {

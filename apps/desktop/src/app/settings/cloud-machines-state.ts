@@ -148,6 +148,11 @@ function isActionError(error: unknown): error is CloudMachineActionError {
 
 /** Plain copy for a refused create/start, by the portal's code. IPC rejections arrive as an Error
  *  whose message may carry the JSON payload, so both shapes are read. */
+/** The portal's refusal code a failed machine verb carried, or null when it carried none. */
+export function actionErrorCode(error: unknown): null | string {
+  return (isActionError(error) ? error : parseActionError(error))?.code ?? null
+}
+
 export function actionErrorMessage(error: unknown, copy: CloudMachinesCopy, locale: string): string {
   const parsed = isActionError(error) ? error : parseActionError(error)
 

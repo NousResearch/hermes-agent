@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 
 import { Button } from '@/components/ui/button'
+import { useI18n } from '@/i18n'
 import type { Translations } from '@/i18n/types'
 
 import { cancelCloudSignIn, copyCloudSignInLink, useCloudSignInLink } from './cloud-sign-in-link'
@@ -33,6 +34,13 @@ function CloudSignInActions({ copy, focusCancel }: { copy: GatewayCopy; focusCan
       </Button>
     </>
   )
+}
+
+/** The Machines page's pending account sign-in: Copy link / Cancel beside the waiting button. */
+export function CloudSignInPendingActions() {
+  const { t } = useI18n()
+
+  return <CloudSignInActions copy={t.settings.gateway} focusCancel />
 }
 
 /** Settings → Gateway: the pending browser sign-in row (Copy link / Cancel). */

@@ -41,6 +41,7 @@ import {
   STATUS_TONE,
   useCloudMachines
 } from './cloud-machines-state'
+import { CloudSignInPendingActions } from './cloud-sign-in-pending'
 import { ListRow, Pill, SectionHeading } from './primitives'
 import { SettingsAddRow, SettingsCard, SettingsGroup } from './settings-card'
 
@@ -116,10 +117,13 @@ export function CloudMachinesSection({ bridge, load, publish, retry }: CloudMach
       <SettingsCard classicClassName="">
         <ListRow
           action={
-            <Button disabled={pending !== null} onClick={() => void add()} size="sm">
-              {pending !== null ? <Loader2 className="animate-spin" /> : null}
-              {pending !== null ? copy.signingIn : copy.signIn}
-            </Button>
+            <div className="flex items-center gap-2">
+              {pending !== null && <CloudSignInPendingActions />}
+              <Button disabled={pending !== null} onClick={() => void add()} size="sm">
+                {pending !== null ? <Loader2 className="animate-spin" /> : null}
+                {pending !== null ? copy.signingIn : copy.signIn}
+              </Button>
+            </div>
           }
           title={copy.signInHint}
         />
@@ -142,6 +146,11 @@ export function CloudMachinesSection({ bridge, load, publish, retry }: CloudMach
           <AddAction disabled={pending !== null} onClick={() => void add()}>
             {pending === '' ? copy.signingIn : copy.addAccount}
           </AddAction>
+          {pending !== null && (
+            <div className="flex justify-end gap-2 pt-2">
+              <CloudSignInPendingActions />
+            </div>
+          )}
         </SettingsCard>
       </>
     )
@@ -174,7 +183,7 @@ export function CloudMachinesSection({ bridge, load, publish, retry }: CloudMach
   if (!redesign) {
     return (
       <div className="mt-8 border-t border-border/60 pt-6" data-slot="cloud-machines">
-        <SectionHeading icon={Cloud} page title={copy.title} />
+        <SectionHeading icon={Cloud} title={copy.title} />
         <p className="mb-3 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
           {copy.desc}
         </p>
@@ -468,7 +477,12 @@ export function useCloudRegistryWiring(
   const origins = useMemo(() => cloudConnectionOrigins(snapshot), [snapshot])
 
   const editorCloud = bridge
-    ? { autoSaved: Boolean(editor?.id && origins.has(editor.id)), bridge, load: machines.load, publish: machines.publish }
+    ? {
+        autoSaved: Boolean(editor?.id && origins.has(editor.id)),
+        bridge,
+        load: machines.load,
+        publish: machines.publish
+      }
     : undefined
 
   const removeDescription = (target: DesktopRegistryConnection): string => {

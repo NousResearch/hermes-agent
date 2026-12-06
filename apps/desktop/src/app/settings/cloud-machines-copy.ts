@@ -95,7 +95,7 @@ const en: CloudMachinesCopy = {
   desc: 'Machines your Nous account runs on Hermes Cloud. Each one is saved here, with its agents, as soon as it is ready.',
   signIn: 'Sign in to Hermes Cloud',
   signInHint: 'Signing in adds every machine in your Hermes Cloud team automatically.',
-  signingIn: 'Finish signing in in your browser…',
+  signingIn: 'Waiting for your browser…',
   signInFailed: 'Hermes Cloud sign-in failed',
   editorSignedIn: 'Your Hermes Cloud machines are saved automatically and listed under Hermes Cloud on this page.',
   accountProvider: "Signed in with this computer's Hermes",

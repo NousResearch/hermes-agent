@@ -10,6 +10,7 @@ import type { CloudMachinesBridge, CloudMachinesSnapshot } from '../../../electr
 import { useCloudMachinesCopy } from './cloud-machines-copy'
 import { useAddCloudAccount } from './cloud-machines-panel'
 import type { CloudMachinesLoad } from './cloud-machines-state'
+import { CloudSignInPendingActions } from './cloud-sign-in-pending'
 import type { ConnectionKindMeta } from './connection-row'
 import type { EditorState } from './connections-registry'
 import { ListRow, Pill } from './primitives'
@@ -224,15 +225,18 @@ function CloudEditorSignIn({
     <>
       <ListRow
         action={
-          <Button
-            disabled={pending !== null || load.state === 'loading'}
-            onClick={() => void add().then(added => added && onCancel())}
-            size="sm"
-            variant={signedIn ? 'outline' : 'default'}
-          >
-            {pending !== null ? <Loader2 className="animate-spin" /> : null}
-            {pending !== null ? copy.signingIn : signedIn ? copy.addAccount : copy.signIn}
-          </Button>
+          <div className="flex items-center gap-2">
+            {pending !== null && <CloudSignInPendingActions />}
+            <Button
+              disabled={pending !== null || load.state === 'loading'}
+              onClick={() => void add().then(added => added && onCancel())}
+              size="sm"
+              variant={signedIn ? 'outline' : 'default'}
+            >
+              {pending !== null ? <Loader2 className="animate-spin" /> : null}
+              {pending !== null ? copy.signingIn : signedIn ? copy.addAccount : copy.signIn}
+            </Button>
+          </div>
         }
         description={signedIn ? copy.editorSignedIn : copy.signInHint}
         title={copy.title}

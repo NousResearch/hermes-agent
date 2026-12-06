@@ -28,6 +28,7 @@ import type {
 import { type CloudMachinesCopy, useCloudMachinesCopy } from './cloud-machines-copy'
 import {
   accountTeamName,
+  actionErrorCode,
   actionErrorMessage,
   formatUsd,
   machineReady,
@@ -99,6 +100,7 @@ export function CreateMachineDialog({ bridge, entry, open, onClose }: CreateMach
   const [model, setModel] = useState<string | undefined>()
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<null | string>(null)
+  const [errorCode, setErrorCode] = useState<null | string>(null)
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   // Set once the dialog unmounts: a poll already in flight must not schedule another.
   const closed = useRef(false)
@@ -166,11 +168,15 @@ export function CreateMachineDialog({ bridge, entry, open, onClose }: CreateMach
   const submit = async () => {
     setSubmitting(true)
     setError(null)
+    setErrorCode(null)
+    // A click means the dialog is mounted; StrictMode's simulated unmount already ran the cleanup.
+    closed.current = false
 
     try {
       settle(await bridge.createMachine({ accountId, model, name: name.trim(), size }), 0)
     } catch (err) {
       setError(actionErrorMessage(err, copy, locale))
+      setErrorCode(actionErrorCode(err))
     } finally {
       setSubmitting(false)
     }
@@ -182,12 +188,8 @@ export function CreateMachineDialog({ bridge, entry, open, onClose }: CreateMach
     <Dialog onOpenChange={next => !next && onClose()} open={open}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
-          <DialogTitle icon={Cloud}>
-            {heading.title}
-          </DialogTitle>
-          <DialogDescription>
-            {heading.description}
-          </DialogDescription>
+          <DialogTitle icon={Cloud}>{heading.title}</DialogTitle>
+          <DialogDescription>{heading.description}</DialogDescription>
         </DialogHeader>
 
         {phase.kind === 'loading' && (
@@ -270,6 +272,7 @@ export function CreateMachineDialog({ bridge, entry, open, onClose }: CreateMach
           <DialogActions
             copy={copy}
             name={name}
+            needsCredits={errorCode === 'insufficient_balance'}
             onBilling={() => {
               requestRoute('/settings?tab=billing')
               onClose()
@@ -298,6 +301,7 @@ export function CreateMachineDialog({ bridge, entry, open, onClose }: CreateMach
 function DialogActions({
   copy,
   name,
+  needsCredits,
   onBilling,
   onClose,
   onKeepWaiting,
@@ -309,6 +313,8 @@ function DialogActions({
 }: {
   copy: CloudMachinesCopy
   name: string
+  /** A create the portal refused for balance: offer Add credits next to Create. */
+  needsCredits: boolean
   onBilling: () => void
   onClose: () => void
   onKeepWaiting?: () => void
@@ -333,7 +339,8 @@ function DialogActions({
     )
   }
 
-  const blockedByBalance = phase.kind === 'blocked' && phase.eligibility.blockedReason === 'insufficient_balance'
+  const blockedByBalance =
+    needsCredits || (phase.kind === 'blocked' && phase.eligibility.blockedReason === 'insufficient_balance')
 
   return (
     <>

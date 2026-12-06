@@ -427,7 +427,7 @@ it('drops a disbanded room from the sidebar list and its bindings, with the disb
       ? ((disbanded = true), { tombstone: { room_id: 'gone', disbanded_at: 1 } })
       : method === 'groups.capabilities'
         ? { driver: true }
-        : method === 'groups.list'
+        : method === 'groups.list_all'
           ? { rooms: disbanded ? [] : [room], next_offset: null }
           : (roomReads()(method) ?? {})
   )

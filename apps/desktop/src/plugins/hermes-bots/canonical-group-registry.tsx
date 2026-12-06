@@ -2,7 +2,7 @@ import { atom, host, useQuery, useValue } from '@hermes/plugin-sdk'
 import { useEffect, useMemo } from 'react'
 
 import type { CanonicalGroupMessages } from './canonical-group-locales'
-import { disbandCanonicalGroup, discoverCanonicalGroups, listCanonicalRooms } from './canonical-groups'
+import { disbandCanonicalGroup, discoverCanonicalGroups, listAllCanonicalRooms, listCanonicalRooms } from './canonical-groups'
 import type { CanonicalGroupBinding, CanonicalGroupRoute, CanonicalRoom, CanonicalRoomMember } from './canonical-groups'
 import { $groupChats, uniqueGroupChatName, updateGroupChat } from './group-chat'
 import { liveGroupChatNames } from './group-membership'
@@ -204,25 +204,33 @@ export function bindGatewayGroupRoom({ binding, room }: GatewayGroupRoom): strin
   return registerCanonicalGroup(binding, room)
 }
 
-/** The active source's rooms. A backend that predates gateway Group Chats has none. */
+/** The host's rooms, or the active profile's list on an older gateway. */
 async function listGatewayGroupRooms(route: CanonicalGroupRoute): Promise<GatewayGroupRoom[]> {
   let rooms: CanonicalRoom[]
 
   try {
-    rooms = await listCanonicalRooms(route)
+    rooms = await listAllCanonicalRooms(route).catch(error => {
+      if (!rpcMethodMissing(error)) {throw error}
+
+      return listCanonicalRooms(route)
+    })
   } catch (error) {
     if (rpcMethodMissing(error)) {return []}
     throw error
   }
 
-  const listed = rooms.map(room => ({
-    binding: { ...route, roomId: room.room_id, roomName: room.name },
-    key: canonicalGroupKey(route, room.room_id),
-    members: room.members ?? [],
-    name: room.name,
-    room,
-    updatedAt: (room.updated_at ?? 0) * 1000
-  }))
+  const listed = rooms.map(room => {
+    const binding = { ...route, profile: room.profile?.trim() || route.profile, roomId: room.room_id, roomName: room.name }
+
+    return {
+      binding,
+      key: canonicalGroupKey(binding, room.room_id),
+      members: room.members ?? [],
+      name: room.name,
+      room,
+      updatedAt: (room.updated_at ?? 0) * 1000
+    }
+  })
 
   // A disbanded room this read no longer lists is gone at the gateway: stop hiding it.
   const prefix = canonicalGroupKey(route, '')

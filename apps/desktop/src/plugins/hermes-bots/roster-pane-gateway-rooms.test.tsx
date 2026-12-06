@@ -1,7 +1,7 @@
 /**
  * The Bots pane with only its gateway transport mocked. The bot list
  * (`profiles.list` / `host.agents`) failing must not hide gateway Group Chats
- * that `groups.list` returned: rooms are part of the list, so the pane shows
+ * that `groups.list_all` returned: rooms are part of the list, so the pane shows
  * them instead of the bot-list error, with no Refresh button.
  */
 
@@ -41,7 +41,7 @@ afterEach(() => {
 it('shows gateway Group Chats when the bot list fails', async () => {
   request.mockRejectedValue(new Error('profiles.list exploded'))
   requestProfile.mockImplementation(async (_route: unknown, method: string) => {
-    if (method === 'groups.list') {
+    if (method === 'groups.list_all') {
       return { rooms: [{ room_id: 'room-1', name: 'Launch crew', members: [], updated_at: Date.now() / 1000 }], next_offset: null }
     }
 

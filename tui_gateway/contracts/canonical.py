@@ -17,7 +17,8 @@ from .base import JsonValue, Params, Result
 from .common import McpServerStatus, OpenModel, PlanGauge, ProfileParams, ProjectRef, Usage
 from .events import SkinPayload
 from .groups_bot_relay import (
-    GroupsPeerInviteResult, GroupsPeerRegisterResult, GroupsPeerRevokeResult, RoomParams, RoomTaskReceipt,
+    GroupsListParams, GroupsPeerInviteResult, GroupsPeerRegisterResult, GroupsPeerRevokeResult,
+    Room, RoomParams, RoomTaskReceipt,
 )
 from .prompt_voice import ClarifyLockParams, ClarifyLockResult
 from .registry import canonical_method, canonical_namespace, method
@@ -703,6 +704,19 @@ _DISCARD_DOC = "Discard one indeterminate room task after explicit user confirma
 canonical_method("groups.discard", params=GroupsDiscardParams, result=GroupsDiscardResult, doc=_DISCARD_DOC)
 # The standalone route forwards it to the room's owning gateway (#145960), like the byte verbs.
 method("groups.discard", params=GroupsDiscardParams, result=GroupsDiscardResult, doc=_DISCARD_DOC)
+
+
+class ListedProfileRoom(Room):
+    profile: str
+
+
+class GroupsListAllResult(Result):
+    rooms: list[ListedProfileRoom]
+    next_offset: int | None
+
+
+canonical_method("groups.list_all", params=GroupsListParams, result=GroupsListAllResult,
+                 doc="Host scoped: list visible rooms across served local profiles, most recently changed first.")
 
 
 # Cross-gateway members: the shared names, with the keys the gateway accepts. Grant ids are the

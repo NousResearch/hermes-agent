@@ -70,6 +70,7 @@ def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notic
             fallback_entry.get('model') or 'default')
         if record_notice:
             runner._pre_agent_fallback_notice = notice
+            runner._pre_agent_fallback_entry = fallback_entry
         return fallback_entry['model'], _runtime_agent_kwargs(runtime)
     kwargs = _runtime_agent_kwargs(runtime)
     return _default_model_if_unset(model, kwargs), kwargs
@@ -233,6 +234,7 @@ class GatewayTurnPrepareMixin:
         # turn (#74349). Set again below only when THIS resolution fell back.
         if record_notice:
             self._pre_agent_fallback_notice = None
+            self._pre_agent_fallback_entry = None
         # This turn's context only (each gateway turn runs in its own context copy), so no record_notice gate.
         from agent.primary_auth_fallback import set_pending_primary_auth_failure
         set_pending_primary_auth_failure(None)
@@ -297,6 +299,7 @@ class GatewayTurnPrepareMixin:
         # Private notice metadata must never reach an ``AIAgent(**runtime_kwargs)`` spread; the turn
         # runner surfaces it through the agent's one-shot fallback notice (#74349).
         notice = runtime_kwargs.pop("_fallback_notice", None)
+        fb_entry = runtime_kwargs.pop("_fallback_entry", None)
         from agent.primary_auth_fallback import RUNTIME_KEY, failure_for_route, route_snapshot
         primary_auth_failure, resolved_route = runtime_kwargs.pop(RUNTIME_KEY, None), route_snapshot(runtime_kwargs)
         runtime_model = runtime_kwargs.pop("model", None)
@@ -309,6 +312,7 @@ class GatewayTurnPrepareMixin:
                 unavailable_override["provider"], unavailable_override.get("model"), runtime_kwargs.get("provider"), model)
         if record_notice:
             self._pre_agent_fallback_notice = notice
+            self._pre_agent_fallback_entry = fb_entry
 
         model, runtime_kwargs = _resolve_channel_runtime(self, source, model, runtime_kwargs)
 
@@ -316,6 +320,8 @@ class GatewayTurnPrepareMixin:
             model, runtime_kwargs = self._apply_session_model_override(skey, model, runtime_kwargs)
         # A channel's own provider or the session's /model replaced the route resolution fell back to.
         set_pending_primary_auth_failure(failure_for_route(primary_auth_failure, resolved_route, runtime_kwargs))
+        if record_notice and fb_entry is not None and route_snapshot(runtime_kwargs) != resolved_route:
+            self._pre_agent_fallback_entry = None
 
         model = _default_model_if_unset(model, runtime_kwargs)
         return _recover_or_remember_model(self, skey, model), runtime_kwargs

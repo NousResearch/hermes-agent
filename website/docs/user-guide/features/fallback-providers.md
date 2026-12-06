@@ -27,7 +27,7 @@ The easiest path is the interactive manager:
 hermes fallback
 ```
 
-`hermes fallback` reuses the provider picker from `hermes model` — same provider list, same credential prompts, same validation. Use the subcommands `add`, `list` (alias `ls`), `remove` (alias `rm`), and `clear` to manage the chain, and `check` to verify it (see [Checking the chain](#checking-the-chain)). Changes persist under the top-level `fallback_providers:` list in `config.yaml`.
+`hermes fallback` reuses the provider picker from `hermes model` — same provider list, same credential prompts, same validation. Use the subcommands `add`, `list` (alias `ls`), `remove` (alias `rm`), and `clear` to manage the chain, `check` to verify it (see [Checking the chain](#checking-the-chain)), `heuristics [on|off|status]` to toggle dynamic rule resolution, and `resolve` to preview heuristic candidates. Changes persist under the top-level `fallback_providers:` list in `config.yaml`.
 
 If you'd rather edit the YAML directly, add a top-level `fallback_providers` list to `~/.hermes/config.yaml`:
 
@@ -167,6 +167,37 @@ The per-turn retry is **reset-aware**: when the primary's credentials report a r
 
 When a switch arms that cooldown, the fallback notice includes its approximate remaining duration, for example: `Primary retry eligible in ~60 s; recovery is not guaranteed.` Non-rate-limit switches and switches from an already-active cross-provider fallback do not announce a new primary cooldown.
 :::
+
+### Dynamic Heuristic Fallback
+
+Instead of hardcoding every backup model ID, you can add declarative heuristic rules under `fallback_providers` that dynamically resolve verified candidates from your authenticated providers' catalogs — both for **ephemeral free models** and for **cross-provider paid quota failover** (e.g., failing over from Anthropic to OpenAI Codex or OpenRouter when one provider hits quota).
+
+Dynamic heuristics are **disabled by default** so existing static chains stay strictly deterministic. Enable them globally in `config.yaml` (`fallback_heuristics: true`), via CLI (`hermes fallback heuristics on`), or on an individual rule (`heuristic_enabled: true`).
+
+Preview how your rules or ad-hoc criteria resolve without making any LLM inference calls:
+
+```bash
+hermes fallback resolve                                   # preview configured fallback_providers rules
+hermes fallback resolve --providers auto --exclude-primary-provider --one-per-provider --paid-only --max-cost '$10'
+hermes fallback resolve --provider openrouter --free-only --sort-by largest_parameter_count --json
+```
+
+| Criteria Key | Default | Description |
+|--------------|---------|-------------|
+| `provider` / `providers` | `"nous"` | Target provider or list of providers (`"auto"` / `"existing"` discovers all authenticated providers) |
+| `exclude_providers` / `exclude_models` | `[]` | Providers or model IDs / globs to skip |
+| `exclude_primary_provider` | `false` | Skip the failing primary provider to guarantee cross-provider failover |
+| `one_per_provider` | `false` | Pick at most one top candidate per distinct provider across multi-provider pools |
+| `sort_by` | `"largest_parameter_count"` | `largest_parameter_count`, `greatest_context`, `smallest`, `latest`, `latest_flash`, `cheapest`, or `provider_preference` |
+| `free` / `free_only` | `false` | Hard filter requiring verified `$0` pricing (never relaxes to paid models) |
+| `paid_only` | `false` | Hard filter requiring verified non-free models |
+| `max_cost` | none | Maximum blended cost in USD per 1M tokens (`(3 * input + output) / 4`, e.g. `"$5"`, `2.5`) |
+| `min_context` / `max_context` | none | Context window bounds (e.g. `"128k"`, `200000`) |
+| `min_params` / `max_params` | none | Parameter count bounds in billions (e.g. `"30b"`, `120`) |
+| `require_tools` | `true` | Hard filter requiring verified tool-calling support |
+| `vendor` / `filter` | none | Filter by vendor/lab prefix or model name substring/glob |
+| `max_candidates` | `3` | Maximum top-ranked candidates expanded into the fallback chain |
+| `reasoning_effort` | `"default"` (for heuristic routes) | Thinking level for this fallback (`"default"` uses the model's native default; `"none"`/`false` disables; static routes continue inheriting global `agent.reasoning_effort`) |
 
 ### Examples
 

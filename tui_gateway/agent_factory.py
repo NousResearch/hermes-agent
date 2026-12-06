@@ -547,6 +547,7 @@ def _resolve_runtime_with_fallback(resolve_kwargs: dict | None = None) -> _Runti
                 logging.getLogger(__name__).warning(
                     "Primary %s (%s), falling back to %s model %s",
                     primary_failure_wording(primary_exc)[0], primary_exc, fb_provider, fb_model)
+                runtime["_fallback_entry"] = entry
                 return _RuntimeFallbackResolution(runtime, fb_model, True)
             except Exception:
                 continue
@@ -678,6 +679,14 @@ def _make_agent(
     system_prompt = _startup_system_prompt(cfg, session_id or key)
     model, runtime = _resolve_agent_model_runtime(model_override, provider_override)
     fallback_notice = runtime.pop("_fallback_notice", None)
+    fallback_entry = runtime.pop("_fallback_entry", None)
+    if reasoning_config_override is not None:
+        effective_reasoning_config = reasoning_config_override
+    elif fallback_entry is not None:
+        from agent.fallback_reasoning import resolve_fallback_entry_reasoning_config
+        effective_reasoning_config = resolve_fallback_entry_reasoning_config(cfg, str(model or ""), fallback_entry)
+    else:
+        effective_reasoning_config = _load_reasoning_config(str(model or ""))
     _pr = _load_provider_routing()
     platform = _resolve_agent_platform(platform_override)
     ignore_rules = is_truthy_value(os.environ.get("HERMES_IGNORE_RULES"))
@@ -690,8 +699,7 @@ def _make_agent(
         acp_command=runtime.get("command"), acp_args=runtime.get("args"),
         credential_pool=runtime.get("credential_pool"), quiet_mode=True,
         verbose_logging=False,  # DEBUG agent logging; independent of tool_progress_mode
-        reasoning_config=(
-            reasoning_config_override if reasoning_config_override is not None else _load_reasoning_config(str(model or ""))),
+        reasoning_config=effective_reasoning_config,
         service_tier=service_tier_override if service_tier_override is not None else _load_service_tier(),
         enabled_toolsets=onboarding_toolsets(_load_enabled_toolsets(platform),
                                              session_db if session_db is not None else _get_db(), session_id or key,

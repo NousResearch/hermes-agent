@@ -2151,7 +2151,7 @@ def _resolve_runtime_agent_kwargs() -> dict:
         # The entry's model is what this agent sends (#112600); the caller pops the notice (#74349).
         from agent.primary_auth_fallback import RUNTIME_KEY  # and the primary's failed login (#147212)
         return {**_runtime_agent_kwargs(runtime), "model": fallback_entry["model"],
-                RUNTIME_KEY: runtime.get(RUNTIME_KEY),
+                RUNTIME_KEY: runtime.get(RUNTIME_KEY), "_fallback_entry": fallback_entry,
                 "_fallback_notice": pre_agent_fallback_notice(
                     _primary_provider, _primary_model,
                     runtime.get("provider") or fallback_entry.get("provider") or "unknown",

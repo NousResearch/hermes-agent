@@ -1496,8 +1496,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from gateway.session_authorities import active_authority
         from gateway.session_worker_construct import session_routing
         pr = session_routing(active_authority(runner), policy) if policy else runner._provider_routing
-        reasoning_config = (policy.current_reasoning_config(runner, ctx.session_key) if policy else
-            runner._resolve_session_reasoning_config(source=ctx.source, session_key=ctx.session_key, model=model))
+        _fb_entry = getattr(runner, "_pre_agent_fallback_entry", None)
+        reasoning_config = (
+            policy.current_reasoning_config(runner, ctx.session_key, fallback_entry=_fb_entry, model=model) if policy else
+            runner._resolve_session_reasoning_config(
+                source=ctx.source, session_key=ctx.session_key, model=model, fallback_entry=_fb_entry))
         from gateway.session_cli_turn import one_turn_reasoning
         reasoning_config = one_turn_reasoning(self, reasoning_config)  # `/model --once --reasoning X`
         service_tier = (policy.current_service_tier(runner, ctx.session_key) if policy else

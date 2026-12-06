@@ -1252,6 +1252,16 @@ def export_scratch_tmp_env() -> bool:
 
 
 VALID_REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+_NATIVE_REASONING_TOKENS = frozenset({"default", "auto", "native"})
+
+
+def _is_native_reasoning_effort(effort) -> bool:
+    """Return True when *effort* explicitly asks for the provider/model native reasoning default."""
+    if isinstance(effort, dict):
+        if effort.get("native"):
+            return True
+        return str(effort.get("effort") or "").strip().lower() in _NATIVE_REASONING_TOKENS
+    return isinstance(effort, str) and effort.strip().lower() in _NATIVE_REASONING_TOKENS
 
 
 def parse_reasoning_effort(effort) -> dict | None:
@@ -1270,6 +1280,8 @@ def parse_reasoning_effort(effort) -> dict | None:
     if isinstance(effort, dict):
         if effort.get("enabled", True) is False:
             return {"enabled": False}
+        if effort.get("native") or str(effort.get("effort") or "").strip().lower() in _NATIVE_REASONING_TOKENS:
+            return {"native": True}
         # ``or ""``: a falsy effort (0/False) is "no level", never the string "0" on the wire.
         level = str(effort.get("effort") or "").strip()
         return {"enabled": True, "effort": level} if level else None
@@ -1331,7 +1343,10 @@ def resolve_per_model_reasoning_effort(model: str, overrides: dict | None) -> di
     variants = _canonical_model_variants(model)
     for variant in variants:
         if variant in overrides:
-            result = parse_reasoning_effort(overrides[variant])
+            raw_val = overrides[variant]
+            if _is_native_reasoning_effort(raw_val):
+                return {"native": True}
+            result = parse_reasoning_effort(raw_val)
             if result is not None:
                 return result
     # Reverse lookup: the key may carry a custom-provider prefix the model string lost
@@ -1347,6 +1362,8 @@ def resolve_per_model_reasoning_effort(model: str, overrides: dict | None) -> di
         if len(parts) >= 3:
             key_forms += _canonical_model_variants("/".join(parts[1:]))
         if any(form in variant_set for form in key_forms):
+            if _is_native_reasoning_effort(raw):
+                return {"native": True}
             result = parse_reasoning_effort(raw)
             if result is not None:
                 return result
@@ -1386,7 +1403,7 @@ def resolve_reasoning_config(cfg: dict | None, model: str = "") -> dict | None:
     # Keep the raw value: ``or ""`` would turn a YAML False into "" and silently re-enable thinking.
     effort = agent_cfg.get("reasoning_effort", "")
     result = parse_reasoning_effort(effort)
-    if effort and str(effort).strip() and result is None:
+    if effort and str(effort).strip() and result is None and not _is_native_reasoning_effort(effort):
         import logging
         logging.getLogger(__name__).warning("Unknown reasoning_effort '%s', using default (medium)", effort)
     return result

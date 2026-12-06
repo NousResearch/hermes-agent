@@ -278,19 +278,29 @@ class LocalSessionPolicy:
         # not switch this conversation's toolsets (prompt cache). Only a profile change (``focus`` off) does.
         return tuple(sorted(_resolve_toolsets({}, config, self.source, self.safe_mode, self.coding_posture)))
 
-    def current_reasoning_config(self, runner, session_key=None):
+    def current_reasoning_config(self, runner, session_key=None, *, fallback_entry=None, model=None):
         """The next turn's reasoning: a typed session /reasoning (the messaging handler's override), else
-        the profile's current effort when following, else the frozen one."""
+        the pre-agent fallback entry's effort (when this turn fell back), else the profile's current
+        effort when following, else the frozen one."""
         peek = getattr(runner, '_peek_session_state', None)
         state = peek(session_key) if session_key and peek is not None else None
         if state is not None and state.conversation.reasoning_override is not None:
             return dict(state.conversation.reasoning_override)
+        if fallback_entry is not None:
+            from agent.fallback_reasoning import resolve_fallback_entry_reasoning_config
+            if self.follows_profile:
+                from gateway.session_authorities import active_authority
+                cfg, effective_model = self.effective(active_authority(runner), secrets=False)
+            else:
+                cfg, effective_model = self.config(), self.model or ''
+            return resolve_fallback_entry_reasoning_config(
+                cfg, model or fallback_entry.get('model') or effective_model or '', fallback_entry)
         if not self.follows_profile:
             return self.reasoning_config
         from gateway.session_authorities import active_authority
         from hermes_constants import resolve_reasoning_config
-        config, model = self.effective(active_authority(runner), secrets=False)
-        return resolve_reasoning_config(config, model or '')
+        config, effective_model = self.effective(active_authority(runner), secrets=False)
+        return resolve_reasoning_config(config, effective_model or '')
 
     def current_service_tier(self, runner, session_key):
         """The next turn's tier: a typed session /fast, else the policy's (frozen, or the profile's when following)."""

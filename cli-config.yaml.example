@@ -314,6 +314,79 @@ model:
 #         stale_timeout_seconds: 1800  # Longer non-stream stale timeout for slow large-context turns
 
 # =============================================================================
+# Fallback Providers & Dynamic Heuristic Model Selection
+# =============================================================================
+# When the primary model or provider fails (rate-limit 429, quota exhaustion,
+# 5xx outages, auth failures, or unavailable endpoints), Hermes walks this
+# ordered chain.
+#
+# Entries can be explicit static routes ({provider, model}) or dynamic
+# heuristic rules ({criteria: ...} or {heuristic: "..."}) that resolve live
+# candidates across one or more authenticated providers (free OR paid).
+#
+# Dynamic heuristics are DISABLED by default to guarantee deterministic
+# routing. Enable globally with `fallback_heuristics: true` (or
+# `hermes fallback heuristics on`), or per-entry with `heuristic_enabled: true`.
+# Preview resolved candidates anytime without LLM calls:
+#   hermes fallback resolve
+#
+# Supported criteria keys:
+#   provider / providers        : Single provider ("nous", "openrouter", ...) or
+#                                 multi-provider list / "auto" (all authenticated providers)
+#   exclude_providers           : Providers to skip (e.g. ["openai-codex"])
+#   exclude_models              : Model IDs or globs to skip (e.g. ["*preview*"])
+#   exclude_primary_provider    : true -> always fail over to a DIFFERENT provider
+#   one_per_provider            : true -> pick at most one top model per provider
+#                                 (maximizes quota-failover diversity across providers)
+#   sort_by                     : "largest_parameter_count" | "greatest_context" |
+#                                 "smallest" | "latest" | "latest_flash" |
+#                                 "cheapest" | "provider_preference"
+#   free / free_only            : true -> only verified free ($0) models
+#   paid_only                   : true -> only verified paid models
+#   max_cost                    : Maximum blended $/1M tokens (e.g. "$5", 2.5)
+#   min_context / max_context   : Context window bounds (e.g. "128k", 200000)
+#   min_params / max_params     : Parameter count bounds (e.g. "30b", 120)
+#   require_tools               : Require verified tool-calling support (default: true)
+#   vendor                      : Lab/vendor filter (e.g. "google", "qwen", "anthropic")
+#   filter                      : Substring or glob pattern on model ID/name
+#   max_candidates              : Top N matching models to queue (default: 3)
+#   reasoning_effort            : Fallback thinking effort ("default" = model native default,
+#                                 "none"/false, "low", "medium", "high")
+#
+# fallback_heuristics: false
+#
+# fallback_providers:
+#   # Example 1: Cross-provider paid quota failover across authenticated providers
+#   # (excludes the failing primary provider, 1 top candidate per provider)
+#   - criteria:
+#       providers: ["anthropic", "openai-codex", "openrouter"]
+#       exclude_primary_provider: true
+#       one_per_provider: true
+#       paid_only: true
+#       max_cost: "$15"
+#       sort_by: "provider_preference"
+#       max_candidates: 3
+#
+#   # Example 2: Free-only heuristic on Nous Research (default provider)
+#   - criteria:
+#       sort_by: "largest_parameter_count"
+#       free_only: true
+#       require_tools: true
+#       max_candidates: 3
+#
+#   # Example 3: Cheapest tool-capable fallback on OpenRouter with thinking disabled
+#   - provider: openrouter
+#     criteria:
+#       sort_by: "cheapest"
+#       max_cost: "$2"
+#       min_context: "128k"
+#       reasoning_effort: "none"
+#
+#   # Example 4: Explicit static fallback (always active even when heuristics are off)
+#   - provider: openrouter
+#     model: anthropic/claude-sonnet-4.6
+
+# =============================================================================
 # Unified Timeouts (operation deadlines)
 # =============================================================================
 # One place to override Hermes's internal operation deadlines (seconds).

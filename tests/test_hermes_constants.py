@@ -237,8 +237,16 @@ class TestParseReasoningEffort:
         ["bogus", "very-high", "0", "off", "true", "default"],
     )
     def test_unknown_levels_return_none(self, value):
-        """Unrecognized strings fall back to the caller default (None)."""
+        """Unrecognized strings (and bare 'default') fall back to the caller default (None)."""
         assert parse_reasoning_effort(value) is None
+
+    @pytest.mark.parametrize(
+        "value",
+        [{"native": True}, {"effort": "default"}, {"effort": "auto"}, {"effort": "native"}],
+    )
+    def test_native_dict_returns_native_sentinel(self, value):
+        """Explicit native dict forms preserve {'native': True} for provider wire hooks."""
+        assert parse_reasoning_effort(value) == {"native": True}
 
 
 
@@ -305,6 +313,12 @@ class TestResolvePerModelReasoningEffort:
         from hermes_constants import resolve_per_model_reasoning_effort
         overrides = {"qwen3.6:27b": "medium", "ollama-local/qwen3.6:27b": "low"}
         assert resolve_per_model_reasoning_effort("qwen3.6:27b", overrides) == {"enabled": True, "effort": "medium"}
+
+    @pytest.mark.parametrize("native_value", ["default", "auto", "native"])
+    def test_per_model_native_override_returns_native_sentinel(self, native_value):
+        """Per-model native override returns {'native': True} and stops before global effort."""
+        from hermes_constants import resolve_per_model_reasoning_effort
+        assert resolve_per_model_reasoning_effort("provider/model-x", {"provider/model-x": native_value}) == {"native": True}
 
 
 class TestResolveReasoningConfig:

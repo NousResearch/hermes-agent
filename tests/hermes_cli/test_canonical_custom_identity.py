@@ -146,3 +146,58 @@ class TestIsRoutableProvider:
         assert rp.is_routable_provider("legacy-endpoint") is True
         assert rp.is_routable_provider("custom:legacy-endpoint") is True
         assert rp.is_routable_provider("Legacy Endpoint") is True
+
+
+class TestSettingsOnlyProviderBlock:
+    """A ``providers:`` block with no endpoint only carries settings (per-model timeouts,
+    capabilities), the shape ``agent/thinking_timeout_guidance.py`` suggests. Its
+    ``custom:<key>`` slug resolves nowhere, so identity recovery must never return it:
+    resuming a bare-``custom`` session healed to ``custom:custom`` and every prompt
+    failed with "Unknown provider 'custom:custom'" (#164827)."""
+
+    BARE_URL = "https://bare.invalid/v1"
+    BARE_MODEL = "bare-model"
+
+    def _install(self, monkeypatch, providers):
+        config = {
+            "model": {"provider": "custom", "base_url": self.BARE_URL, "default": self.BARE_MODEL},
+            "providers": providers,
+        }
+        monkeypatch.setattr(rp, "load_config", lambda *a, **k: config)
+        monkeypatch.setattr("hermes_cli.config.load_config", lambda *a, **k: config)
+        monkeypatch.setattr(rp, "_get_model_config", lambda: config["model"])
+        return config
+
+    def _settings_only(self):
+        return {"custom": {"models": {self.BARE_MODEL: {"stale_timeout_seconds": 1800}}}}
+
+    def test_model_lookup_ignores_a_settings_only_block(self, monkeypatch):
+        self._install(monkeypatch, self._settings_only())
+        assert rp.find_custom_provider_identity_by_model(self.BARE_MODEL) is None
+
+    def test_bare_custom_session_does_not_heal_to_custom_custom(self, monkeypatch):
+        """The resume path: a row stored as bare ``custom`` with its base_url and model."""
+        self._install(monkeypatch, self._settings_only())
+        assert rp.canonical_custom_identity(base_url=self.BARE_URL, model=self.BARE_MODEL) is None
+
+    def test_settings_only_block_does_not_shadow_an_endpoint_serving_the_model(self, monkeypatch):
+        """Listed first, the settings block used to win the first-match lookup."""
+        providers = self._settings_only()
+        providers["relay"] = {"api": "https://relay.invalid/v1", "api_key": "sk-relay", "models": [self.BARE_MODEL]}
+        self._install(monkeypatch, providers)
+        assert rp.find_custom_provider_identity_by_model(self.BARE_MODEL) == "custom:relay"
+
+    def test_urlless_route_lookup_ignores_a_settings_only_block(self, monkeypatch):
+        from hermes_cli.runtime_provider_custom import routed_custom_identity
+        config = self._install(monkeypatch, self._settings_only())
+        assert routed_custom_identity(None, self.BARE_MODEL, config) is None
+
+    def test_a_camel_case_base_url_entry_keeps_its_place_in_the_match_order(self, monkeypatch):
+        """``baseUrl`` is an accepted address alias: such an entry is a real endpoint and must
+        still win ahead of a later snake_case entry serving the same model."""
+        providers = {
+            "foo": {"baseUrl": "https://foo.invalid/v1", "models": [self.BARE_MODEL]},
+            "bar": {"base_url": "https://bar.invalid/v1", "models": [self.BARE_MODEL]},
+        }
+        self._install(monkeypatch, providers)
+        assert rp.find_custom_provider_identity_by_model(self.BARE_MODEL) == "custom:foo"

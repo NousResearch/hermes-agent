@@ -336,3 +336,22 @@ def test_a_published_module_moved_under_hermes_agent_is_public_in_every_spelling
     )})
 
     assert _private_warnings(validate_plugin_dir(plugin)) == []
+
+
+def test_provider_metadata_names_validate_clean_while_private_twins_warn(tmp_path):
+    """The published provider-metadata names validate clean; the private registries they
+    replace (catalogue rule 9) still warn."""
+    clean = _plugin(tmp_path / "guide", {"example.py": (
+        "from agent.account_usage import supports_account_usage\n"
+        "from hermes_cli.auth import configured_credential_slot_counts\n"
+        "from hermes_cli.models_pricing import get_native_model_pricing, supports_native_pricing\n"
+    )})
+    assert _private_warnings(validate_plugin_dir(clean)) == []
+
+    legacy = _plugin(tmp_path / "legacy", {"example.py": (
+        "from agent.account_usage import _USAGE_FETCHERS\n"
+        "from hermes_cli.models_pricing import _PRICING_FETCHERS\n"
+    )})
+    [warning] = _private_warnings(validate_plugin_dir(legacy))
+    assert "agent.account_usage._USAGE_FETCHERS" in warning
+    assert "hermes_cli.models_pricing._PRICING_FETCHERS" in warning

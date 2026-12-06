@@ -536,3 +536,30 @@ def test_anthropic_usage_never_disables_a_credential_it_cannot_refresh(tmp_path,
     assert seen == ["sk-ant-oat01-stale", "sk-ant-oat01-explicit"]
     assert posts == []
     assert _stored_anthropic_entry(auth_path) == before
+
+
+def test_usage_support_matches_builtin_and_plugin_hooks_without_fetching(monkeypatch):
+    import providers
+    from agent.account_usage import supports_account_usage
+    from providers.base import ProviderProfile
+
+    class UsageProfile(ProviderProfile):
+        def fetch_account_usage(self, **kwargs):
+            raise AssertionError("capability checks must never execute the usage hook")
+
+    def get_profile(provider):
+        profiles = {
+            "custom:usage": UsageProfile(name="custom:usage"),
+            "custom:generic": ProviderProfile(name="custom:generic"),
+        }
+        return profiles.get(provider)
+
+    monkeypatch.setattr(providers, "get_provider_profile", get_profile)
+    assert supports_account_usage(" OPENAI-CODEX ")
+    assert supports_account_usage("anthropic")
+    assert supports_account_usage("openrouter")
+    assert supports_account_usage("custom:usage")
+    assert not supports_account_usage("custom:generic")
+    assert not supports_account_usage("unrecognised-provider")
+    assert not supports_account_usage(None)
+    assert not supports_account_usage("")

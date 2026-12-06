@@ -717,13 +717,17 @@ def _empty_auth_store() -> dict[str, Any]:
     return {"version": AUTH_STORE_VERSION, "providers": {}}
 
 
-def _load_auth_store(auth_file: Optional[Path] = None) -> dict[str, Any]:
+def _load_auth_store(auth_file: Optional[Path] = None, *, preserve_corrupt: bool = True) -> dict[str, Any]:
     auth_file = auth_file or _auth_file_path()
-    if not auth_file.exists():
+    if preserve_corrupt and not auth_file.exists():
         return _empty_auth_store()
     try:
         raw = json.loads(read_store_text(auth_file))  # rides out a Windows reader colliding with a save
-    except OSError:
+    except OSError as exc:
+        if not preserve_corrupt:
+            if isinstance(exc, FileNotFoundError):
+                return _empty_auth_store()
+            raise ValueError("Unreadable Hermes credential inventory") from None
         # Still unreadable (EMFILE, EACCES, EIO, stalled mount): contents are not bad, and this module
         # read-modify-writes everywhere, so an empty store here would erase every credential. Fail loudly.
         logger.warning(
@@ -732,6 +736,8 @@ def _load_auth_store(auth_file: Optional[Path] = None) -> dict[str, Any]:
             auth_file, exc_info=True)
         raise
     except Exception as exc:
+        if not preserve_corrupt:
+            raise ValueError("Unreadable Hermes credential inventory") from None
         # Genuine corruption: unparseable JSON or non-UTF-8 bytes. Preserve a copy, but never
         # advertise a backup that was not written.
         corrupt_path = auth_file.with_suffix(".json.corrupt")
@@ -922,6 +928,116 @@ def is_runtime_provider_routable(provider_id: str) -> bool:
     except AuthError:
         return False
     return True
+
+
+def _strict_pool_section(store: dict[str, Any], role: str) -> dict[str, list]:
+    """The store's ``credential_pool`` section, rejecting malformed shapes.
+
+    A missing section is empty (a providers-only store is well-formed); a
+    present-but-misshapen section or a non-list route value raises — the
+    inventory must never silently certify a store it could not fully read.
+    """
+    pool = store.get("credential_pool", {})
+    if not isinstance(pool, dict):
+        raise ValueError(f"Malformed Hermes credential inventory ({role} store)") from None
+    for entries in pool.values():
+        if not isinstance(entries, list):
+            raise ValueError(f"Malformed Hermes credential inventory ({role} store)") from None
+    return pool
+
+
+def _strict_providers_section(store: dict[str, Any], role: str) -> dict[str, dict]:
+    """The store's ``providers`` section, rejecting malformed shapes."""
+    providers = store.get("providers", {})
+    if not isinstance(providers, dict):
+        raise ValueError(f"Malformed Hermes credential inventory ({role} store)") from None
+    for state in providers.values():
+        if not isinstance(state, dict):
+            raise ValueError(f"Malformed Hermes credential inventory ({role} store)") from None
+    return providers
+
+
+def _strict_global_auth_store() -> dict[str, Any]:
+    """The global-root auth store for strict inventory, or ``{}`` when absent.
+
+    Unlike :func:`_load_global_auth_store` (which degrades to ``{}`` so a bad
+    fallback can never break profile reads), an unreadable or corrupt global
+    store raises: routes the profile lacks would be unknown, and the inventory
+    must not certify them absent. Never quarantines, migrates, or creates.
+    """
+    try:
+        global_path = _global_auth_file_path()
+    except Exception:
+        raise ValueError("Unreadable Hermes credential inventory (global store)") from None
+    if global_path is None:
+        return {}
+    if os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("HOME"):
+        # Same seat belt as _load_global_auth_store: under pytest, never touch
+        # the real user's fallback store (tests that forgot to isolate HERMES_HOME).
+        real_root = Path(os.environ["HOME"]) / ".hermes" / "auth.json"
+        try:
+            if os.path.normcase(os.path.abspath(global_path)) == os.path.normcase(
+                    os.path.abspath(real_root)):
+                return {}
+        except Exception:
+            pass
+    try:
+        global_path.stat()
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        raise ValueError("Unreadable Hermes credential inventory (global store)") from None
+    return _load_auth_store(global_path, preserve_corrupt=False)
+
+
+def configured_credential_slot_counts() -> dict[str, int]:
+    """Return route IDs and counts of persisted credential slots.
+
+    Effective inventory with Hermes's documented profile-wins shadowing: the
+    active profile's pool first, then the read-only global-root fallback for
+    routes the profile has zero entries for (``hermes auth add`` in the
+    profile shadows global). Agent-CLI (``external_process``) logins never
+    fall back — they belong to one profile — mirroring
+    :func:`read_credential_pool`, for pool rows and singleton states alike.
+    Routes with pool entries report row counts; routes with a persisted
+    providers-section state but no pool entries count one slot —
+    structurally, without validity assessment (a stored state occupies its
+    slot the way a pool row does, live or dead). Empty pools and empty states
+    are omitted; custom route IDs are included.
+
+    Read-only and secret-free: no store is created, migrated, quarantined, or
+    written; no entry values, labels, or secret material are read or returned.
+    An unreadable, corrupt, or malformed relevant store raises ``ValueError``
+    with a static message rather than certify an incomplete inventory.
+
+    Absence is unknown, not zero: this covers persisted pool and
+    providers-section slots only. It does not seed entries from environment
+    variables or other sources, so callers must treat a missing route as
+    "not evidenced", never as "unconfigured".
+    """
+    profile_store = _load_auth_store(preserve_corrupt=False)
+    profile_pool = _strict_pool_section(profile_store, "profile")
+    profile_providers = _strict_providers_section(profile_store, "profile")
+    global_store = _strict_global_auth_store()
+    global_pool = _strict_pool_section(global_store, "global")
+    global_providers = _strict_providers_section(global_store, "global")
+
+    merged = {slug: rows for slug, rows in profile_pool.items() if rows}
+    for slug, rows in global_pool.items():
+        if rows and slug not in merged and not pool_is_per_profile(slug):
+            merged[slug] = rows
+    counts = {slug: len(rows) for slug, rows in merged.items()}
+
+    for slug, state in profile_providers.items():
+        if slug not in counts and state:
+            counts[slug] = 1
+    for slug, state in global_providers.items():
+        # Same carve-out as the pool merge: an agent CLI's logins belong to one
+        # profile, so a global singleton state never evidences a per-profile
+        # route (fail closed to unknown, never zero).
+        if slug not in counts and state and not pool_is_per_profile(slug):
+            counts[slug] = 1
+    return counts
 
 
 @overload

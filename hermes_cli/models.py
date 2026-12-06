@@ -12,6 +12,7 @@ import contextvars
 import copy
 import gzip
 import json
+from functools import lru_cache
 import logging
 import os
 import re
@@ -1605,10 +1606,41 @@ def _drop_delisted_opencode_models(normalized: str, rows: Optional[list[str]]) -
     return rows
 
 
+def _is_picker_free_model(model: Any) -> bool:
+    """Whether a catalog id advertises a free tier (OpenRouter ``:free``, ``kilo-auto/free``,
+    ``deepseek-v4-flash-free``). Kept local: pricing truth stays in models_pricing."""
+    text = str(model).casefold()
+    return text.endswith(":free") or text.endswith("-free") or "/free" in text
+
+
+@lru_cache(maxsize=64)
+def _picker_free_first_sort(home: str) -> bool:
+    """Per-HERMES_HOME switch so a multiplexed gateway honours each profile's config."""
+    try:
+        from hermes_cli.config import load_config
+        cfg = load_config() or {}
+        return bool((cfg.get("model_catalog") or {}).get("sort_free_first", False))
+    except Exception:
+        return False
+
+
 def _chat_catalog_rows(models):
-    """Drop generation ids from a chat-catalog list, keeping its list subclass."""
+    """Drop generation ids from a chat-catalog list, keeping its list subclass.
+
+    With ``model_catalog.sort_free_first: true`` the picker rows are free ids first,
+    then case-insensitive alphabetical. Default is the upstream order, unchanged.
+    """
     from hermes_cli.chat_catalog import without_generation_models
-    return without_generation_models(models)
+    rows = without_generation_models(models)
+    try:
+        from hermes_constants import get_hermes_home
+        if not _picker_free_first_sort(str(get_hermes_home())):
+            return rows
+    except Exception:
+        return rows
+    if not rows:
+        return rows
+    return type(rows)(sorted(rows, key=lambda m: (0 if _is_picker_free_model(m) else 1, str(m).casefold())))
 
 
 def _configured_relay_base_url(provider: str, *, respect_opt_in: bool = True) -> str:

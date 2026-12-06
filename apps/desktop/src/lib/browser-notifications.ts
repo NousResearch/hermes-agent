@@ -89,15 +89,30 @@ export interface BrowserFocusSessionOwner {
 type FocusSessionListener = (sessionId: string, owner?: BrowserFocusSessionOwner) => void
 
 const focusSessionListeners = new Set<FocusSessionListener>()
+/** Latest click received while no listener was mounted (e.g. between boot and React's mount effect). */
+let pendingFocusSession: FocusSessionRequest | null = null
 
 /** Same contract as Electron's `onFocusSession`: a notification click names the session to open. */
 export function onBrowserFocusSession(callback: FocusSessionListener): () => void {
   focusSessionListeners.add(callback)
 
+  if (pendingFocusSession) {
+    const pending = pendingFocusSession
+    pendingFocusSession = null
+    callback(pending.sessionId, pending.owner)
+  }
+
   return () => focusSessionListeners.delete(callback)
 }
 
 function focusSession(sessionId: string, owner?: BrowserFocusSessionOwner): void {
+  if (focusSessionListeners.size === 0) {
+    pendingFocusSession = { owner, sessionId }
+
+    return
+  }
+
+  pendingFocusSession = null
   focusSessionListeners.forEach(listener => listener(sessionId, owner))
 }
 

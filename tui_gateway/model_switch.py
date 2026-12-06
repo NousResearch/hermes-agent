@@ -402,6 +402,32 @@ def _reset_session_model_override(sid: str, session: dict) -> dict:
             "confirm_required": False, "scope": "session"}
 
 
+def _noop_model_pick(session: dict | None, raw_input: str) -> str:
+    """The model of a plain ``/model X [--provider P]`` naming the route this session already runs: its live
+    agent's, or (not built yet) the create-time pick it will build on. Such a pick has nothing to switch,
+    so it must not cost a slash worker or a provider revalidation (#161595). Anything a real switch would
+    also change (``--global``/default persistence, ``--once``, ``--reasoning``, ``--refresh``, reset, a
+    fallback-active agent) still switches (``""``). An unpinned live agent is pinned, as the switch would."""
+    from hermes_cli.model_switch import parse_model_switch_args
+    if not isinstance(session, dict):
+        return ""
+    flags = parse_model_switch_args(raw_input)
+    if flags.errors or flags.is_reset or flags.force_refresh or not flags.model_input.strip():
+        return ""
+    with _session_profile_runtime_scope(session):
+        model, provider, one_turn, persist_global, effort = _switch_request(raw_input, flags, None)
+    agent, override = session.get("agent"), session.get("model_override") or {}
+    if one_turn or persist_global or effort or getattr(agent, "_fallback_activated", False):
+        return ""
+    current = (getattr(agent, "model", ""), getattr(agent, "provider", "")) if agent is not None else (
+        override.get("model") or "", override.get("provider") or "")
+    if not current[0] or model.strip() != current[0] or (provider.strip() and provider.strip() != current[1]):
+        return ""
+    if agent is not None and not override:
+        session["model_override"] = {k: getattr(agent, k, "") for k in _RUNTIME_KEYS}
+    return current[0]
+
+
 def _apply_switch_reasoning(sid: str, session, agent, effort: str, *, persist_global: bool, one_turn: bool) -> None:
     """``/model X --reasoning <level>``: the effort rides with the pick and shares its scope. Runs
     AFTER ``agent.switch_model`` (which re-resolves ``reasoning_config`` from config.yaml, so an

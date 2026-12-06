@@ -191,6 +191,9 @@ async def standalone_lifespan(app: "FastAPI"):
         auto_archive_task.cancel()
         eager_reconcile_thread.join()
         await PTY_REGISTRY.close_all()
+        from hermes_cli.web_server_sessions import close_browse_readers
+
+        close_browse_readers()
 
         # PtySession.close() removes markers owned by live registry sessions.
         # This second pass cleans any channel markers left in app state,
@@ -246,6 +249,9 @@ async def http_lifespan(app: FastAPI):
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await PTY_REGISTRY.close_all()
+        from hermes_cli.web_server_sessions import close_browse_readers
+
+        close_browse_readers()
         _unlink_pty_markers(app)
 
 

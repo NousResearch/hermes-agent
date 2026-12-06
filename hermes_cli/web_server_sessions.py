@@ -1,9 +1,13 @@
 """Read-only session browsing, latest-descendant lookup and owner maintenance.
 """
 
+import atexit
 import logging
 import asyncio
+import os
+import threading
 import time
+from collections import OrderedDict
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Dict, Optional
@@ -384,6 +388,215 @@ _SCHEMA_UNAVAILABLE = (
     "gateway to reconcile it; if it persists, run `hermes doctor` for diagnosis. "
     "Browsing does not repair the store.")
 
+# Bounded short-TTL cache for disposable read-only browse handles: keeps SQLite's
+# per-connection page cache warm across frequent dashboard polls without pinning
+# fds (EMFILE) or holding files open indefinitely across `hermes doctor` / unlink.
+_BROWSE_READER_MAX = 4
+_BROWSE_READER_TTL_S = 10.0
+
+
+class _BrowseReaderEntry:
+    __slots__ = ("key", "db_path", "store", "context", "file_id", "last_used_at", "in_use", "invalidated")
+
+    def __init__(self, key: str, db_path: Path, store, context, file_id: tuple[int, int]):
+        self.key = key
+        self.db_path = db_path
+        self.store = store
+        self.context = context
+        self.file_id = file_id
+        self.last_used_at = time.monotonic()
+        self.in_use = True
+        self.invalidated = False
+
+
+class _BorrowedBrowseHandle:
+    """Proxy for a cached read-only Persistence handle whose ``close()`` parks it back in
+    the short-TTL cache (or closes it immediately if invalidated / replaced / expired)."""
+
+    def __init__(self, entry: _BrowseReaderEntry):
+        self._entry = entry
+        self._closed = False
+
+    def __getattr__(self, name: str):
+        return getattr(self._entry.store, name)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is not None:
+            self._entry.invalidated = True
+        self.close()
+        return False
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        _return_browse_reader(self._entry)
+
+
+_browse_readers_lock = threading.Lock()
+_browse_readers: "OrderedDict[str, _BrowseReaderEntry]" = OrderedDict()
+_browse_reaper_timer: Optional[threading.Timer] = None
+
+
+def _browse_cache_key(db_path: Path) -> str:
+    try:
+        return os.path.normcase(str(db_path.resolve()))
+    except OSError:
+        return os.path.normcase(os.path.abspath(str(db_path)))
+
+
+def _browse_file_id(db_path: Path) -> Optional[tuple[int, int]]:
+    try:
+        st = db_path.stat()
+        return (st.st_dev, st.st_ino) if st.st_size > 0 else None
+    except OSError:
+        return None
+
+
+def _close_entry_quietly(entry: _BrowseReaderEntry) -> None:
+    try:
+        entry.context.close()
+    except Exception:
+        _log.debug("browse reader close failed for %s", entry.db_path, exc_info=True)
+
+
+def _schedule_browse_reaper_locked() -> None:
+    global _browse_reaper_timer
+    if _browse_reaper_timer is not None:
+        _browse_reaper_timer.cancel()
+        _browse_reaper_timer = None
+    if not _browse_readers or _BROWSE_READER_TTL_S <= 0:
+        return
+    timer = threading.Timer(_BROWSE_READER_TTL_S, _sweep_expired_browse_readers)
+    timer.daemon = True
+    timer.name = "browse-reader-ttl-reaper"
+    _browse_reaper_timer = timer
+    timer.start()
+
+
+def _sweep_expired_browse_readers() -> None:
+    now = time.monotonic()
+    to_close: list[_BrowseReaderEntry] = []
+    with _browse_readers_lock:
+        expired_keys = [
+            k for k, entry in _browse_readers.items()
+            if not entry.in_use and (entry.invalidated or now - entry.last_used_at >= _BROWSE_READER_TTL_S)
+        ]
+        for k in expired_keys:
+            to_close.append(_browse_readers.pop(k))
+        if _browse_readers:
+            _schedule_browse_reaper_locked()
+    for entry in to_close:
+        _close_entry_quietly(entry)
+
+
+def _checkout_browse_reader(db_path: Path) -> Optional[_BorrowedBrowseHandle]:
+    if _BROWSE_READER_TTL_S <= 0 or _BROWSE_READER_MAX <= 0:
+        return None
+    key = _browse_cache_key(db_path)
+    file_id = _browse_file_id(db_path)
+    if file_id is None:
+        return None
+    now = time.monotonic()
+    stale: list[_BrowseReaderEntry] = []
+    chosen: Optional[_BrowseReaderEntry] = None
+    with _browse_readers_lock:
+        for k in [
+            k for k, e in _browse_readers.items()
+            if not e.in_use and (e.invalidated or now - e.last_used_at >= _BROWSE_READER_TTL_S)
+        ]:
+            stale.append(_browse_readers.pop(k))
+        entry = _browse_readers.get(key)
+        if entry is not None and not entry.in_use:
+            if entry.file_id == file_id and not entry.invalidated:
+                entry.in_use = True
+                entry.last_used_at = now
+                _browse_readers.move_to_end(key)
+                chosen = entry
+            else:
+                stale.append(_browse_readers.pop(key))
+    for old in stale:
+        _close_entry_quietly(old)
+    return _BorrowedBrowseHandle(chosen) if chosen is not None else None
+
+
+def _park_browse_reader(key: str, db_path: Path, store, context, file_id: tuple[int, int]) -> _BorrowedBrowseHandle:
+    entry = _BrowseReaderEntry(key, db_path, store, context, file_id)
+    evicted: Optional[_BrowseReaderEntry] = None
+    with _browse_readers_lock:
+        existing = _browse_readers.get(key)
+        if existing is None:
+            _browse_readers[key] = entry
+            _browse_readers.move_to_end(key)
+            if len(_browse_readers) > _BROWSE_READER_MAX:
+                for k, cand in list(_browse_readers.items()):
+                    if k != key and not cand.in_use:
+                        evicted = _browse_readers.pop(k)
+                        break
+        else:
+            # Concurrent request already holds the cache slot for this path; dispose on close.
+            entry.invalidated = True
+    if evicted is not None:
+        _close_entry_quietly(evicted)
+    return _BorrowedBrowseHandle(entry)
+
+
+def _return_browse_reader(entry: _BrowseReaderEntry) -> None:
+    should_close = False
+    if entry.invalidated or _BROWSE_READER_TTL_S <= 0 or _browse_file_id(entry.db_path) != entry.file_id:
+        should_close = True
+    with _browse_readers_lock:
+        current = _browse_readers.get(entry.key)
+        if should_close or entry.invalidated:
+            if current is entry:
+                _browse_readers.pop(entry.key, None)
+            should_close = True
+        elif current is entry:
+            entry.in_use = False
+            entry.last_used_at = time.monotonic()
+            _browse_readers.move_to_end(entry.key)
+            _schedule_browse_reaper_locked()
+        else:
+            should_close = True
+    if should_close:
+        _close_entry_quietly(entry)
+
+
+def invalidate_browse_reader(db_path: Path) -> None:
+    """Close any idle cached browse reader for ``db_path`` (and mark an in-flight one for close)."""
+    key = _browse_cache_key(db_path)
+    to_close: Optional[_BrowseReaderEntry] = None
+    with _browse_readers_lock:
+        entry = _browse_readers.get(key)
+        if entry is not None:
+            entry.invalidated = True
+            if not entry.in_use:
+                to_close = _browse_readers.pop(key)
+    if to_close is not None:
+        _close_entry_quietly(to_close)
+
+
+def close_browse_readers() -> None:
+    """Close every cached browse reader (called on server shutdown and in test teardown)."""
+    global _browse_reaper_timer
+    to_close: list[_BrowseReaderEntry] = []
+    with _browse_readers_lock:
+        if _browse_reaper_timer is not None:
+            _browse_reaper_timer.cancel()
+            _browse_reaper_timer = None
+        for entry in list(_browse_readers.values()):
+            entry.invalidated = True
+            if not entry.in_use:
+                to_close.append(_browse_readers.pop(entry.key))
+    for entry in to_close:
+        _close_entry_quietly(entry)
+
+
+atexit.register(close_browse_readers)
+
 
 def _open_session_db_at_path(db_path: Path, *, read_only: bool):
     """A storage interface handle on ``db_path``, which the caller closes. Browsing never initializes or repairs
@@ -405,7 +618,12 @@ def _open_session_db_at_path(db_path: Path, *, read_only: bool):
     from storage_errors import is_malformed_db_error
 
     if not read_only:
+        invalidate_browse_reader(db_path)
         return open_persistence(profile_scope(home=db_path.parent))
+
+    cached = _checkout_browse_reader(db_path)
+    if cached is not None:
+        return cached
 
     try:
         initialized = db_path.stat().st_size > 0
@@ -418,6 +636,7 @@ def _open_session_db_at_path(db_path: Path, *, read_only: bool):
 
     def reader():
         # The drift probe runs on the reader's own connection as it opens: one connection per browse.
+        file_id = _browse_file_id(db_path)
         context = ExitStack()
         store = context.enter_context(open_persistence_reader(db_path, check_drift=True))
         try:
@@ -425,6 +644,8 @@ def _open_session_db_at_path(db_path: Path, *, read_only: bool):
         except BaseException:
             context.close()
             raise
+        if _BROWSE_READER_TTL_S > 0 and _BROWSE_READER_MAX > 0 and file_id is not None:
+            return _park_browse_reader(_browse_cache_key(db_path), db_path, store, context, file_id)
         # The reader stays open while its handle lives; the handle's ``close`` releases it.
         store._context = context
         return store
@@ -436,6 +657,7 @@ def _open_session_db_at_path(db_path: Path, *, read_only: bool):
             # A missing declared table/column is upgrade drift, not corruption (#140315): catch
             # an unowned store up once under its runtime lock, refuse by name when a gateway
             # owns it. Never destructive: additive DDL only, no repair from browse.
+            invalidate_browse_reader(db_path)
             try:
                 open_store_admin(db_path, read_only=False).reconcile_drift_for_browse()
             except DeclarativeDrift as drift:

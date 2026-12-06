@@ -10,6 +10,7 @@ underlying ``resolve_runtime_provider`` (real provider-catalog I/O)
 runs once per distinct slot, not once per create() iteration.
 """
 
+import time
 import types
 
 import pytest
@@ -190,6 +191,57 @@ def test_slot_runtime_cache_expires_after_ttl(monkeypatch):
     )
     assert moa._slot_runtime(slot)["api_key"] == "key-2"
     assert calls["n"] == 2
+
+
+def test_slot_runtime_cache_evicts_expired_entries(monkeypatch):
+    import agent.moa_loop as moa
+
+    moa._runtime_cache.clear()
+    old_key = ("old-home", "openai", "old-model")
+    moa._runtime_cache[old_key] = (
+        time.monotonic() - moa._RUNTIME_CACHE_TTL_SECONDS - 1,
+        {"provider": "openai", "model": "old-model", "api_key": "old-key"},
+    )
+
+    import hermes_cli.runtime_provider as rt_mod
+    monkeypatch.setattr(
+        rt_mod,
+        "resolve_runtime_provider",
+        lambda **kw: {"base_url": "http://x", "api_key": "new-key", "api_mode": None},
+    )
+    monkeypatch.setattr(moa, "hermes_home_key", lambda: "new-home", raising=False)
+
+    moa._slot_runtime({"provider": "openai", "model": "new-model"})
+    assert old_key not in moa._runtime_cache
+
+
+def test_slot_runtime_cache_is_bounded_and_evicts_oldest(monkeypatch):
+    """Fresh (unexpired) entries cannot grow without bound either: once the
+    cap is reached, the oldest-stamped entry makes room for the new one."""
+    import agent.moa_loop as moa
+
+    moa._runtime_cache.clear()
+    now = time.monotonic()
+    for i in range(moa._RUNTIME_CACHE_MAX_ENTRIES):
+        moa._runtime_cache[("home", "openai", f"model-{i:04d}")] = (
+            now - (moa._RUNTIME_CACHE_MAX_ENTRIES - i), {"provider": "openai"},
+        )
+    oldest_key = ("home", "openai", "model-0000")
+    newest_key = ("home", "openai", f"model-{moa._RUNTIME_CACHE_MAX_ENTRIES - 1:04d}")
+
+    import hermes_cli.runtime_provider as rt_mod
+    monkeypatch.setattr(
+        rt_mod,
+        "resolve_runtime_provider",
+        lambda **kw: {"base_url": "http://x", "api_key": "new-key", "api_mode": None},
+    )
+
+    moa._slot_runtime({"provider": "openai", "model": "new-model"})
+
+    assert len(moa._runtime_cache) == moa._RUNTIME_CACHE_MAX_ENTRIES
+    assert oldest_key not in moa._runtime_cache
+    assert newest_key in moa._runtime_cache
+    assert any(key[2] == "new-model" for key in moa._runtime_cache)
 
 
 def test_slot_runtime_resolution_error_is_not_cached(monkeypatch):

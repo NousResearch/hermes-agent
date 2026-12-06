@@ -37,6 +37,8 @@ def _screen_status(args) -> int:
 
 
 def _screen_start(args) -> int:
+    from hermes_cli.plugins import get_plugin_manager
+    get_plugin_manager().discover_and_load()
     from bots.desktop import runtime
     try:
         st = runtime.start()

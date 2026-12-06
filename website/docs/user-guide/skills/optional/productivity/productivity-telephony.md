@@ -20,7 +20,7 @@ Provision Twilio numbers, SMS/MMS, and AI outbound calls.
 | Author | Nous Research |
 | License | MIT |
 | Platforms | linux, macos, windows |
-| Tags | `telephony`, `phone`, `sms`, `mms`, `voice`, `twilio`, `bland.ai`, `vapi`, `calling`, `texting` |
+| Tags | `telephony`, `phone`, `sms`, `mms`, `voice`, `twilio`, `bland.ai`, `vapi`, `clawcall`, `calling`, `texting` |
 | Related skills | [`maps`](../../bundled/productivity/productivity-maps.md), [`google-workspace`](../../bundled/productivity/productivity-google-workspace.md), [`agentmail`](../../optional/email/email-agentmail.md) |
 
 ## Reference: full SKILL.md
@@ -42,6 +42,8 @@ It ships with a helper script, `scripts/telephony.py`, that can:
 - make direct Twilio calls using TwiML `<Say>` or `<Play>`
 - import the owned Twilio number into Vapi
 - place outbound AI calls through Bland.ai or Vapi
+
+ClawCall, a hosted outbound calling service connected over remote MCP (or a community plugin), is covered under Provider setup. The helper script does not drive it.
 
 ## What this solves
 
@@ -116,6 +118,23 @@ Use **Twilio direct call** with a public audio URL.
 Why:
 - easiest way to play a custom MP3
 - pairs well with Hermes `text_to_speech` plus a public file host or tunnel
+
+### 5) "I want outbound AI calls in the US without setting up Twilio, Bland, or Vapi"
+Use **ClawCall**, connected as a remote MCP server.
+
+Why:
+- no Twilio account, owned number, or webhook server to set up
+- connects as a remote MCP server with a browser sign-in, so there is no API key to manage
+- Hermes stays in the call: when the other side asks something the request did not cover, the phone agent asks Hermes over MCP, Hermes answers (from its memory, files, or by asking the user), and the phone agent passes the answer on while the other side waits
+- handles phone menus, hold, and voicemail
+- can ring the user in when only they can decide
+
+Tradeoffs:
+- US (+1) numbers only
+- no SMS / MMS
+- mid-call questions need the MCP connection; the community plugin uses the REST API and does not get them
+- it is a paid service after a free trial (see Provider setup)
+- calls go out from ClawCall's numbers, so this path does not give Hermes a number of its own; use Twilio for that
 
 ## Files and persistent state
 
@@ -233,6 +252,26 @@ If you already know the Vapi phone number ID, save it directly:
 ```bash
 python "$SCRIPT" save-vapi your_vapi_api_key --phone-number-id vapi_phone_number_id_here
 ```
+
+### ClawCall — hosted outbound AI calls (remote MCP or community plugin)
+
+ClawCall is a hosted service for US phone calls. It is not part of `scripts/telephony.py`, so `diagnose` and `ai-call` do not cover it. There are two ways to connect it.
+
+**Remote MCP (recommended).** Add it to `~/.hermes/config.yaml`:
+
+```yaml
+mcp_servers:
+  clawcall:
+    url: "https://api.clawcall.dev/mcp"
+    auth: oauth
+    trust: untrusted
+```
+
+Then run `hermes mcp login clawcall` and sign in once in the browser (a ClawCall account is created during sign-in). Start a new session or `/reload mcp`. Over MCP, Hermes places the call with `place_call` and then follows it with `track_call` until the call ends. While it follows the call, `track_call` returns any question the phone agent has; Hermes replies through `track_call` and the phone agent relays the answer. Hermes should stay on `track_call` until `ended`, because an unanswered question keeps the other side waiting. With `trust: untrusted`, Hermes asks before each write-capable ClawCall tool runs, so placing the call stays an explicit approval; approve `track_call` for the session so the follow-up loop is not interrupted by a prompt on every poll.
+
+**Community plugin (API key).** `hermes plugins install clawcall` and set `CLAWCALL_API_KEY` from the ClawCall dashboard (API keys). It places, follows and ends calls over the REST API, without mid-call questions. Marketplace page: https://hermes-agent.nousresearch.com/marketplace/clawcall.
+
+Setup guide: https://clawcall.dev/guides/hermes-mcp. The first 30 calls or 30 minutes are free, then $8.99 a month; see https://clawcall.dev/pricing for current plans. The safety rules above apply: confirm the destination and the task with the user before placing a call.
 
 ## Diagnose current state
 
@@ -412,6 +451,7 @@ Those would require more infrastructure than a pure optional skill.
 - `twilio-inbox` polls the REST API; it is not instant push delivery.
 - Vapi outbound calling still depends on having a valid imported number.
 - Bland is easiest, but not always the best-sounding.
+- ClawCall places US (+1) calls only and does not send texts.
 - Do not store arbitrary third-party phone numbers in Hermes memory.
 
 ## Verification checklist

@@ -62,7 +62,9 @@ class NousProfile(ProviderProfile):
             return {}, {}
         if reasoning_config is None:
             return {"reasoning": {"enabled": True, "effort": "medium"}}, {}
-        rc = dict(reasoning_config)
+        # Own clamp: the Portal wire stops at ``max``; Hermes-internal ``ultra`` must never reach it,
+        # whichever caller built the config (delegation/gateway paths included).
+        rc = dict(self.clamp_wire_reasoning(reasoning_config) or {})
         if rc.get("enabled") is False and self._cannot_disable_reasoning(model):
             return {}, {}
         return {"reasoning": rc}, {}

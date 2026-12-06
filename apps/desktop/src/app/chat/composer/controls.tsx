@@ -29,6 +29,7 @@ import { sendButtonDisabled } from './paused-reply'
 import { ReasoningPill } from './reasoning-pill'
 import { StartVoiceButton } from './start-voice-button'
 import type { ChatBarState, VoiceStatus } from './types'
+import { useVoiceStart } from './voice-engine-rows'
 import { VoiceFan } from './voice-fan'
 import { VoiceMenu } from './voice-menu'
 import { ComposerWorkspaceControls } from './workspace-controls'
@@ -105,6 +106,8 @@ export function ComposerControls({
   const { t } = useI18n()
   const c = t.composer
   const hudMode = useStore($hudMode)
+  // A plugin voice engine chosen in the picker takes the start press (composer.voiceEngines).
+  const startVoice = useVoiceStart(conversation.onStart)
 
   if (conversation.active) {
     return <ConversationPill {...conversation} disabled={disabled} />
@@ -126,7 +129,7 @@ export function ComposerControls({
       autoSpeak={autoSpeak}
       disabled={disabled}
       onDictate={onDictate}
-      onStartConversation={conversation.onStart}
+      onStartConversation={startVoice}
       onToggleAutoSpeak={onToggleAutoSpeak}
       state={state}
       voiceStatus={voiceStatus}
@@ -192,7 +195,7 @@ export function ComposerControls({
         canSubmit={canSubmit}
         disabled={disabled}
         hasComposerPayload={hasComposerPayload}
-        onStartConversation={conversation.onStart}
+        onStartConversation={startVoice}
         redesigned={redesigned}
         sendLabel={sendLabel}
         sendWhileDisabled={sendWhileDisabled}

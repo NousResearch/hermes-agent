@@ -15,16 +15,14 @@ import asyncio
 import os
 import threading
 import time
+from pathlib import Path
 from typing import Optional
 from utils import atomic_json_write, read_json_or_empty
 
 _MAX_ENTRIES = 1000
 _MAX_TEXT_CHARS = 2000
-# ``atomic_json_write`` makes each WRITE atomic, not the load/merge/save triple.
-# ``record_async`` runs ``_update`` on worker threads, so two concurrent callers
-# (two inbound WhatsApp-Cloud messages, a Telegram send racing an edit) would
-# otherwise each load the same pre-state and the later ``os.replace`` drops the
-# other key.
+_MAX_SPLIT_PART_CHARS = 32768
+# Serialize worker threads as well as standalone sends racing the gateway.
 _LOCK = threading.Lock()
 
 
@@ -35,21 +33,26 @@ def _store_path() -> str:
 
 def _update(chat_id, message_id, fields: dict) -> bool:
     """Merge ``fields`` into the ``(chat_id, message_id)`` entry; False (nothing raised) on any failure."""
+    return _update_entries({f"{chat_id}:{message_id}": fields})
+
+
+def _update_entries(updates: dict[str, dict]) -> bool:
+    from hermes_cli.active_sessions import _FileLock
+
     path = _store_path()
-    with _LOCK:
-        try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
+    try:
+        with _LOCK, _FileLock(Path(f"{path}.lock"), timeout=1):
             data = read_json_or_empty(path)
-            key = f"{chat_id}:{message_id}"
-            entry = data.get(key)
-            entry = entry if isinstance(entry, dict) else {}
-            data[key] = {**entry, **fields, "ts": int(time.time())}
+            now = time.time()
+            for key, fields in updates.items():
+                entry = _get_entry(data, key)
+                data[key] = {**entry, **fields, "ts": now}
             if len(data) > _MAX_ENTRIES:  # trim oldest by timestamp
-                for k, _ in sorted(data.items(), key=lambda kv: kv[1].get("ts", 0))[: len(data) - _MAX_ENTRIES]:
+                for k in sorted(data, key=lambda key: _get_entry(data, key).get("ts", 0))[:len(data) - _MAX_ENTRIES]:
                     data.pop(k, None)
             atomic_json_write(path, data, indent=None)  # see _LOCK
-        except Exception:
-            return False
+    except (OSError, RuntimeError, ValueError, TypeError):
+        return False
     return True
 
 
@@ -79,16 +82,55 @@ async def record_media_async(chat_id, message_id, media: list[tuple[str, str]]) 
     await asyncio.to_thread(record_media, chat_id, message_id, media)
 
 
+def _get_entry(data: dict, key: str) -> dict:
+    entry = data.get(key)
+    return entry if isinstance(entry, dict) else {}
+
+
 def _entry(chat_id, message_id) -> dict:
     if message_id is None or chat_id is None:
         return {}
-    entry = read_json_or_empty(_store_path()).get(f"{chat_id}:{message_id}")
-    return entry if isinstance(entry, dict) else {}
+    return _get_entry(read_json_or_empty(_store_path()), f"{chat_id}:{message_id}")
 
 
 def lookup(chat_id, message_id) -> Optional[str]:
     """Return stored text for ``(chat_id, message_id)`` or ``None``."""
     return _entry(chat_id, message_id).get("t") or None
+
+
+async def record_split_part(
+    scope: str, chat_id: str, message_id: str, text: str, prior_ids: list[str], total: int,
+) -> bool:
+    """Publish the acknowledged part and the ordered delivery in one index write."""
+    ids = list(dict.fromkeys([*prior_ids, message_id]))
+    root_id = ids[0]
+    updates = {f"{scope}:{root_id}": {"split_ids": ids, "split_total": total}}
+    updates.setdefault(f"{scope}:{message_id}", {}).update(
+        split_root=root_id, split_text=text[:_MAX_SPLIT_PART_CHARS],
+        split_truncated=len(text) > _MAX_SPLIT_PART_CHARS,
+    )
+    updates[f"{chat_id}:{message_id}"] = {"t": text[:_MAX_TEXT_CHARS]}
+    return await asyncio.to_thread(_update_entries, updates)
+
+
+def lookup_split(scope: str, message_id: str) -> Optional[str]:
+    """Resolve an indexed split delivery using only confirmed, retained parts."""
+    data = read_json_or_empty(_store_path())
+    root_id = _get_entry(data, f"{scope}:{message_id}").get("split_root")
+    if not isinstance(root_id, str):
+        return None
+    root = _get_entry(data, f"{scope}:{root_id}")
+    ids = root.get("split_ids") or []
+    if not isinstance(ids, list) or message_id not in ids:
+        return None
+    rows = [_get_entry(data, f"{scope}:{part_id}") for part_id in ids]
+    retained = [row for row in rows if row.get("split_root") == root_id and isinstance(row.get("split_text"), str)]
+    if not retained:
+        return None
+    text = "\n\n".join(row["split_text"] for row in retained)
+    if len(retained) != root.get("split_total") or any(row.get("split_truncated") for row in retained):
+        text += "\n\n[Incomplete split delivery. Some text is unavailable.]"
+    return text
 
 
 def record_marker(chat_id, message_ids, key: str, value: str) -> None:

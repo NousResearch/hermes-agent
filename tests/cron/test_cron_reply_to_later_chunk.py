@@ -146,16 +146,22 @@ def test_an_unreadable_sent_index_leaves_ordinary_replies_working(tmp_path, monk
 def test_telegram_standalone_sender_reports_every_chunk_id(monkeypatch):
     """The out-of-gateway sender exposes all chunk ids, not only the last one."""
     from tests.tools.test_telegram_send_message_chunk_mdv2 import _install_telegram_mock, _no_proxy
+    from plugins.platforms.telegram.adapter import TelegramAdapter
     from plugins.platforms.telegram.standalone import _send_telegram
 
     _no_proxy(monkeypatch)
     sent = iter(range(500, 510))
     bot = MagicMock()
-    bot.send_message = AsyncMock(side_effect=lambda **_kw: SimpleNamespace(message_id=next(sent)))
+    bot.send_message = AsyncMock(side_effect=lambda **_kw: SimpleNamespace(message_id=next(sent), chat_id=123))
     _install_telegram_mock(monkeypatch, MagicMock(return_value=bot))
-    result = asyncio.run(_send_telegram("tok", "123", "line of text\n" * 700))
+    token = "12345:fake-token"
+    result = asyncio.run(_send_telegram(token, "@review_chat", "line of text\n" * 700 + "Report ID R42"))
     assert result["success"] is True, result
     assert result["delivered_message_ids"] == ["500", "501", "502"]
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token=token))
+    message = SimpleNamespace(reply_to_message=SimpleNamespace(message_id=500), chat=SimpleNamespace(id=123))
+    _, text = adapter._reply_context(message)
+    assert "Report ID R42" in text
 
 
 def test_a_partial_standalone_split_send_frames_replies_to_its_landed_chunks(monkeypatch):

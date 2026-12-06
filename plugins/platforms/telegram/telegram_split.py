@@ -16,6 +16,24 @@ from typing import Any, Optional
 REPLY_FILE_MAX_BYTES = 45 * 1024 * 1024
 
 
+def split_reply_scope(chat_id: str, token: Optional[str]) -> str:
+    """Namespace delivery IDs by bot without storing its credential."""
+    bot_id = token.partition(":")[0] if isinstance(token, str) else ""
+    return f"telegram:split:{bot_id if bot_id.isdecimal() else ''}:{chat_id}"
+
+
+def sent_chat_id(message: Any, fallback: str | int) -> str | int:
+    """Use the ID Telegram will include on replies, even when the send used an @username."""
+    if isinstance(message, dict):
+        result = message.get("result")
+        receipt = result if isinstance(result, dict) else message
+        chat = receipt.get("chat")
+        chat_id = chat.get("id") if isinstance(chat, dict) else None
+    else:
+        chat_id = getattr(message, "chat_id", None)
+    return chat_id if isinstance(chat_id, int) else fallback
+
+
 def split_reply_anchor(adapter: Any, chat_id: str, reply_to: Optional[str],
                        metadata: Optional[dict[str, Any]], parts: int) -> Optional[str]:
     """``reply_to`` for a reply sent as ``parts`` messages: dropped for a split reply when

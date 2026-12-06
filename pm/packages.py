@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Literal, Optional
 
 from pm.elf import ElfError, runpath, set_runpath
-from pm.filesystem import long_root, native, remove_tree, retry_held
+from pm.filesystem import copy_file, copy_file2, long_root, native, remove_tree, retry_held
 from pm.package import (
     DebPackage,
     InstallError,
@@ -290,7 +290,7 @@ class Python(_BionicDebArm, BinaryPackage, DebPackage):
         # under the POSIX name is the same interpreter. Staged before publish, so the recorded
         # tree digest covers it.
         if target.startswith("win32"):
-            shutil.copy2(staged / "python.exe", staged / WINDOWS_PYTHON3)
+            copy_file2(staged / "python.exe", staged / WINDOWS_PYTHON3)
 
     def verify(self, entry: Path, target: str) -> str:
         reason = super().verify(entry, target)
@@ -383,7 +383,7 @@ def _copy_seed_file(src: str | os.PathLike, dst: str | os.PathLike) -> str | os.
     fd, staging = tempfile.mkstemp(prefix=".seed-", dir=Path(dst).parent)
     os.close(fd)
     try:
-        shutil.copy2(src, staging)
+        copy_file2(src, staging)
         os.replace(staging, dst)
     finally:
         Path(staging).unlink(missing_ok=True)
@@ -997,7 +997,7 @@ class Venv(StatePackage):
             resolved_lock = generation / "workspace" / "uv.lock"
             if replay is None:
                 # What core's lock held for this build: the next one moves only the pins core moves.
-                shutil.copyfile(project / "uv.lock", resolved_lock.with_name(CORE_LOCK_RECORD))
+                copy_file(project / "uv.lock", resolved_lock.with_name(CORE_LOCK_RECORD))
             environment.check(resolved_lock)
             if repair:
                 from pm.environments import venv_command
@@ -1330,7 +1330,7 @@ class Git(BinaryPackage):
             prefix=".sfx-", dir=staged.parent, ignore_cleanup_errors=True
         ) as work:
             exe = Path(work) / archive.name
-            shutil.copy2(archive, exe)
+            copy_file2(archive, exe)
             # No pipes: RunProgram children would inherit them and hold run()
             # open past the stub's exit. Under -y the stub prints nothing anyway.
             try:
@@ -1473,7 +1473,7 @@ def stage_python_vcruntime(package_name: str, store: Store, staged: Path, target
     if not runtime.is_file():
         raise InstallError(package_name, f"python's entry has no {runtime.name}")
     # App-local copy: the Windows loader searches the exe's folder first, and the entry digest covers it.
-    shutil.copy2(runtime, staged / runtime.name)
+    copy_file2(runtime, staged / runtime.name)
 
 
 @register
@@ -1818,7 +1818,7 @@ class LlamaCpp(BinaryPackage):
         # probe is what proves the libraries resolve.
         libs = sorted((staged / "usr" / "lib").glob("*/libgomp.so.1"))
         if libs:
-            shutil.copyfile(libs[0], staged / "libgomp.so.1")
+            copy_file(libs[0], staged / "libgomp.so.1")
             shutil.rmtree(staged / "usr")
 
 

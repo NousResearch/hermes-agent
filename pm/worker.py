@@ -135,7 +135,9 @@ def main():
     request = receive()
     if request is None:
         raise RuntimeError("PM client disconnected")
+    from pm.filesystem import install_zero_byte_copy_guard
     from pm.runtime import lease_current_runtime
+    install_zero_byte_copy_guard()
     lease_current_runtime()
     while True:
         _serve(request, receive, wire, pause)

@@ -238,6 +238,19 @@ def _job_rows(job: dict[str, Any]) -> list[tuple[str, str]]:
     # would otherwise reach `", ".join(None)` and crash the whole listing (#32896).
     deliver = job.get("deliver") or ["local"]
     skills = job.get("skills") or ([job["skill"]] if job.get("skill") else [])
+    # `enabled_toolsets` is three-state: unset = every default toolset, [] = an explicit
+    # zero-tool allowlist (never widened), a list = that allowlist. Print all three, because
+    # "no Toolsets row" and "no tools at all" are opposite answers to the same question.
+    _toolsets = job.get("enabled_toolsets")
+    if _toolsets is None:
+        toolsets_row = ""
+    elif not _toolsets:
+        toolsets_row = "none (explicit empty allowlist)"
+    else:
+        toolsets_row = ", ".join(_toolsets)
+    _model_row = job.get("model") or ""
+    if _model_row and job.get("pinned"):
+        _model_row += " (pinned)"
     monitor_source = job.get("monitor_script") or job.get("monitor_url")
     mon_state = job.get("monitor_state") or {}
     latest_execution = job.get("latest_execution") or {}
@@ -248,7 +261,13 @@ def _job_rows(job: dict[str, Any]) -> list[tuple[str, str]]:
          else ""),
         ("Changed", mon_state.get("last_changed_at") if monitor_source else ""),
         ("Mode", color("no-agent", Colors.DIM) + " (script stdout delivered directly)"
-         if job.get("no_agent") else ""),
+         if job.get("no_agent") else color("agent", Colors.DIM) + " (model runs each tick, then delivers)"),
+        ("Toolsets", toolsets_row),
+        ("Model", _model_row),
+        # The first prompt line is what reveals how a job actually behaves; without it a job is
+        # copied from its delivery target alone, which is how "same as X" guesses go wrong.
+        ("Prompt", _short_reason(job.get("prompt"), 110)
+         if job.get("prompt") and not job.get("no_agent") else ""),
         ("Timezone", job.get("timezone")),
         ("Grace", f"{job['grace_minutes']} min" if job.get("grace_minutes") is not None else ""),
         ("Workdir", job.get("workdir")),

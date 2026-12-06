@@ -58,7 +58,15 @@ function ScaledChatStage() {
   }, [])
 
   useStickyPromptClip({ contentRef, edgeRef, paneVisible: true, rows: 'fixture', scrollRef })
-  const fit = useComposerMetrics({ composerDockRef, composerRef, composerSurfaceRef, editorRef, poppedOut: false })
+
+  const fit = useComposerMetrics({
+    composerDockRef,
+    composerRef,
+    composerSurfaceRef,
+    editorRef,
+    poppedOut: false,
+    running: false
+  })
 
   return (
     <div

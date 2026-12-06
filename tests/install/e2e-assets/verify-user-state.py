@@ -31,6 +31,10 @@ Two things are deliberately NOT failed on:
   (the schema-columns memo moves whenever a release changes the session schema),
   so it is advisory, except the subdirs backup keeps because nothing can rebuild
   them (delivered media, the citations ledger), which stay judged.
+* ``profiles/<name>/logs/**`` is the product's own diagnostics, as the home's
+  ``logs/`` is (never walked here): a gateway serving every profile appends to a
+  profile's ``agent.log`` whenever it logs for that profile, inside the verified
+  window or not, so it is advisory.
 
 Ownership: the ``plugins/**`` trees belong to verify-plugin-preservation.py —
 that contract (nothing deleted or modified, additions tolerated) is already
@@ -63,6 +67,7 @@ PLUGIN_ROOT = "plugins"
 SKILLS_ROOT = "skills"
 SKILL_ARCHIVE = ".archive"
 CACHE_DIR = "cache"
+LOGS_DIR = "logs"
 # hermes_cli.backup._KEPT_CACHE_SUBDIRS: durable artifacts nothing can rebuild.
 KEPT_PROFILE_CACHE_SUBDIRS = frozenset({
     "images", "audio", "videos", "documents", "screenshots", "citations", "generated"})
@@ -163,7 +168,7 @@ def _is_bundled_skill(rel: str, *, profiles: bool) -> bool:
     if not profiles:
         return parts[0] == SKILLS_ROOT and not (
             len(parts) > 1 and parts[1] == SKILL_ARCHIVE)
-    if _is_profile_cache(parts):
+    if _is_profile_cache(parts) or _is_profile_logs(parts):
         return True
     if len(parts) >= 3 and parts[2] == SKILLS_ROOT:
         return not (len(parts) > 3 and parts[3] == SKILL_ARCHIVE)
@@ -178,13 +183,17 @@ def _is_profile_cache(parts: list[str]) -> bool:
     session schema and rewritten whenever a release changes that schema. Only
     rebuildable entries are advisory. The subdirs hermes_cli/backup.py keeps because
     nothing can rebuild them (delivered media, the citations ledger) stay judged, as
-    does the cache/ dir itself. *parts* is ``profiles/<name>/...`` from the home
-    walk or ``<name>/...`` from a --profiles-dir walk; both are handled.
+    does the cache/ dir itself. *parts* is always ``profiles/<name>/...``: a
+    --profiles-dir walk is keyed under the same prefix (see _walk_root).
     """
-    if parts and parts[0] == PROFILES_DIR:
-        parts = parts[1:]
-    return (len(parts) >= 3 and parts[1] == CACHE_DIR
-            and parts[2] not in KEPT_PROFILE_CACHE_SUBDIRS)
+    return (len(parts) >= 4 and parts[0] == PROFILES_DIR and parts[2] == CACHE_DIR
+            and parts[3] not in KEPT_PROFILE_CACHE_SUBDIRS)
+
+
+def _is_profile_logs(parts: list[str]) -> bool:
+    """An entry under a profile's logs/ (see the module docstring); *parts* as in
+    _is_profile_cache."""
+    return len(parts) >= 4 and parts[0] == PROFILES_DIR and parts[2] == LOGS_DIR
 
 
 def _env_key_hashes(path: str) -> dict[str, str]:
@@ -363,7 +372,7 @@ def _read_entry_record(abs_path: str) -> dict:
     return {"kind": "other"}
 
 
-def _walk_root(home: str, root_rel: str, *, profiles: bool, judged: bool):
+def _walk_root(home: str, root_rel: str, *, profiles: bool, judged: bool, prefix: str = ""):
     """Yield (rel_path, abs_path, judged) for every entry under a root, pruning
     the trees owned elsewhere (plugins).
 
@@ -372,11 +381,14 @@ def _walk_root(home: str, root_rel: str, *, profiles: bool, judged: bool):
     roots (``tools.skills_sync``), so it is advisory-only -- except
     ``<skills>/.archive/**``, which holds restorable USER skills and therefore
     stays judged.
+
+    *prefix* keys a walk of a tree that lives elsewhere as if it sat in the home
+    (``profiles/`` for --profiles-dir), so every classifier sees one path shape.
     """
     root_abs = os.path.join(home, root_rel.replace("/", os.sep))
     if not _lexists(root_abs):
         return
-    yield root_rel, root_abs, judged and not _is_bundled_skill(root_rel, profiles=profiles)
+    yield prefix + root_rel, root_abs, judged and not _is_bundled_skill(prefix + root_rel, profiles=profiles)
     # Top-level entries include plain FILES (config.yaml, state.db): only a real
     # directory can be descended, and a symlink must never be followed.
     if _is_link(root_abs) or not os.path.isdir(root_abs):
@@ -390,7 +402,7 @@ def _walk_root(home: str, root_rel: str, *, profiles: bool, judged: bool):
             raise ScanError(f"unreadable under {home}: {exc}") from exc
         for name in names:
             abs_path = os.path.join(current, name)
-            rel = os.path.relpath(abs_path, home).replace(os.sep, "/")
+            rel = prefix + os.path.relpath(abs_path, home).replace(os.sep, "/")
             if _owns_plugins(rel, profiles=profiles):
                 continue
             # The judged skills/.archive tree is walked as its own root, so the
@@ -438,12 +450,13 @@ def snapshot_home(home: str, profiles_dir: str | None = None) -> dict:
                 entries[rel] = _entry_record(abs_path)
                 if os.path.isdir(abs_path) and not _is_link(abs_path):
                     for sub_rel, sub_abs, sub_judged in _walk_root(
-                            override_abs, name, profiles=True, judged=True):
-                        if sub_rel == name:
+                            override_abs, name, profiles=True, judged=True,
+                            prefix=PROFILES_DIR + "/"):
+                        if sub_rel == rel:
                             continue
                         record = _entry_record_unless_vanished(sub_rel, sub_abs)
                         if record is not None:
-                            (entries if sub_judged else advisory)[f"{PROFILES_DIR}/{sub_rel}"] = record
+                            (entries if sub_judged else advisory)[sub_rel] = record
 
     return {
         "schema": SCHEMA_VERSION,

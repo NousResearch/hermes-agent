@@ -261,11 +261,6 @@ class CLILoopsMixin:
         with self._busy_command(self._slow_command_status(cmd_original)):
             self._handle_skills_command(cmd_original)
 
-    def _cmd_egress(self, cmd_original: str):
-        from hermes_cli.slash_exec import CommandContext, execute_command
-        text = execute_command("egress", CommandContext(surface="cli")).text
-        self._console_print(text, highlight=False, markup=False)
-
     def _cmd_statusbar(self, cmd_original: str):
         # ``/statusbar battery|indicator [args]`` are what /battery and /indicator do.
         parts = cmd_original.split(None, 2)
@@ -286,9 +281,8 @@ class CLILoopsMixin:
         _print_version_info(check_updates=True)
 
     def _cmd_reload(self, cmd_original: str):
-        from hermes_cli.config import reload_env
-        count = reload_env()
-        print(f"  {t('cli.reload.env_reloaded', count=count)}")
+        from hermes_cli.cli_reload_command import run_reload_command
+        run_reload_command(self, cmd_original)
 
     def _cmd_reload_skills(self, cmd_original: str):
         with self._busy_command(self._slow_command_status(cmd_original)):

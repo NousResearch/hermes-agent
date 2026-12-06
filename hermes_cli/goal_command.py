@@ -209,7 +209,7 @@ def _set(mgr, arg, *, drafting, last_user_message, render, progress):
 
 def is_subgoal_form(arg: str) -> bool:
     """Whether this /goal command is a /subgoal form (``add``, ``remove``, ``subgoals``): the
-    gateway gates it on /subgoal's slash access too."""
+    gateway gates it on the ``goal-add`` slash permission too."""
     words = arg.strip().split(None, 1)
     return bool(words) and (words[0].lower() in _SUBGOAL_HANDLERS or words[0].lower() == "subgoals")
 

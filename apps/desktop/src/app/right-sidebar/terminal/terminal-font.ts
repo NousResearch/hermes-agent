@@ -1,6 +1,27 @@
 import { atom } from 'nanostores'
 
+import { browserUiScale } from '@/lib/browser-zoom'
+
+export const BASE_TERMINAL_FONT_SIZE = 11
+
 export const DEFAULT_TERMINAL_FONT_FAMILY = "'JetBrains Mono', 'Cascadia Code', 'SF Mono', Menlo, Consolas, monospace"
+
+/**
+ * Resolve the emulator font size for the active Webapp UI scale. Because
+ * `[data-xterm-host]` counter-zooms back to effective 1× CSS zoom so xterm's
+ * WebGL canvas and pointer mapper stay in 1:1 coordinate space, scaling the
+ * font size preserves perceived size with native-DPI glyph rendering.
+ */
+export function scaledTerminalFontSize(scale?: number): number {
+  // Read `--browser-ui-scale` (via element-less browserUiScale()), not
+  // `documentElement.currentCSSZoom`: in Blink, `currentCSSZoom` lags a live
+  // `documentElement.style.zoom` write until the second animation frame, which
+  // would leave `zoom.onChanged` reading the previous scale.
+  const resolved = scale ?? (typeof document === 'undefined' ? 1 : browserUiScale())
+  const factor = Number.isFinite(resolved) && resolved > 0 ? resolved : 1
+
+  return Math.max(1, Math.round(BASE_TERMINAL_FONT_SIZE * factor * 100) / 100)
+}
 
 export const TERMINAL_FONT_SUGGESTIONS = [
   'MesloLGS NF',

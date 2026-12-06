@@ -1,18 +1,22 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 
 import { createSlashHandler } from '../app/createSlashHandler.js'
+import { densityCommand, detailsCommand, focusCommand } from '../app/slash/commands/display.js'
+import type { SlashCommand } from '../app/slash/types.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
-function run(cmd: string) {
+/** Types `cmd`, or with `entry` runs that display.ts handler directly with `cmd` as its argument
+ *  (the bare /focus /details /density names are retired; the handlers are reached only via /verbose). */
+function run(cmd: string, entry?: SlashCommand) {
   resetUiState()
   patchUiState({ sid: 'owner' })
 
   const request = vi.fn(async (_method: string, params: any) => ({ key: params?.key, value: params?.value }))
   const sys = vi.fn()
 
-  const slash = createSlashHandler({
+  const ctx = {
     composer: { enqueue: vi.fn() },
     gateway: { gw: { isCanonical: true, request }, rpc: request },
     local: { getHistoryItems: () => [], getLastUserMsg: () => '', maybeWarn: vi.fn() },
@@ -26,9 +30,29 @@ function run(cmd: string) {
       sys,
       trimLastExchange: (x: unknown[]) => x
     }
-  } as any)
+  } as any
 
-  slash(cmd)
+  const slash = createSlashHandler(ctx)
+
+  if (entry) {
+    const guarded = (fn: (r: unknown) => void) => (r: unknown) => r && fn(r)
+    entry.run(
+      cmd,
+      {
+        ...ctx,
+        flight: 1,
+        guarded,
+        guardedErr: vi.fn(),
+        offers: () => true,
+        sid: 'owner',
+        stale: () => false,
+        ui: getUiState()
+      } as any,
+      `/${entry.name} ${cmd}`
+    )
+  } else {
+    slash(cmd)
+  }
 
   return async () => {
     await flush()
@@ -45,20 +69,22 @@ function run(cmd: string) {
   }
 }
 
+const HANDLERS: Record<string, SlashCommand> = { density: densityCommand, details: detailsCommand, focus: focusCommand }
+
 beforeEach(() => resetUiState())
 
 it.each([
-  ['/verbose focus on', '/focus on'],
-  ['/verbose focus', '/focus'],
-  ['/verbose focus status', '/focus status'],
-  ['/verbose density on', '/density on'],
-  ['/verbose density', '/density'],
-  ['/verbose details expanded', '/details expanded'],
-  ['/verbose details tools hidden', '/details tools hidden'],
-  ['/verbose details', '/details']
-])('%s does exactly what %s does', async (merged, legacy) => {
+  ['/verbose focus on', 'focus', 'on'],
+  ['/verbose focus', 'focus', ''],
+  ['/verbose focus status', 'focus', 'status'],
+  ['/verbose density on', 'density', 'on'],
+  ['/verbose density', 'density', ''],
+  ['/verbose details expanded', 'details', 'expanded'],
+  ['/verbose details tools hidden', 'details', 'tools hidden'],
+  ['/verbose details', 'details', '']
+])('%s does exactly what the %s handler does with that argument', async (merged, name, arg) => {
   const after = await run(merged)()
-  const before = await run(legacy)()
+  const before = await run(arg, HANDLERS[name])()
 
   expect(after).toEqual(before)
   expect(after.calls.length + after.notices.length).toBeGreaterThan(0)

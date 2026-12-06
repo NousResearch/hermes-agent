@@ -118,9 +118,9 @@ def test_process_env_url_counts_only_for_the_launch_home(tmp_path, monkeypatch):
 
 
 def _resolved(home: Path, platform: str, monkeypatch) -> set[str]:
-    from hermes_cli import tools_config
-    monkeypatch.setattr(tools_config, "_plugin_toolset_view", lambda: ({"camofox"}, {}))
-    return tools_config._get_platform_tools(_config(home), platform, include_default_mcp_servers=False)
+    from tools import toolsets
+    monkeypatch.setattr(toolsets, "_plugin_toolset_view", lambda: ({"camofox"}, {}))
+    return toolsets._get_platform_tools(_config(home), platform, include_default_mcp_servers=False)
 
 
 def test_browser_becomes_camofox_where_core_carried_it(tmp_path, monkeypatch):
@@ -353,6 +353,6 @@ def test_catalog_miss_names_the_install_command(tmp_path, _fresh):
 
 def test_camofox_env_stays_out_of_children():
     """With the plugin absent no manifest declares CAMOFOX_*: core keeps stripping them."""
-    from tools.environments import local_env_policy as policy
+    from terminal_backends import local_env_policy as policy
     assert "CAMOFOX_URL" in policy._build_provider_env_blocklist()
     assert "CAMOFOX_API_KEY" in policy._ALWAYS_STRIP_KEYS

@@ -83,6 +83,16 @@ def test_friction_detail_is_checked_against_its_own_kind_and_capped_per_day(mark
     _assert_valid(marks.rows)
 
 
+def test_free_plan_impression_and_click_keep_only_closed_dimensions(marks):
+    _rpc("shared_metrics.desktop_friction", kind="limit_card_shown", detail="free_plan_limit")
+    _rpc("shared_metrics.desktop_daily", day="2026-09-26",
+         actions=[{"action": "view_plans", "via": "click", "count": 1}])
+
+    assert marks.rows == [(contract.DESKTOP_FRICTION_MARK, {"kind": "limit_card_shown", "detail": "free_plan_limit"})]
+    assert [dims["action"] for _, dims, _ in _stored(contract.DESKTOP_ACTION_USE_METRIC)] == ["view_plans"]
+    _assert_valid(marks.rows)
+
+
 def test_onboarding_is_once_per_step_event_across_processes(marks, monkeypatch):
     _rpc("shared_metrics.desktop_onboarding", step="provider_setup", event="reached")
     monkeypatch.setattr(desktop, "_daily", {})  # a fresh backend process: only the file latch remains
@@ -157,7 +167,6 @@ def test_a_day_and_an_area_count_once_across_windows_and_backend_restarts_in_the
            "actions": [{"action": "composer.send", "count": 4, "via": "shortcut"}]}
     for _ in range(2):  # two windows / a restarted backend: nothing of the first process survives
         monkeypatch.setattr(desktop, "_daily", {})
-        monkeypatch.setattr(desktop, "_reported_days", set(), raising=False)
         assert _rpc("shared_metrics.desktop_daily", **day)["result"] == {"recorded": True}
         _rpc("shared_metrics.desktop_feature_use", area="terminal_pane")
 
@@ -220,6 +229,133 @@ def test_v3_schema_accepts_exactly_the_desktop_contract_values():
             f: set(values) for f, values in contract._COUNTER_DIMENSION_VALUES[metric].items()}
 
 
+def test_simplified_sidebar_metrics_keep_consent_and_closed_reason_codes(marks):
+    _rpc("shared_metrics.desktop_feature_use", area="simplified_sidebar")
+    _rpc("shared_metrics.desktop_feature_use", area="simplified_sidebar")
+    assert [d["area"] for _, d, _ in _stored(contract.DESKTOP_FEATURE_USE_METRIC)] == ["simplified_sidebar"]
+    _rpc("shared_metrics.desktop_dislike", signal="feature_disabled", target="simplified_sidebar")
+    _rpc("shared_metrics.desktop_dislike", signal="sidebar_disabled_reason", target="missing_chats")
+    _rpc("shared_metrics.desktop_dislike", signal="sidebar_disabled_reason", target="private free text")
+    assert [(d["signal"], d["target"]) for _, d in marks.rows] == [
+        ("feature_disabled", "simplified_sidebar"),
+        ("sidebar_disabled_reason", "missing_chats"),
+        ("sidebar_disabled_reason", "other"),
+    ]
+    _assert_valid(marks.rows)
+    marks.policy["on"] = False
+    _rpc("shared_metrics.desktop_dislike", signal="sidebar_disabled_reason", target="prefer_classic")
+    _rpc("shared_metrics.desktop_feature_use", area="classic_sidebar")
+    assert len(marks.rows) == 3
+    assert len(_stored(contract.DESKTOP_FEATURE_USE_METRIC)) == 1
+
+
+def test_ia_daily_counters_preserve_closed_codes_consent_and_replay(marks):
+    params = {
+        "day": "2026-09-26",
+        "actions": [
+            {"action": "ia.pin.pinned", "via": "state", "count": 2},
+            {"action": "ia.transition.chat_to_capabilities", "via": "state", "count": 1},
+            {"action": "ia.rail.plugin", "via": "click", "count": 1},
+            {"action": "ia.rail.private-plugin-name", "via": "click", "count": 1},
+        ],
+    }
+    marks.policy["on"] = False
+    assert _rpc("shared_metrics.desktop_daily", **params)["result"] == {"recorded": False}
+    assert _stored(contract.DESKTOP_ACTION_USE_METRIC) == []
+    marks.policy["on"] = True
+    assert _rpc("shared_metrics.desktop_daily", **params)["result"] == {"recorded": True}
+    rows = _stored(contract.DESKTOP_ACTION_USE_METRIC)
+    assert {d["action"] for _, d, _ in rows} == {
+        "ia.pin.pinned", "ia.transition.chat_to_capabilities", "ia.rail.plugin", "other",
+    }
+    assert all(d["via"] == "state" for _, d, _ in rows if d["action"].startswith("ia.pin"))
+    assert "private-plugin" not in json.dumps(rows)
+    assert _rpc("shared_metrics.desktop_daily", **params)["result"] == {"recorded": True}
+    assert _stored(contract.DESKTOP_ACTION_USE_METRIC) == rows
+
+
+def test_discovery_counters_keep_their_codes_and_collapse_anything_else(marks):
+    """The rename splash and the palette's old-word search report closed codes only: a code outside
+    the contract (a row or a word the client invented) is ``other``, never its own row."""
+    params = {
+        "day": "2026-09-26",
+        "actions": [
+            {"action": "ia.splash.rename_shown", "via": "state", "count": 1},
+            {"action": "ia.splash.rename_dismissed_nav", "via": "click", "count": 1},
+            {"action": "ia.splash_row.rename_library", "via": "state", "count": 1},
+            {"action": "ia.alias_search.cron", "via": "palette", "count": 2},
+            {"action": "ia.alias_search.my secret query", "via": "palette", "count": 1},
+            {"action": "ia.splash_row.rename_private-row", "via": "state", "count": 1},
+        ],
+    }
+    assert _rpc("shared_metrics.desktop_daily", **params)["result"] == {"recorded": True}
+    rows = _stored(contract.DESKTOP_ACTION_USE_METRIC)
+    assert {d["action"] for _, d, _ in rows} == {
+        "ia.splash.rename_shown", "ia.splash.rename_dismissed_nav", "ia.splash_row.rename_library",
+        "ia.alias_search.cron", "other",
+    }
+    assert "secret" not in json.dumps(rows) and "private" not in json.dumps(rows)
+
+
+def test_first_time_counters_keep_their_codes_and_collapse_anything_else(marks):
+    """The first-time splash, starter ideas, sign up and theme picks report closed codes only: a chip,
+    a colour or an entry point the client invented is ``other``, never its own row or its text."""
+    params = {
+        "day": "2026-09-27",
+        "actions": [
+            {"action": "ia.splash.first_time_shown", "via": "state", "count": 1},
+            {"action": "ia.splash.first_time_closed_signup", "via": "click", "count": 1},
+            {"action": "ia.splash_row.first_time_theme", "via": "state", "count": 1},
+            {"action": "ia.starter_chip.clean_inbox", "via": "click", "count": 1},
+            {"action": "ia.starter_chips.hidden_auto", "via": "state", "count": 1},
+            {"action": "ia.sign_up.chat", "via": "click", "count": 1},
+            {"action": "ia.theme_pick.color_green", "via": "click", "count": 1},
+            {"action": "ia.theme_pick.color_cyan", "via": "click", "count": 1},
+            {"action": "ia.sign_up.sidebar", "via": "click", "count": 1},
+            {"action": "ia.sign_up.recovery", "via": "click", "count": 1},
+            {"action": "ia.check_in.could_be_better", "via": "click", "count": 1},
+            {"action": "ia.developer_view.accepted", "via": "click", "count": 1},
+            {"action": "ia.check_in.I hate it because", "via": "click", "count": 1},
+            {"action": "ia.starter_chip.Plan my trip to Lisbon", "via": "click", "count": 1},
+            {"action": "ia.theme_pick.color_teal", "via": "click", "count": 1},
+        ],
+    }
+    assert _rpc("shared_metrics.desktop_daily", **params)["result"] == {"recorded": True}
+    rows = _stored(contract.DESKTOP_ACTION_USE_METRIC)
+    assert {d["action"] for _, d, _ in rows} == {
+        "ia.splash.first_time_shown", "ia.splash.first_time_closed_signup", "ia.splash_row.first_time_theme",
+        "ia.starter_chip.clean_inbox", "ia.starter_chips.hidden_auto", "ia.sign_up.chat",
+        "ia.theme_pick.color_green", "ia.theme_pick.color_cyan", "ia.sign_up.sidebar", "ia.sign_up.recovery", "ia.check_in.could_be_better",
+        "ia.developer_view.accepted", "other",
+    }
+    assert "Lisbon" not in json.dumps(rows) and "teal" not in json.dumps(rows) and "hate" not in json.dumps(rows)
+
+
+def test_milestone_counters_keep_their_codes_and_collapse_anything_else(marks):
+    """Sign in, first result, sticking and update counters report closed codes only: a failure
+    reason, a skill name or an email the client invented is ``other``, never its own row or text."""
+    params = {
+        "day": "2026-09-26",
+        "actions": [
+            {"action": "ia.sign_in.shown", "via": "state", "count": 1},
+            {"action": "ia.sign_in.failed_timed_out", "via": "state", "count": 1},
+            {"action": "ia.first_result.proactive", "via": "state", "count": 1},
+            {"action": "ia.sticking.first_skill", "via": "state", "count": 1},
+            {"action": "ia.update.started", "via": "state", "count": 2},
+            {"action": "ia.update.web_refresh", "via": "click", "count": 1},
+            {"action": "ia.sign_in.failed_private@example.com", "via": "state", "count": 1},
+            {"action": "ia.sticking.first_skill_my-secret-skill", "via": "state", "count": 1},
+        ],
+    }
+    assert _rpc("shared_metrics.desktop_daily", **params)["result"] == {"recorded": True}
+    rows = _stored(contract.DESKTOP_ACTION_USE_METRIC)
+    assert {d["action"] for _, d, _ in rows} == {
+        "ia.sign_in.shown", "ia.sign_in.failed_timed_out", "ia.first_result.proactive", "ia.sticking.first_skill",
+        "ia.update.started", "ia.update.web_refresh", "other",
+    }
+    assert "example.com" not in json.dumps(rows) and "secret" not in json.dumps(rows)
+
+
 def test_long_frames_are_counted_uncapped_per_bucket_with_the_days_visible_time(marks):
     params = {"day": "2026-09-26", "visible_ms": 3 * 3_600_000, "frames": [
         {"bucket": "50ms_to_100ms", "count": 1200}, {"bucket": "100ms_to_250ms", "count": 300},
@@ -238,3 +374,51 @@ def test_a_visible_day_without_long_frames_still_counts_toward_the_rate(marks):
     _rpc("shared_metrics.desktop_long_frames", day="2026-09-26", visible_ms=10 * 60_000)
     assert _stored(contract.DESKTOP_LONG_FRAMES_METRIC) == [
         ("2026-09-26", {"frame_bucket": "none", "visible_minutes_bucket": "5m_to_30m"}, 1)]
+
+
+def test_hadesk_378_voice_areas_actions_toggles_keep_closed_codes(marks):
+    """The simplified composer's voice loop: adoption areas, button presses, and the two toggles.
+
+    Every id it sends must land as itself (or as ``other`` when unknown), never invent a dimension:
+    the client and the backend share the same closed tables, and a replay latches once."""
+    for area in (
+        "voice_wake_word_on", "voice_wake_word_fired", "voice_read_aloud_on",
+        "voice_read_aloud_played", "voice_dictation", "voice_conversation",
+        "voice_made_up_area",
+    ):
+        assert _rpc("shared_metrics.desktop_feature_use", area=area)["result"] == {"ok": True}
+
+    assert sorted((dims["area"], value) for _, dims, value in _stored(contract.DESKTOP_FEATURE_USE_METRIC)) == [
+        ("other", 1), ("voice_conversation", 1), ("voice_dictation", 1),
+        ("voice_read_aloud_on", 1), ("voice_read_aloud_played", 1),
+        ("voice_wake_word_fired", 1), ("voice_wake_word_on", 1)]
+
+    actions = [
+        ("composer.voice_options", "click"), ("composer.dictate", "click"),
+        ("voice.wake_word.on", "menu"), ("voice.wake_word.off", "menu"),
+        ("voice.read_aloud.on", "menu"), ("voice.read_aloud.off", "menu"),
+        ("composer.voice", "click"), ("composer.attach", "click"),
+        ("composer.send", "click"), ("composer.cancel", "click"),
+        ("composer.made_up_action", "click"),
+    ]
+    assert _rpc(
+        "shared_metrics.desktop_daily", day=TODAY,
+        actions=[{"action": action, "via": via, "count": 1} for action, via in actions],
+    )["result"] == {"recorded": True}
+
+    stored = {(dims["action"], dims["via"]) for _, dims, _ in _stored(contract.DESKTOP_ACTION_USE_METRIC)}
+    assert ("composer.voice_options", "click") in stored
+    assert ("composer.dictate", "click") in stored
+    assert ("voice.wake_word.on", "menu") in stored
+    assert ("voice.read_aloud.off", "menu") in stored
+    assert ("other", "click") in stored
+    assert ("composer.made_up_action", "click") not in stored
+
+    # Flipping either quick toggle off reports a feature_disabled dislike with its closed target.
+    _rpc("shared_metrics.desktop_dislike", signal="feature_disabled", target="wake_word")
+    _rpc("shared_metrics.desktop_dislike", signal="feature_disabled", target="read_aloud")
+    _rpc("shared_metrics.desktop_dislike", signal="feature_disabled", target="made_up_toggle")
+
+    assert [(d["signal"], d["target"]) for _, d in marks.rows][-3:] == [
+        ("feature_disabled", "wake_word"), ("feature_disabled", "read_aloud"), ("feature_disabled", "other")]
+    _assert_valid(marks.rows)

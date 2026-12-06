@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
@@ -43,6 +44,8 @@ vi.mock('@/lib/storage', () => ({
 
 // Import-safety stubs: updates.ts pulls these modules in at load time.
 vi.mock('@/store/notifications', () => ({ notify: vi.fn(), dismissNotification: vi.fn() }))
+// The metrics pipeline reads the storage this file mocks; these tests are about version scope.
+vi.mock('@/store/ia-metrics', () => ({ recordIaAction: vi.fn() }))
 
 // The real connections store drags in the profile/gateway-switch graph.
 const { atom: registryAtom } = await import('nanostores')
@@ -84,21 +87,19 @@ describe('desktop version follows the request scope', () => {
     setApiRequestProfile(null)
     $desktopVersion.set(null)
     getVersion = vi.fn().mockResolvedValue(info('1.0.0'))
-    // Same minimal window the startUpdatePoller suite installs (siblings delete it).
-    ;(globalThis as unknown as { window: unknown }).window = {
-      hermesDesktop: {
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: {
         getVersion,
         updates: { check: vi.fn().mockResolvedValue({ supported: false }), onProgress: vi.fn(() => () => {}) }
       },
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn()
-    }
+      writable: true
+    })
     stopUpdatePoller()
   })
 
   afterEach(() => {
     stopUpdatePoller()
-    delete (globalThis as unknown as { window?: unknown }).window
     setApiRequestConnection(null)
     setApiRequestProfile(null)
     $desktopVersion.set(null)

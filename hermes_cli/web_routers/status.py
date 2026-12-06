@@ -12,6 +12,7 @@ import re
 import asyncio
 import os
 import sys
+import threading
 import time
 from fastapi import APIRouter
 from hermes_cli.web_deps import LateState, late
@@ -25,7 +26,9 @@ from gateway.status import (
     runtime_status_heartbeat_age_s, runtime_status_is_stale)
 from gateway.status_served import local_liveness_pid
 from hermes_cli import __release_date__
+from hermes_cli.browser_connect import real_profile_blocker
 from hermes_cli.config import get_config_path, get_env_path
+from hermes_cli.config_backend import supports_file_tooling
 from hermes_cli.isolated_scope import isolated_launch_profile, scope_to_launch_profile
 from hermes_cli.version_info import get_version_info
 from hermes_constants import get_process_hermes_home, profile_name_for_home
@@ -67,6 +70,11 @@ _session_db_path_for_profile = late("_session_db_path_for_profile", "hermes_cli.
 
 
 _STATUS_ACTIVE_SESSIONS_TIMEOUT = 0.75
+# The count is a "sessions active in the last 5 min" garnish: a few seconds stale is invisible, while
+# recounting per poll rebuilds the local lineage index each time on a fresh read-only handle (#155093).
+_STATUS_ACTIVE_SESSIONS_TTL = 10.0
+_status_count_flights: dict[Path, threading.Lock] = {}  # one count in flight per state.db
+_status_counts: dict[Path, tuple[float, int]] = {}  # state.db path -> (monotonic time counted, count)
 _GATEWAY_HEALTH_ROUTE_TIMEOUT = 1.0
 _HEALTHY_PLATFORM_STATES = {"connected", "running", "ok"}
 
@@ -79,6 +87,13 @@ def _safe_call(mod, fn_name: str, default):
         return default
 
 
+def _fresh_count(db_path: Path) -> int | None:
+    cached = _status_counts.get(db_path)
+    if cached is not None and time.monotonic() - cached[0] < _STATUS_ACTIVE_SESSIONS_TTL:
+        return cached[1]
+    return None
+
+
 def _count_status_active_sessions() -> int:
     """Best-effort status garnish. Opens read-only (via the shared stale-schema heal) so
     /api/status never routinely writes to state.db while another Hermes process uses it."""
@@ -89,13 +104,31 @@ def _count_status_active_sessions() -> int:
     db_path = _session_db_path_for_profile(None)
     if not db_path.exists():
         return 0
-    store = _open_session_db_for_profile(None, read_only=True)
+    fresh = _fresh_count(db_path)
+    if fresh is not None:
+        return fresh
+    # wait_for() in _status_active_sessions cancels the await, never this worker thread: without the
+    # flight lock every poll behind a slow count starts another full count beside it (#160281).
+    flight = _status_count_flights.setdefault(db_path, threading.Lock())
+    if not flight.acquire(blocking=False):
+        stale = _status_counts.get(db_path)
+        return stale[1] if stale is not None else 0
     try:
-        sessions = store.sessions.list_sessions(SessionQuery(), SessionWindow(limit=50), compact_rows=True)
+        # A count may have finished between the read above and taking the lock.
+        fresh = _fresh_count(db_path)
+        if fresh is not None:
+            return fresh
+        store = _open_session_db_for_profile(None, read_only=True)
+        try:
+            sessions = store.sessions.list_sessions(SessionQuery(), SessionWindow(limit=50), compact_rows=True)
+        finally:
+            store.close()
         now = time.time()
-        return sum(1 for s in sessions if s.session.ended_at is None and (now - s.last_active) < 300)
+        count = sum(1 for s in sessions if s.session.ended_at is None and (now - s.last_active) < 300)
+        _status_counts[db_path] = (time.monotonic(), count)
+        return count
     finally:
-        store.close()
+        flight.release()
 
 
 async def _status_active_sessions() -> int:
@@ -664,9 +697,26 @@ async def get_status(profile: Optional[str] = None,
         if install_id:
             status["install_id"] = install_id
 
+        # Whether browser.use_real_profile can work here (a supported default Chromium is installed
+        # and has a profile), and if not why; false on a headless host such as a cloud agent.
+        # Host detail, so verified only.
+        if verified:
+            # False on a backend with no config.yaml (Remote Config): backup/import, which copy that
+            # file, refuse there, so a client disables them up front instead of failing mid-run.
+            # The backend shape is deployment detail, and every client that reads it is signed in.
+            status["config_file_tooling"] = supports_file_tooling()
+            blocker = await run_in_threadpool(real_profile_blocker)
+            status["real_browser_profile"] = blocker is None
+            if blocker:
+                status["real_browser_profile_blocker"] = blocker
+
         # Advisory only. Expose no paths or process identities on this public probe.
         from hermes_cli.shared_profile_warning import shared_profile_warning
         status["shared_profile_warning"] = bool(await run_in_threadpool(shared_profile_warning))
+
+        # dashboard.sessions=gateway: whether chats reach the gateway, or the named reason they don't.
+        if request is not None and (relay := getattr(request.app.state, "session_relay", None)) is not None:
+            status["session_relay"] = relay.snapshot()
 
         components = await _component_health(gateway)
         status["components"] = components

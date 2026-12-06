@@ -9,6 +9,7 @@ Callers must reconcile terminal driver rows into publication plans before asking
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -25,6 +26,7 @@ from gateway.hosted_room_context import scheduled_post_kind, validate_context
 from gateway.hosted_room_task_input import validate_task_input
 from gateway.hosted_rooms_common import compact_json
 from persistence.gateway.hosted_rooms import HostedTaskIdentity
+from session_rules.hosted_rooms import room_tool_name
 
 
 MAX_DISCUSSION_MEMBERS = 6
@@ -35,6 +37,12 @@ MAX_DISCUSSION_DELTA_LINES = 24
 MAX_USER_TEXT_BYTES = 64 * 1024
 MAX_MEMBER_TEXT_BYTES = 64 * 1024
 _TRUNCATED_REPLY_NOTICE = "\n\n[Reply truncated. Ask the Bot to share the full result as a file.]"
+# A settled reply's tool calls (name, outcome, duration), for the person reading the room only. No prompt
+# builder selects this kind (``_thread_messages`` keeps ``message.user``/``message.member``), so it never
+# reaches a member's model.
+TOOLS_EVENT_KIND = "turn.tools"
+MAX_TURN_TOOL_RECORDS = 32
+_MAX_TOOL_NAME_CHARS = 128
 
 Payload = Mapping[str, Any]
 DecisionStatus = Literal["idle", "task", "settled", "bounded", "route"]
@@ -172,10 +180,12 @@ class EventPlan:
 
 @dataclass(frozen=True)
 class PublicationPlan:
-    """Ordered visible and terminal effects for one driver task."""
+    """Ordered visible and terminal effects for one driver task, plus the optional tool record that is
+    appended only after them (``record``): it may be refused near a room limit, they may not."""
     task_id: str
     terminal_kind: str
     events: tuple[EventPlan, ...]
+    record: EventPlan | None = None
 
 
 @dataclass(frozen=True)
@@ -218,7 +228,7 @@ def _member_actor(member: DiscussionMember, *, display_name: bool = True) -> dic
 
 
 def _all_failure_reasons() -> frozenset[str]:
-    from tools.bot_failure_reasons import ALL_REASONS
+    from bots.failure_reasons import ALL_REASONS
     return ALL_REASONS
 
 
@@ -986,9 +996,44 @@ def _settled_effects(
         authority_epoch=room.authority_epoch)]
 
 
+def turn_tool_records(value: Any) -> list[dict[str, Any]]:
+    """The bounded, display-only tool record of one member turn (``turn.tools``): name, ``ok``/``error`` and,
+    when known, the duration. Nothing derived from a call's arguments or result is kept, because a room's log
+    is copied to every member's gateway. Anything else is dropped, never raised: the record is for the person
+    reading the room, not for replay or any model."""
+    records: list[dict[str, Any]] = []
+    for item in value[:MAX_TURN_TOOL_RECORDS] if isinstance(value, list) else ():
+        if not isinstance(item, Mapping) or not isinstance(name := item.get("name"), str) or not name.strip():
+            continue
+        record: dict[str, Any] = {
+            "name": room_tool_name(name.strip())[:_MAX_TOOL_NAME_CHARS], "status": "error" if item.get("status") == "error" else "ok"}
+        duration = item.get("duration_s")
+        if isinstance(duration, (int, float)) and not isinstance(duration, bool) and math.isfinite(duration) \
+                and duration >= 0:
+            record["duration_s"] = round(float(duration), 3)
+        records.append(record)
+    return records
+
+
+def _tools_record(result: Any, *, task: DiscussionTaskPlan, room: DiscussionRoom,
+                  message_event_id: str) -> EventPlan | None:
+    tools = turn_tool_records(result.get("tools")) if isinstance(result, Mapping) else []
+    if not tools:
+        return None
+    omitted = result.get("tools_omitted")
+    digest = task.identity.task_id.removeprefix("dtask:")
+    return EventPlan(
+        event_id=f"dtools:{digest}", kind=TOOLS_EVENT_KIND, actor={"kind": "gateway", "id": room.gateway_id},
+        # Only what a reader needs: the record shares the host's event budget with replies, and without a
+        # task_id it never reads as its turn's terminal event (``hosted_room_lead.first_round_members``).
+        payload={"member_id": task.member.member_id, "message_event_id": message_event_id, "tools": tools,
+                 **({"omitted": omitted} if type(omitted) is int and omitted > 0 else {})},
+        authority_gateway_id=room.gateway_id, authority_epoch=room.authority_epoch)
+
+
 def _failed_effects(result: Any, **_: Any) -> Effects:
     error_text = _terminal_text(result, field="error", fallback="member turn failed")
-    from tools.bot_failure_reasons import classify_agent_error
+    from bots.failure_reasons import classify_agent_error
     supplied_reason = (
         str(result.get("reason_code") or result.get("reason") or "").strip() if isinstance(result, Mapping) else "")
     reason_code = supplied_reason if supplied_reason in _all_failure_reasons() else classify_agent_error(error_text)
@@ -1055,4 +1100,8 @@ def plan_publication(
         event_id=terminal_event_id, kind=terminal_kind, actor={"kind": "gateway", "id": room.gateway_id},
         payload={**_turn_coordinates(task), "seen_through_seq": task.seen_through_seq, **extra},
         authority_gateway_id=room.gateway_id, authority_epoch=room.authority_epoch))
-    return PublicationPlan(task_id=task.identity.task_id, terminal_kind=terminal_kind, events=tuple(effects))
+    message = next((event for event in effects if event.kind == "message.member"), None)
+    record = None if message is None else _tools_record(
+        result, task=task, room=room, message_event_id=message.event_id)
+    return PublicationPlan(
+        task_id=task.identity.task_id, terminal_kind=terminal_kind, events=tuple(effects), record=record)

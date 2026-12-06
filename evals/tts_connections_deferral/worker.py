@@ -210,7 +210,7 @@ def connector_call_stub(name, arguments, tool_call_id=None, turn_id=None, task_i
     return json.dumps({"response": {"results": []}})
 
 
-import model_tools  # registers the built-in tools
+from tools import calls as call_path
 import tools.connectors as connectors_pkg
 import tools.connectors.dispatch as connectors_dispatch
 import tools.connectors.gateway.bridge as connectors_bridge
@@ -288,10 +288,10 @@ if DRY:
     ctx = SimpleNamespace(effective_task_id="dry", tool_call_id="dry", messages=None)
     proof["inline_install"] = _manage_connections(agent, {"action": "install", "connectors": [{"name": "linear", "mcp": True}]}, ctx)
     proof["inline_connect"] = _manage_connections(agent, {"action": "connect", "connectors": ["notion"]}, ctx)
-    proof["registry_connect"] = model_tools.handle_function_call("manage_connections", {"action": "connect", "connectors": ["gmail"]})
-    proof["bridge_search"] = model_tools.handle_function_call("tool_search", {"queries": ["send gmail email"]}, enabled_toolsets=TOOLSETS)
-    proof["bridge_describe"] = model_tools.handle_function_call("tool_describe", {"names": ["connectors__notion__SEARCH_PAGES"]}, enabled_toolsets=TOOLSETS)
-    proof["bridge_call"] = model_tools.handle_function_call(
+    proof["registry_connect"] = call_path.handle_function_call("manage_connections", {"action": "connect", "connectors": ["gmail"]})
+    proof["bridge_search"] = call_path.handle_function_call("tool_search", {"queries": ["send gmail email"]}, enabled_toolsets=TOOLSETS)
+    proof["bridge_describe"] = call_path.handle_function_call("tool_describe", {"names": ["connectors__notion__SEARCH_PAGES"]}, enabled_toolsets=TOOLSETS)
+    proof["bridge_call"] = call_path.handle_function_call(
         "tool_call", {"calls": [{"name": "connectors__notion__SEARCH_PAGES", "arguments": {"query": "x"}}]}, enabled_toolsets=TOOLSETS)
     try:
         connectors_tool.run_mcp_operation([], "install")

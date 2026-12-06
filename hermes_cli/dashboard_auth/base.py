@@ -120,7 +120,10 @@ class DashboardAuthProvider(ABC):
     even though its ``verify_session`` is real; a session provider presenting a provisioned
     shared token is the bundled consumer), ``refresh_reuse_detection`` (False when a used refresh
     token stays valid: a replay is then harmless, so ``refresh_singleflight`` caches no success for
-    it and every replay reaches ``refresh_session`` and the provider's own revocation check).
+    it and every replay reaches ``refresh_session`` and the provider's own revocation check),
+    ``single_account`` (True only when the provider itself can never admit more than one account,
+    e.g. one username/password; unset, the startup log, ``hermes doctor`` and Desktop's Web Access
+    pane warn that everyone it admits acts as the owner — see ``dashboard_auth.single_owner``).
     """
     name: str = ""
     display_name: str = ""
@@ -130,6 +133,7 @@ class DashboardAuthProvider(ABC):
     supports_session: bool = True
     interactive_login: bool = True
     refresh_reuse_detection: bool = True
+    single_account: bool = False
 
     @abstractmethod
     def start_login(self, *, redirect_uri: str) -> LoginStart: ...

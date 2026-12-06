@@ -222,12 +222,14 @@ def _pid_owned_by_home(pid: int, home) -> bool:
     from gateway.status import _same_hermes_home
     from hermes_cli.dashboard_procs import _hermes_home_for_pid
 
+    # Launch-home gateway.pid pins this exact incarnation to *home* (a host never writes gateway.pid
+    # into a served profile), so accept it even if host-gateway.json carries a stale home (#164491).
+    if _launch_record_owns(pid, home):
+        return True
     record = hr.read_record(hr.ROLE_GATEWAY)
     is_host = record is not None and record.pid == pid and hr.record_names_live_owner(record)
     if is_host and not _same_hermes_home(host_attach.record_home(record), home):
         return False  # the live host, launched from another home
-    if _launch_record_owns(pid, home):
-        return True
     if is_host:
         host_attach.invalidate_host_gateway_cache()
         owner = host_attach.host_gateway()

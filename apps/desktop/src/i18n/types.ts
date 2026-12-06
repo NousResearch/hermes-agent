@@ -1,14 +1,15 @@
-// health: allow FILE_LINES -- the copy contract for the usage-window plan keys every locale adds (allowance gauges, Large/Free tags, the limit card)
+import type { ErrorCodeKey } from '@/lib/error-surface'
+import type { TipId } from '@/lib/tips/catalog'
+
+// health: allow FILE_LINES -- the copy contract for the usage-window plan keys every locale adds (allowance gauges, multiplier/Free chips, the limit card)
 // Desktop i18n type contract.
 //
 // `Translations` is the single source of truth for every translatable string
 // surface. Fully translated locale files may satisfy this interface directly;
 // partial locales should use `defineLocale()` so missing desktop-only strings
 // fall back to English while new keys remain type-checked.
-
-import type { ErrorCodeKey } from '@/lib/error-surface'
-import type { TipId } from '@/lib/tips/catalog'
-
+import type { PortalComposerCopy } from './portal-composer-types'
+import type { SimplifiedAgentsCopy } from './simplified-agents'
 import type { AppTourTranslations } from './types_app_tour'
 import type { ApprovalCopy } from './types_approval'
 import type { BackupTransferTranslations } from './types_backup_transfer'
@@ -23,6 +24,7 @@ import type { GatewayGroupOpenCopy, SkillDeepLinkCopy } from './types_deep_links
 import type { ExternalOpenFailedCopy } from './types_external_open'
 import type { FirstRunCopy } from './types_first_run'
 import type { GatewayHostTranslations } from './types_gateway_host'
+import type { InboxCopy } from './types_inbox'
 import type { MemoryLayersTranslations } from './types_memory_layers'
 import type { ModelMenuTranslations } from './types_model_menu'
 import type { ModelSettingsTranslations } from './types_model_settings'
@@ -94,12 +96,14 @@ interface ModeOptionCopy {
   description: string
 }
 
-export interface Translations extends NoticeTranslations {
+export interface Translations extends NoticeTranslations, BillingTranslations {
+  simplifiedAgents: SimplifiedAgentsCopy
   /** Shared-metrics consent: first-run dialog + Settings › Safety toggles. */
   sharedMetrics: SharedMetricsTranslations
   /** A profile a plugin runs in a sandbox: its planned start, restart and stop. */
   sandbox: SandboxCopy
   appTour: AppTourTranslations
+  inbox: InboxCopy
   firstRun: FirstRunCopy
   externalOpenFailed: ExternalOpenFailedCopy
   intro: {
@@ -130,12 +134,9 @@ export interface Translations extends NoticeTranslations {
     }
     card: {
       kindManaged: string
-      kindCatalog: string
       kindCustom: string
       kindPlugin: (plugin: string) => string
       inCatalog: string
-      hostedTwin: string
-      alsoLocal: string
       open: (name: string) => string
       turnServerOn: (name: string) => string
       turnServerOff: (name: string) => string
@@ -164,7 +165,6 @@ export interface Translations extends NoticeTranslations {
       verb: {
         authenticate: string
         connect: string
-        install: string
         openLogs: string
         reconnect: string
         stopWaiting: string
@@ -241,11 +241,6 @@ export interface Translations extends NoticeTranslations {
       removeServerTitle: (name: string) => string
       removeServerBody: string
       appSwitch: (name: string) => string
-      waysTitle: (name: string) => string
-      wayNotConnected: (name: string) => string
-      wayHosted: string
-      bothOn: (name: string) => string
-      turnOffLocal: string
       providedByPlugin: (plugin: string) => string
       openPlugins: string
       nousLine: string
@@ -264,7 +259,6 @@ export interface Translations extends NoticeTranslations {
     accounts: ConnectorAccountsTranslations
     tools: {
       title: string
-      notInstalledBody: string
       summaryTitle: (name: string) => string
       summaryPreviewTitle: (name: string) => string
       summaryCount: (count: number) => string
@@ -406,6 +400,12 @@ export interface Translations extends NoticeTranslations {
     off: string
   }
 
+  /** The chat stage's floating agent identity chip (HADESK-397). */
+  chatAgentChip: {
+    hideAgentName: string
+    showAgentName: string
+  }
+
   fileMenu: {
     revealFinder: string
     revealExplorer: string
@@ -472,6 +472,7 @@ export interface Translations extends NoticeTranslations {
       gatewayAuthFailed: string
       methodNotAllowed: string
       microphonePermission: string
+      errorPage: (status: null | number) => string
       openaiRejectedApiKey: string
       openaiTtsNeedsKey: string
       codeSkewRestartRequired: string
@@ -537,8 +538,6 @@ export interface Translations extends NoticeTranslations {
       creditsTitle: string
     }
   }
-
-  billingBlock: BillingTranslations['billingBlock']
 
   sendDiagnostics: {
     title: string
@@ -638,6 +637,8 @@ export interface Translations extends NoticeTranslations {
       mcp: string
       archivedChats: string
       sessions: string
+      usage: string
+      system: string
       backup: string
       backupOnly: string
       about: string
@@ -654,6 +655,7 @@ export interface Translations extends NoticeTranslations {
       failed: string
       kinds: { bundled: string; disk: string; runtime: string }
       installModal: {
+        runInBackground: string
         installFromGit: string
         reviewRepository: string
         repoPlaceholder: string
@@ -789,6 +791,13 @@ export interface Translations extends NoticeTranslations {
     searchPlaceholder: Record<'about' | 'config' | 'gateway' | 'keys' | 'mcp' | 'sessions', string>
     modeOptions: Record<'light' | 'dark' | 'system', ModeOptionCopy>
     appearance: {
+      redesign: {
+        toolViewTitle: string
+        toolViewDesc: string
+        product: string
+        introSplashTitle: string
+        embedsTitle: string
+      }
       title: string
       intro: string
       colorMode: string
@@ -985,7 +994,13 @@ export interface Translations extends NoticeTranslations {
       screenRecording: string
       driverHealth: string
     }
-    about: { updates: string; channel: UpdateChannelCopy }
+    about: {
+      updates: string
+      channel: UpdateChannelCopy
+      prestageTitle: string
+      prestageDesc: string
+      prestageFailed: string
+    }
     config: {
       minimizeToTrayTitle: string
       minimizeToTrayDesc: string
@@ -1296,6 +1311,13 @@ export interface Translations extends NoticeTranslations {
     search: {
       placeholder: string
       pill: string
+      menuPlaceholder: string
+      menuLabel: string
+      appearancePlaceholder: string
+      advancedPlaceholder: string
+      noResults: (query: string) => string
+      searchAll: string
+      agentPrefix: string
     }
     profileScope: {
       appliesTo: string
@@ -1314,9 +1336,6 @@ export interface Translations extends NoticeTranslations {
       serverJson: string
       remove: string
       test: string
-      catalogLoading: string
-      catalogInstallFailed: (name: string) => string
-      catalogEnvRequired: string
       capabilitySummary: (tools: number, prompts: number, resources: number) => string
       costTokens: (tokens: string) => string
       usage30d: (uses: string) => string
@@ -1715,6 +1734,14 @@ export interface Translations extends NoticeTranslations {
       removeTerminalRunning: (provider: string) => string
       removedTitle: string
       removedMessage: (provider: string) => string
+      revokeFailedTitle: string
+      revokeFailedMessage: (provider: string) => string
+      revokeFailedMessageWithUrl: (provider: string, url: string) => string
+      manageConnections: string
+      signOutLocal: string
+      disconnectAccount: string
+      signOutConfirm: string
+      disconnectConfirm: string
       failedRemove: (provider: string) => string
       noProviderKeys: string
       searchKeys: string
@@ -1851,6 +1878,10 @@ export interface Translations extends NoticeTranslations {
         disabledTitle: string
         disabledMessage: string
         failedSave: string
+        /** Shown, with the switch off, when the machine running Hermes has no default Chromium. */
+        unavailable: string
+        /** Shown instead when that machine's default Chromium has never been launched (no profile yet). */
+        unavailableNoProfile: string
         reimportSignins: string
         signinsImportedTitle: string
         signinsImported: (count: number) => string
@@ -1872,6 +1903,13 @@ export interface Translations extends NoticeTranslations {
 
   skillDeepLink: SkillDeepLinkCopy
   skills: {
+    inventoryScopeHint: string
+    agentScopeHint: string
+    toolSecretsHint: string
+    openAgentSettings: string
+    openToolLibrary: string
+    remotePluginHint: string
+    showAllToolsets: (count: number) => string
     tabSkills: string
     tabToolsets: string
     configuringProfile: string
@@ -1952,6 +1990,10 @@ export interface Translations extends NoticeTranslations {
         emptyHint: string
         loadFailed: string
         toggleFailed: (name: string) => string
+        restartRequired: string
+        restartRequiredTip: string
+        restartRequiredToast: (name: string) => string
+        restartRequiredBanner: (count: number, names: string) => string
         toolsetOn: (name: string, profile: string) => string
         toolsetOff: (name: string, profile: string) => string
         toolsetToggleFailed: (name: string) => string
@@ -2135,6 +2177,15 @@ export interface Translations extends NoticeTranslations {
     commandCenter: string
     appearance: string
     settings: string
+    allAgents: string
+    agentLabel: string
+    portalBilling: string
+    status: string
+    troubleshooting: string
+    logs: string
+    thisDevice: string
+    activeChats: string
+    versionLabel: string
     changeTheme: string
     changeColorMode: string
     pets: {
@@ -2296,6 +2347,18 @@ export interface Translations extends NoticeTranslations {
   }
 
   messaging: {
+    sections: { setUp: string; notSetUp: string }
+    manage: string
+    setUp: string
+    filter: string
+    filterShow: string
+    clearSearch: string
+    waitingChip: (count: number) => string
+    turnOn: (name: string) => string
+    noChanges: string
+    emptyTitle: string
+    emptyQuery: (query: string) => string
+    emptyBody: string
     catalog: {
       sectionTitle: string
       badges: { official: string; verified: string }
@@ -2895,6 +2958,7 @@ export interface Translations extends NoticeTranslations {
     showMoreIn: (count: number, label: string) => string
     loading: string
     loadMore: string
+    loadOlder: string
     loadCount: (step: number) => string
     messageCount: (count: number) => string
     toolCallCount: (count: number) => string
@@ -2923,6 +2987,26 @@ export interface Translations extends NoticeTranslations {
       finishedUnread: string
       backgroundRunning: string
       draftSession: string
+      statusWorking: string
+      statusNeedsYou: string
+      statusNeedsInput: string
+      statusDelegatingSimple: (count: number) => string
+      statusDelegatingAdvanced: (count: number) => string
+      statusBackgroundSimple: string
+      statusBackgroundAdvanced: string
+      popoverWorkingSimple: (count: number) => string
+      popoverWorkingAdvanced: (count: number) => string
+      popoverDelegatingSimple: (count: number) => string
+      popoverDelegatingAdvanced: (count: number) => string
+      taskStatusRunning: string
+      taskStatusDone: string
+      srDelegatingSimple: (count: number) => string
+      srDelegatingAdvanced: (count: number) => string
+      srAllTasksDoneSimple: string
+      srAllTasksDoneAdvanced: string
+      rollupNeedsYou: (count: number) => string
+      rollupWorking: (count: number) => string
+      rollupRunning: (count: number) => string
       handoffOrigin: (platform: string) => string
       ownedByProfile: (profile: string) => string
       renamed: string
@@ -2965,6 +3049,7 @@ export interface Translations extends NoticeTranslations {
     placeholderStarting: string
     placeholderReconnecting: string
     placeholderFollowUp: string
+    browseAllSessions: string
     newSessionPlaceholders: readonly string[]
     followUpPlaceholders: readonly string[]
     startVoice: string
@@ -2988,6 +3073,7 @@ export interface Translations extends NoticeTranslations {
     stopDictation: string
     transcribingDictation: string
     voiceControls: string
+    sessionControls: string
     voiceEngine: string
     voiceEngineChained: string
     voiceEngineLive: string
@@ -3074,13 +3160,15 @@ export interface Translations extends NoticeTranslations {
     snippets: Record<string, { label: string; description: string; text: string }>
     dropFiles: string
     dropSession: string
-  }
+  } & PortalComposerCopy
 
   statusStack: {
     hideStack: string
     showStack: string
     agents: string
     background: (count: number) => string
+    backgroundTask: string
+    subagent: string
     goalActive: string
     goalBlocked: string
     goalDone: string
@@ -3226,6 +3314,10 @@ export interface Translations extends NoticeTranslations {
       branchOffFrom: (base: string) => string
       switchTo: (branch: string) => string
       switchFailed: (branch: string) => string
+      branchInFolder: (branch: string, folder: string) => string
+      sessionBranches: (count: number) => string
+      sessionBranchesTitle: string
+      mainLane: string
       worktrees: string
     }
   }
@@ -3249,6 +3341,8 @@ export interface Translations extends NoticeTranslations {
     openDownloadPage: string
     latestBody: string
     latestBodyBackend: string
+    latestBodyBackendTrack: (track: string) => string
+    latestBodyBackendAhead: (track: string) => string
     allSetTitle: string
     availableTitle: string
     availableBody: string
@@ -3257,6 +3351,9 @@ export interface Translations extends NoticeTranslations {
     availableBodyNoChangelog: string
     availableBodyAppInstaller: string
     updateNow: string
+    restartToUpdate: string
+    updateStagedReady: string
+    updatePreparingBackground: string
     maybeLater: string
     moreChanges: (count: number) => string
     copyFullLog: string
@@ -3556,11 +3653,16 @@ export interface Translations extends NoticeTranslations {
     limitThenWaitLarge: string
     percentUsed: (percent: string) => string
     resetsIn: (duration: string) => string
-    /** Window plans: the gateway's per-model word (free / low / medium / top_tier). */
-    usageLevels: { free: string; top_tier: string }
+    /** Window plans: the chip on a $0 row (every other row shows the gateway's multiplier, e.g. `3×`). */
+    usageFree: string
+    /** Window plans: the muted line naming the base model every multiplier is against. */
+    usageBasis: (model: string) => string
+    /** Chip tooltip, multiplier 1 or more (`multiplier` is the number without the sign). */
+    usageMultiplierTip: (multiplier: string, model: string) => string
+    /** Chip tooltip, multiplier under 1. */
+    usageLessTip: (model: string) => string
     sectionRecommended: string
     sectionOther: string
-    largeFootnote: string
   }
 
   modelVisibility: {
@@ -3602,8 +3704,12 @@ export interface Translations extends NoticeTranslations {
       fastFailed: string
       daybreak: string
       daybreakFailed: string
+      /** The large-context toggle; `size` is this account's budget for it, e.g. "872K". */
+      extendedContext: (size: string) => string
     }
     gatewayMenu: {
+      connectionLabel: string
+      inferenceLabel: string
       gateway: string
       connected: string
       connecting: string
@@ -3618,6 +3724,21 @@ export interface Translations extends NoticeTranslations {
       recentActivity: string
       viewAllLogs: string
       messagingPlatforms: string
+      machineStatus: (machine: string, status: string) => string
+      address: string
+      deviceActions: (device: string) => string
+      expandAgentsFor: (device: string) => string
+      collapseAgentsFor: (device: string) => string
+      openInSettings: string
+      ordering: string
+      troubleshootConnection: string
+      viewActivity: string
+      reconnectDevice: string
+      checkAgain: string
+      switchToMachine: string
+      machineSettings: string
+      restartTitle: string
+      restartBody: string
     }
     approvalMode: {
       perProfile: string
@@ -3895,6 +4016,7 @@ export interface Translations extends NoticeTranslations {
     hideStripTab: (title: string) => string
     zoneMenuLabel: (title: string) => string
     lastTabKeptTitle: string
+    resizePanes: string
     lastTabKeptBody: string
     toggleStripTab: (title: string) => string
     minimize: string
@@ -3967,6 +4089,7 @@ export interface Translations extends NoticeTranslations {
     thread: {
       loadingSession: string
       showEarlier: string
+      showNewer: string
       loadingResponse: string
       loadingLocalModel: (model: string) => string
       processingPrompt: string
@@ -4088,6 +4211,8 @@ export interface Translations extends NoticeTranslations {
       readAloudFullResponseHint: string
       editMessage: string
       expandMessage: string
+      pinPrompts: string
+      unpinPrompts: string
       scrollToBottom: string
       stop: string
       restorePrevious: string
@@ -4139,6 +4264,7 @@ export interface Translations extends NoticeTranslations {
       copyFile: string
       copyPath: string
       failedCalls: (count: number) => string
+      notRecordedCalls: (count: number) => string
       skillActivity: {
         loading: string
         loaded: string
@@ -4166,6 +4292,12 @@ export interface Translations extends NoticeTranslations {
       resultUnavailable: string
       resultInterrupted: string
       memoryWriteNoted: string
+      previewSummary: (size: string) => string
+      previewSummaryUnknown: string
+      showAllOutput: string
+      loadingFullOutput: string
+      loadFullOutputFailed: string
+      retryLoadFullOutput: string
       actions: {
         read: string
         reading: string
@@ -4199,6 +4331,7 @@ export interface Translations extends NoticeTranslations {
     gatewayDisconnected: string
     reconnect: string
     sudoSendFailed: string
+    sudoRequestClosed: string
     secretSendFailed: string
     sudoTitle: string
     sudoDesc: string
@@ -4235,12 +4368,16 @@ export interface Translations extends NoticeTranslations {
   desktop: {
     audioReadFailed: string
     sessionUnavailable: string
+    sessionOwnerConflictTitle: string
+    sessionOwnerConflictBody: string
+    sessionOpenFailed: string
     createSessionFailed: string
     promptFailed: string
     providerCredentialRequired: string
     emptySlashCommand: string
     slashCommandIgnoredTitle: string
     slashCommandIgnoredBody: string
+    steerAttachmentsIgnoredBody: string
     desktopCommands: string
     skillCommandsAvailable: (count: number) => string
     warningLine: (message: string) => string
@@ -4256,6 +4393,7 @@ export interface Translations extends NoticeTranslations {
     setProfileFailed: string
     sttDisabled: string
     stopFailed: string
+    stopRetry: string
     regenerateFailed: string
     editFailed: string
     editTurnUnavailable: string
@@ -4335,6 +4473,17 @@ export interface Translations extends NoticeTranslations {
     items: Record<TipId, { title: string; text: string }> & {
       'local-runtime-update': { title: string; text: string; action: string }
     }
+  }
+
+  /** The one-line description under each page's H1 (HADESK-387). */
+  pageDescriptions: {
+    library: string
+    agent: string
+    providers: string
+    toolsKeys: string
+    mainModel: string
+    behavior: string
+    projectsDiscovery: string
   }
 
   errors: {

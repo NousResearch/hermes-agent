@@ -14,7 +14,99 @@ export interface BrowserBootstrap {
 
 const SESSION_HEADER = 'X-Hermes-Session-Token'
 const DEFAULT_TIMEOUT_MS = 30_000
+// Exceeds Cloud's 15s webappWakeBudget so waking instances are not aborted early.
+export const GATEWAY_TICKET_MINT_TIMEOUT_MS = 20_000
 const REAUTH_EVENT = 'hermes:browser-reauth-required'
+
+export class BrowserApiError extends Error {
+  readonly body: string
+  readonly status: number
+  readonly statusText: string
+
+  constructor(status: number, body: string, statusText = '') {
+    super(`${status}: ${body || statusText}`)
+    this.name = 'BrowserApiError'
+    this.status = status
+    this.statusText = statusText
+    this.body = body
+  }
+}
+
+export class BrowserTimeoutError extends Error {
+  readonly timeoutMs: number
+
+  constructor(path: string, timeoutMs: number, options?: { cause?: unknown }) {
+    super(`Request timed out after ${timeoutMs}ms: ${path}`, options)
+    this.name = 'BrowserTimeoutError'
+    this.timeoutMs = timeoutMs
+  }
+}
+
+export class BrowserNetworkError extends Error {
+  constructor(path: string, options?: { cause?: unknown }) {
+    const detail = options?.cause instanceof Error && options.cause.message ? options.cause.message : ''
+    super(detail ? `Network request failed for ${path}: ${detail}` : `Network request failed for ${path}`, options)
+    this.name = 'BrowserNetworkError'
+  }
+}
+
+function isAbortError(error: unknown): boolean {
+  return (
+    (typeof DOMException !== 'undefined' && error instanceof DOMException && error.name === 'AbortError') ||
+    (typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'AbortError')
+  )
+}
+
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException('The operation was aborted.', 'AbortError')
+}
+
+function classifyFetchError(error: unknown, request: BrowserFetchRequest, timedOut: boolean): unknown {
+  if (request.signal?.aborted) {return error}
+
+  if (timedOut && request.timeoutMs !== undefined) {
+    return new BrowserTimeoutError(request.path, request.timeoutMs, { cause: error })
+  }
+
+  if (isAbortError(error)) {return error}
+
+  return new BrowserNetworkError(request.path, { cause: error })
+}
+
+function startRequestAbort(request: BrowserFetchRequest): {
+  cleanup: () => void
+  didTimeout: () => boolean
+  signal: AbortSignal | undefined
+} {
+  if (request.timeoutMs === undefined && !request.signal) {
+    return { cleanup: () => undefined, didTimeout: () => false, signal: undefined }
+  }
+
+  const controller = new AbortController()
+  let timedOut = false
+  const onCallerAbort = () => controller.abort(request.signal?.reason)
+
+  if (request.signal) {
+    request.signal.addEventListener('abort', onCallerAbort, { once: true })
+  }
+
+  const timeout =
+    request.timeoutMs === undefined
+      ? null
+      : window.setTimeout(() => {
+          timedOut = true
+          controller.abort()
+        }, request.timeoutMs)
+
+  return {
+    cleanup: () => {
+      if (timeout !== null) {window.clearTimeout(timeout)}
+      request.signal?.removeEventListener('abort', onCallerAbort)
+    },
+    didTimeout: () => timedOut,
+    signal: controller.signal
+  }
+}
 
 export class BrowserReauthRequiredError extends Error {
   readonly loginUrl: string
@@ -136,77 +228,135 @@ interface BrowserFetchRequest {
   method?: string
   path: string
   profile?: null | string
+  signal?: AbortSignal
   timeoutMs?: number
+}
+
+function enforceResponseAuth(bootstrap: BrowserBootstrap, response: Response, text: string): void {
+  if (!bootstrap.authRequired && response.status === 401) {throw webappSignInRequired()}
+
+  const authError = reauthError(bootstrap, response, text)
+
+  if (authError) {
+    navigateToBrowserLogin(authError)
+    throw authError
+  }
+}
+
+async function performAuthenticatedFetch(
+  bootstrap: BrowserBootstrap,
+  request: BrowserFetchRequest
+): Promise<{
+  abort: ReturnType<typeof startRequestAbort>
+  response: Response
+}> {
+  if (!bootstrap.authRequired && !bootstrap.token) {throw webappSignInRequired()}
+
+  const url = endpointUrl(request.path, bootstrap.basePath, request.profile)
+
+  if (request.signal?.aborted) {throw abortReason(request.signal)}
+
+  const abort = startRequestAbort(request)
+  const headers = new Headers(request.headers)
+
+  if (bootstrap.token) {headers.set(SESSION_HEADER, bootstrap.token)}
+
+  try {
+    const response = await fetch(url, {
+      body: request.body,
+      credentials: 'same-origin',
+      headers,
+      method: request.method || 'GET',
+      signal: abort.signal
+    })
+
+    return { abort, response }
+  } catch (error) {
+    abort.cleanup()
+    throw classifyFetchError(error, request, abort.didTimeout())
+  }
 }
 
 export async function browserFetch(
   bootstrap: BrowserBootstrap,
   request: BrowserFetchRequest
 ): Promise<{ response: Response; text: string }> {
-  if (!bootstrap.authRequired && !bootstrap.token) {throw webappSignInRequired()}
-
-  const controller = request.timeoutMs === undefined ? null : new AbortController()
-  const timeout = controller ? window.setTimeout(() => controller.abort(), request.timeoutMs) : null
-  const headers = new Headers(request.headers)
-
-  if (bootstrap.token) {headers.set(SESSION_HEADER, bootstrap.token)}
+  const { abort, response } = await performAuthenticatedFetch(bootstrap, request)
 
   try {
-    const response = await fetch(endpointUrl(request.path, bootstrap.basePath, request.profile), {
-      body: request.body,
-      credentials: 'same-origin',
-      headers,
-      method: request.method || 'GET',
-      signal: controller?.signal
-    })
+    let text: string
 
-    const text = await response.text()
-
-    if (!response.ok) {
-      if (!bootstrap.authRequired && response.status === 401) {throw webappSignInRequired()}
-
-      const authError = reauthError(bootstrap, response, text)
-
-      if (authError) {
-        navigateToBrowserLogin(authError)
-        throw authError
-      }
+    try {
+      text = await response.text()
+    } catch (error) {
+      throw classifyFetchError(error, request, abort.didTimeout())
     }
+
+    if (request.signal?.aborted) {throw abortReason(request.signal)}
+
+    if (!response.ok) {enforceResponseAuth(bootstrap, response, text)}
 
     return { response, text }
   } finally {
-    if (timeout !== null) {window.clearTimeout(timeout)}
+    abort.cleanup()
+  }
+}
+
+/** A gateway route's ok response and Blob body, sharing browserFetch's auth/reauth policy. */
+export async function browserFetchBlobResponse(
+  bootstrap: BrowserBootstrap,
+  request: BrowserFetchRequest,
+  options?: { validateResponse?: (response: Response) => void }
+): Promise<{ blob: Blob; response: Response }> {
+  const { abort, response } = await performAuthenticatedFetch(bootstrap, request)
+
+  try {
+    if (!response.ok) {
+      let text: string
+
+      try {
+        text = await response.text()
+      } catch (error) {
+        throw classifyFetchError(error, request, abort.didTimeout())
+      }
+
+      if (request.signal?.aborted) {throw abortReason(request.signal)}
+
+      enforceResponseAuth(bootstrap, response, text)
+      throw new BrowserApiError(response.status, text, response.statusText)
+    }
+
+    options?.validateResponse?.(response)
+
+    let blob: Blob
+
+    try {
+      blob = await response.blob()
+    } catch (error) {
+      throw classifyFetchError(error, request, abort.didTimeout())
+    }
+
+    if (request.signal?.aborted) {throw abortReason(request.signal)}
+
+    return { blob, response }
+  } finally {
+    abort.cleanup()
   }
 }
 
 /** A gateway route's body as a Blob, for a download a ticketed link cannot reach. */
 export async function browserFetchBlob(
   bootstrap: BrowserBootstrap,
-  request: { path: string; profile?: null | string }
+  request: BrowserFetchRequest
 ): Promise<Blob> {
-  if (!bootstrap.authRequired && !bootstrap.token) {
-    throw webappSignInRequired()
-  }
-
-  const headers = new Headers()
-
-  if (bootstrap.token) {
-    headers.set(SESSION_HEADER, bootstrap.token)
-  }
-
-  const response = await fetch(endpointUrl(request.path, bootstrap.basePath, request.profile), {
-    credentials: 'same-origin',
-    headers
-  })
-
-  if (!response.ok) {
-    throw new Error(`${response.status}: ${(await response.text()) || response.statusText}`)
-  }
-
-  return response.blob()
+  return (await browserFetchBlobResponse(bootstrap, request)).blob
 }
 
-export async function browserApi<T>(bootstrap: BrowserBootstrap, request: HermesApiRequest): Promise<T> {
+export async function browserApi<T>(
+  bootstrap: BrowserBootstrap,
+  request: HermesApiRequest,
+  options?: { signal?: AbortSignal }
+): Promise<T> {
   const headers = new Headers()
   let body: BodyInit | undefined
 
@@ -230,11 +380,12 @@ export async function browserApi<T>(bootstrap: BrowserBootstrap, request: Hermes
     method: request.method,
     path: request.path,
     profile: request.profile,
+    signal: options?.signal,
     timeoutMs: request.timeoutMs ?? DEFAULT_TIMEOUT_MS
   })
 
   if (!response.ok) {
-    throw new Error(`${response.status}: ${text || response.statusText}`)
+    throw new BrowserApiError(response.status, text, response.statusText)
   }
 
   if (!text) {return null as T}
@@ -313,18 +464,29 @@ export type AudioSocketPath = '/api/audio/speak-stream' | '/api/audio/transcribe
  * reason to show. The gateway socket's mint also checks *profile*, and its `native_dial` makes the
  * client speak the gateway's canonical contract and move the ticket into the socket's subprotocol.
  */
+export interface TicketedWebsocketUrlOptions {
+  signal?: AbortSignal
+  timeoutMs?: number
+}
+
 export async function ticketedWebsocketUrl(
   bootstrap: BrowserBootstrap,
   path: TicketSocketPath,
-  profile?: null | string
+  profile?: null | string,
+  options?: TicketedWebsocketUrlOptions
 ): Promise<string> {
   const gateway = path === '/api/ws'
 
-  const result = await browserApi<null | { ticket?: string }>(bootstrap, {
-    method: 'POST',
-    path: `/api/webapp/socket-ticket?socket=${TICKET_SOCKETS[path]}`,
-    profile: gateway ? profile : undefined
-  })
+  const result = await browserApi<null | { ticket?: string }>(
+    bootstrap,
+    {
+      method: 'POST',
+      path: `/api/webapp/socket-ticket?socket=${TICKET_SOCKETS[path]}`,
+      profile: gateway ? profile : undefined,
+      timeoutMs: options?.timeoutMs
+    },
+    options?.signal ? { signal: options.signal } : undefined
+  )
 
   const ticket = String(result?.ticket || '').trim()
 

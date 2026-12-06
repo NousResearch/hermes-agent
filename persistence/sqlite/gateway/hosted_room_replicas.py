@@ -33,6 +33,20 @@ _INSERT_REPLICA_EVENT = f"INSERT INTO hosted_room_replica_events {_EVENT_COLUMNS
 _SELECT_REPLICA = "SELECT * FROM hosted_room_replicas WHERE room_id=?"
 
 
+def _as_int(value: JsonValue) -> int:
+    if isinstance(value, (int, float, str)):
+        return int(value)
+    raise ValueError(f"expected numeric/string int value, got {type(value).__name__}")
+
+
+def _as_float(value: JsonValue, default: float) -> float:
+    if value is None or value == "" or value is False:
+        return default
+    if isinstance(value, (int, float, str)):
+        return float(value) or default
+    raise ValueError(f"expected numeric/string float value, got {type(value).__name__}")
+
+
 def _initialize_replica_schema(conn: sqlite3.Connection) -> None:
     conn.execute("""CREATE TABLE IF NOT EXISTS hosted_room_replicas (
             room_id TEXT PRIMARY KEY, name TEXT NOT NULL, members_json TEXT NOT NULL,
@@ -113,24 +127,25 @@ class SQLiteHostedRoomReplicaRepository:
         def write(conn: sqlite3.Connection) -> tuple[int, int, int]:
             _initialize_replica_schema(conn)
             row, stored_epoch, last_seq, stored_bytes = _replica_row_state(conn, room_id)
-            if authority["epoch"] < stored_epoch:
+            if page.authority_epoch < stored_epoch:
                 raise ReplicaEpochRegressionError("page authority epoch is older than the stored replica epoch")
-            new_events = [e for e in events if int(e["seq"]) > last_seq]
-            if new_events and int(new_events[0]["seq"]) != last_seq + 1:
+            new_events = [e for e in events if _as_int(e["seq"]) > last_seq]
+            if new_events and _as_int(new_events[0]["seq"]) != last_seq + 1:
                 raise ReplicaGapError("page skips sequences the replica has not stored")
             added_bytes = 0
             for event in new_events:
-                size = _event_bytes(event)
+                event_dict = dict(event)
+                size = _event_bytes(event_dict)
                 if stored_bytes + added_bytes + size > MAX_REPLICA_EVENT_BYTES:
                     raise ReplicaError("replica event storage exhausted")
                 conn.execute(
                     _INSERT_REPLICA_EVENT,
                     (
-                        room_id, int(event["seq"]), event["event_id"], event["kind"], _actor_json(event["actor"]),
+                        room_id, _as_int(event["seq"]), event["event_id"], event["kind"], _actor_json(event["actor"]),
                         event.get("authority_epoch"), _payload_json(event["payload"]),
-                        float(event.get("created_at") or now)))
+                        _as_float(event.get("created_at"), now)))
                 added_bytes += size
-            new_last = int(new_events[-1]["seq"]) if new_events else last_seq
+            new_last = _as_int(new_events[-1]["seq"]) if new_events else last_seq
             latest_seq = page.latest_seq if page.latest_seq is not None else new_last
             _store_replica(
                 conn, is_new=row is None, room_id=room_id, room_name=room_name, members_json=members_json,

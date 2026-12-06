@@ -23,12 +23,13 @@ import contextvars
 import hashlib
 import logging
 import os
+from typing import Any
 import stat
 import threading
 import time
 
 from tools.file_state import _evict_oldest
-from tools.file_tools_paths import _authoritative_workspace_root, _resolve_path_for_task
+from terminal_backends.workspace_paths import _authoritative_workspace_root, _resolve_path_for_task
 
 logger = logging.getLogger("tools.file_tools")
 
@@ -40,7 +41,7 @@ class _PerAgentTracker(dict):
 
     @staticmethod
     def _key(task_id):
-        from tools.environments.sandbox_scope import current_sandbox_key
+        from terminal_backends.hosted_scope import current_sandbox_key
         sandbox = current_sandbox_key()
         return f"{sandbox}:{task_id}" if sandbox else task_id
 
@@ -111,8 +112,9 @@ def _reset_patch_failures(task_id: str, resolved_paths: list) -> None:
         return
     with _patch_failure_lock:
         task_failures = _patch_failure_tracker.get(task_id)
-        for rp in resolved_paths if task_failures else ():
-            task_failures.pop(rp, None)
+        if task_failures:
+            for rp in resolved_paths:
+                task_failures.pop(rp, None)
 
 
 def _cap_read_tracker_data(task_data: dict) -> None:
@@ -327,7 +329,7 @@ def _update_read_timestamp(filepath: str, task_id: str) -> None:
 def _on_host(resolved: str) -> bool:
     """Whether *resolved* names a file on this host. A hosted agent's paths name its sandbox: the
     bookkeeping below (dedup, staleness, baselines) never stats or opens them here."""
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
     return hosted_scope() is None
 
 
@@ -452,12 +454,14 @@ def _note_read_coverage(task_data: dict, resolved: str, version: tuple, start: i
     way, so paging through it must count as a whole-file read. A new version restarts the
     coverage (the earlier pages describe a file that no longer exists). Lock must be held."""
     coverage = task_data.setdefault("read_coverage", {})
-    entry = coverage.get(resolved)
+    entry: dict[str, Any] | None = coverage.get(resolved)
     if entry is None or entry["version"] != version or len(entry["ranges"]) > _READ_COVERAGE_RANGES_CAP:
-        entry = coverage[resolved] = {"version": version, "ranges": [], "redacted": False}
-    entry["redacted"] = entry["redacted"] or redacted
+        entry = {"version": version, "ranges": [], "redacted": False}
+        coverage[resolved] = entry
+    entry["redacted"] = bool(entry["redacted"] or redacted)
+    existing_ranges: list[tuple[int, int]] = list(entry["ranges"])
     merged: list[tuple[int, int]] = []
-    for s, e in sorted(entry["ranges"] + [(start, end)]):
+    for s, e in sorted(existing_ranges + [(start, end)]):
         if merged and s <= merged[-1][1] + 1:
             merged[-1] = (merged[-1][0], max(merged[-1][1], e))
         else:
@@ -465,7 +469,7 @@ def _note_read_coverage(task_data: dict, resolved: str, version: tuple, start: i
     entry["ranges"] = merged
     complete = (isinstance(total_lines, int) and total_lines > 0
                 and merged[0][0] <= 1 and merged[0][1] >= total_lines)
-    return complete, entry["redacted"]
+    return complete, bool(entry["redacted"])
 
 
 def _read_mtime_drifted(filepath: str, task_id: str) -> bool:

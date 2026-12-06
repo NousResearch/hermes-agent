@@ -1,9 +1,15 @@
 import { atom } from 'nanostores'
 
+import type { ProfileScope } from '@/api/client'
 import { getActionStatus, getStatus, hermesApi, restartGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { sharedGatewayProfiles } from '@/lib/shared-gateway-restart'
 import { isSignedOutStatus } from '@/lib/signed-out-status'
+import {
+  type AgentPluginGatewayOwner,
+  agentPluginRestartTarget,
+  clearAgentPluginRestartAfterGatewayRestart
+} from '@/store/agent-plugin-restart'
 import { confirm } from '@/store/confirm'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { notify, notifyError } from '@/store/notifications'
@@ -32,13 +38,19 @@ export const $gatewayRestarting = atom(false)
 // a window refused end to end is a failure, not a silent success: resolving it
 // would erase the caller's "restart needed" banner while the gateway stays
 // down.
-async function awaitAction(name: string, profile?: string): Promise<void> {
-  let sawAnsweredPoll = false
+//
+// Resolves the gateway the last answered poll was sent to: an unscoped
+// restart's polls follow the ambient profile (#71352), so after a profile
+// switch they may have asked a different gateway than the restart did.
+async function awaitAction(name: string, profile?: ProfileScope): Promise<AgentPluginGatewayOwner> {
+  let answeredBy: AgentPluginGatewayOwner | null = null
   let lastPollError: unknown = null
 
   for (let attempt = 0; attempt < POLL_ATTEMPTS; attempt += 1) {
     await new Promise(resolve => window.setTimeout(resolve, POLL_INTERVAL_MS))
 
+    // Read in the same tick getActionStatus reads the ambient scope for its route.
+    const route = agentPluginRestartTarget(profile)
     let status: Awaited<ReturnType<typeof getActionStatus>>
 
     try {
@@ -51,7 +63,7 @@ async function awaitAction(name: string, profile?: string): Promise<void> {
       continue
     }
 
-    sawAnsweredPoll = true
+    answeredBy = route
     lastPollError = null
 
     if (!status.running && status.exit_code == null) {
@@ -66,12 +78,26 @@ async function awaitAction(name: string, profile?: string): Promise<void> {
         throw new Error(translateNow('commandCenter.gatewayRestartFailed'))
       }
 
-      return
+      return answeredBy
     }
   }
 
-  if (!sawAnsweredPoll) {
+  if (!answeredBy) {
     throw lastPollError ?? new Error(translateNow('commandCenter.gatewayRestartFailed'))
+  }
+
+  return answeredBy
+}
+
+// Another gateway's answer confirms nothing about the restarted one: clear the restarted gateway's pending
+// plugin restarts only when the poll that settled the restart was sent to it.
+function clearPluginRestartsIfConfirmed(
+  restarted: AgentPluginGatewayOwner,
+  answeredBy: AgentPluginGatewayOwner,
+  shared: readonly string[] = []
+): void {
+  if (answeredBy.connection === restarted.connection && answeredBy.profile === restarted.profile) {
+    clearAgentPluginRestartAfterGatewayRestart(restarted, shared)
   }
 }
 
@@ -81,18 +107,19 @@ async function awaitAction(name: string, profile?: string): Promise<void> {
 // backends that do not report `gateway_shared_with`) keep the silent restart.
 // Resolves the served list when the user confirmed, `null` when nothing is
 // shared, `false` when they cancelled.
-export async function confirmSharedGatewayRestart(): Promise<false | null | string[]> {
+export async function confirmSharedGatewayRestart(profile?: ProfileScope): Promise<false | null | string[]> {
   let shared: null | string[] = null
 
   try {
-    let status = await getStatus()
+    // The gateway being restarted is the one to ask about: `profile`'s, else the active one.
+    let status = await getStatus(profile)
 
     // A Webapp tab whose access token expired since its last gated request reads the signed-out
     // body, which omits the served set. A gated read rotates the cookies; then ask again, so a
     // restart of the shared multiplexer still asks first.
     if (isSignedOutStatus(status)) {
       await hermesApi({ path: '/api/auth/me' })
-      status = await getStatus()
+      status = await getStatus(profile)
     }
 
     shared = sharedGatewayProfiles(status)
@@ -124,8 +151,8 @@ export async function confirmSharedGatewayRestart(): Promise<false | null | stri
 // a "restart needed" banner clear it on that signal only). Pass `profile` to
 // pin both the restart request and its status polls to one backend owner; the
 // ambient scope serves callers without an owner (#71352).
-export async function runGatewayRestart(profile?: string): Promise<boolean> {
-  const shared = await confirmSharedGatewayRestart()
+export async function runGatewayRestart(profile?: ProfileScope): Promise<boolean> {
+  const shared = await confirmSharedGatewayRestart(profile)
 
   if (shared === false) {
     return false
@@ -134,12 +161,16 @@ export async function runGatewayRestart(profile?: string): Promise<boolean> {
   $gatewayRestarting.set(true)
 
   try {
+    // Resolved as the restart is sent: the ambient profile can change while it is polled.
+    const restarted = agentPluginRestartTarget(profile)
     const started: ActionResponse = await restartGateway(profile)
-    await awaitAction(started.name, profile)
+    const answeredBy = await awaitAction(started.name, profile)
 
     if (shared) {
       notify({ kind: 'success', message: translateNow('commandCenter.sharedGatewayRestarted', shared.length) })
     }
+
+    clearPluginRestartsIfConfirmed(restarted, answeredBy, shared ?? [])
 
     return true
   } catch (err) {
@@ -166,11 +197,13 @@ export async function runGatewayRestart(profile?: string): Promise<boolean> {
 // Watch a restart the BACKEND spawned (e.g. after Telegram QR onboarding writes
 // credentials) instead of one this app requested. Same indicator, same bounded
 // poll, same restart-window tolerance and reconnect follow-through.
-export async function watchGatewayRestartOutcome(): Promise<boolean> {
+export async function watchGatewayRestartOutcome(profile?: ProfileScope): Promise<boolean> {
+  const restarted = agentPluginRestartTarget(profile)
+
   $gatewayRestarting.set(true)
 
   try {
-    await awaitAction(GATEWAY_RESTART_ACTION)
+    clearPluginRestartsIfConfirmed(restarted, await awaitAction(GATEWAY_RESTART_ACTION, profile))
 
     return true
   } catch {

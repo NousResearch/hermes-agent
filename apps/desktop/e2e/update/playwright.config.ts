@@ -13,7 +13,10 @@ import { defineConfig } from '@playwright/test'
  *  - retries: 0 (a required lane must expose flake, not hide it);
  *  - one worker: specs share one install path (absolute paths are baked in);
  *  - per-test budget covers a real `hermes update` (git pull + product builds +
- *    packaging) and the app's relaunch.
+ *    packaging) and the app's relaunch;
+ *  - each failure's errors print as it happens, as the core lane's do: a job
+ *    cancelled mid-test still shows what failed. (No maxFailures: each matrix
+ *    cell runs one or two of these long tests.)
  */
 // Local parallel runs against different install roots need separate output dirs.
 const OUT = process.env.HERMES_E2E_UPDATE_OUT ?? 'update'
@@ -30,7 +33,7 @@ export default defineConfig({
   forbidOnly: true,
   workers: 1,
   fullyParallel: false,
-  reporter: [['list'], ['html', { open: 'never', outputFolder: `../../playwright-report/${OUT}` }]],
+  reporter: [['list'], ['../fail-now-reporter.ts'], ['html', { open: 'never', outputFolder: `../../playwright-report/${OUT}` }]],
   outputDir: `../../test-results/${OUT}`,
   use: {
     screenshot: 'only-on-failure',

@@ -13,6 +13,11 @@ vi.mock('@/hermes', async importOriginal => ({
   saveMemoryProviderConfig: vi.fn()
 }))
 
+// MaintenancePanel gates Backup on the backend's capabilities; that status query is not under test.
+vi.mock('../../hooks/use-host-support', () => ({
+  useHostSupport: () => ({ configFile: true, realBrowserProfile: true })
+}))
+
 const { MaintenancePanel } = await import('../../command-center/maintenance')
 const { MemoryLayersPanel, MemoryLayersSummary } = await import('./memory-layers')
 const { ProviderConfigPanel } = await import('./provider-config-panel')

@@ -904,7 +904,24 @@ describe('saved SSH machines in the Webapp', () => {
     })
   })
 
-  it('reports an edited SSH user or remoteProfile as updated and re-reads its served profiles', async () => {
+  it('brackets an IPv6 SSH host before appending a non-default port on the connection descriptor', async () => {
+    sshGateway({ box: { own: 'default', row: { ...SSH_BOX, host: '2001:db8::1', port: 2222 } } })
+    const desktop = install()
+    await desktop.connections!.list()
+
+    const connection = await desktop.getConnectionFor!({ connectionId: 'box', profile: 'default' })
+    expect(connection).toMatchObject({
+      remoteHost: 'operator@[2001:db8::1]:2222',
+      remoteKind: 'ssh'
+    })
+  })
+
+  it.each([
+    ['user', { user: 'bob' }],
+    ['keyPath', { keyPath: '/keys/other' }],
+    ['remoteHermesPath', { remoteHermesPath: '/opt/hermes/bin/hermes' }],
+    ['remoteProfile', { remoteProfile: 'ops' }]
+  ] as const)('reports an edited SSH %s as updated and re-reads its served profiles', async (_field, patch) => {
     const box = { own: 'default', row: { ...SSH_BOX, user: 'alice' } }
     const boxServes = ['default']
     sshGateway({ box, boxServes })
@@ -915,7 +932,7 @@ describe('saved SSH machines in the Webapp', () => {
     desktop.connections!.onChanged!(event => events.push(`${event.connectionId}:${event.reason}`))
 
     box.own = 'research'
-    box.row = { ...SSH_BOX, user: 'bob' }
+    box.row = { ...box.row, ...patch }
     boxServes.splice(0, boxServes.length)
     await desktop.connections!.list()
     expect(events).toEqual(['box:updated'])

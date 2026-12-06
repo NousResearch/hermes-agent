@@ -166,6 +166,26 @@ def run_tool_round(
         with suppress(Exception):
             agent.stream_delta_callback(None)
 
+    # A dispatcher-spawned kanban worker whose own run has ended (it blocked or completed the
+    # card itself, or an orchestrator/operator blocked, completed, archived or reclaimed it) no
+    # longer owns the card: run none of this batch and end the turn. Only the board's word
+    # stops it; any other caller, or an unreadable board, gets None and runs as before.
+    from agent.kanban_stop import kanban_run_end_notice
+    _run_end = kanban_run_end_notice()
+    if _run_end:
+        from agent.tool_executor import _append_skipped_tool_results
+        _append_skipped_tool_results(
+            agent, messages, assistant_message.tool_calls, effective_task_id,
+            content=f"[Not run: {{name}} was skipped. {_run_end}]",
+        )
+        logger.info("kanban worker run ended; skipped %d tool call(s): %s",
+                    len(assistant_message.tool_calls), _run_end)
+        _turn_exit_reason = "kanban_run_ended"
+        final_response = _run_end
+        append_message(messages, {"role": "assistant", "content": final_response})
+        agent._emit_diagnostic_status("⚠️ Kanban run ended — worker stopped before running more tools")
+        return _verdict("break")
+
     # Opt-in (compression.prepare_ahead): when this response put the session near the trigger,
     # write the next compaction summary while the tools run. No-op otherwise; never raises.
     from agent.prepared_compaction import maybe_prepare

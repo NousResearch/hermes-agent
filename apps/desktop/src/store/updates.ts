@@ -30,7 +30,7 @@ import {
   bumpBackendWaitCancelGeneration,
   clearBackendCancelPendingExit,
   clearBackendUpdatePreflight,
-  hasCancelledActionMarker,
+  hasObservedBackendCancel,
   ingestBackendWaitStatus,
   invalidateBackendInstallIntent,
   isBackendCancelPendingExit,
@@ -516,58 +516,27 @@ export function openUpdatesWindow(target: UpdateTarget = activeUpdateTarget()): 
  * An explicit `target` opts out of both: the caller is acting on one named
  * machine's status and must not fan out to the others.
  */
-async function startBackendUpdateWithPreflight(
+async function startWithBackendPreflight(
   owner: ResolvedOwner,
   ownerMode: BackendUpdateOwnerMode,
-  intentGen: number
+  intentGen: number,
+  runEverything: boolean
 ): Promise<void> {
   const items = await refreshBackendUpdatePreflight(owner, ownerMode)
-
-  if (
-    !isCurrentBackendInstallIntent(intentGen) ||
-    items.length > 0 ||
-    !$updateOverlayOpen.get() ||
-    $updateOverlayTarget.get() !== 'backend' ||
-    backendUpdateInFlight
-  ) {
+  if (!isCurrentBackendInstallIntent(intentGen) || items.length > 0 || !$updateOverlayOpen.get() || $updateOverlayTarget.get() !== 'backend' || backendUpdateInFlight) {
     return
   }
-
-  void applyBackendUpdate({ owner, ownerMode })
+  if (runEverything) {
+    pendingEverythingAfterBackend = false
+    void applyEverythingUpdate({ owner, ownerMode })
+  } else {
+    void applyBackendUpdate({ owner, ownerMode })
+  }
 }
 
 const backendKnownCurrent = (): boolean => {
   const status = $backendUpdateStatus.get()
-
-  return (
-    status !== null &&
-    !$backendUpdateChecking.get() &&
-    backendStatusOwnerKey === backendStatusScopeKey() &&
-    !status.error &&
-    !status.updateAvailable &&
-    status.behind === 0
-  )
-}
-
-async function startEverythingWithPreflight(
-  owner: ResolvedOwner,
-  ownerMode: BackendUpdateOwnerMode,
-  intentGen: number
-): Promise<void> {
-  const items = await refreshBackendUpdatePreflight(owner, ownerMode)
-
-  if (
-    !isCurrentBackendInstallIntent(intentGen) ||
-    !$updateOverlayOpen.get() ||
-    $updateOverlayTarget.get() !== 'backend' ||
-    backendUpdateInFlight ||
-    items.length > 0
-  ) {
-    return
-  }
-
-  pendingEverythingAfterBackend = false
-  void applyEverythingUpdate({ owner, ownerMode })
+  return status !== null && !$backendUpdateChecking.get() && backendStatusOwnerKey === backendStatusScopeKey() && !status.error && !status.updateAvailable && status.behind === 0
 }
 
 export function startActiveUpdate(target?: UpdateTarget): void {
@@ -590,7 +559,7 @@ export function startActiveUpdate(target?: UpdateTarget): void {
       setBackendUpdatePreflightInstallPending(true)
       $updateOverlayTarget.set('backend')
       $updateOverlayOpen.set(true)
-      void startEverythingWithPreflight(resolveOwnerNow(), $connection.get()?.mode ?? null, intentGen)
+      void startWithBackendPreflight(resolveOwnerNow(), $connection.get()?.mode ?? null, intentGen, true)
 
       return
     }
@@ -609,7 +578,7 @@ export function startActiveUpdate(target?: UpdateTarget): void {
     if (!$backendUpdateApply.get().applying && !backendUpdateInFlight) {
       const intentGen = nextBackendInstallIntent()
       setBackendUpdatePreflightInstallPending(true)
-      void startBackendUpdateWithPreflight(resolveOwnerNow(), $connection.get()?.mode ?? null, intentGen)
+      void startWithBackendPreflight(resolveOwnerNow(), $connection.get()?.mode ?? null, intentGen, false)
     }
 
     return
@@ -1334,13 +1303,6 @@ async function fetchBackendPoll(ctx: BackendFollowContext): Promise<BackendPollS
 const isReplacedAction = (ctx: BackendFollowContext, polled: BackendPollStatus): boolean =>
   Boolean(ctx.actionId && polled.action_id && polled.action_id !== ctx.actionId)
 
-const hasObservedCancel = (
-  observed: boolean,
-  actionId?: string | null,
-  cancelled?: boolean,
-  lines?: readonly string[]
-): boolean => Boolean(cancelled) || observed || isBackendCancelPendingExit(actionId) || hasCancelledActionMarker(lines, actionId)
-
 async function followBackendUpdate(
   ctx: BackendFollowContext,
   cancelGen = backendWaitCancelGeneration()
@@ -1368,7 +1330,7 @@ async function followBackendUpdate(
     }
 
     if (isReplacedAction(ctx, polled)) {
-      observedCancel = hasObservedCancel(observedCancel, ctx.actionId, polled.cancelled, polled.lines)
+      observedCancel = hasObservedBackendCancel(observedCancel, ctx.actionId, polled.cancelled, polled.lines)
       ingestBackendWaitStatus(polled)
       break
     }
@@ -1388,7 +1350,7 @@ async function followBackendUpdate(
       continue
     }
 
-    if (hasObservedCancel(observedCancel, last.action_id ?? ctx.actionId, last.cancelled, last.lines)) {
+    if (hasObservedBackendCancel(observedCancel, last.action_id ?? ctx.actionId, last.cancelled, last.lines)) {
       return finishObservedBackendCancel()
     }
 
@@ -1399,7 +1361,7 @@ async function followBackendUpdate(
   }
 
   if (isBackendFollowCancelled(cancelGen)) { return CANCELLED_RESULT }
-  if (hasObservedCancel(observedCancel, ctx.actionId)) { return finishObservedBackendCancel() }
+  if (hasObservedBackendCancel(observedCancel, ctx.actionId)) { return finishObservedBackendCancel() }
 
   return failBackendApply(
     { shown: translateNow('updates.applyStatus.failed'), result: 'Backend update failed.' },
@@ -1532,7 +1494,20 @@ export function applyBackendUpdate(options?: ApplyBackendUpdateOptions): Promise
 export async function cancelBackendUpdate(): Promise<{ ok: boolean; pendingExit?: boolean; error?: string }> {
   const wait = $backendUpdateWait.get()
   const owner = backendUpdateOwner ?? wait.owner ?? undefined
-  const result = await requestCancelBackendUpdate(owner, wait.actionId ?? undefined)
+  const capturedRun = backendUpdateInFlight
+  const capturedActionId = wait.actionId ?? undefined
+  const result = await requestCancelBackendUpdate(owner, capturedActionId)
+
+  const staleRun =
+    Boolean(result.stale) ||
+    (capturedRun !== null && backendUpdateInFlight !== capturedRun) ||
+    (Boolean(capturedActionId) &&
+      Boolean($backendUpdateWait.get().actionId) &&
+      $backendUpdateWait.get().actionId !== capturedActionId)
+
+  if (staleRun) {
+    return { ok: false }
+  }
 
   if (result.ok && result.pendingExit) {
     pendingEverythingAfterBackend = false
@@ -1559,9 +1534,13 @@ export async function forceBackendUpdate(): Promise<DesktopUpdateApplyResult> {
   }
 
   if (backendUpdateInFlight) {
+    const capturedRun = backendUpdateInFlight
     const wait = $backendUpdateWait.get()
     const owner = backendUpdateOwner ?? wait.owner ?? undefined
     const actionId = wait.actionId ?? undefined
+    const isStillCaptured = (): boolean =>
+      backendUpdateInFlight === capturedRun && (!actionId || $backendUpdateWait.get().actionId === actionId)
+
     setBackendUpdateForcing(true)
     setBackendUpdateWaitError(null)
 
@@ -1573,16 +1552,18 @@ export async function forceBackendUpdate(): Promise<DesktopUpdateApplyResult> {
         ...(owner ? { owner } : {})
       })
 
-      if (!response?.ok || response.forced === false) {
+      if (isStillCaptured() && (!response?.ok || response.forced === false)) {
         setBackendUpdateForcing(false)
         setBackendUpdateWaitError(translateNow('updates.applyStatus.applyFailed'))
       }
     } catch (error) {
-      setBackendUpdateForcing(false)
-      setBackendUpdateWaitError(error instanceof Error ? error.message : String(error))
+      if (isStillCaptured()) {
+        setBackendUpdateForcing(false)
+        setBackendUpdateWaitError(error instanceof Error ? error.message : String(error))
+      }
     }
 
-    return backendUpdateInFlight
+    return capturedRun
   }
 
   const wait = $backendUpdateWait.get()

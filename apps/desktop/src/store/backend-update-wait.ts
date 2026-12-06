@@ -56,6 +56,9 @@ export const $backendUpdateWait = atom<BackendUpdateWaitState>(INITIAL_WAIT)
 // Incremented whenever the user explicitly cancels a waiting update so the
 // active poll loop exits quietly instead of painting a false error modal.
 let cancelGeneration = 0
+// Incremented whenever a wait session resets, retires, or switches action ID so
+// a late Cancel response from a retired run can never clobber a subsequent retry.
+let waitSessionGeneration = 0
 
 export function backendWaitCancelGeneration(): number {
   return cancelGeneration
@@ -69,6 +72,13 @@ export function bumpBackendWaitCancelGeneration(): number {
 
 export function setBackendUpdateWaitOwner(owner: ResolvedOwner | null, ownerMode: BackendUpdateOwnerMode): void {
   const current = $backendUpdateWait.get()
+
+  if (owner !== null) {
+    waitSessionGeneration += 1
+    pendingCancelPromise = null
+    pendingCancelSession = null
+  }
+
   $backendUpdateWait.set({ ...current, owner, ownerMode })
 }
 
@@ -77,6 +87,12 @@ export function setBackendUpdateActionId(actionId: string | null): void {
 
   if (current.actionId === actionId) {
     return
+  }
+
+  if (current.actionId && actionId && current.actionId !== actionId) {
+    waitSessionGeneration += 1
+    pendingCancelPromise = null
+    pendingCancelSession = null
   }
 
   $backendUpdateWait.set({ ...current, actionId })
@@ -105,6 +121,7 @@ export function setBackendUpdatePreflightInstallPending(pending: boolean): void 
 export function resetBackendUpdateWait(options?: { keepPreflight?: boolean }): void {
   const current = $backendUpdateWait.get()
 
+  waitSessionGeneration += 1
   cancelPendingExitActionId = null
   $backendUpdateWait.set({
     ...INITIAL_WAIT,
@@ -150,6 +167,7 @@ export function ingestBackendWaitStatus(status: ActionStatusResponse): void {
   // one between polls, retire our controls and any observed-cancel state rather
   // than letting them bleed onto the replacement action.
   if (current.actionId && status.action_id && status.action_id !== current.actionId) {
+    waitSessionGeneration += 1
     cancelPendingExitActionId = null
     $backendUpdateWait.set({
       ...current,
@@ -249,7 +267,10 @@ export async function refreshBackendUpdatePreflight(
   }
 }
 
-let pendingCancelPromise: Promise<{ ok: boolean; pendingExit?: boolean; error?: string }> | null = null
+type CancelBackendUpdateResult = { ok: boolean; pendingExit?: boolean; error?: string; stale?: boolean }
+
+let pendingCancelPromise: Promise<CancelBackendUpdateResult> | null = null
+let pendingCancelSession: number | null = null
 let cancelPendingExitActionId: string | null = null
 
 export function isBackendCancelPendingExit(actionId?: string | null): boolean {
@@ -272,6 +293,15 @@ export function hasCancelledActionMarker(lines: readonly string[] | undefined, a
   return lines.some(line => line.includes('=== hermes-update cancelled ') && line.includes(` ${actionId} ===`))
 }
 
+export function hasObservedBackendCancel(
+  observed: boolean,
+  actionId?: string | null,
+  cancelled?: boolean,
+  lines?: readonly string[]
+): boolean {
+  return Boolean(cancelled) || observed || isBackendCancelPendingExit(actionId) || hasCancelledActionMarker(lines, actionId)
+}
+
 export function clearBackendCancelPendingExit(): void {
   cancelPendingExitActionId = null
 }
@@ -281,11 +311,13 @@ export async function awaitPendingBackendCancel(): Promise<boolean> {
     return true
   }
 
-  if (!pendingCancelPromise) {
+  const pending = pendingCancelPromise
+
+  if (!pending) {
     return false
   }
 
-  const outcome = await pendingCancelPromise.catch(() => ({ ok: false }))
+  const outcome = await pending.catch(() => ({ ok: false }))
 
   return Boolean(outcome?.ok)
 }
@@ -293,24 +325,40 @@ export async function awaitPendingBackendCancel(): Promise<boolean> {
 export function requestCancelBackendUpdate(
   owner?: ResolvedOwner,
   actionId?: string
-): Promise<{ ok: boolean; pendingExit?: boolean; error?: string }> {
+): Promise<CancelBackendUpdateResult> {
   const current = $backendUpdateWait.get()
+  const capturedSession = waitSessionGeneration
 
   if (current.cancelling) {
+    if (pendingCancelPromise && pendingCancelSession === capturedSession) {
+      return pendingCancelPromise
+    }
+
     const activePending = cancelPendingExitActionId !== null
 
-    return pendingCancelPromise ?? Promise.resolve({ ok: activePending, pendingExit: activePending })
+    return Promise.resolve({ ok: activePending, pendingExit: activePending })
   }
 
   const targetOwner = owner ?? current.owner ?? undefined
   const targetActionId = actionId ?? current.actionId ?? undefined
+  const isCurrentSession = (): boolean =>
+    waitSessionGeneration === capturedSession &&
+    (!targetActionId || $backendUpdateWait.get().actionId === targetActionId)
+
   $backendUpdateWait.set({ ...current, cancelling: true, cancelError: null })
 
-  const run = (async () => {
+  const run: Promise<CancelBackendUpdateResult> = (async () => {
     try {
       const response = await cancelHermesUpdate(
         targetOwner || targetActionId ? { owner: targetOwner, actionId: targetActionId } : undefined
       )
+
+      if (!isCurrentSession()) {
+        // The run that started this Cancel already retired or was replaced: never mutate
+        // shared wait state or cancelGeneration, while still reporting whether the server
+        // accepted cancel to any caller awaiting `awaitPendingBackendCancel()`.
+        return { ok: Boolean(response?.cancelled), pendingExit: Boolean(response?.pending_exit), stale: true }
+      }
 
       if (response?.cancelled && response.pending_exit) {
         // Cancel won the gate, but the updater is still rolling back gateways: suppress follow-up
@@ -333,6 +381,10 @@ export function requestCancelBackendUpdate(
 
       return { ok: false }
     } catch (error) {
+      if (!isCurrentSession()) {
+        return { ok: false, stale: true }
+      }
+
       const message = error instanceof Error ? error.message : String(error)
       $backendUpdateWait.set({
         ...$backendUpdateWait.get(),
@@ -346,10 +398,12 @@ export function requestCancelBackendUpdate(
   })().finally(() => {
     if (pendingCancelPromise === run) {
       pendingCancelPromise = null
+      pendingCancelSession = null
     }
   })
 
   pendingCancelPromise = run
+  pendingCancelSession = capturedSession
 
   return run
 }

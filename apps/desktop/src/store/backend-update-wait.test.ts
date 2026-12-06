@@ -1549,4 +1549,304 @@ describe('backend update wait store (HADESK-425)', () => {
       window.hermesDesktop = prevDesktop
     }
   })
+
+  it('ignores a late Cancel reply from a retired run after the user retries', async () => {
+    const { applyBackendUpdate, cancelBackendUpdate } = await import('@/store/updates')
+    let resolveLateCancel!: (value: { ok: boolean; cancelled: boolean; pending_exit?: boolean }) => void
+    cancelHermesUpdateMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveLateCancel = resolve
+        })
+    )
+
+    updateHermesMock
+      .mockResolvedValueOnce({ action_id: 'act-old-1', name: 'hermes-update', ok: true, pid: 901 })
+      .mockResolvedValueOnce({ action_id: 'act-retry-2', name: 'hermes-update', ok: true, pid: 902 })
+
+    let phase: 'old-waiting' | 'old-cancelled' | 'retry-waiting' | 'retry-done' = 'old-waiting'
+    getActionStatusMock.mockImplementation(async (): Promise<ActionStatusResponse> => {
+      if (phase === 'old-waiting') {
+        return {
+          action_id: 'act-old-1',
+          can_cancel: true,
+          cancelled: false,
+          cancelling: false,
+          exit_code: null,
+          lines: ['waiting...'],
+          name: 'hermes-update',
+          pid: 901,
+          running: true,
+          waiting_for_idle: true
+        }
+      }
+
+      if (phase === 'old-cancelled') {
+        return {
+          action_id: 'act-old-1',
+          can_cancel: false,
+          cancelled: true,
+          cancelling: false,
+          exit_code: 1,
+          lines: ['=== hermes-update cancelled 2026-12-06 04:30:00 act-old-1 ==='],
+          name: 'hermes-update',
+          pid: null,
+          running: false,
+          waiting_for_idle: false
+        }
+      }
+
+      if (phase === 'retry-waiting') {
+        return {
+          action_id: 'act-retry-2',
+          can_cancel: true,
+          cancelled: false,
+          cancelling: false,
+          exit_code: null,
+          lines: ['waiting on retry...'],
+          name: 'hermes-update',
+          pid: 902,
+          running: true,
+          waiting_for_idle: true
+        }
+      }
+
+      return {
+        action_id: 'act-retry-2',
+        can_cancel: false,
+        cancelled: false,
+        cancelling: false,
+        exit_code: 0,
+        lines: ['=== hermes-update completed act-retry-2 ==='],
+        name: 'hermes-update',
+        pid: null,
+        running: false,
+        waiting_for_idle: false
+      }
+    })
+
+    // 1. Start Run 1 and click Cancel (POST /cancel stays in flight).
+    const run1 = applyBackendUpdate()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect($backendUpdateWait.get().actionId).toBe('act-old-1')
+
+    const lateCancelPromise = cancelBackendUpdate()
+    expect($backendUpdateWait.get().cancelling).toBe(true)
+
+    // 2. Status poll observes Run 1 finished cancelled and releases Run 1 before POST /cancel returns.
+    phase = 'old-cancelled'
+    await vi.advanceTimersByTimeAsync(1500)
+    await run1
+    expect($backendUpdateApply.get().applying).toBe(false)
+
+    // 3. User retries -> Run 2 starts and is actively waiting.
+    phase = 'retry-waiting'
+    setUpdateOverlayOpen(true)
+    const run2 = applyBackendUpdate()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect($backendUpdateApply.get().applying).toBe(true)
+    expect($backendUpdateWait.get().actionId).toBe('act-retry-2')
+    expect($backendUpdateWait.get().waitingForIdle).toBe(true)
+
+    // 4. Late Cancel reply for Run 1 finally resolves — MUST NOT touch Run 2's state or cancel Run 2!
+    resolveLateCancel({ cancelled: true, ok: true, pending_exit: false })
+    await lateCancelPromise
+
+    expect($backendUpdateApply.get().applying).toBe(true)
+    expect($backendUpdateWait.get().actionId).toBe('act-retry-2')
+    expect($backendUpdateWait.get().waitingForIdle).toBe(true)
+    expect($updateOverlayOpen.get()).toBe(true)
+
+    // 5. Run 2 must still finish normally on the next poll (not aborted by a bumped cancel generation!).
+    phase = 'retry-done'
+    await vi.advanceTimersByTimeAsync(1500)
+    const res2 = await run2
+    expect(res2.ok).toBe(true)
+    expect(res2.message ?? '').not.toMatch(/cancel/i)
+  })
+
+  it('retains pending Cancel promise for awaitPendingBackendCancel when replacement arrives before Cancel reply with no marker', async () => {
+    const { applyEverythingUpdate, cancelBackendUpdate } = await import('@/store/updates')
+    const updateAll = vi.fn().mockResolvedValue({ results: [] })
+    const prevDesktop = window.hermesDesktop
+    window.hermesDesktop = {
+      ...prevDesktop,
+      connections: {
+        ...prevDesktop?.connections,
+        list: vi.fn().mockResolvedValue({
+          connections: [
+            { id: 'remote-1', label: 'Primary' },
+            { id: 'peer-2', label: 'Peer 2' }
+          ]
+        }),
+        updateAll
+      }
+    } as typeof window.hermesDesktop
+
+    try {
+      let resolveCancel!: (value: { ok: boolean; cancelled: boolean; pending_exit?: boolean }) => void
+      cancelHermesUpdateMock.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveCancel = resolve
+          })
+      )
+      updateHermesMock.mockResolvedValueOnce({ action_id: 'act-a1-old', name: 'hermes-update', ok: true, pid: 951 })
+
+      let replaced = false
+      getActionStatusMock.mockImplementation(async (): Promise<ActionStatusResponse> => {
+        if (!replaced) {
+          return {
+            action_id: 'act-a1-old',
+            can_cancel: true,
+            cancelled: false,
+            cancelling: false,
+            exit_code: null,
+            lines: ['waiting...'],
+            name: 'hermes-update',
+            pid: 951,
+            running: true,
+            waiting_for_idle: true
+          }
+        }
+
+        // Replacement action already started with NO cancel marker and cancelled: false.
+        return {
+          action_id: 'act-a1-replacement',
+          can_cancel: false,
+          cancelled: false,
+          cancelling: false,
+          exit_code: null,
+          lines: ['=== hermes-update started 2026-12-06 04:40:00 act-a1-replacement ==='],
+          name: 'hermes-update',
+          pid: 952,
+          running: true,
+          waiting_for_idle: false
+        }
+      })
+
+      const run = applyEverythingUpdate()
+      await vi.advanceTimersByTimeAsync(1500)
+      const cancelPromise = cancelBackendUpdate()
+
+      // Replacement arrives while Cancel HTTP reply is still in flight.
+      replaced = true
+      await vi.advanceTimersByTimeAsync(1500)
+
+      resolveCancel({ cancelled: true, ok: true, pending_exit: false })
+      await cancelPromise
+      await run
+
+      expect(updateAll).not.toHaveBeenCalled()
+    } finally {
+      window.hermesDesktop = prevDesktop
+    }
+  })
+
+  it('settles an earlier forceBackendUpdate call with the escalated run instead of a subsequent retry', async () => {
+    const { applyBackendUpdate, forceBackendUpdate } = await import('@/store/updates')
+    let resolveLateForce!: (value: { ok: boolean; forced: boolean; already_running?: boolean }) => void
+    let phase: 'old-waiting' | 'old-failed' | 'retry-waiting' | 'retry-done' = 'old-waiting'
+
+    updateHermesMock
+      .mockResolvedValueOnce({ action_id: 'act-force-1', name: 'hermes-update', ok: true, pid: 961 })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveLateForce = resolve
+          })
+      )
+      .mockResolvedValueOnce({ action_id: 'act-force-2', name: 'hermes-update', ok: true, pid: 962 })
+
+    getActionStatusMock.mockImplementation(async (): Promise<ActionStatusResponse> => {
+      if (phase === 'old-waiting') {
+        return {
+          action_id: 'act-force-1',
+          can_cancel: true,
+          cancelled: false,
+          cancelling: false,
+          exit_code: null,
+          lines: ['waiting...'],
+          name: 'hermes-update',
+          pid: 961,
+          running: true,
+          waiting_for_idle: true
+        }
+      }
+
+      if (phase === 'old-failed') {
+        return {
+          action_id: 'act-force-1',
+          can_cancel: false,
+          cancelled: false,
+          cancelling: false,
+          exit_code: 1,
+          lines: ['fatal: old run failed'],
+          name: 'hermes-update',
+          pid: null,
+          running: false,
+          waiting_for_idle: false
+        }
+      }
+
+      if (phase === 'retry-waiting') {
+        return {
+          action_id: 'act-force-2',
+          can_cancel: true,
+          cancelled: false,
+          cancelling: false,
+          exit_code: null,
+          lines: ['retry still waiting...'],
+          name: 'hermes-update',
+          pid: 962,
+          running: true,
+          waiting_for_idle: true
+        }
+      }
+
+      return {
+        action_id: 'act-force-2',
+        can_cancel: false,
+        cancelled: false,
+        cancelling: false,
+        exit_code: 0,
+        lines: ['=== hermes-update completed act-force-2 ==='],
+        name: 'hermes-update',
+        pid: null,
+        running: false,
+        waiting_for_idle: false
+      }
+    })
+
+    const run1 = applyBackendUpdate()
+    await vi.advanceTimersByTimeAsync(1500)
+
+    const lateForcePromise = forceBackendUpdate()
+    expect($backendUpdateWait.get().forcing).toBe(true)
+
+    // Run 1 fails before the escalate Force reply resolves.
+    phase = 'old-failed'
+    await vi.advanceTimersByTimeAsync(1500)
+    const res1 = await run1
+    expect(res1.ok).toBe(false)
+
+    // User retries -> Run 2 starts and stays pending.
+    phase = 'retry-waiting'
+    const run2 = applyBackendUpdate()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect($backendUpdateWait.get().actionId).toBe('act-force-2')
+
+    // Late Force reply returns: lateForcePromise MUST settle immediately with Run 1's result
+    // while Run 2 is still running, and must not paint an error onto Run 2!
+    resolveLateForce({ already_running: true, forced: false, ok: true })
+    const forcedResult = await lateForcePromise
+    expect(forcedResult).toEqual(res1)
+    expect($backendUpdateApply.get().applying).toBe(true)
+    expect($backendUpdateWait.get().cancelError).toBeNull()
+
+    phase = 'retry-done'
+    await vi.advanceTimersByTimeAsync(1500)
+    const res2 = await run2
+    expect(res2.ok).toBe(true)
+  })
 })

@@ -14,6 +14,8 @@ import json
 import logging
 import os
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -46,6 +48,49 @@ _REAL_PROFILE_EXTRA_FLAGS = ("--disable-hang-monitor", "--disable-popup-blocking
 _MIN_SURVIVING_COOKIE_SHARE = 0.1
 _CHROME_EPOCH_OFFSET_S = 11644473600  # Chromium stores cookie times in microseconds since 1601-01-01
 _JAR_QUERY_TIMEOUT_S = 10.0
+# Desktop-session markers a launch must carry to resolve the user's OWN Linux keyring backend. Chromium
+# picks its password store from them — for KDE, ``KDE_SESSION_VERSION`` is what separates kwallet5 from
+# kwallet6 — and a launch without them (Hermes under a systemd user unit, a gateway started from a
+# headless shell, a cron job) resolves a DIFFERENT key, cannot decrypt the mirrored cookies and DELETES
+# them at startup (#141241). Measured on KDE Plasma 6 / Brave 158: ``XDG_CURRENT_DESKTOP=KDE`` alone
+# still purged the whole jar, ``XDG_CURRENT_DESKTOP=KDE`` + ``KDE_SESSION_VERSION=6`` kept every row.
+_DESKTOP_SESSION_MARKERS = ("XDG_CURRENT_DESKTOP", "KDE_SESSION_VERSION", "XDG_SESSION_DESKTOP",
+                            "XDG_SESSION_TYPE", "DESKTOP_SESSION")
+_SESSION_ENV_TIMEOUT_S = 5.0
+
+
+def _systemd_user_session_env() -> dict[str, str]:
+    """The login session's desktop markers, from ``systemctl --user show-environment`` (best effort).
+
+    The systemd user manager keeps the values the session was started with, so they are the identity the
+    user's own browser runs under even when this process's env carries none."""
+    try:
+        done = subprocess.run(["systemctl", "--user", "show-environment"], check=False,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=_SESSION_ENV_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.debug("real-profile: no systemd user session environment: %s", exc)
+        return {}
+    if done.returncode != 0:
+        return {}
+    found = {}
+    for line in done.stdout.splitlines():
+        name, sep, value = line.partition("=")
+        if sep and name in _DESKTOP_SESSION_MARKERS and value:
+            found[name] = value
+    # A TTY/SSH session reports no desktop: those markers would not match the profile's key either.
+    return found if found.get("XDG_CURRENT_DESKTOP") else {}
+
+
+def desktop_session_env() -> dict[str, str]:
+    """Markers to ADD to the copy-browser's env so it resolves the user's own Linux keyring backend.
+
+    Empty when the launch already inherits them (a desktop-started Hermes passes them on to every child)
+    or on another OS: this never overrides a value the process has, it only fills in a session-shaped hole
+    that would otherwise purge the snapshot's cookies."""
+    if not sys.platform.startswith("linux") or os.environ.get("XDG_CURRENT_DESKTOP"):
+        return {}
+    return _systemd_user_session_env()
 
 
 def real_profile_fallback_note(err: str) -> str:
@@ -194,8 +239,17 @@ def _launch(browser_name: str) -> tuple[Optional[str], Optional[str]]:
         return snapshot_failure[0]
 
     ensure_screen_for_headed_chromium()
+    # The copy must resolve the SAME OS keyring backend as the live profile, else it cannot decrypt the
+    # mirrored cookies and Chromium deletes them at startup (#141241): a Hermes started outside the
+    # user's desktop session carries none of its markers, so fill them in from the login session.
+    from browser.session import build_browser_env
+    env = build_browser_env()
+    for name, value in desktop_session_env().items():
+        if not env.get(name):
+            env[name] = value
+            logger.info("real-profile: launch carries %s=%s from the login session", name, value)
     launched, err = launch_chromium(real_profile_key(), executable=real_binary,
-                                    user_data_dir=copy_dir, ephemeral=False,
+                                    user_data_dir=copy_dir, ephemeral=False, env=env,
                                     extra_args=_REAL_PROFILE_EXTRA_FLAGS, timeout=30.0, sandbox_bypass=False,
                                     prepare=overlay, verify=jar_survived)
     if launched is None:

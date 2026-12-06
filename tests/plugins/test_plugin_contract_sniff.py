@@ -39,6 +39,25 @@ def test_missing_module_returns_false_without_raising(tmp_path: Path, caplog):
     assert not loader.module_mentions_contract(tmp_path / "absent", "ContextEngine")
 
 
+def test_the_cap_bounds_the_read_not_just_the_match(tmp_path: Path):
+    """The cap is a work bound: a module larger than it is not slurped whole, and by design a
+    marker sitting past the cap is not matched."""
+    plugin = tmp_path / "huge"
+    plugin.mkdir(parents=True)
+    pad = "x" * (loader.SNIFF_MAX_CHARS + 4_096)
+    (plugin / "__init__.py").write_text(pad + "\nregister_context_engine", encoding="utf-8")
+    assert not loader.module_mentions_contract(plugin, "register_context_engine", "ContextEngine")
+
+
+def test_bom_and_undecodable_bytes_do_not_break_the_sniff(tmp_path: Path):
+    plugin = tmp_path / "bom"
+    plugin.mkdir(parents=True)
+    (plugin / "__init__.py").write_bytes(
+        "\ufeff".encode("utf-8")
+        + b"def register(ctx):\n    ctx.register_context_engine(None)  # trailing: \xff\xfe\n")
+    assert loader.module_mentions_contract(plugin, "register_context_engine", "ContextEngine")
+
+
 def test_cron_provider_registered_past_the_window_is_discovered(tmp_path: Path, monkeypatch):
     src = _write(tmp_path / "cron_documented", 9_000,
                  "def register(ctx):\n    ctx.register_cron_scheduler(None)\n")

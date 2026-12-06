@@ -260,10 +260,19 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
                 store._ensure_loaded_locked()
             current = store._entries.get(route)
             if current is not None and current.session_id != target:
-                if not (_stray_route_target(authority, receipt, current.session_id)
+                if current.session_id in receipt.get('lineage', [sid]):
+                    # An older segment of this very conversation: the loaded store missed a
+                    # compression another process published. Rebind it to the receipt's target,
+                    # as the live branch below does, instead of refusing every resume, archive or
+                    # rename with admission_conflict until a restart.
+                    logging.getLogger(__name__).warning(
+                        'Local route for %s named older segment %s of its lineage; rebinding to %s',
+                        sid, current.session_id, target)
+                elif (_stray_route_target(authority, receipt, current.session_id)
                         if route_proof is None else route_proof[1]):
+                    current = None
+                else:
                     raise AuthorityRefusal('admission_conflict')
-                current = None
             # The receipt is the creation copy; a persisted entry for the same target keeps the
             # route's explicit ``/yolo`` toggle (an OFF over a ``--yolo`` launch must survive a
             # cold restore). An untoggled entry stays None and keeps following the launch policy.

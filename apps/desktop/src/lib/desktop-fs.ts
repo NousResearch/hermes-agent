@@ -13,7 +13,6 @@ import {
   isRemoteFsRenameSupported,
   isUnsupportedRenameRouteError,
   markRemoteFsRenameSupport,
-  refreshExpiredRemoteFsRenameSupport,
   watchRemoteFsRenameSupport
 } from '@/lib/remote-fs-rename'
 import { $connection } from '@/store/session'
@@ -326,20 +325,15 @@ export function watchCurrentRemoteFsRenameSupport(): () => void {
   }
 
   const connection = $connection.get()
-  const target = {
-    cacheKey: desktopFsCacheKey(connection),
-    connectionId: connection?.connectionId || undefined,
-    profile: connection?.profile || undefined
-  }
-  const stopWatcher = watchRemoteFsRenameSupport(target)
-  const stopWorkspaceListener = $workspaceChangeTick.listen(() => {
-    refreshExpiredRemoteFsRenameSupport(target)
-  })
 
-  return () => {
-    stopWorkspaceListener()
-    stopWatcher()
-  }
+  return watchRemoteFsRenameSupport(
+    {
+      cacheKey: desktopFsCacheKey(connection),
+      connectionId: connection?.connectionId || undefined,
+      profile: connection?.profile || undefined
+    },
+    onRefresh => $workspaceChangeTick.listen(onRefresh)
+  )
 }
 
 // Rename a file/folder in place; returns the new absolute path.

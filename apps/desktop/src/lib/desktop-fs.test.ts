@@ -568,12 +568,19 @@ describe('desktop filesystem facade', () => {
       expect(failCalls).toBe(4)
       stopFailing()
 
-      // Confirmed-false watcher stays quiet within TTL, then refreshes on workspace tick once TTL expires.
+      // Confirmed-false watcher stays quiet within TTL; after TTL, a workspace tick runs through the
+      // same watcher so a pending SSH transition continues polling automatically until settled (A1).
       let upgradeCalls = 0
       api.mockImplementation(async () => {
         upgradeCalls += 1
+        if (upgradeCalls === 1) {
+          return { fs_rename: false }
+        }
+        if (upgradeCalls === 2) {
+          return { fs_rename: false, fs_rename_pending: true }
+        }
 
-        return upgradeCalls === 1 ? { fs_rename: false } : { fs_rename: true }
+        return { fs_rename: true }
       })
       $connection.set({ connectionId: 'upgrading-gw', mode: 'remote', profile: 'default' } as never)
       const stopUpgrading = watchCurrentRemoteFsRenameSupport()
@@ -586,13 +593,44 @@ describe('desktop filesystem facade', () => {
       await vi.advanceTimersByTimeAsync(0)
       expect(upgradeCalls).toBe(1)
 
-      // Past TTL: workspace tick re-probes and picks up fs_rename: true.
+      // Past TTL: workspace tick re-probes (gets pending), then watcher's own timer polls to true without extra ticks.
       await vi.advanceTimersByTimeAsync(REMOTE_FS_RENAME_FALSE_TTL_MS + 1)
       $workspaceChangeTick.set($workspaceChangeTick.get() + 1)
       await vi.advanceTimersByTimeAsync(0)
       expect(upgradeCalls).toBe(2)
+      expect(canRenameDesktopFiles()).toBe(false)
+      // Extra workspace ticks while pending do not poll early.
+      $workspaceChangeTick.set($workspaceChangeTick.get() + 1)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(upgradeCalls).toBe(2)
+      // Scheduled 2s pending poll completes and flips fs_rename to true.
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(upgradeCalls).toBe(3)
       expect(canRenameDesktopFiles()).toBe(true)
       stopUpgrading()
+
+      // Expired-false refresh that fails stays bounded to 1 + 3 retries even with extra workspace ticks.
+      let expiredFailCalls = 0
+      api.mockImplementation(async () => {
+        expiredFailCalls += 1
+        if (expiredFailCalls === 1) {
+          return { fs_rename: false }
+        }
+
+        throw new Error('gateway restarting')
+      })
+      $connection.set({ connectionId: 'expired-fail-gw', mode: 'remote', profile: 'default' } as never)
+      const stopExpiredFail = watchCurrentRemoteFsRenameSupport()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(expiredFailCalls).toBe(1)
+      await vi.advanceTimersByTimeAsync(REMOTE_FS_RENAME_FALSE_TTL_MS + 1)
+      $workspaceChangeTick.set($workspaceChangeTick.get() + 1)
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(expiredFailCalls).toBe(5) // 1 initial false + 1 refresh attempt + 3 bounded backoff retries
+      $workspaceChangeTick.set($workspaceChangeTick.get() + 1)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(expiredFailCalls).toBe(5)
+      stopExpiredFail()
     } finally {
       vi.useRealTimers()
       if (originalApiImpl) {

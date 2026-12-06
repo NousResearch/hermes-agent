@@ -46,6 +46,11 @@ MIN_KNOWN_SECRET_CHARS = 4
 # often exactly a lowercase word.
 _PLAIN_WORD_OR_HOST_RE = re.compile(r"[A-Za-z][a-z]*|[a-z0-9-]+(?:\.[a-z0-9-]+)+")
 
+# Characters that make a match part of a longer identifier: word characters, path separators, and the
+# dot and hyphen that join hostnames and file names. A value short enough to be an ordinary substring
+# is scrubbed only where it is not flanked by one of these (see ``_scrub``).
+_SHORT_TOKEN_NEIGHBOUR = r"\w/.@\-"
+
 # Line-oriented output (``env | sort``, ``grep -v key``, ``sed -n 2,4p`` of a key file) splits a PEM
 # body from its armor and from the rest of the value, so only the exact line is left to recognise.
 # Only a PEM-armored value contributes lines, and only lines of bare base64 material: a line of a
@@ -179,6 +184,25 @@ def secret_source_values(home: str) -> list[str]:
     return values
 
 
+def _scrub(text: str, value: str) -> str:
+    """Replace *value* in *text*, anchoring values short enough to be ordinary substrings.
+
+    A value registered below the normal floor is only there because a publisher knew it to be a
+    credential (a short sudo password). Those characters are also a hostname prefix, a home
+    directory, a username or a word: replacing them anywhere turns ``/home/alice/`` and
+    ``alice-host`` into markers and breaks navigation for the whole profile. Anchor such a value to
+    token
+    boundaries instead — whitespace, quotes, ``=``, ``:``, punctuation, the ends of the text — which
+    still catches the case the lower floor exists for (a leftover stdin line printed bare) without
+    rewriting paths and hostnames. Values at or above the floor keep the unanchored scrub: they are
+    long enough not to collide with ordinary language.
+    """
+    if len(value) >= _MIN_VALUE_CHARS:
+        return text.replace(value, REDACTED_SECRET_SOURCE_VALUE)
+    pattern = rf"(?<![{_SHORT_TOKEN_NEIGHBOUR}]){re.escape(value)}(?![{_SHORT_TOKEN_NEIGHBOUR}])"
+    return re.sub(pattern, REDACTED_SECRET_SOURCE_VALUE, text)
+
+
 def redact_secret_source_values(text: str) -> str:
     """Exact-substring scrub of the current profile's applied secret-source values."""
     if not _VALUES_BY_HOME or not isinstance(text, str) or not text:
@@ -187,5 +211,5 @@ def redact_secret_source_values(text: str) -> str:
 
     for value in secret_source_values(hermes_home_key()):
         if value in text:
-            text = text.replace(value, REDACTED_SECRET_SOURCE_VALUE)
+            text = _scrub(text, value)
     return text

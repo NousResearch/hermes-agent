@@ -251,6 +251,15 @@ def _is_supervised_gateway_process() -> bool:
         return False
 
 
+def _runs_supervised_gateway_commands() -> bool:
+    """Include registered workers without changing gateway identity checks."""
+    if _is_supervised_gateway_process():
+        return True
+    from agent.runtime_session_store import is_worker_process
+    from gateway.restart import is_supervised_gateway_launch
+    return is_worker_process() and is_supervised_gateway_launch()
+
+
 def _build_systemd_scope_argv(shell_argv: list[str], unit_suffix: str, *,
                               prefix: str = "hermes-worker", memory_max: bool = True) -> list[str]:
     """Wrap *shell_argv* in a ``systemd-run --user --scope`` invocation with its own

@@ -29,8 +29,8 @@ from hermes_cli.config import get_hermes_home
 from agent.redaction.exact_stream import ExactValueStreamScrubber
 
 from gateway.systemd_scope import (
-    _IS_LINUX, _build_systemd_scope_argv, _is_supervised_gateway_process, _stop_systemd_unit,
-    _systemd_run_user_scope_available, systemd_user_bus_env)
+    _IS_LINUX, _build_systemd_scope_argv, _runs_supervised_gateway_commands, _stop_systemd_unit,
+    _systemd_run_user_scope_available, _warn_scope_degraded_once, systemd_user_bus_env)
 
 from agent.completion_notices.rendering import (
     format_process_notification, heartbeat_output_tail, is_child_process_notification, should_surface_notification)
@@ -703,21 +703,19 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
 
     def _scope_argv(self, session: ProcessSession, safe_command: str, unit_suffix: str, label: str) -> list[str]:
         """Login-shell argv for *safe_command* (parity with LocalEnvironment: rc files
-        sourced, user tools on PATH), wrapped in a transient systemd scope when we are
-        the supervised gateway (own cgroup: an OOM kills only the worker, not the
-        gateway and its messaging control plane)."""
+        sourced, user tools on PATH), wrapped in a transient systemd scope for a
+        supervised gateway or its managed worker (own cgroup: an OOM kills only the
+        executor, not the gateway and its messaging control plane)."""
         argv = [_find_shell(), "-lic", f"set +m; {safe_command}"]
         # This applies to both pipe mode and the PTY path above. See #70716.
-        in_supervised_gateway = _IS_LINUX and _is_supervised_gateway_process()
+        in_supervised_gateway = _IS_LINUX and _runs_supervised_gateway_commands()
         if in_supervised_gateway and _systemd_run_user_scope_available():
             session.systemd_unit = f"hermes-worker-{unit_suffix}.scope"
             return _build_systemd_scope_argv(argv, unit_suffix=unit_suffix)
         if in_supervised_gateway:
-            # Under a supervisor but no private cgroup: a worker OOM can still take
-            # the whole gateway down.
-            logger.debug(
-                "%s background executor not isolated in a systemd scope "
-                "(systemd-run --user unavailable); worker shares the gateway cgroup.", label)
+            _warn_scope_degraded_once(
+                f"{label} background executor: systemd-run --user --scope is unavailable",
+                consequence="executor shares the gateway cgroup; enable the user bus with loginctl enable-linger <user>.")
         return argv
 
     @staticmethod

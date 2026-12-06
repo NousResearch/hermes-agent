@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- kanban signal read model: event-history generation rotates inside the same write_txn as each history deletion (gc_events, delete_task, delete_archived_task); the growth is that transactional rotation plus the generation read and its kanban_metadata DDL
 """SQLite-backed Kanban board shared across profiles (the cross-profile coordination primitive).
 
 Lives under the shared Hermes root: ``default`` board DB at ``<root>/kanban.db`` (pre-boards
@@ -115,6 +116,7 @@ VALID_BLOCK_KINDS = {"dependency", "needs_input", "capability", "transient"}
 # Counts unblock recurrences, NOT dispatcher failures (``DEFAULT_FAILURE_LIMIT``).
 BLOCK_RECURRENCE_LIMIT = 2
 VALID_WORKSPACE_KINDS = {"scratch", "worktree", "dir"}
+EVENT_GENERATION_KEY = "task_events_generation"
 
 
 def normalize_reasoning_effort(effort: Optional[str]) -> Optional[str]:
@@ -1819,6 +1821,27 @@ def _append_event(
         "INSERT INTO task_events (task_id, run_id, kind, payload, created_at) "
         "VALUES (?, ?, ?, ?, ?)", (task_id, run_id, kind, _json_or_null(payload), int(time.time())),
     )
+
+
+def event_generation(conn: sqlite3.Connection) -> str:
+    """Return the generation that identifies the current event history."""
+    row = conn.execute(
+        "SELECT value FROM kanban_metadata WHERE key = ?", (EVENT_GENERATION_KEY,),
+    ).fetchone()
+    if row is None or not re.fullmatch(r"[0-9a-f]{32}", str(row["value"])):
+        raise RuntimeError("kanban event generation is not materialized")
+    return str(row["value"])
+
+
+def _rotate_event_generation(conn: sqlite3.Connection) -> str:
+    """Rotate event history identity inside the caller's write transaction."""
+    generation = secrets.token_hex(16)
+    conn.execute(
+        "INSERT INTO kanban_metadata (key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (EVENT_GENERATION_KEY, generation),
+    )
+    return generation
 
 
 def _end_run(
@@ -3980,6 +4003,23 @@ def _retention_seconds(older_than_seconds: int) -> int:
     return older_than_seconds
 
 
+def gc_events(conn: sqlite3.Connection, *, older_than_seconds: int = 30 * 24 * 3600) -> int:
+    """Prune old done/archived events, retaining decomposition identity until task deletion.
+
+    ``older_than_seconds=0`` means everything older than now; the CLI maps
+    ``--event-retention-days 0`` to "disabled" before calling this.
+    """
+    cutoff = int(time.time()) - _retention_seconds(older_than_seconds)
+    with write_txn(conn):
+        cur = conn.execute(
+            "DELETE FROM task_events WHERE created_at < ? AND kind != 'decomposed' AND task_id IN "
+            "(SELECT id FROM tasks WHERE status IN ('done', 'archived'))", (cutoff,),
+        )
+        if cur.rowcount:
+            _rotate_event_generation(conn)
+    return int(cur.rowcount or 0)
+
+
 def gc_worker_logs(*, older_than_seconds: int = 30 * 24 * 3600, board: Optional[str] = None) -> int:
     """Delete worker log files older than the cutoff on one board; returns the count.
 
@@ -4164,9 +4204,6 @@ from hermes_cli.kanban_db_connect import (
     _INITIALIZED_PATHS,
     init_db,
     write_txn,
-)
-from hermes_cli.kanban_db_generation import (
-    _rotate_event_generation, event_generation, gc_events,
 )
 from hermes_cli.kanban_db_workspace import (
     _cleanup_workspace,

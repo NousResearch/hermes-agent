@@ -95,6 +95,7 @@ async function startWorker(windows: FakeWindowClient[]) {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  window.sessionStorage.clear()
   Reflect.deleteProperty(window.navigator, 'serviceWorker')
 })
 
@@ -171,7 +172,7 @@ describe('notification worker', () => {
     expect(worker.clients.openWindow).not.toHaveBeenCalled()
   })
 
-  it('prefers a tab that does not answer, which may have shown it, then the tab used last', async () => {
+  it('opens the captured owner URL instead of guessing when no tab confirms the notifier id (silent or closed)', async () => {
     const other = new FakeWindowClient(SCOPE, 'tab-b')
     const frozen = new FakeWindowClient(SCOPE, null)
     const third = new FakeWindowClient(SCOPE, 'tab-c')
@@ -181,19 +182,43 @@ describe('notification worker', () => {
     frozen.id = 'tab-d'
     await worker.click({ focusSessionId: 'stored-2', profile: 'research', tab: 'tab-a' })
 
-    expect(frozen.messages).toEqual([{ sessionId: 'stored-1', type: 'hermes:focus-session' }])
-    expect(other.messages).toEqual([{ sessionId: 'stored-2', type: 'hermes:focus-session' }])
-    expect([third.focused, third.messages]).toEqual([0, []])
-    expect(worker.clients.openWindow).not.toHaveBeenCalled()
+    expect(worker.clients.openWindow.mock.calls).toEqual([
+      [`${SCOPE}?profile=research#/stored-1`],
+      [`${SCOPE}?profile=research#/stored-2`]
+    ])
+    expect([other.focused, frozen.focused, third.focused]).toEqual([0, 0, 0])
+    expect([other.messages, frozen.messages, third.messages]).toEqual([[], [], []])
   })
 
-  it('asks no tab when there is no choice to make: a lone tab takes the click', async () => {
-    const lone = new FakeWindowClient(SCOPE, 'tab-b')
-    const worker = await startWorker([lone])
+  it('opens the captured owner URL for a local session alert when the sole remaining tab is an unrelated tab', async () => {
+    const unrelated = new FakeWindowClient(`${SCOPE}?win=secondary&connectionId=mini`, 'tab-b', 'client-mini')
+    const worker = await startWorker([unrelated])
 
     await worker.click({ focusSessionId: 'stored-1', profile: 'research', tab: 'tab-a' })
 
-    expect([lone.queries, lone.messages]).toEqual([0, [{ sessionId: 'stored-1', type: 'hermes:focus-session' }]])
+    expect(worker.clients.openWindow).toHaveBeenCalledWith(`${SCOPE}?profile=research#/stored-1`)
+    expect([unrelated.focused, unrelated.messages]).toEqual([0, []])
+  })
+
+  it('returns to the reloaded originating tab via its sessionStorage notifier id even after reload replaced WindowClient.id', async () => {
+    const unrelated = new FakeWindowClient(SCOPE, 'tab-other', 'client-other')
+    const reloaded = new FakeWindowClient(SCOPE, 'tab-origin', 'client-new-after-reload')
+    const worker = await startWorker([unrelated, reloaded])
+
+    await worker.click({
+      clientId: 'client-old-before-reload',
+      focusSessionId: 'stored-1',
+      profile: 'research',
+      tab: 'tab-origin'
+    })
+
+    expect(worker.clients.get).toHaveBeenCalledWith('client-old-before-reload')
+    expect([reloaded.focused, reloaded.messages]).toEqual([
+      1,
+      [{ sessionId: 'stored-1', type: 'hermes:focus-session' }]
+    ])
+    expect([unrelated.focused, unrelated.messages]).toEqual([0, []])
+    expect(worker.clients.openWindow).not.toHaveBeenCalled()
   })
 
   it('brings forward the tab that showed a notification naming no session, as its own click did', async () => {

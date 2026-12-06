@@ -118,6 +118,7 @@ test('a Webapp notification shows through its worker where the constructor throw
   const port = await freePort()
   fs.appendFileSync(path.join(sandbox.hermesHome, 'config.yaml'), `\nwebapp:\n  enabled: true\n  port: ${port}\n`)
   const hold = gate()
+  const holdReload = gate()
   let browser: Browser | null = null
 
   try {
@@ -233,9 +234,67 @@ test('a Webapp notification shows through its worker where the constructor throw
 
     await expect.poll(() => currentSessionId(page), { message: 'the click opened the chat it named' }).toBe(sessionId)
     await expect(page.locator('[data-approval-run]').filter({ visible: true })).toHaveCount(1, { timeout: 60_000 })
+    expect(context.pages(), 'same-tab click does not spawn an extra window').toHaveLength(1)
     await expect
       .poll(async () => (await shownNotifications(page)).filter(shown => shown.tag === approvalTag))
       .toEqual([])
+
+    // Reload beat (show -> reload -> click): reloading a launch-link tab replaces its WindowClient.id
+    // while keeping its sessionStorage grant and notifier id; clicking an outstanding notification
+    // must still return to this reloaded tab instead of opening an unauthenticated cold window.
+    const victim2 = path.join(sandbox.root, `victim-reload-${nonce}`)
+    fs.mkdirSync(victim2)
+    provider.script(U(2), [
+      {
+        text: [`${AI(2)} `, 'reload ', 'approval'],
+        holdBeforeFinish: holdReload,
+        toolCalls: [{ name: 'terminal', args: { command: `rm -rf ${shellQuote(victim2)}` } }]
+      },
+      { text: [`${A(2)} `, 'deleted ', 'it'] }
+    ])
+    await page.evaluate(() => {
+      window.location.hash = '#/'
+    })
+    await expect.poll(() => currentSessionId(page)).toBe('')
+    await send(page, `${U(2)} delete the second dir`, 'Enter', ws)
+    await provider.streamStarted(U(2))
+    await expect.poll(() => currentSessionId(page)).not.toBe('')
+    const sessionId2 = await currentSessionId(page)
+    await page.evaluate(() => {
+      window.location.hash = '#/'
+    })
+    await expect.poll(() => currentSessionId(page)).toBe('')
+    holdReload.open()
+
+    const approvalTag2 = `hermes:approval:${JSON.stringify(['local', 'default', sessionId2])}`
+    await expect
+      .poll(async () => (await shownNotifications(page)).filter(shown => shown.tag === approvalTag2), {
+        timeout: 15_000,
+        message: 'second approval notification is shown before reload'
+      })
+      .toHaveLength(1)
+
+    await page.reload()
+    await expect(composer(page)).toBeVisible({ timeout: 120_000 })
+    await expect.poll(() => currentSessionId(page)).toBe('')
+    await recordNotifyOutcomes(page)
+
+    await worker.evaluate(async tag => {
+      const scope = globalThis as unknown as {
+        dispatchEvent: (event: Event) => boolean
+        NotificationEvent: new (type: string, init: { notification: Notification }) => Event
+        registration: ServiceWorkerRegistration
+      }
+
+      const [notification] = await scope.registration.getNotifications({ tag })
+      scope.dispatchEvent(new scope.NotificationEvent('notificationclick', { notification }))
+    }, approvalTag2)
+
+    await expect
+      .poll(() => currentSessionId(page), { message: 'click after reload returned to the reloaded launch-link tab' })
+      .toBe(sessionId2)
+    await expect(page.locator('[data-approval-run]').filter({ visible: true })).toHaveCount(1, { timeout: 60_000 })
+    expect(context.pages(), 'click after reload did not open an unauthenticated second window').toHaveLength(1)
 
     // Settings' check, as a user runs it on the device. In the Portal shell the test button sits
     // inside the Advanced disclosure on Notifications settings.
@@ -258,9 +317,10 @@ test('a Webapp notification shows through its worker where the constructor throw
       .toEqual([
         { body: 'Notifications are working.', focusSessionId: undefined, tag: 'hermes:turnDone:', title: 'Hermes' }
       ])
-    expect(await notifyOutcomes(page)).toEqual(['approval: true', 'turnDone: true'])
+    expect(await notifyOutcomes(page)).toEqual(['turnDone: true'])
   } finally {
     hold.open()
+    holdReload.open()
     await browser?.close().catch(() => undefined)
 
     for (const proc of sandboxProcesses(sandbox)) {

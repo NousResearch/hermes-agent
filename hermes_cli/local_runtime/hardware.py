@@ -265,8 +265,14 @@ def _cached_nvidia_gpu_query(ttl_s: float = _GPU_QUERY_TTL_S) -> dict | None:
         # Multi-GPU hosts: nvidia-smi lists every card and llama.cpp splits layers across all
         # of them, so the budget must see the SUMMED memory — reading only the first row hides
         # the other cards and forces needless spills. Name/pci/util stay on the primary row:
-        # they are display and identification fields.
+        # they are display and identification fields. Each memory column accumulates behind its
+        # own suppress so one N/A field cannot lose the others; ``used`` sums the same way (a
+        # card reporting N/A used contributes 0 — cosmetic, used is display-only). The free sum
+        # assumes llama.cpp's default split (proportional to each card's TOTAL memory): a small
+        # card with little free can still be the binding constraint — an accepted approximation
+        # until --tensor-split is derived from per-card free memory.
         total_mib = free_mib = used_mib = 0
+        saw_memory = False
         name = raw_id = util = ""
         rows = 0
         for row in csv.reader(out.stdout.strip().splitlines(), skipinitialspace=True):
@@ -277,11 +283,16 @@ def _cached_nvidia_gpu_query(ttl_s: float = _GPU_QUERY_TTL_S) -> dict | None:
                 name, raw_id, util = row[2], row[3], row[5]
             with suppress(ValueError):  # N/A fields must not lose the other cards' memory data.
                 total_mib += int(row[0])
+                saw_memory = True
             with suppress(ValueError):
                 free_mib += int(row[1])
             with suppress(ValueError):
                 used_mib += int(row[4])
-        if rows == 0:
+        # No rows, or rows that printed N/A for capacity (vGPU, MIG without an instance, WSL1):
+        # the card is UNKNOWN, not zero-capacity. Synthesizing total_bytes=0 would outrank the
+        # RAM-backed budget and force a spilled floor launch on exactly the hosts this parser
+        # should accommodate; None restores the RAM-backed path.
+        if rows == 0 or not saw_memory:
             _gpu_query_cache = (now, None)
             return None
         pci_id = None

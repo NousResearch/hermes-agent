@@ -147,3 +147,22 @@ def test_first_refresh_is_due_shortly_after_boot(monkeypatch):
     assert cat.refresh_catalog() is True
     # The attempt is now stamped, so the TTL gate holds for the next six hours.
     assert cat.refresh_catalog() is False
+
+
+def test_refresh_keeps_local_only_entries(monkeypatch):
+    """An entry present in the packaged catalog but absent from the fetch (community or
+    locally added models) survives the in-memory swap at the tail position; shared ids
+    keep taking the repo version. Without this a startup refresh clobbers packaged
+    additions and preset generation loses their mmproj/sampling/window keys."""
+    def drop_last(models):
+        return models[:-1]
+
+    _fetch_returns(monkeypatch, _doc_from(drop_last))
+    before = [e.id for e in cat.CATALOG]
+    dropped = before[-1]
+    assert cat.refresh_catalog(force=True) is True
+    after = [e.id for e in cat.CATALOG]
+    assert dropped in after, "local-only entry must survive the refresh"
+    assert after[-1] == dropped, "kept local entries land at the tail"
+    assert len(after) == len(before)
+    assert set(after) == set(before)

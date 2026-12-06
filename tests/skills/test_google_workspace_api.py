@@ -289,3 +289,108 @@ def test_docs_append_carries_tab_id_and_refuses_ambiguous_writes(api_module, mon
         api_module.docs_append(types.SimpleNamespace(doc_id="doc1", text="more", tab=None))
     err = json.loads(capsys.readouterr().err)
     assert "tabs" in err and len(err["tabs"]) == 3
+
+
+class _FakeDriveFiles:
+    """Minimal Drive v3 files() resource: records create bodies, serves metadata."""
+
+    def __init__(self, files):
+        self.files = files
+        self.created = []
+        self.media_requests = []
+
+    def _exec(self, value):
+        return types.SimpleNamespace(execute=lambda: value)
+
+    def get(self, fileId, fields=None):
+        return self._exec(self.files[fileId])
+
+    def create(self, body, media_body=None, fields=None):
+        self.created.append(body)
+        return self._exec({"id": "new1", **body})
+
+    def get_media(self, fileId):
+        self.media_requests.append(("get_media", fileId))
+        return ("get_media", fileId)
+
+    def export_media(self, fileId, mimeType):
+        self.media_requests.append(("export_media", fileId))
+        return ("export_media", fileId)
+
+
+def _install_fake_drive(api_module, monkeypatch, files):
+    drive = _FakeDriveFiles(files)
+    monkeypatch.setattr(api_module, "_gws_binary", lambda: None)
+    monkeypatch.setattr(
+        api_module, "build_service",
+        lambda api, version: types.SimpleNamespace(files=lambda: drive),
+    )
+
+    class _Download:
+        def __init__(self, fh, request):
+            fh.write(repr(request).encode())
+
+        def next_chunk(self):
+            return None, True
+
+    http = types.ModuleType("googleapiclient.http")
+    http.MediaFileUpload = lambda path, mimetype=None, resumable=False: (path, mimetype)
+    http.MediaIoBaseDownload = _Download
+    monkeypatch.setitem(sys.modules, "googleapiclient", types.ModuleType("googleapiclient"))
+    monkeypatch.setitem(sys.modules, "googleapiclient.http", http)
+    return drive
+
+
+def test_drive_upload_convert_imports_as_native_type(api_module, monkeypatch, tmp_path, capsys):
+    """--convert asks Drive to import an Office/CSV file as its native Google
+    type; a format Drive can't import fails loudly instead of uploading raw."""
+    drive = _install_fake_drive(api_module, monkeypatch, {})
+    src = tmp_path / "budget.xlsx"
+    src.write_bytes(b"PK")
+    base = dict(name="", parent="", mime_type="", convert=True)
+
+    api_module.drive_upload(types.SimpleNamespace(path=str(src), **base))
+    assert drive.created[-1] == {
+        "name": "budget",
+        "mimeType": "application/vnd.google-apps.spreadsheet",
+    }
+
+    png = tmp_path / "logo.png"
+    png.write_bytes(b"\x89PNG")
+    with pytest.raises(SystemExit):
+        api_module.drive_upload(types.SimpleNamespace(path=str(png), **base))
+    assert len(drive.created) == 1
+    assert "--convert" in capsys.readouterr().err
+
+
+def test_drive_download_follows_shortcut_to_its_target(api_module, monkeypatch, tmp_path, capsys):
+    """A shortcut has no content of its own: download fetches the target's
+    bytes (exporting a native target) instead of erroring on the shortcut."""
+    drive = _install_fake_drive(api_module, monkeypatch, {
+        "sc1": {
+            "id": "sc1", "name": "Plan", "mimeType": "application/vnd.google-apps.shortcut",
+            "shortcutDetails": {"targetId": "doc9"},
+        },
+        "doc9": {"id": "doc9", "name": "Plan", "mimeType": "application/vnd.google-apps.document"},
+    })
+    out = tmp_path / "plan.pdf"
+    api_module.drive_download(types.SimpleNamespace(file_id="sc1", output=str(out), export_mime=""))
+    assert drive.media_requests == [("export_media", "doc9")]
+    assert json.loads(capsys.readouterr().out)["id"] == "doc9"
+
+
+def test_docs_add_tab_sends_add_document_tab_and_reports_new_id(api_module, monkeypatch, capsys):
+    """add-tab is one addDocumentTab request carrying only the placement asked
+    for, and reports the tabId Docs assigned so later writes can target it."""
+    calls = []
+
+    def fake_gws(parts, params=None, body=None):
+        calls.append((parts, params, body))
+        return {"replies": [{"addDocumentTab": {"tabProperties": {"tabId": "t.new", "title": "Notes"}}}]}
+
+    monkeypatch.setattr(api_module, "_run_gws", fake_gws)
+    api_module.docs_add_tab(types.SimpleNamespace(doc_id="doc1", title="Notes", parent="t.0", index=None))
+    parts, params, body = calls[-1]
+    assert parts == ["docs", "documents", "batchUpdate"] and params == {"documentId": "doc1"}
+    assert body == {"requests": [{"addDocumentTab": {"tabProperties": {"title": "Notes", "parentTabId": "t.0"}}}]}
+    assert json.loads(capsys.readouterr().out)["tabId"] == "t.new"

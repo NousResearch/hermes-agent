@@ -149,6 +149,7 @@ import {
   authModeFromStatus,
   buildGatewayWsUrl,
   buildGatewayWsUrlWithTicket,
+  buildSshBlock,
   connectionScopeKey,
   cookiesHaveLiveSession,
   cookiesHaveSession,
@@ -592,6 +593,7 @@ import { createBootstrapCoordinator, sshConfigFingerprint } from './ssh-bootstra
 import { collectSshConfigHosts, parseSshGOutput } from './ssh-config'
 import { assertBootstrapNotSuperseded, createSshProbeConnection, pickLocalPort, redactSecrets, SshConnection } from './ssh-connection'
 import { connectPosixSshGateway, discardDeadSshState, releaseSshGatewayState, sshGatewayAttachErrorKind, sshGatewayBootstrapResult, sshGatewayConnectionDescriptor, withSshGatewayAttachKind } from './ssh-gateway-attach'
+import { createSshFastAttach, NO_SSH_FAST_ATTACH, trySshFastAttach } from './ssh-gateway-fast'
 import { createSshIsolatedKeepaliveRegistry } from './ssh-isolated-keepalive'
 import { managedSshConfig, resolveSharedSshProfileBackend, sharedSshProfiles } from './ssh-shared-profile-backend'
 import { createSshTeardownTracker } from './ssh-teardown'
@@ -8590,36 +8592,6 @@ function coerceDesktopConnectionConfig(input: any = {}, existing = readDesktopCo
   return { mode, remote: nextRemote, profiles: existing.profiles || {} }
 }
 
-// Build an SSH connection block from a save payload, preserving an
-// already-adopted dashboard token from the existing block (the token is minted
-// + reconciled at bootstrap, never user-entered). `mode: 'ssh'` is stamped so
-// normalizeSshConfig/profileSshOverride recognize it.
-function buildSshBlock(input: any, existingBlock: any = {}) {
-  // `??` (not `||`) so an explicit '' (user CLEARED the field) wins over the
-  // saved value; only a truly absent (undefined) field inherits.
-  const merged = normalizeSshConfig({
-    mode: 'ssh',
-    host: input.sshHost ?? existingBlock.host,
-    user: input.sshUser ?? existingBlock.user,
-    port: input.sshPort ?? existingBlock.port,
-    keyPath: input.sshKeyPath ?? existingBlock.keyPath,
-    remoteHermesPath: input.sshRemoteHermesPath ?? existingBlock.remoteHermesPath,
-    remoteProfile: input.sshRemoteProfile ?? existingBlock.remoteProfile
-  })
-
-  if (!merged) {
-    throw new Error('SSH host is required.')
-  }
-
-  // Carry forward an already-adopted dashboard token unless the host changed
-  // (a different host invalidates the old dashboard's token).
-  if (existingBlock.token && existingBlock.host === merged.host) {
-    merged.token = existingBlock.token
-  }
-
-  return merged
-}
-
 // Build a remote backend connection descriptor from an already-resolved remote
 // config. Handles both auth models (OAuth ws-ticket vs static session token)
 // and is shared by the per-profile, env, and global resolution paths. `token`
@@ -8693,6 +8665,9 @@ const sshConnections = new Map<string, any>()
 
 // Read once: whether SSH connections attach to the remote host's gateway (feature-flags.ts).
 const SSH_GATEWAY_ATTACH = sshGatewayAttachEnabled(process.argv)
+
+// Reconnects to a host a full attach reached before skip the host CLI (ssh-gateway-fast.ts).
+const sshFastAttach = createSshFastAttach(() => path.join(app.getPath('userData'), 'ssh-gateway-fast-attach.json'), chunk => sshRememberLog(chunk))
 
 const sshIsolatedKeepalives = createSshIsolatedKeepaliveRegistry({
   log: chunk => sshRememberLog(chunk)
@@ -9110,7 +9085,15 @@ async function rollbackSshBootstrapResult(ssh, result, profile, sshConfig, bound
 
 // The connect phase of an SSH bootstrap: the host's own gateway when attaching is on and the host
 // supports it, else this app's private serve (Linux/macOS lifecycle or the Windows twin).
-async function connectSshRemote(ssh, profile, sshConfig, reuseToken, lease) {
+async function connectSshRemote(ssh, profile, sshConfig, reuseToken, lease, fast = NO_SSH_FAST_ATTACH) {
+  // Straight to the gateway's port and control socket when a full attach reached it before.
+  const { openForward } = remoteLifecycle
+  const quick = await trySshFastAttach(ssh, fast, { openForward, pickLocalPort, rememberLog: sshRememberLog, signal: lease.signal, assertCurrent: () => assertBootstrapNotSuperseded(lease.signal) })
+
+  if (quick) {
+    return sshGatewayBootstrapResult(quick, fast.cache!.platform, sshOwnershipKey(profile))
+  }
+
   const platform = await detectRemotePlatform(ssh, sshConfig.remoteHermesPath || '')
 
   // A Linux/macOS host whose Hermes has `gateway tickets` is reached through its own gateway
@@ -9129,6 +9112,8 @@ async function connectSshRemote(ssh, profile, sshConfig, reuseToken, lease) {
           assertCurrent: () => assertBootstrapNotSuperseded(lease.signal)
         })
       : null
+
+  sshFastAttach.remember(fast, attached, platform)
 
   if (attached) {
     return sshGatewayBootstrapResult(attached, platform, sshOwnershipKey(profile))
@@ -9187,6 +9172,7 @@ async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, sourc
   const created = !ssh
 
   let removeForceCleanup = () => {}
+  let fast = sshFastAttach.plan(SSH_GATEWAY_ATTACH, fingerprint, profile)
 
   if (created) {
     ssh = new SshConnection(
@@ -9201,7 +9187,7 @@ async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, sourc
       }
     )
     removeForceCleanup = lease.onForceCleanup(() => ssh.close())
-    await ssh.open({ signal: lease.signal })
+    fast = await sshFastAttach.open(ssh, fast, lease.signal)
   }
 
   let result: any
@@ -9211,7 +9197,7 @@ async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, sourc
       managedConnectionUpdateGate.assertCanDial(metadata.registryConnectionId, metadata.managedUpdateCorrelation || '')
     }
 
-    result = await connectSshRemote(ssh, profile, sshConfig, reuseToken, lease)
+    result = await connectSshRemote(ssh, profile, sshConfig, reuseToken, lease, fast)
   } catch (error: any) {
     if (created) {
       try {

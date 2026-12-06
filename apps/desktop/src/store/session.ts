@@ -1768,11 +1768,16 @@ export const getCurrentModelSource = (): ComposerModelSource => {
 }
 
 /** The owner's sticky choice, not the runtime/fallback currently painted in the pill. */
-export const getComposerModelSelection = (): ComposerModelSelection => ({
-  model: storedComposerString(COMPOSER_MODEL_KEY) ?? '',
-  provider: storedComposerString(COMPOSER_PROVIDER_KEY) ?? '',
-  source: getCurrentModelSource()
-})
+export const getComposerModelSelection = (scope = composerSelectionScope): ComposerModelSelection => {
+  const read = (base: string) => (scope === null ? null : storedString(`${base}${scope}`))
+  const source = read(COMPOSER_MODEL_SOURCE_KEY)
+
+  return {
+    model: read(COMPOSER_MODEL_KEY) ?? '',
+    provider: read(COMPOSER_PROVIDER_KEY) ?? '',
+    source: source === 'default' || source === 'manual' ? source : ''
+  }
+}
 
 /** Which owner's saved pick the composer reads now; fences a write that outlives an await. */
 export const getComposerSelectionScope = (): null | string => composerSelectionScope

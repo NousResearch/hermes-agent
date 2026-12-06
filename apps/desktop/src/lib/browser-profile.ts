@@ -1,18 +1,9 @@
 import type { DesktopProfileRoute } from '@/global'
 
 import { requireBrowserConnection } from './browser-connection'
-import { webappSignInRequired } from './browser-launch-session'
 import { browserStartupProfileKey, readBrowserStartupProfile, requireProfileRoute } from './browser-startup-profile'
-import {
-  BrowserApiError,
-  type BrowserBootstrap,
-  BrowserReauthRequiredError,
-  endpointUrl,
-  navigateToBrowserLogin
-} from './browser-transport'
+import { type BrowserBootstrap, browserFetchBlobResponse } from './browser-transport'
 import { downloadBlob } from './download'
-
-const SESSION_HEADER = 'X-Hermes-Session-Token'
 
 interface BrowserProfileOptions {
   basePath: string
@@ -43,48 +34,6 @@ function parseDispositionFilename(header: null | string, fallback: string): stri
   const basename = raw.split(/[\\/]/).filter(Boolean).pop()?.trim() || ''
 
   return basename || fallback
-}
-
-function parseReauthError(
-  bootstrap: BrowserBootstrap,
-  response: Response,
-  text: string
-): BrowserReauthRequiredError | null {
-  if (!bootstrap.authRequired || response.status !== 401) {
-    return null
-  }
-
-  let payload: { detail?: unknown; error?: unknown; login_url?: unknown } = {}
-
-  try {
-    payload = JSON.parse(text) as typeof payload
-  } catch {
-    return null
-  }
-
-  if (
-    !['session_expired', 'unauthenticated'].includes(String(payload.error || '')) ||
-    typeof payload.login_url !== 'string'
-  ) {
-    return null
-  }
-
-  let target: URL
-
-  try {
-    target = new URL(payload.login_url, window.location.origin)
-  } catch {
-    return null
-  }
-
-  if (target.origin !== window.location.origin) {
-    return null
-  }
-
-  return new BrowserReauthRequiredError(
-    `${String(payload.error)}: ${String(payload.detail || 'Unauthorized')}`,
-    target.href
-  )
 }
 
 // A tab without `?profile=` boots on this origin's saved default, so a named
@@ -143,50 +92,26 @@ export function createBrowserProfileBridge({
     options?: { connectionId?: null | string; extraFiles?: Record<string, string> }
   ): Promise<{ filename: string }> => {
     const target = resolveBootstrap(options?.connectionId)
-
-    if (!target.authRequired && !target.token) {
-      throw webappSignInRequired()
-    }
-
     const path = `/api/profiles/${encodeURIComponent(name)}/export/download`
-    const headers = new Headers({ 'Content-Type': 'application/json' })
-
-    if (target.token) {
-      headers.set(SESSION_HEADER, target.token)
-    }
-
-    const response = await fetch(endpointUrl(path, target.basePath), {
-      body: JSON.stringify({ extra_files: options?.extraFiles ?? {} }),
-      credentials: 'same-origin',
-      headers,
-      method: 'POST'
-    })
-
-    if (!response.ok) {
-      const text = await response.text()
-
-      if (!target.authRequired && response.status === 401) {
-        throw webappSignInRequired()
+    const { blob, response } = await browserFetchBlobResponse(
+      target,
+      {
+        body: JSON.stringify({ extra_files: options?.extraFiles ?? {} }),
+        headers: { 'Content-Type': 'application/json' },
+        method: 'POST',
+        path
+      },
+      {
+        validateResponse: res => {
+          if (/^text\/html\b/i.test(res.headers.get('content-type') || '')) {
+            throw new Error(`Hermes API returned HTML for ${path}`)
+          }
+        }
       }
-
-      const authError = parseReauthError(target, response, text)
-
-      if (authError) {
-        navigateToBrowserLogin(authError)
-        throw authError
-      }
-
-      throw new BrowserApiError(response.status, text, response.statusText)
-    }
-
-    const contentType = response.headers.get('content-type') || ''
-
-    if (/^text\/html\b/i.test(contentType)) {
-      throw new Error(`Hermes API returned HTML for ${path}`)
-    }
+    )
 
     const filename = parseDispositionFilename(response.headers.get('content-disposition'), `${name}.tar.gz`)
-    downloadBlob(await response.blob(), filename)
+    downloadBlob(blob, filename)
 
     return { filename }
   }

@@ -232,10 +232,24 @@ interface BrowserFetchRequest {
   timeoutMs?: number
 }
 
-export async function browserFetch(
+function enforceResponseAuth(bootstrap: BrowserBootstrap, response: Response, text: string): void {
+  if (!bootstrap.authRequired && response.status === 401) {throw webappSignInRequired()}
+
+  const authError = reauthError(bootstrap, response, text)
+
+  if (authError) {
+    navigateToBrowserLogin(authError)
+    throw authError
+  }
+}
+
+async function performAuthenticatedFetch(
   bootstrap: BrowserBootstrap,
   request: BrowserFetchRequest
-): Promise<{ response: Response; text: string }> {
+): Promise<{
+  abort: ReturnType<typeof startRequestAbort>
+  response: Response
+}> {
   if (!bootstrap.authRequired && !bootstrap.token) {throw webappSignInRequired()}
 
   const url = endpointUrl(request.path, bootstrap.basePath, request.profile)
@@ -248,18 +262,31 @@ export async function browserFetch(
   if (bootstrap.token) {headers.set(SESSION_HEADER, bootstrap.token)}
 
   try {
-    let response: Response
+    const response = await fetch(url, {
+      body: request.body,
+      credentials: 'same-origin',
+      headers,
+      method: request.method || 'GET',
+      signal: abort.signal
+    })
+
+    return { abort, response }
+  } catch (error) {
+    abort.cleanup()
+    throw classifyFetchError(error, request, abort.didTimeout())
+  }
+}
+
+export async function browserFetch(
+  bootstrap: BrowserBootstrap,
+  request: BrowserFetchRequest
+): Promise<{ response: Response; text: string }> {
+  const { abort, response } = await performAuthenticatedFetch(bootstrap, request)
+
+  try {
     let text: string
 
     try {
-      response = await fetch(url, {
-        body: request.body,
-        credentials: 'same-origin',
-        headers,
-        method: request.method || 'GET',
-        signal: abort.signal
-      })
-
       text = await response.text()
     } catch (error) {
       throw classifyFetchError(error, request, abort.didTimeout())
@@ -267,18 +294,51 @@ export async function browserFetch(
 
     if (request.signal?.aborted) {throw abortReason(request.signal)}
 
-    if (!response.ok) {
-      if (!bootstrap.authRequired && response.status === 401) {throw webappSignInRequired()}
-
-      const authError = reauthError(bootstrap, response, text)
-
-      if (authError) {
-        navigateToBrowserLogin(authError)
-        throw authError
-      }
-    }
+    if (!response.ok) {enforceResponseAuth(bootstrap, response, text)}
 
     return { response, text }
+  } finally {
+    abort.cleanup()
+  }
+}
+
+/** A gateway route's ok response and Blob body, sharing browserFetch's auth/reauth policy. */
+export async function browserFetchBlobResponse(
+  bootstrap: BrowserBootstrap,
+  request: BrowserFetchRequest,
+  options?: { validateResponse?: (response: Response) => void }
+): Promise<{ blob: Blob; response: Response }> {
+  const { abort, response } = await performAuthenticatedFetch(bootstrap, request)
+
+  try {
+    if (!response.ok) {
+      let text: string
+
+      try {
+        text = await response.text()
+      } catch (error) {
+        throw classifyFetchError(error, request, abort.didTimeout())
+      }
+
+      if (request.signal?.aborted) {throw abortReason(request.signal)}
+
+      enforceResponseAuth(bootstrap, response, text)
+      throw new BrowserApiError(response.status, text, response.statusText)
+    }
+
+    options?.validateResponse?.(response)
+
+    let blob: Blob
+
+    try {
+      blob = await response.blob()
+    } catch (error) {
+      throw classifyFetchError(error, request, abort.didTimeout())
+    }
+
+    if (request.signal?.aborted) {throw abortReason(request.signal)}
+
+    return { blob, response }
   } finally {
     abort.cleanup()
   }
@@ -287,28 +347,9 @@ export async function browserFetch(
 /** A gateway route's body as a Blob, for a download a ticketed link cannot reach. */
 export async function browserFetchBlob(
   bootstrap: BrowserBootstrap,
-  request: { path: string; profile?: null | string }
+  request: BrowserFetchRequest
 ): Promise<Blob> {
-  if (!bootstrap.authRequired && !bootstrap.token) {
-    throw webappSignInRequired()
-  }
-
-  const headers = new Headers()
-
-  if (bootstrap.token) {
-    headers.set(SESSION_HEADER, bootstrap.token)
-  }
-
-  const response = await fetch(endpointUrl(request.path, bootstrap.basePath, request.profile), {
-    credentials: 'same-origin',
-    headers
-  })
-
-  if (!response.ok) {
-    throw new BrowserApiError(response.status, await response.text(), response.statusText)
-  }
-
-  return response.blob()
+  return (await browserFetchBlobResponse(bootstrap, request)).blob
 }
 
 export async function browserApi<T>(

@@ -599,7 +599,7 @@
     overflow: visible;
   }
 
-  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-machine-status > span:last-child {
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-machine-status .portal-status-value {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;

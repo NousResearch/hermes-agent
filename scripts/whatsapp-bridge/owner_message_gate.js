@@ -54,3 +54,31 @@ export function classifyOwnerMessageGate({
   }
   return { action: 'forward_owner' };
 }
+
+/**
+ * Summon classifier for owner self-chat forwarding.
+ *
+ * The self-chat pin (WHATSAPP_FORWARD_OWNER_SELF_CHAT_ONLY) decides WHERE
+ * an owner message may be forwarded from; this decides WHETHER a given
+ * self-chat message is actually addressed to the bot. WhatsApp presents
+ * the owner's outgoing messages in AI chats (e.g. the Muse/Iris chat)
+ * to linked devices as self-chat messages, so without this gate every
+ * plain self-chat text — including messages meant for another AI — is
+ * forwarded and answered by the bot.
+ *
+ * A message counts as a summon when it is:
+ *   - a direct bot command (isDirectBotCommand: !/./ prefix or a
+ *     leading "jarvis"/"@jarvis"),
+ *   - a reply to one of the bot's own messages, or
+ *   - a tap on one of the bot's interactive buttons.
+ *
+ * Returned actions:
+ *   - 'forward_owner'  : explicit summon — forward with fromOwner: true
+ *   - 'drop_no_summon' : plain self-chat text — do not forward
+ */
+export function classifyOwnerSelfChatSummon({ isCommand, replyToBot, isButtonTap }) {
+  if (isCommand || replyToBot || isButtonTap) {
+    return { action: 'forward_owner' };
+  }
+  return { action: 'drop_no_summon' };
+}

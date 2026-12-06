@@ -21,6 +21,7 @@ from abc import ABC, abstractmethod
 from hermes_dir_acl import make_user_dir, unusable_dir_remedy
 from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log, safe_url_for_log
 from gateway.platforms.base_image_sniff import _looks_like_image
+from gateway.platforms.base_image_tags import HTML_IMAGE_TAG_PATTERN, MD_IMAGE_TAG_PATTERN, STANDALONE_IMAGE_PATTERN, standalone_image_urls
 from gateway.platforms.base_media_flags import pad_inline_flags
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
@@ -1175,8 +1176,6 @@ _MEDIA_EXT_ALTERNATION = "|".join(sorted((e.lstrip(".") for e in MEDIA_DELIVERY_
 _MEDIA_CJK_TERMINATORS = "（）〈〉《》：，。；！？、\u201c\u201d\u2018\u2019【】"
 
 # Image tags ``extract_images`` turns into attachments (the streamed display hides the same tags).
-MD_IMAGE_TAG_PATTERN = r'!\[([^\]]*)\]\((https?://[^\s\)]+)\)'
-HTML_IMAGE_TAG_PATTERN = r'<img\s+src=["\']?(https?://[^\s"\'<>]+)["\']?\s*/?>\s*(?:</img>)?'
 _IMAGE_URL_MARKERS = ('.png', '.jpg', '.jpeg', '.gif', '.webp', 'fal.media', 'fal-cdn', 'replicate.delivery')
 
 MEDIA_TAG_CLEANUP_RE = re.compile(
@@ -2904,6 +2903,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                   if any(m.group(2).lower().endswith(ext) or ext in m.group(2).lower()
                          for ext in _IMAGE_URL_MARKERS)]  # only URLs that look like actual images
         images.extend((match.group(1), "") for match in re.finditer(html_pattern, content))
+        images.extend((u, "") for u in standalone_image_urls(content, images))
         if not images:
             return images, content
         # Remove only the tags we extracted, not every markdown image.
@@ -2913,7 +2913,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             url = match.group(2) if match.lastindex >= 2 else match.group(1)
             return '' if url in extracted_urls else match.group(0)
         cleaned = content
-        for pattern in (md_pattern, html_pattern):
+        for pattern in (md_pattern, html_pattern, STANDALONE_IMAGE_PATTERN):
             cleaned = re.sub(pattern, _remove_if_extracted, cleaned)
         return images, re.sub(r'\n{3,}', '\n\n', cleaned).strip()  # leftover blank lines
 

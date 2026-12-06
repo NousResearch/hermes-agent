@@ -633,6 +633,75 @@ class GatewaySlashCommandsMixin(
         self.request_restart(detached=not via_service, via_service=via_service)
         return None if sent else ack
 
+    async def _handle_maintenance_command(self, event: MessageEvent) -> str:
+        """Handle /maintenance [on|off|status|msg <text>] — global maintenance mode (owner only)."""
+        from gateway.gateway_modes import is_owner_event, load_modes, save_modes
+        if not is_owner_event(self, event, event.source):
+            return "⛔ Perintah /maintenance hanya untuk owner."
+        args = event.get_command_args().strip()
+        lower = args.lower()
+        modes = load_modes()
+
+        if not lower or lower == "status":
+            state = "ON (aktif)" if modes.get("maintenance") else "OFF (nonaktif)"
+            return f"🔧 Mode Maintenance: *{state}*\nPesan: {modes.get('maintenance_message')}"
+        if lower in ("on", "enable", "1", "true"):
+            modes["maintenance"] = True
+            save_modes(modes)
+            return f"🔧 Mode Maintenance *AKTIF* (global).\nNon-owner akan dibalas:\n{modes.get('maintenance_message')}\n\nKetik `/maintenance off` untuk menonaktifkan."
+        if lower in ("off", "disable", "0", "false"):
+            modes["maintenance"] = False
+            save_modes(modes)
+            return "✅ Mode Maintenance *NONAKTIF*. Jarvis kembali normal."
+        if lower.startswith(("msg ", "message ")):
+            custom_msg = args.split(None, 1)[1].strip()
+            if not custom_msg:
+                return "Format: `/maintenance msg <pesan maintenance>`"
+            modes["maintenance_message"] = custom_msg
+            save_modes(modes)
+            return f"📝 Pesan maintenance diperbarui:\n{custom_msg}"
+        return "Format: `/maintenance [on | off | status | msg <teks>]`"
+
+    async def _handle_norespon_command(self, event: MessageEvent) -> str:
+        """Handle /norespon [on|off|status|global on|global off] — silent mode (owner only)."""
+        from gateway.gateway_modes import is_owner_event, load_modes, save_modes
+        if not is_owner_event(self, event, event.source):
+            return "⛔ Perintah /norespon hanya untuk owner."
+        args = event.get_command_args().strip().lower()
+        chat_id = str(getattr(event.source, "chat_id", "") or "")
+        modes = load_modes()
+        chats = set(modes.get("norespon_chats") or [])
+
+        if not args or args == "status":
+            g = "ON" if modes.get("norespon_global") else "OFF"
+            c = "ON" if (chat_id and chat_id in chats) else "OFF"
+            return f"🔇 Status No-Respon:\n- Global: *{g}*\n- Chat ini: *{c}*"
+        if args in ("global on", "global enable"):
+            modes["norespon_global"] = True
+            save_modes(modes)
+            return "🔇 Mode No-Respon *GLOBAL AKTIF*. Jarvis akan diam di semua chat sampai `/norespon global off`."
+        if args in ("global off", "global disable"):
+            modes["norespon_global"] = False
+            save_modes(modes)
+            return "🔊 Mode No-Respon *GLOBAL NONAKTIF*."
+        if args in ("on", "enable", "1", "true"):
+            if chat_id:
+                chats.add(chat_id)
+                modes["norespon_chats"] = sorted(chats)
+                save_modes(modes)
+            return "🔇 Mode No-Respon *AKTIF* untuk chat ini. Jarvis akan diam total di chat ini sampai `/norespon off`."
+        if args in ("off", "disable", "0", "false"):
+            changed = False
+            if chat_id and chat_id in chats:
+                chats.discard(chat_id)
+                modes["norespon_chats"] = sorted(chats)
+                changed = True
+            if not changed and modes.get("norespon_global"):
+                return "ℹ️ Chat ini tidak ada di daftar per-chat, tapi *No-Respon Global* masih aktif. Ketik `/norespon global off` untuk mematikan global."
+            save_modes(modes)
+            return "🔊 Mode No-Respon *NONAKTIF* untuk chat ini."
+        return "Format: `/norespon [on | off | status | global on | global off]`"
+
     async def _handle_autoprune_command(self, event: MessageEvent) -> str:
         """Handle /autoprune — the low-disk auto-prune decision (same text as the CLI)."""
         from hermes_cli.prune_advisor import answered

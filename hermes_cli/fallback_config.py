@@ -3,17 +3,12 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# Keys whose values must never be echoed when a dropped entry is quoted in a warning or CLI
-# output: fallback entries can carry an inline ``api_key`` (see ``resolve_entry_api_key``).
-_REDACTED_KEYS = frozenset({"api_key", "api-key", "apikey", "key", "token", "secret", "password"})
-
-# Fingerprints (sha256 of the redacted raw payload) of dropped-entry configs already warned
+# Fingerprints (sha256 of the redacted dropped-entry text) of configs already warned
 # about. ``get_fallback_chain`` runs on per-turn hot paths (gateway, TUI, cron, aux client),
 # so warning per call would spam once per turn; warn once per distinct raw value, and again
 # when the declared value changes.
@@ -122,33 +117,33 @@ def pre_agent_fallback_notice(
 
 
 
-def _redacted_copy(value: Any) -> Any:
-    """Copy of a raw fallback payload with credential values replaced by ``***``."""
-    if isinstance(value, dict):
-        return {
-            key: ("***" if isinstance(key, str) and key.lower() in _REDACTED_KEYS else _redacted_copy(item))
-            for key, item in value.items()
-        }
-    if isinstance(value, (list, tuple)):
-        return [_redacted_copy(item) for item in value]
-    return value
+def _quote_entry(entry: Any) -> str:
+    """``entry`` rendered for a warning or CLI line with every credential masked: credential-named
+    keys and token-shaped values (``redact_structured``), plus URL userinfo and ``?key=`` query
+    values (``redact_log_urls``). A dropped entry still carries whatever the user typed into it."""
+    from agent.redact import redact_log_urls
+    from agent.redact_structured import redact_structured
+
+    return redact_log_urls(repr(redact_structured(entry)))
+
+
+def _is_blank(entry: Any) -> bool:
+    return entry is None or entry == {} or (isinstance(entry, str) and not entry.strip())
 
 
 def _fallback_candidates(raw: Any) -> list[Any]:
-    """Declared entries before normalization: a lone dict is one entry, a list is many,
-    ``None`` declares nothing, and any other scalar is one (unusable) declared entry."""
-    if isinstance(raw, dict):
-        return [raw]
-    if isinstance(raw, list):
-        return raw
-    return [] if raw is None else [raw]
+    """Declared entries before normalization: a lone dict is one entry, a list is many, and any
+    other scalar is one (unusable) declared entry. ``None``, ``{}`` and a blank string declare
+    nothing, matching how ``hermes config`` reads an unconfigured fallback."""
+    candidates = raw if isinstance(raw, list) else [raw]
+    return [entry for entry in candidates if not _is_blank(entry)]
 
 
 def _dropped_description(entry: Any) -> str | None:
     """Why ``entry`` is dropped, or ``None`` when it is usable. Quoting is redacted: a dropped
     entry may still carry an inline ``api_key`` that must not reach logs or terminal output."""
     if not isinstance(entry, dict):
-        quoted = repr(_redacted_copy(entry))
+        quoted = _quote_entry(entry)
         if isinstance(entry, str):
             return f"{quoted} (not a mapping; a string entry must be a {{provider, model}} mapping)"
         return f"{quoted} (not a {{provider, model}} mapping)"
@@ -158,7 +153,7 @@ def _dropped_description(entry: Any) -> str | None:
     if not missing:
         return None
     quoted_missing = " and ".join(repr(key) for key in missing)
-    return f"{_redacted_copy(entry)!r} (missing {quoted_missing})"
+    return f"{_quote_entry(entry)} (missing {quoted_missing})"
 
 
 def describe_dropped_fallback_entries(config: dict[str, Any] | None) -> list[str]:
@@ -174,15 +169,11 @@ def describe_dropped_fallback_entries(config: dict[str, Any] | None) -> list[str
     return dropped
 
 
-def _warn_dropped_once(raw: Any, dropped: list[str]) -> None:
-    """Warn about dropped entries once per distinct raw payload (see
-    ``_WARNED_DROPPED_FINGERPRINTS``). The fingerprint hashes the redacted payload, so no
-    credential is retained in the module-level set."""
-    try:
-        payload = json.dumps(_redacted_copy(raw), sort_keys=True, default=repr)
-    except (TypeError, ValueError):
-        payload = repr(_redacted_copy(raw))
-    fingerprint = hashlib.sha256(payload.encode()).hexdigest()
+def _warn_dropped_once(dropped: list[str]) -> None:
+    """Warn about dropped entries once per distinct declared value (see
+    ``_WARNED_DROPPED_FINGERPRINTS``). The fingerprint hashes the already-redacted descriptions,
+    so no credential is retained in the module-level set."""
+    fingerprint = hashlib.sha256("\n".join(dropped).encode()).hexdigest()
     if fingerprint in _WARNED_DROPPED_FINGERPRINTS:
         return
     _WARNED_DROPPED_FINGERPRINTS.add(fingerprint)
@@ -210,7 +201,7 @@ def _iter_fallback_entries(raw: Any) -> list[dict[str, Any]]:
             normalized["base_url"] = base_url
         entries.append(normalized)
     if dropped:
-        _warn_dropped_once(raw, dropped)
+        _warn_dropped_once(dropped)
     return entries
 
 

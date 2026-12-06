@@ -1,4 +1,3 @@
-# health: allow FILE_LINES -- connect-class recovery skip (#165075): cause-walk predicate + pending-fallback gate for try_recover_primary_transport; minimal lines at the existing recovery chokepoint, helpers belong with the function they gate
 """Assorted AIAgent runtime helpers (message repair/sanitization, credential recovery, primary
 runtime restore, prompt-cache policy, client construction, model switching, tool invocation).
 Each function takes the parent ``AIAgent`` as ``agent`` except the stateless message helpers.
@@ -729,45 +728,16 @@ def _rebuild_primary_client(agent, rt: dict[str, Any], *, reason: str) -> None:
         agent.client = agent._create_openai_client(dict(rt["client_kwargs"]), reason=reason, shared=True)
 
 
-_CONNECT_CLASS_ERROR_NAMES = frozenset({"ConnectError", "ConnectTimeout"})
-
-
-def _chain_is_connect_class(api_error: BaseException) -> bool:
-    """True when the exception chain holds a connect-class transport error — the socket
-    never opened. Mirrors the cause-walk in ``gateway.run._is_transient_network_error``.
-
-    Measured with the real OpenAI SDK (dead loopback / unroutable / stalled / closed):
-    ECONNREFUSED -> ``APIConnectionError`` caused by ``httpx.ConnectError`` ([Errno 61]);
-    connect timeout -> ``APITimeoutError`` caused by ``httpx.ConnectTimeout``;
-    read stall -> ``APITimeoutError`` caused by ``httpx.ReadTimeout``;
-    closed-no-response -> ``APIConnectionError`` caused by ``httpx.ReadError``.
-    The wrapper name cannot separate these; the cause can."""
+def _socket_never_opened(exc: Optional[BaseException]) -> bool:
+    """httpx ``ConnectError``/``ConnectTimeout`` anywhere in the cause chain. The SDK wrapper
+    (``APIConnectionError``/``APITimeoutError``) is shared with read-side failures; the cause is not."""
     seen: set[int] = set()
-    cur: Optional[BaseException] = api_error
-    depth = 0
-    while cur is not None and depth < 12:
-        ident = id(cur)
-        if ident in seen:
-            break
-        seen.add(ident)
-        depth += 1
-        if type(cur).__name__ in _CONNECT_CLASS_ERROR_NAMES:
+    while exc is not None and id(exc) not in seen:
+        if type(exc).__name__ in ("ConnectError", "ConnectTimeout"):
             return True
-        cur = cur.__cause__ or cur.__context__
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
     return False
-
-
-def _agent_has_pending_fallback(agent) -> bool:
-    """``agent._has_pending_fallback()`` when available, else the same index/length check
-    it performs. Fails closed (no pending chain) so a predicate error can never skip the
-    one recovery a chain-less agent has."""
-    try:
-        pending = getattr(agent, "_has_pending_fallback", None)
-        if callable(pending):
-            return bool(pending())
-    except Exception:  # health: allow BLE001 -- a predicate failure keeps today's rebuild; it must never skip the only recovery a chain-less agent has
-        return False
-    return getattr(agent, "_fallback_index", 0) < len(getattr(agent, "_fallback_chain", None) or [])
 
 
 def try_recover_primary_transport(
@@ -785,16 +755,10 @@ def try_recover_primary_transport(
         and getattr(agent, "api_mode", None) != "anthropic_messages"
     ):
         return False
-    # Connect-class failures never opened a socket, so a rebuilt client pointed at the same
-    # endpoint only repeats a guaranteed failure (plus the rebuild sleep below); when a
-    # fallback chain is pending, let the caller enter it first. With no chain pending the
-    # rebuild stays — it is the only recovery left. Read/pool/protocol failures (stale pool)
-    # are not connect-class by chain (see _chain_is_connect_class) and still rebuild.
-    if _chain_is_connect_class(api_error) and _agent_has_pending_fallback(agent):
-        logger.debug(
-            "%sConnect-class %s with fallback pending — skipping primary rebuild, trying fallback first",
-            getattr(agent, "log_prefix", ""), error_type,
-        )
+    # The socket never opened, so a rebuilt client aimed at the same endpoint repeats the failure
+    # after the rebuild sleep below; with a fallback pending, let the caller enter the chain now.
+    # No chain pending: the rebuild is the only recovery left, keep it (#165075).
+    if _socket_never_opened(api_error) and agent._has_pending_fallback():
         return False
     try:
         # Never hard-close the shared client here: stale streaming workers may still be unwinding on

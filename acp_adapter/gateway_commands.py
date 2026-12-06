@@ -197,6 +197,8 @@ async def _mutate(agent, client, session_id, command, arg):
     if unchanged is not None:
         reply = unchanged(result)
     else:
+        if operation == 'reset':
+            agent._cancelled_queued.pop(session_id, None)
         await agent._adopt(session_id, await client.rpc('session.resume', session_id=session_id))
         if operation in {'reset', 'compress'}:
             await _refresh_context(agent, client, session_id, operation)

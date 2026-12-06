@@ -164,7 +164,12 @@ class LlamaCppEngine(LocalEngine):
         return sup
 
     def load(self, model_id: str) -> str:
-        self._supervisor().load_model(model_id)
+        sup = self._supervisor()
+        # Same room-making as a chat on this model (only when a plugin engine holds a loaded model).
+        from hermes_cli.runtime_provider_custom import _share_gpu_with_llamacpp
+
+        _share_gpu_with_llamacpp(model_id, _config())
+        sup.load_model(model_id)
         return f"Loaded {model_id}"
 
     def eject(self, model_id: str) -> str:

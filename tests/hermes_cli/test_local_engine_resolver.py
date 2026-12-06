@@ -218,3 +218,39 @@ def test_a_broken_plugin_engine_never_breaks_provider_resolution(hermes_home, mo
     monkeypatch.setattr(providers, "plugin_engines", broken)
     assert providers._has_available_plugin_engine() is False
     assert providers._llamacpp_pdef() is None
+
+
+# --- Load on a llama.cpp model (Local Models → Load, the engines load route) makes room the same way ---
+
+def _recording_load(monkeypatch):
+    order = []
+
+    class Supervisor:
+        def load_model(self, model_id):
+            order.append(("load", model_id))
+
+    monkeypatch.setattr(LlamaCppEngine, "_supervisor", lambda self: Supervisor())
+    monkeypatch.setattr("hermes_cli.runtime_provider_custom.make_room",
+                        lambda requester, need_mib: order.append(("make_room", requester, need_mib)) or [])
+    return order
+
+
+def test_loading_a_llamacpp_model_makes_room_first(llamacpp, register_local_engine, monkeypatch):
+    _holding(register_local_engine)
+    order = _recording_load(monkeypatch)
+    LlamaCppEngine().load("gemma")
+    assert order == [("make_room", "llamacpp", 4506), ("load", "gemma")]
+
+
+@pytest.mark.parametrize("scenario", ["llamacpp-only", "plugin-idle", "share-gpu-off"])
+def test_loading_makes_no_room_when_nothing_needs_it(llamacpp, register_local_engine, hermes_home, monkeypatch,
+                                                     scenario):
+    if scenario != "llamacpp-only":
+        _holding(register_local_engine, state="unloaded" if scenario == "plugin-idle" else "loaded")
+    if scenario == "share-gpu-off":
+        hermes_home.write_config({"local_runtime": {"share_gpu": "off"}})
+    order = _recording_load(monkeypatch)
+    LlamaCppEngine().load("gemma")
+    assert order == [("load", "gemma")]
+    if scenario == "llamacpp-only":
+        assert llamacpp.listed == 0  # a llama.cpp-only install never lists engines on load

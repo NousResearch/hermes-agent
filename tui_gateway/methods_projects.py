@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import atexit
 import concurrent.futures
+import json
+import os
 import threading
 
 from .method_ctx import HandlerRegistry, bind_module
@@ -191,12 +193,15 @@ def _repo_discovery_policy(raw: dict | None = None) -> dict:
         "exclude_paths": _paths("exclude_paths", "repo_scan_exclude_paths")}
 
 
+def _resolve_scan_path(raw: str, home: str) -> str:
+    return os.path.abspath(os.path.join(home, os.path.expanduser(raw)))
+
+
 def _repo_discovery_policy_key(policy: dict) -> str:
+    home = os.path.expanduser("~")
+
     def _paths(values: list[str]) -> list[str]:
-        home = os.path.expanduser("~")
-        return sorted({
-            os.path.normcase(os.path.abspath(os.path.join(home, os.path.expanduser(v))))
-            for v in values})
+        return sorted({os.path.normcase(_resolve_scan_path(v, home)) for v in values})
     canonical = {
         "enabled": bool(policy["enabled"]), "roots": _paths(policy["roots"]),
         "exclude_paths": _paths(policy["exclude_paths"])}
@@ -207,6 +212,16 @@ def _repo_discovery_policy_is_default(policy: dict) -> bool:
     from hermes_cli.config import DEFAULT_CONFIG
     return _repo_discovery_policy_key(policy) == _repo_discovery_policy_key(
         _repo_discovery_policy(DEFAULT_CONFIG["desktop"]))
+
+
+def reconcile_repo_discovery_policy(conn, policy: dict) -> bool:
+    """Drop stale cached discovery rows whenever the active repo_scan_* policy changed."""
+    from hermes_cli import projects_db as pdb
+    return pdb.reconcile_discovered_repos_policy(
+        conn,
+        _repo_discovery_policy_key(policy),
+        preserve_unversioned=_repo_discovery_policy_is_default(policy),
+    )
 
 
 def _scan_discovered_repos_remote(conn, policy: dict) -> bool:
@@ -222,15 +237,19 @@ def _scan_discovered_repos_remote(conn, policy: dict) -> bool:
     See #81723.
     """
     from hermes_cli import projects_db as pdb
-    roots = policy.get("roots") or []
-    excludes = policy.get("exclude_paths") or []
+    home = os.path.expanduser("~")
+    roots = [_resolve_scan_path(r, home) for r in (policy.get("roots") or []) if isinstance(r, str) and r.strip()]
+    excludes = [
+        os.path.normcase(_resolve_scan_path(ex, home))
+        for ex in (policy.get("exclude_paths") or []) if isinstance(ex, str) and ex.strip()]
     pairs: list[tuple[str, str | None]] = []
     seen: set[str] = set()
     authoritative = True
 
     def _is_excluded(path: str) -> bool:
+        norm = os.path.normcase(path)
         return any(
-            path == ex or path.startswith(ex.rstrip("/\\") + os.sep) for ex in excludes if ex)
+            norm == ex or norm.startswith(ex.rstrip("/\\") + os.sep) for ex in excludes if ex)
     for root in roots:
         if not os.path.isdir(root):
             # `os.walk` on a missing root yields nothing; an unmounted volume must not wipe.
@@ -257,7 +276,7 @@ def _scan_discovered_repos_remote(conn, policy: dict) -> bool:
         if len(pairs) >= 500:  # cap hit: the walk didn't cover the full roots
             authoritative = False
             break
-    if pairs:
+    if pairs or (authoritative and roots):
         try:
             pdb.record_discovered_repos(
                 conn, pairs, replace=authoritative, policy_key=_repo_discovery_policy_key(policy))

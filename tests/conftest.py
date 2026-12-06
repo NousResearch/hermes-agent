@@ -808,18 +808,28 @@ def scratch_prune_spawns(monkeypatch):
 _STATE_DB_GUARD_MODULES = ("persistence.sqlite._holder",)
 
 
+# ``hermes_cli.config`` carries the same knobs for config.yaml / .env writes
+# (``_ensure_config_test_isolation``); wired here so one marker covers both guards.
+_CONFIG_GUARD_MODULE = "hermes_cli.config"
+
+
 @pytest.fixture(autouse=True)
 def _state_db_write_guard(request, monkeypatch):
     guarded = [
         module for module in (sys.modules.get(name) for name in _STATE_DB_GUARD_MODULES)
         if module is not None and hasattr(module, "_STATE_DB_GUARD_BYPASS")
     ]
-    if not guarded:
+    cfg = sys.modules.get(_CONFIG_GUARD_MODULE)
+    if cfg is not None and not hasattr(cfg, "_CONFIG_GUARD_BYPASS"):
+        cfg = None
+    if not guarded and cfg is None:
         yield
         return
     if request.node.get_closest_marker("live_system_guard_bypass") is not None:
         for module in guarded:
             monkeypatch.setattr(module, "_STATE_DB_GUARD_BYPASS", True)
+        if cfg is not None:
+            monkeypatch.setattr(cfg, "_CONFIG_GUARD_BYPASS", True)
         yield
         return
     extra_roots = []
@@ -831,6 +841,8 @@ def _state_db_write_guard(request, monkeypatch):
         )
     for module in guarded:
         monkeypatch.setattr(module, "_STATE_DB_GUARD_EXTRA_DENY_ROOTS", tuple(extra_roots))
+    if cfg is not None:
+        monkeypatch.setattr(cfg, "_CONFIG_GUARD_EXTRA_DENY_ROOTS", tuple(extra_roots))
     yield
 
 

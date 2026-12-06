@@ -10,6 +10,7 @@ import contextlib
 import ctypes
 import errno
 import os
+import platform
 import sys
 from pathlib import Path
 from typing import Callable, Optional
@@ -30,6 +31,19 @@ _AT_FDCWD = -100
 _RENAME_NOREPLACE = 1
 _RENAME_EXCL = 0x00000004
 _MAX_FOOTPRINT_ENTRIES = 10_000
+_LINUX_SYS_RENAMEAT2 = {
+    "x86_64": 316,
+    "amd64": 316,
+    "aarch64": 276,
+    "arm64": 276,
+    "riscv64": 276,
+    "i386": 353,
+    "i686": 353,
+    "armv7l": 382,
+    "ppc64": 357,
+    "ppc64le": 357,
+    "s390x": 347,
+}
 
 
 def validate_rename_name(raw_name: str) -> str:
@@ -143,6 +157,43 @@ def _check_policy_on_path(
         raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
 
 
+def _try_linux_renameat2(src_b: bytes, dst_b: bytes, source: Path, destination: Path) -> bool:
+    libc = ctypes.CDLL(None, use_errno=True)
+    renameat2 = getattr(libc, "renameat2", None)
+    if renameat2 is not None:
+        renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        renameat2.restype = ctypes.c_int
+        ctypes.set_errno(0)
+        rc = renameat2(_AT_FDCWD, src_b, _AT_FDCWD, dst_b, _RENAME_NOREPLACE)
+        if rc == 0:
+            return True
+        err = ctypes.get_errno()
+        if err not in (errno.ENOSYS, errno.EINVAL):
+            raise OSError(err, os.strerror(err), str(source), None, str(destination))
+        return False
+
+    syscall = getattr(libc, "syscall", None)
+    sys_nr = _LINUX_SYS_RENAMEAT2.get(platform.machine().lower())
+    if syscall is not None and sys_nr is not None:
+        syscall.argtypes = [
+            ctypes.c_long,
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_uint,
+        ]
+        syscall.restype = ctypes.c_long
+        ctypes.set_errno(0)
+        rc = syscall(sys_nr, _AT_FDCWD, src_b, _AT_FDCWD, dst_b, _RENAME_NOREPLACE)
+        if rc == 0:
+            return True
+        err = ctypes.get_errno()
+        if err not in (errno.ENOSYS, errno.EINVAL):
+            raise OSError(err, os.strerror(err), str(source), None, str(destination))
+    return False
+
+
 def _rename_noreplace(source: Path, destination: Path) -> None:
     """Rename *source* to *destination* without replacing an existing target."""
     if sys.platform == "win32":
@@ -152,18 +203,8 @@ def _rename_noreplace(source: Path, destination: Path) -> None:
     src_b = os.fsencode(source)
     dst_b = os.fsencode(destination)
 
-    if sys.platform.startswith("linux"):
-        libc = ctypes.CDLL(None, use_errno=True)
-        renameat2 = getattr(libc, "renameat2", None)
-        if renameat2 is not None:
-            renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-            renameat2.restype = ctypes.c_int
-            rc = renameat2(_AT_FDCWD, src_b, _AT_FDCWD, dst_b, _RENAME_NOREPLACE)
-            if rc == 0:
-                return
-            err = ctypes.get_errno()
-            if err not in (errno.ENOSYS, errno.EINVAL):
-                raise OSError(err, os.strerror(err), str(source), None, str(destination))
+    if sys.platform.startswith("linux") and _try_linux_renameat2(src_b, dst_b, source, destination):
+        return
 
     if sys.platform == "darwin":
         libsystem = ctypes.CDLL(None, use_errno=True)
@@ -171,6 +212,7 @@ def _rename_noreplace(source: Path, destination: Path) -> None:
         if renamex_np is not None:
             renamex_np.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
             renamex_np.restype = ctypes.c_int
+            ctypes.set_errno(0)
             rc = renamex_np(src_b, dst_b, _RENAME_EXCL)
             if rc == 0:
                 return
@@ -179,7 +221,8 @@ def _rename_noreplace(source: Path, destination: Path) -> None:
                 raise OSError(err, os.strerror(err), str(source), None, str(destination))
 
     # Fallback when the filesystem lacks renameat2/renamex_np (e.g. older FUSE mounts).
-    if not source.is_symlink() and not source.is_dir():
+    # Regular files and symlinks (including directory symlinks) use atomic link+unlink.
+    if source.is_symlink() or not source.is_dir():
         os.link(source, destination, follow_symlinks=False)
         try:
             os.unlink(source)
@@ -188,13 +231,15 @@ def _rename_noreplace(source: Path, destination: Path) -> None:
                 os.unlink(destination)
             raise
         return
+    # For directories on filesystems without RENAME_NOREPLACE/RENAME_EXCL, POSIX rename(2)
+    # still atomically refuses replacing files/symlinks (ENOTDIR) and non-empty dirs (ENOTEMPTY).
     if os.path.lexists(destination):
         raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(destination))
     os.rename(source, destination)
 
 
 def _map_rename_oserror(exc: OSError) -> HTTPException:
-    if isinstance(exc, FileExistsError) or exc.errno in (errno.EEXIST, errno.ENOTEMPTY):
+    if isinstance(exc, FileExistsError) or exc.errno in (errno.EEXIST, errno.ENOTEMPTY, errno.ENOTDIR, errno.EISDIR):
         return HTTPException(status_code=409, detail="Path already exists")
     if exc.errno in (errno.EXDEV, errno.EBUSY):
         return HTTPException(status_code=409, detail=exc.strerror or "Could not rename path")

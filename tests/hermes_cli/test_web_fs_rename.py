@@ -497,3 +497,84 @@ def test_rename_refuses_windows_junction_parent_without_os_path_isjunction(fs_wo
     assert "junction" in resp.json()["detail"].lower()
     assert real_file.exists()
     assert not (real_dir / "renamed.txt").exists()
+
+
+@pytest.mark.platforms("linux")
+def test_rename_noreplace_uses_linux_raw_syscall_when_libc_wrapper_missing(tmp_path, monkeypatch):
+    import ctypes
+    import errno
+    from hermes_cli import web_fs_rename
+
+    real_cdll = ctypes.CDLL(None, use_errno=True)
+
+    class LibcWithoutWrapper:
+        syscall = real_cdll.syscall
+
+    monkeypatch.setattr(web_fs_rename.ctypes, "CDLL", lambda *_a, **_kw: LibcWithoutWrapper())
+    monkeypatch.setattr(
+        web_fs_rename.os,
+        "link",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("should have used SYS_renameat2")),
+    )
+    monkeypatch.setattr(
+        web_fs_rename.os,
+        "rename",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("should have used SYS_renameat2")),
+    )
+
+    src = tmp_path / "a.txt"
+    dst = tmp_path / "b.txt"
+    existing = tmp_path / "c.txt"
+    src.write_text("alpha")
+    existing.write_text("keep")
+
+    web_fs_rename._rename_noreplace(src, dst)
+    assert not src.exists()
+    assert dst.read_text() == "alpha"
+
+    with pytest.raises(OSError) as conflict:
+        web_fs_rename._rename_noreplace(dst, existing)
+    assert conflict.value.errno == errno.EEXIST
+    assert existing.read_text() == "keep"
+    assert dst.read_text() == "alpha"
+
+
+@pytest.mark.platforms("posix")
+def test_rename_noreplace_symlink_fallback_uses_atomic_link_without_os_rename(tmp_path, monkeypatch):
+    from hermes_cli import web_fs_rename
+
+    class LibcNoRenameat:
+        pass
+
+    monkeypatch.setattr(web_fs_rename.ctypes, "CDLL", lambda *_a, **_kw: LibcNoRenameat())
+    monkeypatch.setattr(
+        web_fs_rename.os,
+        "rename",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("symlink fallback must not call os.rename")),
+    )
+
+    target_dir = tmp_path / "dir_target"
+    target_dir.mkdir()
+    sym_dir = tmp_path / "dir_link"
+    os.symlink(target_dir, sym_dir)
+    sym_dir_dst = tmp_path / "dir_link_renamed"
+    web_fs_rename._rename_noreplace(sym_dir, sym_dir_dst)
+    assert not os.path.lexists(sym_dir)
+    assert sym_dir_dst.is_symlink()
+    assert Path(os.readlink(sym_dir_dst)) == target_dir
+
+    # Atomic no-clobber: existing destination raises FileExistsError and stays intact.
+    existing = tmp_path / "existing.txt"
+    existing.write_text("do-not-clobber")
+    with pytest.raises(FileExistsError):
+        web_fs_rename._rename_noreplace(sym_dir_dst, existing)
+    assert existing.read_text() == "do-not-clobber"
+    assert sym_dir_dst.is_symlink()
+
+
+def test_map_rename_oserror_maps_enotdir_and_eisdir_to_409():
+    import errno
+    from hermes_cli import web_fs_rename
+
+    assert web_fs_rename._map_rename_oserror(OSError(errno.ENOTDIR, "Not a directory")).status_code == 409
+    assert web_fs_rename._map_rename_oserror(OSError(errno.EISDIR, "Is a directory")).status_code == 409

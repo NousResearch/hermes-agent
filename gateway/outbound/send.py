@@ -674,7 +674,8 @@ _MEDIA_PLATFORMS_NOTE = "telegram, discord, matrix, weixin, signal, feishu, what
 
 
 async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None, media_files=None,
-                            force_document=False, mentions=None, args=None, notify=None):
+                            force_document=False, mentions=None, args=None, notify=None,
+                            subject=None):
     """Route to the platform sender, chunking long text with the adapters' splitter. Order matters:
     Telegram (chunks itself), plugin standalone sends, native chunked, generic text."""
     from gateway.config import Platform
@@ -710,7 +711,14 @@ async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None,
                    f"native send_message media delivery is currently only supported for {_MEDIA_PLATFORMS_NOTE}")
     if policy is not None and policy.text_direct:
         # Text-only straight to the plugin's standalone sender (media dropped with the warning above).
-        send_one = lambda chunk, is_last: _registry_standalone_send(platform_name, pconfig, chat_id, chunk, thread_id)
+        async def _send_text_direct(chunk, is_last):
+            if subject is None:
+                return await _registry_standalone_send(platform_name, pconfig, chat_id, chunk, thread_id)
+            sender, err = _plugin_standalone_sender(platform_name)
+            return err or await sender(
+                pconfig, chat_id, chunk, thread_id=thread_id,
+                **_optional_sender_kwargs(sender, subject=subject))
+        send_one = _send_text_direct
     else:
         from gateway.platform_registry import platform_registry
         entry = platform_registry.get(platform_name)

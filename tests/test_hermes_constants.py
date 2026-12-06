@@ -688,3 +688,64 @@ class TestProfileCliSelector:
         (root / "active_profile").write_text("other\n", encoding="utf-8")
         monkeypatch.setenv("HERMES_HOME", str(root / "profiles" / "work"))
         assert hermes_constants.profile_cli_selector() == "-p work "
+
+
+@pytest.mark.platforms("posix")  # symlinked homes
+class TestProfileNameForHomeThroughLinks:
+    """The owning profile is read from the given spelling first and from where it leads second, at
+    the moment of asking: links are followed, and re-pointing one changes the answer."""
+
+    @pytest.fixture
+    def root(self, tmp_path, monkeypatch):
+        root = tmp_path / "opt" / "data"
+        (root / "profiles" / "coder").mkdir(parents=True)
+        (root / "config.yaml").write_text("{}\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(root))
+        return root
+
+    def test_given_spellings(self, root):
+        from hermes_constants import profile_name_for_home
+        assert profile_name_for_home(root) == "default"
+        assert profile_name_for_home(root / "profiles" / "coder") == "coder"
+        assert profile_name_for_home(root / "profiles" / "coder" / "memories") == "coder"
+        assert profile_name_for_home(root / "profiles" / "not-yet") == "not-yet"
+
+    def test_a_link_names_the_home_it_leads_to_now(self, root, tmp_path):
+        from hermes_constants import profile_name_for_home
+        link = tmp_path / "linked-home"
+        link.symlink_to(root, target_is_directory=True)
+        assert profile_name_for_home(link) == "default"
+        link.unlink()
+        link.symlink_to(root / "profiles" / "coder", target_is_directory=True)
+        assert profile_name_for_home(link) == "coder"
+        link.unlink()
+        link.symlink_to(tmp_path, target_is_directory=True)
+        assert profile_name_for_home(link) is None
+
+    def test_the_resolved_root_spelling_is_the_default_home(self, tmp_path, monkeypatch):
+        from hermes_constants import profile_name_for_home
+        real = tmp_path / "real-root"
+        (real / "profiles" / "coder").mkdir(parents=True)
+        link = tmp_path / "root-link"
+        link.symlink_to(real, target_is_directory=True)
+        monkeypatch.setenv("HERMES_HOME", str(link))
+        assert profile_name_for_home(real) == "default"
+        assert profile_name_for_home(real / "profiles" / "coder") == "coder"
+
+
+class TestNamedProfileHomeRootEvidence:
+    """``<dir>/profiles/<name>`` is a named profile only under a provable Hermes root: one carrying
+    a home marker file or a ``profiles/.deleted`` tombstone folder."""
+
+    def test_each_kind_of_evidence_makes_a_root(self, tmp_path, monkeypatch):
+        from hermes_constants import named_profile_home
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "elsewhere"))
+        root = tmp_path / "deploy"
+        home = root / "profiles" / "coder"
+        home.mkdir(parents=True)
+        assert named_profile_home(home / "memories") is None
+        (root / "profiles" / ".deleted").mkdir()
+        assert named_profile_home(home / "memories") == home
+        (root / "profiles" / ".deleted").rmdir()
+        (root / "state.db").write_bytes(b"")
+        assert named_profile_home(home / "memories") == home

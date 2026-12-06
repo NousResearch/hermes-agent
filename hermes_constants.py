@@ -5,12 +5,13 @@ Import-safe, stdlib-only — importable from anywhere without circular-import ri
 
 import contextlib
 import errno
+import itertools
 import os
 import re
 import shutil
 import stat
 import sys
-from collections.abc import Callable, Mapping, MutableMapping
+from collections.abc import Callable, Iterator, Mapping, MutableMapping
 from pathlib import Path
 from typing import Any
 
@@ -345,9 +346,10 @@ def _is_hermes_profiles_root(profiles_dir: Path) -> bool:
     if root.name == ".hermes":
         return True
     try:
-        if (profiles_dir / _DELETED_PROFILES_DIR).is_dir() or any(
-            (root / marker).exists() for marker in _HERMES_HOME_MARKERS
-        ):
+        # Markers first: a real root carries config.yaml, so the usual answer costs one stat.
+        if any((root / marker).exists() for marker in _HERMES_HOME_MARKERS) or (
+            profiles_dir / _DELETED_PROFILES_DIR
+        ).is_dir():
             return True
     except OSError:
         pass
@@ -364,13 +366,26 @@ def named_profile_home(path: str | Path) -> Path | None:
     a default home whose path merely contains a ``profiles`` segment is not a named profile.
     """
     current = Path(path)
-    for candidate in (current, *current.parents):
+    for candidate in itertools.chain((current,), current.parents):  # lazily: the first one usually answers
         if (candidate.parent.name == "profiles" and not candidate.name.startswith(".")
                 and _is_hermes_profiles_root(candidate.parent)):
             return candidate
         if candidate.name == ".hermes":  # default home: a coincidental profiles/ ancestor is not a root
             return None
     return None
+
+
+def _given_then_resolved(path: Path) -> Iterator[Path]:
+    yield path
+    yield path.resolve(strict=False)
+
+
+def _may_be_one_dir(left: Path, right: Path) -> bool:
+    """False only when both paths exist and lead to different directories now (two stats)."""
+    try:
+        return os.path.samestat(os.stat(left), os.stat(right))
+    except (OSError, ValueError):
+        return True
 
 
 def profile_name_for_home(path: str | Path | None) -> str | None:
@@ -384,8 +399,12 @@ def profile_name_for_home(path: str | Path | None) -> str | None:
     current = Path(path).expanduser()
     try:
         default_root = get_default_hermes_root()
-        for candidate in (current, current.resolve(strict=False)):
-            if candidate == default_root or candidate == default_root.resolve(strict=False):
+        # The resolved spelling is only needed when the given one names nothing, and the root's
+        # only when both lead to one directory: each resolve is an lstat per path component.
+        for candidate in _given_then_resolved(current):
+            if candidate == default_root or (
+                    _may_be_one_dir(candidate, default_root)
+                    and candidate == default_root.resolve(strict=False)):
                 return "default"
             named = named_profile_home(candidate)
             if named is not None:

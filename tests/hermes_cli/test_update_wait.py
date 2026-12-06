@@ -799,8 +799,8 @@ async def test_live_escalate_and_cancel_reject_stale_actions_and_never_clobber_r
     assert finished == []
     assert update_cancel_gate.is_cancel_requested(stuck_id) is True
 
-    # A16: get_action_status when _ACTION_PROCS is empty (restarted dashboard) must NOT delete
-    # a winning cancel gate before verified completion/receipt.
+    # A16 + Greptile P1: get_action_status when _ACTION_PROCS is empty (restarted dashboard) must NOT
+    # delete a winning cancel gate when there is no receipt OR when the receipt still has outcome="running".
     procs.clear()
     ids.clear()
     monkeypatch.setattr(actions, "_ACTION_RESULTS", {})
@@ -809,8 +809,22 @@ async def test_live_escalate_and_cancel_reject_stale_actions_and_never_clobber_r
     monkeypatch.setattr(update_wait, "collect_update_active_work", list)
     await actions.get_action_status("hermes-update", lines=200)
     assert update_cancel_gate.is_cancel_requested(stuck_id) is True
-    # Once durable completion certifies exit of stuck_id, get_action_status retires its gate/targets.
-    monkeypatch.setattr(actions, "_durable_completed_update_action_id", lambda _lines: stuck_id)
+
+    # Live detached updater has written begin_update_receipt() -> outcome="running", finished_at=None.
+    monkeypatch.setattr(
+        actions,
+        "_latest_update_receipt_summary",
+        lambda _aid=None: {"action_id": stuck_id, "outcome": "running", "finished_at": None},
+    )
+    await actions.get_action_status("hermes-update", lines=200)
+    assert update_cancel_gate.is_cancel_requested(stuck_id) is True
+
+    # Terminal receipt (finished_at set + non-running outcome) certifies exit and retires gate/targets.
+    monkeypatch.setattr(
+        actions,
+        "_latest_update_receipt_summary",
+        lambda _aid=None: {"action_id": stuck_id, "outcome": "failed", "finished_at": "2026-12-06T03:00:00+00:00"},
+    )
     await actions.get_action_status("hermes-update", lines=200)
     gp = update_cancel_gate.gate_path(stuck_id)
     tp = update_cancel_gate.targets_path(stuck_id)

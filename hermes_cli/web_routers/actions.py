@@ -632,13 +632,17 @@ async def get_action_status(name: str, lines: int = 200):
         response["wait_remaining_s"] = wait_state["wait_remaining_s"]
         if wait_state["waiting_for_idle"] or active_work:
             response["active_work"] = active_work
-        # Clean up gate/targets ONLY on verified exit of that exact action (never on mere absence
-        # from _ACTION_PROCS after a dashboard restart while a detached updater may still be alive).
-        verified_done_id = (
-            observed_exit_action_id
-            or durable_update_action_id
-            or (action_receipt_summary.get("action_id") if isinstance(action_receipt_summary, dict) else None)
+        # Clean up gate/targets ONLY on verified terminal exit of that exact action (never on
+        # mere absence from _ACTION_PROCS or an in-progress receipt with outcome="running" after
+        # a dashboard restart while a detached updater may still be alive).
+        terminal_receipt_id = (
+            action_receipt_summary.get("action_id")
+            if isinstance(action_receipt_summary, dict)
+            and action_receipt_summary.get("finished_at")
+            and action_receipt_summary.get("outcome") not in (None, "", "running")
+            else None
         )
+        verified_done_id = observed_exit_action_id or durable_update_action_id or terminal_receipt_id
         if not running and verified_done_id:
             from hermes_cli.update_cancel_gate import clear_gate
             await asyncio.to_thread(clear_gate, verified_done_id)

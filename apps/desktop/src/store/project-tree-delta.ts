@@ -15,6 +15,95 @@ function recencyOf(row: SessionInfo): number {
   return Number(row.last_active || row.started_at || 0)
 }
 
+function finiteNum(value: null | number | undefined): number {
+  const parsed = Number(value || 0)
+
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+function rowTokens(row: Pick<SessionInfo, 'input_tokens' | 'output_tokens'>): number {
+  return finiteNum(row.input_tokens) + finiteNum(row.output_tokens)
+}
+
+function rowCostUsd(row: Pick<SessionInfo, 'actual_cost_usd' | 'estimated_cost_usd'>): number {
+  const actual = finiteNum(row.actual_cost_usd)
+
+  return actual || finiteNum(row.estimated_cost_usd)
+}
+
+function findCachedProjectRow(
+  project: SidebarProjectTree,
+  owner: { connectionId: null | string; profile: string },
+  sessionId: string
+): SessionInfo | undefined {
+  const matches = (row: SessionInfo) => sessionMatchesStoredId(row, sessionId) && rowMatchesOwner(row, owner)
+  const fromPreview = project.previewSessions?.find(matches)
+
+  if (fromPreview) {
+    return fromPreview
+  }
+
+  const fromShelf = project.shelfSessions?.find(matches)
+
+  if (fromShelf) {
+    return fromShelf
+  }
+
+  for (const repo of project.repos) {
+    for (const group of repo.groups) {
+      const hit = group.sessions.find(matches)
+
+      if (hit) {
+        return hit
+      }
+    }
+  }
+
+  return undefined
+}
+
+function applyProjectTotalsDelta(
+  project: SidebarProjectTree,
+  previousRow: SessionInfo | undefined,
+  nextRow: SessionInfo | undefined,
+  nextProjectCount?: number
+): { totalCostUsd?: number; totalTokens?: number } {
+  const out: { totalCostUsd?: number; totalTokens?: number } = {}
+  const hasTokens = typeof project.totalTokens === 'number' && Number.isFinite(project.totalTokens)
+  const hasCost = typeof project.totalCostUsd === 'number' && Number.isFinite(project.totalCostUsd)
+
+  if (nextProjectCount === 0) {
+    if (hasTokens) {
+      out.totalTokens = 0
+    }
+
+    if (hasCost) {
+      out.totalCostUsd = 0
+    }
+
+    return out
+  }
+
+  if (!previousRow) {
+    return out
+  }
+
+  if (hasTokens) {
+    const nextTokens = nextRow ? rowTokens(nextRow) : 0
+    out.totalTokens = Math.max(0, project.totalTokens! + (nextTokens - rowTokens(previousRow)))
+  }
+
+  if (hasCost) {
+    const nextCost = nextRow ? rowCostUsd(nextRow) : 0
+    out.totalCostUsd = Math.max(
+      0,
+      Number((project.totalCostUsd! + (nextCost - rowCostUsd(previousRow))).toFixed(8))
+    )
+  }
+
+  return out
+}
+
 function rowMatchesOwner(row: SessionInfo, owner: { connectionId: null | string; profile: string }): boolean {
   return (
     changeNoticeConnectionMatches(row.connection_id, owner.connectionId) &&
@@ -180,6 +269,38 @@ function nextProjectSessionIds(
   return [...project.sessionIds, updated.id]
 }
 
+function buildPatchedProjectNode(
+  project: SidebarProjectTree,
+  fields: {
+    lastActive: number | undefined
+    previewSessions: SessionInfo[] | undefined
+    repos: SidebarProjectTree['repos']
+    sessionIds: string[] | undefined
+    shelfSessions: SessionInfo[] | undefined
+    totals: { totalCostUsd?: number; totalTokens?: number }
+  }
+): SidebarProjectTree {
+  const next: SidebarProjectTree = { ...project, ...fields.totals, repos: fields.repos }
+
+  if (fields.lastActive !== undefined) {
+    next.lastActive = fields.lastActive
+  }
+
+  if (fields.previewSessions) {
+    next.previewSessions = fields.previewSessions
+  }
+
+  if (fields.shelfSessions) {
+    next.shelfSessions = fields.shelfSessions
+  }
+
+  if (fields.sessionIds) {
+    next.sessionIds = fields.sessionIds
+  }
+
+  return next
+}
+
 function patchProjectTreeNode(
   project: SidebarProjectTree,
   owner: { connectionId: null | string; profile: string },
@@ -189,6 +310,7 @@ function patchProjectTreeNode(
   const ownerMatches = projectNodeMatchesOwner(project, owner)
   const truncatedOwner = ownerMatches && isProjectNodeTruncated(project)
   const { claimed, explicitClaim } = projectNodeClaim(project, ownerMatches, updated)
+  const previousRow = findCachedProjectRow(project, owner, updated.id)
   const previewSessions = upsertProjectPreviewRow(project, owner, updated, claimed)
   const shelf = patchSessionList(project.shelfSessions, owner, updated)
   const mapped = mapProjectRepos(project.repos, list => patchSessionList(list, owner, updated).list ?? list)
@@ -197,6 +319,7 @@ function patchProjectTreeNode(
   const nextSessionIds = nextProjectSessionIds(project, updated, explicitClaim)
   const touched = previewChanged || shelf.changed || mapped.changed || claimed
   const nextLastActive = bumpedLastActive && touched ? Math.max(project.lastActive ?? 0, bumpedLastActive) : project.lastActive
+  const totals = touched ? applyProjectTotalsDelta(project, previousRow, updated) : {}
   const changed =
     previewChanged ||
     shelf.changed ||
@@ -208,25 +331,18 @@ function patchProjectTreeNode(
     return { matched, project, truncatedOwner }
   }
 
-  const updatedProject: SidebarProjectTree = { ...project, repos: mapped.repos }
-
-  if (nextLastActive !== undefined) {
-    updatedProject.lastActive = nextLastActive
+  return {
+    matched,
+    project: buildPatchedProjectNode(project, {
+      lastActive: nextLastActive,
+      previewSessions,
+      repos: mapped.repos,
+      sessionIds: nextSessionIds,
+      shelfSessions: shelf.list,
+      totals
+    }),
+    truncatedOwner
   }
-
-  if (previewSessions) {
-    updatedProject.previewSessions = previewSessions
-  }
-
-  if (shelf.list) {
-    updatedProject.shelfSessions = shelf.list
-  }
-
-  if (nextSessionIds) {
-    updatedProject.sessionIds = nextSessionIds
-  }
-
-  return { matched, project: updatedProject, truncatedOwner }
 }
 
 /** Patch one updated session row across `owner`'s `$projectTree` preview, shelf,
@@ -422,6 +538,7 @@ function removeSessionFromProjectNode(
   owner: { connectionId: null | string; profile: string },
   sessionId: string
 ): { ambiguous: boolean; project: SidebarProjectTree } {
+  const previousRow = findCachedProjectRow(project, owner, sessionId)
   const removedInProject = new Set<string>()
   const previewSessions = project.previewSessions?.length
     ? stripMatchingRows(project.previewSessions, owner, sessionId, removedInProject)
@@ -456,10 +573,13 @@ function removeSessionFromProjectNode(
     ambiguous = overview.ambiguous
   }
 
+  const totals = applyProjectTotalsDelta(project, previousRow, undefined, nextProjectCount)
+
   return {
     ambiguous,
     project: {
       ...project,
+      ...totals,
       ...(previewSessions ? { previewSessions } : {}),
       ...(shelfSessions ? { shelfSessions } : {}),
       ...(idsChanged && nextSessionIds ? { sessionIds: nextSessionIds } : {}),

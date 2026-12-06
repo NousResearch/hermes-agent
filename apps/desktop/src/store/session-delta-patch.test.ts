@@ -1619,4 +1619,93 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     )
     expect(emptyCatalogLoose.stalePortalProjects).toEqual([])
   })
+
+  it('updates project totalTokens and totalCostUsd on steady-state replies and subtracts them on deletion', async () => {
+    const row1 = makeSession({
+      actual_cost_usd: 0.12,
+      id: 's-tot-1',
+      input_tokens: 100,
+      last_active: 1000,
+      output_tokens: 50,
+      project_id: 'proj-tot',
+      title: 'Chat 1'
+    })
+    const row2 = makeSession({
+      estimated_cost_usd: 0.05,
+      id: 's-tot-2',
+      input_tokens: 200,
+      last_active: 900,
+      output_tokens: 50,
+      project_id: 'proj-tot',
+      title: 'Chat 2'
+    })
+    $sessions.set([row1, row2])
+    $projectTree.set([
+      {
+        id: 'proj-tot',
+        label: 'Totals Proj',
+        lastActive: 1000,
+        path: '/tot',
+        previewSessions: [row1, row2],
+        repos: [
+          {
+            groups: [{ id: 'g1', label: 'main', path: '/tot', sessionCount: 2, sessions: [row1, row2] }],
+            id: 'r1',
+            label: 'repo-tot',
+            path: '/tot',
+            sessionCount: 2
+          }
+        ],
+        sessionCount: 2,
+        sessionIds: ['s-tot-1', 's-tot-2'],
+        totalCostUsd: 0.17,
+        totalTokens: 400
+      }
+    ])
+
+    // Reply adds +300 tokens and +$0.08 cost to s-tot-1.
+    getSessionMock.mockResolvedValueOnce(
+      makeSession({
+        actual_cost_usd: 0.2,
+        id: 's-tot-1',
+        input_tokens: 300,
+        last_active: 2000,
+        output_tokens: 150,
+        project_id: 'proj-tot',
+        title: 'Chat 1'
+      })
+    )
+    await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-tot-1']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+    expect($projectTree.get()[0]?.totalTokens).toBe(700)
+    expect($projectTree.get()[0]?.totalCostUsd).toBeCloseTo(0.25, 6)
+
+    // Deleting s-tot-1 subtracts its 450 tokens and $0.20, leaving row2's 250 tokens and $0.05.
+    await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(['s-tot-1']),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+    expect($projectTree.get()[0]?.totalTokens).toBe(250)
+    expect($projectTree.get()[0]?.totalCostUsd).toBeCloseTo(0.05, 6)
+  })
 })

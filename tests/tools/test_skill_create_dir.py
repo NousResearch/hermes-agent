@@ -188,3 +188,28 @@ class TestCreateRouting:
         }]))
         assert res.get("success"), res
         assert "Patched." in (brain / "patchable-skill" / "SKILL.md").read_text()
+
+    def test_categorized_skill_in_create_dir_is_findable_and_patchable(self, isolated_home, tmp_path):
+        from tools.skill_manager_tool import skill_manage, _find_skill
+        brain = tmp_path / "brain-skills"
+        _write_config(isolated_home, f"skills:\n  create_dir: {brain}\n")
+        create_res = json.loads(skill_manage("", "", operations=[{
+            "action": "create", "name": "skill-routing-probe", "category": "testing",
+            "content": _skill_md("skill-routing-probe"),
+        }]))
+        assert create_res.get("success"), create_res
+
+        found_rel = _find_skill("testing/skill-routing-probe")
+        assert found_rel is not None
+        assert found_rel["path"] == brain / "testing" / "skill-routing-probe"
+
+        found_bare = _find_skill("skill-routing-probe")
+        assert found_bare is not None
+        assert found_bare["path"] == brain / "testing" / "skill-routing-probe"
+
+        patch_res = json.loads(skill_manage("", "", operations=[{
+            "action": "patch", "name": "testing/skill-routing-probe",
+            "old_string": "Body.", "new_string": "Patched via categorized id.",
+        }]))
+        assert patch_res.get("success"), patch_res
+        assert "Patched via categorized id." in (brain / "testing" / "skill-routing-probe" / "SKILL.md").read_text()

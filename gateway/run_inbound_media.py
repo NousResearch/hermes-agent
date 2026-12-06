@@ -1,13 +1,15 @@
-"""Inbound attachment re-homing for multiplexed gateways and the durable form of an image turn
-(moved out of ``gateway/run_inbound.py``)."""
+"""Inbound attachment re-homing for multiplexed gateways, the ``transform_inbound_media`` plugin hook,
+and the durable form of an image turn (moved out of ``gateway/run_inbound.py``)."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import shutil
+import stat
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from gateway.platforms.event import MessageEvent
 
@@ -59,6 +61,132 @@ def rehome_inbound_media(event: MessageEvent) -> None:
         if pending and old_agent_path in pending:
             event._gateway_pending_stt_text = pending.replace(old_agent_path, agent_path)
     event.media_urls = rewritten
+
+
+TRANSFORM_INBOUND_MEDIA_HOOK = "transform_inbound_media"
+# Lower bound of the ceiling on the whole hook call. Transcoding a video takes minutes, far past the
+# per-callback ``plugins.hook_callback_timeout`` default, so that setting only ever raises it.
+_TRANSFORM_CEILING_FLOOR_SECS = 300.0
+# ``(new_subpath, legacy_name)`` of the gateway media caches (``gateway/platforms/base.py`` getters):
+# the only places a replacement attachment may live. Not all of ``cache/``: it also holds tool spillover
+# and pruned tool results, which must never reach vision, STT or the agent as "the user's file".
+_MEDIA_CACHE_DIRS = (("cache/images", "image_cache"), ("cache/audio", "audio_cache"),
+                     ("cache/videos", "video_cache"), ("cache/documents", "document_cache"),
+                     ("cache/screenshots", "browser_screenshots"))
+_NO_TRANSFORM: tuple[Optional[str], frozenset[str]] = (None, frozenset())
+
+
+def _transform_ceiling() -> Optional[float]:
+    from hermes_cli.plugins import _resolve_hook_callback_timeout
+    timeout = _resolve_hook_callback_timeout()
+    return max(_TRANSFORM_CEILING_FLOOR_SECS, timeout) if timeout > 0 else None
+
+
+def _accept_new_media_file(raw: str) -> Optional[str]:
+    """Resolved path of a file a plugin made, when the gateway may hand it on: a regular file with one
+    link, no larger than the inbound media cap, inside a media cache and outside the native-inputs store
+    (admitted originals); else ``None``. Not following a symlink also refuses one pointing back inside."""
+    from agent.file_safety import deny_path_under
+    from gateway.platforms.base import get_inbound_media_max_bytes
+    from gateway.session_ingress_media import native_inputs_root
+    from hermes_constants import get_hermes_home
+    path = Path(raw)
+    if not path.is_absolute() or stat.S_ISLNK(path.lstat().st_mode):
+        return None
+    real = path.resolve(strict=True)
+    home = Path(get_hermes_home())
+    if not any(real.is_relative_to((home / sub).resolve()) for pair in _MEDIA_CACHE_DIRS for sub in pair):
+        return None
+    if deny_path_under(real, native_inputs_root()):
+        return None
+    info = os.stat(real, follow_symlinks=False)
+    limit = get_inbound_media_max_bytes()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or (limit > 0 and info.st_size > limit):
+        return None
+    return str(real)
+
+
+def _validated_attachments(result: Any, inputs: list[dict[str, Any]]) -> Optional[tuple]:
+    """``(attachments, note)`` from one callback's return, or ``None`` when any part is invalid (the
+    whole return is refused). An attachment naming an input's path passes through with that input's
+    path, name and inlined flag; any other path must pass :func:`_accept_new_media_file`."""
+    if not isinstance(result, dict) or not isinstance(result.get("attachments"), list):
+        return None
+    note = result.get("note")
+    if note is not None and not isinstance(note, str):
+        return None
+    by_real = {os.path.realpath(item["path"]): item for item in inputs}
+    accepted = []
+    for item in result["attachments"]:
+        if not isinstance(item, dict):
+            return None
+        path, mime, name = item.get("path"), item.get("mime_type"), item.get("original_name", "")
+        if not (isinstance(path, str) and path and isinstance(mime, str) and mime.strip()
+                and isinstance(name, str)):
+            return None
+        source = by_real.get(os.path.realpath(path))
+        if source is not None:
+            accepted.append({**source, "mime_type": mime.strip(), "new": False})
+            continue
+        try:
+            real = _accept_new_media_file(path)
+        except (OSError, ValueError, RuntimeError):
+            real = None
+        if real is None:
+            logger.debug("%s: refused %r (not a regular file in a gateway media cache)",
+                         TRANSFORM_INBOUND_MEDIA_HOOK, path)
+            return None
+        accepted.append({"path": real, "mime_type": mime.strip(), "original_name": name,
+                         "text_inlined": None, "new": True})
+    return accepted, (note.strip() or None) if note else None
+
+
+async def transform_inbound_media(event: MessageEvent, source: Any, session_key: str) -> tuple:
+    """Fire ``transform_inbound_media`` and apply the first valid replacement to *event*'s media.
+
+    Returns ``(note, new_paths)``: the plugin's note for the agent (spliced in as literal text, never
+    expanded as ``@`` references) and the files the plugin made, so derived audio reaches STT whatever
+    the message type. Fail-open: no callback, a refused, raising or slow return leaves the media as
+    they were. The payload is a plain snapshot; the four parallel media lists are replaced together."""
+    if not event.media_urls:
+        return _NO_TRANSFORM
+    from hermes_cli.lifecycle import ainvoke_hook, has_hook
+    if not has_hook(TRANSFORM_INBOUND_MEDIA_HOOK):
+        return _NO_TRANSFORM
+    types, names = event.media_types or [], getattr(event, "media_filenames", None) or []
+    inlined = getattr(event, "media_text_inlined", None) or []
+    inputs = [{"path": p, "mime_type": types[i] if i < len(types) else "",
+               "original_name": names[i] if i < len(names) else "",
+               "text_inlined": inlined[i] if i < len(inlined) else None} for i, p in enumerate(event.media_urls)]
+    try:
+        results = await asyncio.wait_for(ainvoke_hook(
+            TRANSFORM_INBOUND_MEDIA_HOOK,
+            attachments=[{k: item[k] for k in ("path", "mime_type", "original_name")} for item in inputs],
+            message_type=getattr(event.message_type, "value", ""),
+            platform=source.platform.value if source.platform else "", session_key=session_key,
+            # The turn's session message id (``HERMES_SESSION_MESSAGE_ID``, ``GatewayRunner._set_session_env``);
+            # ``event.message_id`` can differ (a debounced merge advances it, voice joins clear the source's).
+            message_id=str(source.message_id) if source.message_id else ""), _transform_ceiling())
+        valid = [v for v in (_validated_attachments(r, inputs) for r in results) if v is not None]
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # TimeoutError included: the original media go ahead
+        logger.warning("%s failed; keeping the original media", TRANSFORM_INBOUND_MEDIA_HOOK, exc_info=True)
+        return _NO_TRANSFORM
+    if len(valid) < len(results):
+        logger.warning("%s: ignored %d invalid result(s): wrong shape, or a path that is not a regular "
+                       "file in a gateway media cache", TRANSFORM_INBOUND_MEDIA_HOOK, len(results) - len(valid))
+    if not valid:
+        return _NO_TRANSFORM
+    if len(valid) > 1:
+        logger.warning("%s: skipped %d valid result(s) after the first in registration order won",
+                       TRANSFORM_INBOUND_MEDIA_HOOK, len(valid) - 1)
+    attachments, note = valid[0]
+    event.media_urls = [a["path"] for a in attachments]
+    event.media_types = [a["mime_type"] for a in attachments]
+    event.media_filenames = [a["original_name"] for a in attachments]
+    event.media_text_inlined = [a["text_inlined"] for a in attachments]
+    return note, frozenset(a["path"] for a in attachments if a["new"])
 
 
 def record_vision_note(event: Any, message_text: str, enriched: str, image_paths: list[str]) -> str:

@@ -24,7 +24,7 @@ from gateway.config import Platform
 from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
 from gateway.run_busy import approval_input_words
-from gateway.run_inbound_media import record_vision_note, rehome_inbound_media
+from gateway.run_inbound_media import record_vision_note, rehome_inbound_media, transform_inbound_media
 from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_loop, reaped_session_id
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
 from gateway.run_inbound_moa import GatewayInboundMoaMixin
@@ -1524,11 +1524,12 @@ class GatewayInboundMixin(
 
     @staticmethod
     def _classify_inbound_media(
-        event: MessageEvent, pending_stt_prepared: bool
+        event: MessageEvent, pending_stt_prepared: bool, derived_paths: frozenset = frozenset(),
     ) -> tuple[list, list, list, list]:
         """Split ``event.media_urls`` into (image, STT-voice, audio-file, video) paths. Per-attachment
         MIME wins over the message-level type (a document sent alongside an image must not be routed
-        as an image). MessageType.AUDIO / mixed DOCUMENT audio is a file attachment, never STT."""
+        as an image). MessageType.AUDIO / mixed DOCUMENT audio is a file attachment, never STT, except
+        audio a ``transform_inbound_media`` plugin derived (``derived_paths``), which is always STT."""
         from gateway.run import _event_media_is_audio, _event_media_is_image, _event_media_is_stt_input
         image_paths, audio_paths, audio_file_paths, video_paths = [], [], [], []
         for i, path in enumerate(event.media_urls or []):
@@ -1536,7 +1537,9 @@ class GatewayInboundMixin(
             if _event_media_is_image(event, i):
                 image_paths.append(path)
             if _event_media_is_audio(event, i):
-                if event.message_type in {MessageType.AUDIO, MessageType.DOCUMENT}:
+                if path in derived_paths:
+                    audio_paths.append(path)
+                elif event.message_type in {MessageType.AUDIO, MessageType.DOCUMENT}:
                     audio_file_paths.append(path)
                 elif not pending_stt_prepared and _event_media_is_stt_input(event, i):
                     audio_paths.append(path)
@@ -1799,9 +1802,11 @@ class GatewayInboundMixin(
         session_key = session_key or self._session_key_for_source(source)
         # Reset only this session's per-call buffer; other sessions may be concurrently preparing.
         self._consume_pending_native_image_paths(session_key)
+        media_note, derived_paths = await transform_inbound_media(event, source, session_key)
 
         message_text = self._prefix_inbound_sender_context(event, source, message_text)
-        image_paths, audio_paths, audio_file_paths, video_paths = self._classify_inbound_media(event, _pending_stt_prepared)
+        image_paths, audio_paths, audio_file_paths, video_paths = self._classify_inbound_media(
+            event, _pending_stt_prepared, derived_paths)
         if image_paths:
             enriched = await self._enrich_inbound_images(source, session_key, message_text, image_paths)
             message_text = record_vision_note(event, message_text, enriched, image_paths)
@@ -1814,6 +1819,8 @@ class GatewayInboundMixin(
         message_text = await turn_references(self, event, source, session_key, message_text)
         if message_text is None:
             return None
+        if media_note:  # a plugin's note stays literal, like the quoted reply below
+            message_text = f"{media_note}\n\n{message_text}"
         # After expansion: the quoted reply is someone else's text and stays literal — an
         # ``@file:`` inside it must never read a local file on the replier's behalf.
         return self._prepend_inbound_reply_context(event, source, message_text)

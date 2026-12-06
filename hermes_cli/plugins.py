@@ -144,6 +144,14 @@ VALID_HOOKS: set[str] = {
     # auth/pairing and dispatch. Kwargs: event, gateway, session_store. Return {"action": "skip",
     # "reason"} -> drop; {"action": "rewrite", "text"} -> replace event.text; "allow"/None -> normal.
     "pre_gateway_dispatch", "post_gateway_admission",  # post_*: fail-open consume, gateway/run_inbound_consumer.py
+    # transform_inbound_media: once per execution of a message with attachments, in turn preparation
+    # AFTER admission and BEFORE vision/STT/file notes (queued follow-ups and restart replay too, so
+    # be idempotent). Kwargs: attachments [{path, mime_type, original_name}], message_type, platform,
+    # session_key, message_id (source.message_id = the turn's HERMES_SESSION_MESSAGE_ID, "" if unset).
+    # Return None or {"attachments": [{path, mime_type, original_name?}], "note": str?}; new files must
+    # sit in the gateway media cache (gateway/run_inbound_media.py). First valid result wins; fail-open,
+    # bounded by max(300s, hook_callback_timeout). Heavy work must be async: sync callbacks block the loop.
+    "transform_inbound_media",
     # agent_loop_stopped: an agent turn was interrupted mid-run (/stop, or the running-agent
     # fast-path of /new; see gateway/run.py::_interrupt_and_clear_session). Kwargs: session_key,
     # platform, reason, invalidation_reason. Return values are ignored.
@@ -220,7 +228,7 @@ VALID_HOOKS: set[str] = {
 
 # Hooks whose directive the shell-hook response parser has no channel for. VALID_HOOKS doubles as
 # the shell-hook allow-list, so these are refused loudly instead of having output silently ignored.
-SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification"}
+SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification", "transform_inbound_media"}
 
 _env_enabled = env_var_enabled  # imported by plugins/memory
 

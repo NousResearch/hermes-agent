@@ -485,6 +485,7 @@ Payload fields below are the exact event-specific fields supplied by each call s
 | `subagent_stop` | Observer | Child exit; return ignored. | `parent_session_id`, `parent_turn_id`, `child_session_id`, `child_role`, `child_summary`, `child_status`, `tool_call_history`, `duration_ms` | Summary and redacted tool-history metadata may reveal project structure. |
 | `pre_gateway_dispatch` | Directive/control | Once per incoming non-internal message, at ingress: platform-adapter messages before auth/pairing/dispatch; webhook and relay deliveries after their authorization, before the admission commits; never for local CLI/TUI/Desktop or API turns, a retry of a committed delivery, or a queued admission when it executes. First valid `skip`, `rewrite`, or `allow` controls flow. | `event`, `gateway`, `session_store` | Extremely privileged in-process objects expose inbound user/routing data and host handles. |
 | `post_gateway_admission` | Directive/control (fail-open) | Admitted non-internal message after auth, pause/drain, pending-reply, running-session and slash-command lanes, inside the claimed session slot and the routed profile's scope; first `handled` result skips the agent turn, anything else (including a raise or timeout) runs it. | `session_key`, `platform`, `source` (dict snapshot), `message_id`, `text` | Inbound text is untrusted user data; no runner or session-store handles are passed. |
+| [`transform_inbound_media`](#transform_inbound_media) | Transform (fail-open) | Once per execution of a message with attachments, in turn preparation after admission and before vision, STT and file notes; also for queued follow-ups and restart replay. First valid result replaces the attachments; a refused, raising or slow return keeps the originals. | `attachments` (list of `path`, `mime_type`, `original_name` dicts), `message_type`, `platform`, `session_key`, `message_id` | Attachments are untrusted user files; no runner, event or adapter handles are passed. |
 | `gateway_platform_event` | Observer | After the gateway's profile-scoped authorization succeeds, when a supported platform-native event is normalized at the gateway boundary (Telegram: reactions, message edits; Discord: message edits/deletes, thread created/renamed); return ignored. | `platform`, `event_type`, `payload` (event-type-specific dict — see the per-event contracts below) | Normalized plain-dict envelope only; raw SDK objects, adapter handles, and bot clients are never exposed. |
 | `pre_command` | Observer | Recognized slash command about to be dispatched, before the handler runs, on CLI and gateway cold-path dispatch; return ignored in v1 (directive-shaped dicts are logged at debug). A command the classic CLI, TUI or Desktop sends to the gateway through `slash.exec` or `command.dispatch` fires it once, in the gateway, with `surface` and `platform` both `"cli"` as before (Ink and Desktop fired it through the CLI slash worker) and `session_key` the session id. A recognized command the classic CLI runs itself is reported to the gateway (`command.observe`) once it has run, and so are these TUI commands: `/help`, `/history`, `/clear`, `/new`, `/tools` (not `enable`/`disable`), `/usage` and `/reasoning` (a level once the gateway accepts it). The gateway fires it there after replying, so neither client loads plugin code; a command either client refuses fires nothing. This is a deliberate change from the classic CLI before the unified gateway, which fired it for every recognized command just before dispatch: now a command fires it only if it runs, so one that is refused or that the client has no handler for (`/handoff` in a gateway session, `/start`) fires nothing. A TUI change the gateway applies, such as `/reasoning high`, fires it once the gateway accepts the change, so after the change has taken effect. A gateway older than the client fires no hook for those commands (the classic CLI prints a one-time notice). Known gap: Desktop's own pickers, actions and dedicated RPCs (commands it answers without `slash.exec`) fire nothing yet, and neither do the other commands the TUI answers itself or through a dedicated gateway call, such as `/title`, `/undo`, `/retry`, `/model`, `/compress`, `/branch`, `/save`, `/copy`, `/queue`, `/steer`, `/bg`, `/btw`, `/skin`, `/yolo`, `/busy`, `/fast`, `/verbose`, `/rollback`, `/reload mcp`, `/quit` and `/reasoning --global`. During a local session's turn every command that still runs fires it except `/stop`, `/approve` and `/deny`; a command that is refused (rejected while busy, or named as unavailable on the gateway) fires nothing. Each callback is timeout-bounded (`plugins.hook_callback_timeout`); each delivery waits on a thread of its own, never a worker shared with other sessions or the event loop's executor. One session's commands reach it in order, and a callback still running for that session (hung) is skipped for its later commands instead of running out of order, without holding up other sessions. Gateway running-agent intercept commands (`/stop`, `/approve` during an active run) are deliberately excluded — control-plane escape hatches must stay outside plugin reach. | `surface` (`"cli"` \| `"gateway"`), `command` (canonical name), `alias_used`, `args_raw`, `session_key`, `platform` | `args_raw` may contain user content or secrets typed after the command. |
 | `pre_approval_request` | Observer | Before prompted or smart approval; return ignored. | `command`, `description`, `pattern_key`, `pattern_keys`, `session_key`, `surface`, `turn_id`, `tool_call_id` | Command may contain secrets; smart observer preparation force-redacts, but surfaces do not all have identical redaction. |
@@ -1466,6 +1467,56 @@ def register(ctx):
 ```
 
 **Fail-open.** A callback that raises, times out (`plugins.hook_callback_timeout`) or returns something else is logged and the message proceeds to the agent, so one buggy plugin cannot block a profile's traffic. A plugin that needs fail-closed behaviour catches its own errors and returns `handled` with its own failure reply. The payload is a snapshot (`source` is `SessionSource.to_dict()`); do not send through adapters directly, return `reply` instead. Dedupe and durable acceptance are the plugin's responsibility.
+
+---
+
+### `transform_inbound_media`
+
+Fires **once per execution of a message that carries attachments**, inside turn preparation: after the message was admitted and before the gateway routes its media (images to vision, audio to speech-to-text, path notes for videos and documents). It runs under the message's routed profile scope and inside the session's turn, so a slow callback holds only that chat, never platform polling. Lets a plugin replace what the user sent with files the gateway already knows how to read, for example a HEIC photo as JPEG, a video as its audio track plus a few frames, or a photo with its location metadata stripped.
+
+**Callback signature:**
+
+```python
+async def my_callback(
+    attachments: list[dict],   # [{"path", "mime_type", "original_name"}], one per attachment
+    message_type: str,         # "photo", "video", "document", "voice", ...
+    platform: str,
+    session_key: str,
+    message_id: str,           # the turn's session message id (source.message_id; "" when unknown)
+    **kwargs,
+) -> dict | None:
+```
+
+**Return value:** `None` to leave the attachments alone, or `{"attachments": [...], "note": "..."}`. Each attachment is a dict with `path` and `mime_type` (non-empty), and optionally `original_name`. The list replaces the message's attachments in order; `[]` drops them all (say why in the note). The gateway then classifies the new list as usual, so returned `image/*` files go to vision and `audio/*` files the plugin made go to speech-to-text, whatever the message type (a video sent as a document included). `note` is optional plain text put in front of the user's message exactly as written: it is never expanded as an `@file:` reference.
+
+**What a returned path may be.** Either an input attachment's own path (it passes through unchanged, keeping its original name and how its text was inlined), or a new file the plugin wrote into the gateway's media cache, best through the helpers in `gateway.platforms.base` (`cache_image_from_bytes`, `cache_audio_from_bytes`, `cache_video_from_bytes`, `cache_document_from_bytes`, or their `_async` forms). A new file must be a regular file with a single link, not a symlink, inside one of the media cache directories (images, audio, videos, documents, screenshots; legacy `*_cache` layouts included), outside the admitted-inputs store, and no larger than `gateway.max_inbound_media_bytes`. One invalid entry, or a value of the wrong shape, refuses the whole return with a warning: the message keeps its original attachments.
+
+**Dispatch and failure.** When several plugins return a valid result, the first in registration order wins and the others are skipped with a warning, so two media plugins do not compose. A callback that raises, or a call that runs past `max(300 s, plugins.hook_callback_timeout)` (no limit when that setting is `0`), keeps the original attachments and the turn goes on. Sync callbacks run on the gateway event loop, so do heavy work in an `async def` callback (`asyncio.to_thread`, `asyncio.create_subprocess_exec`) and enforce your own deadline.
+
+**Idempotence.** The hook fires again whenever the message executes again, including the replay of an admitted message after a gateway restart, always on the original attachments. Key expensive work on the content (for example a hash of the input file) so a replay reuses it.
+
+```python
+import asyncio
+from gateway.platforms.base import cache_image_from_bytes_async
+
+async def heic_to_jpeg(attachments, **kwargs):
+    if not any(a["mime_type"] == "image/heic" for a in attachments):
+        return None
+    out = []
+    for a in attachments:
+        if a["mime_type"] != "image/heic":
+            out.append(a)                                  # pass through unchanged
+            continue
+        jpeg = await asyncio.to_thread(convert_heic, a["path"])  # your converter
+        out.append({"path": await cache_image_from_bytes_async(jpeg, ".jpg"),
+                    "mime_type": "image/jpeg", "original_name": a["original_name"]})
+    return {"attachments": out}
+
+def register(ctx):
+    ctx.register_hook("transform_inbound_media", heic_to_jpeg)
+```
+
+**Scope.** It transforms attachments before media classification and enrichment in turn preparation only. It does not run for busy-session steering, media placeholders, the early speech-to-text of a voice note that arrives while the chat is busy, or clarify replies, which read the original attachments; API-server inputs carry no gateway attachments and never reach it. Prefer it for videos, documents and images; a voice note may already have been transcribed before it runs. Shell hooks cannot register it.
 
 ---
 

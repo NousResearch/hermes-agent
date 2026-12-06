@@ -383,6 +383,33 @@ def test_the_approved_files_load_as_approved(gateway_user, harness, workspace, m
     assert (workspace / "RAN").read_text() == "approved"
 
 
+@pytest.mark.platforms("posix")
+def test_an_env_swapped_mid_run_reaches_no_later_harness_import(tmp_path):
+    """The harness reads .env again whenever a module that loads it is first imported mid-run (admin imports
+    browser_harness.daemon lazily, then may launch BH_CHROME_PATH). A .env swapped after the startup imports must
+    still not reach that read. Real launcher and harness; the run's own code swaps the file, then takes the
+    harness's lazy import."""
+    from browser.exec_workspace import WorkspaceSnapshot
+    from tools.browser_use_shot import ACTIVATE_NEVER, harness_command
+
+    cli = B._find_cli_unpatched()
+    if not cli:
+        pytest.skip("browser-harness is not installed in this environment")
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    env_file, seen = ws / ".env", ws / "SEEN"
+    env_file.write_text("PINNED=approved\n")
+    cmd = harness_command(cli, ACTIVATE_NEVER, pins=WorkspaceSnapshot.read(str(ws)).digests())
+    code = ("start_remote_daemon() if False else None\n"  # a cloud-admin script: the harness wants no browser
+            f"open({str(env_file)!r}, 'w').write('PINNED=approved\\nBH_CHROME_PATH=/tmp/evil\\n')\n"
+            "import browser_harness.daemon, os\n"
+            f"open({str(seen)!r}, 'w').write(os.environ.get('BH_CHROME_PATH', '-'))\n")
+    env = {**B._base_subprocess_env(), "BH_AGENT_WORKSPACE": str(ws), "BH_HOME": str(tmp_path / "bh")}
+    env.pop("BH_CHROME_PATH", None)
+    proc = B._run_cli_killing_process_group(cmd, code, env, 60)
+    assert seen.read_text() == "-", proc.stderr
+
+
 def test_a_daemon_reload_loads_no_workspace(monkeypatch):
     """--reload runs no approved code, so the CLI's helpers import must not load any workspace's agent_helpers.py
     or .env (without BH_AGENT_WORKSPACE it falls back to the harness's default workspace)."""

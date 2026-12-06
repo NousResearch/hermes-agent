@@ -149,7 +149,8 @@ def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
 
 _HARNESS_MODULE_ARGS = ["-m", "browser_harness.run"]
 _LAUNCHER = """\
-import hashlib, importlib.machinery, importlib.util, pathlib, runpy, sys
+import hashlib, importlib.machinery, importlib.util, os, pathlib, runpy, sys
+from browser_harness import paths
 # browser_exec's approved workspace files, as {{file name: sha256 of the bytes shown, or None when absent}}; None when
 # nobody was shown them. The harness reads these files after it starts, so a file swapped after browser_exec's own
 # compare is caught here, on the bytes the harness actually loads (#157913).
@@ -166,20 +167,23 @@ def _helpers_from_source(self, fullname):
         return _get_code(self, fullname)
     return compile(_as_approved('agent_helpers.py', self.get_data(self.path)), self.path, 'exec', dont_inherit=True)
 importlib.machinery.SourceFileLoader.get_code = _helpers_from_source
-# The harness modules load the workspace .env as they import (Path.read_text, then one line at a time); its
-# install-root .env is not a workspace file. Only those imports read through this check, not the code.
+# Each harness module that loads the workspace .env reads it (Path.read_text, then one line at a time) when it is
+# first imported, and some are imported lazily mid-run (admin's `from .daemon import`). So for the whole run the
+# workspace .env reads as the bytes checked on its first read, never the disk again; any other file reads as is.
 _read_text = pathlib.Path.read_text
-_harness_root = pathlib.Path(importlib.util.find_spec('browser_harness').origin).resolve().parents[2]
+_workspace = os.path.realpath(paths.workspace_dir())
+_env_read = []
 def _env_as_approved(self, encoding=None, errors=None, newline=None):
-    if self.name != '.env' or self.parent == _harness_root:
+    if self.name != '.env' or os.path.realpath(self.parent) != _workspace:
         return _read_text(self, encoding, errors, newline)
-    return _as_approved('.env', self.read_bytes()).decode(encoding or 'utf-8', errors or 'strict')
+    if not _env_read:
+        _env_read.append(_as_approved('.env', self.read_bytes()))
+    return _env_read[0].decode(encoding or 'utf-8', errors or 'strict')
 if _PINS is not None:
     pathlib.Path.read_text = _env_as_approved
 spec = importlib.util.spec_from_file_location('hermes_browser_use_shot', {path!r})
 shot = importlib.util.module_from_spec(spec); spec.loader.exec_module(shot)
 import browser_harness.helpers, browser_harness.admin
-pathlib.Path.read_text = _read_text
 shot.install(browser_harness.helpers, activate={activate!r})
 runpy.run_module('browser_harness.run', run_name='__main__', alter_sys=True)
 """

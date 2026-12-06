@@ -941,13 +941,10 @@ def _protocol_violation_streak(conn: sqlite3.Connection, task_id: str) -> int:
 
 WORKER_OUTPUT_SEP = " Worker's last output: "  # dead-worker error text: our words, then the worker's
 _PROTOCOL_VIOLATION_ERROR = (
-    # Worker subprocess returned 0 but its task is still ``running`` in the DB — it exited without calling
-    # ``kanban_complete`` / ``kanban_block`` / ``kanban_request_review``. Overwhelmingly the work itself succeeded and only the
-    # paperwork was skipped, so a retry usually completes; the corrective sentence below is surfaced to the
-    # retry worker via the prior-attempt error in ``build_worker_context`` (guidance approach from #61817).
-    # Keep this short: ``_record_task_failure`` caps the stored error at 500 chars and the worker's own
-    # last output (``_worker_final_output``, up to 400 chars) is appended after it — a longer preamble
-    # truncates away the worker's explanation, which is the part the board and the retry worker need.
+    # rc=0 but the task is still ``running``: the worker skipped kanban_complete/_block/_request_review.
+    # Usually only the paperwork was skipped, so a retry completes; this sentence reaches the retry worker
+    # via the prior-attempt error (#61817). Keep it short: the stored error is capped at 500 chars and ends
+    # with the last 400 chars of the worker's output, the part the board and the retry worker need.
     "worker exited cleanly (rc=0) without kanban_complete, kanban_block "
     "or kanban_request_review — protocol violation. "
     "If the prior run already did the work, verify it and "
@@ -972,7 +969,7 @@ def _log_noise_prefixes() -> tuple[str, ...]:
     return ("session_id:", "Query:", t("cli.chat.initializing_agent"))
 
 
-def _worker_final_output(task_id: str, board: Optional[str] = None) -> str:
+def _worker_final_output(task_id: str, board: Optional[str] = None, *, limit: int = 400) -> str:
     """Best-effort read of a dead worker's last printed text, for the board diagnostic.
 
     A ``chat -q`` worker's stdout/stderr are redirected to its per-task log
@@ -1002,7 +999,7 @@ def _worker_final_output(task_id: str, board: Optional[str] = None) -> str:
         ln = _LOG_CHROME.sub("", ln).strip()
         if ln and not ln.startswith(_log_noise_prefixes()):
             lines.append(ln)
-    return " ".join(lines)[-400:]
+    return " ".join(lines)[-limit:]
 
 
 @dataclass
@@ -1016,6 +1013,7 @@ class _DeadWorker:
     event_payload: dict
     protocol_violation: bool = False
     rate_limited: bool = False
+    summary: Optional[str] = None  # run summary: a clean exit's final text, the hand-off it never filed
     terminal_provider: bool = False
     """``KANBAN_TERMINAL_PROVIDER_EXIT_CODE``: the provider rejected the worker's
     credential/model — trips the breaker on this first occurrence."""
@@ -1033,16 +1031,17 @@ def _classify_dead_worker(
 ) -> _DeadWorker:
     """Map a dead worker's reaped exit status to its reclaim bookkeeping.
 
-    A clean exit or a crash carries the worker's own last output (``worker_output``
-    in the event payload, appended to the error text) so the board and the retry
-    worker see WHY instead of a bare label; a rate-limited requeue does not need it.
+    A crash or clean exit carries the worker's last output (``worker_output``; its last 400 chars
+    go in the error text) so the board and retry worker see WHY; a clean exit also keeps it whole
+    (<= 3500 chars, under the 4000-byte log tail) as the run summary. Rate-limited requeues need neither.
     """
     dead = _classify_dead_worker_exit(pid, claimer, exit_code, task_id=task_id, board=board)
     if task_id and not dead.rate_limited:
-        worker_output = _worker_final_output(task_id, board=board)
+        worker_output = _worker_final_output(task_id, board=board, limit=3500 if dead.protocol_violation else 400)
         if worker_output:
-            dead.error_text += f"{WORKER_OUTPUT_SEP}{worker_output!r}"
+            dead.error_text += f"{WORKER_OUTPUT_SEP}{worker_output[-400:]!r}"
             dead.event_payload["worker_output"] = worker_output
+            dead.summary = f"[recovered from worker log, not filed via kanban_*] {worker_output}" if dead.protocol_violation else None
     return dead
 
 
@@ -1177,6 +1176,7 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
             run_id = _kb._end_run(
                 conn, row["id"],
                 outcome=dead.run_outcome, status=dead.run_outcome,
+                summary=dead.summary,
                 error=dead.error_text,
                 metadata=dict(dead.event_payload),
             )

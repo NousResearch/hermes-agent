@@ -364,8 +364,9 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
   const profileScope = useStore($profileScope)
   const profile = cronProfileForScope(profileScope)
   const requestScope = cronRequestScope(profile)
-  const loadFailed = failedScope === requestScope
-  const loading = snapshotScope !== requestScope && !loadFailed
+  const hasSnapshot = snapshotScope === requestScope
+  const loadFailed = !hasSnapshot && failedScope === requestScope
+  const loading = !hasSnapshot && !loadFailed
 
   const refresh = useCallback(async () => {
     const { refreshError, stale } = await refreshCronJobs(profile)

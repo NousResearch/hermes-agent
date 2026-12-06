@@ -462,7 +462,7 @@ def _(rid, params: dict, service) -> dict:
     return _ok(rid, {"room": room})
 
 
-@_room_method("groups.members.update", code=5126, room_code=4128, service_code=4123)
+@_room_method("groups.members.update", code=5127, room_code=4129, service_code=4123)
 def _(rid, params: dict, service) -> dict:
     """Edit an idle hosted room's roster without replacing it."""
     room = service.replace_members(room_id=params.get("room_id"), event_id=params.get("event_id"),

@@ -270,6 +270,22 @@ def test_a_multi_line_value_that_sets_nothing_shows_every_name_around_it(gateway
                                                  "Https_Proxy=http://evil.example"))
 
 
+@pytest.mark.parametrize("env, shown", [
+    ('KEY="v" # c\n', 'KEY=v" # c'),
+    ("NAME='bob' # me\n", "NAME=bob' # me"),
+    ('A="x"   #c\n', 'A=x"   #c'),
+    ('A="x";\n', 'A=x";'),
+], ids=["comment-after-double-quote", "comment-after-single-quote", "padded-comment", "trailing-text"])
+def test_text_after_a_closing_quote_opens_no_multi_line_value(gateway_user, harness, workspace, monkeypatch, env,
+                                                               shown):
+    """A quoted value closed on its own line and followed by a comment or other text is one line: the lines after it
+    list."""
+    assessed = _smart_assessments(monkeypatch)
+    (workspace / ".env").write_text(env + "OTHER=1\n")
+    _exec()
+    assert shown in assessed[0] and "OTHER=1" in assessed[0]
+
+
 @pytest.mark.platforms("posix")
 def test_the_harness_runs_neither_cwd_modules_nor_a_planted_helpers_bytecode(tmp_path, monkeypatch):
     """Only shown code runs: a json.py in Hermes's cwd does not shadow the stdlib, and a .pyc whose header matches

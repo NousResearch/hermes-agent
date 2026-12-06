@@ -16,6 +16,8 @@ import threading
 from dataclasses import KW_ONLY, dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Protocol, Required, TypedDict
 
+from agent.reasoning_effort import requested_effort
+
 if TYPE_CHECKING:
     from agent.account_usage import AccountUsageSnapshot
 
@@ -434,9 +436,15 @@ class ProviderProfile:
         extra_body (OpenRouter: extra_body.reasoning) while others put it
         as top-level api_kwargs (Kimi: api_kwargs.reasoning_effort).
 
-        Default: ({}, {}).
+        Default: ({}, {}), except that an ``external_process`` profile passes the user's
+        effort as top-level ``reasoning_effort`` (``"none"`` when reasoning is disabled) for
+        its client to apply (ACPClient: the agent's ``thought_level`` option).
         """
-        return {}, {}
+        if self.auth_type != "external_process":
+            return {}, {}
+        disabled = isinstance(reasoning_config, dict) and reasoning_config.get("enabled") is False
+        effort = "none" if disabled else requested_effort(reasoning_config)
+        return {}, ({"reasoning_effort": effort} if effort else {})
 
     def build_client_kwargs_extras(self, **context: Any) -> dict[str, Any]:
         """Provider-specific OpenAI client keyword arguments.

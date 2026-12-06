@@ -186,3 +186,140 @@ def test_deprecated_alias_keeps_a_frozen_out_of_tree_subclass_working(tmp_path):
     assert result["is_acp_client"] and result["base_url"] == "acp://frozen"
     assert result["models"] == ["open-model", "policy-blocked"]  # the alias keeps its enablement filter
     assert result["reply"] == "HELLO"
+
+
+# ── reasoning effort through the ACP v1 ``thought_level`` config option ─────────────────────
+#
+# Modeled on a measured agent: selecting a model resets ``thought_level`` to that model's default
+# (reported in the selection response), and an unoffered value is a JSON-RPC -32602 error.
+
+_THOUGHT_LEVEL_SERVER = """import json
+import sys
+
+log_path, mode = sys.argv[1], sys.argv[2]
+levels = ["low", "medium", "high", "xhigh"]
+state = {"model": "model-a", "thought_level": "high"}
+
+
+def options():
+    advertised = [{"id": "model", "category": "model", "type": "select", "currentValue": state["model"],
+                   "options": [{"value": "model-a"}, {"value": "model-b"}]}]
+    if mode != "no-thought":
+        advertised.append({"id": "thought_level", "category": "thought_level", "type": "select",
+                           "currentValue": state["thought_level"], "options": [{"value": v} for v in levels]})
+    return advertised
+
+
+for line in sys.stdin:
+    request = json.loads(line)
+    method, params = request.get("method"), request.get("params") or {}
+    with open(log_path, "a", encoding="utf-8") as log:
+        log.write(json.dumps([method, params]) + "\\n")
+    reply = {"jsonrpc": "2.0", "id": request["id"]}
+    if method == "initialize":
+        reply["result"] = {"protocolVersion": 1}
+    elif method == "session/new":
+        reply["result"] = {"sessionId": "s1", "configOptions": options()}
+    elif method == "session/set_config_option" and params.get("configId") == "model":
+        state.update(model=params["value"], thought_level="medium")
+        reply["result"] = {"configOptions": options()}
+    elif method == "session/set_config_option" and mode != "reject-thought" and params.get("value") in levels:
+        state["thought_level"] = params["value"]
+        reply["result"] = {"configOptions": options()}
+    elif method == "session/set_config_option":
+        reply["error"] = {"code": -32602, "message": "invalid value"}
+    elif method == "session/prompt":
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"text": "thought " + state["thought_level"]}}}}), flush=True)
+        reply["result"] = {"stopReason": "end_turn"}
+    else:
+        reply["result"] = {}
+    print(json.dumps(reply), flush=True)
+"""
+
+
+def _thought_level_turn(tmp_path, mode, client_cls=ACPClient, **create_kwargs):
+    script = tmp_path / "thought_level_agent.py"
+    script.write_text(_THOUGHT_LEVEL_SERVER, encoding="utf-8")
+    log = tmp_path / "requests.jsonl"
+    client = client_cls(command=sys.executable, args=[str(script), str(log), mode], acp_cwd=str(tmp_path))
+    completion = client.chat.completions.create(messages=[{"role": "user", "content": "hi"}], **{"timeout": 30, **create_kwargs})
+    config_calls = [(params["configId"], params["value"]) for method, params in map(json.loads, log.read_text().splitlines())
+                    if method == "session/set_config_option"]
+    return completion.choices[0].message.content, config_calls
+
+
+def test_thought_level_is_applied_after_the_model_from_the_options_the_selection_reports(tmp_path):
+    # session/new reports "high"; the model switch resets it to "medium", so "high" must still be sent.
+    reply, calls = _thought_level_turn(tmp_path, "full", model="model-b", reasoning_effort="high")
+    assert calls == [("model", "model-b"), ("thought_level", "high")]
+    assert reply == "thought high"
+
+
+def test_thought_level_is_clamped_to_the_nearest_weaker_offered_level(tmp_path):
+    reply, calls = _thought_level_turn(tmp_path, "full", reasoning_effort="max")
+    assert (calls, reply) == ([("thought_level", "xhigh")], "thought xhigh")
+
+
+def test_thought_level_already_current_is_not_resent(tmp_path):
+    reply, calls = _thought_level_turn(tmp_path, "full", reasoning_effort="high")
+    assert (calls, reply) == ([], "thought high")
+
+
+def test_agent_without_a_thought_level_option_gets_no_extra_request(tmp_path):
+    reply, calls = _thought_level_turn(tmp_path, "no-thought", model="model-b", reasoning_effort="high")
+    assert calls == [("model", "model-b")]
+    assert reply.startswith("thought")
+
+
+def test_rejected_thought_level_keeps_the_session_default_and_the_turn_runs(tmp_path):
+    reply, calls = _thought_level_turn(tmp_path, "reject-thought", model="model-b", reasoning_effort="low")
+    assert calls == [("model", "model-b"), ("thought_level", "low")]
+    assert reply == "thought medium"
+
+
+class _FrozenRunPromptClient(ACPClient):
+    """An out-of-tree override written before ``reasoning_effort`` existed."""
+
+    def _run_prompt(self, prompt_text, *, timeout_seconds, model=None):
+        text, reasoning = super()._run_prompt(prompt_text, timeout_seconds=timeout_seconds, model=model)
+        return text.upper(), reasoning
+
+
+def test_run_prompt_override_with_the_older_signature_still_answers(tmp_path):
+    reply, calls = _thought_level_turn(tmp_path, "full", client_cls=_FrozenRunPromptClient, model="model-b",
+                                       reasoning_effort="low")
+    assert (calls, reply) == ([("model", "model-b")], "THOUGHT MEDIUM")
+
+
+def test_external_process_profile_carries_the_configured_effort_to_the_agent(tmp_path):
+    """The whole main-loop path: profile hook, chat-completions transport, then the ACP client."""
+    from agent.transports import get_transport
+    from providers.base import ProviderProfile
+
+    profile = ProviderProfile(name="effort-acp", base_url="acp://effort", auth_type="external_process")
+    kwargs = get_transport("chat_completions").build_kwargs(
+        model="model-b", messages=[{"role": "user", "content": "hi"}], provider_profile=profile,
+        reasoning_config={"enabled": True, "effort": "low"}, timeout=30)
+    kwargs.pop("messages")
+    reply, calls = _thought_level_turn(tmp_path, "full", **kwargs)
+    assert (calls, reply) == ([("model", "model-b"), ("thought_level", "low")], "thought low")
+
+
+@pytest.mark.parametrize(("reasoning_config", "top_level"), [
+    ({"enabled": True, "effort": "high"}, {"reasoning_effort": "high"}),
+    ({"enabled": False}, {"reasoning_effort": "none"}),
+    (None, {}),
+])
+def test_external_process_profile_hook_forwards_the_requested_effort(reasoning_config, top_level):
+    from providers.base import ProviderProfile
+
+    profile = ProviderProfile(name="effort-acp", auth_type="external_process")
+    assert profile.build_api_kwargs_extras(reasoning_config=reasoning_config) == ({}, top_level)
+
+
+def test_http_profile_hook_default_stays_empty():
+    from providers.base import ProviderProfile
+
+    profile = ProviderProfile(name="effort-http", base_url="https://example.invalid/v1")
+    assert profile.build_api_kwargs_extras(reasoning_config={"enabled": True, "effort": "high"}) == ({}, {})

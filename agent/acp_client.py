@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import inspect
 import json
 import logging
 import os
@@ -39,6 +40,7 @@ from agent.acp_openai_bridge import (
 )
 from agent.file_safety import (
     get_nt_namespace_error, get_read_block_error, get_write_denied_error, is_write_approval_required)
+from agent.reasoning_effort import clamp_effort
 from agent.redact import redact_sensitive_text
 from agent.runtime_cwd import resolve_agent_cwd
 
@@ -146,9 +148,13 @@ def _enabled_id_list(entries: Any, key: str, disabled: Callable[[dict[str, Any]]
     return result
 
 
-def _model_config_option(session: dict[str, Any]) -> dict[str, Any] | None:
+def _config_option(session: dict[str, Any], category: str) -> dict[str, Any] | None:
     return next((option for option in (session.get("configOptions") or []) if isinstance(option, dict)
-                 and "model" in (option.get("category"), option.get("id"))), None)
+                 and category in (option.get("category"), option.get("id"))), None)
+
+
+def _model_config_option(session: dict[str, Any]) -> dict[str, Any] | None:
+    return _config_option(session, "model")
 
 
 def _session_model_ids(session: dict[str, Any], disabled: Callable[[dict[str, Any]], bool] = _never_disabled) -> list[str]:
@@ -182,6 +188,36 @@ def _model_selection_request(
         return "session/set_config_option", {"sessionId": session_id, "configId": str(option.get("id") or "model"), "value": requested_model}
     available = _legacy_session_model_ids(session, disabled)
     return None if available and requested_model not in available else ("session/set_model", {"sessionId": session_id, "modelId": requested_model})
+
+
+def _with_reported_options(session: dict[str, Any], result: Any) -> dict[str, Any]:
+    """``session`` with the ``configOptions`` a ``session/set_config_option`` result reports: changing one
+    option (the model) may reset others (the thought level)."""
+    options = result.get("configOptions") if isinstance(result, dict) else None
+    return {**session, "configOptions": options} if isinstance(options, list) else session
+
+
+def _thought_level_value(option: dict[str, Any], effort: str) -> str | None:
+    """``effort`` clamped onto the levels ``option`` offers (the nearest weaker one), or None when none fits."""
+    values = _enabled_id_list(option.get("options"), "value")
+    level = clamp_effort(effort.strip().lower(), values)
+    return level if level in values else None
+
+
+def _thought_level_request(session: dict[str, Any], effort: str | None) -> tuple[str, dict[str, str]] | None:
+    """ACP request applying Hermes' reasoning ``effort`` through the session's v1 ``thought_level`` config
+    option. None without such an option, when no offered level fits, or when it already holds that level."""
+    session_id = str(session.get("sessionId") or "").strip()
+    option = _config_option(session, "thought_level")
+    level = _thought_level_value(option, effort) if option and effort else None
+    if not session_id or level is None or level == option.get("currentValue"):
+        return None
+    return "session/set_config_option", {"sessionId": session_id, "configId": str(option.get("id") or "thought_level"), "value": level}
+
+
+def _accepts_reasoning_effort(run_prompt: Callable[..., Any]) -> bool:
+    return any(p.kind is p.VAR_KEYWORD or (p.name == "reasoning_effort" and p.kind is not p.POSITIONAL_ONLY)
+               for p in inspect.signature(run_prompt).parameters.values())
 
 
 def _format_messages_as_prompt(
@@ -374,10 +410,13 @@ class ACPClient:
 
     def _create_chat_completion(
         self, *, model: str | None = None, messages: list[dict[str, Any]] | None = None, timeout: float | None = None,
-        tools: list[dict[str, Any]] | None = None, tool_choice: Any = None, stream: bool = False, **_: Any,
+        tools: list[dict[str, Any]] | None = None, tool_choice: Any = None, stream: bool = False,
+        reasoning_effort: str | None = None, **_: Any,
     ) -> Any:
         prompt_text = _format_messages_as_prompt(messages or [], model=model, tools=tools, tool_choice=tool_choice)
-        response_text, reasoning = self._run_prompt(prompt_text, timeout_seconds=_effective_timeout(timeout), model=model)
+        # Out-of-tree subclasses override _run_prompt with the older signature (plugin compat contract).
+        effort = {"reasoning_effort": reasoning_effort} if reasoning_effort and _accepts_reasoning_effort(self._run_prompt) else {}
+        response_text, reasoning = self._run_prompt(prompt_text, timeout_seconds=_effective_timeout(timeout), model=model, **effort)
         tool_calls, cleaned_text = _extract_tool_calls_from_text(response_text)
         message = SimpleNamespace(
             content=cleaned_text, tool_calls=tool_calls, reasoning=reasoning or None, reasoning_content=reasoning or None,
@@ -500,7 +539,9 @@ class ACPClient:
         with self._session(timeout_seconds, allow_file_requests=False) as (session, _):
             return _session_model_ids(session, self.model_entry_disabled)
 
-    def _run_prompt(self, prompt_text: str, *, timeout_seconds: float, model: str | None = None) -> tuple[str, str]:
+    def _run_prompt(
+        self, prompt_text: str, *, timeout_seconds: float, model: str | None = None, reasoning_effort: str | None = None,
+    ) -> tuple[str, str]:
         # No `--model` spawn flag: agent CLIs may validate it (an unknown id aborts the spawn) yet ignore it
         # for the session, so the model is applied over ACP after session/new instead.
         requested_model = str(model or "").strip()
@@ -511,7 +552,7 @@ class ACPClient:
                     selection = _model_selection_request(
                         session, requested_model, placeholder=self.placeholder_model, disabled=self.model_entry_disabled)
                     if selection is not None:
-                        _request(*selection)
+                        session = _with_reported_options(session, _request(*selection))
                     else:
                         logger.warning("%s does not offer model %r; using the session default.", self.label, requested_model)
                 # _request raises RuntimeError/TimeoutError/OSError (broken pipe); vendor ``session/new`` payload
@@ -520,11 +561,27 @@ class ACPClient:
                 except (RuntimeError, TimeoutError, OSError, TypeError, AttributeError) as exc:
                     logger.warning("%s model selection for %r failed; continuing with the session default: %s",
                                    self.label, requested_model, exc)
+            if reasoning_effort:
+                self._apply_thought_level(session, _request, reasoning_effort)
             text_parts: list[str] = []
             reasoning_parts: list[str] = []
             prompt = {"sessionId": session_id, "prompt": [{"type": "text", "text": prompt_text}]}
             _request("session/prompt", prompt, text_parts=text_parts, reasoning_parts=reasoning_parts)
             return "".join(text_parts), "".join(reasoning_parts)
+
+    def _apply_thought_level(self, session: dict[str, Any], request: Callable[..., Any], effort: str) -> None:
+        """Select ``effort`` through the session's ``thought_level`` option; any failure keeps the session default."""
+        try:
+            option = _config_option(session, "thought_level")
+            if option is None:
+                logger.debug("%s offers no thought_level option; reasoning effort %r is not applied.", self.label, effort)
+            elif _thought_level_value(option, effort) is None:
+                logger.warning("%s does not offer a thought level for effort %r; using the session default.", self.label, effort)
+            elif (selection := _thought_level_request(session, effort)) is not None:
+                request(*selection)
+        except (RuntimeError, TimeoutError, OSError, TypeError, AttributeError) as exc:
+            logger.warning("%s thought level for effort %r failed; continuing with the session default: %s",
+                           self.label, effort, exc)
 
     def _handle_server_message(
         self, msg: dict[str, Any], *, process: subprocess.Popen[str], cwd: str, text_parts: list[str] | None, reasoning_parts: list[str] | None,

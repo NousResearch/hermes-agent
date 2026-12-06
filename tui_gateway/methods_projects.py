@@ -237,9 +237,6 @@ def _scan_discovered_repos_remote(conn, policy: dict) -> bool:
     See #81723.
     """
     from hermes_cli import projects_db as pdb
-    # Callers reconcile the cache to this policy first. If a request for a newer policy
-    # reconciles while this walk runs, the cache is that policy's and this scan must not write.
-    started_key = pdb.get_discovery_policy_key(conn)
     home = os.path.expanduser("~")
     roots = [_resolve_scan_path(r, home) for r in (policy.get("roots") or []) if isinstance(r, str) and r.strip()]
     excludes = [
@@ -291,10 +288,11 @@ def _scan_discovered_repos_remote(conn, policy: dict) -> bool:
             break
     if pairs or (authoritative and roots):
         try:
-            if pdb.get_discovery_policy_key(conn) != started_key:
-                return False
+            # Callers reconcile to this policy before scanning; if a newer policy's request
+            # reconciled while this walk ran, the cache is its and this write is refused.
             pdb.record_discovered_repos(
-                conn, pairs, replace=authoritative, policy_key=_repo_discovery_policy_key(policy))
+                conn, pairs, replace=authoritative, policy_key=_repo_discovery_policy_key(policy),
+                only_if_current_policy=True)
         except Exception:
             logger.debug("discover_repos cache write failed", exc_info=True)
             authoritative = False

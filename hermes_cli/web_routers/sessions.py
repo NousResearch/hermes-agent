@@ -43,7 +43,8 @@ from persistence.conversation.sessions import SessionCountQuery, SessionOrder, S
 from persistence.core.errors import AuthorityRefusal, CorruptStoreError, PersistenceError, SearchIndexCorrupt, StoreReplaced
 from persistence.core.health import StorageState
 from persistence.housekeeping.maintenance import PruneCriteria
-from persistence_assembly import open_persistence_reader, profile_scope, storage_health, store_location
+from hermes_cli.config_observer.errors import ObserverConfigUnavailable
+from persistence_assembly import open_observed_persistence_reader, profile_scope, storage_health, store_location
 from storage_errors import is_malformed_db_error
 
 list_router = APIRouter()
@@ -1104,9 +1105,16 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     return project_history_commentary(projected_messages, home=home)
 
 
+def _config_unavailable() -> HTTPException:
+    """The one representation of an unavailable config snapshot: fixed text, no reason, path or detail."""
+    return HTTPException(status_code=503, detail="Configuration unavailable", headers=_session_activity_headers())
+
+
 @contextlib.contextmanager
 def _open_activity_store(profile: Optional[str]):
-    """Use the owned reader directly: browsing's drift-healing path is not read-only."""
+    """Use the owned reader directly: browsing's drift-healing path is not read-only. The reader is bound to
+    one observed config snapshot (``open_observed_persistence_reader``) before the store opens, so an
+    unavailable config is a 503 before any session lookup and the read has no config effect."""
     try:
         path = _session_db_path_for_profile(profile)
     except HTTPException as exc:
@@ -1116,9 +1124,11 @@ def _open_activity_store(profile: Optional[str]):
         info = path.stat()
         if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
             raise HTTPException(status_code=503, detail="Session store unavailable", headers=_session_activity_headers())
-        with open_persistence_reader(path, check_drift=True) as store:
+        with open_observed_persistence_reader(path, check_drift=True) as store:
             store.ready()
             yield store
+    except ObserverConfigUnavailable as exc:
+        raise _config_unavailable() from exc
     except (OSError, sqlite3.Error, PersistenceError, UnicodeDecodeError) as exc:
         raise HTTPException(status_code=503, detail="Session store unavailable",
                             headers=_session_activity_headers()) from exc
@@ -1159,11 +1169,22 @@ async def _session_activity_http_response(
                 limit=limit,
             )
 
-    model = await asyncio.to_thread(_read)
-    if model is None:
-        raise HTTPException(status_code=404, detail="Session not found", headers=_session_activity_headers())
+    try:
+        model = await asyncio.to_thread(_read)
+        if model is None:
+            raise HTTPException(status_code=404, detail="Session not found", headers=_session_activity_headers())
+    except ObserverConfigUnavailable:
+        return _session_activity_error(request, _config_unavailable())
+    except HTTPException as exc:  # only the sanitized errors this endpoint raises: HEAD needs their GET headers
+        return _session_activity_error(request, exc)
     headers = _session_activity_headers()
     response = JSONResponse(model, headers=headers)
+    return _session_activity_representation(request, response)
+
+
+def _session_activity_error(request: Request, exc: HTTPException):
+    """An activity error as its representation: a HEAD gets the GET's status and headers with no body."""
+    response = JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
     return _session_activity_representation(request, response)
 
 

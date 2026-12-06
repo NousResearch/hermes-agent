@@ -9,10 +9,19 @@ from fastapi.testclient import TestClient
 
 from agent.think_scrubber import THINK_TAG_NAMES
 from hermes_cli import web_server
+from hermes_cli.config_observer import host
 from hermes_cli.web_routers import sessions as routes
 from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import NewSession
-from persistence_assembly import open_persistence, open_persistence_reader, profile_scope
+from persistence_assembly import open_observed_persistence_reader, open_persistence, open_persistence_reader, profile_scope
+from tests.hermes_cli.config_observer.effects import EffectTrap
+
+
+@pytest.fixture(autouse=True)
+def _no_observer_host_leaks():
+    host.stop_observer_host()
+    yield
+    host.stop_observer_host()
 
 
 @pytest.fixture
@@ -20,8 +29,12 @@ def activity_store(tmp_path, monkeypatch):
     home = tmp_path / "profile"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_CONFIG_BACKEND", raising=False)
+    monkeypatch.delenv("HERMES_MANAGED_DIR", raising=False)
     with open_persistence(profile_scope(home=home)) as store:
         store.sessions.create(NewSession("session-root", "desktop"))
+        # The observer host's registration (the web lifespan's job), captured before every window.
+        host.refresh_observer_profile(home)
         yield store, home / "state.db"
 
 
@@ -218,7 +231,7 @@ def test_activity_config_edit_never_mutates_home(activity_store, method, cache):
         config_path.write_text("database:\n  cache_size: -2345\n", encoding="utf-8")
     before = _home_fingerprint(home)
     if method == "DB":
-        with open_persistence_reader(path) as reader:
+        with open_observed_persistence_reader(path) as reader:
             assert reader.sessions.get("session-root") is not None
             assert not reader.messages.read_activity("session-root")
     else:
@@ -233,6 +246,13 @@ def test_activity_config_edit_never_mutates_home(activity_store, method, cache):
 @pytest.mark.parametrize("method", ["GET", "HEAD", "DB"])
 @pytest.mark.parametrize("config_state", ["missing", "corrupt", "nonmapping"])
 def test_activity_config_failure_never_mutates_home(activity_store, method, config_state):
+    """#88701 S2 contract delta (SPEC section 10), every effect assertion kept:
+    OLD: every case 200 / a DB read through the legacy reader.
+    NEW: missing is still 200; corrupt and nonmapping are 503 ``Configuration unavailable`` (GET/HEAD) and
+    ``ObserverConfigUnavailable(USER_INVALID)`` through ``open_observed_persistence_reader`` (DB)."""
+    from hermes_cli.config_observer.errors import ObserverConfigUnavailable
+    from hermes_cli.config_observer.model import Reason
+
     _, path = activity_store
     home = path.parent
     with open_persistence_reader(path) as reader:
@@ -242,14 +262,126 @@ def test_activity_config_failure_never_mutates_home(activity_store, method, conf
             "database: [unterminated" if config_state == "corrupt" else "[not, a, mapping]\n",
             encoding="utf-8")
     before = _home_fingerprint(home)
+    refused = config_state != "missing"
     if method == "DB":
-        with open_persistence_reader(path) as reader:
-            assert reader.sessions.get("session-root") is not None
+        if refused:
+            with pytest.raises(ObserverConfigUnavailable) as caught:
+                with open_observed_persistence_reader(path) as reader:
+                    reader.sessions.get("session-root")
+            assert caught.value.reason is Reason.USER_INVALID
+        else:
+            with open_observed_persistence_reader(path) as reader:
+                assert reader.sessions.get("session-root") is not None
     else:
         response = client().request(method, "/api/sessions/session-root/activity")
-        assert response.status_code == 200
+        assert response.status_code == (503 if refused else 200)
         assert response.headers["cache-control"] == "private, no-store"
+        if refused and method == "GET":
+            assert response.json() == {"detail": "Configuration unavailable"}
     assert _home_fingerprint(home) == before
+
+
+_TRANSPORT_LOGGERS = ("httpx", "httpcore", "asyncio", "anyio", "starlette", "fastapi", "urllib3")
+
+
+def _window_effects(trap, method):
+    """The trap's events an observed read must never cause. Threads and transport loggers belong to the ASGI
+    test transport of an HTTP request (``asyncio.to_thread``/portal), not to the observer."""
+    def own(event):
+        kind, _, target = event
+        if kind == "thread":
+            return method == "DB"
+        return not (kind == "logger" and target.strip("'").startswith(_TRANSPORT_LOGGERS))
+    return [event for event in trap.events if own(event)]
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD", "DB"])
+@pytest.mark.parametrize("scenario", ["explicit-unset-envref", "corrupt-managed", "corrupt-last-good-backup"])
+def test_activity_transitive_config_diagnostics_never_write_logs(activity_store, monkeypatch, method, scenario):
+    """QA-88701-R2-01: every diagnostic source reaches the real root file handler.
+
+    The nine historical cases (evidence/pr-88701-nine-red-tests.patch) with their scenarios and every
+    effect assertion kept; the expected availability follows the approved fail-closed contract (SPEC
+    section 10), an explicit delta:
+      explicit-unset-envref:      OLD GET/HEAD 200, DB reads    -> NEW the same (the ref stays literal, a note).
+      corrupt-managed:            OLD GET/HEAD 200, DB reads    -> NEW GET/HEAD 503, DB MANAGED_INVALID.
+      corrupt-last-good-backup:   OLD GET/HEAD 200, DB reads    -> NEW GET/HEAD 503, DB USER_INVALID (the backup
+                                                                    is never opened).
+    DB cases go through the production ``open_observed_persistence_reader``. The observer's YAML parser
+    emits no warning in any of them (A20)."""
+    import logging
+
+    from hermes_cli.config_observer.errors import ObserverConfigUnavailable
+    from hermes_cli.config_observer.model import Reason
+    from persistence_assembly import open_observed_persistence_reader as observed_reader
+
+    store, path = activity_store
+    home = path.parent
+    store.messages.append("session-root", NewMessage("user", "public question"))
+    with open_persistence_reader(path) as reader:
+        assert reader.messages.read_activity("session-root")
+    managed = home / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    monkeypatch.delenv("QA_NOT_SET_SYNTHETIC", raising=False)
+    config_path = home / "config.yaml"
+    if scenario == "explicit-unset-envref":
+        config_path.write_text("model:\n  api_key: ${env:QA_NOT_SET_SYNTHETIC}\n", encoding="utf-8")
+    elif scenario == "corrupt-managed":
+        config_path.write_text("database:\n  cache_size: -1234\n", encoding="utf-8")
+        (managed / "config.yaml").write_text("model: [unterminated", encoding="utf-8")
+    else:
+        config_path.write_text("database: [unterminated", encoding="utf-8")
+        backup = home / "backups/config/config.yaml.good.20000101-000000"
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        backup.write_text("model: [unterminated", encoding="utf-8")
+    host.refresh_observer_profile(home)  # the host captures the fixture's managed scope before the window
+    logs = home / "logs"
+    logs.mkdir(exist_ok=True)
+    log_path = logs / "application.log"
+    handler = logging.FileHandler(log_path)
+    handler.setLevel(logging.WARNING)
+    root = logging.getLogger()
+    root.addHandler(handler)
+    expected_reason = {
+        "corrupt-managed": Reason.MANAGED_INVALID,
+        "corrupt-last-good-backup": Reason.USER_INVALID,
+    }.get(scenario)
+    try:
+        before = _home_fingerprint(home)
+        backup_opens = []
+        if scenario == "corrupt-last-good-backup":
+            from hermes_cli import config_backups
+            monkeypatch.setattr(config_backups, "load_newest_good_backup",
+                                lambda *a, **k: backup_opens.append(a))
+        with EffectTrap() as trap:
+            if method == "DB":
+                if expected_reason is not None:
+                    with pytest.raises(ObserverConfigUnavailable) as caught:
+                        with observed_reader(path) as reader:
+                            reader.sessions.get("session-root")
+                    assert caught.value.reason is expected_reason
+                else:
+                    with observed_reader(path) as reader:
+                        assert reader.messages.read_activity("session-root")[0].content == "public question"
+            else:
+                response = client().request(method, "/api/sessions/session-root/activity")
+                assert response.status_code == (503 if expected_reason is not None else 200)
+                assert response.headers["cache-control"] == "private, no-store"
+                if method == "HEAD":
+                    assert response.content == b""
+                elif expected_reason is not None:
+                    assert response.json() == {"detail": "Configuration unavailable"}
+                else:
+                    assert response.json()["messages"][0]["content"] == "public question"
+        handler.flush()
+        assert _home_fingerprint(home) == before
+        assert log_path.read_bytes() == b""
+        assert _window_effects(trap, method) == []
+        assert backup_opens == []
+    finally:
+        root.removeHandler(handler)
+        handler.close()
 
 
 @pytest.mark.parametrize("method", ["GET", "HEAD"])
@@ -267,9 +399,13 @@ def test_snapshot_never_bootstraps_or_heals(tmp_path, monkeypatch, state, method
         with sqlite3.connect(path) as db:
             db.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY)")
     (home / "config.yaml").write_text("database:\n  cache_size: -3456\n", encoding="utf-8")
+    monkeypatch.delenv("HERMES_CONFIG_BACKEND", raising=False)
+    host.refresh_observer_profile(home)  # registered: the store, not the config, is what is refused here
     before = _home_fingerprint(home)
     response = client().request(method, "/api/sessions/session-root/activity")
     assert response.status_code == 503
+    if method == "GET":
+        assert response.json() == {"detail": "Session store unavailable"}
     assert _home_fingerprint(home) == before
     assert str(home) not in response.text
 
@@ -498,8 +634,160 @@ def test_activity_profile_selection_never_reads_launch_profile(activity_store):
     with open_persistence(profile_scope(home=home)) as other:
         other.sessions.create(NewSession("session-root", "desktop"))
         other.messages.append("session-root", NewMessage("assistant", "alpha answer"))
+    host.refresh_observer_profile(home)  # the profile's own registration, as its lifecycle writer makes it
     response = client().get("/api/sessions/session-root/activity?profile=alpha")
     assert response.status_code == 200
     assert response.json()["session"]["profile_id"] == "alpha"
     assert [m["content"] for m in response.json()["messages"]] == ["alpha answer"]
     assert "launch answer" not in response.text
+
+
+# --- #88701 S2: the activity endpoint reads config through the observer (T5) -----------------------------
+
+_SENTINEL = "zz-observer-sentinel-41"
+
+
+def _corrupt_config(home):
+    (home / "config.yaml").write_text("database: [unterminated", encoding="utf-8")
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+def test_config_unavailable_precedes_session_not_found(activity_store, monkeypatch, method):
+    """A07: valid profile + unknown session + unavailable config is 503, decided before any session lookup."""
+    from persistence.sqlite.conversation import sessions as sqlite_sessions
+    _, path = activity_store
+    _corrupt_config(path.parent)
+    looked_up = []
+    for name in ("resolve_id", "get", "list_row"):
+        real = getattr(sqlite_sessions.SQLiteSessionRepository, name)
+        monkeypatch.setattr(sqlite_sessions.SQLiteSessionRepository, name,
+                            lambda self, *a, _r=real, _n=name, **k: looked_up.append(_n) or _r(self, *a, **k))
+    response = client().request(method, "/api/sessions/missing/activity")
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "private, no-store"
+    assert looked_up == []
+    _corrupt_config(path.parent)
+    (path.parent / "config.yaml").write_text("{}\n", encoding="utf-8")
+    assert client().request(method, "/api/sessions/missing/activity").status_code == 404
+
+
+def test_head_configuration_unavailable_has_get_headers_without_body(activity_store):
+    """A08."""
+    _, path = activity_store
+    _corrupt_config(path.parent)
+    get, head = client().get("/api/sessions/session-root/activity"), client().head("/api/sessions/session-root/activity")
+    assert get.status_code == head.status_code == 503
+    assert get.json() == {"detail": "Configuration unavailable"}
+    assert head.content == b""
+    for key in ("content-length", "content-type", "cache-control"):
+        assert get.headers[key] == head.headers[key]
+    assert "etag" not in {k.lower() for k in get.headers}
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+def test_activity_auth_query_and_closed_models_are_unchanged(activity_store, monkeypatch, method):
+    """A09: auth and the closed query run before any observation; the models stay closed."""
+    observed = []
+    real = host.observe_profile
+    monkeypatch.setattr(host, "observe_profile", lambda scope: observed.append(scope) or real(scope))
+    assert TestClient(web_server.app).request(method, "/api/sessions/session-root/activity").status_code == 401
+    assert client().request(method, "/api/sessions/session-root/activity?bad=1").status_code == 400
+    assert client().request(method, "/api/sessions/session-root/activity?limit=0").status_code == 422
+    assert observed == []
+    assert client().request(method, "/api/sessions/session-root/activity").status_code == 200
+    assert len(observed) == 1
+    schema = web_server.app.openapi()["components"]["schemas"]
+    assert schema["SessionActivityResponse"]["additionalProperties"] is False
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+@pytest.mark.parametrize("state", ["provider", "env", "managed", "ok"])
+def test_snapshot_internals_and_sensitive_diagnostics_never_reach_http(activity_store, monkeypatch, method, state):
+    """A18: no provider name, env value, path, token, generation or exception text reaches body or headers."""
+    store, path = activity_store
+    home = path.parent
+    store.messages.append("session-root", NewMessage("assistant", "public answer"))
+    monkeypatch.setenv("OBS_SECRET_SENTINEL", _SENTINEL)
+    if state == "provider":
+        (home / "config.yaml").write_text(f"persistence:\n  provider: {_SENTINEL}\n", encoding="utf-8")
+    elif state == "env":
+        (home / "config.yaml").write_text("model:\n  api_key: ${OBS_SECRET_SENTINEL}\n"
+                                          f"database:\n  cache_size: {_SENTINEL}\n", encoding="utf-8")
+    elif state == "managed":
+        managed = home / "managed"
+        managed.mkdir()
+        (managed / "config.yaml").write_text(f"model: [{_SENTINEL}", encoding="utf-8")
+        monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    host.refresh_observer_profile(home)
+    response = client().request(method, "/api/sessions/session-root/activity")
+    assert response.status_code == (503 if state in ("provider", "managed") else 200)
+    blob = response.text + "\n".join(f"{k}: {v}" for k, v in response.headers.items())
+    for secret in (_SENTINEL, str(home), "provider_unsupported", "managed_invalid", "token", "serial",
+                   "inode", "etag"):
+        assert secret not in blob
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+def test_unregistered_profile_is_503_without_any_store_or_config_read(tmp_path, monkeypatch, method):
+    """A host that never registered the profile answers 503 before opening the store or reading config."""
+    home = tmp_path / "unregistered"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_CONFIG_BACKEND", raising=False)
+    with open_persistence(profile_scope(home=home)) as store:
+        store.sessions.create(NewSession("session-root", "desktop"))
+    (home / "config.yaml").write_text(f"display:\n  name: {_SENTINEL}\n", encoding="utf-8")
+    from hermes_cli import config_backend
+    reads = []
+    real = config_backend.read_layer_bytes
+    monkeypatch.setattr(config_backend, "read_layer_bytes", lambda *a, **k: reads.append(a) or real(*a, **k))
+    response = client().request(method, "/api/sessions/session-root/activity")
+    assert response.status_code == 503 and response.headers["cache-control"] == "private, no-store"
+    assert reads == []
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+def test_remote_cold_get_head_never_bootstrap_auth_or_read_local_file(tmp_path, monkeypatch, method):
+    """A02: a remote deployment no host registered in this process answers 503 with no boot, credential,
+    request, poller or local config read; the local ``config.yaml`` sentinel is never opened."""
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    with open_persistence(profile_scope(home=home)) as store:
+        store.sessions.create(NewSession("session-root", "desktop"))
+    sentinel = home / "config.yaml"
+    sentinel.write_text(f"display:\n  name: {_SENTINEL}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_CONFIG_BACKEND", "remote")
+    monkeypatch.setenv("HERMES_CONFIG_REMOTE_URL", "https://plane.invalid/cfg")
+    monkeypatch.setenv("HERMES_CONFIG_INSTANCE_ID", "inst-cold")
+    from plugins.config_backends import remote as remote_pkg
+    from plugins.config_backends.remote import backend as backend_mod
+    from plugins.config_backends.remote import client as plane_client
+    remote_pkg._reset_for_tests()
+    calls = []
+
+    def refuse(name):
+        def forbidden(*_a, **_k):
+            calls.append(name)
+            raise AssertionError(name)
+        return forbidden
+
+    for owner, name in ((backend_mod.RemoteBackend, "_state"), (backend_mod.RemoteBackend, "_boot_fetch"),
+                        (backend_mod.RemoteBackend, "_ensure_poller"), (plane_client, "bearer"),
+                        (plane_client, "request")):
+        monkeypatch.setattr(owner, name, refuse(name))
+    opened = []
+    real_open = open
+
+    def tracking_open(file, *a, **k):
+        if str(file) == str(sentinel):
+            opened.append(file)
+        return real_open(file, *a, **k)
+
+    monkeypatch.setattr("builtins.open", tracking_open)
+    with EffectTrap() as trap:
+        response = client().request(method, "/api/sessions/session-root/activity")
+    assert response.status_code == 503 and response.headers["cache-control"] == "private, no-store"
+    assert calls == [] and opened == []
+    assert not {kind for kind, _, _ in _window_effects(trap, "GET")} & {"auth", "network"}
+    remote_pkg._reset_for_tests()

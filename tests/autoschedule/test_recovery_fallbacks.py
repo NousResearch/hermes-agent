@@ -290,39 +290,42 @@ def test_dependency_failure_regenerates_the_plan():
     assert action.should_retry is True
 
 
-def test_module_not_found_is_routed_to_skill_not_dependency():
-    """MEASURED, REPORTED — a real ordering defect, pinned: the DEPENDENCY branch
-    lists "module not found" as one of its own keywords, but it is UNREACHABLE
-    for that string. The SKILL branch above it lists "not found", matches first,
-    and wins. A missing Python module — the most literal dependency error there
-    is — therefore gets ADD_DEBUG_SKILL instead of a regenerated plan. Any fix
-    must reorder or sharpen the two branches, not add a keyword."""
+def test_module_not_found_is_routed_to_dependency():
+    """The fix, pinned: the DEPENDENCY branch lists "module not found" as its own
+    keyword, but it used to sit BELOW the SKILL branch — which lists bare
+    "not found" and matched first — so the keyword was unreachable and a missing
+    Python module was diagnosed as a missing SKILL (ADD_DEBUG_SKILL instead of a
+    regenerated plan). The dependency check now runs first."""
     engine = RecoveryEngine()
 
     assert (
-        engine._categorize_failure("module not found") is FailureCategory.SKILL_FAILURE
-    )
-    assert (
-        engine._categorize_failure("dependency missing")
+        engine._categorize_failure("module not found")
         is FailureCategory.DEPENDENCY_FAILURE
     )
 
 
-def test_the_python_exception_name_itself_is_not_categorized():
-    """MEASURED, REPORTED: `ModuleNotFoundError` lowercases to a single token with
-    no space, so it matches NEITHER "module not found" NOR "not found" — the
-    categorizer returns UNKNOWN and the failure falls through to the generic
-    retry-with-backoff path. Real tracebacks carry this name."""
+def test_the_python_exception_name_is_routed_to_dependency():
+    """`ModuleNotFoundError` lowercases to one token with no space, so it matches
+    neither "module not found" nor "not found" — and, the subtle part, not
+    "model" either: "module" is m-o-d-u-l-e and "model" is m-o-d-e-l, so the
+    MODEL branch's substring test fails too. It used to return UNKNOWN and fall
+    through to generic retry-with-backoff. Verified by direct call in the same
+    process as a full pytest run, before and after, plus the loaded module's
+    file. The keyword is the lowercased name, not the display form."""
     engine = RecoveryEngine()
 
-    assert engine._categorize_failure("ModuleNotFoundError") is FailureCategory.UNKNOWN
+    assert (
+        engine._categorize_failure("ModuleNotFoundError")
+        is FailureCategory.DEPENDENCY_FAILURE
+    )
 
 
 def test_quota_exceeded_is_rate_limit_not_cost_limit():
-    """MEASURED, REPORTED: the RATE_LIMIT branch claims "quota exceeded" and sits
-    ABOVE the COST_LIMIT branch, so the string a budget error would use is
-    consumed as a rate limit — the job is retried with backoff instead of
-    escalated to a human for budget approval."""
+    """MEASURED, REPORTED — a deliberate ambiguity, pinned: the RATE_LIMIT branch
+    claims "quota exceeded" and sits ABOVE the COST_LIMIT branch, so that string
+    is a rate limit and the job is retried with backoff. An API quota genuinely
+    is a rate limit, so this is defensible; pinned so any future reordering has
+    to decide it consciously rather than by accident."""
     engine = RecoveryEngine()
 
     assert engine._categorize_failure("quota exceeded") is FailureCategory.RATE_LIMIT

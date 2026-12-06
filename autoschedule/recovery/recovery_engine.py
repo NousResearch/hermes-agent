@@ -157,19 +157,34 @@ class RecoveryEngine:
         if any(kw in error_lower for kw in ["agent", "delegate", "subagent", "worker"]):
             return FailureCategory.AGENT_FAILURE
 
+        # Dependency failures — BEFORE skills: the skill branch below lists
+        # "not found" and matches first, which made this branch's own
+        # "module not found" unreachable (a missing module is a dependency
+        # error, not a missing skill). The single string the reorder also moves
+        # is "import error", which is equally a dependency problem and had no
+        # test pinning its old routing.
+        if any(
+            kw in error_lower
+            for kw in [
+                "dependency",
+                "import",
+                "module not found",
+                "package",
+                # the exception NAME: it lowercases to one token with no space,
+                # so it matches neither "module not found" nor any keyword
+                # above — and "module" does not contain "model", so the MODEL
+                # branch misses too. Real tracebacks carry this name.
+                "modulenotfounderror",
+            ]
+        ):
+            return FailureCategory.DEPENDENCY_FAILURE
+
         # Skill failures
         if any(
             kw in error_lower
             for kw in ["skill", "procedure", "not found", "import error"]
         ):
             return FailureCategory.SKILL_FAILURE
-
-        # Dependency failures
-        if any(
-            kw in error_lower
-            for kw in ["dependency", "import", "module not found", "package"]
-        ):
-            return FailureCategory.DEPENDENCY_FAILURE
 
         # Test failures
         if any(

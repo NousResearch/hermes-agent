@@ -1020,6 +1020,7 @@ class CLIModalMixin:
         self._clarify_state = None
         self._clarify_freetext = False
         self._clarify_multi_base = None
+        self._sync_program_status()  # Answer handlers repaint directly, bypassing _paint_now.
 
     def _clarify_batch_enter(self, state) -> None:
         """Enter in batch choice mode: lock the active selection. Multi-select locks a JSON array of

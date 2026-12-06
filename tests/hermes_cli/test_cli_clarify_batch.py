@@ -9,11 +9,15 @@ terminal needed — mirrors tests/hermes_cli/test_cli_approval_ui.py.
 """
 
 import json
+import queue
 import threading
 import time
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from cli import HermesCLI
+from hermes_cli import terminal_notify
 from hermes_cli.cli_modal_mixin import ClarifyLine
 from agent.i18n import t
 from tests.waiting import wait_until
@@ -58,6 +62,73 @@ def _start_batch(cli, questions):
         time.sleep(0.01)
     assert cli._clarify_state is not None
     return thread, result
+
+
+@pytest.fixture
+def program_status_cli(monkeypatch):
+    """Keep the real answer/status paths, capturing only the terminal write boundary."""
+    cli = _make_cli_stub()
+    cli.program_status_enabled = True
+    cli._agent_running = True
+    written = []
+    monkeypatch.setattr(terminal_notify, "write_tty", written.append)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    return cli, written
+
+
+@pytest.mark.parametrize("mode", ["choice", "text", "multi", "skip"])
+def test_last_clarify_answer_reports_working_without_a_repaint(program_status_cli, mode):
+    """The answer handler must clear blocked before another repaint or turn completion."""
+    cli, written = program_status_cli
+    state = {
+        "questions": [_q(0, "Color?", None if mode == "text" else ["red", "blue"],
+                         multi_select=mode == "multi")],
+        "answers": {},
+        "response_queue": queue.Queue(),
+    }
+    cli._clarify_state = state
+    cli._clarify_batch_set_active(state, 0)
+    cli._sync_program_status()
+    assert "state=blocked:app=hermes:kind=question:" in written[-1]
+
+    if mode == "multi":
+        state["selected_indices"].update({0, 1})
+    if mode in {"choice", "multi"}:
+        cli._clarify_batch_enter(state)
+    else:
+        cli._clarify_batch_lock(state, "teal" if mode == "text" else None)
+
+    expected = {"choice": "red", "text": "teal", "multi": '["red", "blue"]', "skip": None}
+    assert state["response_queue"].get_nowait() == {"q0": expected[mode]}
+    assert cli._clarify_state is None
+    assert cli._agent_running is True
+    assert written[-1] == "\x1b]7501;state=working:app=hermes\x1b\\"
+    assert len(written) == 2
+    cli._sync_program_status()  # A later paint must not duplicate the transition.
+    assert len(written) == 2
+
+
+def test_clarify_stays_blocked_until_every_question_is_answered(program_status_cli):
+    cli, written = program_status_cli
+    state = {
+        "questions": [_q(0, "Color?", ["red", "blue"]), _q(1, "Size?", ["small", "large"])],
+        "answers": {},
+        "response_queue": queue.Queue(),
+    }
+    cli._clarify_state = state
+    cli._clarify_batch_set_active(state, 0)
+    cli._sync_program_status()
+
+    cli._clarify_batch_enter(state)
+    assert cli._clarify_state is state
+    assert state["active"] == 1
+    assert state["response_queue"].empty()
+    assert all("state=blocked:" in seq for seq in written)
+
+    cli._clarify_batch_enter(state)
+    assert state["response_queue"].get_nowait() == {"q0": "red", "q1": "small"}
+    assert cli._clarify_state is None
+    assert written[-1] == "\x1b]7501;state=working:app=hermes\x1b\\"
 
 
 class TestClarifyBatchPanel:

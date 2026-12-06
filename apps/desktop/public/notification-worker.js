@@ -60,9 +60,10 @@ async function notifyingTab(tabs, id) {
 
 /** Bring forward the Webapp tab that showed the notification, else the one used last, and have it open the
  *  notification's session; with no Webapp tab open, open the Webapp at the session on the notifying tab's
- *  profile. */
-async function openHermes({ focusSessionId, profile, tab: notifier }) {
+ *  gateway and profile. */
+async function openHermes({ connectionId, focusOwner, focusSessionId, profile, tab: notifier }) {
   const session = typeof focusSessionId === 'string' && focusSessionId ? focusSessionId : ''
+  const conn = typeof connectionId === 'string' ? connectionId.trim() : ''
   const owner = typeof profile === 'string' ? profile.trim() : ''
   // Focused first, then by most recent focus. A tab opened before this worker registered is not
   // controlled by it, and still counts.
@@ -75,9 +76,20 @@ async function openHermes({ focusSessionId, profile, tab: notifier }) {
   const tab = typeof notifier === 'string' && notifier && tabs.length > 1 ? await notifyingTab(tabs, notifier) : tabs[0]
 
   if (!tab) {
-    // The chat's route, as sessionRoute() in src/app/routes.ts builds it, on the notifying tab's profile,
-    // written out as sessionWindowTarget() does: without it the window boots on the origin's saved default.
-    const query = owner ? `?profile=${encodeURIComponent(owner)}` : ''
+    // The chat's route, as sessionRoute() in src/app/routes.ts builds it, on the notifying tab's gateway
+    // and profile, written out as sessionWindowTarget() does: without it the window boots on the origin's
+    // saved default.
+    const params = new URLSearchParams()
+
+    if (conn && conn !== 'local') {
+      params.set('connectionId', conn)
+    }
+
+    if (owner) {
+      params.set('profile', owner)
+    }
+
+    const query = params.toString() ? `?${params.toString()}` : ''
     await self.clients.openWindow(
       `${self.registration.scope}${query}${session ? `#/${encodeURIComponent(session)}` : ''}`
     )
@@ -87,7 +99,13 @@ async function openHermes({ focusSessionId, profile, tab: notifier }) {
 
   // The message goes first: the tab opens the session while the browser brings it forward.
   if (session) {
-    tab.postMessage({ sessionId: session, type: FOCUS_SESSION_MESSAGE })
+    const message = { sessionId: session, type: FOCUS_SESSION_MESSAGE }
+
+    if (focusOwner && typeof focusOwner === 'object') {
+      message.owner = focusOwner
+    }
+
+    tab.postMessage(message)
   }
 
   await tab.focus()

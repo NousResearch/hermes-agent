@@ -48,17 +48,19 @@ function SheetFrame({ children, description, onClose, title }: SheetFrameProps) 
   return (
     <Sheet onOpenChange={open => !open && onClose()} open>
       <SheetContent className="agent-sheet" data-page-surface="" showCloseButton={false}>
-        <SheetCloseButton
-          aria-label={t.common.close}
-          asDialogClose
-          className="agent-sheet-close"
-          srLabel={t.common.close}
-        />
+        <div className="agent-sheet-toprow">
+          <SheetCloseButton
+            aria-label={t.common.close}
+            asDialogClose
+            className="agent-sheet-close"
+            srLabel={t.common.close}
+          />
+        </div>
         <header className="agent-sheet-header">
           <SheetTitle className="agent-sheet-title">{title}</SheetTitle>
           <p className="agent-sheet-description">{description}</p>
         </header>
-        {children}
+        <div className="agent-sheet-body">{children}</div>
       </SheetContent>
     </Sheet>
   )
@@ -303,7 +305,9 @@ export function NameColorSheet({
           ))}
         </div>
       </section>
-      <PortalAvatarRow label={copy.nameColor} owner={owner} />
+      <div className="agent-sheet-card agent-name-color-card">
+        <PortalAvatarRow label={copy.nameColor} owner={owner} />
+      </div>
       {dialogs}
     </SheetFrame>
   )
@@ -447,6 +451,7 @@ export function ModelSheet({
           onRetry={() => void models.refetch()}
           retryLabel={copy.retry}
         />
+        <SheetMoreLink href={agentSettingsFullHref(owner, 'model')} label={copy.moreSettings} />
       </SheetFrame>
     )
   }
@@ -459,6 +464,7 @@ export function ModelSheet({
           <p>{copy.noModels}</p>
           <SheetMoreLink href={agentPageHref(owner, { kind: 'legacy', section: 'providers' })} label={copy.providers} />
         </div>
+        <SheetMoreLink href={agentSettingsFullHref(owner, 'model')} label={copy.moreSettings} />
       </SheetFrame>
     )
   }

@@ -404,6 +404,7 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
   const navigate = useNavigate()
   const tools = useToolsetsQuery(owner)
   const key = toolsetsQueryKey(owner)
+  const importInputRef = useRef<HTMLInputElement | null>(null)
   const [setup, setSetup] = useState<ToolsetInfo | null>(null)
   const [busy, setBusy] = useState(false)
   useRootAttribute('data-agent-sheet', setup !== null)
@@ -497,11 +498,14 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
       />
       <SettingsDisclosure description={layout.summaries.tools} title={t.settings.sections.advanced}>
         <AgentToolKeys owner={owner} />
+        <ConfigSettings activeSectionId="advanced" importInputRef={importInputRef} subpage="tools" />
       </SettingsDisclosure>
       {setup && (
         <Sheet onOpenChange={open => !open && setSetup(null)} open>
           <SheetContent className="agent-sheet" data-page-surface="" showCloseButton={false}>
-            <SheetCloseButton aria-label={t.common.close} asDialogClose className="agent-sheet-close" srLabel={t.common.close} />
+            <div className="agent-sheet-toprow">
+              <SheetCloseButton aria-label={t.common.close} asDialogClose className="agent-sheet-close" srLabel={t.common.close} />
+            </div>
             <header className="agent-sheet-header">
               <SheetTitle className="agent-sheet-title">{toolsetDisplayLabel(setup)}</SheetTitle>
               {!setup.configured && <p className="agent-sheet-description">{copy.needsKey}</p>}

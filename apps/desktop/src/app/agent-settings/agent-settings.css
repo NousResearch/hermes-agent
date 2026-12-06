@@ -105,19 +105,6 @@
   white-space: nowrap;
 }
 
-/* Another machine's agent before it is opened: its name, then its machine; a long machine name
- * wraps to its own line and truncates rather than leaving the card. */
-.agent-management-gated-title {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  min-width: 0;
-  max-width: 100%;
-  overflow-wrap: anywhere;
-}
-
 .agent-management-machine[data-connected='true'] {
   background-color: var(--portal-badge-ok-fill);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--portal-badge-ok-ink) 24%, transparent);
@@ -287,7 +274,7 @@
 .agent-overview-row {
   display: flex;
   width: 100%;
-  min-height: 0;
+  min-height: 56px;
   align-items: center;
   gap: 12px;
   padding: var(--portal-settings-row-pad) 0;
@@ -681,16 +668,6 @@
   min-width: 0;
 }
 
-.agent-overview-row {
-  display: flex;
-  width: 100%;
-  min-height: 56px;
-  align-items: center;
-  gap: 12px;
-  padding: var(--portal-settings-row-pad) 0;
-  text-align: start;
-}
-
 .agent-overview-row[data-two-line] {
   min-height: 62px;
 }
@@ -872,9 +849,9 @@
   width: min(40rem, calc(100vw - 10px));
   height: auto;
   max-width: calc(100vw - 10px);
-  gap: 2rem;
-  padding: 3rem 3.625rem;
-  overflow-y: auto;
+  gap: 0;
+  padding: 1rem 3.625rem 0;
+  overflow: hidden;
   border: 1px solid var(--portal-stroke-floating);
   border-radius: var(--portal-radius-frame);
   background: var(--portal-surface-elevated);
@@ -886,13 +863,14 @@
   background: var(--portal-surface-elevated);
 }
 
+.agent-sheet-toprow {
+  display: flex;
+  height: 1.875rem;
+  flex-shrink: 0;
+  justify-content: flex-end;
+}
+
 .agent-sheet-close {
-  position: sticky;
-  top: 1rem;
-  inset-inline-end: 1.5rem;
-  align-self: flex-end;
-  margin-block-end: calc(-1 * 1.875rem);
-  z-index: 1;
   display: grid;
   width: 1.875rem;
   height: 1.875rem;
@@ -911,6 +889,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  margin-block: 0 2rem;
   padding-inline: 1.5rem;
 }
 
@@ -946,8 +925,13 @@
 
 .agent-sheet-body {
   display: flex;
+  min-height: 0;
+  flex: 1;
   flex-direction: column;
   gap: 1rem;
+  overflow-y: auto;
+  padding-block-end: 3rem;
+  overscroll-behavior: contain;
 }
 
 .agent-choice-option {

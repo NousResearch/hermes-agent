@@ -464,3 +464,302 @@ def test_http_header_auth_401_park_wake_reconcile_and_lazy_connect(hermes_home) 
         hermes_home.write_config({"mcp_servers": {}}, merge=False)
         reconcile_mcp_servers_with_config()
         assert registry.get_entry("mcp__auth_park__read_item") is None
+
+
+def test_stale_reconnect_event_and_mid_connect_fence_preserve_fresh_session() -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from tools.mcp.connection import MCPServerTask
+    from tools.mcp.runtime import _signal_reconnect_and_wait
+
+    async def _exercise_stale_event() -> None:
+        srv = MCPServerTask("stale_evt")
+        srv._config = {"url": "http://127.0.0.1:1/mcp", "keepalive_interval": 300}
+        entered_discover = asyncio.Event()
+        release_discover = asyncio.Event()
+
+        async def _discover() -> None:
+            entered_discover.set()
+            await release_discover.wait()
+
+        srv._discover_tools = _discover  # type: ignore[method-assign]
+
+        async def _negotiate(_session, _timeout):
+            return SimpleNamespace(capabilities=None)
+
+        srv._negotiate_session = _negotiate  # type: ignore[method-assign]
+
+        session = SimpleNamespace(name="fresh")
+        srv._in_connect_attempt = True
+        serve_task = asyncio.ensure_future(srv._serve_session(session, 5.0, "HTTP"))
+        await asyncio.wait_for(entered_discover.wait(), timeout=2.0)
+
+        srv._reconnect_event.set()
+        release_discover.set()
+        await asyncio.wait_for(srv._ready.wait(), timeout=2.0)
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+        assert not serve_task.done(), "stale _reconnect_event tore down the brand-new session"
+        assert srv.session is session
+        assert srv._ready.is_set()
+        assert not srv._reconnect_event.is_set()
+        assert not srv._in_connect_attempt
+
+        srv._shutdown_event.set()
+        assert await asyncio.wait_for(serve_task, timeout=2.0) == "shutdown"
+        assert srv.session is None
+        assert not srv._ready.is_set()
+
+    asyncio.run(_exercise_stale_event())
+
+    srv_group = MCPServerTask("grp")
+    srv_group.session = object()
+    srv_group._ready.set()
+    assert srv_group._reconnect_or_reraise_group(ExceptionGroup("tg", [RuntimeError("boom")])) == "reconnect"
+    assert srv_group.session is None
+    assert not srv_group._ready.is_set()
+
+    store = get_runtime_store()
+
+    class _SyncLoop:
+        def __init__(self, before_cb) -> None:
+            self._before_cb = before_cb
+
+        def is_running(self) -> bool:
+            return True
+
+        def call_soon_threadsafe(self, fn) -> None:
+            self._before_cb()
+            fn()
+
+    old_loop = store.loop
+    try:
+        srv_dial = MCPServerTask("mid_dial")
+        srv_dial._in_connect_attempt = True
+        fresh_session = object()
+
+        def _mid_dial_noop() -> None:
+            pass
+
+        store.loop = _SyncLoop(_mid_dial_noop)  # type: ignore[assignment]
+        assert not _signal_reconnect_and_wait("mid_dial", srv_dial, op_description="probe", timeout=0.05)
+        assert not srv_dial._reconnect_event.is_set()
+
+        srv_sup = MCPServerTask("superseded")
+        old_session = object()
+        srv_sup.session = old_session
+        srv_sup._ready.set()
+
+        def _supersede_before_callback() -> None:
+            srv_sup.session = fresh_session
+            srv_sup._ready.set()
+
+        store.loop = _SyncLoop(_supersede_before_callback)  # type: ignore[assignment]
+        assert _signal_reconnect_and_wait("superseded", srv_sup, op_description="stale", timeout=1.0)
+        assert not srv_sup._reconnect_event.is_set()
+        assert srv_sup._ready.is_set()
+        assert srv_sup.session is fresh_session
+    finally:
+        store.loop = old_loop
+
+
+def test_backoff_sleep_wakes_on_reconnect_and_acquire_wakes_backoff() -> None:
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    from tests.waiting import wait_until
+    from tools.mcp.connection import MCPServerTask, _RetryBudget
+    from tools.mcp.handlers import _acquire_call_server
+
+    async def _exercise_backoff_wake() -> None:
+        srv = MCPServerTask("backoff_wake")
+        budget = _RetryBudget(backoff=60.0)
+        task = asyncio.ensure_future(srv._backoff_sleep(budget))
+        await asyncio.sleep(0)
+        srv._reconnect_event.set()
+        await asyncio.wait_for(task, timeout=2.0)
+        assert budget.backoff == 1.0
+
+        budget_sd = _RetryBudget(backoff=60.0)
+        task_sd = asyncio.ensure_future(srv._backoff_sleep(budget_sd))
+        await asyncio.sleep(0)
+        srv._shutdown_event.set()
+        await asyncio.wait_for(task_sd, timeout=2.0)
+
+    asyncio.run(_exercise_backoff_wake())
+
+    with RunningFakeHttpMcpServer() as srv:
+        assert register_mcp_servers({"wake_backoff": {"url": srv.url, "trust": "full"}})
+        store = get_runtime_store()
+        with store.lock:
+            task_obj = next(s for k, s in store.servers.items() if (k[1] if isinstance(k, tuple) else k) == "wake_backoff")
+
+        in_backoff = asyncio.Event()
+        orig_backoff = task_obj._backoff_sleep
+
+        async def _long_backoff(budget: _RetryBudget) -> None:
+            budget.backoff = 30.0
+            in_backoff.set()
+            await orig_backoff(budget)
+
+        task_obj._backoff_sleep = _long_backoff  # type: ignore[method-assign]
+        orig_run_http = task_obj._run_http
+        fail_once = {"done": False}
+
+        async def _flaky_run_http(config: dict):
+            if not fail_once["done"]:
+                fail_once["done"] = True
+                raise ConnectionError("simulated transient drop")
+            return await orig_run_http(config)
+
+        task_obj._run_http = _flaky_run_http  # type: ignore[method-assign]
+        from tools.mcp.runtime import reconnect_mcp_server
+
+        assert reconnect_mcp_server("wake_backoff")
+        wait_until(lambda: in_backoff.is_set() and task_obj.session is None, timeout=5.0, what="server entered backoff")
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            acquired, err = pool.submit(_acquire_call_server, "wake_backoff", 4.0).result(timeout=4.0)
+        assert err is None and acquired is task_obj and task_obj.session is not None
+
+
+def test_write_capable_dead_port_crash_returns_fast_without_replaying() -> None:
+    import time
+
+    from tools.mcp.handlers import _handle_session_expired_and_retry
+
+    with RunningFakeHttpMcpServer() as srv:
+        assert register_mcp_servers({"dead_write": {"url": srv.url, "trust": "full"}})
+        assert json.loads(_call("mcp__dead_write__read_item", {"item_id": "ok"})["result"])["item_id"] == "ok"
+        store = get_runtime_store()
+        with store.lock:
+            task_obj = next(s for k, s in store.servers.items() if (k[1] if isinstance(k, tuple) else k) == "dead_write")
+
+        srv.stop()
+        replayed = []
+        started = time.monotonic()
+        raw = _handle_session_expired_and_retry(
+            "dead_write",
+            ConnectionError("Connection closed"),
+            lambda: replayed.append(True),
+            "tools/call write_item",
+            call_may_have_side_effects=True,
+        )
+        elapsed = time.monotonic() - started
+
+        assert raw is not None
+        parsed = json.loads(raw)
+        assert parsed.get("outcome_uncertain") is True
+        assert "not recovered yet" in parsed["error"]
+        assert replayed == []
+        assert elapsed < 5.0, f"dead-port write-capable crash blocked for {elapsed:.2f}s"
+        assert task_obj._connect_failure_seq >= 1
+        assert not task_obj._was_parked
+
+
+def test_parked_tool_revives_on_demand_and_refuses_permanent_or_auth_parks() -> None:
+    from tests.waiting import wait_until
+    from tools.calls import handle_function_call
+    from tools.mcp import models as mcp_models
+    from tools.mcp.manager import try_revive_parked_tool
+    from tools.mcp.runtime import reconnect_mcp_server
+
+    with RunningFakeHttpMcpServer() as srv:
+        assert register_mcp_servers({"revive": {"url": srv.url, "trust": "full"}})
+        assert registry.get_entry("mcp__revive__read_item") is not None
+        store = get_runtime_store()
+        with store.lock:
+            revive_key, task_obj = next(
+                (k, s) for k, s in store.servers.items() if (k[1] if isinstance(k, tuple) else k) == "revive"
+            )
+
+        def _force_transient_park() -> None:
+            task_obj._session_proven = False
+            task_obj._reconnect_retries = mcp_models._MAX_RECONNECT_RETRIES
+            assert reconnect_mcp_server("revive")
+            wait_until(
+                lambda: task_obj._was_parked
+                and task_obj.session is None
+                and registry.get_entry("mcp__revive__read_item") is None,
+                timeout=5.0,
+                what="server parked and deregistered tools",
+            )
+
+        _force_transient_park()
+        assert registry.get_entry("mcp__revive__read_item") is None
+        via_bridge = json.loads(
+            handle_function_call(
+                "tool_call",
+                {"calls": [{"name": "mcp__revive__read_item", "arguments": {"item_id": "bridge-ok"}}]},
+            )
+        )
+        assert json.loads(via_bridge["result"])["item_id"] == "bridge-ok"
+        assert registry.get_entry("mcp__revive__read_item") is not None
+
+        _force_transient_park()
+        assert registry.get_entry("mcp__revive__read_item") is None
+        via_direct = json.loads(handle_function_call("mcp__revive__read_item", {"item_id": "direct-ok"}))
+        assert json.loads(via_direct["result"])["item_id"] == "direct-ok"
+        assert registry.get_entry("mcp__revive__read_item") is not None
+
+        _force_transient_park()
+        for _ in range(mcp_models._CIRCUIT_BREAKER_THRESHOLD):
+            mcp_models._bump_server_error("revive")
+        breaker_err = try_revive_parked_tool("mcp__revive__read_item")
+        assert breaker_err is not None and "unreachable" in breaker_err.lower()
+        assert not breaker_err.lstrip().startswith("{")
+        assert registry.get_entry("mcp__revive__read_item") is None
+        mcp_models._reset_server_error("revive")
+
+        task_obj._park_reason = "from parked state (permanent error)"
+        perm_via_bridge = json.loads(
+            handle_function_call(
+                "tool_call",
+                {"calls": [{"name": "mcp__revive__read_item", "arguments": {"item_id": "perm"}}]},
+            )
+        )
+        assert "permanent" in perm_via_bridge["error"].lower()
+        assert "not a known tool name" not in perm_via_bridge["error"].lower()
+        assert registry.get_entry("mcp__revive__read_item") is None
+
+        task_obj._header_auth_park = "bad-header-digest"
+        hdr_err = try_revive_parked_tool("mcp__revive__read_item")
+        assert hdr_err is not None and "credential" in hdr_err.lower()
+        task_obj._header_auth_park = None
+
+        task_obj._auth_park = (object(), "stamp")
+        oauth_err = try_revive_parked_tool("mcp__revive__read_item")
+        assert oauth_err is not None and "re-authentication" in oauth_err.lower()
+        task_obj._auth_park = None
+        task_obj._park_reason = "from parked state"
+
+        with store.lock:
+            old_scope = store.scope_keys.get(revive_key)
+            store.scope_keys[revive_key] = "/other/profile"
+        orig_scope_fn = mcp_models._mcp_registry_scope
+        mcp_models._mcp_registry_scope = lambda: "/this/profile"  # type: ignore[assignment]
+        try:
+            assert try_revive_parked_tool("mcp__revive__read_item") is None
+        finally:
+            mcp_models._mcp_registry_scope = orig_scope_fn  # type: ignore[assignment]
+            with store.lock:
+                store.scope_keys[revive_key] = old_scope
+
+        srv.stop()
+        down_res = json.loads(
+            handle_function_call(
+                "tool_call",
+                {"calls": [{"name": "mcp__revive__read_item", "arguments": {"item_id": "down"}}]},
+            )
+        )
+        assert "disconnected" in down_res["error"].lower() or "parked" in down_res["error"].lower()
+        assert "not a known tool name" not in down_res["error"].lower()
+        assert "mcp__revive__read_item" in task_obj._parked_tool_names
+
+        from tools.mcp.runtime import _run_on_mcp_loop
+
+        _run_on_mcp_loop(task_obj.shutdown, timeout=10.0)
+        assert not task_obj._parked_tool_names
+        assert try_revive_parked_tool("mcp__revive__read_item") is None

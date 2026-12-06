@@ -91,6 +91,19 @@ _SESSION_OUTCOME_UNCERTAIN_MSG = (
     "with a read-only tool) before re-invoking it.")
 
 
+def _can_proactively_wake(server: Any) -> bool:
+    if getattr(server, "_in_connect_attempt", False) is True:
+        return False
+    if isinstance(getattr(server, "_auth_park", None), tuple):
+        return False
+    if isinstance(getattr(server, "_header_auth_park", None), str):
+        return False
+    if getattr(server, "_park_quiet", False) is True:
+        return False
+    park_reason = getattr(server, "_park_reason", None)
+    return not (isinstance(park_reason, str) and "permanent" in park_reason)
+
+
 def _acquire_call_server(server_name: str, tool_timeout: float):
     """``(server, None)`` when a call may be dispatched, else ``(None, error)``. No session: a
     reconnect may be completing, so wait briefly before a breaker strike; still down -> ask the
@@ -115,10 +128,15 @@ def _acquire_call_server(server_name: str, tool_timeout: float):
         )
     server = _discovery._get_connected_server_for_call(server_name)
     wait = min(5.0, float(tool_timeout or 5.0))
+    if server is not None and server.session is None and _can_proactively_wake(server):
+        _loop._signal_reconnect(server)
     if server and (server.session or _loop._wait_for_server_session_ready(server, timeout=wait)):
         return server, None
     _models._bump_server_error(server_name)
-    if server and _loop._signal_reconnect(server):
+    if server and (
+        getattr(server, "_in_connect_attempt", False) is True
+        or (_can_proactively_wake(server) and _loop._signal_reconnect(server))
+    ):
         return None, tool_error(f"MCP server '{server_name}' transport is down; reconnect requested. Do NOT retry this "
                                 f"tool immediately — give it a few seconds to come back.")
     return None, not_connected
@@ -240,7 +258,12 @@ def _handle_session_expired_and_retry(server_name: str, exc: BaseException, retr
     srv = _lookup_reconnectable_server(server_name, require_loop=True)
     if call_may_have_side_effects:
         reconnected = srv is not None and _loop._signal_reconnect_and_wait(
-            server_name, srv, op_description=f"{op_description} (write, no auto-retry)", timeout=15)
+            server_name,
+            srv,
+            op_description=f"{op_description} (write, no auto-retry)",
+            timeout=15,
+            stop_on_failure=True,
+        )
         if reconnected:
             _models._reset_server_error(server_name)
         else:

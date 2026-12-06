@@ -122,12 +122,20 @@ export function probeRemoteFsRenameSupport(target: RemoteFsRenameTarget): Promis
     return Promise.resolve(false)
   }
 
-  const probe = hermesApi<{ fs_rename?: boolean }>({
+  const probe = hermesApi<{ fs_rename?: boolean; fs_rename_pending?: boolean }>({
     connectionId: target.connectionId,
     path: '/api/status',
     profile: target.profile
   })
     .then(status => {
+      // Gateway is asynchronously probing an SSH workspace off the liveness path: keep
+      // the rename guard active and let mounted File Browser trees retry shortly.
+      if (status?.fs_rename_pending === true && status?.fs_rename !== true) {
+        failedProbeKeys.add(target.cacheKey)
+
+        return false
+      }
+
       const supported = status?.fs_rename === true
       markRemoteFsRenameSupport(target.cacheKey, supported)
 

@@ -202,9 +202,9 @@ describe('executeFileRename and inline rename lifecycle', () => {
     expect(pooledTab?.connectionId).toBe('gw-b')
 
     // Background pooled runtime whose stored session id has not bound yet (owner = null, runtimeId = 'rt-b')
-    // must NOT be stamped with foreground Gateway A and must NOT be retargeted by Gateway A renames (A11).
+    // must NOT be stamped with foreground Gateway A — even when no active primary runtime exists (A11).
     const { $activeSessionId } = await import('./session')
-    $activeSessionId.set('rt-a')
+    $activeSessionId.set(null)
     openPreview(
       {
         kind: 'file',

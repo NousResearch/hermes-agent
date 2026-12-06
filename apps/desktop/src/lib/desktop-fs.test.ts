@@ -505,6 +505,19 @@ describe('desktop filesystem facade', () => {
     expect(didRemoteFsRenameProbeFail(key)).toBe(false)
     expect(canRenameDesktopFiles()).toBe(true)
 
+    // Pending SSH probe (`fs_rename_pending: true`) must NOT cache confirmed false and must
+    // signal retry so mounted File Browser trees pick up True once the background probe completes (A18).
+    $connection.set({ connectionId: 'ssh-warming-gw', mode: 'remote', profile: 'default' } as never)
+    const sshKey = desktopFsCacheKey()
+    api.mockImplementationOnce(async () => ({ fs_rename: false, fs_rename_pending: true }))
+    await expect(ensureRemoteFsRenameSupport()).resolves.toBe(false)
+    expect(didRemoteFsRenameProbeFail(sshKey)).toBe(true)
+    expect(canRenameDesktopFiles()).toBe(false)
+    api.mockImplementationOnce(async () => ({ fs_rename: true }))
+    await expect(ensureRemoteFsRenameSupport()).resolves.toBe(true)
+    expect(didRemoteFsRenameProbeFail(sshKey)).toBe(false)
+    expect(canRenameDesktopFiles()).toBe(true)
+
     // Confirmed false result refreshes after REMOTE_FS_RENAME_FALSE_TTL_MS (e.g. after gateway upgrade).
     $connection.set({ connectionId: 'upgrading-gw', mode: 'remote', profile: 'default' } as never)
     const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000_000)

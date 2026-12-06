@@ -1114,8 +1114,7 @@ function resolveOpenPreviewConnectionId(
     return ownerConnectionId
   }
 
-  const isForeground =
-    owner !== null ? owner === focusedOwner : !runtimeId || !activeRuntimeId || runtimeId === activeRuntimeId
+  const isForeground = owner !== null ? owner === focusedOwner : !runtimeId || runtimeId === activeRuntimeId
 
   if (isForeground) {
     return existingConnectionId ?? ($connection.get()?.connectionId?.trim() || undefined)

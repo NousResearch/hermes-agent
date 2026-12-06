@@ -91,19 +91,6 @@ _SESSION_OUTCOME_UNCERTAIN_MSG = (
     "with a read-only tool) before re-invoking it.")
 
 
-def _can_proactively_wake(server: Any) -> bool:
-    if getattr(server, "_in_connect_attempt", False) is True:
-        return False
-    if isinstance(getattr(server, "_auth_park", None), tuple):
-        return False
-    if isinstance(getattr(server, "_header_auth_park", None), str):
-        return False
-    if getattr(server, "_park_quiet", False) is True:
-        return False
-    park_reason = getattr(server, "_park_reason", None)
-    return not (isinstance(park_reason, str) and "permanent" in park_reason)
-
-
 def _acquire_call_server(server_name: str, tool_timeout: float):
     """``(server, None)`` when a call may be dispatched, else ``(None, error)``. No session: a
     reconnect may be completing, so wait briefly before a breaker strike; still down -> ask the
@@ -128,14 +115,14 @@ def _acquire_call_server(server_name: str, tool_timeout: float):
         )
     server = _discovery._get_connected_server_for_call(server_name)
     wait = min(5.0, float(tool_timeout or 5.0))
-    if server is not None and server.session is None and _can_proactively_wake(server):
-        _loop._signal_reconnect(server)
+    if server is not None and server.session is None and _loop._can_proactively_wake(server):
+        _loop._wake_if_disconnected(server)
     if server and (server.session or _loop._wait_for_server_session_ready(server, timeout=wait)):
         return server, None
     _models._bump_server_error(server_name)
     if server and (
         getattr(server, "_in_connect_attempt", False) is True
-        or (_can_proactively_wake(server) and _loop._signal_reconnect(server))
+        or (_loop._can_proactively_wake(server) and _loop._wake_if_disconnected(server))
     ):
         return None, tool_error(f"MCP server '{server_name}' transport is down; reconnect requested. Do NOT retry this "
                                 f"tool immediately — give it a few seconds to come back.")

@@ -763,3 +763,68 @@ def test_parked_tool_revives_on_demand_and_refuses_permanent_or_auth_parks() -> 
         _run_on_mcp_loop(task_obj.shutdown, timeout=10.0)
         assert not task_obj._parked_tool_names
         assert try_revive_parked_tool("mcp__revive__read_item") is None
+
+
+def test_proactive_wake_rechecks_session_on_mcp_loop_before_setting_reconnect_event() -> None:
+    from tools.mcp.connection import MCPServerTask
+    from tools.mcp.handlers import _acquire_call_server
+
+    store = get_runtime_store()
+    queued: list = []
+
+    class _DeferredLoop:
+        def __init__(self, on_enqueue=None) -> None:
+            self._on_enqueue = on_enqueue
+
+        def is_running(self) -> bool:
+            return True
+
+        def call_soon_threadsafe(self, fn) -> None:
+            queued.append(fn)
+            if self._on_enqueue is not None:
+                self._on_enqueue()
+
+    srv = MCPServerTask("wake_race")
+    fresh_session = object()
+    old_loop = store.loop
+    with store.lock:
+        store.servers["wake_race"] = srv
+    try:
+        def _finish_reconnect_before_callback() -> None:
+            srv.session = fresh_session
+            srv._ready.set()
+
+        store.loop = _DeferredLoop(_finish_reconnect_before_callback)  # type: ignore[assignment]
+        acquired, err = _acquire_call_server("wake_race", 0.05)
+        assert err is None and acquired is srv and srv.session is fresh_session
+        assert len(queued) == 1
+        queued.pop()()
+        assert not srv._reconnect_event.is_set()
+        assert srv.session is fresh_session
+        assert srv._ready.is_set()
+
+        srv.session = None
+        srv._ready.clear()
+        srv._in_connect_attempt = False
+
+        def _start_connect_before_callback() -> None:
+            srv._in_connect_attempt = True
+
+        store.loop = _DeferredLoop(_start_connect_before_callback)  # type: ignore[assignment]
+        acquired, err = _acquire_call_server("wake_race", 0.05)
+        assert acquired is None and err is not None
+        while queued:
+            queued.pop()()
+        assert not srv._reconnect_event.is_set()
+
+        srv._in_connect_attempt = False
+        store.loop = _DeferredLoop()  # type: ignore[assignment]
+        acquired, err = _acquire_call_server("wake_race", 0.05)
+        assert acquired is None and err is not None
+        assert queued
+        queued.pop(0)()
+        assert srv._reconnect_event.is_set()
+    finally:
+        store.loop = old_loop
+        with store.lock:
+            store.servers.pop("wake_race", None)

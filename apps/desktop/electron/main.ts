@@ -122,10 +122,10 @@ import { provisionCliLinks, shouldProvisionBundledCliLinks } from './cli-provisi
 import { readClipboardImagePng } from './clipboard-image'
 import { registerClipboardTextIpc } from './clipboard-ipc'
 import { closeStopFailureMessage, finishWindowsCloseStop, type RuntimeLock } from './close-stop-kill'
-import { createCloudAgentAuth, createCloudAgentRegistry } from './cloud-agent-auth'
 import { isCloudLoginRequired } from './cloud-auth-errors'
 import { shouldAttemptCloudBootCascade } from './cloud-boot-cascade'
-import { discoverCloudAgentsWithBearer } from './cloud-discovery'
+import { registerCloudMachinesIpc } from './cloud-machines-ipc'
+import { createCloudMachinesRuntime } from './cloud-machines-runtime'
 import { installCommandScreenshot } from './command-screenshot'
 import { composerImageTimestamp } from './composer-image-name'
 import { writeComposerPaste } from './composer-paste'
@@ -178,8 +178,10 @@ import {
   backendScopeKey,
   backendScopePrefix,
   buildAgentRoster,
+  cloudMachineFields,
   connectionDialFieldsChanged,
   connectionIdForPendingLogin,
+  LOCAL_CONNECTION_ID,
   mergeConnectionInput,
   normalizeConnectionInput,
   parseBackendScopeKey,
@@ -438,7 +440,7 @@ import {
   localRouteFallbackProfiles,
   undialedSshRouteSeeds
 } from './plugin-profile-routes'
-import { createPortalSession, resolvePortalBaseUrl } from './portal-session'
+import { resolvePortalBaseUrl } from './portal-session'
 import { readPreUpdateBackupEnabled } from './pre-update-backup-config'
 import { registerPreparedSubmissions } from './prepared-submissions'
 import { attachPresenceSource, sendToEveryWindow } from './presence'
@@ -5906,14 +5908,14 @@ async function waitForRemoteHermes(remote) {
       throw error
     }
 
-    if (!portalSession.hasLivePortalSession()) {
+    if (!cloudMachines.router.hasLiveSession(remote.baseUrl)) {
       throw error
     }
 
     rememberLog('[cloud] boot: agent bearer rejected but portal session is live, running silent sign-in')
 
     try {
-      await cloudAgentAuth.signIn(remote.baseUrl)
+      await cloudMachines.router.signIn(remote.baseUrl)
     } catch (cascadeError) {
       rememberLog(`[cloud] boot: silent sign-in did not complete: ${errorMessage(cascadeError)}`)
 
@@ -7261,11 +7263,11 @@ const nativeAccessTokenCoordinator: ReturnType<typeof createNativeAccessTokenCoo
             { timeoutMs: 10_000 }
           )
         ),
-      isCloudAgentUrl: baseUrl => cloudAgentRegistry.agentIdFor(baseUrl) !== null,
-      confirmedCloudAgentId: baseUrl => cloudAgentAuth.confirmedAgentIdFor(baseUrl),
-      isCloudBindingCurrent: (baseUrl, agentId) => cloudAgentAuth.isBindingCurrent(baseUrl, agentId),
-      exchangeForAgent: agentId => portalSession.exchangeForAgent(agentId),
-      hasLivePortalSession: () => portalSession.hasLivePortalSession(),
+      isCloudAgentUrl: baseUrl => cloudMachines.router.isCloudAgentUrl(baseUrl),
+      confirmedCloudAgentId: baseUrl => cloudMachines.router.confirmedAgentIdFor(baseUrl),
+      isCloudBindingCurrent: (baseUrl, agentId) => cloudMachines.router.isBindingCurrent(baseUrl, agentId),
+      exchangeForAgent: (agentId, baseUrl) => cloudMachines.router.mintFor(baseUrl, agentId),
+      hasLivePortalSession: baseUrl => cloudMachines.router.hasLiveSession(baseUrl),
       isSavedCloudConnection: baseUrl => isSavedCloudConnectionUrl(baseUrl)
     })
   )
@@ -7288,7 +7290,7 @@ function isHermesCloudAgentRequestUrl(url: string): boolean {
     for (let depth = segments.length; depth >= 0; depth--) {
       const base = `${parsed.origin}${depth ? `/${segments.slice(0, depth).join('/')}` : ''}`
 
-      if (cloudAgentRegistry.agentIdFor(base) !== null || isSavedCloudConnectionUrl(base)) {
+      if (cloudMachines.router.isCloudAgentUrl(base) || isSavedCloudConnectionUrl(base)) {
         return true
       }
     }
@@ -7513,75 +7515,43 @@ async function freshGatewayWsUrl(profile, webContentsId) {
 //     the existing bearer transport (REST + ws-ticket) is reused as-is.
 // No embedded window and no partition cookies are involved for cloud.
 
-// The desktop portal session shares the encrypted native token store (and so
-// its keychain-optional policy) with gateway tokens, keyed by the portal URL.
-const portalSession = createPortalSession({
-  resolvePortalBaseUrl,
-  loadTokens: _loadNativeTokens,
-  storeTokens: (key, tokens) => _storeNativeTokens(normalizeRemoteBaseUrl(key), tokens),
-  clearTokens: key => _clearNativeTokens(normalizeRemoteBaseUrl(key)),
-  postJson: (url, body, opts) => postJsonNoAuth(url, body, opts),
-  openExternal: url => shell.openExternal(url),
-  rememberLog,
-  // A sign-in pinned to another org than the one the agent registry was
-  // populated under (persisted, so this also holds across a sign-out)
-  // invalidates every agent bearer and registry entry of the old org
-  // (resolved at call time, defined below).
-  onSignedIn: orgId => cloudAgentAuth.adoptSessionOrg(orgId)
-})
-
-function _cloudAgentRegistryPath() {
-  return path.join(app.getPath('userData'), 'hermes-cloud-agents.json')
-}
-
-// dashboardUrl → { AgentInstance id, confirmedAt }: routes a saved cloud
-// connection to re-exchange; the exchange audience itself always comes from a
-// binding portal discovery confirmed within the last few minutes.
-const cloudAgentRegistry = createCloudAgentRegistry(
-  {
-    readText: () => fs.readFileSync(_cloudAgentRegistryPath(), 'utf8'),
-    writeText: text => {
-      fs.mkdirSync(path.dirname(_cloudAgentRegistryPath()), { recursive: true })
-      fs.writeFileSync(_cloudAgentRegistryPath(), text, { mode: 0o600 })
-    }
+// Hermes Cloud accounts (cloud-accounts.ts, cloud-provider-account.ts) and the machine
+// sync (cloud-machines.ts). Every desktop account is its own portal session in the shared
+// encrypted native token store under `<portal>/hermes-desktop-accounts/<id>`; the provider
+// account is this install's Nous login, reached through the local gateway only while the
+// local backend is the delegate route (it is never spawned just to list machines).
+const { desktop: desktopCloudAccounts, machines: cloudMachines } = createCloudMachinesRuntime({
+  userDataDir: () => app.getPath('userData'),
+  portalBaseUrl: resolvePortalBaseUrl,
+  normalizeUrl: normalizeRemoteBaseUrl,
+  nativeTokens: {
+    load: _loadNativeTokens,
+    store: _storeNativeTokens,
+    clear: _clearNativeTokens,
+    keys: () => _nativeTokenCache.urls(),
+    coordinatedStore: (baseUrl, tokens) => nativeAccessTokenCoordinator.storeTokens(baseUrl, tokens),
+    coordinatedClear: baseUrl => nativeAccessTokenCoordinator.clearTokens(baseUrl)
   },
-  normalizeRemoteBaseUrl
-)
+  postJson: (url, body, opts) => postJsonNoAuth(url, body, opts),
+  fetchJson: (url, token, options) => fetchJson(url, token, options),
+  openExternal: url => shell.openExternal(url),
+  // The local gateway's REST, or null when Desktop would have to spawn a local backend to ask.
+  localGateway: () =>
+    shouldDeferLocalEnumeration(localRouteForRoster(), backendPool.keys(), LOCAL_CONNECTION_ID)
+      ? null
+      : async (requestPath, request) => {
+          const descriptor: any = await ensureRegistryBackend(LOCAL_CONNECTION_ID, null)
+          const headers = { ...descriptor.headers, ...request.headers }
 
-async function discoverCloudAgentsRaw() {
-  return discoverCloudAgentsWithBearer({
-    portalBaseUrl: resolvePortalBaseUrl(),
-    getAccessToken: options => portalSession.getPortalAccessToken(options),
-    fetchJson: (url, token, options) => fetchJson(url, token, options)
-  })
-}
-
-const cloudAgentAuth = createCloudAgentAuth({
-  normalizeBaseUrl: normalizeRemoteBaseUrl,
-  registry: cloudAgentRegistry,
-  exchangeForAgent: agentId => portalSession.exchangeForAgent(agentId),
-  storeAgentTokens: (baseUrl, tokens) => nativeAccessTokenCoordinator.storeTokens(baseUrl, tokens),
-  clearAgentTokens: baseUrl => nativeAccessTokenCoordinator.clearTokens(baseUrl),
-  listStoredTokenUrls: () => _nativeTokenCache.urls(),
-  loadStoredTokens: _loadNativeTokens,
-  clearPortalSession: () => portalSession.logout(),
-  discoverAgents: async () => (await discoverCloudAgentsRaw()).agents,
+          return fetchJsonForBackend({ ...descriptor, headers }, requestPath, request)
+        },
+  readRegistry: readDesktopConnectionsRegistry,
+  writeRegistry: writeDesktopConnectionsRegistry,
+  connectionsChanged: change => broadcastConnectionsChanged(change),
+  removeConnection: async connectionId => void (await removeRegistryConnectionById(connectionId)),
+  windows: () => BrowserWindow.getAllWindows().map(win => win.webContents),
   log: rememberLog
 })
-
-// Discover the hosted (Hermes Cloud) agents the signed-in user can see, in
-// the org the desktop token is pinned to (switching team = signing in again
-// and choosing it in the browser). Throws a needsCloudLogin-tagged error when
-// there is no usable portal session. Only portal results feed the agent
-// registry, each as an authoritative snapshot (unlisted URLs are dropped).
-async function discoverCloudAgents() {
-  const ticket = cloudAgentAuth.beginDiscovery()
-  const result = await discoverCloudAgentsRaw()
-
-  cloudAgentAuth.reconcileDiscovered(result.agents, ticket)
-
-  return result
-}
 
 // Earlier builds signed in to the portal inside the shared OAuth cookie
 // partition. Those portal cookies would let an embedded gateway login
@@ -8271,6 +8241,11 @@ async function saveRegistryConnection(input: any = {}) {
 
   const merged = mergeConnectionInput({ ...input, token, headers }, existing)
   const entry = normalizeConnectionInput(merged, registry)
+
+  // The Cloud machine sync's ids ride an edit that keeps the machine's address.
+  if (existing && existing.url === entry.url) {
+    Object.assign(entry, cloudMachineFields(existing))
+  }
 
   // Token-auth remotes must actually have a token to be dialable. OAuth and
   // cloud entries authenticate via cookies/native tokens instead.
@@ -13988,8 +13963,9 @@ ipcMain.handle('hermes:connections:save', async (_event, payload) => {
 
   return { ok: true, connection: saved, registry: sanitizeConnectionsRegistry() }
 })
-ipcMain.handle('hermes:connections:remove', async (_event, id) => {
-  const key = String(id || '')
+// One registry removal, shared by Settings and the Cloud machine sync (an account's
+// auto-saved rows leave with it).
+async function removeRegistryConnectionById(key: string) {
   managedConnectionUpdateGate.assertCanMutate(key)
   // Every jar it rode, primary or not (#98242); its native sign-in goes with the write (signedInIdsGone).
   await clearRemovedOauthJars(key, readDesktopConnectionsRegistry())
@@ -14008,6 +13984,12 @@ ipcMain.handle('hermes:connections:remove', async (_event, id) => {
   // Secondary windows must close remote/cloud sockets with no process to stop.
   broadcastConnectionsChanged({ connectionId: key, reason: 'removed' })
   desktopProfilePreferences.connectionRemoved(key)
+
+  return registry
+}
+
+ipcMain.handle('hermes:connections:remove', async (_event, id) => {
+  const registry = await removeRegistryConnectionById(String(id || ''))
 
   return { ok: true, registry: sanitizeConnectionsRegistry(registry) }
 })
@@ -14205,6 +14187,17 @@ async function probeSshProfileInventory(connection) {
   }
 }
 
+function localRouteForRoster() {
+  return resolveRegistryLocalRoute('default', {
+    globalRemote: globalRemoteActive(),
+    profileRemoteOverride: Boolean(profileHasRemoteOverride(primaryProfileKey()))
+  })
+}
+
+function rosterFromCache(connection) {
+  return { connection, ...rememberSshEnumeration({ profiles: null, error: 'connect-on-demand' }, sshRosterCache.get(connection.id), connection.kind) }
+}
+
 async function enumerateRegistryAgentSources(registry = readDesktopConnectionsRegistry()) {
   // One dead source must not wedge the whole roster: ensureRegistryBackend on
   // an unreachable remote can block up to the 45s readiness timeout, and the
@@ -14268,13 +14261,14 @@ async function enumerateRegistryAgentSources(registry = readDesktopConnectionsRe
             // it is the delegate route (local-primary desktops, unchanged
             // behavior) or a forced-local child is ALREADY pooled (the user
             // opened one).
-            if (connection.kind === 'local') {
-              const localRoute = resolveRegistryLocalRoute('default', {
-                globalRemote: globalRemoteActive(),
-                profileRemoteOverride: Boolean(profileHasRemoteOverride(primaryProfileKey()))
-              })
+            // A sleeping (or not running) Hermes Cloud machine keeps its last-known agents:
+            // /api/profiles would wake a scale-to-zero machine just to list them.
+            if (connection.kind === 'cloud' && cloudMachines.shouldDeferRoster(connection)) {
+              return rosterFromCache(connection)
+            }
 
-              if (shouldDeferLocalEnumeration(localRoute, backendPool.keys(), connection.id)) {
+            if (connection.kind === 'local') {
+              if (shouldDeferLocalEnumeration(localRouteForRoster(), backendPool.keys(), connection.id)) {
                 return { connection, profiles: null, error: 'connect-on-demand' }
               }
             }
@@ -14710,40 +14704,10 @@ ipcMain.handle('hermes:connection-config:oauth-logout', async (_event, rawUrl) =
 // --- Hermes Cloud ---
 // One system-browser sign-in (client `hermes-desktop`) powers discovery and the
 // silent per-agent token exchange. See the Hermes Cloud helpers above.
-ipcMain.handle('hermes:cloud:status', async () => ({
-  portalBaseUrl: resolvePortalBaseUrl(),
-  signedIn: portalSession.hasLivePortalSession()
-}))
-ipcMain.handle('hermes:cloud:login', async () => {
-  // Opens the default browser; resolves when the loopback redirect lands. A
-  // Deny in the browser (or login-cancel) is a clean `{ ok: false, cancelled }`
-  // that leaves an existing session signed in.
-  const result = await portalSession.login()
-
-  return {
-    ok: result.signedIn && !result.cancelled,
-    signedIn: result.signedIn,
-    ...(result.cancelled ? { cancelled: true } : {})
-  }
-})
-ipcMain.handle('hermes:cloud:login-cancel', async () => ({ cancelled: portalSession.cancelLogin() }))
-// The pending sign-in's authorize URL, for "browser didn't open? copy link".
-ipcMain.handle('hermes:cloud:login-url', async () => ({ url: portalSession.pendingAuthorizeUrl() }))
-ipcMain.handle('hermes:cloud:logout', async () => {
-  // Clears the desktop portal session AND every derived agent bearer. The
-  // contract has no revoke endpoint; the refresh token simply stops being used.
-  cloudAgentAuth.logout()
-  await clearLegacyPortalCookies()
-
-  return { ok: true, signedIn: portalSession.hasLivePortalSession() }
-})
-ipcMain.handle('hermes:cloud:discover', async () => discoverCloudAgents())
-ipcMain.handle('hermes:cloud:agent-sign-in', async (_event, dashboardUrl, agentId) => {
-  // Silent per-agent sign-in via the portal token exchange. The agent id hint
-  // is honoured only when it matches portal discovery for this URL; a URL
-  // discovery never returned is refused. The renderer then saves a cloud-mode
-  // connection pointed at this dashboardUrl.
-  return cloudAgentAuth.signIn(String(dashboardUrl || ''), typeof agentId === 'string' && agentId ? agentId : null)
+registerCloudMachinesIpc(ipcMain, cloudMachines, {
+  accounts: desktopCloudAccounts,
+  portalBaseUrl: resolvePortalBaseUrl,
+  clearLegacyPortalCookies
 })
 ipcMain.handle('hermes:connection-config:save', async (_event, payload) => {
   assertCanMutateManagedPrimaryRouting()
@@ -17259,6 +17223,10 @@ app.whenReady().then(async () => {
   // its worker waits for the install marker to clear, then reopens every scope
   // captured by the original transaction before removing the journal entry.
   void resumeManagedSshRecoveries()
+  // Hermes Cloud: list every account and save its connectable machines (no renderer needed);
+  // re-list on window focus at most every few minutes.
+  void cloudMachines.refresh()
+  app.on('browser-window-focus', () => cloudMachines.onFocus())
   installApplicationMenuAfterFirstWindow({
     isMac: IS_MAC,
     buildMenu: buildApplicationMenu,

@@ -61,9 +61,10 @@ export interface DesktopNativeTokenDeps {
    * or drop the URL, and the bearer must then not be stored for it.
    */
   isCloudBindingCurrent: (baseUrl: string, agentId: string) => boolean
-  /** Portal §5 exchange for one agent. */
-  exchangeForAgent: (agentId: string) => Promise<NativeTokenSet>
-  hasLivePortalSession: () => boolean
+  /** §5 exchange for one agent, by the account that serves `baseUrl` (cloud-machines.ts). */
+  exchangeForAgent: (agentId: string, baseUrl: string) => Promise<NativeTokenSet>
+  /** Whether a live account can mint for `baseUrl`. */
+  hasLivePortalSession: (baseUrl: string) => boolean
   /** Whether a SAVED connection (config or registry) names this URL with mode 'cloud'. */
   isSavedCloudConnection?: (baseUrl: string) => boolean
 }
@@ -81,7 +82,7 @@ export function createNativeTokenCoordinatorDeps(deps: DesktopNativeTokenDeps): 
   const nowSeconds = () => deps.nowSeconds?.() ?? Math.floor(Date.now() / 1_000)
 
   async function exchangeForCurrentBinding(baseUrl: string, agentId: string): Promise<NativeTokenSet> {
-    const tokens = await deps.exchangeForAgent(agentId)
+    const tokens = await deps.exchangeForAgent(agentId, baseUrl)
 
     if (!deps.isCloudBindingCurrent(baseUrl, agentId)) {
       // Re-bound or dropped mid-flight: discard; the retry uses the fresh binding.
@@ -141,7 +142,7 @@ export function createNativeTokenCoordinatorDeps(deps: DesktopNativeTokenDeps): 
         ? reExchange(baseUrl, tokens, Boolean(context?.forced))
         : deps.refreshGatewayTokens(baseUrl, tokens),
     bootstrapTokens: async baseUrl => {
-      if (!deps.hasLivePortalSession()) {
+      if (!deps.hasLivePortalSession(baseUrl)) {
         return null
       }
 

@@ -133,9 +133,11 @@ class MemoryProvider(ABC):
         ``/resume`` rebinds through :meth:`on_session_switch` instead. kwargs may also include
         ``notice_callback`` — call it once with an ``AgentNotice`` (``agent.credits_tracker.AgentNotice``)
         when the provider pauses or degrades for the session (out of credits, rejected credential).
-        Every platform passes it; it resolves against the active driver's notice sink per call and
-        no-ops where none is attached, so a gateway turn still shows the news without the model
-        having to relay it.
+        Every ``AIAgent`` build passes it (a direct ``MemoryManager.initialize_all()`` call may not —
+        read with ``kwargs.get`` and guard for ``None``); it resolves against the active driver's notice
+        sink per call. Emissions are not buffered: a notice fired while no sink is attached is dropped,
+        so on gateway surfaces (the sink is wired per turn, after the build) an emit during
+        ``initialize()`` itself does not reach the user — mid-session degradations after the wiring do.
         """
 
     def unavailable_reason(self) -> str:

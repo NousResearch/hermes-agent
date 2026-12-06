@@ -331,8 +331,50 @@ def test_a_hosted_memory_provider_can_call_its_notice_callback(tmp_path, monkeyp
         assert [n.text for n in second] == ["init"]  # the new callback, not the released one
         provider.emit("third")
         assert [n.text for n in second] == ["init", "third"]
-        provider.emit_stale("old")  # the released first-turn callback no-ops instead of raising
-        assert [n.text for n in second] == ["init", "third"]
+        # Weak lifetime: the first callback dies with its receiver, not with the next call — its
+        # sink is still referenced here, so the provider's stored stale reference still delivers.
+        provider.emit_stale("stale")
+        assert [n.text for n in first] == ["init", "later", "stale"]
+    finally:
+        host.shutdown()
+
+
+@pytest.mark.platforms("any")
+def test_a_dead_receiver_releases_its_host_callable_and_an_async_one_still_fires(tmp_path, monkeypatch):
+    """A host-side callable is held weakly: once its receiver is collected the ref reads released
+    (the child no-ops that), and an async callback fires through the gateway-loop fallback."""
+    import gc
+
+    from agent.credits_tracker import AgentNotice
+    from hermes_cli import plugin_host as host_mod
+    from hermes_cli.plugin_host_wire import encode
+
+    _home_with_plugins(tmp_path, monkeypatch, {})
+    host = plugins_mod.get_plugin_manager()._plugin_host()
+    try:
+        class Receiver:
+            def __init__(self):
+                self.seen: list[str] = []
+
+            async def notice(self, notice: AgentNotice) -> None:
+                self.seen.append(notice.text)
+
+        receiver = Receiver()
+        encoded = encode({"cb": receiver.notice}, host._callable_refs())
+        ref_id = encoded["cb"]["__callable__"]
+        notice = AgentNotice(text="async", level="info", kind="sticky", key="k", id="k")
+        host._serve_host_invoke({"ref": str(ref_id), "args": encode([notice]), "kwargs": {}})
+        assert receiver.seen == ["async"]
+
+        dead = Receiver()
+        dead_encoded = encode({"cb": dead.notice}, host._callable_refs())
+        dead_ref = dead_encoded["cb"]["__callable__"]
+        host._serve_host_invoke({"ref": str(dead_ref), "args": encode([notice]), "kwargs": {}})
+        assert dead.seen == ["async"]
+        del dead
+        gc.collect()
+        with pytest.raises(host_mod.HostCallableReleased):
+            host._serve_host_invoke({"ref": str(dead_ref), "args": encode([notice]), "kwargs": {}})
     finally:
         host.shutdown()
 

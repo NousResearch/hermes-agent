@@ -5,20 +5,24 @@ import argparse
 import base64
 import gzip
 import hashlib
+import http.client
 import json
 import os
 import plistlib
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
-from typing import TYPE_CHECKING, Iterable
+from typing import TYPE_CHECKING, Callable, Iterable
 from urllib.parse import unquote
 
 from scripts.bundles.msix_autoupdate import (
@@ -602,6 +606,213 @@ def assemble(root: Path, tag: str, commit: str, public_base: str, out: Path,
 # Package payloads: receipt-bound by sha256, never needed on disk to write feeds.
 PACKAGE_SUFFIXES = (".dmg", ".zip", ".blockmap", ".msix", ".msixbundle", ".deb")
 
+_DOWNLOAD_CHUNK_SIZE = 1024 * 1024
+_DOWNLOAD_READ_TIMEOUT = 60.0
+_DOWNLOAD_MAX_ATTEMPTS = 4
+_DIGEST_MISMATCH_MAX_ATTEMPTS = 2
+_RETRYABLE_HTTP_STATUSES = frozenset({408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524})
+
+
+class _RetryableTransferError(Exception):
+    def __init__(self, reason: str, *, final_error: Exception | None = None) -> None:
+        super().__init__(reason)
+        self.final_error = final_error
+
+
+class _CompleteMismatchError(ValueError):
+    pass
+
+
+def _parse_content_length(headers) -> int | None:
+    if headers is None:
+        return None
+    raw = headers.get("Content-Length")
+    if raw is None and isinstance(headers, dict):
+        for key, value in headers.items():
+            if key.lower() == "content-length":
+                raw = value
+                break
+    if raw is None:
+        return None
+    try:
+        value = int(str(raw).strip())
+    except ValueError:
+        return None
+    return value if value >= 0 else None
+
+
+def _is_tls_verification_error(exc: BaseException) -> bool:
+    if isinstance(exc, ssl.SSLCertVerificationError):
+        return True
+    return isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, ssl.SSLCertVerificationError)
+
+
+def _require_https_response(response, label: str) -> None:
+    if not response.geturl().startswith("https://"):
+        raise ValueError(f"{label} redirected outside HTTPS")
+
+
+def _open_public_response(request_or_url, *, timeout: float):
+    try:
+        return urllib.request.urlopen(request_or_url, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        if exc.code not in _RETRYABLE_HTTP_STATUSES:
+            raise
+        exc.close()
+        raise _RetryableTransferError(f"HTTP {exc.code}") from exc
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
+        if _is_tls_verification_error(exc):
+            raise
+        raise _RetryableTransferError(f"{type(exc).__name__}: {exc}") from exc
+
+
+def _retry_public_read(label: str, action: Callable[[], None], *, attempts: int = _DOWNLOAD_MAX_ATTEMPTS) -> None:
+    from scripts.releases.progress import log
+
+    for attempt in range(1, attempts + 1):
+        try:
+            action()
+            return
+        except _RetryableTransferError as exc:
+            if attempt == attempts:
+                raise (exc.final_error or exc.__cause__ or exc) from None
+            reason = str(exc)
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
+            if isinstance(exc, urllib.error.HTTPError) or _is_tls_verification_error(exc) or attempt == attempts:
+                raise
+            reason = f"{type(exc).__name__}: {exc}"
+        delay = float(2 ** (attempt - 1))
+        log(f"  ! attempt {attempt}/{attempts} failed for {label}: {reason}; retrying in {delay:.0f}s")
+        time.sleep(delay)
+
+
+def _format_mismatch_detail(
+    relative: Path,
+    *,
+    bytes_read: int,
+    expected_size: int | None,
+    content_length: int | None,
+    actual_sha: str,
+    expected_sha: str,
+) -> str:
+    size_desc = f"{bytes_read}/{expected_size} bytes" if expected_size is not None else f"{bytes_read} bytes"
+    if content_length is not None and bytes_read < content_length:
+        size_desc = f"truncated: got {size_desc}, Content-Length {content_length}"
+    else:
+        size_desc = f"got {size_desc}"
+    return f"Artifact digest mismatch: {relative} ({size_desc}, sha256 {actual_sha}, expected {expected_sha})"
+
+
+def _stream_attempt_to_file(
+    url: str,
+    target: Path,
+    relative: Path,
+    *,
+    expected_size: int | None,
+    timeout: float,
+) -> tuple[Path, int, int | None, str]:
+    temporary: Path | None = None
+    succeeded = False
+    try:
+        with _open_public_response(url, timeout=timeout) as response:
+            _require_https_response(response, "Artifact")
+            content_length = _parse_content_length(response.headers)
+            if expected_size is not None and content_length is not None and content_length > expected_size:
+                raise _CompleteMismatchError(
+                    f"Artifact digest mismatch: {relative} "
+                    f"(Content-Length {content_length} exceeds expected {expected_size} bytes)"
+                )
+            digest = hashlib.sha256()
+            bytes_read = 0
+            with tempfile.NamedTemporaryFile(dir=target.parent, prefix=f".{target.name}.", delete=False) as output:
+                temporary = Path(output.name)
+                while True:
+                    try:
+                        chunk = response.read(_DOWNLOAD_CHUNK_SIZE)
+                    except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
+                        raise _RetryableTransferError(f"{type(exc).__name__} after {bytes_read} bytes: {exc}") from exc
+                    if not chunk:
+                        break
+                    bytes_read += len(chunk)
+                    if expected_size is not None and bytes_read > expected_size:
+                        raise _RetryableTransferError(
+                            f"stream exceeded expected {expected_size} bytes (read {bytes_read} bytes)",
+                            final_error=ValueError(
+                                f"Artifact digest mismatch: {relative} "
+                                f"(exceeded expected {expected_size} bytes after reading {bytes_read} bytes)"
+                            ),
+                        )
+                    digest.update(chunk)
+                    output.write(chunk)
+        succeeded = True
+        return temporary, bytes_read, content_length, digest.hexdigest()
+    finally:
+        if not succeeded and temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def _download_verified_artifact(
+    url: str,
+    target: Path,
+    relative: Path,
+    *,
+    expected_sha256: str,
+    expected_size: int | None,
+    attempts: int = _DOWNLOAD_MAX_ATTEMPTS,
+    timeout: float = _DOWNLOAD_READ_TIMEOUT,
+) -> None:
+    from scripts.releases.progress import log
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    complete_mismatches = 0
+    for attempt in range(1, attempts + 1):
+        temporary: Path | None = None
+        try:
+            temporary, bytes_read, content_length, actual_sha = _stream_attempt_to_file(
+                url, target, relative, expected_size=expected_size, timeout=timeout,
+            )
+            truncated_vs_header = content_length is not None and bytes_read < content_length
+            size_mismatch = expected_size is not None and bytes_read != expected_size
+            if not (truncated_vs_header or size_mismatch or actual_sha != expected_sha256):
+                temporary.replace(target)
+                temporary = None
+                return
+            temporary.unlink(missing_ok=True)
+            temporary = None
+            detail = _format_mismatch_detail(
+                relative,
+                bytes_read=bytes_read,
+                expected_size=expected_size,
+                content_length=content_length,
+                actual_sha=actual_sha,
+                expected_sha=expected_sha256,
+            )
+            # Premature EOF (below Content-Length, or wrong size when Content-Length is absent)
+            # indicates a dropped stream; a complete body mismatch retries once then fails fast.
+            if truncated_vs_header or (size_mismatch and content_length is None):
+                expected_total = expected_size if expected_size is not None else content_length
+                raise _RetryableTransferError(
+                    f"truncated read ({bytes_read}/{expected_total} bytes)",
+                    final_error=ValueError(detail),
+                )
+            raise _CompleteMismatchError(detail)
+        except _CompleteMismatchError as exc:
+            complete_mismatches += 1
+            if complete_mismatches >= _DIGEST_MISMATCH_MAX_ATTEMPTS or attempt == attempts:
+                raise ValueError(str(exc)) from None
+            delay = float(2 ** (attempt - 1))
+            log(f"  ! attempt {attempt}/{attempts} mismatch for {relative}: {exc}; retrying in {delay:.0f}s")
+            time.sleep(delay)
+        except _RetryableTransferError as exc:
+            if attempt == attempts:
+                raise (exc.final_error or exc.__cause__ or exc) from None
+            delay = float(2 ** (attempt - 1))
+            log(f"  ! attempt {attempt}/{attempts} failed for {relative}: {exc}; retrying in {delay:.0f}s")
+            time.sleep(delay)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
 
 def materialize(manifest: dict, root: Path, *, public_base: str, store_only: bool = False,
                 metadata_only: bool = False, only: Iterable[str] | None = None) -> None:
@@ -635,17 +846,16 @@ def materialize(manifest: dict, root: Path, *, public_base: str, store_only: boo
         expected = f"{public_base.rstrip('/')}/releases/tag/{manifest['archive']}/{relative.as_posix()}"
         if item["url"] != expected or not re.fullmatch(r"[a-f0-9]{64}", item["sha256"]):
             raise ValueError("Invalid artifact URL or digest")
-        target = root / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        digest = hashlib.sha256()
-        with urllib.request.urlopen(item["url"], timeout=600) as response, target.open("wb") as file:
-            if not response.geturl().startswith("https://"):
-                raise ValueError("Artifact redirected outside HTTPS")
-            while chunk := response.read(1024 * 1024):
-                digest.update(chunk)
-                file.write(chunk)
-        if digest.hexdigest() != item["sha256"]:
-            raise ValueError(f"Artifact digest mismatch: {relative}")
+        expected_size = item.get("size")
+        if expected_size is not None and (type(expected_size) is not int or expected_size < 0):
+            raise ValueError("Invalid artifact size")
+        _download_verified_artifact(
+            item["url"],
+            root / relative,
+            relative,
+            expected_sha256=item["sha256"],
+            expected_size=expected_size,
+        )
 
 
 def publish(manifest: dict, root: Path, public_base: str) -> None:
@@ -985,16 +1195,32 @@ def _check_stable_page_state(
 
 
 def _verify_public_head_size(public_base: str, key: str, expected_size: int) -> None:
-    request = urllib.request.Request(f"{public_base.rstrip('/')}/{key}", method="HEAD")
-    with urllib.request.urlopen(request, timeout=60) as response:
-        if response.headers.get("Content-Length") != str(expected_size):
-            raise ValueError(f"Channel read-back differs: {key}")
+    url = f"{public_base.rstrip('/')}/{key}"
+
+    def check() -> None:
+        request = urllib.request.Request(url, method="HEAD")
+        with _open_public_response(request, timeout=_DOWNLOAD_READ_TIMEOUT) as response:
+            _require_https_response(response, "Channel read-back")
+            if _parse_content_length(response.headers) != expected_size:
+                raise ValueError(f"Channel read-back differs: {key}")
+
+    _retry_public_read(f"HEAD {key}", check)
 
 
 def _verify_public_bytes(public_base: str, key: str, expected_bytes: bytes) -> None:
-    with urllib.request.urlopen(f"{public_base.rstrip('/')}/{key}", timeout=60) as response:
-        if response.read() != expected_bytes:
+    url = f"{public_base.rstrip('/')}/{key}"
+
+    def check() -> None:
+        with _open_public_response(url, timeout=_DOWNLOAD_READ_TIMEOUT) as response:
+            _require_https_response(response, "Channel read-back")
+            content_length = _parse_content_length(response.headers)
+            body = response.read()
+        if content_length is not None and len(body) < content_length:
+            raise http.client.IncompleteRead(body, content_length - len(body))
+        if body != expected_bytes:
             raise ValueError(f"Channel read-back differs: {key}")
+
+    _retry_public_read(f"GET {key}", check)
 
 
 @dataclass(frozen=True)
@@ -1138,12 +1364,24 @@ def _pointer_publisher(tag: str, public_base: str):
     def publish_pointer(key: str, file: Path, *, upload: bool = True) -> None:
         if upload:
             put(tag=tag, key=key, file=file, key_is_full=True)
-        digest = hashlib.sha256()
-        with urllib.request.urlopen(f"{public_base.rstrip('/')}/{key}", timeout=60) as response:
-            while chunk := response.read(1024 * 1024):
-                digest.update(chunk)
-        if digest.hexdigest() != sha256_file(file):
-            raise ValueError(f"Channel read-back differs: {key}")
+        expected_digest = sha256_file(file)
+        url = f"{public_base.rstrip('/')}/{key}"
+
+        def check() -> None:
+            digest = hashlib.sha256()
+            bytes_read = 0
+            with _open_public_response(url, timeout=_DOWNLOAD_READ_TIMEOUT) as response:
+                _require_https_response(response, "Channel read-back")
+                content_length = _parse_content_length(response.headers)
+                while chunk := response.read(_DOWNLOAD_CHUNK_SIZE):
+                    digest.update(chunk)
+                    bytes_read += len(chunk)
+            if content_length is not None and bytes_read < content_length:
+                raise http.client.IncompleteRead(b"", content_length - bytes_read)
+            if digest.hexdigest() != expected_digest:
+                raise ValueError(f"Channel read-back differs: {key}")
+
+        _retry_public_read(f"GET {key}", check)
 
     return publish_pointer
 

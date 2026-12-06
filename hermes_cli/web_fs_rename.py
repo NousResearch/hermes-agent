@@ -256,6 +256,22 @@ def _map_rename_oserror(exc: OSError) -> HTTPException:
     return HTTPException(status_code=400, detail=exc.strerror or str(exc) or "Could not rename path")
 
 
+def _is_case_only_same_entry(source: Path, destination: Path) -> bool:
+    """True when *destination* aliases *source* solely by case folding on a case-insensitive filesystem."""
+    if source.name == destination.name or source.name.casefold() != destination.name.casefold():
+        return False
+    try:
+        entries = os.listdir(source.parent)
+    except OSError:
+        return False
+    if destination.name in entries or source.name not in entries:
+        return False
+    try:
+        return os.path.samestat(os.lstat(source), os.lstat(destination))
+    except OSError:
+        return False
+
+
 def rename_local(
     raw_path: str,
     raw_name: str,
@@ -282,11 +298,14 @@ def rename_local(
     footprint = _collect_footprint(source)
     for entry in footprint:
         _check_policy_on_path(entry, refuse_sensitive_write=refuse_sensitive_write, locked_root=policy.locked_root)
-        mapped = destination if entry == source else destination / entry.relative_to(source)
+        mapped = destination if os.fspath(entry) == os.fspath(source) else destination / entry.relative_to(source)
         _check_policy_on_path(mapped, refuse_sensitive_write=refuse_sensitive_write, locked_root=policy.locked_root)
 
+    exact_same_spelling = source.name == name
+    case_only_same_entry = not exact_same_spelling and _is_case_only_same_entry(source, destination)
+
     lock_targets = [*footprint]
-    if destination != source:
+    if not exact_same_spelling and not case_only_same_entry:
         lock_targets.append(destination)
 
     with contextlib.ExitStack() as stack:
@@ -296,8 +315,14 @@ def rename_local(
         except LiveConnectionError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-        if destination == source:
+        if exact_same_spelling:
             return source
+        if case_only_same_entry:
+            try:
+                os.rename(source, destination)
+            except OSError as exc:
+                raise _map_rename_oserror(exc) from exc
+            return destination
         if os.path.lexists(destination):
             raise HTTPException(status_code=409, detail="Path already exists")
         try:

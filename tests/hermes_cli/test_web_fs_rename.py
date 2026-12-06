@@ -650,3 +650,47 @@ def test_rename_aborts_when_directory_contains_unreadable_subtree(fs_workspace):
         for candidate in (locked, work / "outer-moved" / "locked"):
             if candidate.exists():
                 os.chmod(candidate, 0o700)
+
+
+@pytest.mark.platforms("windows", "macos")
+def test_rename_case_only_updates_on_disk_spelling(fs_workspace):
+    _user, _home, work, client = fs_workspace
+    src = work / "notes.txt"
+    src.write_text("case-check")
+
+    resp = _rename(client, str(src), "Notes.txt")
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"ok": True, "path": str(work / "Notes.txt")}
+    entries = os.listdir(work)
+    assert "Notes.txt" in entries
+    assert "notes.txt" not in entries
+    assert (work / "Notes.txt").read_text() == "case-check"
+
+
+@pytest.mark.platforms("posix")
+def test_rename_case_only_and_hardlink_conflict_distinction(fs_workspace, monkeypatch):
+    from hermes_cli import web_fs_rename
+
+    _user, _home, work, client = fs_workspace
+    # Hardlink with different case on a case-sensitive FS is a distinct entry -> 409.
+    a = work / "alpha.txt"
+    b = work / "Alpha.txt"
+    a.write_text("shared")
+    os.link(a, b)
+    conflict = _rename(client, str(a), "Alpha.txt")
+    assert conflict.status_code == 409
+    assert "alpha.txt" in os.listdir(work)
+    assert "Alpha.txt" in os.listdir(work)
+
+    # Pure helper: simulated case-insensitive FS where os.listdir only has lowercase spelling
+    # and destination aliases the same inode -> recognized as case-only same-entry rename.
+    single = work / "beta.txt"
+    single.write_text("only")
+    orig_lstat = web_fs_rename.os.lstat
+    monkeypatch.setattr(
+        web_fs_rename.os,
+        "lstat",
+        lambda p, *args, **kw: orig_lstat(single) if Path(p) == work / "Beta.txt" else orig_lstat(p, *args, **kw),
+    )
+    assert web_fs_rename._is_case_only_same_entry(single, work / "Beta.txt") is True
+    assert web_fs_rename._is_case_only_same_entry(a, b) is False

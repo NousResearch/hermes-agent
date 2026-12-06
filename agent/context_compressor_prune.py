@@ -192,6 +192,49 @@ class ProactivePruneMixin:
             self._prune_stale_generations = latched
         return latched
 
+    def rearm_stale_generation(self, messages: list[dict[str, Any]]) -> Optional[list[dict[str, Any]]]:
+        """Reload a latched stale generation from the store, or return None (fail closed).
+
+        The latch stops the per-iteration compare, but it is keyed on the held tip: a generation ANOTHER
+        writer rewrote in place keeps its row ids, so the verdict can never change by re-deriving it from the
+        dicts this process holds. A turn boundary is the one place a reload is safe -- everything from
+        ``current_turn_user_idx`` on is still unwritten, so only the durable prefix is replaced.
+
+        Adoption requires the durable read to carry exactly the rows held, in the same order. Anything else
+        (an append by another surface, a compaction that archived them, a failed read, a partially flushed
+        prefix) leaves the latch in place: one more locked-out generation is cheaper than a transcript that
+        lost a row. Fail-closed in the same direction as ``_adopt_grown_durable_parent``.
+        """
+        session_id = getattr(self, "_session_id", "") or ""
+        if not session_id:
+            return None
+        latch = self._prune_stale_latch()
+        if latch.get(session_id, _NO_LATCH) == _NO_LATCH:  # nothing latched: no read, no cost
+            return None
+        store = self._store_interface()
+        if store is None:
+            return None
+        from agent.conversation_compression_store import _read_conversation
+
+        try:
+            durable = _read_conversation(store, session_id, include_row_ids=True)
+        except Exception:  # health: allow BLE001 -- a failed read keeps the latch, never drops a row
+            logger.warning("Proactive prune rearm skipped: durable read failed (session=%s)", session_id)
+            return None
+        held_ids = [m.get("_row_id") if isinstance(m, dict) else None for m in messages]
+        if not held_ids or not all(isinstance(rid, int) and not isinstance(rid, bool) for rid in held_ids):
+            return None
+        if len(durable) != len(messages) or [m.get("_row_id") for m in durable] != held_ids:
+            return None
+        # The prefix is durable by construction: stamp it, or the next persist walk re-inserts it as new.
+        _cc().stamp_db_persisted_markers(durable)
+        latch.pop(session_id, None)
+        logger.info(
+            "Proactive prune re-armed for session=%s: durable prefix reloaded over held tip row %s",
+            session_id, held_ids[-1],
+        )
+        return durable
+
     def prune_tool_results_only(
         self, messages: list[dict[str, Any]], current_tokens: int | None = None, *, cold_cache: bool = False,
         turn_start: int | None = None,
@@ -271,6 +314,12 @@ class ProactivePruneMixin:
         if before - sum(_estimate_msg_budget_tokens(m) for m in pruned_msgs) < min_reclaim:
             self._warn_reclamation_no_op("prune:reclaim_below_minimum", current_tokens, before=before)
             return messages, 0
+        # A latched generation already refused, and nothing changes until the held set does: skip BEFORE the
+        # archive write. (This check used to sit after it, so every latched iteration wrote original files it
+        # never discarded -- reclamation paid disk instead of nothing.)
+        held_tip = _held_tip_row_id(messages)
+        if session_db and session_id and self._prune_stale_latch().get(session_id, _NO_LATCH) == held_tip:
+            return messages, 0
         # No information loss: every shortened result's original goes to disk first and its stub names the
         # file; a result whose write fails stays whole, so the gate is re-checked on what is left.
         from tools.results import archive_pruned_originals, discard_archives
@@ -296,13 +345,7 @@ class ProactivePruneMixin:
             StaleHeldHistory = _cc_.StaleHeldHistory
             _DB_PERSISTED_MARKER = _cc_._DB_PERSISTED_MARKER
             rewritten = None
-            held_tip = _held_tip_row_id(messages)
             latch = self._prune_stale_latch()
-            if latch.get(session_id, _NO_LATCH) == held_tip:
-                # This generation already paid for the store compare and refused: nothing can change until
-                # this process restamps the held rows (its own commit) or rebinds the session, so skip
-                # BEFORE the per-row compare instead of re-deriving the same verdict every iteration.
-                return messages, 0
             try:
                 # Raises StaleHeldHistory when another compaction already won, for both commit paths.
                 store = self._store_interface()

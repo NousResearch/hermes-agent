@@ -14,6 +14,8 @@ import pytest
 from agent.context_compressor import _estimate_msg_budget_tokens
 from agent import context_compressor as compressor_module
 from agent.conversation_compression_archive import held_message
+from agent.turn_context_compaction import CompactionOutcome
+from agent.turn_proactive_prune import turn_start_cold_prune
 from persistence.conversation.messages import (
     ConversationRequest,
     NewMessage,
@@ -736,3 +738,100 @@ def test_the_stale_latch_clears_when_the_prune_rearms(store, caplog) -> None:
 
     latch = [r for r in caplog.records if "is off for session=" in r.getMessage()]
     assert len(latch) == 2  # one per generation: the reset cleared the first
+
+
+# --- the rearm: the latch quieted the lockout, it did not end it -------------------------------------------
+
+
+def _latched_generation(store, session_id: str):
+    """A generation another writer rewrote in place, already refused once (so the latch is set)."""
+    seed_session(store, session_id, "telegram")
+    seed_messages(store, session_id, *_history())
+    agent = _build_agent(store, session_id)
+    _configure_pruning(agent)
+    held = conversation(store, session_id, _WITH_ROW_IDS)
+    user_row = next(m for m in held if m.get("role") == "user")
+    assert store.messages.set_user_message_content(
+        session_id, user_row["_row_id"], "edited elsewhere while we held it") is True
+    refused, count = agent.context_compressor.prune_tool_results_only(held, current_tokens=120_000)
+    assert (refused, count) == (held, 0)
+    assert session_id in agent.context_compressor._prune_stale_latch()
+    return agent, held
+
+
+def _turn_outcome(messages: list[dict], idx: int) -> CompactionOutcome:
+    return CompactionOutcome(messages=messages, active_system_prompt="sys", conversation_history=None,
+                             current_turn_user_idx=idx)
+
+
+def test_a_latched_generation_rearms_at_turn_start_and_the_prune_commits(store) -> None:
+    """The latch alone makes the lockout quiet, not finite: it clears only when this process commits.
+
+    A generation another writer rewrote IN PLACE keeps its row ids, so re-deriving the verdict from the held
+    dicts can only ever reproduce it. The turn boundary is where the durable prefix can be reloaded without
+    touching the current turn's unwritten rows -- and the rearm must not inherit the cold-cache gate, or a
+    warm session stays locked out for the rest of its life.
+    """
+    session_id = "PRUNE_REARM_AT_TURN_START"
+    agent, held = _latched_generation(store, session_id)
+    durable = conversation(store, session_id, _WITH_ROW_IDS)
+    live_user = {"role": "user", "content": "next question"}
+    out = _turn_outcome(held + [live_user], len(held))
+
+    with patch("agent.turn_proactive_prune.prompt_cache_is_cold", return_value=False):  # warm cache
+        turn_start_cold_prune(agent, out, "t")
+
+    assert [m.get("content") for m in out.messages[:-1]] == [m.get("content") for m in durable]
+    assert [m.get("_row_id") for m in out.messages[:-1]] == [m["_row_id"] for m in durable]
+    assert out.messages[-1] is live_user  # the unwritten turn row is untouched
+    assert out.current_turn_user_idx == len(held)  # same length: the index still names the user row
+    assert session_id not in agent.context_compressor._prune_stale_latch()
+
+    result, count = agent.context_compressor.prune_tool_results_only(out.messages, current_tokens=120_000)
+    assert result is not out.messages and count > 0  # the free path is live again
+    assert isinstance(_model_config(store, session_id)[_REARM_KEY], (int, float))
+
+
+@pytest.mark.parametrize("failure", ["raises", "grew"])
+def test_a_failed_rearm_keeps_the_lockout_and_the_live_turn(store, caplog, failure) -> None:
+    """Fail closed in the same direction as `_adopt_grown_durable_parent`: one more locked-out generation
+    is cheaper than a transcript that lost a row."""
+    session_id = f"PRUNE_REARM_FAIL_CLOSED_{failure.upper()}"
+    agent, held = _latched_generation(store, session_id)
+    durable = conversation(store, session_id, _WITH_ROW_IDS)
+    live_user = {"role": "user", "content": "next question"}
+    original = held + [live_user]
+    out = _turn_outcome(original, len(held))
+    latch_before = dict(agent.context_compressor._prune_stale_latch())
+
+    if failure == "raises":
+        patcher = patch("agent.conversation_compression_store._read_conversation",
+                        side_effect=RuntimeError("store down"))
+    else:  # another surface appended: the rows held are no longer the whole durable generation
+        patcher = patch("agent.conversation_compression_store._read_conversation",
+                        return_value=durable + [{"role": "user", "content": "appended", "_row_id": 10**7}])
+
+    with patcher, caplog.at_level(logging.WARNING, logger="agent.context_compressor"):
+        turn_start_cold_prune(agent, out, "t")
+
+    assert out.messages is original  # nothing replaced, nothing dropped
+    assert out.messages[-1] is live_user
+    assert out.current_turn_user_idx == len(held)
+    assert agent.context_compressor._prune_stale_latch() == latch_before
+    told = [r for r in caplog.records if "rearm skipped" in r.getMessage()]
+    assert len(told) == (1 if failure == "raises" else 0)
+
+
+def test_a_latched_iteration_writes_no_archive_files(store) -> None:
+    """The fast path must return BEFORE the archive write: landing after it, it paid disk for every
+    latched iteration and abandoned the files (the three sibling early returns all discard them)."""
+    session_id = "PRUNE_LATCH_NO_ARCHIVE_WRITES"
+    agent, held = _latched_generation(store, session_id)
+
+    from tools.results import archive_pruned_originals as real_archive
+    with patch("tools.results.archive_pruned_originals", wraps=real_archive) as archive:
+        first = agent.context_compressor.prune_tool_results_only(held, current_tokens=120_000)
+        second = agent.context_compressor.prune_tool_results_only(held, current_tokens=120_000)
+
+    assert first == (held, 0) and second == (held, 0)
+    assert archive.call_count == 0  # both iterations were latched: neither reached the write

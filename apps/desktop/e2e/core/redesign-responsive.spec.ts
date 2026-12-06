@@ -143,8 +143,6 @@ test('redesigned web app stays usable on touch screens and restores the classic 
       await page.getByRole('button', { name: 'Show sidebar', exact: true }).tap()
     }
 
-    const sidebarWidth = (await page.locator('.portal-sidebar').boundingBox())!.width
-
     // Dark lets the wing show through the translucent sidebar as a faint trace; light's 98%-opaque
     // sidebar veil keeps it at most a trace (tokens/color.css --portal-sidebar-panel-background).
     for (const colorScheme of ['dark', 'light'] as const) {
@@ -156,8 +154,9 @@ test('redesigned web app stays usable on touch screens and restores the classic 
     await go('/settings?tab=config:appearance&page=window-layout')
     await page.getByRole('button', { name: 'Simple', exact: true }).tap()
     await go('/')
-    // Simple mode hides the developer tool panel, so its "Open in this panel" door is gone.
-    await expect(page.getByRole('button', { name: 'Open in this panel', exact: true })).toBeHidden()
+    // Simple mode replaces Engineer's chat-bar tool controls with the floating Simple panel toggle.
+    await expect(page.locator('[data-slot="portal-simple-panel-toggle"]')).toBeVisible()
+    await expect(page.locator('[data-slot="portal-side-panel-toggle"]')).toBeHidden()
     await go('/settings?tab=config:appearance&page=window-layout')
     await page
       .locator('[id="setting-field-appearance.interface-mode"]')
@@ -168,8 +167,7 @@ test('redesigned web app stays usable on touch screens and restores the classic 
     const settings = page.locator('[data-page-surface]')
     const rail = page.locator('[data-slot="global-nav"]')
     // Settings is a sibling of the shell: it must still clear the rail rather than inherit classic
-    // geometry. Portal Settings has no internal nav column; its page card runs from the rail to the
-    // window's end, while a classic-style nav (if one is ever mounted again) shares the sidebar width.
+    // geometry, and its page card runs from the rail to the window's end.
     await expect
       .poll(
         async () => {
@@ -180,23 +178,17 @@ test('redesigned web app stays usable on touch screens and restores the classic 
         { timeout: 5000 }
       )
       .toBeCloseTo(0)
-    const settingsNav = settings.locator('[data-tour="overlay-nav"]')
+    await expect
+      .poll(
+        async () => {
+          const bounds = (await settings.boundingBox())!
+          const windowWidth = page.viewportSize()!.width
 
-    if ((await settingsNav.count()) > 0) {
-      await expect.poll(async () => (await settingsNav.boundingBox())!.width, { timeout: 5000 }).toBe(sidebarWidth)
-    } else {
-      await expect
-        .poll(
-          async () => {
-            const bounds = (await settings.boundingBox())!
-            const windowWidth = page.viewportSize()!.width
-
-            return Math.round(windowWidth - (bounds.x + bounds.width))
-          },
-          { timeout: 5000 }
-        )
-        .toBeLessThanOrEqual(1)
-    }
+          return Math.abs(windowWidth - (bounds.x + bounds.width))
+        },
+        { timeout: 5000 }
+      )
+      .toBeLessThanOrEqual(1)
     // Portal Safety renders its advanced fields in the shared disclosure (a native <details>).
     const advancedSafety = page.locator('details.global-settings-disclosure')
     await advancedSafety.locator('summary').tap()

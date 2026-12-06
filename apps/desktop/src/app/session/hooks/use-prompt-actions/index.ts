@@ -77,7 +77,15 @@ import {
 } from './rewind'
 import { useSlashCommand } from './slash'
 import { captureSteeringSession } from './steering-session'
-import { beginStop, clearStoppedTurnPanels, finishStop, revertStoppedTurn, stopInterruptParams } from './stop-turn'
+import {
+  beginStop,
+  claimStopRetry,
+  clearStoppedTurnPanels,
+  finishStop,
+  offerStopRetry,
+  revertStoppedTurn,
+  stopInterruptParams
+} from './stop-turn'
 import { captureSubmissionDestination } from './submission-destination'
 import { useSubmitPrompt } from './submit'
 import { uploadServerOwnedImage } from './upload-server-image'
@@ -808,12 +816,15 @@ export function usePromptActions({
           }
         }
       } catch (err) {
-        // The agent is still working: the turn reads running again, with a Retry. Not when the turn
-        // settled (or another Stop began) meanwhile: that state is newer than this Stop's.
+        // The agent is still working: the turn reads running again, with a Retry for that same turn
+        // only (never the chat's next one). Not when the turn settled (or another Stop began)
+        // meanwhile: that state is newer than this Stop's.
         const { before, stopped } = attempt
+        let retry = false
 
         if (finishStop(attempt, currentState()) && before && stopped) {
           const reverted = updateSessionState(sessionId, current => revertStoppedTurn(current, before, stopped))
+          retry = offerStopRetry(attempt, reverted)
 
           if (inFront()) {
             setMutableRef(busyRef, reverted.busy)
@@ -821,9 +832,13 @@ export function usePromptActions({
           }
         }
 
-        notifyError(err, copy.stopFailed, {
-          action: { label: copy.stopRetry, onClick: () => void stopSessionRef.current(sessionId, storedSessionId) }
-        })
+        const onRetry = () => {
+          if (claimStopRetry(attempt, currentState())) {
+            void stopSessionRef.current(sessionId, storedSessionId)
+          }
+        }
+
+        notifyError(err, copy.stopFailed, retry ? { action: { label: copy.stopRetry, onClick: onRetry } } : {})
       }
     },
     [activeSessionIdRef, busyRef, copy.stopFailed, copy.stopRetry, requestGateway, updateSessionState]

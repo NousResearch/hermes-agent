@@ -1,7 +1,12 @@
 import type { SessionInfo } from '@/hermes'
 import type { AgentChatOrder } from '@/store/agent-sidebar-preferences'
 import type { SidebarOrdering } from '@/store/layout'
-import { type SessionDotState, sessionStatusBucket, type SessionStatusBucket, sessionStatusRank } from '@/store/session-dot-state'
+import {
+  type SessionDotState,
+  sessionStatusBucket,
+  type SessionStatusBucket,
+  sessionStatusRank
+} from '@/store/session-dot-state'
 import { sessionCostUsd } from '@/store/sidebar-archive'
 
 import { orderAgentChats } from './agent-chat-order'
@@ -12,10 +17,7 @@ export function effectivePortalOrdering(ordering: SidebarOrdering): SidebarOrder
   return ordering === 'manual' ? 'updated' : ordering
 }
 
-export function hasPortalSessionFilter(
-  statusFilter: readonly SessionStatusBucket[],
-  showArchived: boolean
-): boolean {
+export function hasPortalSessionFilter(statusFilter: readonly SessionStatusBucket[], showArchived: boolean): boolean {
   return statusFilter.length > 0 || showArchived
 }
 

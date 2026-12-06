@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Callable, List, Optional, Sequence, Set, Tuple, Union
 
+from rich.cells import cell_len, set_cell_size
+
 from hermes_cli.colors import Colors, color
 
 # Rich radiolist rows: (text, style). style is None | "yellow" | "dim" | "green" | "red". Plain ``str`` works too.
@@ -155,16 +157,32 @@ def _draw_title_and_hint(stdscr, title: str, hint: str, max_x: int, *, hint_row:
     _addnstr(stdscr, hint_row, 0, hint, max_x - 1, curses.A_DIM)
 
 
-def _draw_segments(stdscr, y: int, x: int, segments, max_x: int) -> None:
-    """Draw ``(text, attr)`` segments left to right from column ``x``, clipped at the edge."""
+def _draw_segments(
+    stdscr, y: int, x: int, segments: Sequence[tuple[str, int]], max_x: int,
+    *, mark_overflow: bool = False,
+) -> None:
+    """Draw styled text within the available terminal cells."""
+    remaining = max_x - 1 - x
+    if remaining <= 0:
+        return
+    clipped = mark_overflow and sum(cell_len(text) for text, _ in segments) > remaining
+    if clipped:
+        remaining -= 1  # Reserve a cell for the ellipsis.
+
     col = x
     for text, attr in segments:
-        remaining = max_x - 1 - col
-        if remaining <= 0:
-            break
-        chunk = text[:remaining]
-        _addnstr(stdscr, y, col, chunk, remaining, attr)
-        col += len(chunk)
+        if not text:
+            continue
+        width = cell_len(text)
+        if width >= remaining:
+            chunk = set_cell_size(text, remaining)
+            if clipped:
+                chunk += "…"
+            _addnstr(stdscr, y, col, chunk, len(chunk), attr)
+            return
+        _addnstr(stdscr, y, col, text, len(text), attr)
+        col += width
+        remaining -= width
 
 
 def _draw_description_line(stdscr, y: int, text: str, max_x: int) -> None:
@@ -187,14 +205,9 @@ def _draw_radio_item(
     stdscr, y: int, x: int, item: RadioItem, max_x: int, *, is_cursor: bool) -> None:
     """Draw a plain or segmented radiolist item starting at column ``x``."""
     import curses
-    if isinstance(item, str):
-        attr = _curses_style_attr(curses, None, is_cursor=is_cursor)
-        _addnstr(stdscr, y, x, item, max(0, max_x - 1 - x), attr)
-        return
-    _draw_segments(
-        stdscr, y, x,
-        ((text, _curses_style_attr(curses, style, is_cursor=is_cursor)) for text, style in item),
-        max_x)
+    segments = [(item, None)] if isinstance(item, str) else item
+    styled = [(text, _curses_style_attr(curses, style, is_cursor=is_cursor)) for text, style in segments]
+    _draw_segments(stdscr, y, x, styled, max_x, mark_overflow=True)
 
 
 def _draw_plain_row(stdscr, y: int, line: str, max_x: int, *, is_cursor: bool) -> None:

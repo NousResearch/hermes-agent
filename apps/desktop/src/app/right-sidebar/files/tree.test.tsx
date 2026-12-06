@@ -209,4 +209,72 @@ describe('ProjectTree context-menu clicks', () => {
       resetRemoteFsRenameSupport()
     }
   })
+
+  it('keeps polling explicitly pending SSH fs_rename probes at capped interval past bounded failure retries', async () => {
+    const { $renamingPath } = await import('@/store/file-actions')
+    const { resetRemoteFsRenameSupport } = await import('@/lib/remote-fs-rename')
+    const { $connection } = await import('@/store/session')
+    vi.useFakeTimers()
+    let statusCalls = 0
+    const api = vi.fn(async ({ path }: { path: string }) => {
+      if (path === '/api/status') {
+        statusCalls += 1
+        // 5 consecutive pending responses (> 3 transport-failure retries), then confirmed true on #6.
+        if (statusCalls <= 5) {
+          return { fs_rename: false, fs_rename_pending: true }
+        }
+
+        return { fs_rename: true }
+      }
+
+      return {}
+    })
+
+    globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    vi.stubGlobal('hermesDesktop', { api })
+    $connection.set({ connectionId: 'ssh-slow-gw', mode: 'remote', profile: 'default' } as never)
+    resetRemoteFsRenameSupport()
+    $renamingPath.set(null)
+
+    try {
+      const rendered = renderTree()
+
+      // Initial mount probe + 5 scheduled capped retries (2s, 5s, 10s, 10s, 10s = 37s total).
+      for (const stepMs of [0, 2_000, 5_000, 10_000, 10_000, 10_000]) {
+        await vi.advanceTimersByTimeAsync(stepMs)
+      }
+
+      expect(statusCalls).toBe(6)
+      // Once confirmed true, no further timers fire even after another minute.
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(statusCalls).toBe(6)
+
+      // F2 now unlocks inline rename on the mounted tree.
+      fireEvent.click(screen.getByText('a.ts'))
+      fireEvent.keyDown(screen.getByText('a.ts'), { key: 'F2' })
+      expect($renamingPath.get()).toBe('/w/a.ts')
+      rendered.unmount()
+
+      // Transport failures remain bounded to initial attempt + 3 retries (4 total).
+      let failCalls = 0
+      const failApi = vi.fn(async () => {
+        failCalls += 1
+        throw new Error('network down')
+      })
+      vi.stubGlobal('hermesDesktop', { api: failApi })
+      $connection.set({ connectionId: 'flaky-gw', mode: 'remote', profile: 'default' } as never)
+      resetRemoteFsRenameSupport()
+
+      const failRendered = renderTree()
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(failCalls).toBe(4)
+      failRendered.unmount()
+    } finally {
+      vi.useRealTimers()
+      delete globalThis.document.documentElement.dataset.hermesDesktopHost
+      $connection.set(null)
+      $renamingPath.set(null)
+      resetRemoteFsRenameSupport()
+    }
+  })
 })

@@ -13,7 +13,11 @@ import {
   ensureRemoteFsRenameSupport,
   isDesktopFsRemoteMode
 } from '@/lib/desktop-fs'
-import { didRemoteFsRenameProbeFail, REMOTE_FS_RENAME_RETRY_DELAYS_MS } from '@/lib/remote-fs-rename'
+import {
+  didRemoteFsRenameProbeFail,
+  isRemoteFsRenameProbePending,
+  REMOTE_FS_RENAME_RETRY_DELAYS_MS
+} from '@/lib/remote-fs-rename'
 import { cn } from '@/lib/utils'
 import { type RepoChangeKind, repoChangeKindForPath } from '@/store/coding-status'
 import { $renamingPath, beginInlineRename } from '@/store/file-actions'
@@ -85,21 +89,35 @@ export function ProjectTree({
     }
 
     let cancelled = false
-    let retryIndex = 0
+    let pendingAttempts = 0
+    let failureAttempts = 0
     let timer: ReturnType<typeof setTimeout> | undefined
 
     const runProbe = async () => {
       await ensureRemoteFsRenameSupport()
 
-      if (
-        cancelled ||
-        !didRemoteFsRenameProbeFail(remoteCacheKey) ||
-        retryIndex >= REMOTE_FS_RENAME_RETRY_DELAYS_MS.length
-      ) {
+      if (cancelled) {
         return
       }
 
-      const delayMs = REMOTE_FS_RENAME_RETRY_DELAYS_MS[retryIndex++]
+      // Explicitly pending SSH probes keep polling at a capped interval while mounted;
+      // transient transport failures retain bounded backoff; confirmed true/false stops.
+      let delayMs: number | undefined
+
+      if (isRemoteFsRenameProbePending(remoteCacheKey)) {
+        delayMs =
+          REMOTE_FS_RENAME_RETRY_DELAYS_MS[Math.min(pendingAttempts++, REMOTE_FS_RENAME_RETRY_DELAYS_MS.length - 1)]
+      } else if (
+        didRemoteFsRenameProbeFail(remoteCacheKey) &&
+        failureAttempts < REMOTE_FS_RENAME_RETRY_DELAYS_MS.length
+      ) {
+        delayMs = REMOTE_FS_RENAME_RETRY_DELAYS_MS[failureAttempts++]
+      }
+
+      if (delayMs === undefined) {
+        return
+      }
+
       timer = setTimeout(() => {
         void runProbe()
       }, delayMs)

@@ -488,7 +488,9 @@ describe('desktop filesystem facade', () => {
   })
 
   it('retries after a transient status probe failure and refreshes stale false results after TTL', async () => {
-    const { didRemoteFsRenameProbeFail, REMOTE_FS_RENAME_FALSE_TTL_MS } = await import('./remote-fs-rename')
+    const { didRemoteFsRenameProbeFail, isRemoteFsRenameProbePending, REMOTE_FS_RENAME_FALSE_TTL_MS } = await import(
+      './remote-fs-rename'
+    )
 
     $connection.set({ connectionId: 'flaky-gw', mode: 'remote', profile: 'default' } as never)
     const key = desktopFsCacheKey()
@@ -506,15 +508,17 @@ describe('desktop filesystem facade', () => {
     expect(canRenameDesktopFiles()).toBe(true)
 
     // Pending SSH probe (`fs_rename_pending: true`) must NOT cache confirmed false and must
-    // signal retry so mounted File Browser trees pick up True once the background probe completes (A18).
+    // mark pending (distinct from transport failure) so mounted trees keep polling until settled (A18).
     $connection.set({ connectionId: 'ssh-warming-gw', mode: 'remote', profile: 'default' } as never)
     const sshKey = desktopFsCacheKey()
     api.mockImplementationOnce(async () => ({ fs_rename: false, fs_rename_pending: true }))
     await expect(ensureRemoteFsRenameSupport()).resolves.toBe(false)
-    expect(didRemoteFsRenameProbeFail(sshKey)).toBe(true)
+    expect(isRemoteFsRenameProbePending(sshKey)).toBe(true)
+    expect(didRemoteFsRenameProbeFail(sshKey)).toBe(false)
     expect(canRenameDesktopFiles()).toBe(false)
     api.mockImplementationOnce(async () => ({ fs_rename: true }))
     await expect(ensureRemoteFsRenameSupport()).resolves.toBe(true)
+    expect(isRemoteFsRenameProbePending(sshKey)).toBe(false)
     expect(didRemoteFsRenameProbeFail(sshKey)).toBe(false)
     expect(canRenameDesktopFiles()).toBe(true)
 

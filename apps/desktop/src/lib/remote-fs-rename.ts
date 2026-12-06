@@ -23,6 +23,7 @@ export const REMOTE_FS_RENAME_RETRY_DELAYS_MS = [2_000, 5_000, 10_000] as const
 const inFlightProbes = new Map<string, Promise<boolean>>()
 const falseProbedAt = new Map<string, number>()
 const failedProbeKeys = new Set<string>()
+const pendingProbeKeys = new Set<string>()
 
 export function isRemoteFsRenameSupported(
   cacheKey: string,
@@ -35,8 +36,13 @@ export function didRemoteFsRenameProbeFail(cacheKey: string): boolean {
   return failedProbeKeys.has(cacheKey)
 }
 
+export function isRemoteFsRenameProbePending(cacheKey: string): boolean {
+  return pendingProbeKeys.has(cacheKey)
+}
+
 export function markRemoteFsRenameSupport(cacheKey: string, supported: boolean): void {
   failedProbeKeys.delete(cacheKey)
+  pendingProbeKeys.delete(cacheKey)
 
   if (supported) {
     falseProbedAt.delete(cacheKey)
@@ -57,6 +63,7 @@ export function resetRemoteFsRenameSupport(): void {
   inFlightProbes.clear()
   falseProbedAt.clear()
   failedProbeKeys.clear()
+  pendingProbeKeys.clear()
   $remoteFsRenameByKey.set({})
 }
 
@@ -129,9 +136,10 @@ export function probeRemoteFsRenameSupport(target: RemoteFsRenameTarget): Promis
   })
     .then(status => {
       // Gateway is asynchronously probing an SSH workspace off the liveness path: keep
-      // the rename guard active and let mounted File Browser trees retry shortly.
+      // the rename guard active and let mounted File Browser trees keep polling until settled.
       if (status?.fs_rename_pending === true && status?.fs_rename !== true) {
-        failedProbeKeys.add(target.cacheKey)
+        failedProbeKeys.delete(target.cacheKey)
+        pendingProbeKeys.add(target.cacheKey)
 
         return false
       }
@@ -142,6 +150,7 @@ export function probeRemoteFsRenameSupport(target: RemoteFsRenameTarget): Promis
       return supported
     })
     .catch(() => {
+      pendingProbeKeys.delete(target.cacheKey)
       failedProbeKeys.add(target.cacheKey)
 
       return false

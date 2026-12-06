@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { HermesConnection } from '@/global'
 import { type I18nContextValue, I18nProvider, useI18n } from '@/i18n'
 import type { CustomEndpointsResponse } from '@/types/hermes'
 
@@ -13,12 +13,9 @@ const notify = vi.fn()
 const notifyError = vi.fn()
 const triggerHaptic = vi.fn()
 
-vi.mock('@/store/profile', () => ({
-  $activeGatewayProfile: atom('default'),
-  $profiles: atom([]),
-  refreshProfiles: async () => {},
-  normalizeProfileKey: (p: string | null) => p || 'default',
-  profileLabel: (p: { display_name?: string; name: string }) => p.display_name || p.name
+vi.mock(import('@/store/profile'), async importOriginal => ({
+  ...(await importOriginal()),
+  refreshProfiles: async () => {}
 }))
 
 vi.mock('@/hermes', async importOriginal => ({
@@ -42,6 +39,7 @@ vi.mock('@/store/notifications', () => ({
 const { CustomEndpointsSettings } = await import('./custom-endpoints-settings')
 const { $activeGatewayProfile, $profiles } = await import('@/store/profile')
 const { $settingsScopeOverride } = await import('@/store/settings-scope')
+const { $connection } = await import('@/store/session')
 
 const emptyResponse: CustomEndpointsResponse = {
   current: { base_url: '', model: '', provider: '' },
@@ -67,6 +65,7 @@ const savedResponse: CustomEndpointsResponse = {
 }
 
 beforeEach(() => {
+  $connection.set(null)
   $activeGatewayProfile.set('default')
   $settingsScopeOverride.set(null)
   $profiles.set([])
@@ -74,6 +73,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $connection.set(null)
   vi.clearAllMocks()
   $settingsScopeOverride.set(null)
 })
@@ -197,6 +197,19 @@ describe('CustomEndpointsSettings', () => {
       expect.objectContaining({ name: 'Studio gateway' }),
       'content-studio'
     )
+  })
+
+  it('reloads endpoints when the active gateway connection changes', async () => {
+    // Endpoint reads ride the ambient connection; the same profile name on a
+    // second machine is a different endpoint list.
+    getCustomEndpoints.mockResolvedValue(emptyResponse)
+    render(<CustomEndpointsSettings />)
+    await waitFor(() => expect(getCustomEndpoints).toHaveBeenCalledTimes(1))
+
+    act(() => $connection.set({ connectionId: 'machine-b' } as unknown as HermesConnection))
+
+    await waitFor(() => expect(getCustomEndpoints).toHaveBeenCalledTimes(2))
+    expect(getCustomEndpoints).toHaveBeenLastCalledWith('default')
   })
 
   it('hydrates the API mode from a saved endpoint', async () => {

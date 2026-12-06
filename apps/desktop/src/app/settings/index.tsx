@@ -75,6 +75,7 @@ import {
   usePluginSettingsRoute
 } from './plugin-settings'
 import { SettingsBreadcrumbContext } from './primitives'
+import { settingsOwnerKey } from './profile-scope'
 import { PROVIDER_VIEWS, ProvidersSettings, type ProviderView } from './providers-settings'
 import { redesignSettingsLabels, settingsNavigationPresentation } from './redesign-navigation'
 import { redesignNavigationCopy } from './redesign-navigation-copy'
@@ -781,7 +782,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
     />
   ) : activeView === 'providers' ? (
     <ProvidersSettings
-      key={scopeProfile}
+      key={settingsOwnerKey(activeConnectionId, scopeProfile)}
       onClose={onClose}
       onConfigSaved={onConfigSaved}
       onMainModelChanged={onMainModelChanged}
@@ -790,9 +791,9 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
       view={providerView}
     />
   ) : activeView === 'keys' ? (
-    <KeysSettings view={keysView} />
+    <KeysSettings key={settingsOwnerKey(activeConnectionId, scopeProfile)} view={keysView} />
   ) : activeView === 'billing' ? (
-    <BillingSettings />
+    <BillingSettings key={settingsOwnerKey(activeConnectionId, scopeProfile)} />
   ) : RedesignSettingsPage ? (
     <RedesignSettingsPage />
   ) : activeView === 'web-access' ? (

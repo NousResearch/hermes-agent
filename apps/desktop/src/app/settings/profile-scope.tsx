@@ -18,6 +18,11 @@ export interface SettingsOwner {
   profile: string
 }
 
+/** Remount key for a settings pane whose data/mutations belong to one machine+profile.
+ *  Two connections with the same profile name are different owners, not the same page. */
+export const settingsOwnerKey = (connectionId: null | string | undefined, profile: string) =>
+  `${connectionId ?? ''}::${profile}`
+
 /** An embedded agent editor cannot retarget its controls through the global scope chip. */
 export const SettingsOwnerContext = createContext<SettingsOwner | undefined>(undefined)
 export const useSettingsOwner = () => useContext(SettingsOwnerContext)

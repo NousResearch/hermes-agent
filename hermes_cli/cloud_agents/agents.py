@@ -22,8 +22,20 @@ def eligibility(account: Optional[str] = None) -> dict[str, Any]:
     return portal.eligibility(accounts.session_for(account)[1])
 
 
+def _listed_ready(account_id: str, agent: dict[str, Any]) -> bool:
+    return any(m["id"] == agent["id"] and m.get("status") == "RUNNING" and m.get("dashboardUrl") == agent["dashboardUrl"]
+               for m in machines.listing(account_id).machines)
+
+
 def get_agent(agent_id: str, account: Optional[str] = None) -> dict[str, Any]:
-    return portal.get_agent(accounts.session_for(account)[1], agent_id)
+    """One machine; one that just became ready (a create's progress read) re-lists its account, so
+    its connection is saved by the time the app says it is ready."""
+    owner, session = accounts.session_for(account)
+    got = portal.get_agent(session, agent_id)
+    agent = got["agent"]
+    if agent.get("status") == "RUNNING" and agent.get("dashboardUrl") and not _listed_ready(owner.id, agent):
+        machines.relist(owner, session, own_identity())
+    return got
 
 
 def start_agent(agent_id: str, account: Optional[str] = None) -> tuple[int, dict[str, Any]]:

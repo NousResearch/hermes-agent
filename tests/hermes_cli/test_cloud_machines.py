@@ -237,6 +237,18 @@ def test_this_machine_is_flagged_self_never_saved_and_its_auto_row_removed(gatew
     assert _rows(home) == {}
 
 
+def test_a_created_machine_read_as_ready_is_saved_before_the_app_calls_it_ready(gateway, portal):
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": []})
+    http.post("/api/cloud/machines/refresh", json={})
+    assert _rows(home) == {}
+
+    ready = _machine("m9", "https://nine.example.test")
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [ready], "agent": ready})
+    assert http.get("/api/cloud/agents/m9").json()["agent"]["status"] == "RUNNING"
+    assert [r["cloudMachineId"] for r in _rows(home).values()] == ["m9"]
+
+
 def test_relay_dials_an_auto_cloud_row_with_a_pass_from_its_accounts_listing(gateway, portal):
     from hermes_cli import gateway_connections as store
     from hermes_cli import webapp_relay_target as relay

@@ -21,7 +21,7 @@ from typing import Dict, List, Optional
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.platforms.base import build_auto_tts_output_path
-from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.event import FINAL_TEXT_DELIVERED_ATTR, MessageEvent, MessageType
 from gateway.session import SessionSource
 
 logger = logging.getLogger("gateway.run")  # log-record parity with the origin module
@@ -486,21 +486,33 @@ class GatewayVoiceMixin:
         pinned the final text send, the session's busy slot and the durable active-turn marker
         behind a possibly-hours-long hang. The text reply ships immediately; audio follows as
         best-effort. The task is kept referenced until done (same pattern as ``_background_tasks``).
+
+        ``create_task`` alone does not order the audio after the text: the adapter only sends the
+        returned text once this turn's handler returns, and the detached task would start
+        synthesizing at the first await in between. When the adapter arms the per-turn
+        ``FINAL_TEXT_DELIVERED_ATTR`` gate (``_process_message_in_task``) the task waits on it
+        first, so the audio is a follow-up to the reply, never a replacement for it. No gate
+        (streamed turns, other delivery lanes) starts at once, as before.
         """
         tasks = getattr(self, "_background_tasks", None)
         if tasks is None:
             tasks = self._background_tasks = set()
-        task = asyncio.create_task(self._send_voice_reply(event, text))
+        text_delivered = getattr(event, FINAL_TEXT_DELIVERED_ATTR, None)
+        task = asyncio.create_task(self._send_voice_reply(event, text, text_delivered))
         tasks.add(task)
         task.add_done_callback(tasks.discard)
 
-    async def _send_voice_reply(self, event: MessageEvent, text: str) -> None:
+    async def _send_voice_reply(self, event: MessageEvent, text: str,
+                                text_delivered: Optional[asyncio.Event] = None) -> None:
         """Generate TTS audio and send it as a best-effort follow-up to the text reply (the turn
-        no longer waits on synthesis; see ``_spawn_voice_reply_task``). The TTS tool
-        may return one combined file or several separately valid ones (combination unavailable /
-        over a platform limit); legacy single-file results keep working."""
+        no longer waits on synthesis; see ``_spawn_voice_reply_task``). ``text_delivered`` is the
+        adapter's gate for the final text of this turn: synthesis starts only once it is set.
+        The TTS tool may return one combined file or several separately valid ones (combination
+        unavailable / over a platform limit); legacy single-file results keep working."""
         audio_path, actual_paths = None, []
         try:
+            if text_delivered is not None:
+                await text_delivered.wait()
             from speech.synthesis.text_normalize import _strip_markdown_for_tts
             from tools.tts_tool import text_to_speech_tool
             tts_text = _strip_markdown_for_tts(text)

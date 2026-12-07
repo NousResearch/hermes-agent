@@ -228,8 +228,8 @@ _BYTE_SIZE_SUBJECT = re.compile(
     # parameter page_size exceeds the maximum of 100") is not the body.
     r"(?<!response )\b(?:(?:request ?size|(?:request )?(?:body|payload) size)(?: is)? (?:exceed|too large|too big)"
     r"|request body(?: is)? too large|(?:request )?payload(?: is)? too large"
-    # OpenCode Go: "decoded body exceeds 50331648 bytes" (48 MiB cap, 400 wrapped in "Upstream request failed").
-    r"|\bbody exceeds \d+ bytes)"
+    # OpenCode Go's request cap, "decoded body exceeds 50331648 bytes" (a bare "body exceeds" also reads a response limit).
+    r"|\b(?:decoded|request) body exceeds \d+ bytes)"
 )
 _BYTE_SIZE_OVERFLOW = re.compile(r"exceed|too large|too big")
 # A size subject that counts tokens is a token cap ("Request body too large for gpt-4.1 model. Max size:

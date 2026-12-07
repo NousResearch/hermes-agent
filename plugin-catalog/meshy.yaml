@@ -1,7 +1,7 @@
 name: meshy
 title: Meshy
 repo: https://github.com/NousResearch/hermes-official-plugins
-sha: 4dd02de3c380f04ec8980f18dd3df14fbfb4028c
+sha: e4bebe24b33aabd1680aec8409b6d79699b3a8d0
 subdir: meshy
 version: "0.5.1"
 description: >-
@@ -22,7 +22,7 @@ tier: official
 category: tools
 requires_hermes: ">=0.22.3"
 docs_url: https://github.com/NousResearch/hermes-official-plugins/tree/main/meshy
-image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/4dd02de3c380f04ec8980f18dd3df14fbfb4028c/assets/meshy.jpg
+image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/e4bebe24b33aabd1680aec8409b6d79699b3a8d0/assets/meshy.jpg
 platforms: [windows, macos, linux]
 capabilities:
   provides_tools: []

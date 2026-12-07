@@ -17305,7 +17305,7 @@ function handleDeepLink(url) {
   }
 }
 
-routeCloudSignInToMainWindow(ipcMain, { activate: activateWindow, mainWindow: () => mainWindow })
+routeCloudSignInToMainWindow(ipcMain, { activate: activateWindow, createMainWindow: () => createWindow(), mainWindow: () => mainWindow })
 
 // Renderer calls this (via IPC) once it has mounted its deep-link listener, so
 // a link that arrived during boot/install is flushed exactly once.

@@ -26,12 +26,15 @@ afterEach(() => {
   delete (window as { hermesDesktop?: unknown }).hermesDesktop
 })
 
-it("a pop-out's Sign in to Nous runs in the main window, which starts the Nous sign-in", () => {
+it("a pop-out's Sign in to Nous runs in the main window, which starts the Nous sign-in", async () => {
   const requestCloudSignIn = vi.fn()
-  let mainRuns: (() => void) | null = null
+  const queue = { pending: false }
+  let poke: (() => void) | null = null
+  const take = async () => ((queue.pending = false), true)
   ;(window as { hermesDesktop?: unknown }).hermesDesktop = {
-    onCloudSignInRequested: (callback: () => void) => ((mainRuns = callback), () => undefined),
-    requestCloudSignIn
+    onCloudSignInRequested: (callback: () => void) => ((poke = callback), () => undefined),
+    requestCloudSignIn: () => ((queue.pending = true), requestCloudSignIn()),
+    takeCloudSignInRequest: async () => (queue.pending ? take() : false)
   }
 
   aux.value = true
@@ -40,9 +43,13 @@ it("a pop-out's Sign in to Nous runs in the main window, which starts the Nous s
   expect(requestCloudSignIn).toHaveBeenCalledOnce()
   expect(startCloudNousSignIn).not.toHaveBeenCalled()
 
+  // The main window was closed: main recreated it, and its renderer takes the queued request on mount.
   aux.value = false
   const stop = listenForCloudSignIn()
-  mainRuns!()
+  await vi.waitFor(() => expect(startCloudNousSignIn).toHaveBeenCalledOnce())
+  // Taken once: a later poke with nothing queued starts nothing.
+  poke!()
+  await Promise.resolve()
   expect(startCloudNousSignIn).toHaveBeenCalledOnce()
   stop()
 })

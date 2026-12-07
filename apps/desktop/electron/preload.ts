@@ -636,6 +636,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   signalDeepLinkReady: () => ipcRenderer.invoke('hermes:deep-link-ready'),
   // A pop-out's Sign in to Nous: the main window runs it (electron/cloud-signin-window.ts).
   requestCloudSignIn: () => ipcRenderer.send('hermes:cloud-signin:request'),
+  takeCloudSignInRequest: () => ipcRenderer.invoke('hermes:cloud-signin:take'),
   onCloudSignInRequested: callback => {
     const listener = () => callback()
     ipcRenderer.on('hermes:cloud-signin:start', listener)

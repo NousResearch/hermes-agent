@@ -734,6 +734,8 @@ declare global {
       signalDeepLinkReady?: () => Promise<{ ok: boolean }>
       /** A pop-out's Sign in to Nous: the main window runs it. */
       requestCloudSignIn?: () => void
+      /** The main window's half: whether a pop-out's sign-in request is queued (and take it). */
+      takeCloudSignInRequest?: () => Promise<boolean>
       onCloudSignInRequested?: (callback: () => void) => () => void
       probePluginRepo?: (payload: {
         identifier?: string

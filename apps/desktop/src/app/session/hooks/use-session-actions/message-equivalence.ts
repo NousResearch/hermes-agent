@@ -28,6 +28,7 @@ const COMPARED_FIELDS = [
   'persistedTurn',
   'durableComplete',
   'recovered',
+  'scheduledReport',
   'asyncResult',
   'asyncResultKind',
   'pluginCard',
@@ -179,6 +180,9 @@ const flagsDiffer = (a: ChatMessage, b: ChatMessage) =>
 // structural compare of their rendered fields. Kept out of the host comparator
 // so its branch count stays within the ratchet.
 const displayDescriptorsDiffer = (a: ChatMessage, b: ChatMessage) =>
+  a.scheduledReport?.title !== b.scheduledReport?.title ||
+  a.scheduledReport?.body !== b.scheduledReport?.body ||
+  a.scheduledReport?.diagnostics !== b.scheduledReport?.diagnostics ||
   (a.errorSurface?.layer ?? null) !== (b.errorSurface?.layer ?? null) ||
   (a.errorSurface?.code ?? null) !== (b.errorSurface?.code ?? null) ||
   (a.errorSurface?.retryable ?? null) !== (b.errorSurface?.retryable ?? null) ||

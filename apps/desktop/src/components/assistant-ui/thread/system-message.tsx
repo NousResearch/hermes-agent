@@ -4,6 +4,7 @@ import { type FC, useState } from 'react'
 import { MarkdownTextContent } from '@/components/assistant-ui/markdown-text'
 import { messageContentText } from '@/components/assistant-ui/thread/content'
 import { PluginCardRow, useClaimedPluginCard } from '@/components/assistant-ui/thread/plugin-card'
+import { ScheduledReport } from '@/components/assistant-ui/thread/scheduled-report'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
 import { UserMessageText } from '@/components/assistant-ui/thread/user-message-text'
 import { SCAFFOLD_GLYPH_CLASS, SCAFFOLD_LABEL_CLASS, ScaffoldRow } from '@/components/chat/scaffold-row'
@@ -11,6 +12,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { LogView } from '@/components/ui/log-view'
 import { ToolIcon } from '@/components/ui/tool-icon'
 import { useI18n } from '@/i18n'
+import type { ScheduledReportContent } from '@/lib/chat-messages/scheduled-report'
 import { LinkifiedText } from '@/lib/external-link'
 import { cn } from '@/lib/utils'
 
@@ -25,10 +27,23 @@ interface BackgroundResultProps {
   text: string
   report: string
   process?: boolean
+  scheduled?: ScheduledReportContent
 }
 
-export const BackgroundResult: FC<BackgroundResultProps> = ({ text, report, process }) => {
+export const BackgroundResult: FC<BackgroundResultProps> = ({ text, report, process, scheduled }) => {
   const [open, setOpen] = useState(false)
+
+  if (scheduled && !process) {
+    return (
+      <>
+        <ScheduledReport body={scheduled.body} title={scheduled.title} />
+        <details className="min-w-0">
+          <summary className={SCAFFOLD_LABEL_CLASS}>{text}</summary>
+          <LogView>{scheduled.diagnostics}</LogView>
+        </details>
+      </>
+    )
+  }
 
   return (
     <div
@@ -93,15 +108,18 @@ export const SystemMessage: FC = () => {
   const asyncResult = useAuiState(s => s.message.metadata.custom?.asyncResult)
   const processResult = useAuiState(s => s.message.metadata.custom?.asyncResultKind === 'process')
   const pluginCard = useClaimedPluginCard()
+  const scheduledReport = useAuiState(s => s.message.metadata.custom?.scheduledReport) as
+    | ScheduledReportContent
+    | undefined
 
-  const contentRefused = useAuiState(
-    s => s.message.metadata.custom?.contentRefused as undefined | { notice?: string }
-  )
+  const contentRefused = useAuiState(s => s.message.metadata.custom?.contentRefused as undefined | { notice?: string })
 
   // A safety-refused turn, kept for display only: the user's own message, greyed
   // and non-interactive, with a short notice. Not a user bubble, not a reply.
   if (contentRefused) {
-    return <ContentRefusedNote notice={contentRefused.notice ?? t.assistant.thread.contentRefusedNotice} userText={text} />
+    return (
+      <ContentRefusedNote notice={contentRefused.notice ?? t.assistant.thread.contentRefusedNotice} userText={text} />
+    )
   }
 
   if (!text) {
@@ -124,6 +142,7 @@ export const SystemMessage: FC = () => {
         <BackgroundResult
           process={processResult}
           report={typeof asyncResult === 'string' ? asyncResult : ''}
+          scheduled={scheduledReport}
           text={text}
         />
       </MessagePrimitive.Root>
@@ -199,7 +218,11 @@ export const SystemMessage: FC = () => {
         <span className="font-mono text-muted-foreground/55">{slashStatus.groups.command}</span>
         {multiline ? (
           <LinkifiedText
-            className={cn('mt-0.5 block whitespace-pre-wrap', tabular && 'font-mono text-[length:calc(0.65rem*var(--conversation-meta-scale,1))] leading-[calc(1.15rem*var(--conversation-meta-scale,1))]')}
+            className={cn(
+              'mt-0.5 block whitespace-pre-wrap',
+              tabular &&
+                'font-mono text-[length:calc(0.65rem*var(--conversation-meta-scale,1))] leading-[calc(1.15rem*var(--conversation-meta-scale,1))]'
+            )}
             explicitOnly
             pretty={false}
             text={output}

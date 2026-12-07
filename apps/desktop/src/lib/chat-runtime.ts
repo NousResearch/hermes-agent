@@ -483,6 +483,7 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
           ...timelineMeta,
           ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
           ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
+          scheduledReport: message.scheduledReport,
           ...pluginCardMeta(message),
           ...contentRefusedMeta(message)
         }

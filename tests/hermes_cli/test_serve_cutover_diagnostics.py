@@ -49,7 +49,7 @@ def test_cloud_is_suppressed(host, monkeypatch, capsys):
     assert not finding.issues and not finding.manual_issues
     assert json.loads(json.dumps(serve_cutover.collect().to_dict())) == {
         "verdict": "cloud", "sessions_mode": None, "webapp_enabled": None, "gateway_installed": None,
-        "gateway_running": None, "backends": [], "command": "hermes"}
+        "gateway_running": None, "backends": [], "command": "hermes", "gateway_command": "hermes"}
     assert _status_row(capsys) == ""
 
 
@@ -86,6 +86,21 @@ def test_standalone_service_is_named(host, capsys, gateway, words):
     data = json.loads(json.dumps(serve_cutover.collect().to_dict()))
     assert data["verdict"] == "standalone" and [b["unit"] for b in data["backends"]] == ["hermes-dashboard.service"]
     assert "(next: `" in _status_row(capsys)
+
+
+def test_legacy_mode_wins_over_a_standalone_backend(host, capsys):
+    """Under legacy the standalone backend keeps sessions itself: never "sessions relayed to the gateway"."""
+    host.mode, host.backends = "legacy", [_UNIT]
+    out, _ = _doctor(capsys)
+    assert serve_cutover.collect().verdict == "legacy" and "relayed" not in out
+
+
+def test_a_profile_a_plugin_runs_elsewhere_has_no_standalone_backend(host, tmp_path):
+    from hermes_cli import profiles_run_elsewhere as pre
+    host.backends = [_UNIT]
+    assert serve_cutover.collect().verdict == "standalone"
+    pre.mark_profile_run_elsewhere("default", "sandbox-plugin", root=tmp_path)
+    assert serve_cutover.collect().verdict == "clean"
 
 
 def test_clean_gateway_host_is_quiet(host, capsys):
@@ -244,21 +259,44 @@ def test_multiplexed_profile_reads_the_serving_gateway(monkeypatch, tmp_path):
     monkeypatch.setattr(gateway, "named_profile_served_by_running_multiplexer", lambda *a, **k: True)
     assert serve_cutover._gateway_state() == (None, True)
     monkeypatch.setattr(gateway, "named_profile_served_by_running_multiplexer", lambda *a, **k: False)
+    monkeypatch.setattr(gateway, "_is_service_installed", lambda: False)  # never this machine's units
     assert serve_cutover._gateway_state() == (False, False)
 
 
 def test_printed_commands_target_this_profile(host, monkeypatch, tmp_path):
+    """Every step targets this profile, except `gateway install`: a named profile is refused a gateway of its
+    own, so that step names the home whose gateway serves it."""
+    from hermes_cli import gateway
     from hermes_cli.gateway_migrate_backends_plan import hermes_command
-    _, work = _profile(tmp_path)
+    root, work = _profile(tmp_path)
     monkeypatch.setenv("HERMES_HOME", str(work))
     host.backends, host.gateway = [_UNIT], (False, False)
     facts = serve_cutover.collect()
     prefix = hermes_command(str(work))
     assert facts.command == prefix and prefix != "hermes"
     step = serve_cutover.next_step(facts)
-    for args in ("webapp", "gateway install", "gateway migrate --backends --apply --dry-run"):
+    for args in ("webapp", "gateway migrate --backends --apply --dry-run"):
         assert f"`{prefix} {args}`" in step
+    assert f"`{hermes_command(str(root))} gateway install`" in step and f"`{prefix} gateway install`" not in step
     assert f"`{prefix} webapp`" in serve_cutover.status_line(facts)
+    monkeypatch.setattr(gateway, "_current_profile_name", lambda: "work")
+    assert gateway._named_profile_refused_under_multiplexer() is True  # what `-p work gateway install` does
+
+
+def test_named_profile_without_a_service_reads_the_host_gateway(monkeypatch, tmp_path):
+    from hermes_cli import gateway
+    from hermes_constants import get_hermes_home
+    root, work = _profile(tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(work))
+    installed, snapshots = {str(root): True, str(work): False}, []
+    monkeypatch.setattr(gateway, "get_gateway_runtime_snapshot", lambda **_: snapshots.append(get_hermes_home()) or
+                        SimpleNamespace(running=False, service_installed=installed[str(get_hermes_home())]))
+    monkeypatch.setattr(gateway, "_is_service_installed", lambda: installed[str(get_hermes_home())])
+    monkeypatch.setattr(gateway, "named_profile_served_by_running_multiplexer", lambda *a, **k: False)
+    assert serve_cutover._gateway_state() == (True, False)  # the host's service, installed and stopped
+    assert get_hermes_home() == work and snapshots == [work]  # no pid probe (stale-record cleanup) on the host
+    (work / "config.yaml").write_text("gateway:\n  standalone: true\n")  # a standalone profile: its own
+    assert serve_cutover._gateway_state() == (False, False)
 
 
 def test_full_status_on_a_multiplexed_profile_has_the_web_row(host, monkeypatch, capsys):
@@ -287,11 +325,30 @@ def test_status_row_starts_no_process_on_a_clean_host(host, monkeypatch, capsys)
 
 
 def test_unit_file_hint_reads_the_usual_folders(monkeypatch, tmp_path):
+    from hermes_cli import main_dashboard
     folder = tmp_path / "user"
     folder.mkdir()
     monkeypatch.setattr(serve_cutover, "_UNIT_DIRS", (str(folder), str(tmp_path / "missing")))
+    monkeypatch.setattr(main_dashboard, "_launchd_plist_dirs", list)  # never this machine's plists
     assert serve_cutover._unit_files_present() is False
     (folder / "hermes-gateway.service").write_text("")
     assert serve_cutover._unit_files_present() is False
     (folder / "hermes-dashboard.service").write_text("")
+    assert serve_cutover._unit_files_present() is True
+
+
+def test_unit_file_hint_reads_what_a_plist_runs(monkeypatch, tmp_path):
+    """A hand-written plist can have any name: the one ``collect_backends`` would report counts too."""
+    import plistlib
+    from hermes_cli import main_dashboard
+    agents = tmp_path / "LaunchAgents"
+    agents.mkdir()
+    monkeypatch.setattr(serve_cutover, "_UNIT_DIRS", (str(agents),))
+    monkeypatch.setattr(main_dashboard, "_launchd_plist_dirs", lambda: [("agent", agents)])
+
+    def plist(label, *argv):
+        (agents / f"{label}.plist").write_bytes(plistlib.dumps({"Label": label, "ProgramArguments": list(argv)}))
+    plist("ai.hermes.gateway", "/usr/local/bin/hermes", "gateway", "run")
+    assert serve_cutover._unit_files_present() is False
+    plist("ai.hermes.dashboard", "/usr/local/bin/hermes", "dashboard", "--port", "9119")
     assert serve_cutover._unit_files_present() is True

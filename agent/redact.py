@@ -588,7 +588,8 @@ _PYTHON_REPR_FIELD_RE = re.compile(
 )
 # A bare number under a JSON/repr key (``"api_key": 918273645546372819``, escaped forms too): YAML
 # loads an all-digit credential as int and json.dumps/repr print it unquoted, past every rule above.
-_NUMERIC_FIELD_RE = re.compile(r"""(\\*+)(["'])([A-Za-z0-9_.\-]{1,128}+)\1\2(\s*+:\s*+)-?\d[\d.eE+\-]*+(?![\w.])""")
+# A match starts only at the first backslash of a run: a start inside it rescans the run (quadratic).
+_NUMERIC_FIELD_RE = re.compile(r"""(?<!\\)(\\*+)(["'])([A-Za-z0-9_.\-]{1,128}+)\1\2(\s*+:\s*+)-?\d[\d.eE+\-]*+(?![\w.])""")
 
 # Terminal/process output normally uses ``code_file=True`` to preserve source.
 # Add repr masking only to high-confidence diagnostic lines: pytest assertion

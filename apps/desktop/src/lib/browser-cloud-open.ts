@@ -1,7 +1,9 @@
 import { cloudMachinesCopy } from '@/app/settings/cloud-machines-copy'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
+import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 import type { BrowserSavedConnections } from '@/lib/browser-saved-connections'
-import { browserApi, BrowserApiError } from '@/lib/browser-transport'
+import { browserApi, BrowserReauthRequiredError } from '@/lib/browser-transport'
+import { cloudSignInNoticeId, CloudSignInRequiredError } from '@/lib/cloud-signin-refusal'
 import { dismissNotification, notify } from '@/store/notifications'
 import { startCloudNousSignIn } from '@/store/onboarding'
 
@@ -11,7 +13,8 @@ import { startCloudNousSignIn } from '@/store/onboarding'
  * never does). It is an ordinary request through the relay, so it waits as long as the machine's
  * cold start takes (bounded by CLOUD_WAKE_TIMEOUT_MS) instead of the socket's 15 s open budget, and
  * a pass the portal refuses to this Hermes's Nous login comes back typed (409
- * `cloud_signin_required`), which a socket refused before its handshake cannot carry.
+ * `cloud_signin_required`, `cloud-signin-refusal.ts`), which a socket refused before its handshake
+ * cannot carry.
  */
 
 /** The longest an open waits for a scale-to-zero machine's cold start. */
@@ -21,47 +24,59 @@ const WAKING_NOTICE_AFTER_MS = 1_500
 
 const copy = () => cloudMachinesCopy(getRuntimeI18nLocale())
 
-/** The portal refused this Hermes's Nous login a machine pass: a new Nous sign-in is the fix. */
-export class CloudSignInRequiredError extends Error {
-  constructor() {
-    super(copy().scopeRequiredHint)
-    this.name = 'CloudSignInRequiredError'
-  }
-}
+/** The sign-in prompt for a refused Nous login (one per machine; a repeat replaces it). Its button
+ *  starts the sign-in and retires the prompt; the machine's next good answer retires it too. */
+export function offerNousSignIn(refusal: CloudSignInRequiredError) {
+  const id = cloudSignInNoticeId(refusal.connectionId)
 
-export function isCloudSignInRefusal(error: unknown): boolean {
-  if (!(error instanceof BrowserApiError) || error.status !== 409) {
-    return false
-  }
-
-  try {
-    return (JSON.parse(error.body) as { error?: unknown } | null)?.error === 'cloud_signin_required'
-  } catch {
-    return false
-  }
-}
-
-function offerNousSignIn(connectionId: string, error: CloudSignInRequiredError) {
   notify({
-    action: { label: copy().signInNous, onClick: startCloudNousSignIn },
-    id: `cloud-signin:${connectionId}`,
+    action: {
+      label: copy().signInNous,
+      onClick: () => {
+        dismissNotification(id)
+        startCloudNousSignIn()
+      }
+    },
+    id,
     kind: 'warning',
-    message: error.message,
+    message: refusal.message,
     title: copy().signInAgain
   })
 }
 
+/** What the open must stop on: a refused Nous login, or this page's own sign-in gate. Anything
+ *  else (a timeout, a relay error) is left to the dial, which reports it as it always has. */
+const stopsTheOpen = (error: unknown) =>
+  error instanceof CloudSignInRequiredError ||
+  error instanceof BrowserReauthRequiredError ||
+  (error instanceof Error && error.message === WEBAPP_LAUNCH_REQUIRED)
+
+/** One reach per machine at a time: overlapping opens share it (and its one waking notice). */
+const reaching = new Map<string, Promise<void>>()
+
 /** Reach *connectionId* first when it is a Hermes Cloud machine; any other row dials as before.
- *  Throws CloudSignInRequiredError (after offering the sign-in); every other failure is left to the
- *  dial, which reports it as it always has. */
-export async function reachCloudMachine(relays: BrowserSavedConnections, connectionId: string): Promise<void> {
+ *  Throws CloudSignInRequiredError (the relay already offered the sign-in) and this page's own
+ *  sign-in gates. */
+export function reachCloudMachine(relays: BrowserSavedConnections, connectionId: string): Promise<void> {
   const row = relays.gateway(connectionId)
 
   if (!row?.cloudMachineId) {
-    return
+    return Promise.resolve()
   }
 
-  const label = row.label || connectionId
+  const held = reaching.get(connectionId)
+
+  if (held) {
+    return held
+  }
+
+  const reach = reachOnce(relays, connectionId, row.label || connectionId).finally(() => reaching.delete(connectionId))
+  reaching.set(connectionId, reach)
+
+  return reach
+}
+
+async function reachOnce(relays: BrowserSavedConnections, connectionId: string, label: string): Promise<void> {
   const noticeId = `cloud-waking:${connectionId}`
 
   const notice = setTimeout(
@@ -71,12 +86,10 @@ export async function reachCloudMachine(relays: BrowserSavedConnections, connect
 
   try {
     await browserApi(relays.bootstrapFor(connectionId), { path: '/api/status', timeoutMs: CLOUD_WAKE_TIMEOUT_MS })
+    dismissNotification(cloudSignInNoticeId(connectionId))
   } catch (error) {
-    if (isCloudSignInRefusal(error)) {
-      const refusal = new CloudSignInRequiredError()
-      offerNousSignIn(connectionId, refusal)
-
-      throw refusal
+    if (stopsTheOpen(error)) {
+      throw error
     }
   } finally {
     clearTimeout(notice)

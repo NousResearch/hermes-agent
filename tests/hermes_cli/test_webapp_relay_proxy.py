@@ -123,17 +123,20 @@ def test_only_the_relay_reads_the_background_marker_and_it_never_leaves_this_gat
     assert own.status_code == 200 and set(own.json()) == set(webapp.browser.get("/api/status").json())
 
 
-def test_a_cloud_pass_refused_to_this_nous_login_asks_the_browser_to_sign_in_again(webapp, monkeypatch):
-    """The portal refusing this install's Nous login a machine pass (no Cloud scope) is answered
-    promptly and typed, never sent on and never a generic reconnect."""
+@pytest.mark.parametrize("reason", ["insufficient_scope", "portal_signin_required", "org_selection_required"])
+def test_a_cloud_pass_refused_to_this_nous_login_asks_the_browser_to_sign_in_again(webapp, monkeypatch, reason):
+    """The portal refusing this install's Nous login a machine pass (no Cloud scope, an expired
+    login, no team) is answered promptly and typed with its cause, never sent on and never a
+    generic reconnect."""
     from hermes_cli.cloud_agents import passes
 
     def refused(_entry, background=False):
-        raise passes.PassRefused("Insufficient scope", "insufficient_scope")
+        raise passes.PassRefused("Refused", reason)
 
     monkeypatch.setattr(passes, "check_dialable", refused)
     answer = webapp.browser.get(f"/api/relay/{webapp.id}/api/status")
-    assert answer.status_code == 409 and answer.json()["error"] == "cloud_signin_required"
+    assert answer.status_code == 409
+    assert (answer.json()["error"], answer.json()["reason"]) == ("cloud_signin_required", reason)
     assert not webapp.seen.get("requests")
 
 

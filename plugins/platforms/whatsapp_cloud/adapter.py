@@ -188,6 +188,8 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         self._webhook_path: str = self._normalize_path(extra.get("webhook_path", DEFAULT_WEBHOOK_PATH))
         self._health_path: str = self._normalize_path(extra.get("health_path", "/health"))
         self._api_version: str = str(extra.get("api_version", DEFAULT_API_VERSION))
+        # A Graph-compatible proxy or relay may stand in for Meta (WHATSAPP_CLOUD_GRAPH_API_BASE).
+        self._graph_api_base: str = str(extra.get("graph_api_base") or GRAPH_API_BASE).strip().rstrip("/")
         # Behavior-mixin contract attributes. WHATSAPP_CLOUD_* env vars take precedence so
         # both adapters can run in parallel with independent policies; shared WHATSAPP_*
         # names remain the fallback. Allowlist: config, then legacy ALLOW_FROM, then ALLOWED_USERS.
@@ -232,7 +234,7 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
 
     def _graph_url(self, path: str) -> str:
         """Build a Graph API URL for this adapter's phone-number scope."""
-        return f"{GRAPH_API_BASE}/{self._api_version}/{self._phone_number_id}/{path.removeprefix('/')}"
+        return f"{self._graph_api_base}/{self._api_version}/{self._phone_number_id}/{path.removeprefix('/')}"
 
     def _auth_headers(self, *, json_body: bool = True) -> dict[str, str]:
         headers = {"Authorization": f"Bearer {self._access_token}"}
@@ -700,7 +702,7 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             logger.warning("[whatsapp_cloud] refusing malformed media id %r", media_id[:64])
             return None, None
         headers = self._auth_headers(json_body=False)
-        meta_resp = await self._graph_get(f"{GRAPH_API_BASE}/{self._api_version}/{media_id}", headers, "metadata", media_id)
+        meta_resp = await self._graph_get(f"{self._graph_api_base}/{self._api_version}/{media_id}", headers, "metadata", media_id)
         if meta_resp is None:
             return None, None
         try:

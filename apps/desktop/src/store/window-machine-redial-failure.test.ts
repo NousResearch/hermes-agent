@@ -55,7 +55,7 @@ it("a real failure ends the user's one attempt with its reason, no retry storm",
   )
 })
 
-it("switching the window to another machine ends the old wake: it never reconnects the new one", async () => {
+it('switching the window to another machine ends the old wake: it never reconnects the new one', async () => {
   vi.useFakeTimers()
   $connectionsRegistry.set({
     connections: [

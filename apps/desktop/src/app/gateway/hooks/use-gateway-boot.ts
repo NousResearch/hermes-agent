@@ -120,11 +120,7 @@ import {
   recordSessionEventScope,
   resetTileRuntimeBindings
 } from '@/store/session-states'
-import {
-  isPeerInstanceWindow,
-  relayedWindowOwnerRoute,
-  windowProfileOverride
-} from '@/store/windows'
+import { isPeerInstanceWindow, relayedWindowOwnerRoute, windowProfileOverride } from '@/store/windows'
 
 import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway-attach-errors'
 

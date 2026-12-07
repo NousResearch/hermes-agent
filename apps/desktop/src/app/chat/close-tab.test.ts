@@ -159,6 +159,17 @@ describe('closeWorkspaceTab', () => {
     }
   })
 
+  it('does not coerce a legacy profile-only tile into an explicit local route on promotion', () => {
+    loadedMainOnly()
+    sessionTilesAtom.set([{ ownerProfile: 'work', storedSessionId: 'stored-legacy' }])
+    nextSessionTileForWorkspace.mockReturnValue('stored-legacy')
+    const load = vi.fn()
+
+    expect(closeWorkspaceTab(load)).toBe(true)
+    expect(closeSessionTile).toHaveBeenCalledWith('stored-legacy')
+    expect(load).toHaveBeenCalledWith('stored-legacy')
+  })
+
   it('drops a lone loaded main to a fresh draft', () => {
     loadedMainOnly()
 

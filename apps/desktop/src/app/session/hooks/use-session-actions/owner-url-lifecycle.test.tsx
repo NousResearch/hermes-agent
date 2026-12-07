@@ -35,17 +35,21 @@ const navigateMock = vi.fn()
 const ambientRequest = vi.fn(async () => ({}) as never)
 
 function Harness({
+  initialRuntimeByStored,
+  initialStates,
   onReady,
   selectedStoredSessionId = null
 }: {
+  initialRuntimeByStored?: Map<string, string>
+  initialStates?: Map<string, ClientSessionState>
   onReady: (actions: Actions) => void
   selectedStoredSessionId?: null | string
 }) {
-  const states = useRef(new Map<string, ClientSessionState>())
+  const states = useRef(initialStates ?? new Map<string, ClientSessionState>())
   const activeSessionIdRef = useRef<string | null>(null)
   const busyRef = useRef(false)
   const creatingSessionRef = useRef(false)
-  const runtimeIdByStoredSessionIdRef = useRef(new Map<string, string>())
+  const runtimeIdByStoredSessionIdRef = useRef(initialRuntimeByStored ?? new Map<string, string>())
   const selectedStoredSessionIdRef = useRef<string | null>(selectedStoredSessionId)
 
   const actions = useSessionActions({
@@ -239,5 +243,90 @@ describe('session owner URL lifecycle (A1, A2, A4)', () => {
     expect(navigateMock).toHaveBeenLastCalledWith('/remote-1?connection=dados-fly&profile=research', {
       replace: true
     })
+  })
+
+  it('A1: an unowned warm cache entry is never reused when resuming the same stored id for an explicit owner', async () => {
+    const miniOwner: SessionOwnerRoute = { connectionId: 'mini', profile: 'research' }
+    const calls: Array<{ connectionId: null | string; method: string; profile: null | string }> = []
+
+    vi.spyOn(gateways, 'requestGatewayForAgent').mockImplementation(async (connectionId, profile, method) => {
+      calls.push({ connectionId, method, profile })
+
+      if (method === 'session.resume') {
+        return {
+          info: { stored_session_id: 'shared-id' },
+          messages: [{ content: 'Mini reply', role: 'assistant' }],
+          resumed: 'shared-id',
+          session_id: 'rt-mini'
+        } as never
+      }
+
+      return {} as never
+    })
+
+    vi.mocked(getLatestSessionMessages).mockResolvedValue({
+      messages: [{ content: 'Mini reply', role: 'assistant' }],
+      session_id: 'shared-id'
+    } as never)
+
+    const preseededRuntimeByStored = new Map([['shared-id', 'rt-unowned']])
+    const preseededStates = new Map<string, ClientSessionState>([
+      [
+        'rt-unowned',
+        {
+          ...createClientSessionState('shared-id'),
+          messages: [{ id: 'work-1', parts: [{ text: 'Unowned branch draft', type: 'text' }], role: 'assistant' }]
+        }
+      ]
+    ])
+    setMessages([{ id: 'pending-1', parts: [{ text: 'Pending work turn', type: 'text' }], role: 'user' }])
+
+    let actions!: Actions
+    render(
+      <Harness
+        initialRuntimeByStored={preseededRuntimeByStored}
+        initialStates={preseededStates}
+        onReady={next => { actions = next }}
+        selectedStoredSessionId="shared-id"
+      />
+    )
+
+    await act(async () => {
+      await actions.resumeSession('shared-id', true, miniOwner)
+    })
+
+    expect(calls.some(call => call.connectionId === 'mini' && call.method === 'session.activate')).toBe(false)
+    expect(
+      calls.some(call => call.connectionId === 'mini' && call.profile === 'research' && call.method === 'session.resume')
+    ).toBe(true)
+    expect(
+      $messages
+        .get()
+        .flatMap(message => message.parts.filter(part => part.type === 'text').map(part => part.text))
+    ).toEqual(['Mini reply'])
+  })
+
+  it('A5: legacy bare-profile runtimes do not coerce to local ?profile= on closeSettings', () => {
+    const preseededRuntimeByStored = new Map([['legacy-1', 'rt-legacy']])
+    const preseededStates = new Map<string, ClientSessionState>([
+      ['rt-legacy', { ...createClientSessionState('legacy-1'), owner: 'work' }]
+    ])
+
+    let actions!: Actions
+    render(
+      <Harness
+        initialRuntimeByStored={preseededRuntimeByStored}
+        initialStates={preseededStates}
+        onReady={next => { actions = next }}
+        selectedStoredSessionId="legacy-1"
+      />
+    )
+
+    navigateMock.mockClear()
+    act(() => {
+      actions.closeSettings()
+    })
+
+    expect(navigateMock).toHaveBeenCalledWith('/legacy-1')
   })
 })

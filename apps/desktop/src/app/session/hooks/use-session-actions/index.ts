@@ -2687,10 +2687,12 @@ export function useSessionActions({
           ownerRoute ?? null, effectiveBranchMessages.filter(({ source }) => !source.hidden).length
         )
         ensureSessionState(branched.session_id, routedSessionId)
+        const branchOwner = runtimeOwner(ownerRoute, profile)
         updateSessionState(
           branched.session_id,
           state => ({
             ...state,
+            owner: branchOwner ?? state.owner,
             runtimeStartedAt,
             messages: effectiveBranchMessages.map(({ source }) => source),
             busy: false,

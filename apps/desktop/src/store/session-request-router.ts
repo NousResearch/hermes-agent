@@ -87,33 +87,27 @@ export const isSessionOwnerRoute = (owner: SessionOwnerScope): owner is SessionO
 
 const isRoute = isSessionOwnerRoute
 
-/** Convert any known SessionOwnerScope (exact route or legacy local profile name)
- *  into a normalized SessionOwnerRoute for URL encoding and owner matching. */
+/** Extract an exact SessionOwnerRoute from a SessionOwnerScope. Legacy bare
+ *  profile strings return undefined so callers never coerce a profile-only
+ *  override into an explicit local registry route. */
 export function sessionOwnerRouteFromScope(owner: SessionOwnerScope | undefined): SessionOwnerRoute | undefined {
-  if (!owner) {
+  if (!isRoute(owner)) {
     return undefined
   }
 
-  if (isRoute(owner)) {
-    const connectionId = owner.connectionId.trim()
+  const connectionId = owner.connectionId.trim()
 
-    return connectionId
-      ? {
-          ...owner,
-          connectionId,
-          profile: normKey(owner.targetProfile ?? owner.profile)
-        }
-      : undefined
-  }
-
-  const profile = String(owner).trim()
-
-  return profile ? { connectionId: 'local', profile: normKey(profile) } : undefined
+  return connectionId
+    ? {
+        ...owner,
+        connectionId,
+        profile: normKey(owner.targetProfile ?? owner.profile)
+      }
+    : undefined
 }
 
-/** True unless a known bound runtime owner conflicts with an explicit target
- *  owner route. An unowned/pre-seeded warm runtime stays eligible until a
- *  bound owner proves a mismatch. */
+/** True when a bound runtime owner positively matches an explicit target owner
+ *  route. Unknown or bare-profile owners never satisfy an explicit route. */
 export function sessionOwnerMatchesRoute(
   bound: SessionOwnerScope | undefined,
   target: SessionOwnerRoute | undefined
@@ -125,7 +119,7 @@ export function sessionOwnerMatchesRoute(
   const boundRoute = sessionOwnerRouteFromScope(bound)
 
   if (!boundRoute) {
-    return true
+    return false
   }
 
   const targetConnection = target.connectionId.trim() || 'local'

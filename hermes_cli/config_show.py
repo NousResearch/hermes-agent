@@ -1,14 +1,66 @@
-"""``hermes config`` / ``hermes config show``: the read-only configuration summary.
+"""Read-only output for ``hermes config show`` and ``hermes config get``.
 
 Split out of ``hermes_cli.config``; config names are read through the module at call time
 (``_cfg.<name>``) so ``hermes_cli.config.<name>`` patch seams hold.
 """
 
+import json
+import sys
 from typing import Any, Dict
+
+import hermes_yaml as yaml
 
 from hermes_cli import config as _cfg
 from hermes_cli import managed_scope
 from hermes_cli.colors import Colors, color
+
+
+def _format_config_get_value(value, *, as_json: bool) -> str:
+    """Format a config value for command-line output."""
+    if as_json:
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return "null"
+    if isinstance(value, (dict, list)):
+        return yaml.safe_dump(value, sort_keys=False).rstrip()  # config-writer: ok — renders a value for display, never written to disk
+    return str(value)
+
+
+def print_config_get_results(resolved: dict[str, tuple[str, Any]], *, batch: bool, as_json: bool) -> None:
+    """Render a single value or one status per requested path, followed by any diagnostics."""
+    if batch:
+        output = {}
+        for requested, (_, value) in resolved.items():
+            if value is _cfg._MISSING:
+                output[requested] = {"status": "missing"}
+            else:
+                output[requested] = {"status": "found", "value": value}
+    else:
+        path, output = next(iter(resolved.values()))
+        if output is _cfg._MISSING:
+            _cfg._exit_invalid(f"Config key not set: {path}")
+
+    print(_format_config_get_value(output, as_json=as_json), flush=True)
+
+    # Phantom-key notice (#112348): a nested path under a KNOWN section that the schema does not
+    # define (``compression.compressor.enabled``) is echoed straight from the user's file and is
+    # usually read by nothing, so it must not look like a live setting. Unseeded live keys pass via
+    # config_runtime_keys; the wording still hedges like the set-path notice. Custom top-level keys
+    # stay exempt (bridged into os.environ for skills) and ``_validate_config_key`` already accepts
+    # open-subkey sections. stderr keeps stdout/--json parseable; the exit code stays 0.
+    known_roots = _cfg._known_top_level_keys()
+    for path, value in resolved.values():
+        if value is _cfg._MISSING or _cfg._split_key_path(path)[0] not in known_roots:
+            continue
+        is_known, suggestion = _cfg._validate_config_key(path)
+        if not is_known:
+            print(color(
+                f"⚠ '{path}' is not a recognized config key — Hermes may not read it; the value "
+                "printed above comes from your config file.", Colors.YELLOW), file=sys.stderr)
+            if suggestion:
+                print(color(f"  Did you mean: {suggestion}", Colors.YELLOW), file=sys.stderr)
 
 
 def _section(title: str) -> None:

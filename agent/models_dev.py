@@ -573,6 +573,41 @@ def _get_provider_models(
 
 
 _OPENROUTER_CATALOG_PROVIDERS = frozenset({"openrouter"})
+_VERTEX_CATALOG_PROVIDERS = frozenset({"vertex", "google-vertex"})
+_ANTHROPIC_CATALOG_PROVIDERS = frozenset({"anthropic"})
+# Match dotted Claude version tokens (e.g. ``claude-opus-4.8`` -> ``claude-opus-4-8``) so
+# catalog lookup mirrors ``anthropic_message_convert.normalize_model_name`` on direct Anthropic.
+_ANTHROPIC_VERSION_DOT_RE = re.compile(r"(\d)\.(\d)")
+
+
+def _catalog_lookup_aliases(provider: str, model: str) -> list[str]:
+    """Provider-scoped alias IDs to retry after exact/case-insensitive catalog lookup misses.
+
+    Scoped per provider so a real SKU suffix on another provider is never rewritten:
+    - ``openrouter``: request-time routing modifiers (``:nitro``/``:floor``/``:exacto``/``:online``).
+    - ``vertex``: Hermes's OpenAI-compat picker prefixes Gemini IDs with ``google/`` while
+      models.dev keys ``google-vertex`` without it.
+    - ``anthropic``: ``anthropic/`` prefix and dotted versions (``claude-opus-4.8``) that
+      Anthropic wire normalization maps onto the hyphenated catalog slug (``claude-opus-4-8``).
+    """
+    candidates: list[str] = []
+    prov = (provider or "").strip().lower()
+    if prov in _OPENROUTER_CATALOG_PROVIDERS:
+        if (routed_base := openrouter_variant_base(model)) is not None:
+            candidates.append(routed_base)
+    elif prov in _VERTEX_CATALOG_PROVIDERS:
+        if model.lower().startswith("google/") and "/" in model:
+            bare = model.split("/", 1)[1]
+            if bare and bare != model:
+                candidates.append(bare)
+    elif prov in _ANTHROPIC_CATALOG_PROVIDERS:
+        bare = model.split("/", 1)[1] if model.lower().startswith("anthropic/") else model
+        if bare.lower().startswith("claude-"):
+            hyphenated = _ANTHROPIC_VERSION_DOT_RE.sub(r"\1-\2", bare)
+            for alt in (bare, hyphenated):
+                if alt and alt != model and alt not in candidates:
+                    candidates.append(alt)
+    return candidates
 
 
 def _openrouter_catalog_lookup_base(provider: str, model: str) -> Optional[str]:
@@ -608,9 +643,9 @@ def _iter_model_entries(
     stale OpenRouter metadata and trips the 64k minimum-context guard. Every consumer shares this
     order so a suffix-keyed catalog model counts as KNOWN for ``model_overrides`` fill-gap ``_default``.
 
-    ``provider`` enables the OpenRouter routing-variant fallback as a LAST
-    resort — after exact, case-insensitive, and ``:cloud`` matching — so a
-    real catalog SKU always wins over its base.
+    ``provider`` enables provider-scoped alias retries as a LAST resort — after
+    exact, case-insensitive, and ``:cloud`` matching — so a real catalog SKU
+    always wins over its normalized base.
     """
     for name in ([model] + [model + suffix for suffix in (":cloud", "-cloud")] if suffix_fallback else [model]):
         entry = models.get(name)
@@ -620,12 +655,10 @@ def _iter_model_entries(
         for mid, mdata in models.items():
             if mid.lower() == name_lower and isinstance(mdata, dict):
                 yield mid, mdata
-    routed_base = _openrouter_catalog_lookup_base(provider, model)
-    if routed_base is not None:
-        # Recursion is bounded: the base never carries a recognized variant suffix,
-        # and provider is cleared so the retry cannot loop.
+    for alias in _catalog_lookup_aliases(provider, model):
+        # Recursion is bounded: provider is cleared so the retry cannot loop.
         yield from _iter_model_entries(
-            models, routed_base, suffix_fallback=suffix_fallback, provider=""
+            models, alias, suffix_fallback=suffix_fallback, provider=""
         )
 
 
@@ -903,6 +936,52 @@ def _provider_model_capabilities(provider: str, model: str) -> dict[str, Any]:
     return profile.model_capabilities.get(model, {}) if profile is not None else {}
 
 
+# Providers whose native/bare or vendor-prefixed Claude 3+ slugs support image input.
+_CLAUDE_BARE_OR_PREFIXED_PROVIDERS = frozenset({
+    "anthropic", "commandcode-anthropic",
+    "bedrock", "amazon-bedrock",
+    "vertex", "google-vertex",
+    "azure-foundry",
+    "opencode-zen", "opencode-go", "opencode",
+})
+# Multi-vendor aggregators where Anthropic Claude IDs always carry the ``anthropic/`` vendor prefix.
+_CLAUDE_PREFIXED_PROVIDERS = frozenset({"openrouter", "ai-gateway", "vercel", "kilocode", "kilo"})
+_BEDROCK_ANTHROPIC_PREFIX_RE = re.compile(r"^(?:[a-z]{2,6}\.)?anthropic\.")
+# Claude 3+ and named Claude 4+/5+/Fable/Mythos families all accept native image input;
+# retired text-only Claude 1/2/instant slugs are deliberately excluded.
+_CLAUDE_MULTIMODAL_SLUG_RE = re.compile(
+    r"^claude-(?:[3-9](?:[-.]|$)|opus-|sonnet-|haiku-|fable-|mythos(?:[-.]|$))"
+)
+
+
+def _claude_vision_fill_gap_metadata(
+    provider: str, model: str, *, config: Optional[dict[str, Any]] = None,
+) -> Optional[dict[str, Any]]:
+    """Fill-gap vision base for modern Claude 3+ models missing from models.dev (cold/offline
+    cache, dated snapshots, ``-fast``/``:thinking`` SKUs, or newly launched releases; HADESK-6 /
+    #128928). Runs only on a catalog miss so real catalog data and explicit ``model_overrides``
+    stay authoritative; claims only vision so unknown limits/reasoning stay untouched."""
+    raw_provider = (provider or "").strip().lower()
+    mdev_provider = (_models_dev_id(provider, config=config) or "").strip().lower()
+    slug = (model or "").strip().lower()
+    if not slug:
+        return None
+    if raw_provider in _CLAUDE_BARE_OR_PREFIXED_PROVIDERS or mdev_provider in _CLAUDE_BARE_OR_PREFIXED_PROVIDERS:
+        if slug.startswith("anthropic/"):
+            slug = slug.split("/", 1)[1]
+        else:
+            slug = _BEDROCK_ANTHROPIC_PREFIX_RE.sub("", slug)
+    elif raw_provider in _CLAUDE_PREFIXED_PROVIDERS or mdev_provider in _CLAUDE_PREFIXED_PROVIDERS:
+        if not slug.startswith("anthropic/"):
+            return None
+        slug = slug.split("/", 1)[1]
+    else:
+        return None
+    if not _CLAUDE_MULTIMODAL_SLUG_RE.match(slug):
+        return None
+    return {**_UNKNOWN_MODEL_BASE, "modalities": {"input": ["text", "image"], "output": ["text"]}}
+
+
 def _apply_overrides(
     provider: str, model: str, entry: Optional[dict[str, Any]], *, config: Optional[dict[str, Any]] = None,
 ) -> Optional[dict[str, Any]]:
@@ -916,7 +995,10 @@ def _apply_overrides(
         base = _merge_catalog_entry_with_override(base if base is not None else _UNKNOWN_MODEL_BASE, declared)
     override = _override_for(provider, model, catalog_hit=base is not None, config=config)
     if base is None:
-        base = _relay_vision_marker_metadata(provider, model)
+        base = (
+            _relay_vision_marker_metadata(provider, model)
+            or _claude_vision_fill_gap_metadata(provider, model, config=config)
+        )
     return base if override is None else _merge_catalog_entry_with_override(base if base is not None else _UNKNOWN_MODEL_BASE, override)
 
 

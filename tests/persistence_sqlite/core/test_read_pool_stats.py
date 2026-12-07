@@ -50,10 +50,18 @@ def test_a_wait_served_by_a_returned_reader_is_counted(tmp_path, monkeypatch):
         held = _HeldReaders(holder, _READ_POOL_MAX)
         try:
             assert _stats(holder)["in_use"] == _READ_POOL_MAX
+            waiting = threading.Event()
+            wait_for_slot = readpool.wait_for_slot_since
+
+            def noted_wait(*args, **kwargs):
+                waiting.set()
+                return wait_for_slot(*args, **kwargs)
+
+            monkeypatch.setattr(readpool, "wait_for_slot_since", noted_wait)
             done = threading.Event()
             reader = threading.Thread(target=lambda: (get_session(holder, "s1"), done.set()))
             reader.start()
-            assert not done.wait(0.2), "the overflow read must wait for a pooled reader"
+            assert waiting.wait(5), "the overflow read must wait for a pooled reader"
         finally:
             held.release()
         assert done.wait(5)

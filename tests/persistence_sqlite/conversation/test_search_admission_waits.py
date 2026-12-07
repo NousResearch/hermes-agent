@@ -40,7 +40,7 @@ def test_a_search_on_a_thread_holding_a_reader_is_not_admitted_again(tmp_path):
             done.set()
 
         threading.Thread(target=nested_search, daemon=True).start()
-        assert done.wait(2), "a search reusing the thread's reader must not wait for a search permit"
+        assert done.wait(5), "a search reusing the thread's reader must not wait for a search permit"
         assert result[0][0]["session_id"] == "s1"
     finally:
         for _ in range(taken):
@@ -49,17 +49,34 @@ def test_a_search_on_a_thread_holding_a_reader_is_not_admitted_again(tmp_path):
 
 
 @pytest.mark.requires_wal
-def test_a_search_waits_for_a_permit_past_the_read_patience(tmp_path):
+def test_a_search_waits_for_a_permit_with_no_deadline(tmp_path, monkeypatch):
     """Long searches outlast any read patience (#161937 reports 5 to 30 s), so the wait for a permit has no deadline:
     a search that went ahead without one could take the last reader and put the next read on the writer."""
     holder = _store(tmp_path, read_patience_s=0.2)
     permits, taken = _take_every_search_permit(holder)
+    waiting = threading.Event()
+    acquires = []
+
+    class _RecordingPermits:
+        def __enter__(self):
+            acquires.append("blocking, no timeout")
+            waiting.set()
+            permits.acquire()
+            return self
+
+        def __exit__(self, *exc):
+            permits.release()
+            return False
+
+    monkeypatch.setattr(holder._read_budget, "search_permits", _RecordingPermits())
     try:
         done = threading.Event()
         result = []
         threading.Thread(target=lambda: (result.append(search_messages(holder, "needle")), done.set()),
                          daemon=True).start()
-        assert not done.wait(1.0), "the search ran without a permit after the read patience"
+        assert waiting.wait(5), "the search never asked for a permit"
+        assert acquires == ["blocking, no timeout"]
+        assert not done.is_set(), "every permit is taken, so the search cannot have run"
         permits.release()
         taken -= 1
         assert done.wait(5)

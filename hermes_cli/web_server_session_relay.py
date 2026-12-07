@@ -165,13 +165,11 @@ async def _dial_with_client_watch(
             if message["type"] == "websocket.disconnect":
                 await _settle_dial(dial)
                 return None
-            if len(early) >= _MAX_EARLY_FRAMES:
-                await _settle_dial(dial)
-                with contextlib.suppress(Exception):
-                    await ws.close(code=1008, reason="too many frames before gateway ready")
-                return None
             early.append(message)
-            reader = asyncio.create_task(ws.receive()) if not dial.done() else None
+            # Stop reading once the buffer is full; any further frames stay in the ASGI receive
+            # queue until `_pipe` starts, matching base behavior instead of dropping burst reconnects.
+            reader = (asyncio.create_task(ws.receive())
+                      if not dial.done() and len(early) < _MAX_EARLY_FRAMES else None)
         return dial.result(), early, reader
     except GatewayUnavailable:
         await _cancel_task(reader)

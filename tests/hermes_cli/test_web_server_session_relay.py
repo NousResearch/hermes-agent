@@ -1092,35 +1092,51 @@ class TestDialDisconnectAndPipeLocking:
         # Frame 3 went through fix_up_old_shape (close_on_disconnect dropped).
         assert json.loads(gw.sent[2])["params"] == {"source": "tool"}
 
-    def test_early_frames_exceeding_buffer_limit_close_cleanly_and_cancel_dial(self, monkeypatch, tmp_path):
+    def test_early_frames_past_buffer_limit_pause_reading_and_deliver_all_in_order(self, monkeypatch, tmp_path):
         import asyncio
 
         dial_started = asyncio.Event()
-        dial_cancelled = False
+        release_dial = asyncio.Event()
+        received_by_gateway: list[str] = []
+        total_frames = relay_mod._MAX_EARLY_FRAMES + 5
+
+        class _FakeGateway:
+            async def send(self, data):
+                received_by_gateway.append(data)
+
+            async def close(self, code=1000, reason=""):
+                pass
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                raise StopAsyncIteration
 
         async def slow_dial(home, subject):
-            nonlocal dial_cancelled
             dial_started.set()
-            try:
-                await asyncio.Event().wait()
-            except asyncio.CancelledError:
-                dial_cancelled = True
-                raise
+            await release_dial.wait()
+            return _FakeGateway()
 
         class _Ws:
             query_params: dict = {}
 
             def __init__(self) -> None:
                 self.closed: list[tuple[int, str]] = []
-                self.sent = 0
+                self.delivered = 0
 
             async def accept(self, subprotocol=None) -> None:
                 pass
 
             async def receive(self) -> dict:
                 await dial_started.wait()
-                self.sent += 1
-                return {"type": "websocket.receive", "text": f'{{"jsonrpc":"2.0","id":{self.sent},"method":"ping"}}'}
+                if self.delivered < total_frames:
+                    self.delivered += 1
+                    idx = self.delivered
+                    if idx == relay_mod._MAX_EARLY_FRAMES:
+                        release_dial.set()
+                    return {"type": "websocket.receive", "text": f'{{"jsonrpc":"2.0","id":{idx},"method":"ping"}}'}
+                return {"type": "websocket.disconnect", "code": 1000}
 
             async def close(self, code: int = 1000, reason: str = "") -> None:
                 self.closed.append((code, reason))
@@ -1134,8 +1150,8 @@ class TestDialDisconnectAndPipeLocking:
             return ws
 
         ws = asyncio.run(scenario())
-        assert dial_cancelled is True
-        assert ws.closed == [(1008, "too many frames before gateway ready")]
+        assert [json.loads(f)["id"] for f in received_by_gateway] == list(range(1, total_frames + 1))
+        assert not any(code == 1008 for code, _ in ws.closed), ws.closed
 
     def test_pipe_serializes_clarify_lock_reply_and_gateway_send_text(self, tmp_path):
         import asyncio

@@ -75,6 +75,30 @@ def test_slow_probe_honors_post_completion_cooldown_and_cost_backoff(isolated_wa
     assert run_starts == [0.0, 63.5]
 
 
+def test_non_tree_watch_does_not_get_60s_cost_cooldown_after_transient_stall(isolated_watcher, monkeypatch):
+    """A transient GIL/IO stall on a fast watch (like sessions.changed) must not mute it for 60 s."""
+    _home, events = isolated_watcher
+    clock = [100.0]
+    sig = ["v1"]
+    calls = [0]
+
+    def probe():
+        calls[0] += 1
+        if calls[0] == 1:
+            clock[0] += 3.0  # transient 3 s stall on first probe
+        return sig[0]
+
+    monkeypatch.setattr(server.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(server, "_CHANGE_WATCHES", {"sessions.changed": (0.5, probe, dict)})
+    monkeypatch.setattr(server, "_CHANGE_BROADCAST_FLOOR_S", {})
+
+    server._broadcast_watched_changes()  # t=100..103, establishes baseline "v1"
+    sig[0] = "v2"
+    clock[0] = 103.6  # just past the 0.5 s base interval after completion at 103.0
+    server._broadcast_watched_changes()
+    assert ("sessions.changed", {}) in events
+
+
 def test_skills_watch_backs_off_at_idle_and_resets_on_change(isolated_watcher, monkeypatch):
     """An unchanged skills watch backs off toward 30 s at idle and resets to base interval on change."""
     _home, events = isolated_watcher

@@ -49,7 +49,9 @@ def clear_skills_cache() -> None:
     _SKILLS_CACHE.clear()
 
 
-def _walk_dir_tree_signature(root: str, sig: list, depth: int, ancestors: frozenset[tuple[int, int]]) -> None:
+def _walk_dir_tree_signature(
+    root: str, sig: list, depth: int, ancestors: frozenset[tuple[int, int]], rel: str = "",
+) -> None:
     """Recursive worker for :func:`_dir_tree_signature` carrying visited ancestor inodes."""
     try:
         st = os.stat(root)
@@ -61,7 +63,7 @@ def _walk_dir_tree_signature(root: str, sig: list, depth: int, ancestors: frozen
     except OSError:
         return
     names: list[str] = []
-    skill_md_stamp: tuple[int, int] | None = None
+    skill_md_stamp: tuple[int, int, int, int] | None = None
     for entry in entries:
         entry_name = entry.name
         if entry_name in _EXCLUDED_SKILL_DIRS:
@@ -69,29 +71,33 @@ def _walk_dir_tree_signature(root: str, sig: list, depth: int, ancestors: frozen
         with suppress(OSError):
             if entry_name == "SKILL.md":
                 skill_st = entry.stat()
-                skill_md_stamp = (skill_st.st_mtime_ns, skill_st.st_size)
+                skill_md_stamp = (
+                    skill_st.st_mtime_ns, skill_st.st_size, skill_st.st_ino, skill_st.st_ctime_ns,
+                )
             elif entry.is_dir():
                 names.append(entry_name)
     is_skill = skill_md_stamp is not None
     names.sort()
-    sig.append((root, skill_md_stamp, tuple(names)))
+    sig.append((rel, skill_md_stamp, tuple(names)))
     if depth <= 0:
         return
     next_ancestors = ancestors | {inode}
     for name in names:
         if not (is_skill and name in _SKILL_SUPPORT_DIRS):
-            _walk_dir_tree_signature(os.path.join(root, name), sig, depth - 1, next_ancestors)
+            child_rel = f"{rel}/{name}" if rel else name
+            _walk_dir_tree_signature(os.path.join(root, name), sig, depth - 1, next_ancestors, child_rel)
 
 
 def _dir_tree_signature(root, sig, depth=_SIGNATURE_MAX_DEPTH) -> None:
-    """Append ``(dir, skill_md_stamp, child_dir_names)`` for *root* and the dirs below it the
+    """Append ``(rel_dir, skill_md_stamp, child_dir_names)`` for *root* and the dirs below it the
     catalog walks (``iter_skill_index_files``: no excluded dirs, no support dirs of a skill),
-    depth-bounded and symlink-cycle safe.
+    depth-bounded, symlink-cycle safe, and prefix-independent across symlinked root aliases.
 
-    Keying on ``SKILL.md``'s ``(mtime_ns, size)`` plus non-excluded child dir names (rather than
-    each directory's own mtime) lets non-skill churn (images, logs, ``__pycache__``, ``.git``,
-    ``.locks``) settle without false invalidations while still seeing installs, uninstalls inside
-    one coarse mtime tick, and in-place ``SKILL.md`` edits immediately (#163930, #165447).
+    Keying on ``SKILL.md``'s ``(mtime_ns, size, ino, ctime_ns)`` plus non-excluded child dir names
+    (rather than each directory's own mtime) lets non-skill churn (images, logs, ``__pycache__``,
+    ``.git``, ``.locks``) settle without false invalidations while still seeing installs,
+    uninstalls inside one coarse mtime tick, in-place ``SKILL.md`` edits, and atomic same-size
+    mtime-preserving replacements immediately (#163930, #165447).
     """
     _walk_dir_tree_signature(str(root), sig, depth, frozenset())
 

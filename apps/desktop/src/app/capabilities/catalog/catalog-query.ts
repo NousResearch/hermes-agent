@@ -6,7 +6,19 @@ import { PLUGIN_TIER_ORDER, pluginTier } from './catalog-curation'
 import { type CatalogEntry, type CatalogKind, catalogLabel } from './catalog-data'
 import type { FacetRow } from './catalog-filters'
 
-export type CatalogSort = 'discover' | 'usage' | 'stars' | 'newest' | 'updated' | 'name'
+export type CatalogSort = 'relevance' | 'discover' | 'usage' | 'stars' | 'newest' | 'updated' | 'name'
+
+/** The toolbar's sort value: `auto` follows the query — Relevance while searching, the kind's
+ *  browse default otherwise — so no effect has to reset it when the search starts or clears. */
+export type CatalogSortChoice = CatalogSort | 'auto'
+
+/** Browse default when the user has not picked a sort: curated feed order for skills, the
+ *  pre-sorted (stars) feed for plugins. Searching amends this to `relevance`. */
+export const catalogDefaultSort = (kind: CatalogKind): CatalogSort => (kind === 'plugins' ? 'stars' : 'discover')
+
+/** The concrete order `choice` means for this kind and query. */
+export const resolveCatalogSort = (choice: CatalogSortChoice, kind: CatalogKind, query: string): CatalogSort =>
+  choice === 'auto' || (!query && choice === 'relevance') ? (query ? 'relevance' : catalogDefaultSort(kind)) : choice
 
 export interface CatalogFacets {
   sources: string[]
@@ -95,9 +107,10 @@ export function filterCatalog(
   )
 }
 
-/** Returns a new array; `discover` keeps the feed's curated order. */
+/** Returns a new array; `discover` keeps the feed's curated order and `relevance` keeps the
+ *  caller's order (rankCatalogMatches applies the search tiers on top of it). */
 export function sortCatalog(entries: CatalogEntry[], sort: CatalogSort, kind: CatalogKind) {
-  if (sort === 'discover') {
+  if (sort === 'discover' || sort === 'relevance') {
     return entries
   }
 
@@ -266,14 +279,22 @@ export function relatedEntries(entries: CatalogEntry[], entry: CatalogEntry, lim
   return matches
 }
 
-export function catalogSortOptions(entries: CatalogEntry[], kind: CatalogKind, labels: Record<CatalogSort, string>) {
+export function catalogSortOptions(
+  entries: CatalogEntry[],
+  kind: CatalogKind,
+  labels: Record<CatalogSort, string>,
+  query?: string
+) {
   const available: Record<CatalogSort, boolean> = {
+    // Relevance exists only while a search is active: it is what the query defaults to and what
+    // "switch back to the search ranking" means after picking another order.
+    relevance: Boolean(query),
     discover: kind === 'skills',
     usage: entries.some(entry => (entry.usage ?? 0) > 0),
     stars: entries.some(entry => entry.stars !== null),
     newest: entries.some(entry => entry.addedAt),
     updated: entries.some(entry => entry.updatedAt),
-    name: kind === 'skills'
+    name: true
   }
 
   return (Object.keys(available) as CatalogSort[])

@@ -1,7 +1,6 @@
 import { useCallback, useRef, useState } from 'react'
 
-import type { CatalogKind } from './catalog-data'
-import { type CatalogFacets, type CatalogSort, EMPTY_FACETS } from './catalog-query'
+import { type CatalogFacets, type CatalogSortChoice, EMPTY_FACETS } from './catalog-query'
 
 type ListFacet = 'sources' | 'categories' | 'tags'
 
@@ -10,9 +9,9 @@ const toggled = (list: string[], value: string) =>
 
 /** Rail state for one catalog. `onChange` runs after every change so the
  *  browser can drop paging and selection that no longer apply. */
-export function useCatalogFilters(kind: CatalogKind, onChange: () => void) {
+export function useCatalogFilters(onChange: () => void) {
   const [facets, setFacets] = useState(EMPTY_FACETS)
-  const [sort, setSortState] = useState<CatalogSort>(kind === 'plugins' ? 'stars' : 'discover')
+  const [sort, setSortState] = useState<CatalogSortChoice>('auto')
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
 
@@ -27,7 +26,7 @@ export function useCatalogFilters(kind: CatalogKind, onChange: () => void) {
     [update]
   )
 
-  const setSort = useCallback((value: CatalogSort) => {
+  const setSort = useCallback((value: CatalogSortChoice) => {
     setSortState(value)
     onChangeRef.current()
   }, [])

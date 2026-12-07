@@ -53,12 +53,14 @@ import {
   catalogCategories,
   type CatalogFacets,
   type CatalogSort,
+  type CatalogSortChoice,
   catalogSortOptions,
   catalogSources,
   catalogTags,
   filterCatalog,
   rankCatalogMatches,
   relatedEntries,
+  resolveCatalogSort,
   sortCatalog
 } from './catalog-query'
 import { CatalogSkeleton } from './catalog-skeleton'
@@ -212,10 +214,11 @@ const catalogResults = memoArgs(
     kind: CatalogKind,
     sort: CatalogSort
   ) => {
-    const matches = sortCatalog(filterCatalog(visible, facets, query, isInstalled, kind), sort, kind)
+    // Relevance keeps the caller's order and rankCatalogMatches groups it into search tiers; an
+    // explicit order (Name, Newest, …) wins outright, search or not.
+    const ordered = sortCatalog(filterCatalog(visible, facets, query, isInstalled, kind), sort, kind)
 
-    // Searching ranks matches by relevance; browsing keeps the selected sort untouched.
-    return query ? rankCatalogMatches(matches, query, isInstalled) : matches
+    return query && sort === 'relevance' ? rankCatalogMatches(ordered, query, isInstalled) : ordered
   }
 )
 
@@ -257,6 +260,7 @@ function CatalogEntryInstall({
 /** The one sort vocabulary, shared by the Filters-popover select and row 2's standalone menu. */
 function catalogSortLabels(c: Translations['catalog']): Record<CatalogSort, string> {
   return {
+    relevance: c.relevance,
     discover: c.featured,
     usage: c.mostUsed,
     stars: c.mostStarred,
@@ -270,12 +274,14 @@ function CatalogSortSelect({
   entries,
   kind,
   value,
-  onChange
+  onChange,
+  query
 }: {
   entries: CatalogEntry[]
   kind: CatalogKind
   value: CatalogSort
   onChange: (value: CatalogSort) => void
+  query: string
 }) {
   const { t } = useI18n()
   const c = t.catalog
@@ -286,7 +292,7 @@ function CatalogSortSelect({
         <SelectValue placeholder={c.sortBy} />
       </SelectTrigger>
       <SelectContent>
-        {catalogSortOptions(entries, kind, catalogSortLabels(c)).map(({ value: option, label }) => (
+        {catalogSortOptions(entries, kind, catalogSortLabels(c), query).map(({ value: option, label }) => (
           <SelectItem key={option} value={option}>
             {label}
           </SelectItem>
@@ -302,16 +308,18 @@ function CatalogSortMenu({
   entries,
   kind,
   value,
-  onChange
+  onChange,
+  query
 }: {
   entries: CatalogEntry[]
   kind: CatalogKind
   value: CatalogSort
   onChange: (value: CatalogSort) => void
+  query: string
 }) {
   const { t } = useI18n()
   const c = t.catalog
-  const options = catalogSortOptions(entries, kind, catalogSortLabels(c))
+  const options = catalogSortOptions(entries, kind, catalogSortLabels(c), query)
 
   if (options.length === 0) {
     return null
@@ -397,20 +405,21 @@ function CatalogSearchHeader({
   )
 }
 
-/** Row 2's Sort: standalone and skills-only on the redesigned page; classic keeps the popover
- *  select for both catalogs (HADESK-336). */
+/** Row 2's Sort: standalone beside Filters for both catalogs; classic keeps the popover select.
+ *  The query decides whether the list leads with Relevance. */
 function catalogSortControl(
   twoRow: boolean,
   kind: CatalogKind,
   entries: CatalogEntry[],
   value: CatalogSort,
-  onChange: (value: CatalogSort) => void
+  onChange: (value: CatalogSortChoice) => void,
+  query: string
 ) {
   if (!twoRow) {
-    return <CatalogSortSelect entries={entries} kind={kind} onChange={onChange} value={value} />
+    return <CatalogSortSelect entries={entries} kind={kind} onChange={onChange} query={query} value={value} />
   }
 
-  return kind === 'skills' ? <CatalogSortMenu entries={entries} kind={kind} onChange={onChange} value={value} /> : null
+  return <CatalogSortMenu entries={entries} kind={kind} onChange={onChange} query={query} value={value} />
 }
 
 interface CatalogControlRowsProps {
@@ -1127,8 +1136,12 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     closeDetailSurface()
   }
 
-  const filters = useCatalogFilters(kind, resetSelection)
-  const { chooseCategory, facets, restore, sort, toggleCategory, toggleTag } = filters
+  const filters = useCatalogFilters(resetSelection)
+  const { chooseCategory, facets, restore, setSort, sort: sortChoice, toggleCategory, toggleTag } = filters
+
+  // `auto` follows the query: Relevance while searching, the kind's browse default otherwise. An
+  // explicit pick (Name, Newest, …) sticks until the user changes it.
+  const sort = resolveCatalogSort(sortChoice, kind, deferredQuery)
 
   // Clearing the query only widens results, and a deep link clears it while selecting its target.
   useEffect(() => {
@@ -1185,17 +1198,30 @@ export const CatalogBrowser = memo(function CatalogBrowser({
 
   useDetailExitOnChange(selected?.id, onDetailExit)
 
+  const handleQueryChange = useCallback(
+    (value: string) => {
+      // Clearing the query drops an explicit sort picked while searching: browse shows the kind's
+      // own default again (the `auto` choice), while `relevance` stays the search-time default.
+      if (!value.trim()) {
+        setSort('auto')
+      }
+
+      onQueryChange?.(value)
+    },
+    [onQueryChange, setSort]
+  )
+
   const searchFor = useCallback(
     (value: string) => {
-      onQueryChange?.(value)
+      handleQueryChange(value)
       setLimit(PAGE_SIZE)
       setSelectedId(null)
       closeDetailSurface()
     },
-    [closeDetailSurface, onQueryChange]
+    [closeDetailSurface, handleQueryChange]
   )
 
-  const restoreQuery = useCallback((value: string) => onQueryChange?.(value), [onQueryChange])
+  const restoreQuery = handleQueryChange
   const { active, back, closed, drill, reset } = useCatalogDrilldown({
     currentKey,
     enabled: twoRow,
@@ -1221,7 +1247,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
 
   const clearFilters = () => {
     reset()
-    onQueryChange?.('')
+    handleQueryChange('')
     filters.clear()
   }
 
@@ -1313,8 +1339,8 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     handleDetailOpenChange(false)
     $catalogCardView.set(!savedCardView)
   }
-  // Row 2's Sort is standalone (after Filters) and skills-only; classic keeps its popover select.
-  const sortControl = catalogSortControl(twoRow, kind, visible, sort, filters.setSort)
+  // Row 2's Sort is standalone (beside Filters) for both catalogs; classic keeps its popover select.
+  const sortControl = catalogSortControl(twoRow, kind, visible, sort, setSort, deferredQuery)
 
 
   if (agentLayout) {
@@ -1339,7 +1365,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
         onDetailEscape={onDetailEscape}
         onDetailOpenChange={handleDetailOpenChange}
         onMore={() => setLimit(value => value + PAGE_SIZE)}
-        onQueryChange={onQueryChange}
+        onQueryChange={handleQueryChange}
         onRetry={() => void refetch()}
         onSelect={setSelectedId}
         pending={isPending}
@@ -1371,7 +1397,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
             kind={kind}
             onCategory={toggleCategoryFilter}
             onClear={clearFilters}
-            onQueryChange={onQueryChange}
+            onQueryChange={handleQueryChange}
             onToggleView={toggleView}
             query={query}
             resultCount={filtered.length}

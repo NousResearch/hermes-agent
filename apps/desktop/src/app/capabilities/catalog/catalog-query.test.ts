@@ -52,10 +52,34 @@ describe('installed-skill usage and updates', () => {
   })
 
   it('offers Most used only when something has been used', () => {
-    const labels = { discover: 'd', usage: 'u', stars: 's', newest: 'n', updated: 'r', name: 'a' }
+    const labels = { relevance: 'r', discover: 'd', usage: 'u', stars: 's', newest: 'n', updated: 'u2', name: 'a' }
 
     expect(catalogSortOptions(rows, 'skills', labels).map(o => o.value)).toContain('usage')
     expect(catalogSortOptions([entry('x', 'local')], 'skills', labels).map(o => o.value)).not.toContain('usage')
+  })
+
+  it('offers Relevance only while searching, and Name for both catalogs', () => {
+    const labels = { relevance: 'r', discover: 'd', usage: 'u', stars: 's', newest: 'n', updated: 'u2', name: 'a' }
+    const pluginRows = parseCatalog('plugins', [
+      { name: 'charlie', tier: 'community', stars: 1, addedAt: '2024-01-01', updatedAt: '2024-01-01' },
+      { name: 'alpha', tier: 'community', stars: 30, addedAt: '2024-03-01', updatedAt: '2024-02-01' }
+    ])
+
+    expect(catalogSortOptions(pluginRows, 'plugins', labels).map(o => o.value)).toEqual([
+      'stars',
+      'newest',
+      'updated',
+      'name'
+    ])
+    expect(catalogSortOptions(pluginRows, 'plugins', labels, 'kanban').map(o => o.value)).toEqual([
+      'relevance',
+      'stars',
+      'newest',
+      'updated',
+      'name'
+    ])
+    expect(catalogSortOptions(pluginRows, 'plugins', labels, '').map(o => o.value)).not.toContain('relevance')
+    expect(catalogSortOptions([], 'plugins', labels).map(o => o.value)).toEqual(['name'])
   })
 
   it('narrows to entries with an update', () => {
@@ -122,5 +146,23 @@ describe('search relevance', () => {
     expect(sortCatalog(entries, 'newest', 'plugins').map(row => row.name)).toEqual(['alpha', 'bravo', 'charlie'])
     expect(sortCatalog(entries, 'updated', 'plugins').map(row => row.name)).toEqual(['bravo', 'alpha', 'charlie'])
     expect(sortCatalog(entries, 'name', 'plugins').map(row => row.name)).toEqual(['alpha', 'bravo', 'charlie'])
+    expect(sortCatalog(entries, 'relevance', 'plugins')).toBe(entries)
+  })
+
+  it('lets an explicit order override the ranking and Relevance restores it', () => {
+    const entries = parseCatalog('plugins', [
+      { name: 'zebra-prose', tier: 'community', stars: 900, description: 'A kanban mention in prose.' },
+      { name: 'kanban-gantt', tier: 'community', stars: 40, description: 'Gantt charts.' },
+      { name: 'alpha-kanban', tier: 'community', stars: 10, description: 'Boards.' }
+    ])
+
+    const ordered = (sort: 'name' | 'relevance') => {
+      const sorted = sortCatalog(filterCatalog(entries, EMPTY_FACETS, 'kanban', () => false, 'plugins'), sort, 'plugins')
+
+      return (sort === 'relevance' ? rankCatalogMatches(sorted, 'kanban') : sorted).map(row => row.name)
+    }
+
+    expect(ordered('relevance')).toEqual(['kanban-gantt', 'alpha-kanban', 'zebra-prose'])
+    expect(ordered('name')).toEqual(['alpha-kanban', 'kanban-gantt', 'zebra-prose'])
   })
 })

@@ -679,6 +679,7 @@
     "catalog.previousSlide",
     "catalog.recentlyUpdated",
     "catalog.related",
+    "catalog.relevance",
     "catalog.repository",
     "catalog.requires",
     "catalog.results",

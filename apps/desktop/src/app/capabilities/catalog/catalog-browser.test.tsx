@@ -1,13 +1,13 @@
 import { QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { queryClient } from '@/lib/query-client'
 import { $shellChoice } from '@/store/shell-variant'
 
-import { PageSearchShell } from '../../page-search-shell'
+import { PageSearchShell, PageStickySecondaryTrailing } from '../../page-search-shell'
 
 import { CatalogBrowser } from './catalog-browser'
 import { type CatalogEntry, type CatalogKind, parseCatalog } from './catalog-data'
@@ -25,7 +25,7 @@ afterEach(() => {
   $catalogCardView.set(true)
 })
 
-function setup(kind: CatalogKind, agentLayout = false, portal = false, rows?: CatalogEntry[]) {
+function setup(kind: CatalogKind, agentLayout = false, portal = false, rows?: CatalogEntry[], headerActions?: ReactNode) {
   const entries =
     rows ??
     parseCatalog(
@@ -66,6 +66,7 @@ function setup(kind: CatalogKind, agentLayout = false, portal = false, rows?: Ca
           <CatalogBrowser
             agentLayout={agentLayout}
             drilldownActive={drilldown}
+            headerActions={headerActions}
             isInstalled={entry => entry.name === 'beta'}
             kind={kind}
             onDrilldownChange={setDrilldown}
@@ -179,6 +180,77 @@ describe.each(['skills', 'plugins'] as const)('%s catalog on the redesigned page
     expect(row.querySelector('.portal-page-sticky-controls')?.textContent).toBe('')
     expect(within(tools).getByRole('textbox', { name: /^Search / })).toBeTruthy()
     expect(within(row).queryByRole('button', { name: /view$/ })).toBeNull()
+  })
+
+  it('stands Sort directly beside Filters and keeps the ··· menu last on the right', () => {
+    $shellChoice.set(true)
+    const { container } = setup(
+      kind,
+      false,
+      true,
+      undefined,
+      <>
+        <button type="button">Install from Git</button>
+        <PageStickySecondaryTrailing>
+          <button aria-label="Show more" type="button">
+            ···
+          </button>
+        </PageStickySecondaryTrailing>
+      </>
+    )
+
+    const tools = container.querySelector<HTMLElement>('[data-slot="page-sticky-row-secondary"]')!
+    const filterTrigger = within(tools).getByRole('button', { name: 'Filters' }).parentElement!
+    const sort = within(tools).getByRole('button', { name: 'Sort by' })
+
+    // Sort shares the filter row, immediately after the Filters trigger.
+    expect(filterTrigger.nextElementSibling?.contains(sort)).toBe(true)
+
+    // The overflow menu portals into the trailing slot, after the page's own action (the scope).
+    const trailing = tools.querySelector<HTMLElement>('[data-slot="page-sticky-row-secondary-trailing"]')!
+    expect(trailing.contains(within(tools).getByRole('button', { name: 'Show more' }))).toBe(true)
+    expect(tools.querySelector('.portal-page-sticky-controls-secondary')?.lastElementChild).toBe(trailing)
+  })
+
+  it('defaults to Relevance while searching and lets an explicit order win', async () => {
+    $shellChoice.set(true)
+    const rows = parseCatalog(
+      kind,
+      [
+        { name: 'alpha', description: 'A kanban mention in prose.' },
+        { name: 'zulu-kanban', description: 'Boards.' }
+      ].map(row => ({
+        ...row,
+        category: 'memory',
+        identifier: `official/${row.name}`,
+        installIdentifier: `official/${row.name}`,
+        source: 'official',
+        stars: 5,
+        tier: 'official'
+      }))
+    )
+    const { container } = setup(kind, false, true, rows)
+    const tools = container.querySelector<HTMLElement>('[data-slot="page-sticky-row-secondary"]')!
+    const cardNames = () =>
+      screen.getAllByRole('article').map(article => article.querySelector('.catalog-card-title')?.textContent)
+
+    fireEvent.change(within(tools).getByRole<HTMLInputElement>('textbox', { name: /^Search / }), {
+      target: { value: 'kanban' }
+    })
+
+    // Relevance puts the name match above the prose mention, even though A–Z would not.
+    await waitFor(() => expect(cardNames()).toEqual(['zulu-kanban', 'alpha']))
+    fireEvent.pointerDown(within(tools).getByRole('button', { name: 'Sort by' }), { button: 0, pointerType: 'mouse' })
+    expect((await screen.findByRole('menuitemradio', { name: 'Relevance' })).getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Name' }))
+    await waitFor(() => expect(cardNames()).toEqual(['alpha', 'zulu-kanban']))
+
+    // Clearing the search returns the control to the kind's browse default and restores its order.
+    fireEvent.change(within(tools).getByRole<HTMLInputElement>('textbox', { name: /^Search / }), { target: { value: '' } })
+    await waitFor(() => expect(screen.queryByRole('menuitemradio', { name: 'Relevance' })).toBeNull())
+    fireEvent.pointerDown(within(tools).getByRole('button', { name: 'Sort by' }), { button: 0, pointerType: 'mouse' })
+    const fallback = kind === 'plugins' ? 'Most starred' : 'Featured'
+    expect((await screen.findByRole('menuitemradio', { name: fallback })).getAttribute('aria-checked')).toBe('true')
   })
 })
 

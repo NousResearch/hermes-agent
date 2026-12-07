@@ -65,17 +65,19 @@ def _fold(text: str) -> str:
     return _SEPARATORS_RE.sub("", text).casefold()
 
 
-def _env_values() -> dict[str, str]:
-    """The active profile's env secrets, read as ``get_secret`` would: the bound secret scope, the
+def _env_items() -> list[tuple[str, str]]:
+    """Every ``(name, value)`` the active profile's env sources hold: the bound secret scope, the
     profile's own ``.env`` (cached by ``load_env_file``), and ``os.environ`` only when the task runs
-    for the process's own profile (a routed task must never see the launch profile's values)."""
+    for the process's own profile (a routed task must never see the launch profile's values).
+    Sources are concatenated, never merged by name: a managed ``.env`` the startup loader applied to
+    ``os.environ`` holds a different value under the same name than the profile ``.env``, and
+    ``get_secret`` can return either, so both are held."""
     from agent.secret_scope import current_secret_scope, load_env_file, serves_routed_profile
     from hermes_constants import get_hermes_home
 
-    values = {} if serves_routed_profile() else dict(os.environ)
-    values.update(load_env_file(Path(get_hermes_home()) / ".env"))
-    values.update(current_secret_scope() or {})
-    return values
+    own = [] if serves_routed_profile() else list(os.environ.items())
+    return [*own, *load_env_file(Path(get_hermes_home()) / ".env").items(),
+            *(current_secret_scope() or {}).items()]
 
 
 class _HeldSecrets:
@@ -93,7 +95,7 @@ class _HeldSecrets:
         from hermes_constants import hermes_home_key
 
         raw = [*_vault.vault_values(_vault.vault_scope()), *_sources.secret_source_values(hermes_home_key())]
-        raw += [v for k, v in _env_values().items() if isinstance(v, str) and _sources._worth_registering(k, v)]
+        raw += [v for k, v in _env_items() if isinstance(v, str) and _sources._worth_registering(k, v)]
         folded = {f for f in map(_fold, raw) if len(f) >= _MIN_HELD_CHARS}
         self._short = tuple(f for f in folded if len(f) < _HELD_WINDOW)
         self._windows = frozenset(f[i:i + _HELD_WINDOW] for f in folded if len(f) >= _HELD_WINDOW

@@ -136,6 +136,23 @@ class TestKeyPrefixedUrlSlugs:
             clear_vault_redaction_values()
             invalidate_env_file_cache(env_path)
 
+    def test_managed_env_value_shadowed_by_profile_env_still_held(self, monkeypatch):
+        """A managed key the startup loader put in os.environ stays held when the profile .env
+        has another value under the same name: get_secret can still return it."""
+        from agent.secret_scope import invalidate_env_file_cache
+        from hermes_constants import get_hermes_home
+
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-managedzxcvbnmasdfghjklqwertyuiop")
+        env_path = get_hermes_home() / ".env"
+        env_path.write_text("OPENAI_API_KEY=sk-profileqwertzuiopasdfghjklyxcvbnm\n")
+        invalidate_env_file_cache(env_path)
+        try:
+            for url in ("https://e.example/sk-managed-zxcvb-nmasd-fghjk-lqwer-tyuio",
+                        "https://e.example/sk-profile-qwert-zuiop-asdfg-hjkly"):
+                assert _refusals(url) == (True, True), url
+        finally:
+            invalidate_env_file_cache(env_path)
+
     def test_repeated_word_slugs_scan_in_linear_time(self):
         from agent.redaction.url import url_carries_secret
 

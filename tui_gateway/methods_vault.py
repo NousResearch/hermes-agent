@@ -11,6 +11,9 @@ JSON-RPC channel every other Settings surface uses. Contracts:
   payload arrives over the local RPC channel, goes straight into the
   encrypted store, and is never logged. Error strings are defensively
   scrubbed with ``scrub_secret_from_text`` before they leave the handler.
+- ``vault.update`` → edits a LOCAL item in place: ``label?``, ``origin?`` and a partial ``secret?``
+  (a field left out keeps its stored value, so a blank password keeps the saved one). Same
+  validation and error scrubbing as ``vault.add``; the result is ``{id}`` only.
 - ``vault.remove`` → {removed: bool}.
 - ``vault.sources`` / ``vault.source.set`` → external password-manager status and enable toggle.
 - ``vault.preview.fill`` → the Browser bar's key button: fill a saved login (identifier + password) into
@@ -167,6 +170,36 @@ def _(rid, params: dict) -> dict:
         # VaultError messages are metadata-safe by contract, but scrub anyway.
         return _err(rid, 5095, scrub_secret_from_text(str(e), secret))
     except Exception as e:
+        return _err(rid, 5095, scrub_secret_from_text(str(e), secret))
+
+
+@method("vault.update")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    """Edit a local vault item. ``secret`` is partial: a field left out keeps its stored value.
+
+    Params: ``id``, ``label?``, ``origin?``, ``secret?`` (dict). ``kind`` is fixed at creation.
+    Result: ``{id}`` — metadata only. Exception text is scrubbed of secret values.
+    """
+    from agent.vault_store import get_vault_store, scrub_secret_from_text
+
+    item_id = str(params.get("id") or "")
+    if not item_id:
+        return _err(rid, 5095, "id is required")
+    secret = params.get("secret")
+    if secret is not None and not isinstance(secret, dict):
+        return _err(rid, 5095, "secret must be an object")
+    secret = secret or {}
+    try:
+        meta = get_vault_store().update_item(
+            item_id,
+            label=(str(params["label"]) if params.get("label") is not None else None),
+            origin=(str(params["origin"]) if params.get("origin") is not None else None),
+            secret=secret,
+        )
+        return _ok(rid, {"id": meta.id})
+    except Exception as e:
+        # VaultError messages are metadata-safe by contract, but scrub anyway (as vault.add does).
         return _err(rid, 5095, scrub_secret_from_text(str(e), secret))
 
 

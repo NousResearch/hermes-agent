@@ -1,10 +1,10 @@
 {
   "id": "com.hermes-agent.slash-bridge",
   "name": "Hermes Slash Bridge",
-  "description": "Bridges Mattermost slash commands to Hermes agent instances via WebSocket. Allows any Hermes bot to register and handle slash commands natively without changes to the Hermes adapter.",
+  "description": "Bridges Mattermost slash commands to Hermes agent instances via WebSocket. Allows any Hermes bot to register and handle slash commands natively without changes to the Hermes adapter. Command management requires team membership and optionally an AllowedBotUserIDs allowlist.",
   "homepage_url": "https://github.com/NousResearch/hermes-agent",
   "support_url": "https://github.com/NousResearch/hermes-agent/issues",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "min_server_version": "9.0.0",
   "server": {
     "executables": {
@@ -17,6 +17,14 @@
   "settings_schema": {
     "header": "Hermes Slash Bridge routes Mattermost slash commands to Hermes agent bots by posting the command as a regular message in the channel where it was invoked.",
     "footer": "",
-    "settings": []
+    "settings": [
+      {
+        "key": "AllowedBotUserIDs",
+        "display_name": "Allowed bot user IDs",
+        "type": "text",
+        "placeholder": "e.g. botuser1, botuser2 (leave empty for the team-membership rule)",
+        "help_text": "Comma-separated Mattermost user IDs allowed to register or deregister slash commands. Leave empty to allow any authenticated caller that is a member of the target team (Mattermost's native rule for custom slash commands). Set it to lock registration to your Hermes bots."
+      }
+    ]
   }
 }

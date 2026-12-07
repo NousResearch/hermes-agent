@@ -18,10 +18,10 @@ When a user invokes a registered slash command, the plugin posts the command as 
 
 ### Option B: Build from source
 
-Requires Go 1.21+.
+Requires the Go version declared in `go.mod` (1.26+).
 
 ```bash
-cd mattermost-plugin
+cd slash-bridge
 go mod tidy
 make package
 ```
@@ -34,13 +34,23 @@ Upload as above.
 
 ## API reference
 
-The plugin exposes an HTTP API under `/plugins/com.hermes-agent.slash-bridge/`. All requests must include the bot's Mattermost token:
+The plugin exposes an HTTP API under `/plugins/com.hermes-agent.slash-bridge/`. All requests must be authenticated with a valid Mattermost token:
 
 ```
-Authorization: Bearer <bot-token>
-```
+Authorization: Bearer <bot-t...n
+Mattermost validates the token against its session store and injects a server-side
+`Mattermost-User-Id` header — the plugin always takes the caller's identity from that header,
+never from the request body.
 
-The token is validated against the Mattermost session store. Commands are ownership-scoped. A bot can only deregister commands it registered itself.
+**Command-management authorization:**
+
+- By default the caller must be a **member of the target team** — Mattermost's own rule for
+  custom slash commands. An account cannot register, overwrite, or hijack commands (or
+  autocomplete entries) in teams it does not belong to.
+- The plugin setting **Allowed bot user IDs** (`AllowedBotUserIDs`), when set, replaces that
+  rule with a strict allowlist: only those user IDs may register or deregister at all.
+- Deregistration is further **ownership-scoped**: a bot can only remove commands it registered
+  itself.
 
 ---
 

@@ -20,7 +20,20 @@ const (
 	// Header used by Hermes to authenticate API calls.
 	// The value must be a valid Mattermost personal access token or bot token.
 	authHeader = "Authorization"
+
+	// pluginID must match "id" in plugin.json; it scopes the plugin's own settings
+	// blob inside the GetPluginConfig map.
+	pluginID = "com.hermes-agent.slash-bridge"
 )
+
+// Configuration mirrors the settings_schema in plugin.json.
+type Configuration struct {
+	// AllowedBotUserIDs is a comma-separated list of Mattermost user IDs permitted
+	// to register/deregister commands. Empty means: any authenticated caller that
+	// is a member of the target team (Mattermost's own native rule for custom
+	// slash commands). Set it to lock registration down to specific Hermes bots.
+	AllowedBotUserIDs string `json:"AllowedBotUserIDs"`
+}
 
 // CommandRegistration holds the data for a single slash command registered by a Hermes instance.
 type CommandRegistration struct {
@@ -53,49 +66,63 @@ type DeregisterRequest struct {
 type Plugin struct {
 	plugin.MattermostPlugin
 
-	// mu guards in-memory command registry (mirrors KV store).
+	// mu guards in-memory command registry (mirrors KV store) and allowed.
 	mu sync.RWMutex
 	// commands maps teamID -> trigger -> CommandRegistration.
 	commands map[string]map[string]CommandRegistration
+	// allowed is the parsed AllowedBotUserIDs set (nil/empty = team-membership rule only).
+	allowed map[string]bool
 }
 
-// OnActivate is called when the plugin starts. Load persisted commands and
-// re-register them with Mattermost.
-func (p *Plugin) OnActivate() error {
-	p.commands = make(map[string]map[string]CommandRegistration)
-
-	// Load all teams and restore any persisted command registrations.
-	teams, appErr := p.API.GetTeams()
-	if appErr != nil {
-		p.API.LogError("hermes-bridge: failed to load teams on activate", "err", appErr.Error())
-		return nil // non-fatal: commands will be re-registered when Hermes reconnects
-	}
-
-	for _, team := range teams {
-		if err := p.loadAndRegisterForTeam(team.Id); err != nil {
-			p.API.LogError("hermes-bridge: failed to restore commands for team",
-				"team_id", team.Id, "err", err.Error())
+// OnConfigurationChange parses the plugin settings (System Console -> Plugins ->
+// Hermes Slash Bridge). The environment calls it at activation and on every save.
+func (p *Plugin) OnConfigurationChange() error {
+	raw := p.API.GetPluginConfig()
+	var cfg Configuration
+	if inner, ok := raw["plugins."+pluginID]; ok {
+		if b, err := json.Marshal(inner); err == nil {
+			if err := json.Unmarshal(b, &cfg); err != nil {
+				p.API.LogError("hermes-bridge: unreadable plugin settings", "err", err.Error())
+			}
 		}
 	}
-
-	p.API.LogInfo("hermes-bridge: activated")
+	allowed := make(map[string]bool)
+	for _, id := range strings.Split(cfg.AllowedBotUserIDs, ",") {
+		if id = strings.TrimSpace(id); id != "" {
+			allowed[id] = true
+		}
+	}
+	p.mu.Lock()
+	p.allowed = allowed
+	p.mu.Unlock()
 	return nil
 }
 
-// OnDeactivate cleans up. We do NOT unregister commands from Mattermost here
-// because deactivation may be temporary (e.g. plugin update). Commands persist
-// in the KV store and are restored on next activation.
-func (p *Plugin) OnDeactivate() error {
-	p.API.LogInfo("hermes-bridge: deactivated")
+// allowManage gates command (de)registration. Mattermost injects Mattermost-User-Id
+// for token-authenticated requests, so callerID is the server's own statement of who
+// holds the token — identity never comes from the body. Exactly one rule decides:
+//
+//   - AllowedBotUserIDs configured: the list alone decides (admin-explicit bot lock;
+//     this also covers a DM-only bot registering via an explicit team id).
+//   - Unconfigured: Mattermost's native rule for custom slash commands — the caller
+//     must be a member of the target team. This is what stops cross-team command
+//     hijacking and autocomplete spam by accounts with no business in the team.
+func (p *Plugin) allowManage(callerID, teamID string) error {
+	p.mu.RLock()
+	allowed := p.allowed
+	p.mu.RUnlock()
+	if len(allowed) > 0 {
+		if allowed[callerID] {
+			return nil
+		}
+		return fmt.Errorf("caller is not in the plugin's AllowedBotUserIDs allowlist")
+	}
+	if _, appErr := p.API.GetTeamMember(teamID, callerID); appErr != nil {
+		return fmt.Errorf("caller is not a member of team %s", teamID)
+	}
 	return nil
 }
 
-// ServeHTTP exposes the registration API consumed by Hermes at connect time.
-//
-// Routes:
-//
-//	POST /register   – register slash commands
-//	POST /deregister – deregister slash commands
 func (p *Plugin) ServeHTTP(_ *plugin.Context, w http.ResponseWriter, r *http.Request) {
 	// All endpoints require authentication.
 	userID, err := p.authenticate(r)
@@ -159,6 +186,14 @@ func (p *Plugin) handleRegister(w http.ResponseWriter, r *http.Request, callerUs
 		cmd.Trigger = strings.TrimPrefix(cmd.Trigger, "/")
 		cmd.OwnerUserID = callerUserID
 
+		if err := p.allowManage(callerUserID, cmd.TeamID); err != nil {
+			p.API.LogError("hermes-bridge: registration denied",
+				"user_id", callerUserID, "team_id", cmd.TeamID,
+				"trigger", cmd.Trigger, "reason", err.Error())
+			skipped = append(skipped, cmd.Trigger)
+			continue
+		}
+
 		if err := p.registerCommand(cmd); err != nil {
 			p.API.LogError("hermes-bridge: failed to register command",
 				"trigger", cmd.Trigger, "team_id", cmd.TeamID, "err", err.Error())
@@ -197,6 +232,13 @@ func (p *Plugin) handleDeregister(w http.ResponseWriter, r *http.Request, caller
 
 	if req.TeamID == "" {
 		http.Error(w, "team_id required", http.StatusBadRequest)
+		return
+	}
+
+	if err := p.allowManage(callerUserID, req.TeamID); err != nil {
+		p.API.LogError("hermes-bridge: deregistration denied",
+			"user_id", callerUserID, "team_id", req.TeamID, "reason", err.Error())
+		http.Error(w, "forbidden: "+err.Error(), http.StatusForbidden)
 		return
 	}
 

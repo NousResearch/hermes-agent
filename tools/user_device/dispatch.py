@@ -15,6 +15,7 @@ import json
 from typing import Any, Callable
 
 from tools.context import is_interrupted
+from tools.patch_parser import PatchShape, patch_shape
 from tools.registry import tool_error
 from tools.terminal_tool import record_session_cwd, register_task_env_overrides, resolve_task_overrides
 from tools.user_device.descriptor import device_tool_names
@@ -51,7 +52,7 @@ def _terminal_call(args: dict) -> tuple[str, str]:
 
 
 def _patch_call(args: dict) -> tuple[str, str]:
-    if args.get("mode") == "patch":
+    if patch_shape(args) is PatchShape.V4A:  # the shape the tool itself will apply, read the same way
         return "Apply a patch", str(args.get("patch") or "")
     return (f"Edit {args.get('path') or ''}",
             f"--- replace ---\n{args.get('old_string') or ''}\n--- with ---\n{args.get('new_string') or ''}")

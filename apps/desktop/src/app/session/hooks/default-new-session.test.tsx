@@ -27,6 +27,7 @@ import {
   getSessionOwnerHint,
   setActiveSessionId,
   setConnection,
+  setSelectedStoredSessionId,
   setSessionOwnerHint,
   setSessions
 } from '@/store/session'
@@ -141,6 +142,7 @@ afterEach(() => {
   $profiles.set([])
   captureNewChatSource(null)
   setActiveSessionId(null)
+  setSelectedStoredSessionId(null)
   setConnection(null)
   setSessions([])
   $sessionTiles.set([])

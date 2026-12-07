@@ -948,10 +948,9 @@ async def _held_by_another_writer(home, key, exc):
         held = AuthorityRefusal(exc.reason, field='session_registry',
                                 detail='the active-session registry is unreadable; nothing was admitted yet')
     else:
-        held = AuthorityRefusal(exc.reason, field='session_writer',
-                                detail='another session writer holds the Bot Chat; nothing was admitted yet')
-        if getattr(exc, 'holder', None):
-            held.holder = exc.holder
+        from gateway.session_local_migration import WriterHeldRefusal
+        held = WriterHeldRefusal(getattr(exc, 'holder', None) or {},
+                                 detail='another session writer holds the Bot Chat; nothing was admitted yet')
     held.admitted = False
     return held
 

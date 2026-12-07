@@ -51,6 +51,31 @@ def _queued(root: Path) -> list[tuple[Path, dict]]:
     return sorted(found, key=lambda item: (item[1].get("sequence", 0), item[0].name))
 
 
+def deferrable_failure(exc: Exception) -> str | None:
+    """Why a failed ``bot_relay.deliver`` admitted nothing a same-id resend cannot finish, or None.
+
+    An owner-state refusal (``OWNER_STATE_REFUSALS``: a drain for restart or update, a full FIFO,
+    compression busy, a live CLI holding the chat, ...) leaves the id resendable on the authority,
+    and a ``PreDialError`` never reached it. The door is idempotent per id, so the defer lane's
+    later resend admits at most once (#141890). A failure after the dial and every other refusal
+    keep the unverified outcome."""
+    from hermes_cli.gateway_client import GatewayRPCError
+    from bots.failure_reasons import OWNER_STATE_REFUSALS
+    from bots.live_delivery import PreDialError
+    if isinstance(exc, PreDialError):
+        return "target authority unreachable before the send"
+    if isinstance(exc, GatewayRPCError) and str(exc) in OWNER_STATE_REFUSALS:
+        return f"target owner busy ({exc})"
+    return None
+
+
+def park(job: dict, key: str, content: str, home: Path, target: str, *, for_failure: bool, why: str) -> str:
+    """Park a never-admitted output under its delivery id; a later tick admits it (``drain_legacy_pending``)."""
+    defer(key, job, content, home, for_failure=for_failure)
+    job.setdefault("_bot_chat_delivery_receipts", {})[target] = {"status": "queued", "delivery_id": key}
+    return f"{target} queued (receipt {key}): {why}; admitted once it clears"
+
+
 def _malformed(record: dict) -> str:
     """Why *record* can never be handed off (empty when its required fields are usable)."""
     missing = [key for key in ("id", "home", "content")

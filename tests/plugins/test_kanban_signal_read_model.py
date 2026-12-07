@@ -1262,8 +1262,8 @@ def test_signal_unavailable_while_owner_transition_is_unfinished(signal_client):
     repo_root = Path(__file__).resolve().parents[2]
     script = (
         "import os, sys\n"
-        "from hermes_cli import kanban_lifecycle\n"
-        "with kanban_lifecycle.owner_transition(sys.argv[1]):\n"
+        "from hermes_cli import kanban_db_boards\n"
+        "with kanban_db_boards.owner_transition(sys.argv[1]):\n"
         "    os._exit(9)\n"
     )
     env = {

@@ -386,7 +386,7 @@ def kanban_restore_fence(dst: Path):
     a dashboard signal socket admitted on the old content stops (no-op for any
     other database). The lifecycle records themselves are never restored.
     """
-    from hermes_cli.kanban_lifecycle import restore_fence
+    from hermes_cli.kanban_db_boards import restore_fence
 
     return restore_fence(dst)
 

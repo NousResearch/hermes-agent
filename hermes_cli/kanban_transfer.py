@@ -32,8 +32,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from hermes_cli import kanban_db as kb
+from hermes_cli import kanban_db_boards
 from hermes_cli import kanban_db_connect as kbc
-from hermes_cli import kanban_lifecycle
 from hermes_cli.archive_safe import (
     archive_root_dirs,
     copy_regular_files,
@@ -330,7 +330,7 @@ def import_board(
 
         # Publish the slug's new lifecycle epoch before any file lands there; it
         # stays in transition until the imported board is relocated.
-        with kanban_lifecycle.owner_transition(target):
+        with kanban_db_boards.owner_transition(target):
             board_root = kb.board_dir(target)
             board_root.mkdir(parents=True, exist_ok=True)
             shutil.move(str(staged_db), str(board_root / "kanban.db"))

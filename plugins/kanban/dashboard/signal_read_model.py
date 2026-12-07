@@ -13,7 +13,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request, WebSocket, status
 from fastapi.responses import JSONResponse, Response
 
-from hermes_cli import kanban_db, kanban_db_connect as kbc, kanban_lifecycle
+from hermes_cli import kanban_db, kanban_db_boards, kanban_db_connect as kbc
 
 router = APIRouter()
 
@@ -128,8 +128,8 @@ def _signal_epoch(board: str) -> int:
     """The board's lifecycle epoch: read only, never created here. An owner
     operation in progress or an unreadable record is unavailable, not stable."""
     try:
-        return kanban_lifecycle.read_epoch(board)
-    except kanban_lifecycle.LifecycleUnavailable as exc:
+        return kanban_db_boards.read_epoch(board)
+    except kanban_db_boards.LifecycleUnavailable as exc:
         raise SignalUnavailable(f"board {board!r} lifecycle state is unavailable") from exc
 
 

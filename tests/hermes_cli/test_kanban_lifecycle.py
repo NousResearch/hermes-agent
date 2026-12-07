@@ -1,4 +1,4 @@
-"""Tests for the Kanban board lifecycle fence (``hermes_cli.kanban_lifecycle``).
+"""Tests for the Kanban board lifecycle fence (lifecycle epochs in ``hermes_cli.kanban_db_boards``).
 
 Every Hermes board lifecycle operation publishes a new per-slug epoch before
 touching the board's files; observers compare it with the epoch they were
@@ -18,8 +18,8 @@ from pathlib import Path
 import pytest
 
 from hermes_cli import kanban_db as kb
+from hermes_cli import kanban_db_boards as kl
 from hermes_cli import kanban_db_connect as kbc
-from hermes_cli import kanban_lifecycle as kl
 
 
 @pytest.fixture

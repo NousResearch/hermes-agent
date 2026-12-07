@@ -736,7 +736,6 @@ def test_a_refresh_arriving_while_the_relist_thread_starts_joins_it(gateway, por
     first.join(15)
     second.join(15)
     assert results == [200, 200]
-    assert len(futures) == 2 and futures[0] is futures[1]
     assert len(_listings(server)) - before == 1
 
 
@@ -911,7 +910,9 @@ def test_persist_nous_credentials_clears_resolve_token_cache_before_background_l
     })
     machines.list_in_background()
     state.store.wait_relists(5.0)
-    assert isinstance(state.store.access("user-1:o1"), state.AccessReady)
+    [card] = _http.get("/api/cloud/machines").json()["accounts"]
+    assert card["account"]["canCreate"] is True and card["account"]["canConnect"] is True
+    assert card["errorCode"] is None
     assert {r["cloudMachineId"] for r in _rows(home).values()} == {"m1"}
 
 

@@ -1,117 +1,132 @@
-"""Behaviour contracts for ``hermes_cli.cloud_agents.state.CloudAccountStore``."""
+"""End-to-end behaviour contracts for Cloud account state through the gateway HTTP routes."""
 
 from __future__ import annotations
 
 import logging
+import threading
 
-from hermes_cli.cloud_agents.portal import CloudAgentsError, Session
-from hermes_cli.cloud_agents.state import (
-    AccessReady,
-    AccountListing,
-    CloudAccountStore,
-    ExchangeUnsupported,
-    ListingScopeRefused,
-    MachinePass,
-    PassScopeRefused,
+from hermes_cli.cloud_agents.state import MachinePass
+from tests.hermes_cli.test_cloud_machines import (
+    INSTALL,
+    TEAM_A,
+    _install_login,
+    _jwt,
+    _machine,
+    _refresh,
+    gateway,
+    portal,
 )
 
-
-def _session(grant: str) -> Session:
-    return Session(token="tok", portal="https://portal.example.test", grant=grant)
+__all__ = ["gateway", "portal"]
 
 
-def test_access_state_transitions_prevent_contradictory_refusal_and_pass_states():
-    store = CloudAccountStore()
-    grant_a = _session("u1|2026-01|inference:invoke")
-    grant_b = _session("u1|2026-03|inference:invoke")
-    grant_c = _session("u1|2026-06|cloud_agents:manage inference:invoke")
-    scope_err = CloudAgentsError("missing scope", 403, "insufficient_scope")
+def test_two_grant_scope_refusals_keep_actions_disabled_until_a_listing_succeeds(gateway, portal):
+    """After grant A is refused a machine pass, a newer grant B whose listing also fails for
+    missing scope must still advertise canCreate/canConnect as False until a later grant's listing
+    succeeds."""
+    (http, home), (server, _url) = gateway, portal
+    grant_a = _jwt({"sub": "user-1", "email": "me@example.test", "v": 1})
+    grant_b = _jwt({"sub": "user-1", "email": "me@example.test", "v": 2})
+    grant_c = _jwt({"sub": "user-1", "email": "me@example.test", "v": 3})
 
-    # 1. Listing 403 blocks creation/connect; a subsequent 200 listing clears it to AccessReady.
-    store.note_refusal("u1:o1", scope_err, now=100.0)
-    assert isinstance(store.access("u1:o1"), ListingScopeRefused)
-    assert store.capabilities("u1:o1", grant_a) == (False, False, False)
-    assert store.is_stale("u1:o1", now=130.0, stale_after_s=60.0) is False
+    # Grant A: listing succeeds, pass exchange refused for missing Cloud scope.
+    _install_login(home, grant_a, scope="inference:invoke", grant_obtained_at="2026-01-01T00:00:00+00:00")
+    server.listings[grant_a] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    server.exchange_refusal = (403, {"error": "insufficient_scope"}, None)
+    _refresh(http)
+    assert http.post("/api/cloud/agents/m1/token?account=user-1:o1").status_code == 403
+    [card_a] = http.get("/api/cloud/machines").json()["accounts"]
+    assert card_a["account"]["canCreate"] is False and card_a["account"]["canConnect"] is False
+    assert card_a["errorCode"] == "cloud_scope_required"
 
-    seq = store.next_seq()
-    store.store_listing_if_newest(
-        "u1:o1", seq, AccountListing(listed_at=135.0, seq=seq), clear_listing_scope_refusal=True
+    # Grant B: listing itself answers 403 insufficient_scope -> must stay unusable.
+    _install_login(home, grant_b, scope="inference:invoke", grant_obtained_at="2026-03-01T00:00:00+00:00")
+    server.listings[grant_b] = (403, {"error": "insufficient_scope", "message": "cloud_agents:manage required"})
+    [card_b] = _refresh(http).json()["accounts"]
+    assert card_b["account"]["canCreate"] is False and card_b["account"]["canConnect"] is False
+    assert card_b["errorCode"] == "cloud_scope_required"
+
+    # Grant C: listing succeeds and pass exchange succeeds -> actions restored.
+    _install_login(home, grant_c, scope="inference:invoke cloud_agents:manage",
+                   grant_obtained_at="2026-06-01T00:00:00+00:00")
+    server.listings[grant_c] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    server.exchange_refusal = None
+    [card_c] = _refresh(http).json()["accounts"]
+    assert card_c["account"]["canCreate"] is True and card_c["account"]["canConnect"] is True
+    assert card_c["errorCode"] is None
+    assert http.post("/api/cloud/agents/m1/token?account=user-1:o1").status_code == 200
+
+
+def test_an_in_flight_token_mint_finishing_after_sign_out_is_not_reused_after_re_sign_in(gateway, portal, monkeypatch):
+    """A pass mint that was waiting on Portal when sign-out forgot the account must not populate
+    the cache and be handed back after signing back in."""
+    from hermes_cli.cloud_agents import portal as nous
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    _refresh(http)
+
+    mint_entered, release_mint = threading.Event(), threading.Event()
+    real_mint = nous.mint_agent_token
+    calls = 0
+
+    def gated_mint(session, agent_id):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            mint_entered.set()
+            assert release_mint.wait(15)
+            return {"access_token": "stale-pass-from-before-signout", "expires_in": 300, "scope": "agent:connect"}
+        return real_mint(session, agent_id)
+
+    monkeypatch.setattr(nous, "mint_agent_token", gated_mint)
+
+    in_flight_tokens: list[str] = []
+    worker = threading.Thread(
+        target=lambda: in_flight_tokens.append(
+            http.post("/api/cloud/agents/m1/token?account=user-1:o1").json()["access_token"]
+        ),
+        daemon=True,
     )
-    assert isinstance(store.access("u1:o1"), AccessReady)
-    assert store.capabilities("u1:o1", grant_a) == (True, True, False)
+    worker.start()
+    assert mint_entered.wait(15)
 
-    # 2. A pass refusal on grant A evicts held passes. If a newer grant B then hits a listing
-    # 403 insufficient_scope, B must also show canCreate/canConnect False (not advertise actions
-    # Portal still refuses), while grant A stays pass_refused.
-    store.store_pass("u1:o1", "m1", MachinePass(token="p1", expires_at=999.0))
-    store.note_refusal("u1:o1", scope_err, grant_a, now=200.0)
-    assert isinstance(store.access("u1:o1"), PassScopeRefused)
-    assert store.get_pass("u1:o1", "m1") is None
-    assert store.capabilities("u1:o1", grant_a) == (False, False, True)
+    # Sign out and let snapshot settle the disappearance (forgetting the account) before the mint lands.
+    _install_login(home, None)
+    assert http.get("/api/cloud/machines").json()["accounts"] == []
 
-    store.note_refusal("u1:o1", scope_err, now=202.0)
-    assert store.capabilities("u1:o1", grant_b) == (False, False, False)
-    assert store.capabilities("u1:o1", grant_a) == (False, False, True)
+    release_mint.set()
+    worker.join(15)
+    assert in_flight_tokens == ["stale-pass-from-before-signout"]
 
-    # 3. A 200 listing clears the listing refusal for grant C while keeping grant A pass-refused.
-    seq2 = store.next_seq()
-    store.store_listing_if_newest(
-        "u1:o1", seq2, AccountListing(listed_at=205.0, seq=seq2), clear_listing_scope_refusal=True
-    )
-    assert store.pass_refused("u1:o1", grant_a) is True
-    assert store.pass_refused("u1:o1", grant_c) is False
-    assert store.capabilities("u1:o1", grant_c) == (True, True, False)
-
-    # 4. Storing a minted pass under grant C restores AccessReady.
-    store.store_pass("u1:o1", "m1", MachinePass(token="p2", expires_at=1999.0))
-    assert isinstance(store.access("u1:o1"), AccessReady)
-    assert store.get_pass("u1:o1", "m1") == MachinePass(token="p2", expires_at=1999.0)
+    # Sign back in and mint again: must contact Portal for a fresh pass, never reuse the forgotten one.
+    _install_login(home, INSTALL)
+    _refresh(http)
+    fresh = http.post("/api/cloud/agents/m1/token?account=user-1:o1").json()["access_token"]
+    assert fresh != "stale-pass-from-before-signout"
+    assert calls == 2
 
 
-def test_forget_account_drops_passes_and_rejects_stale_in_flight_mints():
-    store = CloudAccountStore()
-    grant = _session("u1|2026-06|cloud_agents:manage")
+def test_an_unexpected_relist_crash_logs_and_does_not_leave_the_account_stuck_loading(gateway, portal, monkeypatch, caplog):
+    """An uncaught error inside a background re-list worker is logged and clears the loading state
+    so the Machines card does not stay stuck spinning."""
+    from hermes_cli.cloud_agents import portal as nous
 
-    seq = store.next_seq()
-    store.store_listing_if_newest("u1:o1", seq, AccountListing(machines=({"id": "m1"},), listed_at=100.0, seq=seq))
-    epoch_before_signout = store.mint_epoch("u1:o1")
-    store.store_pass("u1:o1", "m1", MachinePass(token="p1", expires_at=999.0), epoch=epoch_before_signout)
-    store.note_refusal("u1:o1", CloudAgentsError("unsupported", 409, "exchange_unsupported"))
-    assert isinstance(store.access("u1:o1"), ExchangeUnsupported)
-    assert store.capabilities("u1:o1", grant) == (True, False, False)
+    (http, _home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    _refresh(http)
 
-    store.forget_account("u1:o1")
-    assert store.listing("u1:o1") == AccountListing()
-    assert store.get_pass("u1:o1", "m1") is None
-    assert isinstance(store.access("u1:o1"), AccessReady)
-
-    # An in-flight mint that started before sign-out cannot write its pass or refusal back.
-    assert store.store_pass(
-        "u1:o1", "m1", MachinePass(token="stale-secret", expires_at=1999.0), epoch=epoch_before_signout
-    ) is False
-    assert store.get_pass("u1:o1", "m1") is None
-    assert store.note_refusal(
-        "u1:o1", CloudAgentsError("missing scope", 403, "insufficient_scope"), grant, epoch=epoch_before_signout
-    ) is False
-    assert isinstance(store.access("u1:o1"), AccessReady)
-
-
-def test_machine_pass_repr_never_exposes_bearer_token():
-    secret = "live-agent-bearer-pass-12345"
-    mp = MachinePass(token=secret, expires_at=1234.0, scope="agent:connect")
-    assert secret not in repr(mp)
-
-
-def test_failed_relist_logs_exception_and_clears_loading_flag(caplog):
-    store = CloudAccountStore()
-    store.set_listing("u1:o1", AccountListing(loading=True))
-
-    def boom():
+    def boom(_session):
         raise OSError("disk full")
 
+    monkeypatch.setattr(nous, "discover", boom)
     with caplog.at_level(logging.ERROR, logger="hermes_cli.cloud_agents.state"):
-        store.submit_relist("u1:o1", boom)
-        store.wait_relists(5.0)
+        [card] = _refresh(http).json()["accounts"]
 
-    assert store.listing("u1:o1").loading is False
-    assert "Cloud re-list failed for u1:o1" in caplog.text
+    assert card["state"] != "loading"
+    assert "Cloud re-list failed for user-1:o1" in caplog.text
+
+
+def test_machine_pass_repr_hides_the_bearer_token():
+    secret = "live-agent-bearer-pass-12345"
+    assert secret not in repr(MachinePass(token=secret, expires_at=1234.0, scope="agent:connect"))

@@ -89,7 +89,6 @@ def _gateway_fixture(tmp_path, monkeypatch, portal):
 
 def test_disconnecting_one_cloud_machine_suppresses_auto_discovery_and_keeps_others(gateway, portal):
     from hermes_cli import gateway_connections as store
-    from hermes_cli.cloud_agents import state
     from hermes_cli.web_routers import gateway_connections as connections_router
 
     (http, home), (server, _url) = gateway, portal
@@ -102,13 +101,17 @@ def test_disconnecting_one_cloud_machine_suppresses_auto_discovery_and_keeps_oth
     by_machine = {r["cloudMachineId"]: r for r in _rows(home).values()}
     assert set(by_machine) == {"m1", "m2"}
 
+    exchanges = lambda: [s for s in server.seen if s["form"].get("audience") == "agent:m1"]
     assert http.post("/api/cloud/agents/m1/token?account=user-1:o1").status_code == 200
-    assert state.store.get_pass("user-1:o1", "m1") is not None
+    assert http.post("/api/cloud/agents/m1/token?account=user-1:o1").status_code == 200
+    assert len(exchanges()) == 1  # cached before disconnect
 
     removed = http.delete(f"/api/gateway-connections/{by_machine['m1']['id']}")
     assert removed.status_code == 200, removed.text
-    assert state.store.get_pass("user-1:o1", "m1") is None
     assert set(_rows(home)) == {by_machine["m2"]["id"]}
+    # Re-minting after disconnect must hit Portal again (cached pass was evicted on delete).
+    assert http.post("/api/cloud/agents/m1/token?account=user-1:o1").status_code == 200
+    assert len(exchanges()) == 2
 
     snap = _refresh(http).json()
     assert snap["canDisconnect"] is True

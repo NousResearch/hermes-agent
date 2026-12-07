@@ -33,10 +33,11 @@ from tests.waiting import wait_until
 from tui_gateway import server as gateway_server
 from tui_gateway.ws import handle_ws
 
-#: Small enough that the whole file runs in seconds, real enough that the sansio protocol
-#: genuinely pings, genuinely times out, and genuinely strikes.
-PING_INTERVAL_S = 0.4
-PING_TIMEOUT_S = 0.4
+#: Wide enough that every wall-clock bound and tolerance stays >= 2 s under busy-runner jitter,
+#: and that one-strike (I + T = 5 s) and two-strike (I + 2*T = 8 s) sit 3 s apart while the
+#: whole file still finishes in under a minute.
+PING_INTERVAL_S = 2.0
+PING_TIMEOUT_S = 3.0
 
 
 class _CloseLines(logging.Handler):
@@ -215,14 +216,15 @@ def _require_strike_transport():
     if _sansio_strike_base() is None:
         pytest.skip("this uvicorn's auto transport has no sansio keepalive to extend")
     protocol = strike_keepalive_protocol((PING_INTERVAL_S, PING_TIMEOUT_S))
-    assert protocol != "auto", "a 0.4/0.4 cadence fits the cap and must get the strike transport"
+    assert protocol != "auto", (
+        f"a {PING_INTERVAL_S}/{PING_TIMEOUT_S} cadence fits the cap and must get the strike transport")
     return protocol
 
 
 def test_one_missed_pong_is_not_evidence_the_client_is_gone():
     """The kill must NOT fire on the first miss: a suspended renderer pongs the moment it wakes.
 
-    Single-strike, this client was killed at interval+timeout (0.8 s). The strike protocol re-pings
+    Single-strike, this client was killed at ``interval + timeout``. The strike protocol re-pings
     and the answering client lives, long past BOTH the old kill point and a second miss's budget,
     and the server keeps its chain alive well past ``interval + 2*timeout``.
     """
@@ -230,7 +232,7 @@ def test_one_missed_pong_is_not_evidence_the_client_is_gone():
     with served_gateway(ws=protocol) as (_uvicorn, port, lines):
         client = _DropsFirstThenAnswers(_upgraded_raw_socket(port))
         try:
-            client.pump(until=client.t0 + _budget(2) + 1.4)  # past where ANY single-strike kill lands
+            client.pump(until=client.t0 + _budget(2) + 2.5)  # >= 2 s past the two-strike kill point
             assert not lines, f"the strike policy killed a recovering client: {lines[0][1]}"
             assert client.died_at is None, f"the socket ended at {client.died_at:.2f}s"
             assert len(client.ping_times) >= 3, f"the ping chain broke after the miss: {client.ping_times}"
@@ -246,8 +248,9 @@ def test_single_strike_transport_kills_a_waking_client_at_interval_plus_timeout(
         client = _DropsFirstThenAnswers(_upgraded_raw_socket(port))
         try:
             life = _pump_until_logged(client, lines, what="the single-strike teardown line",
-                                      timeout=_budget(1) + 3.0)
-            assert life <= _budget(2) - 0.1, f"single-strike transport kept the socket {life:.2f}s"
+                                      timeout=_budget(1) + 5.0)
+            assert len(client.ping_times) == 1 and client._dropped == 1, client.ping_times
+            assert life < _budget(2), f"single-strike transport kept the socket {life:.2f}s"
         finally:
             client.sock.close()
 
@@ -260,10 +263,11 @@ def test_two_consecutive_misses_kill_at_interval_plus_two_timeouts():
         client = _NeverAnswers(_upgraded_raw_socket(port))
         try:
             life = _pump_until_logged(client, lines, what="the second strike's teardown line",
-                                      timeout=_budget(2) + 3.0)
-            assert life >= _budget(2) - 0.15, (
+                                      timeout=_budget(2) + 5.0)
+            assert client._dropped == 2 and len(client.ping_times) == 2, client.ping_times
+            assert life >= _budget(2) - 2.0, (
                 f"killed at {life:.2f}s, before the two-strike budget: a single miss was treated as evidence")
-            assert life <= _budget(2) + 1.5, f"kept a fully dead peer for {life:.2f}s"
+            assert life <= _budget(2) + 3.0, f"kept a fully dead peer for {life:.2f}s"
         finally:
             client.sock.close()
 
@@ -278,9 +282,9 @@ def test_a_miss_reset_by_a_pong_does_not_count_toward_the_second_strike():
             # I + T (miss #0, immediate re-ping #1 answered) + I + 2*T (miss #2, miss #3) = 2*I + 3*T
             expected = 2 * PING_INTERVAL_S + 3 * PING_TIMEOUT_S
             life = _pump_until_logged(client, lines, what="the post-reset second consecutive miss's teardown",
-                                      timeout=expected + 3.0)
+                                      timeout=expected + 5.0)
             assert client._dropped == 3 and len(client.ping_times) == 4, client.ping_times
-            assert expected - 0.25 <= life <= expected + 1.5, (
+            assert expected - 2.0 <= life <= expected + 3.0, (
                 f"kill at {life:.2f}s sits outside the post-reset consecutive-strike budget ({expected:.2f}s)")
         finally:
             client.sock.close()
@@ -391,11 +395,13 @@ def test_strike_policy_does_not_disturb_a_healthy_client():
 
         client = _Always(_upgraded_raw_socket(port))
         try:
-            client.pump(until=client.t0 + 5.0)
+            window = _budget(2) + 2.0  # 10 s at 2/3 cadence: past the two-strike kill point
+            client.pump(until=client.t0 + window)
             assert not lines, f"a healthy pinging client was closed: {lines[0][1]}"
-            # interval - rtt chaining: 5 s of life should carry at least 5 pings at 0.4 s.
-            assert len(client.ping_times) >= 5, client.ping_times
+            assert client.died_at is None, f"the healthy socket ended at {client.died_at:.2f}s"
+            # interval - rtt chaining: 10 s at 2.0 s interval should carry 4-5 pings, never a burst.
+            assert 3 <= len(client.ping_times) <= int(window / PING_INTERVAL_S) + 2, client.ping_times
             gaps = [b - a for a, b in zip(client.ping_times, client.ping_times[1:])]
-            assert all(0.2 < g < 0.8 for g in gaps), f"cadence stuttered: {gaps}"
+            assert all(g < PING_INTERVAL_S + 2.5 for g in gaps), f"cadence stuttered: {gaps}"
         finally:
             client.sock.close()

@@ -10,7 +10,8 @@ export const deSharedMetrics = {
     'Funktionen: integrierte Tools, Befehle, App-Bereiche und Einstellungen, die genutzt oder abgeschaltet werden',
   collectedMilestones:
     'Einrichtung: welche Schritte abgeschlossen sind, Anbieterverbindungen, wie viele Skills, Plugins und Jobs',
-  collectedReliability: 'App-Zustand: Abstürze, Start- und Antwortgeschwindigkeit, Updates, Messaging-Verbindungen, wie viele Gateways welcher Art du verbindest, wie sie sich anmelden und starten und ob die Verbindung klappt',
+  collectedReliability:
+    'App-Zustand: Abstürze, Start- und Antwortgeschwindigkeit, Updates, Messaging-Verbindungen, wie viele Gateways welcher Art du verbindest, wie sie sich anmelden und starten und ob die Verbindung klappt',
   collectedUsage:
     'Agentenqualität: verfehlte Bearbeitungen, fehlerhafte Tool-Aufrufe, festgefahrene Schleifen, Kosten pro Aufgabe',
   collectedMachine: 'Gerät: Betriebssystem, RAM-Bereich, GPU-Typ, Hermes-Version, Nutzung lokaler Modelle',

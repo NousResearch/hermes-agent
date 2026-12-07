@@ -182,6 +182,7 @@ export const SETTINGS_MANIFEST = {
       copy: t => ({ label: t.simplifiedAgents.title, description: t.simplifiedAgents.description })
     },
     interfaceMode: {
+      subpage: 'window-layout',
       keywords: [
         'simple',
         'advanced',
@@ -198,6 +199,13 @@ export const SETTINGS_MANIFEST = {
         'minimal',
         'focus',
         'layout'
+      ],
+      extraKeywords: t => [
+        t.interfaceMode.title,
+        t.interfaceMode.simple.label,
+        t.interfaceMode.advanced.label,
+        t.interfaceMode.actions.switchToSimple,
+        t.interfaceMode.actions.switchToAdvanced
       ],
       copy: t => ({ label: t.interfaceMode.title, description: t.interfaceMode.hint })
     },

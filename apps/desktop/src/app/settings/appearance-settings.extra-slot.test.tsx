@@ -101,6 +101,28 @@ describe('Appearance overview', () => {
     }
   })
 
+  it('renders one interface mode control even with Advanced expanded', () => {
+    const { container } = renderPage('general')
+    const advanced = container.querySelector('details')!
+
+    fireEvent.click(advanced.querySelector('summary')!)
+    expect(advanced.open).toBe(true)
+
+    const controls = container.ownerDocument.querySelectorAll(
+      `[id="${settingElementId(SETTING_IDS.appearance.interfaceMode)}"]`
+    )
+
+    expect(controls).toHaveLength(1)
+  })
+
+  it('keeps the interface mode control on Classic’s window-layout page', () => {
+    $shellChoice.set(false)
+
+    const { container } = renderPage('window-layout')
+
+    expect(container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.interfaceMode))).not.toBeNull()
+  })
+
   it('applies Make it yours mode, text sizes and the combined tips preference through existing stores', () => {
     const { container } = renderPage('general')
 

@@ -49,7 +49,14 @@ export function interfaceModePaletteRow(mode: InterfaceMode, t: Translations): I
     icon: SlidersHorizontal,
     id: 'view-interface-mode',
     keepOpen: true,
-    keywords: KEYWORDS,
+    keywords: [
+      ...KEYWORDS,
+      t.interfaceMode.title,
+      t.interfaceMode.simple.label,
+      t.interfaceMode.advanced.label,
+      t.interfaceMode.actions.switchToSimple,
+      t.interfaceMode.actions.switchToAdvanced
+    ],
     label: mode === 'simple' ? t.interfaceMode.actions.switchToAdvanced : t.interfaceMode.actions.switchToSimple,
     run: () => selectInterfaceMode(target)
   }

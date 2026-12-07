@@ -42,3 +42,21 @@ async def test_a_device_request_stops_waiting_when_its_connection_closes(device_
         user_device_bridge.release_turn(token)
         client.closed = False
         await _close(chat)
+
+
+@pytest.mark.asyncio
+async def test_answered_device_requests_publish_nothing_into_the_session_stream(device_chat):
+    """Each device.exec answered by its connection is not a session event: no ``request.cancel resolved`` per
+    exec for every viewer (and the replay ring) to carry."""
+    from gateway import user_device_bridge
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        ran = await asyncio.to_thread(_call, chat, "terminal", {"command": "echo hi", "device": "user"})
+        assert "hi" in ran["output"], ran
+        assert chat.client.requests("device.exec")
+        events = [f for f in chat.client.frames if f.get("method") == "event"]
+        assert not [e for e in events if "device." in json.dumps(e)], events
+    finally:
+        user_device_bridge.release_turn(token)
+        await _close(chat)

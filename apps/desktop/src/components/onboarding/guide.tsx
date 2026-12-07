@@ -282,7 +282,7 @@ export function SetupGuide({ ctx }: { ctx: OnboardingContext }) {
                 ))}
               </div>
             </div>
-            <StartupPreferenceSection autostart={autostart} disabled={busy} heading={t.gatewayAutostart.sectionTitle} />
+            <StartupPreferenceSection autostart={autostart} disabled={busy} />
             <p className="text-sm text-muted-foreground">{copy.privacy}</p>
             {consent?.decided === false && (
               <div className="grid gap-3">
@@ -377,17 +377,16 @@ function useSawPreferences(step: string): boolean {
   return seen
 }
 
+// One row, read like the Appearance heading beside it: the label is the section; ⓘ carries the why.
 function StartupPreferenceSection({
   autostart,
   className,
   disabled,
-  heading,
   hidden
 }: {
   autostart: ReturnType<typeof useGatewayAutostartOffer>
   className?: string
   disabled: boolean
-  heading?: string
   hidden?: boolean
 }) {
   if (hidden || !autostart.offered) {
@@ -395,15 +394,13 @@ function StartupPreferenceSection({
   }
 
   return (
-    <div className={heading ? 'grid gap-2' : undefined}>
-      {heading && <h2 className="font-medium">{heading}</h2>}
-      <GatewayAutostartCheckbox
-        checked={autostart.keepRunning}
-        className={className}
-        disabled={disabled}
-        onChange={autostart.setKeepRunning}
-      />
-    </div>
+    <GatewayAutostartCheckbox
+      align="start"
+      checked={autostart.keepRunning}
+      className={className}
+      disabled={disabled}
+      onChange={autostart.setKeepRunning}
+    />
   )
 }
 

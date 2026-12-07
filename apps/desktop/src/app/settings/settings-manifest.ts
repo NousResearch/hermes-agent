@@ -463,14 +463,14 @@ export const SETTINGS_MANIFEST = {
       available: portal => !portal && gatewayAutostartSearchable(),
       subpage: 'connection',
       keywords: ['login', 'startup', 'boot', 'autostart', 'background', 'service', 'gateway', 'mobile', 'routines'],
-      copy: t => ({ label: t.gatewayAutostart.title, description: t.gatewayAutostart.description })
+      copy: t => ({ label: t.gatewayAutostart.title, description: t.gatewayAutostart.tooltip })
     }
   },
   system: {
     gatewayAutostart: {
       available: portal => portal && gatewayAutostartSearchable(),
       keywords: ['login', 'startup', 'boot', 'autostart', 'background', 'service', 'gateway', 'mobile', 'routines'],
-      copy: t => ({ label: t.gatewayAutostart.title, description: t.gatewayAutostart.description })
+      copy: t => ({ label: t.gatewayAutostart.title, description: t.gatewayAutostart.tooltip })
     }
   },
   about: {

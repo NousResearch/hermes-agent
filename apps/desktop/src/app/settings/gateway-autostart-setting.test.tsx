@@ -67,7 +67,6 @@ test('shows the installed state and turns it off through the native bridge', asy
 
   const toggle = await screen.findByRole('switch', { name: copy.title })
   await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'))
-  expect(screen.getByText(copy.description)).toBeTruthy()
 
   fireEvent.click(toggle)
 
@@ -125,24 +124,30 @@ test('maps every unavailable reason to user-facing copy', () => {
   )
 })
 
-test('shows live supervisor status when installed and the off copy when disabled', async () => {
+test('one quiet line: the supervisor while active, nothing under the label while off, the why behind the info button', async () => {
   bridge(status({ backend: 'launchd', installed: true, enabled: true, choice: 'install' }))
   const view = render(<GatewayAutostartSetting />)
 
   expect(await screen.findByText(copy.status.activeLaunchd)).toBeTruthy()
-  expect(screen.getByText(copy.description)).toBeTruthy()
+  expect(screen.getByRole('button', { name: copy.infoLabel })).toBeTruthy()
+  expect(screen.queryByText(copy.tooltip)).toBeNull()
   view.unmount()
 
   bridge(status({ backend: 'systemd', installed: false, choice: 'decline' }))
-  render(<GatewayAutostartSetting />)
+  const off = render(<GatewayAutostartSetting />)
 
-  expect(await screen.findByText(copy.status.off)).toBeTruthy()
-  expect(screen.getByText(copy.descriptionOff)).toBeTruthy()
+  const toggle = await screen.findByRole('switch', { name: copy.title })
+  await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false))
+  expect(screen.queryByText(copy.status.activeSystemd)).toBeNull()
+  expect(off.container.querySelector('[data-slot="settings-row"] .font-mono')).toBeNull()
 })
 
-test('copy names routines, never scheduled tasks', () => {
-  expect(copy.title).toBe('Start Hermes at login')
-  expect(copy.description).toBe('Keeps mobile, messaging, and routines connected.')
+test('copy says what keeps working and what to do when off, and names routines, never scheduled tasks', () => {
+  expect(copy.title).toBe('Run Hermes in the background at login')
+  expect(copy.tooltip).toBe(
+    'Routines and phone connections work without opening the app. If this is off, open Hermes after you log in to use them.'
+  )
+  expect(copy.changeLater.portal).toBe('You can change this anytime in Settings → System → Startup.')
   expect(JSON.stringify(copy)).not.toMatch(/scheduled (tasks|jobs)/i)
 })
 
@@ -153,7 +158,7 @@ test('binds the switch to login startup being enabled, not to a unit merely exis
   const toggle = await screen.findByRole('switch', { name: copy.title })
   await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false))
   expect(toggle.getAttribute('aria-checked')).toBe('false')
-  expect(screen.getByText(copy.status.off)).toBeTruthy()
+  expect(screen.queryByText(copy.status.activeSystemd)).toBeNull()
 
   fireEvent.click(toggle)
 

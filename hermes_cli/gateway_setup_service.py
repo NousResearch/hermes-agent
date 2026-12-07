@@ -5,13 +5,14 @@ import sys
 
 logger = logging.getLogger(__name__)
 
+# Same words as the Desktop and Hermes-Setup switch (apps/desktop/src/i18n/en_gateway_autostart.ts).
 SERVICE_INSTALL_QUESTION = (
-    "Start Hermes at login so mobile, messaging, and routines stay connected in the background?"
+    "Run Hermes in the background at login? Routines and phone connections work without opening Hermes."
 )
-SERVICE_LABEL = "Start Hermes at login"
-SERVICE_DESCRIPTION = "Keeps mobile, messaging, and routines connected."
-_NO_SERVICE_NOTE = ("Without a service, mobile, messaging, and routines stop at logout/reboot; "
-                    "routines cannot run while the host is off.")
+SERVICE_LABEL = "Run Hermes in the background at login"
+SERVICE_DESCRIPTION = "Routines and phone connections work without opening Hermes."
+_NO_SERVICE_NOTE = ("Hermes won't run in the background: open Hermes after you log in to use routines and "
+                    "phone connections. Turn it on anytime: hermes gateway install")
 
 
 def record_service_choice(choice: str, config: dict | None = None) -> None:
@@ -192,7 +193,7 @@ def ensure_gateway_service(context: str = "setup", *, interactive: bool = False,
             gw.launchd_start()
         else:
             gw._gw_windows().start()
-        gw.print_success("Gateway service running (mobile, messaging, and routines).")
+        gw.print_success("Hermes is running in the background (routines and phone connections).")
         return True
     except gw.UserSystemdUnavailableError as exc:
         gw.print_warning("Could not reach user systemd to start the gateway service:")

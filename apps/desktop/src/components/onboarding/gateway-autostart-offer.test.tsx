@@ -85,7 +85,9 @@ test('offers a pre-checked choice on a first decision and installs on finish', a
 
   const box = await screen.findByRole('switch', { name: copy.title })
   expect(box.getAttribute('aria-checked')).toBe('true')
-  expect(screen.getByText(copy.description)).toBeTruthy()
+  // One line plus an ⓘ: the why is the switch's description (the tooltip text), never a visible caption.
+  expect(screen.getByRole('button', { name: copy.infoLabel })).toBeTruthy()
+  expect(screen.getByText(`${copy.tooltip} ${copy.changeLater.portal}`).id).toBe(box.getAttribute('aria-describedby'))
 
   fireEvent.click(screen.getByRole('button', { name: 'Finish' }))
 

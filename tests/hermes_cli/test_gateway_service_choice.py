@@ -226,7 +226,8 @@ def test_first_run_installer_step_installs_by_default_without_a_platform(supervi
     gateway._cmd_install(Namespace(if_missing=True, force=False, system=False, run_as_user=None,
                                    start_now=None, start_on_login=None))
     assert prompts == [(setup_service.SERVICE_INSTALL_QUESTION, True)]
-    assert "routines" in prompts[0][0] and "scheduled" not in prompts[0][0]
+    question = prompts[0][0].lower()
+    assert "background at login" in question and "routines" in question and "scheduled" not in question
     assert gateway.get_systemd_unit_path().exists()
     assert config_api.load_config()["gateway"]["service_install_choice"] == "install"
 

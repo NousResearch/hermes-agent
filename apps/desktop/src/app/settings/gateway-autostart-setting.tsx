@@ -1,7 +1,11 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { isLocalGatewayTarget } from '@/components/onboarding/gateway-autostart-offer'
+import {
+  GatewayAutostartInfo,
+  isLocalGatewayTarget,
+  useGatewayAutostartTooltip
+} from '@/components/onboarding/gateway-autostart-offer'
 import { Button } from '@/components/ui/button'
 import type { GatewayServiceStatus } from '@/global'
 import { useI18n } from '@/i18n'
@@ -35,18 +39,18 @@ export function useGatewayAutostartShown(): boolean {
   return Boolean(window.hermesDesktop?.gatewayService) && local
 }
 
-/** Concise supervisor label for the live Settings status line. */
+/** Concise supervisor label for the quiet Settings status line; nothing while off (the switch says so). */
 function gatewayAutostartStatusText(
   status: GatewayServiceStatus,
   saving: boolean,
   copy: GatewayAutostartCopy
-): string {
+): string | undefined {
   if (saving) {
     return copy.status.updating
   }
 
   if (!status.enabled) {
-    return copy.status.off
+    return undefined
   }
 
   switch (status.backend) {
@@ -72,6 +76,7 @@ export function GatewayAutostartSetting() {
   const [saving, setSaving] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
   const revision = useRef(0)
+  const tooltip = useGatewayAutostartTooltip({ inSettings: true })
 
   const bumpRevision = useCallback(() => ++revision.current, [])
 
@@ -151,8 +156,8 @@ export function GatewayAutostartSetting() {
   // An installed or enabled service may still be turned off even where a new install is not possible.
   const locked = Boolean(unavailable) && !((status?.enabled || status?.installed) && !status.managed)
   const enabled = status?.enabled ?? false
-  const description =
-    unavailable && !saving ? unavailable : enabled || !status ? copy.description : copy.descriptionOff
+  // The why lives in the ⓘ; a caption appears only when the switch cannot change here.
+  const description = unavailable && !saving ? unavailable : undefined
   const statusHint =
     status && !unavailable ? gatewayAutostartStatusText(status, saving, copy) : undefined
 
@@ -163,6 +168,7 @@ export function GatewayAutostartSetting() {
         description={description}
         disabled={!status || saving || locked}
         hint={statusHint}
+        info={<GatewayAutostartInfo text={tooltip} />}
         label={copy.title}
         onChange={enabled => void save(enabled)}
       />

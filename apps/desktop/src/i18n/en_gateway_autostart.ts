@@ -2,18 +2,22 @@ import type { GatewayAutostartCopy } from './types_gateway_autostart'
 
 export const enGatewayAutostart: GatewayAutostartCopy = {
   sectionTitle: 'Startup',
-  title: 'Start Hermes at login',
-  description: 'Keeps mobile, messaging, and routines connected.',
-  descriptionOff: 'Only stays connected while Hermes is open.',
+  title: 'Run Hermes in the background at login',
+  tooltip:
+    'Routines and phone connections work without opening the app. If this is off, open Hermes after you log in to use them.',
+  changeLater: {
+    portal: 'You can change this anytime in Settings → System → Startup.',
+    classic: 'You can change this anytime in Settings → Gateway.'
+  },
+  infoLabel: 'About running Hermes in the background',
   status: {
-    updating: 'Updating login service…',
-    off: 'Off · stops when you log out',
+    updating: 'Updating…',
     activeLaunchd: 'Active · macOS LaunchAgent',
     activeSystemd: 'Active · systemd user service',
     activeWindows: 'Active · Windows login startup',
     activeGeneric: 'Active · login service installed'
   },
-  applyFailed: "Couldn't set Hermes to start at login. You can turn it on later in Settings.",
+  applyFailed: "Couldn't turn on running in the background. You can change this later in Settings.",
   loadFailed: "Couldn't read the background setting",
   saveFailed: "Couldn't change the background setting",
   unavailable: {
@@ -21,6 +25,6 @@ export const enGatewayAutostart: GatewayAutostartCopy = {
     aliasUnavailable:
       'Turn on the Hermes app execution alias in Windows Settings > Apps > Advanced app settings > App execution aliases, then try again.',
     container: 'Not available when Hermes runs in a container.',
-    unsupported: 'This computer cannot start Hermes at login.'
+    unsupported: "This computer can't run Hermes in the background at login."
   }
 }

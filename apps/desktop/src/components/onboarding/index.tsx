@@ -511,7 +511,6 @@ export function FreeTierReadyPanel({
             className="mt-4"
             disabled={leaving}
             onChange={autostart.setKeepRunning}
-            variant="inline"
           />
         )}
         <div className="mt-2 grid justify-items-center gap-1">

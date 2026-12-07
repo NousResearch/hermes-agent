@@ -145,7 +145,9 @@ def mount_spa(application: FastAPI):
     from hermes_cli.web_server import WEB_DIST, _DASHBOARD_EMBEDDED_CHAT_ENABLED
     from hermes_cli.web_deps import _server
     from hermes_cli.web_server_surface import policy
-    from hermes_cli.web_server_static_assets import is_static_asset_path, public_font_file
+    from hermes_cli.web_server_static_assets import (
+        NO_STORE_STATIC_FILES, is_static_asset_path, public_font_file,
+    )
 
     # `hermes serve` is the headless backend: it must NEVER serve the browser SPA, even if a
     # dist is lying around, so only the JSON-RPC/WS/API surface is reachable.
@@ -314,7 +316,8 @@ def mount_spa(application: FastAPI):
             and file_path.exists()
             and file_path.is_file()
         ):
-            return FileResponse(file_path)
+            headers = _NO_STORE if full_path in NO_STORE_STATIC_FILES else None
+            return FileResponse(file_path, headers=headers)
         if is_static_asset_path(full_path):
             font = public_font_file(dist, WEB_DIST, full_path)
             if font is not None:

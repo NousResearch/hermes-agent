@@ -26,6 +26,7 @@ one off (an hour, doubling to a week).
 from __future__ import annotations
 
 import hashlib
+import importlib
 import inspect
 import json
 import logging
@@ -634,9 +635,10 @@ def spawn_install(home: Optional[Path] = None) -> bool:
     recently or an install pass is running now (it reports for this revision; a boot only asks that one
     runs). *home* (a profile just created; it must allow fetching) is a rescan request: a running pass
     scans again when it finishes cleanly. Never waits."""
-    from hermes_cli._subprocess_compat import reap_in_background
     from hermes_cli.memory_provider_migration import _failed_recently
     from pm.environments import dependency_home_root
+    # v0.23.6 processes cache hermes_cli._subprocess_compat at boot before reap_in_background existed.
+    reap = getattr(importlib.import_module("hermes_cli._subprocess_compat"), "reap_in_background", None)
     root = Path(dependency_home_root())
     if home is not None and fetch_policy(home) == "denied":
         return False
@@ -649,7 +651,9 @@ def spawn_install(home: Optional[Path] = None) -> bool:
         rerun.touch()
     if _pass_in_flight(root):
         return False
-    reap_in_background(_popen_detached(_child_argv()))
+    proc = _popen_detached(_child_argv())
+    if reap is not None:
+        reap(proc)
     return True
 
 

@@ -33,6 +33,14 @@ import { ruUpdateWait } from './ru_update_wait'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const ruOverrides = {
+  githubPrLink: {
+    stateMerged: 'Слит',
+    stateOpen: 'Открыт',
+    stateDraft: 'Черновик',
+    stateClosed: 'Закрыт',
+    branch: 'Ветка',
+    privateRepo: 'Приватный репозиторий'
+  },
   simplifiedAgents: simplifiedAgentsCopy['ru'],
   gatewayGroupOpen: {
     opening: 'Открываем групповой чат…',

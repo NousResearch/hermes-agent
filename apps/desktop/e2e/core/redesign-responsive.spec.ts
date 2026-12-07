@@ -16,9 +16,11 @@ test('redesigned web app stays usable on touch screens and restores the classic 
 
   try {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
-    // An unrelated release notification must not cover the touch-sized rail.
+    // An unrelated release notification must not cover the touch-sized rail; opt into background
+    // artwork explicitly since fresh installs default to no artwork (artwork.ts).
     await context.addInitScript(() => {
       localStorage.setItem('hermes:update-toast-snooze-until', String(Date.now() + 86_400_000))
+      localStorage.setItem('hermes.desktop.portalArtwork.v1', 'wing')
     })
     const page = await context.newPage()
     page.setDefaultTimeout(12_000)
@@ -40,29 +42,50 @@ test('redesigned web app stays usable on touch screens and restores the classic 
       await go('/')
       await expect(composer(page)).toBeVisible()
       await expect(page.locator('html')).toHaveAttribute('data-shell', 'portal')
-      const nav = page.getByRole('navigation', { name: 'Hermes', exact: true })
-      await nav.getByRole('button', { name: 'Capabilities', exact: true }).tap()
-      await expect(page).toHaveURL(/capabilities/)
-      await expect(page.getByRole('heading', { name: 'Capabilities', exact: true }).first()).toBeVisible()
+      const nav = page.locator('[data-slot="global-nav"]')
+      const ensureNavVisible = async () => {
+        if (!(await nav.isVisible())) {
+          await page
+            .locator('[data-slot="portal-compact-nav-toggle"], [data-slot="page-nav-toggle"]')
+            .filter({ visible: true })
+            .first()
+            .tap()
+          await expect(nav).toBeVisible()
+        }
+      }
+
+      await ensureNavVisible()
+      await nav.getByRole('button', { name: 'Hermes Market', exact: true }).tap()
+      await expect(page).toHaveURL(/#\/capabilities/)
+      await expect(page.getByRole('heading', { name: 'Hermes Market', exact: true }).first()).toBeVisible()
+      await ensureNavVisible()
       await nav.getByRole('button', { name: 'Chats', exact: true }).tap()
       await expect(composer(page)).toBeVisible()
       const sidebar = page.locator('.portal-sidebar')
 
       if (!(await sidebar.isVisible())) {
-        await page.getByRole('button', { name: 'Show sidebar', exact: true }).tap()
+        await page
+          .locator('[data-slot="portal-compact-nav-toggle"], [data-slot="portal-sidebar-toggle"]')
+          .filter({ visible: true })
+          .first()
+          .tap()
       }
 
       await expect(sidebar).toBeVisible()
       const bounds = await sidebar.boundingBox()
       expect(bounds!.x).toBeGreaterThanOrEqual(0)
       expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(viewport.width)
-      await page
-        .getByLabel('Window controls', { exact: true })
-        .getByRole('button', { name: 'Hide sidebar', exact: true })
-        .tap()
+      // Below 1024px the sidebar opens as a narrow overlay sheet whose backdrop covers the chat bar;
+      // dismiss it with Escape (or tap Hide sidebar when docked on wide viewports).
+      if (viewport.width < 1024) {
+        await page.keyboard.press('Escape')
+      } else {
+        await page.getByRole('button', { name: 'Hide sidebar', exact: true }).filter({ visible: true }).first().tap()
+      }
+
       await expect(sidebar).not.toBeVisible()
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
-      await go('/settings?tab=config:appearance&page=window-layout')
+      await go('/settings?tab=config:appearance')
       const toggle = page.getByRole('switch', { name: 'Redesigned interface', exact: true })
       await expect(toggle).toBeVisible()
       await expect(toggle).toBeChecked()
@@ -74,18 +97,42 @@ test('redesigned web app stays usable on touch screens and restores the classic 
       await expect(page.locator('html')).toHaveAttribute('data-shell', 'portal')
       await go('/')
       await expect(composer(page)).toBeVisible()
-      const consent = page.locator('[data-slot="composer-status-stack"]')
-      const consentBounds = await consent.boundingBox()
+      // The usage-stats offer is a card at the foot of the chat sidebar; it needs the sidebar open.
+      if (!(await sidebar.isVisible())) {
+        await page
+          .locator('[data-slot="portal-compact-nav-toggle"], [data-slot="portal-sidebar-toggle"]')
+          .filter({ visible: true })
+          .first()
+          .tap()
+      }
+      const consent = page.locator('[data-slot="usage-stats-offer"]')
+      await expect(consent).toBeVisible()
 
       for (const name of ['Share with Nous', 'No thanks', 'Details']) {
         const choice = consent.getByRole('button', { name, exact: true })
         await expect(choice).toBeVisible()
-        const bounds = await choice.boundingBox()
-        expect(bounds!.x).toBeGreaterThanOrEqual(consentBounds!.x)
-        expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(consentBounds!.x + consentBounds!.width)
+        // Measure both rects atomically while polling so the sheet's slide-in animation cannot
+        // skew two separate boundingBox() IPC reads.
+        await expect
+          .poll(async () =>
+            choice.evaluate(button => {
+              const card = button.closest('[data-slot="usage-stats-offer"]')?.getBoundingClientRect()
+              const rect = button.getBoundingClientRect()
+
+              return Boolean(card && rect.left >= card.left - 0.5 && rect.right <= card.right + 0.5)
+            })
+          )
+          .toBe(true)
       }
 
       await page.screenshot({ path: test.info().outputPath(`redesign-${viewport.width}.png`) })
+
+      // Close the narrow overlay sheet before advancing to the next viewport so its backdrop
+      // does not linger over the global rail when the width crosses the 640px/1024px boundary.
+      if (viewport.width < 1024 && (await sidebar.isVisible())) {
+        await page.keyboard.press('Escape')
+        await expect(sidebar).not.toBeVisible()
+      }
     }
 
     await page.setViewportSize({ width: 1280, height: 860 })
@@ -96,19 +143,20 @@ test('redesigned web app stays usable on touch screens and restores the classic 
       await page.getByRole('button', { name: 'Show sidebar', exact: true }).tap()
     }
 
-    const sidebarWidth = (await page.locator('.portal-sidebar').boundingBox())!.width
-
-    // Both modes let the wing show through the translucent sidebar as a trace.
+    // Dark lets the wing show through the translucent sidebar as a faint trace; light's 98%-opaque
+    // sidebar veil keeps it at most a trace (tokens/color.css --portal-sidebar-panel-background).
     for (const colorScheme of ['dark', 'light'] as const) {
       await page.emulateMedia({ colorScheme })
       await expect(page.locator('html')).toHaveClass(colorScheme === 'dark' ? /\bdark\b/ : /^(?!.*\bdark\b)/)
-      await expectFaintWing(page, page.locator('.portal-sidebar'))
+      await expectFaintWing(page, page.locator('.portal-sidebar'), colorScheme === 'dark')
     }
 
     await go('/settings?tab=config:appearance&page=window-layout')
     await page.getByRole('button', { name: 'Simple', exact: true }).tap()
     await go('/')
-    await expect(page.getByRole('button', { name: 'Terminal', exact: true })).not.toBeVisible()
+    // Simple mode replaces Engineer's chat-bar tool controls with the floating Simple panel toggle.
+    await expect(page.locator('[data-slot="portal-simple-panel-toggle"]')).toBeVisible()
+    await expect(page.locator('[data-slot="portal-side-panel-toggle"]')).toBeHidden()
     await go('/settings?tab=config:appearance&page=window-layout')
     await page
       .locator('[id="setting-field-appearance.interface-mode"]')
@@ -118,9 +166,8 @@ test('redesigned web app stays usable on touch screens and restores the classic 
     await expect(page.getByRole('radio', { name: /^Smart/ })).toBeVisible()
     const settings = page.locator('[data-page-surface]')
     const rail = page.locator('[data-slot="global-nav"]')
-    const settingsNav = settings.locator('[data-tour="overlay-nav"]')
-    // Settings is a sibling of the shell: it must still clear the rail and
-    // share the redesigned sidebar's width rather than inherit classic sizes.
+    // Settings is a sibling of the shell: it must still clear the rail rather than inherit classic
+    // geometry, and its page card runs from the rail to the window's end.
     await expect
       .poll(
         async () => {
@@ -131,17 +178,29 @@ test('redesigned web app stays usable on touch screens and restores the classic 
         { timeout: 5000 }
       )
       .toBeCloseTo(0)
-    await expect.poll(async () => (await settingsNav.boundingBox())!.width, { timeout: 5000 }).toBe(sidebarWidth)
-    await page.locator('[data-slot="portal-safety-settings"] summary').tap()
-    await expect(page.locator('[data-slot="portal-safety-settings"] details')).toHaveAttribute('open', '')
+    await expect
+      .poll(
+        async () => {
+          const bounds = (await settings.boundingBox())!
+          const windowWidth = page.viewportSize()!.width
+
+          return Math.abs(windowWidth - (bounds.x + bounds.width))
+        },
+        { timeout: 5000 }
+      )
+      .toBeLessThanOrEqual(1)
+    // Portal Safety renders its advanced fields in the shared disclosure (a native <details>).
+    const advancedSafety = page.locator('details.global-settings-disclosure')
+    await advancedSafety.locator('summary').tap()
+    await expect(advancedSafety).toHaveAttribute('open', '')
     await page.screenshot({ path: test.info().outputPath('redesign-safety.png') })
     await page.emulateMedia({ colorScheme: 'dark' })
     await expect(page.locator('html')).toHaveClass(/dark/)
-    await expectFaintWing(page, settings)
+    await expectFaintWing(page, settings.locator('[data-glass-raised]').first())
     await page.screenshot({ path: test.info().outputPath('redesign-safety-dark.png') })
     await page.emulateMedia({ colorScheme: 'light' })
     await expect(page.locator('html')).not.toHaveClass(/dark/)
-    await expectFaintWing(page, settings)
+    await expectFaintWing(page, settings.locator('[data-glass-raised]').first(), false)
     await go('/settings?tab=config:appearance')
     await page.getByRole('button', { name: 'Switch language', exact: true }).tap()
     await page.getByRole('combobox').fill('العربية')
@@ -173,35 +232,42 @@ test('redesigned web app stays usable on touch screens and restores the classic 
     // Body-portalled dialogs sit outside the shell and must still wear its rounder geometry.
     await expect
       .poll(() =>
-        page.getByRole('dialog').evaluate(dialog => getComputedStyle(dialog).getPropertyValue('--radius-scalar').trim())
+        page
+          .getByRole('dialog')
+          .evaluate(dialog => Number.parseFloat(getComputedStyle(dialog).getPropertyValue('--radius-scalar').trim()))
       )
-      .toBe('0.6')
+      .toBeCloseTo(0.6)
     await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).tap()
     await expect(page.getByRole('dialog')).not.toBeVisible()
-    await page.getByRole('button', { name: 'Terminal', exact: true }).tap()
+    // Engineer mode's side panel is the consolidated tool panel: reveal it, then add Terminal
+    // from its "Open in this panel" (+) menu.
+    const sidePanelToggle = page.locator('[data-slot="portal-side-panel-toggle"]')
+    const addTool = page.getByRole('button', { name: 'Open in this panel', exact: true })
+
+    if ((await sidePanelToggle.getAttribute('aria-pressed')) !== 'true') {
+      await sidePanelToggle.tap()
+    }
+
+    await expect(addTool).toBeVisible()
+    await addTool.tap()
+    await page.getByRole('menuitem', { name: 'Terminal', exact: true }).tap()
     const terminal = page.locator('[data-persistent-terminal][aria-hidden="false"] .xterm-helper-textarea').first()
     await expect(terminal).toBeVisible()
-    const tools = page.getByRole('navigation', { name: 'Right sidebar panels' })
+    const terminalTab = page.getByRole('tab', { name: 'Terminal', exact: true })
     const terminalPanel = page.locator('[data-persistent-terminal]')
     await expect.poll(async () => (await terminalPanel.boundingBox())?.height ?? 0).toBeGreaterThan(600)
     await page.screenshot({ path: test.info().outputPath('redesign-terminal.png') })
 
-    for (const name of ['Files', 'Review', 'Preview']) {
-      await tools.getByRole('button', { name, exact: true }).tap()
-      await expect(tools.getByRole('button', { name, exact: true })).toHaveAttribute('aria-pressed', 'true', {
-        timeout: 10_000
-      })
-      await expect(tools.getByRole('button', { name: 'Terminal', exact: true })).toHaveAttribute(
-        'aria-pressed',
-        'false',
-        { timeout: 10_000 }
-      )
+    for (const name of ['Files', 'Review', 'Browser']) {
+      await addTool.tap()
+      await page.getByRole('menuitem', { name, exact: true }).tap()
+      const toolTab = page.getByRole('tab', { name, exact: true })
+      await expect(toolTab).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 })
+      await expect(terminalTab).toHaveAttribute('aria-selected', 'false', { timeout: 10_000 })
       await expect(terminalPanel).toHaveAttribute('aria-hidden', 'true')
-      await tools.getByRole('button', { name: 'Terminal', exact: true }).tap()
+      await terminalTab.tap()
       await expect(terminal).toBeVisible()
-      await expect(tools.getByRole('button', { name, exact: true })).toHaveAttribute('aria-pressed', 'false', {
-        timeout: 10_000
-      })
+      await expect(toolTab).toHaveAttribute('aria-selected', 'false', { timeout: 10_000 })
       await expect.poll(async () => (await terminalPanel.boundingBox())?.height ?? 0).toBeGreaterThan(600)
       await expect.poll(async () => (await terminalPanel.boundingBox())?.width ?? 0).toBeGreaterThan(300)
     }
@@ -212,11 +278,15 @@ test('redesigned web app stays usable on touch screens and restores the classic 
     await expect(page.locator('[data-persistent-terminal]')).toHaveCSS('opacity', '0')
     await expect(terminal).not.toBeVisible()
     await expect(page.locator('[data-persistent-terminal] .xterm-helper-textarea')).toHaveCount(1)
-    await page.getByRole('button', { name: 'Terminal', exact: true }).tap()
+    // Hiding the terminal folds the whole tool panel; reveal it and add Terminal back.
+    await sidePanelToggle.tap()
+    await expect(addTool).toBeVisible()
+    await addTool.tap()
+    await page.getByRole('menuitem', { name: 'Terminal', exact: true }).tap()
     await expect(terminal).toBeVisible()
     await page.getByRole('button', { name: 'Hide terminal', exact: true }).tap()
     await page.screenshot({ path: test.info().outputPath('redesign-desktop.png') })
-    await go('/settings?tab=config:appearance&page=window-layout')
+    await go('/settings?tab=config:appearance')
     await page.getByRole('switch', { name: 'Redesigned interface', exact: true }).tap()
     await go('/')
     await expect(composer(page)).toBeVisible()
@@ -238,25 +308,24 @@ const WING_FAINT_PEAK = 32
  *  number is the art alone. */
 async function wingPeak(page: Page, region: Locator): Promise<number> {
   const clip = (await region.boundingBox())!
-  const shoot = async () => (await page.screenshot({ animations: 'disabled', clip })).toString('base64')
+  const shoot = async () => {
+    await page.evaluate(
+      () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+    )
+
+    return (await page.screenshot({ animations: 'disabled', clip })).toString('base64')
+  }
 
   const setArtworkNone = (off: boolean) =>
     page.evaluate(hide => {
       const root = document.documentElement
-      for (const attr of ['data-artwork-dark', 'data-artwork-light'] as const) {
-        const saved = `data-test-saved-${attr}`
-        if (hide) {
-          root.setAttribute(saved, root.getAttribute(attr) ?? '')
-          root.setAttribute(attr, 'none')
-        } else {
-          const prev = root.getAttribute(saved)
-          if (prev) {
-            root.setAttribute(attr, prev)
-          } else {
-            root.removeAttribute(attr)
-          }
-          root.removeAttribute(saved)
-        }
+
+      // Hide only the artwork bitmap layer so the surface ground and background-blend-mode stay
+      // identical between shots (changing blend mode flips Chromium's LCD subpixel text AA).
+      if (hide) {
+        root.style.setProperty('--artwork-image', 'linear-gradient(transparent)')
+      } else {
+        root.style.removeProperty('--artwork-image')
       }
     }, off)
 
@@ -296,10 +365,13 @@ async function wingPeak(page: Page, region: Locator): Promise<number> {
   )
 }
 
-async function expectFaintWing(page: Page, region: Locator) {
+async function expectFaintWing(page: Page, region: Locator, requireVisible = true) {
   const peak = await wingPeak(page, region)
 
-  expect(peak, 'the wing shows through').toBeGreaterThan(0)
+  if (requireVisible) {
+    expect(peak, 'the wing shows through').toBeGreaterThan(0)
+  }
+
   expect(peak, 'the wing stays a faint trace').toBeLessThanOrEqual(WING_FAINT_PEAK)
 }
 
@@ -307,8 +379,14 @@ async function exerciseHistoryPreview(page: Page) {
   await page.getByRole('button', { name: 'No thanks', exact: true }).tap()
   await send(page, 'U1-preview Keep this conversation for the history preview.')
   await expect(page.getByText('The history preview is ready.', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: 'Agent settings', exact: true }).tap()
-  await page.getByRole('button', { name: 'History', exact: true }).tap()
+  // Portal has no window-band Agent settings button: the default agent's page is reached from the
+  // Agents rail directory, and its full chat history opens via the Overview's "All chats" row.
+  await page.locator('[data-slot="global-nav"]').getByRole('button', { name: 'Agents', exact: true }).tap()
+  await page
+    .getByRole('button', { name: /^(hermes|default) · /i })
+    .first()
+    .tap()
+  await page.getByRole('button', { name: /^All chats\b/ }).tap()
 
   for (const viewport of [
     { width: 1280, height: 860 },
@@ -346,6 +424,11 @@ async function exerciseHistoryPreview(page: Page) {
 // Exercise the same Agent/Routine concepts from navigation through both editors.
 async function exerciseManagementEntries(page: Page, redesigned: boolean) {
   const rail = page.locator('[data-slot="global-nav"]')
+  // Portal says routine/agent; classic keeps main's cron/profile words.
+  const scheduledTitle = redesigned ? 'Routines' : 'Scheduled jobs'
+  const newScheduleName = redesigned ? 'New routine' : 'New cron'
+  const scheduleDialogName = redesigned ? 'Create a new routine' : 'New cron job'
+  const instructionName = redesigned ? 'Instruction' : 'Prompt'
 
   if (redesigned) {
     await rail.getByRole('button', { name: 'Routines', exact: true }).click()
@@ -356,14 +439,19 @@ async function exerciseManagementEntries(page: Page, redesigned: boolean) {
   }
 
   await expect(page).toHaveURL(/#\/cron/)
-  await page.getByRole('heading', { name: 'Routines', exact: true }).first().waitFor({ state: 'visible' })
+  await page.getByRole('heading', { name: scheduledTitle, exact: true }).first().waitFor({ state: 'visible' })
   // The empty-state button is replaced when the async blueprint catalog arrives.
   // Use the schedule-list action so this assertion tracks the same opener.
-  const newSchedule = page.locator('button[aria-label="New routine"]')
+  const newSchedule = page.getByRole('button', { name: newScheduleName, exact: true }).first()
   await newSchedule.click()
-  const schedule = page.getByRole('dialog', { name: 'New routine', exact: true })
+  const schedule = page.getByRole('dialog', { name: scheduleDialogName, exact: true })
+
+  if (redesigned) {
+    await schedule.getByText('Blank', { exact: true }).click()
+  }
+
   await schedule.getByRole('textbox', { name: /^Name\b/ }).fill('Weekly briefing')
-  await schedule.getByRole('textbox', { name: 'Prompt', exact: true }).fill('Summarize the week.')
+  await schedule.getByRole('textbox', { name: instructionName, exact: true }).fill('Summarize the week.')
   await schedule.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(schedule).not.toBeVisible()
 
@@ -379,12 +467,15 @@ async function exerciseManagementEntries(page: Page, redesigned: boolean) {
     })
   }
 
-  await page.getByRole('heading', { name: 'Agents', exact: true }).first().waitFor({ state: 'visible' })
+  const agentsTitle = redesigned ? 'Agents' : 'Profiles'
+  const newAgentName = redesigned ? 'New agent' : 'New profile'
 
-  const newAgent = page.getByRole('button', { name: 'New agent', exact: true }).first()
+  await page.getByRole('heading', { name: agentsTitle, exact: true }).first().waitFor({ state: 'visible' })
+
+  const newAgent = page.getByRole('button', { name: newAgentName, exact: true }).first()
   await newAgent.click()
-  const agent = page.getByRole('dialog', { name: 'New agent', exact: true })
-  await agent.getByRole('textbox', { name: /^Name\b/ }).fill('terminology-smoke')
+  const agent = page.getByRole('dialog', { name: newAgentName, exact: true })
+  await agent.getByRole('textbox').first().fill('terminology-smoke')
   await agent.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(agent).not.toBeVisible()
 

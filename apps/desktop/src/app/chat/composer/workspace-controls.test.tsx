@@ -9,6 +9,7 @@ const openProjectRename = vi.hoisted(() => vi.fn())
 const openProjectAddFolder = vi.hoisted(() => vi.fn())
 const setActiveProject = vi.hoisted(() => vi.fn(async () => {}))
 const refreshProjectTree = vi.hoisted(() => vi.fn(async () => {}))
+const scanAndRecordRepos = vi.hoisted(() => vi.fn(async () => {}))
 
 vi.mock('@/store/approval-mode', async importOriginal => {
   const actual = await importOriginal<Record<string, unknown>>()
@@ -27,6 +28,7 @@ vi.mock('@/store/projects', async importOriginal => {
     openProjectAddFolder,
     openProjectRename,
     refreshProjectTree,
+    scanAndRecordRepos,
     setActiveProject
   }
 })
@@ -40,6 +42,7 @@ describe('ComposerWorkspaceControls', () => {
     openProjectAddFolder.mockClear()
     setActiveProject.mockClear()
     refreshProjectTree.mockClear()
+    scanAndRecordRepos.mockClear()
     $currentCwd.set('/home/user/hermes-desktop')
     $gatewayState.set('open')
     $approvalModes.set({ default: 'smart' })
@@ -117,11 +120,12 @@ describe('ComposerWorkspaceControls', () => {
     expect(openProjectAddFolder).toHaveBeenCalledWith({ id: 'proj-1', name: 'Hermes Desktop' })
   })
 
-  it('lazily refreshes the project tree on open when empty', () => {
+  it('lazily refreshes the project tree and triggers repo discovery on open when empty', async () => {
     $projectTree.set([])
     render(<ComposerWorkspaceControls busy={false} cwd="/home/user/hermes-desktop" disabled={false} />)
 
     fireEvent.pointerDown(screen.getByTestId('composer-project-pill'), { button: 0, ctrlKey: false })
     expect(refreshProjectTree).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(scanAndRecordRepos).toHaveBeenCalledTimes(1))
   })
 })

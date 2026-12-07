@@ -17,6 +17,14 @@ import { zhHantInbox } from './zh-hant_inbox'
 import { zhHantSettings } from './zh-hant_settings'
 
 export const zhHantOverrides = {
+  githubPrLink: {
+    stateMerged: '已合併',
+    stateOpen: '開放',
+    stateDraft: '草稿',
+    stateClosed: '已關閉',
+    branch: '分支',
+    privateRepo: '私有儲存庫'
+  },
   simplifiedAgents: simplifiedAgentsCopy['zh-hant'],
   keybinds: { actions: { 'agents.new': '新增設定檔（設定檔頁面）', 'nav.back': '上一頁', 'nav.forward': '下一頁' } },
   gatewayGroupOpen: {

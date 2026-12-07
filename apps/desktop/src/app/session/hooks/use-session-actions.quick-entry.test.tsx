@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { $newChatProfile, $newChatRoute } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
 import { $projectTree } from '@/store/projects'
-import { $currentCwdExplicit, setSessions } from '@/store/session'
+import { $currentCwdExplicit, applyConfiguredDefaultProjectDir, setSessions } from '@/store/session'
 
 import type { ClientSessionState } from '../../types'
 
@@ -90,6 +90,7 @@ function QuickEntryHarness({
 describe('Quick Entry gateway compatibility', () => {
   afterEach(() => {
     cleanup()
+    applyConfiguredDefaultProjectDir(null)
     $newChatProfile.set(null)
     $newChatRoute.set(null)
     $projectScope.set(ALL_PROJECTS)
@@ -103,8 +104,7 @@ describe('Quick Entry gateway compatibility', () => {
     const cwd = '/work/project'
     $newChatProfile.set('docker')
     $newChatRoute.set(null)
-    $projectScope.set('quick-project')
-    $projectTree.set([{ id: 'quick-project', label: 'Project', path: cwd, repos: [], sessionCount: 0 }])
+    applyConfiguredDefaultProjectDir(cwd)
     $currentCwdExplicit.set(true)
 
     const acceptedCreates: Record<string, unknown>[] = []

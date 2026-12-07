@@ -8,6 +8,7 @@ helpers are reached via the late-binding seam so monkeypatching keeps working.
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -16,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Annotated, Callable, Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 
@@ -160,6 +161,46 @@ def _is_active(row: dict, now: float) -> bool:
         and (now - last_active) < _ACTIVE_WINDOW_S)
 
 
+def _conditional_list_response(request: Optional[Request], payload: dict) -> Response:
+    """Serialize a list payload with a content ETag; honor If-None-Match (#165247).
+
+    A reconnect refreshes session lists even when nothing moved. The ETag covers
+    the EXACT response bytes — every volatile field (rows, totals, ``is_active``,
+    storage flags) is inside the hashed body, so a 304 can never hide a change —
+    and a matching conditional GET answers 304 with no body: zero JSON crosses
+    the wire and the client keeps its list.
+
+    ``no-cache`` (store, but always revalidate) is the deliberate pairing: this
+    is private per-profile state that any session mutation can change, so a
+    heuristic browser freshness window is wrong for it, while revalidation with
+    the saved ETag is exactly the cheap path this route offers. The body is
+    encoded exactly as FastAPI's default JSON response would encode it.
+    """
+    body = json.dumps(jsonable_encoder(payload), ensure_ascii=False, allow_nan=False,
+                      indent=None, separators=(",", ":")).encode("utf-8")
+    etag = f'"{hashlib.sha256(body).hexdigest()}"'
+    headers = {"ETag": etag, "Cache-Control": "no-cache"}
+
+    if _if_none_match_hits(request, etag):
+        return Response(status_code=304, headers=headers)
+
+    return Response(content=body, media_type="application/json", headers=headers)
+
+
+def _if_none_match_hits(request: Optional[Request], etag: str) -> bool:
+    """RFC 9110 If-None-Match: ``*`` always hits; otherwise any listed
+    entity-tag matching our current one hits (weak comparison, so ``W/`` is ignored)."""
+    header = request.headers.get("if-none-match") if request is not None else None
+
+    if not header:
+        return False
+
+    if header.strip() == "*":
+        return True
+
+    return any(token.strip().removeprefix("W/") == etag for token in header.split(","))
+
+
 @contextlib.contextmanager
 def _profile_store(profile: Optional[str], *, read_only: bool):
     """The profile's storage interface handle (a reader when ``read_only``), closed on exit."""
@@ -230,6 +271,7 @@ def _resolve_session_id(store, session_id: str) -> Optional[str]:
 # row (plus correlated-subquery preview work) out of SQLite in a single hit.
 @list_router.get("/api/sessions")
 def get_sessions(
+    request: Request,
     limit: int = Query(20, ge=0, le=100), offset: int = Query(0, ge=0), min_messages: int = 0,
     archived: str = "exclude", order: str = "created", source: str | None = None, sources: str | None = None,
     exclude_sources: str | None = None, cwd_prefix: str | None = None, full: bool = False,
@@ -290,8 +332,10 @@ def get_sessions(
             # ``{profile: "corrupt"}`` shape as the /api/profiles/sessions* lists.
             health = storage_health(profile_scope(home=home))
             storage = {row_profile: StorageState.CORRUPT.value} if health.storage_state() is StorageState.CORRUPT else {}
-            return {"sessions": sessions, "total": total, "limit": limit, "offset": offset,
-                    "storage": storage}
+            return _conditional_list_response(
+                request,
+                {"sessions": sessions, "total": total, "limit": limit, "offset": offset,
+                 "storage": storage})
         finally:
             store.close()
     except HTTPException:
@@ -1087,13 +1131,15 @@ async def get_session_message(
 @manage_router.delete("/api/sessions/{session_id}")
 async def delete_session_endpoint(session_id: str, request: Request, profile: Optional[str] = None,
                                   request_id: Optional[str] = None, expected_revision: Optional[int] = None,
-                                  expected_generation: Optional[int] = None):
+                                  expected_generation: Optional[int] = None, keep_pinned: bool = False):
+    """``keep_pinned``: a bulk clean-up's delete, refused (409 ``session_pinned``) when any row it would remove is pinned."""
     from hermes_cli.web_server_sessions import _mutate_session_request
     from session_retention import remove_session_files
     try:
         result = await _mutate_session_request(request, profile, session_id,
             request_id=request_id, expected_revision=expected_revision,
-            expected_generation=expected_generation, operation='delete', payload={})
+            expected_generation=expected_generation, operation='delete',
+            payload={'keep_pinned': True} if keep_pinned else {})
     except HTTPException as exc:
         # Already-absent is an idempotent success: the desktop optimistically removes the row
         # and RESTORES it on any error, so a 404 resurrected ghost rows (a row deleted by

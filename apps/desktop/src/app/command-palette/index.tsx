@@ -75,8 +75,16 @@ import { $dismissedAutoProjectIds, $pinnedSessionIds, filterVisibleProjects } fr
 import { openPetGenerate } from '@/store/pet-generate'
 import { toggleBrowserTab } from '@/store/preview'
 import { $activeGatewayProfile, requestFreshSession } from '@/store/profile'
-import { $projectTree, goToProject, openFolderAsProject, projectRootCwd, requestStartWorkSession } from '@/store/projects'
-import { $cronSessions, $messagingSessions, $sessions } from '@/store/session'
+import {
+  $projectTree,
+  goToProject,
+  openFolderAsProject,
+  projectRootCwd,
+  refreshProjectTree,
+  requestStartWorkSession,
+  scanAndRecordRepos
+} from '@/store/projects'
+import { $cronSessions, $gatewayState, $messagingSessions, $sessions } from '@/store/session'
 import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
@@ -626,7 +634,24 @@ function useModHeld(): boolean {
   return modHeld
 }
 
+/** Ensure Projects (including host-scanned repos) are loaded even when the
+ *  sidebar is collapsed (narrow/tablet viewports) or ⌘K opens from another view. */
+export function useEnsurePaletteProjects(): void {
+  useEffect(() => {
+    if ($gatewayState.get() !== 'open') {
+      return
+    }
+
+    if ($projectTree.get().length === 0) {
+      void refreshProjectTree().finally(() => void scanAndRecordRepos())
+    } else {
+      void scanAndRecordRepos()
+    }
+  }, [])
+}
+
 function CommandPaletteBody({ onExited }: { onExited: () => void }) {
+  useEnsurePaletteProjects()
   const { t, locale } = useI18n()
   const portal = usePortalShell()
   const connections = useConnectionsPaletteTerms(portal)

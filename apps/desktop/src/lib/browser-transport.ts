@@ -1,7 +1,10 @@
-import { BROWSER_NATIVE_DIAL, buildHermesWebSocketUrl, normalizeBasePath } from '@hermes/shared'
+import { BROWSER_NATIVE_DIAL, buildHermesWebSocketUrl, cloudSignInIpcFacts, normalizeBasePath } from '@hermes/shared'
 
+import { cloudMachinesCopy } from '@/app/settings/cloud-machines-copy'
 import type { HermesApiRequest } from '@/global'
+import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { readWebappSession, webappSignInRequired } from '@/lib/browser-launch-session'
+import { announceCloudSignIn } from '@/lib/cloud-signin-refusal'
 import { type BrowserHostGlobals, hasBrowserHostBootstrap } from '@/lib/platform'
 
 export interface BrowserBootstrap {
@@ -30,6 +33,107 @@ export class BrowserApiError extends Error {
     this.statusText = statusText
     this.body = body
   }
+}
+
+/**
+ * The serving gateway's relay refused a Hermes Cloud machine because this Hermes's Nous login
+ * cannot open it (409 `cloud_signin_required`): only a new Nous sign-in helps. Still an HTTP error
+ * (callers that read a 409 keep reading it), worded for its cause instead of the raw body.
+ */
+export class CloudSignInRequiredError extends BrowserApiError {
+  /** Offered to the user as the sign-in prompt (a request the user made); a background read is not. */
+  announced = false
+
+  constructor(
+    readonly connectionId: string,
+    readonly reason = '',
+    body = ''
+  ) {
+    super(409, body)
+    const copy = cloudMachinesCopy(getRuntimeI18nLocale())
+    // The relay's `reason` (the portal's code) worded on its own; any other reads as scope.
+    const known = reason === 'org_selection_required' || reason === 'portal_signin_required' ? reason : null
+    this.message = known ? copy.errors[known] : copy.scopeRequiredHint
+    this.name = 'CloudSignInRequiredError'
+  }
+}
+
+const CLOUD_SIGNIN_REQUIRED = 'cloud_signin_required'
+/** Set by the serving gateway's relay on ITS OWN refusals only, never on a machine's forwarded
+ *  answer (the relay keeps a fixed allow-list of upstream headers; webapp_relay_proxy.RELAY_REFUSAL_HEADER). */
+const RELAY_REFUSAL_HEADER = 'x-hermes-relay-refusal'
+
+/** The refusal a `cloud_signin_required` body names, or null for any other body. */
+function refusalFromBody(text: string): CloudSignInRequiredError | null {
+  let parsed: { connection_id?: unknown; error?: unknown; reason?: unknown } | null
+
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return null
+  }
+
+  if (parsed?.error !== CLOUD_SIGNIN_REQUIRED || typeof parsed.connection_id !== 'string') {
+    return null
+  }
+
+  return new CloudSignInRequiredError(parsed.connection_id, String(parsed.reason ?? ''), text)
+}
+
+/** The typed refusal of a relay answer, or null; a user's request (*announce*) offers the prompt.
+ *  Only the relay's own 409 counts: a machine's 409 with the same body is its content. */
+function cloudSignInRefusal(response: Response, text: string, announce: boolean): CloudSignInRequiredError | null {
+  const own = response.status === 409 && response.headers.get(RELAY_REFUSAL_HEADER) === CLOUD_SIGNIN_REQUIRED
+  const refusal = own ? refusalFromBody(text) : null
+
+  if (refusal && announce) {
+    announceCloudSignIn(refusal)
+  }
+
+  return refusal
+}
+
+/** Desktop main's structured refusal, typed once per rejection (its `announced` state sticks). */
+const typedIpcRefusals = new WeakMap<object, CloudSignInRequiredError>()
+
+/**
+ * The one reader of a refused Nous login, for both shells: the typed error itself (the Webapp's
+ * relay refusal), or Desktop main's structured IPC rejection (`@hermes/shared` cloud-signin-ipc).
+ * Never text: a remote's error message or body that mentions the marker stays an ordinary error.
+ */
+export function cloudSignInRefusalOf(error: unknown): CloudSignInRequiredError | null {
+  if (error instanceof CloudSignInRequiredError) {
+    return error
+  }
+
+  const facts = error instanceof Error ? null : cloudSignInIpcFacts(error)
+
+  if (!facts) {
+    return null
+  }
+
+  const known = typedIpcRefusals.get(error as object)
+
+  if (known) {
+    return known
+  }
+
+  const refusal = new CloudSignInRequiredError(facts.connectionId, facts.reason, facts.detail)
+  typedIpcRefusals.set(error as object, refusal)
+
+  return refusal
+}
+
+/** The refusal *error* carries (`cloudSignInRefusalOf`), offered as the one sign-in prompt: for a
+ *  request the user made, on either shell. Null for anything else. */
+export function offerCloudSignInRefusal(error: unknown): CloudSignInRequiredError | null {
+  const refusal = cloudSignInRefusalOf(error)
+
+  if (refusal && !refusal.announced) {
+    announceCloudSignIn(refusal)
+  }
+
+  return refusal
 }
 
 export class BrowserTimeoutError extends Error {
@@ -62,13 +166,17 @@ function abortReason(signal: AbortSignal): unknown {
 }
 
 function classifyFetchError(error: unknown, request: BrowserFetchRequest, timedOut: boolean): unknown {
-  if (request.signal?.aborted) {return error}
+  if (request.signal?.aborted) {
+    return error
+  }
 
   if (timedOut && request.timeoutMs !== undefined) {
     return new BrowserTimeoutError(request.path, request.timeoutMs, { cause: error })
   }
 
-  if (isAbortError(error)) {return error}
+  if (isAbortError(error)) {
+    return error
+  }
 
   return new BrowserNetworkError(request.path, { cause: error })
 }
@@ -100,7 +208,9 @@ function startRequestAbort(request: BrowserFetchRequest): {
 
   return {
     cleanup: () => {
-      if (timeout !== null) {window.clearTimeout(timeout)}
+      if (timeout !== null) {
+        window.clearTimeout(timeout)
+      }
       request.signal?.removeEventListener('abort', onCallerAbort)
     },
     didTimeout: () => timedOut,
@@ -120,7 +230,9 @@ export class BrowserReauthRequiredError extends Error {
 }
 
 export function browserBootstrap(): BrowserBootstrap | null {
-  if (!hasBrowserHostBootstrap()) {return null}
+  if (!hasBrowserHostBootstrap()) {
+    return null
+  }
 
   const win = window as Window & BrowserHostGlobals
   const authRequired = win.__HERMES_AUTH_REQUIRED__ === true
@@ -145,11 +257,7 @@ export function endpointUrl(path: string, basePath: string, profile?: null | str
     throw new Error('Hermes API paths must remain on the Webapp origin')
   }
 
-  if (
-    normalizedBase &&
-    url.pathname !== normalizedBase &&
-    !url.pathname.startsWith(`${normalizedBase}/`)
-  ) {
+  if (normalizedBase && url.pathname !== normalizedBase && !url.pathname.startsWith(`${normalizedBase}/`)) {
     throw new Error('Hermes API paths must remain inside the configured base path')
   }
 
@@ -175,12 +283,10 @@ export function websocketUrl(
   })
 }
 
-function reauthError(
-  bootstrap: BrowserBootstrap,
-  response: Response,
-  text: string
-): BrowserReauthRequiredError | null {
-  if (!bootstrap.authRequired || response.status !== 401) {return null}
+function reauthError(bootstrap: BrowserBootstrap, response: Response, text: string): BrowserReauthRequiredError | null {
+  if (!bootstrap.authRequired || response.status !== 401) {
+    return null
+  }
 
   let payload: { detail?: unknown; error?: unknown; login_url?: unknown } = {}
 
@@ -205,7 +311,9 @@ function reauthError(
     return null
   }
 
-  if (target.origin !== window.location.origin) {return null}
+  if (target.origin !== window.location.origin) {
+    return null
+  }
 
   return new BrowserReauthRequiredError(
     `${String(payload.error)}: ${String(payload.detail || 'Unauthorized')}`,
@@ -219,7 +327,9 @@ export function navigateToBrowserLogin(error: BrowserReauthRequiredError): void 
     detail: { loginUrl: error.loginUrl }
   })
 
-  if (window.dispatchEvent(event)) {window.location.assign(error.loginUrl)}
+  if (window.dispatchEvent(event)) {
+    window.location.assign(error.loginUrl)
+  }
 }
 
 interface BrowserFetchRequest {
@@ -233,7 +343,9 @@ interface BrowserFetchRequest {
 }
 
 function enforceResponseAuth(bootstrap: BrowserBootstrap, response: Response, text: string): void {
-  if (!bootstrap.authRequired && response.status === 401) {throw webappSignInRequired()}
+  if (!bootstrap.authRequired && response.status === 401) {
+    throw webappSignInRequired()
+  }
 
   const authError = reauthError(bootstrap, response, text)
 
@@ -250,16 +362,22 @@ async function performAuthenticatedFetch(
   abort: ReturnType<typeof startRequestAbort>
   response: Response
 }> {
-  if (!bootstrap.authRequired && !bootstrap.token) {throw webappSignInRequired()}
+  if (!bootstrap.authRequired && !bootstrap.token) {
+    throw webappSignInRequired()
+  }
 
   const url = endpointUrl(request.path, bootstrap.basePath, request.profile)
 
-  if (request.signal?.aborted) {throw abortReason(request.signal)}
+  if (request.signal?.aborted) {
+    throw abortReason(request.signal)
+  }
 
   const abort = startRequestAbort(request)
   const headers = new Headers(request.headers)
 
-  if (bootstrap.token) {headers.set(SESSION_HEADER, bootstrap.token)}
+  if (bootstrap.token) {
+    headers.set(SESSION_HEADER, bootstrap.token)
+  }
 
   try {
     const response = await fetch(url, {
@@ -292,9 +410,13 @@ export async function browserFetch(
       throw classifyFetchError(error, request, abort.didTimeout())
     }
 
-    if (request.signal?.aborted) {throw abortReason(request.signal)}
+    if (request.signal?.aborted) {
+      throw abortReason(request.signal)
+    }
 
-    if (!response.ok) {enforceResponseAuth(bootstrap, response, text)}
+    if (!response.ok) {
+      enforceResponseAuth(bootstrap, response, text)
+    }
 
     return { response, text }
   } finally {
@@ -320,7 +442,9 @@ export async function browserFetchBlobResponse(
         throw classifyFetchError(error, request, abort.didTimeout())
       }
 
-      if (request.signal?.aborted) {throw abortReason(request.signal)}
+      if (request.signal?.aborted) {
+        throw abortReason(request.signal)
+      }
 
       enforceResponseAuth(bootstrap, response, text)
       throw new BrowserApiError(response.status, text, response.statusText)
@@ -336,7 +460,9 @@ export async function browserFetchBlobResponse(
       throw classifyFetchError(error, request, abort.didTimeout())
     }
 
-    if (request.signal?.aborted) {throw abortReason(request.signal)}
+    if (request.signal?.aborted) {
+      throw abortReason(request.signal)
+    }
 
     return { blob, response }
   } finally {
@@ -345,11 +471,24 @@ export async function browserFetchBlobResponse(
 }
 
 /** A gateway route's body as a Blob, for a download a ticketed link cannot reach. */
-export async function browserFetchBlob(
-  bootstrap: BrowserBootstrap,
-  request: BrowserFetchRequest
-): Promise<Blob> {
+export async function browserFetchBlob(bootstrap: BrowserBootstrap, request: BrowserFetchRequest): Promise<Blob> {
   return (await browserFetchBlobResponse(bootstrap, request)).blob
+}
+
+/** Marks a background read; the relay answers `machine_asleep` instead of waking a sleeping machine. */
+export const BACKGROUND_HEADER = 'X-Hermes-Background'
+
+/** The relay's answer to a background read of a sleeping Hermes Cloud machine (nothing was sent). */
+export function isMachineAsleep(error: unknown): boolean {
+  if (!(error instanceof BrowserApiError) || error.status !== 409) {
+    return false
+  }
+
+  try {
+    return (JSON.parse(error.body) as { error?: unknown } | null)?.error === 'machine_asleep'
+  } catch {
+    return false
+  }
 }
 
 export async function browserApi<T>(
@@ -374,6 +513,12 @@ export async function browserApi<T>(
     body = JSON.stringify(request.body)
   }
 
+  // A background read (no user asked for it): the serving gateway's relay does not wake a sleeping
+  // Hermes Cloud machine for it (`webapp_relay_proxy.BACKGROUND_HEADER`).
+  if (request.passive) {
+    headers.set(BACKGROUND_HEADER, '1')
+  }
+
   const { response, text } = await browserFetch(bootstrap, {
     body,
     headers,
@@ -385,10 +530,15 @@ export async function browserApi<T>(
   })
 
   if (!response.ok) {
-    throw new BrowserApiError(response.status, text, response.statusText)
+    throw (
+      cloudSignInRefusal(response, text, !request.passive) ??
+      new BrowserApiError(response.status, text, response.statusText)
+    )
   }
 
-  if (!text) {return null as T}
+  if (!text) {
+    return null as T
+  }
 
   if (/^\s*<(?:!doctype|html)/i.test(text)) {
     throw new Error(`Hermes API returned HTML for ${request.path}`)
@@ -436,7 +586,9 @@ export async function fileEndpointUrl(
 
     const ticket = String(result?.ticket || '')
 
-    if (!ticket) {throw new Error('Hermes did not return a file ticket')}
+    if (!ticket) {
+      throw new Error('Hermes did not return a file ticket')
+    }
     url.searchParams.set('ticket', ticket)
   }
 
@@ -490,9 +642,13 @@ export async function ticketedWebsocketUrl(
 
   const ticket = String(result?.ticket || '').trim()
 
-  if (!ticket) {throw new Error(`Hermes did not return a ticket for ${path}`)}
+  if (!ticket) {
+    throw new Error(`Hermes did not return a ticket for ${path}`)
+  }
 
-  if (!gateway) {return websocketUrl(bootstrap.basePath, path, { ticket }, profile)}
+  if (!gateway) {
+    return websocketUrl(bootstrap.basePath, path, { ticket }, profile)
+  }
 
   const url = new URL(gatewaySocketUrl(bootstrap, profile))
   url.searchParams.set('ticket', ticket)

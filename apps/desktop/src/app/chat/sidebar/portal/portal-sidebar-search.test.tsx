@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { en } from '@/i18n/en'
+import { $unreadFinishedSessionIds } from '@/store/session'
+import { $unreadFinishedMarkers } from '@/store/session-unread'
 
 import { PortalSidebarHead, PortalSidebarSearchField, usePortalSidebarSearch } from './portal-sidebar-head'
 
@@ -15,9 +17,7 @@ function SearchHarness() {
   return (
     <>
       <PortalSidebarHead search={search} />
-      {search.open && (
-        <PortalSidebarSearchField onChange={setQuery} pending={false} query={query} search={search} />
-      )}
+      {search.open && <PortalSidebarSearchField onChange={setQuery} pending={false} query={query} search={search} />}
       <output data-testid="query">{query}</output>
     </>
   )
@@ -37,7 +37,28 @@ function mountSearch() {
   return { input, toggle }
 }
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  $unreadFinishedSessionIds.set([])
+  $unreadFinishedMarkers.set({})
+})
+
+describe('the chats header is the window-drag band', () => {
+  it('marks the full header as a drag container and carves its action cluster out', () => {
+    render(
+      <RootTooltipProvider>
+        <SearchHarness />
+      </RootTooltipProvider>
+    )
+
+    const head = globalThis.document.querySelector<HTMLElement>('.portal-sidebar-head')!
+    expect(head.getAttribute('data-window-drag')).toBe('')
+
+    const actions = head.querySelector<HTMLElement>('[data-slot="portal-sidebar-head-actions"]')!
+    expect(actions.className).toContain('[-webkit-app-region:no-drag]')
+    expect(actions.querySelectorAll('button').length).toBeGreaterThan(0)
+  })
+})
 
 describe('the sidebar search field', () => {
   it('clears and collapses from ×, returning focus to the search button', () => {
@@ -65,5 +86,27 @@ describe('the sidebar search field', () => {
     fireEvent.keyDown(input, { key: 'Escape' })
     expect(screen.queryByRole('textbox', { name: en.sidebar.searchAria })).toBeNull()
     expect(globalThis.document.activeElement).toBe(toggle)
+  })
+})
+
+describe('mark all as read for hidden-agent persisted markers', () => {
+  it('surfaces and clears persisted hidden-agent markers even when transient unread ids are empty', () => {
+    $unreadFinishedSessionIds.set([])
+    $unreadFinishedMarkers.set({ 'ops-bot': ['ops-bot-chat-1'] })
+
+    render(
+      <RootTooltipProvider>
+        <SearchHarness />
+      </RootTooltipProvider>
+    )
+
+    const markAll = screen.getByRole('button', { name: en.sidebar.markAllRead })
+    act(() => {
+      fireEvent.click(markAll)
+    })
+
+    expect($unreadFinishedMarkers.get()).toEqual({})
+    expect($unreadFinishedSessionIds.get()).toEqual([])
+    expect(screen.queryByRole('button', { name: en.sidebar.markAllRead })).toBeNull()
   })
 })

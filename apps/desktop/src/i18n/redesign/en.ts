@@ -8,6 +8,8 @@ export const enRedesign: RedesignOverlay = {
     newResultsTitle: (count: number) => `${count} new routine results`
   },
   sharedMetrics: {
+    collectedReliability:
+      'App health: crashes, startup and reply speed, updates, messaging connections, how many machines of each type you connect to, how they sign in and start up, and whether connecting works',
     collectedMilestones: 'Setup: which steps finished, provider connections, how many skills, plugins and routines',
     sending:
       'If you share, Hermes sends stats to Nous once a day with a random ID for this agent. Apart from a one-time note that Hermes was installed, stats from before you opt in are never sent. Change this anytime in Settings.',
@@ -342,10 +344,6 @@ export const enRedesign: RedesignOverlay = {
       sshDesc: 'Connect to a machine over SSH.',
       remoteTitle: 'Remote machine',
       remoteAuthHint: 'Hosted machines use OAuth or a username and password; self-hosted ones may use a session token.',
-      cloudSavedTitle: 'Saved Cloud machines',
-      cloudSavedDesc:
-        'Use a saved machine without changing your default. Sign in below to add instances. Manage names and sign-in in the saved connections list.',
-      cloudUseSaved: 'Use machine',
       probing: 'Checking how this machine authenticates…',
       authSignedInPassword:
         'This machine uses a username and password. You are signed in; the session refreshes automatically.',

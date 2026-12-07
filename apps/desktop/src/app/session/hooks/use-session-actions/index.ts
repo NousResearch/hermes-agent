@@ -42,6 +42,7 @@ import { $connectionRequests } from '@/store/connection-request'
 import { pendingSessionReplay, requestGatewayForAgent, retainGatewayForAgent } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $pinnedSessionIds } from '@/store/layout'
+import { setNewSessionTitle } from '@/store/new-session-title'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
 import {
   $activeGatewayProfile,
@@ -70,7 +71,6 @@ import {
   $sessions,
   $yoloActive,
   idsShareLineage,
-  type NewChatWorkspaceTarget,
   ownerLookupSessionRows,
   resolveComposerSessionKey,
   restoreComposerModelSelection,
@@ -152,9 +152,14 @@ import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this
 import { clearNotificationsForDeletion, sessionDeletionPolicy } from './deletion-owner'
 import { captureDisplayHydration } from './display-hydration'
 import { adoptNewSessionDraft } from './draft-adoption'
+import { paintFallbackRecovery, recoverFallbackInFlightTurn } from './fallback-journal-recovery'
+import { type FreshSessionDraftOptions, normalizeNewChatWorkspaceTarget } from './fresh-draft-options'
+import { applyNewSessionTitle } from './new-session-title'
 import {
+  buildNewSessionTileCreate,
   buildSendSessionCreate,
   createGatewaySessionForSend,
+  createNewSessionTile,
   settlePendingProjectAfterCreate
 } from './pending-project-create'
 import { reconcilePersistedLiveTurn } from './persisted-live-turn'
@@ -195,6 +200,7 @@ import {
 import { backgroundRuntimeOptions, runtimeOwner, runtimeOwnerProfile } from './runtime-owner'
 import { createGatewaySession, desktopSessionCreateParams } from './session-create-request'
 import { applyStoredUsage, publishWarmSessionRuntime } from './session-usage'
+import { tileWorkspaceScope } from './tile-workspace-scope'
 import {
   createPersistedDisplayTranscriptProvenance,
   hasPersistedDisplayTranscriptProvenance,
@@ -271,19 +277,6 @@ export interface BranchLoadedSessionOptions {
 // How long we keep creatingSessionRef after create/fork navigate before giving up
 // if the router never lands on the pending stored id (stuck navigate / lost race).
 const CREATE_GUARD_RELEASE_MS = 3_000
-
-interface FreshSessionDraftOptions {
-  /** The rail already owns this draft request; do not supersede its activation. */
-  preserveProfileSwitch?: boolean
-  preserveRoute?: boolean
-  replaceRoute?: boolean
-  rotateFreshDraftKey?: boolean
-  workspaceTarget?: NewChatWorkspaceTarget
-}
-
-function normalizeNewChatWorkspaceTarget(target: NewChatWorkspaceTarget): NewChatWorkspaceTarget {
-  return typeof target === 'string' ? target.trim() || null : target
-}
 
 export function useSessionActions({
   activeSessionId,
@@ -503,6 +496,7 @@ export function useSessionActions({
         invalidateNewChatIntent()
       }
 
+      setNewSessionTitle(draftOptions.title) // Only `/new <name>` names its own draft.
       const preserveRoute = draftOptions.preserveRoute ?? false
       createIntentRef.current = null
       const replaceRoute = draftOptions.replaceRoute ?? false
@@ -597,7 +591,7 @@ export function useSessionActions({
       try {
         // An explicit one-shot workspace target (null → detached, string → that
         // folder) wins; otherwise the live cwd, then the project-aware default
-        // (resolveNewSessionCwd — a project's new session keeps its repo cwd).
+        // (resolveNewSessionCwd — Home unless a default project dir is configured).
         // Home is an explicit detached scope: do not let a stale live cwd from
         // the previously selected project leak into this new session (#84220).
         const workspaceTarget = $newChatWorkspaceTarget.get()
@@ -755,6 +749,8 @@ export function useSessionActions({
         if (yoloArmed) {
           await setSessionYolo(requestGateway, created.session_id, true).catch(() => undefined)
         }
+
+        await applyNewSessionTitle(created.session_id, stored, capturedRoute, requestGateway)
 
         return created.session_id
       } finally {
@@ -921,6 +917,8 @@ export function useSessionActions({
         anchor?: string
         before?: null | string
         cwd?: null | string
+        /** Bind the create to the armed project New chat (`$pendingPortalProjectForNewChat`). */
+        claimPendingProject?: boolean
         listed?: boolean
         profile?: string
         route?: AgentProfileRoute | null
@@ -985,10 +983,7 @@ export function useSessionActions({
             ? requestedProfile
             : undefined
 
-        const workspaceScope: SessionTileWorkspaceScope = {
-          ...(options?.workspaceScope ?? { workspaceMode: 'sessions' }),
-          ...(legacyOwnerProfile ? { ownerProfile: legacyOwnerProfile } : {})
-        }
+        const workspaceScope = tileWorkspaceScope(options?.workspaceScope, capturedRoute, legacyOwnerProfile)
 
         // The default folder belongs to the profile the session is created in.
         // A dialled route names it: the Bot Mode "+" aims at the bot's profile
@@ -1024,16 +1019,10 @@ export function useSessionActions({
         // `/resume`, and reachable only while their tab stayed open, since the
         // bot row opens the canonical chat and "Open recent session" reads
         // `last_session`, which never reports a hidden row.
-        const params = {
-          ...(await desktopSessionCreateParams(
-            cwd,
-            capturedRoute,
-            requestedProfile,
-            options?.route === null || defaultTarget?.route === null,
-            workspaceScope.workspaceMode !== 'bots'
-          )),
-          request_id: randomUuid()
-        }
+        // A project's New chat still lands in that project when it opens as its own tab.
+        const { params, pendingProject } = await buildNewSessionTileCreate(
+          cwd, capturedRoute, requestedProfile, options, defaultTarget, workspaceScope.workspaceMode
+        )
 
         // Same lease chain as createBackendSessionForSend: owner socket held
         // across the create, then the foreground hold carries it until the
@@ -1050,7 +1039,7 @@ export function useSessionActions({
         let stored: string | undefined
 
         try {
-          created = await createGatewaySession(capturedRoute, params, requestGateway)
+          created = await createNewSessionTile(capturedRoute, params, requestGateway, pendingProject)
 
           stored = created.stored_session_id
 
@@ -1098,6 +1087,8 @@ export function useSessionActions({
         } else {
           upsertUnlistedSessionOwner(created, stored, capturedRoute)
         }
+
+        settlePendingProjectAfterCreate(pendingProject, stored)
 
         // A tile lives in its OWN worktree, so it must not run the full
         // foreground composer publish. A CENTER tile is the focused surface,
@@ -2167,7 +2158,8 @@ export function useSessionActions({
         // snapshot cannot carry, and nothing once the owner's pending list shows the journaled turn finished.
         const inFlightRecovery = recoverInFlightTurnJournal(storedSessionId, preferredWithRuntimeChanges, {
           keepPending: resumedRunning,
-          owner: reread.owner
+          owner: reread.owner,
+          turnStartedAt: resumed.turn_started_at
         })
 
         recoveredInFlightTail = inFlightRecovery.applied
@@ -2355,16 +2347,14 @@ export function useSessionActions({
             ? preserveLocalPendingTurnMessages(viewMessagesForReconcile(), resumeStartMessages)
             : viewMessagesForReconcile()
 
-          // Resume failed, so there is no live projection — the journal is the
-          // only carrier of a crashed turn's progress on this path.
-          const fallbackRecovery = recoverInFlightTurnJournal(
-            storedSessionId,
-            reconcileAuthoritativeMessages(fallback.messages, previousMessages)
+          const fallbackRecovery = await recoverFallbackInFlightTurn(
+            storedSessionId, sessionRestScope,
+            fallback,
+            reconcileAuthoritativeMessages(fallback.messages, previousMessages),
+            isCurrentResume, () => $messages.get()
           )
-
-          // The eager prefetch paint above may already show this transcript.
-          if (!chatMessageArraysEquivalent($messages.get(), fallbackRecovery.messages)) {
-            setMessages(fallbackRecovery.messages)
+          if (!paintFallbackRecovery(isCurrentResume, fallbackRecovery, () => $messages.get(), setMessages)) {
+            return
           }
         } catch (e) {
           // Fallback also failed: nothing to paint. Leave whatever messages are
@@ -2705,7 +2695,7 @@ export function useSessionActions({
           preview,
           parentStoredId,
           parent ? parent.last_active || parent.started_at : undefined,
-          ownerRoute ?? null
+          ownerRoute ?? null, effectiveBranchMessages.filter(({ source }) => !source.hidden).length
         )
         ensureSessionState(branched.session_id, routedSessionId)
         updateSessionState(

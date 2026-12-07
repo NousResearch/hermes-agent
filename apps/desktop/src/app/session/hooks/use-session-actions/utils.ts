@@ -76,10 +76,13 @@ import {
 } from './committed-reply'
 import { chatMessageArraysEquivalent, chatMessagesEquivalent } from './message-equivalence'
 import {
+  isGatewaySystemMarker,
+  isInflightUserAlreadyPersisted,
   isLiveTailRow,
+  isPromptMessage as isPrompt,
+  latestPromptRunOf,
   liveOptimisticUserRun,
-  optimisticUserAlreadyRepresented,
-  optimisticUserMatchesCommitted,
+  optimisticUserPersistedOnPage,
   refusedPromptCounterparts
 } from './optimistic-user-dedup'
 import {
@@ -354,8 +357,6 @@ export function reconcileResumeMessages(nextMessages: ChatMessage[], previousMes
  * row misses its committed copy and is appended a second time at the end of the
  * transcript — the duplicated user bubble of #67603.
  */
-const isGatewaySystemMarker = (message: ChatMessage): boolean =>
-  message.role === 'user' && chatMessageText(message).trimStart().startsWith('[System:')
 
 /**
  * Does the row carry anything a viewer would miss — streamed answer text, or
@@ -518,7 +519,8 @@ const textPartsOf = (message: ChatMessage) =>
     return text ? [text] : []
   })
 
-const isPrompt = (message: ChatMessage) => message.role === 'user' && !isGatewaySystemMarker(message)
+const isCommittedPrompt = (message: ChatMessage) =>
+  isPrompt(message) && !message.id.startsWith('user-inflight-') && !message.id.startsWith('user-queued-')
 
 /**
  * Committed rows folding the local turn around `index`, for ANY turn, not just
@@ -668,6 +670,7 @@ export function preserveLocalPendingTurnMessages(
   )
 
   const contentRefusedCounterparts = refusedPromptCounterparts(nextMessages)
+  const hasCommittedNextUser = nextMessages.some(isCommittedPrompt)
 
   const preserved: ChatMessage[] = []
   // Authoritative id → richer local pending row. Replacing (not appending)
@@ -744,14 +747,11 @@ export function preserveLocalPendingTurnMessages(
 
     if (
       isOptimisticUser &&
-      optimisticUserAlreadyRepresented(message, liveOptimisticUsers, contentRefusedCounterparts)
+      optimisticUserPersistedOnPage({
+        acknowledgedUserCandidates, hasCommittedNextUser, index, lastStoredRowId, liveOptimisticUsers,
+        message, nextMessages, previousMessages, refusedCounterparts: contentRefusedCounterparts
+      })
     ) {
-      continue
-    }
-
-    // The submit receipt already proved this row was saved. If the newest
-    // page has advanced beyond it, its absence is pagination, not unsent input.
-    if (isOptimisticUser && message.rowId !== undefined && message.rowId <= lastStoredRowId) {
       continue
     }
 
@@ -776,13 +776,6 @@ export function preserveLocalPendingTurnMessages(
       message.pending !== true &&
       receiptRowIds.length > 0 &&
       receiptRowIds.every(rowId => rowId <= lastStoredRowId && !storedRowIds.has(rowId))
-    ) {
-      continue
-    }
-
-    if (
-      isOptimisticUser &&
-      acknowledgedUserCandidates.some(candidate => optimisticUserMatchesCommitted(message, candidate))
     ) {
       continue
     }
@@ -977,31 +970,21 @@ export function appendLiveSessionProjection(messages: ChatMessage[], projection:
   // user rows count, live-tail assistant rows are skipped, and a committed
   // assistant reply ends the turn.
   const latestUserIndex = messages.map(message => message.role).lastIndexOf('user')
-  const latestUserRun: ChatMessage[] = []
-
-  for (let index = latestUserIndex; index >= 0; index -= 1) {
-    const candidate = messages[index]
-
-    if (candidate.role === 'user') {
-      latestUserRun.unshift(candidate)
-
-      continue
-    }
-
-    if (candidate.role === 'assistant' && isLiveTailRow(candidate)) {
-      continue
-    }
-
-    break
-  }
+  const { latestPromptIndex, latestPromptRun } = latestPromptRunOf(messages, projection.turn_started_at)
 
   const persistedInLatestRun = (text: string): boolean =>
-    latestUserRun.some(
+    latestPromptRun.some(
       message => textWithoutReferenceLines(chatMessageText(message)) === textWithoutReferenceLines(text)
     )
 
-  const inflightUserAlreadyPersisted =
-    projection[safelyPersistedInflightUser] === true || (Boolean(inflightUser) && persistedInLatestRun(inflightUser))
+  const inflightUserAlreadyPersisted = isInflightUserAlreadyPersisted({
+    inflightUser,
+    latestUserIndex: latestPromptIndex,
+    latestUserRun: latestPromptRun,
+    messages,
+    safelyPersisted: projection[safelyPersistedInflightUser],
+    turnStartedAt: projection.turn_started_at
+  })
 
   if (inflightUser && !inflightUserAlreadyPersisted) {
     // Project the prompt through the same conversion history uses, so the live
@@ -1640,10 +1623,9 @@ export function upsertOptimisticSession(
   preview: string | null = null,
   parentSessionId: string | null = null,
   lastActive?: number,
-  owner?: null | SessionProfileRoute
+  owner?: null | SessionProfileRoute, forkMessageCount?: number
 ) {
-  const session = buildOptimisticSession(created, id, title, preview, parentSessionId, lastActive, owner)
-
+  const session = buildOptimisticSession(created, id, title, preview, parentSessionId, lastActive, owner, forkMessageCount)
   if (owner) {
     setSessionOwnerHint(id, owner)
   }
@@ -1687,7 +1669,7 @@ function buildOptimisticSession(
   preview: string | null = null,
   parentSessionId: string | null = null,
   lastActive?: number,
-  owner?: null | SessionProfileRoute
+  owner?: null | SessionProfileRoute, forkMessageCount?: number
 ): SessionInfo {
   const now = lastActive ?? Date.now() / 1000
   // Stamp the profile the session was just created on so the scoped sidebar
@@ -1718,7 +1700,7 @@ function buildOptimisticSession(
     model: created.info?.model ?? null,
     output_tokens: 0,
     parent_session_id: parentSessionId,
-    ...(parentSessionId ? { _branched_from: parentSessionId } : {}),
+    ...(parentSessionId ? { _branched_from: parentSessionId, ...(forkMessageCount !== undefined ? { fork_message_count: forkMessageCount } : {}) } : {}),
     preview,
     profile: profileKey,
     source: 'tui',

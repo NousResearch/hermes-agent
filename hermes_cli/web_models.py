@@ -635,3 +635,16 @@ class _PluginVisibilityBody(BaseModel):
 class _PluginAutoUpdateBody(BaseModel):
     enabled: bool
 
+
+
+class CloudMachinesRefresh(BaseModel):
+    """``POST /api/cloud/machines/refresh``: one account, or every account when omitted."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    accountId: Optional[str] = Field(None, min_length=1, max_length=512)
+
+
+class CloudAgentTokenRequest(BaseModel):
+    """``POST /api/cloud/agents/{id}/token``: ``rejectedToken`` names the pass the machine just
+    answered 401 to, so the answer is never that pass again."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    rejectedToken: Optional[str] = Field(None, max_length=16384)

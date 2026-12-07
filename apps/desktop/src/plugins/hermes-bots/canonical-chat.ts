@@ -279,6 +279,12 @@ function errorAndCause(error: unknown): unknown[] {
   return cause === undefined ? [error] : [error, cause]
 }
 
+/** A Hermes Cloud machine's refused Nous login (the host's `CloudSignInRequiredError`, read by name
+ *  across realms): the host already shows its one Sign in again prompt for it. */
+function isCloudSignInRefusal(error: unknown): boolean {
+  return (error as { name?: unknown } | null)?.name === 'CloudSignInRequiredError'
+}
+
 function isNotRunningRefusal(error: unknown): boolean {
   const refusal = error as { data?: { reason?: unknown }; name?: unknown } | null
 
@@ -326,6 +332,12 @@ export function notifyBotOpenFailure(
   step: BotOpenStep,
   { botName, explain = false }: BotOpenFailureNaming = {}
 ) {
+  // The sign-in prompt is the answer: an error toast beside it repeats it, and outlives the sign-in
+  // (the next click opens the chat, yet the old "Could not open" still quotes the old login).
+  if (errorAndCause(error).some(isCloudSignInRefusal)) {
+    return
+  }
+
   const b = botsText().bot
   const action = { label: b.openGateways, onClick: () => host.navigate(GATEWAY_SETTINGS_PATH) }
   const detail = errorDetail(error)

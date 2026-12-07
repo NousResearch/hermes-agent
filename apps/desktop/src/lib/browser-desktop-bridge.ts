@@ -1,6 +1,7 @@
 import { externalUrlTarget, LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import type { HermesApiRequest } from '@/global'
+import { createBrowserAmbientCue } from '@/lib/browser-ambient-cue'
 import { BROWSER_BRIDGE_STUBS } from '@/lib/browser-bridge-stubs'
 import { createBrowserClientLogs } from '@/lib/browser-client-logs'
 import { createBrowserClipboardBridge } from '@/lib/browser-clipboard'
@@ -9,10 +10,15 @@ import { createBrowserConnectionBridge } from '@/lib/browser-connection'
 import { createBrowserDesktopPluginsBridge } from '@/lib/browser-desktop-plugins'
 import { createBrowserFilesBridge } from '@/lib/browser-files'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
-import { onBrowserFocusSession, showBrowserNotification } from '@/lib/browser-notifications'
+import {
+  installBrowserNotifications,
+  onBrowserFocusSession,
+  showBrowserNotification
+} from '@/lib/browser-notifications'
 import { createBrowserPreviewWatchBridge } from '@/lib/browser-preview-watch'
 import { createBrowserProfileBridge } from '@/lib/browser-profile'
 import { type BrowserSavedConnections, createBrowserSavedConnections } from '@/lib/browser-saved-connections'
+import { fetchMergedBrowserSessions } from '@/lib/browser-session-merge'
 import { browserFolderBasePath, createBrowserSettings } from '@/lib/browser-settings'
 import { createBrowserTerminal } from '@/lib/browser-terminal'
 import { browserApi, type BrowserBootstrap, browserBootstrap, ticketedWebsocketUrl } from '@/lib/browser-transport'
@@ -26,7 +32,7 @@ import { $connection } from '@/store/session'
 import { windowProfileOverride } from '@/store/windows'
 
 import { resolveGatewayVersion } from '../../electron/gateway-version'
-import { tagRegistrySessionResponse } from '../../electron/profile-session-routing'
+import { isAllProfilesSessionListRequest, tagRegistrySessionResponse } from '../../electron/profile-session-routing'
 
 /**
  * Install a capability-limited Desktop bridge when the real renderer is served
@@ -97,6 +103,10 @@ export function installBrowserDesktopBridge(): boolean {
   // new chat read as two owners, which split one gateway's sessions into an unowned group and a
   // `local` gateway group.
   const rendererApi = async <T>(request: HermesApiRequest): Promise<T> => {
+    if (relays && isAllProfilesSessionListRequest(request.method, request.path)) {
+      return fetchMergedBrowserSessions<T>(request, relays, bootstrapFor)
+    }
+
     const owner = request.connectionId || LOCAL_CONNECTION_ID
     const response = await browserApi<T>(bootstrapFor(owner), request)
 
@@ -183,6 +193,7 @@ export function installBrowserDesktopBridge(): boolean {
   const bridge: Window['hermesDesktop'] = {
     ...BROWSER_BRIDGE_STUBS,
     ...clientLogs.bridge,
+    claimAmbientCue: createBrowserAmbientCue(bootstrap.basePath),
     cloud: createBrowserCloudBridge({ api, relays }),
     ...createBrowserClipboardBridge({ saveBuffer: uploads.saveImageBuffer }),
     ...createBrowserConnectionBridge({ api, bootstrap, relays }),
@@ -209,7 +220,14 @@ export function installBrowserDesktopBridge(): boolean {
     notify: async payload => showBrowserNotification(payload),
     // A browser has no idle clock that counts other apps; the reporter falls back to input in this tab.
     presence: {
-      get: async () => ({ system: false, idleSeconds: null, locked: false, suspended: false, seq: 0, sampledAt: Date.now() }),
+      get: async () => ({
+        system: false,
+        idleSeconds: null,
+        locked: false,
+        suspended: false,
+        seq: 0,
+        sampledAt: Date.now()
+      }),
       onChange: () => () => undefined
     },
     onFocusSession: onBrowserFocusSession,
@@ -310,6 +328,7 @@ export function installBrowserDesktopBridge(): boolean {
 
   window.hermesDesktop = bridge
   document.documentElement.dataset.hermesDesktopHost = 'browser'
+  installBrowserNotifications(bootstrap.basePath, currentProfile)
 
   return true
 }

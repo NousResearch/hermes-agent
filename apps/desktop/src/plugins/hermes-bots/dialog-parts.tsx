@@ -8,7 +8,35 @@
  * without the others importing a sibling surface.
  */
 
-import type { ReactNode } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
+
+/** New agent and Edit agent open at ONE width, and opening Advanced keeps it:
+ *  the disclosure used to swap in a 95vw cap, so the dialog jumped to nearly
+ *  the whole window. Advanced still gets the native resize handle, starting
+ *  at the same width, for whoever wants more room. */
+const AGENT_DIALOG_WIDTH = '28rem'
+
+export const AGENT_DIALOG_CLASS = 'max-w-md'
+
+const ADVANCED_DIALOG_STYLE: CSSProperties = {
+  // overflow:auto is what lets CSS resize engage; the caps keep it on screen.
+  resize: 'both',
+  overflow: 'auto',
+  width: AGENT_DIALOG_WIDTH,
+  minWidth: 420,
+  minHeight: 360,
+  maxWidth: '95vw',
+  maxHeight: '90vh'
+}
+
+export function agentDialogStyle(advanced: boolean): CSSProperties | undefined {
+  return advanced ? ADVANCED_DIALOG_STYLE : undefined
+}
+
+/** A one-line explanation under a dialog field. */
+export function FieldHint({ children }: { children: ReactNode }) {
+  return <div className="text-sm leading-5 text-(--ui-text-tertiary)">{children}</div>
+}
 
 export function labeled(label: ReactNode, control: ReactNode) {
   return (

@@ -1,0 +1,338 @@
+/**
+ * cloud-gateway-machines.ts
+ *
+ * Hermes Cloud rows the LOCAL gateway saved (V2: the gateway holds every Nous account, its
+ * machine listings and the auto-saved rows; Electron only dials them):
+ *
+ *   - LISTING: `GET /api/cloud/machines` on the local gateway, cached and fetched at most
+ *     once per 60 s (a token confirmation that misses the machine may re-list once sooner);
+ *   - BEARER: a row with `cloudAccountId` + `cloudMachineId` gets its machine pass from
+ *     `POST /api/cloud/agents/{machineId}/token?account=<accountId>`, but only while that
+ *     account's listing names the machine at the row's URL (the audience comes from the
+ *     portal-backed listing, never from the row or the renderer alone);
+ *   - ROSTER: a sleeping or not-running machine is never asked for `/api/profiles` (that
+ *     wakes it); its last-known agents are shown instead.
+ *
+ * No local gateway (a remote-primary desktop that never spawns one): such rows fall back to
+ * the system-browser sign-in (cloud-agent-auth.ts) and the roster treats them as
+ * connect-on-demand. `createCloudTokenRouter` picks the path per URL for the native-token
+ * coordinator (native-token-coordinator-deps.ts).
+ */
+
+import { readJsonErrorBody, readStatusCode } from './api-transport'
+import { cloudDashboardUrlAllowed } from './cloud-agent-auth'
+import {
+  cloudAgentAccessLostError,
+  cloudDiscoveryUnavailableError,
+  cloudExchangeRateLimitedError,
+  cloudSignInRequiredError,
+  isCloudSignInRequired
+} from './cloud-auth-errors'
+import type { NativeTokenSet } from './native-oauth'
+import { parseAgentTokenResponse } from './portal-oauth'
+
+export interface LocalGatewayRequest {
+  method: string
+  body?: unknown
+  timeoutMs?: number
+}
+
+export type LocalGatewayCall = (path: string, request: LocalGatewayRequest) => Promise<any>
+
+export interface CloudRowIds {
+  accountId: string
+  machineId: string
+  /** The saved row's id: a sign-in refusal names it, as the Webapp relay's does. */
+  connectionId?: string
+}
+
+export interface GatewayCloudMachinesDeps {
+  /** The local gateway's REST, or null when Desktop would have to spawn a backend to ask. */
+  localGateway: () => LocalGatewayCall | null
+  /** The machine-sync ids of the saved cloud row at this URL, or null. */
+  rowIdsFor: (baseUrl: string) => CloudRowIds | null
+  normalizeBaseUrl: (url: string) => string
+  nowMs?: () => number
+  log?: (line: string) => void
+  /** True while no user asked for the request (roster polling): a refused login is not re-asked. */
+  background?: () => boolean
+}
+
+interface ListedMachine {
+  id: string
+  dashboardUrl: null | string
+  status: string
+  isSleeping: boolean | null
+}
+
+interface ListedAccount {
+  machines: ListedMachine[]
+  current: boolean
+}
+
+interface Listing {
+  /** accountId → machines of its last successful listing; absent = never listed. */
+  accounts: Map<string, ListedAccount>
+  fetchedAt: number
+}
+
+export const LISTING_MAX_AGE_MS = 60_000
+const CONFIRM_RELIST_MS = 5_000
+const ROSTER_LISTING_WAIT_MS = 1_500
+
+function parseMachine(raw: any): ListedMachine | null {
+  if (typeof raw?.id !== 'string' || !raw.id || raw.missing === true) {
+    return null
+  }
+
+  const dashboardUrl =
+    typeof raw.dashboardUrl === 'string' && raw.dashboardUrl && cloudDashboardUrlAllowed(raw.dashboardUrl)
+      ? raw.dashboardUrl
+      : null
+
+  return {
+    id: raw.id,
+    dashboardUrl,
+    status: typeof raw.status === 'string' ? raw.status : '',
+    isSleeping: typeof raw.isSleeping === 'boolean' ? raw.isSleeping : null
+  }
+}
+
+/** The local gateway's token-route refusal codes (it never answers 401): a new Nous sign-in (typed
+ *  as the relay's `cloud_signin_required` with the code as its reason), or access lost. */
+const SIGN_IN_REFUSALS = new Set([
+  'portal_signin_required',
+  'exchange_unsupported',
+  'insufficient_scope',
+  'cloud_scope_required',
+  'org_selection_required'
+])
+
+const ACCESS_LOST_REFUSALS = new Set(['invalid_grant', 'invalid_target', 'unknown_account'])
+
+/** A token-route failure as the coordinator classifies it: auth rejections clear the bearer and
+ *  stop retrying; a 429 stays transient with the gateway's backoff. */
+function classifyGatewayMintError(error: unknown, ids: CloudRowIds): unknown {
+  const body = readJsonErrorBody(error)
+  const detail =
+    body?.detail && typeof body.detail === 'object' && !Array.isArray(body.detail)
+      ? (body.detail as Record<string, unknown>)
+      : body
+  const code = typeof detail?.code === 'string' ? detail.code : ''
+
+  if (readStatusCode(error) === 429) {
+    return cloudExchangeRateLimitedError(
+      typeof detail?.retryAfterSeconds === 'number' ? detail.retryAfterSeconds : 30,
+      error
+    )
+  }
+
+  if (SIGN_IN_REFUSALS.has(code)) {
+    const message = typeof detail?.message === 'string' ? detail.message : ''
+
+    return cloudSignInRequiredError(ids.connectionId ?? '', code, message, error)
+  }
+
+  return ACCESS_LOST_REFUSALS.has(code) ? cloudAgentAccessLostError(error) : error
+}
+
+/** The CloudMachinesSnapshot fields this module reads; an account never listed is left out. */
+export function parseListing(body: any, fetchedAt = 0): Listing {
+  const accounts = new Map<string, ListedAccount>()
+
+  for (const entry of Array.isArray(body?.accounts) ? body.accounts : []) {
+    const id = entry?.account?.id
+
+    if (typeof id === 'string' && id && typeof entry?.listedAt === 'number') {
+      const machines = Array.isArray(entry.machines) ? entry.machines : []
+      accounts.set(id, {
+        machines: machines.map(parseMachine).filter((m: ListedMachine | null): m is ListedMachine => m !== null),
+        current: !entry.error && entry.state !== 'error' && entry.state !== 'loading'
+      })
+    }
+  }
+
+  return { accounts, fetchedAt }
+}
+
+const awake = (machine: ListedMachine) => machine.isSleeping !== true && machine.status === 'RUNNING'
+
+export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
+  const now = () => deps.nowMs?.() ?? Date.now()
+  let listing: Listing | null = null
+  let attemptedAt = -Infinity
+  let flight: null | Promise<Listing | null> = null
+  /** binding (account, machine, row) -> the sign-in refusal its last mint met (cleared by the next good mint). */
+  const refusedLogins = new Map<string, unknown>()
+
+  function relist(call: LocalGatewayCall): Promise<Listing | null> {
+    attemptedAt = now()
+    flight ??= call('/api/cloud/machines', { method: 'GET', timeoutMs: 5_000 })
+      .then(body => (listing = parseListing(body, now())))
+      .catch(error => {
+        deps.log?.(
+          `[cloud] local gateway machine listing failed: ${error instanceof Error ? error.message : String(error)}`
+        )
+
+        return listing
+      })
+      .finally(() => (flight = null))
+
+    return flight
+  }
+
+  /** The cached listing, re-listed when older than `maxAgeMs`; null without a gateway. */
+  async function currentListing(maxAgeMs = LISTING_MAX_AGE_MS): Promise<Listing | null> {
+    const call = deps.localGateway()
+
+    if (!call) {
+      return null
+    }
+
+    return now() - attemptedAt < maxAgeMs ? (flight ?? listing) : relist(call)
+  }
+
+  const sameUrl = (a: null | string, b: string) => a !== null && deps.normalizeBaseUrl(a) === deps.normalizeBaseUrl(b)
+
+  /** undefined = that account has no listing yet; null = listed, but not at this URL. */
+  function listedAt(found: Listing | null, ids: CloudRowIds, baseUrl: string): ListedMachine | null | undefined {
+    const machines = found?.accounts.get(ids.accountId)?.machines
+
+    return machines && (machines.find(m => m.id === ids.machineId && sameUrl(m.dashboardUrl, baseUrl)) ?? null)
+  }
+
+  /** Whether the coordinator should mint this URL's bearer through the local gateway. */
+  const routes = (baseUrl: string) => deps.rowIdsFor(baseUrl) !== null && deps.localGateway() !== null
+
+  /** The exchange audience: the row's machine id, once its account's listing confirms it. */
+  async function confirmedMachineId(baseUrl: string): Promise<null | string> {
+    const ids = deps.rowIdsFor(baseUrl)
+
+    if (!ids) {
+      return null
+    }
+
+    let machine = listedAt(await currentListing(), ids, baseUrl)
+
+    // Saved from a listing newer than ours (a machine just created): re-list once, sooner.
+    if (!machine) {
+      machine = listedAt(await currentListing(CONFIRM_RELIST_MS), ids, baseUrl)
+    }
+
+    if (machine === undefined) {
+      throw cloudDiscoveryUnavailableError()
+    }
+
+    if (machine === null) {
+      throw cloudAgentAccessLostError()
+    }
+
+    return machine.id
+  }
+
+  const isBindingCurrent = (baseUrl: string, machineId: string) => deps.rowIdsFor(baseUrl)?.machineId === machineId
+
+  /** The machine pass for a confirmed binding (`confirmedMachineId` first). Never logged.
+   *  `rejectedToken` (a pass the machine just answered 401 to) is never handed back: the gateway's
+   *  pass cache re-mints exactly that one. */
+  async function mint(baseUrl: string, machineId: string, rejectedToken?: string): Promise<NativeTokenSet> {
+    const ids = deps.rowIdsFor(baseUrl)
+    const call = deps.localGateway()
+
+    if (!ids || ids.machineId !== machineId) {
+      throw cloudAgentAccessLostError()
+    }
+
+    if (!call) {
+      throw cloudDiscoveryUnavailableError()
+    }
+
+    // Parked like the Webapp's dial: a login the portal refused is re-asked only by a request the
+    // user made (opening, sending, Sign in to Nous then the next click), never by background polls.
+    // Keyed by the whole binding: the same machine reassigned to another account or row is a new ask.
+    const binding = JSON.stringify([ids.accountId, machineId, ids.connectionId ?? ''])
+    const parked = refusedLogins.get(binding)
+
+    if (parked && deps.background?.()) {
+      throw parked
+    }
+
+    const path = `/api/cloud/agents/${encodeURIComponent(machineId)}/token?account=${encodeURIComponent(ids.accountId)}`
+    let body: any
+
+    try {
+      body = await call(path, { method: 'POST', body: rejectedToken ? { rejectedToken } : {}, timeoutMs: 20_000 })
+    } catch (error) {
+      const classified = classifyGatewayMintError(error, ids)
+
+      if (isCloudSignInRequired(classified)) {
+        refusedLogins.set(binding, classified)
+      }
+
+      throw classified
+    }
+
+    refusedLogins.delete(binding)
+
+    return parseAgentTokenResponse(body, machineId, Math.floor(now() / 1_000))
+  }
+
+  /** Whether the roster must not call `/api/profiles` on this cloud row right now. */
+  async function shouldDeferRoster(connection: { cloudAccountId?: string; cloudMachineId?: string }): Promise<boolean> {
+    if (!connection.cloudAccountId || !connection.cloudMachineId) {
+      return false
+    }
+
+    const waited = await Promise.race([
+      currentListing(),
+      new Promise<null>(resolve => setTimeout(() => resolve(null), ROSTER_LISTING_WAIT_MS))
+    ])
+
+    const active = waited ?? listing
+
+    if (!active || now() - active.fetchedAt >= LISTING_MAX_AGE_MS) {
+      return true
+    }
+
+    const account = active.accounts.get(connection.cloudAccountId)
+    const machine = account?.current ? account.machines.find(m => m.id === connection.cloudMachineId) : undefined
+
+    return !machine || !awake(machine)
+  }
+
+  return { routes, confirmedMachineId, isBindingCurrent, mint, shouldDeferRoster }
+}
+
+export type GatewayCloudMachines = ReturnType<typeof createGatewayCloudMachines>
+
+/** The per-URL cloud strategy the native-token coordinator consults. */
+export interface CloudTokenRoute {
+  isCloudAgentUrl: (baseUrl: string) => boolean
+  confirmedCloudAgentId: (baseUrl: string) => Promise<null | string>
+  isCloudBindingCurrent: (baseUrl: string, agentId: string) => boolean
+  /** `rejectedToken`: the bearer the gateway just refused (a forced re-exchange), never returned. */
+  exchangeForAgent: (agentId: string, baseUrl: string, rejectedToken?: string) => Promise<NativeTokenSet>
+  hasLivePortalSession: (baseUrl: string) => boolean
+}
+
+/** Gateway-saved rows mint through the local gateway; everything else through `portal`. */
+export function createCloudTokenRouter(gateway: GatewayCloudMachines, portal: CloudTokenRoute): CloudTokenRoute {
+  const viaGateway: CloudTokenRoute = {
+    isCloudAgentUrl: () => true,
+    confirmedCloudAgentId: gateway.confirmedMachineId,
+    isCloudBindingCurrent: gateway.isBindingCurrent,
+    exchangeForAgent: (agentId, baseUrl, rejectedToken) => gateway.mint(baseUrl, agentId, rejectedToken),
+    hasLivePortalSession: () => true
+  }
+
+  const via = (baseUrl: string) => (gateway.routes(baseUrl) ? viaGateway : portal)
+
+  return {
+    isCloudAgentUrl: baseUrl => via(baseUrl).isCloudAgentUrl(baseUrl),
+    confirmedCloudAgentId: baseUrl => via(baseUrl).confirmedCloudAgentId(baseUrl),
+    isCloudBindingCurrent: (baseUrl, agentId) => via(baseUrl).isCloudBindingCurrent(baseUrl, agentId),
+    exchangeForAgent: (agentId, baseUrl, rejectedToken) =>
+      via(baseUrl).exchangeForAgent(agentId, baseUrl, rejectedToken),
+    hasLivePortalSession: baseUrl => via(baseUrl).hasLivePortalSession(baseUrl)
+  }
+}

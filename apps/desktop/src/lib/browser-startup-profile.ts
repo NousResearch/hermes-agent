@@ -57,7 +57,8 @@ export function migrateBrowserStartupProfile(basePath: string, from: string, to:
     return false
   }
 
-  writeJson(browserStartupProfileKey(basePath), { ...route, profile: to.trim() })
+  // `change` tells other tabs this is the same preference renamed, not a new choice.
+  writeJson(browserStartupProfileKey(basePath), { ...route, change: 'renamed', profile: to.trim() })
 
   return true
 }

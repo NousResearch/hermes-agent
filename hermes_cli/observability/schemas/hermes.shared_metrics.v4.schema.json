@@ -265,6 +265,12 @@
             "$ref": "#/$defs/desktop_long_frames_sum"
           },
           {
+            "$ref": "#/$defs/desktop_connections_counter"
+          },
+          {
+            "$ref": "#/$defs/desktop_connection_switch_counter"
+          },
+          {
             "$ref": "#/$defs/desktop_dislike_counter"
           },
           {
@@ -4746,6 +4752,263 @@
             }
           },
           "description": "value is the day's count of long animation frames in frame_bucket while the window was visible (1 for a visible day with none)."
+        },
+        "value": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "desktop_connections_counter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "type",
+        "dimensions",
+        "value"
+      ],
+      "properties": {
+        "name": {
+          "const": "hermes.desktop.connections"
+        },
+        "type": {
+          "const": "counter"
+        },
+        "dimensions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "access_headers",
+            "cloud_source",
+            "distinct_backends_bucket",
+            "launch_mode",
+            "primary_kind",
+            "remote_auth",
+            "saved_cloud_bucket",
+            "saved_remote_bucket",
+            "saved_ssh_bucket",
+            "saved_total_bucket",
+            "used_cloud",
+            "used_count_bucket",
+            "used_local",
+            "used_remote",
+            "used_ssh"
+          ],
+          "properties": {
+            "access_headers": {
+              "enum": [
+                "no",
+                "yes"
+              ]
+            },
+            "cloud_source": {
+              "enum": [
+                "manual",
+                "mixed",
+                "none",
+                "synced"
+              ]
+            },
+            "distinct_backends_bucket": {
+              "enum": [
+                "0",
+                "1",
+                "101_to_250",
+                "11_to_25",
+                "2",
+                "26_to_100",
+                "3_to_5",
+                "6_to_10",
+                "gte_251"
+              ]
+            },
+            "launch_mode": {
+              "enum": [
+                "last_used",
+                "primary",
+                "unknown"
+              ]
+            },
+            "primary_kind": {
+              "enum": [
+                "cloud",
+                "local",
+                "remote",
+                "ssh",
+                "unknown"
+              ]
+            },
+            "remote_auth": {
+              "enum": [
+                "mixed",
+                "none",
+                "oauth",
+                "token"
+              ]
+            },
+            "saved_cloud_bucket": {
+              "enum": [
+                "0",
+                "1",
+                "101_to_250",
+                "11_to_25",
+                "2",
+                "26_to_100",
+                "3_to_5",
+                "6_to_10",
+                "gte_251"
+              ]
+            },
+            "saved_remote_bucket": {
+              "enum": [
+                "0",
+                "1",
+                "101_to_250",
+                "11_to_25",
+                "2",
+                "26_to_100",
+                "3_to_5",
+                "6_to_10",
+                "gte_251"
+              ]
+            },
+            "saved_ssh_bucket": {
+              "enum": [
+                "0",
+                "1",
+                "101_to_250",
+                "11_to_25",
+                "2",
+                "26_to_100",
+                "3_to_5",
+                "6_to_10",
+                "gte_251"
+              ]
+            },
+            "saved_total_bucket": {
+              "enum": [
+                "0",
+                "1",
+                "101_to_250",
+                "11_to_25",
+                "2",
+                "26_to_100",
+                "3_to_5",
+                "6_to_10",
+                "gte_251"
+              ]
+            },
+            "used_cloud": {
+              "enum": [
+                "no",
+                "yes"
+              ]
+            },
+            "used_count_bucket": {
+              "enum": [
+                "0",
+                "1",
+                "101_to_250",
+                "11_to_25",
+                "2",
+                "26_to_100",
+                "3_to_5",
+                "6_to_10",
+                "gte_251"
+              ]
+            },
+            "used_local": {
+              "enum": [
+                "no",
+                "yes"
+              ]
+            },
+            "used_remote": {
+              "enum": [
+                "no",
+                "yes"
+              ]
+            },
+            "used_ssh": {
+              "enum": [
+                "no",
+                "yes"
+              ]
+            }
+          },
+          "description": "One finished Desktop day: saved machine connections by type as of the report and the types used that day."
+        },
+        "value": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "desktop_connection_switch_counter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "type",
+        "dimensions",
+        "value"
+      ],
+      "properties": {
+        "name": {
+          "const": "hermes.desktop.connection_switch"
+        },
+        "type": {
+          "const": "counter"
+        },
+        "dimensions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "count_bucket",
+            "kind",
+            "outcome",
+            "trigger"
+          ],
+          "properties": {
+            "count_bucket": {
+              "enum": [
+                "0",
+                "1",
+                "101_to_250",
+                "11_to_25",
+                "2",
+                "26_to_100",
+                "3_to_5",
+                "6_to_10",
+                "gte_251"
+              ]
+            },
+            "kind": {
+              "enum": [
+                "cloud",
+                "local",
+                "remote",
+                "ssh"
+              ]
+            },
+            "outcome": {
+              "enum": [
+                "failed_activate",
+                "failed_dial",
+                "failed_sign_in",
+                "ok",
+                "timed_out"
+              ]
+            },
+            "trigger": {
+              "enum": [
+                "launch",
+                "switch"
+              ]
+            }
+          },
+          "description": "One finished Desktop day's connects to a saved connection of one type, by trigger and outcome; count_bucket buckets the attempts."
         },
         "value": {
           "type": "integer",

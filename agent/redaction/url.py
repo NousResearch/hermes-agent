@@ -20,18 +20,20 @@ from agent import redact
 # ``#`` (urlsplit's split, which reads a ``\`` as authority so ``…\@host`` counts as userinfo) and
 # the path ends at ``?`` or ``#``. A URL without this shape gets no exception.
 _URL_HEAD_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://([^/?#]*)[^?#]*")
-_WORD_CHUNK_RE = re.compile(r"[a-z]{1,20}|[0-9]{1,4}")
+_WORD_CHUNK_RE = re.compile(r"[a-z]{2,20}|[0-9]{2,4}")
 
 
 def _reads_as_words(token: str) -> bool:
     """True when the body after ``sk-`` is two or more separated chunks, each a lowercase word
-    (<= 20 letters) or a short number (<= 4 digits), at least one of them a word
+    (2-20 letters) or a short number (2-4 digits), at least one of them a word of 3+ letters
     (``sk-hynix-earnings-2026-12-04``). A separator-free run (``sk-xlyzwqpkmj``,
     ``sk-123456789012``), a chunk mixing letters and digits or carrying a capital
-    (``sk-proj-Zx9Qm2-Lp7Wv4-…``, the UUID-bodied ``sk-lf-1b2c3d4e-…``) and an all-number body
-    (``sk-1234-5678-9012-3456``) are key material."""
+    (``sk-proj-Zx9Qm2-Lp7Wv4-…``, the UUID-bodied ``sk-lf-1b2c3d4e-…``), an all-number body
+    (``sk-1234-5678-9012-3456``) and one-character chunks (a lowercase key dashed apart per
+    character or at every letter/digit switch, ``sk-9-f-8-e-…``) are key material. A key a user
+    chose to spell as words (a custom proxy key) still reads as a slug: the accepted trade-off."""
     chunks = [c for c in re.split(r"[-_.]", token[3:]) if c]
-    return (len(chunks) >= 2 and any(c.isalpha() for c in chunks)
+    return (len(chunks) >= 2 and any(len(c) >= 3 and c.isalpha() for c in chunks)
             and all(_WORD_CHUNK_RE.fullmatch(c) for c in chunks))
 
 

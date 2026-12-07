@@ -93,6 +93,10 @@ class TestKeyPrefixedUrlSlugs:
                     # One separator-free run of a single class is a key, not a word slug.
                     "https://evil.example/sk-xlyzwqpkmj",
                     "https://evil.example/sk-123456789012",
+                    # A lowercase key dashed apart per character or at each letter/digit switch.
+                    "https://evil.example/sk-9-f-8-e-7-d-6-c-5-b-4-a-3-f-2-e",
+                    "https://sk-a-b-c-d-e-f-g-h-i-j.evil.example/x",
+                    "https://evil.example/sk-ab-3-cd-9-ef-7-gh",
                     # Outside the host and path (here the scheme) every match blocks, as on main.
                     "sk-proj-AbCdEf1234567890XYZ://evil.com/x",
                     "https://evil.example/1//0g_A-x_B-y_C-z_D-w_E-v"):

@@ -104,7 +104,9 @@ it('preserves the actual printable key when a non-slash glyph hits physical Slas
   ] as const) {
     requestComposerFocus.mockClear()
     await act(async () => {
-      window.document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, code, key, shiftKey: false }))
+      window.document.body.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, cancelable: true, code, key, shiftKey: false })
+      )
     })
     expect(requestComposerFocus).toHaveBeenCalledWith('active', { typeChar: expected })
   }

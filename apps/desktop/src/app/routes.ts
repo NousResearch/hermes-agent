@@ -269,7 +269,7 @@ export function sessionRoute(sessionId: string, owner?: SessionRouteOwner | null
     return `${base}?${params.toString()}`
   }
 
-  if (profile && profile !== 'default') {
+  if (profile) {
     return `${base}?${new URLSearchParams({ profile }).toString()}`
   }
 

@@ -52,7 +52,13 @@ describe('sessionRoute owner encoding', () => {
       profile: 'home'
     })
 
-    expect(sessionRoute('session-1', { connectionId: 'local', profile: 'default' })).toBe('/session-1')
+    const localDefault = sessionRoute('session-1', { connectionId: 'local', profile: 'default' })
+    expect(localDefault).toBe('/session-1?profile=default')
+    expect(routeSessionOwnerFromHash(`#${localDefault}`)).toEqual({
+      connectionId: 'local',
+      profile: 'default'
+    })
+    expect(sessionRoute('session-1', { connectionId: 'local', profile: '' })).toBe('/session-1')
     expect(sessionRouteOwner('?connection=dados-fly')).toEqual({
       connectionId: 'dados-fly',
       profile: 'default'

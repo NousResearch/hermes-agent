@@ -206,6 +206,31 @@ it.each(['insufficient_scope', 'portal_signin_required', 'org_selection_required
 // Only our own code raises the refusal, as a value: a machine's own 409 with the exact refusal body
 // relayed by the serving gateway (no relay mark), a JSON-RPC error or IPC message quoting the marker,
 // all stay ordinary errors, never the sign-in prompt.
+it('answers a refused Cloud machine’s background reads from its refusal until a request the user makes gets through', async () => {
+  let answer = () => refused()
+  const fetchMock = vi.fn((_url: URL) => Promise.resolve(answer()))
+  vi.stubGlobal('fetch', fetchMock)
+  const owl: BrowserBootstrap = { ...bootstrap, basePath: '/api/relay/polled-owl' }
+  const poll = () => browserApi(owl, { passive: true, path: '/api/profiles' })
+
+  // An open tab's roster/Bots polls: the first meets the refusal, the rest never leave the page.
+  for (let i = 0; i < 6; i++) {
+    await expect(poll()).rejects.toBeInstanceOf(CloudSignInRequiredError)
+  }
+
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+  expect(notices('cloud-signin:')).toHaveLength(0)
+
+  // The user's own request still goes (and prompts); once one gets through, polls go again.
+  await expect(browserApi(owl, { path: '/api/profiles' })).rejects.toBeInstanceOf(CloudSignInRequiredError)
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+  expect(notices('cloud-signin:')).toHaveLength(1)
+  answer = () => new Response(JSON.stringify({ profiles: [] }))
+  await browserApi(owl, { path: '/api/profiles' })
+  await poll()
+  expect(fetchMock).toHaveBeenCalledTimes(4)
+})
+
 it('never reads marker text from a remote answer as a Cloud sign-in refusal', async () => {
   const { cloudSignInRefusalOf } = await import('@/lib/browser-transport')
   const { relays } = relaysAnswering(() => Promise.resolve(new Response(refusalBody(), { status: 409 })))

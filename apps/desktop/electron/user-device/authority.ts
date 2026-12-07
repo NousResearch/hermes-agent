@@ -34,6 +34,12 @@ const MAX_TIMEOUT_S = 24 * 60 * 60
 export const GIT_BASH_NEEDED =
   'Git for Windows is needed to run commands on this computer. Install it from https://git-scm.com/download/win, then restart Hermes.'
 
+/** A command in flight, with the chat whose grant started it: only that chat may cancel it. */
+interface Running {
+  exec: RunningDeviceExec
+  sessionId: string
+}
+
 interface Grant {
   sessionId: string
   scope: DeviceGrantScope
@@ -56,7 +62,7 @@ const notThis = () => ({ code: DEVICE_NOT_THIS, message: 'This window is a diffe
 
 export class UserDeviceAuthority {
   private grants = new Map<string, Grant>()
-  private running = new Map<string, RunningDeviceExec>()
+  private running = new Map<string, Running>()
   private modeValue: UserDeviceMode
   private readonly now: () => number
 
@@ -84,7 +90,7 @@ export class UserDeviceAuthority {
   }
 
   cancelAll() {
-    for (const exec of this.running.values()) {
+    for (const { exec } of this.running.values()) {
       exec.cancel()
     }
   }
@@ -160,6 +166,11 @@ export class UserDeviceAuthority {
       return refuse(problem)
     }
 
+    // The backend names each exec; a reused live id would orphan the first one from cancel and Off.
+    if (this.running.has(params.exec_id)) {
+      return refuse('A command with this exec id is already running.')
+    }
+
     const shell = this.deps.shell()
 
     if (!shell) {
@@ -178,7 +189,7 @@ export class UserDeviceAuthority {
       timeoutMs: timeoutS * 1000
     })
 
-    this.running.set(params.exec_id, running)
+    this.running.set(params.exec_id, { exec: running, sessionId: params.session_id })
 
     try {
       return { ok: true, result: await running.done }
@@ -192,11 +203,14 @@ export class UserDeviceAuthority {
       return notThis()
     }
 
-    const running = this.running.get(params.exec_id)
+    const entry = this.running.get(params.exec_id)
+    const owned = entry?.sessionId === params.session_id
 
-    running?.cancel()
+    if (owned) {
+      entry.exec.cancel()
+    }
 
-    return { ok: true, result: { cancelled: Boolean(running) } }
+    return { ok: true, result: { cancelled: owned } }
   }
 
   release(params: DeviceReleaseRequestParams): UserDeviceAnswer<DeviceReleaseResult> {

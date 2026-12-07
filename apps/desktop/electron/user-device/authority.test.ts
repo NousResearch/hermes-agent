@@ -122,4 +122,25 @@ describe('UserDeviceAuthority refuses exec without a live grant for the chat', (
     expect(answer.ok && answer.result.exit_code).toBe(130)
     expect(answer.ok && answer.result.output).not.toContain('never')
   })
+
+  it("refuses a second exec under a live exec id, and another chat's cancel", async () => {
+    const { subject } = authority()
+    const grant = mintedGrant(subject)
+    const pending = subject.exec(exec(grant, 's1', { command: 'sleep 30', exec_id: 'dup' }))
+
+    await new Promise(resolve => setTimeout(resolve, 100))
+
+    expect(await subject.exec(exec(grant, 's1', { exec_id: 'dup' }))).toMatchObject({ code: DEVICE_REFUSED, ok: false })
+    expect(subject.cancel({ device_id: DEVICE, exec_id: 'dup', session_id: 's2' })).toEqual({
+      ok: true,
+      result: { cancelled: false }
+    })
+
+    // Off still reaches the first command.
+    subject.setMode('off')
+
+    const answer = await pending
+
+    expect(answer.ok && answer.result.exit_code).toBe(130)
+  })
 })

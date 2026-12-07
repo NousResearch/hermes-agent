@@ -125,76 +125,135 @@ export function touchBranchSessionPreview(
   }
 }
 
+/** Profile a sidebar row belongs to; legacy rows without one are `default`. */
+const normalizeBranchProfile = (profile: null | string | undefined): string => profile?.trim() || 'default'
+
+export function branchProfileOf(session: Pick<SessionInfo, 'profile'>): string {
+  return normalizeBranchProfile(session.profile)
+}
+
 // Profile-qualified compression lineage, same key as mergeSessionPage (store/session.ts). The
 // backend's `_lineage_root_id` follows compression edges only; /branch and /new children get
 // their own root, so rows sharing a key are one conversation, never a fork.
 const lineageKey = (session: SessionInfo): string =>
-  `${(session.profile ?? '').trim() || 'default'}::${session._lineage_root_id?.trim() || session.id}`
+  `${branchProfileOf(session)}::${session._lineage_root_id?.trim() || session.id}`
 
 /** Durable identity of one sidebar row's branch subtree. Profile-qualified so the
  *  same stored id in two profiles (twins, #92454) never shares a collapsed state,
  *  and rooted at the lineage root so compression's id rotation does not lose it. */
 export function branchTreeKey(session: Pick<SessionInfo, '_lineage_root_id' | 'id' | 'profile'>): string {
-  return `${(session.profile ?? '').trim() || 'default'}::${session._lineage_root_id?.trim() || session.id}`
+  return `${branchProfileOf(session)}::${session._lineage_root_id?.trim() || session.id}`
 }
 
 /** Id a pin is stored under: the compression lineage root when the row has one, else the live id.
  *  Same value as `sessionPinId` in store/session.ts, which the pin set is keyed by. */
 const durablePinId = (session: SessionInfo): string => session._lineage_root_id ?? session.id
 
-const profileOf = (session: SessionInfo): string => (session.profile ?? '').trim() || 'default'
+/** One id namespace per profile: twins can spell the same row, durable and alias
+ *  ids in two profiles (#92454), so bare ids are never keys for the walk. */
+const profileIdKey = (profile: string, id: string): string => `${profile}::${id}`
+
+/** Profile of the conversation `parentId` names when the caller did not pass one.
+ *  A twin in another profile makes the bare id ambiguous, and guessing a profile
+ *  is exactly how the cascade crossed into the wrong subtree — return undefined
+ *  instead so the caller can pass the clicked row's profile. */
+function inferParentProfile(sessions: readonly SessionInfo[], parentId: string): string | undefined {
+  let profile: string | undefined
+
+  for (const session of sessions) {
+    const matches =
+      session.id === parentId || durablePinId(session) === parentId || Boolean(session._lineage_ids?.includes(parentId))
+
+    if (!matches) {
+      continue
+    }
+
+    const candidate = branchProfileOf(session)
+
+    if (profile === undefined) {
+      profile = candidate
+    } else if (profile !== candidate) {
+      return undefined
+    }
+  }
+
+  return profile
+}
 
 /**
  * Durable pin ids of every fork descendant of `parentId`, transitively.
  *
  * Walks the same fork edges as the sidebar tree (`forkParentId`), so a child
  * that names a compressed-away ancestor resolves through the lineage root and
- * a `/reset` row is not a descendant. Rows of another profile never join the
- * walk (twins share stored ids, #92454). The order is drill-down — each
- * child before its own children — so pinning appends a stable subtree. A
- * pathological parent cycle is walked once.
+ * a `/reset` row is not a descendant. `parentProfile` scopes the whole walk:
+ * every session and alias key is qualified by profile, so a twin in another
+ * profile never joins it and never overwrites the clicked row's id mapping
+ * (#92454). Pass the clicked row's profile; omitting it resolves only when the
+ * bare id names exactly one profile, and returns no descendants when twins
+ * make it ambiguous. The order is drill-down — each child before its own
+ * children — so pinning appends a stable subtree. A pathological parent cycle
+ * is walked once.
  */
-export function branchDescendantIds(sessions: readonly SessionInfo[], parentId: string): string[] {
+export function branchDescendantIds(
+  sessions: readonly SessionInfo[],
+  parentId: string,
+  parentProfile?: string
+): string[] {
   if (!parentId || sessions.length < 2) {
     return []
   }
 
-  // Any id a child may name for a conversation -> that conversation's durable id.
+  const profile = parentProfile?.trim() ? normalizeBranchProfile(parentProfile) : inferParentProfile(sessions, parentId)
+
+  if (!profile) {
+    return []
+  }
+
+  // Any id a child may name for a conversation in THIS profile -> that
+  // conversation's durable id.
   const conversationByAnyId = new Map<string, string>()
-  const profileByConversation = new Map<string, string>()
 
-  for (const session of sessions) {
-    const durable = durablePinId(session)
-    conversationByAnyId.set(session.id, durable)
-    conversationByAnyId.set(durable, durable)
-    profileByConversation.set(durable, profileOf(session))
+  const indexId = (id: null | string | undefined, durable: string) => {
+    const trimmed = id?.trim()
 
-    for (const alias of session._lineage_ids ?? []) {
-      const id = alias?.trim()
-
-      if (id) {
-        conversationByAnyId.set(id, durable)
-      }
+    if (trimmed) {
+      conversationByAnyId.set(profileIdKey(profile, trimmed), durable)
     }
   }
 
-  const parentConversation = conversationByAnyId.get(parentId)
+  for (const session of sessions) {
+    if (branchProfileOf(session) !== profile) {
+      continue
+    }
+
+    const durable = durablePinId(session)
+    indexId(session.id, durable)
+    indexId(durable, durable)
+
+    for (const alias of session._lineage_ids ?? []) {
+      indexId(alias, durable)
+    }
+  }
+
+  const parentConversation = conversationByAnyId.get(profileIdKey(profile, parentId))
 
   if (!parentConversation) {
     return []
   }
 
-  const parentProfile = profileByConversation.get(parentConversation)
   const childrenByConversation = new Map<string, SessionInfo[]>()
 
   for (const session of sessions) {
+    if (branchProfileOf(session) !== profile) {
+      continue
+    }
+
     const durable = durablePinId(session)
     const forkParent = forkParentId(session)
-    const parent = forkParent ? conversationByAnyId.get(forkParent) : undefined
+    const parent = forkParent ? conversationByAnyId.get(profileIdKey(profile, forkParent)) : undefined
 
-    // A row's own compression lineage is not a branch, and a twin in another
-    // profile is another conversation regardless of its stored ids.
-    if (!parent || parent === durable || profileOf(session) !== parentProfile) {
+    // A row's own compression lineage is not a branch.
+    if (!parent || parent === durable) {
       continue
     }
 

@@ -30,7 +30,6 @@ import {
   toggleWorkspaceNodeCollapsed
 } from '@/store/layout'
 import type { AgentProfileRoute } from '@/store/profile'
-import { sessionPinId } from '@/store/session'
 import { $sessionDotStateById, hasLiveTurn } from '@/store/session-dot-state'
 
 import { SIDEBAR_FOCUS_VISIBLE, SidebarDateDivider, SidebarSectionMeta } from './chrome'
@@ -126,7 +125,7 @@ interface SidebarSessionsSectionProps {
    *  showed, so it decides Archive vs Unarchive. */
   onArchiveSession: (sessionId: string, session?: SessionInfo) => void
   onBranchSession?: (sessionId: string, profile?: string) => void
-  onTogglePin: (sessionId: string) => void
+  onTogglePin: (session: SessionInfo) => void
   onToggleUnread: (sessionId: string) => void
   onNewSessionInWorkspace?: (path: null | string, owner?: AgentProfileRoute) => void
   /** Create a new session as a tile at a drop target (drag from a project "+"). */
@@ -290,10 +289,7 @@ export function SidebarSessionsSection({
 
   // A folded parent must still reveal the conversation the user is in: the
   // active session's ancestor chain renders open (#146838 review).
-  const keepOpenFor = useMemo(
-    () => (activeSessionId ? new Set([activeSessionId]) : undefined),
-    [activeSessionId]
-  )
+  const keepOpenFor = useMemo(() => (activeSessionId ? new Set([activeSessionId]) : undefined), [activeSessionId])
 
   // Only Pinned arrives pre-ordered as a flat sequence. Recents keeps its
   // recency sort — the drag order is layered on per date group below, so the
@@ -315,7 +311,7 @@ export function SidebarSessionsSection({
         onArchive: () => onArchiveSession(session.id, session),
         onBranch: onBranchSession ? () => onBranchSession(session.id, session.profile) : undefined,
         onDelete: () => onDeleteSession(session.id),
-        onPin: () => onTogglePin(sessionPinId(session)),
+        onPin: () => onTogglePin(session),
         onToggleBranch: branch ? () => toggleBranchCollapsed(branch.key) : undefined,
         onToggleUnread: () => onToggleUnread(session.id),
         onResume: () => onResumeSession(session.id, session),
@@ -537,7 +533,9 @@ export function SidebarSessionsSection({
             renderRows={renderRowsDated}
             repoWorktrees={projectRepoWorktrees}
           />
-        ) : emptyState}
+        ) : (
+          emptyState
+        )}
       </>
     )
   } else if (showEmptyState) {

@@ -297,12 +297,44 @@ describe('branchDescendantIds', () => {
     expect(branchDescendantIds([parent, resetChild, forkChild], 'parent')).toEqual(['fork'])
   })
 
-  it('never crosses into another profile with the same stored ids', () => {
-    const parent = session('parent', { profile: 'default' })
-    const child = fork('child', 'parent', { profile: 'default' })
-    const twin = fork('twin', 'parent', { profile: 'work' })
+  it('scopes the walk to the clicked profile when twins share parent and child ids', () => {
+    const defaultParent = session('shared-parent', { profile: 'default' })
+    const defaultChild = fork('shared-child', 'shared-parent', { profile: 'default' })
+    const defaultGrandchild = fork('default-grandchild', 'shared-child', { profile: 'default' })
+    const workParent = session('shared-parent', { profile: 'work' })
+    const workChild = fork('shared-child', 'shared-parent', { profile: 'work' })
+    const workGrandchild = fork('work-grandchild', 'shared-child', { profile: 'work' })
 
-    expect(branchDescendantIds([parent, child, twin], 'parent')).toEqual(['child'])
+    // The same conversations also surface through the archived, cron and
+    // messaging slices the sidebar merges into its branch rows; the twin rows
+    // there used to overwrite the clicked profile's id mapping.
+    const archivedWorkChild = fork('archive-twin', 'shared-parent', { archived: true, profile: 'work' })
+    const cronWorkChild = fork('cron-twin', 'shared-parent', { profile: 'work', source: 'cron' })
+    const messagingWorkChild = fork('telegram-twin', 'shared-child', { profile: 'work', source: 'telegram' })
+
+    const rows = [
+      defaultParent,
+      defaultChild,
+      defaultGrandchild,
+      workParent,
+      workChild,
+      workGrandchild,
+      archivedWorkChild,
+      cronWorkChild,
+      messagingWorkChild
+    ]
+
+    expect(branchDescendantIds(rows, 'shared-parent', 'default')).toEqual(['shared-child', 'default-grandchild'])
+    expect(branchDescendantIds(rows, 'shared-parent', 'work')).toEqual([
+      'shared-child',
+      'archive-twin',
+      'cron-twin',
+      'work-grandchild',
+      'telegram-twin'
+    ])
+    // Without the clicked row's profile a bare id naming two profiles must not
+    // guess one — that guess is what selected the other profile's subtree.
+    expect(branchDescendantIds(rows, 'shared-parent')).toEqual([])
   })
 
   it('resolves a compression alias a child names through _lineage_ids', () => {

@@ -70,7 +70,7 @@ const SIDEBAR_PROJECT_ORDER_STORAGE_KEY = 'hermes.desktop.projectOrder'
 const SIDEBAR_WORKSPACE_COLLAPSED_STORAGE_KEY = 'hermes.desktop.workspaceCollapsed'
 const SIDEBAR_WORKSPACE_NODE_OPEN_STORAGE_KEY = 'hermes.desktop.workspaceNodeOpen'
 const SIDEBAR_BRANCHES_COLLAPSED_STORAGE_KEY = 'hermes.desktop.branchTreeCollapsed'
-const SIDEBAR_BRANCH_PINS_ADOPTED_STORAGE_KEY = 'hermes.desktop.branchPinsAdopted'
+const SIDEBAR_BRANCH_PIN_ADOPTIONS_STORAGE_KEY = 'hermes.desktop.branchPinAdoptions'
 const SIDEBAR_DISMISSED_AUTO_PROJECTS_STORAGE_KEY = 'hermes.desktop.dismissedAutoProjects'
 const SIDEBAR_DISMISSED_WORKTREES_STORAGE_KEY = 'hermes.desktop.dismissedWorktrees'
 const RIGHT_RAIL_ACTIVE_TAB_STORAGE_KEY = 'hermes.desktop.rightRailActiveTab'
@@ -189,13 +189,15 @@ export const $sidebarCollapsedBranches = persistentAtom(
 )
 
 // One-time adoption for pins made before pinning a parent also pinned its
-// branch. The sidebar pins every descendant of an already-pinned parent once,
-// then sets this; a later manual unpin of a child must stay unpinned, so the
-// migration never re-runs.
-export const $sidebarBranchPinsAdopted = persistentAtom(
-  SIDEBAR_BRANCH_PINS_ADOPTED_STORAGE_KEY,
-  false,
-  Codecs.bool
+// branch, tracked per parent: stored pins resolve page by page, so a single
+// boolean could retire the migration after the first page and leave later pins
+// unadopted. Each key is `branchTreeKey` (profile + lineage root). A key is
+// added when its parent's subtree is adopted and never removed, so a later
+// manual unpin of a child stays unpinned.
+export const $sidebarBranchPinAdoptions = persistentAtom(
+  SIDEBAR_BRANCH_PIN_ADOPTIONS_STORAGE_KEY,
+  [] as string[],
+  Codecs.stringArray
 )
 
 // One-time migration off the old XOR `workspaceCollapsed` string[]. Every id in

@@ -140,6 +140,40 @@ def test_source_shapes_stay_local_while_real_provider_failures_keep_their_notice
         JOB, "RuntimeError: HTTP 401: User not found.")
 
 
+def test_every_runner_refusal_takes_the_script_notice_without_echoing_its_values(monkeypatch, tmp_path):
+    """The prefix table matches text that cron.scheduler_script and cron.monitor own, so drive the
+    real producers: a reworded refusal fails here instead of silently reaching the provider
+    classifier with a script body or a credentialed URL in it (#99988, #156227)."""
+    from cron.monitor import _fetch_monitor_url, _run_monitor_source
+    from cron.scheduler_script import _resolve_cron_interpreter, _resolve_script_path
+    from hermes_constants import get_hermes_home
+
+    _no_chain(monkeypatch)
+    (get_hermes_home() / "scripts" / "a-dir").mkdir(parents=True)
+    not_python = tmp_path / "bash"
+    not_python.write_text("", encoding="utf-8")
+    not_python.chmod(0o755)
+    refusals = [
+        _resolve_script_path("a\x00b")[1],
+        _resolve_script_path("../secret-token.py")[1],
+        _resolve_script_path("curl -s -H X-Token=secret-token example.test")[1],  # body as path
+        _resolve_script_path("a-dir")[1],
+        _resolve_cron_interpreter("python3")[1],
+        _resolve_cron_interpreter(str(tmp_path / "missing" / "python3"))[1],
+        _resolve_cron_interpreter("~no-such-user-165759/bin/python3")[1],
+        _resolve_cron_interpreter(str(tmp_path))[1],
+        _resolve_cron_interpreter(str(not_python))[1],
+        _fetch_monitor_url("ftp://user:secret-token@x.test/")[1],
+        _fetch_monitor_url("http://127.0.0.1/secret-token")[1],
+        _run_monitor_source({})[1],
+    ]
+    for job in (JOB, {**JOB, "no_agent": True}):
+        for error in refusals:
+            msg = _summarize_cron_failure_for_delivery(job, error)
+            assert "No model was invoked" in msg and "model service" not in msg, (error, msg)
+            assert "secret-token" not in msg, (error, msg)
+
+
 def test_script_output_quoting_the_preflight_marker_is_still_a_script_failure(monkeypatch, tmp_path):
     """Only the preflight puts ``[blocked_config]`` at the head of the error; captured script output
     that merely contains it must not take the preflight notice, which echoes the error text."""

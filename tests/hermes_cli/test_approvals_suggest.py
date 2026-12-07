@@ -353,10 +353,23 @@ class TestRankingAndSafety:
         description = detect_dangerous_command(command)[2]
         assert build_proposals([(command, description)] * 3) == []
 
-    def test_an_absolute_docker_path_keeps_its_glob(self):
-        command = "/usr/local/bin/docker stop web"
-        proposals = build_proposals([(command, "docker restart/stop/kill (container lifecycle)")] * 2)
-        assert [p.pattern for p in proposals] == ["/usr/local/bin/docker stop *"]
+    @pytest.mark.parametrize("path", ["/usr/bin/docker", "/bin/docker", "/usr/sbin/docker", "/snap/bin/docker"])
+    def test_an_absolute_docker_path_in_a_system_bin_dir_keeps_its_glob(self, path):
+        proposals = build_proposals([(f"{path} stop web", "docker restart/stop/kill (container lifecycle)")] * 2)
+        assert [p.pattern for p in proposals] == [f"{path} stop *"]
+
+    @pytest.mark.parametrize("path", [
+        "/tmp/docker", "/var/tmp/docker", "/dev/shm/docker", "/srv/docker", "/opt/x/docker",
+        "/usr/local/bin/docker",       # Homebrew on Intel macOS hands /usr/local/bin to the user
+        "/opt/homebrew/bin/docker",    # owned by the user on Apple Silicon
+        "/usr/bin/../../tmp/docker", "/usr/bin/./docker", "//usr/bin/docker", "/usr//bin/docker",
+        "/usr/bin/x/docker",
+    ])
+    def test_an_absolute_docker_path_the_agent_could_write_is_not_proposed(self, path):
+        """An allowlisted path auto-approves whatever file is later written there: only directories
+        root owns on every supported host may anchor a proposal."""
+        command = f"{path} restart web"
+        assert build_proposals([(command, "docker restart/stop/kill (container lifecycle)")] * 3) == []
 
     def test_every_proposable_class_is_one_the_detector_produces(self):
         """A renamed description must not leave a dead entry in the proposable list."""

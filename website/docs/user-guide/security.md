@@ -446,8 +446,12 @@ Safety rules:
   command printed: only the approval note Hermes records when you approve at
   the prompt.
 - **Only reviewed patterns are proposed.** Today that is container
-  lifecycle as `docker restart *`, `docker stop *` or `docker kill *` (bare
-  `docker` or an absolute path to it outside your home directory). Everything else is never proposed, no
+  lifecycle as `docker restart *`, `docker stop *` or `docker kill *`, with
+  bare `docker` or `docker` in `/usr/bin`, `/bin`, `/usr/sbin`, `/sbin` or
+  `/snap/bin`, spelled exactly. An entry naming any other path would
+  auto-approve whatever file is later written there, so `/tmp/docker`,
+  `/opt/…/docker`, `/usr/local/bin/docker` (user-owned under Homebrew) and
+  `/usr/bin/../../tmp/docker` are not proposed. Everything else is never proposed, no
   matter how often you approved it: recursive deletes, `sudo` with privilege flags, force pushes,
   reverse shells, gateway restarts and `hermes update`, changes to approval
   settings, uninstalls, inline interpreter and shell `-c` code, every hardline

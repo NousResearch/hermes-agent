@@ -10,6 +10,8 @@ import time
 import psutil
 import pytest
 
+from tests.waiting import wait_until
+
 
 _SCRIPT = r'''
 import json, os, subprocess, sys, time
@@ -174,7 +176,12 @@ def test_failed_setup_never_runs_child_and_releases_handles(tmp_path, monkeypatc
 
     def assign(job, proc):
         children.append(proc)
-        assert psutil.Process(proc.pid).status() == psutil.STATUS_STOPPED
+        # CREATE_SUSPENDED readies the first thread with a pending suspend: it reports
+        # Waiting/Suspended (psutil's "stopped") only once the scheduler has run it into
+        # that wait, which a loaded runner can delay past this point. It never runs user code.
+        child = psutil.Process(proc.pid)
+        wait_until(lambda: child.status() == psutil.STATUS_STOPPED, timeout=10,
+                   what='the CREATE_SUSPENDED child to settle in its suspend wait')
         assert not marker.exists()
         # Query the actual kernel object, not implementation source/constants.
         limits = processes._ExtendedLimits()

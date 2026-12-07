@@ -5,24 +5,34 @@ import argparse
 import base64
 import gzip
 import hashlib
+import http.client
 import json
 import os
 import plistlib
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
-from typing import TYPE_CHECKING, Iterable
-from urllib.parse import unquote
+from typing import TYPE_CHECKING, Callable, Iterable
+from urllib.parse import unquote, urlsplit
 
+from scripts.bundles.msix_autoupdate import (
+    ARCHES as WINDOWS_ALIAS_ARCHES,
+    VERDICT_NAME as AUTOUPDATE_VERDICT,
+    attested as autoupdate_attested,
+    has_verified_windows_autoupdate,
+)
 from scripts.releases import lanes as lane_set
-from scripts.releases.stable import read_admitted_candidate, accepted_smoke_results, validate_candidates
+from scripts.releases.stable import read_admitted_candidate, accepted_smoke_results, is_commit_claim, validate_candidates
 from scripts.termux.deb_version import deb_version_for_tag
 
 if TYPE_CHECKING:
@@ -359,7 +369,7 @@ def record(platform: str, arch: str, root: Path, tag: str, commit: str, out: Pat
                 raise ValueError("Windows artifact filename differs from release tag")
         version_sidecar = root / f"version-info-{arch}.json"
         with zipfile.ZipFile(package) as archive:
-            manifest = ET.fromstring(archive.read("AppxManifest.xml"))
+            manifest = ET.fromstring(archive.read("AppxManifest.xml"))  # noqa: S314 -- release tooling runs on CI's stdlib-only Python and parses our own build artifact
             identity = manifest.find("{*}Identity")
             application = desktop_application(manifest, channel_request)
             stamp_name = single(n for n in archive.namelist() if n.replace("\\", "/").endswith("/resources/install-stamp.json"))
@@ -406,16 +416,67 @@ def record(platform: str, arch: str, root: Path, tag: str, commit: str, out: Pat
     out.write_text(json.dumps(row, sort_keys=True, indent=2) + "\n", encoding="utf-8")
 
 
+def select_windows_bundles(names: Iterable[str]) -> tuple[str, dict[str, str]]:
+    """Select the universal out-of-store ``.msixbundle`` and any per-arch pair.
+
+    Accepts either historical universal-only sets (``*-win.msixbundle``) or a
+    complete 3-bundle set (universal + ``-win-x64.msixbundle`` +
+    ``-win-arm64.msixbundle``). Rejects incomplete per-arch sets and
+    unrecognized non-Store ``.msixbundle`` filenames loudly.
+    """
+    universal: list[str] = []
+    by_arch: dict[str, list[str]] = {"x64": [], "arm64": []}
+    for name in names:
+        if not name.endswith(".msixbundle") or name.startswith("Store-"):
+            continue
+        if name.endswith("-win.msixbundle"):
+            universal.append(name)
+        elif name.endswith("-win-x64.msixbundle"):
+            by_arch["x64"].append(name)
+        elif name.endswith("-win-arm64.msixbundle"):
+            by_arch["arm64"].append(name)
+        else:
+            raise ValueError(f"Unrecognized Windows bundle filename: {name}")
+    if len(universal) != 1:
+        raise ValueError(f"Expected one universal bundle, found {universal}")
+    if not by_arch["x64"] and not by_arch["arm64"]:
+        return universal[0], {}
+    if len(by_arch["x64"]) != 1 or len(by_arch["arm64"]) != 1:
+        raise ValueError(
+            f"Incomplete per-arch Windows bundles (expected both x64 and arm64): {by_arch}"
+        )
+    return universal[0], {"x64": by_arch["x64"][0], "arm64": by_arch["arm64"][0]}
+
+
+def validate_windows_arch_bundle(bundle: Path, row: dict) -> None:
+    """Verify a single-architecture ``.msixbundle`` matches its package row and arch."""
+    with zipfile.ZipFile(bundle) as archive:
+        manifest = ET.fromstring(archive.read("AppxMetadata/AppxBundleManifest.xml"))  # noqa: S314 -- release tooling runs on CI's stdlib-only Python and parses our own build artifact
+    identity = manifest.find("{*}Identity")
+    if identity is None or any(identity.get(attr) != row[field] for attr, field in
+                               (("Name", "identity"), ("Publisher", "publisher"), ("Version", "version"))):
+        raise ValueError("Per-arch bundle identity does not match its package")
+    arches = sorted(
+        p.get("Architecture", "")
+        for p in manifest.findall("{*}Packages/{*}Package")
+        if p.get("Type") == "application"
+    )
+    if arches != [row["arch"]]:
+        raise ValueError(
+            f"Per-arch bundle architecture mismatch: expected [{row['arch']}], found {arches}"
+        )
+
+
 def validate_windows_bundle(bundle: Path, windows: list[dict]) -> None:
     if sorted(row["arch"] for row in windows) != ["arm64", "x64"]:
         raise ValueError("Windows metadata must include both architectures")
-    for field in ("identity", "publisher", "version", "applicationId"):
-        if not windows[0].get(field) or windows[0][field] != windows[1].get(field):
-            raise ValueError(f"Windows packages disagree on {field}")
+    for key in ("identity", "publisher", "version", "applicationId"):
+        if not windows[0].get(key) or windows[0][key] != windows[1].get(key):
+            raise ValueError(f"Windows packages disagree on {key}")
     with zipfile.ZipFile(bundle) as archive:
-        manifest = ET.fromstring(archive.read("AppxMetadata/AppxBundleManifest.xml"))
+        manifest = ET.fromstring(archive.read("AppxMetadata/AppxBundleManifest.xml"))  # noqa: S314 -- release tooling runs on CI's stdlib-only Python and parses our own build artifact
     identity = manifest.find("{*}Identity")
-    if identity is None or any(identity.get(attr) != windows[0][field] for attr, field in
+    if identity is None or any(identity.get(attr) != windows[0][key] for attr, key in
                                (("Name", "identity"), ("Publisher", "publisher"), ("Version", "version"))):
         raise ValueError("Universal bundle identity does not match its packages")
     if sorted(p.get("Architecture", "") for p in manifest.findall("{*}Packages/{*}Package")
@@ -424,6 +485,11 @@ def validate_windows_bundle(bundle: Path, windows: list[dict]) -> None:
 
 
 ALL_HANDOFFS = ("win32-x64", "win32-arm64", "darwin-arm64", "termux", "windows-universal")
+
+
+def _is_candidate_metadata(name: str) -> bool:
+    """Handoff rows the candidate job downloads and reads; every other row is a published file."""
+    return name.startswith("metadata-") or name == AUTOUPDATE_VERDICT
 
 
 def assemble(root: Path, tag: str, commit: str, public_base: str, out: Path,
@@ -461,22 +527,28 @@ def assemble(root: Path, tag: str, commit: str, public_base: str, out: Path,
     # Package bytes stay bound by their receipt digests; publish() downloads and
     # checks them, and the universal bundle's identity, before anything goes live.
     rows = []
+    autoupdate_verdict = None
     for name, receipt in sorted(by_name.items()):
-        if name.startswith("metadata-"):
+        if _is_candidate_metadata(name):
             file = root / name
             if not file.is_file() or sha256_file(file) != receipt["sha256"]:
                 raise ValueError(f"Candidate local digest mismatch: {name}")
-            rows.append(json.loads(file.read_text(encoding="utf-8-sig")))
+            parsed = json.loads(file.read_text(encoding="utf-8-sig"))
+            if name == AUTOUPDATE_VERDICT:
+                autoupdate_verdict = parsed
+            else:
+                rows.append(parsed)
     universal_name = None
+    per_arch_bundles: dict[str, str] = {}
     if "windows" in lanes:
-        universal_name = single(name for name in by_name if name.endswith(".msixbundle") and not name.startswith("Store-"))
+        universal_name, per_arch_bundles = select_windows_bundles(by_name)
     elif any(name.endswith(".msixbundle") and not name.startswith("Store-") for name in by_name):
         raise ValueError("Candidate carries a signed Windows bundle the claim did not build")
     stores = [name for name in by_name if name.endswith(".msixbundle") and name.startswith("Store-")]
     if len(stores) != ("windows-store" in lanes):
         raise ValueError("Candidate Store bundle differs from the claim's windows-store lane")
     files = [{**row, "url": f"{public_base.rstrip('/')}/{staging_key_for(archive, name)}"}
-             for name, row in sorted(by_name.items()) if not name.startswith("metadata-")]
+             for name, row in sorted(by_name.items()) if not _is_candidate_metadata(name)]
     by_name = {item["path"]: item for item in files}
     packages = []
     for row in rows:
@@ -489,6 +561,39 @@ def assemble(root: Path, tag: str, commit: str, public_base: str, out: Path,
     result = {"schema": 2, "tag": tag, "commit": commit, "releaseEpoch": release_epoch,
               "archive": archive,
               "packages": packages, "files": files, "smoke_results": smoke_results}
+    win_rows = [row for row in packages if row["platform"] == "windows"]
+    # A commit claim publishes to no channel, so there is no feed to inspect its bundles against.
+    if per_arch_bundles and universal_name and len(win_rows) == 2 and not is_commit_claim(tag):
+        win_channel = release_channel(tag)
+        base = public_base.rstrip("/")
+        feed_uri = f"{base}/releases/win32/{win_channel}/{win_channel}.appinstaller"
+        bundle_uri = (
+            f"{base}/releases/win32/canary/{universal_name}"
+            if win_channel == "canary"
+            else f"{base}/releases/tag/{archive}/{universal_name}"
+        )
+        # The bundle job inspected the signed bytes; their receipt digests bind its facts to them.
+        if all(
+            autoupdate_attested(
+                autoupdate_verdict,
+                arch=row["arch"],
+                sha256=by_name[per_arch_bundles[row["arch"]]]["sha256"],
+                expected_feed_uri=feed_uri,
+                expected_bundle_uri=bundle_uri,
+                expected_identity=row["identity"],
+                expected_publisher=row["publisher"],
+                expected_version=row["version"],
+            )
+            for row in win_rows
+        ):
+            result["windowsAutoUpdate"] = {
+                "channel": win_channel,
+                "version": win_rows[0]["version"],
+                "digests": {
+                    arch: by_name[per_arch_bundles[arch]]["sha256"]
+                    for arch in ("x64", "arm64")
+                },
+            }
     validate_candidates(result, tag, commit, public_base, release_epoch, archive=archive)
     present = {f"{row['platform']}/{row['arch']}" for row in packages}
     if present != set(lane_set.TARGET_LANE) - absent:
@@ -500,6 +605,257 @@ def assemble(root: Path, tag: str, commit: str, public_base: str, out: Path,
 
 # Package payloads: receipt-bound by sha256, never needed on disk to write feeds.
 PACKAGE_SUFFIXES = (".dmg", ".zip", ".blockmap", ".msix", ".msixbundle", ".deb")
+
+_DOWNLOAD_CHUNK_SIZE = 1024 * 1024
+_DOWNLOAD_READ_TIMEOUT = 60.0
+_DOWNLOAD_MAX_ATTEMPTS = 4
+_DIGEST_MISMATCH_MAX_ATTEMPTS = 2
+_RETRYABLE_HTTP_STATUSES = frozenset({408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524})
+
+
+class _RetryableTransferError(Exception):
+    def __init__(self, reason: str, *, final_error: Exception | None = None) -> None:
+        super().__init__(reason)
+        self.final_error = final_error
+
+
+class _CompleteMismatchError(ValueError):
+    pass
+
+
+def _parse_content_length(headers) -> int | None:
+    if headers is None:
+        return None
+    raw = headers.get("Content-Length")
+    if raw is None and isinstance(headers, dict):
+        for key, value in headers.items():
+            if key.lower() == "content-length":
+                raw = value
+                break
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not re.fullmatch(r"[0-9]+", text):
+        return None
+    return int(text)
+
+
+def _is_chunked_response(response) -> bool:
+    return bool(getattr(response, "chunked", False))
+
+
+def _is_https_url(url: str) -> bool:
+    parsed = urlsplit(url)
+    return parsed.scheme.lower() == "https" and bool(parsed.netloc)
+
+
+def _is_tls_verification_error(exc: BaseException) -> bool:
+    if isinstance(exc, ssl.SSLCertVerificationError):
+        return True
+    return isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, ssl.SSLCertVerificationError)
+
+
+class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, label: str) -> None:
+        super().__init__()
+        self._label = label
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _is_https_url(newurl):
+            fp.close()
+            raise ValueError(f"{self._label} redirected outside HTTPS")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open_public_response(request_or_url, *, timeout: float, label: str):
+    initial_url = request_or_url if isinstance(request_or_url, str) else request_or_url.full_url
+    if not _is_https_url(initial_url):
+        raise ValueError(f"{label} redirected outside HTTPS")
+    opener = urllib.request.build_opener(
+        _HttpsOnlyRedirectHandler(label),
+        urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+    )
+    try:
+        response = opener.open(request_or_url, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        err_url = exc.geturl()
+        if isinstance(err_url, str) and err_url and not _is_https_url(err_url):
+            exc.close()
+            raise ValueError(f"{label} redirected outside HTTPS") from None
+        if exc.code not in _RETRYABLE_HTTP_STATUSES:
+            raise
+        exc.close()
+        raise _RetryableTransferError(f"HTTP {exc.code}") from exc
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
+        if _is_tls_verification_error(exc):
+            raise
+        raise _RetryableTransferError(f"{type(exc).__name__}: {exc}") from exc
+    if not _is_https_url(response.geturl()):
+        response.close()
+        raise ValueError(f"{label} redirected outside HTTPS")
+    return response
+
+
+def _read_public_response(response, size: int = -1, *, bytes_read: int = 0) -> bytes:
+    try:
+        return response.read() if size < 0 else response.read(size)
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
+        if isinstance(exc, urllib.error.HTTPError) or _is_tls_verification_error(exc):
+            raise
+        where = f" after {bytes_read} bytes" if bytes_read else ""
+        raise _RetryableTransferError(f"{type(exc).__name__}{where}: {exc}") from exc
+
+
+def _retry_public_read(
+    label: str,
+    action: Callable[[], None],
+    *,
+    attempts: int = _DOWNLOAD_MAX_ATTEMPTS,
+    complete_mismatch_attempts: int = _DIGEST_MISMATCH_MAX_ATTEMPTS,
+) -> None:
+    from scripts.releases.progress import log
+
+    complete_mismatches = 0
+    for attempt in range(1, attempts + 1):
+        try:
+            action()
+            return
+        except _CompleteMismatchError as exc:
+            complete_mismatches += 1
+            if complete_mismatches >= complete_mismatch_attempts or attempt == attempts:
+                raise ValueError(str(exc)) from None
+            reason = str(exc)
+        except _RetryableTransferError as exc:
+            if attempt == attempts:
+                raise (exc.final_error or exc.__cause__ or exc) from None
+            reason = str(exc)
+        delay = float(2 ** (attempt - 1))
+        log(f"  ! attempt {attempt}/{attempts} failed for {label}: {reason}; retrying in {delay:.0f}s")
+        time.sleep(delay)
+
+
+def _format_mismatch_detail(
+    relative: Path,
+    *,
+    bytes_read: int,
+    expected_size: int | None,
+    content_length: int | None,
+    actual_sha: str,
+    expected_sha: str,
+) -> str:
+    size_desc = f"{bytes_read}/{expected_size} bytes" if expected_size is not None else f"{bytes_read} bytes"
+    if content_length is not None and bytes_read < content_length:
+        size_desc = f"truncated: got {size_desc}, Content-Length {content_length}"
+    else:
+        size_desc = f"got {size_desc}"
+    return f"Artifact digest mismatch: {relative} ({size_desc}, sha256 {actual_sha}, expected {expected_sha})"
+
+
+def _stream_response_to_file(
+    response,
+    output,
+    relative: Path,
+    *,
+    expected_size: int | None,
+) -> tuple[int, str]:
+    digest = hashlib.sha256()
+    bytes_read = 0
+    while chunk := _read_public_response(response, _DOWNLOAD_CHUNK_SIZE, bytes_read=bytes_read):
+        bytes_read += len(chunk)
+        if expected_size is not None and bytes_read > expected_size:
+            raise _CompleteMismatchError(
+                f"Artifact digest mismatch: {relative} "
+                f"(exceeded expected {expected_size} bytes after reading {bytes_read} bytes)"
+            )
+        digest.update(chunk)
+        output.write(chunk)
+    return bytes_read, digest.hexdigest()
+
+
+def _existing_regular_file_mode(target: Path) -> int | None:
+    if os.name != "posix" or not hasattr(os, "fchmod"):
+        return None
+    try:
+        st = target.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return st.st_mode & 0o777
+
+
+def _download_verified_artifact_once(
+    url: str,
+    target: Path,
+    relative: Path,
+    *,
+    expected_sha256: str,
+    expected_size: int | None,
+    timeout: float,
+) -> None:
+    with _open_public_response(url, timeout=timeout, label="Artifact") as response:
+        content_length = _parse_content_length(response.headers)
+        chunked = _is_chunked_response(response)
+        if expected_size is not None and content_length is not None and content_length > expected_size:
+            raise _CompleteMismatchError(
+                f"Artifact digest mismatch: {relative} "
+                f"(Content-Length {content_length} exceeds expected {expected_size} bytes)"
+            )
+        # Stage inside a private 0700 sibling directory so open("wb") inherits the parent's
+        # creation policy (umask + default ACLs) without exposing unverified bytes.
+        with tempfile.TemporaryDirectory(dir=target.parent, prefix=f".{target.name}.") as stage_dir:
+            staged = Path(stage_dir) / target.name
+            with staged.open("wb") as output:
+                bytes_read, actual_sha = _stream_response_to_file(
+                    response, output, relative, expected_size=expected_size,
+                )
+                truncated_vs_header = content_length is not None and bytes_read < content_length
+                size_mismatch = expected_size is not None and bytes_read != expected_size
+                verified = not (truncated_vs_header or size_mismatch or actual_sha != expected_sha256)
+                if verified:
+                    existing_mode = _existing_regular_file_mode(target)
+                    if existing_mode is not None and hasattr(os, "fchmod"):
+                        os.fchmod(output.fileno(), existing_mode)
+            if verified:
+                staged.replace(target)
+                return
+            detail = _format_mismatch_detail(
+                relative,
+                bytes_read=bytes_read,
+                expected_size=expected_size,
+                content_length=content_length,
+                actual_sha=actual_sha,
+                expected_sha=expected_sha256,
+            )
+            # Premature EOF (below Content-Length, or wrong size on a close-delimited stream)
+            # indicates a dropped stream; a complete body mismatch retries once then fails fast.
+            if truncated_vs_header or (size_mismatch and content_length is None and not chunked):
+                expected_total = expected_size if expected_size is not None else content_length
+                raise _RetryableTransferError(
+                    f"truncated read ({bytes_read}/{expected_total} bytes)",
+                    final_error=ValueError(detail),
+                )
+            raise _CompleteMismatchError(detail)
+
+
+def _download_verified_artifact(
+    url: str,
+    target: Path,
+    relative: Path,
+    *,
+    expected_sha256: str,
+    expected_size: int | None,
+    attempts: int = _DOWNLOAD_MAX_ATTEMPTS,
+    timeout: float = _DOWNLOAD_READ_TIMEOUT,
+) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    _retry_public_read(
+        str(relative),
+        lambda: _download_verified_artifact_once(
+            url, target, relative, expected_sha256=expected_sha256, expected_size=expected_size, timeout=timeout,
+        ),
+        attempts=attempts,
+    )
 
 
 def materialize(manifest: dict, root: Path, *, public_base: str, store_only: bool = False,
@@ -534,17 +890,16 @@ def materialize(manifest: dict, root: Path, *, public_base: str, store_only: boo
         expected = f"{public_base.rstrip('/')}/releases/tag/{manifest['archive']}/{relative.as_posix()}"
         if item["url"] != expected or not re.fullmatch(r"[a-f0-9]{64}", item["sha256"]):
             raise ValueError("Invalid artifact URL or digest")
-        target = root / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        digest = hashlib.sha256()
-        with urllib.request.urlopen(item["url"], timeout=600) as response, target.open("wb") as file:
-            if not response.geturl().startswith("https://"):
-                raise ValueError("Artifact redirected outside HTTPS")
-            while chunk := response.read(1024 * 1024):
-                digest.update(chunk)
-                file.write(chunk)
-        if digest.hexdigest() != item["sha256"]:
-            raise ValueError(f"Artifact digest mismatch: {relative}")
+        expected_size = item.get("size")
+        if expected_size is not None and (type(expected_size) is not int or expected_size < 0):
+            raise ValueError("Invalid artifact size")
+        _download_verified_artifact(
+            item["url"],
+            root / relative,
+            relative,
+            expected_sha256=item["sha256"],
+            expected_size=expected_size,
+        )
 
 
 def publish(manifest: dict, root: Path, public_base: str) -> None:
@@ -558,6 +913,10 @@ def publish(manifest: dict, root: Path, public_base: str) -> None:
         paths = {item["url"]: item["path"] for item in manifest["files"]}
         (universal,) = {paths[row["artifact"]["url"]] for row in windows}
         validate_windows_bundle(root / universal, windows)
+        _, per_arch = select_windows_bundles(item["path"] for item in manifest["files"])
+        for row in windows:
+            if row["arch"] in per_arch:
+                validate_windows_arch_bundle(root / per_arch[row["arch"]], row)
     for file in (root / "apt").rglob("*"):
         rel = file.relative_to(root / "apt").as_posix()
         if file.is_file() and (rel.startswith("pool/") or "/by-hash/" in rel):
@@ -597,7 +956,7 @@ def publish_canary_appinstaller(root: Path, *, tag: str, variant: str, bundle: P
     if not public_base:
         raise ValueError("Public feed base URL is required")
     with zipfile.ZipFile(bundle) as archive:
-        native = ET.fromstring(archive.read("AppxMetadata/AppxBundleManifest.xml")).find("{*}Identity")
+        native = ET.fromstring(archive.read("AppxMetadata/AppxBundleManifest.xml")).find("{*}Identity")  # noqa: S314 -- release tooling runs on CI's stdlib-only Python and parses our own build artifact
     for attr, expected in (("Name", identity), ("Publisher", publisher), ("Version", version)):
         if native is None or native.get(attr) != expected:
             raise ValueError(f"Universal bundle {attr} does not match its expected identity")
@@ -612,8 +971,179 @@ def publish_canary_appinstaller(root: Path, *, tag: str, variant: str, bundle: P
     put(tag=tag, key=f"{directory}/{descriptor.name}", file=descriptor, key_is_full=True)
 
 
+def write_embedded_appinstaller(out: Path, *, tag: str, archive: str, bundle: str, identity: str,
+                                publisher: str, version: str, public_base: str) -> None:
+    """The Update.appinstaller a sideload MSIX embeds for uap13:AutoUpdate: the descriptor this
+    release's promotion publishes, so the installed package binds to the feed it will update from.
+    Stable serves the receipt-bound archive copy of the bundle (promote); canary the copy
+    publish_canary_appinstaller keeps beside its feed."""
+    from scripts.releases.r2 import staging_key_for
+
+    channel = release_channel(tag)
+    base = public_base.rstrip("/")
+    feed = f"releases/win32/{channel}"
+    artifact = staging_key_for(archive, bundle) if channel == "stable" else f"{feed}/{bundle}"
+    write_appinstaller(out, identity=identity, publisher=publisher, version=version,
+                       self_uri=f"{base}/{feed}/{channel}.appinstaller", artifact_uri=f"{base}/{artifact}")
+
+
 STABLE_DARWIN_DMG_CONTENT_TYPE = "application/x-apple-diskimage"
 STABLE_DARWIN_DMG_DISPOSITION = 'attachment; filename="HermesBundled-mac-arm64.dmg"'
+WINDOWS_MSIXBUNDLE_CONTENT_TYPE = "application/msixbundle"
+
+
+def _windows_msixbundle_disposition(arch: str) -> str:
+    return f'attachment; filename="HermesBundled-win-{arch}.msixbundle"'
+
+
+@dataclass(frozen=True)
+class WindowsAlias:
+    """One prepared mutable single-arch Windows .msixbundle channel alias."""
+
+    arch: str
+    dest_key: str
+    source: CopySource
+    sha256: str
+    needs_copy: bool
+
+
+def _channel_windows_msixbundle_items(manifest: dict, public_base: str) -> dict[str, tuple[str, dict]]:
+    from scripts.releases import r2
+
+    files = manifest.get("files", [])
+    _, per_arch = select_windows_bundles(item["path"] for item in files)
+    if set(per_arch) != set(WINDOWS_ALIAS_ARCHES):
+        raise ValueError("Missing receipt-bound single-arch Windows .msixbundle pair in candidate manifest")
+    expected_digests = manifest.get("windowsAutoUpdate", {}).get("digests", {})
+    out: dict[str, tuple[str, dict]] = {}
+    for arch in WINDOWS_ALIAS_ARCHES:
+        bundle_name = per_arch[arch]
+        matches = [item for item in files if item.get("path") == bundle_name]
+        if len(matches) != 1:
+            raise ValueError(f"Missing receipt-bound Windows {arch} MSIXBUNDLE in candidate manifest: {bundle_name}")
+        item = matches[0]
+        source_key = r2.staging_key_for(manifest["archive"], bundle_name)
+        expected_url = f"{public_base.rstrip('/')}/{source_key}"
+        if (
+            item.get("url") != expected_url
+            or type(item.get("size")) is not int
+            or item["size"] <= 0
+            or not re.fullmatch(r"[a-f0-9]{64}", str(item.get("sha256", "")))
+            or item["sha256"] != expected_digests.get(arch)
+        ):
+            raise ValueError(f"Invalid Windows {arch} MSIXBUNDLE receipt in candidate manifest: {bundle_name}")
+        out[arch] = (source_key, item)
+    return out
+
+
+def _compare_channel_release_order(channel: str, tag: str, existing_release: str, label: str) -> int:
+    from hermes_cli.update_channel import canary_timestamp, is_canary_tag, is_commit_tag, published_canary_timestamp
+    from scripts.releases import semver
+
+    if channel == "stable":
+        if is_canary_tag(existing_release) or is_commit_tag(existing_release):
+            raise ValueError(f"Refusing to overwrite non-stable {label}")
+        return semver.compare(release_version(tag), release_version(existing_release))
+    existing_stamp = published_canary_timestamp(existing_release)
+    tag_stamp = canary_timestamp(tag)
+    if existing_stamp is None or tag_stamp is None:
+        raise ValueError(f"Refusing to overwrite non-canary {label}")
+    if tag_stamp < existing_stamp:
+        return -1
+    return 1 if tag_stamp > existing_stamp else 0
+
+
+def _check_windows_alias_state(
+    existing,
+    *,
+    channel: str,
+    tag: str,
+    arch: str,
+    expected_size: int,
+    expected_sha256: str,
+) -> bool:
+    if existing is None:
+        return True
+    label = f"Windows {arch} MSIXBUNDLE alias"
+    existing_release = existing.header("x-amz-meta-release")
+    if existing_release:
+        order = _compare_channel_release_order(channel, tag, existing_release, label)
+        if order < 0:
+            raise ValueError(f"Refusing to move the {channel} {label} backward")
+        if order == 0:
+            existing_sha = existing.header("x-amz-meta-sha256")
+            if existing_sha and existing_sha != expected_sha256:
+                raise ValueError(f"Refusing to replace published {channel} {label} version with different artifact")
+    matches_live = (
+        existing.header("content-length") == str(expected_size)
+        and existing.header("x-amz-meta-sha256") == expected_sha256
+        and existing.header("x-amz-meta-release") == tag
+        and existing.header("cache-control") == "no-store"
+        and existing.header("content-disposition") == _windows_msixbundle_disposition(arch)
+        and existing.header("content-type") == WINDOWS_MSIXBUNDLE_CONTENT_TYPE
+    )
+    return not matches_live
+
+
+@dataclass(frozen=True)
+class WindowsAliases:
+    """One channel's primary per-arch Windows .msixbundle aliases for one accepted candidate.
+
+    ``prepare`` returns ``None`` unless the candidate's exact digests carry a reviewed VM proof
+    (``has_verified_windows_autoupdate``); otherwise it checks each alias's source object and its
+    order against the live alias before any feed moves. ``promote`` calls ``publish`` once, right
+    after the channel's Windows feed, so a failed copy or public read-back leaves the Termux
+    indexes and the stable downloads page on the previous release."""
+
+    tag: str
+    public_base: str
+    creds: dict[str, str] = field(repr=False)
+    base: str
+    bucket: str
+    aliases: tuple[WindowsAlias, ...]
+
+    @classmethod
+    def prepare(cls, manifest: dict, public_base: str, *, channel: str) -> WindowsAliases | None:
+        from scripts.releases import r2
+
+        if not has_verified_windows_autoupdate(manifest):
+            return None
+        creds, base, bucket = r2.credentials()
+        now = r2.amz_timestamp()
+        items = _channel_windows_msixbundle_items(manifest, public_base)
+        prepared: list[WindowsAlias] = []
+        for arch in WINDOWS_ALIAS_ARCHES:
+            source_key, item = items[arch]
+            source = r2.copy_source(creds, base, bucket, source_key, now, expected_size=item["size"])
+            dest_key = r2.channel_msixbundle_key_for(channel, arch)
+            needs_copy = _check_windows_alias_state(
+                r2.head_object(creds, base, bucket, dest_key, now),
+                channel=channel,
+                tag=manifest["tag"],
+                arch=arch,
+                expected_size=item["size"],
+                expected_sha256=item["sha256"],
+            )
+            prepared.append(
+                WindowsAlias(arch=arch, dest_key=dest_key, source=source, sha256=item["sha256"], needs_copy=needs_copy)
+            )
+        return cls(
+            tag=manifest["tag"], public_base=public_base, creds=creds, base=base, bucket=bucket,
+            aliases=tuple(prepared),
+        )
+
+    def publish(self) -> None:
+        from scripts.releases import r2
+
+        for alias in self.aliases:
+            if alias.needs_copy:
+                r2.copy_object(
+                    self.creds, self.base, self.bucket, alias.source, alias.dest_key, r2.amz_timestamp(),
+                    content_type=WINDOWS_MSIXBUNDLE_CONTENT_TYPE,
+                    content_disposition=_windows_msixbundle_disposition(alias.arch),
+                    metadata={"sha256": alias.sha256, "release": self.tag, "source": alias.source.key},
+                )
+            _verify_public_head_size(self.public_base, alias.dest_key, alias.source.size)
 
 
 def _stable_darwin_dmg_item(manifest: dict, public_base: str) -> tuple[str, dict]:
@@ -709,16 +1239,39 @@ def _check_stable_page_state(
 
 
 def _verify_public_head_size(public_base: str, key: str, expected_size: int) -> None:
-    request = urllib.request.Request(f"{public_base.rstrip('/')}/{key}", method="HEAD")
-    with urllib.request.urlopen(request, timeout=60) as response:
-        if response.headers.get("Content-Length") != str(expected_size):
-            raise ValueError(f"Channel read-back differs: {key}")
+    url = f"{public_base.rstrip('/')}/{key}"
+
+    def check() -> None:
+        request = urllib.request.Request(url, method="HEAD")
+        with _open_public_response(request, timeout=_DOWNLOAD_READ_TIMEOUT, label="Channel read-back") as response:
+            if response.headers.get("Content-Length") != str(expected_size):
+                raise ValueError(f"Channel read-back differs: {key}")
+
+    _retry_public_read(f"HEAD {key}", check)
 
 
 def _verify_public_bytes(public_base: str, key: str, expected_bytes: bytes) -> None:
-    with urllib.request.urlopen(f"{public_base.rstrip('/')}/{key}", timeout=60) as response:
-        if response.read() != expected_bytes:
+    url = f"{public_base.rstrip('/')}/{key}"
+
+    def check() -> None:
+        with _open_public_response(url, timeout=_DOWNLOAD_READ_TIMEOUT, label="Channel read-back") as response:
+            content_length = _parse_content_length(response.headers)
+            chunked = _is_chunked_response(response)
+            body = _read_public_response(response)
+        if content_length is not None and len(body) < content_length:
+            raise _RetryableTransferError(
+                f"truncated read ({len(body)}/{content_length} bytes)",
+                final_error=http.client.IncompleteRead(body, content_length - len(body)),
+            )
+        if content_length is None and not chunked and len(body) < len(expected_bytes):
+            raise _RetryableTransferError(
+                f"truncated read ({len(body)}/{len(expected_bytes)} bytes)",
+                final_error=ValueError(f"Channel read-back differs: {key}"),
+            )
+        if body != expected_bytes:
             raise ValueError(f"Channel read-back differs: {key}")
+
+    _retry_public_read(f"GET {key}", check)
 
 
 @dataclass(frozen=True)
@@ -801,8 +1354,8 @@ class StableDownloads:
 
 def promote(manifest: dict, root: Path, public_base: str) -> None:
     """Point the release's channel at an accepted candidate: the Windows App Installer feed, the
-    merged macOS feed, the stable macOS DMG alias and downloads page, and the Termux APT indexes.
-    ``release_channel`` picks stable or canary."""
+    merged macOS feed, the stable macOS DMG alias and downloads page, the VM-verified Windows
+    .msixbundle aliases, and the Termux APT indexes. ``release_channel`` picks stable or canary."""
     from scripts.releases.r2 import finalize
 
     channel = release_channel(manifest["tag"])
@@ -817,6 +1370,7 @@ def promote(manifest: dict, root: Path, public_base: str) -> None:
         write_appinstaller(appinstaller, identity=windows["identity"], publisher=windows["publisher"],
                            version=windows["version"], self_uri=uri, artifact_uri=windows["artifact"]["url"])
         stable_downloads = StableDownloads.prepare(manifest, public_base)
+    windows_aliases = WindowsAliases.prepare(manifest, public_base, channel=channel)
     apt = root / "apt"
     indexes = sorted(p for p in apt.rglob("*") if p.is_file() and not p.relative_to(apt).as_posix().startswith("pool/") and "/by-hash/" not in p.relative_to(apt).as_posix())
     indexes.sort(key=lambda p: p.name == "InRelease")
@@ -846,6 +1400,8 @@ def promote(manifest: dict, root: Path, public_base: str) -> None:
                                     identity=windows["identity"], publisher=windows["publisher"],
                                     version=windows["version"], public_base=public_base)
         publish_pointer(f"releases/win32/canary/{appinstaller.name}", appinstaller, upload=False)
+    if windows_aliases is not None:
+        windows_aliases.publish()
     for file in indexes:
         publish_pointer(f"releases/termux/{channel}/{file.relative_to(apt).as_posix()}", file)
     if stable_downloads is not None:
@@ -859,12 +1415,33 @@ def _pointer_publisher(tag: str, public_base: str):
     def publish_pointer(key: str, file: Path, *, upload: bool = True) -> None:
         if upload:
             put(tag=tag, key=key, file=file, key_is_full=True)
-        digest = hashlib.sha256()
-        with urllib.request.urlopen(f"{public_base.rstrip('/')}/{key}", timeout=60) as response:
-            while chunk := response.read(1024 * 1024):
-                digest.update(chunk)
-        if digest.hexdigest() != sha256_file(file):
-            raise ValueError(f"Channel read-back differs: {key}")
+        expected_digest = sha256_file(file)
+        expected_size = file.stat().st_size
+        url = f"{public_base.rstrip('/')}/{key}"
+
+        def check() -> None:
+            digest = hashlib.sha256()
+            bytes_read = 0
+            with _open_public_response(url, timeout=_DOWNLOAD_READ_TIMEOUT, label="Channel read-back") as response:
+                content_length = _parse_content_length(response.headers)
+                chunked = _is_chunked_response(response)
+                while chunk := _read_public_response(response, _DOWNLOAD_CHUNK_SIZE, bytes_read=bytes_read):
+                    digest.update(chunk)
+                    bytes_read += len(chunk)
+            if content_length is not None and bytes_read < content_length:
+                raise _RetryableTransferError(
+                    f"truncated read ({bytes_read}/{content_length} bytes)",
+                    final_error=http.client.IncompleteRead(b"", content_length - bytes_read),
+                )
+            if content_length is None and not chunked and bytes_read < expected_size:
+                raise _RetryableTransferError(
+                    f"truncated read ({bytes_read}/{expected_size} bytes)",
+                    final_error=ValueError(f"Channel read-back differs: {key}"),
+                )
+            if digest.hexdigest() != expected_digest:
+                raise ValueError(f"Channel read-back differs: {key}")
+
+        _retry_public_read(f"GET {key}", check)
 
     return publish_pointer
 

@@ -29,6 +29,10 @@ import type { ImageDetachResponse } from '../../types'
 import { type DropFailure, dropWarning } from './drop-warning'
 
 const IMAGE_EXTENSION_PATTERN = /\.(png|jpe?g|gif|webp|bmp|tiff?|svg|ico)$/i
+// Formats accepted by POST /api/chat/image-upload (_CHAT_IMAGE_ALLOWED_EXTENSIONS in
+// hermes_cli/web_routers/files.py). Promoting SVG/ICO/TIFF from a mixed file picker would
+// fail on Send instead of attaching them as @file: references.
+const SENDABLE_IMAGE_EXTENSION_PATTERN = /\.(png|jpe?g|gif|webp|bmp)$/i
 
 const BLOB_MIME_EXTENSION: Record<string, string> = {
   'image/bmp': '.bmp',
@@ -49,6 +53,10 @@ function blobExtension(blob: Blob): string {
 
 export function isImagePath(filePath: string): boolean {
   return IMAGE_EXTENSION_PATTERN.test(filePath)
+}
+
+function isSendableImagePath(filePath: string): boolean {
+  return SENDABLE_IMAGE_EXTENSION_PATTERN.test(filePath)
 }
 
 /** A dropped File the composer sends as an image; never a folder, which has no bytes. */
@@ -466,7 +474,9 @@ export function useComposerActions({
           : undefined
 
       const displayName =
-        attachment.kind === 'file' && attachment.path && attachment.label === pathLabel(attachment.path)
+        (attachment.kind === 'file' || attachment.kind === 'image') &&
+        attachment.path &&
+        attachment.label === pathLabel(attachment.path)
           ? window.hermesDesktop?.getStagedFileDisplayName?.(attachment.path)
           : undefined
 
@@ -514,44 +524,6 @@ export function useComposerActions({
       })
     },
     [attachToMain]
-  )
-
-  const pickContextPaths = useCallback(
-    async (kind: 'file' | 'folder') => {
-      let paths: string[]
-
-      try {
-        paths = await selectDesktopPaths({
-          title: kind === 'file' ? 'Add files as context' : 'Add folders as context',
-          defaultPath: currentCwd || undefined,
-          directories: kind === 'folder'
-        })
-      } catch (err) {
-        // As in pickImages: the browser stages a pick before returning its path, and a refused
-        // stage (a file over the upload limit) is reported here, not left as an unhandled rejection.
-        notifyError(err, copy.attachFailed)
-
-        return
-      }
-
-      if (!paths?.length) {
-        return
-      }
-
-      for (const path of paths) {
-        const rel = contextPath(path, currentCwd)
-
-        attachToMain({
-          id: attachmentId(kind, rel),
-          kind,
-          label: pathLabel(path),
-          detail: rel,
-          refText: `@${kind}:${formatRefValue(rel)}`,
-          path
-        })
-      }
-    },
-    [attachToMain, copy.attachFailed, currentCwd]
   )
 
   const insertContextPathInlineRef = useCallback(
@@ -715,9 +687,10 @@ export function useComposerActions({
       return
     }
 
-    for (const path of paths) {
-      await attachImagePath(path)
-    }
+    // Add every picked image chip synchronously before awaiting previews so
+    // switching chats while thumbnails load cannot leak later picks into the
+    // newly active chat.
+    await Promise.all(paths.map(path => attachImagePath(path)))
   }, [attachImagePath, copy.attachImages, copy.imageAttachFailed, currentCwd, t.composer.images])
 
   const pasteClipboardImage = useCallback(
@@ -835,6 +808,52 @@ export function useComposerActions({
       return true
     },
     [attachToMain, currentCwd]
+  )
+
+  const pickContextPaths = useCallback(
+    async (kind: 'file' | 'folder', options?: { attachImages?: boolean }) => {
+      let paths: string[]
+
+      try {
+        paths = await selectDesktopPaths({
+          title: kind === 'file' ? 'Add files as context' : 'Add folders as context',
+          defaultPath: currentCwd || undefined,
+          directories: kind === 'folder'
+        })
+      } catch (err) {
+        // As in pickImages: the browser stages a pick before returning its path, and a refused
+        // stage (a file over the upload limit) is reported here, not left as an unhandled rejection.
+        notifyError(err, copy.attachFailed)
+
+        return
+      }
+
+      if (!paths?.length) {
+        return
+      }
+
+      // Add every picked chip synchronously before awaiting image previews so
+      // switching chats while a preview loads cannot leak later picks into the
+      // newly active chat. Only opt-in combined pickers (Portal "Files and
+      // photos") promote sendable image formats; Classic "Files" keeps @file:.
+      const attachImages = options?.attachImages === true
+      const pendingPreviews: Promise<boolean>[] = []
+
+      for (const path of paths) {
+        if (kind === 'folder') {
+          attachContextFolderPath(path)
+        } else if (attachImages && isSendableImagePath(path)) {
+          pendingPreviews.push(attachImagePath(path))
+        } else {
+          attachContextFilePath(path)
+        }
+      }
+
+      if (pendingPreviews.length > 0) {
+        await Promise.all(pendingPreviews)
+      }
+    },
+    [attachContextFilePath, attachContextFolderPath, attachImagePath, copy.attachFailed, currentCwd]
   )
 
   const attachDroppedItems = useCallback(

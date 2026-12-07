@@ -3,7 +3,13 @@ import path from 'node:path'
 
 import { describe, test } from 'vitest'
 
-import { type GitCandidateFs, managedGitBinaries, ugitGitBinaries, windowsGitCandidates } from './git-binary-candidates'
+import {
+  type GitCandidateFs,
+  managedGitBinaries,
+  ugitGitBinaries,
+  windowsGitCandidates,
+  windowsGitEnv
+} from './git-binary-candidates'
 
 const LAD = path.join('C:', 'Users', 'suceru', 'AppData', 'Local')
 
@@ -130,5 +136,66 @@ describe('windowsGitCandidates (#61494)', () => {
       path.join(env.programFilesX86, 'Git', 'cmd', 'git.exe'),
       path.join(env.localAppData, 'Programs', 'Git', 'cmd', 'git.exe')
     ])
+  })
+
+  test('selects the bundled Store/MSIX payload Git when nothing else is installed', () => {
+    // A fresh Store install: Git ships only inside the package's payload,
+    // under a WindowsApps path with spaces and a `+` version suffix.
+    const toolsDir = path.join(
+      'C:',
+      'Program Files',
+      'WindowsApps',
+      'Hermes_1.2.3.0_x64__abc',
+      'resources',
+      'agent-payload',
+      'tools'
+    )
+    const bundled = path.join(toolsDir, 'git-2.56.1+1-win32-x64', 'cmd', 'git.exe')
+    const fs = fakeFs({ [toolsDir]: ['git-2.56.1+1-win32-x64', 'python-3.13.1-win32-x64'] }, [bundled])
+
+    const candidates = windowsGitCandidates({ ...env, bundledToolsDir: toolsDir }, fs)
+
+    assert.equal(candidates[0], bundled)
+    assert.equal(candidates.find(fs.existsSync), bundled)
+  })
+
+  test('prefers the bundled payload Git over PM-managed and system copies', () => {
+    const toolsDir = path.join('C:', 'Program Files', 'WindowsApps', 'Hermes', 'resources', 'agent-payload', 'tools')
+    const bundled = path.join(toolsDir, 'git-2.56.1+1-win32-x64', 'cmd', 'git.exe')
+    const managed = path.join(LAD, 'hermes', 'tools', 'git-2.53.0+3-win32-x64', 'cmd', 'git.exe')
+    const system = path.join(env.programFiles, 'Git', 'cmd', 'git.exe')
+    const fs = fakeFs(
+      { [toolsDir]: ['git-2.56.1+1-win32-x64'], [path.join(LAD, 'hermes', 'tools')]: ['git-2.53.0+3-win32-x64'] },
+      [bundled, managed, system]
+    )
+
+    assert.equal(windowsGitCandidates({ ...env, bundledToolsDir: toolsDir }, fs).find(fs.existsSync), bundled)
+  })
+
+  test('an unreadable or Git-less bundled tools dir falls through to the historical list', () => {
+    const toolsDir = path.join('C:', 'payload', 'tools')
+    const withEmpty = windowsGitCandidates({ ...env, bundledToolsDir: toolsDir }, fakeFs({ [toolsDir]: [] }, []))
+    const withMissing = windowsGitCandidates({ ...env, bundledToolsDir: toolsDir }, fakeFs({}, []))
+    const without = windowsGitCandidates(env, fakeFs({}, []))
+
+    assert.deepEqual(withEmpty, without)
+    assert.deepEqual(withMissing, without)
+  })
+})
+
+describe('windowsGitEnv', () => {
+  test('reads the Windows env vars with defaults and carries the bundled tools dir', () => {
+    assert.deepEqual(windowsGitEnv({ LOCALAPPDATA: LAD, ProgramFiles: 'D:\\PF' }, 'C:\\payload\\tools'), {
+      localAppData: LAD,
+      programFiles: 'D:\\PF',
+      programFilesX86: 'C:\\Program Files (x86)',
+      bundledToolsDir: 'C:\\payload\\tools'
+    })
+    assert.deepEqual(windowsGitEnv({}), {
+      localAppData: '',
+      programFiles: 'C:\\Program Files',
+      programFilesX86: 'C:\\Program Files (x86)',
+      bundledToolsDir: undefined
+    })
   })
 })

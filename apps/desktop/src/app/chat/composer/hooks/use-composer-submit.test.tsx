@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as sessionOwnerUtils from '@/app/session/hooks/use-session-actions/utils'
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
-import { $clarifyRequests } from '@/store/clarify'
+import { $clarifyOtherTargets, $clarifyRequests, setClarifyOther } from '@/store/clarify'
 import {
   clearComposerTerminalSelections,
   type ComposerAttachment,
@@ -27,6 +27,7 @@ import {
 import { hasOpenServerRequest, rememberServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
 import { $connection } from '@/store/session'
 import { $setupBeatRequests, parkSetupBeat } from '@/store/setup-beat'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { type ComposerTarget, requestComposerSubmit } from '../focus'
 import { ComposerScopeProvider, ComposerSurfaceProvider, MAIN_COMPOSER_SCOPE } from '../scope'
@@ -919,9 +920,35 @@ describe('useComposerSubmit with a clarify parked on the session', () => {
     respond.mockClear()
     resetServerRequestsForTests()
     $clarifyRequests.set({})
+    $clarifyOtherTargets.set({})
     $gateway.set(null)
     vi.restoreAllMocks()
   })
+
+  it.each(['/compact the logs', '/btw the blue one'])(
+    'answers the picked Other question literally with %s instead of running it as a command',
+    async text => {
+      parkClarify('runtime-session')
+      setClarifyOther('runtime-session', { choices: [], qid: 'q0', requestId: 'req-runtime-session' })
+      const request = vi.fn(async () => ({ status: 'ok', remaining: [] }))
+      setGateway(request)
+      const { hook, onSubmit } = renderSubmitHook({ text })
+
+      act(() => {
+        hook.result.current.submitDraft()
+      })
+
+      await waitFor(() =>
+        expect(request).toHaveBeenCalledWith('clarify.lock', {
+          answer: text,
+          question_id: 'q0',
+          request_id: 'req-runtime-session'
+        })
+      )
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(respond).not.toHaveBeenCalled()
+    }
+  )
 
   it.each([
     '/btw what is the task?',
@@ -1256,6 +1283,8 @@ describe('useComposerSubmit with a blocking prompt parked on the session', () =>
 })
 
 describe('useComposerSubmit with a setup card waiting in the onboarding chat', () => {
+  beforeEach(() => $shellChoice.set(false))
+
   // The card is a live setup_beat server request; its answer is that request's response frame.
   const parkCard = (beat: 'layout' | 'name') => {
     const respond = vi.fn()
@@ -1279,6 +1308,7 @@ describe('useComposerSubmit with a setup card waiting in the onboarding chat', (
     $setupBeatRequests.set({})
     $onboardingSession.set(null)
     $onboardingPhase.set('idle')
+    $shellChoice.set(null)
   })
 
   it('closes the card unanswered and sends the words as the next turn, never into the card turn', () => {
@@ -1385,6 +1415,22 @@ describe('useComposerSubmit with a setup card waiting in the onboarding chat', (
       storedId: 'stored-session'
     })
 
+    const { hook, onSubmit } = renderSubmitHook({ text: '/help' })
+
+    act(() => hook.result.current.submitDraft())
+
+    expect(onSubmit).toHaveBeenCalledWith('/help', expect.anything())
+  })
+
+  it('allows normal slash commands in redesigned mode despite cached classic setup metadata', () => {
+    $shellChoice.set(true)
+    $onboardingPhase.set('shown')
+    $onboardingSession.set({
+      connectionId: null,
+      runId: 'run-1',
+      runtimeId: 'runtime-session',
+      storedId: 'stored-session'
+    })
     const { hook, onSubmit } = renderSubmitHook({ text: '/help' })
 
     act(() => hook.result.current.submitDraft())

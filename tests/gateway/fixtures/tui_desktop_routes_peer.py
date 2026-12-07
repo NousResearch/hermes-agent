@@ -113,8 +113,23 @@ async def _control(authority, ws, reader, sid, marker, receipt):
     updates = []
     authority.sessions[sid].event_stream.observers.add(
         lambda frame: frame['params']['type'] == 'session.control.update' and updates.append(frame['params']))
+    async def save_legacy_heartbeat():
+        # /heartbeat retired into `/loop … --later --forever`; a heartbeat saved before that keeps its row
+        # and its card. Write the row as that command did, then type /loop, which repaints the cards.
+        import time as _time
+        from types import SimpleNamespace
+        from gateway.session_ancillary import physical_target
+        from gateway.session_persistence import authority_persistence
+        from hermes_cli.heartbeat import HeartbeatState
+        store = authority_persistence(authority)
+        target = store.lineage.tip(physical_target(authority, SimpleNamespace(session_id=sid)))
+        state = HeartbeatState(prompt='PING_HEARTBEAT', interval_seconds=600, created_at=_time.time())
+        await asyncio.to_thread(store.state_meta.set, 'heartbeat:' + target, state.to_json())
+
     for command, kind in (('goal ship the owned fixture', 'goal'), ('loop every 10m CHECK_LOOP', 'loop'),
-                          ('heartbeat every 10m PING_HEARTBEAT', 'heartbeat')):
+                          ('loop status', 'heartbeat')):
+        if kind == 'heartbeat':
+            await save_legacy_heartbeat()
         typed = await rpc(ws, 'slash.exec', session_id=sid, command=command)
         assert 'result' in typed, (command, typed)
         # A typed command repaints every viewer's cards too (Ink has no other refresh path).

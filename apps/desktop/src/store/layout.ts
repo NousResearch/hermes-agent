@@ -1,12 +1,12 @@
 import { atom, computed, type ReadableAtom, type WritableAtom } from 'nanostores'
 
-import { SIDEBAR_COLLAPSE_MEDIA_QUERY } from '@/app/layout-constants'
-import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
+import { togglePaneReveal } from '@/components/pane-shell'
 import { allPaneIds, type GroupNode } from '@/components/pane-shell/tree/model'
 import {
   $collapsedTreeSides,
   $hiddenTreePanes,
   $layoutTree,
+  isNarrowViewport,
   layoutHasRootSide,
   paneRootSide,
   restoreHiddenTreeSideTabs,
@@ -18,7 +18,7 @@ import {
   shownPanesInGroup,
   type TreeSide
 } from '@/components/pane-shell/tree/store'
-import { matchesQuery } from '@/hooks/use-media-query'
+import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
 import { connectionScopedAtom } from '@/lib/connection-scoped'
 import { LAYOUT_KEYS } from '@/lib/layout-persistence'
 import { type Codec, Codecs, persistentAtom } from '@/lib/persisted'
@@ -27,6 +27,7 @@ import { modeBound, modeLayout } from '@/store/interface-mode'
 
 import { trackArea } from './desktop-metrics'
 import { $paneStates, ensurePaneRegistered, setPaneOpen, setPaneWidthOverride } from './panes'
+import { $pinnedSessionIds } from './pinned-sessions'
 import { $showAllProfiles, setShowAllProfiles } from './profile'
 import type { PullRequestBucket } from './pull-requests'
 import type { SessionStatusBucket } from './session-dot-state'
@@ -46,7 +47,6 @@ export const SIDEBAR_SESSIONS_PAGE_SIZE = 50
 // among the last 50 rows" — so narrowing the view widens the window it reads.
 export const SIDEBAR_FILTERED_PAGE_SIZE = 300
 
-const SIDEBAR_PINNED_STORAGE_KEY = 'hermes.desktop.pinnedSessions'
 const SIDEBAR_AGENTS_GROUPED_STORAGE_KEY = 'hermes.desktop.agentsGroupedByWorkspace'
 const SIDEBAR_CRON_OPEN_STORAGE_KEY = 'hermes.desktop.sidebarCronOpen'
 const SIDEBAR_MESSAGING_OPEN_STORAGE_KEY = 'hermes.desktop.sidebarMessagingOpen'
@@ -116,19 +116,12 @@ export const $sidebarWidth: ReadableAtom<number> = computed($paneStates, states 
   return typeof override === 'number' ? override : SIDEBAR_DEFAULT_WIDTH
 })
 
-// Pins and the manual session order are CONNECTION-scoped, not global: they
-// are lists of session ids owned by one gateway's state.db, and multiple
-// windows in this app can be connected to different gateways while sharing
-// one localStorage area. A global key here is how one gateway's pins bleed
-// into another window's sidebar (#77318). The local connection keeps the
-// bare legacy key; remote connections get their own namespaced keys.
-//
-// Pins omit the profile from that key: `sessions.pinned` is gateway-wide,
-// and a per-profile localStorage copy is how an unpin in profile A comes
-// back when the window rescopes to B (stale ids flush as pinned=true).
-export const $pinnedSessionIds = connectionScopedAtom(SIDEBAR_PINNED_STORAGE_KEY, [] as string[], Codecs.stringArray, {
-  includeProfile: false
-})
+// Re-exported from `./pinned-sessions` so lightweight sync modules can read
+// `$pinnedSessionIds` without pulling in pane-tree layout UI stores.
+export { $pinnedSessionIds }
+
+// Manual session order is CONNECTION-scoped (same gateway-isolation invariant
+// as `$pinnedSessionIds` in `./pinned-sessions`).
 export const $sidebarSessionOrderIds = connectionScopedAtom(
   SIDEBAR_SESSION_ORDER_STORAGE_KEY,
   [] as string[],
@@ -567,11 +560,11 @@ export function setSidebarWidth(width: number) {
 // caller (titlebar, keybinds, session-search, reveal-file) inherits it instead
 // of re-deriving the narrow branch. Returns true when it handled the intent.
 function revealNarrowPane(id: string, mode: 'close' | 'open' | 'toggle'): boolean {
-  if (typeof window === 'undefined' || !matchesQuery(SIDEBAR_COLLAPSE_MEDIA_QUERY)) {
+  if (typeof window === 'undefined' || !isNarrowViewport()) {
     return false
   }
 
-  window.dispatchEvent(new CustomEvent(PANE_TOGGLE_REVEAL_EVENT, { detail: { id, mode } }))
+  togglePaneReveal(id, mode)
 
   return true
 }
@@ -775,7 +768,7 @@ function leftSideShown(group: GroupNode): boolean {
 // to the semantic sidebar flag whenever no leaf column lives left of main
 // (nested split, main leftmost) — the same fallback toggleLeftSide presses.
 export const $leftSideOpen: ReadableAtom<boolean> = computed(
-  [$layoutTree, $collapsedTreeSides, $hiddenTreePanes, $sidebarOpen],
+  [$layoutTree, $collapsedTreeSides, $hiddenTreePanes, $routeCollapsedPanes, $sidebarOpen],
   () => {
     const group = leftSideGroup()
 

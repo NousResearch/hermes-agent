@@ -213,7 +213,7 @@ class _CuaDriverSession:
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
         from tools.computer_use import cua_backend as _cb
-        from tools.environments.local import _sanitize_subprocess_env
+        from terminal_backends.local import _sanitize_subprocess_env
 
         self._shutdown_event = asyncio.Event()  # built on the loop's own thread
         _t0 = _time.monotonic()
@@ -223,13 +223,18 @@ class _CuaDriverSession:
         self._startup_phase = "binary-check"
         try:
             driver_cmd = _driver.resolve_cua_driver_cmd()
-            if not driver_cmd and _cb.sandbox_mcp_invocation() is None:
+            sandbox_inv = _cb.sandbox_mcp_invocation()
+            if not driver_cmd and sandbox_inv is None:
                 raise RuntimeError(_driver.cua_driver_install_hint())
             self._startup_phase = "manifest-discovery"
             daemon = self._embedded_daemon
-            (command, args), child_env = (
-                (daemon.proxy_invocation(), daemon.child_env()) if daemon is not None
-                else _cb.sandbox_mcp_invocation() or (_driver._resolve_mcp_invocation(driver_cmd), _cb.cua_driver_child_env()))
+            if daemon is not None:
+                (command, args), child_env = daemon.proxy_invocation(), daemon.child_env()
+            elif sandbox_inv is not None:
+                (command, args), child_env = sandbox_inv
+            else:
+                assert driver_cmd is not None
+                (command, args), child_env = _driver._resolve_mcp_invocation(driver_cmd), _cb.cua_driver_child_env()
             _t_manifest = _time.monotonic()
             # Telemetry policy first (default: disabled), then strip Hermes secrets.
             params = StdioServerParameters(command=command, args=args, env=_sanitize_subprocess_env(child_env))
@@ -346,7 +351,10 @@ class _CuaDriverSession:
                 loop.call_soon_threadsafe(event.set)
 
     async def _call_tool_async(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
-        return _extract_tool_result(await self._session.call_tool(name, args))
+        session = self._session
+        if session is None:
+            raise RuntimeError("cua-driver session is not initialized")
+        return _extract_tool_result(await session.call_tool(name, args))
 
     # ── Capability detection ─────────────────────────────────────────
     # See #47072.
@@ -455,7 +463,7 @@ class _CuaDriverSession:
         multi-megabyte base64 blob that congests the socket; ``_cli_result`` reads it back."""
         import tempfile as _tempfile
         from tools.computer_use import cua_backend as _cb
-        from tools.environments.local import _sanitize_subprocess_env
+        from terminal_backends.local import _sanitize_subprocess_env
 
         call_args, shot_file = dict(args), None
         if name == "get_window_state" and "screenshot_out_file" not in call_args:

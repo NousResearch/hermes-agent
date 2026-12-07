@@ -9,6 +9,13 @@ import { $desktopOnboarding } from '@/store/onboarding'
 
 import { BootFailureOverlay, StartupOverlay } from './boot-failure-overlay'
 
+const { notifyMock } = vi.hoisted(() => ({ notifyMock: vi.fn() }))
+
+vi.mock('@/store/notifications', async importOriginal => ({
+  ...(await importOriginal<any>()),
+  notify: notifyMock
+}))
+
 // Remote-backend users hit a hard boot failure that isn't OAuth reauth (token
 // auth, wrong URL, unreachable host). The recovery screen must let them fix the
 // remote connection in place — the "Connection settings" action swaps the card
@@ -107,10 +114,12 @@ describe('BootFailureOverlay', () => {
   it('swaps to the in-place gateway settings view (no route nav) and back', async () => {
     render(<BootFailureOverlay />)
 
-    fireEvent.click(screen.getByRole('button', { name: /gateway settings/i }))
+    fireEvent.click(screen.getByRole('button', { name: en.boot.failure.gatewaySettings }))
     // Recovery actions give way to the embedded panel (behind a Back control).
     expect(await screen.findByRole('button', { name: /back/i })).toBeTruthy()
-    expect(screen.getByRole('dialog', { name: /gateway settings/i }).getAttribute('aria-modal')).toBe('true')
+    expect(screen.getByRole('dialog', { name: en.boot.failure.gatewaySettings }).getAttribute('aria-modal')).toBe(
+      'true'
+    )
     expect(screen.queryByRole('button', { name: /retry/i })).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: /back/i }))
@@ -156,8 +165,8 @@ describe('BootFailureOverlay', () => {
   it('dismisses from the embedded gateway settings view', async () => {
     render(<BootFailureOverlay />)
 
-    fireEvent.click(screen.getByRole('button', { name: /gateway settings/i }))
-    expect(await screen.findByRole('dialog', { name: /gateway settings/i })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: en.boot.failure.gatewaySettings }))
+    expect(await screen.findByRole('dialog', { name: en.boot.failure.gatewaySettings })).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: /^close$/i }))
 
@@ -183,7 +192,7 @@ describe('BootFailureOverlay', () => {
     // No connection config stub → treated as a local failure.
     expect(screen.getByRole('button', { name: /retry/i })).toBeTruthy()
     expect(screen.getByRole('button', { name: /repair/i })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: /use local gateway/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: en.boot.failure.useLocalGateway })).toBeNull()
   })
 
   it('leads with Gateway settings and drops Repair for a remote (token) failure', async () => {
@@ -192,8 +201,8 @@ describe('BootFailureOverlay', () => {
     try {
       render(<BootFailureOverlay />)
       await waitFor(() => expect(screen.queryByRole('button', { name: /repair/i })).toBeNull())
-      expect(screen.getByRole('button', { name: /gateway settings/i })).toBeTruthy()
-      expect(screen.getByRole('button', { name: /use local gateway/i })).toBeTruthy()
+      expect(screen.getByRole('button', { name: en.boot.failure.gatewaySettings })).toBeTruthy()
+      expect(screen.getByRole('button', { name: en.boot.failure.useLocalGateway })).toBeTruthy()
     } finally {
       restore()
     }
@@ -204,7 +213,7 @@ describe('BootFailureOverlay', () => {
 
     try {
       render(<BootFailureOverlay />)
-      fireEvent.click(screen.getByRole('button', { name: /gateway settings/i }))
+      fireEvent.click(screen.getByRole('button', { name: en.boot.failure.gatewaySettings }))
 
       expect(await screen.findByRole('button', { name: /back/i })).toBeTruthy()
       expect(screen.queryByRole('button', { name: /retry/i })).toBeNull()
@@ -292,6 +301,115 @@ describe('BootFailureOverlay', () => {
     }
   })
 
+  const cloudReauthConfig = {
+    ...remoteToken,
+    mode: 'cloud',
+    remoteAuthMode: 'oauth',
+    remoteOauthConnected: false,
+    remoteTokenSet: false,
+    remoteUrl: 'https://agent-1.agents.nousresearch.com'
+  }
+
+  const cloudReauthDeps = (cloud: Record<string, unknown>) => ({
+    cloud: {
+      status: vi.fn().mockResolvedValue({ portalBaseUrl: 'https://portal.nousresearch.com', signedIn: false }),
+      ...cloud
+    },
+    oauthLogoutConnectionConfig: vi.fn().mockResolvedValue({ ok: true, connected: false }),
+    probeConnectionConfig: vi.fn().mockResolvedValue({ providers: [{ id: 'nous', type: 'oauth' }] })
+  })
+
+  it('a denied or cancelled cloud browser sign-in is quiet: no warning toast, no agent sign-in', async () => {
+    const cloudAgentSignIn = vi.fn()
+
+    const restore = stubDesktop(
+      cloudReauthConfig,
+      cloudReauthDeps({
+        login: vi.fn().mockResolvedValue({ ok: false, signedIn: false, cancelled: true }),
+        agentSignIn: cloudAgentSignIn
+      })
+    )
+
+    try {
+      notifyMock.mockClear()
+      render(<BootFailureOverlay />)
+      fireEvent.click(await screen.findByRole('button', { name: /sign in/i }))
+
+      await waitFor(() => expect(screen.getByRole('button', { name: /sign in/i }).hasAttribute('disabled')).toBe(false))
+      expect(notifyMock).not.toHaveBeenCalled()
+      expect(cloudAgentSignIn).not.toHaveBeenCalled()
+    } finally {
+      restore()
+    }
+  })
+
+  it('a cloud browser sign-in that did not complete gets browser copy, not "login window closed"', async () => {
+    const restore = stubDesktop(
+      cloudReauthConfig,
+      cloudReauthDeps({ login: vi.fn().mockResolvedValue({ ok: false, signedIn: false }), agentSignIn: vi.fn() })
+    )
+
+    try {
+      notifyMock.mockClear()
+      render(<BootFailureOverlay />)
+      fireEvent.click(await screen.findByRole('button', { name: /sign in/i }))
+
+      await waitFor(() =>
+        expect(notifyMock).toHaveBeenCalledWith(
+          expect.objectContaining({ kind: 'warning', message: 'Sign-in was not completed in the browser.' })
+        )
+      )
+      expect(notifyMock).not.toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'The login window closed before authentication finished.' })
+      )
+    } finally {
+      restore()
+    }
+  })
+
+  it('while the cloud browser sign-in is pending, offers Copy sign-in link (once a URL exists) and Cancel sign-in', async () => {
+    let finishLogin!: (value: unknown) => void
+    const url = 'https://portal.nousresearch.com/oauth/authorize?client_id=hermes-desktop'
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+
+    const cancelLogin = vi.fn(async () => {
+      finishLogin({ ok: false, signedIn: false, cancelled: true })
+
+      return { cancelled: true }
+    })
+
+    const restore = stubDesktop(
+      cloudReauthConfig,
+      cloudReauthDeps({
+        login: vi.fn(() => new Promise(resolve => (finishLogin = resolve))),
+        cancelLogin,
+        loginUrl: vi.fn().mockResolvedValue({ url }),
+        agentSignIn: vi.fn()
+      })
+    )
+
+    try {
+      notifyMock.mockClear()
+      render(<BootFailureOverlay />)
+      fireEvent.click(await screen.findByRole('button', { name: /sign in/i }))
+
+      const status = await screen.findByRole('status')
+      const copyLink = await screen.findByRole('button', { name: 'Copy sign-in link' })
+      await waitFor(() => expect(copyLink.hasAttribute('disabled')).toBe(false))
+      fireEvent.click(copyLink)
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith(url))
+      expect(status.getAttribute('aria-live')).toBe('polite')
+
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }))
+      await waitFor(() => expect(cancelLogin).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel sign-in' })).toBeNull())
+      expect(notifyMock).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'warning' }))
+    } finally {
+      restore()
+    }
+  })
+
   it('asks a signed-out Webapp tab to sign in instead of offering recovery for a working service', async () => {
     const restore = stubDesktop({ mode: 'local' })
     $desktopBoot.set({
@@ -358,8 +476,8 @@ describe('BootFailureOverlay', () => {
       // Cloud-down is a remote failure: local-only Repair is dropped; the
       // actionable paths are Gateway settings + Use local gateway.
       expect(screen.queryByRole('button', { name: /repair/i })).toBeNull()
-      expect(screen.getByRole('button', { name: /gateway settings/i })).toBeTruthy()
-      expect(screen.getByRole('button', { name: /use local gateway/i })).toBeTruthy()
+      expect(screen.getByRole('button', { name: en.boot.failure.gatewaySettings })).toBeTruthy()
+      expect(screen.getByRole('button', { name: en.boot.failure.useLocalGateway })).toBeTruthy()
       // The electron-built error message (portal / local mode / Discord) is
       // still surfaced in the error box.
       expect(screen.getByText(/ares-3009\.agents\.nousresearch\.com/i)).toBeTruthy()
@@ -491,6 +609,120 @@ describe('BootFailureOverlay', () => {
       restore()
       Object.defineProperty(window, 'location', originalLocation)
       $notifications.set([])
+    }
+  })
+
+  it('hides Gateway settings and Use local gateway on browser-hosted Webapp remote failures', async () => {
+    const restore = stubDesktop({ ...remoteToken, remoteUrl: window.location.origin })
+    globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    try {
+      render(<BootFailureOverlay />)
+      await waitFor(() => expect(screen.queryByRole('button', { name: /repair/i })).toBeNull())
+      expect(screen.getByRole('button', { name: /retry/i })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /gateway settings/i })).toBeNull()
+      expect(screen.queryByRole('button', { name: /use local gateway/i })).toBeNull()
+      expect(screen.queryByText(en.boot.failure.remoteFailureHint)).toBeNull()
+    } finally {
+      globalThis.document.documentElement.removeAttribute('data-hermes-desktop-host')
+      restore()
+    }
+  })
+
+  it('hides Gateway settings and Use local gateway on browser-hosted Webapp reauth and cloud-down failures', async () => {
+    const restore = stubDesktop({
+      ...remoteToken,
+      remoteAuthMode: 'oauth',
+      remoteOauthConnected: false,
+      remoteTokenSet: false,
+      remoteUrl: window.location.origin
+    })
+
+    globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    try {
+      render(<BootFailureOverlay />)
+      expect(await screen.findByRole('button', { name: /sign out & sign in/i })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /gateway settings/i })).toBeNull()
+      expect(screen.queryByRole('button', { name: /use local gateway/i })).toBeNull()
+    } finally {
+      cleanup()
+      restore()
+    }
+
+    const restoreCloud = stubDesktop({ ...remoteToken, remoteUrl: window.location.origin })
+    $desktopBoot.set({
+      ...$desktopBoot.get(),
+      error: 'Nous Cloud agent is down (HTTP 503).',
+      isCloudBackendDown: true,
+      statusCode: 503
+    })
+
+    try {
+      render(<BootFailureOverlay />)
+      expect(await screen.findByRole('heading', { name: /Nous Cloud agent is down/i })).toBeTruthy()
+      expect(screen.getByRole('button', { name: /retry/i })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /gateway settings/i })).toBeNull()
+      expect(screen.queryByRole('button', { name: /use local gateway/i })).toBeNull()
+    } finally {
+      globalThis.document.documentElement.removeAttribute('data-hermes-desktop-host')
+      restoreCloud()
+    }
+  })
+
+  it('falls back to window.location.reload() on Webapp Retry when no in-place boot handler is registered', async () => {
+    const reload = vi.fn()
+    const resetBootstrap = vi.fn(async () => ({ ok: true }))
+    const originalLocation = Object.getOwnPropertyDescriptor(window, 'location')!
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...window.location, reload }
+    })
+
+    const restore = stubDesktop({ ...remoteToken, remoteUrl: window.location.origin }, { resetBootstrap })
+    globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    try {
+      render(<BootFailureOverlay />)
+      fireEvent.click(screen.getByRole('button', { name: /retry/i }))
+
+      await waitFor(() => expect(reload).toHaveBeenCalledTimes(1))
+      expect(resetBootstrap).not.toHaveBeenCalled()
+    } finally {
+      globalThis.document.documentElement.removeAttribute('data-hermes-desktop-host')
+      Object.defineProperty(window, 'location', originalLocation)
+      restore()
+    }
+  })
+
+  it('renders captured recent logs on separate lines when expanded', async () => {
+    const restore = stubDesktop(
+      { ...remoteToken, remoteUrl: window.location.origin },
+      {
+        getRecentLogs: async () => ({
+          lines: [
+            '2026-12-06 01:02:03,001 [browser warn] first warning',
+            '2026-12-06 01:02:03,002 [browser error] second error'
+          ],
+          path: ''
+        })
+      }
+    )
+
+    globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    try {
+      render(<BootFailureOverlay />)
+      const toggle = await screen.findByRole('button', { name: en.boot.failure.showRecentLogs })
+      fireEvent.click(toggle)
+
+      const logContent = screen.getByText(/first warning/)
+      expect(logContent.textContent).toBe(
+        '2026-12-06 01:02:03,001 [browser warn] first warning\n2026-12-06 01:02:03,002 [browser error] second error'
+      )
+    } finally {
+      globalThis.document.documentElement.removeAttribute('data-hermes-desktop-host')
+      restore()
     }
   })
 })

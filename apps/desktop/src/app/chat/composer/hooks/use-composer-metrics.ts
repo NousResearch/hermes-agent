@@ -9,6 +9,7 @@ import {
   setSurfaceVar
 } from '@/app/chat/surface-vars'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
+import { browserUiScale } from '@/lib/browser-zoom'
 import { hostHas } from '@/lib/host-capabilities'
 
 import {
@@ -158,9 +159,13 @@ export function useComposerMetrics({
       return
     }
 
-    const { height } = dock.getBoundingClientRect()
-    const { width } = composer.getBoundingClientRect()
-    const surfaceHeight = composerSurfaceRef.current?.getBoundingClientRect().height
+    const dockBox = dock.getBoundingClientRect()
+    const height = dockBox.height / browserUiScale(dock, dockBox)
+    const composerBox = composer.getBoundingClientRect()
+    const width = composerBox.width / browserUiScale(composer, composerBox)
+    const surface = composerSurfaceRef.current
+    const surfaceBox = surface?.getBoundingClientRect()
+    const surfaceHeight = surface && surfaceBox ? surfaceBox.height / browserUiScale(surface, surfaceBox) : undefined
 
     if (width > 0) {
       const nextFit = composerFit(composer, width)
@@ -179,7 +184,11 @@ export function useComposerMetrics({
     // oscillating across the wrap boundary as the input switches widths.
     const editor = editorRef.current
 
-    if (editor && editor.scrollHeight > COMPOSER_SINGLE_LINE_MAX_PX) {
+    // A skin's taller writing area is not wrapped text; otherwise an empty
+    // draft repeatedly expands here and collapses in the emptiness effect.
+    const baseline = editor ? parseFloat(getComputedStyle(editor).minHeight) || 0 : 0
+
+    if (editor && editor.scrollHeight > Math.max(COMPOSER_SINGLE_LINE_MAX_PX, baseline)) {
       setExpanded(true)
     }
 
@@ -223,7 +232,9 @@ export function useComposerMetrics({
     syncComposerMetrics()
   }, [poppedOut, syncComposerMetrics])
 
-  // eslint-disable-next-line no-restricted-syntax -- resets a publish-dedupe cache in cleanup, not a mirrored atom
+  useEffect(() => window.hermesDesktop?.zoom?.onChanged?.(syncComposerMetrics), [syncComposerMetrics])
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- resets a publish-dedupe cache in cleanup, not a mirrored atom
   useEffect(() => {
     // Resolve the owning surface while the composer is still attached; the
     // unmount cleanup runs after React detached the node, where closest() can

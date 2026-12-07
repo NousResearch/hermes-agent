@@ -121,6 +121,29 @@ def test_viewer_close_records_are_epoch_fenced_compare_and_delete(backend, scope
     assert store.runtime.viewer_close(SESSION) is None
 
 
+def test_forget_finished_viewer_closes_drops_only_closes_with_nothing_left(backend, scope_a):
+    # CONTRACT: one fenced write drops each stored close whose receipt names an ended (not compressed) row with no pending admission and no live worker; every other close stays.
+    from persistence import ExecutionGeneration
+    from persistence.workers.executions import WorkerExecutionId, WorkerKind
+
+    store = backend.open(scope_a)
+    epoch = store.runtime.begin_epoch(instance_id="instance-pick")
+    ids = {name: _local(store, name) for name in ("done", "compressed", "queued", "working", "open")}
+    store.sessions.create(NewSession(session_id="no-receipt", source="tui"))
+    for name in ("done", "queued", "working", "no-receipt"):
+        store.sessions.end(ids.get(name, name), "startup_orphan_reap")
+    store.sessions.end(ids["compressed"], "compression")
+    store.admissions.admit(epoch=epoch, principal_id="p", session_id=ids["queued"], request_id="r1", payload={"text": "queued"})
+    store.worker_executions.register(epoch=epoch, execution_id=WorkerExecutionId("exec-live"), session_id=ids["working"],
+                                     generation=ExecutionGeneration(0), kind=WorkerKind.COMPUTE, adoption_secret="adoption-secret-0123456789abcdef")
+    for sid in [*ids.values(), "no-receipt"]:
+        store.runtime.store_viewer_close(epoch, session_id=sid, record="r")
+    with pytest.raises(FenceStale):
+        store.runtime.forget_finished_viewer_closes(epoch + 1)
+    assert store.runtime.forget_finished_viewer_closes(epoch) == 1
+    assert sorted(sid for sid, _ in store.runtime.viewer_closes()) == sorted(sid for name, sid in [*ids.items(), ("x", "no-receipt")] if name != "done")
+
+
 def _local(store, request_id: str = "create-1") -> str:
     sid = str(local_session_id(store.owner_profile, "p", request_id))
     store.sessions.create(NewSession(session_id=sid, source="tui"))

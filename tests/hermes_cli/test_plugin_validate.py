@@ -157,6 +157,22 @@ class TestCapabilityProbe:
         assert report.ok  # warn, not fail
         assert any("phantom_tool" in w for w in report.warnings)
 
+    def test_memory_provider_schema_tools_satisfy_provides_tools(self, tmp_path):
+        """A memory provider exposes its tools through get_tool_schemas(), never ctx.register_tool."""
+        manifest = dict(BASE_MANIFEST, provides_tools=["recall_search", "phantom_tool"])
+        init = (
+            "class Provider:\n"
+            "    def get_tool_schemas(self):\n"
+            "        return [{'name': 'recall_search', 'description': 'x', 'parameters': {}}]\n"
+            "def register(ctx):\n"
+            "    ctx.register_memory_provider(Provider())\n"
+        )
+        d = _make_plugin(tmp_path, manifest=manifest, init_py=init)
+        report = validate_plugin_dir(d)
+        assert report.ok, report.failures
+        [warning] = [w for w in report.warnings if "did not register" in w]
+        assert "phantom_tool" in warning and "recall_search" not in warning
+
     def test_undeclared_hook_registration_fails(self, tmp_path):
         init = (
             "def register(ctx):\n"
@@ -192,6 +208,38 @@ class TestCapabilityProbe:
         joined = " ".join(report.failures)
         assert "terminal" in joined
         assert "built-in" in joined
+
+    # Discord is a platform core bundles whose ``hermes-discord`` toolset carries its own extras.
+    _DISCORD_TOOLS = ["discord", "discord_admin"]
+
+    def test_platform_plugin_may_declare_its_bundled_platform_tools(self, tmp_path):
+        """A platform plugin taking over a platform core still bundles declares that platform's own
+        ``hermes-<platform>`` tools while it stands down on this core, so the same manifest serves the
+        core that drops the platform. Anything else it declares, or registers, still collides."""
+        manifest = dict(BASE_MANIFEST, name="discord", kind="platform", provides_tools=self._DISCORD_TOOLS)
+        report = validate_plugin_dir(_make_plugin(tmp_path / "ok", manifest=manifest))
+        assert report.ok, report.failures
+
+        foreign = dict(manifest, provides_tools=[*self._DISCORD_TOOLS, "terminal"])
+        report = validate_plugin_dir(_make_plugin(tmp_path / "foreign", manifest=foreign))
+        assert not report.ok
+        assert "terminal" in " ".join(report.failures)
+        assert "discord_admin" not in " ".join(report.failures)
+
+        registers = "def register(ctx):\n    ctx.register_tool('discord_admin', 'x', {}, lambda a: '')\n"
+        report = validate_plugin_dir(_make_plugin(tmp_path / "shadows", manifest=manifest, init_py=registers))
+        assert not report.ok
+        assert "discord_admin" in " ".join(report.failures)
+
+    @pytest.mark.parametrize("manifest", [
+        dict(BASE_MANIFEST, name="discord", provides_tools=["discord_admin"]),  # not a platform plugin
+        dict(BASE_MANIFEST, name="fixture-chat", kind="platform", provides_tools=["discord_admin"]),
+        dict(BASE_MANIFEST, name="telegram", kind="platform", provides_tools=["discord_admin"]),
+    ])
+    def test_other_plugins_declaring_platform_tools_still_collide(self, tmp_path, manifest):
+        report = validate_plugin_dir(_make_plugin(tmp_path, manifest=manifest))
+        assert not report.ok
+        assert "discord_admin" in " ".join(report.failures)
 
     def test_probe_context_returns_get_config_defaults(self, tmp_path):
         """Real PluginContext.get_config yields the default when nothing is configured; the probe must
@@ -241,6 +289,25 @@ class TestCapabilityProbe:
         assert report.ok, report.failures
 
 
+    def test_probe_registrars_return_handles_like_the_real_context(self, tmp_path):
+        """Real registrars return a PluginRegistration (None = refused); a plugin that refuses to
+        load on a None handle must validate clean, not fail as a "refused registration"."""
+        d = _make_plugin(
+            tmp_path,
+            manifest={**BASE_MANIFEST, "provides_tools": ["t"], "provides_hooks": ["on_session_start"]},
+            init_py=(
+                "def register(ctx):\n"
+                "    handles = [ctx.register_tool('t', schema={}, handler=lambda **kw: None),\n"
+                "               ctx.register_hook('on_session_start', lambda **kw: None),\n"
+                "               ctx.register_skill('s', 'SKILL.md'), ctx.on_unload(lambda: None),\n"
+                "               *ctx.register_locale_dir('locales')]\n"
+                "    if not all(h is not None and h.active for h in handles):\n"
+                "        raise RuntimeError('refused registration')\n"
+                "    handles[0].dispose()\n"),
+        )
+        report = validate_plugin_dir(d)
+        assert report.ok, report.failures
+
     def test_probe_state_matches_plugin_state_shape(self, tmp_path):
         """``ctx.state`` in register() behaves like PluginState: real Path values and get() defaults,
         as the authoring guide shows (``ctx.state.get("cursor", default={...})``)."""
@@ -258,6 +325,39 @@ class TestCapabilityProbe:
         )
         report = validate_plugin_dir(d)
         assert report.ok, report.failures
+
+
+class TestExclusiveProviderProbe:
+    """Computer-use and cron-scheduler plugins register through their family's collector, not
+    PluginContext; the probe must accept that registrar and still refuse a misspelt one."""
+
+    @pytest.mark.parametrize("base,registrar", [
+        ("from tools.computer_use.backend import ComputerUseProvider as Base\n"
+         "class Provider(Base):\n"
+         "    name = 'fixture'\n"
+         "    def create_backend(self, *, permission_mode):\n"
+         "        raise NotImplementedError\n", "register_computer_use_provider"),
+        ("class Provider:\n    name = 'fixture'\n", "register_cron_scheduler"),
+    ])
+    def test_family_registrar_passes(self, tmp_path, base, registrar):
+        d = _make_plugin(
+            tmp_path,
+            manifest={**BASE_MANIFEST, "kind": "exclusive"},
+            init_py=base + f"def register(ctx):\n    ctx.{registrar}(Provider())\n",
+        )
+        report = validate_plugin_dir(d)
+        assert report.ok, report.failures
+        assert ("capability probe", True, "register() ran in isolation") in report.checks
+
+    def test_unknown_context_method_still_fails(self, tmp_path):
+        d = _make_plugin(
+            tmp_path,
+            manifest={**BASE_MANIFEST, "kind": "exclusive"},
+            init_py="def register(ctx):\n    ctx.register_computer_use_providre(object())\n",
+        )
+        report = validate_plugin_dir(d)
+        assert not report.ok
+        assert any("register() raised:" in f and "register_computer_use_providre" in f for f in report.failures)
 
 
 class TestModelProviderKind:

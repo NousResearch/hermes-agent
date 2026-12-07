@@ -4,12 +4,19 @@ import { useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { SearchField } from '@/components/ui/search-field'
 import { Sheet, SheetCloseButton, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { $pluginRecords } from '@/contrib/plugins-store'
 import { setSkillEnabled, setToolsetEnabled } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { MoreHorizontal, Trash2 } from '@/lib/icons'
 import { queryClient as sharedQueryClient } from '@/lib/query-client'
 import { useRootAttribute } from '@/lib/root-attribute'
 import { invalidateSlashCompletions } from '@/lib/slash-completion-cache'
@@ -250,22 +257,6 @@ export function SwitchCollection({
               {item.update}
             </Button>
           )}
-          {remove && item.removable && (
-            <Button
-              aria-label={`${t.skills.plugins.uninstall}: ${item.name}`}
-              className="text-destructive hover:text-destructive"
-              disabled={pending.has(item.id) || bulkBusy}
-              onClick={() =>
-                void withPending(item, async () => {
-                  await remove(item)
-                })
-              }
-              size="xs"
-              variant="text"
-            >
-              {t.skills.plugins.uninstall}
-            </Button>
-          )}
           <Switch
             aria-disabled={pending.has(item.id) || bulkBusy}
             aria-label={`${item.name}: ${item.enabled ? copy.on : copy.off}`}
@@ -273,6 +264,35 @@ export function SwitchCollection({
             disabled={pending.has(item.id) || bulkBusy}
             onCheckedChange={checked => void flip(item, checked, toggle)}
           />
+          {remove && item.removable && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  aria-label={`${t.catalog.more}: ${item.name}`}
+                  disabled={pending.has(item.id) || bulkBusy}
+                  size="icon-xs"
+                  type="button"
+                  variant="ghost"
+                >
+                  <MoreHorizontal className="size-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  disabled={pending.has(item.id) || bulkBusy}
+                  onSelect={() =>
+                    void withPending(item, async () => {
+                      await remove(item)
+                    })
+                  }
+                  variant="destructive"
+                >
+                  <Trash2 className="size-3.5" />
+                  <span>{t.skills.plugins.uninstall}</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
         </>
       )}
     </div>

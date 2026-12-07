@@ -916,6 +916,16 @@ describe('PluginsTab catalog UX', () => {
       version: '1.0.0'
     })
 
+    /** Open a row's trailing ⋯ menu and return its destructive Uninstall item. */
+    const openRowMenu = async (name: string) => {
+      const trigger = screen.getAllByRole('button', { name: `Show more: ${name}` }).at(-1)!
+      fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+      fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+      fireEvent.click(trigger)
+
+      return screen.findByRole('menuitem', { name: TRANSLATIONS.en.skills.plugins.uninstall })
+    }
+
     beforeEach(() => {
       $shellChoice.set(true)
       $agentPluginsProfile.set('workbot')
@@ -953,7 +963,7 @@ describe('PluginsTab catalog UX', () => {
       await act(async () => {
         agentPage()
       })
-      ;(await screen.findByRole('button', { name: 'Uninstall: demo-weather' })).click()
+      ;(await openRowMenu('demo-weather')).click()
 
       await waitFor(() => expect($confirmRequest.get()?.title).toContain('demo-weather'))
       expect(requestGateway).not.toHaveBeenCalledWith('plugins.manage', expect.objectContaining({ action: 'remove' }))
@@ -977,7 +987,7 @@ describe('PluginsTab catalog UX', () => {
       })
 
       expect(await screen.findByRole('switch', { name: 'demo-weather' })).toBeTruthy()
-      expect(screen.queryByRole('button', { name: 'Uninstall: demo-weather' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Show more: demo-weather' })).toBeNull()
     })
 
     const forOwner = (owner: { connectionId: string; profile: string }) =>
@@ -1089,10 +1099,11 @@ describe('PluginsTab catalog UX', () => {
       // A user-installed desktop plugin shares the app-wide section — and its switch.
       expect(screen.getByRole('button', { name: 'Accent Picker' })).toBeTruthy()
       expect(screen.getByRole('switch', { name: 'Accent Picker' })).toBeTruthy()
-      // No Uninstall on the bundled rows; the disk plugin keeps its own.
-      expect(screen.queryByRole('button', { name: 'Uninstall: Kanban' })).toBeNull()
-      expect(screen.queryByRole('button', { name: 'Uninstall: Radio' })).toBeNull()
-      expect(screen.getByRole('button', { name: 'Uninstall: Accent Picker' })).toBeTruthy()
+      // No Uninstall on the bundled rows; the disk plugin keeps its own behind ⋯.
+      expect(screen.queryByRole('button', { name: 'Show more: Kanban' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Show more: Radio' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Show more: Accent Picker' })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Uninstall: Accent Picker' })).toBeNull()
     })
 
     it('turns a bundled plugin on for this window and its toolset on THIS agent’s backend', async () => {
@@ -1190,7 +1201,7 @@ describe('PluginsTab catalog UX', () => {
       await act(async () => {
         forOwner({ connectionId: 'homelab', profile: 'workbot' })
       })
-      ;(await screen.findByRole('button', { name: 'Uninstall: Accent Picker' })).click()
+      ;(await openRowMenu('Accent Picker')).click()
 
       await waitFor(() => expect($confirmRequest.get()?.title).toContain('Accent Picker'))
       expect(uninstallDiskPlugin).not.toHaveBeenCalled()
@@ -1212,7 +1223,7 @@ describe('PluginsTab catalog UX', () => {
 
       expect(await screen.findByRole('button', { name: 'Kanban' })).toBeTruthy()
       expect(screen.getByRole('button', { name: 'Bot Mode' })).toBeTruthy()
-      expect(screen.queryByRole('button', { name: /^Uninstall:/ })).toBeNull()
+      expect(screen.queryByRole('button', { name: /^Show more:/ })).toBeNull()
     })
 
     it('a dialog that embeds the agent layout keeps the library and Install from Git', async () => {

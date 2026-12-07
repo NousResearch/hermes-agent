@@ -181,7 +181,17 @@ describe('PluginsCollection', () => {
       </MemoryRouter>
     )
 
-  it('lists bundled and user-installed desktop plugins under Runs in the app', () => {
+  /** Open a plugin row's trailing ⋯ menu and return its destructive Uninstall item. */
+  const openRowMenu = async (name: string) => {
+    const trigger = screen.getAllByRole('button', { name: `Show more: ${name}` }).at(-1)!
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+
+    return screen.findByRole('menuitem', { name: 'Uninstall' })
+  }
+
+  it('lists bundled and user-installed desktop plugins under Runs in the app', async () => {
     $agentPlugins.set([
       { description: '', key: 'langfuse', name: 'Langfuse', source: 'user', status: 'enabled', version: '1' }
     ])
@@ -203,9 +213,12 @@ describe('PluginsCollection', () => {
     expect(screen.getByRole('switch', { name: 'Kanban: On' })).toBeTruthy()
     expect(screen.getByRole('switch', { name: 'Bot Mode: Off' })).toBeTruthy()
     expect(screen.getByRole('switch', { name: 'Accent Picker: On' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Uninstall: Accent Picker' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Uninstall: Kanban' })).toBeNull()
+    // Removal is behind the row's ⋯ menu, never a naked button beside the switch.
+    expect(screen.queryByRole('button', { name: 'Uninstall: Accent Picker' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Show more: Accent Picker' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Show more: Kanban' })).toBeNull()
     expect(screen.getByRole('switch', { name: 'Langfuse: On' })).toBeTruthy()
+    expect(await openRowMenu('Accent Picker')).toBeTruthy()
   })
 
   it('toggles kanban for the app and its toolset on this agent’s backend', async () => {
@@ -233,7 +246,8 @@ describe('PluginsCollection', () => {
     })
 
     renderPlugins()
-    fireEvent.click(screen.getByRole('button', { name: 'Uninstall: Accent Picker' }))
+
+    fireEvent.click(await openRowMenu('Accent Picker'))
 
     await waitFor(() => expect($confirmRequest.get()?.title).toContain('Accent Picker'))
     expect(uninstallDiskPlugin).not.toHaveBeenCalled()
@@ -263,12 +277,12 @@ describe('PluginsCollection', () => {
     )
 
     renderPlugins()
-    expect(screen.queryByRole('button', { name: 'Uninstall: Memory' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Show more: Memory' })).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Update to 2.0.0' }))
     await waitFor(() => expect(manageCall('update')).toMatchObject({ name: 'langfuse', profile: 'workbot' }))
 
-    fireEvent.click(screen.getByRole('button', { name: 'Uninstall: Langfuse' }))
+    fireEvent.click(await openRowMenu('Langfuse'))
     await waitFor(() => expect($confirmRequest.get()?.title).toContain('Langfuse'))
     expect(manageCall('remove')).toBeUndefined()
 
@@ -297,7 +311,7 @@ describe('PluginsCollection', () => {
   })
 
   async function uninstall(name: string) {
-    fireEvent.click(screen.getAllByRole('button', { name: `Uninstall: ${name}` }).at(-1)!)
+    fireEvent.click(await openRowMenu(name))
     await waitFor(() => expect($confirmRequest.get()?.title).toContain(name))
     settleConfirm(true)
   }
@@ -335,8 +349,9 @@ describe('PluginsCollection', () => {
       </MemoryRouter>
     )
 
-    expect(screen.getByRole('button', { name: 'Uninstall: Langfuse' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Uninstall: Toolbox' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Show more: Langfuse' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Show more: Toolbox' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Uninstall: Langfuse' })).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Update to 2.0.0' }))
     await waitFor(() => expect(manageCall('update')).toMatchObject({ name: 'langfuse', profile: 'workbot' }))

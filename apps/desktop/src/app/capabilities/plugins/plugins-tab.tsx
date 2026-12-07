@@ -21,7 +21,7 @@ import { pluginSettingsRouteHref, SETTINGS_PLUGINS_AREA } from '@/contrib/settin
 import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
-import { AlertTriangle, CheckCircle2, FolderOpen, Loader2, Monitor, MoreHorizontal, Package, RefreshCw } from '@/lib/icons'
+import { AlertTriangle, CheckCircle2, FolderOpen, Loader2, Monitor, MoreHorizontal, Package, RefreshCw, Trash2 } from '@/lib/icons'
 import { queryClient } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
 import {
@@ -1119,73 +1119,83 @@ export const PluginsTab = memo(function PluginsTab({
   )
 
   // Card/row controls for an installed plugin: Update whenever its catalog or git target moved (the
-  // market shows it on the card too), plus Uninstall where this surface owns removal — the agent
-  // page's row, and a standalone desktop plugin's folder.
-  const installedRowActions = useCallback(
+  // market shows it on the card too). Removal is not a neighbourly click away from the switch: it
+  // lives in the row's ⋯ menu, and every entry point confirms first.
+  const installedRowUpdate = useCallback(
+    (pkg: PluginPackage) => {
+      const { agent, desktop } = pkg
+      const busy = agent
+        ? busyKey === (agent.key ?? agent.name) || busyKey === agent.name
+        : Boolean(desktop && desktopBusyId === desktop.id)
+      const updateLabel = agent ? p.updateToPin(updateTargetLabel(agent)) : ''
+
+      return agent && agent.update_available ? (
+        <Button
+          aria-label={updateLabel}
+          className={installedOnly ? undefined : 'whitespace-nowrap'}
+          disabled={busy}
+          key="update"
+          onClick={() => handleAgentUpdate(agent)}
+          size="xs"
+          variant="textStrong"
+        >
+          {/* The market's narrow cards get the short label; the agent page spells out the target. */}
+          {installedOnly ? updateLabel : t.common.update}
+        </Button>
+      ) : null
+    },
+    [busyKey, desktopBusyId, handleAgentUpdate, installedOnly, p, t.common.update]
+  )
+
+  // Uninstall lives behind the row's ⋯ menu, after the switch: removing a plugin must not sit one
+  // stray click from turning it off. Only the agent page's row and a standalone desktop plugin own
+  // removal here; the detail panel keeps its full-width UninstallRow.
+  const installedRowMenu = useCallback(
     (pkg: PluginPackage) => {
       const { agent, desktop } = pkg
       const canUninstall = Boolean(installedOnly && agent && removableAgentPlugin(agent))
       const desktopRemovable = Boolean(
         installedOnly && desktop && desktop.kind === 'disk' && !desktop.packageName && !agent
       )
+
+      if (!canUninstall && !desktopRemovable) {
+        return null
+      }
+
       const busy = agent
         ? busyKey === (agent.key ?? agent.name) || busyKey === agent.name
         : Boolean(desktop && desktopBusyId === desktop.id)
-      const updateLabel = agent ? p.updateToPin(updateTargetLabel(agent)) : ''
+      const uninstall = () => {
+        if (canUninstall && agent) {
+          handleAgentRemove(agent, desktop ?? null)
+        } else if (desktopRemovable && desktop) {
+          handleDesktopRemove(desktop)
+        }
+      }
 
-      return pluginControlGroup([
-        agent && agent.update_available ? (
-          <Button
-            aria-label={updateLabel}
-            className={installedOnly ? undefined : 'whitespace-nowrap'}
-            disabled={busy}
-            key="update"
-            onClick={() => handleAgentUpdate(agent)}
-            size="xs"
-            variant="textStrong"
-          >
-            {/* The market's narrow cards get the short label; the agent page spells out the target. */}
-            {installedOnly ? updateLabel : t.common.update}
-          </Button>
-        ) : null,
-        canUninstall && agent ? (
-          <Button
-            aria-label={`${p.uninstall}: ${pkg.name}`}
-            className="text-destructive hover:text-destructive"
-            disabled={busy}
-            key="agent-uninstall"
-            onClick={() => handleAgentRemove(agent, desktop ?? null)}
-            size="xs"
-            variant="text"
-          >
-            {p.uninstall}
-          </Button>
-        ) : null,
-        desktopRemovable && desktop ? (
-          <Button
-            aria-label={`${p.uninstall}: ${pkg.name}`}
-            className="text-destructive hover:text-destructive"
-            disabled={busy}
-            key="desktop-uninstall"
-            onClick={() => handleDesktopRemove(desktop)}
-            size="xs"
-            variant="text"
-          >
-            {p.uninstall}
-          </Button>
-        ) : null
-      ])
+      return (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              aria-label={`${t.catalog.more}: ${pkg.name}`}
+              disabled={busy}
+              size="icon-xs"
+              type="button"
+              variant="ghost"
+            >
+              <MoreHorizontal className="size-4" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem disabled={busy} onSelect={uninstall} variant="destructive">
+              <Trash2 className="size-3.5" />
+              <span>{p.uninstall}</span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )
     },
-    [
-      busyKey,
-      desktopBusyId,
-      handleAgentRemove,
-      handleAgentUpdate,
-      handleDesktopRemove,
-      installedOnly,
-      p,
-      t.common.update
-    ]
+    [busyKey, desktopBusyId, handleAgentRemove, handleDesktopRemove, installedOnly, p.uninstall, t.catalog.more]
   )
 
   const renderInstalledAction = useCallback(
@@ -1196,12 +1206,16 @@ export const PluginsTab = memo(function PluginsTab({
         return null
       }
 
-      // The detail's header slot carries only the switch: its PackageRow spells out update/uninstall.
-      const rowActions = surface === 'item' ? installedRowActions(pkg) : null
+      // The detail's own panel spells out update and uninstall; a row keeps them in its controls,
+      // with removal after the switch in its ⋯ menu.
+      const controls =
+        surface === 'item'
+          ? [installedRowUpdate(pkg), packageSwitch(pkg), installedRowMenu(pkg)]
+          : [packageSwitch(pkg)]
 
-      return pluginControlGroup([rowActions, packageSwitch(pkg)])
+      return pluginControlGroup(controls)
     },
-    [installedRowActions, packageById, packageSwitch]
+    [installedRowMenu, installedRowUpdate, packageById, packageSwitch]
   )
 
   const renderInstalledDetail = useCallback(

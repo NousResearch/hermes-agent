@@ -224,14 +224,14 @@ def test_reconnect_does_not_overwrite_newer_listing_urls_for_machine_or_siblings
     real_reconcile = sync.reconcile
     raced = False
 
-    def racing_reconcile(listing, is_self, held):
+    def racing_reconcile(listing, is_self, held, **kwargs):
         nonlocal raced
         if not raced:
             raced = True
             # Simulate a background refresh landing after reconnect read the cached entry
             # and before reconnect's reconcile acquires the registry lock.
             _refresh(http)
-        return real_reconcile(listing, is_self, held)
+        return real_reconcile(listing, is_self, held, **kwargs)
 
     monkeypatch.setattr(sync, "reconcile", racing_reconcile)
     reconnected = http.post("/api/cloud/agents/m1/connect?account=user-1:o1")
@@ -241,3 +241,80 @@ def test_reconnect_does_not_overwrite_newer_listing_urls_for_machine_or_siblings
     by_machine = {r["cloudMachineId"]: r for r in _rows(home).values()}
     assert by_machine["m1"]["url"] == "https://new-1.example.test"
     assert by_machine["m2"]["url"] == "https://new-2.example.test"
+
+
+def test_reconnect_preserves_suppression_when_machine_is_not_connectable_or_relist_fails(gateway, portal):
+    from hermes_cli import gateway_connections as store
+    from hermes_cli.cloud_agents import machines
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://one.example.test", name="One"),
+    ]})
+    _refresh(http)
+    m1_id = next(iter(_rows(home)))
+    store.remove_connection(m1_id)
+
+    # Machine is now STARTING without a dashboard URL: reconnect must fail without dropping suppression.
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", None, name="One", status="STARTING"),
+    ]})
+    _refresh(http)
+    refused = http.post("/api/cloud/agents/m1/connect?account=user-1:o1")
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["code"] == "not_connectable"
+    assert store.read_registry().get("disconnectedCloudMachines") == [{"accountId": "user-1:o1", "machineId": "m1"}]
+    assert http.get("/api/cloud/machines").json()["accounts"][0]["machines"][0]["disconnected"] is True
+
+    # Cold cache + failing Portal relist must also keep suppression intact.
+    machines._listings.clear()
+    machines._landed.clear()
+    server.listings[INSTALL] = (502, {"error": "upstream_down"})
+    failed = http.post("/api/cloud/agents/m1/connect?account=user-1:o1")
+    assert failed.status_code >= 500
+    assert store.read_registry().get("disconnectedCloudMachines") == [{"accountId": "user-1:o1", "machineId": "m1"}]
+
+
+def test_reconnect_retries_cached_listing_error_and_returns_busy_when_overtaken(gateway, portal):
+    from hermes_cli import gateway_connections as store
+    from hermes_cli.cloud_agents import machines
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://one.example.test", name="One"),
+    ]})
+    _refresh(http)
+    m1_id = next(iter(_rows(home)))
+    store.remove_connection(m1_id)
+
+    # A transient refresh failure leaves both the old machine and entry.error cached.
+    server.listings[INSTALL] = (502, {"error": "upstream_down"})
+    _refresh(http)
+    assert machines.listing("user-1:o1").error is not None
+
+    # Once the Portal recovers, explicit reconnect must retry the listing and succeed.
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://one.example.test", name="One"),
+    ]})
+    recovered = http.post("/api/cloud/agents/m1/connect?account=user-1:o1")
+    assert recovered.status_code == 200, recovered.text
+    assert [r["cloudMachineId"] for r in _rows(home).values()] == ["m1"]
+
+    # When a concurrent refresh advances _landed ahead of the cached entry.seq without publishing yet,
+    # reconnect must return 409 busy rather than 200 with the machine still disconnected.
+    m1_id = next(iter(_rows(home)))
+    store.remove_connection(m1_id)
+    machines._landed["user-1:o1"] = machines.listing("user-1:o1").seq + 10
+    busy = http.post("/api/cloud/agents/m1/connect?account=user-1:o1")
+    assert busy.status_code == 409
+    assert busy.json()["detail"]["code"] == "busy"
+    assert store.read_registry().get("disconnectedCloudMachines") == [{"accountId": "user-1:o1", "machineId": "m1"}]
+
+    # Missing machine returns 404 agent_not_found without dropping suppression.
+    machines._landed["user-1:o1"] = machines.listing("user-1:o1").seq
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": []})
+    _refresh(http)
+    missing = http.post("/api/cloud/agents/m1/connect?account=user-1:o1")
+    assert missing.status_code == 404
+    assert missing.json()["detail"]["code"] == "agent_not_found"
+    assert store.read_registry().get("disconnectedCloudMachines") == [{"accountId": "user-1:o1", "machineId": "m1"}]

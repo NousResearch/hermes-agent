@@ -135,28 +135,37 @@ def _with_disconnected(registry: dict, entries: list[dict]) -> dict:
     return out
 
 
-def clear_disconnected(account_ids: Iterable[str], machine_id: str) -> dict:
-    """Clear any per-machine disconnect suppression for *machine_id* under *account_ids*."""
+def _without_disconnected(registry: dict, account_ids: Iterable[str], machine_id: str) -> dict:
     accounts_set = {a for a in account_ids if a}
-
-    def change(registry: dict):
-        kept = [
-            item
-            for item in (registry.get("disconnectedCloudMachines") or ())
-            if not (item.get("accountId") in accounts_set and item.get("machineId") == machine_id)
-        ]
-        return _with_disconnected(registry, kept), None
-
-    return store.mutate_registry(change)
+    kept = [
+        item
+        for item in (registry.get("disconnectedCloudMachines") or ())
+        if not (item.get("accountId") in accounts_set and item.get("machineId") == machine_id)
+    ]
+    return _with_disconnected(registry, kept)
 
 
-def reconcile(listing: Listing, is_self: Callable[[dict], bool], held: Callable[[], bool]) -> dict:
-    """Apply *listing* while its account is still ``held``; returns the registry as written."""
+def reconcile(
+    listing: Listing,
+    is_self: Callable[[dict], bool],
+    held: Callable[[], bool],
+    *,
+    unblock: Optional[tuple[Iterable[str], str]] = None,
+) -> dict:
+    """Apply *listing* while its account is still ``held``; returns the registry as written.
+
+    When *unblock* is ``(account_ids, machine_id)``, suppression for that machine is cleared inside
+    the same registry lock only if *listing* contains a connectable, non-self entry for it.
+    """
     self_ids = {m["id"] for m in listing.machines if is_self(m)}
 
     def change(registry: dict):
         if not held():
             return registry, None
+        if unblock is not None:
+            unblock_accounts, unblock_mid = unblock
+            if any(m.get("id") == unblock_mid and connectable(m) and m["id"] not in self_ids for m in listing.machines):
+                registry = _without_disconnected(registry, unblock_accounts, unblock_mid)
         registry = _without(registry, lambda c: bool(c.get("autoDiscovered")) and c.get("cloudAccountId")
                             == listing.account_id and c.get("cloudMachineId") in self_ids)
         suppressed = disconnected_links(registry)

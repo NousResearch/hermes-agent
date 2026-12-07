@@ -56,9 +56,16 @@ def test_cron_run_whose_reply_is_only_the_no_reply_explainer_reaches_no_provider
     assert _cron_run(explainer) == []
 
 
-def test_delivered_cron_run_and_silent_chat_reply_still_reach_the_provider():
-    delivered = _cron_run("2 new messages: invoice from ACME, lunch moved to 1pm.")
-    assert [hook for hook, *_ in delivered] == ["sync_turn", "prefetch", "session_end"]
+@pytest.mark.parametrize("reply", [
+    "2 new messages: invoice from ACME, lunch moved to 1pm.",
+    # Starts with the no-reply prefix but is not an explainer: the scheduler delivers it, so memory keeps it.
+    "⚠️ No reply: the vendor portal was down at 09:00, retrying at 10:00.",
+])
+def test_delivered_cron_run_reaches_the_provider(reply):
+    assert [hook for hook, *_ in _cron_run(reply)] == ["sync_turn", "prefetch", "session_end"]
+
+
+def test_silent_chat_reply_still_reaches_the_provider():
     # Only scheduler runs are gated: an interactive turn is never treated as an undelivered cron fire.
     assert [hook for hook, *_ in _cron_run("[SILENT]", agent_context="primary")] == [
         "sync_turn", "prefetch", "session_end"]

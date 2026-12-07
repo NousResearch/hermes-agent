@@ -42,7 +42,7 @@ from _secure_storage import write_private_json
 import _google_account
 
 HERMES_HOME = get_hermes_home()
-TOKEN_PATH = HERMES_HOME / "google_token.json"
+TOKEN_PATH = _google_account.token_path()
 CLIENT_SECRET_PATH = HERMES_HOME / "google_client_secret.json"
 # Named account selected with --account; None means the profile default token.
 ACCOUNT: str | None = None
@@ -1153,14 +1153,8 @@ def _docs_insert_text(doc_id: str, text: str, index: int, tab_id: str | None = N
 # =========================================================================
 
 
-def _select_account(account: str) -> None:
-    """Read and refresh the named account's token instead of the profile default."""
-    global ACCOUNT, TOKEN_PATH
-    ACCOUNT = account
-    TOKEN_PATH = _google_account.token_path(account)
-
-
 def main():
+    global ACCOUNT, TOKEN_PATH
     parser = argparse.ArgumentParser(description="Google Workspace API for Hermes Agent")
     _google_account.add_account_argument(parser)
     sub = parser.add_subparsers(dest="service", required=True)
@@ -1331,7 +1325,8 @@ def main():
 
     args = parser.parse_args()
     if args.account:
-        _select_account(args.account)
+        ACCOUNT = args.account
+        TOKEN_PATH = _google_account.token_path(ACCOUNT)
     args.func(args)
 
 

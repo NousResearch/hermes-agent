@@ -49,7 +49,7 @@ from _secure_storage import write_private_json
 import _google_account
 
 HERMES_HOME = get_hermes_home()
-TOKEN_PATH = HERMES_HOME / "google_token.json"
+TOKEN_PATH = _google_account.token_path()
 CLIENT_SECRET_PATH = HERMES_HOME / "google_client_secret.json"
 PENDING_AUTH_PATH = HERMES_HOME / "google_oauth_pending.json"
 # Named account selected with --account; None means the profile default token.
@@ -421,7 +421,7 @@ def _authorized_email(creds, scopes) -> str | None:
 
 
 def _verify_account_identity(creds, scopes) -> None:
-    """Refuse to file a token under --account when Google says it belongs to someone else.
+    """Require Google to confirm the identity before saving a named token.
 
     The consent screen lets the user pick any signed-in Google account, so the
     login hint alone cannot stop a work token landing under a personal name.
@@ -437,12 +437,14 @@ def _verify_account_identity(creds, scopes) -> None:
 
     try:
         email = _authorized_email(creds, scopes)
-    except lookup_errors as e:
-        print(f"WARNING: Could not confirm which Google account authorized this token: {e}")
-        return
-    if email is None:
-        print("WARNING: The granted scopes cannot reveal the account; token saved unverified.")
-        return
+    except lookup_errors:
+        print("ERROR: Could not verify the Google account. Token not saved.")
+        print(f"Run --account {ACCOUNT} --auth-url to start a fresh session and retry.")
+        sys.exit(1)
+    if not email:
+        print("ERROR: The granted scopes cannot verify the Google account. Token not saved.")
+        print(f"Run --account {ACCOUNT} --auth-url again and grant Gmail read or Calendar access.")
+        sys.exit(1)
     if email.lower() != ACCOUNT:
         PENDING_AUTH_PATH.unlink(missing_ok=True)
         print(f"ERROR: You authorized {email}, but --account is {ACCOUNT}. Token not saved.")
@@ -493,9 +495,9 @@ def _select_account(account: str) -> None:
     PENDING_AUTH_PATH = _google_account.pending_auth_path(account)
 
 
-def list_accounts():
+def print_accounts():
     """Print the profile default token, then each named account, one per line."""
-    default_token = HERMES_HOME / "google_token.json"
+    default_token = _google_account.token_path()
     if default_token.exists():
         print(f"(default) {default_token}")
     accounts = _google_account.list_accounts()
@@ -537,7 +539,7 @@ def main():
     elif args.install_deps:
         sys.exit(0 if install_deps() else 1)
     elif args.list_accounts:
-        list_accounts()
+        print_accounts()
 
 
 if __name__ == "__main__":

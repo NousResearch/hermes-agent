@@ -197,6 +197,9 @@ $GSETUP --list-accounts
 - The auth URL pre-selects that account on Google's screen. If the user still
   approves with a different account, `--auth-code` refuses to save the token
   and names the account they used; send them a fresh `--auth-url`.
+- Setup must verify the named account through Gmail or Calendar before saving
+  its token. If verification fails, start with a fresh `--auth-url` and grant
+  Gmail read or Calendar access.
 - Tokens live at `~/.hermes/google_tokens/<email>.json`. Commands without
   `--account` keep using `~/.hermes/google_token.json`, so existing setups
   are unchanged.

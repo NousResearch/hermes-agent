@@ -18,7 +18,6 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
-from _hermes_home import get_hermes_home
 from _secure_storage import write_private_json
 import _google_account
 
@@ -27,9 +26,7 @@ ACCOUNT: str | None = None
 
 
 def get_token_path() -> Path:
-    if ACCOUNT:
-        return _google_account.token_path(ACCOUNT)
-    return get_hermes_home() / "google_token.json"
+    return _google_account.token_path(ACCOUNT)
 
 
 def _normalize_authorized_user_payload(payload: dict) -> dict:

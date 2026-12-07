@@ -53,7 +53,9 @@ def ensure_accounts_dir() -> Path:
     return directory
 
 
-def token_path(account: str) -> Path:
+def token_path(account: str | None = None) -> Path:
+    if account is None:
+        return get_hermes_home() / "google_token.json"
     return accounts_dir() / f"{account}.json"
 
 

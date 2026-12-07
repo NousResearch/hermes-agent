@@ -240,3 +240,25 @@ def test_token_from_a_different_google_account_is_not_saved(setup_module, hermes
 
 def _saved_tokens(hermes_home: Path) -> list[str]:
     return sorted(p.name for p in hermes_home.rglob("*.json") if p.name != "google_client_secret.json")
+
+
+@pytest.mark.parametrize("lookup_error", [None, OSError("temporary lookup failure")])
+def test_unverified_account_cannot_replace_an_existing_token(
+    setup_module, hermes_home, monkeypatch, capsys, lookup_error
+):
+    token = hermes_home / "google_tokens" / f"{WORK}.json"
+    _write_token(token, "existing")
+    before = token.read_bytes()
+
+    def lookup(_creds, _scopes) -> None:
+        if lookup_error is not None:
+            raise lookup_error
+
+    monkeypatch.setattr(setup_module, "_authorized_email", lookup)
+    _setup(setup_module, monkeypatch, "--account", WORK, "--auth-url")
+    with pytest.raises(SystemExit) as failure:
+        _setup(setup_module, monkeypatch, "--account", WORK, "--auth-code", "4/code")
+
+    assert failure.value.code == 1
+    assert "Token not saved" in capsys.readouterr().out
+    assert token.read_bytes() == before

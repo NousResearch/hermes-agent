@@ -208,7 +208,7 @@ def _base_subprocess_env() -> dict:
     # A daemon the CLI starts inherits this tag; _own_harness_daemon owns only one that names us.
     env.update(spawn_env("browser-harness-daemon"))
     # Only approved code may run (#157913): no module from Hermes's working directory shadows an import. (The
-    # workspace agent_helpers.py is compiled from its shown source, never a cached .pyc: tools/browser_use_shot.py.)
+    # workspace agent_helpers.py is compiled from its shown source, never a cached .pyc: browser/harness_launcher.py.)
     env["PYTHONSAFEPATH"] = "1"
     return env
 

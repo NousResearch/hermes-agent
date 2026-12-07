@@ -73,7 +73,7 @@ class WorkspaceSnapshot:
 
     def digests(self) -> dict[str, Optional[str]]:
         """The sha256 of each file's approved bytes by file name (None when absent): the harness launcher checks
-        the bytes the harness reads against them (``tools/browser_use_shot.harness_command``)."""
+        the bytes the harness reads against them (``browser/harness_launcher.py``)."""
         return {file.path.name: None if file.raw is None else hashlib.sha256(file.raw).hexdigest()
                 for file in self.files}
 

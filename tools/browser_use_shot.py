@@ -5,7 +5,7 @@ Chrome draws no compositor frame for a hidden tab, and some remotes (Browser Use
 for its full 60 s IPC timeout. Its ``new_tab()`` and its daemon both create tabs with ``background=True``,
 so the tab the agent drives is often hidden. browser_harness is a pinned third-party dependency; this
 module is loaded by file path inside the harness process (``harness_command()``), so it imports nothing
-from Hermes and touches the harness only through the helpers module it is given.
+from Hermes at import time and touches the harness only through the helpers module it is given.
 """
 
 from __future__ import annotations
@@ -148,56 +148,16 @@ def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
 
 
 _HARNESS_MODULE_ARGS = ["-m", "browser_harness.run"]
-_LAUNCHER = """\
-import hashlib, importlib.machinery, importlib.util, io, os, pathlib, runpy, sys
-from browser_harness import paths
-# browser_exec's approved workspace files, as {{file name: sha256 of the bytes shown, or None when absent}}; None when
-# nobody was shown them. The harness reads these files after it starts, so a file swapped after browser_exec's own
-# compare is caught here, on the bytes the harness actually loads (#157913).
-_PINS = {pins!r}
-def _as_approved(name, data):
-    if _PINS is not None and hashlib.sha256(data).hexdigest() != _PINS[name]:
-        sys.exit(f"browser_exec was not run: the workspace {{name}} the harness read is not the one that was "
-                 "approved. Retry to be asked again.")
-    return data
-# The workspace agent_helpers.py runs from its source as approved, never from a .pyc planted beside it.
-_get_code = importlib.machinery.SourceFileLoader.get_code
-def _helpers_from_source(self, fullname):
-    if fullname != 'browser_harness_agent_helpers':
-        return _get_code(self, fullname)
-    return compile(_as_approved('agent_helpers.py', self.get_data(self.path)), self.path, 'exec', dont_inherit=True)
-importlib.machinery.SourceFileLoader.get_code = _helpers_from_source
-# Each harness module that loads the workspace .env reads it (Path.read_text, then one line at a time) when it is
-# first imported, and some are imported lazily mid-run (admin's `from .daemon import`). So for the whole run the
-# workspace .env reads as the bytes checked on its first read, never the disk again; any other file reads as is.
-_read_text = pathlib.Path.read_text
-_workspace = os.path.realpath(paths.workspace_dir())
-_env_read = []
-# The arguments pass on untouched: read_text takes ``newline`` only from Python 3.13. The cached .env decodes as
-# read_text would (locale default encoding, universal newlines).
-def _decode(data, encoding=None, errors=None, newline=None):
-    return io.TextIOWrapper(io.BytesIO(data), encoding=encoding, errors=errors, newline=newline).read()
-def _env_as_approved(self, *args, **kwargs):
-    if self.name != '.env' or os.path.realpath(self.parent) != _workspace:
-        return _read_text(self, *args, **kwargs)
-    if not _env_read:
-        _env_read.append(_as_approved('.env', self.read_bytes()))
-    return _decode(_env_read[0], *args, **kwargs)
-if _PINS is not None:
-    pathlib.Path.read_text = _env_as_approved
-spec = importlib.util.spec_from_file_location('hermes_browser_use_shot', {path!r})
-shot = importlib.util.module_from_spec(spec); spec.loader.exec_module(shot)
-import browser_harness.helpers, browser_harness.admin
-shot.install(browser_harness.helpers, activate={activate!r})
-runpy.run_module('browser_harness.run', run_name='__main__', alter_sys=True)
-"""
 
 
 def harness_command(cmd: list[str], activate: str, pins: Optional[dict[str, Optional[str]]] = None) -> list[str]:
     """``python -m browser_harness.run`` as a launcher that installs these helpers first. The model's code
     still arrives untouched on stdin (no preamble shifting its traceback line numbers). This file is loaded
     by path: the harness interpreter has no Hermes checkout on sys.path. ``pins`` (``WorkspaceSnapshot.digests()``)
-    are the workspace files a person approved: the harness then loads exactly those bytes or does not run."""
+    are the workspace files a person approved: the harness then loads exactly those bytes or does not run
+    (``browser/harness_launcher.py``)."""
     if cmd[1:] != _HARNESS_MODULE_ARGS:
         return cmd
-    return [cmd[0], "-c", _LAUNCHER.format(path=os.path.abspath(__file__), activate=activate, pins=pins)]
+    # health: allow PLC0415 -- this file also loads inside the harness interpreter, which has no Hermes to import
+    from browser import harness_launcher
+    return [cmd[0], "-c", harness_launcher.bootstrap("run", os.path.abspath(__file__), activate, pins)]

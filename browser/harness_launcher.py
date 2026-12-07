@@ -1,0 +1,105 @@
+"""The interpreter browser_exec runs the harness in: it holds the harness to the workspace files a person approved,
+installs Hermes's screenshot and tab helpers, then runs ``browser_harness.run``.
+
+``harness_command`` (``tools/browser_use_shot.py``) starts it for one call through :func:`bootstrap`, which calls
+:func:`run`.
+
+This file runs in the harness interpreter, which has no Hermes checkout on sys.path, so it imports nothing from
+Hermes. :func:`bootstrap` loads it by absolute path and compiles it from its source: no sys.path lookup (a module in
+the cwd cannot stand in for it) and no cached bytecode. Hermes imports it only to call :func:`bootstrap`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.machinery
+import importlib.util
+import io
+import os
+import pathlib
+import runpy
+import sys
+from typing import Callable, Optional
+
+# The approved workspace files, as {file name: sha256 of the bytes shown, or None when absent}
+# (``WorkspaceSnapshot.digests()``); None when nobody was shown them.
+Pins = Optional[dict[str, Optional[str]]]
+
+_HELPERS_MODULE = "browser_harness_agent_helpers"  # the name browser_harness.helpers imports agent_helpers.py as
+
+
+def bootstrap(entry: str, *args: object) -> str:
+    """``python -c`` source that loads this file and calls ``entry(*args)``. The arguments are literals in that
+    source, so they are fixed before anything the workspace holds is read or run."""
+    path = os.path.abspath(__file__)
+    return (
+        "import importlib.util\n"
+        f"spec = importlib.util.spec_from_file_location('hermes_browser_harness_launcher', {path!r})\n"
+        "launcher = importlib.util.module_from_spec(spec)\n"
+        "with open(spec.origin, 'rb') as source:\n"
+        "    exec(compile(source.read(), spec.origin, 'exec', dont_inherit=True), launcher.__dict__)\n"
+        f"launcher.{entry}(*{args!r})\n"
+    )
+
+
+def run(shot_path: str, activate: str, pins: Pins) -> None:
+    """The harness process of one browser_exec call. The harness reads ``agent_helpers.py`` and ``.env`` after it
+    starts, so a file swapped after browser_exec's own compare is caught here, on the bytes it actually loads
+    (#157913). ``activate`` is an ``ACTIVATE_*`` mode of the screenshot module at ``shot_path``."""
+    as_approved = _approval_check(pins)
+    _helpers_from_source(as_approved)
+    if pins is not None:
+        _pin_env(as_approved)
+    spec = importlib.util.spec_from_file_location("hermes_browser_use_shot", shot_path)
+    shot = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(shot)
+    import browser_harness.helpers
+    import browser_harness.admin
+    shot.install(browser_harness.helpers, activate=activate)
+    runpy.run_module("browser_harness.run", run_name="__main__", alter_sys=True)
+
+
+def _approval_check(pins: Pins) -> Callable[[str, bytes], bytes]:
+    def as_approved(name: str, data: bytes) -> bytes:
+        if pins is not None and hashlib.sha256(data).hexdigest() != pins[name]:
+            sys.exit(f"browser_exec was not run: the workspace {name} the harness read is not the one that was "
+                     "approved. Retry to be asked again.")
+        return data
+    return as_approved
+
+
+def _helpers_from_source(as_approved: Callable[[str, bytes], bytes]) -> None:
+    """The workspace agent_helpers.py runs from its source as approved, never from a .pyc planted beside it."""
+    get_code = importlib.machinery.SourceFileLoader.get_code
+
+    def helpers_get_code(self, fullname):
+        if fullname != _HELPERS_MODULE:
+            return get_code(self, fullname)
+        return compile(as_approved("agent_helpers.py", self.get_data(self.path)), self.path, "exec",
+                       dont_inherit=True)
+    importlib.machinery.SourceFileLoader.get_code = helpers_get_code
+
+
+def _decode(data: bytes, encoding=None, errors=None, newline=None) -> str:
+    """``data`` as ``Path.read_text`` decodes a file (locale default encoding, universal newlines)."""
+    return io.TextIOWrapper(io.BytesIO(data), encoding=encoding, errors=errors, newline=newline).read()
+
+
+def _pin_env(as_approved: Callable[[str, bytes], bytes]) -> None:
+    """Each harness module that loads the workspace .env reads it (``Path.read_text``, then one line at a time) when
+    it is first imported, and some are imported lazily mid-run (admin's ``from .daemon import``). So for the whole
+    process the workspace .env reads as the bytes checked on its first read, never the disk again; any other file
+    reads as is. The arguments pass on untouched: ``read_text`` takes ``newline`` only from Python 3.13."""
+    from browser_harness import paths
+
+    read_text = pathlib.Path.read_text
+    workspace = os.path.realpath(paths.workspace_dir())
+    approved: list[bytes] = []
+
+    def env_as_approved(self, *args, **kwargs):
+        if self.name != ".env" or os.path.realpath(self.parent) != workspace:
+            return read_text(self, *args, **kwargs)
+        if not approved:
+            approved.append(as_approved(".env", self.read_bytes()))
+        return _decode(approved[0], *args, **kwargs)
+    pathlib.Path.read_text = env_as_approved

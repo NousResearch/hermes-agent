@@ -16,6 +16,8 @@
 - ``desktop_profile``: the Bot Desktop's Chromium: its executable, persistent user-data-dir and dock launch line.
 - ``exec_workspace``: the ``browser_exec`` workspace files (``agent_helpers.py``, ``.env``) shown for approval and
   re-checked before launch.
+- ``harness_launcher``: runs inside the harness interpreter (loaded by path): holds the harness to the approved
+  workspace files, installs the screenshot helpers and runs ``browser_harness.run``.
 """
 from hermes_agent.compat.loaded_modules import rebind_loaded_modules
 

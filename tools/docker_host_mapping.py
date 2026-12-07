@@ -27,6 +27,8 @@ import shutil
 import subprocess
 from typing import Any, Optional
 
+from hermes_constants import hermes_home_key
+
 logger = logging.getLogger(__name__)
 
 # Probe paths; module-level so tests can point them at temp fixtures.
@@ -101,7 +103,7 @@ def _find_docker_cli() -> Optional[str]:
     """Docker CLI locator, lazy-imported so this module stays import-light and
     cycle-free (docker.py imports it); stdlib which() is the degradation fallback."""
     try:
-        from tools.environments.docker import find_docker
+        from terminal_backends.docker import find_docker  # health: allow PLC0415 -- cycle: terminal_backends.docker imports this module at top level
         return find_docker()
     except Exception:  # pragma: no cover - a broken import env must not sink detection
         logger.debug("docker_host_mapping: find_docker import failed", exc_info=True)
@@ -230,8 +232,7 @@ def _load_manual_mapping() -> Optional[dict[str, str]]:
     auto-detection continues; entries are validated individually (absolute container
     key, non-empty host value) and normalized by stripping trailing slashes.
     """
-    from hermes_cli.config import cfg_get, read_raw_config
-    from hermes_constants import hermes_home_key
+    from hermes_cli.config import cfg_get, read_raw_config  # health: allow PLC0415 -- config stack reads stay lazy; this module loads on CLI startup paths
 
     home_key = hermes_home_key()
     if home_key in _manual_mapping_cache:

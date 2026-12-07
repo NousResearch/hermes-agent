@@ -171,11 +171,13 @@ function withManagementProfile(url: string): string {
   return `${url}${sep}profile=${encodeURIComponent(scope)}`;
 }
 
-export async function fetchJSON<T>(
+export function fetchJSON<T = unknown>(url: string, init?: RequestInit, options?: FetchJSONBaseOptions & { ifNoneMatch?: undefined }): Promise<T>;
+export function fetchJSON<T = unknown>(url: string, init: RequestInit | undefined, options: FetchJSONOptions): Promise<T | typeof HTTP_NOT_MODIFIED>;
+export async function fetchJSON<T = unknown>(
   url: string,
   init?: RequestInit,
   options?: FetchJSONOptions,
-): Promise<T> {
+): Promise<T | typeof HTTP_NOT_MODIFIED> {
   url = withManagementProfile(url);
   const target = resolveSameOrigin(BASE, url);
   // Inject the session token into all /api/ requests.
@@ -215,7 +217,7 @@ export async function fetchJSON<T>(
     // Only a conditional GET (the ifNoneMatch option above) can reach here: the
     // server confirmed the caller's saved ETag still describes the resource.
     // 304 carries no body; hand back the sentinel and never treat it as an error.
-    return HTTP_NOT_MODIFIED as unknown as T;
+    return HTTP_NOT_MODIFIED;
   }
   if (res.status === 401) {
     // Phase 6: the gated middleware emits a structured envelope so the
@@ -1824,20 +1826,18 @@ export interface CheckpointsResponse {
   total_bytes: number;
 }
 
-/** Per-call overrides for {@link fetchJSON}. */
-interface FetchJSONOptions {
+/** Per-call overrides for ordinary {@link fetchJSON} calls. */
+interface FetchJSONBaseOptions {
   /** When true, a 401 response is surfaced as a normal thrown error rather
-   *  than triggering the loopback stale-token page reload. Use for probes
-   *  whose 401 is an expected signal (e.g. /api/auth/me in non-gated mode)
-   *  rather than evidence of a rotated session token. */
+   *  than triggering the loopback stale-token page reload (e.g. /api/auth/me). */
   allowUnauthorized?: boolean;
-  /** Conditional GET: sent as If-None-Match. When the server answers 304,
-   *  {@link fetchJSON} resolves with {@link HTTP_NOT_MODIFIED} instead of a
-   *  body; the caller keeps the value it cached under the sent ETag. */
-  ifNoneMatch?: string;
-  /** Receives the response's ETag header on every 2xx, so a conditional
-   *  caller can store the ETag alongside the value it just parsed. */
+  /** Receives the response's ETag header on every 2xx. */
   onEtag?: (etag: string | null) => void;
+}
+
+/** Per-call overrides for {@link fetchJSON}, including conditional GET. */
+interface FetchJSONOptions extends FetchJSONBaseOptions {
+  ifNoneMatch?: string; // Sent as If-None-Match; on 304 fetchJSON resolves with HTTP_NOT_MODIFIED.
 }
 
 /** Sentinel returned by {@link fetchJSON} when an ``ifNoneMatch`` conditional

@@ -308,8 +308,9 @@ class ManagedWorker:
         takes no message, only Stop."""
         self.control({'type': 'stop'})
 
-    def respond(self, kind, prompt_id, value):
-        self.control({'type': kind, 'prompt_id': prompt_id, 'value': value})
+    def respond(self, kind, prompt_id, value, include=None):
+        self.control({'type': kind, 'prompt_id': prompt_id, 'value': value,
+                      **({'include': include} if include is not None else {})})
 
     def send(self, frame):
         with self.write_lock:
@@ -401,7 +402,7 @@ def _prompt_frame(authority, ref, row, worker, frame):
         raise AuthorityRefusal('worker_control_backpressure')
     if kind == 'approval':
         fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit',
-                  'kind'}
+                  'kind', 'jobs'}
         data = frame.get('data')
         if set(frame) != {'type', 'data'} or not isinstance(data, dict) or set(data) - fields:
             raise AuthorityRefusal('invalid_worker_frame')

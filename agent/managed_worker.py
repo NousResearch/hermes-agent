@@ -275,6 +275,7 @@ class WorkerControls:
                 if frame == {'type': 'finish'}:
                     self.finish.set()
                     return
+                include = frame.pop('include', None) if frame.get('type') == 'approval' else None
                 if (set(frame) != {'type', 'prompt_id', 'value'} or frame['type'] not in {'approval', 'clarify'}
                         or not isinstance(frame['prompt_id'], str) or not isinstance(frame['value'], str)
                         or len(frame['value']) > 16384):
@@ -282,7 +283,10 @@ class WorkerControls:
                 if frame['type'] == 'approval':
                     if frame['value'] not in {'once', 'deny', 'session', 'always'}:
                         raise ValueError('invalid_managed_control')
-                    resolve_gateway_approval(self.route, frame['value'], request_id=frame['prompt_id'])
+                    if include is not None and (not isinstance(include, list)
+                                                or any(type(i) is not int for i in include)):
+                        raise ValueError('invalid_managed_control')
+                    resolve_gateway_approval(self.route, frame['value'], request_id=frame['prompt_id'], include=include)
                 else:
                     with self.lock:
                         state = self.clarifications.get(frame['prompt_id'])
@@ -302,7 +306,7 @@ class WorkerControls:
     def approval(self, data):
         from approval.gate import ack_gateway_approval
         fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit',
-                  'kind'}
+                  'kind', 'jobs'}
         self.channel.send('approval', data={k: v for k, v in data.items() if k in fields})
         ack_gateway_approval(self.route, data['request_id'])
 

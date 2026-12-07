@@ -60,4 +60,3 @@ export function reviewProvider(profile: ProfileScope, identifier: string, action
 export function confirmProvider(profile: ProfileScope, review: CatalogReview, acknowledgements: string[]) {
   return catalogRequest<CatalogOperation>(profile, 'confirm', { identifier: review.identifier, action: review.action, review_token: review.review_token, acknowledgements })
 }
-

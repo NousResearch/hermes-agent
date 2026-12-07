@@ -105,6 +105,33 @@ def test_crashed_monitor_script_is_not_a_provider_failure_and_its_output_stays_l
     assert "`hermes cron runs ab12cd34`" in text, text
 
 
+def test_a_script_body_too_long_for_a_filename_stays_local(monkeypatch):
+    """#99988: before Python 3.14, Path.exists() raises ENAMETOOLONG for a script body stored as
+    the script path. The runner reports it like 3.14 does (not found) for a monitor and a pre-run
+    script alike, instead of letting an OSError carrying the body escape to the crash notice."""
+    import errno
+    from pathlib import Path
+
+    from cron.scheduler_script import _run_job_script
+
+    _no_chain(monkeypatch)
+    real_exists = Path.exists
+
+    def exists_before_314(self, *a, **kw):
+        if any(len(part) > 255 for part in self.parts):
+            raise OSError(errno.ENAMETOOLONG, "File name too long", str(self))
+        return real_exists(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "exists", exists_before_314)
+    body = "TOKEN=secret-token; curl -H 'Authorization: Bearer x' " + "x" * 300
+    ok, error = _run_job_script(body)
+    assert ok is False and error.startswith("Script not found:"), error
+    job = {**JOB, "monitor_script": body}
+    early, _, _ = scheduler._apply_monitor_gate(job, job["id"], job["name"], None)
+    msg = _summarize_cron_failure_for_delivery(job, early[3])
+    assert "No model was invoked" in msg and "secret-token" not in msg, msg
+
+
 def test_source_shapes_stay_local_while_real_provider_failures_keep_their_notice(monkeypatch):
     """Every runner shape takes the script notice (a script body stored as the path is never
     echoed), while an actual provider timeout or 401 keeps the provider copy."""

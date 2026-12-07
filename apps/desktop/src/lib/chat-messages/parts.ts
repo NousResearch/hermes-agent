@@ -381,13 +381,12 @@ export function collectUnspokenTurnSpeech(
   let pending = false
   const parts: string[] = []
 
-  for (const message of messages.slice(spokenIndex + 1)) {
-    if (message.role !== 'assistant' || message.hidden) {
-      continue
-    }
+  const turn = messages.slice(spokenIndex + 1).filter(message => message.role === 'assistant' && !message.hidden)
+  const restated = restatedTailPart(turn)
 
+  for (const message of turn) {
     pending = Boolean(message.pending)
-    const text = chatMessageText(message).trim()
+    const text = partsText(message.parts.filter(part => part !== restated)).trim()
 
     if (!text) {
       continue
@@ -408,6 +407,33 @@ export const normalizeWs = (value: string) => value.replace(/\s+/g, ' ').trim()
 
 type TextPart = Extract<ChatMessagePart, { type: 'text' }>
 const isTextPart = (part: ChatMessagePart): part is TextPart => part.type === 'text'
+
+/**
+ * The turn's trailing text part when it re-sends the text right before it
+ * across a tool call: the stop-row shape `dedupeRepeatedTextInParts` folds on
+ * hydration. Voice conversation reads the live turn before any hydration and
+ * appends every growth of its text, so without this the re-send is read aloud a
+ * second time. A prefix of the earlier text matches too, which covers the
+ * re-send while it streams: those words are already spoken. A tail that goes on
+ * to say something new stops matching and is spoken from its start, since the
+ * text without it is a prefix of the text with it.
+ */
+function restatedTailPart(turn: ChatMessage[]): TextPart | undefined {
+  const parts = turn.flatMap(message => message.parts)
+  const texts = parts.flatMap((part, index) => (isTextPart(part) && part.text.trim() ? [{ index, part }] : []))
+  const [previous, last] = texts.slice(-2)
+
+  if (
+    !previous ||
+    !last ||
+    parts.slice(last.index + 1).some(part => part.type === 'tool-call') ||
+    !parts.slice(previous.index + 1, last.index).some(part => part.type === 'tool-call')
+  ) {
+    return undefined
+  }
+
+  return normalizeWs(previous.part.text).startsWith(normalizeWs(last.part.text)) ? last.part : undefined
+}
 
 /** The same physical row delivered twice is one occurrence; keep its last copy. */
 function dedupeRepeatedRowText(parts: ChatMessagePart[]): ChatMessagePart[] {

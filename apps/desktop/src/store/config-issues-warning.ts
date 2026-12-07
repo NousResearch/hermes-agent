@@ -1,6 +1,8 @@
 import { getConfigIssues } from '@/hermes'
 import { translateNow } from '@/i18n'
+import { $activeConnectionId } from '@/store/connections'
 import { dismissNotification, notify, RECOVERY_ACTIONS } from '@/store/notifications'
+import { $activeGatewayProfile } from '@/store/profile'
 
 /**
  * Proactive warning when config.yaml has structure problems (a custom provider
@@ -17,14 +19,31 @@ const TOAST_ID = 'config-issues'
 // check (the user picked another agent) owns the toast, so an older answer that
 // lands late is dropped instead of painting the previous agent's problems.
 let latestCheck = 0
+// The backend + profile whose problems the visible toast lists. Warning toasts
+// never expire, so a switch to an agent whose check fails (an older backend
+// without the route) must still take the previous agent's warning down.
+let toastOwner: null | string = null
+
+const currentOwner = () => `${$activeConnectionId.get() ?? ''}\0${$activeGatewayProfile.get()}`
+
+function dismissWarning() {
+  dismissNotification(TOAST_ID)
+  toastOwner = null
+}
 
 export async function warnIfConfigIssues(): Promise<boolean> {
   const check = ++latestCheck
+  const owner = currentOwner()
   let issues
 
   try {
     issues = (await getConfigIssues()).issues
   } catch {
+    // Unknown for this agent: keep its own warning, drop another agent's.
+    if (check === latestCheck && toastOwner !== null && toastOwner !== owner) {
+      dismissWarning()
+    }
+
     return false
   }
 
@@ -34,10 +53,12 @@ export async function warnIfConfigIssues(): Promise<boolean> {
 
   if (!issues?.length) {
     // A healthy agent clears the warning a broken one raised before the switch.
-    dismissNotification(TOAST_ID)
+    dismissWarning()
 
     return false
   }
+
+  toastOwner = owner
 
   notify({
     id: TOAST_ID,

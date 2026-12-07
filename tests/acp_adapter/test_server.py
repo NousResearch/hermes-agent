@@ -110,6 +110,17 @@ async def test_set_config_option_persists_edit_approval_policy_and_returns_all_o
     assert getattr(state, "mode", None) == "accept_edits"
 
 
+@pytest.mark.asyncio
+async def test_set_config_option_refuses_unknown_edit_approval_policy(agent):
+    resp = await agent.new_session(cwd="/tmp")
+    await agent.set_config_option("edit_approval_policy", resp.session_id, "workspace_session")
+
+    with pytest.raises(acp.RequestError):
+        await agent.set_config_option("edit_approval_policy", resp.session_id, "not-an-offered-policy")
+
+    assert getattr(agent.session_manager.get_session(resp.session_id), "mode", None) == "accept_edits"
+
+
 # ---------------------------------------------------------------------------
 # initialize
 # ---------------------------------------------------------------------------

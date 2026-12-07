@@ -14,6 +14,7 @@ import { atom, map, type MapStore } from 'nanostores'
 
 import type { HermesApiRequest } from '@/global'
 import { desktopClientIdentity } from '@/lib/client-identity'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 
 import {
   CanonicalDesktopProtocol,
@@ -960,7 +961,48 @@ export function resolveOwnerNow(owner?: OwnerScope): ResolvedOwner {
  *  priority `profileScoped` gives explicit profiles (voice is user-driven). */
 const inFlightGetsByTransport = new WeakMap<object, Map<string, Promise<unknown>>>()
 
-function callApiCoalesced<T>(resolved: HermesApiRequest): Promise<T> {
+/** Hermes Cloud machines whose socket is open now, as the gateway store reports them: one that is
+ *  answering is not woken by a request. */
+const answeringCloudMachines = new Set<string>()
+
+/** The store's report of a registry connection's socket opening (true) or dropping (false). */
+export function setConnectionAnswering(connectionId: null | string, answering: boolean): void {
+  if (!connectionId) {
+    return
+  }
+
+  if (answering) {
+    answeringCloudMachines.add(connectionId)
+  } else {
+    answeringCloudMachines.delete(connectionId)
+  }
+}
+
+/**
+ * The one place a renderer REST call is decided to be the user's or automatic, for a Hermes Cloud
+ * machine (INTENT: user requests wake, background never does). It is the user's under the browser's
+ * own user activation (a click or key press just now) or while that machine's socket is open (it
+ * is answering, so nothing wakes); anything else — a hydrate after a gateway restart or reconnect,
+ * a refresh, a poll — goes as background contact (`passive`), which the relay and Electron main
+ * refuse for a machine that is not confirmed awake instead of waking it.
+ */
+function backgroundUnlessUser(request: HermesApiRequest): HermesApiRequest {
+  const connectionId = request.connectionId ?? ''
+
+  if (
+    request.passive ||
+    navigator.userActivation?.isActive !== false ||
+    answeringCloudMachines.has(connectionId) ||
+    !$connectionsRegistry.get()?.connections.some(row => row.id === connectionId && row.cloudMachineId)
+  ) {
+    return request
+  }
+
+  return { ...request, passive: true }
+}
+
+function callApiCoalesced<T>(request: HermesApiRequest): Promise<T> {
+  const resolved = backgroundUnlessUser(request)
   const transport = window.hermesDesktop.api
   const method = (resolved.method ?? 'GET').toUpperCase()
 

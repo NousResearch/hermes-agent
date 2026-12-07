@@ -34,7 +34,8 @@ describe('parseChartSpec', () => {
     ['no series', { series: [], x: ['a'] }],
     ['no categories', { series: [{ values: [] }], x: [] }],
     ['only gaps', { series: [{ values: [null] }], x: ['a'] }],
-    ['a series name that is not text', { series: [{ name: 3, values: [1] }], x: ['a'] }]
+    ['a series name that is not text', { series: [{ name: 3, values: [1] }], x: ['a'] }],
+    ['a value too large to scale', { series: [{ values: [1e308, -1e308] }], x: ['a', 'b'] }]
   ])('rejects %s', (_label, body) => {
     expect(parseChartSpec(JSON.stringify({ type: 'bar', ...body }))).toBeNull()
   })

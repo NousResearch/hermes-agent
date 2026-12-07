@@ -1,10 +1,13 @@
 import type { CSSProperties, ReactNode } from 'react'
 
-import { type ChartAnchor, SERIES_COLORS } from './chart-plot'
+import { SERIES_COLORS } from './chart-format'
+import type { ChartAnchor } from './chart-plot'
 
-export const valueFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 })
+interface SeriesSwatchProps {
+  series: number
+}
 
-export function SeriesSwatch({ series }: { series: number }) {
+export function SeriesSwatch({ series }: SeriesSwatchProps) {
   return <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: SERIES_COLORS[series] }} />
 }
 
@@ -39,7 +42,7 @@ function placement({ anchor, beside, width }: Omit<ChartTooltipProps, 'children'
 export function ChartTooltip({ children, ...position }: ChartTooltipProps) {
   return (
     <div
-      className="pointer-events-none absolute z-10 flex min-w-24 flex-col gap-0.5 rounded-md border border-border bg-popover px-2 py-1 text-xs text-popover-foreground shadow-sm"
+      className="pointer-events-none absolute z-10 flex max-w-64 min-w-24 flex-col gap-0.5 rounded-md border border-(--ui-stroke-secondary) bg-popover px-2 py-1 text-xs wrap-anywhere text-popover-foreground shadow-md"
       role="tooltip"
       style={placement(position)}
     >
@@ -48,7 +51,13 @@ export function ChartTooltip({ children, ...position }: ChartTooltipProps) {
   )
 }
 
-export function TooltipRow({ label, series, value }: { label: string; series: number; value: string }) {
+interface TooltipRowProps {
+  label: string
+  series: number
+  value: string
+}
+
+export function TooltipRow({ label, series, value }: TooltipRowProps) {
   return (
     <span className="flex items-center gap-1.5">
       <SeriesSwatch series={series} />

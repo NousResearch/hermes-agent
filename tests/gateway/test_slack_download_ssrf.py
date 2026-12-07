@@ -151,6 +151,11 @@ def test_redirect_guard_is_wired(monkeypatch, method_name):
     # httpx sends a backslash raw and Slack routes it as "/" (probed live: invalid_auth).
     ("https://slack.com/\\api/auth.test", False),
     ("https://slack.com/files-pri/T1-F1/..\\..\\api/auth.test", False),
+    # Slack treats ".;x"/"..;x" as dot segments, and urlparse hides a last segment's ";..."
+    # from .path (probed live: invalid_auth).
+    ("https://slack.com/.;/api/auth.test", False),
+    ("https://slack.com/x/..;/api/auth.test", False),
+    ("https://slack.com/x;\\..\\api\\auth.test", False),
     ("https://files.slack.com/files-pri/T0123-F0456/api.pdf", True),
     ("https://files.slack.com/files-pri/T0123-F0456/download/report.pdf", True),
     ("https://files-origin.slack.com/files-pri/T0123-F0456/image.png", True),

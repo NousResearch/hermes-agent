@@ -8,7 +8,7 @@ import { startScriptedProvider } from './provider'
 test('redesigned web app stays usable on touch screens and restores the classic interface', async () => {
   test.setTimeout(180_000)
   const provider = await startScriptedProvider()
-  provider.script('U1-preview', [{ text: ['The history preview is ready.'] }])
+  provider.script('U1-agent', [{ text: ['The agent chat is ready.'] }])
   const sandbox = createCoreSandbox('redesign-responsive')
   writeProviderHome(sandbox.hermesHome, provider.url)
   appendFileSync(sandbox.hermesHome + '/config.yaml', `\nwebapp:\n  enabled: true\n  port: ${await freePort()}\n`)
@@ -136,7 +136,7 @@ test('redesigned web app stays usable on touch screens and restores the classic 
     }
 
     await page.setViewportSize({ width: 1280, height: 860 })
-    await exerciseHistoryPreview(page)
+    await exerciseAgentOverview(page)
     await exerciseManagementEntries(page, true)
 
     if (!(await page.locator('.portal-sidebar').isVisible())) {
@@ -375,50 +375,59 @@ async function expectFaintWing(page: Page, region: Locator, requireVisible = tru
   expect(peak, 'the wing stays a faint trace').toBeLessThanOrEqual(WING_FAINT_PEAK)
 }
 
-async function exerciseHistoryPreview(page: Page) {
+async function exerciseAgentOverview(page: Page) {
   await page.getByRole('button', { name: 'No thanks', exact: true }).tap()
-  await send(page, 'U1-preview Keep this conversation for the history preview.')
-  await expect(page.getByText('The history preview is ready.', { exact: true })).toBeVisible()
-  // Portal has no window-band Agent settings button: the default agent's page is reached from the
-  // Agents rail directory, and its full chat history opens via the Overview's "All chats" row.
-  await page.locator('[data-slot="global-nav"]').getByRole('button', { name: 'Agents', exact: true }).tap()
+  await send(page, 'U1-agent Keep this conversation in the sidebar.')
+  await expect(page.getByText('The agent chat is ready.', { exact: true })).toBeVisible()
+  const rail = page.locator('[data-slot="global-nav"]')
+  await rail.getByRole('button', { name: 'Agents', exact: true }).tap()
   await page
     .getByRole('button', { name: /^(hermes|default) · /i })
     .first()
     .tap()
-  await page.getByRole('button', { name: /^All chats\b/ }).tap()
+  const askBeforeActing = page.getByRole('button', { name: /^Ask before acting\b/ })
+  await expect(askBeforeActing).toBeVisible()
 
   for (const viewport of [
     { width: 1280, height: 860 },
     { width: 320, height: 740 }
   ]) {
     await page.setViewportSize(viewport)
-    await page
-      .getByRole('button', { name: /^Chat actions/ })
-      .first()
-      .tap()
-    await page.getByRole('menuitem', { name: 'Preview', exact: true }).tap()
-    const preview = page.getByRole('dialog')
-    await expect(preview.getByText('The history preview is ready.', { exact: true })).toBeVisible()
+    await askBeforeActing.tap()
+    const sheet = page.getByRole('dialog', { name: 'Ask before acting', exact: true })
+    await expect(sheet).toBeVisible()
+    await expect(sheet.getByText('Smart', { exact: true })).toBeVisible()
     await expect
-      .poll(async () => {
-        const bounds = await preview.boundingBox()
+      .poll(() =>
+        sheet.evaluate(panel => {
+          const bounds = panel.getBoundingClientRect()
+          const win = panel.ownerDocument.defaultView!
 
-        return (
-          bounds !== null &&
-          bounds.x >= 0 &&
-          bounds.y >= 0 &&
-          bounds.x + bounds.width <= viewport.width &&
-          bounds.y + bounds.height <= viewport.height
-        )
-      })
+          return (
+            bounds.left >= -0.5 &&
+            bounds.top >= -0.5 &&
+            bounds.right <= win.innerWidth + 0.5 &&
+            bounds.bottom <= win.innerHeight + 0.5
+          )
+        })
+      )
       .toBe(true)
-    await expect(preview.getByRole('button', { name: 'Open chat', exact: true })).toBeInViewport({ ratio: 1 })
-    await preview.getByRole('button', { name: 'Close', exact: true }).tap()
-    await expect(preview).not.toBeVisible()
+    await expect(sheet.getByRole('button', { name: 'More settings', exact: true })).toBeInViewport({ ratio: 1 })
+    const close = sheet.getByRole('button', { name: 'Close', exact: true })
+    await expect(close).toBeInViewport({ ratio: 1 })
+    await close.tap()
+    await expect(sheet).not.toBeVisible()
   }
 
   await page.setViewportSize({ width: 1280, height: 860 })
+  await rail.getByRole('button', { name: 'Chats', exact: true }).tap()
+  await expect(composer(page)).toBeVisible()
+  const sidebar = page.locator('.portal-sidebar')
+  await expect(sidebar).toBeVisible()
+  await expect(
+    sidebar.getByRole('button', { name: 'U1-agent Keep this conversation in the sidebar.', exact: true })
+  ).toBeVisible()
+  await expect(page.getByText('The agent chat is ready.', { exact: true })).toBeVisible()
 }
 
 // Exercise the same Agent/Routine concepts from navigation through both editors.

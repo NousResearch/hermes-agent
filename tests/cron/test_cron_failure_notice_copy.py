@@ -126,6 +126,9 @@ def test_source_shapes_stay_local_while_real_provider_failures_keep_their_notice
     assert "Script not found: /h/.hermes/scripts/x.py." in found and "looked up" not in found, found
     assert "AI model service did not respond in time" in _summarize_cron_failure_for_delivery(
         JOB, "Request timed out.")
+    # A crash message that merely starts with the word is not the runner's interpreter refusal.
+    assert "No model was invoked" not in _summarize_cron_failure_for_delivery(
+        JOB, "interpreter shutdown while the provider request timed out")
     assert "rejected the sign-in" in _summarize_cron_failure_for_delivery(
         JOB, "RuntimeError: HTTP 401: User not found.")
 

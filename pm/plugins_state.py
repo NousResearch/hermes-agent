@@ -133,6 +133,7 @@ def _enabled_from_config(config: dict[str, Any], plugins_dir: Optional[Path] = N
     verdict the loader gives it. ``tree`` is ``None`` for an entry nothing in *plugins_dir* answers to (a bundled
     plugin): the caller resolves it (``pm.workspace.selected_plugin_dir``), judged by the identity its name gives."""
     from hermes_cli.plugin_identity import installed_trees, path_tree, plugin_identity, plugin_listed
+    from pm.plugin_declarations import native_manifest_winners
     plugins_cfg = config.get("plugins")
     if not isinstance(plugins_cfg, dict):
         return []
@@ -147,6 +148,11 @@ def _enabled_from_config(config: dict[str, Any], plugins_dir: Optional[Path] = N
     out: list[tuple[str, Optional[Path]]] = []
     for name in dict.fromkeys(n for n in enabled if isinstance(n, str) and n.strip()):
         hits = [(tree, identity) for tree, identity in trees.items() if name in identity]
+        # A plugin shipping one manifest per vendor answers to its own name from every sibling adaptor it
+        # carries; only the native Hermes manifest is the tree the loader reads code from (the adaptors'
+        # ``plugin.json`` is another vendor's format, and PM cannot read it as a member).
+        winners = native_manifest_winners([tree for tree, _identity in hits])
+        hits = [(tree, identity) for tree, identity in hits if tree in winners]
         by_path = path_tree(plugins_dir, name, trees) if plugins_dir is not None else None
         hits += [by_path] if by_path is not None else []
         if not hits:

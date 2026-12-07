@@ -1136,4 +1136,58 @@ describe('saved SSH machines in the Webapp', () => {
 
     expect(page.sessions.map(row => `${row.connection_id}:${row.id}`)).toEqual(['mini:mini-arch'])
   })
+
+  it('marks HTTP 200 remote scan failures uncovered and keeps their failure details instead of treating them as empty', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: URL) => {
+        if (url.pathname === '/hermes/api/gateway-connections') {
+          return json(registryWith([MINI]))
+        }
+
+        if (url.pathname === '/hermes/api/profiles/sessions/sidebar') {
+          return json({
+            cron: { sessions: [] },
+            errors: [],
+            messaging: { sessions: [], total: 0 },
+            recents: { profile_totals: { default: 1 }, sessions: [{ id: 'local-1', profile: 'default' }], total: 1 }
+          })
+        }
+
+        if (url.pathname === '/hermes/api/relay/mini/api/profiles/sessions/sidebar') {
+          return json({
+            cron: { sessions: [] },
+            errors: [{ error: 'database is locked', profile: 'agent-a' }],
+            messaging: { sessions: [], total: 0 },
+            recents: {
+              errors: [{ error: 'database is locked', profile: 'agent-a' }],
+              failed: true,
+              profiles_failed: ['agent-a']
+            }
+          })
+        }
+
+        return json({})
+      })
+    )
+
+    const desktop = install()
+    const sidebar = await desktop.api<{
+      errors?: Array<{ error?: string; profile?: string }>
+      recents: {
+        errors?: Array<{ error?: string; profile?: string }>
+        profiles_failed?: string[]
+        sessions: Array<{ connection_id?: string; id: string }>
+        uncovered_connections?: string[]
+      }
+    }>({
+      path: '/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=50'
+    })
+
+    expect(sidebar.recents.sessions.map(row => `${row.connection_id}:${row.id}`)).toEqual(['local:local-1'])
+    expect(sidebar.recents.uncovered_connections).toEqual(['mini'])
+    expect(sidebar.recents.errors).toEqual([{ error: 'database is locked', profile: 'agent-a' }])
+    expect(sidebar.recents.profiles_failed).toEqual(['agent-a'])
+    expect(sidebar.errors).toEqual([{ error: 'database is locked', profile: 'agent-a' }])
+  })
 })

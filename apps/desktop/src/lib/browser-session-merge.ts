@@ -21,7 +21,9 @@ type SessionRecord = Record<string, unknown>
 
 interface SessionSlicePayload extends Record<string, unknown> {
   errors?: unknown[]
+  failed?: boolean
   profile_totals?: Record<string, number>
+  profiles_failed?: unknown[]
   sessions?: unknown[]
   total?: number
   uncovered_connections?: string[]
@@ -32,6 +34,12 @@ interface SidebarPayload extends Record<string, unknown> {
   errors?: unknown[]
   messaging?: SessionSlicePayload
   recents?: SessionSlicePayload
+}
+
+interface TaggedSliceSource {
+  connectionId: string
+  payload: SessionSlicePayload | undefined
+  topErrors?: unknown[]
 }
 
 function rowsOf(payload: unknown): SessionRecord[] {
@@ -86,15 +94,47 @@ function mergeProfileTotals(payloads: SessionSlicePayload[]): Record<string, num
   return totals
 }
 
+function sliceErrors(payload: { errors?: unknown } | null | undefined): unknown[] {
+  return Array.isArray(payload?.errors) ? payload.errors : []
+}
+
+function sliceFailedProfiles(payload: SessionSlicePayload | null | undefined): string[] {
+  if (!Array.isArray(payload?.profiles_failed)) {
+    return []
+  }
+
+  return payload.profiles_failed.map(entry => String(entry ?? '').trim()).filter(Boolean)
+}
+
+function sliceHasFailure(payload: SessionSlicePayload | null | undefined, topErrors?: unknown[]): boolean {
+  return (
+    Boolean(payload?.failed) ||
+    sliceErrors(payload).length > 0 ||
+    sliceFailedProfiles(payload).length > 0 ||
+    (Array.isArray(topErrors) && topErrors.length > 0)
+  )
+}
+
 function mergeSlice(
-  primary: SessionSlicePayload | undefined,
-  secondaries: Array<SessionSlicePayload | undefined>,
+  primarySource: TaggedSliceSource,
+  secondarySources: TaggedSliceSource[],
+  savedRemotes: DesktopRegistryConnection[],
   limit: number,
   order: string,
-  uncovered: string[],
   options: { archivedOnly?: boolean; offset?: number } = {}
 ): SessionSlicePayload {
-  const allPayloads = [primary, ...secondaries].filter((slice): slice is SessionSlicePayload => Boolean(slice))
+  const allSources = [primarySource, ...secondarySources]
+  const answered = new Set<string>()
+
+  for (const source of allSources) {
+    if (!sliceHasFailure(source.payload, source.topErrors)) {
+      answered.add(source.connectionId)
+    }
+  }
+
+  const allPayloads = allSources
+    .map(source => source.payload)
+    .filter((slice): slice is SessionSlicePayload => Boolean(slice))
   const combined = sortSessionRows(allPayloads.flatMap(rowsOf), order)
   const offset = options.offset ?? 0
   const rows = options.archivedOnly ? combined.filter(row => Boolean(row.archived)) : combined
@@ -103,13 +143,17 @@ function mergeSlice(
     : offset > 0
       ? mergeProfileSessionWindow(rows, offset, limit)
       : mergePerConnectionSessionWindow(rows, limit)
+  const errors = allPayloads.flatMap(sliceErrors)
+  const profilesFailed = [...new Set(allPayloads.flatMap(sliceFailedProfiles))]
 
   return {
-    ...(primary ?? {}),
+    ...(primarySource.payload ?? {}),
+    ...(errors.length > 0 ? { errors } : {}),
+    ...(profilesFailed.length > 0 ? { profiles_failed: profilesFailed } : {}),
     profile_totals: mergeProfileTotals(allPayloads),
     sessions,
     total: sumTotals(allPayloads),
-    uncovered_connections: uncovered
+    uncovered_connections: uncoveredRegistryConnections(savedRemotes, answered)
   }
 }
 
@@ -246,30 +290,47 @@ export async function fetchMergedBrowserSessions<T>(
   )
 
   const [primaryResponse, secondaryResults] = await Promise.all([primaryPromise, Promise.all(secondaryPromises)])
-  const answered = new Set<string>([owner])
-  const okSecondaries: unknown[] = []
-
-  for (const result of secondaryResults) {
-    if (result.ok) {
-      answered.add(result.connectionId)
-      okSecondaries.push(result.response)
-    }
-  }
-
-  const uncovered = uncoveredRegistryConnections(savedRemotes, answered)
+  const okSecondaries = secondaryResults.filter(
+    (result): result is { connectionId: string; ok: true; response: unknown } => result.ok
+  )
 
   if (parsed.pathname === '/api/profiles/sessions/sidebar') {
     const primary = (primaryResponse ?? {}) as SidebarPayload
-    const secondaries = okSecondaries as SidebarPayload[]
+    const primaryErrors = sliceErrors(primary)
+    const secondaryPayloads = okSecondaries.map(entry => ({
+      connectionId: entry.connectionId,
+      payload: (entry.response ?? {}) as SidebarPayload
+    }))
+    const mergedTopErrors = [...primaryErrors, ...secondaryPayloads.flatMap(entry => sliceErrors(entry.payload))]
     const recentsLimit = Math.max(1, Number(parsed.searchParams.get('recents_limit')) || 50)
     const cronLimit = Math.max(1, Number(parsed.searchParams.get('cron_limit')) || 50)
     const messagingLimit = Math.max(1, Number(parsed.searchParams.get('messaging_limit')) || 100)
 
+    const sliceSources = (key: 'cron' | 'messaging' | 'recents') => ({
+      primary: { connectionId: owner, payload: primary[key], topErrors: primaryErrors },
+      secondaries: secondaryPayloads.map(entry => ({
+        connectionId: entry.connectionId,
+        payload: entry.payload[key],
+        topErrors: sliceErrors(entry.payload)
+      }))
+    })
+
+    const cronSources = sliceSources('cron')
+    const messagingSources = sliceSources('messaging')
+    const recentsSources = sliceSources('recents')
+
     return {
       ...primary,
-      cron: mergeSlice(primary.cron, secondaries.map(s => s?.cron), cronLimit, 'recent', uncovered),
-      messaging: mergeSlice(primary.messaging, secondaries.map(s => s?.messaging), messagingLimit, 'recent', uncovered),
-      recents: mergeSlice(primary.recents, secondaries.map(s => s?.recents), recentsLimit, 'recent', uncovered)
+      cron: mergeSlice(cronSources.primary, cronSources.secondaries, savedRemotes, cronLimit, 'recent'),
+      errors: mergedTopErrors,
+      messaging: mergeSlice(
+        messagingSources.primary,
+        messagingSources.secondaries,
+        savedRemotes,
+        messagingLimit,
+        'recent'
+      ),
+      recents: mergeSlice(recentsSources.primary, recentsSources.secondaries, savedRemotes, recentsLimit, 'recent')
     } as T
   }
 
@@ -279,11 +340,14 @@ export async function fetchMergedBrowserSessions<T>(
   const archivedOnly = (parsed.searchParams.get('archived') || '').trim() === 'only'
 
   return mergeSlice(
-    (primaryResponse ?? {}) as SessionSlicePayload,
-    okSecondaries as SessionSlicePayload[],
+    { connectionId: owner, payload: (primaryResponse ?? {}) as SessionSlicePayload },
+    okSecondaries.map(entry => ({
+      connectionId: entry.connectionId,
+      payload: (entry.response ?? {}) as SessionSlicePayload
+    })),
+    savedRemotes,
     limit,
     order,
-    uncovered,
     { archivedOnly, offset }
   ) as T
 }

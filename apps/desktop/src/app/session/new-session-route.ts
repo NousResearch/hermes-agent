@@ -58,10 +58,14 @@ export function prepareDefaultNewSession(): void {
   invalidateNewChatIntent()
   const target = defaultNewSessionTarget()
 
-  if (!target) {
-    return
+  if (target) {
+    prepareNewSessionFor(target)
   }
+}
 
+/** Pin the next new chat to `target` exactly (a null route is the legacy
+ *  profile-only door, never the active remote) and bring its backend forward. */
+export function prepareNewSessionFor(target: { profile: string; route: AgentProfileRoute | null }): void {
   if (target.route) {
     $newChatProfile.set(target.profile)
     $newChatRoute.set(target.route)

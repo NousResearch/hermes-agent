@@ -19,7 +19,7 @@ import {
 } from '@/lib/storage'
 import { withTimeout } from '@/lib/with-timeout'
 import { registryConnectionKind } from '@/store/connection-registry-state'
-import { noteProfilePick } from '@/store/default-profile'
+import { clearProfilePick, noteProfilePick } from '@/store/default-profile'
 import {
   $gateway,
   activeGatewayConnectionId,
@@ -1098,6 +1098,9 @@ export function selectProfile(name: string): void {
   // fresh; re-tapping the profile you're already in leaves your session be.
   const switching = $showAllProfiles.get() || target !== normalizeProfileKey($activeGatewayProfile.get())
   $showAllProfiles.set(false)
+  // Until this switch lands the window has not moved, so New session keeps the
+  // default meanwhile (and after a failure) instead of the profile it may never reach.
+  clearProfilePick()
   $newChatProfile.set(target)
   $newChatRoute.set(null)
   // Clearing the agent route must NOT discard the registry identity: the pick
@@ -1125,8 +1128,7 @@ export function selectProfile(name: string): void {
   const shouldRememberStartupProfile = remembersProfilePick(target)
 
   runRailSwitch(target, `Failed to switch to profile "${target}"`, async () => {
-    // Only a switch that landed moves this window: a failed one leaves the
-    // user on the previous profile, which generic New session keeps serving.
+    // The switch landed: the window now works in `target`.
     noteProfilePick()
 
     if (await shouldRememberStartupProfile) {

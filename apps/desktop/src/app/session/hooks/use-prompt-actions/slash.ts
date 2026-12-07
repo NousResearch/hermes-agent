@@ -3,7 +3,7 @@ import { mergeUsage, parseCommandDispatch, parseSlashCommand, randomUuid } from 
 import { type MutableRefObject, useCallback, useRef } from 'react'
 
 import { mergeOlderTranscriptPage } from '@/app/chat/transcript-backfill'
-import { prepareDefaultNewSession } from '@/app/session/new-session-route'
+import { prepareDefaultNewSession, prepareNewSessionFor } from '@/app/session/new-session-route'
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import { getProfiles } from '@/hermes'
 import type { Translations } from '@/i18n'
@@ -30,6 +30,7 @@ import { setSessionYolo } from '@/lib/yolo-session'
 import { openCommandPalettePage } from '@/store/command-palette'
 import { markCompressDeferred } from '@/store/compaction'
 import { $composerAttachments, setComposerDraft } from '@/store/composer'
+import { noteProfilePick } from '@/store/default-profile'
 import { applyGoalStatusText } from '@/store/goals'
 import { dismissNotification, notify, notifyError } from '@/store/notifications'
 import { setPetScale } from '@/store/pet-gallery'
@@ -41,8 +42,7 @@ import {
   ensureGatewayProfile,
   invalidateNewChatIntent,
   normalizeProfileKey,
-  pinNewChatProfile,
-  pinNewChatRoute
+  pinNewChatProfile
 } from '@/store/profile'
 import {
   $connection,
@@ -675,10 +675,11 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           // composer (a blank draft) falls back to the generic default.
           const owner = destination.owner
 
-          if (isSessionOwnerRoute(owner)) {
-            pinNewChatRoute(owner)
-          } else if (typeof owner === 'string' && owner) {
-            pinNewChatProfile(owner)
+          if (isSessionOwnerRoute(owner) || (typeof owner === 'string' && owner)) {
+            prepareNewSessionFor(
+              typeof owner === 'string' ? { profile: owner, route: null } : { profile: owner.profile, route: owner }
+            )
+            noteProfilePick()
           } else {
             prepareDefaultNewSession()
           }

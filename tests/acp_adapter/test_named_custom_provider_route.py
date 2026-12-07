@@ -256,3 +256,34 @@ def test_switch_model_compares_an_alias_session_by_its_resolved_provider(monkeyp
     with pytest.raises(RuntimeError, match="stop after seeding"):
         HermesACPAgent(session_manager=manager)._switch_model(state, "other-model", keep_endpoint=True)
     assert seen["current_provider"] == "anthropic"
+
+
+def test_restore_keeps_a_withheld_bare_custom_row_off_the_same_url_sibling_entry(monkeypatch, tmp_path):
+    """A bare ``custom`` model block with its own key beside another account's entry on the same URL
+    restores as bare ``custom``, never as that sibling entry (and its key)."""
+    _patch_resolution(monkeypatch)
+    url = "https://relay.test/v1"
+    config = {"model": {"default": "some-model", "provider": "custom", "base_url": url, "api_key": "own-key-1111"},
+              "providers": {"second": {"name": "Second", "base_url": url, "api_key": "second-key-2222"}},
+              "agent": {}}
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda *a, **k: config)
+    home = tmp_path / "hh"
+    home.mkdir()
+    (home / "config.yaml").write_text(json.dumps(config), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    requested: list[str] = []
+
+    def _resolve(**kwargs):
+        requested.append(str(kwargs.get("requested")))
+        return {"provider": "custom", "api_mode": "chat_completions", "base_url": url,
+                "api_key": "own-key-1111", "credential_pool": None, "command": None, "args": []}
+
+    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", _resolve)
+    db = open_persistence(profile_scope(home=tmp_path))
+    seed_session(db, "withheld", "acp", model="some-model",
+                 model_config={"cwd": str(tmp_path), "provider": "custom", "base_url": url,
+                               "api_mode": "chat_completions"}, cwd=str(tmp_path))
+    seed_messages(db, "withheld", {"role": "user", "content": "turn 1"})
+    assert SessionManager(db=db, agent_factory=None)._restore("withheld") is not None
+    assert requested == ["custom"]
+    db.close()

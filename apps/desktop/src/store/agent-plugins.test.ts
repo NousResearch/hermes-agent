@@ -254,6 +254,28 @@ describe('isDesktopRelevantPlugin (#98861)', () => {
   })
 })
 
+describe('isDesktopRelevantPlugin (#164936)', () => {
+  it('lists user installs whose key sits under a hidden-prefix category dir', () => {
+    // A model-provider plugin the user placed under
+    // `$HERMES_HOME/plugins/model-providers/<name>/` arrives as source 'user'
+    // with key 'model-providers/<name>': the backend's `source` classifies the
+    // row, so the legacy prefix fallback must not swallow it.
+    expect(isDesktopRelevantPlugin(row({ key: 'model-providers/acme', source: 'user' }))).toBe(true)
+    expect(isDesktopRelevantPlugin(row({ key: 'platforms/acme', source: 'user' }))).toBe(true)
+    expect(isDesktopRelevantPlugin(row({ key: 'dashboard_auth/acme', source: 'user' }))).toBe(true)
+    // A git checkout under the user dir is a user install too (the backend tags it 'git').
+    expect(isDesktopRelevantPlugin(row({ key: 'model-providers/acme', source: 'git' }))).toBe(true)
+  })
+
+  it('still hides hidden-prefix rows from a backend that predates the source field', () => {
+    // No `source` at all = an older backend: the prefix list is its documented fallback.
+    expect(isDesktopRelevantPlugin(row({ key: 'model-providers/deepinfra' }))).toBe(false)
+    expect(isDesktopRelevantPlugin(row({ key: 'platforms/discord' }))).toBe(false)
+    expect(isDesktopRelevantPlugin(row({ key: 'dashboard_auth/native' }))).toBe(false)
+    expect(isDesktopRelevantPlugin(row({ key: 'my-plugin' }))).toBe(true)
+  })
+})
+
 describe('saveAgentPluginSettings (#46600, #87934)', () => {
   it('writes values through plugins.manage settings and secrets ONLY through the credential writer', async () => {
     $agentPlugins.set([row({ key: 'demo', source: 'user' })])

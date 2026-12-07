@@ -280,6 +280,12 @@ export interface BranchLoadedSessionOptions {
   storedSessionId: null | string
 }
 
+/** The chat a composer's command resolved against (a split tile's, not the foreground's). */
+export interface BranchTarget {
+  runtimeId: string
+  storedSessionId: null | string
+}
+
 // How long we keep creatingSessionRef after create/fork navigate before giving up
 // if the router never lands on the pending stored id (stuck navigate / lost race).
 const CREATE_GUARD_RELEASE_MS = 3_000
@@ -2869,8 +2875,25 @@ export function useSessionActions({
   )
 
   // Branch the open chat — optionally from a specific message — off its live transcript.
+  // `target` names the chat a composer resolved its command against. A split
+  // tile's `/branch` runs here while the foreground refs name the OTHER visible
+  // chat (often another profile); without it the fork copied the wrong history
+  // into the wrong profile.
   const branchCurrentSession = useCallback(
-    (messageId?: string): Promise<boolean> => {
+    (messageId?: string, target?: BranchTarget): Promise<boolean> => {
+      if (target && target.runtimeId !== activeSessionIdRef.current) {
+        const state = sessionStateByRuntimeIdRef.current.get(target.runtimeId)
+
+        return branchLoadedSession({
+          busy: state?.busy ?? false,
+          cwd: state?.cwd,
+          messageId,
+          messages: state?.messages ?? [],
+          runtimeId: target.runtimeId,
+          storedSessionId: target.storedSessionId ?? state?.storedSessionId ?? null
+        })
+      }
+
       const runtimeId = activeSessionIdRef.current
       const storedSessionId = selectedStoredSessionIdRef.current
       const routeToken = getRouteToken()
@@ -2902,7 +2925,14 @@ export function useSessionActions({
         storedSessionId
       })
     },
-    [activeSessionIdRef, branchLoadedSession, busyRef, getRouteToken, selectedStoredSessionIdRef]
+    [
+      activeSessionIdRef,
+      branchLoadedSession,
+      busyRef,
+      getRouteToken,
+      selectedStoredSessionIdRef,
+      sessionStateByRuntimeIdRef
+    ]
   )
 
   // Branch any listed session, not just the open one. Reads the target's stored

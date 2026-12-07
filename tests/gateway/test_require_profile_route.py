@@ -151,8 +151,9 @@ def test_an_error_resolving_the_route_refuses_instead_of_the_bot_profile(home):
             assert runner._resolve_profile_home_for_source(source) == home
 
 
-def test_secondary_bot_keeps_its_own_profile(home):
-    runner = _runner(home, REQUIRED)
+@pytest.mark.parametrize("required", [["discord"], ["disco"]], ids=["listed", "name-no-platform-answers-to"])
+def test_secondary_bot_keeps_its_own_profile(home, required):
+    runner = _runner(home, {**REQUIRED, "require_profile_route": required})
 
     source = _inbound(runner, MEMBER, owner_profile="team_b")
 
@@ -176,6 +177,8 @@ async def test_without_the_key_an_unrouted_message_runs_in_the_bot_profile(home)
     pytest.param({"require_profile_route": "discord, telegram"}, "", True, id="comma-string"),
     pytest.param({"require_profile_route": "[discord"}, "", True, id="broken-array-is-every-platform"),
     pytest.param({"require_profile_route": True}, "", True, id="non-list-is-every-platform"),
+    pytest.param({"require_profile_route": ["disco"]}, "", True, id="name-no-platform-answers-to-is-every-platform"),
+    pytest.param({"require_profile_route": ["discord", "irc"]}, "", False, id="bundled-plugin-platform-not-set-up"),
 ])
 def test_key_is_read_from_config_yaml(home, gateway, top_level, telegram_refused):
     runner = _runner(home, {"multiplex_profiles": True, "profile_routes": [OWNER_ROUTE], **gateway}, top_level)
@@ -185,6 +188,50 @@ def test_key_is_read_from_config_yaml(home, gateway, top_level, telegram_refused
         assert _inbound(runner, MEMBER).profile_route_rejected is True
         assert _inbound(runner, MEMBER, platform=Platform.TELEGRAM).profile_route_rejected is telegram_refused
         assert _inbound(runner, OWNER).profile == "default"
+
+
+def test_a_plugin_platform_that_registers_after_the_start_is_listed_as_itself(home):
+    # A plugin can register its platform while the gateway runs (installed or enabled then), and the
+    # gateway then starts its adapter without reading the setting again. Until then the name names no
+    # platform and the list reads as every platform; once it registers, as written.
+    from gateway.platform_registry import PlatformEntry, platform_registry
+
+    runner = _runner(home, {**REQUIRED, "require_profile_route": ["discord", "latechat"]})
+    assert _inbound(runner, MEMBER, platform=Platform.TELEGRAM).profile_route_rejected is True
+
+    platform_registry.register(PlatformEntry(name="latechat", label="Late Chat", adapter_factory=lambda cfg: None,
+                                             check_fn=lambda: True, source="plugin"))
+    try:
+        assert _inbound(runner, MEMBER, platform=Platform.TELEGRAM).profile_route_rejected is False
+        assert _inbound(runner, MEMBER).profile_route_rejected is True
+        assert _inbound(runner, MEMBER, platform=Platform("latechat")).profile_route_rejected is True
+    finally:
+        platform_registry.unregister("latechat")
+        member = Platform._value2member_map_.pop("latechat", None)
+        if member is not None:
+            Platform._member_map_.pop(member._name_, None)
+
+
+def test_each_refusal_names_the_name_no_platform_answers_to(home, caplog):
+    runner = _runner(home, {**REQUIRED, "require_profile_route": ["discord", "disco"]})
+
+    with caplog.at_level("WARNING", logger="gateway.profile_routing"):
+        assert _inbound(runner, MEMBER, platform=Platform.TELEGRAM).profile_route_rejected is True
+    assert "Refusing telegram/333: gateway.require_profile_route lists a name no platform answers to " \
+           "('disco')" in caplog.text
+
+
+def test_a_platform_lookup_that_fails_counts_as_no_platform(home, monkeypatch):
+    # The lookup runs per message: one that raises must not let the message fall back to the bot's profile.
+    from gateway import config as gateway_config
+
+    runner = _runner(home, {**REQUIRED, "require_profile_route": ["discord", "disco"]})
+
+    def broken():
+        raise RuntimeError("left-core table unavailable")
+
+    monkeypatch.setattr(gateway_config, "_retired_platform_keys", broken)
+    assert _inbound(runner, MEMBER, platform=Platform.TELEGRAM).profile_route_rejected is True
 
 
 def test_a_config_yaml_the_gateway_cannot_process_keeps_the_refusal(home):

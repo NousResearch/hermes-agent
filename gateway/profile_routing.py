@@ -223,7 +223,8 @@ def parse_required_route_platforms(raw: Any) -> frozenset:
     names separated by commas or spaces, or the JSON-array string ``hermes config set`` stores, also
     reads; :func:`agent.skill_utils.parse_platform_names`). Unset, ``false``, an empty text or list
     name none; any other value (another type, ``0`` or a mapping included, an array string that does
-    not parse) reads restrictively, as every platform. An unknown name is kept and warned about."""
+    not parse) reads restrictively, as every platform. A name no platform answers to is kept and
+    warned about: while none does, :func:`route_required` reads the list as every platform."""
     from agent.skill_utils import parse_platform_names
     items = parse_platform_names(raw)
     if items is None:
@@ -237,22 +238,51 @@ def parse_required_route_platforms(raw: Any) -> frozenset:
         try:
             Platform(name)
         except ValueError:
-            logger.warning("gateway.require_profile_route lists %r, which is not a known platform", name)
+            logger.warning("gateway.require_profile_route lists %r, which names no platform; until a plugin "
+                           "registers it, every platform requires a profile route", name)
     return names
 
 
-def route_required(config: Any, source: Any, adapter_profile: Optional[str]) -> bool:
-    """True when *source* must match a profile route: its platform is in
-    ``gateway.require_profile_route`` and the default profile's bot received it. A secondary
-    profile's own bot serves its own profile; routes only re-home the default bot's messages."""
+def _names_no_platform(required: frozenset) -> list:
+    """The names in *required* no platform answers to now (``Platform(name)`` fails: a misspelling, or
+    a plugin platform no plugin has registered here). Looked up per message, not when the setting is
+    read: a plugin can register its platform, and the gateway start its adapter, after that. Every
+    adapter's platform answers, so no message comes from such a name. A lookup that fails is no answer."""
+    from gateway.config import Platform
+    names = []
+    for name in sorted(required - {EVERY_PLATFORM}):
+        try:
+            Platform(name)
+        except ValueError:
+            names.append(name)
+        except Exception:
+            logger.debug("Looking up platform %r for gateway.require_profile_route failed", name, exc_info=True)
+            names.append(name)
+    return names
+
+
+def _route_requirement(config: Any, source: Any, adapter_profile: Optional[str]) -> Optional[str]:
+    """Why *source* must match a profile route (:func:`route_required`), as the log says it; else ``None``."""
     required = getattr(config, "require_profile_route", None)
     if not isinstance(required, frozenset) or not required:
-        return False
+        return None
+    if isinstance(adapter_profile, str) and _bot_profile_key(adapter_profile) is not None:
+        return None
     platform = getattr(source, "platform", None)
     platform = str(getattr(platform, "value", platform))
-    if platform not in required and EVERY_PLATFORM not in required:
-        return False
-    return not (isinstance(adapter_profile, str) and _bot_profile_key(adapter_profile) is not None)
+    if platform in required:
+        return "lists the platform"
+    if EVERY_PLATFORM in required:
+        return "lists every platform"
+    names = _names_no_platform(required)
+    return f"lists a name no platform answers to ({', '.join(map(repr, names))})" if names else None
+
+
+def route_required(config: Any, source: Any, adapter_profile: Optional[str]) -> bool:
+    """True when *source* must match a profile route: ``gateway.require_profile_route`` lists its
+    platform, ``*`` or a name no platform answers to, and the default profile's bot received it. A
+    secondary profile's own bot serves its own profile; routes only re-home the default bot's messages."""
+    return _route_requirement(config, source, adapter_profile) is not None
 
 
 def _where(source: Any) -> tuple:
@@ -262,9 +292,9 @@ def _where(source: Any) -> tuple:
 def unrouted(config: Any, source: Any, adapter_profile: Optional[str], why: str) -> None:
     """``None`` (the receiving bot's own profile) for a message no route selects, unless
     :func:`route_required`: then ``ProfileRouteRejected("unrouted")``, logged with *why*."""
-    if route_required(config, source, adapter_profile):
-        logger.warning("Refusing %s/%s: gateway.require_profile_route lists the platform and %s",
-                       *_where(source), why)
+    if (requirement := _route_requirement(config, source, adapter_profile)) is not None:
+        logger.warning("Refusing %s/%s: gateway.require_profile_route %s and %s",
+                       *_where(source), requirement, why)
         raise ProfileRouteRejected("unrouted")
 
 

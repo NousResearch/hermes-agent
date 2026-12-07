@@ -966,8 +966,12 @@ resolved because of an error. A deleted, misspelled (`platform: Discord`) or
 skipped catch-all route then refuses messages instead of serving them in the
 privileged profile. Messages to a secondary profile's own bot keep running in
 that profile. Platform names are case-insensitive; a value that cannot be read as
-platform names is read as every platform, and a name that is not a known platform
-protects nothing (both are logged). The setting is read when the gateway starts. If
+platform names is read as every platform, and so is a list with a name no platform
+answers to when a message arrives: a misspelling such as `disco`, or a platform no
+plugin of this gateway has registered (a bundled platform always counts; one that
+left core counts once its plugin is installed). From the moment a plugin registers
+that platform, the list reads as written. Both are logged, and each refused message
+says why. The setting is read when the gateway starts. If
 the gateway cannot process config.yaml then and falls back to `.env` and
 `gateway.json`, it still reads this setting from the file, or from the file's last
 good copy when the YAML does not parse. With no good copy that holds it, a file that

@@ -237,6 +237,39 @@ def test_update_replaces_password_and_otp_without_echoing_them(home):
     assert listed["label"] == "Example login"  # untouched metadata stays
 
 
+def test_update_keeps_a_non_default_totp_on_a_metadata_only_edit(home):
+    """A stored ``seed|digits|period|algo`` authenticator survives re-validation on edit."""
+    params = dict(_LOGIN_PARAMS)
+    params["secret"] = {
+        "identifier_type": "email",
+        "identifier": "user@example.com",
+        "password": "s3cret-pw-9000",
+        "otp_secret": "otpauth://totp/Ex:me?secret=JBSWY3DPEHPK3PXP&digits=8&period=60&algorithm=SHA256",
+    }
+    item_id = _result(srv._methods["vault.add"](1, params))["id"]
+    stored = _secret_of(item_id)["otp_secret"]
+    assert stored == "JBSWY3DPEHPK3PXP|8|60|SHA256"
+
+    _result(srv._methods["vault.update"](2, {"id": item_id, "label": "Renamed login"}))
+
+    assert _secret_of(item_id)["otp_secret"] == stored
+    listed = _result(srv._methods["vault.list"](3, {}))["items"][0]
+    assert listed["label"] == "Renamed login"
+    assert listed["has_otp"] is True
+
+
+def test_normalize_otp_secret_is_idempotent_and_strict_on_its_canonical_form():
+    from agent.vault_store import VaultError, normalize_otp_secret
+
+    canonical = "JBSWY3DPEHPK3PXP|8|60|SHA256"
+    assert normalize_otp_secret(canonical) == canonical
+    assert normalize_otp_secret("JBSWY3DPEHPK3PXP|6|30|SHA1") == "JBSWY3DPEHPK3PXP"
+    for bad in ("JBSWY3DPEHPK3PXP|9|30|SHA1", "JBSWY3DPEHPK3PXP|6|0|SHA1", "JBSWY3DPEHPK3PXP|6|30|MD5",
+                "JBSWY3DPEHPK3PX1|6|30|SHA1", "JBSWY3DPEHPK3PXP|6|30", "|6|30|SHA1"):
+        with pytest.raises(VaultError):
+            normalize_otp_secret(bad)
+
+
 def test_update_merges_partial_payment_fields(home):
     item_id = _result(
         srv._methods["vault.add"](

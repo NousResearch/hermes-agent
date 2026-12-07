@@ -38,7 +38,13 @@ async function settleFrames(page: Page): Promise<void> {
 async function setUiScale(page: Page, percent: number): Promise<void> {
   await page.evaluate(value => {
     const win = window as unknown as { hermesDesktop?: { zoom?: { setPercent?: (n: number) => void } } }
-    win.hermesDesktop?.zoom?.setPercent?.(value)
+    const setPercent = win.hermesDesktop?.zoom?.setPercent
+
+    if (typeof setPercent !== 'function') {
+      throw new Error('Missing window.hermesDesktop.zoom.setPercent bridge')
+    }
+
+    setPercent(value)
   }, percent)
   await settleFrames(page)
 }
@@ -152,6 +158,7 @@ test('main-window pane dividers track the pointer 1:1 without snapping across We
       for (const percent of [125, 110, 80, 90, 100]) {
         await setUiScale(page, percent)
         const initial = await readRow(page)
+        expect(initial.scale).toBeCloseTo(percent / 100, 3)
         const dragY = initial.overviewSash.y + Math.min(240, initial.overviewSash.height / 2)
         const startX = initial.overviewSash.x + 2
 
@@ -212,6 +219,7 @@ test('main-window pane dividers track the pointer 1:1 without snapping across We
       // 5. Left chat sidebar sash also tracks 1:1 at 125% scale and resets on double-click.
       await setUiScale(page, 125)
       const beforeSidebar = await readRow(page)
+      expect(beforeSidebar.scale).toBeCloseTo(1.25, 3)
       expect(beforeSidebar.sessionsSash).not.toBeNull()
       const sideX = beforeSidebar.sessionsSash!.x + 2
       const sideY = beforeSidebar.sessionsSash!.y + Math.min(240, beforeSidebar.sessionsSash!.height / 2)

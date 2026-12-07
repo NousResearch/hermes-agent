@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import random
 from datetime import timedelta
 from pathlib import Path
 
@@ -76,15 +77,23 @@ def test_each_setting_counts_once_a_day_and_packages_against_the_v4_schema(tmp_p
     for setting in ("agent.max_turns", "agent.max_turns", "compression.enabled"):
         store.record_counter_once_per_day(
             contract.CONFIG_OFF_DEFAULT_METRIC, {"origin": "custom", "setting": setting}, RESOURCE)
-    # A clock set ahead and then corrected records again at once, still once a day.
+    # Any order of days (a clock jumping either way, a write queued from an earlier day) counts each
+    # day exactly once: Monday -> Thursday -> Monday included.
     real_now = shared_metrics._utc_now
-    clock = {"now": real_now() + timedelta(days=3)}
-    monkeypatch.setattr(shared_metrics, "_utc_now", lambda: clock["now"])
+    base = real_now().replace(hour=12)
+    rng = random.Random(7)
+    days = [0, 3, 0, 3, -2, 1, -2, 0, 5, 1] + [rng.randint(-6, 6) for _ in range(40)]
     dims = {"origin": "custom", "setting": "display.personality"}
-    assert store.record_counter_once_per_day(contract.CONFIG_OFF_DEFAULT_METRIC, dims, RESOURCE) is True
-    clock["now"] = real_now()
-    assert store.record_counter_once_per_day(contract.CONFIG_OFF_DEFAULT_METRIC, dims, RESOURCE) is True
-    assert store.record_counter_once_per_day(contract.CONFIG_OFF_DEFAULT_METRIC, dims, RESOURCE) is False
+    counted = []
+    for offset in days:
+        monkeypatch.setattr(shared_metrics, "_utc_now", lambda offset=offset: base + timedelta(days=offset))
+        counted.append(store.record_counter_once_per_day(contract.CONFIG_OFF_DEFAULT_METRIC, dims, RESOURCE))
+    assert sum(counted) == len(set(days))
+    per_day = {}
+    for counter in store.counter_snapshot():
+        if counter["dimensions"] == dims:
+            per_day[counter["period_start"]] = per_day.get(counter["period_start"], 0) + counter["value"]
+    assert set(per_day.values()) == {1} and len(per_day) == len(set(days))
     monkeypatch.setattr(shared_metrics, "_utc_now", real_now)
     [package_path] = [p for p in store.create_and_export_package()
                       if json.loads(p.read_text(encoding="utf-8-sig"))["period_start"].startswith(

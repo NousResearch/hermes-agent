@@ -746,9 +746,12 @@ _change_backoff: dict[str, float] = {}
 def _update_probe_backoff(event: str, base_interval: float, elapsed: float, *, changed: bool) -> None:
     """Compute the next live-poll delay after a probe finishes: cost-aware duty-cycle cap plus
     gentle exponential idle backoff for directory-walking watches."""
-    cost_floor = min(max(0.0, elapsed) * _PROBE_COST_BACKOFF_FACTOR, _MAX_PROBE_BACKOFF_S)
     idle_cap = _IDLE_BACKOFF_MAX_S.get(event)
-    if idle_cap is not None and not changed:
+    if idle_cap is None:
+        _change_backoff[event] = base_interval
+        return
+    cost_floor = min(max(0.0, elapsed) * _PROBE_COST_BACKOFF_FACTOR, _MAX_PROBE_BACKOFF_S)
+    if not changed:
         prev = _change_backoff.get(event, base_interval)
         idle_next = min(max(base_interval, prev) * 2.0, idle_cap)
     else:

@@ -102,3 +102,29 @@ def test_root_signature_memo_deduplicates_symlinked_root_aliases(tmp_path, monke
         st._skills_scan_signature([real_root, alias_root], set())
 
     assert len(walked) == 1
+
+    # Alias signature must stay identical whether walked alone or after real_root in the same pass.
+    with st.root_signature_memo():
+        alias_alone = st._skills_scan_signature([alias_root], set())
+    with st.root_signature_memo():
+        st._skills_scan_signature([real_root], set())
+        alias_after_real = st._skills_scan_signature([alias_root], set())
+    assert alias_after_real == alias_alone
+
+
+def test_atomic_same_size_mtime_preserving_skill_md_replace_moves_signature(tmp_path):
+    """shutil.copy2/copytree atomic replacement keeping the same size and mtime still invalidates."""
+    skills = tmp_path / "skills"
+    skill_dir = _make_skill(skills / "cat", "alpha", body="AAAA")
+    skill_md = skill_dir / "SKILL.md"
+    orig_st = os.stat(skill_md)
+    baseline = st._skills_scan_signature([skills], set())
+
+    staged = skill_dir / "SKILL.md.tmp"
+    staged.write_text(skill_md.read_text(encoding="utf-8").replace("AAAA", "BBBB"), encoding="utf-8")
+    os.utime(staged, ns=(orig_st.st_atime_ns, orig_st.st_mtime_ns))
+    assert staged.stat().st_size == orig_st.st_size
+    os.replace(staged, skill_md)
+
+    after_replace = st._skills_scan_signature([skills], set())
+    assert after_replace != baseline

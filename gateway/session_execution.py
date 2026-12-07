@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from agent.interrupt_compat import _accepts_keyword
+from agent.profile_context import without_profile_context
 from agent.replay_cleanup import strip_stale_dangerous_confirmations
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
@@ -154,8 +155,25 @@ class GatewaySessionAgentMixin:
             inline_fallback=True, session_key=self._ctx.session_key,
         )
 
+    def _profile_context(self) -> bool:
+        """Whether this turn runs inside the profile's SOUL.md, memory and context files: the source's
+        adapter decides (a webhook route's ``profile_context``). A webhook turn whose adapter cannot
+        be resolved is refused: its route may have opted out, and running it inside the context
+        would load exactly what the route declared it must not see. Other platforms carry no such
+        setting, so they run inside the context."""
+        source = self._ctx.source
+        adapter = self._runner._delivery_adapter_for(source)
+        if adapter is not None:
+            return adapter.profile_context_for_source(source)
+        if source.platform == Platform.WEBHOOK:
+            raise RuntimeError(
+                f"webhook turn {source.chat_id!r}: no adapter resolves its route, so whether the route "
+                "runs without the profile's context (profile_context) is unknown; refusing the turn "
+                "rather than running it inside SOUL.md and memory")
+        return True
+
     def _build_fresh_agent(self, turn_route, platform_key, combined_ephemeral, max_iterations,
-                           reasoning_config, pr, skip_context_files):
+                           reasoning_config, pr, skip_context_files, profile_context):
         from gateway.run import _checkpoint_agent_kwargs
         ctx = self._ctx
         runner = self._runner
@@ -164,10 +182,17 @@ class GatewaySessionAgentMixin:
         from gateway.session_policy import policy_for_source
         from gateway.session_worker_construct import session_prefill
         policy = policy_for_source(runner, src)
+        context_kwargs = without_profile_context(ctx.disabled_toolsets) if not profile_context else {
+            "disabled_toolsets": ctx.disabled_toolsets,
+            "skip_context_files": skip_context_files,
+            # Keep the persona even with minimal context: soul identity is one small file.
+            "load_soul_identity": not bool(policy and policy.ignore_rules),
+            "skip_memory": bool(policy and policy.ignore_rules),
+        }
         agent = ctx.AIAgent(
             model=turn_route["model"], **turn_route["runtime"], **_checkpoint_agent_kwargs(ctx.user_config),
             max_iterations=max_iterations, quiet_mode=not bool(policy and policy.verbose), verbose_logging=False,
-            enabled_toolsets=ctx.enabled_toolsets, disabled_toolsets=ctx.disabled_toolsets,
+            enabled_toolsets=ctx.enabled_toolsets,
             ephemeral_system_prompt=combined_ephemeral or None,
             prefill_messages=(session_prefill(active_authority(runner), policy, src.chat_id) if policy
                               else runner._prefill_messages) or None,
@@ -183,10 +208,7 @@ class GatewaySessionAgentMixin:
             # Reload from disk — do not reuse the startup snapshot.
             # See #60955.
             fallback_model=None if api_runtime_locked() else self._runner._refresh_fallback_model(),
-            skip_context_files=skip_context_files,
-            # Keep the persona even with minimal context: soul identity is one small file.
-            load_soul_identity=not bool(policy and policy.ignore_rules),
-            skip_memory=bool(policy and policy.ignore_rules),
+            **context_kwargs,
             pass_session_id=bool(policy and policy.pass_session_id),
             # A local session's frozen budget (`--run-budget` / its profile's agent.run_budget_seconds);
             # None leaves the agent reading the owner's config, as before.
@@ -205,12 +227,13 @@ class GatewaySessionAgentMixin:
         ctx = self._ctx
         runner = self._runner
         skip_context_files = self._skip_context_files(platform_key)
+        profile_context = self._profile_context()
         sig = runner._agent_config_signature(
             turn_route["model"], turn_route["runtime"], ctx.enabled_toolsets, combined_ephemeral,
             cache_keys=runner._extract_cache_busting_config(ctx.user_config),
             user_id=getattr(ctx.source, "user_id", None),
             user_id_alt=getattr(ctx.source, "user_id_alt", None),
-            skip_context_files=skip_context_files,
+            skip_context_files=skip_context_files, profile_context=profile_context,
         )
         cache_lock = getattr(runner, "_agent_cache_lock", None)
         cache = getattr(runner, "_agent_cache", None)
@@ -241,7 +264,7 @@ class GatewaySessionAgentMixin:
             with gateway_delegation_inline_scope(inline):
                 agent = self._build_fresh_agent(
                     turn_route, platform_key, combined_ephemeral, max_iterations, reasoning_config, pr,
-                    skip_context_files,
+                    skip_context_files, profile_context,
                 )
             if cache_lock and cache is not None:
                 with cache_lock:

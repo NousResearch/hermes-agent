@@ -211,6 +211,20 @@ When `workdir` is set:
 Each agent run binds its `workdir` to that run's unique task identity. Workdir jobs therefore use the normal parallel pool without mutating process-global terminal state or leaking paths between concurrent runs. Set `cron.max_parallel_jobs` if you want to limit total cron concurrency.
 :::
 
+## Running a job without the profile's personal context
+
+By default a cron job runs inside its profile's personal context, like a chat session: the `SOUL.md` identity, the built-in memory (`MEMORY.md` / `USER.md`) and the memory tool, any external memory provider, the background memory/skill review after the run, context files, and `session_search` over the profile's past conversations.
+
+A job whose behaviour should depend only on what it ships with (its prompt, skills, script and tools) can leave all of that out:
+
+```bash
+hermes cron create "0 7 * * *" "Summarise the overnight alerts" --no-profile-context
+hermes cron edit <job_id> --profile-context      # back inside the personal context
+hermes cron edit <job_id> --no-profile-context
+```
+
+With `profile_context: false` the run uses the default identity, loads no memory and no context files (a `workdir`'s `AGENTS.md` included), and has neither the `memory` nor the `session_search` toolset, so a note written into the profile cannot change what the job does, and the job never sees the profile's personal notes alongside the untrusted pages it may read. The setting is CLI-only: the agent's `cronjob` tool cannot change it. A value other than `true` or `false` is refused rather than coerced.
+
 ## Per-job timezone
 
 By default a job's cron expression is read in your profile's timezone (`timezone:` in `config.yaml`). A job can pin its own zone instead, so one profile can serve several markets:

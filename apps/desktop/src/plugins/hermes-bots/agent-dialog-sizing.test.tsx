@@ -58,7 +58,7 @@ function mount(children: React.ReactNode) {
 }
 
 function dialogContent() {
-  const content = document.querySelector<HTMLElement>('[data-slot="dialog-content"]')
+  const content = window.document.querySelector<HTMLElement>('[data-slot="dialog-content"]')
 
   if (!content) {
     throw new Error('dialog content not rendered')
@@ -80,7 +80,7 @@ function expectSharedWidth(content: HTMLElement) {
   expect(content.className).toContain(AGENT_DIALOG_CLASS)
   // Generous fixed width, capped by a 2rem viewport gutter on narrow screens.
   expect(AGENT_DIALOG_CLASS).toContain('48rem')
-  expect(AGENT_DIALOG_CLASS).toContain('calc(100vw_-_2rem)')
+  expect(AGENT_DIALOG_CLASS).toContain('calc(100vw/var(--browser-ui-scale,1)-2rem)')
 }
 
 const editBot = { connectionId: 'local', name: 'fixture-bot' } as const

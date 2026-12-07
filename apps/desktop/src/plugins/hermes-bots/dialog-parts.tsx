@@ -14,10 +14,10 @@ import type { ReactNode } from 'react'
  *  the added rows must never resize the dialog sideways under the pointer.
  *  48rem gives the identity fields, the avatar picker and the embedded
  *  Capabilities surface room to breathe without stretching into a page; the
- *  viewport cap leaves a 2rem gutter on narrow displays. This is a plain fixed
- *  width — there is no drag-to-resize handle (the native corner grip was laggy
- *  and is gone). */
-export const AGENT_DIALOG_CLASS = 'max-w-[min(48rem,calc(100vw_-_2rem))]'
+ *  viewport/UI-scale cap leaves a 2rem gutter on narrow or scaled displays.
+ *  This is a plain fixed width — there is no drag-to-resize handle (the native
+ *  corner grip was laggy and is gone). */
+export const AGENT_DIALOG_CLASS = 'max-w-[min(48rem,calc(100vw/var(--browser-ui-scale,1)-2rem))]'
 
 /** A one-line explanation under a dialog field. */
 export function FieldHint({ children }: { children: ReactNode }) {
@@ -47,7 +47,10 @@ export function CapabilitiesFrame({ children }: { children: ReactNode }) {
       className="overflow-auto rounded-md border border-(--ui-stroke-secondary)"
       ref={revealOnMount}
       style={{
-        height: 'min(85vh, 960px)',
+        // Bounded by the dialog's own visible scroll area (85vh minus the
+        // shell's chrome), never the full viewport: at 720p or with the Webapp
+        // UI scale raised, the embedded pane must not force the dialog taller.
+        height: 'min(calc(var(--dialog-max-h, 85vh) - 10rem), 45rem)',
         minHeight: 360
       }}
     >

@@ -268,6 +268,25 @@ it.each([7, 30, 90] as const)('keeps the %s-day age, empty-message and source bo
   expect(cleanupMatches({ ...older, last_active: 0, started_at: 0 }, criteria, now)).toBe(false)
 })
 
+it('never offers a pinned chat to clean-up, and asks the server for the criteria in its largest pages', async () => {
+  const old = { started_at: now - 90 * 86_400, last_active: now - 60 * 86_400, source: 'desktop', message_count: 0 }
+  const inventory = [makeSessionInfo({ ...old, id: 'stale' }), makeSessionInfo({ ...old, id: 'kept', pinned: true })]
+  vi.mocked(hermesApi).mockResolvedValue({ sessions: inventory, offset: 0, limit: 500, total: 2 } as never)
+
+  const criteria = { days: 30, messages: 'empty', source: 'all', includeArchived: true } as const
+  const preview = await previewHistoryCleanup(owner, criteria, () => true)
+
+  expect(preview.candidates.map(row => row.id)).toEqual(['stale'])
+  expect(cleanupMatches(inventory[1], { ...criteria, days: 0, messages: 'any' }, now)).toBe(false)
+  const query = new URL(vi.mocked(hermesApi).mock.calls[0][0].path, 'https://fixture').searchParams
+  expect(Object.fromEntries(['limit', 'max_messages', 'active_before', 'archived'].map(key => [key, query.get(key)]))).toEqual({
+    limit: '500',
+    max_messages: '0',
+    active_before: String(now - 30 * 86_400),
+    archived: 'include'
+  })
+})
+
 it('reads recent activity relative and older activity as a date, with the exact time kept for hover', () => {
   // Wednesday 15:00 local; "yesterday" is any time after the previous local midnight.
   const nowMs = new Date(2026, 10, 11, 15, 0).getTime()

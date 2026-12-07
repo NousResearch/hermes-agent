@@ -1,9 +1,9 @@
+import { LIVENESS_PROBE_TIMEOUT_MS, LIVENESS_REPROBE_DELAY_MS } from '@hermes/shared'
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { HermesGateway } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
-import { LIVENESS_PROBE_TIMEOUT_MS, LIVENESS_REPROBE_DELAY_MS } from '@/lib/gateway-liveness-policy'
 import { $desktopBoot } from '@/store/boot'
 import { closeSecondaryGateways, ensureGatewayForAgent } from '@/store/gateway'
 import { reconnectGateway } from '@/store/gateway-reconnect'

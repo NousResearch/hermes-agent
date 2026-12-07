@@ -35,6 +35,15 @@ export interface GatewayClientOptions {
   replay?: boolean
   requestIdPrefix?: string
   requestTimeoutMs?: number
+  /**
+   * In-flight-work signal for the channel's stall probe (see
+   * `JsonRpcRequestChannelOptions.workingSessionCount`). Every gateway client
+   * gets the probe — the 45 s blind interval is shared by desktop and web —
+   * and clients without a session store (web, defaults to 0) answer the
+   * policy's question "is a turn running?" with "no", so a probe failure
+   * drops on the first failure. The Desktop passes `$workingSessionIds`.
+   */
+  workingSessionCount?: () => number
   socketFactory?: (url: string) => WebSocketLike
   notConnectedErrorMessage?: string
 }
@@ -209,6 +218,7 @@ export class JsonRpcGatewayClient {
       onUncorrelatedError: options.onUncorrelatedError,
       onUnhandledRequest: options.onUnhandledRequest,
       requestTimeoutMs: options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+      workingSessionCount: options.workingSessionCount ?? (() => 0),
       socketFactory: options.socketFactory
     }
     this.channel = new JsonRpcRequestChannel({
@@ -226,12 +236,22 @@ export class JsonRpcGatewayClient {
       onRequestHandlerError: this.options.onRequestHandlerError,
       onUncorrelatedError: this.options.onUncorrelatedError,
       onUnhandledRequest: this.options.onUnhandledRequest,
-      requestTimeoutMs: this.options.requestTimeoutMs
+      requestTimeoutMs: this.options.requestTimeoutMs,
+      workingSessionCount: this.options.workingSessionCount
     })
   }
 
   get connectionState(): ConnectionState {
     return this.state
+  }
+
+  /**
+   * Ms this client has seen no inbound frame (0 before the first attach).
+   * Read at the close edge it is how long the transport was already gone
+   * while the user watched.
+   */
+  get silenceMs(): number {
+    return this.channel.silenceMs
   }
 
   /** The connected canonical owner admits `clarify_batch` on `prompt.submit` (`client.capabilities`). */

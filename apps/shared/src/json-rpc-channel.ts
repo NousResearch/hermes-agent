@@ -1,5 +1,10 @@
 import type { CanonicalClientIdentity, ClientCapabilitiesResult } from './gateway-contract.generated.js'
 import type { GatewayEvent } from './gateway-events.js'
+import {
+  decideLivenessForceClose,
+  LIVENESS_REPROBE_DELAY_MS,
+  probeGatewayLiveness
+} from './gateway-liveness-policy.js'
 
 export type GatewayRequestId = number | string
 
@@ -154,6 +159,22 @@ export interface JsonRpcRequestChannelOptions {
    * WebSocket client's original contract).
    */
   heartbeatLiveness?: HeartbeatLiveness
+  /**
+   * Enables the STALL PROBE and supplies its in-flight-work signal: how many
+   * sessions currently report working (mid-turn) — same meaning as in
+   * `decideLivenessForceClose`. When at least one request is outstanding and a
+   * full heartbeat interval of TOTAL silence has passed with a ping
+   * unanswered, the channel probes `gateway.ping` (the socket reader answers
+   * it, never the serial control lane) instead of letting the user wait out
+   * the 45 s deadline; a probe failure defers (one bounded re-probe) while
+   * this reports work and drops the transport otherwise, `-32601` counts as
+   * alive. Every `JsonRpcGatewayClient` supplies it (default 0: a failed
+   * probe on a client with no session store has no innocent explanation, so
+   * the first failure drops — the policy's idle-socket arm). Absent, the
+   * stall probe stays off: a channel owner that holds its own contract (the
+   * Ink TUI over stdio) keeps exactly today's behaviour.
+   */
+  workingSessionCount?: () => number
   /** `setTimeout`/`setInterval` handles are `unref`'d when the runtime supports it (Node) so a pending call cannot pin the process. */
   unrefTimers?: boolean
   /**
@@ -228,6 +249,14 @@ export class JsonRpcRequestChannel {
   private heartbeatSequence = 0
   private readonly outstandingPings = new Set<string>()
   private lastLivenessAt = 0
+  /** Stall probe: a probe request is currently in flight (never two at once). */
+  private stallProbeInFlight = false
+  /** Stall probe: the CURRENT silence episode already started a probe cycle. */
+  private stallProbeEpisodeProbed = false
+  /** Stall probe: consecutive unanswered failures within the current episode. */
+  private stallProbeFailures = 0
+  /** Stall probe: bounded deferred re-probe armed after a failure while work is in flight. */
+  private stallProbeTimer: ReturnType<typeof setTimeout> | null = null
   /** The bound generation's backend counts `decline` as one client abstaining (see `ServerRequest.decline`). */
   private backendCountsDeclines = false
   /** The bound generation's canonical owner admits `clarify_batch` on `prompt.submit` (`client.capabilities`). */
@@ -242,9 +271,9 @@ export class JsonRpcRequestChannel {
   private capabilitiesReady: Promise<void> | null = null
   private readonly requestHandlers: ServerRequestHandler[] = []
   private readonly options: Required<
-    Omit<JsonRpcRequestChannelOptions, 'onEvent' | 'onHeartbeatFailure' | 'onRequestHandlerError' | 'onUncorrelatedError' | 'onUnhandledRequest'>
+    Omit<JsonRpcRequestChannelOptions, 'onEvent' | 'onHeartbeatFailure' | 'onRequestHandlerError' | 'onUncorrelatedError' | 'onUnhandledRequest' | 'workingSessionCount'>
   > &
-    Pick<JsonRpcRequestChannelOptions, 'onEvent' | 'onHeartbeatFailure' | 'onRequestHandlerError' | 'onUncorrelatedError' | 'onUnhandledRequest'>
+    Pick<JsonRpcRequestChannelOptions, 'onEvent' | 'onHeartbeatFailure' | 'onRequestHandlerError' | 'onUncorrelatedError' | 'onUnhandledRequest' | 'workingSessionCount'>
 
   constructor(options: JsonRpcRequestChannelOptions = {}) {
     this.options = {
@@ -261,7 +290,8 @@ export class JsonRpcRequestChannel {
       onUnhandledRequest: options.onUnhandledRequest,
       requestIdPrefix: options.requestIdPrefix ?? 'r',
       requestTimeoutMs: options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
-      unrefTimers: options.unrefTimers ?? false
+      unrefTimers: options.unrefTimers ?? false,
+      workingSessionCount: options.workingSessionCount
     }
   }
 
@@ -291,6 +321,15 @@ export class JsonRpcRequestChannel {
 
   get connected(): boolean {
     return this.transport !== null
+  }
+
+  /**
+   * Ms since the last frame received on the bound generation (0 before the
+   * first attach). Read at a socket's close edge it is the blind interval:
+   * how long the client saw nothing while the transport was already gone.
+   */
+  get silenceMs(): number {
+    return this.lastLivenessAt === 0 ? 0 : Math.max(0, Date.now() - this.lastLivenessAt)
   }
 
   /** Bind a new connection generation. Any previous generation's heartbeat stops; its pending calls are the owner's to reject. */
@@ -683,6 +722,10 @@ export class JsonRpcRequestChannel {
 
       if (!unanswered) {
         graceProbeSent = false
+        // Inbound is flowing again: the silence episode is over. A later
+        // episode may probe afresh, and its failure streak starts clean.
+        this.stallProbeEpisodeProbed = false
+        this.stallProbeFailures = 0
       }
 
       if (unanswered && now - this.lastLivenessAt >= this.options.heartbeatDeadlineMs) {
@@ -693,6 +736,26 @@ export class JsonRpcRequestChannel {
         }
 
         graceProbeSent = true
+      }
+
+      // Stall probe: a request the user is waiting on, an unanswered ping, and
+      // a full interval of TOTAL silence. The 45 s deadline was the only bound
+      // on an outage that begins while the user waits (#165247 — the ~51 s
+      // blind interval before the reconnect episode even starts), and the
+      // hidden-window grace above deliberately delays the deadline for local
+      // stalls. Probe the socket reader directly instead: one probe per silence
+      // episode (not per request, not per issue), judged by the existing
+      // force-close policy so a busy-but-alive backend keeps #95327's
+      // deferral. Opt-in: owners without `workingSessionCount` (Ink TUI) skip it.
+      if (
+        this.options.workingSessionCount !== undefined &&
+        unanswered &&
+        this.pending.size > 0 &&
+        !this.stallProbeInFlight &&
+        !this.stallProbeEpisodeProbed &&
+        now - this.lastLivenessAt >= this.options.heartbeatIntervalMs
+      ) {
+        this.runStallProbe()
       }
 
       const id = `heartbeat-${++this.heartbeatSequence}`
@@ -726,6 +789,96 @@ export class JsonRpcRequestChannel {
       clearInterval(this.heartbeatTimer)
       this.heartbeatTimer = null
     }
+
+    // A generation (or a failed transport) never carries stall-probe state
+    // into the next: no re-probe outlives the socket it was probing.
+    if (this.stallProbeTimer !== null) {
+      clearTimeout(this.stallProbeTimer)
+      this.stallProbeTimer = null
+    }
+
+    this.stallProbeInFlight = false
+    this.stallProbeEpisodeProbed = false
+    this.stallProbeFailures = 0
+  }
+
+  /**
+   * One liveness probe for the current silence episode. Success (or a
+   * `-32601` from a backend older than the ping) proves the transport and
+   * resets the streak; a failure is judged by `decideLivenessForceClose` —
+   * deferred work gets exactly one bounded re-probe, everything else drops
+   * the transport through the same `onHeartbeatFailure` exit the heartbeat
+   * deadline uses, so the reconnect owner's ladder, close attribution, and
+   * replay contract are unchanged.
+   */
+  private runStallProbe(): void {
+    const transport = this.transport
+
+    if (!transport) {
+      return
+    }
+
+    this.stallProbeInFlight = true
+    this.stallProbeEpisodeProbed = true
+
+    probeGatewayLiveness(this).then(
+      () => {
+        if (this.transport !== transport) {
+          return
+        }
+
+        this.stallProbeInFlight = false
+        this.stallProbeFailures = 0
+        this.stallProbeEpisodeProbed = false
+      },
+      (error: unknown) => {
+        if (this.transport !== transport) {
+          return
+        }
+
+        this.stallProbeInFlight = false
+
+        if (error instanceof JsonRpcGatewayError && error.code === -32601) {
+          // Older backend: every probe site counts it alive. The heartbeat
+          // deadline stays the only drop rule, as before this probe existed.
+          this.stallProbeFailures = 0
+          this.stallProbeEpisodeProbed = false
+
+          return
+        }
+
+        this.stallProbeFailures += 1
+
+        const decision = decideLivenessForceClose({
+          consecutiveFailures: this.stallProbeFailures,
+          workingSessionCount: this.options.workingSessionCount?.() ?? 0
+        })
+
+        if (!decision.close) {
+          const timer = setTimeout(() => {
+            this.stallProbeTimer = null
+
+            if (this.transport === transport) {
+              this.runStallProbe()
+            }
+          }, LIVENESS_REPROBE_DELAY_MS)
+
+          if (this.options.unrefTimers) {
+            unrefTimer(timer)
+          }
+
+          this.stallProbeTimer = timer
+
+          return
+        }
+
+        this.failHeartbeat(
+          error instanceof Error
+            ? new Error(`WebSocket stalled: liveness probe failed (${error.message})`)
+            : new Error('WebSocket stalled: liveness probe failed')
+        )
+      }
+    )
   }
 
   private failHeartbeat(error: Error): void {

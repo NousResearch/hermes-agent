@@ -51,6 +51,13 @@ def _plant(image: str, volume: str, path: str, uid: int, root_uid: int | None = 
          root_shell=True)
 
 
+def _start(name: str) -> list[str]:
+    """Start the existing container *name* and wait for its CMD; same output shape as :func:`_run`."""
+    r = subprocess.run(["docker", "start", "-a", name], capture_output=True, text=True, timeout=300, check=False)
+    assert r.returncode == 0, f"{r.stdout[-2000:]}\n{r.stderr[-2000:]}"
+    return [line for line in r.stdout.splitlines() if not line.startswith("[")]
+
+
 def _writable(image: str, volume: str, path: str) -> list[str]:
     """The runtime user's view of *path*: its owner, and whether it can append to it."""
     return _run(image, volume, "sh", "-c", f"stat -c %u {path}; (echo y >> {path}) 2>/dev/null && echo writable || echo denied",
@@ -91,3 +98,29 @@ def test_a_boot_under_another_uid_makes_the_next_remapped_boot_walk_again(built_
     _plant(built_image, volume, "/opt/data/projects/since.txt", 10000, root_uid=1000)
 
     assert _writable(built_image, volume, "/opt/data/projects/since.txt") == ["1000", "writable"]
+
+
+def test_a_restarted_container_still_reowns_what_its_record_does_not_cover(built_image: str, volume: str) -> None:
+    """`docker restart` keeps the remapped passwd, so the UID change is skipped; the re-own must not be:
+    a walk the first start never finished, or a record deleted to force one, is completed on the restart."""
+    name = f"{volume}-c"
+    script = "stat -c %u /opt/data/projects/old; (echo y >> /opt/data/projects/old) 2>/dev/null && echo writable || echo denied"
+    subprocess.run(["docker", "create", "--name", name, "-v", f"{volume}:/opt/data", "-e", _REMAP[0], "-e", _REMAP[1],
+                    built_image, "sh", "-c", script], capture_output=True, timeout=60, check=True)
+    try:
+        _plant(built_image, volume, "/opt/data/projects/old", 1000)
+        assert _start(name)[-2:] == ["1000", "writable"]  # the first start remaps and records the re-own
+        _plant(built_image, volume, "/opt/data/projects/old", 10000)
+        _run(built_image, volume, "-c", "rm /opt/data/.hermes-uid-remap", root_shell=True)
+
+        assert _start(name)[-2:] == ["1000", "writable"]
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60, check=False)
+
+
+def test_a_fifo_at_the_record_path_does_not_hang_the_boot(built_image: str, volume: str) -> None:
+    _run(built_image, volume, "true", env=_REMAP)
+    _run(built_image, volume, "-c", "rm /opt/data/.hermes-uid-remap && mkfifo /opt/data/.hermes-uid-remap", root_shell=True)
+    _plant(built_image, volume, "/opt/data/projects/old", 10000)
+
+    assert _writable(built_image, volume, "/opt/data/projects/old") == ["1000", "writable"]

@@ -31,7 +31,12 @@ import {
 } from '@/lib/keybinds/actions'
 import { handleApprovalKey, releaseApprovalKey } from '@/lib/keybinds/approval-keys'
 import { actionAllowedInInput, comboFromEvent, IS_MAC, isEditableTarget, isFocusWithin } from '@/lib/keybinds/combo'
-import { composerFocusKeysAllowed, isComposerFocusSoftCombo, typeToFocusChar } from '@/lib/keybinds/composer-focus-keys'
+import {
+  composerFocusKeysAllowed,
+  composerFocusSoftTypeChar,
+  isComposerFocusSoftCombo,
+  typeToFocusChar
+} from '@/lib/keybinds/composer-focus-keys'
 import { markKeybindHandled } from '@/lib/keybinds/handled-keys'
 import { registerBuiltinActionRunner } from '@/lib/keybinds/plugin-actions'
 import { stepReasoningEffort, writeSessionReasoningEffort } from '@/lib/reasoning-step'
@@ -663,7 +668,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
           }
 
           event.preventDefault()
-          requestComposerFocus('active', { typeChar: combo === '/' ? '/' : undefined })
+          requestComposerFocus('active', { typeChar: composerFocusSoftTypeChar(event, combo) })
 
           return
         }

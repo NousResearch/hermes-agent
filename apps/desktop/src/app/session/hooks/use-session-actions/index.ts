@@ -2165,7 +2165,9 @@ export function useSessionActions({
         // is already inside `preferredWithRuntimeChanges`, so this merge only adds the structure its text-only
         // snapshot cannot carry, and nothing once the owner's pending list shows the journaled turn finished.
         const inFlightRecovery = recoverInFlightTurnJournal(storedSessionId, preferredWithRuntimeChanges, {
-          keepPending: resumedRunning, owner: reread.owner, turnStartedAt: resumed.turn_started_at
+          keepPending: resumedRunning,
+          owner: reread.owner,
+          turnStartedAt: resumed.turn_started_at
         })
 
         recoveredInFlightTail = inFlightRecovery.applied
@@ -2354,8 +2356,10 @@ export function useSessionActions({
             : viewMessagesForReconcile()
 
           const fallbackRecovery = await recoverFallbackInFlightTurn(
-            storedSessionId, sessionRestScope, fallback,
-            reconcileAuthoritativeMessages(fallback.messages, previousMessages), isCurrentResume, () => $messages.get()
+            storedSessionId, sessionRestScope,
+            fallback,
+            reconcileAuthoritativeMessages(fallback.messages, previousMessages),
+            isCurrentResume, () => $messages.get()
           )
           if (!paintFallbackRecovery(isCurrentResume, fallbackRecovery, () => $messages.get(), setMessages)) {
             return

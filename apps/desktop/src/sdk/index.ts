@@ -122,6 +122,7 @@ import { sessionsHost } from './sessions'
 import { desktopSettings } from './settings'
 import { spellcheckHost } from './spellcheck'
 import { $viewport, type ViewportRect } from './viewport'
+import { redialWindowMachineForUserOpen } from './window-machine-open'
 
 /** Pane, status bar and titlebar slots; see `./areas` for the mount rules. */
 export * from './areas'
@@ -797,6 +798,11 @@ export const host = {
    *  against older behavior unchanged. */
   ensureAgent: async (connectionId: null | string | undefined, profile: string): Promise<void> =>
     ensureGatewayAgent(connectionId ?? null, (profile ?? '').trim() || 'default'),
+
+  /** Before a user-initiated open (row click, Open chat) of an agent: redial the window's own
+   *  machine when its socket is down, as the user's Reconnect would (see `./window-machine-open`). */
+  prepareUserOpen: (connectionId: null | string | undefined): Promise<void> =>
+    redialWindowMachineForUserOpen(connectionId),
 
   /** Session-list mutations (pin, reorder, colour) — see `./sessions`. */
   sessions: sessionsHost,
@@ -1871,7 +1877,11 @@ export {
   unpublishOverviewContribution
 } from '@/store/overview-contributions'
 export {
-  defaultAvatarIndexFor, formatOrbShape, parseOrbShape, type PortalAgentAvatarConfig, setPortalAgentAvatar
+  defaultAvatarIndexFor,
+  formatOrbShape,
+  parseOrbShape,
+  type PortalAgentAvatarConfig,
+  setPortalAgentAvatar
 } from '@/store/portal-agent-avatar'
 export { openPreview } from '@/store/preview'
 export { setProfileColor } from '@/store/profile'

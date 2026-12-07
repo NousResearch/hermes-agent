@@ -3,6 +3,7 @@ import { useStore } from '@nanostores/react'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { machineOrderKey } from '@/store/portal-agent-order'
 import { $gatewayState } from '@/store/session'
 
@@ -46,14 +47,20 @@ export function machineState(
   return waitingCloud ? 'open' : source ? (source.reachable ? 'open' : 'closed') : 'idle'
 }
 
-/** `machineState` for one machine, from the stores every surface shares. */
+/** `machineState` for one machine, from the stores every surface shares. A null id is the window's
+ *  own machine, keyed on its primary ROW (the recorded primary route, else the registry primary),
+ *  never only on the live connection: a Cloud primary parked on its Sign in again prompt has no
+ *  live connection yet, and must still read as that saved Cloud row. */
 export function useMachineState(connectionId: null | string): MachineState {
   const registry = useStore($connectionsRegistry)
   const roster = useStore($fleetRoster)
   const active = useStore($activeConnectionId)
+  const primaryRoute = useStore($primaryGatewayRoute)
   const gatewayState = useStore($gatewayState)
-  const selected = machineOrderKey(connectionId) === machineOrderKey(active)
-  const cloud = Boolean(registry?.connections.find(row => row.id === connectionId)?.cloudMachineId)
+  const windowRow = active ?? primaryRoute.connectionId ?? registry?.primary ?? null
+  const row = connectionId ?? windowRow
+  const selected = machineOrderKey(row) === machineOrderKey(windowRow)
+  const cloud = Boolean(registry?.connections.find(entry => entry.id === row)?.cloudMachineId)
 
-  return machineState(connectionId, selected, gatewayState, roster, cloud)
+  return machineState(row, selected, gatewayState, roster, cloud)
 }

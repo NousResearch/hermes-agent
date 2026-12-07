@@ -5,7 +5,7 @@ import { completionToApplyOnSubmit } from '@hermes/shared/slash-input'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
 import { TYPING_IDLE_MS } from '../config/timing.js'
-import { expandTokens, hasImageLabel, imageAttachments, isServerStaged, stripImageLabels } from '../domain/attachments.js'
+import { expandTokens, hasImageLabel, imageAttachments, stripImageLabels } from '../domain/attachments.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import { queueItem, type QueueItem } from '../hooks/useQueue.js'
 import { t } from '../i18n/runtime.js'
@@ -333,34 +333,6 @@ export function useSubmission(opts: UseSubmissionOptions) {
     [composerActions, gw, send]
   )
 
-  /**
-   * Drop the images a queue item still has staged. `/queue rm` and `/queue clear` abandon an item
-   * that was carrying files the gateway holds in `attached_images`; `discardDraft` only reaches the
-   * current draft, so without this the files surface on the next ordinary turn.
-   */
-  const releaseQueuedImages = useCallback(
-    (item?: QueueItem) => {
-      // A canonical gateway is normally client-staged, but a remote one uploads through
-      // `image.attach_bytes`; ask the gateway whenever it could hold the bytes.
-      if (!isServerStaged(gw)) {
-        return
-      }
-
-      for (const image of item?.images ?? []) {
-        const target = image.sid ?? getUiState().sid
-
-        if (!target) {
-          continue
-        }
-
-        void gw
-          .request<{ detached?: boolean }>('image.detach', { path: image.path, session_id: target })
-          .catch(() => undefined)
-      }
-    },
-    [gw]
-  )
-
   const dispatchSubmission = useCallback(
     (input: string | QueueItem) => {
       if (typeof input !== 'string') {
@@ -464,9 +436,8 @@ export function useSubmission(opts: UseSubmissionOptions) {
                 items: composerRefs.queueRef.current,
                 refresh: () => composerActions.setQueueEdit(null),
                 removeAt: index => {
-                  // The item being dropped may still have files staged for it. `discardDraft` covers
-                  // the current draft only, so release the item's own before it leaves the queue.
-                  releaseQueuedImages(composerRefs.queueRef.current[index])
+                  // `removeQueue` releases the item's own staged files before it leaves the queue:
+                  // `discardDraft` covers the current draft only.
                   composerActions.removeQueue(index)
                 },
                 rows: composerState.queuedDisplay
@@ -599,7 +570,6 @@ export function useSubmission(opts: UseSubmissionOptions) {
       gw,
       handleBusyInput,
       interpolate,
-      releaseQueuedImages,
       send,
       sendQueued,
       shellExec,

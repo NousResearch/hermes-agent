@@ -538,6 +538,34 @@ it('removing a queued item releases the images its draft staged', async () => {
 })
 
 /**
+ * A queue row leaves the queue from two places: the typed `/queue rm`/`clear` path and Ctrl+X on a
+ * cycled row. The release belongs to the removal itself, so neither caller can forget it.
+ */
+it('removing a queued row with Ctrl+X releases the images its draft staged', async () => {
+  const h = mount(false)
+
+  try {
+    await h.submit('/image /owned.png')
+    await vi.waitFor(() => expect(h.pending).toHaveLength(1))
+    h.pending[0]!.finish('/owned.png')
+    await flush()
+    await vi.waitFor(() => expect(h.composer.state.input).toContain('[[ Image 1 ]]'))
+
+    await h.submit(`${h.composer.state.input} /queue remind me later`)
+    await flush()
+    expect(h.images.get('owner')).toEqual(['/owned.png'])
+
+    // Exactly what the Ctrl+X branch does: drop the cycled row, then clear the composer.
+    h.composer.actions.removeQueue(0)
+    h.composer.actions.discardDraft()
+    await flush()
+
+    expect(h.composer.refs.queueRef.current).toHaveLength(0)
+    expect(h.images.get('owner')).toEqual([])
+  } finally { h.close() }
+})
+
+/**
  * Canonical gateways stage chips client-side, so `image.detach` has nothing to drop there. Calling
  * it anyway answers `detached: false`, and the resulting "may still be sent" warning would train
  * users to ignore the one warning that reports a real leak.

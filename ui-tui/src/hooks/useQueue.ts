@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { isServerQueued } from '../app/pendingBubbles.js'
 import { captureDestination, type SubmissionDestination } from '../app/submissionDestination.js'
 import { $uiState, getUiState, patchUiState } from '../app/uiStore.js'
+import { isServerStaged } from '../domain/attachments.js'
 import { t } from '../i18n/runtime.js'
 import {
   loadPendingInputs,
@@ -108,7 +109,10 @@ function nextQueueCreatedAt(floor = 0): number {
 // `gw` owns server-queued rows: the authority's pending fanout is rendered
 // after this client's unconfirmed local items, and deleting/editing one goes
 // through `prompt.cancel` — the next fanout, not a local splice, retires it.
-export function useQueue(gw?: { request: (method: string, params: Record<string, unknown>) => Promise<unknown> }) {
+export function useQueue(gw?: {
+  request: (method: string, params: Record<string, unknown>) => Promise<unknown>
+  isCanonical?: boolean
+}) {
   const ui = useStore($uiState)
   const queues = useRef(new Map<string, PendingQueue>())
   const unbound = useRef<PendingQueue>({ edit: null, items: [] })
@@ -499,6 +503,33 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
     [getQueue, claim, cancelServerRow, draft, serverRowAt, syncQueue]
   )
 
+  /**
+   * Ask the gateway to forget the files it staged for a queued item's draft. An item leaves the
+   * queue for reasons other than sending — Ctrl+X, `/queue rm`, `/queue clear` — and the files it
+   * holds are only on the item, never in the composer, so `discardDraft` cannot reach them. Left
+   * staged, an image the user deleted rides into the next ordinary turn.
+   */
+  const releaseItemImages = useCallback(
+    (item?: QueueItem) => {
+      // A local canonical chip is a client-cache file, but a remote canonical session uploads
+      // through `image.attach_bytes`; ask the gateway whenever it could hold the bytes.
+      if (!item?.images?.length || !gw || !isServerStaged(gw)) {
+        return
+      }
+
+      for (const image of item.images) {
+        const target = image.sid ?? getUiState().sid
+
+        if (!target) {
+          continue
+        }
+
+        void gw.request('image.detach', { path: image.path, session_id: target }).catch(() => undefined)
+      }
+    },
+    [gw]
+  )
+
   const removeQ = useCallback(
     (i: number) => {
       const server = serverRowAt(i)
@@ -514,13 +545,14 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
       const item = queueRef.current[i]
 
       if (item) {
+        releaseItemImages(item)
         removePendingInput(item)
       }
 
       removeAtInPlace(queueRef.current, i)
       syncQueue()
     },
-    [queueRef, syncQueue, cancelServerRow, serverRowAt]
+    [queueRef, syncQueue, releaseItemImages, cancelServerRow, serverRowAt]
   )
 
   return {

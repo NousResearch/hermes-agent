@@ -137,7 +137,7 @@ class _Board:
 
 # --- cases -------------------------------------------------------------------------------
 
-def _bound_restart(board):
+def _bound_restart(board, monkeypatch):
     run_id = board.running("t", stop="gateway_restart")
     board.tick()
     row, run = board.state("t"), board.run(run_id)
@@ -147,13 +147,13 @@ def _bound_restart(board):
     assert run["metadata"]["host_loss"] == "gateway_restart"
 
 
-def _bound_no_note(board):
+def _bound_no_note(board, monkeypatch):
     board.running("t")
     board.tick()
     assert board.state("t")["consecutive_failures"] == 1
 
 
-def _unbound_ttl(board):
+def _unbound_ttl(board, monkeypatch):
     run_id = board.running("t", bound=False, claim_expires_in=-1800, stop="gateway_shutdown")
     board.tick()
     row, run = board.state("t"), board.run(run_id)
@@ -162,7 +162,7 @@ def _unbound_ttl(board):
     assert run["metadata"]["host_loss"] == "gateway_shutdown"
 
 
-def _restart_wave(board):
+def _restart_wave(board, monkeypatch):
     cards = ["t1", "t2", "t3"]
     for tid in cards:
         board.running(tid, stop="gateway_restart")
@@ -171,10 +171,77 @@ def _restart_wave(board):
     assert states == {tid: ("ready", 0) for tid in cards}
 
 
-def _wrong_claim(board):
+def _wrong_claim(board, monkeypatch):
     board.running("t", stop="gateway_restart", stop_claim=f"{HOST}:1")
     board.tick()
     assert board.state("t")["consecutive_failures"] == 1
+
+
+def _spacing(board, monkeypatch):
+    monkeypatch.setenv("HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS", "300")
+    run_id = board.running("t", stop="gateway_restart")
+    board.tick()
+    assert kbd.check_respawn_guard(board.conn, "t") == "infrastructure_cooldown"
+    board.conn.execute("UPDATE task_runs SET ended_at = ended_at - 301 WHERE id = ?", (run_id,))
+    board.conn.commit()
+    assert kbd.check_respawn_guard(board.conn, "t") is None
+
+
+def _lose(board, tid, n, *, last_trips=False):
+    """``n`` more noted restart losses of ``tid``, one tick each. Each leaves the card ready,
+    except the last one when ``last_trips``."""
+    for i in range(n):
+        if board.conn.execute("SELECT 1 FROM tasks WHERE id = ?", (tid,)).fetchone():
+            board.rerun(tid, stop="gateway_restart")
+        else:
+            board.running(tid, stop="gateway_restart")
+        board.tick()
+        if not (last_trips and i == n - 1):
+            assert board.state(tid)["status"] == "ready", f"loss {i + 1} of {n}"
+
+
+def _closed_run(board, tid, outcome):
+    now = int(time.time())
+    board.conn.execute(
+        "INSERT INTO task_runs (task_id, profile, status, outcome, started_at, ended_at) "
+        "VALUES (?, 'fan', ?, ?, ?, ?)", (tid, outcome, outcome, now - 60, now))
+    board.conn.commit()
+
+
+def _gave_up(board, tid) -> dict:
+    (payload,) = [json.loads(r[0]) for r in board.conn.execute(
+        "SELECT payload FROM task_events WHERE task_id = ? AND kind = 'gave_up'", (tid,))]
+    return payload
+
+
+def _self_restart_cap(board, monkeypatch):
+    """A card whose own work keeps restarting its gateway still parks, at the streak cap."""
+    _lose(board, "t", 3, last_trips=True)
+    assert board.state("t")["status"] == "blocked"
+    gave_up = _gave_up(board, "t")
+    assert (gave_up["host_losses"], gave_up["host_loss_limit"], gave_up["sticky"]) == (3, 3, True)
+
+
+def _cap_rate_limited_neutral(board, monkeypatch):
+    _lose(board, "t", 2)
+    _closed_run(board, "t", "rate_limited")
+    _lose(board, "t", 1, last_trips=True)
+    assert board.state("t")["status"] == "blocked"
+
+
+def _cap_completed_resets(board, monkeypatch):
+    _lose(board, "t", 2)
+    _closed_run(board, "t", "completed")
+    _lose(board, "t", 1)
+    assert board.state("t")["status"] != "blocked"
+
+
+def _cap_unblock_resets(board, monkeypatch):
+    _lose(board, "t", 3, last_trips=True)
+    assert board.state("t")["status"] == "blocked"
+    assert kb.unblock_task(board.conn, "t")
+    _lose(board, "t", 1)
+    assert board.state("t")["status"] == "ready"
 
 
 CASES = {
@@ -183,9 +250,14 @@ CASES = {
     "unbound-ttl": _unbound_ttl,
     "restart-wave": _restart_wave,
     "wrong-claim": _wrong_claim,
+    "spacing": _spacing,
+    "self-restart-cap": _self_restart_cap,
+    "cap-rate-limited-neutral": _cap_rate_limited_neutral,
+    "cap-completed-resets": _cap_completed_resets,
+    "cap-unblock-resets": _cap_unblock_resets,
 }
 
 
 @pytest.mark.parametrize("case", list(CASES))
-def test_host_loss_booking(board, case):
-    CASES[case](board)
+def test_host_loss_booking(board, monkeypatch, case):
+    CASES[case](board, monkeypatch)

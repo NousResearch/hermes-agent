@@ -26,6 +26,11 @@ export function cloudPrimaryRow() {
   return cloudPrimaryRowOf($connectionsRegistry.get(), $primaryGatewayRoute.get())
 }
 
+/** The id of the window's Cloud primary row, or null when its primary is not a Cloud machine. */
+export function cloudPrimaryRowId(): null | string {
+  return cloudPrimaryRow()?.id ?? null
+}
+
 function cloudPrimaryRowOf(registry: DesktopConnectionsRegistry | null, route: PrimaryGatewayRoute) {
   const id = windowPrimaryRowId(registry, route)
 

@@ -1,5 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { queryClient } from '@/lib/query-client'
@@ -1224,4 +1225,86 @@ it('does not request the check for managed installs until a provider source is r
   await waitFor(() => expect(api).toHaveBeenCalledTimes(1))
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
   expect(api.mock.calls.map(([request]) => request.path)).toEqual(['/api/skills/hub/official'])
+})
+
+// The failure filter in `useProviderUpdates` keeps the check-failure path to the sources whose
+// installs it checked. A failed row naming any other source is not this profile's concern: no
+// alert, and the answer is kept for the stale time like a clean one.
+const failedRow = (id: string) => ({ updates: [], provider_errors: [{ source: id, code: 'timeout', message: 'Catalog request timed out.' }] })
+const answerUpdates = (body: unknown) => {
+  const original = api.getMockImplementation()!
+  api.mockImplementation((request: { path: string }) => request.path === '/api/skills/hub/updates' ? Promise.resolve(body) : original(request))
+}
+
+it('hub-only profile: a failed source row raises no alert and the answer is kept for the stale time', async () => {
+  answerUpdates(failedRow(source.id))
+  const view = setup(hubSkills)
+  await teamCard()
+  await waitFor(() => expect(requests('updates')).toHaveLength(1))
+  await settle()
+  expect(screen.queryAllByRole('alert')).toHaveLength(0)
+  view.unmount()
+  setup(hubSkills)
+  await teamCard()
+  await settle()
+  expect(screen.queryAllByRole('alert')).toHaveLength(0)
+  expect(requests('updates')).toHaveLength(1)
+})
+
+it('managed profile: a failure naming a source that was not checked raises no alert and is kept', async () => {
+  answerUpdates(failedRow('plugin.0000.other'))
+  const view = setup([managedAtLatest()])
+  await teamCard()
+  await waitFor(() => expect(requests('updates')).toHaveLength(1))
+  await settle()
+  expect(screen.queryAllByRole('alert')).toHaveLength(0)
+  view.unmount()
+  setup([managedAtLatest()])
+  await teamCard()
+  await settle()
+  expect(screen.queryAllByRole('alert')).toHaveLength(0)
+  expect(requests('updates')).toHaveLength(1)
+})
+
+// The source rail lists every ready source, not only the ones with a visible row: a source whose
+// library is empty right now is still a place the user can filter to and a facet to retire later.
+it('keeps a ready source with no visible rows in the source rail', async () => {
+  searchResponse = { results: [], next_cursor: null }
+  setup()
+  await screen.findByText('This source has no matching skills.')
+  fireEvent.click(screen.getByRole('button', { name: 'Source' }))
+  expect(screen.getByRole('button', { name: source.label, pressed: false })).toBeTruthy()
+})
+
+// The agent layout opens the inspector as a dialog of its own; starting a review from it must
+// close that inspector so the review dialog stands alone, as it does in the card layout.
+it('agent layout replaces the inspector with the review instead of stacking two dialogs', async () => {
+  queryClient.setQueryData(['public-catalog', 'skills'], [])
+  render(<MemoryRouter><QueryClientProvider client={queryClient}><SkillCatalog agentLayout profile={profile} renderInstalledDetail={() => null} skills={[]} /></QueryClientProvider></MemoryRouter>)
+  fireEvent.click(await screen.findByRole('button', { name: 'Example skill' }))
+  const inspector = await screen.findByRole('dialog', { name: 'Example skill' })
+  fireEvent.click(within(inspector).getByRole('button', { name: 'Install Example skill' }))
+  await screen.findByRole('button', { name: 'Confirm install' })
+  expect(window.document.querySelectorAll('[role="dialog"]')).toHaveLength(1)
+  expect(screen.queryByRole('dialog', { name: 'Example skill' })).toBeNull()
+})
+
+// A public feed row that names a managed install by identifier merges into it. The merged row is
+// still the managed install: it keeps the provider (reviewed actions, provider detail) and the
+// check's management verdict (no update offer while the check says current).
+it('a public row merged into a managed install keeps its provider actions and management verdict', async () => {
+  queryClient.setQueryData(['public-catalog', 'skills'], parseCatalog('skills', [
+    { name: 'Example skill', description: 'Public mirror of the team skill', source: 'github', identifier, installIdentifier: identifier }
+  ]))
+  setup([managedAtLatest()])
+  const card = await teamCard()
+  await checkRequested()
+  await within(card).findByRole('button', { name: 'Review uninstall' })
+  expect(within(card).queryByRole('button', { name: 'Review update' })).toBeNull()
+  expect(screen.getAllByRole('article')).toHaveLength(1)
+  fireEvent.click(within(card).getByRole('button', { name: 'Example skill' }))
+  const dialog = screen.getByRole('dialog')
+  await within(dialog).findByText('Installed')
+  expect(within(dialog).getByRole('button', { name: 'Review uninstall' })).toBeTruthy()
+  expect(within(dialog).queryByRole('button', { name: 'Review update' })).toBeNull()
 })

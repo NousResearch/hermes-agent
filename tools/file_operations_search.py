@@ -1550,9 +1550,9 @@ class SearchMixin:
         rg, pat = self._quote_executable(rg_executable), self._escape_shell_arg(pattern, translate_path=False)
         reads = []
         for m in long_rows:
-            path = self._escape_shell_arg(m.path)
+            path, rg_path = self._escape_shell_arg(m.path), self._escape_native_tool_arg(m.path)  # rg is native
             reads.append(
-                f"o=$({rg} -n -o -b --max-columns 64 -e {pat} -- {path} 2>/dev/null | grep -m1 '^{m.line_number}:'"
+                f"o=$({rg} -n -o -b --max-columns 64 -e {pat} -- {rg_path} 2>/dev/null | grep -m1 '^{m.line_number}:'"
                 f" | cut -d: -f2); case \"$o\" in ''|*[!0-9]*) ;; *) s=$((o > {span} ? o - {span} : 0)); "
                 f"echo $((o - s)); tail -c +$((s + 1)) {path} 2>/dev/null | head -c {2 * span} | base64;; esac")
         segments, _, _ = self._fenced_read(*reads)

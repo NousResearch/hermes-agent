@@ -362,11 +362,14 @@ class SharedMetricsStore:
         recorded: list[bool] = []
 
         def write(connection: sqlite3.Connection) -> None:
+            # ISO days order as text. The latch only moves forward, so a write queued from an earlier
+            # day never reopens or rewinds one; a latch dated after today (a clock set ahead, then
+            # corrected) is the one exception, so a corrected clock records again at once.
             changed = connection.execute(
                 "INSERT INTO telemetry_state(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE"
-                # ISO days order as text: a write queued from an earlier day never reopens or rewinds one.
-                " SET value = excluded.value WHERE telemetry_state.value < excluded.value",
-                (key, today),
+                " SET value = excluded.value"
+                " WHERE telemetry_state.value < excluded.value OR telemetry_state.value > ?",
+                (key, today, _utc_now().date().isoformat()),
             ).rowcount
             if changed:
                 self._install_id(connection)

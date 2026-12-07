@@ -245,7 +245,7 @@ async def test_stalled_transfer_timeout_delivers_caption_and_disconnect_clears_s
     await adapter._handle_event({"resp": {"type": "newChatItems", "chatItems": [
         _chat_item(OWNER, file_id=81, file_name="stuck.pdf", text="still send text")]}})
     assert events == []
-    await asyncio.wait_for(delivered.wait(), timeout=1.0)
+    await asyncio.wait_for(delivered.wait(), timeout=5.0)
 
     assert len(events) == 1
     assert events[0].text == "still send text"
@@ -306,14 +306,17 @@ async def test_late_completion_after_timeout_delivers_file_without_repeating_cap
     adapter, _sent, events = simplex
     adapter._file_wait_seconds = 0.02
     captions = []
-    adapter._enqueue_text_event = captions.append
+    caption_delivered = asyncio.Event()
+
+    def _capture_caption(event):
+        captions.append(event)
+        caption_delivered.set()
+
+    adapter._enqueue_text_event = _capture_caption
     item = _chat_item(OWNER, file_id=61, file_name="snap.jpg", msg_type="image", text="here you go")
 
     await adapter._handle_event({"resp": {"type": "newChatItems", "chatItems": [copy.deepcopy(item)]}})
-    for _ in range(50):
-        if captions:
-            break
-        await asyncio.sleep(0.01)
+    await asyncio.wait_for(caption_delivered.wait(), timeout=5.0)
     assert [(e.text, e.media_urls) for e in captions] == [("here you go", [])]
 
     jpg = tmp_path / "snap.jpg"

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 vi.mock('./right-rail/preview', () => ({
@@ -456,5 +457,33 @@ describe('preview tiles mirror the visible session tabs', () => {
     expect(previews).toHaveLength(2)
     expect(chat?.panes).toEqual(['workspace'])
     expect(new Set(previews.map(id => model.findGroupOfPane(layout, id)?.id)).size).toBe(1)
+  })
+
+  it('retargets an open file preview tab on rename without stealing focus away from Files', async () => {
+    const { model, preview, session, tree } = await setup()
+    const { registry } = await import('@/contrib/registry')
+    registry.register({ area: 'panes', id: 'files', data: { placement: 'right' }, render: () => null })
+
+    session.$selectedStoredSessionId.set('sess-1')
+    preview.openPreview({
+      kind: 'file',
+      label: 'notes.txt',
+      language: 'text',
+      path: '/work/notes.txt',
+      previewKind: 'text',
+      source: '/work/notes.txt',
+      url: 'file:///work/notes.txt'
+    })
+
+    const previewPane = tree.treePanesWithPrefix('preview-tile:')[0]
+    expect(previewPane).toBeTruthy()
+    tree.$layoutTree.set(model.split('row', [model.group(['workspace']), model.group(['files', previewPane], { active: 'files', id: 'grp-right' })]))
+
+    preview.retargetPreviewTabsForRename('/work/notes.txt', '/work/renamed.txt')
+
+    const rightGroup = model.findGroup(tree.$layoutTree.get()!, 'grp-right')
+    expect(rightGroup?.active).toBe('files')
+    expect(preview.$previewTabs.get()[0]?.target.path).toBe('/work/renamed.txt')
+    expect(preview.$previewTabs.get()[0]?.target.label).toBe('renamed.txt')
   })
 })

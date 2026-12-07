@@ -13,7 +13,7 @@ import {
   recordPortalBackendProjectSupport
 } from '@/store/portal-projects'
 import type * as PortalProjectsSync from '@/store/portal-projects-sync'
-import { restorePortalSessionMembershipSynced } from '@/store/portal-projects-sync'
+import { moveSessionToPortalProjectSynced, restorePortalSessionMembershipSynced } from '@/store/portal-projects-sync'
 import { refreshProjectTree } from '@/store/projects'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -551,5 +551,68 @@ it('reads an older project chat’s filing from its hydrated project rows, so Un
     owner,
     'old-chat',
     expect.objectContaining({ backendSupported: true, storedProjectId: 'p_alpha' })
+  )
+})
+
+it('passes git_repo_root to the Portal project submenu so deeper repo-owned worktrees are active and movable to the cwd project', async () => {
+  $shellChoice.set(true)
+  const owner = { connectionId: 'remote-b', profile: 'research' }
+  recordPortalBackendProjectSupport(owner, true)
+  mergeBackendPortalProjects(owner, [
+    { id: 'p_wt', name: 'Worktree Folder', primary_path: '/wt' },
+    { id: 'p_repo', name: 'Canonical Repo', primary_path: '/repos/app' }
+  ])
+  const wtChat = {
+    connection_id: 'remote-b',
+    cwd: '/wt/chat',
+    git_repo_root: '/repos/app',
+    id: 'wt-chat',
+    profile: 'research',
+    project_id: null,
+    started_at: 1
+  }
+  $portalProjectSessions.set({
+    [portalProjectCacheKey(owner, 'p_repo')]: {
+      failed: false,
+      loading: false,
+      sessionCount: 1,
+      sessionIds: ['wt-chat'],
+      sessions: [wtChat as SessionInfo]
+    }
+  })
+  render(
+    <SessionActionsMenu ownerRoute={owner} profile="research" sessionId="wt-chat" title="WT chat">
+      <button>Actions</button>
+    </SessionActionsMenu>
+  )
+  fireEvent.keyDown(screen.getByRole('button', { name: 'Actions' }), { key: 'Enter' })
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Move to project' }))
+
+  const repoItem = await screen.findByRole('menuitem', { name: 'Canonical Repo' })
+  vi.mocked(moveSessionToPortalProjectSynced).mockClear()
+  vi.mocked(notify).mockClear()
+  fireEvent.click(repoItem)
+  expect(moveSessionToPortalProjectSynced).not.toHaveBeenCalled()
+
+  fireEvent.keyDown(screen.getByRole('button', { name: 'Actions' }), { key: 'Enter' })
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Move to project' }))
+  const wtItem = await screen.findByRole('menuitem', { name: 'Worktree Folder' })
+  fireEvent.click(wtItem)
+  await waitFor(() => expect(notify).toHaveBeenCalled())
+  expect(moveSessionToPortalProjectSynced).toHaveBeenCalledWith(
+    owner,
+    'wt-chat',
+    expect.objectContaining({ id: 'p_wt' })
+  )
+  const toast = vi.mocked(notify).mock.calls.at(-1)?.[0] as { action: { onClick: () => void }; message: string }
+  expect(toast.message).toBe('Moved to Worktree Folder.')
+  toast.action.onClick()
+  expect(restorePortalSessionMembershipSynced).toHaveBeenCalledWith(
+    owner,
+    'wt-chat',
+    expect.objectContaining({
+      backendSupported: true,
+      fallbackProject: expect.objectContaining({ id: 'p_repo' })
+    })
   )
 })

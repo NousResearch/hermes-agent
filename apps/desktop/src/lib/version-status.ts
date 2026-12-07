@@ -57,6 +57,10 @@ export interface VersionStatusInput {
   /** An update the commit count can't express (shallow clones, pip installs). */
   updateAvailable?: boolean
   version?: null | string
+  /** Optional statusbar hint while waiting on active work before restarting. */
+  waitingHint?: string
+  /** Optional tooltip lead line while waiting on active work. */
+  waitingTooltip?: string
 }
 
 export interface VersionStatusResult {
@@ -101,6 +105,16 @@ function pendingLines({ available, behind, branch, copy, latestTag, rollback, st
   return lines
 }
 
+function busyLead(waitingTooltip: string | undefined, applyMessage: string | undefined, copy: VersionStatusCopy): string {
+  return waitingTooltip || applyMessage || copy.updateInProgress
+}
+
+function busyLabel(base: string, restarting: boolean, copy: VersionStatusCopy, waitingHint?: string): string {
+  const tag = restarting ? copy.restart : waitingHint || copy.update
+
+  return `${base} · ${tag}`
+}
+
 export function resolveVersionStatus({
   applyMessage,
   applying,
@@ -115,7 +129,9 @@ export function resolveVersionStatus({
   sha = null,
   target,
   updateAvailable,
-  version: rawVersion = null
+  version: rawVersion = null,
+  waitingHint,
+  waitingTooltip
 }: VersionStatusInput): VersionStatusResult {
   // The label names the distance past the release; the commit stays in the
   // tooltip and the expanded version details.
@@ -146,7 +162,7 @@ export function resolveVersionStatus({
   const hint = busy ? '' : !stable && behind > 0 ? ` (+${behind})` : available ? ` (${copy.update})` : ''
 
   const tooltip = [
-    busy && (applyMessage || copy.updateInProgress),
+    busy && busyLead(waitingTooltip, applyMessage, copy),
     ...(busy
       ? []
       : pendingLines({ available, behind, branch: client ? branch : 'main', copy, latestTag, rollback, stable })),
@@ -161,7 +177,7 @@ export function resolveVersionStatus({
 
   return {
     hasUpdate: !busy && available,
-    label: busy ? `${base} · ${restarting ? copy.restart : copy.update}` : `${base}${hint}`,
+    label: busy ? busyLabel(base, restarting, copy, waitingHint) : `${base}${hint}`,
     tooltip: tooltip || undefined,
     unknown: !version && !(client && sha)
   }

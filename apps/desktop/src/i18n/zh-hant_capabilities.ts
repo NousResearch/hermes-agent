@@ -17,6 +17,13 @@ export const zhHantCapabilities = {
       ...zhHantPluginPreviewAccess,
       ...zhHantPluginUpdateAll,
       pageBlurb: '外掛可以擴充本應用程式、代理，或兩者 — 每一部分都有自己的開關。',
+      restartRequired: '需要重新啟動',
+      restartRequiredTip: '重新啟動 Hermes 後此外掛才會生效。',
+      restartRequiredToast: (name: string) => `${name} 已開啟。重新啟動 Hermes 後生效。`,
+      restartRequiredBanner: (count: number, names: string) =>
+        count === 1
+          ? `${names} 需要重新啟動 Hermes 才能生效。`
+          : `${count} 個外掛需要重新啟動 Hermes 才能生效：${names}。`,
       folderAccess: {
         title: '資料夾存取',
         hint: (name: string) => `${name} 可以讀取和修改這些資料夾中的檔案。撤銷後立即生效。`,

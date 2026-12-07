@@ -252,7 +252,7 @@ def release_computer_use_session(session_id: str) -> bool:
     if backend is None:
         return False
     _stop_backend(backend, call_lock,
-                  lambda e: logger.debug("computer_use backend release failed for session %s", sid, exc_info=True))
+                  lambda e: logger.debug("computer_use backend release failed for session %s", sid, exc_info=e))
     return True
 
 @atexit.register

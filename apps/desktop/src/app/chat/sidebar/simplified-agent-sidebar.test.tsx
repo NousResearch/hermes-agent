@@ -401,6 +401,90 @@ describe('Portal sidebar', () => {
     expect($sessions.get()).toBe(original)
   })
 
+  it('pages older chats only inside the expanded agent whose list is truncated (HADESK-268)', async () => {
+    $sessions.set([
+      ...$sessions.get(),
+      makeSessionInfo({ id: 'research-note', title: 'Research note', profile: 'research' })
+    ])
+    $sessionProfilesTruncated.set({ default: true })
+    const loadMore = vi.fn()
+    mount({ onLoadMoreSessions: loadMore })
+    const hermes = () => screen.getByRole('group', { name: /^Hermes ·/ })
+
+    // The one Load more sits in the truncated agent's own list, not at the foot of the sidebar.
+    expect(await screen.findAllByRole('button', { name: 'Load more' })).toHaveLength(1)
+    expect(within(hermes()).getByRole('button', { name: 'Load more' })).toBeTruthy()
+    expect(
+      within(screen.getByRole('group', { name: /^Research ·/ })).queryByRole('button', { name: 'Load more' })
+    ).toBeNull()
+    fireEvent.click(within(hermes()).getByRole('button', { name: 'Load more' }))
+    expect(loadMore).toHaveBeenCalledTimes(1)
+
+    // A collapsed agent offers its Expand toggle, never paging.
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse: Hermes' }))
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Expand: Hermes' }))
+    expect(await within(hermes()).findByRole('button', { name: 'Load more' })).toBeTruthy()
+  })
+
+  it('keeps an agent whose loaded chats are all pinned foldable while its older chats are unloaded', async () => {
+    // Research's only loaded chat is pinned, so its own list starts empty: the page still waiting on
+    // the backend is what the list holds, and the agent folds over it.
+    $sessionProfilesTruncated.set({ research: true })
+    mount()
+    const research = () => screen.getByRole('group', { name: /^Research ·/ })
+
+    expect(await within(research()).findByRole('button', { name: 'Load more' })).toBeTruthy()
+    fireEvent.click(within(research()).getByRole('button', { name: 'Collapse: Research' }))
+    expect(within(research()).queryByRole('button', { name: 'Load more' })).toBeNull()
+    fireEvent.click(within(research()).getByRole('button', { name: 'Expand: Research' }))
+    expect(await within(research()).findByRole('button', { name: 'Load more' })).toBeTruthy()
+  })
+
+  it('keeps an unloaded messaging page reachable from the agents that may own it', async () => {
+    $sessions.set([
+      ...$sessions.get(),
+      makeSessionInfo({ id: 'research-note', title: 'Research note', profile: 'research' })
+    ])
+    const telegram = makeSessionInfo({ id: 'tg', source: 'telegram', connection_id: 'local', profile: 'default' })
+    $messagingSessions.set([telegram])
+    $messagingTruncated.set(true)
+    vi.spyOn(apiClient, 'hermesApi').mockResolvedValue({
+      sessions: [telegram],
+      total: 2,
+      profile_totals: { default: 1, research: 1 }
+    })
+    const actions = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
+    mount({ onLoadMoreMessaging: actions.result.current.loadMoreMessagingForPlatform })
+    const hermes = () => screen.getByRole('group', { name: /^Hermes ·/ })
+    const research = () => screen.getByRole('group', { name: /^Research ·/ })
+
+    // Which profile the unloaded Telegram chats belong to is not known yet: folding the agent whose
+    // chat was loaded hands the pager to the agents still open.
+    expect(await within(hermes()).findByRole('button', { name: 'Load more' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse: Hermes' }))
+    expect(await within(research()).findByRole('button', { name: 'Load more' })).toBeTruthy()
+
+    // A page reports each profile's share: the other Telegram chat is Research's, so its pager stays
+    // with Research even after Hermes opens again.
+    fireEvent.click(within(research()).getByRole('button', { name: 'Load more' }))
+    await waitFor(() => expect($messagingPlatformTotals.get()).toMatchObject({ 'research:telegram': 1 }))
+    fireEvent.click(screen.getByRole('button', { name: 'Expand: Hermes' }))
+    await waitFor(() =>
+      expect(within(research()).getByRole('button', { name: 'Load more' }).hasAttribute('disabled')).toBe(false)
+    )
+    expect(within(hermes()).queryByRole('button', { name: 'Load more' })).toBeNull()
+  })
+
+  it('offers Show less after a page only when folding would hide a chat', async () => {
+    $sessionProfilesTruncated.set({ default: true })
+    mount()
+    const hermes = () => screen.getByRole('group', { name: /^Hermes ·/ })
+
+    fireEvent.click(await within(hermes()).findByRole('button', { name: 'Load more' }))
+    expect(within(hermes()).queryByRole('button', { name: 'Show less' })).toBeNull()
+  })
+
   it('retains agent expansion across navigation remounts and hide/show', () => {
     $sessions.set([
       ...$sessions.get(),
@@ -855,15 +939,14 @@ describe('Portal sidebar', () => {
     expect(alpha.textContent).not.toContain('hidden')
     expect(alpha.getAttribute('aria-current')).toBe('true')
     expect(beta.hasAttribute('aria-current')).toBe(false)
-    expect(within(alpha).getByText('Connected')).toBeTruthy()
-    expect(within(beta).getByText('Offline')).toBeTruthy()
+    expect(alpha.querySelector('.portal-status-value')?.textContent).toBe('Connected')
+    expect(beta.querySelector('.portal-status-value')?.textContent).toBe('Offline')
     act(() => $gatewayState.set('closed'))
-    expect(within(alpha).queryByText('Connected')).toBeNull()
-    expect(within(alpha).getByText('Offline')).toBeTruthy()
+    expect(alpha.querySelector('.portal-status-value')?.textContent).toBe('Offline')
     act(() => $gatewayState.set('connecting'))
-    expect(within(alpha).getByText('Connecting')).toBeTruthy()
-    const alphaToggle = within(alpha).getByRole('button', { name: 'Collapse: Alpha' })
-    const betaToggle = within(beta).getByRole('button', { name: 'Collapse: Beta' })
+    expect(alpha.querySelector('.portal-status-value')?.textContent).toBe('Connecting')
+    const alphaToggle = within(alpha).getAllByRole('button', { name: 'Collapse agents for Alpha' })[0]!
+    const betaToggle = within(beta).getAllByRole('button', { name: 'Collapse agents for Beta' })[0]!
     fireEvent.click(alphaToggle)
     fireEvent.click(betaToggle)
     fireEvent.click(screen.getByText('Pinned plan'))
@@ -1039,7 +1122,7 @@ describe('Portal sidebar', () => {
     expect(fold.hasAttribute('disabled')).toBe(true)
     fireEvent.click(fold)
 
-    const machine = screen.getAllByRole('button', { name: /^Collapse: / }).find(button => button !== fold)!
+    const machine = screen.getAllByRole('button', { name: /^Collapse agents for / })[0]!
     expect(machine.getAttribute('aria-disabled')).toBe('true')
     fireEvent.click(machine)
     expect($sidebarAgentExpanded.get()).toEqual({})

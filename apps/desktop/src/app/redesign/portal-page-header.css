@@ -6,6 +6,7 @@
 
 :where(:root[data-shell='portal']) .portal-page-header {
   display: grid;
+  flex-shrink: 0;
   min-width: 0;
   /* The tab row scrolls sideways on a phone; its content must not widen the column. */
   grid-template-columns: minmax(0, 1fr);
@@ -74,7 +75,7 @@
   grid-area: eyebrow;
   margin-bottom: 0.25rem;
   color: var(--ui-text-secondary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
   font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-ui);
@@ -452,6 +453,7 @@
   /* token-exempt: pins above scrolling catalog/connector cards whose internal action buttons use z-10 */
   z-index: 20;
   display: block;
+  flex-shrink: 0;
   container: page-tab-bar / inline-size;
   min-height: 3rem;
   border-bottom: 1px solid var(--portal-stroke-divider);
@@ -471,6 +473,19 @@
 :where(:root[data-shell='portal']) .portal-page-sticky-bar:is([data-pinned], [data-title-visible]) {
   border-bottom-color: var(--portal-stroke-divider);
   background: var(--portal-surface-stage);
+}
+
+/* A bar sticks below its scroller's top padding (the agent page's breadcrumb band), and the content
+   scrolled past it still paints in that band, sliced along the bar's top edge (HADESK-393). Once
+   pinned, the bar is stuck, so everything above it is that band: fill it up to the scroller's edge,
+   which clips the overreach. */
+:where(:root[data-shell='portal']) .portal-page-sticky-bar:is([data-pinned], [data-title-visible])::before {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 100%;
+  height: 100vh;
+  background: var(--portal-surface-stage);
+  content: '';
 }
 
 /* The page hero's "content paints above the artwork" rule (page-hero.css) gives every following
@@ -621,6 +636,7 @@
 /* A zero-height marker where the title block ends (usePageStickyTitle): it must not add rhythm. */
 :where(:root[data-shell='portal']) .portal-page-header-sentinel {
   display: block;
+  flex-shrink: 0;
   height: 1px;
   margin-top: -1px;
   pointer-events: none;

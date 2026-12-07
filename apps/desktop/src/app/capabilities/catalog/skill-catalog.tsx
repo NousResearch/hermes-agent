@@ -23,11 +23,16 @@ interface SkillCatalogProps {
   profile: ProfileScope
   query?: string
   onQueryChange?: (value: string) => void
+  drilldownActive?: boolean
+  onDrilldownChange?: (active: boolean) => void
   actions?: ReactNode
   installedPending?: boolean
   notice?: ReactNode
-  renderInstalledDetail: (skill: SkillInfo) => ReactNode
-  renderInstalledAction?: (skill: SkillInfo) => ReactNode
+  renderDetailPane?: (skill: SkillInfo) => ReactNode
+  onDetailEscape?: () => boolean
+  onDetailExit?: () => void
+  renderInstalledDetail: (skill: SkillInfo, inDialog?: boolean) => ReactNode
+  renderInstalledAction?: (skill: SkillInfo, surface?: 'detail' | 'item') => ReactNode | false
 }
 
 /** The profile's installed skills as catalog rows, with the lookups the browser matches the public
@@ -196,9 +201,14 @@ function ScopedSkillCatalog({
   profile,
   query,
   onQueryChange,
+  drilldownActive,
+  onDrilldownChange,
   actions,
   installedPending,
   notice,
+  renderDetailPane,
+  onDetailEscape,
+  onDetailExit,
   renderInstalledDetail,
   renderInstalledAction
 }: SkillCatalogProps) {
@@ -311,6 +321,7 @@ function ScopedSkillCatalog({
     <CatalogBrowser
       actions={actions}
       agentLayout={agentLayout}
+      drilldownActive={drilldownActive}
       installedEntries={catalog.entries}
       installedPending={installedPending || identityPending}
       isInstalled={catalog.isInstalled}
@@ -347,18 +358,26 @@ function ScopedSkillCatalog({
           )}
         </>
       }
+      onDetailEscape={onDetailEscape}
+      onDetailExit={onDetailExit}
+      onDrilldownChange={onDrilldownChange}
       onInstall={install}
       onQueryChange={onQueryChange}
       query={query}
-      renderInstalledAction={entry => {
+      renderDetailPane={entry => {
         const skill = catalog.skillsById.get(entry.id)
 
-        return skill && renderInstalledAction ? renderInstalledAction(skill) : null
+        return skill && renderDetailPane ? renderDetailPane(skill) : null
       }}
-      renderInstalledDetail={entry => {
+      renderInstalledAction={(entry, surface) => {
         const skill = catalog.skillsById.get(entry.id)
 
-        return skill ? renderInstalledDetail(skill) : null
+        return skill && renderInstalledAction ? renderInstalledAction(skill, surface) : null
+      }}
+      renderInstalledDetail={(entry, inDialog) => {
+        const skill = catalog.skillsById.get(entry.id)
+
+        return skill ? renderInstalledDetail(skill, inDialog) : null
       }}
       searchHints={searchHints}
     />

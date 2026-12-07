@@ -888,6 +888,7 @@ class SQLiteSessionRepository:
         window: SessionWindow = SessionWindow(limit=20),
         *,
         compact_rows: bool = False,
+        include_preview: bool = True,
     ) -> tuple[SessionListEntry, ...]:
         holder = self._store.holder()
         with refusals(holder):
@@ -901,8 +902,17 @@ class SQLiteSessionRepository:
                 compact_rows=compact_rows, include_pinned=query.include_pinned, session_key=query.session_key,
                 include_hidden=query.include_hidden, include_subagents=query.include_subagents,
                 local_created_sources=_optional_list(query.local_created_sources), workspace_key=query.workspace_key,
+                include_preview=include_preview,
             )
         return tuple(_list_entry(holder, row, compact=compact_rows) for row in rows)
+
+    def previews_for(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:
+        from persistence.sqlite.conversation._store.sessions import session_previews_batch
+
+        holder = self._store.holder()
+        with refusals(holder):
+            raw = session_previews_batch(holder, [str(sid) for sid in session_ids])
+        return {SessionId(sid): preview for sid, preview in raw.items()}
 
     def search_sessions(
         self,

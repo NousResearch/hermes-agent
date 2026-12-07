@@ -27,10 +27,19 @@ import { usePortalVoiceMetrics } from './use-portal-voice-metrics'
 
 
 /** Pure view flags, kept out of the component so its branch count stays flat. */
-function composerView(state: { attachments: number; dictating: boolean; empty: boolean; queued: boolean }) {
+function composerView(state: {
+  attachments: number
+  composing: boolean
+  dictating: boolean
+  empty: boolean
+  queued: boolean
+}) {
   return {
     showAttachments: state.attachments > 0 && !state.dictating,
-    showPlaceholder: state.empty && !state.dictating,
+    // An IME keeps its preedit in the editor before committing it to composer
+    // state, so `empty` stays true the whole time; the cycling headline must
+    // not paint over that text (#164399).
+    showPlaceholder: state.empty && !state.dictating && !state.composing,
     showQueued: state.queued && !state.dictating
   }
 }
@@ -39,7 +48,7 @@ function composerView(state: { attachments: number; dictating: boolean; empty: b
  * Everything inside the composer card, for the redesign only. Classic never mounts it.
  *
  * The card is Yuna's grid: the queued line, the attachment chips, then one lane of
- * `add · field · tools`. The Engineer/Simple sub-row is NOT here — it renders out in
+ * `add · field · tools`. Simple's `Approvals off` chip is NOT here — it renders out in
  * `ChatBar`, under the card, so the card itself is always a single 52–54px bar.
  */
 export function PortalComposer(props: PortalComposerProps) {
@@ -50,6 +59,7 @@ export function PortalComposer(props: PortalComposerProps) {
     canSteer,
     canSubmit,
     cardWaiting = false,
+    composing,
     conversation,
     dictation,
     disabled,
@@ -62,6 +72,7 @@ export function PortalComposer(props: PortalComposerProps) {
     onInsertText,
     onOpenUrlDialog,
     onPickFiles,
+    onPickFilesOrPhotos,
     onPickFolders,
     onPickImages,
     onQueue,
@@ -114,7 +125,7 @@ export function PortalComposer(props: PortalComposerProps) {
   })
 
   const queued = queuedPrompts[0]
-  const view = composerView({ attachments: attachments.length, dictating, empty, queued: Boolean(queued) })
+  const view = composerView({ attachments: attachments.length, composing, dictating, empty, queued: Boolean(queued) })
   const placeholder = useCyclingPlaceholder({
     scopeKey,
     stopped: touched || !empty || attachments.length > 0 || dictating || conversation.active || busy
@@ -156,6 +167,7 @@ export function PortalComposer(props: PortalComposerProps) {
             onInsertText={onInsertText}
             onOpenUrlDialog={onOpenUrlDialog}
             onPickFiles={onPickFiles}
+            onPickFilesOrPhotos={onPickFilesOrPhotos}
             onPickFolders={onPickFolders}
             onPickImages={onPickImages}
           />

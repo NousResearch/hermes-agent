@@ -19,7 +19,7 @@ from typing import Any, Callable
 from tui_gateway import server
 from agent.message_sanitization import _sanitize_surrogates
 from gateway.session_presence import ClientPresence
-from tui_gateway.event_replay import replay_epoch
+from tui_gateway.event_replay import STREAMING_EVENT_TYPES, replay_epoch
 from tui_gateway.transport import serialize_frame
 from tui_gateway.ws_legacy_fallback import dispatch_legacy, legacy_fallback_allowed
 
@@ -123,12 +123,11 @@ def _answers_open_request(req: Any) -> bool:
     from tui_gateway.server_requests import is_response_frame
     return isinstance(req, dict) and (req.get("method") in _WS_ANSWER_METHODS or is_response_frame(req))
 
-# Per-token streaming frames are coalesced: buffered and flushed as a batch on a short timer instead
-# of waking the loop once per token (each wakeup competes with the agent turn for the GIL). Keep this
-# set to genuinely high-frequency, display-only events — anything a client must see promptly
-# (tool/approval/status/completion) is non-streaming and flushes the buffer ahead of itself, so
-# ordering is preserved. _TOKEN_COALESCE_S: max buffer wait (~30 fps; imperceptible).
-_STREAMING_EVENT_TYPES = frozenset({"message.delta", "reasoning.delta", "thinking.delta"})
+# Per-token streaming frames (STREAMING_EVENT_TYPES) are coalesced: buffered and flushed as a batch on
+# a short timer instead of waking the loop once per token (each wakeup competes with the agent turn for
+# the GIL). Anything a client must see promptly (tool/approval/status/completion) is non-streaming and
+# flushes the buffer ahead of itself, so ordering is preserved. _TOKEN_COALESCE_S: max buffer wait
+# (~30 fps; imperceptible).
 _TOKEN_COALESCE_S = 0.033
 
 # starlette stays optional at import time; fall back to a generic sentinel.
@@ -188,7 +187,7 @@ class WSTransport:
         # Streamed token: buffer it and arm the flush timer; the worker returns immediately.
         # call_soon_threadsafe is safe from a worker or the loop.
         params = obj.get("params") if isinstance(obj, dict) else None
-        if isinstance(params, dict) and params.get("type") in _STREAMING_EVENT_TYPES:
+        if isinstance(params, dict) and params.get("type") in STREAMING_EVENT_TYPES:
             with self._token_lock:
                 self._pending_tokens.append(line)
                 if not self._token_flush_armed:

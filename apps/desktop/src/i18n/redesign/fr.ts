@@ -3,10 +3,13 @@ import type { RedesignOverlay } from './types'
 // French wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const frRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: 'Quand une routine se termine, son résultat arrive ici.',
+    emptyDesc:
+      "Cette boîte de réception affiche les résultats que les routines de cet agent envoient ici. Consultez les paramètres de livraison et les exécutions récentes d'une routine dans Routines.",
     newResultsTitle: (count: number) => `${count} nouveaux résultats de routines`
   },
   sharedMetrics: {
+    collectedReliability:
+      'Santé de l’app : plantages, vitesse de démarrage et de réponse, mises à jour, connexions de messagerie, combien de machines de chaque type vous connectez, comment elles se connectent et démarrent, et si la connexion réussit',
     sending:
       'Si vous partagez, Hermes envoie les statistiques à Nous une fois par jour avec un identifiant aléatoire propre à cet agent. Hormis une note unique indiquant que Hermes a été installé, les statistiques d’avant votre accord ne sont jamais envoyées. Modifiez ce choix à tout moment dans les Paramètres.',
     sendDesc:
@@ -319,10 +322,6 @@ export const frRedesign: RedesignOverlay = {
       remoteTitle: 'Machine distante',
       remoteAuthHint:
         'Les machines hébergées utilisent OAuth ou un nom d’utilisateur et un mot de passe ; les machines auto-hébergées peuvent utiliser un jeton de session.',
-      cloudSavedTitle: 'Machines Cloud enregistrées',
-      cloudSavedDesc:
-        'Utilisez une machine enregistrée sans modifier celle par défaut. Connectez-vous ci-dessous pour ajouter des instances. Gérez leurs noms et leur connexion dans la liste des connexions enregistrées.',
-      cloudUseSaved: 'Utiliser la machine',
       probing: 'Vérification de la méthode d’authentification de cette machine…',
       probeError:
         "Impossible d'atteindre cet ordinateur pour le moment. Vérifiez l'URL — la méthode d'authentification apparaîtra une fois qu'il répondra.",

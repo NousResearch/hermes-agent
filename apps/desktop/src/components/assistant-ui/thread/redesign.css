@@ -8,6 +8,14 @@
   --conversation-tool-base-size: 0.75rem;
   --conversation-caption-base-size: 0.75rem;
   --conversation-base-line-height: 1.05rem;
+  /* The transcript's own meta and body steps (timestamps, tool rows, speaker lines) ride the chat
+     text scale with its prose, so no line of the conversation stays at the Default size. */
+  --portal-conversation-body-size: calc(var(--portal-type-body-size) * var(--chat-text-scale, 1));
+  --portal-conversation-meta-size: calc(var(--portal-type-meta-size) * var(--chat-text-scale, 1));
+  --portal-conversation-meta-line: calc(1rem * var(--chat-text-scale, 1));
+  /* The factor a transcript line drawn at a fixed size (a room's author, notice and typing lines,
+     a tool's counts and output) multiplies its size by; unset, so 1, in the classic shell. */
+  --conversation-meta-scale: var(--chat-text-scale, 1);
   --dt-line-height: 1.6;
   --message-text-indent: 0px;
   --paragraph-gap: 0.75rem;
@@ -80,19 +88,19 @@
 
 :root[data-shell='portal'] [data-room-transcript] [data-room-message='user'] > [data-room-message-meta] {
   margin-bottom: 0.5rem;
-  font-size: var(--portal-type-meta-size);
+  font-size: var(--portal-conversation-meta-size);
   line-height: 1.4;
   letter-spacing: var(--portal-tracking-ui);
 }
 
 :root[data-shell='portal'] [data-room-transcript] [data-room-speaker-name] {
-  font-size: var(--portal-type-body-size);
+  font-size: var(--portal-conversation-body-size);
   font-weight: var(--portal-weight-semibold);
   line-height: 1.4;
 }
 
 :root[data-shell='portal'] [data-room-transcript] [data-room-speaker-handle] {
-  font-size: var(--portal-type-meta-size);
+  font-size: var(--portal-conversation-meta-size);
   line-height: 1.4;
   letter-spacing: var(--portal-tracking-ui);
   color: var(--ui-text-tertiary);
@@ -185,7 +193,7 @@
 :root[data-shell='portal'] [data-room-transcript] [data-room-activity],
 :root[data-shell='portal'] [data-room-transcript] [data-room-notice] {
   margin-top: var(--portal-space-tight);
-  font-size: var(--portal-type-meta-size);
+  font-size: var(--portal-conversation-meta-size);
   color: var(--ui-text-tertiary);
 }
 
@@ -286,6 +294,35 @@
   opacity: 1;
 }
 
+/* Compact (breakpoints.ts: max-width 639.98px): soften only the cut line at
+   the prompt edge instead of desktop's 2-line 2.8rem curtain, and trim
+   streaming turn bottom padding so live turns stay legible on phones. */
+@media (max-width: 639.98px) {
+  :root[data-shell='portal'] [data-slot='aui_message-group'] {
+    padding-bottom: var(--portal-space-tight);
+  }
+
+  :root[data-shell='portal'] [data-slot='aui_sticky-prompt-edge'] {
+    height: 1rem;
+    mask-image: linear-gradient(to bottom, var(--portal-raw-black), transparent);
+  }
+}
+
+/* Short windows and open mobile keyboards (breakpoints.ts: max-height 30rem):
+   keep the same 1rem fade so the edge strip never dims the live reply. */
+@media (max-height: 30rem) {
+  :root[data-shell='portal'] [data-slot='aui_sticky-prompt-edge'] {
+    height: 1rem;
+    mask-image: linear-gradient(to bottom, var(--portal-raw-black), transparent);
+  }
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+  [data-slot='aui_sticky-prompt-edge'] {
+  height: 1rem;
+  mask-image: linear-gradient(to bottom, var(--portal-raw-black), transparent);
+}
+
 /* A prompt hugs its text at the far edge (491:40653): Figma's 380 in its 640 column, and the same
    share of a wider one, so a long prompt does not stand as a narrow tower beside a 960 reply. */
 :root[data-shell='portal'] [data-slot='aui_user-bubble-actions'] {
@@ -359,6 +396,12 @@
   background: none;
 }
 
+/* The prompt's pin (mouse) sits in the bubble's own end corner, since a narrow column has no room
+   beside a full-width bubble; the bubble keeps that corner clear of text. */
+:root[data-shell='portal'] .composer-human-message:has(~ [data-slot='aui_user-prompt-pin']) {
+  padding-inline-end: 2rem;
+}
+
 /* Prompt timestamps sit above the bubble (491:40654), in caption ink. */
 :root[data-shell='portal'] [data-slot='aui_user-bubble-actions'] [data-slot='timeline-timestamp'] {
   order: -1;
@@ -375,7 +418,7 @@
 
 /* A message's hover timestamp is the same 12px meta step as its timeline stamp (LB-08). */
 :root[data-shell='portal'] :is([data-slot='aui_thread-content'], [data-room-transcript]) time[datetime] {
-  font-size: var(--portal-type-meta-size);
+  font-size: var(--portal-conversation-meta-size);
   line-height: 1.4;
   letter-spacing: var(--portal-tracking-ui);
 }
@@ -386,7 +429,7 @@
    floor (LB-08). */
 :root[data-shell='portal'] [data-slot='aui_system-message-root'] {
   color: var(--ui-text-tertiary);
-  font-size: var(--portal-type-meta-size);
+  font-size: var(--portal-conversation-meta-size);
 }
 
 :root[data-shell='portal']
@@ -553,8 +596,8 @@
 }
 
 :root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary] {
-  --conversation-tool-font-size: var(--portal-type-meta-size);
-  --conversation-line-height: 1rem;
+  --conversation-tool-font-size: var(--portal-conversation-meta-size);
+  --conversation-line-height: var(--portal-conversation-meta-line);
   opacity: 1;
 }
 
@@ -567,7 +610,7 @@
   padding: 0.625rem 1rem;
   background: var(--portal-raw-ink-2);
   color: var(--portal-text-secondary);
-  font-size: var(--portal-type-meta-size);
+  font-size: var(--portal-conversation-meta-size);
   line-height: 1.333;
   letter-spacing: var(--portal-tracking-ui);
   text-align: left;
@@ -592,8 +635,9 @@
   color: var(--portal-text-primary);
 }
 
+/* Zero flex-basis keeps sibling .tool-summary-count out of shrink mode until the title reaches 0px. */
 :root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary] .tool-summary-title {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
   color: var(--portal-text-primary);
@@ -645,8 +689,8 @@
   [data-tool-group]:not([data-tool-count='1'])
   > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row]:not([data-tool-open]) {
-  --conversation-tool-font-size: var(--portal-type-meta-size);
-  --conversation-line-height: 1rem;
+  --conversation-tool-font-size: var(--portal-conversation-meta-size);
+  --conversation-line-height: var(--portal-conversation-meta-line);
   --disclosure-caret-rest: 0;
   min-height: 1.75rem;
   padding: 0.375rem 1rem;
@@ -723,16 +767,17 @@
   color: var(--portal-text-secondary);
 }
 
+/* Zero flex-basis keeps sibling [data-slot='tool-meta'] out of shrink mode until the title reaches 0px. */
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
   [data-tool-group]:not([data-tool-count='1'])
   > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row]
   [data-slot='tool-title'] {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   color: var(--portal-text-primary);
-  font-size: var(--portal-type-meta-size);
+  font-size: var(--portal-conversation-meta-size);
   font-weight: var(--portal-weight-medium);
   line-height: 1.333;
 }
@@ -757,7 +802,7 @@
   flex: 0 1 auto;
   overflow: hidden;
   color: var(--portal-text-secondary);
-  font-size: var(--portal-type-meta-size);
+  font-size: var(--portal-conversation-meta-size);
   line-height: 1.333;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -771,7 +816,7 @@
   margin-inline-start: auto;
   flex-shrink: 0;
   color: var(--portal-text-secondary);
-  font-size: var(--portal-type-meta-size);
+  font-size: var(--portal-conversation-meta-size);
   line-height: 1.333;
 }
 :root[data-shell='portal']
@@ -794,7 +839,7 @@
   > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row][data-tool-open]
   > div:first-child {
-  --conversation-line-height: 1rem;
+  --conversation-line-height: var(--portal-conversation-meta-line);
   padding: calc(0.375rem - 1px) calc(1rem - 1px);
 }
 
@@ -807,8 +852,8 @@
   [data-slot='aui_thread-content']
   [data-tool-group]:not([data-tool-count='1'])
   > [data-tool-ticker] {
-  --conversation-tool-font-size: var(--portal-type-meta-size);
-  --conversation-line-height: 1rem;
+  --conversation-tool-font-size: var(--portal-conversation-meta-size);
+  --conversation-line-height: var(--portal-conversation-meta-line);
   margin-block: 0.5rem;
   padding-inline: 1rem;
   color: var(--portal-text-secondary);
@@ -901,7 +946,7 @@
   flex: 1 1 auto;
   min-width: 0;
   color: var(--portal-text-primary);
-  font-size: var(--portal-type-meta-size);
+  font-size: var(--portal-conversation-meta-size);
   font-weight: var(--portal-weight-medium);
   line-height: 1.333;
 }
@@ -926,7 +971,7 @@
   margin-inline-start: auto;
   flex-shrink: 0;
   color: var(--portal-text-secondary);
-  font-size: var(--portal-type-meta-size);
+  font-size: var(--portal-conversation-meta-size);
   line-height: 1.333;
 }
 
@@ -935,8 +980,8 @@
   [data-slot='aui_thread-content']
   [data-tool-count='1']
   [data-tool-row]:not([data-tool-open]) {
-  --conversation-tool-font-size: var(--portal-type-meta-size);
-  --conversation-line-height: 1rem;
+  --conversation-tool-font-size: var(--portal-conversation-meta-size);
+  --conversation-line-height: var(--portal-conversation-meta-line);
   --disclosure-caret-rest: 0.6;
   overflow: hidden;
   min-height: 2.25rem;

@@ -214,9 +214,7 @@ class SessionTranscriptMixin:
             self._transcript_append_failures.pop(session_id, None)
         for dropped in remaining:
             if _spool_dropped(session_id, dropped) is None:
-                logger.warning(
-                    "pending fallback failed for replaced state.db transcript on %s", session_id,
-                    exc_info=True)
+                logger.warning("pending fallback failed for replaced state.db transcript on %s", session_id)
         try:
             from hermes_constants import get_hermes_home
             from session_rescue import divert_session_transcript_jsonl

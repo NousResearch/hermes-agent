@@ -38,7 +38,7 @@ it('loads more history without changing its owner or including archived sessions
     expect.objectContaining({
       connectionId: 'beta',
       profile: 'research',
-      path: '/api/profiles/sessions?profile=research&limit=50&offset=0&archived=exclude&order=recent'
+      path: '/api/profiles/sessions?profile=research&limit=50&offset=0&archived=exclude&order=recent&exclude_sources=subagent'
     })
   )
 })

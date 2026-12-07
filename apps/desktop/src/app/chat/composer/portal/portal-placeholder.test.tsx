@@ -4,6 +4,8 @@ import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
+import { $clarifyOtherTargets, clearClarifyRequest, setClarifyOther, setClarifyRequest } from '@/store/clarify'
+import { $activeSessionId } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { PortalPlaceholder, useCyclingPlaceholder } from './portal-placeholder'
@@ -41,6 +43,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  clearClarifyRequest()
+  $clarifyOtherTargets.set({})
+  $activeSessionId.set(null)
   $shellChoice.set(null)
   window.document.documentElement.removeAttribute('data-renderer-animations-paused')
   delete (window as { matchMedia?: unknown }).matchMedia
@@ -49,6 +54,25 @@ afterEach(() => {
 })
 
 describe('useCyclingPlaceholder', () => {
+  it("holds still on 'Type your answer…' while the composer types a waiting question's Other answer", () => {
+    $activeSessionId.set('session-1')
+    setClarifyRequest({
+      questions: [{ choices: ['red', 'blue'], multiSelect: false, qid: 'q0', question: 'Color?' }],
+      requestId: 'request-1',
+      sessionId: 'session-1'
+    })
+
+    const { result } = renderHook(() => useCyclingPlaceholder({ scopeKey: 'a', stopped: false }), { wrapper })
+
+    expect(result.current.phrase).toBe('Ask Hermes anything')
+
+    act(() => setClarifyOther('session-1', { choices: [], qid: 'q0', requestId: 'request-1' }))
+    expect(result.current).toEqual({ animated: false, leaving: null, phrase: 'Type your answer…' })
+
+    act(() => clearClarifyRequest('request-1', 'session-1'))
+    expect(result.current.phrase).toBe('Ask Hermes anything')
+  })
+
   it('starts settled on the first phrase and only animates a real cycle', () => {
     vi.useFakeTimers()
 
@@ -56,7 +80,10 @@ describe('useCyclingPlaceholder', () => {
 
     expect(result.current).toMatchObject({ animated: false, leaving: null, phrase: 'Ask Hermes anything' })
 
-    act(() => void vi.advanceTimersByTime(3_200))
+    act(() => void vi.advanceTimersByTime(9_599))
+    expect(result.current).toMatchObject({ animated: false, leaving: null, phrase: 'Ask Hermes anything' })
+
+    act(() => void vi.advanceTimersByTime(1))
 
     expect(result.current.animated).toBe(true)
     expect(result.current.leaving).toBe('Ask Hermes anything')
@@ -75,7 +102,7 @@ describe('useCyclingPlaceholder', () => {
     )
 
     rerender({ stopped: true })
-    act(() => void vi.advanceTimersByTime(10_000))
+    act(() => void vi.advanceTimersByTime(20_000))
 
     expect(result.current).toMatchObject({ animated: false, leaving: null, phrase: 'Ask Hermes anything' })
   })
@@ -88,7 +115,7 @@ describe('useCyclingPlaceholder', () => {
       { initialProps: { scopeKey: 'a' }, wrapper }
     )
 
-    act(() => void vi.advanceTimersByTime(3_200))
+    act(() => void vi.advanceTimersByTime(9_600))
     expect(result.current.phrase).toBe('Give Hermes a task')
 
     rerender({ scopeKey: 'b' })
@@ -101,7 +128,7 @@ describe('useCyclingPlaceholder', () => {
 
     const { result } = renderHook(() => useCyclingPlaceholder({ scopeKey: 'a', stopped: false }), { wrapper })
 
-    act(() => void vi.advanceTimersByTime(10_000))
+    act(() => void vi.advanceTimersByTime(20_000))
 
     expect(result.current).toMatchObject({ animated: false, leaving: null })
   })
@@ -112,7 +139,7 @@ describe('useCyclingPlaceholder', () => {
 
     const { result } = renderHook(() => useCyclingPlaceholder({ scopeKey: 'a', stopped: false }), { wrapper })
 
-    act(() => void vi.advanceTimersByTime(10_000))
+    act(() => void vi.advanceTimersByTime(20_000))
 
     expect(result.current).toMatchObject({ animated: false, leaving: null })
   })

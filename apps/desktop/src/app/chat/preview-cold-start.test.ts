@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { BASIC_TREE, DEFAULT_TREE, FOCUS_TREE } from '@/app/contrib/layout-presets'

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import platform
 import threading
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from typing import Any
 
 from agent.relay_runtime import RUNTIME_INSTANCE_KEY
@@ -65,6 +68,15 @@ def _named(metric_name: str, dimensions: dict | None) -> tuple[str, dict] | None
     return None if dimensions is None else (metric_name, dimensions)
 
 
+@dataclass
+class _Ticket:
+    """Progress of one caller waiting on its own marks (``COMMIT_TICKET_KEY``)."""
+
+    expected: int
+    seen: int = 0
+    saved: int = 0
+
+
 class SharedMetricsSubscriber:
     """Persist validated Hermes counters from Relay lifecycle events."""
 
@@ -85,16 +97,18 @@ class SharedMetricsSubscriber:
         self._runtime_id = runtime_id
         self._active = True
         self._lock = threading.RLock()
+        self._settled = threading.Condition(self._lock)
         self._milestones_done: set[str] = set(store.recorded_milestones())
         self._features_done: set[str] = set(store.recorded_features())
-        self._saved_tickets: dict[str, int] = {}
+        self._tickets: dict[str, _Ticket] = {}
         # Events arrive on the Relay thread, which carries no profile binding.
         self._hermes_home = get_hermes_home()
 
     def deactivate(self) -> None:
         """Stop accepting events before telemetry is disabled or torn down."""
-        with self._lock:
+        with self._settled:
             self._active = False
+            self._settled.notify_all()  # a ticket waiter must not outlive collection
 
     @staticmethod
     def _classify(event: Any) -> list[tuple[str, dict, int]]:
@@ -154,10 +168,26 @@ class SharedMetricsSubscriber:
                 continue
             self._features_done.add(feature)
 
-    def take_saved(self, ticket: str) -> int:
-        """How many events carrying ``ticket`` settled without a store error (and forget the ticket)."""
+    @contextlib.contextmanager
+    def awaiting(self, ticket: str, expected: int) -> Iterator[Callable[[float], int]]:
+        """Track ``ticket`` while the caller emits its ``expected`` marks; yields ``wait(timeout)``,
+        which returns how many of them settled without a store error. Waits on this caller's own events
+        only: ``subscribers.flush()`` also waits for every managed tool/LLM call in ANY session."""
         with self._lock:
-            return self._saved_tickets.pop(ticket, 0)
+            self._tickets[ticket] = _Ticket(expected)
+        try:
+            yield lambda timeout: self._wait_saved(ticket, timeout)
+        finally:
+            with self._lock:
+                self._tickets.pop(ticket, None)
+
+    def _wait_saved(self, ticket: str, timeout: float) -> int:
+        with self._settled:
+            entry = self._tickets[ticket]
+            self._settled.wait_for(lambda: entry.seen >= entry.expected or not self._active, timeout)
+            # Expire under the same lock as __call__ so a late mark cannot persist after wait returns.
+            self._tickets.pop(ticket, None)
+            return entry.saved
 
     def __call__(self, event: Any) -> None:
         metadata = getattr(event, "metadata", None)
@@ -168,13 +198,32 @@ class SharedMetricsSubscriber:
             ):
                 return
         ticket = metadata.get(COMMIT_TICKET_KEY) if isinstance(metadata, dict) else None
+        if not ticket:
+            self._record(event)
+            return
+        with self._settled:
+            entry = self._tickets.get(ticket)
+            if entry is None:  # waiter timed out or aborted; drop so a caller retry never double-counts
+                return
+            saved = False
+            try:
+                saved = self._record(event)
+            finally:
+                # Counted however it ended, so a store error wakes its waiter now, not at the timeout.
+                entry.seen += 1
+                entry.saved += saved and self._active
+                if entry.seen >= entry.expected:
+                    self._settled.notify_all()
+
+    def _record(self, event: Any) -> bool:
+        """Persist every counter ``event`` satisfies; False on a store error or after deactivation."""
         saved = True  # a row the contract rejects is settled too: no retry can change that
         classified = self._classify(event)
         self._record_engagement(event, classified)
         for metric_name, dimensions, amount in classified:
             with self._lock:
                 if not self._active:
-                    return
+                    return False
                 try:
                     self._persist(metric_name, dimensions, amount)
                     self._record_milestones(metric_name, dimensions)
@@ -184,7 +233,4 @@ class SharedMetricsSubscriber:
                     logger.warning(
                         "Unable to persist the Hermes shared metric: %s", metric_name, exc_info=True
                     )
-        if ticket and saved:
-            with self._lock:
-                if self._active:
-                    self._saved_tickets[ticket] = self._saved_tickets.get(ticket, 0) + 1
+        return saved

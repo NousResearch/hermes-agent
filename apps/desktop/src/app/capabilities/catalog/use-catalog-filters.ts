@@ -49,6 +49,9 @@ export function useCatalogFilters(kind: CatalogKind, onChange: () => void) {
     [update]
   )
   const clear = useCallback(() => update(() => EMPTY_FACETS), [update])
+  // Putting a drill-down's facets back exactly as they were is what makes its Back control a
+  // real Back: the same query, rank and chips, not a cleared approximation.
+  const restore = useCallback((next: CatalogFacets) => update(() => next), [update])
 
   return {
     facets,
@@ -60,6 +63,7 @@ export function useCatalogFilters(kind: CatalogKind, onChange: () => void) {
     toggleInstalled,
     toggleUpdates,
     chooseCategory,
-    clear
+    clear,
+    restore
   }
 }

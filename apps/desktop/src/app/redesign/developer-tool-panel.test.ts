@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { atom } from 'nanostores'
 import { afterEach, expect, it } from 'vitest'
 
@@ -6,6 +7,7 @@ import { DEFAULT_TREE } from '@/app/contrib/layout-presets'
 import { allPaneIds, findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
 import {
   $collapsedTreeSides,
+  $dismissedPanes,
   $hiddenTreePanes,
   $layoutTree,
   $narrowViewport,
@@ -22,12 +24,14 @@ import {
 import { registry } from '@/contrib/registry'
 import { $modeShadowed, setInterfaceMode } from '@/store/interface-mode'
 import { $fileBrowserOpen, setFileBrowserOpen } from '@/store/layout'
+import { closeOverviewPane } from '@/store/overview-pane'
 import { $paneStates, setPaneWidthOverride } from '@/store/panes'
 import { closeRightRail } from '@/store/preview'
 import { $shellChoice } from '@/store/shell-variant'
 
 import {
   $developerToolPanelWidth,
+  evacuateToolsFromSessions,
   hideDeveloperToolPanel,
   installDeveloperToolPanelWidth,
   prepareDeveloperToolPanel,
@@ -37,10 +41,12 @@ import {
 afterEach(() => {
   $layoutTree.set(null)
   $collapsedTreeSides.set(new Set())
+  $dismissedPanes.set(new Set())
   $hiddenTreePanes.set(new Set())
   $userPlacedPanes.set(new Set())
   $narrowViewport.set(false)
   $shellChoice.set(null)
+  closeOverviewPane()
   closeRightRail()
   setInterfaceMode('advanced')
 })
@@ -359,4 +365,178 @@ it('restores a tool-panel plugin pane (Bot Screen) when the side is hidden and s
 
   close()
   stopOverview()
+})
+
+it('evacuates tools trapped in the left sessions group to the right of workspace without uncollapsing left', () => {
+  $shellChoice.set(true)
+  const stopOverview = registry.register({
+    id: 'portal-overview',
+    area: 'panes',
+    data: { dock: { pane: 'workspace', pos: 'right' }, placement: 'right', uncloseable: true },
+    render: () => null
+  })
+  const stopSessions = registry.register({
+    id: 'sessions',
+    area: 'panes',
+    data: { placement: 'left' },
+    render: () => null
+  })
+  const stopWorkspace = registry.register({
+    id: 'workspace',
+    area: 'panes',
+    data: { placement: 'main', uncloseable: true },
+    render: () => null
+  })
+
+  $layoutTree.set(
+    split('row', [
+      group(['sessions', 'portal-overview', 'files', 'review', 'terminal', 'preview-tile:stuck'], {
+        active: 'sessions',
+        id: 'grp-sessions'
+      }),
+      group(['workspace'], { active: 'workspace', id: 'grp-main' })
+    ])
+  )
+  setTreePaneHidden('portal-overview', true)
+  setTreePaneHidden('files', true)
+  setTreePaneHidden('review', true)
+  setTreePaneHidden('terminal', true)
+  setTreePaneHidden('preview-tile:stuck', true)
+  $collapsedTreeSides.set(new Set(['left', 'right']))
+
+  expect(toggleDeveloperToolPanel()).toBe(true)
+
+  const tree = $layoutTree.get()!
+  const sessionsGroup = findGroupOfPane(tree, 'sessions')!
+  const overviewGroup = findGroupOfPane(tree, 'portal-overview')!
+
+  expect(sessionsGroup.panes).toEqual(['sessions'])
+  expect(overviewGroup.id).not.toBe(sessionsGroup.id)
+  expect(overviewGroup.panes).toEqual(
+    expect.arrayContaining(['portal-overview', 'files', 'review', 'terminal', 'preview-tile:stuck'])
+  )
+  expect(isPaneVisible('portal-overview')).toBe(true)
+  expect($collapsedTreeSides.get().has('right')).toBe(false)
+  expect($collapsedTreeSides.get().has('left')).toBe(true)
+
+  expect(tree.type).toBe('split')
+  const row = tree as Extract<typeof tree, { type: 'split' }>
+  const mainIndex = row.children.findIndex(child => allPaneIds(child).includes('workspace'))
+  const panelIndex = row.children.findIndex(child => allPaneIds(child).includes('portal-overview'))
+  expect(panelIndex).toBeGreaterThan(mainIndex)
+
+  stopWorkspace()
+  stopSessions()
+  stopOverview()
+})
+
+it('re-docks a standalone tool panel standing left of workspace onto the right of workspace', () => {
+  $shellChoice.set(true)
+  const stopOverview = registry.register({
+    id: 'portal-overview',
+    area: 'panes',
+    data: { dock: { pane: 'workspace', pos: 'right' }, placement: 'right', uncloseable: true },
+    render: () => null
+  })
+
+  $layoutTree.set(
+    split('row', [
+      group(['sessions'], { id: 'grp-sessions' }),
+      group(['portal-overview', 'files'], { active: 'portal-overview', id: 'grp-left-tools' }),
+      group(['workspace'], { id: 'grp-main' })
+    ])
+  )
+  setTreePaneHidden('portal-overview', true)
+  setTreePaneHidden('files', true)
+
+  expect(toggleDeveloperToolPanel()).toBe(true)
+
+  const tree = $layoutTree.get()!
+  expect(tree.type).toBe('split')
+  const row = tree as Extract<typeof tree, { type: 'split' }>
+  const mainIndex = row.children.findIndex(child => allPaneIds(child).includes('workspace'))
+  const panelIndex = row.children.findIndex(child => allPaneIds(child).includes('portal-overview'))
+
+  expect(panelIndex).toBeGreaterThan(mainIndex)
+  expect(findGroupOfPane(tree, 'sessions')?.panes).toEqual(['sessions'])
+  expect(isPaneVisible('portal-overview')).toBe(true)
+
+  stopOverview()
+})
+
+it('evacuateToolsFromSessions preserves the active visible tab of an existing right panel', () => {
+  $shellChoice.set(true)
+  $layoutTree.set(
+    split('row', [
+      group(['sessions', 'terminal'], { active: 'sessions', id: 'grp-sessions' }),
+      group(['workspace'], { active: 'workspace', id: 'grp-main' }),
+      group(['portal-overview', 'files'], { active: 'portal-overview', id: 'grp-right' })
+    ])
+  )
+  setTreePaneHidden('terminal', true)
+
+  expect(evacuateToolsFromSessions()).toBe(true)
+
+  const tree = $layoutTree.get()!
+  expect(findGroupOfPane(tree, 'sessions')?.panes).toEqual(['sessions'])
+  const right = findGroupOfPane(tree, 'portal-overview')!
+  expect(right.panes).toContain('terminal')
+  expect(right.active).toBe('portal-overview')
+})
+
+it('evacuateToolsFromSessions preserves a single visible tool already standing right of chat', () => {
+  $shellChoice.set(true)
+  $layoutTree.set(
+    split('row', [
+      group(['sessions', 'portal-overview'], { active: 'portal-overview', id: 'grp-sessions' }),
+      group(['workspace'], { active: 'workspace', id: 'grp-main' }),
+      group(['files'], { active: 'files', id: 'grp-files' })
+    ])
+  )
+
+  expect(evacuateToolsFromSessions()).toBe(true)
+
+  const tree = $layoutTree.get()!
+  expect(findGroupOfPane(tree, 'sessions')?.panes).toEqual(['sessions'])
+  const right = findGroupOfPane(tree, 'files')!
+  expect(right.panes).toContain('portal-overview')
+  expect(right.active).toBe('files')
+})
+
+it('evacuateToolsFromSessions preserves a visible non-tool plugin tab in the confirmed right panel', () => {
+  $shellChoice.set(true)
+  $layoutTree.set(
+    split('row', [
+      group(['sessions', 'terminal'], { active: 'sessions', id: 'grp-sessions' }),
+      group(['workspace'], { active: 'workspace', id: 'grp-main' }),
+      group(['portal-overview', 'files', 'plugin:notes'], { active: 'plugin:notes', id: 'grp-right' })
+    ])
+  )
+  setTreePaneHidden('terminal', true)
+
+  expect(evacuateToolsFromSessions()).toBe(true)
+
+  const tree = $layoutTree.get()!
+  expect(findGroupOfPane(tree, 'sessions')?.panes).toEqual(['sessions'])
+  const right = findGroupOfPane(tree, 'plugin:notes')!
+  expect(right.panes).toContain('terminal')
+  expect(right.active).toBe('plugin:notes')
+})
+
+it('evacuateToolsFromSessions leaves a user-tiled Browser zone untouched when repairing sessions', () => {
+  $shellChoice.set(true)
+  $layoutTree.set(
+    split('row', [
+      group(['sessions', 'portal-overview'], { active: 'portal-overview', id: 'grp-sessions' }),
+      group(['workspace'], { active: 'workspace', id: 'grp-main' }),
+      group(['preview-tile:web'], { active: 'preview-tile:web', id: 'grp-browser' })
+    ])
+  )
+
+  expect(evacuateToolsFromSessions()).toBe(true)
+
+  const tree = $layoutTree.get()!
+  expect(findGroupOfPane(tree, 'sessions')?.panes).toEqual(['sessions'])
+  expect(findGroupOfPane(tree, 'preview-tile:web')?.panes).toEqual(['preview-tile:web'])
+  expect(findGroupOfPane(tree, 'portal-overview')?.id).not.toBe(findGroupOfPane(tree, 'preview-tile:web')?.id)
 })

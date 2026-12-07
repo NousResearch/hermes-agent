@@ -27,6 +27,7 @@ import {
   $sessions,
   $sessionsLoadError,
   $sessionsLoading,
+  MESSAGING_SECTION_LIMIT,
   setConnection,
   setCronSessions,
   setMessagingPlatformTotals,
@@ -1517,5 +1518,73 @@ describe('live rows stay on the backend that runs them', () => {
         .map(s => s.id)
         .sort()
     ).toEqual(['local-running', 'remote-idle'])
+  })
+})
+
+describe('a sidebar refresh keeps messaging rows paged in with Load more', () => {
+  it('a capped messaging seed does not collapse a platform the user paged deeper', async () => {
+    // One recency page across platforms: Telegram traffic fills it, so only
+    // the 3 newest Signal rows make the seed.
+    const signal = Array.from({ length: 13 }, (_, i) => row(`signal-${i}`, { last_active: 2000 - i, source: 'signal' }))
+
+    const telegram = Array.from({ length: MESSAGING_SECTION_LIMIT - 3 }, (_, i) =>
+      row(`tg-${i}`, { last_active: 3000 - i, source: 'telegram' })
+    )
+
+    listAllProfileSessions.mockResolvedValueOnce({ limit: 113, offset: 0, sessions: signal, total: 13 })
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [] }, [], [...telegram, ...signal.slice(0, 3)]))
+    setMessagingSessions(signal.slice(0, 3))
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.loadMoreMessagingForPlatform('signal')
+    })
+    expect($messagingSessions.get().filter(s => s.source === 'signal')).toHaveLength(13)
+
+    // Every finished turn re-reads the sidebar.
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    expect(
+      $messagingSessions
+        .get()
+        .filter(s => s.source === 'signal')
+        .map(s => s.id)
+    ).toEqual(signal.map(s => s.id))
+    expect($messagingSessions.get().filter(s => s.source === 'telegram')).toHaveLength(telegram.length)
+  })
+
+  it('keeps a paged chat older than a one-platform seed window through the next refresh', async () => {
+    // 100 newer Telegram chats fill the combined seed window; the paged one is older than all of them.
+    const seed = Array.from({ length: MESSAGING_SECTION_LIMIT }, (_, i) =>
+      row(`tg-${i}`, { last_active: 5000 - i, source: 'telegram', started_at: 4000 - i })
+    )
+
+    const paged = row('work-tg', { last_active: 100, profile: 'work', source: 'telegram', started_at: 90 })
+    const gone = row('gone-tg', { last_active: 4990, source: 'telegram', started_at: 4000 })
+    setMessagingSessions([...seed, gone])
+    listAllProfileSessions.mockResolvedValue({ sessions: [...seed, gone, paged], total: MESSAGING_SECTION_LIMIT + 2 })
+    const { result } = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
+
+    await act(async () => {
+      await result.current.loadMoreMessagingForPlatform('telegram')
+    })
+
+    expect($messagingSessions.get().map(s => s.id)).toContain('work-tg')
+
+    // The Load more click also deepens recents, whose batched refresh re-seeds messaging at the cap.
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [] }, [], seed))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    const ids = $messagingSessions.get().map(s => s.id)
+    // Older than the window's oldest row: the capped page says nothing about it, so it stays.
+    expect(ids).toContain('work-tg')
+    // Inside the window but not listed: the page is authoritative there, so it goes.
+    expect(ids).not.toContain('gone-tg')
+    expect(ids).toHaveLength(MESSAGING_SECTION_LIMIT + 1)
   })
 })

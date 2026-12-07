@@ -1,5 +1,6 @@
-"""Gateway housekeeping chores that keep the data disk healthy: stale media-cache cleanup and the
-home-channel prompt for the low-disk auto-prune decision (see ``hermes_cli/prune_advisor.py``).
+"""Gateway housekeeping chores that keep the data disk healthy: stale media-cache, expired-paste
+and idle-scratch cleanup, plus the home-channel prompt for the low-disk auto-prune decision (see
+``hermes_cli/prune_advisor.py``).
 
 A headless gateway on a small VPS is where a disk fills up, and its owner may never open the CLI,
 so the question goes to each served profile's home channel; Desktop and Ink TUI viewers of local
@@ -40,6 +41,42 @@ def housekeeping_media_caches() -> None:
             if removed:
                 logger.info("%s cache cleanup: removed %d stale file(s)", name, removed)
         _housekeeping_chore(f"{cache_name} cache cleanup", _one)
+
+
+def housekeeping_paste_sweep() -> None:
+    """Sweep paste files past their expiry; the retention rule stays in ``hermes_cli.debug``."""
+    from hermes_cli.debug import _sweep_expired_pastes
+    deleted, remaining = _sweep_expired_pastes()
+    if deleted:
+        logger.info("Paste sweep: deleted %d expired paste(s), %d pending", deleted, remaining)
+
+
+def housekeeping_scratch_prune(runner) -> None:
+    """Hourly idle-scratch prune for every home this gateway serves.
+
+    A process asks once per scratch root at boot, and a served profile's root is only reached
+    when one of its turns resolves the scratch dir, so a gateway that stays up for days pruned
+    each root at most once and most of them never. Every tick re-asks the stamped hour
+    (``prune_scratch_dir_if_due``: one ``stat`` per root, the pass itself in a detached child)
+    for the launch home and each served profile home, by path: this thread carries no profile
+    scope, so a home resolved here would be the launch profile's for every profile.
+
+    Only a scratch folder the home already has is asked about. Creating one here would put a
+    folder, a stamp and a child process into every served home on the gateway's first tick, and
+    on Windows a running pass holds a file in the home, which makes a rename or delete of that
+    profile fail for as long as the pass lasts.
+    """
+    from gateway.run import _multiplex_profile_homes
+    from hermes_constants import get_routing_process_hermes_home, prune_scratch_dir_if_due
+
+    homes = [get_routing_process_hermes_home()]
+    config = getattr(runner, "config", None)
+    if getattr(config, "multiplex_profiles", False):
+        homes += [Path(home) for _name, home in _multiplex_profile_homes(config)]
+    for home in dict.fromkeys(homes):
+        scratch = home / "cache" / "scratch"
+        if scratch.is_dir() and prune_scratch_dir_if_due(scratch, running_service=True):
+            logger.info("Scratch prune: started the idle pass for %s", home)
 
 
 def maybe_post_auto_prune_prompt(runner, loop) -> None:

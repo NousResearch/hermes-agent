@@ -19,8 +19,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from agent.runtime_cwd import process_cwd
 from agent.turn_lineage import mark_turn_child_env
 from hermes_constants import get_process_hermes_home
+from hermes_constants_scratch import subtree_touched_since, written_since
 from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
 from terminal_backends.environment_output import _pipe_stdin
 from hermes_cli._subprocess_compat import windows_hide_flags
@@ -76,12 +78,11 @@ def cleanup_terminal_temp_cache(max_age_hours: float = TERMINAL_TEMP_MAX_IDLE_HO
     directory's subtree; the kwarg name is the ``cleanup_*_cache`` signature the gateway
     housekeeping loop calls every entry with); return count.
     Only the managed default dir is pruned — never a user-pointed ``terminal.temp_dir``."""
-    from hermes_constants_scratch import subtree_touched_since
-
     root = _default_terminal_temp_dir()
     if root is None:
         return 0
-    cutoff = time.time() - (max_age_hours * 3600)
+    now = time.time()
+    cutoff = now - (max_age_hours * 3600)
     try:
         entries = list(root.iterdir())
     except OSError:
@@ -102,7 +103,7 @@ def cleanup_terminal_temp_cache(max_age_hours: float = TERMINAL_TEMP_MAX_IDLE_HO
         # list, and a session that writes its .log after it must keep the whole group.
         for sfx in ("log", "pid", "exit"):
             try:
-                if (root / f"{stem}.{sfx}").stat().st_mtime >= cutoff:
+                if written_since((root / f"{stem}.{sfx}").stat().st_mtime, cutoff, now):
                     return True
             except FileNotFoundError:
                 continue
@@ -114,7 +115,7 @@ def cleanup_terminal_temp_cache(max_age_hours: float = TERMINAL_TEMP_MAX_IDLE_HO
     for f in mtimes:
         m = _BG_GROUP_RE.match(f.name)
         if m:
-            if group_newest[m.group(1)] >= cutoff or group_touched(m.group(1)):
+            if written_since(group_newest[m.group(1)], cutoff, now) or group_touched(m.group(1)):
                 continue
         elif subtree_touched_since(f, cutoff):
             continue
@@ -162,7 +163,11 @@ def _resolve_local_initial_cwd(cwd: str) -> str:
     """Resolve the initial cwd to an absolute host path. A relative ``TERMINAL_CWD``
     naming the launch directory would otherwise make the wrapper ``cd`` *inside*
     the project; anchor it once so ``Popen(cwd=)`` and the in-shell ``cd`` agree."""
-    expanded = os.path.expanduser(cwd) if cwd else os.getcwd()
+    # A deleted process cwd (removed worktree) anchors at home, like _safe_getcwd: os.getcwd()
+    # and os.path.abspath() raise there and the terminal would fail on every command.
+    launch = process_cwd()
+    current = launch or os.path.expanduser("~")
+    expanded = os.path.expanduser(cwd) if cwd else current
     if _IS_WINDOWS:
         expanded = _msys_to_windows_path(expanded)
         # ntpath explicitly: with _IS_WINDOWS patched on a POSIX host,
@@ -171,8 +176,7 @@ def _resolve_local_initial_cwd(cwd: str) -> str:
             return expanded
     if os.path.isabs(expanded):
         return expanded
-    candidate = os.path.abspath(expanded)
-    current = os.getcwd()
+    candidate = os.path.abspath(expanded) if launch else os.path.normpath(os.path.join(current, expanded))
     # Relative name matching the tail of the current dir: use the current dir.
     if not os.path.isdir(candidate):
         wanted, have = Path(expanded).parts, Path(current).parts

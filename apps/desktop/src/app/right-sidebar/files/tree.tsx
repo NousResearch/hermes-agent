@@ -7,11 +7,7 @@ import { TreeSkeleton } from '@/components/chat/skeletons'
 import { Codicon } from '@/components/ui/codicon'
 import { markRightPanePerf } from '@/debug/right-pane-events'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
-import {
-  canRenameDesktopFiles,
-  desktopFsCacheKey,
-  watchCurrentRemoteFsRenameSupport
-} from '@/lib/desktop-fs'
+import { canRenameDesktopFiles, desktopFsCacheKey, watchCurrentRemoteFsRenameSupport } from '@/lib/desktop-fs'
 import { cn } from '@/lib/utils'
 import { type RepoChangeKind, repoChangeKindForPath } from '@/store/coding-status'
 import { $renamingPath, beginInlineRename } from '@/store/file-actions'

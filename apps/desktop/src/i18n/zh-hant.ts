@@ -29,7 +29,7 @@ export const zhHantOverrides = {
   keybinds: { actions: { 'agents.new': '新增設定檔（設定檔頁面）', 'nav.back': '上一頁', 'nav.forward': '下一頁' } },
   gatewayGroupOpen: {
     opening: '正在開啟群組聊天…',
-    lookupFailed: "無法在閘道上查找此群組，請重試。",
+    lookupFailed: '無法在閘道上查找此群組，請重試。',
     missing: '此群組聊天已不存在。'
   },
 

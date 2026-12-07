@@ -410,9 +410,7 @@ describe('desktop filesystem facade', () => {
     api.mockImplementationOnce(async () => ({ ok: true, path: '/srv/work/renamed.md' }))
 
     const scope = captureDesktopFsOperationScope()
-    await expect(renameDesktopPath('/srv/work/draft.md', '  renamed.md  ', scope)).resolves.toBe(
-      '/srv/work/renamed.md'
-    )
+    await expect(renameDesktopPath('/srv/work/draft.md', '  renamed.md  ', scope)).resolves.toBe('/srv/work/renamed.md')
 
     expect(api).toHaveBeenCalledWith({
       body: { name: 'renamed.md', path: '/srv/work/draft.md' },
@@ -484,7 +482,9 @@ describe('desktop filesystem facade', () => {
     // and keeps gateway rename enabled.
     api.mockRejectedValueOnce(
       Object.assign(
-        new Error('501: {"code":"atomic_rename_unsupported","detail":"Atomic rename is not supported on this filesystem"}'),
+        new Error(
+          '501: {"code":"atomic_rename_unsupported","detail":"Atomic rename is not supported on this filesystem"}'
+        ),
         { status: 501 }
       )
     )

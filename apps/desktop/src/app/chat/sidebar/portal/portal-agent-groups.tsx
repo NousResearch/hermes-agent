@@ -48,11 +48,7 @@ import { ProfileGroupHeaderSlot } from '../gateway-groups'
 import { useHiddenAgentCopy } from '../hidden-agent-copy'
 import { SimplifiedBotChatRow, useBotModeLoaded } from '../simplified-bot-chat-row'
 import { SimplifiedGatewayHeader } from '../simplified-gateway-header'
-import {
-  newChatOpensNewTab,
-  newSessionSplitTarget,
-  startSimplifiedAgentSession
-} from '../simplified-new-session-model'
+import { newChatOpensNewTab, newSessionSplitTarget, startSimplifiedAgentSession } from '../simplified-new-session-model'
 import { sessionRowKey } from '../simplified-session-identity'
 import { agentKey, agentOwner, type SimplifiedAgent, type useSimplifiedAgents } from '../use-simplified-agents'
 
@@ -90,7 +86,10 @@ interface PortalAgentGroupsProps {
   scrollRef: RefObject<HTMLDivElement | null>
 }
 
-interface AgentCardProps extends Pick<PortalAgentGroupsProps, 'onNewSessionSplit' | 'onToggle' | 'onOpenAgent' | 'pending'> {
+interface AgentCardProps extends Pick<
+  PortalAgentGroupsProps,
+  'onNewSessionSplit' | 'onToggle' | 'onOpenAgent' | 'pending'
+> {
   agent: SimplifiedAgent
   selected: boolean
   open: boolean
@@ -170,7 +169,8 @@ function AgentCard({
   const outlineRef = useAgentOutline(open, deviceOpen)
   const hydratingConnections = useStore($hydratingSecondaryConnections)
   const toggleLabel = `${open ? t.common.collapse : t.common.expand}: ${agent.label}`
-  const hydrating = chats.value === 0 && !chats.more && Boolean(agent.connectionId && hydratingConnections.has(agent.connectionId))
+  const hydrating =
+    chats.value === 0 && !chats.more && Boolean(agent.connectionId && hydratingConnections.has(agent.connectionId))
   const collapsedLive = useCollapsedLiveSummary(open, collapsedSessions)
   const rollupSpoken = formatCollapsedRollupSpoken(collapsedLive.summary, t.sidebar.row)
   const collapsedRollup = collapsedLive.summary.dominant ? (
@@ -290,11 +290,7 @@ function AgentCard({
           )}
         </div>
       </PortalAgentContextMenu>
-      <PortalDisclosure
-        className="portal-agent-body-clip"
-        open={open}
-        ownerSelector=".portal-agent-collapse"
-      >
+      <PortalDisclosure className="portal-agent-body-clip" open={open} ownerSelector=".portal-agent-collapse">
         {() => (
           <>
             <ProfileGroupHeaderSlot
@@ -530,9 +526,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   // are all hidden renders no row, so it never takes a slot Move up / Move down can swap against.
   const machineKeys = [
     ...new Set(
-      [...groups.keys()]
-        .filter(connectionId => (groups.get(connectionId)?.length ?? 0) > 0)
-        .map(machineOrderKey)
+      [...groups.keys()].filter(connectionId => (groups.get(connectionId)?.length ?? 0) > 0).map(machineOrderKey)
     )
   ]
 

@@ -101,10 +101,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   const strip = tabStripVisibleForZone({ ...options, mode: node.tabStrip })
   const tree = $layoutTree.get()
   const sidePanel =
-    portal &&
-    !node.minimized &&
-    isSidePanelZone(node.panes) &&
-    !node.panes.some(id => isOutsideChatRow(tree, id))
+    portal && !node.minimized && isSidePanelZone(node.panes) && !node.panes.some(id => isOutsideChatRow(tree, id))
 
   const toOverflowEntries = (): OverflowTabEntry[] =>
     options.shown.map(id => {

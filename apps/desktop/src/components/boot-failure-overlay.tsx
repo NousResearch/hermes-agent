@@ -505,7 +505,10 @@ export function BootFailureOverlay() {
   // into one plain sentence, raw output collapsed underneath (desktop-05).
   const failureCopy: LocalBootFailureCopy =
     connectionConfig?.mode === 'ssh'
-      ? { headline: sshBootFailureHeadline(connectionConfig, boot.error, t.settings.gateway, boot.errorKind), rawDetail: null }
+      ? {
+          headline: sshBootFailureHeadline(connectionConfig, boot.error, t.settings.gateway, boot.errorKind),
+          rawDetail: null
+        }
       : localBootFailureCopy(boot.error, t.boot.causes)
 
   const label = signInLabel(remoteReauth, {

@@ -28,7 +28,10 @@ beforeEach(() => {
     ['files', { dock: { pane: 'workspace', pos: 'right' }, placement: 'right' }],
     ['review', { placement: 'right' }],
     ['terminal', { placement: 'bottom' }],
-    ['plugin-workspace:hermes-bots:screen:ops', { dock: { pane: 'portal-overview', pos: 'center' }, placement: 'right' }]
+    [
+      'plugin-workspace:hermes-bots:screen:ops',
+      { dock: { pane: 'portal-overview', pos: 'center' }, placement: 'right' }
+    ]
   ] as const) {
     disposers.push(registry.register({ area: 'panes', data, id, render: () => null, title: id }))
   }
@@ -112,10 +115,7 @@ describe('adoptMissingPanes keeps non-left panes out of sessions', () => {
 
   it('still adopts left-placement panes into the sessions group', () => {
     $layoutTree.set(
-      split('row', [
-        group(['sessions', 'bots'], { id: 'grp-sessions' }),
-        group(['workspace'], { id: 'grp-main' })
-      ])
+      split('row', [group(['sessions', 'bots'], { id: 'grp-sessions' }), group(['workspace'], { id: 'grp-main' })])
     )
 
     applyTree(DEFAULT_TREE, 'default')
@@ -134,10 +134,7 @@ describe('adoptMissingPanes keeps non-left panes out of sessions', () => {
       })
     )
     $layoutTree.set(
-      split('row', [
-        group(['sessions', 'files'], { id: 'grp-sessions' }),
-        group(['workspace'], { id: 'grp-main' })
-      ])
+      split('row', [group(['sessions', 'files'], { id: 'grp-sessions' }), group(['workspace'], { id: 'grp-main' })])
     )
 
     adoptContributedPanes()

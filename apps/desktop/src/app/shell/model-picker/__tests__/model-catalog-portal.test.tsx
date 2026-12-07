@@ -24,12 +24,7 @@ import type { LocalRuntimeJob } from '@/types/hermes'
 
 import { ModelCatalogMenu, ModelMenuCloseContext, type ModelMenuController } from '../../model-catalog-menu'
 import { resetRecentModels } from '../filter-state'
-import {
-  resetWebTelemetry,
-  setWebTelemetryConsent,
-  setWebTelemetrySink,
-  type WebTelemetryEvent
-} from '../telemetry'
+import { resetWebTelemetry, setWebTelemetryConsent, setWebTelemetrySink, type WebTelemetryEvent } from '../telemetry'
 
 beforeAll(() => {
   Element.prototype.scrollIntoView = vi.fn()

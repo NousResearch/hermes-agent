@@ -943,6 +943,16 @@ target profile is not installed (or was deleted), the gateway rejects that ingre
 the default profile. Traffic that matches no route keeps the historical
 default-profile behavior.
 
+Route edits apply without a restart. `hermes config set gateway.profile_routes
+'<json list>'` asks the running gateway to re-read the default profile's
+`config.yaml` at once, and a hand edit is picked up on the next change check
+(about every 30 seconds). The next inbound message is routed by the new table,
+and no adapter reconnects. The table it routes by now is recorded under `profile_routes` in
+the default profile's `gateway_state.json` (one object per route, only the
+fields that are set), so a tool can tell a saved route from an active one by
+comparing the two. A `config.yaml` that fails to parse keeps the last good
+table.
+
 Cron jobs owned by a routed profile deliver through the shared bot too, but
 only to targets an enabled route with a `chat_id`/`thread_id` maps to that
 profile (a `guild_id + chat_id` route qualifies its channel) — a routed

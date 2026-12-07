@@ -105,6 +105,18 @@ export function cloudSignInRefusalOf(error: unknown): CloudSignInRequiredError |
   return start < 0 ? null : refusalFromBody(message.slice(start))
 }
 
+/** The refusal *error* carries (`cloudSignInRefusalOf`), offered as the one sign-in prompt: for a
+ *  request the user made, on either shell. Null for anything else. */
+export function offerCloudSignInRefusal(error: unknown): CloudSignInRequiredError | null {
+  const refusal = cloudSignInRefusalOf(error)
+
+  if (refusal && !refusal.announced) {
+    announceCloudSignIn(refusal)
+  }
+
+  return refusal
+}
+
 export class BrowserTimeoutError extends Error {
   readonly timeoutMs: number
 

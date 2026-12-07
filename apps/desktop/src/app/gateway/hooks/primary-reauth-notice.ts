@@ -2,6 +2,7 @@ import { isGatewayReauthRequired } from '@hermes/shared'
 
 import { translateNow } from '@/i18n'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
+import { offerCloudSignInRefusal } from '@/lib/browser-transport'
 import { $desktopBoot, completeDesktopBoot, failDesktopBoot } from '@/store/boot'
 import { activeGateway, isActivePrimary } from '@/store/gateway'
 import { notify, RECOVERY_ACTIONS } from '@/store/notifications'
@@ -61,7 +62,19 @@ export function createPrimaryReauthState(options: {
     },
     getError: () => error,
     recordFailure(err: unknown): unknown {
-      if (options.isCancelled() || !isGatewayReauthRequired(err)) {
+      if (options.isCancelled()) {
+        return null
+      }
+
+      // A Cloud machine's refused Nous login: its own sign-in prompt, and no more automatic redials
+      // (the user's next open or a new sign-in tries again), never the gateway's re-auth notice.
+      const refusal = offerCloudSignInRefusal(err)
+
+      if (refusal) {
+        return refusal
+      }
+
+      if (!isGatewayReauthRequired(err)) {
         return null
       }
 
@@ -93,7 +106,9 @@ export function createPrimaryReauthState(options: {
 export function notifyPrimaryReauth(detail: string, currentError: () => string): void {
   const foreground = isActivePrimary()
 
-  if (foreground && detail === WEBAPP_LAUNCH_REQUIRED) {return}
+  if (foreground && detail === WEBAPP_LAUNCH_REQUIRED) {
+    return
+  }
 
   notify({
     kind: 'error',

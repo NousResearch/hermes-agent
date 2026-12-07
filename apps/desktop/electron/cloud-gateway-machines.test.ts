@@ -62,6 +62,7 @@ function harness(
   const rows = new Map(Object.entries(options.rows ?? { [URL_A]: ROW_A }))
   const portalExchanges: string[] = []
   let gatewayUp = options.gateway ?? true
+  const background = { value: false }
   let minted = 0
 
   const call = async (path: string, request: LocalGatewayRequest) => {
@@ -106,7 +107,8 @@ function harness(
     localGateway: () => (gatewayUp ? call : null),
     rowIdsFor: url => rows.get(normalizeRemoteBaseUrl(url)) ?? null,
     normalizeBaseUrl: normalizeRemoteBaseUrl,
-    nowMs: () => clock.ms
+    nowMs: () => clock.ms,
+    background: () => background.value
   })
 
   const portal: CloudTokenRoute = {
@@ -151,6 +153,7 @@ function harness(
     tokenCalls,
     listings,
     portalExchanges,
+    background,
     setGateway: (up: boolean) => void (gatewayUp = up)
   }
 }
@@ -368,4 +371,31 @@ test('the roster defers when the gateway listing is errored or stale after a fai
   h.clock.ms += 60_000
   await expect(h.machines.shouldDeferRoster(row)).resolves.toBe(true)
   await expect(h.machines.confirmedMachineId(URL_A)).resolves.toBe('m1')
+})
+
+// Background polling (the roster) used to re-ask the refused pass every ~5 s: 83 portal exchanges in
+// four minutes. A refused login is parked like the Webapp's dial: only a request the user made asks
+// again, and a good mint lifts the park.
+test('a refused login is not re-asked by background polls until a request the user made asks', async () => {
+  let refuse = true
+  const h = harness({
+    tokenError: () =>
+      refuse
+        ? httpStatusError(403, JSON.stringify({ detail: { code: 'insufficient_scope', message: 'no scope' } }))
+        : null
+  })
+
+  await expect(h.coordinator.ensure(URL_A)).rejects.toSatisfy(isCloudLoginRequired)
+  expect(h.tokenCalls()).toHaveLength(1)
+
+  h.background.value = true
+  for (let poll = 0; poll < 5; poll++) {
+    await expect(h.coordinator.ensure(URL_A)).rejects.toSatisfy(isCloudLoginRequired)
+  }
+  expect(h.tokenCalls()).toHaveLength(1)
+
+  refuse = false
+  h.background.value = false
+  await expect(h.coordinator.ensure(URL_A)).resolves.toBe('PASS-1')
+  expect(h.tokenCalls()).toHaveLength(2)
 })

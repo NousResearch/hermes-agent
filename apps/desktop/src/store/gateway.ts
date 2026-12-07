@@ -34,7 +34,7 @@ import {
   recordDialFailure,
   SECONDARY_STALLED_DIAL_BUDGET
 } from '@/store/gateway-dial-failures'
-import { isKeptRoute, keptRouteOpened } from '@/store/gateway-kept-routes'
+import { isKeptRoute } from '@/store/gateway-kept-routes'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import type { RegistryConfig } from '@/store/gateway-registry-config'
 import { gatewayState } from '@/store/gateway-registry-state'
@@ -55,7 +55,9 @@ import {
   isLegacySecondary,
   isOpen,
   joinedDialOpened,
+  normKey,
   parksUntilSignIn,
+  routeOpened,
   type Secondary
 } from '@/store/gateway-socket-entry'
 import { notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
@@ -74,8 +76,6 @@ export { useGatewayActivationEpoch } from '@/store/gateway-activation-epoch'
 // socket per *other* profile that has live work. Every socket feeds the same
 // handleGatewayEvent, so background sessions keep painting. Single-profile users
 // only ever have the primary, so their path is byte-for-byte unchanged.
-
-const normKey = (profile: string | null | undefined): string => (profile ?? '').trim() || 'default'
 
 // Dial intent callers attach to a user-initiated open. The canonical
 // `hermes gateway ensure` path has no local slot pool, so the hint changes
@@ -643,7 +643,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
     entry.livenessProbeFailures = 0
     clearSecondaryLivenessReprobe(entry)
     openedScopes.add(entry.scope)
-    keptRouteOpened(entry.connectionId, entry.profile)
+    routeOpened(entry)
 
     try {
       reconcileBusyAfterOpen?.()

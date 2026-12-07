@@ -62,6 +62,9 @@ export const frApproval: Partial<ApprovalCopy> = {
       'Délai d’approbation dépassé — la tâche n’a pas été modifiée. Demandez à Hermes de réessayer, ou augmentez la limite dans Réglages → Sécurité → Délai d’approbation.',
     batchTitle: 'Planifier ces tâches ?',
     batchSelected: (kept: number, total: number) => `${kept} sur ${total} sélectionnée(s)`,
-    batchNone: 'Sélectionnez au moins une tâche à autoriser'
+    batchNone: 'Sélectionnez au moins une tâche à autoriser',
+    undo: 'Annuler',
+    undone: 'Supprimée',
+    undoFailed: 'Suppression impossible'
   }
 }

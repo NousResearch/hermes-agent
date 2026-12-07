@@ -364,7 +364,10 @@ export const arAssistant = {
           'انتهت مهلة الموافقة — لم تُعدَّل المهمة. اطلب من Hermes المحاولة مرة أخرى، أو ارفع الحد من الإعدادات ← الأمان ← مهلة الموافقة.',
         batchTitle: 'جدولة هذه المهام؟',
         batchSelected: (kept: number, total: number) => `تم اختيار ${kept} من ${total}`,
-        batchNone: 'اختر مهمة واحدة على الأقل للسماح'
+        batchNone: 'اختر مهمة واحدة على الأقل للسماح',
+        undo: 'تراجع',
+        undone: 'تمت الإزالة',
+        undoFailed: 'تعذّرت الإزالة'
       }
     },
     clarify: {

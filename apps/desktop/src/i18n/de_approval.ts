@@ -64,6 +64,9 @@ export const deApproval: Partial<ApprovalCopy> = {
       'Zeit für die Freigabe abgelaufen — der Job wurde nicht geändert. Bitte Hermes, es erneut zu versuchen, oder erhöhe das Limit unter Einstellungen → Sicherheit → Freigabe-Zeitlimit.',
     batchTitle: 'Diese Jobs planen?',
     batchSelected: (kept: number, total: number) => `${kept} von ${total} ausgewählt`,
-    batchNone: 'Wähle mindestens einen Job zum Erlauben'
+    batchNone: 'Wähle mindestens einen Job zum Erlauben',
+    undo: 'Rückgängig',
+    undone: 'Entfernt',
+    undoFailed: 'Entfernen fehlgeschlagen'
   }
 }

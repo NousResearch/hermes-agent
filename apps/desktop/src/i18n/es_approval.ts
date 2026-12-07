@@ -65,6 +65,9 @@ export const esApproval: Partial<ApprovalCopy> = {
       'La aprobación caducó: no se cambió la tarea. Pide a Hermes que lo intente de nuevo o sube el límite en Ajustes → Seguridad → Tiempo de aprobación.',
     batchTitle: '¿Programar estas tareas?',
     batchSelected: (kept: number, total: number) => `${kept} de ${total} seleccionadas`,
-    batchNone: 'Selecciona al menos una tarea para permitir'
+    batchNone: 'Selecciona al menos una tarea para permitir',
+    undo: 'Deshacer',
+    undone: 'Eliminada',
+    undoFailed: 'No se pudo eliminar'
   }
 }

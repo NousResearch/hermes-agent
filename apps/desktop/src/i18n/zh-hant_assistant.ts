@@ -368,7 +368,10 @@ export const zhHantAssistant = {
           '審核已逾時 — 工作未修改。請讓 Hermes 再試一次，或在 設定 → 安全 → 審核逾時 中提高上限。',
         batchTitle: '排定這些工作？',
         batchSelected: (kept: number, total: number) => `已選 ${kept}/${total}`,
-        batchNone: '至少選擇一個工作才能允許'
+        batchNone: '至少選擇一個工作才能允許',
+        undo: '復原',
+        undone: '已刪除',
+        undoFailed: '無法刪除'
       }
     },
     clarify: {

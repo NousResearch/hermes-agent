@@ -63,6 +63,9 @@ export const enApproval: ApprovalCopy = {
       'Approval timed out — the job was not changed. Ask Hermes to try again, or raise the limit in Settings → Safety → Approval timeout.',
     batchTitle: 'Schedule these jobs?',
     batchSelected: (kept: number, total: number) => `${kept} of ${total} selected`,
-    batchNone: 'Select at least one job to allow'
+    batchNone: 'Select at least one job to allow',
+    undo: 'Undo',
+    undone: 'Removed',
+    undoFailed: 'Could not remove'
   }
 }

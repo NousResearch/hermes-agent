@@ -56,6 +56,9 @@ export const zhApproval: Partial<ApprovalCopy> = {
       '审批已超时 — 任务未修改。请让 Hermes 重试，或在 设置 → 安全 → 审批超时 中提高上限。',
     batchTitle: '安排这些任务？',
     batchSelected: (kept: number, total: number) => `已选 ${kept}/${total}`,
-    batchNone: '至少选择一个任务才能允许'
+    batchNone: '至少选择一个任务才能允许',
+    undo: '撤销',
+    undone: '已删除',
+    undoFailed: '无法删除'
   }
 }

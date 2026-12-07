@@ -60,6 +60,9 @@ export const jaApproval: Partial<ApprovalCopy> = {
       '承認がタイムアウトしました — ジョブは変更されませんでした。Hermes にもう一度依頼するか、設定 → 安全 → 承認タイムアウトで上限を引き上げてください。',
     batchTitle: 'これらのジョブをスケジュールしますか？',
     batchSelected: (kept: number, total: number) => `${total} 件中 ${kept} 件を選択`,
-    batchNone: '許可するジョブを 1 つ以上選択してください'
+    batchNone: '許可するジョブを 1 つ以上選択してください',
+    undo: '元に戻す',
+    undone: '削除しました',
+    undoFailed: '削除できませんでした'
   }
 }

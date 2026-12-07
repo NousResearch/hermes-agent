@@ -67,6 +67,7 @@ import {
 } from '@/store/tool-view'
 
 import { isApprovalActivity, isCurrentTurnMessage } from './approval-activity'
+import { CronUndoSlot } from './cron-undo'
 import { DrawerSummary, TOOL_DRAWER_HEIGHT_EASE, TOOL_DRAWER_HEIGHT_MS, ToolDrawerBody, useDrawerMotionInstant } from './drawer'
 import {
   buildToolView,
@@ -694,6 +695,7 @@ function ToolEntry({ part }: ToolEntryProps) {
   // top-right, where it can't fight the caret for the right edge.
   const trailing = !embedded ? (
     <span className="flex shrink-0 items-center gap-1.5">
+      <CronUndoSlot pending={isPending} result={part.result} toolName={part.toolName} />
       <TimelineTimestamp className={SCAFFOLD_META_CLASS} completedAt={completedAt} timestamp={timestamp} />
       {isPending && <ToolRunningMeta seconds={elapsed} toolCallId={toolCallId} />}
     </span>

@@ -218,7 +218,9 @@ icon: when it is the only browser, the pane / `screen status` report **no
 headed browser** until you install a headed one (`apt-get install chromium`).
 The dock icon starts the browser with the same sandbox settings Hermes's
 Chromium launcher uses in that container, so the human's Browser and the bot's browser are one
-and the same.
+and the same. When the host adds its own root CA under `/usr/local/share/ca-certificates`
+(an Azure sandbox's TLS-intercepting egress proxy), the image's boot hook hands it to
+Chromium as a `CACertificates` policy, since Chromium does not read the system certificate store.
 
 ## CLI
 

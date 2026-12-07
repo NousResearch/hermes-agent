@@ -139,6 +139,21 @@ if [[ -n "${HERMES_BD_BROWSER_EXEC:-}" ]]; then
   logo="$(dirname "$(readlink -f "$HERMES_BD_BROWSER_EXEC")")/product_logo_48.png"
   [[ -r "$logo" ]] && browser_icon="$logo"
 fi
+# The other tiles take their program's own icon when a theme ships it: Adwaita 48 (Debian trixie) also
+# dropped utilities-terminal, system-file-manager and accessories-text-editor, the same blank window.
+IFS=: read -ra icon_roots <<< "${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+dock_icon() {  # the first of its names an icon theme ships, else the last (generic) one
+  local name root
+  for name in "$@"; do
+    for root in "${icon_roots[@]}"; do
+      compgen -G "$root/icons/*/*/apps/$name.*" >/dev/null && { printf '%s' "$name"; return; }
+    done
+  done
+  printf '%s' "${!#}"
+}
+terminal_icon=$(dock_icon org.xfce.terminal utilities-terminal)
+files_icon=$(dock_icon org.xfce.thunar system-file-manager)
+editor_icon=$(dock_icon org.xfce.mousepad accessories-text-editor)
 if [[ ! -e "$X/xfce4-panel.xml" ]]; then
   L="$XDG_CONFIG_HOME/xfce4/panel"; mkdir -p "$L"
   dock_ids=(); n=20
@@ -151,14 +166,14 @@ if [[ ! -e "$X/xfce4-panel.xml" ]]; then
       "$1" "$2" "${4:-Exec=$3}" > "$L/launcher-$n/hermes.desktop"
     dock_ids+=("$n")
   }
-  add_launcher "Terminal" utilities-terminal "xfce4-terminal"
+  add_launcher "Terminal" "$terminal_icon" "xfce4-terminal"
   # The bot's browser: runtime.py resolves the executable the agent's browser runs plus the profile's
   # persistent user-data-dir, so a human taking over lands in the bot's own cookie jar.
   [[ -n "${HERMES_BD_BROWSER_EXEC:-}" ]] && \
     add_launcher "Browser" "$browser_icon" "$HERMES_BD_BROWSER_EXEC" "${HERMES_BD_BROWSER_EXEC_LINE:-}" && \
     echo "$n" > "$L/.hermes-browser-launcher"
-  add_launcher "Files" system-file-manager "thunar"
-  add_launcher "Text Editor" accessories-text-editor "mousepad"
+  add_launcher "Files" "$files_icon" "thunar"
+  add_launcher "Text Editor" "$editor_icon" "mousepad"
   dock_plugins=""; dock_items=""
   for id in "${dock_ids[@]}"; do
     dock_plugins+="<value type=\"int\" value=\"$id\"/>"
@@ -254,6 +269,18 @@ if [[ -n "${HERMES_BD_BROWSER_EXEC:-}" && -n "${HERMES_BD_BROWSER_EXEC_LINE:-}" 
   [[ -f "$d" ]] && sed -i -e "s|^Exec=.*|$(printf '%s' "$HERMES_BD_BROWSER_EXEC_LINE" | sed 's/[&|\\]/\\&/g')|" \
     -e "s|^Icon=.*|Icon=$(printf '%s' "$browser_icon" | sed 's/[&|\\]/\\&/g')|" "$d"
 fi
+# The other tiles' Icon= follows the installed themes on every start too, so a screen seeded with a
+# dropped theme icon stops showing a blank tile without reseeding the panel.
+for d in "$L"/launcher-*/hermes.desktop; do
+  [[ -f "$d" ]] || continue
+  case "$(grep -m1 '^Name=' "$d")" in
+    Name=Terminal) icon=$terminal_icon ;;
+    Name=Files) icon=$files_icon ;;
+    "Name=Text Editor") icon=$editor_icon ;;
+    *) continue ;;
+  esac
+  sed -i "s|^Icon=.*|Icon=$icon|" "$d"
+done
 
 # Tests seed the config tree on a fake PATH and stop here (no X server needed).
 [[ -n "${HERMES_BD_SEED_ONLY:-}" ]] && exit 0

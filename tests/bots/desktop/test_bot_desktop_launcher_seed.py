@@ -14,7 +14,8 @@ LAUNCHER = Path(__file__).resolve().parents[3] / "bots" / "desktop" / "launcher.
 pytestmark = pytest.mark.platforms("linux")
 
 
-def _seed(tmp_path: Path, fake_bins: list[str], browser_exec: str = "", profile_dir: str = "") -> Path:
+def _seed(tmp_path: Path, fake_bins: list[str], browser_exec: str = "", profile_dir: str = "",
+          data_dirs: str = "") -> Path:
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
     for name in fake_bins:
@@ -39,6 +40,7 @@ def _seed(tmp_path: Path, fake_bins: list[str], browser_exec: str = "", profile_
         "HERMES_BD_SOCKET": str(tmp_path / "rfb.sock"), "HERMES_BD_XAUTH": str(tmp_path / "Xauthority"),
         "HERMES_BD_ENV_FILE": str(tmp_path / "env"), "HERMES_BD_CONFIG_HOME": str(cfg),
         "HERMES_BD_SEED_ONLY": "1",
+        "XDG_DATA_DIRS": data_dirs or str(tmp_path / "no-icons"),
         **({"HERMES_BD_BROWSER_EXEC": browser_exec, "HERMES_BD_BROWSER_EXEC_LINE": f"Exec={browser_exec} --user-data-dir={profile_dir or f'{tmp_path}/bp'}"} if browser_exec else {}),
     }
     subprocess.run(["bash", str(LAUNCHER)], env=env, check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
@@ -91,6 +93,21 @@ def test_browser_launcher_seeded_before_the_marker_still_follows_a_rename(tmp_pa
         for line in d.read_text(encoding="utf-8-sig").splitlines() if line.startswith("Exec=") and "user-data-dir" in line
     ]
     assert execs == [f"Exec={chrome} --user-data-dir=/new name/bp"]
+
+
+def test_terminal_tile_shows_the_terminals_own_icon_once_a_theme_ships_it(tmp_path):
+    """A screen seeded with the theme's generic utilities-terminal (gone from Adwaita 48, so a blank tile)
+    shows xfce4-terminal's own icon on its next start, without the panel being reseeded."""
+    cfg = _seed(tmp_path, ["xfce4-terminal"])
+    icons = tmp_path / "share" / "icons" / "hicolor" / "48x48" / "apps"
+    icons.mkdir(parents=True)
+    (icons / "org.xfce.terminal.png").write_bytes(b"png")
+    _seed(tmp_path, ["xfce4-terminal"], data_dirs=str(tmp_path / "share"))
+    terminal = [
+        d.read_text(encoding="utf-8-sig") for d in (cfg / "xfce4/panel").glob("launcher-*/hermes.desktop")
+        if "Name=Terminal" in d.read_text(encoding="utf-8-sig")
+    ]
+    assert len(terminal) == 1 and "\nIcon=org.xfce.terminal\n" in terminal[0]
 
 
 def test_look_is_seeded_with_wallpaper_and_theme(tmp_path):

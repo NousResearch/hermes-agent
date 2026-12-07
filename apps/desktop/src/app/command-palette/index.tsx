@@ -70,6 +70,8 @@ import {
   setCommandPaletteOpen
 } from '@/store/command-palette'
 import { completeFlow, recordAction } from '@/store/desktop-metrics'
+import { recordIaAction } from '@/store/ia-metrics'
+import { themeModePick } from '@/store/ia-metrics-contract'
 import { $bindings, bindingsFor } from '@/store/keybinds'
 import { $dismissedAutoProjectIds, $pinnedSessionIds, filterVisibleProjects } from '@/store/layout'
 import { openPetGenerate } from '@/store/pet-generate'
@@ -196,6 +198,22 @@ interface PaletteGroup {
    *  "Install theme…" entry pinned atop the theme picker). */
   heading?: string
   items: PaletteItem[]
+}
+
+// A color-mode row in the palette records only a real change, and only while the redesign's IA
+// counters collect. Re-picking the current mode is a no-op, like the Settings segment.
+function recordPaletteModePick(next: ThemeMode, current: ThemeMode, setMode: (mode: ThemeMode) => void): void {
+  if (next === current) {
+    return
+  }
+
+  setMode(next)
+
+  const pick = themeModePick(next)
+
+  if (pick) {
+    recordIaAction(pick, 'palette')
+  }
 }
 
 // Nested page → its parent, so Back / Esc step up one level instead of closing
@@ -1316,7 +1334,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
         keywords: ['appearance', 'color mode', 'brightness', entry.mode, t.settings.modeOptions[entry.mode].label],
         label: t.settings.modeOptions[entry.mode].label,
         onHighlight: () => previewTheme(themeName, resolveThemeMode(entry.mode)),
-        run: () => setMode(entry.mode)
+        run: () => recordPaletteModePick(entry.mode, mode, setMode)
       }))
     })
 
@@ -1533,7 +1551,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
               keywords: ['appearance', 'brightness', 'color mode', t.settings.modeOptions[entry.mode].label],
               label: t.settings.modeOptions[entry.mode].label,
               onHighlight: () => previewTheme(themeName, resolveThemeMode(entry.mode)),
-              run: () => setMode(entry.mode)
+              run: () => recordPaletteModePick(entry.mode, mode, setMode)
             }))
           },
           // Every palette once, applied on top of the selected mode. An import
@@ -1582,7 +1600,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
               keywords: ['appearance', 'brightness', t.settings.modeOptions[entry.mode].label],
               label: t.settings.modeOptions[entry.mode].label,
               onHighlight: () => previewTheme(themeName, resolveThemeMode(entry.mode)),
-              run: () => setMode(entry.mode)
+              run: () => recordPaletteModePick(entry.mode, mode, setMode)
             }))
           }
         ]

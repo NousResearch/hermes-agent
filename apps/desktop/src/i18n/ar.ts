@@ -66,6 +66,7 @@ export const arOverrides = {
     newest: 'الأحدث',
     recentlyUpdated: 'المحدثة مؤخرًا',
     mostUsed: 'الأكثر استخدامًا',
+    relevance: 'الصلة',
     updateAvailable: 'تحديث',
     updatesAvailable: (count: number) => `التحديثات · ${count}`,
     alphabetical: 'الاسم',

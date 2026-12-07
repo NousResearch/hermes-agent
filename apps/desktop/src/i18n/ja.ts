@@ -3472,6 +3472,12 @@ export const jaOverrides = {
     advanced: {
       label: '詳細',
       description: '開発者向け。ターミナル、ファイル、差分、ステータスバー、レイアウトを設定したとおりに。'
+    },
+    actions: {
+      switchToAdvanced: '詳細モードに切り替え',
+      switchToSimple: 'シンプルモードに切り替え',
+      currentlySimple: '現在はシンプルモード',
+      currentlyAdvanced: '現在は詳細モード'
     }
   },
 

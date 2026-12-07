@@ -6,7 +6,7 @@ export const esSharedMetrics = {
   whatIsCollected: 'Qué se cuenta',
   collectedActivity: 'Sesiones: duración, resultado, tipo de error, tiempo activo por día',
   collectedModels: 'Modelos: cuáles, totales de tokens',
-  collectedNames: 'Funciones: herramientas integradas, comandos, áreas de la app y ajustes usados o desactivados',
+  collectedNames: 'Funciones: herramientas integradas, comandos y áreas de la app usados, ajustes cambiados o desactivados',
   collectedMilestones:
     'Configuración: qué pasos se completaron, conexiones con proveedores, cuántos skills, plugins y tareas',
   collectedReliability:

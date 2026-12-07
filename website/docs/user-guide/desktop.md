@@ -1,23 +1,25 @@
 ---
 sidebar_position: 3
 title: "Hermes Desktop"
-description: "The native Hermes desktop app — a polished experience for chatting with Hermes, with streaming tool output, side-by-side previews, a file browser, voice, cron, profiles, skills, and settings. macOS, Windows, and Linux."
+sidebar_label: "Desktop & Webapp"
+description: "The native Hermes desktop app and browser Webapp — chat with streaming tool output, side-by-side previews, a file browser, voice, cron, profiles, skills, and settings on macOS, Windows, and Linux."
 ---
 
 # Hermes Desktop
 
-The Hermes desktop app is a native app built around the **same** agent you get from the CLI and the gateway — same config, same API keys, same sessions, same skills, same memory. It is not a separate product or a lightweight clone; it uses the same Hermes Agent core and settings, and drives it through a modern & thoughtfully designed UI. If you have used `hermes` in a terminal, everything you set up there is already here, and anything you do here shows up there.
+The Hermes desktop app is a native app built around the **same** agent you get from the CLI and the gateway: same config, same API keys, same sessions, same skills, same memory. It drives the same Hermes Agent core through a graphical workspace. Everything you configure in the terminal carries over, and everything you do in the app shows up back in the CLI.
 
 It runs on **macOS (Apple Silicon), Windows, and Linux**. Packaged bundles cover macOS (DMG/ZIP) and Windows (Microsoft Store and `.appinstaller` MSIX). Linux AppImages are built on canary and opt-in `--with linux` stable releases, but no download page lists them yet. [Platform Support](../getting-started/platform-support.md) lists the OS versions each bundle requires and the installers to use on other systems.
 
 :::tip Which interface is which?
-Hermes has several front ends that all talk to the same agent:
+Hermes ships several front ends that all talk to the same agent and share state:
 
-- **Desktop App** (this page) — a native application with a purpose-built UI for chat, configuration, and management.
+- **Desktop App** (this page) — a native application (`hermes desktop`) with a graphical workspace for chat, files, previews, terminals, and settings.
+- **Webapp** ([below](#use-the-desktop-workspace-from-a-browser)) — the same Desktop workspace served directly by the gateway to any browser (`hermes webapp`), locally or over the network with [Webapp Authentication](./features/webapp-auth.md).
 - **CLI** (`hermes`) and **[TUI](./tui.md)** (`hermes --tui`) — terminal interfaces.
-- **[Web Dashboard](./features/web-dashboard.md)** (`hermes dashboard`) — a browser admin panel; its optional **Chat** tab embeds the TUI through a pseudo-terminal.
+- **[Web Dashboard](./features/web-dashboard.md)** (`hermes dashboard`, *deprecated*) — the legacy browser admin panel, slated for removal in favor of the Webapp and Desktop app.
 
-Pick whichever fits the moment. They share state, so you can start a session in one and resume it in another.
+Pick whichever fits the moment. You can start a session in one and resume it in another.
 :::
 
 ## Install
@@ -89,82 +91,60 @@ activity; Advanced adds system details, restart, and logs.
 
 ## Use the Desktop workspace from a browser
 
-The gateway can serve this workspace to a normal browser: sessions, profiles, Capabilities, Messaging,
-Artifacts, scheduled jobs, the host file tree, Git review, previews and the terminal rail. This is
-**not the Web Dashboard**. Turn it on once, then open it with `hermes webapp`:
+The gateway can serve this same workspace directly to any normal browser: sessions, profiles, Capabilities, Messaging, Artifacts, scheduled jobs, the host file tree, Git review, previews, and the terminal rail. This is the **Webapp** (the replacement for the deprecated Web Dashboard).
+
+To open it locally, run one command:
 
 ```bash
-hermes config set webapp.enabled true
-hermes gateway restart
 hermes webapp
 ```
 
-The gateway then serves the Webapp at `http://127.0.0.1:9120` (see [Configuration → Webapp](./configuration.md#webapp)
-for the host and port). `hermes webapp` builds the bundle when it is out of date, starts the gateway if
-it is not running, and opens a one-use sign-in link. Chats run on that gateway, the same process that
-serves the CLI, the native Desktop and messaging, so every surface sees one conversation with one queue.
+`hermes webapp` turns `webapp.enabled` on if it is still off, builds the bundle when out of date, starts or restarts the gateway if needed, and opens a one-use sign-in link at `http://127.0.0.1:9120` (see [Configuration → Webapp](./configuration.md#webapp) for host and port options). Chats run inside that gateway, the same process that serves the CLI, native Desktop, and messaging, so every client sees one conversation and one queue.
 
-**Signing in.** The link works once, within 60 seconds. The browser exchanges it for a sign-in that it
-keeps in that tab, so reloading keeps you signed in, and so does a gateway restart. A fresh tab or a
-bare URL shows instructions instead of access: run `hermes webapp` again for a new link. **New
-Window**, profile windows and session pop-outs hand the sign-in over with their own one-use link. On
-Linux the gateway checks that the browser's connection belongs to your OS user; on Windows the link
-travels only in the browser launcher's command line, which other standard users cannot read. On macOS,
-the BSDs and illumos neither holds, so the command writes the link into a page only your OS user can
-read (in the gateway home's `webapp` folder) and opens that page: the launcher sees only its path.
-On macOS a browser can open where you don't see it (over SSH, on the Mac's own screen): if none did,
-run `hermes webapp --no-open` for the link. Where it cannot open a browser (`--no-open`, an SSH session
-on the BSDs or illumos) and on WSL (where the Windows browser reaches the gateway through WSL's
-relay), it prints the one-use link for you to open instead; until it
-is used it signs a browser in as you, so keep it private. `hermes webapp --sign-out` signs out every
-tab at once: their open connections close, Bot Desktop viewers included, and each shows the sign-in
-instructions. Behind the sign-in gate (below) it also signs out every browser that signed in with a
-dashboard account; each must sign in again. The account tokens such a login keeps in its cookies work
-on the Webapp only as that login (the gateway refuses them as a bearer token, on a connection's URL and
-on its token refresh), so they end with it. A native Hermes app that signed in to the gateway on its own stays signed in.
-The deployment session token (`HERMES_DASHBOARD_SESSION_TOKEN`, see [Deployment session-token provider](./features/web-dashboard.md#deployment-session-token-provider-token-only-deployments))
-also works there on its own, as a bearer token, in the `X-Hermes-Session-Token` header (what Desktop sends on REST) or on a connection's URL, while the session-token provider is enabled.
+For a named profile, run `hermes -p work webapp`. Profiles served by the default gateway share its Webapp; a standalone profile with its own gateway serves its own.
 
-For a named profile, `hermes -p work webapp` opens the Webapp on `work`. Profiles the default gateway
-serves share its Webapp; a standalone profile's own gateway serves its own when its config turns it on.
+### How local sign-in and sessions work
 
-**From another machine.** Set `webapp.host` to `0.0.0.0`, or to one IP address of this machine (a LAN or
-Tailscale address) to serve the Webapp at that address only; the gateway then requires the
-[dashboard sign-in gate](./features/web-dashboard.md#authentication-gated-mode) (username and password
-for a trusted LAN or VPN, OAuth/OIDC for anything internet-facing). Behind a reverse proxy or tunnel
-you run on the same machine, keep the loopback host and set `webapp.public_url` to the address it
-serves instead; that requires the same sign-in. A proxy in another container or on another machine
-cannot reach that loopback address: see [Docker → Behind a tunnel or reverse proxy](./docker.md#webapp-behind-a-proxy).
-`hermes webapp` then opens the Webapp's address, where you sign in with
-your dashboard account: `webapp.public_url` when set; on the LAN, the address **Web Access → Start**
-registered Nous sign-in for, while it is still this machine's address and the Webapp's port; on an
-IP address you set, that address (if Web Access registered Nous sign-in for another address, the
-command says that sign-in cannot finish there); else the loopback address (a password provider, or sign-in you set up by hand for that address). One-use
-links serve only a Webapp that needs no sign-in. HTTPS is strongly recommended remotely.
+- **One-use launch links:** On loopback (`127.0.0.1`), `hermes webapp` mints a link valid for 60 seconds and a single use. The browser exchanges it for a tab-scoped sign-in that survives reloads and gateway restarts. Opening a bare URL or a fresh tab shows sign-in instructions until you run `hermes webapp` again. **New Window**, profile windows, and session pop-outs pass their own one-use links automatically.
+- **OS-level link protection:** On Linux, the gateway verifies that the browser connection belongs to your OS user. On Windows, the link travels only in the browser launcher's command line, which other standard users cannot read. On macOS, BSDs, and illumos, `hermes webapp` writes the link to an owner-only HTML file in the gateway home's `webapp` folder so the launcher only sees a file path.
+- **Headless / SSH / WSL:** When `hermes webapp` cannot open a browser (`--no-open`, SSH on BSDs/illumos, or WSL where the Windows browser connects through WSL's relay), it prints the one-use link instead. On macOS over SSH, a browser may open on the Mac's local display; run `hermes webapp --no-open` to print the link in your terminal. Keep printed links private until used.
+- **Signing out (`hermes webapp --sign-out`):** Closes all active Webapp sockets (including Bot Desktop viewers), invalidates one-use links, and signs out every browser authenticated through the sign-in gate. Account tokens stored in browser cookies work on the Webapp only as that browser login (the gateway refuses them as standalone bearer tokens, query tokens, or refresh tokens), so signing out ends them completely. Native Hermes apps that signed in on their own stay signed in.
+- **Deployment session tokens:** When `HERMES_DASHBOARD_SESSION_TOKEN` is provisioned and the `session-token` provider is enabled, that token is also accepted on its own as a bearer token, in the `X-Hermes-Session-Token` header (used by Desktop on REST), or on a WebSocket URL. See [Deployment session token](./features/webapp-auth.md#deployment-session-token).
 
-**What plain HTTP loses.** Browsers turn off features that need a secure context on a plain-HTTP
-address other than loopback (`http://localhost` and `http://127.0.0.1` count as secure): the bot
-screen viewer, the microphone (dictation, live voice and the remote wake word), reading the clipboard
-(terminal paste, pasting an image) and system notifications. The bot screen and
-live voice say so instead of opening. `hermes webapp` and `hermes webapp --status` print a note when
-the address a browser opens (`webapp.public_url`, else the LAN address **Start** registered sign-in
-for) is plain HTTP on another host. To keep these features, open the Webapp over
-HTTPS (`webapp.public_url`) or through an SSH tunnel to `127.0.0.1`.
+### Opening the Webapp from another machine
 
-:::warning Treat Webapp access like access to Hermes on the host
-A signed-in Webapp user can run arbitrary commands as the OS account running Hermes, run agent tools,
-use host files and Git, and reach that account's environment and credentials. Do not expose it without
-a sign-in provider. Prefer an SSH tunnel, Tailscale or another trusted VPN.
+Binding the Webapp beyond loopback (`0.0.0.0`, `::`, or a LAN/Tailscale IP) or setting `webapp.public_url` turns on the [Webapp sign-in gate](./features/webapp-auth.md). The gateway refuses to serve the Webapp remotely until at least one sign-in provider is configured.
+
+```bash
+# LAN / Tailscale with Nous Portal
+hermes webapp register --lan
+hermes webapp --host 0.0.0.0
+
+# Behind an HTTPS reverse proxy or tunnel (Cloudflare Tunnel, Caddy, nginx, Tailscale Serve)
+hermes webapp register --public-url https://hermes.example.com
+hermes webapp --host 0.0.0.0    # or omit --host (keeps 127.0.0.1) if the proxy runs on this machine
+
+# Trusted LAN / VPN with username and password
+hermes webapp password --username admin
+hermes webapp --host 0.0.0.0
+```
+
+If your reverse proxy or tunnel runs on the same machine, keep `webapp.host` on `127.0.0.1` and set `webapp.public_url` (`hermes webapp register --public-url` does this for you). A proxy in another container or on another host cannot reach container/host loopback; see [Docker → Behind a tunnel or reverse proxy](./docker.md#webapp-behind-a-proxy) and [Public URL and trusted proxies](./features/webapp-auth.md#public-url-and-trusted-proxies).
+
+When the sign-in gate is active, `hermes webapp` opens the Webapp's address directly instead of minting a one-use link:
+
+1. `webapp.public_url`, if set.
+2. The specific `webapp.host` IP you configured (if Nous sign-in was registered for a different address, the command warns that sign-in cannot complete there).
+3. On a wildcard LAN bind (`0.0.0.0`), the LAN address registered for Nous sign-in by `hermes webapp register` or **Web Access → Start**, as long as it still matches this machine's IP and `webapp.port`.
+4. Otherwise `127.0.0.1:<port>` (for password sign-in or manually configured auth).
+
+**What plain HTTP loses.** Browsers disable secure-context APIs on plain HTTP outside loopback (`http://localhost` and `http://127.0.0.1` count as secure): the bot screen viewer, microphone (dictation, live voice, remote wake word), clipboard reads (terminal paste, pasting images), and system notifications. `hermes webapp` and `hermes webapp --status` print a reminder whenever the address is plain HTTP on another host. To keep those features, serve the Webapp over HTTPS (`webapp.public_url`) or tunnel over SSH to `127.0.0.1`.
+
+:::warning Treat Webapp access like shell access on the host
+A signed-in Webapp user can run arbitrary commands as the OS account running Hermes, invoke agent tools, read host files and Git repositories, and access that account's environment and credentials. Never expose it without a sign-in provider, and prefer HTTPS over an SSH tunnel, Tailscale, or another trusted VPN.
 :::
 
-`hermes webapp --status` shows whether the gateway serves the Webapp. When it cannot (the port is
-taken, sign-in is required and no sign-in provider is set up, or the Webapp's browser sign-in file
-`webapp/session-token` in the Hermes home cannot be read or written), the gateway still serves native
-clients and the status says why. The gateway reads these settings when it starts, so restart it after
-fixing the cause (`hermes gateway restart`). When the port was taken, the gateway also replaces the
-Webapp's sign-in, so open tabs need `hermes webapp` again. When the Webapp's bundle has not been built
-yet, the status says so instead: `hermes webapp` builds it, and the running gateway serves it without a
-restart.
+**Checking status (`hermes webapp --status`).** Shows whether the gateway is serving the Webapp and at which address. If the Webapp cannot start (port in use, missing sign-in provider for a remote bind, or unreadable `webapp/session-token`), the gateway still serves native clients and `--status` explains why. Restart the gateway (`hermes gateway restart`) after fixing config or provider issues. If the port was taken, the gateway rotates the browser credential so existing tabs need `hermes webapp` again. If only the frontend bundle is missing, `hermes webapp` builds it and the running gateway starts serving it without a restart.
 
 Browser-selected files and pasted or dropped images are staged under the active profile before they
 enter the normal attachment flow, with a **16 MiB** limit per file. Host files download through the
@@ -307,7 +287,7 @@ The bar along the bottom of the chat shows live session state and exposes quick 
 - **Cache hit rate and tokens per second** — off by default; turn them on from the right-click menu. Cache hit rate is the share of this session's prompt tokens served from the provider's prompt cache (cached tokens cost less, so higher is cheaper — you can watch a session get cheaper as it warms up). Tokens per second is output throughput averaged over the last 10 model calls. Both update live during a turn.
 - **Customizable items** — right-click the status bar (**Show in status bar**) to choose what appears: the context meter, cache hit rate, tokens per second, workspace, model, approvals, turn/session timers, terminal, Command Center, backend version, and more — or hide the bar entirely (**Cmd/Ctrl+Shift+S** toggles it). The workspace item's menu offers **Open containing folder** only when the focused session runs on this computer; a session on a remote gateway keeps its folder on that machine, so use **Reveal in filetree** instead. When the OS file manager cannot find a path, the app says so instead of doing nothing.
 
-Chatting against a Hermes instance on another machine instead of the bundled local backend? See [Connecting to a remote backend](#connecting-to-a-remote-backend) below — and for the full picture of how the remote-hosted dashboard connection works (the auth gate, the `/api/ws` chat socket, and WebSocket close-code triage), see [Web Dashboard → Connecting Hermes Desktop to a remote backend](./features/web-dashboard.md#connecting-hermes-desktop-to-a-remote-backend).
+Chatting against a Hermes instance on another machine instead of the bundled local backend? See [Connecting to a remote backend](#connecting-to-a-remote-backend) below — and for the full sign-in provider reference (Nous Portal OAuth, username/password, deployment session tokens, self-hosted OIDC, and `webapp.public_url`), see [Webapp Authentication](./features/webapp-auth.md).
 
 #### Fonts
 
@@ -742,52 +722,37 @@ Under **Settings → Gateways → Saved connections**, the registry manages a na
 Side-by-side routing is live: each registered gateway dials its own backends and sockets on demand (keyed per connection + profile), the plugin SDK exposes the union agent roster (`host.agents()` / `host.ensureAgent()`), and **Update all instances** on the Gateways page dispatches `hermes update` to every eligible gateway at once — Hermes Cloud entries are skipped (the platform updates them), and each instance reports its own result.
 
 
-:::info The remote backend is a running `hermes serve` process
-"Remote backend" means a **`hermes serve`** server running on the remote machine — that is the process the desktop app connects to. Nothing in this section works unless that backend is actually up and reachable. The desktop app does not start it for you; you (or a `systemd` service) keep `hermes serve` running on the remote host, and the app attaches to it. If you also use messaging channels (Telegram, Discord, etc.), the **gateway** is a *separate* long-running process you start independently — see the note after the setup steps.
+:::info The remote backend is the running Hermes gateway
+"Remote backend" means the **Hermes gateway** running on the remote machine with the Webapp listener enabled (`hermes webapp --host 0.0.0.0 --no-open`, default port `9120`). The desktop app does not start a remote gateway for you; keep it running under `systemd`, `launchd`, or Docker (`hermes gateway install`), and the app attaches to it. Legacy standalone `hermes serve` processes (port `9119`, deprecated) use the same sign-in settings if you are still migrating off them.
 :::
 
 The connection has two halves: on the backend you protect it with an **auth provider**, and in the app you enter the backend's URL and sign in. Binding the backend to a non-loopback address automatically engages its auth gate, and the provider you configure is what lets the desktop app through.
 
 **Pick a provider based on where the backend lives:**
 
-- **OAuth — preferred for anything reachable beyond your own machine.** This is the browser sign-in path for a VPS, public host, or other remote backend, and it is not tied to one identity provider. Nous Research is the common hosted option: register the dashboard with `hermes dashboard register` (or the Portal [`/local-dashboards`](https://portal.nousresearch.com/local-dashboards) page) to provision its OAuth client. A self-hosted OIDC provider works the same way.
-- **Username/password — local / trusted-network use only.** The simplest option when the backend is on the same trusted LAN or reachable only over a VPN (e.g. Tailscale). It protects a single shared credential with no external identity provider, so **do not use it for a dashboard exposed to the public internet** — reach for OAuth there instead.
+- **OAuth — preferred for anything reachable beyond your own machine.** This is the browser sign-in path for a VPS, public host, or other remote backend, and it is not tied to one identity provider. Nous Research is the common hosted option: register the Webapp with `hermes webapp register` (or manage registrations on the Portal [`/local-dashboards`](https://portal.nousresearch.com/local-dashboards) page). A self-hosted OIDC provider works the same way.
+- **Username/password — local / trusted-network use only.** The simplest option when the backend is on the same trusted LAN or reachable only over a VPN (e.g. Tailscale). It protects a single shared credential with no external identity provider, so **do not use it for a backend exposed to the public internet** — reach for OAuth there instead.
 
-The rest of this section shows the username/password path because it's the quickest to stand up on a trusted network; for the OAuth path see [Web Dashboard → Default provider: Nous Research](./features/web-dashboard.md#default-provider-nous-research).
+The rest of this section shows the username/password path because it's the quickest to stand up on a trusted network; for the OAuth path see [Webapp Authentication → Nous Research](./features/webapp-auth.md#nous-research).
 
 ### On the backend (the remote machine)
 
-Set a username and password, then start the backend bound to a reachable address. The credentials live in `~/.hermes/.env` (the secrets file, mode 0600):
+Set a username and password with `hermes webapp password`, then serve the Webapp on a reachable address:
 
 ```bash
-# 1. Set the dashboard login credentials.
-cat >> ~/.hermes/.env <<'EOF'
-HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin
-HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=choose-a-strong-password
-EOF
-# Recommended: a stable signing secret so sessions survive restarts.
-# Without it a random key is generated per boot and you'll be logged out
-# on every restart. This runs openssl, so the secret is unique to you.
-echo "HERMES_DASHBOARD_BASIC_AUTH_SECRET=$(openssl rand -base64 32)" >> ~/.hermes/.env
-chmod 600 ~/.hermes/.env
+# 1. Set the username and password (stores an scrypt hash + persistent signing secret in config.yaml)
+hermes webapp password --username admin
 
-# 2. Run the backend bound to a reachable address. The non-loopback bind
-#    engages the auth gate; the username/password provider handles login.
-hermes serve --host 0.0.0.0 --port 9119
+# 2. Serve the gateway Webapp on a reachable address (engages the sign-in gate)
+hermes webapp --host 0.0.0.0 --no-open
 ```
 
-An earlier version of this recipe wrote the secret line inside the quoted heredoc, which stores the text `$(openssl rand -base64 32)` instead of a random value. If `grep BASIC_AUTH_SECRET ~/.hermes/.env` shows that text, replace the line with a freshly generated secret and restart the backend.
+For headless scripts, containers, or systemd services, pass the password via stdin (`hermes webapp password --username admin --password-stdin < /run/secrets/webapp_password`) or configure `HERMES_DASHBOARD_BASIC_AUTH_USERNAME`, `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH` (or `_PASSWORD`), and `HERMES_DASHBOARD_BASIC_AUTH_SECRET` in `~/.hermes/.env` (mode 0600). Full configuration surface (config.yaml keys, every env var, the rate limiter): [Webapp Authentication → Username and password](./features/webapp-auth.md#username-password).
 
-Keep that `hermes serve` process running for as long as you want the desktop app to be able to connect — if it stops, the app can no longer reach the backend. Run it under `systemd`, `tmux`, or your process manager of choice so it survives logout and reboots.
-
-Separately, make sure the **gateway is running** on the remote host if you rely on messaging channels — the `hermes serve` backend is what the desktop app talks to, but your Telegram/Discord/Slack gateway sessions are a different process that you start and keep running on their own. See [Messaging](./messaging/index.md) for gateway setup.
-
-Prefer not to keep a plaintext password at rest? Set `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH` to a scrypt hash instead — compute it with `python -c "from plugins.dashboard_auth.basic import hash_password; print(hash_password('PW'))"`. Full configuration surface (config.yaml keys, every env var, the rate limiter): [Web Dashboard → Username/password provider](./features/web-dashboard.md#usernamepassword-provider-no-oauth-idp).
-
-Running the backend as a systemd service? Give the unit `EnvironmentFile=%h/.hermes/.env` so the credentials are in the environment at boot.
+The gateway serves both the Webapp and your messaging channels (Telegram, Discord, Slack, etc.) in one process — keep it running under `systemd`, `launchd`, or Docker (`hermes gateway install`) so it survives logout and reboots. (If you still run a legacy standalone `hermes serve` process instead of the gateway Webapp, it reads the same sign-in provider settings.)
 
 :::warning
-The backend reads and writes your `.env` (API keys, secrets) and can run agent commands. The **username/password** setup shown above is for a trusted network — never expose a password-protected backend directly to the open internet; put it behind a VPN. [Tailscale](https://tailscale.com/) is the clean option: bind to the machine's tailscale IP (`--host <tailscale-ip>`) and use `http://<tailscale-ip>:9119` as the Remote URL so only your tailnet can reach it. To reach a backend over the public internet, use an OAuth identity provider instead.
+A signed-in remote backend can read and write your `.env` (API keys, secrets) and run agent commands. The **username/password** setup shown above is for a trusted network — never expose a password-protected backend directly to the open internet; put it behind a VPN. [Tailscale](https://tailscale.com/) is the clean option: bind to the machine's tailscale IP (`--host <tailscale-ip>`) and use `http://<tailscale-ip>:9120` as the Remote URL so only your tailnet can reach it. To reach a backend over the public internet, use an OAuth identity provider instead.
 :::
 
 ### In the app
@@ -797,7 +762,7 @@ There are two ways in, both under **Settings → Gateways**.
 **Add a saved connection** — **Saved connections → Add connection**, then choose **Remote gateway**:
 
 1. Enter a unique **Name** and the **Gateway URL**, such as
-   `http://<backend-host>:9119` (reverse-proxy path prefixes such as `/hermes`
+   `http://<backend-host>:9120` (reverse-proxy path prefixes such as `/hermes`
    work).
 2. Under **Authentication**, choose **Session token** (the default) or **Sign in**.
    These are the only two controls; the form has no username or password fields.
@@ -834,13 +799,13 @@ Saved connections live at the machine level, and switching profiles does not cha
 
 ### Troubleshooting
 
-- **Sign-in fails with 401 / "Invalid credentials"** — the username or password doesn't match the backend's `HERMES_DASHBOARD_BASIC_AUTH_USERNAME` / `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD`. The backend returns the same generic error for an unknown user and a wrong password (no enumeration oracle), so double-check both. Confirm the gate is on with `curl -s http://<host>:9119/api/status | jq '.auth_required, .auth_providers'` — it should report `true` and include `"basic"`.
+- **Sign-in fails with 401 / "Invalid credentials"** — the username or password doesn't match the backend's configured credentials (`hermes webapp password` or `HERMES_DASHBOARD_BASIC_AUTH_*`). The backend returns the same generic error for an unknown user and a wrong password (no enumeration oracle), so double-check both. Confirm the gate is on with `curl -s http://<host>:9120/api/status | jq '.auth_required, .auth_providers'` — it should report `true` and include `"basic"`.
 - **The sign-in label says “Sign in with your identity provider”** — provider probing failed or the gateway advertised no providers. This is a display fallback, not an authentication bypass: the backend still requires sign-in, and the app keeps the generic identity-provider sign-in path instead of guessing that the gateway uses password auth. Check the URL and reachability, then retry.
 - **Expected a username/password prompt** — pick **Sign in** (not **Session token**), and check that the entered gateway advertises only password-based providers (for the built-in provider, `/api/status` includes `"basic"` in `auth_providers`). The action then stays the generic **Sign in**, which opens the backend's `/login` page in an app window. If any advertised provider is not password-based, the provider-labelled sign-in path is used.
-- **Signed out on every restart** — set `HERMES_DASHBOARD_BASIC_AUTH_SECRET` to a stable value. Without it the token-signing key is regenerated per boot, invalidating all sessions.
+- **Signed out on every restart** — set `HERMES_DASHBOARD_BASIC_AUTH_SECRET` to a stable value (or run `hermes webapp password`, which writes a persistent signing secret to `config.yaml`). Without it the token-signing key is regenerated per boot, invalidating all sessions.
 - **Connection refused / times out** — the backend bound to `127.0.0.1` (the default) or a firewall/VPN is blocking the port. Bind to `0.0.0.0` or the tailscale IP and open the port to your trusted network.
 
-For the same setup from the web-dashboard angle, see [Web Dashboard → Connecting Hermes Desktop to a remote backend](./features/web-dashboard.md#connecting-hermes-desktop-to-a-remote-backend); the env vars are catalogued under [Environment Variables → Web Dashboard & Hermes Desktop](../reference/environment-variables.md#web-dashboard--hermes-desktop).
+For all remote sign-in providers (Nous Portal OAuth, username/password, deployment session tokens, self-hosted OIDC, and `webapp.public_url`), see [Webapp Authentication](./features/webapp-auth.md); the env vars are catalogued under [Environment Variables → Webapp & Hermes Desktop](../reference/environment-variables.md#web-dashboard--hermes-desktop).
 
 ### Window context unavailable on Windows ARM64
 

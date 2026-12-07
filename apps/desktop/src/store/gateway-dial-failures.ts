@@ -4,6 +4,7 @@
 import { isGatewayReauthRequired, isRelayGatewayCloseCode, isStableOpen, reconnectBackoffDelayMs } from '@hermes/shared'
 
 import { isTimeoutError } from '@/lib/with-timeout'
+import { noteCloudRowDialOutcome } from '@/store/cloud-dial-failure'
 import { gatewayState } from '@/store/gateway-registry-state'
 import type { Secondary } from '@/store/gateway-socket-entry'
 
@@ -121,4 +122,11 @@ export function connectionDialCoolingDown(entry: Pick<Secondary, 'connectionId' 
   }
 
   return false
+}
+
+/** One dial of *entry* settled: its Cloud outcome (`noteCloudRowDialOutcome`) is recorded only while
+ *  *entry* still owns its scope, so a replaced entry's late answer never undoes a repair. Returns
+ *  whether a real failure now stands (the socket then parks until the user opens it again). */
+export function noteSecondaryCloudOutcome(entry: Secondary, err: unknown): boolean {
+  return gatewayState().secondaries.get(entry.scope) === entry && noteCloudRowDialOutcome(entry.connectionId, err)
 }

@@ -789,6 +789,8 @@ DESKTOP_DISLIKE_TARGET_VALUES = frozenset().union(*DESKTOP_DISLIKE_TARGETS.value
 DESKTOP_DISLIKE_DIRECTIONS = frozenset({"away_from_default", "none", "to_default"})
 DESKTOP_SETTING_KEY_MAX_LENGTH = 96
 # ---- end v5 desktop actions ----
+# Daily: a DEFAULT_CONFIG leaf path the profile's config.yaml holds at a non-default value (never the value).
+CONFIG_OFF_DEFAULT_MARK = CONFIG_OFF_DEFAULT_METRIC = "hermes.config.off_default"
 
 _ARCHITECTURE_ALIASES = {
     "amd64": "x86_64", "x64": "x86_64", "x86_64": "x86_64",
@@ -1059,6 +1061,10 @@ _COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str] | _CatalogValues |
     FEATURE_DISABLED_METRIC: {
         "event": FEATURE_DISABLED_EVENTS, "kind": FEATURE_DISABLED_KINDS, "surface": FEATURE_DISABLED_SURFACES,
     },
+    CONFIG_OFF_DEFAULT_METRIC: {
+        "origin": frozenset({"custom", "former_default"}),
+        "setting": _CatalogValues("config_setting_paths", extra=frozenset()),
+    },
     # ---- end v5 signals ----
     # ---- iuf c2 ----
     INSTALL_RUN_METRIC: {
@@ -1229,7 +1235,7 @@ _DECISION_MARK_METRICS = {
     # ---- end v5 desktop ----
     # ---- v5 signals ----
     TOOL_UNAVAILABLE_MARK: TOOL_UNAVAILABLE_METRIC, PROVIDER_SETUP_MARK: PROVIDER_SETUP_METRIC,
-    FEATURE_DISABLED_MARK: FEATURE_DISABLED_METRIC,
+    FEATURE_DISABLED_MARK: FEATURE_DISABLED_METRIC, CONFIG_OFF_DEFAULT_MARK: CONFIG_OFF_DEFAULT_METRIC,
     # ---- end v5 signals ----
     # ---- iuf c2 ----
     INSTALL_RUN_MARK: INSTALL_RUN_METRIC,

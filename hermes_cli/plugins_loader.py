@@ -541,7 +541,7 @@ class PluginLoaderMixin:
 
         def _credit() -> list[str]:
             """Attribute every tool registered since ``before`` to this plugin."""
-            registered = [t for t in self._plugin_tool_names if t not in before]
+            registered = [t for t in list(self._plugin_tool_names) if t not in before]
             if registered:
                 loaded.tools_registered = registered
                 self._predeclared_tools[lookup_key] = registered
@@ -819,7 +819,7 @@ class PluginLoaderMixin:
             "  registered: %d tool(s), %d hook(s), %d middleware, %d slash command(s), %d CLI command(s)",
             len(loaded.tools_registered), len(loaded.hooks_registered),
             len(loaded.middleware_registered), len(loaded.commands_registered),
-            sum(1 for c in self._cli_commands if c in _keys("cli_command")),
+            sum(1 for c in list(self._cli_commands) if c in _keys("cli_command")),
         )
 
     def _load_portable_plugin(self, manifest: PluginManifest, loaded: LoadedPlugin) -> None:

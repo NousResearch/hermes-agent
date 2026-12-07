@@ -1,10 +1,18 @@
 ---
 sidebar_position: 17
 title: "Extending the Dashboard"
-description: "Build themes and plugins for the Hermes web dashboard — palettes, typography, layouts, custom tabs, shell slots, page-scoped slots, and backend API routes"
+sidebar_label: "Extending the Dashboard (Deprecated)"
+description: "Deprecated — build themes and plugins for the legacy Hermes web dashboard; new extensions should target the Desktop Plugin SDK"
 ---
 
 # Extending the Dashboard
+
+:::warning Deprecated — slated for removal
+The standalone web dashboard (`hermes dashboard`) and its UI/theme extension surface (`window.__HERMES_PLUGIN_SDK__`)
+are **deprecated and being removed**. For new UI extensions — which work in both Hermes Desktop and the gateway
+[Webapp](../desktop.md#use-the-desktop-workspace-from-a-browser) — build against the
+[Desktop Plugin SDK](../../developer-guide/desktop-plugin-sdk.md) instead.
+:::
 
 The Hermes web dashboard (`hermes dashboard`) is built to be reskinned and extended without forking the codebase. Three layers are exposed:
 

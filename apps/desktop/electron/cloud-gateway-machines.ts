@@ -214,6 +214,34 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
   /** The gateway a pass for a Cloud row asks: the running one, else started for that dial. */
   const dialGateway = () => deps.localGateway() ?? deps.startLocalGateway?.() ?? null
 
+  /** The row's machine as a FRESH listing of its account names it (`POST .../refresh`: the gateway
+   *  asks the Portal now). Only a refresh that succeeded with that account current confirms
+   *  anything; a failed one, or an account whose discovery errored, is "could not confirm" (the
+   *  dial may be retried), never the cached state it would otherwise fall back to. */
+  async function confirmedFresh(call: LocalGatewayCall, ids: CloudRowIds, baseUrl: string) {
+    await flight
+
+    try {
+      const body = await call('/api/cloud/machines/refresh', {
+        method: 'POST',
+        body: { accountId: ids.accountId },
+        timeoutMs: 10_000
+      })
+      const fresh = parseListing(body, now())
+
+      if (fresh.accounts.get(ids.accountId)?.current) {
+        listing = fresh
+        attemptedAt = now()
+
+        return listedAt(fresh, ids, baseUrl)
+      }
+    } catch (error) {
+      deps.log?.(`[cloud] machine refresh failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+
+    throw cloudDiscoveryUnavailableError()
+  }
+
   /** The exchange audience: the row's machine id, once its account's listing confirms it. */
   async function confirmedMachineId(baseUrl: string): Promise<null | string> {
     const ids = deps.rowIdsFor(baseUrl)
@@ -225,10 +253,16 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
     const call = dialGateway()
     let machine = listedAt(await currentListing(LISTING_MAX_AGE_MS, call), ids, baseUrl)
 
-    // Saved from a listing newer than ours (a machine just created), or listed stopped by an older
-    // listing (the user may have started it since): re-list once, sooner.
-    if (!machine || NOT_STARTABLE.has(machine.status.toUpperCase())) {
+    // Saved from a listing newer than ours (a machine just created): re-list once, sooner.
+    if (!machine) {
       machine = listedAt(await currentListing(CONFIRM_RELIST_MS, call), ids, baseUrl)
+    }
+
+    // Listed stopped (the user may have started it since): the gateway asks the Portal afresh before
+    // the USER is told so; its cached listing could keep saying stopped for a minute. A background
+    // dial never asks the Portal for it (it keeps the cached answer).
+    if (machine && call && !deps.background?.() && NOT_STARTABLE.has(machine.status.toUpperCase())) {
+      machine = await confirmedFresh(call, ids, baseUrl)
     }
 
     if (machine === undefined) {

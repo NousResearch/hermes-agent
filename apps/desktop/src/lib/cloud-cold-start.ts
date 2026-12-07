@@ -30,3 +30,29 @@ export function isCloudColdStart(error: unknown): boolean {
 
   return COLD_START_MARKERS.some(marker => message.includes(marker)) || NOT_YET.test(message)
 }
+
+/**
+ * The REAL failures of a Hermes Cloud machine, by main's own wording (an IPC rejection keeps only the
+ * message): stopped or failed (the listing's lifecycle; no dial wakes it) and lost access. Only these
+ * make the machine read as failed. Everything else a dial can meet means it is available: asleep,
+ * waking (a cold start), waiting on a sign-in, a profile this gateway does not serve, a transport
+ * hiccup. An allowlist, so a new waiting state can never read as broken.
+ */
+const REAL_FAILURES = [
+  /This Hermes Cloud machine is [a-z]+\. Start it in Hermes Cloud, then try again\./,
+  /You no longer have access to this Hermes Cloud agent\.[^\n]*/
+] as const
+
+export function cloudRealFailureReason(error: unknown): null | string {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+
+  for (const failure of REAL_FAILURES) {
+    const found = message.match(failure)
+
+    if (found) {
+      return found[0]
+    }
+  }
+
+  return null
+}

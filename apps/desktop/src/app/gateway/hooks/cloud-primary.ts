@@ -4,9 +4,10 @@ import { useStore } from '@nanostores/react'
 import type { DesktopConnectionsRegistry } from '@/global'
 import { cloudSignInRefusalOf } from '@/lib/browser-transport'
 import { isCloudColdStart } from '@/lib/cloud-cold-start'
+import { clearCloudSignInRefused } from '@/lib/cloud-signin-refusal'
 import { wakingWhile } from '@/lib/cloud-waking'
 import { CLOUD_WAKE_TIMEOUT_MS, RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
-import { cloudDialFailure, noteCloudDialFailure } from '@/store/cloud-dial-failure'
+import { cloudDialFailure, noteCloudRowDialOutcome } from '@/store/cloud-dial-failure'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { refreshConnectionsRegistry } from '@/store/connections'
 import { setPrimaryGatewayConnectionId } from '@/store/gateway'
@@ -23,6 +24,11 @@ import type { ReconnectAttemptSource } from './wake-recovery'
  */
 export function cloudPrimaryRow() {
   return cloudPrimaryRowOf($connectionsRegistry.get(), $primaryGatewayRoute.get())
+}
+
+/** The id of the window's Cloud primary row, or null when its primary is not a Cloud machine. */
+export function cloudPrimaryRowId(): null | string {
+  return cloudPrimaryRow()?.id ?? null
 }
 
 function cloudPrimaryRowOf(registry: DesktopConnectionsRegistry | null, route: PrimaryGatewayRoute) {
@@ -48,21 +54,26 @@ export function primaryAttemptClock(source: ReconnectAttemptSource): () => numbe
   return () => Math.max(1, deadline - Date.now())
 }
 
-/** One primary attempt settled (*err* null = connected). A Cloud primary's real failure (not its
- *  cold start, not a refused login, which has its own prompt) is kept with its reason: the machine
- *  then reads as what it is, and nothing redials it on its own until the user asks again. */
-export function notePrimaryDialOutcome(err: unknown): void {
-  const row = cloudPrimaryRow()
+/** One primary attempt settled (*err* null = connected) for *rowId*: the Cloud row that attempt
+ *  dialed, captured when it began (null when it was not a Cloud row, or its route is no longer
+ *  current: an old answer never writes another machine's state). A real failure is kept with its
+ *  reason (`noteCloudRowDialOutcome`); a good answer also lifts this window's refusal mark for it. */
+export function notePrimaryDialOutcome(err: unknown, rowId: null | string): void {
+  if (!rowId) {
+    return
+  }
 
-  if (row) {
-    noteCloudDialFailure(row.id, err && !cloudSignInRefusalOf(err) && !isCloudColdStart(err) ? err : null)
+  noteCloudRowDialOutcome(rowId, err)
+
+  if (!err) {
+    clearCloudSignInRefused(rowId)
   }
 }
 
-/** *retry* (what a failed primary attempt asks for next), or none while the window's Cloud primary
- *  waits on the user after a real failure: nothing redials it in the background. */
-export function retryUnlessWaitingOnUser<T extends string>(retry: T): 'none' | T {
-  return cloudDialFailure(cloudPrimaryRow()?.id) ? 'none' : retry
+/** *retry* (what a failed primary attempt asks for next), or none while *rowId* (the Cloud row that
+ *  attempt dialed) waits on the user after a real failure: nothing redials it in the background. */
+export function retryUnlessWaitingOnUser<T extends string>(retry: T, rowId: null | string): 'none' | T {
+  return cloudDialFailure(rowId) ? 'none' : retry
 }
 
 /** *work* (one primary attempt) under the "Waking <name>…" notice when it is the user's own

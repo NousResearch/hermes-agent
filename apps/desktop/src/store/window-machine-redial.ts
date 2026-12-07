@@ -1,5 +1,5 @@
 import { windowPrimaryRowId } from '@/app/gateway/hooks/cloud-primary'
-import { cloudSignInRefusedHere } from '@/lib/cloud-signin-refusal'
+import { clearCloudSignInRefused, cloudSignInRefusalHere, cloudSignInRefusedHere } from '@/lib/cloud-signin-refusal'
 import { wakingWhile } from '@/lib/cloud-waking'
 import { CLOUD_WAKE_TIMEOUT_MS } from '@/lib/with-timeout'
 import { cloudDialFailure, noteCloudDialFailure } from '@/store/cloud-dial-failure'
@@ -23,8 +23,20 @@ import { $gatewayState } from '@/store/session'
 /** The user's own open of an agent (a row click, Open chat) on the window's machine. Agents on
  *  another machine dial their own route and need nothing here. */
 export async function redialWindowMachineForUserOpen(connectionId: null | string | undefined): Promise<void> {
-  if (machineOrderKey(connectionId ?? null) === machineOrderKey(windowMachineRow())) {
-    await redialParkedCloudWindowMachine()
+  if (machineOrderKey(connectionId ?? null) !== machineOrderKey(windowMachineRow())) {
+    return
+  }
+
+  await redialParkedCloudWindowMachine()
+
+  // The dial met a refused Nous login: its Sign in again prompt is the answer, so the open stops
+  // here with that refusal (the opener shows nothing beside the prompt), never on a later
+  // "gateway is not connected" that would read as a second failure.
+  const row = windowCloudRow()
+  const refusal = row ? cloudSignInRefusalHere(row.id) : null
+
+  if (refusal) {
+    throw refusal
   }
 }
 
@@ -47,8 +59,10 @@ export async function redialParkedCloudWindowMachine(): Promise<void> {
     return
   }
 
-  // A new ask of the user's: a real failure the last one met no longer stands until this one meets it.
+  // A new ask of the user's: neither a real failure nor a refusal the last one met stands until this
+  // one meets it (a cancelled sign-in must not block the next click); a refusal it meets stops it.
   noteCloudDialFailure(row.id, null)
+  clearCloudSignInRefused(row.id)
   // One user act keeps reaching inside the budget only while the machine is cold-starting (an attempt
   // that joined the app start's dial can time out mid-start). A refused login stops it (its prompt is
   // up), and so does a real failure (stopped, access lost): it is shown with its reason, never retried.

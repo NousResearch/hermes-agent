@@ -42,7 +42,8 @@ export const frOverrides = {
     searchCategories: 'Rechercher des catégories',
     noCategoryMatches: (query: string) => `Aucune catégorie ne correspond à « ${query} ».`,
     clearSearch: 'Effacer la recherche',
-    showAllCategories: (count: number) => `Afficher les ${count}`
+    showAllCategories: (count: number) => `Afficher les ${count}`,
+    relevance: 'Pertinence'
   },
   githubPrLink: {
     stateMerged: 'Fusionnée',
@@ -5055,6 +5056,12 @@ export const frOverrides = {
     advanced: {
       label: 'Avancé',
       description: 'Pour les développeurs. Terminal, fichiers, diffs, barre d’état et dispositions, selon vos réglages.'
+    },
+    actions: {
+      switchToAdvanced: 'Passer au mode Avancé',
+      switchToSimple: 'Passer au mode Simple',
+      currentlySimple: 'Mode Simple actif',
+      currentlyAdvanced: 'Mode Avancé actif'
     }
   },
   zones: {

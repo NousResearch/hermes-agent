@@ -33,12 +33,17 @@ describe('a Hermes Cloud machine asleep or waiting on sign-in', () => {
     ])
 
     expect(
-      connectionStatus('night-owl', { activeConnectionId: 'local', cloud: true, gatewayState: 'open', roster: asleep })
+      connectionStatus('night-owl', {
+        activeConnectionId: 'local',
+        row: { cloud: true, failed: false },
+        gatewayState: 'open',
+        roster: asleep
+      })
     ).toBe('online')
     expect(
       connectionStatus('night-owl', {
         activeConnectionId: 'night-owl',
-        cloud: true,
+        row: { cloud: true, failed: false },
         gatewayState: 'idle',
         roster: null
       })
@@ -46,10 +51,23 @@ describe('a Hermes Cloud machine asleep or waiting on sign-in', () => {
     expect(
       connectionStatus('night-owl', {
         activeConnectionId: 'night-owl',
-        cloud: true,
+        row: { cloud: true, failed: false },
         gatewayState: 'connecting',
         roster: null
       })
     ).toBe('pending')
   })
+})
+
+// The Machines page reads the same recorded failure as the sidebar and the popover: a stopped Cloud
+// machine the user's dial met is OFFLINE there too, never CONNECTED.
+it('a Cloud machine whose dial met a real failure reads offline on the Machines page', () => {
+  expect(
+    connectionStatus('night-owl', {
+      activeConnectionId: 'local',
+      gatewayState: 'open',
+      roster: null,
+      row: { cloud: true, failed: true }
+    })
+  ).toBe('offline')
 })

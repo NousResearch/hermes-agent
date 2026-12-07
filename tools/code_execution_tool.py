@@ -33,7 +33,7 @@ from tools.code_execution_env import _child_cwd_ladder, _resolve_child_cwd, _res
 from tools.code_execution_rpc import (
     _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, tool_errors_since,
 )
-from tools.connectors.reads import CONNECTOR_CALL, GRANT_PREFIX, sandbox_grants
+from tools.connectors.read_request import CONNECTOR_CALL, GRANT_PREFIX, sandbox_grants
 from tools.results import head_tail_split, truncation_notice
 
 logger = logging.getLogger(__name__)

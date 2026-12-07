@@ -18,7 +18,8 @@ import time
 from agent.session_worktrees import note_nested_tool_call
 from agent.thread_scoped_output import thread_scoped_silence
 from tools import calls as tool_calls
-from tools.connectors.reads import CONNECTOR_CALL, GRANT_PREFIX, rpc_grant_refusal, rpc_read
+from tools.connectors.read_request import CONNECTOR_CALL, GRANT_PREFIX, rpc_grant_refusal
+from tools.connectors.reads import rpc_read
 from tools.file_tools_read_tracking import programmatic_file_read
 from tools.registry import tool_error
 

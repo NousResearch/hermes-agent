@@ -6,6 +6,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -14,9 +18,11 @@ from hermes_cli.connectors_cmd import cmd_connectors
 from hermes_cli.subcommands.connectors import build_connectors_parser
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from tools.code_execution_rpc import _handle_rpc_request
+from tools import calls as tool_calls
 from tools.code_execution_tool import _sandbox_tools_for
 from tools.connectors import reads
-from tools.connectors.reads import ConnectorReadError, Failure, ReadRequest, connector_read
+from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest
+from tools.connectors.reads import connector_read
 
 
 def _parse(*argv: str) -> argparse.Namespace:
@@ -41,7 +47,7 @@ def hosted(monkeypatch):
         dispatched.append((name, args))
         return json.dumps(reply)
 
-    monkeypatch.setattr(reads.tool_calls, "handle_function_call", handle)
+    monkeypatch.setattr(tool_calls, "handle_function_call", handle)
     return SimpleNamespace(dispatched=dispatched, reply=reply)
 
 
@@ -109,3 +115,24 @@ def test_mcp_read_uses_the_bound_profile_not_the_launch_profile(tmp_path, monkey
     assert "no MCP server" in str(at_launch.value)
     # The routed profile has the server (configured, never started here): past the lookup.
     assert "no MCP server" not in str(at_routed.value)
+
+
+_COLD_IMPORT = """
+import {module}
+import tools.code_execution_tool
+from tools.registry import registry
+assert registry.get_entry("execute_code") is not None
+"""
+
+
+@pytest.mark.parametrize("module", ["tools.connectors.read_request", "tools.connectors.reads",
+                                    "tools.connectors.read_allowlist"])
+def test_importing_a_read_module_first_still_registers_execute_code(module):
+    """The registry scan imports code_execution_tool, which imports the read modules: importing one of
+    them first in a fresh process must not leave execute_code half-imported and unregistered."""
+    root = Path(__file__).resolve().parents[2]
+    proc = subprocess.run([sys.executable, "-c", _COLD_IMPORT.format(module=module)], capture_output=True,
+                          text=True, timeout=180, cwd=str(root), env={**os.environ, "PYTHONPATH": str(root)},
+                          check=False)
+    assert proc.returncode == 0, proc.stderr
+    assert "Could not import tool module" not in proc.stderr, proc.stderr

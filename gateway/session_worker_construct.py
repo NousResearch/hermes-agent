@@ -154,13 +154,13 @@ def _dict_list(value):
 
 def route_runtime(policy, frozen, model, key, *, fallback=True):
     """``(runtime, fallback_entry)`` for a launch-policy route: the session's FROZEN config and launch
-    credential, walking its own fallback chain on an AuthError unless ``fallback=False`` (a session
-    control asking which route the session itself runs). The one resolver an in-process turn
+    credential, with resolution-time fallback unless ``fallback=False`` (a session control asking
+    which route the session itself runs). The one resolver an in-process turn
     (``_resolve_policy_agent_runtime``) and a managed worker (``worker_route``) share."""
     from hermes_cli.runtime_provider import (
-        frozen_runtime_config, resolve_runtime_provider, resolve_runtime_with_fallback,
+        frozen_runtime_config, resolve_fallback_after_failure, resolve_runtime_provider, resolve_runtime_with_fallback,
     )
-    from hermes_cli.runtime_provider_custom import _resolve_named_custom_runtime
+    from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError, _resolve_named_custom_runtime
     provider = (frozen.get('model') or {}).get('provider')
     launch_url = json.loads(policy.request_json).get('base_url')
     if launch_url:
@@ -173,17 +173,20 @@ def route_runtime(policy, frozen, model, key, *, fallback=True):
     # ``model.base_url`` edit must not carry this route's frozen credential to the new host
     # (R2-M2). The auth-store pool is not config, so refresh/rotation still applies.
     with frozen_runtime_config(frozen):
-        runtime = _resolve_named_custom_runtime(requested_provider=provider,
-            explicit_api_key=key, explicit_base_url=launch_url,
-            target_model=model, config=frozen)
+        try:
+            runtime = _resolve_named_custom_runtime(requested_provider=provider,
+                explicit_api_key=key, explicit_base_url=launch_url,
+                target_model=model, config=frozen)
+        except LocalRuntimeUnavailableError as exc:
+            if not fallback:
+                raise
+            return resolve_fallback_after_failure(frozen, exc, requested=provider)
         if runtime is not None:
             return runtime, None
         # Only a bound launch key is explicit: the frozen ``model.api_key`` is config, which the
         # resolver already reads from the frozen scope, so a URL-matched credential pool still
         # serves (and rotates on) the frozen endpoint.
-        # Same resolution-time walker the in-process one-shot used (#81209): an AuthError
-        # from the frozen primary (expired token, Portal down, exhausted pool) tries the
-        # route's own ``fallback_providers`` before the turn is refused. Only a launch URL is
+        # Same resolution-time walker the in-process one-shot used (#81209). Only a launch URL is
         # explicit (classic one-shot parity): the frozen ``model.base_url`` is resolved by
         # the provider chain, which keeps the credential pool an explicit URL would drop.
         if not fallback:
@@ -203,7 +206,7 @@ def worker_route(policy, construct):
     provider and model, so the primary never carries it; the agent's own fallback chain switches them
     together (#139155).
 
-    A primary AuthError walks the chain the agent will actually get: the owner's per-turn
+    Resolution-time fallback walks the chain the agent will actually get: the owner's per-turn
     ``construct_v1`` chain (an ordinary session's refreshed profile fallbacks) when it was sent,
     the frozen snapshot's otherwise (older owner)."""
     frozen, model = policy.effective()

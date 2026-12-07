@@ -26,7 +26,8 @@ from agent.credential_pool import (  # custom_provider_pool_key_candidates is re
 from agent.secret_scope import get_secret_str
 from hermes_cli.auth import (  # resolve_external_process_provider_credentials is read via origin by runtime_provider_backends
     ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, AuthError, DEFAULT_CODEX_BASE_URL, MODEL_RATE_LIMITED_CODE, DEFAULT_QWEN_BASE_URL, DEFAULT_XAI_OAUTH_BASE_URL,
-    PROVIDER_REGISTRY, _agent_key_is_usable, _nous_inference_env_override, _qwen_base_url, format_auth_error, resolve_provider,
+    PROVIDER_REGISTRY, _agent_key_is_usable, _nous_inference_env_override, _qwen_base_url, format_auth_error,
+    primary_failure_wording, resolve_provider,
     resolve_nous_runtime_credentials, resolve_codex_runtime_credentials, resolve_xai_oauth_runtime_credentials,
     resolve_qwen_runtime_credentials, resolve_api_key_provider_credentials,
     resolve_external_process_provider_credentials,
@@ -618,6 +619,7 @@ def resolve_requested_provider(requested: Optional[str] = None) -> str:
 # ── extracted collaborators (re-exported; see module docstring) ────────────────────────────
 
 from hermes_cli.runtime_provider_custom import (
+    LocalRuntimeUnavailableError,
     _LLAMACPP_ALIASES, _apply_custom_provider_extras, _custom_provider_request_overrides, _filter_capabilities, _find_custom_identity,
     _get_named_custom_provider, _lift_common_custom_fields, _lift_extra_headers,
     _lift_model_capabilities, _normalize_base_url_for_match, _normalize_custom_provider_name, _resolve_named_custom_runtime,
@@ -1411,45 +1413,48 @@ def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested
                                   ) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
     """``resolve_runtime_provider`` plus resolution-time fallback: ``(runtime, fallback_entry_or_None)``.
 
-    Only an ``AuthError`` from the primary (missing/expired credentials, exhausted quota, cooled-down pool)
-    walks ``get_fallback_chain(config)`` in order and returns the first entry that resolves — the single
-    resolution-time walker shared by the gateway and oneshot. ``ValueError``/other errors are genuine
-    misconfiguration (unknown ``--provider`` ...) and propagate unchanged, so a typo is never silently
-    rerouted onto a provider the operator did not ask for. When every entry fails, the *primary* error is
-    re-raised: a fallback entry's failure is not what the operator configured first (#81209). The entry's
-    ``model`` is the model the caller must send.
+    A primary authentication/quota error or an unavailable llama.cpp runtime can use the configured
+    fallback chain. Other errors propagate unchanged (for example an unknown ``--provider``).
     """
-    from hermes_cli.auth import AuthError, primary_failure_wording
     try:
         return resolve_runtime_provider(requested=requested, target_model=target_model,
                                         explicit_base_url=explicit_base_url, explicit_api_key=explicit_api_key), None
-    except AuthError as primary_exc:
-        from hermes_cli.fallback_config import effective_runtime_provider, fallback_entry_runtime_kwargs, get_fallback_chain
-        for entry in get_fallback_chain(config):
-            provider = (entry.get("provider") or "").strip().lower()
-            model = (entry.get("model") or "").strip()
-            if not provider or not model:
-                continue
-            try:
-                runtime = resolve_runtime_provider(**fallback_entry_runtime_kwargs(entry))
-            except AuthError as fb_exc:
-                logger.debug("Fallback entry %s/%s failed: %s", provider, model, fb_exc)
-                continue
-            except Exception as fb_exc:
-                # Not a credential problem: a mistyped provider/base_url must be visible, not silently skipped.
-                logger.warning("Fallback entry %s/%s is misconfigured and was skipped: %s", provider, model, fb_exc)
-                continue
-            # Named custom entries resolve to the bare "custom" class; persist the configured identity (#98739).
-            runtime["provider"] = effective_runtime_provider(entry, runtime)
-            # A rate-limit/quota cap is transient (credentials are fine, re-auth cannot help); the log must not
-            # mislabel it as an auth failure (#32790).
-            logger.warning("Primary provider %s (%s). Falling back to %s/%s",
-                           primary_failure_wording(primary_exc)[0], primary_exc, provider, model)
-            # Carry the primary's failed login forward: if the backup then fails, the turn's copy must
-            # lead with the re-login, not only the backup's error.
-            from agent.primary_auth_fallback import RUNTIME_KEY, primary_auth_failure_from_exc
-            if failure := primary_auth_failure_from_exc(primary_exc, resolve_requested_provider(requested),
-                                                        runtime["provider"]):
-                runtime[RUNTIME_KEY] = failure
-            return runtime, entry
-        raise primary_exc
+    except (AuthError, LocalRuntimeUnavailableError) as primary_exc:
+        return resolve_fallback_after_failure(config, primary_exc, requested=requested)
+
+
+def resolve_fallback_after_failure(config: Optional[dict[str, Any]],
+                                   primary_exc: AuthError | LocalRuntimeUnavailableError, *,
+                                   requested: Optional[str] = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Walk the configured chain after a primary resolution failure, without resolving it again.
+
+    Return the first resolved runtime and its entry (the caller sends the entry's model). If no
+    fallback resolves, re-raise the primary error so a backup's failure cannot mask it (#81209).
+    """
+    from hermes_cli.fallback_config import effective_runtime_provider, fallback_entry_runtime_kwargs, get_fallback_chain
+    for entry in get_fallback_chain(config):
+        provider = (entry.get("provider") or "").strip().lower()
+        model = (entry.get("model") or "").strip()
+        if not provider or not model:
+            continue
+        try:
+            runtime = resolve_runtime_provider(**fallback_entry_runtime_kwargs(entry))
+        except (AuthError, LocalRuntimeUnavailableError) as fb_exc:
+            logger.debug("Fallback entry %s/%s failed: %s", provider, model, fb_exc)
+            continue
+        except Exception as fb_exc:
+            # A mistyped provider/base_url must be visible, not silently skipped.
+            logger.warning("Fallback entry %s/%s is misconfigured and was skipped: %s",
+                           provider, model, fb_exc, exc_info=True)
+            continue
+        # Named custom entries resolve to the bare "custom" class; persist the configured identity (#98739).
+        runtime["provider"] = effective_runtime_provider(entry, runtime)
+        failure_wording = primary_failure_wording(primary_exc)[0] if isinstance(primary_exc, AuthError) else "unavailable"
+        logger.warning("Primary provider %s (%s). Falling back to %s/%s", failure_wording, primary_exc, provider, model)
+        # Carry a failed primary login forward so a subsequent backup failure still offers re-login.
+        from agent.primary_auth_fallback import RUNTIME_KEY, primary_auth_failure_from_exc
+        if failure := primary_auth_failure_from_exc(primary_exc, resolve_requested_provider(requested),
+                                                    runtime["provider"]):
+            runtime[RUNTIME_KEY] = failure
+        return runtime, entry
+    raise primary_exc

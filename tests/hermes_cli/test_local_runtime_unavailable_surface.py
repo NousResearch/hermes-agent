@@ -17,10 +17,11 @@ from hermes_constants import get_hermes_home
 def llamacpp_home(monkeypatch):
     from hermes_cli.local_runtime import detect
 
-    def write(local_runtime: dict) -> None:
+    def write(local_runtime: dict, **config_overrides) -> None:
         home = get_hermes_home()
         home.mkdir(parents=True, exist_ok=True)
-        config = {"model": {"provider": "llamacpp", "default": "local-qwen"}, "local_runtime": local_runtime}
+        config = {"model": {"provider": "llamacpp", "default": "local-qwen"},
+                  "local_runtime": local_runtime, **config_overrides}
         (home / "config.yaml").write_text(json.dumps(config), encoding="utf-8")
 
     # No external llama-server on this machine may answer for the managed one.
@@ -29,11 +30,26 @@ def llamacpp_home(monkeypatch):
 
 
 def _resolution_error():
-    from hermes_cli.runtime_provider import resolve_runtime_provider
+    from hermes_cli.config import load_config
+    from hermes_cli.runtime_provider import resolve_runtime_with_fallback
 
     with pytest.raises(ValueError) as caught:
-        resolve_runtime_provider(requested="llamacpp", target_model="local-qwen")
+        resolve_runtime_with_fallback(load_config(), requested="llamacpp", target_model="local-qwen")
     return caught.value
+
+
+def test_resolution_uses_configured_fallback_when_local_server_is_down(llamacpp_home):
+    from hermes_cli.config import load_config
+    from hermes_cli.runtime_provider import resolve_runtime_with_fallback
+
+    backup = {"provider": "custom", "model": "backup-model", "base_url": "http://127.0.0.1:43210/v1"}
+    llamacpp_home({"enabled": True}, fallback_providers=[backup])
+
+    runtime, entry = resolve_runtime_with_fallback(load_config(), requested="llamacpp", target_model="local-qwen")
+
+    assert entry == backup
+    assert runtime["provider"] == backup["provider"]
+    assert runtime["base_url"] == backup["base_url"]
 
 
 @pytest.mark.parametrize("enabled", [False, True])

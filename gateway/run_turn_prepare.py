@@ -46,7 +46,7 @@ _FIRST_CONTACT_CLAIM = threading.Lock()
 
 def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notice=True) -> tuple[str, dict]:
     """``_resolve_session_agent_runtime`` for a session bound to a launch policy: the route's FROZEN
-    config and launch credential, walking its own fallback chain on an AuthError unless
+    config and launch credential, with resolution-time fallback unless
     ``fallback=False`` (a session control asking which route the session itself runs). Module-level
     so tests that bind the method onto bare namespaces still reach it. ``record_notice=False``
     leaves the runner's one-shot fallback notice alone (see ``_resolve_session_agent_runtime``)."""

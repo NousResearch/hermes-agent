@@ -145,6 +145,30 @@ def _reap_zombie_children(exclude: set[int] | frozenset[int] = frozenset()) -> N
                 os.waitpid(pid, os.WNOHANG)  # windows-footgun: ok — Linux-only module (/proc)
 
 
+def _get_subreaper(libc: ctypes.CDLL) -> int:
+    prev = ctypes.c_int(0)
+    if libc.prctl(
+        ctypes.c_int(_PR_GET_CHILD_SUBREAPER),
+        ctypes.byref(prev),
+        ctypes.c_ulong(0),
+        ctypes.c_ulong(0),
+        ctypes.c_ulong(0),
+    ) != 0:
+        raise OSError(ctypes.get_errno(), "prctl(PR_GET_CHILD_SUBREAPER) failed")
+    return prev.value
+
+
+def _set_subreaper(libc: ctypes.CDLL, on: bool) -> None:
+    if libc.prctl(
+        ctypes.c_int(_PR_SET_CHILD_SUBREAPER),
+        ctypes.c_ulong(int(on)),
+        ctypes.c_ulong(0),
+        ctypes.c_ulong(0),
+        ctypes.c_ulong(0),
+    ) != 0:
+        raise OSError(ctypes.get_errno(), f"prctl(PR_SET_CHILD_SUBREAPER, {int(on)}) failed")
+
+
 @contextlib.contextmanager
 def adopt_tmux_orphans():
     """Keep daemonized tmux servers and detached gateway children in this process subtree on Linux."""
@@ -152,36 +176,19 @@ def adopt_tmux_orphans():
         yield
         return
     libc = ctypes.CDLL(None, use_errno=True)
-    prev = ctypes.c_int(0)
-    had_prev = libc.prctl(
-        ctypes.c_int(_PR_GET_CHILD_SUBREAPER),
-        ctypes.byref(prev),
-        ctypes.c_ulong(0),
-        ctypes.c_ulong(0),
-        ctypes.c_ulong(0),
-    ) == 0
+    prev = _get_subreaper(libc)
     preexisting = set(_child_states())
-    set_ok = False
-    if not (had_prev and prev.value):
-        set_ok = libc.prctl(
-            ctypes.c_int(_PR_SET_CHILD_SUBREAPER),
-            ctypes.c_ulong(1),
-            ctypes.c_ulong(0),
-            ctypes.c_ulong(0),
-            ctypes.c_ulong(0),
-        ) == 0
+    changed = not prev
+    if changed:
+        _set_subreaper(libc, True)
     try:
         yield
     finally:
-        if set_ok:
-            libc.prctl(
-                ctypes.c_int(_PR_SET_CHILD_SUBREAPER),
-                ctypes.c_ulong(0),
-                ctypes.c_ulong(0),
-                ctypes.c_ulong(0),
-                ctypes.c_ulong(0),
-            )
-        _reap_zombie_children(exclude=preexisting)
+        try:
+            if changed:
+                _set_subreaper(libc, False)
+        finally:
+            _reap_zombie_children(exclude=preexisting)
 
 
 def kill_home_processes(hermes_home: Path, stop: Callable[[], object] | None = None) -> None:

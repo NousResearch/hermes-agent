@@ -115,11 +115,14 @@ Reading the new prompt text proves nothing. Measure what fresh agents do:
   copy OAuth tokens between homes), e.g.
   `terminal(command="HERMES_HOME={scratch_dir}/home-new hermes chat -q '{request}'")`;
 - put the version under test into each home before running: copy the old or
-  new skill directory into that home's `skills/{category}/`, and for a core
-  prompt or tool-description change run `hermes` from the matching git
-  worktree. Before counting a run, confirm it saw that version (the skill
-  line in the session's stored system prompt, or the skill body in the first
-  user message when invoked as `/{skill}`);
+  new skill directory into that home's `skills/{category}/`. For a core
+  prompt or tool-description change, a bare `hermes` runs the installed
+  code whatever the cwd, so start each run through that worktree's own
+  entry point: `{worktree}/scripts/run-in-hermes-env python -m hermes_cli.main chat -q '{request}'`.
+  Before counting a run, confirm it saw that version: find the changed
+  sentence in the session's stored system prompt (`system_prompts` table
+  in `state.db`), or the skill body in the first user message when the
+  skill is invoked as `/{skill}`;
 - judge by what the agent did (tool calls and arguments in that home's
   `state.db`), not by its final message;
 - report "1 of 5 before, 5 of 5 after" per case. When the new text fails,

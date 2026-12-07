@@ -7,7 +7,7 @@ import { $browserShortViewport, $virtualKeyboardOpen } from '@/lib/browser-viewp
 import { setInterfaceMode } from '@/store/interface-mode'
 import { setPortalStatusBarOpen } from '@/store/portal-status-bar'
 import { $shellChoice } from '@/store/shell-variant'
-import { $statusbarHiddenIds } from '@/store/statusbar-prefs'
+import { $statusbarHiddenIds, $statusbarOrder } from '@/store/statusbar-prefs'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
 import {
@@ -83,6 +83,13 @@ describe('the redesign’s split of the statusbar', () => {
 
   it('keeps everything else in the System popover, minus what the chrome already carries', () => {
     expect(ids(systemStatusItems(BAR, PLUGINS, true))).toEqual(['agents'])
+  })
+
+  it('lays the chips out in the user’s saved order, update pills still closing the bar', () => {
+    expect(
+      ids(statusBarItems(BAR, PLUGINS, [], ['some-plugin:item', 'approval-mode', 'workspace-cwd', 'version-client']))
+      // The order never saw the cache readout: it keeps its shipped second slot.
+    ).toEqual(['some-plugin:item', 'cache-hit-rate', 'approval-mode', 'workspace-cwd', 'version-client'])
   })
 
   it('closes the bar with the update pills, app then backend, even when the user hid them', () => {
@@ -331,5 +338,166 @@ describe('Simple mode hides the redesign status bar', () => {
 
     expect(screen.getByText('workspace-cwd')).toBeTruthy()
     expect(screen.getByText('some-plugin:item')).toBeTruthy()
+  })
+})
+
+describe('reordering the redesign’s status bar', () => {
+  beforeAll(() => {
+    stubResizeObserver()
+    stubMenuDomApis()
+  })
+
+  beforeEach(() => {
+    $shellChoice.set(true)
+    setInterfaceMode('advanced')
+    setPortalStatusBarOpen(true)
+    $statusbarHiddenIds.set([])
+    $statusbarOrder.set([])
+  })
+
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+    $statusbarHiddenIds.set([])
+    $statusbarOrder.set([])
+    setInterfaceMode('simple')
+    setPortalStatusBarOpen(true)
+    $shellChoice.set(null)
+  })
+
+  const CHIPS = [
+    item('workspace-cwd', { toggleLabel: 'Workspace' }),
+    item('cache-hit-rate', { toggleLabel: 'Cache hit rate' }),
+    item('approval-mode', { toggleLabel: 'Approval mode' }),
+    item('version-client', { lockedVisible: true, toggleLabel: 'App version' })
+  ]
+
+  // The bar portals into the body: query from the render's base element.
+  let root: HTMLElement
+
+  const chip = (id: string) => root.querySelector<HTMLElement>(`[data-status-item="${id}"]`)!
+
+  const chipOrder = () =>
+    [...root.querySelectorAll<HTMLElement>('[data-slot="portal-status-bar-chip"]')].map(chip => chip.dataset.statusItem)
+
+  /** jsdom lays nothing out: give each chip a 60px cell in DOM order so dnd-kit can measure the row. */
+  const layOutChipsInARow = () => {
+    const original = Element.prototype.getBoundingClientRect
+
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (!(this instanceof HTMLElement) || this.dataset.slot !== 'portal-status-bar-chip') {
+        return original.call(this)
+      }
+
+      const index = [...(this.parentElement?.children ?? [])].indexOf(this)
+      const left = index * 60
+
+      return { bottom: 20, height: 20, left, right: left + 50, toJSON: () => ({}), top: 0, width: 50, x: left, y: 0 }
+    })
+  }
+
+  const renderBar = (items: StatusbarItem[] = CHIPS) => {
+    root = render(
+      <MemoryRouter>
+        <PortalStatusBar>
+          <PortalStatusBarItems contributed={new Set()} items={items} />
+        </PortalStatusBar>
+      </MemoryRouter>
+    ).baseElement
+  }
+
+  it('renders the chips in the saved order', () => {
+    $statusbarOrder.set(['approval-mode', 'workspace-cwd', 'cache-hit-rate'])
+    renderBar()
+
+    expect(chipOrder()).toEqual(['approval-mode', 'workspace-cwd', 'cache-hit-rate', 'version-client'])
+  })
+
+  it('moves a chip with the keyboard and remembers it', async () => {
+    layOutChipsInARow()
+    renderBar()
+
+    const workspace = chip('workspace-cwd')
+
+    expect(workspace.getAttribute('aria-roledescription')).toBe('sortable')
+    expect(workspace.tabIndex).toBe(0)
+
+    workspace.focus()
+    fireEvent.keyDown(workspace, { code: 'Space', key: ' ' })
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+    fireEvent.keyDown(workspace, { code: 'ArrowRight', key: 'ArrowRight' })
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+    fireEvent.keyDown(workspace, { code: 'Space', key: ' ' })
+
+    await waitFor(() =>
+      expect(chipOrder()).toEqual(['cache-hit-rate', 'workspace-cwd', 'approval-mode', 'version-client'])
+    )
+    expect($statusbarOrder.get().slice(0, 2)).toEqual(['cache-hit-rate', 'workspace-cwd'])
+  })
+
+  it('keeps the update pills out of the sortable row', () => {
+    renderBar()
+
+    const pill = chip('version-client')
+
+    expect(pill.hasAttribute('aria-roledescription')).toBe(false)
+    expect(pill.hasAttribute('tabindex')).toBe(false)
+  })
+
+  it('leaves a chip’s own click and keys to the chip', async () => {
+    const onSelect = vi.fn()
+
+    // Laid out, so a chip lifted by mistake would really move and show up in the order.
+    layOutChipsInARow()
+    renderBar([item('workspace-cwd', { onSelect, toggleLabel: 'Workspace', variant: 'action' }), ...CHIPS.slice(1)])
+
+    const button = screen.getByRole('button', { name: 'workspace-cwd' })
+
+    fireEvent.pointerDown(button, { button: 0, isPrimary: true, pointerType: 'mouse' })
+    fireEvent.pointerUp(button, { button: 0, isPrimary: true, pointerType: 'mouse' })
+    fireEvent.click(button)
+    expect(onSelect).toHaveBeenCalledTimes(1)
+
+    // Space on the chip's own button belongs to the button, not a lift of the chip around it.
+    button.focus()
+    const settle = () =>
+      act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0))
+      })
+
+    fireEvent.keyDown(button, { code: 'Space', key: ' ' })
+    await settle()
+    fireEvent.keyDown(button, { code: 'ArrowRight', key: 'ArrowRight' })
+    await settle()
+    fireEvent.keyDown(button, { code: 'Space', key: ' ' })
+    await settle()
+
+    expect($statusbarOrder.get()).toEqual([])
+    expect(chipOrder()[0]).toBe('workspace-cwd')
+  })
+
+  it('puts the shipped order back from the bar’s menu, leaving show/hide alone', async () => {
+    $statusbarOrder.set(['approval-mode', 'workspace-cwd', 'cache-hit-rate'])
+    $statusbarHiddenIds.set(['cache-hit-rate'])
+    renderBar()
+
+    const target = screen.getByText('workspace-cwd')
+
+    fireEvent.pointerDown(target, { button: 2, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.contextMenu(target, { button: 2 })
+
+    const reset = await screen.findByRole('menuitem', { name: 'Reset order' })
+
+    expect(reset.hasAttribute('data-disabled')).toBe(false)
+    fireEvent.click(reset)
+
+    expect($statusbarOrder.get()).toEqual([])
+    expect($statusbarHiddenIds.get()).toEqual(['cache-hit-rate'])
+    expect(chipOrder()).toEqual(['workspace-cwd', 'approval-mode', 'version-client'])
+    expect(screen.getByRole('menuitem', { name: 'Reset order' }).hasAttribute('data-disabled')).toBe(true)
   })
 })

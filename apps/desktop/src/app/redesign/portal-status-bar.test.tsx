@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import { STATUSBAR_WAITING, type StatusbarItem } from '@/app/shell/statusbar-controls'
 import { $browserShortViewport, $virtualKeyboardOpen } from '@/lib/browser-viewport'
+import { ESCAPE_PRIORITY, isTopEscapeLayer } from '@/lib/escape-layers'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { setPortalStatusBarOpen } from '@/store/portal-status-bar'
 import { $shellChoice } from '@/store/shell-variant'
@@ -499,5 +500,137 @@ describe('reordering the redesign’s status bar', () => {
     expect($statusbarHiddenIds.get()).toEqual(['cache-hit-rate'])
     expect(chipOrder()).toEqual(['workspace-cwd', 'approval-mode', 'version-client'])
     expect(screen.getByRole('menuitem', { name: 'Reset order' }).hasAttribute('data-disabled')).toBe(true)
+  })
+
+  const MENU_CHIPS = [
+    item('workspace-cwd', {
+      menuItems: [
+        { id: 'home', label: 'Home' },
+        { id: 'other', label: 'Other project' }
+      ],
+      toggleLabel: 'Workspace',
+      variant: 'menu'
+    }),
+    item('approval-mode', {
+      menuItems: [{ id: 'smart', label: 'Smart' }],
+      toggleLabel: 'Approval mode',
+      variant: 'menu'
+    }),
+    item('version-client', { lockedVisible: true, toggleLabel: 'App version' })
+  ]
+
+  const press = (target: Element | Document, type: 'pointerDown' | 'pointerMove' | 'pointerUp', clientX: number) =>
+    fireEvent[type](target, { button: 0, clientX, clientY: 10, isPrimary: true, pointerId: 1, pointerType: 'mouse' })
+
+  const settleMove = () =>
+    act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 20))
+    })
+
+  const menuTrigger = (id: string) => chip(id).querySelector<HTMLButtonElement>('button')!
+
+  it('drags a menu chip without opening its menu, and still opens it on a plain click', async () => {
+    layOutChipsInARow()
+    renderBar(MENU_CHIPS)
+
+    const trigger = menuTrigger('workspace-cwd')
+
+    press(trigger, 'pointerDown', 25)
+    press(root.ownerDocument, 'pointerMove', 40)
+    await settleMove()
+    press(root.ownerDocument, 'pointerMove', 95)
+    await settleMove()
+
+    expect(chip('workspace-cwd').hasAttribute('data-dragging')).toBe(true)
+    expect(trigger.getAttribute('data-state')).toBe('closed')
+
+    press(root.ownerDocument, 'pointerUp', 95)
+    await settleMove()
+
+    expect(chipOrder()).toEqual(['approval-mode', 'workspace-cwd', 'version-client'])
+    expect($statusbarOrder.get().slice(0, 2)).toEqual(['approval-mode', 'workspace-cwd'])
+    expect(trigger.getAttribute('data-state')).toBe('closed')
+    expect(screen.queryByRole('menuitem', { name: 'Home' })).toBeNull()
+
+    // A press let go where it started is a click: the menu opens.
+    press(trigger, 'pointerDown', 85)
+    press(trigger, 'pointerUp', 85)
+
+    expect(await screen.findByRole('menuitem', { name: 'Home' })).toBeTruthy()
+    expect(trigger.getAttribute('data-state')).toBe('open')
+  })
+
+  it('keeps a press inside a chip’s open menu from lifting the chip behind it', async () => {
+    layOutChipsInARow()
+    renderBar(MENU_CHIPS)
+
+    const trigger = menuTrigger('workspace-cwd')
+
+    press(trigger, 'pointerDown', 25)
+    press(trigger, 'pointerUp', 25)
+
+    const option = await screen.findByRole('menuitem', { name: 'Other project' })
+
+    expect(chip('workspace-cwd').contains(option)).toBe(false)
+
+    press(option, 'pointerDown', 25)
+    press(root.ownerDocument, 'pointerMove', 40)
+    await settleMove()
+    press(root.ownerDocument, 'pointerMove', 95)
+    await settleMove()
+
+    expect(chip('workspace-cwd').hasAttribute('data-dragging')).toBe(false)
+
+    press(root.ownerDocument, 'pointerUp', 95)
+    await settleMove()
+
+    expect(chipOrder()).toEqual(['workspace-cwd', 'approval-mode', 'version-client'])
+    expect($statusbarOrder.get()).toEqual([])
+  })
+
+  it('cancels a pointer drag on Escape without also closing the layer under it', async () => {
+    layOutChipsInARow()
+    renderBar([
+      item('workspace-cwd', { toggleLabel: 'Workspace', variant: 'action' }),
+      item('approval-mode', { toggleLabel: 'Approval mode', variant: 'action' }),
+      item('version-client', { lockedVisible: true, toggleLabel: 'App version' })
+    ])
+
+    // An overlay under the bar, following the lib/escape-layers.ts contract.
+    const overlayClosed = vi.fn()
+
+    const onOverlayEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && isTopEscapeLayer(ESCAPE_PRIORITY.overlay)) {
+        overlayClosed()
+      }
+    }
+
+    window.addEventListener('keydown', onOverlayEscape)
+
+    try {
+      press(menuTrigger('workspace-cwd'), 'pointerDown', 25)
+      press(root.ownerDocument, 'pointerMove', 85)
+      await settleMove()
+
+      expect(chip('workspace-cwd').hasAttribute('data-dragging')).toBe(true)
+
+      const escape = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, code: 'Escape', key: 'Escape' })
+
+      root.dispatchEvent(escape)
+      await settleMove()
+
+      expect(chip('workspace-cwd').hasAttribute('data-dragging')).toBe(false)
+      expect(escape.defaultPrevented).toBe(true)
+      expect(overlayClosed).not.toHaveBeenCalled()
+      // The move's layer is gone once the Escape is done, so the next Escape reaches the overlay.
+      expect(isTopEscapeLayer(ESCAPE_PRIORITY.overlay)).toBe(true)
+
+      press(root.ownerDocument, 'pointerUp', 85)
+      fireEvent.keyDown(root, { code: 'Escape', key: 'Escape' })
+      expect(overlayClosed).toHaveBeenCalledTimes(1)
+      expect($statusbarOrder.get()).toEqual([])
+    } finally {
+      window.removeEventListener('keydown', onOverlayEscape)
+    }
   })
 })

@@ -171,4 +171,19 @@ describe('statusbar item order', () => {
 
     expect(store.$statusbarOrder.get()).not.toEqual([])
   })
+
+  it('is a machine-wide preference like show/hide, and follows a move made in another window', async () => {
+    const { isSharedPreferenceKey } = await import('@/lib/ui-preferences/keys')
+    const { $statusbarOrder } = await loadStore()
+
+    expect(isSharedPreferenceKey('hermes.desktop.statusbarHidden.v2')).toBe(true)
+    expect(isSharedPreferenceKey(ORDER_KEY)).toBe(true)
+
+    const moved = JSON.stringify(['approval-mode', 'workspace-cwd'])
+
+    window.localStorage.setItem(ORDER_KEY, moved)
+    window.dispatchEvent(new StorageEvent('storage', { key: ORDER_KEY, newValue: moved }))
+
+    expect($statusbarOrder.get()).toEqual(['approval-mode', 'workspace-cwd'])
+  })
 })

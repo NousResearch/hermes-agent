@@ -7,6 +7,9 @@
  * one shared width, unchanged when Advanced opens.
  */
 
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import type * as HermesSdk from '@hermes/plugin-sdk'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
@@ -83,6 +86,24 @@ function expectSharedWidth(content: HTMLElement) {
   expect(AGENT_DIALOG_CLASS).toContain('calc(100vw/var(--browser-ui-scale,1)-2rem)')
 }
 
+/** The footer closes the dialog body with a hairline and breathing room above its actions. */
+function expectFooterSeparation() {
+  const footer = window.document.querySelector<HTMLElement>('[data-slot="dialog-footer"]')
+
+  expect(footer).toBeTruthy()
+  expect(footer!.className).toContain('border-t')
+  expect(footer!.className).toContain('pt-4')
+}
+
+/** Advanced embeds the profile config in a token-radius card, never on the dialog edge. */
+function expectAdvancedFrame() {
+  const frame = window.document.querySelector<HTMLElement>('[data-slot="advanced-profile-frame"]')
+
+  expect(frame).toBeTruthy()
+  expect(frame!.className).toContain('p-[var(--portal-settings-card-pad)]')
+  expect(frame!.className).toContain('rounded-[var(--portal-radius-card)]')
+}
+
 const editBot = { connectionId: 'local', name: 'fixture-bot' } as const
 
 beforeAll(() => {
@@ -101,6 +122,7 @@ describe('Edit Profile dialog sizing', () => {
 
     expectNoResizeAffordance(dialogContent())
     expectSharedWidth(dialogContent())
+    expectFooterSeparation()
   })
 
   it('keeps the exact same width when Advanced expands', async () => {
@@ -114,6 +136,7 @@ describe('Edit Profile dialog sizing', () => {
     })
 
     expect(screen.getByTestId('advanced-config')).toBeTruthy()
+    expectAdvancedFrame()
     expect(dialogContent().className).toBe(widthBefore)
     expectSharedWidth(dialogContent())
     expectNoResizeAffordance(dialogContent())
@@ -126,6 +149,7 @@ describe('New Agent dialog sizing', () => {
 
     expectNoResizeAffordance(dialogContent())
     expectSharedWidth(dialogContent())
+    expectFooterSeparation()
   })
 
   it('keeps the exact same width when Advanced expands', async () => {
@@ -139,6 +163,7 @@ describe('New Agent dialog sizing', () => {
     })
 
     expect(await screen.findByText(zh('editor.cloneFrom'))).toBeTruthy()
+    expectAdvancedFrame()
     expect(dialogContent().className).toBe(widthBefore)
     expectSharedWidth(dialogContent())
     expectNoResizeAffordance(dialogContent())
@@ -156,10 +181,24 @@ describe('embedded Capabilities frame', () => {
     const frame = screen.getByText('capabilities').parentElement
 
     expect(frame).toBeTruthy()
+    expect(frame!.getAttribute('data-slot')).toBe('capabilities-frame')
+    expect(frame!.className).toContain('capabilities-frame')
+    expect(frame!.className).toContain('rounded-[var(--portal-radius-card)]')
     expect(frame!.className).not.toMatch(/\bresize(-[xy])?\b/)
     expect(frame!.style.resize).toBe('')
     // jsdom drops `min()` values from the CSSOM; the raw attribute still shows
     // the fixed min-height, and the absence of `resize` is the real contract.
     expect(frame!.getAttribute('style')).toContain('min-height: 360px')
+  })
+
+  it('restores the Portal page inset inside the dialog frame', () => {
+    // The PageCard primitive bleeds --portal-settings-inset and pads it back;
+    // without the page text edge that cancels on the frame border. The rule is
+    // scoped to the dialog frame class, so the standalone page is untouched.
+    const css = readFileSync(resolve(process.cwd(), 'src/app/capabilities/ui/page.css'), 'utf8')
+    const rule = /\.capabilities-frame\s*\{([^}]*)\}/.exec(css)?.[1] ?? ''
+
+    expect(rule).toContain('padding-block: var(--portal-settings-card-pad, 1rem)')
+    expect(rule).toContain('padding-inline: var(--page-content-inset, 1.5rem)')
   })
 })

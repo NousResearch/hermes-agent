@@ -44,7 +44,8 @@ const revealOnMount = (el: HTMLDivElement | null) => el?.scrollIntoView?.({ bloc
 export function CapabilitiesFrame({ children }: { children: ReactNode }) {
   return (
     <div
-      className="overflow-auto rounded-md border border-(--ui-stroke-secondary)"
+      className="capabilities-frame overflow-auto rounded-[var(--portal-radius-card)] border border-(--ui-stroke-secondary)"
+      data-slot="capabilities-frame"
       ref={revealOnMount}
       style={{
         // Bounded by the dialog's own visible scroll area (85vh minus the

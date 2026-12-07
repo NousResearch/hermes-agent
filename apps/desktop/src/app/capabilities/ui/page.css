@@ -22,6 +22,18 @@
   padding-inline: 24px;
 }
 
+/* Bot Mode's Advanced section embeds the whole Capabilities view in the dialog's bordered,
+   scrolling frame (plugins/hermes-bots/dialog-parts.tsx, data-slot="capabilities-frame").
+   The Portal card primitive bleeds --portal-settings-inset outward and pads it straight back,
+   which assumes a page text edge; the frame has none, so bleed and padding cancelled and every
+   section head, row and switch landed on the frame border. Give the frame the page inset (and one
+   block step): text, tags and switches keep the standalone Plugins/Skills rhythm, and the card
+   fill reaches the frame edge cleanly. The standalone page never renders this class. */
+.capabilities-frame {
+  padding-block: var(--portal-settings-card-pad, 1rem);
+  padding-inline: var(--page-content-inset, 1.5rem);
+}
+
 /* Scrollers reserve the gutter on both sides so the column stays centred on
    the same axis as the chrome above it. */
 .capabilities-scroll {

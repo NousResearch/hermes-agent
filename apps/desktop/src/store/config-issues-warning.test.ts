@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, expect, test, vi } from 'vitest'
 
 const getConfigIssues = vi.fn()
@@ -48,5 +49,26 @@ test('config.yaml issues raise one toast listing every issue with its hint; heal
   expect(await warnIfConfigIssues()).toBe(false)
   getConfigIssues.mockRejectedValue(new Error('404'))
   expect(await warnIfConfigIssues()).toBe(false)
+  expect($notifications.get()).toHaveLength(0)
+})
+
+
+// An agent switch starts a new check; the previous agent's slow answer must not paint its
+// problems over the new agent, and a healthy new agent clears the old warning.
+test('a late answer from the previous agent is dropped and a healthy agent clears the warning', async () => {
+  const broken = { issues: [{ severity: 'warning', message: "timezone 'Mars/Olympus' is not valid", hint: '' }] }
+  let releaseOld: (value: unknown) => void = () => {}
+  getConfigIssues.mockResolvedValueOnce(broken)
+  expect(await warnIfConfigIssues()).toBe(true)
+  expect($notifications.get()).toHaveLength(1)
+
+  getConfigIssues.mockReturnValueOnce(new Promise(resolve => (releaseOld = resolve)))
+  const stale = warnIfConfigIssues()
+  getConfigIssues.mockResolvedValueOnce({ issues: [] })
+  expect(await warnIfConfigIssues()).toBe(false)
+  expect($notifications.get()).toHaveLength(0)
+
+  releaseOld(broken)
+  expect(await stale).toBe(false)
   expect($notifications.get()).toHaveLength(0)
 })

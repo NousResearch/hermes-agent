@@ -46,7 +46,8 @@ Each watched account gets one scheduled job, `Watch <account>`, that runs every 
 ordinary job: `hermes cron list` and the Scheduled Jobs page show it, and `hermes cron pause`,
 `hermes pause` and `hermes cron remove` stop it like any other. It is a built-in script-only job
 (script `hermes-builtin:awareness-watch:<account>`), so it runs inside the scheduler with no model
-call and no tokens.
+call and no tokens. Like a script it is bounded by `cron.script_timeout_seconds` and stops when the
+run is cancelled; a stopped tick commits nothing, so its changes are read again next time.
 
 A tick reads the app's change feed with the same read-only gate as
 [`hermes connectors call`](../../reference/cli-commands.md#hermes-connectors-call):

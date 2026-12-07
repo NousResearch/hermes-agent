@@ -586,7 +586,7 @@ def _run_job_script_with_claim_heartbeat(
     def run() -> tuple[bool, str]:
         if (builtin := builtin_runner(script_path)) is not None:
             # Hermes's own job code (cron.builtin_jobs), run in process under the bound profile scope.
-            return builtin(job)
+            return builtin(job, cancel_event, _get_script_timeout())
         return _run_job_script(script_path, workdir=workdir, cancel_event=cancel_event,
                                interpreter=job.get("interpreter"))
 

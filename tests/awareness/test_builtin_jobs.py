@@ -51,3 +51,43 @@ def test_a_successful_builtin_run_resolves_its_open_incident(monkeypatch):
     assert not ok and get_incident(incident_id)["state"] == "detected"
     assert runner(job) == (True, "")
     assert get_incident(incident_id)["state"] == "resolved"
+
+
+def _slow_tick(job, argument):
+    from awareness.consent import WatchAccount
+
+    pull.run_watch_tick(WatchAccount.parse(argument))
+    return True, ""
+
+
+@pytest.mark.parametrize("stop", ["timeout", "cancel"])
+def test_a_builtin_run_stops_on_timeout_or_cancel_and_commits_nothing_after(monkeypatch, stop):
+    import threading
+
+    from awareness.queue import commit_tick, list_changes, read_cursor
+    from tests.awareness.test_watcher_cursor import _gmail_feed
+
+    read, details = _gmail_feed(40)
+    reached, release, cancel = threading.Event(), threading.Event(), threading.Event()
+
+    def hanging_read(request, **kwargs):
+        if len(details) == 3:  # the 4th detail read hangs until the test lets it go
+            reached.set()
+            if stop == "cancel":
+                cancel.set()
+            assert release.wait(timeout=10)
+        return read(request, **kwargs)
+
+    monkeypatch.setattr(pull, "connector_read", hanging_read)
+    monkeypatch.setitem(builtin_jobs._RUNNERS, "slow", f"{__name__}:_slow_tick")
+    commit_tick("gmail", [], "0")
+    ok, output = builtin_jobs.builtin_runner("hermes-builtin:slow:gmail")(
+        {"id": "slow00000000"}, cancel, 0.5 if stop == "timeout" else None)
+    assert reached.is_set() and not ok
+    assert ("timed out" in output) if stop == "timeout" else ("cancelled" in output)
+    release.set()
+    worker = next(t for t in threading.enumerate() if t.name == "builtin-slow")
+    worker.join(timeout=10)
+    assert not worker.is_alive()
+    assert len(details) == 4  # the abandoned run stopped at its next read
+    assert list_changes(None) == [] and read_cursor("gmail") == "0"  # and committed nothing

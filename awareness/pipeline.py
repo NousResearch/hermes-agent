@@ -26,7 +26,7 @@ from typing import Any, Iterator, Optional, Sequence
 from awareness import queue
 from awareness.queue import ChangeState, Held, QueuedChange, StateChange, Verdict
 from awareness.session import Target
-from cron.builtin_jobs import builtin_script
+from cron.builtin_jobs import builtin_script, check_run
 from hermes_time import now as _hermes_now
 
 __all__ = ["DIGEST_RUNNER", "TICK_RUNNER", "ensure_pipeline_jobs", "remove_pipeline_jobs",
@@ -86,6 +86,7 @@ def _triage_all(store: Any, session_id: str, now: datetime) -> None:
     budget = min(settings.max_triage_calls_per_tick, settings.max_triage_calls_per_day - _triage_calls_today(now))
     while budget > 0 and (batch := queue.take_for_triage(limit=_BATCH)):
         budget -= 1
+        check_run()
         before = aux_cost(store, session_id)
         with _billed_to(store, session_id):
             result = triage_batch(batch)
@@ -98,6 +99,7 @@ def _triage_all(store: Any, session_id: str, now: datetime) -> None:
             else:
                 changes.append(StateChange(item.account, item.item_id, ChangeState.digest, Verdict.digest,
                                            "Triage was unavailable.", Held.triage_unavailable))
+        check_run()
         queue.set_states(changes, triaged=True)
         _record_split("triage" if result.ok else "triage_failed", batch, cost, uuid.uuid4().hex[:12])
     over = queue.hold_untriaged(Held.triage_limit, "Not sorted: the triage limit was reached.")
@@ -125,6 +127,7 @@ def _ration_and_wake(store: Any, session_id: str, now: datetime) -> Optional[str
         _record_split("cap_hold", plan.held_by_cap, 0.0, "")
     if not plan.wake:
         return None
+    check_run()
     # Marked first: a wake that crashes must not be retried every tick (each retry is a paid turn).
     queue.set_states([StateChange(i.account, i.item_id, ChangeState.woken) for i in plan.wake])
     wake_id = uuid.uuid4().hex[:12]
@@ -198,8 +201,10 @@ def run_digest(*, now: Optional[datetime] = None) -> str:
         if data.empty:
             return ""
         before = aux_cost(store, session_id)
+        check_run()
         with _billed_to(store, session_id):
             text, _composed = compose_digest(data)
+        check_run()
         cost = max(0.0, aux_cost(store, session_id) - before)
         queue.set_states([StateChange(i.account, i.item_id, ChangeState.digested) for i in items])
         queue.record_event("digest", items=len(items), cost_usd=cost, ref=str(data.held_by_cap))

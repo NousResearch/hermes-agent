@@ -17,6 +17,7 @@ from awareness.consent import WatchAccount
 from awareness.filters import FILTERS, TickContext
 from awareness.queue import Change, commit_tick, known_item_ids, prune, read_cursor, record_event
 from awareness.watchers import DEFINITIONS, Call, CursorFrom, WatcherDefinition, path_get, path_values
+from cron.builtin_jobs import check_run
 from hermes_time import now as _hermes_now
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest
 from tools.connectors.reads import connector_read
@@ -52,6 +53,7 @@ class _Reader:
     app: str
 
     def read(self, call: Call, values: Mapping[str, Optional[str]], extra: Optional[Mapping[str, Any]] = None) -> Any:
+        check_run()
         mcp = self.account.mcp_server is not None
         request = ReadRequest(app=self.account.mcp_server if mcp else self.app, tool=call.tool,
                               arguments={**_fill(call.args, values), **(extra or {})},
@@ -125,6 +127,7 @@ def _mcp_definition(server: str) -> WatcherDefinition:
         if state != "connecting" or time.monotonic() > deadline:
             detail = f": {status['error']}" if status.get("error") else ""
             raise WatcherBroken(Failure.failed, f"MCP server {server!r} did not connect ({state}){detail}.")
+        check_run()
         time.sleep(0.25)
     feeds = ", ".join(d.feed.tool for d in DEFINITIONS.values())
     raise WatcherBroken(Failure.refused, f"MCP server {server!r} has none of the change-feed tools "
@@ -294,6 +297,7 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
         new_cursor = _next_cursor(definition, listing.response, items, cursor, tick_start)
     else:
         new_cursor = _partial_cursor(definition, listing.items, handled, cursor)
+    check_run()
     queued = commit_tick(account.key, list(changes.values()), new_cursor)
     record_event("tick", account=account.key, items=len(items), filtered=len(items) - len(changes))
     prune(tick_start)

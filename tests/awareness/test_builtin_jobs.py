@@ -75,19 +75,19 @@ def test_a_builtin_run_stops_on_timeout_or_cancel_and_commits_nothing_after(monk
             reached.set()
             if stop == "cancel":
                 cancel.set()
-            assert release.wait(timeout=10)
+            # Like an agent turn, the hung step is told to stop through on_stop.
+            with builtin_jobs.on_stop(release.set):
+                assert release.wait(timeout=10)
         return read(request, **kwargs)
 
     monkeypatch.setattr(pull, "connector_read", hanging_read)
     monkeypatch.setitem(builtin_jobs._RUNNERS, "slow", f"{__name__}:_slow_tick")
     commit_tick("gmail", [], "0")
     ok, output = builtin_jobs.builtin_runner("hermes-builtin:slow:gmail")(
-        {"id": "slow00000000"}, cancel, 0.5 if stop == "timeout" else None)
+        {"id": "slow00000000"}, cancel, 2.0 if stop == "timeout" else None)
     assert reached.is_set() and not ok
     assert ("timed out" in output) if stop == "timeout" else ("cancelled" in output)
-    release.set()
-    worker = next(t for t in threading.enumerate() if t.name == "builtin-slow")
-    worker.join(timeout=10)
-    assert not worker.is_alive()
+    # The dispatcher returned only after the stopped run wound down: no overlapping fire can start.
+    assert not any(t.name == "builtin-slow" and t.is_alive() for t in threading.enumerate())
     assert len(details) == 4  # the abandoned run stopped at its next read
     assert list_changes(None) == [] and read_cursor("gmail") == "0"  # and committed nothing

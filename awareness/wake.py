@@ -66,6 +66,7 @@ def _runtime() -> tuple[dict[str, Any], str]:
 
 
 def run_wake(store: Any, session_id: str, items: Sequence[QueuedChange]) -> WakeResult:
+    from cron.builtin_jobs import check_run, on_stop
     from cron.scheduler import _is_cron_silence_response
     from hermes_cli.config import load_config_readonly
     from hermes_constants import resolve_reasoning_config
@@ -84,7 +85,10 @@ def run_wake(store: Any, session_id: str, items: Sequence[QueuedChange]) -> Wake
         session_id=session_id, session_db=store, persistence=store,
     )
     try:
-        result = agent.run_conversation(_PROMPT.format(items=_items_json(items)), conversation_history=history)
+        with on_stop(lambda: agent.interrupt("The awareness run was stopped.", hard_cancel=True)):
+            result = agent.run_conversation(_PROMPT.format(items=_items_json(items)), conversation_history=history)
+        # Stopped while the turn ran: the pipeline sends the batch to the digest instead of delivering.
+        check_run()
     finally:
         close = getattr(agent, "close", None)
         if callable(close):

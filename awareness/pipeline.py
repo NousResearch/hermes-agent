@@ -111,9 +111,12 @@ def _triage_all(store: Any, session_id: str, now: datetime) -> None:
     while budget > 0 and (batch := queue.take_for_triage(limit=_BATCH)):
         budget -= 1
         check_run()
+        ref = uuid.uuid4().hex[:12]
+        # Reserved before the call: a call that is cut off still counts against the tick's and the
+        # day's limit, so a stopped run can never buy the same batch again for free.
+        _record_split("triage", batch, 0.0, ref)
         with _measured(store, session_id) as measured:
             result = triage_batch(batch)
-        cost = measured.usd
         changes = []
         for index, item in enumerate(batch):
             if result.ok:
@@ -122,9 +125,9 @@ def _triage_all(store: Any, session_id: str, now: datetime) -> None:
             else:
                 changes.append(StateChange(item.account, item.item_id, ChangeState.digest, Verdict.digest,
                                            "Triage was unavailable.", Held.triage_unavailable))
-        check_run()
+        # The paid result is saved even when the run was stopped meanwhile; the stop takes effect next.
         queue.set_states(changes, triaged=True)
-        _record_split("triage" if result.ok else "triage_failed", batch, cost, uuid.uuid4().hex[:12])
+        _record_split("triage_cost", batch, measured.usd, ref)
     over = queue.hold_untriaged(Held.triage_limit, "Not sorted: the triage limit was reached.")
     for account, n in over.items():
         queue.record_event("triage_limit", account=account, items=n)

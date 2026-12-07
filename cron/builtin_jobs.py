@@ -16,12 +16,16 @@ from __future__ import annotations
 
 import contextvars
 import importlib
+import logging
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
-__all__ = ["BUILTIN_PREFIX", "BuiltinStopped", "builtin_runner", "builtin_script", "check_run"]
+logger = logging.getLogger(__name__)
+
+__all__ = ["BUILTIN_PREFIX", "BuiltinStopped", "builtin_runner", "builtin_script", "check_run", "on_stop"]
 
 BUILTIN_PREFIX = "hermes-builtin:"
 
@@ -44,6 +48,15 @@ class _RunControl:
     cancel_event: Any = None
     deadline: Optional[float] = None
     abandoned: threading.Event = field(default_factory=threading.Event)
+    on_stop: list[Callable[[], object]] = field(default_factory=list)
+
+    def stop(self) -> None:
+        self.abandoned.set()
+        for callback in list(self.on_stop):
+            try:
+                callback()
+            except Exception:  # health: allow BLE001 -- one failed stop hook must not skip the others
+                logger.warning("built-in run: stop callback failed", exc_info=True)
 
     def check(self) -> None:
         if self.abandoned.is_set() or (self.cancel_event is not None and self.cancel_event.is_set()):
@@ -63,6 +76,21 @@ def check_run() -> None:
         control.check()
 
 
+@contextmanager
+def on_stop(callback: Callable[[], object]) -> Iterator[None]:
+    """Call ``callback`` (from the dispatching thread) if the built-in run is cancelled or times out
+    while the block runs: how a long step such as an agent turn is told to stop."""
+    control = _control.get()
+    if control is None:
+        yield
+        return
+    control.on_stop.append(callback)
+    try:
+        yield
+    finally:
+        control.on_stop.remove(callback)
+
+
 def builtin_script(runner: str, argument: str) -> str:
     return f"{BUILTIN_PREFIX}{runner}:{argument}"
 
@@ -71,6 +99,18 @@ def builtin_script(runner: str, argument: str) -> str:
 class _Outcome:
     result: Optional[tuple[bool, str]] = None
     error: Optional[BaseException] = None
+
+
+# How long a stopped run is waited for before the dispatcher returns: the job stays "running" (no
+# overlapping fire) while the stopped step winds down.
+_STOP_GRACE_SECONDS = 30.0
+
+
+def _stop_and_wait(control: _RunControl, worker: threading.Thread) -> None:
+    control.stop()
+    worker.join(_STOP_GRACE_SECONDS)
+    if worker.is_alive():
+        logger.warning("built-in run %s still winding down after %.0fs", worker.name, _STOP_GRACE_SECONDS)
 
 
 def _run_bounded(run: Callable[[], tuple[bool, str]], name: str, cancel_event: Any,
@@ -94,11 +134,11 @@ def _run_bounded(run: Callable[[], tuple[bool, str]], name: str, cancel_event: A
     while worker.is_alive():
         worker.join(_POLL_SECONDS)
         if cancel_event is not None and cancel_event.is_set():
-            control.abandoned.set()
+            _stop_and_wait(control, worker)
             from cron.cancellation import cancel_reason
             return False, f"Script cancelled: {cancel_reason(cancel_event)}"
         if control.deadline is not None and time.monotonic() > control.deadline and worker.is_alive():
-            control.abandoned.set()
+            _stop_and_wait(control, worker)
             return False, f"Script timed out after {timeout:g}s: built-in job {name}"
     if outcome.error is not None:
         raise outcome.error

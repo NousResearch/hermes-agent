@@ -437,15 +437,13 @@
   min-inline-size: 0;
 }
 
-/* Nous/Body: 16/21 Medium in full ink. */
+/* Nous/Body in full ink at the redesign's 14px body, on Figma's 21px line, like the places' names. */
 :root[data-shell='portal'] .discovery-web-app-title {
   margin: 0;
   color: var(--portal-text-primary);
-  /* token-exempt: W1's 16px Nous/Body title; the redesign's type ladder has no 16px step */
-  font-size: 1rem;
+  font-size: var(--portal-type-body-size);
   font-weight: var(--portal-weight-regular);
-  /* token-exempt: Figma's 21px line on the 16px title */
-  line-height: 1.3125;
+  line-height: 1.5;
 }
 
 /* Nous/Metadata like the places' lines above it, at W1's 13/17. */
@@ -466,10 +464,16 @@
   padding-block: 0;
   padding-inline: 0.875rem;
   border-radius: var(--portal-radius-surface);
+  /* W1's 10% ink fill: the control ladder's pressed step at rest, one step up on hover. */
+  background-color: var(--portal-surface-control-pressed);
   box-shadow: none;
   font-size: var(--portal-type-compact-size);
   font-weight: var(--portal-weight-semibold);
   white-space: nowrap;
+}
+
+:root[data-shell='portal'] .discovery-web-app .discovery-web-app-open[data-size][data-variant='secondary']:hover {
+  background-color: color-mix(in srgb, var(--portal-text-primary) 14%, transparent);
 }
 
 /* The ×: a 20px glyph box at .6 that takes full ink on hover; the hit area reaches past it without

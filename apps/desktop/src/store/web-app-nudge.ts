@@ -11,7 +11,7 @@
 import { isHermesCloudUrl } from '@hermes/shared'
 import { computed } from 'nanostores'
 
-import type { DesktopConnectionsRegistry, HermesConnection } from '@/global'
+import type { DesktopConnectionsRegistry, DesktopRegistryConnection, HermesConnection } from '@/global'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $connection } from '@/store/session'
@@ -65,8 +65,18 @@ function activeCloudUrl(connection: HermesConnection | null): null | string {
   return webAppUrl(connection.baseUrl)
 }
 
+/** A saved cloud machine: a cloud entry, a remote one cloud sync adopted (it keeps `kind: 'remote'`),
+ *  or a remote one saved by hand at a Hermes Cloud address. */
+function isSavedCloudMachine(entry: DesktopRegistryConnection): boolean {
+  return (
+    entry.kind === 'cloud' ||
+    Boolean(entry.cloudAccountId?.trim() && entry.cloudMachineId?.trim()) ||
+    (entry.kind === 'remote' && isHermesCloudUrl(entry.url))
+  )
+}
+
 function savedCloudUrl(registry: DesktopConnectionsRegistry | null): null | string {
-  const clouds = (registry?.connections ?? []).filter(entry => entry.kind === 'cloud' && webAppUrl(entry.url))
+  const clouds = (registry?.connections ?? []).filter(entry => isSavedCloudMachine(entry) && webAppUrl(entry.url))
 
   const preferred =
     clouds.find(entry => entry.id === registry?.primary) ??

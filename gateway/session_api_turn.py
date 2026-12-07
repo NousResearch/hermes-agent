@@ -61,8 +61,8 @@ def check_api_turn(authority, ref, payload):
         # 'browser_control' is accepted and ignored: admissions persisted while the removed
         # browser-extension control existed may carry it and must still recover.
         if (set(data) - {'history', 'settings', 'turn_author', 'media', 'run_owner_scope', 'browser_control',
-                         'relay_metadata', 'resume_unanswered'}
-                or data.get('resume_unanswered', True) is not True
+                         'relay_metadata', 'resume_unanswered', 'internal_wake'}
+                or data.get('resume_unanswered', True) is not True or data.get('internal_wake', True) is not True
                 or not {'history', 'settings'} <= set(data)
                 or not isinstance(data.get('relay_metadata', {}), dict)
                 or (data['history'] is not None and not isinstance(data['history'], list))
@@ -170,6 +170,8 @@ def admit_api_steps(adapter, **kwargs):
         settings['route'] = {k: v for k, v in route.items() if k != 'api_key'}
     payload = json.loads(canonical_json({'text': kwargs['user_message'], 'api_turn_v1': {
         'history': None if kwargs.get('history_from_session') else kwargs['conversation_history'], 'settings': settings}}))
+    if kwargs.get('internal_wake') is True:  # server-owned wake provenance, never client input
+        payload['api_turn_v1']['internal_wake'] = True
     run_owner_scope = kwargs.get('run_owner_scope')
     if run_owner_scope is not None:
         if not _valid_owner_scope(run_owner_scope):
@@ -488,9 +490,29 @@ def prepare_api_execution(authority, ref, payload):
         from gateway.session_api_media import restore_api_images
         content = restore_api_images(content, data.get('media') or [])
     return {'adapter': adapter, 'settings': settings, 'history': data['history'] if data else None,
+            'requires_answer': data is not None and not data.get('internal_wake'),
             'content': content, 'turn_author': data.get('turn_author') if data else None,
             'relay_metadata': data.get('relay_metadata') if data else None,
             'resume_unanswered': bool(data and data.get('resume_unanswered'))}
+
+
+def require_api_answer(result, *, required=True):
+    """Validate an answer-bearing execution before a presentation fallback can stand in for it."""
+    if not required:
+        return result
+    from gateway.response_filters import is_intentional_silence_response
+    exhausted = result.get('turn_exit_reason') == 'empty_response_exhausted'
+    if (result.get('interrupted') or result.get('failed') or result.get('error')
+            or (not exhausted and (result.get('partial') or result.get('completed') is False))):
+        return result
+    answer = result.get('final_response')
+    if not exhausted and isinstance(answer, str) and answer.strip() and not is_intentional_silence_response(answer):
+        return result
+    from agent.turn_failure_copy import stamp_failure
+    error = ('The model produced no visible answer after all recovery attempts.' if exhausted else
+             'The model returned no visible answer to this request.')
+    return stamp_failure({**result, 'failed': True, 'completed': False, 'error': error, 'final_response': ''},
+                         'empty_response', True)
 
 
 def _api_observers(authority, session_id):

@@ -154,6 +154,8 @@ class MessageEvent:
     # producer will not retry, so a restart drain runs this event instead of refusing it at the
     # drain gate or discarding it as a queued follow-up (#138123).
     _admitted_before_drain: bool = field(default=False, init=False, repr=False, compare=False)
+    # The admission executor requires visible output; never initialized from client metadata.
+    _api_requires_answer: bool = field(default=False, init=False, repr=False, compare=False)
     # Run-owned final presentation snapshot; never deserialized from ingress metadata.
     _notification_reply_muted: Optional[bool] = field(default=None, init=False, repr=False, compare=False)
     # The producer of this turn's input when Hermes produced it itself (``TURN_ORIGINS``), set by that

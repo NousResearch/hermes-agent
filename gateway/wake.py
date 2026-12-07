@@ -12,6 +12,8 @@ on transient errors) so callers can rewind cursors / retry instead of silently l
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
+import secrets
 import logging
 from typing import Any, Optional
 
@@ -239,6 +241,31 @@ async def persist_delegation_delivery(adapter: Any, *, text: str, session_id: st
     )
 
 
+# The HTTP wake uses the ordinary authenticated chat door. Correlate only requests
+# this process issued, without making the API key, loopback address, a user-supplied
+# category, or a prompt prefix evidence that an arbitrary turn is a notification.
+_WAKE_RECEIPT_HEADER = "X-Hermes-Wake-Receipt"
+_pending_wake_posts: dict[str, tuple[Any, str, str]] = {}
+
+
+@contextmanager
+def _wake_receipt(adapter, session_id, text):
+    receipt = secrets.token_urlsafe(32)
+    _pending_wake_posts[receipt] = (adapter, session_id, text)
+    try:
+        yield {_WAKE_RECEIPT_HEADER: receipt}
+    finally:
+        _pending_wake_posts.pop(receipt, None)
+
+
+def consume_wake_receipt(adapter, headers, session_id, text):
+    receipt = headers.get(_WAKE_RECEIPT_HEADER)
+    pending = _pending_wake_posts.get(receipt)
+    if pending and pending[0] is adapter and pending[1:] == (session_id, text):
+        return _pending_wake_posts.pop(receipt, None) is not None
+    return False
+
+
 async def _self_post_chat_completion(adapter: Any, *, text: str, session_id: str,
                                       notification_category: str = "result",
                                       profile: Optional[str] = None) -> None:
@@ -288,22 +315,23 @@ async def _self_post_chat_completion(adapter: Any, *, text: str, session_id: str
             await asyncio.sleep(_RETRY_DELAYS_SECONDS[attempt - 1])
         try:
             timeout = aiohttp.ClientTimeout(total=WAKE_TURN_TIMEOUT_SECONDS)
-            async with aiohttp.ClientSession(timeout=timeout) as http:
-                async with http.post(url, json=payload, headers=headers) as resp:
-                    if resp.status == 429:  # concurrency cap — transient; back off and retry
-                        last_err = RuntimeError(
-                            f"wake self-post got HTTP 429 (concurrency cap) for session {session_id}"
-                        )
-                        logger.warning("%s; attempt %d/%d", last_err, attempt + 1, attempts)
-                        continue
-                    if resp.status >= 400:  # non-transient (auth/validation): fail immediately
-                        body = (await resp.text())[:300]
-                        raise RuntimeError(
-                            f"wake self-post failed for session {session_id}: HTTP {resp.status}: {body}"
-                        )
-                    await resp.read()
-                    logger.info("wake self-post delivered for session %s (attempt %d)", session_id, attempt + 1)
-                    return
+            with _wake_receipt(adapter, session_id, text) as receipt:
+                async with aiohttp.ClientSession(timeout=timeout) as http:
+                    async with http.post(url, json=payload, headers=headers | receipt) as resp:
+                        if resp.status == 429:  # concurrency cap — transient; back off and retry
+                            last_err = RuntimeError(
+                                f"wake self-post got HTTP 429 (concurrency cap) for session {session_id}"
+                            )
+                            logger.warning("%s; attempt %d/%d", last_err, attempt + 1, attempts)
+                            continue
+                        if resp.status >= 400:  # non-transient (auth/validation): fail immediately
+                            body = (await resp.text())[:300]
+                            raise RuntimeError(
+                                f"wake self-post failed for session {session_id}: HTTP {resp.status}: {body}"
+                            )
+                        await resp.read()
+                        logger.info("wake self-post delivered for session %s (attempt %d)", session_id, attempt + 1)
+                        return
         except (TimeoutError, aiohttp.ClientError, OSError) as exc:
             last_err = exc
             logger.warning("wake self-post transient failure for session %s (attempt %d/%d): %s",

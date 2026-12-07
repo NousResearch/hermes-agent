@@ -57,13 +57,15 @@ def _restore_tool_and_agent_modules():
         or name.startswith("terminal_backends.")
         or name == "agent"
         or name.startswith("agent.")
+        or name == "plugins"
+        or name.startswith("plugins.")
         or name.startswith("browser.")
         or name.startswith("approval.")
     }
     try:
         yield
     finally:
-        _reset_modules(("tools", "terminal_backends", "agent", "browser.", "approval."))
+        _reset_modules(("tools", "terminal_backends", "agent", "plugins", "browser.", "approval."))
         sys.modules.update(original_modules)
 
 
@@ -174,6 +176,7 @@ def _install_fake_tools_package():
         detect_dangerous_command=lambda *args, **kwargs: None,
         check_dangerous_command=lambda *args, **kwargs: {"approved": True},
         check_all_command_guards=lambda *args, **kwargs: {"approved": True},
+        check_preconfirmed_command_guards=lambda *args, **kwargs: {"approved": True},
         load_permanent_allowlist=lambda *args, **kwargs: [],
         DANGEROUS_PATTERNS=[],
     )

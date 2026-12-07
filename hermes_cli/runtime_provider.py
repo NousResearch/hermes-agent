@@ -442,7 +442,7 @@ def _anthropic_token_or_raise(*, model: str | None = None) -> str:
             raise AuthError(f"Every Anthropic credential is rate-limited for {model} until {format_local_reset(reset)}; "
                             "other Claude models remain available (see `hermes auth list`).",
                             provider="anthropic", code=MODEL_RATE_LIMITED_CODE)
-        raise AuthError(_NO_ANTHROPIC_CREDENTIALS_MSG)
+        raise AuthError(_NO_ANTHROPIC_CREDENTIALS_MSG, provider="anthropic")
     return token
 
 
@@ -1285,8 +1285,8 @@ def _named_custom_rung(requested_provider, explicit_api_key, explicit_base_url, 
 
 
 def _openrouter_fallback(requested_provider, explicit_api_key, explicit_base_url) -> dict[str, Any]:
-    return _tag(_resolve_openrouter_runtime(requested_provider=requested_provider, explicit_api_key=explicit_api_key,
-                                            explicit_base_url=explicit_base_url), requested_provider)
+    rt = _resolve_openrouter_runtime(requested_provider=requested_provider, explicit_api_key=explicit_api_key, explicit_base_url=explicit_base_url)
+    return _tag(rt, requested_provider) or rt
 
 
 def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_key: Optional[str] = None,

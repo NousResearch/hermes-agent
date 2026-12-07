@@ -210,8 +210,10 @@ def reap_orphan_containers(
         # No -f: a sibling may have restarted the container between the ps snapshot
         # and now (FinishedAt still reports the previous exit), and the daemon refuses
         # a plain rm on a running container, which is the atomic recheck this sweep needs.
+        # -v: see ``DockerEnvironment.cleanup``.
         result = _docker_query(
-            [docker, "rm", cid], timeout=30, fail="orphan reaper docker rm %s failed: %s", fail_args=(cid[:12],))
+            [docker, "rm", "-v", cid], timeout=30, fail="orphan reaper docker rm %s failed: %s",
+            fail_args=(cid[:12],))
         if result is None:
             continue
         if result.returncode == 0:
@@ -219,6 +221,28 @@ def reap_orphan_containers(
             logger.info("Reaped orphan container %s (exited %d seconds ago)", cid[:12], int(age))
         else:
             logger.debug("docker rm %s failed: %s", cid[:12], result.stderr.strip())
+    return removed
+
+
+def remove_workspace_containers(workspace_key: str, *, docker_exe: str | None = None) -> int:
+    """Remove every Hermes container bound to a host workspace (``workspace_key``: its
+    ``tools.terminal_tool.workspace_key_for`` digest, the ``hermes-workspace`` label) -> how many. For a workspace folder that was deleted and made
+    again at the same path: a container's bind mount keeps the deleted directory, so its tools
+    would never see the new one. A live environment recreates its container on the next
+    command ("No such container" recovery), mounting the folder as it is now."""
+    docker = docker_exe or find_docker() or "docker"
+    listing = _docker_query(
+        [docker, "ps", "-a", "--filter", "label=hermes-agent=1",
+         "--filter", f"label={_WORKSPACE_LABEL_KEY}={workspace_key}", "--format", "{{.ID}}"],
+        timeout=15, fail="workspace container docker ps failed: %s",
+        nonzero="workspace container docker ps returned %d: %s")
+    removed = 0
+    for cid in (ln.strip() for ln in (listing.stdout if listing else "").splitlines() if ln.strip()):
+        result = _docker_query([docker, "rm", "-f", "-v", cid], timeout=30,
+                               fail="workspace container docker rm %s failed: %s", fail_args=(cid[:12],))
+        if result is not None and result.returncode == 0:
+            removed += 1
+            logger.info("Removed container %s bound to the recreated workspace", cid[:12])
     return removed
 
 
@@ -961,7 +985,7 @@ class DockerEnvironment(BaseEnvironment):
                     "starting fresh (task=%s, profile=%s).",
                     container_id[:12], actual_image, self._image, task_label, profile_name)
                 try:
-                    run_capture([self._docker_exe, "rm", "-f", container_id], timeout=30)
+                    run_capture([self._docker_exe, "rm", "-f", "-v", container_id], timeout=30)
                 except (subprocess.TimeoutExpired, OSError) as e:
                     logger.warning("Failed to remove mismatched container %s: %s", container_id[:12], e)
                 return False
@@ -974,7 +998,7 @@ class DockerEnvironment(BaseEnvironment):
                     "container — removing it and starting fresh (task=%s, profile=%s).",
                     container_id[:12], actual_mode or "unknown", task_label, profile_name)
                 try:
-                    run_capture([self._docker_exe, "rm", "-f", container_id], timeout=30)
+                    run_capture([self._docker_exe, "rm", "-f", "-v", container_id], timeout=30)
                 except (subprocess.TimeoutExpired, OSError) as e:
                     logger.warning("Failed to remove mismatched container %s: %s", container_id[:12], e)
                 return False
@@ -1046,7 +1070,7 @@ class DockerEnvironment(BaseEnvironment):
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
             logger.warning("docker run failed for %s, cleaning up orphaned container: %s", container_name, e)
             subprocess.run(
-                [self._docker_exe, "rm", "-f", container_name],
+                [self._docker_exe, "rm", "-f", "-v", container_name],
                 capture_output=True, timeout=10, stdin=subprocess.DEVNULL, check=False)
             raise
         container_id = result.stdout.strip()
@@ -1212,7 +1236,7 @@ class DockerEnvironment(BaseEnvironment):
             if probe.returncode == 0:
                 _storage_opt_ok = True
                 if probe.stdout.strip():
-                    subprocess.run([docker, "rm", probe.stdout.strip()],
+                    subprocess.run([docker, "rm", "-v", probe.stdout.strip()],
                                    capture_output=True, timeout=5, stdin=subprocess.DEVNULL, check=False)
             elif "storage" in (probe.stderr or "").lower():
                 _storage_opt_ok = False  # daemon rejected --storage-opt: a host property
@@ -1285,8 +1309,11 @@ class DockerEnvironment(BaseEnvironment):
         stopping it on every exit would kill background processes and add a ``docker start``
         delay per session; reclamation is ``reap_orphan_containers()`` at next startup.
         ``persist_across_processes=False`` or ``force_remove=True`` (explicit-teardown hook,
-        unused so far) does ``docker stop`` + ``docker rm -f`` on a daemon thread that the
+        unused so far) does ``docker stop`` + ``docker rm -f -v`` on a daemon thread that the
         atexit hook joins via ``wait_for_cleanup`` so the work completes before exit.
+        ``-v`` (here, when a container is replaced and in the orphan sweep) takes the container's
+        anonymous volumes with it: an image ``VOLUME`` line gives each container one, and nothing
+        can reach it once the container is gone. Named volumes and bind mounts are not touched.
 
         Cleanup runs on a daemon thread with bounded ``subprocess.run`` calls (not the racy ``Popen(... &)``
         pattern from before PR #33645). The atexit hook in ``tools/terminal_tool.py`` waits up to 15s for
@@ -1316,7 +1343,7 @@ class DockerEnvironment(BaseEnvironment):
 
         def _do_cleanup() -> None:
             for argv, fail_msg in ((["stop", "-t", "10"], "docker stop %s timed out / failed: %s"),
-                                   (["rm", "-f"], "docker rm -f %s failed: %s")):
+                                   (["rm", "-f", "-v"], "docker rm -f %s failed: %s")):
                 if argv[0] == "rm" and sandbox_mounts:  # stopped: no writer left, volumes still reachable
                     hand_back_sandbox_files(docker_exe, container_id, sandbox_mounts)
                 try:

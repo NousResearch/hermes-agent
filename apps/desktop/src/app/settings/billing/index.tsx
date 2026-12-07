@@ -1,5 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -52,6 +53,19 @@ import { useStepUpFlow } from './use-step-up'
 // navigation). `overview` is the default landing; `plans` is the in-app catalog.
 export const BILLING_VIEWS = ['overview', 'plans'] as const
 export type BillingSubView = (typeof BILLING_VIEWS)[number]
+
+// Tag navigations that step into Plans from Overview so Portal can distinguish
+// Overview → View plans (show the back arrow) from direct menu/deep-link entry.
+const BILLING_PLANS_ORIGIN_STATE = { billingPlansOrigin: 'overview' } as const
+
+function isOpenedFromOverview(state: unknown): boolean {
+  return (
+    typeof state === 'object' &&
+    state !== null &&
+    'billingPlansOrigin' in state &&
+    (state as { billingPlansOrigin?: unknown }).billingPlansOrigin === 'overview'
+  )
+}
 
 const FEATURE_BILLING_INVOICES = false
 
@@ -213,7 +227,8 @@ function BuyCreditsRow({ billing, row }: { billing: BillingStateResponse; row: B
           />
           <Input
             aria-label={b.buyCredits.customAmount}
-            containerClassName="w-16"
+            className="[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+            containerClassName="w-24"
             disabled={controlsDisabled}
             inputMode="decimal"
             max={billing.max_usd ?? undefined}
@@ -505,7 +520,17 @@ function BillingSettingsContent({
   const b = t.settings.billing
   const redesign = usePortalShell()
   const pages = useSettingsPagesCopy()
+  const { hash, pathname, search, state } = useLocation()
+  const navigate = useNavigate()
   const [subView, setSubView] = useRouteEnumParam<BillingSubView>('bview', BILLING_VIEWS, 'overview')
+
+  const openPlansFromOverview = () => {
+    const params = new URLSearchParams(search)
+    params.set('bview', 'plans')
+    void navigate({ hash, pathname, search: `?${params}` }, { replace: true, state: BILLING_PLANS_ORIGIN_STATE })
+  }
+
+  const returnToOverview = () => setSubView('overview')
 
   // Fixture mode flows through the SAME query path — the simulated api (supplied by
   // BillingApiProvider in the DEV wrapper) backs these fetches — so there is no
@@ -542,10 +567,16 @@ function BillingSettingsContent({
   const showPlans = subView === 'plans' && view.status === 'normal' && Boolean(view.plan?.action)
 
   if (showPlans) {
+    const showBack = !redesign || isOpenedFromOverview(state)
+
     return (
       <SettingsContent>
         <BillingHeader fixtureName={fixtureName} onFixtureChange={onFixtureChange} />
-        <BillingPlansView onBack={() => setSubView('overview')} tiers={view.tiers} />
+        <BillingPlansView
+          onBack={showBack ? returnToOverview : undefined}
+          onScheduled={returnToOverview}
+          tiers={view.tiers}
+        />
       </SettingsContent>
     )
   }
@@ -558,7 +589,7 @@ function BillingSettingsContent({
         <RedesignBillingOverview
           accountRows={accountRows}
           billing={billing}
-          onViewPlans={() => setSubView('plans')}
+          onViewPlans={openPlansFromOverview}
           view={view}
         />
       </SettingsContent>
@@ -581,7 +612,7 @@ function BillingSettingsContent({
 
       {view.plan && (
         <SettingsSection icon={Package} title={b.sections.plan}>
-          <CurrentPlanCard onViewPlans={() => setSubView('plans')} plan={view.plan} />
+          <CurrentPlanCard onViewPlans={openPlansFromOverview} plan={view.plan} />
           {view.planFootnote && (
             <div className="mt-1 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
               {view.planFootnote}

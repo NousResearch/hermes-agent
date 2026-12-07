@@ -47,6 +47,7 @@ import { resolveVersionStatus } from '@/lib/version-status'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
 import type { ApprovalModeRequester } from '@/store/approval-mode'
 import { $backendTransitions, backendTransitionLabel, transitionProfileKey } from '@/store/backend-transition'
+import { $backendUpdateWait } from '@/store/backend-update-wait'
 import { $cloudOwnsUpdates } from '@/store/cloud-updates'
 import { copyFilePath, revealFile, shouldOfferLocalReveal } from '@/store/file-actions'
 import { $freeTierSignInOpen, $freeTierStatus, FREE_TIER_MODEL } from '@/store/free-tier'
@@ -136,8 +137,9 @@ function freeTierTrialModel(status: FreeTierStatus | null): string | null {
   return status?.available ? status.model || FREE_TIER_MODEL : null
 }
 
-/** Items the redesign retires: Cron, whose Routines live on the rail (its dot is the alert). */
-const RETIRED_IN_REDESIGN = new Set(['cron'])
+/** Items the redesign retires: Cron (its Routines live on the rail, its dot is the alert) and the
+ *  Command Center (its panels moved into Settings ▸ Usage and Settings ▸ System). */
+const RETIRED_IN_REDESIGN = new Set(['cron', 'command-center'])
 
 function withoutRetiredItems(items: readonly StatusbarItem[], redesign: boolean): readonly StatusbarItem[] {
   return redesign ? items.filter(item => !RETIRED_IN_REDESIGN.has(item.id)) : items
@@ -222,6 +224,7 @@ export function useStatusbarItems({
   const updateApply = useStore($updateApply)
   const backendUpdateStatus = useStore($backendUpdateStatus)
   const backendUpdateApply = useStore($backendUpdateApply)
+  const backendUpdateWait = useStore($backendUpdateWait)
   const desktopVersion = useStore($desktopVersion)
   const connection = useStore($connection)
   const cloudOwnsUpdates = useStore($cloudOwnsUpdates)
@@ -340,6 +343,7 @@ export function useStatusbarItems({
 
   const { breakdown: contextBreakdown, loading: contextBreakdownLoading } = useContextBreakdown({
     busy,
+    compressions: currentUsage.compressions,
     enabled: !contextItemHidden,
     requestGateway,
     sessionId: activeSessionId
@@ -497,6 +501,12 @@ export function useStatusbarItems({
     }
 
     const applying = backendUpdateApply.applying || backendUpdateApply.stage === 'restart'
+    const waitingCount = backendUpdateWait.activeWork.length
+    const waitingHint = backendUpdateWait.waitingForIdle ? t.updates.wait.pillHint(waitingCount) : undefined
+
+    const waitingTooltip = backendUpdateWait.waitingForIdle
+      ? t.updates.wait.pillTooltip(Math.max(1, waitingCount))
+      : undefined
 
     const status = resolveVersionStatus({
       applying,
@@ -508,7 +518,9 @@ export function useStatusbarItems({
       rollback: rollbackSentence(backendUpdateStatus, rollbackBody),
       target: 'backend',
       updateAvailable: backendUpdateStatus?.updateAvailable,
-      version: statusSnapshot?.version
+      version: statusSnapshot?.version,
+      waitingHint,
+      waitingTooltip
     })
 
     return versionItem('backend', status, applying, copy.toggleBackendVersion)
@@ -521,7 +533,10 @@ export function useStatusbarItems({
     backendUpdateApply.applying,
     backendUpdateApply.message,
     backendUpdateApply.stage,
-    copy
+    backendUpdateWait.activeWork.length,
+    backendUpdateWait.waitingForIdle,
+    copy,
+    t.updates.wait
   ])
 
   const showLegacySelectors = sessionsShowing && !simplifiedAgents

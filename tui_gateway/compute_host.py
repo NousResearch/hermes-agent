@@ -104,11 +104,12 @@ class ComputeHost:
     def close(self) -> None:
         self._closed.set()
         self._executor.shutdown(wait=False, cancel_futures=True)
-        # Every caller hard-exits next (os._exit skips atexit): a foreground command still
-        # running in its own process group would outlive the host.
+        # Every caller exits next: a foreground command still running in its own process group
+        # would outlive the host. The hard kill (no TERM grace, 0.5 s budget) keeps a
+        # SIGTERM-ignoring command from spending the flush reserve below.
         with contextlib.suppress(Exception):
-            from terminal_backends.environment import kill_live_foreground_processes
-            kill_live_foreground_processes()
+            from terminal_backends.environment_foreground import kill_live_foreground_processes
+            kill_live_foreground_processes(now=True)
         # ...and the opt-in shared-metrics rows that atexit hook would have written (bounded).
         from hermes_cli.observability.shared_metrics_process import flush_before_hard_exit
         flush_before_hard_exit()
@@ -212,7 +213,7 @@ class ComputeHost:
                 self._reply("respond.error", sid, request_id, message=error)
                 return
             from tui_gateway import server_requests
-            if isinstance(params.get("lock"), dict):
+            if isinstance(params, dict) and isinstance(params.get("lock"), dict):
                 response = server._methods["clarify.lock"](request_id, params["lock"])
             elif isinstance(cancel := params.get("cancel"), dict):
                 withdrawn = server_requests.cancel(sid, str(cancel.get("reason") or "resolved"), method=str(cancel["method"]))

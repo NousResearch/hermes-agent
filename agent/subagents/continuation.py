@@ -164,7 +164,7 @@ def _start(
     """Rebuild, hydrate and dispatch the continued child: ``(tool result JSON, None)`` or ``(None, error)`` when
     it was refused before anything ran."""
     from agent.subagents.spawn import (
-        DEFAULT_MAX_ITERATIONS, _build_children, _oneshot_spawn_budget, _parent_live_home,
+        _build_children, _oneshot_spawn_budget, _parent_live_home,
     )
     from agent.subagents.batch import _Batch, _capture_origin, _run_batch
     from agent.subagents.live_log import create_live_transcripts
@@ -191,7 +191,7 @@ def _start(
         origin = _capture_origin()  # before the build: child construction clobbers the session-id binding
         children, err = _build_children(
             [{"goal": spec["goal"], "context": spec.get("context")}], [None], [route], top_role="leaf",
-            max_iterations=delegate_tool_config._load_config().get("max_iterations", DEFAULT_MAX_ITERATIONS), parent_agent=parent_agent,
+            max_iterations=delegate_tool_config._get_max_iterations(), parent_agent=parent_agent,
             live_deleg_id=live_id, live_writers=writers,
             rebuild=[{"toolsets": spec.get("toolsets") or None, "model": spec.get("model") or route.creds["model"],
                       "subagent_id": sid, "session_id": session_id, "expect_endpoint": spec.get("endpoint")}],
@@ -199,6 +199,11 @@ def _start(
         if err:
             return None, err
         db.sessions.reopen(session_id)  # its close() ended it; the continued child's close() ends it again
+        # The row keeps the parent it was delegated from, so its marker keeps naming that parent. The
+        # rebuild stamped the delegator's CURRENT segment, a newer id once it rotated by compression;
+        # written to the row, that reads as "a continuation of the delegator", not its child (#162922).
+        if delegated_from := db.sessions.get(session_id).model_config.get("_delegate_from"):
+            children[0][2]._session_init_model_config["_delegate_from"] = delegated_from
         children[0][2]._delegate_continue_history = history
         children[0][2]._delegate_run_origin = run_origin  # a parent's own continue ends automatic resumes of it
         from agent.subagents.resumable import hold_claim, last_workspace

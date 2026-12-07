@@ -20,6 +20,7 @@ import { esModelSettings } from './es_model_settings'
 import { esNotices } from './es_notices'
 import { esNotifications } from './es_notifications'
 import { esOnboarding } from './es_onboarding'
+import { esPersonalities } from './es_personalities'
 import { esPluginPreviewAccess } from './es_plugin_preview_access'
 import { esPluginUpdate } from './es_plugin_update'
 import { esPluginUpdateAll } from './es_plugin_update_all'
@@ -28,10 +29,20 @@ import { esProjects } from './es_projects'
 import { esSharedMetrics } from './es_shared_metrics'
 import { esThemePicker } from './es_theme_picker'
 import { esUpdateChannel } from './es_update_channel'
+import { esUpdateWait } from './es_update_wait'
 import { introEs } from './intro-es'
+import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const esOverrides = {
+  githubPrLink: {
+    stateMerged: 'Fusionado',
+    stateOpen: 'Abierto',
+    stateDraft: 'Borrador',
+    stateClosed: 'Cerrado',
+    branch: 'Rama',
+    privateRepo: 'Repositorio privado'
+  },
   simplifiedAgents: simplifiedAgentsCopy['es'],
   gatewayGroupOpen: {
     opening: 'Abriendo el chat de grupo…',
@@ -382,6 +393,11 @@ export const esOverrides = {
     on: 'Activado',
     off: 'Desactivado'
   },
+  chatAgentChip: {
+    hideAgentName: 'Ocultar nombre del agente',
+    showAgentName: 'Mostrar nombre del agente'
+  },
+
   fileMenu: {
     revealFinder: 'Mostrar en Finder',
     revealExplorer: 'Mostrar en el Explorador de archivos',
@@ -449,6 +465,10 @@ export const esOverrides = {
       methodNotAllowed:
         'El servicio en segundo plano de Hermes no está sincronizado con la app, probablemente tras una actualización. Reinícialo para solucionarlo.',
       microphonePermission: 'Se denegó el permiso del micrófono.',
+      errorPage: (status: null | number) =>
+        status === null
+          ? 'El servidor devolvió un error. Inténtalo de nuevo.'
+          : `El servidor devolvió un error (${status}). Inténtalo de nuevo.`,
       openaiRejectedApiKey:
         'OpenAI no aceptó tu clave API. Actualízala en Configuración → Claves e inténtalo de nuevo.',
       openaiTtsNeedsKey: 'La voz necesita una clave de OpenAI. Añade una en Configuración → Claves.',
@@ -700,6 +720,7 @@ export const esOverrides = {
   },
   settings: {
     memoryLayers: esMemoryLayers,
+    personalities: esPersonalities,
     subpages: {
       appearanceTheme: 'Tema',
       appearanceTypography: 'Tipografía',
@@ -783,6 +804,8 @@ export const esOverrides = {
       mcp: 'MCP',
       archivedChats: 'Chats archivados',
       sessions: 'Sesiones',
+      usage: 'Uso',
+      system: 'Sistema',
       backup: 'Copia de seguridad y transferencia',
       backupOnly: 'Copia de seguridad',
       about: 'Acerca de',
@@ -802,6 +825,7 @@ export const esOverrides = {
         runtime: 'en ejecución'
       },
       installModal: {
+        runInBackground: 'Ejecutar en segundo plano',
         installFromGit: 'Instalar desde Git',
         reviewRepository: 'Revisar repositorio',
         repoPlaceholder: 'https://github.com/propietario/repo',
@@ -1673,7 +1697,11 @@ export const esOverrides = {
       updateAllRunning: 'Actualizando todas las instancias…',
       updateAllDone: 'Actualizaciones enviadas',
       updateAllFailed: 'Falló el envío de actualizaciones',
+      updateAllConfirmTitle: '¿Actualizar Hermes en todas partes?',
+      updateAllConfirmDesc:
+        'Hermes se actualiza y reinicia en cada uno de estos. Los turnos en curso se detienen hasta que vuelva.',
       updateSkippedCloud: 'Administrado por Hermes Cloud',
+      updateSkippedTargetChanged: 'No actualizado: ahora apunta a una dirección distinta de la que confirmaste',
       kindLocal: 'Local',
       kindRemote: 'Gateway remoto',
       kindCloud: 'Hermes Cloud',
@@ -1885,7 +1913,14 @@ export const esOverrides = {
     },
     search: {
       placeholder: 'Buscar en todos los ajustes…',
-      pill: 'Buscar'
+      pill: 'Buscar',
+      menuPlaceholder: 'Buscar en los ajustes…',
+      menuLabel: 'Buscar ajustes',
+      appearancePlaceholder: 'Buscar en apariencia…',
+      advancedPlaceholder: 'Buscar en avanzado…',
+      noResults: query => `Ningún ajuste coincide con “${query}”.`,
+      searchAll: 'Buscar en todos los ajustes',
+      agentPrefix: 'Agente'
     },
     profileScope: {
       appliesTo: 'Se aplica a',
@@ -1938,7 +1973,7 @@ export const esOverrides = {
       perMonth: (amount: string) => `${amount}/mes`,
       creditsPerMonth: (amount: string) => `${amount} créditos/mes`,
       usageLabel: (label: string) => `Uso de ${label}`,
-      freeTier: {
+  freeTier: {
         signIn: 'Iniciar sesión',
         title: 'Estás en el plan gratuito de Nous',
         message: 'Inicia sesión con una cuenta de Nous para desbloquear más modelos y herramientas.',
@@ -1999,10 +2034,10 @@ export const esOverrides = {
         invoices: 'Facturas',
         plan: 'Plan',
         paymentAndCredits: 'Pago y créditos',
-        usage: 'Uso'
+        usage: 'Límites del plan'
       },
       usage: {
-        title: 'Uso'
+        title: 'Límites del plan'
       },
       buyCredits: {
         customAmount: 'Importe de créditos personalizado',
@@ -2309,6 +2344,10 @@ export const esOverrides = {
       updateDirFailed: 'No se pudo actualizar el directorio predeterminado',
       clearDirFailed: 'No se pudo limpiar el directorio predeterminado'
     },
+    backup: {
+      unavailableHere:
+        'No disponible para este agente: su configuración vive en una configuración remota en lugar de un archivo de ajustes en su máquina, y la copia de seguridad y la transferencia copian ese archivo.'
+    },
     toolsets: {
       loadingConfig: 'Cargando configuración',
       savedTitle: 'Credencial guardada',
@@ -2408,6 +2447,10 @@ export const esOverrides = {
         switchedToLocal: 'Los comandos de terminal ahora se ejecutan localmente. Se aplica a las sesiones nuevas.'
       },
       browserRealProfile: {
+        unavailable:
+          'No disponible: la máquina que ejecuta Hermes no tiene Chrome, Edge, Brave ni Chromium como navegador predeterminado, así que no hay ningún perfil que copiar. Los agentes en la nube nunca tienen uno.',
+        unavailableNoProfile:
+          'Aún no disponible: el navegador predeterminado de la máquina que ejecuta Hermes nunca se ha abierto, así que no tiene ningún perfil que copiar. Ábrelo una vez para crearlo y vuelve.',
         label: 'Usar mi perfil real del navegador',
         description:
           'Copia los inicios de sesión y las cookies de tu navegador predeterminado en una instantánea administrada con la que navega el agente, y también inicia sesión con ellos en el navegador integrado. Tu perfil en uso nunca se abre directamente. Se aplica a las sesiones nuevas.',
@@ -2538,6 +2581,13 @@ export const esOverrides = {
       emptyHint: 'Explora el catálogo de abajo e instala un plugin revisado con un clic.',
       loadFailed: 'No se pudieron cargar los plugins del agente',
       toggleFailed: (name: string) => `No se pudo cambiar ${name}`,
+      restartRequired: 'Reinicio necesario',
+      restartRequiredTip: 'Reinicia Hermes para que este plugin surta efecto.',
+      restartRequiredToast: (name: string) => `${name} está activado. Reinicia Hermes para que surta efecto.`,
+      restartRequiredBanner: (count: number, names: string) =>
+        count === 1
+          ? `${names} necesita reiniciar Hermes para surtir efecto.`
+          : `${count} plugins necesitan reiniciar Hermes para surtir efecto: ${names}.`,
       toolsetOn: (name: string, profile: string) => `Herramientas de agente de ${name} activadas para ${profile}`,
       toolsetOff: (name: string, profile: string) => `Herramientas de agente de ${name} desactivadas para ${profile}`,
       toolsetToggleFailed: (name: string) =>
@@ -2737,6 +2787,15 @@ export const esOverrides = {
     commandCenter: 'Centro de comandos',
     appearance: 'Apariencia',
     settings: 'Configuración',
+    allAgents: 'Todos los agentes',
+    agentLabel: 'Agente',
+    portalBilling: 'La facturación y los créditos se gestionan en el portal',
+    status: 'Estado',
+    troubleshooting: 'Solución de problemas',
+    logs: 'Registros',
+    thisDevice: 'Este dispositivo',
+    activeChats: 'Chats activos',
+    versionLabel: 'Versión',
     changeTheme: 'Cambiar tema...',
     changeColorMode: 'Cambiar modo de color...',
     pets: {
@@ -2940,6 +2999,18 @@ export const esOverrides = {
     }
   },
   messaging: {
+    sections: { setUp: 'Configurado', notSetUp: 'Sin configurar' },
+    manage: 'Gestionar',
+    setUp: 'Configurar',
+    filter: 'Filtrar',
+    filterShow: 'Mostrar',
+    clearSearch: 'Borrar búsqueda',
+    waitingChip: count => `${count} en espera`,
+    turnOn: name => `Activar ${name}`,
+    noChanges: 'No hay cambios que guardar',
+    emptyTitle: 'No se encontraron plataformas de mensajería',
+    emptyQuery: query => `Ninguna plataforma coincide con «${query}».`,
+    emptyBody: 'Prueba otra búsqueda o filtro.',
     catalog: {
       sectionTitle: 'Disponibles para instalar',
       badges: { official: 'Oficial', verified: 'Verificado' },
@@ -2998,6 +3069,8 @@ export const esOverrides = {
     replaceValue: 'Reemplazar valor actual',
     openDocs: 'Abrir docs',
     clearField: key => `Limpiar ${key}`,
+    clearConfirmTitle: key => `¿Limpiar ${key}?`,
+    clearConfirmDesc: platform => `${platform} pierde este valor guardado. Pégalo de nuevo para restaurarlo.`,
     addListEntry: 'Añadir otro',
     removeListEntry: 'Quitar',
     listEntryPlaceholder: 'Introduce un ID',
@@ -3051,6 +3124,9 @@ export const esOverrides = {
       linkedAccounts: 'Cuentas vinculadas',
       unlink: 'Desvincular',
       unlinkFailed: 'No se pudo desvincular la cuenta',
+      unlinkConfirmTitle: '¿Desvincular esta cuenta?',
+      unlinkConfirmDesc: (account, platform) =>
+        `${account} ya no podrá escribir a Hermes en ${platform} hasta que se vuelva a vincular.`,
       stepOpen: (platform: string) => `1. Escanea el código con el móvil o abre el bot en ${platform}.`,
       stepSend: '2. Envía al bot este mensaje desde la cuenta que quieres vincular:',
       open: (platform: string) => `Abrir ${platform}`,
@@ -3755,6 +3831,7 @@ export const esOverrides = {
     showMoreIn: (count, label) => `Mostrar ${count} más en ${label}`,
     loading: 'Cargando…',
     loadMore: 'Cargar más',
+    loadOlder: 'Cargar anteriores',
     loadCount: step => `Cargar ${step} más`,
     messageCount: (count: number) => `${count} ${count === 1 ? 'mensaje' : 'mensajes'}`,
     toolCallCount: (count: number) => `${count} ${count === 1 ? 'llamada a herramienta' : 'llamadas a herramientas'}`,
@@ -3836,6 +3913,7 @@ export const esOverrides = {
     markAllRead: 'Marcar todo como leído'
   },
   composer: {
+    ...portalComposerCopy.es,
     message: 'Mensaje',
     switchingProfile: profile => `Cambiando a ${profile}…`,
     switchingProfileSlow: 'Aún conectando. Los mensajes que envíes ahora esperarán y llegarán a este agente.',
@@ -3884,6 +3962,7 @@ export const esOverrides = {
     stopDictation: 'Detener dictado',
     transcribingDictation: 'Transcribiendo dictado',
     voiceControls: 'Voz',
+    sessionControls: 'Controles de sesión',
     voiceEngine: 'Motor del chat de voz',
     voiceEngineChained: 'Voz a texto + voz de Hermes',
     voiceEngineLive: 'GPT-Live (full-duplex, delega en Hermes)',
@@ -4068,6 +4147,8 @@ export const esOverrides = {
     showStack: 'Mostrar la pila de estado',
     agents: 'Agentes',
     background: count => `${count} en segundo plano`,
+    backgroundTask: 'Tarea en segundo plano',
+    subagent: 'Subagente',
     goalActive: 'Objetivo activo',
     goalBlocked: 'Objetivo bloqueado',
     goalDone: 'Objetivo completado',
@@ -4216,6 +4297,10 @@ export const esOverrides = {
       branchOffFrom: base => `Nueva rama desde ${base}`,
       switchTo: branch => `Cambiar a ${branch}`,
       switchFailed: branch => `No se pudo cambiar a ${branch}`,
+      branchInFolder: (branch, folder) => `${branch}, activa en ${folder}`,
+      sessionBranches: count => (count === 1 ? '1 rama' : `${count} ramas`),
+      sessionBranchesTitle: 'Ramas en las que trabaja este chat',
+      mainLane: 'Este chat',
       worktrees: 'Worktrees'
     }
   },
@@ -4312,6 +4397,8 @@ export const esOverrides = {
     openDownloadPage: 'Abrir la página de descarga',
     latestBody: 'Estás usando la versión más reciente.',
     latestBodyBackend: 'El backend está ejecutando la versión más reciente.',
+    latestBodyBackendTrack: track => `El backend está ejecutando la versión más reciente (${track}).`,
+    latestBodyBackendAhead: track => `El backend está por delante de la última versión (${track}).`,
     allSetTitle: 'Todo listo',
     availableTitle: 'Nueva actualización disponible',
     availableBody: 'Hay una nueva versión de Hermes lista para instalar.',
@@ -4377,6 +4464,7 @@ export const esOverrides = {
     changeLogOther: 'Otras mejoras',
     changeLogFallbackLabel: 'En esta actualización',
     changeLogFallbackItem: 'Mejoras y correcciones',
+    wait: esUpdateWait,
     applyStatus: {
       preparing: 'Actualizando backend…',
       pulling: 'Actualizando backend…',
@@ -4465,6 +4553,16 @@ export const esOverrides = {
     openLogs: 'Abrir registros'
   },
   onboarding: esOnboarding,
+  pageDescriptions: {
+    library: 'Imágenes, archivos y enlaces que tus agentes crearon o guardaron, todo en un solo lugar.',
+    agent: 'Lo que este agente puede hacer, lo que sabe y cuándo trabaja por su cuenta.',
+    providers: 'Los servicios de IA en los que se ejecutan tus agentes. Inicia sesión con una cuenta o añade una clave.',
+    toolsKeys: 'Claves que permiten a tus agentes usar herramientas externas, como la búsqueda web o la voz.',
+    mainModel: 'El modelo con el que empiezan los chats nuevos y cuánto piensa antes de responder.',
+    behavior: 'Cómo te hablan tus agentes y qué muestran en un chat.',
+    projectsDiscovery:
+      'Dónde trabajan tus agentes en este ordenador y qué carpetas revisa Hermes en busca de proyectos.'
+  },
   freeTier: {
     providerRowTitle: 'Nous · plan gratuito',
     providerRowPitch: 'Inicia sesión con una cuenta de Nous para desbloquear más modelos y herramientas.',
@@ -4619,7 +4717,8 @@ export const esOverrides = {
       updateFailed: 'No se pudo actualizar la opción del modelo',
       fastFailed: 'No se pudo actualizar el modo rápido',
       daybreak: 'Daybreak',
-      daybreakFailed: 'No se pudo actualizar Daybreak'
+      daybreakFailed: 'No se pudo actualizar Daybreak',
+      extendedContext: (size: string) => `Contexto de ${size}`
     },
     gatewayMenu: {
       connectionLabel: 'Conexión',
@@ -4639,6 +4738,16 @@ export const esOverrides = {
       viewAllLogs: 'Ver todos los registros →',
       messagingPlatforms: 'Plataformas de mensajería',
       machineStatus: (machine, status) => `Estado de ${machine}: ${status}`,
+
+      address: 'Dirección',
+      deviceActions: device => `Detalles y acciones del dispositivo: ${device}`,
+      expandAgentsFor: device => `Expandir los agentes de ${device}`,
+      collapseAgentsFor: device => `Contraer los agentes de ${device}`,
+      openInSettings: 'Abrir en ajustes',
+      ordering: 'Orden',
+      troubleshootConnection: 'Solucionar problemas de conexión',
+      viewActivity: 'Ver actividad',
+      reconnectDevice: 'Reconectar este dispositivo',
       checkAgain: 'Comprobar de nuevo',
       switchToMachine: 'Cambiar a este gateway',
       machineSettings: 'Gateways',
@@ -5218,6 +5327,8 @@ export const esOverrides = {
       contentRefusedNotice: 'El filtro de seguridad del modelo rechazó este mensaje: prueba con otra consulta.',
       editMessage: 'Editar mensaje',
       expandMessage: 'Expandir mensaje',
+      pinPrompts: 'Fijar mensajes',
+      unpinPrompts: 'Desfijar mensajes',
       scrollToBottom: 'Desplazarse hacia abajo',
       stop: 'Detener',
       restorePrevious: 'Restaurar checkpoint anterior',
@@ -5299,6 +5410,7 @@ export const esOverrides = {
       copyPath: 'Copiar ruta',
       failedCalls: (count: number) =>
         `${count} ${count === 1 ? 'llamada a herramienta falló' : 'llamadas a herramientas fallaron'}`,
+      notRecordedCalls: (count: number) => `${count} ${count === 1 ? 'llamada a herramienta más no registrada' : 'llamadas a herramientas más no registradas'}`,
       skillActivity: {
         loading: 'Cargando skill',
         loaded: 'Skill cargada',
@@ -5325,6 +5437,12 @@ export const esOverrides = {
       resultUnavailable: 'Resultado no disponible',
       resultInterrupted: 'Interrumpido',
       memoryWriteNoted: 'Escritura de memoria anotada',
+      previewSummary: size => `Mostrando vista previa (${size} en total)`,
+      previewSummaryUnknown: 'Mostrando vista previa',
+      showAllOutput: 'Mostrar todo',
+      loadingFullOutput: 'Cargando…',
+      loadFullOutputFailed: 'No se pudo cargar la salida completa',
+      retryLoadFullOutput: 'Reintentar',
       actions: {
         read: 'Leyó',
         reading: 'Leyendo',
@@ -5523,6 +5641,8 @@ export const esOverrides = {
     promptFailed: 'Falló el prompt',
     providerCredentialRequired: 'Añade una credencial de proveedor antes de enviar tu primer mensaje.',
     emptySlashCommand: 'comando slash vacío',
+    steerAttachmentsIgnoredBody:
+      'Steer no puede llevar archivos adjuntos; usa /queue o envíalo cuando termine el turno.',
     desktopCommands: 'Comandos de escritorio',
     skillCommandsAvailable: count => `${count} comandos de skill disponibles.`,
     warningLine: message => `advertencia: ${message}`,
@@ -5539,6 +5659,7 @@ export const esOverrides = {
     setProfileFailed: 'No se pudo definir el perfil',
     sttDisabled: 'Voz a texto está deshabilitado en la configuración.',
     stopFailed: 'No se pudo detener',
+    stopRetry: 'Reintentar',
     regenerateFailed: 'No se pudo regenerar',
     editFailed: 'No se pudo editar',
     editTurnUnavailable: 'Este turno ya no está en el historial del servidor (puede haber sido comprimido).',

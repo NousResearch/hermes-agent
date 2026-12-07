@@ -19,7 +19,8 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from hermes_cli.dashboard_auth.request_utils import _http_origin
 from hermes_cli.web_server_surface import policy, private_launch
 from hermes_cli.web_session_sockets import (
-    GATEWAY_SOCKET, HOST_TERMINAL_SOCKET, RELAY_SOCKET, SPEAK_STREAM_SOCKET, TRANSCRIBE_STREAM_SOCKET)
+    GATEWAY_SOCKET, HOST_TERMINAL_SOCKET, PLUGIN_SOCKET, RELAY_SOCKET,
+    SPEAK_STREAM_SOCKET, TRANSCRIBE_STREAM_SOCKET, validate_plugin_id)
 
 _log = logging.getLogger("hermes_cli.web_server")
 router = APIRouter()
@@ -180,14 +181,19 @@ def _ticket_principal(request: Request) -> tuple[dict, str | None]:
 
 
 def mint_socket_ticket(identity: dict, socket: str, *, session_token: str | None = None,
-                       sign_in: str | None = None, profile_home: str | None = None) -> str:
+                       sign_in: str | None = None, profile_home: str | None = None,
+                       plugin: str | None = None, remote_profile: str | None = None,
+                       connection_id: str | None = None) -> str:
     """A one-use ticket that opens only *socket* (``web_session_sockets.GATEWAY_SOCKET``,
-    ``HOST_TERMINAL_SOCKET`` or one of ``AUDIO_SOCKETS``) as *identity*. Minted with
-    *session_token*, or by a login whose sign-in binding was checked against the browser credential
-    of generation *sign_in* (``hermes_cli.webapp_sign_in``), it records that credential's generation
-    (``hermes_cli.browser_credential``): it opens nothing once that credential is replaced, and the
-    socket it opens closes when the browser signs out. With *profile_home* the socket it opens answers
-    for that profile (``chat_ws.gateway_ws``)."""
+    ``HOST_TERMINAL_SOCKET``, ``PLUGIN_SOCKET``, ``RELAY_SOCKET`` or one of ``AUDIO_SOCKETS``) as
+    *identity*. Minted with *session_token*, or by a login whose sign-in binding was checked against
+    the browser credential of generation *sign_in* (``hermes_cli.webapp_sign_in``), it records that
+    credential's generation (``hermes_cli.browser_credential``): it opens nothing once that
+    credential is replaced, and the socket it opens closes when the browser signs out. With
+    *profile_home* the socket it opens answers for that profile (``chat_ws.gateway_ws`` /
+    ``PluginApiWebSocketGate``). With *plugin* it opens only that plugin's namespace; with
+    *connection_id* and *remote_profile* a plugin-scoped relay ticket binds both the saved gateway
+    and its remote profile selector."""
     from hermes_cli.browser_credential import generation_of
     from hermes_cli.dashboard_auth.ws_tickets import mint_ticket
 
@@ -198,18 +204,32 @@ def mint_socket_ticket(identity: dict, socket: str, *, session_token: str | None
         extra["sign_in"] = sign_in
     if profile_home is not None:
         extra["profile_home"] = profile_home
+    if plugin is not None:
+        extra["plugin"] = plugin
+    if remote_profile is not None:
+        extra["remote_profile"] = remote_profile
+    if connection_id is not None:
+        extra["connection_id"] = connection_id
     return mint_ticket(user_id=identity["user_id"], provider=identity["provider"],
                        issuer=identity.get("issuer", ""), extra=extra)
 
 
 def _socket_ticket_response(request: Request, identity: dict, socket: str, session_token: str | None,
-                            profile_home: str | None = None) -> JSONResponse:
+                            profile_home: str | None = None, plugin: str | None = None,
+                            remote_profile: str | None = None,
+                            connection_id: str | None = None) -> JSONResponse:
     from hermes_cli.dashboard_auth.ws_tickets import TTL_SECONDS
     from hermes_cli.webapp_sign_in import sign_in_of
 
     ticket = mint_socket_ticket(identity, socket, session_token=session_token, sign_in=sign_in_of(request),
-                                profile_home=profile_home)
-    return JSONResponse({"ticket": ticket, "ttl_seconds": TTL_SECONDS}, headers={"Cache-Control": "no-store"})
+                                profile_home=profile_home, plugin=plugin, remote_profile=remote_profile,
+                                connection_id=connection_id)
+    payload: dict[str, object] = {"ticket": ticket, "ttl_seconds": TTL_SECONDS}
+    if plugin is not None:
+        payload["plugin"] = plugin
+    if connection_id is not None:
+        payload["connection_id"] = connection_id
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
 #: Every socket a Webapp page dials with a one-use ticket from ``POST /api/webapp/socket-ticket``, by
@@ -222,20 +242,24 @@ SOCKET_TICKETS: dict[str, tuple[str, bool]] = {
     SPEAK_STREAM_SOCKET: ("gateway_ticket", False),
     TRANSCRIBE_STREAM_SOCKET: ("gateway_ticket", False),
     RELAY_SOCKET: ("gateway_connections", False),
+    PLUGIN_SOCKET: ("gateway_ticket", True),
 }
 
 
 @router.post("/api/webapp/socket-ticket")
-async def issue_socket_ticket(request: Request, socket: str = "", profile: str | None = None):
+async def issue_socket_ticket(request: Request, socket: str = "", profile: str | None = None,
+                              plugin: str | None = None, connection_id: str | None = None):
     """The browser's one-use ticket for one dial of *socket* on this same origin: ``gateway`` for
     ``/api/ws`` (also offered as the ``hermes-gateway-ticket.`` subprotocol), ``host-terminal`` for
-    ``/api/host-terminal``, ``speak-stream`` and ``transcribe-stream`` for ``/api/audio/<name>``. The
-    upgrade gate (``web_server_chat._consume_ws_ticket``) redeems it as this caller's login; it opens
-    that socket and nothing else, so the browser mints one per dial. Minted locally: the server that
-    serves this page runs the socket's sessions. A ``gateway`` ticket minted with *profile* names
-    it: that socket answers a request that names no profile for *profile*, as a native ticket does
-    (``chat_ws.gateway_ws``), never for the gateway's launch profile."""
+    ``/api/host-terminal``, ``speak-stream`` and ``transcribe-stream`` for ``/api/audio/<name>``,
+    ``relay`` for ``/api/relay/<id>/...``, and ``plugin`` for ``/api/plugins/<plugin>/...`` (offered
+    only as the ``hermes-plugin-ticket.`` subprotocol). The upgrade gate redeems it as this caller's
+    login; it opens that socket and nothing else, so the browser mints one per dial. A ``gateway``
+    or ``plugin`` ticket minted with *profile* binds it so the socket answers for *profile*, never
+    for the gateway's launch profile."""
+    from hermes_cli.config import get_process_hermes_home
     from hermes_cli.web_server_cron import _cron_profile_home
+    from hermes_cli.web_server_profiles import _is_current_profile
 
     if socket not in SOCKET_TICKETS:
         raise HTTPException(400, "Unknown socket")
@@ -243,12 +267,51 @@ async def issue_socket_ticket(request: Request, socket: str = "", profile: str |
     if not getattr(policy(request.app.state), surface):
         raise HTTPException(404, f"Webapp {socket} tickets are unavailable on this surface")
     identity, session_token = _ticket_principal(request)
+    validated_plugin: str | None = None
+    if socket == PLUGIN_SOCKET or (socket == RELAY_SOCKET and plugin is not None):
+        validated_plugin = validate_plugin_id(plugin)
+        if validated_plugin is None:
+            raise HTTPException(400, "Invalid plugin id")
+    elif plugin is not None:
+        raise HTTPException(400, "Plugin scope is only valid for plugin and relay tickets")
     profile_home = None
+    remote_profile: str | None = None
+    validated_connection: str | None = None
     if checks_profile:
-        _name, home = _cron_profile_home(profile)
-        if socket == GATEWAY_SOCKET and profile:
-            profile_home = str(home)
-    return _socket_ticket_response(request, identity, socket, session_token, profile_home=profile_home)
+        if connection_id is not None:
+            raise HTTPException(400, "Connection scope is only valid for relayed plugin tickets")
+        if socket == PLUGIN_SOCKET:
+            if profile is not None and not _is_current_profile(profile):
+                _name, home = _cron_profile_home(profile)
+                profile_home = str(home.resolve())
+            else:
+                profile_home = str(get_process_hermes_home().resolve())
+        else:
+            _name, home = _cron_profile_home(profile)
+            if socket == GATEWAY_SOCKET and profile:
+                profile_home = str(home)
+    elif socket == RELAY_SOCKET and validated_plugin is not None:
+        from hermes_cli.profiles import normalize_profile_name, validate_profile_name
+
+        trimmed_conn = (connection_id or "").strip()
+        if not trimmed_conn or trimmed_conn == "local" or len(trimmed_conn) > 128 or any(c in "/\\?#" for c in trimmed_conn):
+            raise HTTPException(400, "Invalid connection id")
+        validated_connection = trimmed_conn
+        raw_profile = (profile or "").strip()
+        if raw_profile:
+            normalized_profile = normalize_profile_name(raw_profile)
+            try:
+                validate_profile_name(normalized_profile)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
+            remote_profile = normalized_profile
+        else:
+            remote_profile = ""
+    elif connection_id is not None:
+        raise HTTPException(400, "Connection scope is only valid for relayed plugin tickets")
+    return _socket_ticket_response(request, identity, socket, session_token,
+                                   profile_home=profile_home, plugin=validated_plugin,
+                                   remote_profile=remote_profile, connection_id=validated_connection)
 
 
 @router.post("/webapp/window-session")

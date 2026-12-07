@@ -79,6 +79,23 @@ def turn_origin() -> str | None:
     return bound_turn_origin()
 
 
+def webhook_delivery_platforms() -> tuple[str, ...] | None:
+    """Where a webhook-triggered turn running in this context already delivers its reply: the
+    route's validated target names, lower-cased, each once, in the route's order (``("push",)``,
+    ``("telegram",)``, ``("github_comment",)``). ``()`` for a route that only logs (``deliver: log``).
+    ``None`` for every turn no webhook route produced, outside a turn, in a delegated child, in a
+    detached fork (``fork_origin()`` non-empty) and in a managed worker. Only target names: never
+    secrets, chat ids, thread ids or the route's other delivery settings, and never read from the
+    webhook subscription or config files. Use it to skip a notification of your own when the webhook
+    turn already delivers to your platform. Answers only inside the gateway process: under
+    ``plugins.isolation: host`` it is always ``None`` in the plugin's own process, where
+    ``ctx.webhook_delivery_platforms()`` asks the gateway instead."""
+    if _in_delegated_child() or fork_origin():
+        return None
+    from gateway.session_context import bound_webhook_delivery_platforms
+    return bound_webhook_delivery_platforms()
+
+
 def session_viewers() -> list[dict]:
     """The clients attached to the calling session right now, one dict per connection:
     ``{"name", "kind"}`` (``None`` when the connection announced nothing), ``"idle_seconds"`` since the

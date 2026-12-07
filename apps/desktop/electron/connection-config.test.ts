@@ -187,7 +187,7 @@ test('profileRemoteOverride returns the per-profile remote with defaulted auth m
 
 test('profileRemoteOverride preserves an explicit oauth auth mode', () => {
   const config = { profiles: { coder: { mode: 'remote', url: 'https://x', authMode: 'oauth' } } }
-  assert.equal(profileRemoteOverride(config, 'coder').authMode, 'oauth')
+  assert.equal(profileRemoteOverride(config, 'coder')?.authMode, 'oauth')
 })
 
 test('profileRemoteOverride preserves normalized remote headers', () => {
@@ -583,6 +583,29 @@ test('resolveProfileBackendRoute only tags a descriptor when the backend is shar
 
     assert.equal(Boolean(resolved.descriptorProfile), resolved.scopePath)
     assert.ok(!resolved.descriptorProfile || resolved.backend === 'primary')
+  }
+})
+
+test('GitHub PR previews keep ?profile= on the local primary, including an isolated secondary profile', () => {
+  const path = '/api/git/github-pr?owner=NousResearch&repo=hermes-agent&number=165012'
+
+  const primary = resolveProfileApiRequest('work', path, {
+    globalRemote: false,
+    primaryProfile: 'work',
+    requestMethod: 'GET'
+  })
+
+  const isolatedSecondary = resolveProfileApiRequest('work', path, {
+    globalRemote: false,
+    isolatedBackend: true,
+    primaryProfile: 'default',
+    requestMethod: 'GET'
+  })
+
+  for (const resolved of [primary, isolatedSecondary]) {
+    assert.ok(resolved.requestPath.includes('profile=work'), resolved.requestPath)
+    // Served by the primary backend (no pooled per-profile backend is spawned for it).
+    assert.equal(resolved.backendProfile, null)
   }
 })
 

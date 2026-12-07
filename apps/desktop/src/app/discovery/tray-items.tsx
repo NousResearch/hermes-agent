@@ -9,6 +9,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { X } from '@/lib/icons'
+import { $backendUpdateWait } from '@/store/backend-update-wait'
 import { $checkInReopenable, reopenCheckIn } from '@/store/check-in'
 import { $cloudOwnsUpdates, updateTargetFor } from '@/store/cloud-updates'
 import { $cronJobs } from '@/store/cron'
@@ -21,7 +22,9 @@ import {
   $backendUpdateApply,
   $backendUpdateStatus,
   $updateApply,
+  $updateOverlayOpen,
   $updateStatus,
+  openUpdateOverlayFor,
   startActiveUpdate
 } from '@/store/updates'
 import { $usageStatsOfferPlace, clearUsageStatsOffer, openUsageStatsDetails } from '@/store/usage-stats-offer'
@@ -150,6 +153,39 @@ function AppUpdateCard({ close, unseen }: TrayCardProps) {
       description={copy.description}
       glyph="zap"
       title={copy.title}
+      unseen={unseen}
+    />
+  )
+}
+
+const $backendUpdateWaitItem = computed(
+  [$backendUpdateApply, $backendUpdateWait, $updateOverlayOpen],
+  (apply, wait, overlayOpen) => {
+    if (!apply.applying || !wait.waitingForIdle || overlayOpen) {
+      return null
+    }
+
+    return { news: `waiting:${wait.activeWork.length}` }
+  }
+)
+
+function BackendUpdateWaitCard({ close, unseen }: TrayCardProps) {
+  const { t } = useI18n()
+  const wait = useStore($backendUpdateWait)
+  const count = wait.activeWork.length
+
+  return (
+    <TrayCard
+      action={{
+        label: t.updates.wait.pillHint(count),
+        run: () => {
+          close()
+          openUpdateOverlayFor('backend')
+        }
+      }}
+      description={t.updates.wait.pillTooltip(Math.max(1, count))}
+      glyph="clock"
+      title={t.updates.wait.waitingTitle}
       unseen={unseen}
     />
   )
@@ -336,6 +372,7 @@ export const TRAY_ITEMS: readonly TrayItemDefinition[] = [
   { id: 'sign-up', $state: $signUpItem, Card: SignUpCard },
   { id: 'routine-result', $state: $routineResultItem, Card: RoutineResultCard },
   { id: 'app-update', $state: $pendingUpdate, Card: AppUpdateCard },
+  { id: 'backend-update-wait', $state: $backendUpdateWaitItem, Card: BackendUpdateWaitCard },
   { id: 'usage-stats', $state: $usageStatsItem, Card: UsageStatsCard },
   {
     id: 'new-version',

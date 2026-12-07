@@ -22,8 +22,9 @@ DESKTOP_KEYBIND_ACTION_IDS = frozenset({
     "workspace.newWorktree", "workspace.openFolder",
 })
 DESKTOP_BUTTON_ACTION_IDS = frozenset({
-    "composer.attach", "message.copy", "message.retry", "sidebar.simplified.enable_settings",
-    "sidebar.simplified.disable", "view_plans",
+    "composer.attach", "composer.voice_options", "message.copy", "message.retry",
+    "sidebar.simplified.enable_settings", "sidebar.simplified.disable", "view_plans",
+    "voice.read_aloud.off", "voice.read_aloud.on", "voice.wake_word.off", "voice.wake_word.on",
 })
 # Content-free IA counters; mirrored by store/ia-metrics-contract.ts in Desktop.
 DESKTOP_IA_ACTIONS = {
@@ -52,6 +53,12 @@ DESKTOP_IA_ACTIONS = {
                  'open_tour'),
     "developer_view": ('offered', 'previewed', 'accepted', 'declined'),
     "alias_search": ('sessions', 'profiles', 'artifacts', 'cron', 'gateways'),
+    "sign_in": ('shown', 'from_offer', 'from_button', 'completed', 'failed_busy', 'failed_error',
+                'failed_timed_out', 'failed_unavailable', 'failed_unreachable'),
+    "first_result": ('instance_ready', 'message', 'task_finished', 'proactive'),
+    "sticking": ('first_routine', 'first_skill'),
+    "update": ('offered', 'opened', 'started', 'finished', 'manual', 'failed', 'web_offered',
+               'web_refresh', 'web_later'),
 }
 DESKTOP_IA_AREAS = (
     "chat", "profiles", "capabilities", "artifacts", "cron", "settings", "command-center", "plugin", "other",

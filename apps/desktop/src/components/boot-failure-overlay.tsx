@@ -18,6 +18,7 @@ import { ChevronLeft, ExternalLink, FileText, Loader2, LogIn, RefreshCw, Sliders
 import { $desktopBoot, triggerInPlaceBootRetry } from '@/store/boot'
 import { notify, notifyError } from '@/store/notifications'
 import { $desktopOnboarding } from '@/store/onboarding'
+import { clearAllSidebarSnapshots } from '@/store/sidebar-snapshot'
 
 import { classifyLocalBootFailure, type LocalBootFailureCopy, localBootFailureCopy } from './boot-failure-cause'
 import { BootFailureModal } from './boot-failure-modal'
@@ -27,7 +28,7 @@ import {
   isRemoteConfig,
   isRemoteReauthFailure,
   signInLabel,
-  sshFailureMessage
+  sshBootFailureHeadline
 } from './boot-failure-reauth'
 
 // The recovery "Gateway settings" view embeds the real Settings → Gateway panel
@@ -445,6 +446,8 @@ export function BootFailureOverlay() {
         connected = true
       } else {
         await desktop?.oauthLogoutConnectionConfig?.(remoteReauth.url)
+        // Re-authenticating may land a different account on this gateway.
+        clearAllSidebarSnapshots()
 
         const result: DesktopOauthLoginResult | undefined = await desktop?.oauthLoginConnectionConfig(remoteReauth.url)
         connected = result?.connected === true
@@ -484,7 +487,7 @@ export function BootFailureOverlay() {
   // into one plain sentence, raw output collapsed underneath (desktop-05).
   const failureCopy: LocalBootFailureCopy =
     connectionConfig?.mode === 'ssh'
-      ? { headline: sshFailureMessage(connectionConfig, boot.error, t.settings.gateway), rawDetail: null }
+      ? { headline: sshBootFailureHeadline(connectionConfig, boot.error, t.settings.gateway, boot.errorKind), rawDetail: null }
       : localBootFailureCopy(boot.error, t.boot.causes)
 
   const label = signInLabel(remoteReauth, {
@@ -601,7 +604,14 @@ export function BootFailureOverlay() {
               >
                 {showLogs ? copy.hideRecentLogs : copy.showRecentLogs}
               </Button>
-              {showLogs ? <LogView className="max-h-48">{logs.slice(-40).join('')}</LogView> : null}
+              {showLogs ? (
+                <LogView className="max-h-48">
+                  {logs
+                    .slice(-40)
+                    .map(line => line.replace(/\r?\n$/, ''))
+                    .join('\n')}
+                </LogView>
+              ) : null}
             </div>
           ) : null}
         </div>

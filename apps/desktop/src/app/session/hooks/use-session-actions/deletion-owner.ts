@@ -1,5 +1,6 @@
 import type { MutableRefObject } from 'react'
 
+import { clearLatestSessionMessagesPrefetch } from '@/api/sessions'
 import type { ClientSessionState } from '@/app/types'
 import { purgeInFlightTurnJournals } from '@/lib/inflight-turn-journal'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
@@ -137,6 +138,7 @@ function projectRows(): SessionInfo[] {
     .get()
     .flatMap(project => [
       ...(project.previewSessions ?? []),
+      ...(project.shelfSessions ?? []),
       ...project.repos.flatMap(repo => repo.groups.flatMap(group => group.sessions))
     ])
 }
@@ -351,6 +353,8 @@ function ownerScopedDeletion(
       clearSessionGoal(id)
       resetSessionBackground(id)
     }
+
+    clearLatestSessionMessagesPrefetch()
   }
 
   return { canClearId, cleanup, ownsRuntime, removeRows }
@@ -450,6 +454,8 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
       clearSessionGoal(sid)
       resetSessionBackground(sid)
     }
+
+    clearLatestSessionMessagesPrefetch()
   }
 
   return { canClearId: () => true, cleanup, ownsRuntime: () => true, removeRows }

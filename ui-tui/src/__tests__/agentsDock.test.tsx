@@ -52,7 +52,7 @@ it('bounds painted chrome by viewport while retaining true live count and activi
 
     const view = renderSync(<AgentsPanelView cols={72} {...rows} t={DEFAULT_THEME} />, {
       stdout: stdout as unknown as NodeJS.WriteStream,
-      stdin: new PassThrough() as NodeJS.ReadStream
+      stdin: new PassThrough() as unknown as NodeJS.ReadStream
     })
 
     view.unmount()

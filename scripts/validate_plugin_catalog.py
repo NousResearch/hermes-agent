@@ -80,6 +80,7 @@ KNOWN_KEYS = {
     "default",
     "known_issues",
     "attested_binaries",
+    "reviewed_scan_findings",
 }
 # Cosmetic labels attached to the pin. ``version`` is never parsed; ``image`` and ``screenshots``
 # may only point at GitHub so the Desktop catalog browser and the docs site never fetch from
@@ -260,6 +261,7 @@ def validate_entry(data: object) -> tuple[list[str], list[str]]:
     # build-provenance attestation (README rule 17). The CI gate verifies the
     # attestation; here we only shape-check the paths.
     _check_attested_binaries(data.get("attested_binaries"), errors)
+    _check_reviewed_scan_findings(data.get("reviewed_scan_findings"), errors)
     _check_default(data, errors)
 
     return errors, warnings
@@ -296,6 +298,52 @@ def _check_attested_binaries(attested: object, errors: list[str]) -> None:
             errors.append(
                 f"attested_binaries path {p!r} must be a relative path without '.' or '..' segments"
             )
+
+
+# The scanner's finding key: its ``pattern_id``, the reported path and each reviewed line, all exact
+# (never a pattern); the pin fixes the file's bytes, so its line numbers are stable.
+_PATTERN_ID_RE = re.compile(r"[a-z0-9_]{1,64}")
+_REVIEWED_FILE_RE = re.compile(r"[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*")
+_REVIEWED_KEYS = {"pattern_id", "file", "lines", "reason"}
+
+
+def _reviewed_item_error(item: object) -> str | None:
+    if not isinstance(item, dict) or set(item) != _REVIEWED_KEYS:
+        return f"must be a mapping with exactly {sorted(_REVIEWED_KEYS)}"
+    if not isinstance(item["pattern_id"], str) or not _PATTERN_ID_RE.fullmatch(item["pattern_id"]):
+        return f"pattern_id {item['pattern_id']!r} must be a scanner pattern id ([a-z0-9_]{{1,64}})"
+    path = item["file"]
+    if (not isinstance(path, str) or not _REVIEWED_FILE_RE.fullmatch(path)
+            or any(seg in (".", "..") for seg in path.split("/"))):
+        return (f"file {path!r} must be the exact path the scanner reports, relative to the plugin "
+                "directory (no wildcards, no '.' or '..' segments)")
+    lines = item["lines"]
+    if (not isinstance(lines, list) or not lines
+            or not all(type(n) is int and n > 0 for n in lines) or len(set(lines)) != len(lines)):
+        return (f"lines {lines!r} must be a non-empty list of distinct 1-based line numbers: the exact "
+                "lines the maintainer reviewed in this file at this sha")
+    if not _is_nonempty_str(item["reason"]) or "\n" in item["reason"]:
+        return "reason must be a non-empty one-line string"
+    return None
+
+
+def _check_reviewed_scan_findings(reviewed: object, errors: list[str]) -> None:
+    """Shape-check the maintainer-set ``reviewed_scan_findings`` list (README rule 7)."""
+    if reviewed is None:
+        return
+    if not isinstance(reviewed, list):
+        errors.append("reviewed_scan_findings must be a list")
+        return
+    seen: set[tuple] = set()
+    for index, item in enumerate(reviewed):
+        problem = _reviewed_item_error(item)
+        if problem:
+            errors.append(f"reviewed_scan_findings[{index}]: {problem}")
+            continue
+        key = (item["pattern_id"], item["file"])
+        if key in seen:
+            errors.append(f"reviewed_scan_findings[{index}]: {key[0]} in {key[1]} is listed twice")
+        seen.add(key)
 
 
 def validate_removed(data: object) -> tuple[list[str], list[str]]:

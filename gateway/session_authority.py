@@ -1774,7 +1774,9 @@ class SessionAuthority:
         if waiter is None or waiter.done():
             return
         waiter.set_result(response)
-        if released is not None and not (self.runner._draining or self.retiring):
+        if handoff := getattr(adopter, '_retired_reply_task', None):
+            await handoff  # settlement still owns the reply and its media until the new sender is done
+        elif released is not None and not (self.runner._draining or self.retiring):
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(released.wait(), _MARKER_RELEASE_WAIT_S)
 

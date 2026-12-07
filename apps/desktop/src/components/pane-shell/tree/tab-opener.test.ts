@@ -6,6 +6,7 @@ import { registry } from '@/contrib/registry'
 import { findGroup, group, split } from './model'
 import {
   $dismissedPanes,
+  $hiddenTreePanes,
   $layoutTree,
   activateTreePane,
   adoptContributedPanes,
@@ -19,9 +20,20 @@ vi.mock('@/store/notifications', () => ({ notify: vi.fn() }))
 
 const strip = () => findGroup($layoutTree.get()!, 'g')
 
+const registerPanes = (ids: string[]) =>
+  ids.map(id => registry.register({ area: 'panes', data: {}, id, render: () => null, title: id }))
+
 describe('closing a just-opened tab returns to its opener', () => {
+  const disposers: (() => void)[] = []
+
+  afterEach(() => {
+    disposers.splice(0).forEach(dispose => dispose())
+    $hiddenTreePanes.set(new Set())
+  })
+
   beforeEach(() => {
     resetTabOpenersForTests()
+    disposers.push(...registerPanes(['a', 'b', 'c', 'p', 'q']))
     // Zone g = [a, b, c] on `a`; `p` waits in another zone and is opened INTO g (appended, fronted).
     $layoutTree.set(
       split('row', [group(['a', 'b', 'c'], { active: 'a', id: 'g' }), group(['p', 'q'], { active: 'p', id: 'side' })])
@@ -43,6 +55,13 @@ describe('closing a just-opened tab returns to its opener', () => {
 
     expect(strip()).toMatchObject({ active: 'c', panes: ['a', 'b', 'c'] })
   })
+
+  it('never fronts an opener that is still in the zone but hidden from its strip', () => {
+    $hiddenTreePanes.set(new Set(['a']))
+    dismissTreePane('p')
+
+    expect(strip()).toMatchObject({ active: 'c', panes: ['a', 'b', 'c'] })
+  })
 })
 
 describe('a tab adopted behind the active one and fronted by a later reveal', () => {
@@ -51,6 +70,7 @@ describe('a tab adopted behind the active one and fronted by a later reveal', ()
   beforeEach(() => {
     resetTabOpenersForTests()
     $dismissedPanes.set(new Set())
+    disposers.push(...registerPanes(['a', 'b', 'c']))
     $layoutTree.set(group(['a', 'b', 'c'], { active: 'a', id: 'g' }))
   })
 

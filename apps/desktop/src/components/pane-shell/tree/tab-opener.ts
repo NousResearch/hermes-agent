@@ -45,7 +45,14 @@ function notePendingOpen(groupId: string, before: GroupNode, after: GroupNode) {
   }
 }
 
-export function followTabOpeners(prev: LayoutNode | null, next: LayoutNode): LayoutNode {
+/** `shownPanes` names the tabs a zone's strip actually paints: an opener that
+ *  is in the zone but hidden (chrome-hidden, route-collapsed, unregistered) must
+ *  not be fronted. */
+export function followTabOpeners(
+  prev: LayoutNode | null,
+  next: LayoutNode,
+  shownPanes: (group: GroupNode) => readonly string[]
+): LayoutNode {
   const zones = new Set(groupLeafIds(next))
   let out = next
 
@@ -74,7 +81,7 @@ export function followTabOpeners(prev: LayoutNode | null, next: LayoutNode): Lay
     pendingOpens.delete(groupId)
 
     if (!after.panes.includes(before.active)) {
-      const target = closeTarget(relation, before.active, after.panes, after.active)
+      const target = closeTarget(relation, before.active, shownPanes(after), after.active)
 
       if (target !== after.active) {
         out = setActivePane(out, groupId, target)

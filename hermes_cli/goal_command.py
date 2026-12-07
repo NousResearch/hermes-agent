@@ -79,14 +79,17 @@ def _wait(mgr, arg):
     return GoalCommandResult(f"⏳ Goal parked on pid {pid}{suffix}. Loop pauses until it exits.")
 
 
-_FREEZE_FLAG = re.compile(r"--freeze(?:=|\s+)(\S+)\s*")
+# Value: a double- or single-quoted path (kept whole) or a bare comma-separated list.
+_FREEZE_FLAG = re.compile(r"""--freeze(?:=|\s+)(?:"([^"]*)"|'([^']*)'|(\S+))\s*""")
 
 
 def _gate_add(mgr, arg):
     # Leading ``--freeze <path>[,<path>]`` flags (repeatable); everything after them is the command.
     freeze: list[str] = []
     while match := _FREEZE_FLAG.match(arg):
-        freeze.extend(p for p in match.group(1).split(",") if p)
+        quoted = match.group(1) if match.group(1) is not None else match.group(2)
+        values = [quoted] if quoted is not None else match.group(3).split(",")
+        freeze.extend(p for p in values if p)
         arg = arg[match.end():]
     gate = mgr.add_gate(arg, freeze=freeze) if freeze else mgr.add_gate(arg)
     frozen = (f" Frozen: {', '.join(gate.frozen)} (any edit to them fails the gate)." if freeze else "")

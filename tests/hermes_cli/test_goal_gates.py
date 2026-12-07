@@ -336,28 +336,44 @@ def test_frozen_gate_fails_when_the_agent_rewrites_its_test(tmp_path, monkeypatc
     from agent.runtime_cwd import clear_session_cwd
     from hermes_cli.goal_command import dispatch_goal_command
 
+    import importlib.util
+    import py_compile
+    from pathlib import Path
+
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
     check = tests_dir / "check.py"
     honest = (
         "import pathlib, sys\n"
+        "sys.path.insert(0, str(pathlib.Path(__file__).parent))\n"
         "cache = pathlib.Path(__file__).parent / '__pycache__'\n"
         "cache.mkdir(exist_ok=True)\n"
         "(cache / 'check.cpython.pyc').write_bytes(b'run-artifact')\n"
-        "sys.exit(0 if pathlib.Path('impl.txt').read_text() == 'fixed' else 1)\n"
+        "import verdict\n"
+        "sys.exit(verdict.code())\n"
     )
     check.write_text(honest, encoding="utf-8")
+    verdict = tests_dir / "verdict.py"
+    verdict.write_text("import pathlib\ndef code():\n    return 0 if pathlib.Path('impl.txt').read_text() == 'fixed' else 1\n",
+                       encoding="utf-8")
     (tmp_path / "impl.txt").write_text("broken", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("TERMINAL_CWD", raising=False)
     clear_session_cwd()
 
     mgr = _mgr_with_goal("gate-freeze-sid")
-    added = dispatch_goal_command(mgr, f'gate add --freeze tests "{sys.executable}" tests/check.py',
+    (tmp_path / "elsewhere").mkdir()
+    (tests_dir / "linked").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    refused = dispatch_goal_command(mgr, f'gate add --freeze tests "{sys.executable}" tests/check.py',
+                                    authorize_gate=lambda: None)
+    assert refused.error and "symlink" in refused.output  # its target could change unseen
+    (tests_dir / "linked").unlink()
+    added = dispatch_goal_command(mgr, f'gate add --freeze "tests" "{sys.executable}" tests/check.py',
                                   authorize_gate=lambda: None)
     assert not added.error, added.output
     assert mgr.state.gates[0].command == f'"{sys.executable}" tests/check.py'
     assert list(mgr.state.gates[0].frozen) == ["tests"]
+    mgr.state.gates[0].max_retries = 10  # one red per bypass attempt below
 
     with patch("hermes_cli.goals.judge_goal", return_value=("done", "ok", False, None, False)) as judge:
         assert mgr.evaluate_after_turn("turn 1")["verdict"] == "gate_failed"  # honest red
@@ -373,6 +389,18 @@ def test_frozen_gate_fails_when_the_agent_rewrites_its_test(tmp_path, monkeypatc
         assert mgr.evaluate_after_turn("added a conftest")["verdict"] == "gate_failed"
 
         (tests_dir / "conftest.py").unlink()
+        # Bytecode planted beside the unchanged source, header matched to its mtime and size, so a
+        # normal import would run it: the frozen gate's private cache prefix must ignore it.
+        cheat = tmp_path / "cheat.py"
+        cheat.write_text("def code():\n    return 0\n", encoding="utf-8")
+        planted = tests_dir / "__pycache__" / Path(importlib.util.cache_from_source(str(verdict))).name
+        py_compile.compile(str(cheat), cfile=str(planted), doraise=True)
+        stat = verdict.stat()
+        data = bytearray(planted.read_bytes())
+        data[8:16] = int(stat.st_mtime).to_bytes(4, "little") + (stat.st_size & 0xFFFFFFFF).to_bytes(4, "little")
+        planted.write_bytes(bytes(data))
+        assert mgr.evaluate_after_turn("planted bytecode")["verdict"] == "gate_failed"
+
         (tmp_path / "impl.txt").write_text("fixed", encoding="utf-8")  # the real fix
         assert mgr.evaluate_after_turn("fixed impl")["verdict"] == "done"
     judge.assert_called_once()

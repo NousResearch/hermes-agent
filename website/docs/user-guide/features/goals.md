@@ -167,8 +167,10 @@ A gate proves the goal is done only if the agent can't change the check itself. 
 
 At each turn boundary the gate first re-hashes its frozen paths. If any byte changed, or a file was added, removed or renamed under a frozen directory, the gate fails *without running*. The agent is told which paths changed and asked to restore them, and the attempt counts toward the gate's retries like any other failure. Once the files match again, the gate runs normally.
 
-- Paths are relative to the directory the gate runs in. A missing path, or a directory with more than 10,000 files, is refused when you add the gate.
-- Caches that running the check itself writes (`__pycache__`, `*.pyc`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.git`) are ignored, so a passing run never counts as tampering.
+- Paths are relative to the directory the gate runs in; quote one that contains spaces (`--freeze "my tests"`). A missing path, a directory with more than 10,000 entries, or a directory containing a symlink (its target could change without the snapshot noticing; freeze the target instead) is refused when you add the gate.
+- Caches that running the check itself writes (`__pycache__`, `*.pyc`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.git`) are ignored, so a passing run never counts as tampering. A frozen gate runs with a fresh private Python bytecode cache (`PYTHONPYCACHEPREFIX`), so bytecode the agent leaves in the tree is never loaded in place of the frozen source.
+- The frozen paths are checked again after the command finishes, so a file swapped in while the check runs discards a passing result.
+- Freeze every input the check reads that must not change: configuration such as a root `conftest.py`, `pytest.ini` or a runner script counts too.
 - Freezing is opt-in per gate. A goal that legitimately adds tests should freeze only the files that must not change.
 - To change a frozen file on purpose, `/goal gate remove` the gate and add it again. This takes a new snapshot.
 - `/goal gate list` shows each gate's frozen paths. Freezes persist with the gate across `/resume` and context compression.

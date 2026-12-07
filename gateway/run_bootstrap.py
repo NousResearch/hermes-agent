@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+import os
 import sys
 import threading
 import time
@@ -904,6 +905,19 @@ def _start_gateway_early_environment_probe() -> None:
         logger.debug("early environment probe did not start", exc_info=True)
 
 
+def _start_gateway_own_process_env() -> None:
+    """Settle process-wide env owned by the gateway before config, listener, or dashboard load.
+
+    Set here (not at import) so incidental ``gateway.run`` imports from CLI code do not poison
+    the caller. The gateway is never the headless ``hermes serve`` backend: dropping an inherited
+    ``HERMES_SERVE_HEADLESS`` prevents ``mount_spa()`` from installing the headless 404 catch-all
+    on the Webapp listener and stops the gateway's children from carrying the flag on (#158262).
+    """
+    os.environ["HERMES_EXEC_ASK"] = "1"
+    for key in [k for k in os.environ if k.upper() == "HERMES_SERVE_HEADLESS"]:
+        os.environ.pop(key, None)
+
+
 async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = False,
                         verbosity: Optional[int] = 0, force: bool = False, idle_exit: bool = False,
                         sessions_only: bool = False) -> bool:
@@ -938,8 +952,7 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
         threading,
     )
     _refuse_profile_run_elsewhere()
-    # Set here (not at import) so incidental gateway.run imports from CLI code don't poison it.
-    os.environ["HERMES_EXEC_ASK"] = "1"
+    _start_gateway_own_process_env()
     from hermes_cli.update_proxy_env import restore_user_proxy_env
     restore_user_proxy_env()  # a gateway an update restarted keeps the user's proxy env, not the update's
     _start_gateway_resolve_terminal_cwd()

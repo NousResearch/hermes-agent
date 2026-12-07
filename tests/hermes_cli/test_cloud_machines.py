@@ -360,6 +360,17 @@ def test_a_login_the_portal_refuses_a_machine_pass_asks_to_sign_in_to_nous_again
     assert asyncio.run(relay.resolve_target(row["id"])).bearer.startswith("pass-agent:m1")
 
 
+def test_a_pass_refused_before_the_first_listing_still_shows_on_the_card(gateway, portal):
+    """A cold gateway and an org-less login: the token route's re-list names the team, and the
+    refusal is remembered under that team's account, the one the Machines card reads."""
+    (http, _home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    server.exchange_refusal = (403, {}, {"WWW-Authenticate": 'Bearer error="insufficient_scope"'})
+    assert http.post("/api/cloud/agents/m1/token").status_code == 403
+    [card] = http.get("/api/cloud/machines").json()["accounts"]
+    assert card["errorCode"] == "cloud_scope_required"
+
+
 def test_the_relay_re_lists_an_old_listing_before_trusting_that_a_machine_is_awake(gateway, portal):
     from hermes_cli import gateway_connections_reach as reach
     from hermes_cli.cloud_agents import machines

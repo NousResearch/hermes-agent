@@ -1,8 +1,13 @@
 import {
   type CloudSignInIpcFacts,
   type CloudSignInIpcSentinel,
-  cloudSignInIpcSentinel
+  cloudSignInIpcSentinel,
+  type HermesIpcResult,
+  ipcNotFound,
+  ipcOk
 } from '../../shared/src/cloud-signin-ipc'
+
+import { isExpectedApiNotFound } from './api-expected-404'
 
 /**
  * The two Hermes Cloud auth verdicts every cloud surface must agree on:
@@ -93,6 +98,26 @@ export function cloudSignInIpcSentinelOf(error: unknown): CloudSignInIpcSentinel
 export function isCloudSignInRequired(error: unknown): error is CloudSignInRequiredError {
   return Boolean(
     error && typeof error === 'object' && (error as { cloudSignInRequired?: unknown }).cloudSignInRequired === true
+  )
+}
+
+/** A Cloud machine its listing names stopped or failed: no dial wakes it, so it is reported as itself. */
+export type CloudMachineNotRunningError = Error & { cloudMachineNotRunning: true }
+
+export function cloudMachineNotRunningError(status: string): CloudMachineNotRunningError {
+  const error = new Error(
+    `This Hermes Cloud machine is ${status.toLowerCase()}. Start it in Hermes Cloud, then try again.`
+  ) as CloudMachineNotRunningError
+  error.cloudMachineNotRunning = true
+
+  return error
+}
+
+export function isCloudMachineNotRunning(error: unknown): error is CloudMachineNotRunningError {
+  return Boolean(
+    error &&
+    typeof error === 'object' &&
+    (error as { cloudMachineNotRunning?: unknown }).cloudMachineNotRunning === true
   )
 }
 
@@ -191,18 +216,24 @@ export function isCloudDiscoveryUnavailable(error: unknown): boolean {
   )
 }
 
-/** An IPC handler that resolves a refused Nous login as the sentinel instead of rejecting. */
+/** An IPC handler whose every answer is main's envelope (apps/shared/src/cloud-signin-ipc.ts): its
+ *  result as `ok`, a refused Nous login as the sentinel, an expected 404 as `not-found`. Preload
+ *  reads only the variant, so remote data inside `ok` is never mistaken for either. */
 export function withCloudSignInSentinel<A extends unknown[], R>(
   handler: (...args: A) => Promise<R>
-): (...args: A) => Promise<CloudSignInIpcSentinel | R> {
+): (...args: A) => Promise<HermesIpcResult<R>> {
   return async (...args: A) => {
     try {
-      return await handler(...args)
+      return ipcOk(await handler(...args))
     } catch (error) {
       const sentinel = cloudSignInIpcSentinelOf(error)
 
       if (sentinel) {
         return sentinel
+      }
+
+      if (isExpectedApiNotFound(error)) {
+        return ipcNotFound(error.message)
       }
 
       throw error
@@ -215,4 +246,3 @@ export function withCloudSignInSentinel<A extends unknown[], R>(
 export function needsNewSignIn(error: unknown, isReauth: (error: unknown) => boolean): boolean {
   return isReauth(error) || isCloudSignInRequired(error)
 }
-

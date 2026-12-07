@@ -30,8 +30,6 @@ const localSkin = ipcRenderer.sendSync('hermes:skin:local')
 // a preference set in another window or in this machine's Webapp paints at once.
 const uiPreferencesSnapshot = ipcRenderer.sendSync('hermes:ui-preferences:snapshot')
 
-import { unwrapExpectedNotFound } from './api-expected-404'
-
 contextBridge.exposeInMainWorld('hermesDesktop', {
   glassSupported: translucencySupport?.glass === true,
   translucencySupported: translucencySupport?.translucency === true,
@@ -62,11 +60,13 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   getConnectionFor: payload => ipcRenderer.invoke('hermes:connection:for', payload).then(unwrapCloudSignInIpc),
   getProfileRoutes: profiles => ipcRenderer.invoke('hermes:plugin-profile-routes', profiles),
   revalidateConnection: () => ipcRenderer.invoke('hermes:connection:revalidate'),
-  getGatewayWsUrl: profile => ipcRenderer.invoke('hermes:gateway:ws-url', profile).then(unwrapCloudSignInIpc),
+  getGatewayWsUrl: (profile, options) =>
+    ipcRenderer
+      .invoke('hermes:gateway:ws-url', profile, options?.wake ? { wake: true } : undefined)
+      .then(unwrapCloudSignInIpc),
   // Registry-scoped fresh WS URL: { connectionId, profile } → result shape of
   // getGatewayWsUrl, minted against that connection's backend.
-  getGatewayWsUrlFor: payload =>
-    ipcRenderer.invoke('hermes:gateway:ws-url-for', payload).then(unwrapCloudSignInIpc),
+  getGatewayWsUrlFor: payload => ipcRenderer.invoke('hermes:gateway:ws-url-for', payload).then(unwrapCloudSignInIpc),
   // { connectionId, profile, pluginId, path } → one-use local plugin socket URL, null, or { refused: 'permission' }.
   getPluginWsUrl: payload => ipcRenderer.invoke('hermes:plugin:ws-url', payload),
   // Union agent roster across every registered connection.
@@ -370,10 +370,10 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       ipcRenderer.invoke('hermes:profile:connections:remember', connectionId, profile),
     set: name => ipcRenderer.invoke('hermes:profile:set', name)
   },
-  // The handler resolves an expected 404 with a sentinel instead of rejecting
-  // (Electron logs a stack for every rejected invoke). Turn it back into the
-  // rejection the renderer expects — see electron/api-expected-404.ts.
-  api: request => ipcRenderer.invoke('hermes:api', request).then(unwrapCloudSignInIpc).then(unwrapExpectedNotFound),
+  // Main answers with its envelope (apps/shared/src/cloud-signin-ipc.ts): the
+  // remote body, a refused Cloud sign-in, or an expected 404 (which Electron
+  // would otherwise log with a stack), each its own variant, never by shape.
+  api: request => ipcRenderer.invoke('hermes:api', request).then(unwrapCloudSignInIpc),
   notify: payload => ipcRenderer.invoke('hermes:notify', payload),
   notifySupported: () => ipcRenderer.invoke('hermes:notify:supported'),
   claimStartupLatency: () => ipcRenderer.invoke('hermes:startup-latency:claim'),
@@ -637,11 +637,20 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   signalDeepLinkReady: () => ipcRenderer.invoke('hermes:deep-link-ready'),
   // A pop-out's Sign in to Nous: the main window runs it (electron/cloud-signin-window.ts).
   requestCloudSignIn: () => ipcRenderer.send('hermes:cloud-signin:request'),
+  takeCloudSignInRequest: () => ipcRenderer.invoke('hermes:cloud-signin:take'),
   onCloudSignInRequested: callback => {
     const listener = () => callback()
     ipcRenderer.on('hermes:cloud-signin:start', listener)
 
     return () => ipcRenderer.removeListener('hermes:cloud-signin:start', listener)
+  },
+  // The main window's sign-in succeeded: every window hears it (a parked Cloud machine redials).
+  cloudSignInDone: () => ipcRenderer.send('hermes:cloud-signin:done'),
+  onCloudSignedIn: callback => {
+    const listener = () => callback()
+    ipcRenderer.on('hermes:cloud-signin:signed-in', listener)
+
+    return () => ipcRenderer.removeListener('hermes:cloud-signin:signed-in', listener)
   },
   probePluginRepo: payload => ipcRenderer.invoke('hermes:plugin:probe', payload),
   installDesktopPlugin: payload => ipcRenderer.invoke('hermes:plugin:installDesktop', payload),

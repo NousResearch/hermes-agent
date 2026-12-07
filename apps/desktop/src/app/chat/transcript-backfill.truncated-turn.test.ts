@@ -62,13 +62,19 @@ const storedToolRound = (id: number, callId: string, toolName = 'read_file'): Se
   } as SessionMessage
 ]
 
-const liveTool = (toolCallId: string, opts?: { pending?: boolean; toolName?: string }) => ({
+const liveTool = (
+  toolCallId: string,
+  opts?: { completedAt?: number; pending?: boolean; timestamp?: number; toolName?: string }
+) => ({
   type: 'tool-call' as const,
   toolCallId,
   toolName: opts?.toolName ?? 'read_file',
   args: { path: 'a.ts' } as never,
   argsText: '{"path":"a.ts"}',
-  ...(opts?.pending ? {} : { result: 'ok', completedAt: 2_000 })
+  ...(opts?.timestamp === undefined ? {} : { timestamp: opts.timestamp }),
+  ...(opts?.pending
+    ? {}
+    : { result: 'ok', ...(opts?.completedAt === undefined ? {} : { completedAt: opts.completedAt }) })
 })
 
 const countPrompts = (messages: ChatMessage[], needle = PROMPT) =>
@@ -445,6 +451,106 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
         expect(staleRecovered.applied).toBe(false)
         expect(staleRecovered.caughtUp).toBe(true)
         expect(countPrompts(staleRecovered.messages)).toBe(0)
+      })
+
+      it('preserves newer unpersisted tool calls through journal storage when an aged-off prompt has no tool overlap with REST', async () => {
+        const base = toChatMessages(newestPageRows)
+
+        // Bounded journal dropped intermediate overlapping rounds, keeping the
+        // aged-off user row plus a newer unpersisted tool bubble after REST.
+        persistInFlightTurnState({
+          awaitingResponse: false,
+          busy: false,
+          messages: [
+            { id: 'user-sub-long', role: 'user', rowId: 1, parts: [{ type: 'text', text: PROMPT }], timestamp: at(1) },
+            {
+              id: 'assistant-newer-tools',
+              role: 'assistant',
+              pending: false,
+              timestamp: at(150),
+              parts: [
+                { ...liveTool('call-150'), timestamp: at(150), completedAt: at(151) },
+                { ...liveTool('call-151', { pending: true }), timestamp: at(152) }
+              ]
+            }
+          ],
+          storedSessionId: 'stored-newer-tools',
+          streamId: 'assistant-newer-tools',
+          turnStartedAt: at(1) * 1000
+        })
+        await vi.advanceTimersByTimeAsync(500)
+
+        const recovered = recoverInFlightTurnJournal('stored-newer-tools', base)
+
+        expect(recovered.applied).toBe(true)
+        expect(recovered.caughtUp).toBe(false)
+        expect(countPrompts(recovered.messages)).toBe(0)
+        expect(
+          recovered.messages
+            .at(-1)
+            ?.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : []))
+        ).toEqual(['call-150', 'call-151'])
+        // Idle recovery must not clear the journal when uncovered tools remain.
+        expect(readInFlightTurnJournal('stored-newer-tools')).not.toBeNull()
+
+        // Mixed bubble with an older pre-page tool followed by a newer
+        // unpersisted tool and final text retains only the newer suffix.
+        persistInFlightTurnState({
+          awaitingResponse: false,
+          busy: false,
+          messages: [
+            { id: 'user-sub-long', role: 'user', rowId: 1, parts: [{ type: 'text', text: PROMPT }], timestamp: at(1) },
+            {
+              id: 'assistant-mixed-tools',
+              role: 'assistant',
+              pending: false,
+              timestamp: at(2),
+              parts: [
+                { ...liveTool('call-1'), timestamp: at(2), completedAt: at(3) },
+                { ...liveTool('call-155'), timestamp: at(155), completedAt: at(156) },
+                { type: 'text', text: 'Crash summary after new tool', timestamp: at(157) }
+              ]
+            }
+          ],
+          storedSessionId: 'stored-mixed-tools',
+          streamId: 'assistant-mixed-tools',
+          turnStartedAt: at(1) * 1000
+        })
+        await vi.advanceTimersByTimeAsync(500)
+
+        const mixedRecovered = recoverInFlightTurnJournal('stored-mixed-tools', base)
+
+        expect(mixedRecovered.applied).toBe(true)
+        expect(mixedRecovered.caughtUp).toBe(false)
+        expect(countPrompts(mixedRecovered.messages)).toBe(0)
+        expect(mixedRecovered.messages.at(-1)?.parts).toMatchObject([
+          { type: 'tool-call', toolCallId: 'call-155', timestamp: at(155), completedAt: at(156) },
+          { type: 'text', text: 'Crash summary after new tool', timestamp: at(157) }
+        ])
+
+        // Uses part-level completion timestamps on a multi-tool committed page
+        // so tools older than the page's latest tool are still dropped.
+        const longPageBase = toChatMessages([
+          ...storedToolRound(40, 'call-40'),
+          ...storedToolRound(120, 'call-120')
+        ])
+        const staleMidTurn = mergeInFlightMessages(
+          longPageBase,
+          [
+            { id: 'user-sub-long', role: 'user', rowId: 1, parts: [{ type: 'text', text: PROMPT }], timestamp: at(1) },
+            {
+              id: 'assistant-older-tool',
+              role: 'assistant',
+              pending: false,
+              timestamp: at(80),
+              parts: [{ ...liveTool('call-80'), timestamp: at(80), completedAt: at(81) }]
+            }
+          ],
+          { keepPending: false }
+        )
+
+        expect(staleMidTurn.applied).toBe(false)
+        expect(staleMidTurn.caughtUp).toBe(true)
       })
 
       it('does not retain an older pre-page text bubble when the tab closed early and the turn crashed later', () => {

@@ -238,6 +238,44 @@ function writeRaw(store: Storage, key: string, value: string): boolean {
   }
 }
 
+function isOptionalFiniteNumber(value: unknown): boolean {
+  return value === undefined || (typeof value === 'number' && Number.isFinite(value))
+}
+
+function isValidSnapshotPart(part: unknown): boolean {
+  if (!part || typeof part !== 'object') {
+    return false
+  }
+
+  const candidate = part as Record<string, unknown>
+
+  if (
+    typeof candidate.type !== 'string' ||
+    !isOptionalFiniteNumber(candidate.sourceRowId) ||
+    !isOptionalFiniteNumber(candidate.timestamp) ||
+    !isOptionalFiniteNumber(candidate.completedAt)
+  ) {
+    return false
+  }
+
+  if (candidate.type === 'text' || candidate.type === 'reasoning') {
+    return (
+      typeof candidate.text === 'string' &&
+      (candidate.parentId === undefined || typeof candidate.parentId === 'string')
+    )
+  }
+
+  if (candidate.type === 'tool-call') {
+    return (
+      typeof candidate.toolName === 'string' &&
+      (candidate.toolCallId === undefined || typeof candidate.toolCallId === 'string') &&
+      (candidate.isError === undefined || typeof candidate.isError === 'boolean')
+    )
+  }
+
+  return true
+}
+
 function isSnapshot(value: unknown): value is InFlightTurnSnapshot {
   if (!value || typeof value !== 'object') {
     return false
@@ -254,24 +292,8 @@ function isSnapshot(value: unknown): value is InFlightTurnSnapshot {
         typeof message.id === 'string' &&
         ['assistant', 'system', 'tool', 'user'].includes(message.role) &&
         Array.isArray(message.parts) &&
-        message.parts.every(
-          part =>
-            Boolean(part) &&
-            typeof part === 'object' &&
-            typeof part.type === 'string' &&
-            (part.sourceRowId === undefined ||
-              (typeof part.sourceRowId === 'number' && Number.isFinite(part.sourceRowId))) &&
-            (part.timestamp === undefined ||
-              (typeof part.timestamp === 'number' && Number.isFinite(part.timestamp))) &&
-            (part.type !== 'text' && part.type !== 'reasoning'
-              ? part.type !== 'tool-call' ||
-                (typeof part.toolName === 'string' &&
-                  (part.toolCallId === undefined || typeof part.toolCallId === 'string') &&
-                  (part.isError === undefined || typeof part.isError === 'boolean'))
-              : typeof part.text === 'string' && (part.parentId === undefined || typeof part.parentId === 'string'))
-        ) &&
-        (message.timestamp === undefined ||
-          (typeof message.timestamp === 'number' && Number.isFinite(message.timestamp))) &&
+        message.parts.every(isValidSnapshotPart) &&
+        isOptionalFiniteNumber(message.timestamp) &&
         (message.pending === undefined || typeof message.pending === 'boolean') &&
         (message.error === undefined || typeof message.error === 'string') &&
         (message.branchGroupId === undefined || typeof message.branchGroupId === 'string') &&
@@ -281,7 +303,7 @@ function isSnapshot(value: unknown): value is InFlightTurnSnapshot {
         (message.durableComplete === undefined || typeof message.durableComplete === 'boolean') &&
         (message.attachmentRefs === undefined ||
           (Array.isArray(message.attachmentRefs) && message.attachmentRefs.every(ref => typeof ref === 'string'))) &&
-        (message.rowId === undefined || (typeof message.rowId === 'number' && Number.isFinite(message.rowId)))
+        isOptionalFiniteNumber(message.rowId)
     ) &&
     (snapshot.streamId === null || typeof snapshot.streamId === 'string') &&
     (snapshot.turnStartedAt === null || typeof snapshot.turnStartedAt === 'number') &&
@@ -416,13 +438,20 @@ function boundedPart(part: ChatMessagePart): ChatMessagePart | null {
   }
 
   if (part.type === 'tool-call') {
+    const completedAt =
+      typeof part.completedAt === 'number' && Number.isFinite(part.completedAt)
+        ? { completedAt: part.completedAt }
+        : {}
+
     // Tool payloads can contain multi-megabyte command output. Recovery only
-    // needs invocation identity and failure state; args/results are available
-    // from the backend transcript when it survives.
+    // needs invocation identity, timing, and failure state; args/results are
+    // available from the backend transcript when it survives.
     return {
       type: 'tool-call',
       toolName: boundedString(part.toolName, MAX_METADATA_CHARS),
       args: {},
+      ...timestamp,
+      ...completedAt,
       ...(part.toolCallId === undefined ? {} : { toolCallId: boundedString(part.toolCallId, MAX_METADATA_CHARS) }),
       ...(part.result === undefined ? {} : { result: {} }),
       ...(part.isError === undefined ? {} : { isError: part.isError })
@@ -1002,24 +1031,78 @@ function isStalePageTruncatedPrefix(
   return false
 }
 
-function trailingPartTimestamp(parts: ChatMessagePart[], fallback?: number): number | undefined {
-  const partTimestamps = parts.flatMap(part =>
-    'timestamp' in part && typeof part.timestamp === 'number' ? [part.timestamp] : []
-  )
+function maxCommittedTimestamp(baseMessages: ChatMessage[]): number | undefined {
+  let newest: number | undefined
 
-  return partTimestamps.length > 0 ? Math.max(...partTimestamps) : fallback
+  for (const message of baseMessages) {
+    if (!isCommittedRow(message)) {
+      continue
+    }
+
+    const candidates = [
+      message.timestamp,
+      message.completedAt,
+      ...message.parts.flatMap(part => [part.timestamp, part.completedAt])
+    ]
+
+    for (const value of candidates) {
+      if (typeof value === 'number' && Number.isFinite(value) && (newest === undefined || value > newest)) {
+        newest = value
+      }
+    }
+  }
+
+  return newest
+}
+
+function partEffectiveTimestamp(part: ChatMessagePart, message: ChatMessage): number | undefined {
+  const partTimes: number[] = []
+
+  if ('timestamp' in part && typeof part.timestamp === 'number' && Number.isFinite(part.timestamp)) {
+    partTimes.push(part.timestamp)
+  }
+
+  if ('completedAt' in part && typeof part.completedAt === 'number' && Number.isFinite(part.completedAt)) {
+    partTimes.push(part.completedAt)
+  }
+
+  if (partTimes.length > 0) {
+    return Math.max(...partTimes)
+  }
+
+  return typeof message.timestamp === 'number' && Number.isFinite(message.timestamp) ? message.timestamp : undefined
+}
+
+function earliestPartTimestamp(parts: ChatMessagePart[], fallback?: number): number | undefined {
+  const partTimes = parts.flatMap(part => {
+    const value =
+      'timestamp' in part && typeof part.timestamp === 'number' && Number.isFinite(part.timestamp)
+        ? part.timestamp
+        : 'completedAt' in part && typeof part.completedAt === 'number' && Number.isFinite(part.completedAt)
+          ? part.completedAt
+          : undefined
+
+    return value === undefined ? [] : [value]
+  })
+
+  return partTimes.length > 0 ? Math.min(...partTimes) : fallback
 }
 
 function uncoveredSuffixOnStalePrompt(baseMessages: ChatMessage[], tailAssistants: ChatMessage[]): ChatMessage[] {
-  const committedTimestamps = baseMessages
-    .filter(isCommittedRow)
-    .flatMap(message => (typeof message.timestamp === 'number' ? [message.timestamp] : []))
-  const newestCommittedTimestamp = committedTimestamps.length > 0 ? Math.max(...committedTimestamps) : undefined
+  const newestCommittedTimestamp = maxCommittedTimestamp(baseMessages)
+  const committedToolCallIds = new Set(
+    baseMessages.flatMap(message =>
+      message.role === 'assistant' && isCommittedRow(message)
+        ? message.parts.flatMap(part => (part.type === 'tool-call' && part.toolCallId ? [part.toolCallId] : []))
+        : []
+    )
+  )
 
-  // Tool calls that do not overlap the page belong to older pre-page rounds;
-  // retain only trailing post-tool text/content (e.g., an unpersisted final
-  // chunk lost to a crash) that is not older than the page and not committed.
-  const trailingText: ChatMessage[] = []
+  // The journaled prompt predates the loaded page and had no overlapping tool
+  // anchor on REST. Retain any trailing suffix (including newer unpersisted
+  // tool calls whose timing places them at or after the page's latest row, as
+  // well as newer post-tool text/reasoning) while dropping older pre-page work.
+  const trailing: ChatMessage[] = []
 
   for (let index = tailAssistants.length - 1; index >= 0; index -= 1) {
     const message = tailAssistants[index]
@@ -1028,28 +1111,55 @@ function uncoveredSuffixOnStalePrompt(baseMessages: ChatMessage[], tailAssistant
       continue
     }
 
-    const lastToolIndex = message.parts.findLastIndex(part => part.type === 'tool-call')
-    const parts = lastToolIndex < 0 ? message.parts : message.parts.slice(lastToolIndex + 1)
-    const timestamp = trailingPartTimestamp(parts, lastToolIndex < 0 ? message.timestamp : undefined)
-    const candidate: ChatMessage = lastToolIndex < 0 ? message : { ...message, parts, timestamp }
+    const keptParts: ChatMessagePart[] = []
+    let hitBoundary = false
 
-    if (
-      assistantHasRecoverableContent(candidate) &&
-      (newestCommittedTimestamp === undefined || timestamp === undefined || timestamp >= newestCommittedTimestamp) &&
-      !journalTailAlreadyCommitted([candidate], baseMessages)
-    ) {
-      trailingText.unshift(candidate)
+    for (let partIndex = message.parts.length - 1; partIndex >= 0; partIndex -= 1) {
+      const part = message.parts[partIndex]
+      const partTime = partEffectiveTimestamp(part, message)
+
+      if (part.type === 'tool-call') {
+        const alreadyCommitted = Boolean(part.toolCallId && committedToolCallIds.has(part.toolCallId))
+        const isNewerThanPage =
+          newestCommittedTimestamp !== undefined && partTime !== undefined && partTime >= newestCommittedTimestamp
+
+        if (alreadyCommitted || !isNewerThanPage) {
+          hitBoundary = true
+
+          break
+        }
+
+        keptParts.unshift(part)
+
+        continue
+      }
+
+      if (newestCommittedTimestamp !== undefined && partTime !== undefined && partTime < newestCommittedTimestamp) {
+        hitBoundary = true
+
+        break
+      }
+
+      keptParts.unshift(part)
     }
 
-    if (
-      lastToolIndex >= 0 ||
-      (newestCommittedTimestamp !== undefined && timestamp !== undefined && timestamp < newestCommittedTimestamp)
-    ) {
+    if (keptParts.length > 0) {
+      const candidate: ChatMessage =
+        keptParts.length === message.parts.length
+          ? message
+          : { ...message, parts: keptParts, timestamp: earliestPartTimestamp(keptParts) }
+
+      if (assistantHasRecoverableContent(candidate) && !journalTailAlreadyCommitted([candidate], baseMessages)) {
+        trailing.unshift(candidate)
+      }
+    }
+
+    if (hitBoundary) {
       break
     }
   }
 
-  return trailingText
+  return trailing
 }
 
 function mergePageTruncatedTurn(

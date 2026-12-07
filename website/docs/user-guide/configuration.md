@@ -1030,6 +1030,18 @@ file_read_max_chars: 30000
 
 The agent also deduplicates file reads automatically — if the same file region is read twice and the file hasn't changed, a lightweight stub is returned instead of re-sending the content. This resets on context compression so the agent can re-read files after their content is summarized away.
 
+## Secret Names in Search
+
+`search_files` skips well-known secret names by default: `.env`, `.env.*`, `*.pem`, `*.key`, `*.p12`, `id_rsa`, `id_ed25519`, `.netrc`, and anything under `.ssh/`, `.aws/` and `.gnupg/`. The skip also holds when a `file_glob` names one of them. Matching is case-blind.
+
+```yaml
+search_secret_globs:
+  enabled: true      # false turns the whole list off
+  extra: []          # more globs, e.g. ["*.token", "secrets/"] (a trailing / means a folder)
+```
+
+This covers `search_files` only. It does not change what `read_file` or the terminal can reach.
+
 ## Tool Output Truncation Limits
 
 Three related caps control how much raw output a tool can return before Hermes truncates it:

@@ -2046,9 +2046,13 @@ def _rederive_repeat_for_schedule_change(
         return
     repeat = dict(job.get("repeat") or {})
     times = repeat.get("times")
-    if new_kind == "once" and times is None:
+    if new_kind == "once":
+        # The one-shot is a new occurrence, as in rearm_oneshot. ``completed`` counted the recurring
+        # runs, and the due scan retires a one-shot at completed >= times without firing it; a
+        # bounded recurring budget kept, the job would fire until the old count ran out.
         repeat["times"] = 1
-    elif new_kind != "once" and old_kind == "once" and times == 1:
+        repeat["completed"] = 0
+    elif old_kind == "once" and times == 1:
         repeat["times"] = None
     else:
         return

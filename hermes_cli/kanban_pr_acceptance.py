@@ -228,8 +228,11 @@ def collect_acceptance(contract: str, published_pr: str | None,
         query = (f'{{repository(owner:{json.dumps(owner)},name:{json.dumps(name)}){{'
                  f'defaultBranchRef{{name target{{oid}}}}'
                  f'pullRequest(number:{number:d}){{headRefOid baseRefOid baseRefName state createdAt\n            '
-                 f'baseRef{{target{{oid ... on Commit{{author{{name user{{login}} date}} '
-                 f'committer{{name user{{login}} date}} committedDate}}}} '
+                 # ``target{oid}`` is only the fallback for a missing ``baseRefOid``. Its
+                 # provenance is never read here: the tip and ``baseRefOid`` are different
+                 # commits once the base branch moves, so the receipt's ``base_commit`` is
+                 # read from REST at that exact sha instead (_base_commit_provenance).
+                 f'baseRef{{target{{oid}} '
                  f'branchProtectionRule{{requiredStatusChecks{{context app{{databaseId}}}}}}}}'
                  f'}}}}}}')
         repository = _api("graphql", query=query, profile_home=profile_home)["data"]["repository"]
@@ -278,8 +281,9 @@ def collect_acceptance(contract: str, published_pr: str | None,
             receipt["base_sha"] = base_sha
             # The trust anchor of this path is that one commit, and on a repository whose
             # default branch takes direct pushes anyone with push access can move it —
-            # including the assignee whose card is being certified. Record who wrote it.
-            receipt["base_commit"] = _base_commit_provenance(pr, base_sha)
+            # including the assignee whose card is being certified. Record who wrote *it*:
+            # the base branch's current tip is a different commit as soon as it moves.
+            receipt["base_commit"] = _base_commit_provenance(repo, pr, base_sha, profile_home)
             if branch != default_branch:
                 # The required set of this path *is* the base branch's workflow files, and
                 # the pull request's author chooses that branch. A gate whose requirement
@@ -363,30 +367,57 @@ def collect_acceptance(contract: str, published_pr: str | None,
         return receipt
 
 
-def _base_commit_provenance(pr: dict, base_sha: str) -> dict:
-    """Who wrote the default-branch tip the required set was read from.
+_UNKNOWN_ACTOR = {"login": None, "name": None, "date": None}
 
-    The fallback's trust anchor is one commit. On a repository whose default branch accepts
-    direct pushes — the norm where rulesets are unavailable, which is why this path exists —
-    anyone with push access can move that tip, including the assignee whose card is being
-    certified. Recording the commit's author/committer and whether its committer date
-    post-dates the pull request's creation puts that on the receipt instead of leaving it
+
+def _base_commit_provenance(repo: str, pr: dict, base_sha: str,
+                            profile_home: str | None) -> dict:
+    """Who wrote the base commit the required set was read from — that commit, not the tip.
+
+    The fallback's trust anchor is one commit: ``baseRefOid``, the commit whose workflow
+    files define the required set. The base branch's current tip (``baseRef.target``) is a
+    *different* commit as soon as anyone pushes to that branch — the norm here, since this
+    path exists because rulesets are unavailable — so describing ``base_sha`` with the tip's
+    author names one commit and describes another, and the tip's committer date can invert
+    ``after_pull_request_created`` for a branch that moved after the pull request opened.
+    The named commit is therefore re-read at ``repos/{repo}/commits/{base_sha}``.
+
+    Recording that commit's author/committer and whether its committer date post-dates the
+    pull request's creation puts the trust anchor on the receipt instead of leaving it
     implied: the guarantee on this path is evidential, not adversarial (kanban docs).
 
     ``after_pull_request_created`` is a signal, not a proof: a force-push can carry an older
     commit date, and a field GitHub did not return stays ``None`` rather than being guessed.
     """
-    target = (pr.get("baseRef") or {}).get("target") or {}
-    commit: dict = {"sha": base_sha}
-    for role in ("author", "committer"):
-        actor = target.get(role) or {}
-        commit[role] = {"login": (actor.get("user") or {}).get("login"),
-                        "name": actor.get("name"), "date": actor.get("date")}
-    committed_at, created_at = target.get("committedDate"), pr.get("createdAt")
-    commit["committed_at"] = committed_at
-    commit["after_pull_request_created"] = (
-        None if not (committed_at and created_at) else committed_at > created_at)
-    return commit
+    endpoint = f"repos/{repo}/commits/{base_sha}"
+    try:
+        payload = _api(endpoint, profile_home=profile_home)
+        if payload.get("sha") != base_sha:
+            # The same defect one layer down: a payload for another commit must not be
+            # recorded as this one's provenance.
+            raise ValueError("commit payload does not describe the requested sha")
+        detail = payload["commit"]
+        commit: dict = {"sha": base_sha}
+        for role in ("author", "committer"):
+            side = detail[role]
+            commit[role] = {"login": (payload.get(role) or {}).get("login"),
+                            "name": side.get("name"), "date": side.get("date")}
+        committed_at, created_at = detail["committer"].get("date"), pr.get("createdAt")
+        commit["committed_at"] = committed_at
+        commit["after_pull_request_created"] = (
+            None if not (committed_at and created_at) else committed_at > created_at)
+        return commit
+    except Exception as exc:  # health: allow BLE001 -- audit evidence must never fail the gate closed
+        # This field is evidence, not the decision. ``_api`` raises ``_GateAuthError`` on
+        # 401/403/404 and the generic handler above turns that into ``infra``/``ok: false``,
+        # so an unguarded read here would let an API blip on a cosmetic field refuse a head
+        # whose checks are green. Record the sanitized cause (status + endpoint, never gh's
+        # stderr) and leave the provenance unknown, as for any field GitHub did not return.
+        status = re.search(r"HTTP 40[0-9]", str(exc))
+        return {"sha": base_sha, "author": dict(_UNKNOWN_ACTOR),
+                "committer": dict(_UNKNOWN_ACTOR), "committed_at": None,
+                "after_pull_request_created": None,
+                "provenance_error": f"{status[0] if status else type(exc).__name__} on {endpoint}"}
 
 
 def _rules_required(repo: str, branch: str, profile_home: str | None) -> set[tuple[str, int | None]]:

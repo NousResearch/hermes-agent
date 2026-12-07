@@ -29,6 +29,9 @@ from hermes_cli.kanban_db_connect import connect
 REPO = "acme/repo"
 SHA = "a" * 40
 BASE_SHA = "c" * 40
+# The base branch's current tip when it has moved past the commit the required set is read
+# from: GraphQL ``baseRef.target``, which is *not* the receipt's ``base_sha``.
+TIP_SHA = "d" * 40
 PR_URL = f"https://github.com/{REPO}/pull/7"
 PLAN_LIMIT = "Upgrade to GitHub Pro or make this repository public to enable this feature."
 GATING_YAML = "on: [pull_request]\n"
@@ -100,8 +103,17 @@ def github(tmp_path, monkeypatch):
         "base_branch": "main",
         "default_branch": "main",
         # What GitHub reports about the base commit the required set is read from, and when
-        # the pull request was opened: the receipt records both.
+        # the pull request was opened: the receipt records both. This is the *named* commit
+        # (``baseRefOid`` = BASE_SHA), served through ``GET /repos/{repo}/commits/{sha}``.
         "base_commit": {},
+        # The base branch's current tip as GraphQL ``baseRef.target`` reports it: its oid, and
+        # its own provenance (defaults to the named commit's — the two coincide until the
+        # branch moves, which is exactly the case ``base_ref_target_oid`` exists to model).
+        "base_ref_target_oid": BASE_SHA,
+        "base_tip": None,
+        # Status of the REST read of the named commit: how a test says GitHub would not serve
+        # the audit field (the gate must degrade it, not refuse a green head over it).
+        "commit_status": 200,
         "pr_created_at": "2026-12-05T07:00:00Z",
         # Blob SHA → claimed byte size. GitHub serves any size; this is how a test says the
         # author pushed a multi-megabyte file at a required workflow path.
@@ -132,7 +144,11 @@ def github(tmp_path, monkeypatch):
             state["requests"].append(self.path)
             if self.path.startswith("/graphql"):
                 status = state["graphql_status"]
-                base = {"target": {"oid": BASE_SHA, **state["base_commit"]},
+                # ``baseRef.target`` is the base branch's *current tip*, which is the named
+                # commit only until the branch moves.
+                tip = (state["base_commit"] if state["base_tip"] is None
+                       else state["base_tip"])
+                base = {"target": {"oid": state["base_ref_target_oid"], **tip},
                         "branchProtectionRule": state["protection"]}
                 default = ({"name": state["default_branch"]} if state["default_branch"] else None)
                 body = ({"message": "Bad credentials", "status": "401"} if status == 401 else
@@ -172,6 +188,35 @@ def github(tmp_path, monkeypatch):
                 body = [{"total_count": len(state["check_runs"]), "check_runs": state["check_runs"]}]
             elif "/statuses" in self.path:
                 status, body = 200, [state["statuses"]]
+            elif "/commits/" in self.path:
+                # REST truth for the commit the receipt names (``baseRefOid`` = BASE_SHA), in
+                # GitHub's payload shape: the git actor's login at the top level, the
+                # commit's own name/date under ``commit``. Registered after the
+                # ``/check-runs`` and ``/statuses`` branches above, which are substring tests
+                # on this same path prefix.
+                sha = self.path.rsplit("/", 1)[-1].split("?")[0]
+                if sha != BASE_SHA:
+                    self.send_error(404)
+                    return
+                if state["commit_status"] != 200:
+                    self.send_error(state["commit_status"])
+                    return
+                truth = state["base_commit"]
+                author, committer = truth.get("author") or {}, truth.get("committer") or {}
+                status = 200
+                body = {
+                    "sha": BASE_SHA,
+                    "commit": {
+                        "author": {"name": author.get("name"), "email": None,
+                                   "date": author.get("date")},
+                        # ``committedDate`` is GraphQL's name for this date: the fixture keeps
+                        # one commit truth and serves it in both shapes.
+                        "committer": {"name": committer.get("name"), "email": None,
+                                      "date": committer.get("date") or truth.get("committedDate")},
+                    },
+                    "author": {"login": (author.get("user") or {}).get("login")},
+                    "committer": {"login": (committer.get("user") or {}).get("login")},
+                }
             elif "/pulls/" in self.path:
                 status = 200
                 body = {"head": {"sha": SHA}, "base": {"ref": state["base_branch"]},
@@ -810,6 +855,87 @@ def test_base_commit_provenance_is_unknown_rather_than_guessed(github):
     assert done, receipt
     assert receipt["base_commit"]["after_pull_request_created"] is False
     assert receipt["base_commit"]["author"] == {"login": None, "name": None, "date": None}
+
+
+@pytest.mark.platforms("posix")
+def test_base_commit_provenance_names_the_named_commit_not_the_moved_tip(github):
+    """The required set is read from ``baseRefOid``, and the base branch has moved past it —
+    the state of every pull request whose base moved while it was open (live: the merged
+    ``quotafitness/monorepo`` #219 and the red #272, both ``baseRefOid != main tip``).
+
+    The receipt names ``base_sha``, so it must describe that commit. Reading the tip instead
+    gave the tip's author and a committer date from after the pull request was opened, which
+    inverts ``after_pull_request_created`` on exactly the receipts an operator audits.
+    """
+    github["base_ref_target_oid"] = TIP_SHA
+    # The named commit: on main before the pull request was opened.
+    github["base_commit"] = {
+        "author": {"name": "Rodolfo Hansen", "user": {"login": "kryptt"},
+                   "date": "2026-12-06T09:11:53Z"},
+        "committer": {"name": "GitHub", "user": {"login": "web-flow"},
+                      "date": "2026-12-06T09:11:53Z"},
+        "committedDate": "2026-12-06T09:11:53Z",
+    }
+    # The tip: a direct push to main while the pull request was open.
+    github["base_tip"] = {
+        "author": {"name": "Rodolfo Hansen", "user": {"login": "kryptt"},
+                   "date": "2026-12-07T18:08:39Z"},
+        "committer": {"name": "GitHub", "user": {"login": "web-flow"},
+                      "date": "2026-12-07T18:08:39Z"},
+        "committedDate": "2026-12-07T18:08:39Z",
+    }
+    github["pr_created_at"] = "2026-12-06T11:10:31Z"
+    github["runs"] = [
+        _run(414479994, "CI", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
+    ]
+    with connect() as conn:
+        done, receipt = _complete(conn)
+    assert done, receipt
+    # The gate's own decision is unaffected: this field is evidence, not the verdict.
+    assert receipt["ok"] is True and receipt["required_source"] == "actions_runs"
+    assert receipt["base_sha"] == BASE_SHA
+    # The named commit's provenance, not the tip's: the tip's committer date post-dates the
+    # pull request, the named commit's precedes it, so reading the tip inverts the boolean.
+    assert receipt["base_commit"]["committed_at"] == "2026-12-06T09:11:53Z"
+    assert receipt["base_commit"]["after_pull_request_created"] is False
+    # The named commit was re-read, rather than its provenance being inferred or dropped.
+    assert f"/repos/{REPO}/commits/{BASE_SHA}" in github["requests"]
+    assert receipt["base_commit"] == {
+        "sha": BASE_SHA,
+        "author": {"login": "kryptt", "name": "Rodolfo Hansen", "date": "2026-12-06T09:11:53Z"},
+        "committer": {"login": "web-flow", "name": "GitHub", "date": "2026-12-06T09:11:53Z"},
+        "committed_at": "2026-12-06T09:11:53Z",
+        "after_pull_request_created": False,
+    }
+    # Not one field of the tip's provenance may reach the receipt under the named sha.
+    assert "2026-12-07T18:08:39Z" not in json.dumps(receipt)
+    assert TIP_SHA not in json.dumps(receipt)
+
+
+@pytest.mark.platforms("posix")
+def test_an_unreadable_base_commit_leaves_the_provenance_unknown_not_the_head_refused(github):
+    """The provenance read is audit evidence, not the verdict. When GitHub refuses it the
+    field degrades to unknown with the sanitized cause on the receipt, and a green head still
+    closes: a dependency added for a cosmetic field must not be able to refuse a pull request
+    whose checks passed (which is what an unguarded ``_api`` raise would do — ``_GateAuthError``
+    becomes ``classification: "infra"``)."""
+    github["commit_status"] = 403
+    github["base_commit"] = {"committedDate": "2026-12-05T06:00:00Z"}
+    github["runs"] = [
+        _run(414479994, "CI", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
+    ]
+    with connect() as conn:
+        done, receipt = _complete(conn)
+    assert done, receipt
+    assert receipt["ok"] is True and receipt["classification"] == "success"
+    assert receipt["base_commit"] == {
+        "sha": BASE_SHA,
+        "author": {"login": None, "name": None, "date": None},
+        "committer": {"login": None, "name": None, "date": None},
+        "committed_at": None,
+        "after_pull_request_created": None,
+        "provenance_error": f"HTTP 403 on repos/{REPO}/commits/{BASE_SHA}",
+    }
 
 
 # ---------------------------------------------------------------------------

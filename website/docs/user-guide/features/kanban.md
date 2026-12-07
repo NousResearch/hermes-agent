@@ -128,17 +128,29 @@ substitute for; what this path does guarantee is that the required **set** canno
 shrink, and that no required workflow can contribute nothing.
 
 **The trust anchor is one commit, so the receipt records who wrote it.** Every
-receipt from this path also carries `base_commit`: the base commit's `author` and
-`committer` (`login`, `name`, `date`), its `committed_at`, and
-`after_pull_request_created` — whether that committer date is later than the pull
+receipt from this path also carries `base_commit`, describing the commit the required
+set was read from — `base_sha`, the pull request's `baseRefOid` — and *not* the
+branch's current tip: the two are the same commit only until someone pushes to the
+base branch. On a repository whose default branch accepts direct pushes — the norm
+where rulesets are unavailable, which is why this path exists — anyone with push
+access can move that branch, including the assignee whose card is being certified.
+The named commit is therefore read on its own, at
+`GET /repos/{repo}/commits/{base_sha}`: the receipt records its `author` and
+`committer` (`login`, `name`, `date`), its `committed_at` (that commit's committer
+date), and `after_pull_request_created` — whether that date is later than the pull
 request's creation, a signal rather than a proof, since a force-push can carry an
-older commit date. On a repository whose default branch accepts direct pushes — the
-norm where rulesets are unavailable, which is why this path exists — anyone with
-push access can move that tip, including the assignee whose card is being certified.
+older commit date. Describing the tip under this key would attribute someone else's
+push to the named commit, and would report that boolean for the wrong one.
+
+That read is evidence, never a decision input: if GitHub refuses it, `base_commit`
+keeps its `sha` and reports `null` provenance plus a `provenance_error` naming the
+status and endpoint, and the accept/refuse verdict is unchanged — a cosmetic field
+must not be able to refuse a head whose checks are green.
+
 The guarantee on this path is therefore **evidential, not adversarial**: it proves
-which checks ran green at this exact head, and it lets an operator audit the tip
-those requirements were read from. Requiring review on the default branch is what
-makes it adversarial; accepting the audit trail is the documented cost of not
+which checks ran green at this exact head, and it lets an operator audit the base
+commit those requirements were read from. Requiring review on the default branch is
+what makes it adversarial; accepting the audit trail is the documented cost of not
 having that.
 
 Workflow files at a required path are read from a tree the pull request author

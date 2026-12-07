@@ -49,10 +49,10 @@ export function onSessionRebound(listener: (ids: readonly string[]) => void): ()
  *
  *  Canonical authority errors share code 4001; their reason is authoritative.
  *  Only reason `not_found` means the binding is gone. Legacy errors without a
- *  reason retain the gateway's 4001 contract. Codeless errors
- *  (the frame's structure was lost across the IPC bridge or a wrapped rethrow)
- *  are accepted only with a bare "session not found" body — a tool or report
- *  string that merely mentions the phrase must not latch a live runtime. */
+ *  reason retain the gateway's 4001 contract. Codeless errors (the frame's
+ *  structure was lost across the IPC bridge or a wrapped rethrow) are accepted
+ *  only as a whole-message `session not found` or `not_found` — arbitrary tool
+ *  or report text flows through here and must not latch a live runtime. */
 export function isSessionGoneForBackgroundPolling(error: unknown): boolean {
   const data = error && typeof error === 'object' ? (error as { data?: unknown }).data : undefined
   const reason = data && typeof data === 'object' ? (data as { reason?: unknown }).reason : undefined
@@ -79,7 +79,10 @@ export function isSessionGoneForBackgroundPolling(error: unknown): boolean {
     .replace(/^Error invoking remote method '[^']+':\s*Error:\s*/i, '')
     .replace(/^Error:\s*/i, '')
 
-  return /^(?:4001\s*[:,-]?\s*)?session not found[.!]?$/i.test(message)
+  // Anchored on purpose: arbitrary tool output reaches this classifier, and a report that
+  // merely mentions the phrase must not latch a live runtime. `not_found` is the canonical
+  // word for a frame whose structure was lost, not a phrase to search for.
+  return /^(?:4001\s*[:,-]?\s*)?(?:session not found|not_found)[.!]?$/i.test(message)
 }
 
 export function isSessionGone(sid: null | string | undefined): boolean {

@@ -203,6 +203,11 @@ describe('gone-latch classifier and rebind seam', () => {
     expect(
       isSessionGoneForBackgroundPolling(new Error("Error invoking remote method 'x': Error: session not found"))
     ).toBe(true)
+    // The canonical word survives a lost frame, with or without the IPC wrapper.
+    expect(isSessionGoneForBackgroundPolling(new Error('not_found'))).toBe(true)
+    expect(isSessionGoneForBackgroundPolling(new Error("Error invoking remote method 'x': Error: not_found"))).toBe(
+      true
+    )
     expect(isSessionGoneForBackgroundPolling(new Error('tool failed: upstream said session not found'))).toBe(false)
   })
 

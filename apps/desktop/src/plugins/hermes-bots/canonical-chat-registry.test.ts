@@ -37,10 +37,15 @@ const { hostMock, persistMock, requestForBotMock, saveBotMetaMock } = vi.hoisted
   saveBotMetaMock: vi.fn()
 }))
 
-vi.mock('@hermes/plugin-sdk', () => ({
-  BOT_CHAT_SESSION_HYDRATION_TIMEOUT_MS: 15_000,
-  host: hostMock
-}))
+vi.mock('@hermes/plugin-sdk', async () => {
+  const { isSessionNotFoundError } = await import('@hermes/shared')
+
+  return {
+    BOT_CHAT_SESSION_HYDRATION_TIMEOUT_MS: 15_000,
+    host: hostMock,
+    isSessionNotFoundError
+  }
+})
 
 vi.mock('./routing', () => ({
   backendTargetProfile: (route: { targetProfile?: string } | null, name: string) => route?.targetProfile ?? name,
@@ -454,6 +459,17 @@ describe('#139779 stale roster canonical_session.id is absent so mint is allowed
 
     await expect(openBotCanonicalChat(stale)).resolves.toEqual({ openedId: 'fresh-1', registryId: 'fresh-1' })
     expect(calls.some(call => call.method === 'session.create')).toBe(true)
+  })
+
+  it('refuses to mint on a permission refusal, which is not an absence (#164979 scope limit 1)', async () => {
+    const calls = mintOnStalePointer(() => {
+      throw Object.assign(new Error('permission_denied'), { code: 4001, data: { reason: 'permission_denied' } })
+    })
+
+    const { openBotCanonicalChat } = await loadModule()
+
+    await expect(openBotCanonicalChat(stale)).rejects.toThrow(/Could not confirm ops's Bot Chat registry/)
+    expect(calls.some(call => call.method === 'session.create')).toBe(false)
   })
 
   it('finds the canonical row past a legacy recency window instead of minting', async () => {

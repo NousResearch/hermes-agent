@@ -141,6 +141,30 @@ describe('session error classifiers', () => {
     expect(isSessionNotFoundError(new Error('other'))).toBe(false)
     expect(isSessionBusyError(new Error('other'))).toBe(false)
   })
+
+  it('treats the canonical gateway refusal as a missing session', () => {
+    const refusal = new JsonRpcGatewayError('not_found', { code: 4001, data: { reason: 'not_found' } })
+
+    expect(isSessionNotFoundError(refusal)).toBe(true)
+  })
+
+  it('accepts the canonical token once a transport flattened the frame to prose', () => {
+    expect(isSessionNotFoundError(new Error('not_found'))).toBe(true)
+    expect(isSessionNotFoundError(new Error('4001: not_found'))).toBe(true)
+    expect(isSessionNotFoundError("Error invoking remote method 'hermes:session.get': Error: not_found")).toBe(true)
+  })
+
+  it('does not read another 4001 refusal as a missing session', () => {
+    const denied = new JsonRpcGatewayError('permission_denied', { code: 4001, data: { reason: 'permission_denied' } })
+    const readOnly = new JsonRpcGatewayError('session_read_only', {
+      code: 4001,
+      data: { reason: 'session_read_only' }
+    })
+
+    expect(isSessionNotFoundError(denied)).toBe(false)
+    expect(isSessionNotFoundError(readOnly)).toBe(false)
+    expect(isSessionNotFoundError(new Error('permission_denied'))).toBe(false)
+  })
 })
 
 describe('ownershipErrorSurface', () => {

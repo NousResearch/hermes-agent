@@ -199,26 +199,6 @@ function confirmRegistryError(name: string): Error {
   return new Error(`Could not confirm ${name}'s Bot Chat registry — not starting a new chat`)
 }
 
-/** Definitive "this id is gone" — not a transport blip. Probe throws that
- *  are not this stay fail-closed so a mid-restart cannot mint (#98383). */
-function isMissingSessionError(error: unknown): boolean {
-  if (error == null) {
-    return false
-  }
-
-  const obj = typeof error === 'object' ? (error as { data?: unknown; message?: unknown }) : null
-  const data = obj?.data
-  const reason = data && typeof data === 'object' ? (data as { reason?: unknown }).reason : undefined
-
-  if (reason === 'not_found') {
-    return true
-  }
-
-  const message = (typeof obj?.message === 'string' ? obj.message : String(error)).trim()
-
-  return /^(?:4001\s*[:,-]?\s*)?(?:not_found|session not found)[.!]?$/i.test(message)
-}
-
 /** A get-by-id probe of the roster pointer. Live hidden "Bot Chat" → the
  *  title lookup lied and minting would fork. Archived, missing-shaped, or
  *  title≠Bot Chat (tombstone / title=NULL) → confirmed absence. */
@@ -506,7 +486,9 @@ async function probeLiveBotChat(bot: null | RosterRow, name: string, sessionId: 
 
     return isLiveHiddenBotChatProbe(info)
   } catch (error) {
-    if (isMissingSessionError(error)) {
+    // Definitive "this id is gone" — not a transport blip. Probe throws that are
+    // not this stay fail-closed so a mid-restart cannot mint (#98383).
+    if (sdk.isSessionNotFoundError(error)) {
       return false
     }
 

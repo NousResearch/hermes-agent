@@ -480,6 +480,9 @@ export async function pluginSdkMock(host: Record<string, unknown>) {
   const { Textarea } = await import('@/components/ui/textarea')
   const { cn } = await import('@/lib/utils')
   const { randomUuid } = await import('@hermes/shared')
+  // Real value: the session-gone predicate is one definition in @hermes/shared, and a fake here
+  // would let a broken call site pass its own test.
+  const { isSessionNotFoundError } = await import('@hermes/shared')
   const { LruCache } = await import('@/lib/lru-cache')
 
   // The gateway Group Chat row's right-click menu (#143571) renders the real one.
@@ -519,6 +522,7 @@ export async function pluginSdkMock(host: Record<string, unknown>) {
     host,
     LruCache,
     randomUuid,
+    isSessionNotFoundError,
     CapabilitiesView: undefined,
     MessageTextContent: undefined,
     ToolRecordRows: undefined,

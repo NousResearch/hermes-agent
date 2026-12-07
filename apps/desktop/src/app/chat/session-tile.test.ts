@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
@@ -79,6 +80,19 @@ describe('sessionTileResumeFailure', () => {
     expect(sessionTileResumeFailure('session not found', true, true)).toBe(
       'Session is still available — retry resuming it.'
     )
+  })
+
+  it('classifies the canonical 4001/not_found refusal instead of painting the raw token', () => {
+    const refusal = new JsonRpcGatewayError('not_found', { code: 4001, data: { reason: 'not_found' } })
+
+    expect(sessionTileResumeFailure(refusal, true, true)).toBe('Session is still available — retry resuming it.')
+    expect(sessionTileResumeFailure(refusal, false, true)).toBe('Session unavailable — you can retry resuming it.')
+  })
+
+  it('keeps a non-not-found 4001 refusal verbatim', () => {
+    const denied = new JsonRpcGatewayError('permission_denied', { code: 4001, data: { reason: 'permission_denied' } })
+
+    expect(sessionTileResumeFailure(denied, true, true)).toBe('permission_denied')
   })
 
   it('fails safe on an inconclusive durable lookup', () => {

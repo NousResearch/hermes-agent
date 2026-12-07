@@ -115,6 +115,21 @@ describe('__runDeadSessionPrunePass', () => {
     expect($pinnedSessionIds.get()).toEqual([])
   })
 
+  it('treats the canonical 4001 not_found refusal as dead, and a permission 4001 as unknown', async () => {
+    // The 4001 envelope's message is the bare word `not_found`; `data.reason` is the whole
+    // classification, and a prose-only sweep would defer forever on it.
+    $sessions.set([row('unrelated')])
+    $pinnedSessionIds.set(['canonical-pin', 'permission-pin'])
+    const refusal = (reason: string) => Object.assign(new Error(reason), { code: 4001, data: { reason } })
+    getSessionMock.mockImplementation(async (id: string) => {
+      throw refusal(id === 'canonical-pin' ? 'not_found' : 'permission_denied')
+    })
+
+    await __runDeadSessionPrunePass()
+
+    expect($pinnedSessionIds.get()).toEqual(['permission-pin'])
+  })
+
   it('discards drafts for dead sessions but never legacy or scoped new-chat drafts (HADESK-214)', async () => {
     $sessions.set([row('unrelated')])
     stashSessionDraft('dead-draft-session', 'stale text', [])

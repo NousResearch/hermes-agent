@@ -1,8 +1,8 @@
 name: everos
 repo: https://github.com/EverMind-AI/Plugins
-sha: 9b4358f83bd245a9f3560f3aa45cd7dd5cbb3d5d
+sha: 111600598e4fd74b94d24ce3c4855997db8784d2
 subdir: hermes
-version: "1.0.1"
+version: "1.0.2"
 description: >-
   EverOS memory provider with automatic per-turn recall and capture, Markdown-backed
   storage, hybrid retrieval, and separate user and agent memory tracks. Maintained
@@ -18,7 +18,7 @@ description: >-
 maintainer: EverMind-AI
 tier: community
 category: memory
-docs_url: https://github.com/EverMind-AI/Plugins/tree/9b4358f83bd245a9f3560f3aa45cd7dd5cbb3d5d/hermes#readme
+docs_url: https://github.com/EverMind-AI/Plugins/tree/111600598e4fd74b94d24ce3c4855997db8784d2/hermes#readme
 capabilities:
   provides_tools: []
   provides_hooks: []

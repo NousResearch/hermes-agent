@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from 'react-router'
 
 import { isPortalZoneStripless } from '@/app/redesign/portal-zone-stripless'
 import { $layoutEditRevealsHidden } from '@/components/pane-shell/edit-mode'
-import { tabStripVisibleForZone } from '@/components/pane-shell/tree/renderer/strip-visibility'
+import { resolveDisplayedGroupPanes } from '@/components/pane-shell/tree/renderer/strip-visibility'
 import { paneChrome } from '@/components/pane-shell/tree/renderer/track-model'
 import {
   $activeTreeGroup,
@@ -12,18 +12,12 @@ import {
   $hoveredTreeGroup,
   $layoutTree,
   $narrowViewport,
-  isCollapsePane,
-  setTreeGroupTabStrip,
   tabStripTargetGroup,
+  toggleGroupTabStrip,
   toggleTargetZoneTabStrip
 } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
-import {
-  $workspaceMode,
-  $workspaceOwnerKey,
-  resolveRememberedActivePane,
-  workspaceScopeKey
-} from '@/components/pane-shell/workspace-scope'
+import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '@/components/pane-shell/workspace-scope'
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { $registryVersion, registry } from '@/contrib/registry'
 import { type Translations, useI18n } from '@/i18n'
@@ -88,21 +82,15 @@ function useTabStripToggleAction(primaryOnly: boolean): (() => void) | null {
 
   const registered = registry.getArea('panes')
   const paneFor = (id: string) => registered.find(c => c.id === id)
-  // Match TreeGroup's paneShown visibility rule, including edit-mode reveal of toggle-hidden panes.
-  const shown = target.panes.filter(id => {
-    const pane = paneFor(id)
-
-    return (
-      Boolean(pane) &&
-      (revealsHidden || !hiddenPanes.has(id)) &&
-      !routeCollapsed.has(id) &&
-      !(narrow && paneChrome(pane).collapsible)
-    )
-  })
   const memoryKey = workspaceScopeKey(workspaceMode, workspaceOwnerKey)
-  const active = shown.includes(target.active)
-    ? target.active
-    : (resolveRememberedActivePane(memoryKey, shown) ?? shown[0])
+  const { activeId: active, shown } = resolveDisplayedGroupPanes(target, {
+    hiddenPanes,
+    memoryKey,
+    narrow,
+    paneFor,
+    revealsHidden,
+    routeCollapsed
+  })
 
   if (!active) {
     return null
@@ -121,17 +109,7 @@ function useTabStripToggleAction(primaryOnly: boolean): (() => void) | null {
     return null
   }
 
-  return () => {
-    const visible = tabStripVisibleForZone({
-      active,
-      isCollapsePane,
-      mode: target.tabStrip,
-      paneFor,
-      shown
-    })
-
-    setTreeGroupTabStrip(target.id, visible ? 'never' : 'always')
-  }
+  return () => void toggleGroupTabStrip(target, { active, paneFor, shown })
 }
 
 /** Bare right-click on app chrome: the window verbs (the old shell fallback). */

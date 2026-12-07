@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 367
+   "undecided": 368
   },
   "rpc": {
    "authority": 120,
@@ -120,6 +120,7 @@
   {"current_path": "hermes_cli.web_routers.status:get_host_identity", "decision": "undecided", "handler": "GET /api/host/identity", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.status:get_learning_graph", "decision": "undecided", "handler": "GET /api/learning/graph", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.status:get_learning_node", "decision": "undecided", "handler": "GET /api/learning/node", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.linear:linear_issue_preview_route", "decision": "undecided", "handler": "GET /api/linear/issue", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.local_models:local_models_catalog", "decision": "undecided", "handler": "GET /api/local-models/catalog", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.local_models:local_models_hardware", "decision": "undecided", "handler": "GET /api/local-models/hardware", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.local_models:local_models_jobs", "decision": "undecided", "handler": "GET /api/local-models/jobs", "kind": "http", "ref": ""},

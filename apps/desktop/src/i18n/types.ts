@@ -27,6 +27,7 @@ import type { FirstRunCopy } from './types_first_run'
 import type { GatewayHostTranslations } from './types_gateway_host'
 import type { GithubPrLinkCopy } from './types_github_pr'
 import type { InboxCopy } from './types_inbox'
+import type { LinearIssueLinkCopy } from './types_linear_issue'
 import type { MemoryLayersTranslations } from './types_memory_layers'
 import type { ModelMenuTranslations } from './types_model_menu'
 import type { ModelSettingsTranslations } from './types_model_settings'
@@ -111,6 +112,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   firstRun: FirstRunCopy
   externalOpenFailed: ExternalOpenFailedCopy
   githubPrLink: GithubPrLinkCopy
+  linearIssueLink: LinearIssueLinkCopy
   intro: {
     stock: Record<string, string[]>
     custom: (label: string) => string[]

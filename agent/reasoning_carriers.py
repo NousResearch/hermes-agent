@@ -22,6 +22,11 @@ from typing import Any, NamedTuple, Optional
 CARRIER_TYPE = "hermes.native_assistant"
 _GEMINI_KEY = "extra_content"
 
+# Anthropic-native thinking records carry a signed envelope that OpenAI-compatible
+# gateways cannot replay: OpenRouter answers HTTP 500 for every following turn.
+# shape_wire_carriers is only called on the OpenAI-compatible wire, so drop them there.
+_NATIVE_THINKING_TYPES = frozenset({"thinking", "redacted_thinking"})
+
 
 def declared_carrier_keys() -> tuple[tuple[str, ...], tuple[str, ...]]:
     """``(opaque keys, text keys)`` declared by the registered profiles, in registration order. Call once per
@@ -193,6 +198,7 @@ def _shape(msg: Any, route: _WireRoute) -> Any:
     details = msg.get("reasoning_details")
     details = details if isinstance(details, list) else []
     record = next((d for d in details if isinstance(d, dict) and d.get("type") == CARRIER_TYPE), None)
+    native_thinking = any(isinstance(d, dict) and d.get("type") in _NATIVE_THINKING_TYPES for d in details)
     tool_calls = msg.get("tool_calls")
     tool_calls = tool_calls if isinstance(tool_calls, list) else []
     fn_sig = not route.keep_fn_sig and any(
@@ -200,13 +206,14 @@ def _shape(msg: Any, route: _WireRoute) -> Any:
         for tc in tool_calls)
     # A persisted record's own keys are stripped too, so rows from an uninstalled provider plugin never leak.
     keys = route.keys if record is None else (*route.keys, *(k for k in record if k != "type" and k not in route.keys))
-    if record is None and not fn_sig and not any(k in msg for k in keys):
+    if record is None and not fn_sig and not native_thinking and not any(k in msg for k in keys):
         return msg
     out = {k: v for k, v in msg.items() if k not in keys}
     # Live history carries the keys top-level; a resumed row only has the persisted record.
     values = {**(record or {}), **{k: msg[k] for k in keys if k in msg}}
-    if record is not None:
-        rest = [d for d in details if d is not record]
+    if native_thinking or record is not None:
+        rest = [d for d in details
+                if d is not record and not (isinstance(d, dict) and d.get("type") in _NATIVE_THINKING_TYPES)]
         if rest:
             out["reasoning_details"] = rest
         else:

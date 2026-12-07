@@ -59,7 +59,7 @@ Rules worth knowing:
   registry fallback for multi-machine calls that do not name a machine.
   **Make primary** does not switch the current Sessions workspace; removing
   the primary falls back to the local entry.
-- **At startup, return to Sessions on the last-used machine** controls which
+- **At startup, return to Chats on the last-used machine** controls which
   machine Sessions opens after a full app restart. It is off by default, so
   Sessions opens on **Primary**. Turn it on to resume the most recent machine
   that connected successfully. A failed switch is never remembered, and a
@@ -281,7 +281,7 @@ others and lives on one machine.
   squares across the fleet, the strip condenses into one menu sectioned by
   machine.
 - The selected machine survives a quit and relaunch only when **Settings →
-  Machines → At startup, return to Sessions on the last-used machine** is on.
+  Machines → At startup, return to Chats on the last-used machine** is on.
   The preference and machine id live in the app's user-data registry, so
   replacing or updating the application bundle does not reset them.
 - With more than thirteen agents on the active machine, their avatar strip

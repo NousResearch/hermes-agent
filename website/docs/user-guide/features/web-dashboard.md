@@ -366,8 +366,8 @@ Create and manage scheduled cron jobs that run agent prompts on a recurring sche
 
 Create and manage [agents](../profiles.md) — isolated Hermes instances with their own config, skills, and sessions.
 
-- **Agent cards** — each shows its model/provider, skill count, gateway state, description, and badges (active, default, alias)
-- **Create** — name + optional clone-from-default / clone-everything / no-bundled-skills, description, and model; the dedicated Agent Builder page (`/profiles/new`) offers the full flow (model, MCPs, skills)
+- **Profile cards** — each shows its model/provider, skill count, gateway state, description, and badges (active, default, alias)
+- **Create** — name + optional clone-from-default / clone-everything / no-bundled-skills, description, and model; the dedicated Profile Builder page (`/profiles/new`) offers the full flow (model, MCPs, skills)
 - **Manage skills & tools** — jumps to the Skills page scoped to that agent (sets the sidebar agent switcher)
 - **Set as active** — flips the sticky default that **future CLI/gateway runs** pick up (same as `hermes profile use`). This does *not* change what the dashboard manages — that's the agent switcher's job
 - **Edit model / description / SOUL** — inline editors writing into that agent

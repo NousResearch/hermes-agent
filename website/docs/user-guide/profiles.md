@@ -22,7 +22,7 @@ These terms describe different parts of Hermes:
 
 - **Agent** is the persistent home for an assistant's configuration and data.
   It keeps the same state across conversations and restarts. Agents were called
-  profiles before, which is why the CLI manages them with **hermes profile**.
+  profiles before, which is why the CLI manages them with `hermes profile`.
 
 - **Running agent** is the Hermes assistant process that uses that configuration
   and state. "Hermes Agent" also names the product.
@@ -238,9 +238,9 @@ Agents are often confused with workspaces or sandboxes, but they are different t
 
 - An **agent** gives Hermes its own state directory: `config.yaml`, `.env`, `SOUL.md`, sessions, memory, logs, cron jobs, and gateway state.
 - A **workspace** or **working directory** is where terminal commands start. That is controlled separately by `terminal.cwd`.
-- A **sandbox** is what limits filesystem access. Agents do **not** sandbox the agent.
+- A **sandbox** is what limits filesystem access. Agents are **not** sandboxes.
 
-On the default `local` terminal backend, the agent still has the same filesystem access as your user account. An agent does not stop it from accessing folders outside the agent directory.
+On the default `local` terminal backend, the agent still has the same filesystem access as your user account. A separate agent does not stop it from accessing folders outside its own directory.
 
 If you want an agent to start in a specific project folder, set an explicit absolute `terminal.cwd` in that agent's `config.yaml`:
 
@@ -359,7 +359,7 @@ hermes profile export coder   # pack into coder.tar.gz (shareable; keys stripped
 hermes profile import coder.tar.gz   # install an archive as a new profile
 ```
 
-In chat, the same two live as `/export` and `/import` — and in the desktop app as **⌘K → Export/Import agent…**. See [Sharing an agent](#sharing-a-profile).
+In chat, the same two live as `/export` and `/import` — and in the desktop app as **⌘K → Export agent…** / **Import agent…**. See [Sharing an agent](#sharing-a-profile).
 
 ### Naming the default agent {#naming-the-default-profile}
 

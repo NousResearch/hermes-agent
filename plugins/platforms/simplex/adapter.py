@@ -577,9 +577,10 @@ class SimplexAdapter(BasePlatformAdapter):
             return
         msg_type_str = msg_content.get("type", "") if isinstance(msg_content, dict) else ""
         text = msg_content.get("text", "") if msg_type_str in _TEXT_BEARING_TYPES else ""
-        if chat_item.get("_hermes_attachment_only"):
-            text = ""
-        if not text and msg_type_str not in ("image", "file", "voice"):
+        attachment_only = bool(chat_item.get("_hermes_attachment_only"))
+        if attachment_only:
+            text = ""  # caption already delivered by the wait timeout; still deliver the file
+        if not text and not attachment_only and msg_type_str not in ("image", "file", "voice"):
             return
         is_group = chat_type == "group"
         if chat_type == "direct":

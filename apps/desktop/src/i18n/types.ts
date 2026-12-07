@@ -18,12 +18,14 @@ import type { BootTranslations } from './types_boot'
 import type { CatalogTranslations } from './types_catalog'
 import type { CatalogInstallTranslations } from './types_catalog_install'
 import type { ClarifyCopy } from './types_clarify'
+import type { CloudBrowserSignInCopy } from './types_cloud_sign_in'
 import type { ConnectorAccountsTranslations, ConnectorCardTranslations } from './types_connectors'
 import type { CronControlCopy } from './types_cron_control'
 import type { GatewayGroupOpenCopy, SkillDeepLinkCopy } from './types_deep_links'
 import type { ExternalOpenFailedCopy } from './types_external_open'
 import type { FirstRunCopy } from './types_first_run'
 import type { GatewayHostTranslations } from './types_gateway_host'
+import type { GithubPrLinkCopy } from './types_github_pr'
 import type { InboxCopy } from './types_inbox'
 import type { MemoryLayersTranslations } from './types_memory_layers'
 import type { ModelMenuTranslations } from './types_model_menu'
@@ -108,6 +110,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   inbox: InboxCopy
   firstRun: FirstRunCopy
   externalOpenFailed: ExternalOpenFailedCopy
+  githubPrLink: GithubPrLinkCopy
   intro: {
     stock: Record<string, string[]>
     custom: (label: string) => string[]
@@ -1179,7 +1182,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       scopesRestored: (profiles: string) => string
       scopeNotRestored: (profile: string, error: string) => string
     }
-    gateway: GatewayHostTranslations & {
+    gateway: CloudBrowserSignInCopy & GatewayHostTranslations & {
       loading: string
       title: string
       envOverride: string
@@ -1194,35 +1197,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       remoteAuthHint: string
       cloudTitle: string
       cloudDesc: string
-      cloudSignInTitle: string
-      cloudSignIn: string
-      cloudSignedIn: string
-      cloudNeedsSignIn: string
-      cloudSignedInDesc: string
-      cloudAgentsTitle: string
-      cloudOrgPickerTitle: string
-      cloudOrgSelect: string
-      cloudOrgChange: string
-      cloudOrgRole: (role: string) => string
-      cloudLoadingAgents: string
-      cloudNoAgents: { before: string; linkText: string; after: string }
-      cloudRefresh: string
-      cloudConnect: string
-      cloudSavedTitle: string
-      cloudSavedDesc: string
-      cloudUseSaved: string
-      cloudActive: string
-      cloudConnecting: string
-      cloudDiscoverFailed: string
       cloudConnectFailed: string
       cloudSignInFailed: string
-      cloudSignedOutTitle: string
-      cloudSignedOutMessage: string
-      cloudConnectedTitle: string
-      cloudConnectedPill: string
-      cloudConnectedTo: (name: string) => string
-      cloudAgentProvisioning: string
-      cloudStatusLabel: (status: string) => string
       remoteUrlTitle: string
       remoteUrlDesc: string
       probing: string

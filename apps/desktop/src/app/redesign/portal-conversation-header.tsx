@@ -8,10 +8,17 @@ import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'
 import { useSidebarEdges } from '@/app/shell/titlebar-controls'
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
+import { isOutsideChatRow } from '@/components/pane-shell/tree/model'
 import { tabStripVisibleForZone } from '@/components/pane-shell/tree/renderer/strip-visibility'
 import { paneChrome } from '@/components/pane-shell/tree/renderer/track-model'
 import type { ZoneHeaderHook } from '@/components/pane-shell/tree/renderer/zone-header-provider'
-import { $narrowViewport, activateTreePane, closeTabPane, isSessionStripPane } from '@/components/pane-shell/tree/store'
+import {
+  $layoutTree,
+  $narrowViewport,
+  activateTreePane,
+  closeTabPane,
+  isSessionStripPane
+} from '@/components/pane-shell/tree/store'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
@@ -92,7 +99,12 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   const conversation = usePortalConversation(options.active)
   useStore($tabStripDefault)
   const strip = tabStripVisibleForZone({ ...options, mode: node.tabStrip })
-  const sidePanel = portal && !node.minimized && isSidePanelZone(node.panes)
+  const tree = $layoutTree.get()
+  const sidePanel =
+    portal &&
+    !node.minimized &&
+    isSidePanelZone(node.panes) &&
+    !node.panes.some(id => isOutsideChatRow(tree, id))
 
   const toOverflowEntries = (): OverflowTabEntry[] =>
     options.shown.map(id => {

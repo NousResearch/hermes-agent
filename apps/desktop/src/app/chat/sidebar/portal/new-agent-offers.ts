@@ -12,13 +12,23 @@ import type { useSimplifiedAgents } from '../use-simplified-agents'
 
 export type MachineState = 'open' | 'connecting' | 'idle' | 'closed' | 'error'
 
+interface RosterSourceReach {
+  connectionId: null | string
+  error?: string
+  kind?: string
+  reachable?: boolean
+}
+
 /** A machine's state as the app knows it: the gateway's own for the window's machine, the roster's
- *  reach for another. */
+ *  reach for another. A sleeping Hermes Cloud machine is available like any reachable one: the
+ *  roster only stops BACKGROUND contact with it (it is not asked, so it is not woken), and opening
+ *  it or sending to it wakes it. Auto-saved and adopted rows read alike (the roster publishes both by
+ *  the machine link, `rosterSourceKind`). */
 export function machineState(
   connectionId: null | string,
   selected: boolean,
   gatewayState: MachineState,
-  roster: null | { sources: readonly { connectionId: null | string; reachable?: boolean }[] }
+  roster: null | { sources: readonly RosterSourceReach[] }
 ): MachineState {
   const source = roster?.sources.find(source => source.connectionId === connectionId)
 
@@ -49,7 +59,8 @@ interface Machine {
 
 /** A listed machine and where New agent stands for it: the owner to open the dialog for, or what
  *  it waits for. */
-export type NewAgentOffer = Machine & ({ owner: AgentSettingsOwner; waiting?: never } | { owner?: never; waiting: string })
+export type NewAgentOffer = Machine &
+  ({ owner: AgentSettingsOwner; waiting?: never } | { owner?: never; waiting: string })
 
 /** New agent for every machine the sidebar lists, in the list's order. A machine's row and the
  *  Agents header both read this, so they cannot say different things about the same machine. */
@@ -76,7 +87,11 @@ export function useNewAgentOffers({ agents, owner }: ReturnType<typeof useSimpli
     // profile list: a row listed only for its chats may be of a profile the machine no longer has,
     // and the dialog reads and creates through this one.
     const rostered = roster?.agents.find(agent => agent.connectionId === connectionId && agent.reachable !== false)
-    const profile = rostered ? rostered.targetProfile || rostered.profile : connectionId === owner ? profiles[0]?.name : undefined
+    const profile = rostered
+      ? rostered.targetProfile || rostered.profile
+      : connectionId === owner
+        ? profiles[0]?.name
+        : undefined
 
     return profile
       ? { ...machine, owner: { connectionId: agentMachine(connectionId), profile }, tip: t.profiles.newProfile }

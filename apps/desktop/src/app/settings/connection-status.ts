@@ -33,7 +33,9 @@ export function connectionStatus(connectionId: string, facts: ConnectionFacts): 
 
   const source = facts.roster?.sources.find(entry => entry.connectionId === connectionId)
 
-  if (!source || (!source.reachable && source.error === 'connect-on-demand')) {
+  // A deferred source keeps a seeded or last-known agent list (`reachable`), not a live answer: a
+  // sleeping Hermes Cloud machine read CONNECTED.
+  if (!source || source.error === 'connect-on-demand') {
     return null
   }
 

@@ -6,13 +6,16 @@ import {
   split as createSplit,
   findGroupOfPane,
   type GroupNode,
+  isOutsideChatRow,
   type LayoutNode,
   normalize,
   removePane,
+  rowHoldingChat,
   type SplitNode
 } from '@/components/pane-shell/tree/model'
 import type { PaneSizing } from '@/components/pane-shell/tree/renderer/track-model'
 import {
+  $activePresetId,
   $collapsedTreeSides,
   $dismissedPanes,
   $hiddenTreePanes,
@@ -29,13 +32,13 @@ import {
   persistTree,
   restoreTreePane,
   revealTreePane,
-  rootRow,
   setTreePaneHidden,
   setTreeSideCollapsed
 } from '@/components/pane-shell/tree/store'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { $interfaceMode } from '@/store/interface-mode'
 import { $rightRailActiveTabId } from '@/store/layout'
+import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { $overviewOpen, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $paneStates, setPaneWidthOverride } from '@/store/panes'
 import { $visiblePreviewTabs, browserTabFor } from '@/store/preview'
@@ -120,9 +123,14 @@ const builtInTools = (zone: GroupNode) => zone.panes.filter(id => BUILT_IN_TOOLS
 // them. One tool alone in a zone is where a classic layout (or the user) put it, and is gathered on
 // its next reveal. A zone the user tiled with Browser tabs alone is theirs.
 const isToolPanel = (zone: GroupNode) =>
-  !zone.panes.includes('workspace') && builtInTools(zone) > 0 && zone.panes.filter(isTool).length > 1
+  !zone.panes.includes('workspace') &&
+  !zone.panes.includes('sessions') &&
+  builtInTools(zone) > 0 &&
+  zone.panes.filter(isTool).length > 1
 
 const zones = (node: LayoutNode): GroupNode[] => (node.type === 'group' ? [node] : node.children.flatMap(zones))
+
+const sidePanelSearchRoot = (tree: LayoutNode): LayoutNode => rowHoldingChat(tree) ?? tree
 
 /** The redesign's one tool panel: the zone holding the most built-in tools, the first in the tree's
  *  order on a tie. A tool can leave the tree (its tab's Close); the tools that remain are still the
@@ -130,7 +138,7 @@ const zones = (node: LayoutNode): GroupNode[] => (node.type === 'group' ? [node]
 function toolPanel(tree: LayoutNode): GroupNode | null {
   let panel: GroupNode | null = null
 
-  for (const zone of zones(tree)) {
+  for (const zone of zones(sidePanelSearchRoot(tree))) {
     if (isToolPanel(zone) && builtInTools(zone) > (panel ? builtInTools(panel) : 0)) {
       panel = zone
     }
@@ -160,7 +168,7 @@ export function portalPreviewHostPane(): null | string {
   const candidates = (
     panel
       ? [panel.active, ...panel.panes]
-      : zones(tree)
+      : zones(sidePanelSearchRoot(tree))
           .filter(zone => !zone.panes.includes('workspace') && !zone.panes.includes('sessions'))
           .flatMap(zone => zone.panes)
   ).filter((id): id is string => Boolean(id))
@@ -175,7 +183,7 @@ export function inDeveloperToolPanel(paneId: string): boolean {
   const tree = $portalShell.get() ? $layoutTree.get() : null
   const zone = tree ? findGroupOfPane(tree, paneId) : null
 
-  return zone !== null && isToolPanel(zone)
+  return zone !== null && isToolPanel(zone) && !isOutsideChatRow(tree, paneId)
 }
 
 /** Replace the split node `row` with `nextRow`, preserving the rest of the tree. */
@@ -207,26 +215,6 @@ function dockPanesInRootPanel(paneIds: readonly string[], activeId: string): voi
     return
   }
 
-  const rowHoldingChat = (node: LayoutNode): SplitNode | null => {
-    if (node.type !== 'split') {
-      return null
-    }
-
-    if (node.orientation === 'row' && node.children.some(child => allPaneIds(child).includes('workspace'))) {
-      return node
-    }
-
-    for (const child of node.children) {
-      const hit = rowHoldingChat(child)
-
-      if (hit) {
-        return hit
-      }
-    }
-
-    return null
-  }
-
   const row = rowHoldingChat(without)
   const mainIndex = row?.children.findIndex(child => allPaneIds(child).includes('workspace')) ?? -1
   const block = createGroup([...paneIds], { active: activeId })
@@ -251,6 +239,77 @@ function dockPanesInRootPanel(paneIds: readonly string[], activeId: string): voi
   $userPlacedPanes.set(new Set([...$userPlacedPanes.get(), ...paneIds]))
 }
 
+const toolsTrappedInSessions = (tree: LayoutNode): string[] =>
+  findGroupOfPane(tree, 'sessions')?.panes.filter(isTool) ?? []
+
+const isRightRootPanel = (panel: GroupNode | null, tree: LayoutNode): boolean => {
+  const row = panel ? rowHoldingChat(tree) : null
+
+  if (!row || !panel) {
+    return false
+  }
+
+  const mainIndex = row.children.findIndex(child => allPaneIds(child).includes('workspace'))
+  const panelIndex = row.children.indexOf(panel)
+
+  return mainIndex >= 0 && panelIndex > mainIndex
+}
+
+function visibleRightTool(tree: LayoutNode): null | string {
+  const existingPanel = toolPanel(tree)
+
+  if (isRightRootPanel(existingPanel, tree) && existingPanel?.active && isPaneVisible(existingPanel.active)) {
+    return existingPanel.active
+  }
+
+  const row = rowHoldingChat(tree)
+
+  if (!row) {
+    return null
+  }
+
+  const mainIndex = row.children.findIndex(child => allPaneIds(child).includes('workspace'))
+
+  if (mainIndex < 0) {
+    return null
+  }
+
+  for (const zone of row.children.slice(mainIndex + 1).flatMap(zones)) {
+    if (zone.panes.includes('workspace') || zone.panes.includes('sessions')) {
+      continue
+    }
+
+    const tab = zone.active ?? zone.panes[0]
+
+    if (tab && BUILT_IN_TOOLS.includes(tab) && isPaneVisible(tab)) {
+      return tab
+    }
+  }
+
+  return null
+}
+
+export function evacuateToolsFromSessions(): boolean {
+  if (!panelDocked() || $chatOnboardingSolo.get() || $activePresetId.get() === 'demo') {
+    return false
+  }
+
+  const tree = $layoutTree.get()
+  const trapped = tree ? toolsTrappedInSessions(tree) : []
+
+  if (!tree || trapped.length === 0) {
+    return false
+  }
+
+  const active =
+    visibleRightTool(tree) ??
+    trapped.find(isPaneVisible) ??
+    (trapped.includes(OVERVIEW_PANE_ID) ? OVERVIEW_PANE_ID : trapped[0])
+  prepareDeveloperToolPanel(active)
+
+  return true
+}
+
 /** A deliberate tool reveal uses one side panel, retaining every pane and shell. */
 export function prepareDeveloperToolPanel(paneId: string): void {
   if (!panelDocked()) {
@@ -259,29 +318,28 @@ export function prepareDeveloperToolPanel(paneId: string): void {
 
   const tree = $layoutTree.get()
 
-  if (!tree) {
+  if (!tree || isOutsideChatRow(tree, paneId)) {
     return
   }
 
   const main = findGroupOfPane(tree, 'workspace')
   const panel = toolPanel(tree)
-  // Only a column already standing in the ROOT ROW is the settled panel. A
-  // cold boot can dock Overview alone at the root and stack the preview on it
-  // while Files/Review/Terminal still rest in their own columns, so a root
-  // panel is topped up with every missing built-in tool instead of trusted as
-  // complete. Anything not in the root row is gathered anew below.
-  const panelInRoot = panel && Boolean(rootRow()?.children.includes(panel))
+  const panelInRoot = isRightRootPanel(panel, tree)
+  const trappedInSessions = toolsTrappedInSessions(tree)
 
   if (!main) {
     return
   }
 
+  const gatherable = (id: string) =>
+    Boolean(findGroupOfPane(tree, id)) && (id === paneId || !isOutsideChatRow(tree, id))
+
   if (panel && panelInRoot) {
     const inPanel = new Set(panel.panes)
     let gathered = false
 
-    for (const id of [OVERVIEW_PANE_ID, ...TOOLS, paneId]) {
-      if (!inPanel.has(id) && findGroupOfPane(tree, id)) {
+    for (const id of [...new Set([OVERVIEW_PANE_ID, ...TOOLS, ...trappedInSessions, paneId])]) {
+      if (!inPanel.has(id) && gatherable(id)) {
         moveTreePane(id, { groupId: panel.id, pos: 'center' })
         inPanel.add(id)
         gathered = true
@@ -302,9 +360,9 @@ export function prepareDeveloperToolPanel(paneId: string): void {
     return
   }
 
-  const panes = [...new Set([...(panel?.panes ?? []), OVERVIEW_PANE_ID, ...TOOLS, paneId])].filter(id =>
-    findGroupOfPane(tree, id)
-  )
+  const panes = [
+    ...new Set([...(panel?.panes ?? []), ...trappedInSessions, OVERVIEW_PANE_ID, ...TOOLS, paneId])
+  ].filter(gatherable)
   // Split the ROW holding the chat, never the group's own column: Basic/Focus
   // nest `workspace` in a column, where a group-relative move would park the
   // panel inside the chat's column split.
@@ -320,7 +378,12 @@ export function hideDeveloperToolPanel(paneId: string): boolean {
   }
 
   const tree = $layoutTree.get()
-  const panel = tree && findGroupOfPane(tree, paneId)
+
+  if (!tree || isOutsideChatRow(tree, paneId)) {
+    return false
+  }
+
+  const panel = findGroupOfPane(tree, paneId)
 
   if (!panel || !isToolPanel(panel)) {
     return false
@@ -350,8 +413,8 @@ function hideTool(id: string): void {
   }
 }
 
-// The side's tools on screen: the built-in ones wherever they stand, and the Browser tabs in the
-// panel. Browser tabs the user tiled into a zone of their own are theirs, not the side.
+// The side's tools on screen: built-in tools inside the chat row, and Browser tabs in the side
+// panel. Dedicated bottom-band tools (Terminal deck, Quad) and user-tiled Browser zones own themselves.
 const shownTools = (): string[] => {
   const tree = $layoutTree.get()
 
@@ -362,7 +425,10 @@ const shownTools = (): string[] => {
   const panel = toolPanel(tree)
 
   return allPaneIds(tree).filter(
-    id => (BUILT_IN_TOOLS.includes(id) || (isTool(id) && panel?.panes.includes(id))) && isPaneVisible(id)
+    id =>
+      !isOutsideChatRow(tree, id) &&
+      (BUILT_IN_TOOLS.includes(id) || (isTool(id) && panel?.panes.includes(id))) &&
+      isPaneVisible(id)
   )
 }
 
@@ -406,6 +472,7 @@ export function toggleDeveloperToolPanel(): boolean {
 
     openOverviewPane()
     setTreeSideCollapsed('right', false)
+    prepareDeveloperToolPanel(OVERVIEW_PANE_ID)
     revealTreePane(OVERVIEW_PANE_ID)
     restoreTreePane(OVERVIEW_PANE_ID)
     prepareDeveloperToolPanel(OVERVIEW_PANE_ID)
@@ -421,6 +488,7 @@ export function toggleDeveloperToolPanel(): boolean {
     pluginPanes.forEach(restoreTreePane)
 
     if (target !== OVERVIEW_PANE_ID) {
+      prepareDeveloperToolPanel(target)
       revealTreePane(target)
       prepareDeveloperToolPanel(target)
     } else if (!$overviewOpen.get()) {

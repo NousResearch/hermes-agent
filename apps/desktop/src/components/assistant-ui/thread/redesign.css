@@ -635,8 +635,9 @@
   color: var(--portal-text-primary);
 }
 
+/* Zero flex-basis keeps sibling .tool-summary-count out of shrink mode until the title reaches 0px. */
 :root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary] .tool-summary-title {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
   color: var(--portal-text-primary);
@@ -766,13 +767,14 @@
   color: var(--portal-text-secondary);
 }
 
+/* Zero flex-basis keeps sibling [data-slot='tool-meta'] out of shrink mode until the title reaches 0px. */
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
   [data-tool-group]:not([data-tool-count='1'])
   > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row]
   [data-slot='tool-title'] {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   color: var(--portal-text-primary);
   font-size: var(--portal-conversation-meta-size);

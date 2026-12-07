@@ -462,7 +462,7 @@ function AppearanceThemeSettings({
   // The default-theme badge belongs to the redesign's theme picker (856:2641); classic never drew it.
   const redesign = usePortalShell()
   const { themeName, defaultThemeName, mode, resolvedMode, availableThemes, setTheme, setMode } = useTheme()
-  const defaultLabel = appearanceOverviewCopy(locale).default
+  const defaultLabel = appearanceOverviewCopy(locale).defaultBadge
   const installs = useStore($marketplaceInstalls)
   const profiles = useStore($profiles)
   const activeProfileKey = normalizeProfileKey(useStore($activeGatewayProfile))

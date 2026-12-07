@@ -1349,13 +1349,19 @@ function Get-CommittedReceiptOutcome {
     # hermes_constants.get_default_hermes_root: a <root>\profiles\<name> home files under <root>
     $parent = Split-Path -Parent $root
     if ($parent -and (Split-Path -Leaf $parent) -eq 'profiles') { $root = Split-Path -Parent $parent }
-    $path = Join-Path $root 'logs\update_receipts\latest.json'
-    $receipt = $null
-    try { $receipt = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json } catch { return $null }
-    if ($null -eq $receipt -or -not $script:UpdateCorrelation) { return $null }
-    if ([string]$receipt.correlation_id -cne $script:UpdateCorrelation -or -not $receipt.finished_at) { return $null }
-    $outcome = [string]$receipt.outcome
-    if ($outcome -cin @('success', 'partial', 'interrupted')) { return $outcome }
+    if (-not $script:UpdateCorrelation) { return $null }
+    # The first pointer holding this run closed: latest.json when latest-update.json is missing or
+    # unreadable, or still shows the run open because a pre-PMF-01 parent closed it in latest.json.
+    foreach ($name in @('latest-update.json', 'latest.json')) {
+        $path = Join-Path $root "logs\update_receipts\$name"
+        $receipt = $null
+        try { $receipt = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json } catch { continue }
+        if ($null -eq $receipt) { continue }
+        if ([string]$receipt.correlation_id -cne $script:UpdateCorrelation -or -not $receipt.finished_at) { continue }
+        $outcome = [string]$receipt.outcome
+        if ($outcome -cin @('success', 'partial', 'interrupted')) { return $outcome }
+        return $null
+    }
     return $null
 }
 

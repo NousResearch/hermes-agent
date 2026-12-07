@@ -36,6 +36,7 @@ from hermes_cli.session_listing import subagent_listing_scope
 from hermes_cli.web_deps import late
 from hermes_cli.config import get_process_hermes_home
 from hermes_cli.isolated_scope import scope_to_launch_profile
+from hermes_cli.managed_scope import get_managed_dir
 from hermes_cli.profiles import ProfileIdentitySettlementPending
 from hermes_cli.web_server_gateway import _strip_session_list_rows
 from hermes_cli.web_server_profiles import (
@@ -261,12 +262,62 @@ def _stat_fingerprint(path: Path):
         stat = path.stat()
     except OSError:
         return None
-    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 
 
 def _sidebar_db_fingerprint(db_path: Path):
     """Track SQLite content changes through the main DB and its WAL."""
-    return (_stat_fingerprint(db_path), _stat_fingerprint(Path(f"{db_path}-wal")))
+    # SQLite creates a 0-byte -wal on read-only open when no writer is active; empty WAL carries zero frames.
+    wal_fp = _stat_fingerprint(Path(f"{db_path}-wal"))
+    if wal_fp is not None and wal_fp[2] == 0:
+        wal_fp = None
+    return (_stat_fingerprint(db_path), wal_fp)
+
+
+def _managed_config_fingerprint():
+    managed_dir = get_managed_dir()
+    if managed_dir is None:
+        return None
+    return (str(managed_dir), _stat_fingerprint(managed_dir / "config.yaml"))
+
+
+def _sidebar_targets_fingerprint(
+    log_label: str,
+    profile: Optional[str],
+    *,
+    include_projects_db: bool = False,
+    include_storage_state: bool = False,
+) -> tuple[Any, ...]:
+    targets = _scoped_profile_targets(log_label, profile)
+    entries = []
+    for name, home in targets:
+        home_path = Path(home)
+        scope = profile_scope(home=home_path)
+        db_path = store_location(scope)
+        db_fp = (str(db_path), _sidebar_db_fingerprint(db_path)) if db_path is not None else None
+        projects_fp = _sidebar_db_fingerprint(home_path / "projects.db") if include_projects_db else None
+        storage_fp = storage_health(scope).storage_state().value if include_storage_state else None
+        entries.append((
+            name, str(home_path), db_fp, _stat_fingerprint(home_path / "config.yaml"),
+            projects_fp, storage_fp,
+        ))
+    return (_managed_config_fingerprint(), tuple(entries))
+
+
+def _sidebar_sessions_fingerprint(arguments: dict[str, Any]) -> tuple[Any, ...]:
+    return _sidebar_targets_fingerprint(
+        "GET /api/profiles/sessions/sidebar",
+        arguments.get("recents_profile"),
+        include_storage_state=True,
+    )
+
+
+def _sidebar_projects_tree_fingerprint(arguments: dict[str, Any]) -> tuple[Any, ...]:
+    return _sidebar_targets_fingerprint(
+        "GET /api/profiles/projects/tree",
+        arguments.get("profile"),
+        include_projects_db=True,
+    )
 
 
 def _sidebar_profile_cache_get(key):
@@ -330,29 +381,45 @@ def _profiles_failed(errors: list[dict[str, str]]) -> dict[str, dict[str, Any]]:
     }
 
 
-def _sidebar_singleflight_cache(func):
-    """Coalesce concurrent sidebar scans and briefly reuse their response.
+def _sidebar_singleflight_cache(
+    func: Optional[Callable[..., Any]] = None,
+    *,
+    fingerprint: Optional[Callable[[dict[str, Any]], Any]] = None,
+):
+    """Coalesce concurrent sidebar scans and reuse their response while target DBs are unchanged.
 
     Every uncached refresh opens every profile database; desktop poll bursts overlap identical
     scans in AnyIO worker threads, starving the uvicorn loop for the GIL. The TTL bounds UI
-    staleness; the single-flight lock guarantees one expensive scan at a time. Cached values
-    are copied on store and hit so serialization or a caller cannot mutate shared state.
+    staleness; ``fingerprint`` invalidates immediately when any target database, config, or
+    served profile set changes; the single-flight lock guarantees one expensive scan at a time.
+    Cached values are copied on store and hit so serialization or a caller cannot mutate shared
+    state.
     """
+    if func is None:
+        return functools.partial(_sidebar_singleflight_cache, fingerprint=fingerprint)
+
     signature = inspect.signature(func)
     cache = OrderedDict()
     cache_lock = threading.Lock()
     refresh_lock = threading.Lock()
     miss = object()
 
-    def _lookup(key):
+    def _lookup(key, current_fp, *, evict_mismatch: bool = False):
         now = time.monotonic()
         with cache_lock:
             item = cache.get(key)
-            if item is None or now >= item[0]:
+            if item is None:
+                return miss
+            if now >= item[0]:
                 cache.pop(key, None)
                 return miss
+            if item[2] != current_fp:
+                if evict_mismatch:
+                    cache.pop(key, None)
+                return miss
             cache.move_to_end(key)
-            return copy.deepcopy(item[1])
+            snapshot = item[1]
+        return copy.deepcopy(snapshot)
 
     @functools.wraps(func)
     def wrapped(*args, **kwargs):
@@ -363,14 +430,16 @@ def _sidebar_singleflight_cache(func):
         bound = signature.bind(*args, **kwargs)
         bound.apply_defaults()
         key = tuple(bound.arguments.items())
-        cached = _lookup(key)
+        current_fp = fingerprint(bound.arguments) if fingerprint is not None else None
+        cached = _lookup(key, current_fp)
         if cached is not miss:
             return cached
 
         # A plain Lock is intentional: FastAPI executes this sync handler in the AnyIO
         # worker pool, so contenders sleep without holding the GIL.
         with refresh_lock:
-            cached = _lookup(key)
+            current_fp = fingerprint(bound.arguments) if fingerprint is not None else None
+            cached = _lookup(key, current_fp, evict_mismatch=True)
             if cached is not miss:
                 return cached
             result = func(*args, **kwargs)
@@ -385,7 +454,7 @@ def _sidebar_singleflight_cache(func):
                 _log.exception("sidebar response could not be cached")
                 return result
             with cache_lock:
-                cache[key] = (time.monotonic() + ttl, snapshot)
+                cache[key] = (time.monotonic() + ttl, snapshot, current_fp)
                 cache.move_to_end(key)
                 while len(cache) > _SIDEBAR_CACHE_MAX_ENTRIES:
                     cache.popitem(last=False)
@@ -471,7 +540,7 @@ def get_profiles_sessions(
 
 
 @sessions_router.get("/api/profiles/sessions/sidebar")
-@_sidebar_singleflight_cache
+@_sidebar_singleflight_cache(fingerprint=_sidebar_sessions_fingerprint)
 def get_profiles_sessions_sidebar(
     recents_profile: str = "all", recents_limit: int = 20, recents_exclude: str | None = None,
     cron_limit: int = 50, messaging_limit: int = 100, messaging_exclude: str | None = None):
@@ -679,7 +748,7 @@ def _merge_profile_tree(
 
 
 @sessions_router.get("/api/profiles/projects/tree")
-@_sidebar_singleflight_cache
+@_sidebar_singleflight_cache(fingerprint=_sidebar_projects_tree_fingerprint)
 def get_profiles_projects_tree(preview_limit: int = 3, session_limit: int = 2000, profile: Optional[str] = None):
     """Project tree for every profile at once, for the all-profiles sidebar.
 

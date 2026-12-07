@@ -11,12 +11,7 @@ import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
 import { tabStripVisibleForZone } from '@/components/pane-shell/tree/renderer/strip-visibility'
 import { paneChrome } from '@/components/pane-shell/tree/renderer/track-model'
 import type { ZoneHeaderHook } from '@/components/pane-shell/tree/renderer/zone-header-provider'
-import {
-  $layoutTree,
-  $narrowViewport,
-  activateTreePane,
-  closeTabPane
-} from '@/components/pane-shell/tree/store'
+import { $layoutTree, $narrowViewport, activateTreePane, closeTabPane } from '@/components/pane-shell/tree/store'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {

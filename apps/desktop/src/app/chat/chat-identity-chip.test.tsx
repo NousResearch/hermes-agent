@@ -143,8 +143,24 @@ describe('floating chat identity chip', () => {
   beforeEach(() => {
     setPortalPreferred(true)
     $profiles.set([
-      { has_env: false, is_default: true, model: null, name: 'default', path: '/p/default', provider: null, skill_count: 0 },
-      { has_env: false, is_default: false, model: null, name: 'research', path: '/p/research', provider: null, skill_count: 0 }
+      {
+        has_env: false,
+        is_default: true,
+        model: null,
+        name: 'default',
+        path: '/p/default',
+        provider: null,
+        skill_count: 0
+      },
+      {
+        has_env: false,
+        is_default: false,
+        model: null,
+        name: 'research',
+        path: '/p/research',
+        provider: null,
+        skill_count: 0
+      }
     ])
     $activeSessionId.set('runtime-bot')
     $awaitingResponse.set(false)
@@ -219,7 +235,15 @@ describe('floating chat identity chip', () => {
 
   it('renders nothing for a non-bot chat on a single-agent setup', () => {
     $profiles.set([
-      { has_env: false, is_default: true, model: null, name: 'default', path: '/p/default', provider: null, skill_count: 0 }
+      {
+        has_env: false,
+        is_default: true,
+        model: null,
+        name: 'default',
+        path: '/p/default',
+        provider: null,
+        skill_count: 0
+      }
     ])
     $selectedStoredSessionId.set('regular-chat')
     $activeSessionId.set('runtime-regular')
@@ -231,7 +255,9 @@ describe('floating chat identity chip', () => {
   it('shows the owning core agent on a populated regular chat once two agents exist', () => {
     $selectedStoredSessionId.set('regular-chat')
     $activeSessionId.set('runtime-regular')
-    $sessions.set([{ connection_id: 'local', id: 'regular-chat', message_count: 2, profile: 'research', title: 'Notes' } as never])
+    $sessions.set([
+      { connection_id: 'local', id: 'regular-chat', message_count: 2, profile: 'research', title: 'Notes' } as never
+    ])
     renderInApp(<ChatView {...chatProps()} />)
 
     expect(screen.getByText('research')).toBeTruthy()

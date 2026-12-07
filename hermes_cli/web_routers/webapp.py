@@ -19,7 +19,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from hermes_cli.dashboard_auth.request_utils import _http_origin
 from hermes_cli.web_server_surface import policy, private_launch
 from hermes_cli.web_session_sockets import (
-    GATEWAY_SOCKET, HOST_TERMINAL_SOCKET, PLUGIN_SOCKET, RELAY_SOCKET,
+    GATEWAY_SOCKET, HOST_TERMINAL_SOCKET, MAX_BATCH_TICKETS, PLUGIN_SOCKET, RELAY_SOCKET,
     SPEAK_STREAM_SOCKET, TRANSCRIBE_STREAM_SOCKET, validate_plugin_id)
 
 _log = logging.getLogger("hermes_cli.web_server")
@@ -246,9 +246,8 @@ SOCKET_TICKETS: dict[str, tuple[str, bool]] = {
 }
 
 #: One dial, one ticket — but a reconnect burst dials one socket per session, so the ROUND TRIP is
-#: worth batching. 64 is well past the largest burst measured on a real wake (9, #165247) and bounds
-#: one request's mint work.
-MAX_BATCH_TICKETS = 64
+#: worth batching. ``MAX_BATCH_TICKETS`` (64) is well past the largest burst measured on a real
+#: wake (9, #165247) and bounds one request's mint work.
 
 
 def _refuse_oversized_batch(asked: int) -> None:

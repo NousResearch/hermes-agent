@@ -20,7 +20,8 @@ import { $paneVisible } from '@/components/pane-shell/tree/store'
 import { Badge } from '@/components/ui/badge'
 import { Codicon } from '@/components/ui/codicon'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
-import { useI18n } from '@/i18n'
+import type { DesktopUpdateStatus } from '@/global'
+import { type Translations, useI18n } from '@/i18n'
 import { statusBarGatewayHealth } from '@/lib/gateway-health-pill'
 import {
   Activity,
@@ -126,6 +127,71 @@ function versionItem(
     toggleLabel,
     variant: 'action'
   }
+}
+
+/** First non-sentinel version string across fallback sources (`status`, update check, `/api/health`). */
+function firstKnownVersion(...candidates: readonly (null | string | undefined)[]): string | undefined {
+  return candidates.find((value): value is string => Boolean(value && value !== 'unknown'))
+}
+
+interface BackendVersionItemInput {
+  applyApplying: boolean
+  applyMessage: string
+  applyStage: string
+  cloudOwnsBackend: boolean
+  connectionMode: string | undefined
+  copy: Translations['shell']['statusbar']
+  desktopBackendVersion: string | undefined
+  rollbackBody: (version: string) => string
+  status: DesktopUpdateStatus | null
+  statusVersion: string | undefined
+  waitCopy: Translations['updates']['wait']
+  waitingCount: number
+  waitingForIdle: boolean
+}
+
+/** Build the remote-mode backend version/update/waiting statusbar item. */
+function buildBackendVersionItem({
+  applyApplying,
+  applyMessage,
+  applyStage,
+  cloudOwnsBackend,
+  connectionMode,
+  copy,
+  desktopBackendVersion,
+  rollbackBody,
+  status,
+  statusVersion,
+  waitCopy,
+  waitingCount,
+  waitingForIdle
+}: BackendVersionItemInput): StatusbarItem | null {
+  // Hermes Cloud updates its agents itself: no backend pill, as outside remote mode.
+  if (connectionMode !== 'remote' || cloudOwnsBackend) {
+    return null
+  }
+
+  const restarting = applyStage === 'restart'
+  const applying = applyApplying || restarting
+  const waitingHint = waitingForIdle ? waitCopy.pillHint(waitingCount) : undefined
+  const waitingTooltip = waitingForIdle ? waitCopy.pillTooltip(Math.max(1, waitingCount)) : undefined
+
+  const resolved = resolveVersionStatus({
+    applying,
+    applyMessage,
+    behind: status?.behind ?? 0,
+    copy,
+    remote: true,
+    restarting,
+    rollback: rollbackSentence(status, rollbackBody),
+    target: 'backend',
+    updateAvailable: status?.updateAvailable,
+    version: firstKnownVersion(statusVersion, status?.currentVersion, desktopBackendVersion),
+    waitingHint,
+    waitingTooltip
+  })
+
+  return versionItem('backend', resolved, applying, copy.toggleBackendVersion)
 }
 
 /** The free model a trial runs on, named on the Sign in chip; null for a guest without the trial. */
@@ -487,50 +553,39 @@ export function useStatusbarItems({
     rollbackBody
   ])
 
-  const backendVersionItem = useMemo<StatusbarItem | null>(() => {
-    // Hermes Cloud updates its agents itself: no backend pill, as outside remote mode.
-    if (connection?.mode !== 'remote' || cloudOwnsUpdates.backend) {
-      return null
-    }
-
-    const applying = backendUpdateApply.applying || backendUpdateApply.stage === 'restart'
-    const waitingCount = backendUpdateWait.activeWork.length
-    const waitingHint = backendUpdateWait.waitingForIdle ? t.updates.wait.pillHint(waitingCount) : undefined
-
-    const waitingTooltip = backendUpdateWait.waitingForIdle
-      ? t.updates.wait.pillTooltip(Math.max(1, waitingCount))
-      : undefined
-
-    const status = resolveVersionStatus({
-      applying,
-      applyMessage: backendUpdateApply.message,
-      behind: backendUpdateStatus?.behind ?? 0,
+  const backendVersionItem = useMemo<StatusbarItem | null>(
+    () =>
+      buildBackendVersionItem({
+        applyApplying: backendUpdateApply.applying,
+        applyMessage: backendUpdateApply.message,
+        applyStage: backendUpdateApply.stage,
+        cloudOwnsBackend: cloudOwnsUpdates.backend,
+        connectionMode: connection?.mode,
+        copy,
+        desktopBackendVersion: desktopVersion?.backendVersion,
+        rollbackBody,
+        status: backendUpdateStatus,
+        statusVersion: statusSnapshot?.version,
+        waitCopy: t.updates.wait,
+        waitingCount: backendUpdateWait.activeWork.length,
+        waitingForIdle: backendUpdateWait.waitingForIdle
+      }),
+    [
+      cloudOwnsUpdates.backend,
+      connection?.mode,
+      desktopVersion?.backendVersion,
+      statusSnapshot?.version,
+      backendUpdateStatus,
+      rollbackBody,
+      backendUpdateApply.applying,
+      backendUpdateApply.message,
+      backendUpdateApply.stage,
+      backendUpdateWait.activeWork.length,
+      backendUpdateWait.waitingForIdle,
       copy,
-      remote: true,
-      restarting: backendUpdateApply.stage === 'restart',
-      rollback: rollbackSentence(backendUpdateStatus, rollbackBody),
-      target: 'backend',
-      updateAvailable: backendUpdateStatus?.updateAvailable,
-      version: statusSnapshot?.version,
-      waitingHint,
-      waitingTooltip
-    })
-
-    return versionItem('backend', status, applying, copy.toggleBackendVersion)
-  }, [
-    cloudOwnsUpdates.backend,
-    connection?.mode,
-    statusSnapshot?.version,
-    backendUpdateStatus,
-    rollbackBody,
-    backendUpdateApply.applying,
-    backendUpdateApply.message,
-    backendUpdateApply.stage,
-    backendUpdateWait.activeWork.length,
-    backendUpdateWait.waitingForIdle,
-    copy,
-    t.updates.wait
-  ])
+      t.updates.wait
+    ]
+  )
 
   const showLegacySelectors = sessionsShowing && !simplifiedAgents
 

@@ -39,6 +39,12 @@ function mount(canonical = false, extra: (method: string, params: any) => unknow
       })
     }
 
+    if (method === 'image.attach_bytes') {
+      images.set(params.session_id, [...(images.get(params.session_id) ?? []), '/srv/staged.png'])
+
+      return Promise.resolve({ path: '/srv/staged.png' })
+    }
+
     if (method === 'image.detach') {
       images.set(params.session_id, (images.get(params.session_id) ?? []).filter(path => path !== params.path))
     } else if (!method.startsWith('complete.') && !['command.observe', 'prompt.submit', 'shared_metrics.slash_command', 'input.detect_drop'].includes(method)) {
@@ -552,5 +558,53 @@ it('a canonical gateway drops a chip without an RPC detach or a false warning', 
 
     expect(h.request.mock.calls.some(([method]) => method === 'image.detach')).toBe(false)
     expect(h.sys.mock.calls.flat()).not.toEqual(expect.arrayContaining([expect.stringContaining('warning:')]))
+  } finally { h.close() }
+})
+
+/**
+ * A remote canonical session is the exception that proves the staging question is per-file: the chips
+ * are canonical, but `stageImagePath` uploads the bytes, so the gateway holds a copy that must be
+ * dropped. Guarding on `isCanonical` alone lost exactly this case.
+ */
+it('a remote canonical gateway still detaches the copy it uploaded', async () => {
+  const h = mount(true)
+  vi.stubEnv('HERMES_TUI_GATEWAY_URL', 'https://gateway.example/rpc')
+  const path = join(h.home, 'shot.png')
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nL8AAAAASUVORK5CYII=', 'base64')
+  writeFileSync(path, bytes)
+
+  try {
+    await h.submit(`/image ${path}`)
+    await vi.waitFor(() => expect(h.composer.refs.tokensRef.current).toHaveLength(1))
+    expect(h.images.get('owner')).toEqual(['/srv/staged.png'])
+
+    h.composer.actions.dropLastImage()
+    await flush()
+
+    expect(h.request.mock.calls.some(([method]) => method === 'image.detach')).toBe(true)
+    expect(h.images.get('owner')).toEqual([])
+  } finally { h.close() }
+})
+
+/**
+ * Every non-sending outcome must release the image, not just the ones wired by hand. A retired name is
+ * the cheapest of them: it answers its rename notice and returns before any dispatch.
+ */
+it('a retired command releases the image the cleared draft was holding', async () => {
+  const h = mount(false)
+
+  try {
+    await h.submit('/image /owned.png')
+    await vi.waitFor(() => expect(h.pending).toHaveLength(1))
+    h.pending[0]!.finish('/owned.png')
+    await flush()
+    await vi.waitFor(() => expect(h.composer.state.input).toContain('[[ Image 1 ]]'))
+    expect(h.images.get('owner')).toEqual(['/owned.png'])
+
+    await h.submit(`${h.composer.state.input} /details`)
+    await flush()
+
+    expect(h.sys.mock.calls.flat()).toEqual(expect.arrayContaining([expect.stringContaining('/verbose details')]))
+    expect(h.images.get('owner')).toEqual([])
   } finally { h.close() }
 })

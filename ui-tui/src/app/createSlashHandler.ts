@@ -2,7 +2,7 @@ import type { SlashExecResponse } from '@hermes/shared/gateway-types'
 import { lookupSlashName, parseCommandDispatch, parseSlashCommand } from '@hermes/shared/slash'
 import { scoreSlashMenuItem } from '@hermes/shared/slash-score'
 
-import { imageName } from '../domain/attachments.js'
+import { imageName, isServerStaged } from '../domain/attachments.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import { rpcErrorMessage } from '../lib/rpc.js'
 import { launchWidget } from '../sdk/host.js'
@@ -80,12 +80,6 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
     // Ink's own folded names (/details, /density) answer here either way.
     const retiredNotice = retiredSlashNotice(parsed.name, catalog)
 
-    if (retiredNotice) {
-      sys(retiredNotice)
-
-      return true
-    }
-
     const countTyped = () => {
       if (typed) {
         reportSlashCommand(gw, parsed.name, sid)
@@ -102,13 +96,17 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
     // the command, not this release, is what drops an image. The attach commands clear the draft
     // like any other command, so their submission's images go with it.
     const keepsStaged = parsed.name === 'images'
+    let released = false
 
     const releaseStaged = () => {
-      // Canonical gateways stage chips client-side (`stageImagePath`); the server holds no copy, so
-      // an `image.detach` here would answer `detached: false` and print a warning that is not true.
-      if (keepsStaged || !sid || gw.isCanonical) {
+      // Idempotent: several outcomes call it (a refusal, then the fallback's own error), and a second
+      // detach would report `detached: false` for a file that was already dropped.
+      if (released || keepsStaged || !sid || !isServerStaged(gw)) {
+        released = true
         return
       }
+
+      released = true
 
       // By PATH, not by `attachments`: that list is built by `imageAttachments`, which drops every
       // token without a MIME hint — and the gateway's attach replies carry none. `images` also
@@ -133,6 +131,15 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
             sys(`warning: could not drop ${name} — it may still be sent`)
           })
       }
+    }
+
+    // A retired name answers with its notice and runs nothing — including nothing that would send the
+    // pending image, so it is released like any other non-sending outcome.
+    if (retiredNotice) {
+      sys(retiredNotice)
+      releaseStaged()
+
+      return true
     }
 
     const guarded =
@@ -230,6 +237,7 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
 
         if (matches.length > 1) {
           sys(`ambiguous command: ${matches.slice(0, 6).join(', ')}${matches.length > 6 ? ', …' : ''}`)
+          releaseStaged()
 
           return true
         }
@@ -247,6 +255,8 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
       const d = parseCommandDispatch(raw)
 
       if (!d) {
+        releaseStaged()
+
         return sys('error: invalid response: command.dispatch')
       }
 
@@ -279,9 +289,13 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
       }
 
       if (d.type === 'skill') {
-        return d.message?.trim()
-          ? sendDispatch(d.display, d.message)
-          : sys(`/${parsed.name}: skill payload missing message`)
+        if (!d.message?.trim()) {
+          releaseStaged()
+
+          return sys(`/${parsed.name}: skill payload missing message`)
+        }
+
+        return sendDispatch(d.display, d.message)
       }
 
       if (d.type === 'send') {
@@ -289,7 +303,13 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
           sys(d.notice)
         }
 
-        return d.message?.trim() ? sendDispatch(d.display, d.message) : sys(`/${parsed.name}: empty message`)
+        if (!d.message?.trim()) {
+          releaseStaged()
+
+          return sys(`/${parsed.name}: empty message`)
+        }
+
+        return sendDispatch(d.display, d.message)
       }
 
       if (d.type === 'prefill') {
@@ -341,6 +361,7 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
 
         if (!shouldFallbackToDispatch(execErr)) {
           sys(`error: ${describeSlashExecError(parsed.name, execErr)}`)
+          releaseStaged()
 
           return
         }

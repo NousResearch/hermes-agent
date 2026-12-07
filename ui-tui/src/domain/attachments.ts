@@ -20,6 +20,15 @@ export const imageToken = (index: number) => t('libText.attachments.imageToken',
 /** The file name of a staged image, for messages that must stay one line. */
 export const imageName = (path: string) => path.split(/[\\/]/).pop() || path
 
+/**
+ * True when the attached file lives on the gateway, so dropping the chip must ask the gateway to
+ * forget it. A legacy gateway stages every attach (`image.attach`). A canonical one stages into the
+ * client cache — except on a remote connection, where `stageImagePath` uploads the bytes with
+ * `image.attach_bytes` and the gateway holds them. Gateway class alone is the wrong question.
+ */
+export const isServerStaged = (gw?: { isCanonical?: boolean }): boolean =>
+  !gw?.isCanonical || Boolean(process.env.HERMES_TUI_GATEWAY_URL?.trim())
+
 export const imageAttachments = (value: string, tokens: ComposerToken[]): ImageAttachment[] =>
   tokens.flatMap(token => token.kind === 'image' && token.mime && value.includes(token.label)
     ? [{ path: token.path, mime: token.mime }] : [])

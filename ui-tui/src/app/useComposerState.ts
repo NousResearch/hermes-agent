@@ -13,7 +13,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useMemo, useRef, useState } from 'react'
 
 import type { PasteEvent } from '../components/textInput.js'
-import { droppedTokens, imageName, imageToken, nextImageIndex, stripImageLabels } from '../domain/attachments.js'
+import { droppedTokens, imageName, imageToken, isServerStaged, nextImageIndex, stripImageLabels } from '../domain/attachments.js'
 import { collapsePasteSpan, expandPasteChip, insideSpan, type PasteSpan, shiftSpan } from '../domain/pasteExpand.js'
 import { useCompletion } from '../hooks/useCompletion.js'
 import { useInputHistory } from '../hooks/useInputHistory.js'
@@ -264,11 +264,10 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
    */
   const detachImage = useCallback(
     (path: string, sid?: string | null) => {
-      // Canonical gateways keep chip images client-side (`stageImagePath` writes a cache file and the
-      // path rides on `prompt.submit`): there is nothing staged on the server to drop, so calling
-      // `image.detach` would answer `detached: false` and report a leak that cannot happen. Every
-      // pre-existing detach site keeps this guard; this one is the shared drop path.
-      if (gw.isCanonical) {
+      // Only a server-side copy needs asking. A local canonical chip is a client-cache file, so a
+      // detach there answers `detached: false` and reports a leak that cannot happen — but a remote
+      // canonical session uploads through `image.attach_bytes`, and those bytes must be dropped.
+      if (!isServerStaged(gw)) {
         return Promise.resolve()
       }
 

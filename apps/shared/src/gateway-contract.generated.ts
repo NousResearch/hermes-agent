@@ -3730,6 +3730,7 @@ export interface SessionHistoryParams {
 export interface SessionHistoryResult {
   count: number
   messages: TranscriptMessage[]
+  fork_after_row_id?: number | null
 }
 export interface SessionUsageParams {
   session_id: string

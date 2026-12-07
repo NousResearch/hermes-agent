@@ -682,6 +682,9 @@ export interface SessionInfo {
   _reset_from?: null | string
   /** Parent of a genuine /branch fork. The sidebar nests only these. */
   _branched_from?: null | string
+  /** Durable SQLite message row id of the last inherited message copied when this branch
+   *  was created (0 when forked from an empty parent). Authoritative fork boundary across reloads. */
+  fork_after_row_id?: null | number
   /** Number of inherited parent messages copied when this branch was created
    *  (stamped for desktop-created branches; optional on older backends). */
   fork_message_count?: null | number

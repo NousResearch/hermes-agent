@@ -23,7 +23,7 @@ import { recordIaAction } from '@/store/ia-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
-import { $activeSessionId, knownSessionOwner, ownerLookupSessionRows, sessionPinId } from '@/store/session'
+import { $activeSessionId, $messages, knownSessionOwner, ownerLookupSessionRows, sessionPinId } from '@/store/session'
 import { $sessionColorById, $sessionColorOverrides, sessionColorFor } from '@/store/session-color'
 import { $sessionDotStateById, hasLiveTurn, type SessionDotState } from '@/store/session-dot-state'
 import { $focusedSessionIsTile } from '@/store/session-focus'
@@ -44,6 +44,7 @@ import {
 import { usePortalBranchCopy } from './portal/portal-branch-copy'
 import {
   branchDisplayTitle,
+  firstNewUserMessageText,
   groupPortalBranches,
   type PortalBranchCluster,
   visibleBranchesForCluster
@@ -434,7 +435,12 @@ function SessionRow({
   const { t } = useI18n()
   const navigate = useStableNavigate()
   const rowRef = useRef<HTMLDivElement | null>(null)
-  const title = branchParent ? branchDisplayTitle(row, branchParent) : sessionTitle(row)
+  const liveBranchMessage = useStoreSelector($messages, messages =>
+    branchParent && selected && !row.first_branch_message ? firstNewUserMessageText(row, messages) : null
+  )
+  const title = branchParent
+    ? branchDisplayTitle(liveBranchMessage ? { ...row, first_branch_message: liveBranchMessage } : row, branchParent)
+    : sessionTitle(row)
   const dotState = useStoreSelector($sessionDotStateById, states => states[row.id] ?? 'idle')
   const activeSubagents = useStoreSelector($sessionSubagentSummaryById, map => map[row.id]?.activeCount ?? 0)
   const mode = useStore($interfaceMode)

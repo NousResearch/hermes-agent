@@ -50,13 +50,16 @@ export function carrySessionBranchMeta(
   updates: { connection_id?: string; last_active: number; title: null | string }
 ): SessionInfo {
   const first_branch_message = session.first_branch_message ?? prev?.first_branch_message
-  const fork_message_count = session.fork_message_count ?? prev?.fork_message_count
+  const fork_after_row_id = session.fork_after_row_id ?? prev?.fork_after_row_id
+  const fork_message_count =
+    fork_after_row_id != null ? undefined : (session.fork_message_count ?? prev?.fork_message_count)
 
   if (
     updates.last_active === session.last_active &&
     updates.title === session.title &&
     updates.connection_id === session.connection_id &&
     first_branch_message === session.first_branch_message &&
+    fork_after_row_id === session.fork_after_row_id &&
     fork_message_count === session.fork_message_count
   ) {
     return session
@@ -68,6 +71,7 @@ export function carrySessionBranchMeta(
     title: updates.title,
     ...(updates.connection_id ? { connection_id: updates.connection_id } : {}),
     ...(first_branch_message !== undefined ? { first_branch_message } : {}),
+    ...(fork_after_row_id !== undefined ? { fork_after_row_id } : {}),
     ...(fork_message_count !== undefined ? { fork_message_count } : {})
   }
 }

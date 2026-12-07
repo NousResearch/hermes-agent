@@ -256,31 +256,65 @@ function isAutoDerivedBranchTitle(title: string, parent?: SessionInfo | null): b
 
   return false
 }
+function isMessageAfterFork(
+  message: ChatMessage,
+  index: number,
+  bounds: { forkAfterRowId: number | null; sawInheritedRow: boolean; startIndex: number | null; startedAt: number }
+): { after: boolean; inherited: boolean } {
+  if (bounds.forkAfterRowId !== null) {
+    if (typeof message.rowId === 'number' && Number.isFinite(message.rowId)) {
+      return message.rowId > bounds.forkAfterRowId ? { after: true, inherited: false } : { after: false, inherited: true }
+    }
 
-function firstNewUserMessageText(branch: SessionInfo, liveMessages?: readonly ChatMessage[]): string | null {
+    return { after: bounds.sawInheritedRow || bounds.forkAfterRowId === 0, inherited: false }
+  }
+
+  if (bounds.startIndex !== null) {
+    return { after: index >= bounds.startIndex, inherited: false }
+  }
+
+  const after =
+    typeof message.timestamp === 'number' &&
+    Number.isFinite(message.timestamp) &&
+    bounds.startedAt > 0 &&
+    message.timestamp >= bounds.startedAt - 0.001
+
+  return { after, inherited: false }
+}
+
+export function firstNewUserMessageText(branch: SessionInfo, liveMessages?: readonly ChatMessage[]): string | null {
   if (!liveMessages?.length) {
     return null
   }
 
+  const forkAfterRowId =
+    typeof branch.fork_after_row_id === 'number' &&
+    Number.isFinite(branch.fork_after_row_id) &&
+    branch.fork_after_row_id >= 0
+      ? branch.fork_after_row_id
+      : null
   const startIndex =
-    typeof branch.fork_message_count === 'number' && branch.fork_message_count >= 0 ? branch.fork_message_count : null
+    forkAfterRowId === null && typeof branch.fork_message_count === 'number' && branch.fork_message_count >= 0
+      ? branch.fork_message_count
+      : null
+  let sawInheritedRow = false
 
   for (let i = 0; i < liveMessages.length; i += 1) {
     const message = liveMessages[i]
 
-    if (message.hidden || message.role !== 'user') {
+    if (message.hidden) {
       continue
     }
 
-    const isAfterFork =
-      startIndex !== null
-        ? i >= startIndex
-        : typeof message.timestamp === 'number' &&
-          Number.isFinite(message.timestamp) &&
-          branch.started_at > 0 &&
-          message.timestamp >= branch.started_at - 0.001
+    const step = isMessageAfterFork(message, i, {
+      forkAfterRowId,
+      sawInheritedRow,
+      startIndex,
+      startedAt: branch.started_at
+    })
+    sawInheritedRow = sawInheritedRow || step.inherited
 
-    if (!isAfterFork) {
+    if (!step.after || message.role !== 'user') {
       continue
     }
 
@@ -293,7 +327,6 @@ function firstNewUserMessageText(branch: SessionInfo, liveMessages?: readonly Ch
 
   return null
 }
-
 /**
  * Display title for a branched chat row:
  * - An explicit user rename (`title_source === 'user'` or custom non-derived title) always wins.

@@ -125,6 +125,30 @@ describe('branchDisplayTitle', () => {
     })
 
     expect(branchDisplayTitle(fromLive, parent, liveMessages)).toBe('Switch to SQLite WAL mode')
+
+    const withToolCalls: ChatMessage[] = [
+      { id: 'u1', parts: [{ text: 'Parent opening', type: 'text' }], role: 'user', rowId: 10, timestamp: 300 },
+      {
+        id: 'a1',
+        parts: [
+          { args: {}, argsText: '{}', toolCallId: 'tc1', toolName: 'read_file', type: 'tool-call' },
+          { text: 'Parent tool-backed reply', type: 'text' }
+        ],
+        role: 'assistant',
+        rowId: 14,
+        timestamp: 301
+      },
+      { id: 'u2', parts: [{ text: 'First new prompt after tool parent', type: 'text' }], role: 'user', rowId: 15, timestamp: 302 }
+    ]
+    const seededAfterTools = makeBranch('b4', 'parent', {
+      fork_after_row_id: 14,
+      preview: 'Parent opening',
+      started_at: 299,
+      title: 'Auth refactor #4',
+      title_source: 'derived'
+    })
+
+    expect(branchDisplayTitle(seededAfterTools, parent, withToolCalls)).toBe('First new prompt after tool parent')
   })
 
   it('keeps an explicit user rename over the first new user message', () => {

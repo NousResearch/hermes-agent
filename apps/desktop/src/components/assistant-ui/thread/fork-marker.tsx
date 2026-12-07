@@ -14,12 +14,16 @@ import {
   requestSessionResume,
   sessionMatchesStoredId
 } from '@/store/session'
+import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { type SessionOwnerRoute, sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import type { SessionInfo } from '@/types/hermes'
 
 import type { MessageGroup } from './list'
 
 export interface BranchForkInfo {
+  /** Durable SQLite message row id of the last inherited message copied into this branch (0 if empty). */
+  forkAfterRowId: number | null
+  /** Optimistic projected message count before the branch is hydrated with durable row ids. */
   forkMessageCount: number | null
   ownerRoute: SessionOwnerRoute | undefined
   parentId: string
@@ -39,28 +43,80 @@ function findSessionInPool(pool: readonly SessionInfo[], id: string): SessionInf
 }
 
 function findParentInPool(pool: readonly SessionInfo[], parentId: string, child: SessionInfo): SessionInfo | undefined {
-  return (
-    pool.find(row => sameOwner(row, child) && sessionMatchesStoredId(row, parentId)) ??
-    pool.find(row => sessionMatchesStoredId(row, parentId))
-  )
+  // Never cross-match a same-ID conversation owned by another profile or remote connection.
+  return pool.find(row => sameOwner(row, child) && sessionMatchesStoredId(row, parentId))
+}
+
+function groupDurableRowId(group: MessageGroup, messageRowIds: readonly (number | undefined)[]): number | undefined {
+  if (group.kind === 'standalone') {
+    return messageRowIds[group.index]
+  }
+
+  for (const index of group.indices) {
+    const id = messageRowIds[index]
+
+    if (typeof id === 'number' && Number.isFinite(id)) {
+      return id
+    }
+  }
+
+  return undefined
+}
+
+function resolveIndexByRowId(
+  groups: readonly MessageGroup[],
+  messageRowIds: readonly (number | undefined)[],
+  forkAfterRowId: number
+): number | null {
+  if (forkAfterRowId === 0) {
+    return 0
+  }
+
+  let sawInherited = false
+
+  for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
+    const rowId = groupDurableRowId(groups[groupIndex], messageRowIds)
+
+    if (typeof rowId === 'number' && Number.isFinite(rowId)) {
+      if (rowId > forkAfterRowId) {
+        return groupIndex
+      }
+
+      sawInherited = true
+    } else if (sawInherited) {
+      // An unpersisted optimistic prompt following inherited persisted rows marks the fork start.
+      return groupIndex
+    }
+  }
+
+  return sawInherited ? groups.length : null
 }
 
 /**
  * Compute the group index where the single branch fork divider belongs:
  * - Returns an index in `0..groups.length` meaning "render immediately before `groups[index]`"
  *   (or after the last group when equal to `groups.length`).
- * - Prefers exact `forkMessageCount` when known (desktop-created branches).
- * - Otherwise compares each group's opening message timestamp against `startedAt`
- *   (cloned parent rows keep their pre-fork timestamps; new branch rows are `>= startedAt`).
- * - Falls back cleanly to `0` (top of branch) when no inherited messages are loaded.
+ * - Anchors first to durable `forkAfterRowId` matched against each group's message `rowId` so
+ *   folded `role='tool'` rows never skew boundary placement.
+ * - Falls back to projected `forkMessageCount` for optimistic pre-reload branches, then
+ *   `startedAt` timestamps for legacy pre-marker rows.
  */
 export function resolveBranchForkIndex(
   groups: readonly MessageGroup[],
   messageTimestamps: readonly (number | undefined)[],
-  forkInfo: Pick<BranchForkInfo, 'forkMessageCount' | 'startedAt'>
+  forkInfo: Pick<BranchForkInfo, 'forkAfterRowId' | 'forkMessageCount' | 'startedAt'>,
+  messageRowIds: readonly (number | undefined)[] = []
 ): number {
   if (groups.length === 0) {
     return 0
+  }
+
+  if (forkInfo.forkAfterRowId !== null && forkInfo.forkAfterRowId >= 0) {
+    const byRowId = resolveIndexByRowId(groups, messageRowIds, forkInfo.forkAfterRowId)
+
+    if (byRowId !== null) {
+      return byRowId
+    }
   }
 
   if (forkInfo.forkMessageCount !== null && forkInfo.forkMessageCount >= 0) {
@@ -141,12 +197,19 @@ export function useBranchForkInfo(
     const parent = findParentInPool(pool, parentId, current)
     const parentTitle = parent ? sessionTitle(parent) : ''
     const owner = sessionOwnerRouteFromRow(parent ?? current)
+    const forkAfterRowId =
+      typeof current.fork_after_row_id === 'number' &&
+      Number.isFinite(current.fork_after_row_id) &&
+      current.fork_after_row_id >= 0
+        ? current.fork_after_row_id
+        : null
     const forkCount =
       typeof current.fork_message_count === 'number' && Number.isFinite(current.fork_message_count)
         ? current.fork_message_count
         : null
 
     return JSON.stringify({
+      forkAfterRowId,
       forkMessageCount: forkCount,
       ownerRoute: owner,
       parentId: parent?.id ?? parentId,
@@ -171,17 +234,22 @@ export function BranchForkMarker({ fork, visible = true }: { fork: BranchForkInf
   }
 
   const parentTitle = fork.parentTitle.trim() || copy.untitledChat
+
   const handleOpenParent = (event: MouseEvent<HTMLButtonElement>) => {
-    requestSessionResume(fork.parentId)
-    openSession(
-      fork.parentId,
-      navigate ?? (() => {}),
-      openSessionIntentFromModifiers(event, 'in-place'),
-      {
-        ownerRoute: fork.ownerRoute,
-        workspaceMode: 'sessions'
-      }
-    )
+    const intent = openSessionIntentFromModifiers(event, 'in-place')
+
+    if (!canOpenSessionOwner(fork.parentId, fork.ownerRoute)) {
+      return
+    }
+
+    if (intent === 'in-place') {
+      requestSessionResume(fork.parentId, fork.ownerRoute)
+    }
+
+    openSession(fork.parentId, navigate ?? (() => {}), intent, {
+      ownerRoute: fork.ownerRoute,
+      workspaceMode: 'sessions'
+    })
   }
 
   return (
@@ -204,26 +272,31 @@ export function BranchForkMarker({ fork, visible = true }: { fork: BranchForkInf
     </div>
   )
 }
+
 /** Resolve both the current branch provenance and the visible group index for the single fork marker. */
 export function useThreadBranchFork(
   sessionId: string | null | undefined,
   sessionKey: string | null | undefined,
   enabled: boolean,
   groups: readonly MessageGroup[],
-  hiddenCount: number
+  hiddenCount: number,
+  olderAvailable = false
 ): { fork: BranchForkInfo | null; visibleIndex: number | null } {
   const fork = useBranchForkInfo(sessionId, sessionKey, enabled)
-  const timestampsSig = useAuiState(s =>
+  const anchorsSig = useAuiState(s =>
     fork
       ? s.thread.messages
           .map(message => {
-            const custom = message.metadata?.custom as { timelineTimestamp?: number } | undefined
+            const custom = message.metadata?.custom as { rowId?: number; timelineTimestamp?: number } | undefined
+            const rowId = typeof custom?.rowId === 'number' && Number.isFinite(custom.rowId) ? String(custom.rowId) : ''
+            const ts =
+              typeof custom?.timelineTimestamp === 'number' && Number.isFinite(custom.timelineTimestamp)
+                ? String(custom.timelineTimestamp)
+                : message.createdAt
+                  ? String(message.createdAt.getTime() / 1000)
+                  : ''
 
-            if (typeof custom?.timelineTimestamp === 'number' && Number.isFinite(custom.timelineTimestamp)) {
-              return String(custom.timelineTimestamp)
-            }
-
-            return message.createdAt ? String(message.createdAt.getTime() / 1000) : ''
+            return `${rowId}:${ts}`
           })
           .join(',')
       : ''
@@ -235,14 +308,30 @@ export function useThreadBranchFork(
     }
 
     if (groups.length === 0) {
-      return 0
+      return olderAvailable ? null : 0
     }
 
-    const timestamps = timestampsSig ? timestampsSig.split(',').map(v => (v ? Number(v) : undefined)) : []
-    const absolute = resolveBranchForkIndex(groups, timestamps, fork)
+    const pairs = anchorsSig ? anchorsSig.split(',') : []
+    const rowIds = pairs.map(pair => {
+      const [rawId] = pair.split(':')
+
+      return rawId ? Number(rawId) : undefined
+    })
+    const timestamps = pairs.map(pair => {
+      const [, rawTs] = pair.split(':')
+
+      return rawTs ? Number(rawTs) : undefined
+    })
+    const absolute = resolveBranchForkIndex(groups, timestamps, fork, rowIds)
+
+    // In a windowed tail (olderAvailable === true), if every loaded turn is post-fork (absolute === 0),
+    // the actual fork boundary lives above "Show earlier" — do not paint a false divider mid-branch.
+    if (olderAvailable && absolute === 0) {
+      return null
+    }
 
     return absolute < hiddenCount ? null : absolute - hiddenCount
-  }, [fork, groups, hiddenCount, timestampsSig])
+  }, [anchorsSig, fork, groups, hiddenCount, olderAvailable])
 
   return { fork, visibleIndex }
 }
@@ -261,4 +350,3 @@ export function spliceBranchForkMarker(
 
   return [...rendered.slice(0, index), <BranchForkMarker fork={fork} key="branch-fork-marker" />, ...rendered.slice(index)]
 }
-

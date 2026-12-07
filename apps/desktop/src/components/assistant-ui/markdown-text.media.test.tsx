@@ -266,6 +266,24 @@ describe('MessageTextContent filesystem markdown images', () => {
       'Paren shot',
       '/tmp/Screenshot (1).png'
     ],
+    [
+      'bare POSIX path with balanced parentheses',
+      '![Bare paren shot](/tmp/shot(1).png)',
+      'Bare paren shot',
+      '/tmp/shot(1).png'
+    ],
+    [
+      'bare path with nested parentheses',
+      '![Nested paren shot](/tmp/a(b(1)).png)',
+      'Nested paren shot',
+      '/tmp/a(b(1)).png'
+    ],
+    [
+      'bare file URL with balanced parentheses',
+      '![File paren shot](file:///tmp/shot(1).png)',
+      'File paren shot',
+      '/tmp/shot(1).png'
+    ],
     ['optional markdown title', '![Titled shot](file:///tmp/titled.png "Screen")', 'Titled shot', '/tmp/titled.png']
   ])('renders %s inline instead of blocking it in Streamdown', async (_label, markdown, expectedAlt, expectedPath) => {
     const { container } = render(<MessageTextContent text={markdown} />)
@@ -274,9 +292,26 @@ describe('MessageTextContent filesystem markdown images', () => {
 
     expect(image.getAttribute('src')).toBe(SHOT_DATA_URL)
     expect(container.textContent).not.toContain('Image blocked')
+    expect(container.textContent).not.toContain('.png)')
     expect(api).toHaveBeenCalledWith(
       expect.objectContaining({
         path: `/api/fs/read-data-url?path=${encodeURIComponent(expectedPath)}`
+      })
+    )
+  })
+
+  it('preserves surrounding prose parentheses around a bare parenthesized image path', async () => {
+    const { container } = render(<MessageTextContent text="(see ![Wrapped](/tmp/shot(1).png))" />)
+
+    const image = await screen.findByRole('img', { name: 'Wrapped' })
+
+    expect(image.getAttribute('src')).toBe(SHOT_DATA_URL)
+    expect(container.textContent).toContain('(see ')
+    expect(container.textContent).toContain(')')
+    expect(container.textContent).not.toContain('.png)')
+    expect(api).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: `/api/fs/read-data-url?path=${encodeURIComponent('/tmp/shot(1).png')}`
       })
     )
   })

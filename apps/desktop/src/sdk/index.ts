@@ -61,6 +61,7 @@ import {
   $profiles,
   ensureGatewayAgent,
   ensureGatewayProfile,
+  freshSessionServed,
   newSessionInAgent,
   newSessionInProfile,
   normalizeProfileKey,
@@ -1174,8 +1175,9 @@ export const host = {
 
   /** Start a fresh chat draft, optionally pointed at another profile (its
    *  backend spins up in the background — same door the sidebar's per-profile
-   *  "+" uses). */
-  newChat: (profile?: null | string | PluginProfileRoute, options: PluginNewChatOptions = {}): void => {
+   *  "+" uses). Resolves once the draft is on screen: opening it clears
+   *  ordinary notices, so a confirmation shown after that stays up. */
+  newChat: async (profile?: null | string | PluginProfileRoute, options: PluginNewChatOptions = {}): Promise<void> => {
     if (options.workspaceMode === 'bots') {
       if (!profile || typeof profile === 'string' || !options.workspaceOwnerKey) {
         notify({ kind: 'error', message: 'Select a Bot before starting another chat.' })
@@ -1205,6 +1207,7 @@ export const host = {
     }
 
     window.location.hash = '#/'
+    await freshSessionServed()
   },
 
   /** Front the tab a Bot Mode owner already has open — the tile that owner's

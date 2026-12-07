@@ -3,11 +3,13 @@
  * - typing the Name never re-rolls the automatic orb or colour, and Create saves the look the
  *   preview showed (HADESK-470);
  * - Create confirms the agent by the name the user typed and keeps that notice on screen through
- *   the switch to its chat (HADESK-469);
- * - opening Advanced keeps the dialog's width instead of filling the window (HADESK-314).
+ *   the switch to its chat (HADESK-469).
+ * Advanced keeping the dialog's width is a rendered-layout check: e2e/core/webapp-agent-dialog-width.
  */
 
+import type * as Sdk from '@hermes/plugin-sdk'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { Suspense } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { createAgentHarness } from './create-agent-test-utils'
@@ -108,52 +110,58 @@ describe('New agent handoff', () => {
 })
 
 describe('New agent handoff fallback', () => {
-  it('keeps the confirmation when the canonical chat fails and a plain new chat opens instead', async () => {
+  it('shows the confirmation only after the fallback new chat has replaced the screen', async () => {
+    const { useStore } = await import('@nanostores/react')
+    const { useFreshSessionRequest } = await import('@/app/contrib/wiring-effects')
     const { $notifications, clearNotifications, notify } = await import('@/store/notifications')
+    const { $freshSessionRequest } = await import('@/store/profile')
+    const actual = await vi.importActual<typeof Sdk>('@hermes/plugin-sdk')
+
     mocks.notify.mockImplementation(notify)
     mocks.createCanonicalChat.mockRejectedValueOnce(new Error('canonical chat unavailable'))
-    // The shell's fresh-draft reset clears ordinary notices in an effect after newChat returns.
-    mocks.newChat.mockImplementationOnce(() => setTimeout(clearNotifications, 0))
+    // The real door: it asks the chat controller for a fresh draft.
+    mocks.newChat.mockImplementationOnce(actual.host.newChat)
 
+    // The chat controller, busy for a while (a lazy chunk, a long render) before it commits the
+    // fresh draft. Its reset is the real hook calling the real notice sweep.
+    let busy = true
+    let commit = () => undefined as void
+    const committed = new Promise<void>(resolve => (commit = resolve))
+    const before = $freshSessionRequest.get()
+    const startFreshDraft = () => clearNotifications()
+
+    function ChatController() {
+      const request = useStore($freshSessionRequest)
+
+      if (busy && request > before) {
+        throw committed
+      }
+
+      useFreshSessionRequest(startFreshDraft)
+
+      return null
+    }
+
+    render(
+      <Suspense fallback={null}>
+        <ChatController />
+      </Suspense>
+    )
     await renderDialog(true)
     fireEvent.change(nameInput(), { target: { value: 'Inbox Triage' } })
     fireEvent.click(screen.getByRole('button', { name: translateBots('editor.createBot') }))
 
     await waitFor(() => expect(mocks.newChat).toHaveBeenCalledWith('inbox-triage'))
     await act(async () => new Promise(resolve => setTimeout(resolve, 200)))
+    // Busy well past a frame, then the fresh draft lands and sweeps ordinary notices.
+    await act(async () => {
+      busy = false
+      commit()
+      await committed
+    })
 
-    expect($notifications.get().map(n => n.message)).toContain(translateBots('editor.created', 'Inbox Triage'))
+    await waitFor(() =>
+      expect($notifications.get().map(n => n.message)).toContain(translateBots('editor.created', 'Inbox Triage'))
+    )
   })
 })
-
-describe('New agent Advanced', () => {
-  it('opens at the same width as the closed dialog', async () => {
-    const view = await renderDialog(true)
-    const dialog = view.baseElement.querySelector<HTMLElement>('[data-slot="dialog-content"]')!
-
-    // renderDialog opened Advanced; close it to read the closed geometry, then reopen.
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: /Advanced/ })))
-    const closed = startingWidthRem(dialog)
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: /Advanced/ })))
-
-    expect(closed).toBe(28)
-    expect(startingWidthRem(dialog)).toBe(closed)
-  })
-})
-
-/** jsdom has no Tailwind, so a dialog without inline sizing is capped by its `max-w-*` class.
- *  Advanced's inline style decides otherwise: a rem `width` is where it starts, while a bare
- *  viewport max-width lets the shell's full-width sizing fill the window (Infinity). */
-function startingWidthRem(dialog: HTMLElement): number {
-  const { maxWidth, width } = dialog.style
-
-  if (/^[\d.]+rem$/.test(width)) {
-    return Number.parseFloat(width)
-  }
-
-  if (!maxWidth) {
-    return dialog.classList.contains('max-w-md') ? 28 : dialog.classList.contains('max-w-sm') ? 24 : Infinity
-  }
-
-  return Infinity
-}

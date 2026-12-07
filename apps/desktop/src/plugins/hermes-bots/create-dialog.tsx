@@ -652,19 +652,10 @@ async function openCreatedAgentChat(slug: string, kickoff: boolean): Promise<voi
   }
 
   if (typeof host.newChat === 'function') {
-    host.newChat(slug)
-    // newChat only requests the fresh draft; the shell resets to it (and clears
-    // ordinary notices) in an effect after the next render, so let that land.
-    await afterNextFrame()
+    // Resolves once the fresh draft is on screen; that reset clears ordinary
+    // notices, so the confirmation waits for it.
+    await host.newChat(slug)
   }
-}
-
-function afterNextFrame(): Promise<void> {
-  return new Promise(resolve =>
-    typeof requestAnimationFrame === 'function'
-      ? requestAnimationFrame(() => setTimeout(resolve, 0))
-      : setTimeout(resolve, 50)
-  )
 }
 
 /** The new agent's id, its Title, the name it is shown by and the seed of its

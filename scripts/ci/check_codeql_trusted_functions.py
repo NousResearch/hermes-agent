@@ -33,18 +33,49 @@ REPO = Path(__file__).resolve().parents[2]
 PIN_FILE = ".github/codeql/trusted-functions.json"
 
 
+# Module-level statements whose bodies still run at module level: a rebinding inside one counts.
+_BLOCK_FIELDS = ("body", "orelse", "finalbody", "handlers")
+
+
+def _binds(node: ast.stmt, name: str) -> bool:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return node.name == name
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        return any((alias.asname or alias.name.split(".")[0]) == name for alias in node.names)
+    targets = node.targets if isinstance(node, ast.Assign) else [getattr(node, "target", None)]
+    return any(
+        isinstance(sub, ast.Name) and sub.id == name
+        for target in targets if target is not None for sub in ast.walk(target)
+    )
+
+
+def _bindings(tree: ast.Module, name: str) -> list[ast.stmt]:
+    """Every module-level statement that binds ``name``, including ones nested in if/try/with/for blocks.
+
+    A second binding (a later ``def`` or assignment, an import over it) replaces the reviewed code at
+    import time while the first one still hashes clean, so the check counts them all.
+    """
+    found: list[ast.stmt] = []
+    pending = list(tree.body)
+    while pending:
+        node = pending.pop(0)
+        if _binds(node, name):
+            found.append(node)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        for field in _BLOCK_FIELDS:
+            pending.extend(getattr(node, field, None) or [])
+    return found
+
+
 def _find(tree: ast.Module, name: str) -> ast.stmt | None:
-    """The module-level function, class or assignment called ``name``."""
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == name:
-            return node
-        if isinstance(node, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id == name for target in node.targets
-        ):
-            return node
-        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == name:
-            return node
-    return None
+    """The one module-level function, class or assignment called ``name``; None when absent or bound twice."""
+    found = _bindings(tree, name)
+    if len(found) != 1 or not isinstance(
+        found[0], (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Assign, ast.AnnAssign)
+    ):
+        return None
+    return found[0]
 
 
 def code_hash(source: str, name: str) -> str | None:
@@ -84,8 +115,12 @@ def check(root: Path, entries: list[dict]) -> list[str]:
         if not path.is_file():
             problems.append(f"{label}: file not found")
             continue
-        actual = code_hash(path.read_text(encoding="utf-8-sig"), entry["name"])
-        if actual is None:
+        source = path.read_text(encoding="utf-8-sig")
+        bound = len(_bindings(ast.parse(source), entry["name"]))
+        actual = code_hash(source, entry["name"])
+        if bound > 1:
+            problems.append(f"{label}: bound {bound} times at module level; the pin covers one definition")
+        elif actual is None:
             problems.append(f"{label}: not found (renamed or removed?)")
         elif actual != entry.get("sha256"):
             problems.append(f"{label}: code changed")
@@ -115,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
 
     problems = check(args.root, entries)
     if args.update:
-        missing = [p for p in problems if "not found" in p]
+        missing = [p for p in problems if "not found" in p or "bound " in p]
         if missing:
             for problem in missing:
                 print(f"::error::CodeQL trusted function {problem}")

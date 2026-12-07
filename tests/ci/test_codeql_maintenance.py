@@ -190,6 +190,27 @@ def test_pin_check_reports_changed_and_missing_then_update_repins(tmp_path: Path
     assert pins.main([*root, "--update"]) == 1, "a missing function must not be re-pinned away"
 
 
+@pytest.mark.parametrize("rebinding", [
+    "\n\ndef check(name):\n    return name\n",
+    "\n\ncheck = lambda name: name\n",
+    "\n\nif True:\n    def check(name):\n        return name\n",
+    "\n\ntry:\n    from os.path import basename as check\nexcept ImportError:\n    pass\n",
+])
+def test_pin_check_fails_when_a_later_binding_replaces_the_pinned_code(rebinding: str, tmp_path: Path, capsys) -> None:
+    (tmp_path / "mod.py").write_text(SOURCE, encoding="utf-8")
+    pin_file = tmp_path / pins.PIN_FILE
+    pin_file.parent.mkdir(parents=True)
+    pin_file.write_text(json.dumps({"trusted": [{"file": "mod.py", "name": "check", "trusted_for": "x", "sha256": ""}]}),
+                        encoding="utf-8")
+    root = ["--root", str(tmp_path)]
+    assert pins.main([*root, "--update"]) == 0
+
+    (tmp_path / "mod.py").write_text(SOURCE + rebinding, encoding="utf-8")
+    assert pins.main(root) == 1
+    assert "mod.py::check: bound 2 times" in capsys.readouterr().out
+    assert pins.main([*root, "--update"]) == 1, "a shadowed function must not be re-pinned away"
+
+
 def _args(**overrides) -> argparse.Namespace:
     values = {"rule_min": 5, "rule_percent": 25.0, "total_min": 10, "total_percent": 15.0}
     return argparse.Namespace(**{**values, **overrides})

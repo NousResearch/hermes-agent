@@ -290,6 +290,35 @@ _AUTH_COPY: dict[str, str] = {
     ),
 }
 
+
+def rejected_credential_endpoint(provider: Any, base_url: str = "") -> str:
+    """The endpoint sentence a rejected-credential copy owes the reader, else ``""``.
+
+    "Rejected your API key" is ambiguous between a bad key and the RIGHT key sent to the WRONG URL.
+    The 2026-12-30 fleet outage was the second kind — a local daemon's key reaching
+    ``https://ollama.com/v1`` because the profile never set ``OLLAMA_BASE_URL`` — and the copy named
+    neither the URL nor the variable, so it read as a credential problem for weeks. A provider whose
+    public endpoint is reached by omission (:func:`hermes_cli.providers.endpoint_trap`) says which
+    variable and file would have chosen the other destination; every other one at least names where
+    the request went.
+    """
+    url = str(base_url or "").strip()
+    try:
+        from hermes_cli.providers import endpoint_trap
+
+        trap = endpoint_trap(str(provider or ""))
+    except Exception:  # health: allow BLE001 -- copy must never fail the turn it explains
+        trap = None
+    if trap is not None:
+        from agent.secret_scope import get_secret_str
+
+        if not get_secret_str(trap.env_var).strip():
+            return (f"The request went to {url or trap.fallback_url} because {trap.env_var} is not set in "
+                    f"{display_hermes_home()}/.env — {trap.reason}. Set {trap.env_var} to the endpoint this "
+                    f"key belongs to (or set model.base_url), then retry.")
+    return f"The request went to {url}." if url else ""
+
+
 CONTENT_POLICY_NEXT_STEPS = (
     "That message has been left out of this conversation, so you're not stuck — just ask "
     "something else and you can keep going. Rewording it, removing any sensitive attachments, "
@@ -575,12 +604,14 @@ def relogin_command_hint(provider: Any, agent: Any = None) -> str:
 
 def nonretryable_copy(
     classified: Any, *, provider: Any, model: Any, summary: str, prefix_suggestion: Optional[str] = None,
-    agent: Any = None,
+    agent: Any = None, base_url: str = "",
 ) -> str:
     """Chat copy for a terminal non-retryable rejection (auth, model missing, TLS, generic 4xx).
 
     ``agent`` is the turn's agent: a sign-in it sent (a Claude Code login on Anthropic) gets the
-    re-login copy even when the provider sits on the API-keys tab (#158828)."""
+    re-login copy even when the provider sits on the API-keys tab (#158828). ``base_url`` is the
+    endpoint the request actually went to: a rejected credential names it, because "rejected your API
+    key" cannot be told apart from "the right key at the wrong URL" without it."""
     label = provider_label_for(provider)
     if getattr(classified, "is_auth", False):
         from agent.error_surface import auth_kind
@@ -599,6 +630,10 @@ def nonretryable_copy(
     relogin = oauth_relogin_command(provider) if "{relogin}" in template else ""
     body = template.format(label=label, model=model, home=display_hermes_home(), prefix_hint=prefix_hint,
                            relogin=relogin, remedy=remedy)
+    if getattr(classified, "is_auth", False):
+        endpoint = rejected_credential_endpoint(provider, base_url)
+        if endpoint:
+            body = f"{body} {endpoint}"
     return f"{body}\n\nProvider said: {summary}"
 
 

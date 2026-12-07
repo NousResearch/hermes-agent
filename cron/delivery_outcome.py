@@ -130,8 +130,9 @@ def _target_key(target: dict) -> tuple:
     return (str(target["platform"]).lower(), str(target["chat_id"]), target.get("thread_id"))
 
 
-def _notice_lane(job: dict) -> Optional[str]:
-    """Where a delivery-failure notice goes, or None for nowhere.
+def _notice_lane(job: dict) -> tuple[Optional[str], bool]:
+    """Where a delivery-failure notice goes (None for nowhere), and whether this code built bare
+    platform names into it (a home fallback or an expanded ``all``) rather than the user.
 
     The job's ``failure_deliver`` when set; else the home channel of each platform the output went
     to, kept only where it is a DIFFERENT destination from the targets that refused: the notice
@@ -151,13 +152,15 @@ def _notice_lane(job: dict) -> Optional[str]:
     failure_lane = str(job.get("failure_deliver") or "").strip()
     if failure_lane:
         if _normalize_deliver_value(failure_lane) == "local":
-            return None
+            return None, False
+        written = [part.strip() for part in failure_lane.split(",") if part.strip()]
         # ``all`` expands to each home first, so one home that refused drops only itself.
-        parts = [platform for part in failure_lane.split(",") if part.strip()
-                 for platform in _expand_routing_tokens(part.strip())]
+        parts = [platform for part in written for platform in _expand_routing_tokens(part)]
+        built = any(_expand_routing_tokens(part) != [part] for part in written)
     else:
         parts = list(dict.fromkeys(str(target["platform"]).lower() for target in refused))
-    return ",".join(part for part in parts if elsewhere(part)) or None
+        built = True
+    return ",".join(part for part in parts if elsewhere(part)) or None, built
 
 
 def record_delivery_result(
@@ -179,7 +182,7 @@ def record_delivery_result(
 
             resolve_delivery_incidents(job["id"])
             return
-        lane = _notice_lane(job)
+        lane, built = _notice_lane(job)
         incident_id = _due_delivery_incident(job, has_lane=lane is not None)
         if incident_id is None or lane is None:
             logger.info("Cron delivery %s: no failure notice (no lane other than the refused "
@@ -197,10 +200,11 @@ def record_delivery_result(
         # The payload keeps the run's execution id (an Inbox failure lane files into that run's
         # session); the queue key is the notice's own.
         notice_job = dict(job, failure_deliver=lane, _failure_incident_id=incident_id)
-        if lane != str(job.get("failure_deliver") or "").strip():
-            # A lane this code built (a home fallback, an expanded ``all``) names bare platforms,
-            # which would make each a mirror-eligible "home" target; the user addressed none of
-            # them, so the notice never mirrors into chat history (cron/AGENTS.md).
+        if built:
+            # Bare platforms this code put in the lane would each resolve as a mirror-eligible
+            # "home" target the user never addressed, so that notice never mirrors into chat
+            # history (cron/AGENTS.md). A lane only filtered of refused explicit targets keeps
+            # the job's own attach_to_session.
             notice_job["attach_to_session"] = False
         enqueue(notice_id, notice_job, content, for_failure=True)
         if direct:

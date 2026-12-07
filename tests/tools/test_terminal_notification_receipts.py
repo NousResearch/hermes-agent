@@ -10,8 +10,8 @@ import pytest
 def test_child_receipt_preserves_watcher_intent_through_handoff(tmp_path, monkeypatch, promoted, surface_child):
     import tools.terminal_tool as terminal
     from agent.delegation_context import delegated_child_context
-    from tools.process_registry import ProcessSession, process_registry
-    from tools.process_registry_notifications import should_surface_notification
+    from terminal_backends.process_registry import ProcessSession, process_registry
+    from agent.completion_notices.rendering import should_surface_notification
     from tools.registry import registry
 
     monkeypatch.setattr(terminal, "_get_env_config", lambda: {
@@ -58,7 +58,7 @@ def test_child_receipt_preserves_watcher_intent_through_handoff(tmp_path, monkey
 def test_foreground_yield_receipt_matches_adopted_process(tmp_path, monkeypatch, supported, surface_child):
     import tools.terminal_tool as terminal
     from agent.delegation_context import delegated_child_context
-    from tools.process_registry import ProcessSession, process_registry
+    from terminal_backends.process_registry import ProcessSession, process_registry
     from tools.registry import registry
 
     monkeypatch.setattr(terminal, "_get_env_config", lambda: {
@@ -72,7 +72,7 @@ def test_foreground_yield_receipt_matches_adopted_process(tmp_path, monkeypatch,
                              owner_task_id="sa-child", notify_on_complete=True)
     monkeypatch.setattr(process_registry, "adopt_local", lambda *args, **kwargs: session)
     def execute(command, **kwargs):
-        return kwargs["yield_handler"](object(), "partial output")
+        return kwargs["yield_handler"](object(), "partial output", "")
     monkeypatch.setattr(terminal, "_acquire_env", lambda *args: SimpleNamespace(env={}, execute=execute))
     with delegated_child_context("child"):
         result = json.loads(registry.dispatch("terminal", {"command": "echo receipt"}, task_id="sa-child"))

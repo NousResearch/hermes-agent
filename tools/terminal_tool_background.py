@@ -10,6 +10,9 @@ import logging
 import sys
 from typing import Any, List, Optional
 
+from agent.completion_notices.rendering import should_surface_notification
+from agent.delegation_context import is_delegated_child_context
+
 logger = logging.getLogger("tools.terminal_tool")
 
 # A silent background process (no notify_on_complete / watch_patterns) is right
@@ -262,9 +265,6 @@ _YIELDED_NOTE = (
 
 def _completion_notification_receipt(session) -> dict:
     """Report armed intent independently of the current owner's delivery policy."""
-    from agent.delegation_context import is_delegated_child_context
-    from tools.process_registry_notifications import should_surface_notification
-
     receipt = {"notify_on_complete": bool(session.notify_on_complete)}
     if not session.notify_on_complete:
         receipt["notify_unsupported"] = _ASYNC_UNSUPPORTED_NOTE
@@ -276,6 +276,7 @@ def _completion_notification_receipt(session) -> dict:
             "Completion delivery is currently enabled by child-process policy. "
         ) + _SUBAGENT_NOTIFY_NOTE
     return receipt
+
 
 def yield_to_background_handler(
     *, command: str, env_type: str, cwd: Optional[str], effective_task_id: str,

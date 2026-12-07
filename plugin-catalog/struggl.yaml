@@ -1,7 +1,7 @@
 name: struggl
 title: STRUGGL Hybrid Coach
 repo: https://github.com/Kubyer/struggl-mcp
-sha: ec2fe2b2897cd763d21a18e4ec754bc7326ab0f1
+sha: 3f5af66a9129f787214ee8603cb584b413cc0079
 subdir: plugins/struggl-openai
 description: "Hybrid strength, running, and Hyrox sports-science calculators (Hyrox 8x1km compromised run splits and post-race autopsy, Wathan 1RM and RPE barbell plate loading, Karvonen Zone 2 heart rate, 17-muscle MEV/MAV/MRV volume audits, AMPK-mTOR concurrent interference checks) plus personal workout ledger sync. Portable Agent Plugins v1 package (plugin.json, Streamable HTTP mcp.json, 3 workflow skills), submitted by Sing And Clap SASU, which operates STRUGGL. Disclosure: no code of its own runs in Hermes. It points Hermes' remote MCP client at STRUGGL's hosted MCP server, https://struggl.singandclap.com/v1/connector/mcp, where 7 deterministic calculators work unauthenticated and 6 personal training ledger tools (get_coaching_brief, get_profile, get_sessions, get_muscle_volume, log_workout, plan_workout) sign in with OAuth 2.1 in the browser (PKCE, dynamic client registration, scopes read and write), with tokens stored in Hermes' own MCP token store. Needs a STRUGGL account for the 6 ledger tools. Write tools modify the user's private STRUGGL training ledger: log_workout appends completed workout rows, and plan_workout schedules or replaces planned calendar entries on covered dates. Profile, workout history, and calculation outputs returned by the tools reach the user's model provider. The remote tool list can change without a new pin of this package. No local telemetry, background process, or self-update."
 maintainer: Kubyer
@@ -10,7 +10,7 @@ category: tools
 requires_hermes: ">=0.21.6"
 docs_url: https://struggl.singandclap.com/v1/connector/docs
 version: "1.4.0"
-image: https://raw.githubusercontent.com/Kubyer/struggl-mcp/ec2fe2b2897cd763d21a18e4ec754bc7326ab0f1/assets/og-card.png
+image: https://raw.githubusercontent.com/Kubyer/struggl-mcp/3f5af66a9129f787214ee8603cb584b413cc0079/assets/og-card.png
 readme: true
 platforms: []
 known_issues:

@@ -15,6 +15,7 @@ import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import type * as GatewayStore from '@/store/gateway'
 import { previewInterfaceMode } from '@/store/interface-mode'
 import { $portalProjectOrderByAgent } from '@/store/portal-agent-order'
+import { $portalProjectTrees, setPortalProjectTrees } from '@/store/portal-project-trees'
 import {
   $portalAgentProjects,
   $portalLocalProjectSessions,
@@ -170,6 +171,7 @@ beforeEach(() => {
   $portalLocalProjectSessions.set({})
   $portalProjectExpanded.set({})
   $portalProjectSessions.set({})
+  $portalProjectTrees.set({})
   $portalProjectOrderByAgent.set({})
   $projectTree.set([])
   requestGatewayForAgent.mockReset()
@@ -182,6 +184,7 @@ afterEach(() => {
   $contextMenu.set(null)
   cleanup()
   previewInterfaceMode(null)
+  $portalProjectTrees.set({})
   $projectTree.set([])
   $activeSessionId.set(null)
   $selectedStoredSessionId.set(null)
@@ -760,11 +763,11 @@ describe('PortalAgentProjects worktree branch tags (HADESK-531)', () => {
   const chat = (id: string, title: string, cwd: string): SessionInfo =>
     makeSessionInfo({ cwd, id, last_active: 100, message_count: 1, started_at: 100, title })
 
-  function seedProject(groups: readonly SidebarSessionGroup[]): string {
-    const created = createPortalProject(localOwner, 'Hermes Agent')!
+  function seedProject(groups: readonly SidebarSessionGroup[], owner = localOwner): string {
+    const created = createPortalProject(owner, 'Hermes Agent')!
     const count = groups.reduce((n, group) => n + group.sessions.length, 0)
 
-    $projectTree.set([
+    setPortalProjectTrees(owner, [
       {
         id: created.project.id,
         label: 'Hermes Agent',
@@ -890,39 +893,136 @@ describe('PortalAgentProjects worktree branch tags (HADESK-531)', () => {
     expect(container.querySelectorAll('.portal-session-branch')).toHaveLength(3)
   })
 
-  it('shows the worktree folder path tooltip on hover and dismisses with Escape', () => {
+  it('keeps the branch pill out of the tab order and drives its hoverable tip from row focus', () => {
     const main = chat('main-chat', 'Main work', projectPath)
     const feature = chat('feature-chat', 'Feature work', '/home/me/.worktrees/fix-dark-mode')
 
     renderTagged([main, feature], twoLanes(main, feature, 'fix-dark-mode'))
 
     const branchTag = screen.getByText('fix-dark-mode', { selector: '.portal-session-branch' })
+    const rowButton = screen.getByRole('button', { name: 'Feature work, branch fix-dark-mode' })
 
-    // Keyboard-reachable, but never a click target of its own.
-    expect(branchTag.tabIndex).toBe(0)
+    // The branch is already in the row's accessible name: the pill is visual only and adds no
+    // extra tab stop to ArrowUp/ArrowDown row focus.
+    expect(branchTag.getAttribute('aria-hidden')).toBe('true')
+    expect(branchTag.getAttribute('tabindex')).toBeNull()
+    expect(branchTag.tabIndex).toBe(-1)
 
-    act(() => branchTag.focus())
+    // A real Tab puts the document in keyboard modality before focus lands on the row button;
+    // jsdom never matches `:focus-visible`, so state the ring Chromium would paint.
+    fireEvent.keyDown(rowButton, { key: 'Tab' })
+    const nativeMatches = rowButton.matches.bind(rowButton)
 
-    expect(branchTag.ownerDocument.activeElement).toBe(branchTag)
+    Object.defineProperty(rowButton, 'matches', {
+      configurable: true,
+      value: (selector: string) => (selector === ':focus-visible' ? true : nativeMatches(selector))
+    })
 
-    vi.useFakeTimers()
+    act(() => rowButton.focus())
 
-    try {
-      act(() => {
-        fireEvent.pointerMove(branchTag, { pointerType: 'mouse' })
-        vi.advanceTimersByTime(300)
-      })
+    const tooltip = screen.getByRole('tooltip')
+    expect(tooltip.textContent).toBe('~/.worktrees/fix-dark-mode')
+    expect(tooltip.className).toContain('pointer-events-auto')
 
-      expect(screen.getByRole('tooltip').textContent).toBe('~/.worktrees/fix-dark-mode')
+    fireEvent.keyDown(branchTag.ownerDocument, { key: 'Escape' })
 
-      act(() => {
-        fireEvent.keyDown(branchTag.ownerDocument, { key: 'Escape' })
-      })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
 
-      expect(screen.queryByRole('tooltip')).toBeNull()
-    } finally {
-      vi.useRealTimers()
-    }
+  it('reads lanes from its own owner store instead of the global active-profile tree', () => {
+    const main = chat('main-chat', 'Main work', projectPath)
+    const feature = chat('feature-chat', 'Feature work', '/home/me/.worktrees/fix-dark-mode')
+    const projectId = seedProject(twoLanes(main, feature, 'fix-dark-mode'))
+    const count = 2
+
+    // Decoy global tree for the active profile: one lane owns both chats, so using it would hide
+    // every tag. The local owner's own lanes must win.
+    $projectTree.set([
+      {
+        id: projectId,
+        label: 'Hermes Agent',
+        path: projectPath,
+        repos: [
+          {
+            groups: [{ id: 'main-only', isMain: true, label: 'main', path: projectPath, sessions: [main, feature] }],
+            id: projectPath,
+            label: 'hermes-agent',
+            path: projectPath,
+            sessionCount: count
+          }
+        ],
+        sessionCount: count
+      }
+    ])
+
+    renderProjectList({
+      agent: localAgent,
+      owner: localOwner,
+      sessionRows: true,
+      sessionsByProject: new Map([[projectId, [main, feature]]])
+    })
+
+    expect(screen.getByText('main', { selector: '.portal-session-branch' })).toBeTruthy()
+    expect(screen.getByText('fix-dark-mode', { selector: '.portal-session-branch' })).toBeTruthy()
+  })
+
+  it('keeps hydrated project_sessions lanes when a later projects.tree refresh arrives', () => {
+    const main = chat('main-chat', 'Main work', projectPath)
+    const feature = chat('feature-chat', 'Feature work', '/home/me/.worktrees/fix-dark-mode')
+    const created = createPortalProject(localOwner, 'Hermes Agent')!
+    const projectId = created.project.id
+    const count = 2
+
+    $portalProjectExpanded.set({ [projectId]: true })
+    setPortalProjectTrees(
+      localOwner,
+      [
+        {
+          id: projectId,
+          label: 'Hermes Agent',
+          path: projectPath,
+          repos: [
+            {
+              groups: twoLanes(main, feature, 'fix-dark-mode'),
+              id: projectPath,
+              label: 'hermes-agent',
+              path: projectPath,
+              sessionCount: count
+            }
+          ],
+          sessionCount: count
+        }
+      ],
+      true
+    )
+
+    // A later preview-only tree refresh must not clobber the hydrated lanes.
+    setPortalProjectTrees(localOwner, [
+      {
+        id: projectId,
+        label: 'Hermes Agent',
+        path: projectPath,
+        repos: [
+          {
+            groups: [{ id: 'main-only', isMain: true, label: 'main', path: projectPath, sessions: [] }],
+            id: projectPath,
+            label: 'hermes-agent',
+            path: projectPath,
+            sessionCount: count
+          }
+        ],
+        sessionCount: count
+      }
+    ])
+
+    renderProjectList({
+      agent: localAgent,
+      owner: localOwner,
+      sessionRows: true,
+      sessionsByProject: new Map([[projectId, [main, feature]]])
+    })
+
+    expect(screen.getByText('fix-dark-mode', { selector: '.portal-session-branch' })).toBeTruthy()
   })
 
   it('keeps the row click opening its chat when the tag is clicked', () => {

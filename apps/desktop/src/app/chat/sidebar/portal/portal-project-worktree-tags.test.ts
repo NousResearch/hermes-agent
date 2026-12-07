@@ -7,8 +7,8 @@ import type { SidebarProjectTree, SidebarSessionGroup } from '../projects/worksp
 
 import { buildProjectWorktreeTags } from './portal-project-worktree-tags'
 
-const batch = (id: string, title: string, cwd: string): SessionInfo =>
-  makeSessionInfo({ cwd, id, title, last_active: 100, started_at: 100 })
+const batch = (id: string, title: string, cwd: string, extra: Partial<SessionInfo> = {}): SessionInfo =>
+  makeSessionInfo({ cwd, id, title, last_active: 100, started_at: 100, ...extra })
 
 const lane = (
   overrides: Partial<SidebarSessionGroup> & Pick<SidebarSessionGroup, 'id' | 'label' | 'path'>
@@ -30,6 +30,7 @@ const tree = (groups: SidebarSessionGroup[], path = '/code/hermes-agent'): Sideb
 ]
 
 const project = { folders: ['/code/hermes-agent'], id: 'p_hermes', path: '/code/hermes-agent' }
+const projectPath = project.path
 
 const mainLane = lane({
   id: '/code/hermes-agent::main',
@@ -198,6 +199,78 @@ describe('buildProjectWorktreeTags (HADESK-531)', () => {
         project,
         sessions,
         tree: []
+      }).size
+    ).toBe(0)
+  })
+
+  it('disambiguates same-root main-checkout branches by the session branch when lanes are not hydrated', () => {
+    const emptyMain = lane({ id: 'main-lane', isMain: true, label: 'main', path: projectPath, sessions: [] })
+    const featLane = lane({ id: 'feat-lane', isMain: true, label: 'feat-a', path: projectPath, sessions: [] })
+    const sessions = [
+      batch('main-chat', 'Main work', projectPath, { git_branch: 'main' }),
+      batch('feat-chat', 'Feature work', projectPath, { git_branch: 'feat-a' })
+    ]
+
+    const tags = buildProjectWorktreeTags({
+      advanced: true,
+      project,
+      sessions,
+      tree: tree([emptyMain, featLane], projectPath)
+    })
+
+    expect(tags.get('main-chat')?.branchLabel).toBe('main')
+    expect(tags.get('feat-chat')?.branchLabel).toBe('feat-a')
+  })
+
+  it('never tags a user worktree under .worktrees as kanban', () => {
+    const kanbanLane = lane({
+      id: 'kanban-lane',
+      isKanban: true,
+      label: 'kanban',
+      path: `${projectPath}/.worktrees`,
+      sessions: []
+    })
+    const mainBranch = lane({ id: 'main-lane', isMain: true, label: 'main', path: projectPath, sessions: [] })
+    const sessions = [
+      batch('main-chat', 'Main work', projectPath, { git_branch: 'main' }),
+      batch('task-chat', 'Task work', `${projectPath}/.worktrees/t_abc123`, { git_branch: 'task-branch' }),
+      batch('user-chat', 'User worktree', `${projectPath}/.worktrees/my-feature`, { git_branch: 'my-feature' })
+    ]
+
+    const tags = buildProjectWorktreeTags({
+      advanced: true,
+      project,
+      sessions,
+      tree: tree([mainBranch, kanbanLane], projectPath)
+    })
+
+    expect(tags.get('task-chat')?.branchLabel).toBe('kanban')
+    expect(tags.get('user-chat')?.branchLabel).not.toBe('kanban')
+  })
+
+  it('returns no tags for a mixed folder + single-worktree git project', () => {
+    const notesFolder = lane({
+      id: '/notes::folder',
+      isGit: false,
+      label: 'notes',
+      path: '/home/me/notes',
+      sessions: [{ id: 'note-a' } as SessionInfo]
+    })
+    const repoLane = lane({
+      id: '/home/me/code::main',
+      isMain: true,
+      label: 'main',
+      path: '/home/me/code',
+      sessions: [{ id: 'code-a' } as SessionInfo]
+    })
+    const sessions = [batch('note-a', 'A note', '/home/me/notes'), batch('code-a', 'Code work', '/home/me/code')]
+
+    expect(
+      buildProjectWorktreeTags({
+        advanced: true,
+        project: { folders: ['/home/me/notes', '/home/me/code'], id: 'p_hermes', path: '/home/me/code' },
+        sessions,
+        tree: tree([notesFolder, repoLane], '/home/me/code')
       }).size
     ).toBe(0)
   })

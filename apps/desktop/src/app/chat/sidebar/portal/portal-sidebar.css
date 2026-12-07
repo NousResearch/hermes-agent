@@ -893,7 +893,9 @@ button.portal-section-title:hover {
    its text reads at the AA ink floor on both sidebar modes and the selected row fill. */
 .portal-session-branch {
   flex-shrink: 0;
+  max-width: 45%;
   padding: 1px 6px;
+  overflow: hidden;
   border-radius: var(--portal-radius-card);
   background: var(--portal-raw-ink-5);
   color: var(--portal-sidebar-meta);
@@ -901,12 +903,8 @@ button.portal-section-title:hover {
   font-size: var(--portal-type-micro-size);
   font-weight: var(--portal-weight-medium);
   line-height: var(--portal-sidebar-label-line);
+  text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.portal-session-branch:focus-visible {
-  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
-  outline-offset: var(--portal-focus-ring-offset);
 }
 
 .portal-session-meta-sep,

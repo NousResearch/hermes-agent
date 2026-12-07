@@ -1,7 +1,7 @@
 import type { SessionInfo } from '@/hermes'
 import type { PortalProject } from '@/store/portal-projects'
 
-import type { SidebarProjectTree, SidebarSessionGroup } from '../projects/workspace-groups'
+import { kanbanWorktreeDir, type SidebarProjectTree, type SidebarSessionGroup } from '../projects/workspace-groups'
 
 /** The branch lane a project chat belongs to, and the folder that lane checks out. */
 export interface PortalWorktreeTag {
@@ -57,9 +57,21 @@ function projectNodeFor(
   })
 }
 
+/** Whether a session's checkout sits in (or at) a lane folder. A kanban lane only claims real
+ *  kanban task worktrees (`<repo>/.worktrees/t_<hex>`), so a user-named `.worktrees/<slug>` is
+ *  never misclassified as `kanban`. */
+function laneMatchesPath(lane: Lane, lanePath: string, sessionPath: string): boolean {
+  if (lane.group.isKanban) {
+    return kanbanWorktreeDir(sessionPath) === lanePath
+  }
+
+  return sessionPath === lanePath || sessionPath.startsWith(`${lanePath}/`)
+}
+
 /** A session's lane inside the tree: the exact snapshot lane when the row is paged in, else the
  *  longest lane folder containing its cwd (the live overlay can add rows faster than a tree
- *  refresh). */
+ *  refresh). Hydrated `projects.project_sessions` lanes shadow tree lanes in the portal store, but
+ *  a `hydrate=false` tree still matches by path and recorded branch. */
 function laneForSession(
   session: SessionInfo,
   lanes: readonly Lane[],
@@ -74,32 +86,39 @@ function laneForSession(
   }
 
   const sessionPath = normalizePath(session.cwd || session.git_repo_root)
-
-  if (!sessionPath) {
-    return undefined
-  }
-
-  let best: Lane | undefined
+  const branch = (session.git_branch || '').trim()
+  let candidates: Lane[] = []
   let bestLength = -1
 
-  for (const lane of lanes) {
-    const lanePath = normalizePath(lane.group.path)
+  if (sessionPath) {
+    for (const lane of lanes) {
+      const lanePath = normalizePath(lane.group.path)
 
-    if (
-      lanePath &&
-      (sessionPath === lanePath || sessionPath.startsWith(`${lanePath}/`)) &&
-      lanePath.length > bestLength
-    ) {
-      best = lane
-      bestLength = lanePath.length
+      if (!lanePath || !laneMatchesPath(lane, lanePath, sessionPath)) {
+        continue
+      }
+
+      if (lanePath.length > bestLength) {
+        candidates = [lane]
+        bestLength = lanePath.length
+      } else if (lanePath.length === bestLength) {
+        candidates.push(lane)
+      }
     }
   }
 
-  if (best) {
-    return best
+  // Main-checkout branches share their repo root: the recorded branch, not lane order, decides.
+  if (candidates.length > 1 && branch) {
+    const matching = candidates.find(lane => lane.group.label === branch)
+
+    if (matching) {
+      return matching
+    }
   }
 
-  const branch = (session.git_branch || '').trim()
+  if (candidates.length > 0) {
+    return candidates[0]
+  }
 
   return branch ? lanes.find(lane => lane.group.label === branch) : undefined
 }
@@ -136,10 +155,13 @@ export function buildProjectWorktreeTags({
     return NO_TAGS
   }
 
-  const lanes: Lane[] = node.repos.flatMap(repo => repo.groups.map(group => ({ group, id: group.id })))
+  const lanes: Lane[] = node.repos
+    .flatMap(repo => repo.groups.map(group => ({ group, id: group.id })))
+    // A folder project's heuristic lanes are non-git: they have no branch to show, and they must
+    // not become a second lane that fabricates a split beside a real repo.
+    .filter(lane => lane.group.isGit !== false)
 
-  // A folder project's one heuristic lane is marked non-git; it has no branch to show.
-  if (!lanes.some(lane => lane.group.isGit !== false)) {
+  if (lanes.length === 0) {
     return NO_TAGS
   }
 

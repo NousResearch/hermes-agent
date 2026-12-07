@@ -70,7 +70,12 @@ interface NeedsItem {
 }
 
 /** The review card that belongs to the active chat, when the chat has one. */
-const approvalLabel = (request: { command?: string; description?: string; risk?: string; target?: unknown }): string => {
+const approvalLabel = (request: {
+  command?: string
+  description?: string
+  risk?: string
+  target?: unknown
+}): string => {
   const target = request.target
 
   if (target && typeof target === 'object') {
@@ -180,7 +185,9 @@ function useAgentStatus(
 ) {
   const gatewayOpen = useStoreSelector($gatewayState, state => state === 'open')
   const reachable = useStoreSelector($fleetRoster, roster => reachesAgent(roster, connectionId))
-  const stateNeedsInput = useStoreSelector($sessionStates, states => Boolean(resolveSessionState(states, runtimeId, focusedId)?.needsInput))
+  const stateNeedsInput = useStoreSelector($sessionStates, states =>
+    Boolean(resolveSessionState(states, runtimeId, focusedId)?.needsInput)
+  )
 
   const stateBusy = useStoreSelector($sessionStates, states => {
     const state = resolveSessionState(states, runtimeId, focusedId)
@@ -233,10 +240,9 @@ function focusReviewTarget() {
 
   target.scrollIntoView?.({ block: 'nearest' })
 
-  const focusable =
-    target.matches('a, button, input, select, textarea, [tabindex]')
-      ? target
-      : target.querySelector<HTMLElement>('a, button, input, select, textarea, [tabindex]:not([tabindex="-1"])')
+  const focusable = target.matches('a, button, input, select, textarea, [tabindex]')
+    ? target
+    : target.querySelector<HTMLElement>('a, button, input, select, textarea, [tabindex]:not([tabindex="-1"])')
 
   focusable?.focus()
 }
@@ -377,7 +383,11 @@ function OverviewPaneContent() {
   ]
 
   const itemKinds = [
-    items.artifacts.length > 0 && { count: items.artifacts.length, id: 'artifacts' as const, label: copy.tabs.artifacts },
+    items.artifacts.length > 0 && {
+      count: items.artifacts.length,
+      id: 'artifacts' as const,
+      label: copy.tabs.artifacts
+    },
     items.files.length > 0 && { count: items.files.length, id: 'files' as const, label: copy.tabs.files },
     items.links.length > 0 && { count: items.links.length, id: 'links' as const, label: copy.tabs.web }
   ].filter((entry): entry is { count: number; id: 'artifacts' | 'files' | 'links'; label: string } => Boolean(entry))

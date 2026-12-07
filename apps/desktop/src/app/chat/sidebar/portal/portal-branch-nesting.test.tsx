@@ -152,7 +152,12 @@ describe('Portal branched chat sidebar nesting (HADESK-472)', () => {
   it('never renders or nests delegated subagent chats as user branches', () => {
     const parent = makeChat('parent', { last_active: 200, title: 'Main task' })
     const userBranch = makeBranch('b1', 'parent', { last_active: 190, title: 'Alternative approach' })
-    const subagent = makeChat('sub1', { last_active: 195, parent_session_id: 'parent', source: 'subagent', title: 'Subagent: grep' })
+    const subagent = makeChat('sub1', {
+      last_active: 195,
+      parent_session_id: 'parent',
+      source: 'subagent',
+      title: 'Subagent: grep'
+    })
     const internalChild = makeChat('sub2', {
       is_internal_child: true,
       last_active: 192,
@@ -241,7 +246,6 @@ describe('Portal branched chat sidebar nesting (HADESK-472)', () => {
     fireEvent.keyDown(nextBtn, { key: 'ArrowUp' })
     expect(doc.activeElement).toBe(moreBtn)
   })
-
 
   it('defines exact Figma 3159:10891 / 3159:10935 pure-indentation pill tokens and CSS rules', () => {
     const tokensCss = readFileSync(resolve(__dirname, '../../../redesign/tokens/sidebar.css'), 'utf8')

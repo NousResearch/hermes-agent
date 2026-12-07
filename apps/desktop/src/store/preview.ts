@@ -1,7 +1,12 @@
 import { pathToFileUrl, randomUuid } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
-import { $narrowViewport, dismissTreePane, isPaneVisible, setTreeSideCollapsed } from '@/components/pane-shell/tree/store'
+import {
+  $narrowViewport,
+  dismissTreePane,
+  isPaneVisible,
+  setTreeSideCollapsed
+} from '@/components/pane-shell/tree/store'
 import { isWindowsAbsolutePath } from '@/lib/path-compare'
 import {
   capturePreviewAnnotateDestination,
@@ -395,7 +400,9 @@ export function migratePreviewTabsForProfile(oldProfile: string, newProfile: str
 
   // P2-7 (#150283): move the imported sign-ins record + per-profile cookie jar (Electron main,
   // userData) old→new so the rename does not strand or orphan the cookies.
-  void window.hermesDesktop?.migratePreviewSigninsForProfile?.({ oldProfile: from, newProfile: to })?.catch(() => undefined)
+  void window.hermesDesktop
+    ?.migratePreviewSigninsForProfile?.({ oldProfile: from, newProfile: to })
+    ?.catch(() => undefined)
 }
 
 if (typeof window !== 'undefined') {
@@ -1311,7 +1318,10 @@ function retargetSinglePreviewTab(
 
   return {
     nextTab: { ...tab, target: nextTarget },
-    pendingHtml: deferRemoteHtml && !keepSourceWhileEditing ? { id: tab.id, sessionId: tab.sessionId, target: nextTarget } : undefined
+    pendingHtml:
+      deferRemoteHtml && !keepSourceWhileEditing
+        ? { id: tab.id, sessionId: tab.sessionId, target: nextTarget }
+        : undefined
   }
 }
 
@@ -1473,11 +1483,7 @@ export function openPreview(
   // side panel: restore that column BEFORE the mirror docks the new pane, so
   // dismissed side panes are back in place to receive it. Background owners
   // (a tile's tab, a hidden session) never open someone else's side.
-  if (
-    (Boolean(existing?.pinned) || owner === focusedOwner) &&
-    $portalShell.get() &&
-    !$narrowViewport.get()
-  ) {
+  if ((Boolean(existing?.pinned) || owner === focusedOwner) && $portalShell.get() && !$narrowViewport.get()) {
     setTreeSideCollapsed(fileBrowserSide(), false)
   }
 

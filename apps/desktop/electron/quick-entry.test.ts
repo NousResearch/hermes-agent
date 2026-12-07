@@ -6,7 +6,10 @@ import {
   DEFAULT_QUICK_ENTRY_SHORTCUT,
   type GlobalShortcutLike,
   parseQuickEntryShortcut,
+  parseQuickEntrySubmit,
+  QUICK_ENTRY_MAX_ATTACHMENTS,
   quickEntryWindowBounds,
+  sanitizeQuickEntryAttachments,
   sanitizeQuickEntrySettings
 } from './quick-entry'
 
@@ -367,5 +370,73 @@ describe('quickEntryWindowBounds', () => {
 
   it('falls back to the origin without a work area', () => {
     expect(quickEntryWindowBounds()).toEqual({ height: 168, width: 640, x: 0, y: 0 })
+  })
+})
+
+describe('sanitizeQuickEntryAttachments', () => {
+  it('keeps well-formed absolute paths and fills a missing label from the path', () => {
+    expect(
+      sanitizeQuickEntryAttachments([
+        { kind: 'image', label: 'shot.png', path: '/tmp/shot.png' },
+        { kind: 'file', path: 'C:\\Users\\me\\notes.md' },
+        { kind: 'folder', label: '  ', path: '/Users/me/src/' }
+      ])
+    ).toEqual([
+      { kind: 'image', label: 'shot.png', path: '/tmp/shot.png' },
+      { kind: 'file', label: 'notes.md', path: 'C:\\Users\\me\\notes.md' },
+      { kind: 'folder', label: 'src', path: '/Users/me/src/' }
+    ])
+  })
+
+  it('drops malformed, relative, unknown-kind and duplicate entries', () => {
+    expect(
+      sanitizeQuickEntryAttachments([
+        null,
+        'a string',
+        { kind: 'url', path: '/tmp/a' },
+        { kind: 'file', path: 'relative/path.txt' },
+        { kind: 'file', path: '/tmp/nul\0byte' },
+        { kind: 'file', path: 42 },
+        { kind: 'file', path: '/tmp/a' },
+        { kind: 'image', path: '/tmp/a' }
+      ])
+    ).toEqual([{ kind: 'file', label: 'a', path: '/tmp/a' }])
+  })
+
+  it('caps the count and ignores a non-array payload', () => {
+    const many = Array.from({ length: QUICK_ENTRY_MAX_ATTACHMENTS + 5 }, (_, index) => ({
+      kind: 'file',
+      path: `/tmp/f${index}`
+    }))
+
+    expect(sanitizeQuickEntryAttachments(many)).toHaveLength(QUICK_ENTRY_MAX_ATTACHMENTS)
+    expect(sanitizeQuickEntryAttachments(undefined)).toEqual([])
+    expect(sanitizeQuickEntryAttachments({ kind: 'file', path: '/tmp/a' })).toEqual([])
+  })
+})
+
+describe('parseQuickEntrySubmit', () => {
+  it('keeps the text-only wire shape and accepts the v1 bare string', () => {
+    expect(parseQuickEntrySubmit({ target: 's1', text: '  hi  ' })).toEqual({ target: 's1', text: 'hi' })
+    expect(parseQuickEntrySubmit('hello')).toEqual({ target: 'current', text: 'hello' })
+  })
+
+  it('accepts an attachment-only prompt and drops invalid attachments', () => {
+    expect(
+      parseQuickEntrySubmit({
+        attachments: [
+          { kind: 'image', path: '/tmp/shot.png' },
+          { kind: 'file', path: 'relative.txt' }
+        ],
+        target: 'new',
+        text: ''
+      })
+    ).toEqual({ attachments: [{ kind: 'image', label: 'shot.png', path: '/tmp/shot.png' }], target: 'new', text: '' })
+  })
+
+  it('treats a submit with neither text nor valid attachments as empty', () => {
+    expect(parseQuickEntrySubmit({ attachments: [{ kind: 'file', path: 'x' }], text: '   ' })).toBeNull()
+    expect(parseQuickEntrySubmit('   ')).toBeNull()
+    expect(parseQuickEntrySubmit(null)).toBeNull()
   })
 })

@@ -155,4 +155,46 @@ describe('Quick Entry gateway compatibility', () => {
     ])
     expect(pinnedOwnerCount()).toBe(0)
   })
+
+  it('hands the first prompt to a caller submit instead of the text-only prompt.submit', async () => {
+    const requestGateway = vi.fn(async (method: string) =>
+      method === 'session.create'
+        ? ({ session_id: 'runtime-quick', stored_session_id: 'stored-quick' } as never)
+        : ({} as never)
+    )
+
+    const callerSubmit = vi.fn(async () => ({ runtimeSessionId: 'runtime-recovered' }))
+    let submit: SubmitTextToNewSession | null = null
+    render(<QuickEntryHarness onReady={value => (submit = value)} requestGateway={requestGateway} />)
+
+    await act(async () => {
+      await expect(submit!('with a file', 'owner-1', { submit: callerSubmit })).resolves.toEqual({
+        runtimeSessionId: 'runtime-recovered',
+        sessionId: 'stored-quick'
+      })
+    })
+
+    expect(callerSubmit).toHaveBeenCalledWith({ runtimeSessionId: 'runtime-quick', storedSessionId: 'stored-quick' })
+    expect(requestGateway.mock.calls.filter(([method]) => method === 'prompt.submit')).toEqual([])
+    expect(pinnedOwnerCount()).toBe(0)
+  })
+
+  it('fails, and releases its pin, when the caller submit is refused', async () => {
+    const requestGateway = vi.fn(async (method: string) =>
+      method === 'session.create'
+        ? ({ session_id: 'runtime-quick', stored_session_id: 'stored-quick' } as never)
+        : ({} as never)
+    )
+
+    let submit: SubmitTextToNewSession | null = null
+    render(<QuickEntryHarness onReady={value => (submit = value)} requestGateway={requestGateway} />)
+
+    await act(async () => {
+      await expect(submit!('with a file', 'owner-2', { submit: async () => null })).rejects.toThrow(
+        'The prompt was not accepted.'
+      )
+    })
+
+    expect(pinnedOwnerCount()).toBe(0)
+  })
 })

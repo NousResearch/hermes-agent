@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
+import { useStore } from '@nanostores/react'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { NewSessionSplitHandler } from '@/app/chat/new-session-drag'
+import { AppContextMenu } from '@/app/context-menu/app-context-menu'
+import { $contextMenu } from '@/app/context-menu/store'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { I18nProvider } from '@/i18n'
@@ -139,6 +143,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  $contextMenu.set(null)
   cleanup()
   previewInterfaceMode(null)
   $activeSessionId.set(null)
@@ -587,6 +592,86 @@ describe('PortalAgentProjects reordering', () => {
     }
 
     expect(rendered.container.querySelectorAll('[data-slot="portal-project-item"]')).toHaveLength(2)
+  })
+
+  it('right-clicking a project row opens the project context menu without bubbling to the zone fallback (HADESK-331)', async () => {
+    const [alphaId] = seedProjects('Alpha', 'Beta')
+    const parentContextMenu = vi.fn()
+
+    function LiveProjects() {
+      const projects = agentPortalProjectsFor(useStore($portalAgentProjects), localOwner).projects
+
+      return (
+        <MemoryRouter>
+          <TooltipProvider>
+            <AppContextMenu />
+            <div data-slot="context-menu-trigger" data-zone-body="sessions" onContextMenu={parentContextMenu}>
+              <PortalAgentProjects
+                agent={localAgent}
+                allAgentSessionIds={[]}
+                gatewayOpen
+                owner={localOwner}
+                projects={projects}
+                renderChats={() => null}
+                searching={false}
+                sessionsByProject={new Map()}
+              />
+            </div>
+          </TooltipProvider>
+        </MemoryRouter>
+      )
+    }
+
+    render(<LiveProjects />)
+
+    const alphaRow = item('Alpha')
+
+    fireEvent.contextMenu(alphaRow, { button: 2 })
+
+    expect(await screen.findByRole('menuitem', { name: 'New chat' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Attach folder…' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Appearance' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Rename…' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Move up' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Move down' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Delete project' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: /reload|toggle tabs|(show|hide) tabs/i })).toBeNull()
+    expect(parentContextMenu).not.toHaveBeenCalled()
+    expect($contextMenu.get()).toBeNull()
+
+    // Selecting Rename from the right-click menu keeps focus on the inline input and commits on Enter.
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename…' }))
+
+    const input = await screen.findByRole('textbox', { name: 'Rename Alpha' })
+    await waitFor(() => expect(window.document.activeElement).toBe(input))
+
+    // While renaming, right-clicking the input opens edit verbs instead of the project menu without aborting rename.
+    fireEvent.contextMenu(input, { button: 2 })
+    expect(await screen.findByRole('menuitem', { name: /paste/i })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'Delete project' })).toBeNull()
+    expect(input.isConnected).toBe(true)
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    expect(await screen.findByRole('textbox', { name: 'Rename Alpha' })).toBe(input)
+
+    fireEvent.change(input, { target: { value: 'Alpha Renamed' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() => expect(projectNames()).toEqual(['Alpha Renamed', 'Beta']))
+    expect(
+      agentPortalProjectsFor($portalAgentProjects.get(), localOwner).projects.find(p => p.id === alphaId)?.name
+    ).toBe('Alpha Renamed')
+
+    // Move down works from the project right-click menu too.
+    fireEvent.contextMenu(item('Alpha Renamed'), { button: 2 })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Move down' }))
+
+    await waitFor(() => expect(projectNames()).toEqual(['Beta', 'Alpha Renamed']))
+
+    // Delete project opens its confirmation dialog from the right-click menu.
+    fireEvent.contextMenu(item('Alpha Renamed'), { button: 2 })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete project' }))
+
+    expect(await screen.findByText('Delete “Alpha Renamed”?')).toBeTruthy()
   })
 })
 

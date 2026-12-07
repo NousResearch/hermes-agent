@@ -728,3 +728,17 @@ class TestClaudeOpusImageRoutingVariants:
         cfg = {"model": {"supports_vision": False}}
         with patch("agent.models_dev.fetch_models_dev", return_value={}):
             assert decide_image_input_mode("claude-oauth", "claude-opus-4-8", cfg) == "text"
+
+    def test_openai_is_not_redirected_to_openrouter_during_vision_lookup(self):
+        """Regression: direct models.dev providers like ``openai`` must look up ``openai``, not
+        the ``openrouter`` aggregator alias."""
+        registry = {
+            "openai": {
+                "id": "openai",
+                "models": {
+                    "gpt-4o": {"id": "gpt-4o", "modalities": {"input": ["text", "image"]}},
+                },
+            },
+        }
+        with patch("agent.models_dev.fetch_models_dev", return_value=registry):
+            assert decide_image_input_mode("openai", "gpt-4o", {}) == "native"

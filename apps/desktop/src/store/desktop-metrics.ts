@@ -44,6 +44,12 @@ import { $workspaceMode } from '@/components/pane-shell/workspace-scope'
 import { KEYBIND_ACTION_IDS, KEYBIND_READONLY } from '@/lib/keybinds/actions'
 import { readJson, writeJson } from '@/lib/storage'
 
+import {
+  flushConnectionDays,
+  noteConnectionInUse,
+  purgeConnectionMetrics,
+  releaseConnectionScope
+} from './desktop-connection-metrics'
 import { sendDesktopDaily } from './desktop-metrics-daily'
 import { type DesktopFrameConsent, DesktopFrameMetrics } from './desktop-metrics-frames'
 import { IA_ACTION_IDS } from './ia-metrics-contract'
@@ -1631,6 +1637,7 @@ export function flushDesktopMetrics(): void {
   }
 
   void flushPendingDays()
+  void flushConnectionDays(request)
   void drainRendererCrashes()
 }
 
@@ -1662,11 +1669,19 @@ function forgetInMemory(): void {
   frameMetrics = null
 }
 
+/** The bound scope's connection is in use today (only while its collection is on). */
+function noteBoundConnection(): void {
+  if (boundOwner !== null) {
+    noteConnectionInUse(scope, boundOwner.slice(0, boundOwner.lastIndexOf('|')) || null)
+  }
+}
+
 function closeDesktopMetricsGate(decided: boolean): void {
   if (decided) {
     preConsent = null
   }
 
+  releaseConnectionScope()
   $desktopMetricsGate.set('off')
   forgetInMemory()
   tellMain(false)
@@ -1688,6 +1703,8 @@ export async function captureDesktopMetricsGate(profileScope?: string): Promise<
 
   async function withdrawCapturedConsent(decided: boolean): Promise<boolean> {
     const currentOwner = ownsView() && sameCohort(DesktopFrameMetrics.capture(key))
+
+    purgeConnectionMetrics(ownerScope)
 
     if (currentOwner) {
       closeDesktopMetricsGate(decided)
@@ -1769,6 +1786,7 @@ function setDesktopMetricsGate(next: Exclude<DesktopMetricsGate, 'off'>, capture
     frameMetrics = new DesktopFrameMetrics(stateKey(), captured)
     frameMetrics.track(visibleMaxSpanMs)
     tellMain(true)
+    noteBoundConnection()
     flushDesktopMetrics()
     held.forEach(replay => replay())
   }
@@ -1809,6 +1827,7 @@ $apiRequestScope.listen((next, previous) => {
 
   // Publication revokes this owner's authority immediately; keep its counters under its own key.
   void persistBufferedMetrics(true)
+  releaseConnectionScope()
   boundOwner = null
   request = null
   preConsent = null
@@ -1868,6 +1887,12 @@ export function tickDesktopMetrics(): void {
 
   void persistBufferedMetrics(false)
   void flushPendingDays()
+
+  if (desktopMetricsEnabled() && request) {
+    // A window left open across midnight is still in use the next day.
+    noteBoundConnection()
+    void flushConnectionDays(request)
+  }
 }
 /** Test-only: write buffered counters locally without draining the outbox. */
 export function persistDesktopMetricsForTests(): void {

@@ -825,6 +825,35 @@ export interface SharedMetricsDesktopLongFrameCount {
   bucket: '50ms_to_100ms' | '100ms_to_250ms' | '250ms_to_1s' | '1s_to_5s' | 'gte_5s'
   count: number
 }
+/** One finished UTC day of machine connections, aggregated on the client. ``day`` (YYYY-MM-DD) only latches a resend and is never recorded; the backend buckets every count. */
+export interface SharedMetricsDesktopConnectionsParams {
+  profile?: string | null
+  day: string
+  inventory?: SharedMetricsDesktopConnectionInventory
+  used_kinds?: ('cloud' | 'local' | 'remote' | 'ssh')[]
+  used_count?: number
+  switches?: SharedMetricsDesktopConnectionSwitch[]
+}
+/** Counts read from the saved-connection registry when the day is reported; no label, host, URL or id. */
+export interface SharedMetricsDesktopConnectionInventory {
+  saved_ssh?: number
+  saved_remote?: number
+  saved_cloud?: number
+  distinct_backends?: number
+  primary_kind?: 'cloud' | 'local' | 'remote' | 'ssh' | 'unknown'
+  launch_mode?: 'last_used' | 'primary' | 'unknown'
+  token_auth?: number
+  oauth_auth?: number
+  cloud_synced?: number
+  cloud_manual?: number
+  access_headers?: number
+}
+export interface SharedMetricsDesktopConnectionSwitch {
+  kind: 'cloud' | 'local' | 'remote' | 'ssh'
+  trigger: 'launch' | 'switch'
+  outcome: 'failed_activate' | 'failed_dial' | 'failed_sign_in' | 'ok' | 'timed_out'
+  count: number
+}
 export interface ModelOptionsParams {
   profile?: string | null
   session_id?: string | null
@@ -7002,6 +7031,8 @@ export interface RpcMethods {
   'setup.runtime_check': { params: SetupRuntimeCheckParams; result: SetupRuntimeCheckResult }
   /** Loose provider check: is ANY provider auth state discoverable for the (launch or named) profile. */
   'setup.status': { params: ProfileParams; result: SetupStatusResult }
+  /** Record one finished Desktop day of saved connections and connect outcomes; recorded=false keeps it. */
+  'shared_metrics.desktop_connections': { params: SharedMetricsDesktopConnectionsParams; result: SharedMetricsDesktopDailyResult }
   /** Record one finished Desktop day (mode use + button presses); recorded=false keeps it for a retry. */
   'shared_metrics.desktop_daily': { params: SharedMetricsDesktopDailyParams; result: SharedMetricsDesktopDailyResult }
   /** Count one Desktop dislike signal (fire-and-forget; capped per signal per day; a no-op unless on). */
@@ -7324,6 +7355,7 @@ export const RPC_METHODS = [
   'session.workspace.move',
   'setup.runtime_check',
   'setup.status',
+  'shared_metrics.desktop_connections',
   'shared_metrics.desktop_daily',
   'shared_metrics.desktop_dislike',
   'shared_metrics.desktop_feature_use',

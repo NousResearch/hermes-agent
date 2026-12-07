@@ -13,6 +13,7 @@ import {
 } from '@/lib/with-timeout'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute, refreshDefaultProfile } from '@/store/default-profile'
+import { noteConnectionSwitch } from '@/store/desktop-connection-metrics'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
 import { supersedeGatewaySwitch } from '@/store/gateway-switch'
 import {
@@ -810,6 +811,10 @@ export async function selectConnection(connectionId: string, options: SelectConn
     return true
   }
 
+  // Which stage a failure belongs to, for the connect-outcome count (no label or error text leaves).
+  let failedStage: 'failed_activate' | 'failed_dial' | 'failed_sign_in' = 'failed_dial'
+  const trigger = restoreOnBoot ? 'launch' : 'switch'
+
   try {
     const timeoutMessage = `Timed out connecting to "${targetConnection.label}".`
     // Open the target WITHOUT activating it, so a dead gateway fails here and
@@ -821,11 +826,14 @@ export async function selectConnection(connectionId: string, options: SelectConn
       return
     }
 
+    failedStage = 'failed_sign_in'
     await proveRestSignIn(targetConnection, targetProfile, timeoutMessage)
 
     if (revision !== switchRevision) {
       return
     }
+
+    failedStage = 'failed_activate'
 
     try {
       await withTimeout(
@@ -849,6 +857,7 @@ export async function selectConnection(connectionId: string, options: SelectConn
       return
     }
 
+    noteConnectionSwitch(targetConnection.kind, trigger, 'ok')
     await rememberConnection(connectionId)
 
     if (revision === switchRevision) {
@@ -864,6 +873,11 @@ export async function selectConnection(connectionId: string, options: SelectConn
     // A newer pick owns the outcome; this one's failure is moot.
     if (revision !== switchRevision) {
       return
+    }
+
+    // An abandoned pick (aborted by the user, not by a timeout) is not a failed connect.
+    if (isTimeoutError(error) || !activation.signal.aborted) {
+      noteConnectionSwitch(targetConnection.kind, trigger, isTimeoutError(error) ? 'timed_out' : failedStage)
     }
 
     throw error

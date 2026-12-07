@@ -44,6 +44,7 @@ import html
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -77,10 +78,11 @@ END_MARKER = "<!-- /HERMES_BUILDS_TABLE -->"
 
 def render_tables(assets_by_app: dict, base_url: str,
                   incomplete_jobs: list[str] | None = None,
-                  run_url: str | None = None, *, smoke_results: dict | None = None) -> str:
+                  run_url: str | None = None, *, smoke_results: dict | None = None,
+                  windows_autoupdate_verified: bool = False) -> str:
     """The replacement block: marker + tables + end marker."""
     sections = []
-    for title, rows in table_rows(assets_by_app):
+    for title, rows in table_rows(assets_by_app, windows_autoupdate_verified=windows_autoupdate_verified):
         lines = [
             f"| {os_name} | {arch} | [{kind}]({r2.public_url_for(base_url, name)}) |"
             for os_name, arch, kind, name in rows
@@ -340,13 +342,25 @@ def existing_page(key: str) -> str | None:
 
 
 def write_channel_page(tag: str, assets_by_app: dict, base_url: str,
-                       *, repo: str = DEFAULT_REPO, smoke_results: dict | None = None) -> str | None:
+                       *, repo: str = DEFAULT_REPO, smoke_results: dict | None = None,
+                       windows_autoupdate_verified: bool = False) -> str | None:
     """Publish releases/<channel>/index.html for the tag's own channel."""
     key = r2.channel_page_key_for(r2.channel_for_tag(tag))
     if not supersedes(existing_page(key), tag):
         print(f"::warning::{key} already describes a newer release; leaving it unchanged")
         return None
-    return write_page(key, render_page(tag, assets_by_app, base_url, repo=repo, smoke_results=smoke_results), base_url)
+    return write_page(
+        key,
+        render_page(
+            tag,
+            assets_by_app,
+            base_url,
+            repo=repo,
+            smoke_results=smoke_results,
+            windows_autoupdate_verified=windows_autoupdate_verified,
+        ),
+        base_url,
+    )
 
 
 def r2_object_names_under(prefix: str) -> list[str]:
@@ -429,7 +443,8 @@ def _render_commit_summary(args, smoke_results: dict) -> int:
 
 
 def _write_tag_page(args, archive: str, assets: dict, incomplete: list[str],
-                    smoke_results: dict, *, commit_files: list[str] | None = None) -> None:
+                    smoke_results: dict, *, commit_files: list[str] | None = None,
+                    windows_autoupdate_verified: bool = False) -> None:
     """The archive's own page. A commit build's page links its commit, lists every staged
     downloadable artifact and lists its bundle defaults."""
     from hermes_cli.update_channel import is_commit_tag
@@ -441,8 +456,17 @@ def _write_tag_page(args, archive: str, assets: dict, incomplete: list[str],
                            repo=args.repo, smoke_results=smoke_results,
                            commit=args.candidate_commit if commit_page else None,
                            bundle_env=decode(args.bundle_env_json) if commit_page else None,
-                           commit_files=commit_files if commit_page else None),
+                           commit_files=commit_files if commit_page else None,
+                           windows_autoupdate_verified=windows_autoupdate_verified),
                args.r2_base_url)
+
+
+def _windows_autoupdate_verified(candidate: dict | None, *, commit_claim: bool) -> bool:
+    if candidate is None or commit_claim:
+        return False
+    from scripts.bundles.msix_autoupdate import has_verified_windows_autoupdate
+
+    return has_verified_windows_autoupdate(candidate)
 
 
 def _finish_commit_build(args, parser, archive: str, block: str, names: list[str]) -> int:
@@ -545,6 +569,7 @@ def main() -> int:
     incomplete: list[str] = []
     assets: dict = {}
     commit_files: list[str] | None = None
+    windows_autoupdate_verified = _windows_autoupdate_verified(candidate, commit_claim=commit_claim)
     if args.pending_run_url:
         block = render_pending(args.pending_run_url)
         names: list[str] = []
@@ -565,18 +590,35 @@ def main() -> int:
                 names = [name for name in names if name in admitted]
             assets = parse_assets(names)
             incomplete = [] if candidate is not None else incomplete_release_jobs(os.environ.get("RELEASE_NEEDS"))
-            block = render_tables(assets, args.r2_base_url, incomplete, args.run_url, smoke_results=smoke_results)
+            block = render_tables(
+                assets,
+                args.r2_base_url,
+                incomplete,
+                args.run_url,
+                smoke_results=smoke_results,
+                windows_autoupdate_verified=windows_autoupdate_verified,
+            )
         # A failed run still owns its tag page, never the channel pointer
         # consumed by source updates. Missing artifacts never become downloads.
         if not args.dry_run:
-            _write_tag_page(args, archive, assets, incomplete, smoke_results, commit_files=commit_files)
+            _write_tag_page(
+                args,
+                archive,
+                assets,
+                incomplete,
+                smoke_results,
+                commit_files=commit_files,
+                windows_autoupdate_verified=windows_autoupdate_verified,
+            )
 
     if commit_claim:
         return _finish_commit_build(args, parser, archive, block, names)
 
     # Keep the per-tag diagnostic page even when GitHub cannot supply a draft.
+    # Resolved through PATH and PATHEXT: Windows' CreateProcess would only ever look for gh.exe.
+    gh = shutil.which("gh") or "gh"
     view = subprocess.run(
-        ["gh", "release", "view", args.tag, "--repo", args.repo,
+        [gh, "release", "view", args.tag, "--repo", args.repo,
          "--json", "body"],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
         check=False,
@@ -587,7 +629,14 @@ def main() -> int:
     release = json.loads(view.stdout)
     body = release.get("body") or ""
     if not args.pending_run_url and not args.dry_run and not incomplete and names and not args.no_channel_page:
-        write_channel_page(args.tag, assets, args.r2_base_url, repo=args.repo, smoke_results=smoke_results)
+        write_channel_page(
+            args.tag,
+            assets,
+            args.r2_base_url,
+            repo=args.repo,
+            smoke_results=smoke_results,
+            windows_autoupdate_verified=windows_autoupdate_verified,
+        )
     if MARKER not in body:
         print("::warning::release body has no HERMES_BUILDS_TABLE marker; leaving it unchanged")
         return 0
@@ -598,7 +647,7 @@ def main() -> int:
         return 0
 
     edit = subprocess.run(
-        ["gh", "release", "edit", args.tag, "--repo", args.repo,
+        [gh, "release", "edit", args.tag, "--repo", args.repo,
          "--notes-file", "-"],
         input=new_body, capture_output=True, text=True, encoding="utf-8",
         errors="replace",

@@ -28,7 +28,7 @@ from tools.file_operations_search import (
     _extract_unreadable_paths,
     _is_permission_only_error,
 )
-from tools.environments.local import LocalEnvironment
+from terminal_backends.local import LocalEnvironment
 
 
 # --- unit coverage for the helpers ----------------------------------------------

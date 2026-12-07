@@ -17,6 +17,8 @@ from persistence.gateway.hosted_rooms import (
     HostedRoomError,
     RoomConflictError,
     RoomHistoryExpiredError,
+    RoomMembershipIdentityError,
+    RoomMembershipPeerError,
     RoomNotFoundError,
 )
 
@@ -536,3 +538,33 @@ def test_a_retried_settings_save_returns_its_first_event_in_its_own_fields(backe
     assert _settings(store, "c-old", purpose="Old")["event"] == {**old, "idempotent": True}
     with pytest.raises(EventConflictError):
         _settings(store, "c-old", purpose="Old", routing="lead", lead="m1")
+
+
+def test_a_retried_settings_save_replays_after_the_room_is_disbanded(backend, scope_a):
+    store = backend.open(scope_a)
+    _create(store)
+    first = _settings(store, "c1", routing="lead", lead="m1")
+    _disband(store)
+    # CONTRACT: the stored event is read before the room, so an exact settings retry survives the disband.
+    assert _settings(store, "c1", routing="lead", lead="m1")["event"] == {**first["event"], "idempotent": True}
+
+
+def _replace(store, event_id: str, members):
+    room = store.hosted_rooms.room_state(placement="profile", room_id="room")
+    return store.hosted_rooms.replace_members(
+        placement="profile", room_id="room", event_id=event_id, members=members, expected_revision=room["revision"],
+        expected_latest_seq=room["latest_seq"], authority_gateway_id="gw", authority_epoch=1, ready=True)
+
+
+def test_a_kept_seat_without_a_target_may_only_gain_its_own_local_target(backend, scope_a):
+    store = backend.open(scope_a)
+    legacy = [{"member_id": "m1", "profile": "p1", "handle": "one"}, {"member_id": "m2", "profile": "p2", "handle": "two"}]
+    _create(store, members=legacy)
+    peer = {"kind": "peer", "profile": "p2", "peer_id": "peer", "installation_id": "peer", "capability_digest": "a" * 64}
+    # CONTRACT: an older seat with no stored target keeps its id but cannot become a Bot on another gateway.
+    with pytest.raises(RoomMembershipPeerError, match="another gateway"):
+        _replace(store, "to-peer", [legacy[0], {**legacy[1], "target": peer}])
+    with pytest.raises(RoomMembershipIdentityError):
+        _replace(store, "other-local", [legacy[0], {**legacy[1], "target": {"kind": "local", "profile": "p9"}}])
+    adopted = [{**member, "target": {"kind": "local", "profile": member["profile"]}} for member in legacy]
+    assert [member["target"] for member in _replace(store, "adopt", adopted)["members"]] == [m["target"] for m in adopted]

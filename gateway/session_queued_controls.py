@@ -28,24 +28,29 @@ _TEXT_ONLY = frozenset({'text', 'surface_v1', 'display_v1', 'local_operator_v1'}
 # cron, kanban, a2a and hosted-room (bot_room) producers read a saved result for every outcome they
 # do not name, so a transfer or replacement would strand them: never offered, refused by name.
 _INTERACTIVE_SOURCES = frozenset({'cli', 'tui', 'gui', 'desktop', 'acp'})
+_UNREAD = object()
 
 
 def handlers(connection):
+    from gateway.session_queue_hold import resume_queue
     return {'prompt.steer_queued': partial(steer_queued, connection),
-            'prompt.replace_queued': partial(replace_queued, connection)}
+            'prompt.replace_queued': partial(replace_queued, connection),
+            'prompt.resume_queue': partial(resume_queue, connection)}
 
 
 def _interactive(authority, session_id):
     """The session's frozen launch source (a local session's row records it) names a local surface.
-    Callers hold the stream lock: one plain read per session, cached (``get_session`` flushes token
-    counts, a write). Under WAL it takes the lock-free reader pool, as ``_pending_rows`` does there."""
+    One plain read per session, cached (``get_session`` flushes token counts, a write), done by the
+    readers of ``read_then_lock`` outside the stream lock. Read into a local: a retirement may drop the
+    cached entry meanwhile."""
     sources = authority.launch_sources
-    if session_id not in sources:
+    source = sources.get(session_id, _UNREAD)
+    if source is _UNREAD:
         found = authority_persistence(authority).sessions.list_row(session_id)
         if found is None:
             return False
-        sources[session_id] = found.source
-    return sources[session_id] in _INTERACTIVE_SOURCES
+        source = sources[session_id] = found.source
+    return source in _INTERACTIVE_SOURCES
 
 
 def queued_controls(authority, row):
@@ -63,11 +68,19 @@ def queued_controls(authority, row):
 def pending_rows(authority, ref):
     """The pending rows a viewer is shown, plus each queued admission in transfer to the running
     claim: listed ``started`` and ``steering``, because it may still go back to its queue place, and a
-    client must not retire an admission it no longer sees. The caller holds the stream lock."""
+    client must not retire an admission it no longer sees. Callers do NOT hold the stream lock:
+    transfer IDs are snapshotted under a brief lock, then all storage reads run outside it."""
     from gateway.session_authority import admission_row
     rows = {row['admission_id']: row for row in authority._pending_rows(ref)}
-    entry = authority.steer_transfers.get(ref.session_id)
-    for admission_id in entry[1] if entry is not None else ():
+    live = authority.sessions.get(ref.session_id)
+    if live is not None:
+        with live.event_stream.lock:
+            entry = authority.steer_transfers.get(ref.session_id)
+            transfer_ids = tuple(entry[1]) if entry is not None else ()
+    else:
+        entry = authority.steer_transfers.get(ref.session_id)
+        transfer_ids = tuple(entry[1]) if entry is not None else ()
+    for admission_id in transfer_ids:
         row = authority_persistence(authority).admissions.get(admission_id=admission_id)
         if row is not None and row.status == 'terminal' and row.outcome == STEERING:
             rows[admission_id] = admission_row(row)
@@ -226,6 +239,8 @@ async def replace_queued(connection, ref, params):
         if 'replace' not in queued_controls(authority, row):
             raise AuthorityRefusal('unsupported_control')
         authority.cancel_obligations.add(old_id)  # owed from before the write, like prompt.cancel
+        from gateway.session_queue_hold import inherit
+        inherit(authority, ref, row['request_id'], request.request_id)  # an edit of a held row stays held
     elif (receipt.status, receipt.outcome) != ('terminal', 'cancelled'):
         raise AuthorityRefusal('admission_conflict')  # that request id names other work
     try:

@@ -36,3 +36,15 @@ def resolve_launch_route(params: dict, config: dict) -> dict:
         # An alias key is a launch key: authority memory only, revoked by restart (bind_launch_key).
         resolved['api_key'] = route.api_key
     return resolved
+
+
+def entry_default_model(params: dict, config: dict) -> str:
+    """The model a ``--provider <entry>`` pick without ``-m`` runs: that entry's own default model, as the
+    classic CLI resolves it (#86978), since the profile default was chosen for another endpoint. ``''`` for
+    no pick, a typed model, no configured entry or an entry without a default (the profile default stands)."""
+    provider = params.get('provider')
+    if 'model' in params or not isinstance(provider, str) or not provider.strip():
+        return ''
+    from hermes_cli.runtime_provider_custom import _get_named_custom_provider
+    entry = _get_named_custom_provider(provider.strip(), config=config, resolve_credentials=False)
+    return str((entry or {}).get('model') or '').strip()

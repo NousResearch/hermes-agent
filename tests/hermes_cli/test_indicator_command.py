@@ -49,7 +49,7 @@ class TestIndicatorDispatch(unittest.TestCase):
             patch("cli._cprint") as mock_cprint,
             patch("cli.save_config_value", return_value=True),
         ):
-            result = cli_obj.process_command("/indicator emoji")
+            result = cli_obj.process_command("/statusbar indicator emoji")
 
         printed = " ".join(str(c) for c in mock_cprint.call_args_list)
         self.assertNotIn("Unknown command", printed)
@@ -115,7 +115,7 @@ class TestHandleIndicatorCommand(unittest.TestCase):
         # The stored value must be untouched.
         self.assertEqual(stub.config["display"]["tui_status_indicator"], "kaomoji")
         printed = " ".join(str(c) for c in mock_cprint.call_args_list)
-        self.assertIn("Usage: /indicator", printed)
+        self.assertIn("Usage: /statusbar indicator", printed)
 
 
 class TestIndicatorRegistry(unittest.TestCase):
@@ -124,11 +124,10 @@ class TestIndicatorRegistry(unittest.TestCase):
         from hermes_cli.commands import COMMAND_REGISTRY
         from hermes_constants import INDICATOR_STYLES
 
-        indicator = next(c for c in COMMAND_REGISTRY if c.name == "indicator")
-        # The registered styles are what the handler accepts — single source of truth.
-        self.assertEqual(
-            set(indicator.subcommands), set(INDICATOR_STYLES)
-        )
+        statusbar = next(c for c in COMMAND_REGISTRY if c.name == "statusbar")
+        # `/statusbar indicator` advertises exactly the styles the handler accepts — single source of truth.
+        self.assertIn("indicator", statusbar.subcommands)
+        self.assertIn(f"indicator [{'|'.join(INDICATOR_STYLES)}]", statusbar.args_hint)
 
 
 if __name__ == "__main__":

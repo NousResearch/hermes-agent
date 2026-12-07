@@ -165,10 +165,12 @@ def _run_workflow(rel: str, *, inputs: dict[str, Any], detect: dict[str, Any] | 
             if not gha.condition(cond, ctx):
                 continue
             entry: dict[str, Any] = {"ctx": ctx, "body": body}
-            if name == "e2e-upgrade-plan":
-                plan = next(s for s in body["steps"] if s.get("id") == "plan")
+            # A planning job (e2e-upgrade-plan, the Windows install + update plan) feeds its
+            # ``shards`` output to a matrix: replay it so the matrix cells are the real ones.
+            plan = next((s for s in body.get("steps", []) if s.get("id") == "plan"), None)
+            if plan is not None and "shards" in (body.get("outputs") or {}):
                 entry["outputs"] = workflow_steps.outputs(plan, ctx, _REPO)
-                assert json.loads(entry["outputs"]["shards"]), "upgrade plan selected no shards"
+                assert json.loads(entry["outputs"]["shards"]), f"{rel}: {name} selected no shards"
             uses = body.get("uses")
             if isinstance(uses, str) and uses.startswith("./.github/workflows/"):
                 called = uses[2:]
@@ -858,8 +860,47 @@ def test_windows_install_update_dispatch_alone_sets_strict():
     assert "workflow_dispatch" in _on(_yaml(".github/workflows/windows-install-update-e2e.yml"))
 
 
+def test_windows_install_update_runs_every_journey_file():
+    """One job per journey file: across the planned matrix, every test file of the suite runs."""
+    jobs = _run_workflow(".github/workflows/windows-install-update-e2e.yml", inputs={})
+    selected = _selected_test_files(jobs["install-update"], "Run Windows install + update E2E")
+    suite = _REPO / "tests/e2e/core/windows_update"
+    assert selected == {p.relative_to(_REPO).as_posix() for p in suite.rglob("test_*.py")}
+
+
 def test_run_tests_forwards_the_strict_switch():
     """run_tests.sh starts pytest under `env -i`: an unlisted variable never arrives."""
     text = (_REPO / "scripts/run_tests.sh").read_text(encoding="utf-8-sig")
     allow = re.search(r"for _test_var in (.*?); do", text, re.DOTALL)
     assert allow and "HERMES_E2E_STRICT_ACCEPTANCE" in allow.group(1).split()
+
+
+def test_windows_arm64_is_path_gated_on_prs_and_fails_open_on_push_and_release():
+    pr_plain = _run_workflow(
+        ".github/workflows/ci.yaml", inputs={},
+        detect=_detect_outputs(cc.classify(["agent/x.py"]), "pull_request"),
+        event_name="pull_request",
+    )
+    assert _reached(pr_plain, "tests-os", "os-tests") is not None
+    assert _reached(pr_plain, "tests-os", "os-tests-win-arm64") is None
+
+    pr_arm64 = _run_workflow(
+        ".github/workflows/ci.yaml", inputs={},
+        detect=_detect_outputs(cc.classify(["pm/packages.py"]), "pull_request"),
+        event_name="pull_request",
+    )
+    assert _reached(pr_arm64, "tests-os", "os-tests-win-arm64") is not None
+
+    push_main = _run_workflow(
+        ".github/workflows/ci.yaml", inputs={},
+        detect=_detect_outputs(cc.classify([]), "push"),
+        event_name="push",
+    )
+    assert _reached(push_main, "tests-os", "os-tests-win-arm64") is not None
+
+    release_run = _run_workflow(
+        ".github/workflows/ci.yaml", inputs={"release": True},
+        detect=_detect_outputs(cc.classify(["agent/x.py"]), "workflow_dispatch", {"release": True}),
+        event_name="workflow_dispatch",
+    )
+    assert _reached(release_run, "tests-os", "os-tests-win-arm64") is not None

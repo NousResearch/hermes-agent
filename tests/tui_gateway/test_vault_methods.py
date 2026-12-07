@@ -141,6 +141,16 @@ def test_disabling_a_manager_persists_the_opt_out(home, monkeypatch):
     assert rows["bitwarden"]["enabled"] is False
 
 
+def test_a_refused_disable_leaves_the_manager_unlocked(home, monkeypatch):
+    locked = []
+    monkeypatch.setattr("agent.vault_backends.base.is_installed", lambda name: name == "bitwarden")
+    monkeypatch.setattr("agent.vault_backends.unlock.lock", locked.append)
+    monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+    with pytest.raises(Exception, match="--ignore-user-config"):
+        srv._methods["vault.source.set"](83, {"name": "bitwarden", "enabled": False})
+    assert locked == []
+
+
 def test_undetected_manager_stays_off(home, monkeypatch):
     monkeypatch.setattr("agent.vault_backends.base.is_installed", lambda name: False)
     rows = _sources_rows(home)

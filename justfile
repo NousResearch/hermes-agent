@@ -39,10 +39,17 @@ electron-runtime:
 check *args:
     scripts/hermes-python scripts/check "$@"
 
+# Desktop redesign design tokens: list findings, or regenerate DESIGN.md tables / the ratchet
+# (`just design-tokens --write-docs`, `just design-tokens --list`)
+[group('check')]
+[positional-arguments]
+design-tokens *args:
+    scripts/hermes-python scripts/check_desktop_design_tokens.py "$@"
+
 # Apply ruff and JS workspace autofixes to the tree
 [group('check')]
 fix:
-    scripts/hermes-python -m scripts.code_health.ruff_runner check --fix .
+    scripts/hermes-python -m scripts.code_health.ruff_runner check --config ruff.toml --fix .
     pnpm -r fix
 
 # Run every JS workspace check
@@ -50,10 +57,11 @@ fix:
 check-js:
     pnpm -r check
 
-# Run every JS workspace check in parallel, as CI does (.github/scripts/run-workspace-checks.mjs)
+# Run every JS workspace check in parallel, as CI does (`--shard 1/2`: CI's first shard; `--list`)
 [group('check')]
-check-js-ci:
-    node .github/scripts/run-workspace-checks.mjs
+[positional-arguments]
+check-js-ci *args:
+    node .github/scripts/run-workspace-checks.mjs "$@"
 
 # Fail when the committed icons differ from the generator's output (scripts/ci/check_icons.sh)
 [group('check')]
@@ -153,6 +161,11 @@ docs-install:
 docs-build:
     npm run build:fast --prefix website
 
+# Typecheck the docs site TypeScript sources
+[group('docs')]
+docs-typecheck:
+    npm run typecheck --prefix website
+
 # Regenerate the skills dashboard data and the per-skill docs pages
 [group('docs')]
 docs-generate:
@@ -161,7 +174,7 @@ docs-generate:
 
 # Run every docs check CI runs, after regenerating the skill docs
 [group('docs')]
-docs-check: && docs-check-links docs-lint-diagrams
+docs-check: && docs-check-links docs-lint-diagrams docs-typecheck
     website/scripts/check_generated_skill_docs.sh {{ quote(just_executable()) }} docs-generate
 
 # Fail when the committed skill docs differ from the generator's output
@@ -194,14 +207,21 @@ lock:
 [group('hooks')]
 [positional-arguments]
 ruff +files:
-    scripts/hermes-python -m scripts.code_health.ruff_runner check "$@"
+    scripts/hermes-python -m scripts.code_health.ruff_runner check --config ruff.toml "$@"
 
-# Pre-commit: eslint on the given files, from the calling workspace
+# Pre-commit: oxlint on the given files, from the calling workspace. A commit whose staged files
+# are all ignored by the workspace's oxlint config (generated contracts) has nothing to lint.
 [group('hooks')]
 [no-cd]
 [positional-arguments]
-eslint +files:
-    pnpm exec eslint "$@"
+oxlint +files:
+    pnpm exec oxlint --no-error-on-unmatched-pattern "$@"
+
+# Pre-push: fast changed-files lint, typecheck (ruff, oxlint, tsrs) and diff guards
+[group('hooks')]
+[positional-arguments]
+pre-push *args:
+    scripts/hermes-python scripts/pre_push.py "$@"
 
 # Rewrite imports and string targets for a move commit (libcst comes from a side environment)
 [group('move')]

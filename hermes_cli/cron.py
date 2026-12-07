@@ -57,13 +57,20 @@ def _builtin_gateway_liveness() -> Optional[bool]:
         # The runtime lock is held for exactly the gateway's lifetime — more reliable than PID
         # scanning (find_gateway_pids transiently misses the gateway right after a restart, and
         # inside the gateway it must never say "not running"). A crashing probe is "unknown".
-        with contextlib.suppress(Exception):
-            from gateway.status import is_gateway_runtime_lock_active
-            if is_gateway_runtime_lock_active():
-                return True
+        from gateway.run_sessions_only import owner_is_sessions_only, sessions_only_active
         from hermes_cli.gateway import find_gateway_pids, named_profile_served_by_running_multiplexer
-        if find_gateway_pids():
-            return True
+        from hermes_constants import get_hermes_home
+        # The dashboard relay's ``gateway run --sessions-only`` holds the lock but runs no ticker: only
+        # a fresh heartbeat from a live writer (Desktop's in-process ticker) proves a scheduler beside it.
+        # In that gateway's own process (the cronjob tool's turn) the process flag answers for every profile.
+        sessions_only = sessions_only_active() or owner_is_sessions_only(get_hermes_home())
+        if not sessions_only:
+            with contextlib.suppress(Exception):
+                from gateway.status import is_gateway_runtime_lock_active
+                if is_gateway_runtime_lock_active():
+                    return True
+            if find_gateway_pids():
+                return True
         from cron.jobs import get_ticker_heartbeat_age, ticker_heartbeat_writer_alive
         if not _ticker_age_is_fresh(get_ticker_heartbeat_age()):
             return False
@@ -71,7 +78,7 @@ def _builtin_gateway_liveness() -> Optional[bool]:
         # record already proves. Any other writer (the in-process ticker, a shared gateway whose
         # record omits this profile) must itself still be running: a killed ticker's last stamp
         # reads fresh for ~3 minutes and would queue manual runs nobody picks up.
-        return named_profile_served_by_running_multiplexer() or ticker_heartbeat_writer_alive()
+        return (not sessions_only and named_profile_served_by_running_multiplexer()) or ticker_heartbeat_writer_alive()
     except Exception:
         return None
 

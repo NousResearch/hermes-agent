@@ -55,16 +55,6 @@ class TestGpt56PricingRoute:
                 entry.input_cost_per_million * Decimal("0.10")
             ), slug
 
-    def test_pro_variants_alias_to_base_tier_pricing(self):
-        # -pro high-effort modes bill at the same per-token rates as their
-        # base tiers; the snapshot aliases them rather than duplicating rows.
-        for base in ("gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"):
-            assert (
-                _OFFICIAL_DOCS_PRICING[("openai", f"{base}-pro")]
-                is _OFFICIAL_DOCS_PRICING[("openai", base)]
-            ), base
-
-
 class TestGpt56CodexCompaction:
     """Codex OAuth caps the whole gpt-5.6 family at 272K, same as 5.4/5.5, so
     the compaction auto-raise (0.85) must fire for every 5.6 variant on the

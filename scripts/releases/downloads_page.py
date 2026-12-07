@@ -12,8 +12,17 @@ DEFAULT_REPO = "NousResearch/hermes-agent"
 
 _ASSET_RE = re.compile(
     r"^(?P<app>HermesBundled|HermesLight)-(?P<version>[^-]+)"
-    r"-(?P<os>mac|win|linux)-(?P<arch>x64|arm64)\.(?P<ext>dmg|msix|AppImage)$"
+    r"-(?P<os>mac|win|linux)-(?P<arch>x86_64|x64|arm64)\.(?P<ext>dmg|msixbundle|msix|AppImage)$"
 )
+_VALID_ASSETS = frozenset({
+    ("mac", "arm64", "dmg"),
+    ("win", "x64", "msixbundle"),
+    ("win", "arm64", "msixbundle"),
+    ("win", "x64", "msix"),
+    ("win", "arm64", "msix"),
+    ("linux", "x86_64", "AppImage"),
+    ("linux", "arm64", "AppImage"),
+})
 
 _OS_LABEL = {"mac": "macOS", "win": "Windows", "linux": "Linux (AppImage)"}
 _ARCH_LABEL = {
@@ -21,16 +30,23 @@ _ARCH_LABEL = {
     ("win", "x64"): "x86 (64-bit)",
     ("win", "arm64"): "ARM (arm64 / aarch64)",
     ("linux", "x64"): "x86 (64-bit)",
-    ("linux", "arm64"): "arm64",
+    ("linux", "arm64"): "ARM (arm64 / aarch64)",
 }
-_KIND_LABEL = {"dmg": "DMG", "msix": "MSIX", "AppImage": "AppImage"}
+_KIND_LABEL = {
+    "dmg": "DMG",
+    "msixbundle": "MSIXBUNDLE (manual install and updates)",
+    "msix": "MSIX",
+    "AppImage": "AppImage",
+}
+VERIFIED_MSIXBUNDLE_LABEL = "MSIXBUNDLE (automatic updates)"
+_EXT_PRIORITY = {"msixbundle": 2, "msix": 1}
 _ROW_ORDER = [("mac", "arm64"), ("win", "x64"), ("win", "arm64"),
               ("linux", "x64"), ("linux", "arm64")]
-_UNLISTED_OS = frozenset({"linux"})
 
 _SMOKE_SCOPE = (
     "Download availability is independent of smoke status. Each result covers all native legs "
-    "in that format group. Linux AppImages and unsigned Store envelopes are not install-smoked. "
+    "in that format group. Diagnostic Linux AppImage install/chat smokes run independently of "
+    "the required table below; unsigned Store envelopes are not install-smoked. "
     "No-upload dry tags have no download handoff and are not smoke-qualified."
 )
 
@@ -47,6 +63,8 @@ _BUILD_META_RE = re.compile(r'<meta name="hermes-build" content="([^"]*)"')
 
 _COMMIT_CLAIM_ASSETS = (
     ("Windows", "Universal (x64 + arm64)", "MSIXBUNDLE", r"^HermesBundled-[^-]+-win\.msixbundle$"),
+    ("Windows", "x86 (64-bit)", "MSIXBUNDLE", r"^HermesBundled-[^-]+-win-x64\.msixbundle$"),
+    ("Windows", "ARM (arm64 / aarch64)", "MSIXBUNDLE", r"^HermesBundled-[^-]+-win-arm64\.msixbundle$"),
     ("Windows", "x86 (64-bit)", "MSIX", r"^HermesBundled-[^-]+-win-x64\.msix$"),
     ("Windows", "ARM (arm64 / aarch64)", "MSIX", r"^HermesBundled-[^-]+-win-arm64\.msix$"),
     ("macOS", "Apple Silicon (M-series)", "DMG", r"^HermesBundled-[^-]+-mac-arm64\.dmg$"),
@@ -61,22 +79,40 @@ def parse_assets(names: list[str]) -> dict[str, dict[tuple[str, str], tuple[str,
     for name in names:
         base = name.rsplit("/", 1)[-1]
         match = _ASSET_RE.match(base)
-        if match:
-            out[match.group("app")][(match.group("os"), match.group("arch"))] = (name, match.group("ext"))
+        if not match:
+            continue
+        os_name, arch, ext = match.group("os"), match.group("arch"), match.group("ext")
+        if (os_name, arch, ext) not in _VALID_ASSETS:
+            continue
+        norm_arch = "x64" if arch == "x86_64" else arch
+        slot = out[match.group("app")]
+        existing = slot.get((os_name, norm_arch))
+        if existing is not None and _EXT_PRIORITY.get(existing[1], 0) > _EXT_PRIORITY.get(ext, 0):
+            continue
+        slot[(os_name, norm_arch)] = (name, ext)
     return out
 
 
-def table_rows(assets_by_app: dict) -> list[tuple[str, list[tuple[str, str, str, str]]]]:
+def table_rows(
+    assets_by_app: dict,
+    *,
+    windows_autoupdate_verified: bool = False,
+) -> list[tuple[str, list[tuple[str, str, str, str]]]]:
     """[(section title, [(os label, arch label, kind label, object key), ...]), ...]."""
     sections: list[tuple[str, list[tuple[str, str, str, str]]]] = []
     for app, title in (("HermesBundled", "Hermes Desktop"), ("HermesLight", "Hermes Light (remote-only client)")):
         rows = []
         for key in _ROW_ORDER:
             entry = assets_by_app.get(app, {}).get(key)
-            if not entry or key[0] in _UNLISTED_OS:
+            if not entry:
                 continue
             name, ext = entry
-            rows.append((_OS_LABEL[key[0]], _ARCH_LABEL[key], _KIND_LABEL[ext], name))
+            kind = (
+                VERIFIED_MSIXBUNDLE_LABEL
+                if windows_autoupdate_verified and app == "HermesBundled" and ext == "msixbundle"
+                else _KIND_LABEL[ext]
+            )
+            rows.append((_OS_LABEL[key[0]], _ARCH_LABEL[key], kind, name))
         if rows:
             sections.append((title, rows))
     return sections
@@ -88,7 +124,11 @@ def filter_names_for_version(names: list[str], version: str) -> list[str]:
     for name in names:
         base = name.rsplit("/", 1)[-1]
         match = _ASSET_RE.match(base)
-        if match and match.group("version") == version:
+        if (
+            match
+            and match.group("version") == version
+            and (match.group("os"), match.group("arch"), match.group("ext")) in _VALID_ASSETS
+        ):
             out.append(name)
     return out
 
@@ -164,7 +204,8 @@ def render_page(tag: str, assets_by_app: dict, base_url: str,
                 run_url: str | None = None, *, repo: str = DEFAULT_REPO,
                 smoke_results: dict | None = None, commit: str | None = None,
                 bundle_env: dict[str, str | None] | None = None,
-                commit_files: list[str] | None = None) -> str:
+                commit_files: list[str] | None = None,
+                windows_autoupdate_verified: bool = False) -> str:
     """The tag/channel page: the release-body download table as HTML."""
     from hermes_cli.update_channel import is_commit_tag
 
@@ -213,7 +254,7 @@ def render_page(tag: str, assets_by_app: dict, base_url: str,
                  for platform, arch, kind, key in rows],
             ))
     else:
-        sections = table_rows(assets_by_app)
+        sections = table_rows(assets_by_app, windows_autoupdate_verified=windows_autoupdate_verified)
         if not sections:
             body.append("<p>No downloadable artifacts were staged for this build.</p>")
         for title, rows in sections:
@@ -241,9 +282,11 @@ def render_channel_page_from_manifest(
     base_url: str,
     *,
     repo: str = DEFAULT_REPO,
+    vm_proofs: object = None,
 ) -> str:
     """Render a channel downloads page purely from receipt-backed candidate manifest files."""
     from hermes_cli.update_channel import release_version
+    from scripts.bundles.msix_autoupdate import has_verified_windows_autoupdate
 
     tag = manifest["tag"]
     archive = manifest["archive"]
@@ -257,7 +300,19 @@ def render_channel_page_from_manifest(
     assets = parse_assets(names)
     if not table_rows(assets):
         raise ValueError(f"No downloadable desktop artifacts in candidate manifest for {tag}")
-    return render_page(tag, assets, base_url, repo=repo, smoke_results=manifest.get("smoke_results"))
+    verified = (
+        has_verified_windows_autoupdate(manifest)
+        if vm_proofs is None
+        else has_verified_windows_autoupdate(manifest, proofs=vm_proofs)
+    )
+    return render_page(
+        tag,
+        assets,
+        base_url,
+        repo=repo,
+        smoke_results=manifest.get("smoke_results"),
+        windows_autoupdate_verified=verified,
+    )
 
 
 def recorded_build(page: str | None) -> str | None:

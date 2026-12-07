@@ -164,8 +164,12 @@ def _plugin_rows(query: str) -> list[dict[str, Any]]:
     from tools.connectors.catalog import _display
 
     try:
-        installed = {str(rec["catalog"]["name"]) for rec in _read_install_metadata().values()
-                     if isinstance(rec, dict) and isinstance(rec.get("catalog"), dict) and rec["catalog"].get("name")}
+        installed: set[str] = set()
+        for rec in _read_install_metadata().values():
+            if isinstance(rec, dict):
+                cat = rec.get("catalog")
+                if isinstance(cat, dict) and cat.get("name"):
+                    installed.add(str(cat["name"]))
     except PluginOperationError:
         installed = set()
     return [{"id": e.name, "kind": "plugin", "display": _display(e.name), "tier": e.tier,

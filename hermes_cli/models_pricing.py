@@ -274,18 +274,16 @@ def fetch_models_with_pricing(
             # Nous Portal-only: the gateway bills this row to a subscription the account holds, not to credits.
             if include_sale_original and item.get("billing_mode") == "subscription":
                 entry["billing_mode"] = "subscription"
-            # Usage-window plans only (only those callers ever see the mark): the gateway marks the
-            # models that count against the plan's monthly large-model limit.
-            if include_sale_original and item.get("top_tier") is True:
-                entry["top_tier"] = True
-            # Same callers: the gateway's per-plan picker label (free / low / medium / top_tier).
-            if include_sale_original and isinstance(item.get("usage_level"), str):
-                entry["usage_level"] = item["usage_level"]
+            # Usage-window callers only (only they ever get it): the gateway's cost multiplier against
+            # one base model, already rounded. ``usage_level`` / ``top_tier`` are ignored.
+            if include_sale_original:
+                from hermes_cli.model_picker_usage import usage_multiplier
+                if (multiplier := usage_multiplier(item)) is not None:
+                    entry["usage_multiplier"] = multiplier
             # Nous only: the catalog's display name, so a limit line can name a model the way the
-            # picker does ("Model A", not the routed id).
-            if include_sale_original and isinstance(item.get("name"), str) and item["name"].strip() \
-                    and item["name"].strip() != mid:
-                entry["name"] = item["name"].strip()
+            # picker does ("Model A", not the routed id). Sanitized: limit lines print it in a terminal.
+            if include_sale_original and (name := _display_text(item.get("name"))) and name != mid:
+                entry["name"] = name
             # Nous Portal-only: on-sale rows join the picker, which must not offer a tool-less model.
             if include_sale_original and not _openrouter_model_supports_tools(item):
                 entry["tools"] = False
@@ -294,7 +292,54 @@ def fetch_models_with_pricing(
                 entry["generation"] = True
             result[mid] = entry
 
+    # Usage-window callers only: the base model the multipliers are against, named beside ``data``
+    # (``{"model_id", "name"}``), kept with this catalog entry (same key, same lifetime).
+    if include_sale_original:
+        _remember_usage_basis(cache_key, payload.get("usage_basis"))
     return _cache_catalog(cache_key, result, cache_ttl_seconds)
+
+
+# The gateway's ``usage_basis`` per catalog cache key (Nous only), read with that catalog.
+_usage_basis_by_catalog: dict[str, dict[str, str]] = {}
+
+
+# The basis id/name are portal-sent free text printed verbatim in the CLI and TUI pickers: capped so a
+# long one cannot break the layout (control characters are stripped first, ``_display_text``).
+_USAGE_BASIS_TEXT_MAX = 64
+
+
+def _display_text(value: Any, limit: int = _USAGE_BASIS_TEXT_MAX) -> str:
+    """*value* made safe to print in a terminal: ANSI sequences, control characters and invisible Unicode
+    tag characters removed, whitespace collapsed to single spaces, capped at *limit* characters. ``""`` for a
+    non-string or when nothing printable is left."""
+    if not isinstance(value, str):
+        return ""
+    from utils.text import sanitize_display_text, strip_unicode_tags
+    text = " ".join(strip_unicode_tags(sanitize_display_text(value)).split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _remember_usage_basis(cache_key: str, value: Any) -> None:
+    """Keep ``{"model_id", "name"}`` for *cache_key*, sanitized for display; drop it when absent, malformed or
+    empty once sanitized."""
+    model_id = _display_text(value.get("model_id")) if isinstance(value, dict) else ""
+    if not model_id:
+        _usage_basis_by_catalog.pop(cache_key, None)
+        return
+    _usage_basis_by_catalog[cache_key] = {
+        "model_id": model_id,
+        "name": _display_text(value.get("name")) or model_id,
+    }
+
+
+def nous_usage_basis() -> Optional[dict[str, str]]:
+    """``{"model_id", "name"}`` the caller's cached Nous catalog was priced against (window plans), or
+    None. Cache-only: reads what the last ``/v1/models`` fetch for the current credential returned."""
+    from hermes_cli.models import _pricing_profile_key
+    cache_key = _pricing_provider_cache_keys.get((_pricing_profile_key(), "nous"))
+    if cache_key is None or _cached_catalog(cache_key) is None:
+        return None
+    return _usage_basis_by_catalog.get(cache_key)
 
 
 def fetch_ai_gateway_pricing(timeout: float = 8.0, *, force_refresh: bool = False) -> dict[str, dict[str, str]]:
@@ -320,9 +365,15 @@ def fetch_ai_gateway_pricing(timeout: float = 8.0, *, force_refresh: bool = Fals
     return _cache_catalog(cache_key, result)
 
 
+def _scoped_env(name: str) -> str:
+    """Provider key/base-URL read through the profile secret scope (never another profile's env)."""
+    from hermes_cli.model_switch import _scoped_key_env
+    return _scoped_key_env(name)
+
+
 def _resolve_openrouter_api_key() -> str:
     """Best-effort OpenRouter API key for pricing fetch."""
-    return os.getenv("OPENROUTER_API_KEY", "").strip()
+    return _scoped_env("OPENROUTER_API_KEY")
 
 
 _DEFAULT_NOUS_INFERENCE_BASE = "https://inference-api.nousresearch.com"
@@ -422,8 +473,12 @@ def _remember_provider_cache_key(provider: str, cache_key: str) -> None:
     _pricing_provider_cache_keys[(_pricing_profile_key(), provider)] = cache_key
 
 
+def _openrouter_pricing_cache_key(api_key: str) -> str:
+    """The key ``fetch_models_with_pricing`` writes OpenRouter's catalog under for *api_key*."""
+    return _OPENROUTER_PRICING_BASE + _pricing_auth_fingerprint(api_key)
+
+
 def _fetch_openrouter_pricing(*, force_refresh: bool = False) -> dict[str, dict[str, Any]]:
-    _remember_provider_cache_key("openrouter", _OPENROUTER_PRICING_BASE)
     return fetch_models_with_pricing(
         api_key=_resolve_openrouter_api_key(),
         base_url=_OPENROUTER_PRICING_BASE,
@@ -448,7 +503,7 @@ def _kilo_pricing_scope() -> str:
     from providers import get_provider_profile
 
     base_url = (
-        os.getenv("KILOCODE_BASE_URL", "").strip()
+        _scoped_env("KILOCODE_BASE_URL")
         or getattr(get_provider_profile("kilocode"), "base_url", "")
         or ""
     )
@@ -476,7 +531,7 @@ def _fetch_kilocode_pricing(timeout: float = 8.0, *, force_refresh: bool = False
             return cached
 
     headers = {"Accept": "application/json", "User-Agent": hermes_user_agent()}
-    api_key = os.getenv("KILOCODE_API_KEY", "").strip()
+    api_key = _scoped_env("KILOCODE_API_KEY")
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     payload = _get_json(cache_key + "/models", headers, timeout)
@@ -538,7 +593,7 @@ def _ai_gateway_pricing_scope() -> str:
 
 
 def _novita_pricing_scope() -> str:
-    return (os.getenv("NOVITA_BASE_URL", "").strip() or "https://api.novita.ai/openai/v1").rstrip("/")
+    return (_scoped_env("NOVITA_BASE_URL") or "https://api.novita.ai/openai/v1").rstrip("/")
 
 
 def get_cached_nous_inference_base_url() -> str:
@@ -636,8 +691,12 @@ def _cached_only_pricing(normalized: str) -> dict[str, dict[str, str]]:
     if normalized == "deepinfra":
         cache_key, _url = _deepinfra_catalog_url()
         return _fetch_deepinfra_pricing() if cache_key in _deepinfra_catalog_cache else {}
+    if normalized == "openrouter":
+        # The entry the fetch writes for this profile's CURRENT key: never the bare endpoint an
+        # anonymous fetch filled, nor a rotated-away key's catalog.
+        return _cached_catalog(_openrouter_pricing_cache_key(_resolve_openrouter_api_key())) or {}
     cache_key = _pricing_provider_cache_keys.get((_pricing_profile_key(), normalized))
-    if cache_key is None and normalized in ("openrouter", "ai-gateway", "fireworks"):
+    if cache_key is None and normalized in ("ai-gateway", "fireworks"):
         cache_key = _STATIC_PRICING_SCOPES[normalized]()
     return (_cached_catalog(cache_key) or {}) if cache_key else {}
 
@@ -690,11 +749,11 @@ def _fetch_novita_pricing(timeout: float = 8.0, *, force_refresh: bool = False) 
     """NovitaAI /v1/models pricing (per-million prices in units of 0.0001 USD → per-token strings),
     cached on the resolved base URL so menu renders don't re-hit the network."""
     from hermes_cli.version_info import hermes_user_agent
-    api_key = os.getenv("NOVITA_API_KEY", "").strip()
+    api_key = _scoped_env("NOVITA_API_KEY")
     if not api_key:
         return {}
 
-    cache_key = (os.getenv("NOVITA_BASE_URL", "").strip() or "https://api.novita.ai/openai/v1").rstrip("/")
+    cache_key = (_scoped_env("NOVITA_BASE_URL") or "https://api.novita.ai/openai/v1").rstrip("/")
     if not force_refresh:
         cached = _cached_catalog(cache_key)
         if cached is not None:

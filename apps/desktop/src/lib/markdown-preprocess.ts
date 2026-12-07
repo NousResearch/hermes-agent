@@ -231,91 +231,133 @@ const FILE_LINK_RE =
 // text, literal spaces, and balanced parentheses while resolving at view time.
 const FILESYSTEM_IMAGE_TARGET_RE = /^(?:file:\/\/|\/(?!\/)|~\/|[a-z]:[\\/]|\\\\)/i
 
-function skipHorizontalSpaces(text: string, start: number): number {
+interface LineImageIndex {
+  closeBracket: Map<number, number>
+  lastDoubleQuote: number
+  lastSingleQuote: number
+  tokenCloseParen: Map<number, number>
+}
+
+function skipHorizontalSpaces(text: string, start: number, end: number): number {
   let index = start
 
-  while (index < text.length && (text[index] === ' ' || text[index] === '\t')) {
+  while (index < end && (text[index] === ' ' || text[index] === '\t')) {
     index += 1
   }
 
   return index
 }
 
-function findMatchingAltBracket(text: string, openBracket: number): number {
-  let depth = 0
+/** Single linear pass over one line to pair `![...](` brackets and balanced
+ *  parentheses within non-whitespace tokens, so repeated unmatched openers
+ *  cannot make image rewriting quadratic on the UI thread. */
+function indexLineForImages(text: string, lineStart: number, lineEnd: number): LineImageIndex {
+  const closeBracket = new Map<number, number>()
+  const tokenCloseParen = new Map<number, number>()
+  const bracketStack: number[] = []
+  const parenStack: number[] = []
+  let bracketEscaped = false
+  let lastDoubleQuote = -1
+  let lastSingleQuote = -1
 
-  for (let index = openBracket; index < text.length; index += 1) {
-    const ch = text[index]
+  for (let i = lineStart; i < lineEnd; i += 1) {
+    const ch = text[i]
 
-    if (ch === '\n') {
-      return -1
+    if (ch === '"') {
+      lastDoubleQuote = i
+    } else if (ch === "'") {
+      lastSingleQuote = i
     }
 
-    if (ch === '\\') {
-      index += 1
-      continue
+    if (ch === ' ' || ch === '\t' || ch === '\r') {
+      parenStack.length = 0
+    } else if (ch === '(') {
+      parenStack.push(i)
+    } else if (ch === ')' && parenStack.length > 0) {
+      tokenCloseParen.set(parenStack.pop()!, i)
     }
 
-    if (ch === '[') {
-      depth += 1
-    } else if (ch === ']') {
-      depth -= 1
+    if (bracketEscaped) {
+      bracketEscaped = false
+    } else if (ch === '\\') {
+      bracketEscaped = true
+    } else if (ch === '[') {
+      bracketStack.push(i)
+    } else if (ch === ']' && bracketStack.length > 0) {
+      const open = bracketStack.pop()!
 
-      if (depth === 0) {
-        return index
+      if (open > lineStart && text[open - 1] === '!' && i + 1 < lineEnd && text[i + 1] === '(') {
+        closeBracket.set(open, i)
       }
     }
   }
 
-  return -1
+  return { closeBracket, lastDoubleQuote, lastSingleQuote, tokenCloseParen }
 }
 
-function parseImageDestination(text: string, start: number): { nextIndex: number; target: string } | null {
-  if (text[start] === '<') {
-    const close = text.indexOf('>', start + 1)
+function parseAngleBracketDestination(text: string, start: number, lineEnd: number): { nextIndex: number; target: string } | null {
+  for (let index = start + 1; index < lineEnd; index += 1) {
+    const ch = text[index]
 
-    if (close === -1 || text.slice(start + 1, close).includes('\n')) {
+    // CommonMark forbids unescaped `<` inside `<...>` destinations; stopping on
+    // `<` also prevents repeated `![a](<` openers from scanning quadratically.
+    if (ch === '<') {
       return null
     }
 
-    return { nextIndex: close + 1, target: text.slice(start + 1, close) }
+    if (ch === '>') {
+      return { nextIndex: index + 1, target: text.slice(start + 1, index) }
+    }
+  }
+
+  return null
+}
+
+function parseImageDestination(
+  text: string,
+  start: number,
+  lineEnd: number,
+  lineIndex: LineImageIndex
+): { nextIndex: number; target: string } | null {
+  if (start >= lineEnd) {
+    return null
+  }
+
+  if (text[start] === '<') {
+    return parseAngleBracketDestination(text, start, lineEnd)
   }
 
   let index = start
-  let parenDepth = 0
 
-  while (index < text.length) {
+  while (index < lineEnd) {
     const ch = text[index]
 
-    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === ')') {
       break
     }
 
     if (ch === '(') {
-      parenDepth += 1
-    } else if (ch === ')') {
-      if (parenDepth === 0) {
-        break
+      const close = lineIndex.tokenCloseParen.get(index)
+
+      if (close === undefined) {
+        return null
       }
 
-      parenDepth -= 1
+      index = close + 1
+      continue
     }
 
     index += 1
   }
 
-  if (parenDepth !== 0 || index === start) {
-    return null
-  }
-
-  return { nextIndex: index, target: text.slice(start, index) }
+  return index === start ? null : { nextIndex: index, target: text.slice(start, index) }
 }
 
-function skipOptionalMarkdownTitle(text: string, start: number): number {
-  const quoteStart = skipHorizontalSpaces(text, start)
+function skipOptionalMarkdownTitle(text: string, start: number, lineEnd: number, lineIndex: LineImageIndex): number {
+  const quoteStart = skipHorizontalSpaces(text, start, lineEnd)
 
-  if (quoteStart === start) {
-    return start
+  if (quoteStart === start || quoteStart >= lineEnd) {
+    return quoteStart
   }
 
   const quote = text[quoteStart]
@@ -324,56 +366,86 @@ function skipOptionalMarkdownTitle(text: string, start: number): number {
     return quoteStart
   }
 
-  const close = text.indexOf(quote, quoteStart + 1)
+  const lastQuote = quote === '"' ? lineIndex.lastDoubleQuote : lineIndex.lastSingleQuote
 
-  if (close === -1 || text.slice(quoteStart + 1, close).includes('\n')) {
+  if (quoteStart >= lastQuote) {
     return start
   }
 
-  return skipHorizontalSpaces(text, close + 1)
+  const close = text.indexOf(quote, quoteStart + 1)
+
+  if (close === -1 || close >= lineEnd) {
+    return start
+  }
+
+  return skipHorizontalSpaces(text, close + 1, lineEnd)
 }
 
-function parseFilesystemImageAt(text: string, start: number): { alt: string; end: number; target: string } | null {
-  const altClose = findMatchingAltBracket(text, start + 1)
+function parseFilesystemImageAt(
+  text: string,
+  start: number,
+  lineEnd: number,
+  lineIndex: LineImageIndex
+): { alt: string; end: number; target: string } | null {
+  const altClose = lineIndex.closeBracket.get(start + 1)
 
-  if (altClose === -1 || text[altClose + 1] !== '(') {
+  if (altClose === undefined) {
     return null
   }
 
-  const alt = text.slice(start + 2, altClose)
-  const destStart = skipHorizontalSpaces(text, altClose + 2)
-  const parsed = parseImageDestination(text, destStart)
+  const destStart = skipHorizontalSpaces(text, altClose + 2, lineEnd)
+  const prefixProbeStart = text[destStart] === '<' ? destStart + 1 : destStart
+
+  if (!FILESYSTEM_IMAGE_TARGET_RE.test(text.slice(prefixProbeStart, Math.min(lineEnd, prefixProbeStart + 8)))) {
+    return null
+  }
+
+  const parsed = parseImageDestination(text, destStart, lineEnd, lineIndex)
 
   if (!parsed || !FILESYSTEM_IMAGE_TARGET_RE.test(parsed.target)) {
     return null
   }
 
-  const afterTitle = skipOptionalMarkdownTitle(text, parsed.nextIndex)
+  const afterTitle = skipOptionalMarkdownTitle(text, parsed.nextIndex, lineEnd, lineIndex)
 
-  if (text[afterTitle] !== ')') {
+  if (afterTitle >= lineEnd || text[afterTitle] !== ')') {
     return null
   }
 
-  return { alt, end: afterTitle + 1, target: parsed.target }
+  return { alt: text.slice(start + 2, altClose), end: afterTitle + 1, target: parsed.target }
 }
 
-function rewriteFilesystemImages(text: string): string {
-  if (!text.includes('![')) {
-    return text
+function rewriteFilesystemImagesInLine(text: string, lineStart: number, lineEnd: number): string {
+  const firstOpen = text.indexOf('![', lineStart)
+
+  if (firstOpen === -1 || firstOpen >= lineEnd) {
+    return text.slice(lineStart, lineEnd)
   }
 
-  let cursor = 0
+  const firstCloseParen = text.indexOf('](', firstOpen + 2)
+
+  if (firstCloseParen === -1 || firstCloseParen >= lineEnd) {
+    return text.slice(lineStart, lineEnd)
+  }
+
+  const lineIndex = indexLineForImages(text, lineStart, lineEnd)
+
+  if (lineIndex.closeBracket.size === 0) {
+    return text.slice(lineStart, lineEnd)
+  }
+
+  let cursor = lineStart
   let out = ''
 
-  while (cursor < text.length) {
+  while (cursor < lineEnd) {
     const start = text.indexOf('![', cursor)
 
-    if (start === -1) {
-      out += text.slice(cursor)
+    if (start === -1 || start >= lineEnd) {
+      out += text.slice(cursor, lineEnd)
       break
     }
 
-    const match = parseFilesystemImageAt(text, start)
+    const match = parseFilesystemImageAt(text, start, lineEnd, lineIndex)
 
     if (!match) {
       out += text.slice(cursor, start + 2)
@@ -384,6 +456,31 @@ function rewriteFilesystemImages(text: string): string {
     out += text.slice(cursor, start)
     out += `[${match.alt}](${mediaImageMarkdownHref(match.target)})`
     cursor = match.end
+  }
+
+  return out
+}
+
+function rewriteFilesystemImages(text: string): string {
+  if (!text.includes('![') || !text.includes('](')) {
+    return text
+  }
+
+  let lineStart = 0
+  let out = ''
+
+  while (lineStart <= text.length) {
+    const nl = text.indexOf('\n', lineStart)
+    const lineEnd = nl === -1 ? text.length : nl
+
+    out += rewriteFilesystemImagesInLine(text, lineStart, lineEnd)
+
+    if (nl === -1) {
+      break
+    }
+
+    out += '\n'
+    lineStart = nl + 1
   }
 
   return out

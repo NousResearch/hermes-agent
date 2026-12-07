@@ -2,6 +2,7 @@
 
 import logging
 import threading
+import time
 from collections import OrderedDict
 
 import pytest
@@ -305,7 +306,9 @@ def test_an_engine_whose_listing_hangs_does_not_hide_the_others(two_engines, mon
     monkeypatch.setattr(gpu, "QUICK_CALL_TIMEOUT_S", 0.05)
     release = threading.Event()
     a.list_models = lambda: release.wait(10)
+    started = time.monotonic()
     try:
         assert gpu.make_room("requester", 1000, free_mib=Gpu(free_mib=0).free) == ["bbb:y"]
     finally:
         release.set()
+    assert time.monotonic() - started < 5  # stopped waiting at the deadline, not when the plugin returned

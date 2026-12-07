@@ -6,18 +6,21 @@ plugin deadlocks on would hang the chat turn that called it, and inside
 :func:`agent.local_engine_gpu.make_room` every other engine's chat waiting on its lock. This module
 runs the call on a worker thread and stops *waiting* for it at the deadline, raising
 :class:`~agent.local_engine.EngineUnavailable`. The worker itself cannot be killed and keeps running.
-A later call for the same engine, operation and model joins it instead of starting another, so a
-hung plugin holds at most one thread per operation.
+A later call for the same engine, operation and model (from the same profile, and on the same side
+of ``make_room``) joins it instead of starting another, so a hung plugin holds at most one thread per
+operation; once one caller has timed out on it, the others fail at once instead of each waiting.
 """
 
 from __future__ import annotations
 
 import concurrent.futures
+import contextvars
 import threading
 from typing import Callable, TypeVar
 
 from agent.local_engine import EngineUnavailable, LocalEngine
 from agent.memory_provider import spawn_context_thread
+from hermes_constants import get_hermes_home
 
 T = TypeVar("T")
 
@@ -28,8 +31,14 @@ EJECT_TIMEOUT_S = 30.0
 # ensure_ready gets its own budget plus this much before the framework stops waiting.
 READY_GRACE_S = 10.0
 
-_inflight: dict[tuple[int, str], concurrent.futures.Future] = {}
-_inflight_lock = threading.Lock()
+# True while agent.local_engine_gpu.make_room holds its lock: plugin code it calls must not nest a
+# make_room. A ContextVar, so it reaches the worker threads below.
+in_make_room: contextvars.ContextVar[bool] = contextvars.ContextVar("in_make_room", default=False)
+
+_inflight: dict[tuple, concurrent.futures.Future] = {}
+_timed_out: set[tuple] = set()  # keys whose in-flight call already ran out a caller's deadline
+# Re-entrant: add_done_callback runs _forget at once, on this thread, when the call already finished.
+_inflight_lock = threading.RLock()
 
 
 def _start(fn: Callable[[], T], name: str) -> concurrent.futures.Future:
@@ -53,19 +62,29 @@ def call_engine(engine: LocalEngine, operation: str, fn: Callable[[], T], timeou
     returned within ``timeout_s``. ``operation`` names the call for the message and for joining a call
     still in flight, so it must include every argument that changes the answer (e.g. the model id).
     Exceptions ``fn`` raises reach the caller unchanged."""
-    key = (id(engine), operation)
+    # A joined call runs in its starter's context, so only callers that share it may join.
+    key = (id(engine), operation, str(get_hermes_home()), in_make_room.get())
     with _inflight_lock:
         future = _inflight.get(key)
         if future is None or future.done():
             future = _start(fn, f"local-engine-{engine.name}-{operation}")
             _inflight[key] = future
+            _timed_out.discard(key)
+            future.add_done_callback(lambda done: _forget(key, done))
+        wait_s = 0.0 if key in _timed_out else timeout_s
     try:
-        return future.result(timeout=timeout_s)
+        return future.result(timeout=wait_s)
     except concurrent.futures.TimeoutError:
+        with _inflight_lock:
+            if _inflight.get(key) is future:
+                _timed_out.add(key)
         raise EngineUnavailable(
             f"The local engine '{engine.name}' did not answer ({operation}) within {timeout_s:.0f} s. "
             "Restart it from Local Models, or pick another model with /model.") from None
-    finally:
-        with _inflight_lock:
-            if future.done() and _inflight.get(key) is future:
-                del _inflight[key]
+
+
+def _forget(key: tuple, future: concurrent.futures.Future) -> None:
+    with _inflight_lock:
+        if _inflight.get(key) is future:
+            del _inflight[key]
+            _timed_out.discard(key)

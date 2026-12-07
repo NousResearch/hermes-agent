@@ -11,7 +11,6 @@ engine's endpoint to a chat, so "used" means "a Hermes chat resolved it", not "t
 
 from __future__ import annotations
 
-import contextvars
 import itertools
 import logging
 import threading
@@ -20,7 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from agent.local_engine import LocalEngine
-from agent.local_engine_call import EJECT_TIMEOUT_S, QUICK_CALL_TIMEOUT_S, call_engine
+from agent.local_engine_call import EJECT_TIMEOUT_S, QUICK_CALL_TIMEOUT_S, call_engine, in_make_room
 from agent.local_engine_registry import engines, qualify
 from agent.provider_registry import is_available_safe
 from hermes_cli.config import load_config_readonly
@@ -34,11 +33,10 @@ _MAX_TRACKED = 256
 # Ejecting is slow and the freed-memory reading changes under it: two chats making room at once
 # would each count the same models as theirs to eject. The lock is taken with a timeout and never
 # re-entered by the holding call, because it is held across plugin code (list_models, eject). The
-# plugin code runs on agent.local_engine_call's worker threads, so "held" is a context variable,
-# which travels to them, not a thread-local.
+# plugin code runs on agent.local_engine_call's worker threads, so "held" is its context variable
+# in_make_room, which travels to them, not a thread-local.
 _lock = threading.Lock()
 _LOCK_TIMEOUT_S = 60.0
-_held: contextvars.ContextVar[bool] = contextvars.ContextVar("make_room_held", default=False)
 # A counter, not a clock: two touches inside one clock tick (Windows ~16 ms) would tie and make the
 # eviction order arbitrary.
 _tick = itertools.count(1)
@@ -113,17 +111,17 @@ def make_room(requester: str, need_mib: int, *, free_mib: Callable[[], int] | No
     ``_LOCK_TIMEOUT_S`` logs a warning and returns ``[]``; the chat then starts without making room."""
     if share_gpu_mode() == SHARE_OFF:
         return []
-    if _held.get():
+    if in_make_room.get():
         logger.debug("make_room(%s) called from inside make_room; not nesting", requester)
         return []
     if not _lock.acquire(timeout=_LOCK_TIMEOUT_S):
         logger.warning("make_room(%s) gave up waiting %.0f s for another make_room", requester, _LOCK_TIMEOUT_S)
         return []
-    token = _held.set(True)
+    token = in_make_room.set(True)
     try:
         return _evict_for(requester, need_mib, free_mib)
     finally:
-        _held.reset(token)
+        in_make_room.reset(token)
         _lock.release()
 
 

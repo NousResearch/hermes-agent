@@ -2,12 +2,14 @@
 
 import contextvars
 import threading
+import time
 
 import pytest
 
 from agent.local_engine import EngineBusy, EngineUnavailable
 from agent.local_engine_call import call_engine
 from tests._fixtures.local_engine import FakeEngine
+from tests.waiting import wait_until
 
 
 @pytest.fixture
@@ -56,7 +58,50 @@ def test_a_call_still_in_flight_is_joined_not_restarted(engine):
         assert started == [1, 1]
     finally:
         release.set()
-    assert call_engine(engine, "list_models", hang, 5) == "late"  # the joined call's answer
+
+
+def test_after_one_timeout_later_callers_fail_at_once(engine):
+    release = threading.Event()
+    try:
+        with pytest.raises(EngineUnavailable):
+            call_engine(engine, "list_models", lambda: release.wait(10), 0.05)
+        started = time.monotonic()
+        with pytest.raises(EngineUnavailable):
+            call_engine(engine, "list_models", lambda: release.wait(10), 5)
+        assert time.monotonic() - started < 1  # did not wait its own 5 s on the same hung call
+    finally:
+        release.set()
+
+
+def test_a_call_is_not_joined_across_profiles(engine, monkeypatch):
+    import agent.local_engine_call as call
+
+    started, release = [], threading.Event()
+
+    def hang():
+        started.append(1)
+        release.wait(10)
+
+    try:
+        monkeypatch.setattr(call, "get_hermes_home", lambda: "/profiles/a")
+        with pytest.raises(EngineUnavailable):
+            call_engine(engine, "list_models", hang, 0.05)
+        monkeypatch.setattr(call, "get_hermes_home", lambda: "/profiles/b")
+        with pytest.raises(EngineUnavailable):
+            call_engine(engine, "list_models", hang, 0.05)
+        assert started == [1, 1]
+    finally:
+        release.set()
+
+
+def test_a_finished_call_leaves_no_entry(engine):
+    import agent.local_engine_call as call
+
+    release = threading.Event()
+    with pytest.raises(EngineUnavailable):
+        call_engine(engine, "list_models", lambda: release.wait(10), 0.05)
+    release.set()
+    wait_until(lambda: not call._inflight and not call._timed_out)
 
 
 def test_a_finished_call_is_run_again(engine):

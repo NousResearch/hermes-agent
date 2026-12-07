@@ -44,6 +44,23 @@ CHUNK = 1 << 20
 # the harness points links at small controlled fixtures, but a stray link at
 # a huge tree must not explode the snapshot.
 MAX_EXTERNAL_ENTRIES = 10000
+MAX_METADATA_BYTES = 4 << 20
+INSTALL_METADATA_FILE = ".install-metadata.json"
+CATALOG_SIDECAR_FILE = ".hermes-catalog.json"
+# Ephemeral staging directories and atomic-write/lock artifacts Hermes creates
+# directly under a plugins/ root during install/update; never user plugins.
+STAGING_DIR_PREFIXES = (".install-", ".update-", ".repin-preview-", ".previous-")
+TRANSIENT_ROOT_FILES = frozenset({".install-metadata.json.lock"})
+TRANSIENT_ROOT_FILE_PREFIXES = (".install-metadata.json.tmp-", ".publish-")
+# Per-profile cache markers written while default_plugins / left_core_migration
+# installs or retries a catalog plugin in the background.
+AUTO_INSTALL_MARKER_PREFIXES = (
+    "default-plugins.installing-",
+    "default-plugins.placed-",
+    "left-core.installing-",
+    "left-core.placed-",
+)
+_CATALOG_SIDECAR_REQUIRED = ("catalog_name", "repo", "sha", "tier", "installed_at")
 
 
 class ScanError(Exception):
@@ -59,6 +76,100 @@ def _sha256_file(path: str) -> str:
                 break
             h.update(block)
     return h.hexdigest()
+
+
+def _read_file_hash_and_json(path: str) -> tuple[int, str, object]:
+    """Read size, sha256, and parsed JSON (when <= MAX_METADATA_BYTES) in one open."""
+    h = hashlib.sha256()
+    buf = bytearray()
+    size = 0
+    too_large = False
+    with open(path, "rb") as fh:
+        while True:
+            block = fh.read(CHUNK)
+            if not block:
+                break
+            h.update(block)
+            size += len(block)
+            if not too_large:
+                if len(buf) + len(block) <= MAX_METADATA_BYTES:
+                    buf.extend(block)
+                else:
+                    buf.clear()
+                    too_large = True
+    parsed = None
+    if not too_large:
+        try:
+            parsed = json.loads(buf.decode("utf-8-sig"))
+        except (UnicodeDecodeError, ValueError):
+            parsed = None
+    return size, h.hexdigest(), parsed
+
+
+def _is_staging_dir_name(name: str) -> bool:
+    return name.startswith(STAGING_DIR_PREFIXES)
+
+
+def _is_transient_root_file_name(name: str) -> bool:
+    return name in TRANSIENT_ROOT_FILES or name.startswith(TRANSIENT_ROOT_FILE_PREFIXES)
+
+
+def _is_install_metadata_rel(rel: str, root_rel: str) -> bool:
+    return rel == f"{root_rel}/{INSTALL_METADATA_FILE}"
+
+
+def _is_catalog_sidecar_rel(rel: str, root_rel: str) -> bool:
+    prefix = f"{root_rel}/"
+    if not rel.startswith(prefix):
+        return False
+    suffix = rel[len(prefix):]
+    return suffix.count("/") == 1 and suffix.endswith(f"/{CATALOG_SIDECAR_FILE}")
+
+
+def _catalog_sidecar_identity(parsed: object) -> dict | None:
+    if not isinstance(parsed, dict):
+        return None
+    if not all(isinstance(parsed.get(k), str) and parsed.get(k) for k in _CATALOG_SIDECAR_REQUIRED):
+        return None
+    return {k: v for k, v in parsed.items() if k != "installed_at"}
+
+
+def _read_json_dict(path: str) -> dict | None:
+    try:
+        with open(path, "r", encoding="utf-8-sig") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _in_flight_auto_plugins(root: str) -> set[str]:
+    """Top-level plugin directory names under *root* currently owned by an unfinished
+    automatic install (default_plugins or left_core_migration) in that profile."""
+    cache_dir = os.path.join(os.path.dirname(root), "cache")
+    try:
+        cache_names = os.listdir(cache_dir)
+    except OSError:
+        return set()
+    markers = {
+        name[len(prefix):]
+        for name in cache_names
+        for prefix in AUTO_INSTALL_MARKER_PREFIXES
+        if name.startswith(prefix) and len(name) > len(prefix)
+    }
+    if not markers:
+        return set()
+    in_flight = set(markers)
+    meta = _read_json_dict(os.path.join(root, INSTALL_METADATA_FILE))
+    if meta:
+        for dir_name, row in meta.items():
+            if not isinstance(row, dict):
+                continue
+            block = row.get("catalog")
+            cat_name = block.get("name") if isinstance(block, dict) else row.get("catalog_name")
+            if isinstance(cat_name, str) and cat_name in markers:
+                in_flight.add(dir_name)
+    return in_flight
 
 
 def _is_link(path: str) -> bool:
@@ -129,7 +240,30 @@ def _fingerprint_tree(root: str, budget: list[int]) -> dict:
     return out
 
 
-def _entry_record(abs_path: str) -> dict:
+def _file_record(abs_path: str, rel: str, root_rel: str, in_flight: set[str]) -> dict:
+    if _is_install_metadata_rel(rel, root_rel):
+        size, sha256, parsed = _read_file_hash_and_json(abs_path)
+        rec: dict = {"kind": "file", "size": size, "sha256": sha256}
+        if isinstance(parsed, dict):
+            rec["install_metadata"] = {k: v for k, v in parsed.items() if k not in in_flight}
+        return rec
+    if _is_catalog_sidecar_rel(rel, root_rel):
+        size, sha256, parsed = _read_file_hash_and_json(abs_path)
+        rec = {"kind": "file", "size": size, "sha256": sha256}
+        identity = _catalog_sidecar_identity(parsed)
+        if identity is not None:
+            rec["catalog_sidecar"] = identity
+        return rec
+    st = os.lstat(abs_path)
+    return {"kind": "file", "size": st.st_size, "sha256": _sha256_file(abs_path)}
+
+
+def _entry_record(
+    abs_path: str,
+    rel: str = "",
+    root_rel: str = "",
+    in_flight: set[str] | None = None,
+) -> dict:
     if _is_link(abs_path):
         rec: dict = {"kind": "symlink", "target": os.readlink(abs_path)}
         resolved = os.path.realpath(abs_path)
@@ -145,9 +279,59 @@ def _entry_record(abs_path: str) -> dict:
     if os.path.isdir(abs_path):
         return {"kind": "dir"}
     if os.path.isfile(abs_path):
-        st = os.lstat(abs_path)
-        return {"kind": "file", "size": st.st_size, "sha256": _sha256_file(abs_path)}
+        return _file_record(abs_path, rel, root_rel, in_flight or set())
     return {"kind": "other"}
+
+
+def _is_skipped_root_dir(abs_path: str, name: str, in_flight: set[str]) -> bool:
+    if not (_is_staging_dir_name(name) or name in in_flight):
+        return False
+    try:
+        return not _is_link(abs_path)
+    except FileNotFoundError:
+        return True
+
+
+def _is_skipped_root_file(abs_path: str, name: str) -> bool:
+    if not _is_transient_root_file_name(name):
+        return False
+    try:
+        return not _is_link(abs_path)
+    except FileNotFoundError:
+        return True
+
+
+def _walk_plugin_root(home: str, root_rel: str, entries: dict[str, dict]) -> None:
+    root = os.path.normpath(os.path.join(home, root_rel.replace("/", os.sep)))
+    # The root itself is an entry: if it is a symlink its identity and
+    # target are recorded; if a plain dir it anchors empty-dir coverage.
+    entries[root_rel] = _entry_record(root)
+    if _is_link(root):
+        return  # walking through it would double-record its target
+    in_flight = _in_flight_auto_plugins(root)
+
+    def _on_walk_error(exc: OSError) -> None:
+        raise ScanError(f"unreadable under {root}: {exc}") from exc
+
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False,
+                                                onerror=_on_walk_error):
+        at_root = dirpath == root
+        kept_dirs: list[str] = []
+        for name in sorted(dirnames):
+            abs_path = os.path.join(dirpath, name)
+            if at_root and _is_skipped_root_dir(abs_path, name, in_flight):
+                continue
+            rel = os.path.relpath(abs_path, home).replace(os.sep, "/")
+            entries[rel] = _entry_record(abs_path, rel, root_rel, in_flight)
+            if not _is_link(abs_path):
+                kept_dirs.append(name)
+        dirnames[:] = kept_dirs
+        for name in sorted(filenames):
+            abs_path = os.path.join(dirpath, name)
+            if at_root and _is_skipped_root_file(abs_path, name):
+                continue
+            rel = os.path.relpath(abs_path, home).replace(os.sep, "/")
+            entries[rel] = _entry_record(abs_path, rel, root_rel, in_flight)
 
 
 def snapshot_home(home: str, profiles_dir: str | None = None) -> dict:
@@ -155,28 +339,38 @@ def snapshot_home(home: str, profiles_dir: str | None = None) -> dict:
     roots = plugin_roots(home, profiles_dir)
     entries: dict[str, dict] = {}
     for root_label in roots:
-        root = os.path.join(home, root_label[len("<home>/"):].replace("/", os.sep))
-        # The root itself is an entry: if it is a symlink its identity and
-        # target are recorded; if a plain dir it anchors empty-dir coverage.
-        entries[root_label[len("<home>/"):]] = _entry_record(root)
-        if _is_link(root):
-            continue  # walking through it would double-record its target
-        def _on_walk_error(exc: OSError) -> None:
-            raise ScanError(f"unreadable under {root}: {exc}") from exc
-        for dirpath, dirnames, filenames in os.walk(root, followlinks=False,
-                                                    onerror=_on_walk_error):
-            dirnames.sort()
-            for name in sorted(dirnames) + sorted(filenames):
-                abs_path = os.path.join(dirpath, name)
-                rel = os.path.relpath(abs_path, home).replace(os.sep, "/")
-                entries[rel] = _entry_record(abs_path)
-            dirnames[:] = [name for name in dirnames if not _is_link(os.path.join(dirpath, name))]
+        _walk_plugin_root(home, root_label[len("<home>/"):], entries)
     return {
         "schema": SCHEMA_VERSION,
         "home": home,
         "roots": roots,
         "entries": entries,
     }
+
+
+def _entries_equal(before_rec: dict, after_rec: dict) -> bool:
+    if before_rec == after_rec:
+        return True
+    return (
+        before_rec.get("kind") == "file"
+        and after_rec.get("kind") == "file"
+        and before_rec.get("size") == after_rec.get("size")
+        and before_rec.get("sha256") == after_rec.get("sha256")
+    )
+
+
+def _modification_tolerated(before_rec: dict, after_rec: dict) -> bool:
+    if before_rec.get("kind") != "file" or after_rec.get("kind") != "file":
+        return False
+    old_sidecar = before_rec.get("catalog_sidecar")
+    new_sidecar = after_rec.get("catalog_sidecar")
+    if isinstance(old_sidecar, dict) and isinstance(new_sidecar, dict) and old_sidecar == new_sidecar:
+        return True
+    old_meta = before_rec.get("install_metadata")
+    new_meta = after_rec.get("install_metadata")
+    if isinstance(old_meta, dict) and isinstance(new_meta, dict):
+        return all(k in new_meta and new_meta[k] == v for k, v in old_meta.items())
+    return False
 
 
 def verify_home(home: str, snap: dict) -> dict:
@@ -186,8 +380,13 @@ def verify_home(home: str, snap: dict) -> dict:
     deleted = sorted(set(before) - set(now))
     added = sorted(set(now) - set(before))
     modified = {}
+    tolerated_modified: list[str] = []
     for key in sorted(set(before) & set(now)):
-        if before[key] != now[key]:
+        if _entries_equal(before[key], now[key]):
+            continue
+        if _modification_tolerated(before[key], now[key]):
+            tolerated_modified.append(key)
+        else:
             modified[key] = {"before": before[key], "after": now[key]}
     return {
         "schema": SCHEMA_VERSION,
@@ -199,9 +398,11 @@ def verify_home(home: str, snap: dict) -> dict:
             "deleted": len(deleted),
             "modified": len(modified),
             "added": len(added),
+            "tolerated_modified": len(tolerated_modified),
         },
         "deleted": deleted,
         "modified": modified,
+        "tolerated_modified": tolerated_modified,
         "added": added,
         "ok": not deleted and not modified,
     }
@@ -301,9 +502,11 @@ def main(argv: list[str] | None = None) -> int:
         return 3
     if report["ok"]:
         c = report["counts"]
+        tolerated = c.get("tolerated_modified", 0)
+        extra = f", {tolerated} tolerated" if tolerated else ""
         print(
             f"plugin preservation OK: {c['before']} entries intact "
-            f"({c['added']} added, 0 deleted, 0 modified)"
+            f"({c['added']} added, 0 deleted, 0 modified{extra})"
         )
         return 0
     print(rendered, file=sys.stderr)

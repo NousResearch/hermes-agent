@@ -10,12 +10,13 @@ settle. Sidecar session ids are unique in this process, so the routes share one 
 """
 from __future__ import annotations
 
+import logging
 from types import MappingProxyType
 from typing import Any, Callable, Mapping, Optional
 
 from gateway.user_device_bridge import SessionDeviceRoute, note_connection, session_route
 from tools.user_device.binding import bind_turn_route, unbind_turn_route
-from tools.user_device.descriptor import user_device_build_scope
+from tools.user_device.descriptor import agent_user_device, device_fingerprint, user_device_build_scope
 from tools.user_device.routes import DeviceRequestError
 from tui_gateway import server_requests
 from tui_gateway.transport import FanoutTransport
@@ -29,6 +30,7 @@ class _SidecarOwner:
 
 
 _OWNER = _SidecarOwner()
+logger = logging.getLogger(__name__)
 
 
 class SidecarDeviceRoute(SessionDeviceRoute):
@@ -57,6 +59,24 @@ def note(sid: str, transport: Any) -> Optional[Mapping[str, Any]]:
             note_connection(_OWNER, sid, peer, route_type=SidecarDeviceRoute)
     route = session_route(_OWNER, sid)
     return route.descriptor if route is not None else None
+
+
+def agent_is_stale(sid: str, agent: Any, transport: Any) -> bool:
+    """True when sidecar session *sid* can now reach a different computer than *agent* was built for."""
+    return device_fingerprint(note(sid, transport)) != device_fingerprint(agent_user_device(agent))
+
+
+def sync_agent(sid: str, session: dict, rebuild: Callable[[], Any]) -> None:
+    """Rebuild the session's agent once when the user's computer it can reach changed (execution turned
+    On in a chat that started without it, or another computer): its tools and prompt are built for one
+    device. Off keeps the same device, withdrawn: same fingerprint, no rebuild, the prompt cache holds."""
+    agent = session.get("agent")
+    if agent is None or not agent_is_stale(sid, agent, session.get("transport")):
+        return
+    try:
+        rebuild()  # the session's own rebuild (``_rebuild_session_agent``, bound on the server)
+    except Exception:  # the turn still runs on the agent it has
+        logger.warning("User-device agent sync failed for %s", sid, exc_info=True)
 
 
 def build_scope(sid: str, transport: Any):

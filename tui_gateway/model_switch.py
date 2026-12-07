@@ -464,26 +464,6 @@ def _sync_bot_capabilities(sid: str, session: dict) -> None:
         logger.warning("Bot capability sync failed for %s: %s", sid, e)
 
 
-def _sync_user_device(sid: str, session: dict) -> None:
-    """Rebuild the session's agent once when the user's computer it can reach changed (execution turned
-    On in a chat that started without it, or another computer): its tools and prompt are built for one
-    device. Off keeps the same device, withdrawn: same fingerprint, no rebuild, the prompt cache holds."""
-    agent = session.get("agent")
-    if agent is None:
-        return
-    if not user_device_sidecar.agent_is_stale(sid, agent, session.get("transport")):
-        return
-    try:
-        tokens = _set_session_context(sid, cwd=_session_cwd(session))
-        try:
-            _rebuild_session_agent(sid, session, session_id=session["session_key"],
-                                   platform_override=_session_source(session))
-        finally:
-            _clear_session_context(tokens)
-    except Exception as e:
-        logger.warning("User-device sync failed for %s: %s", sid, e)
-
-
 def _sync_agent_model_with_config(sid: str, session: dict) -> None:
     """Adopt a config.yaml model change at turn start (like gateways do per message). Sessions
     pinned with /model keep their choice; a failed switch keeps the current model."""

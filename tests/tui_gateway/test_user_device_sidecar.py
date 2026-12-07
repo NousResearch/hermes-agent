@@ -120,3 +120,31 @@ def test_a_sidecar_chat_shared_with_a_web_viewer_still_finds_the_desktop(tmp_pat
     from gateway.user_device_bridge import session_route
     assert session_route(user_device_sidecar._OWNER, sid).transport is desktop  # requests go to Desktop only
 
+
+def test_turning_execution_on_in_an_existing_sidecar_chat_rebuilds_its_agent_once(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from tui_gateway import server
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    rebuilt = []
+
+    def rebuild(sid, session, **_):
+        session["agent"] = SimpleNamespace(user_device=user_device_sidecar_note(sid, session))
+        rebuilt.append(sid)
+        return session["agent"]
+    from tui_gateway import user_device_sidecar
+
+    def user_device_sidecar_note(sid, session):
+        return user_device_sidecar.note(sid, session["transport"])
+    monkeypatch.setattr(server, "_rebuild_session_agent", rebuild)
+    desktop = _DesktopSocket()
+    sid = f"sc-{uuid.uuid4().hex[:8]}"
+    session = {"agent": SimpleNamespace(user_device=None), "transport": desktop, "session_key": sid}
+    user_device_sidecar.sync_agent(sid, session, lambda: server._rebuild_for_user_device(sid, session))
+    assert rebuilt == []  # execution Off: nothing to change
+    apply_client_capabilities(desktop, {"device": _descriptor(tmp_path, tmp_path)})  # turned On
+    user_device_sidecar.sync_agent(sid, session, lambda: server._rebuild_for_user_device(sid, session))
+    user_device_sidecar.sync_agent(sid, session, lambda: server._rebuild_for_user_device(sid, session))
+    assert rebuilt == [sid] and session["agent"].user_device["device_id"] == "testdevice01"
+    apply_client_capabilities(desktop, {"device": {**_descriptor(tmp_path, tmp_path), "mode": "off"}})
+    user_device_sidecar.sync_agent(sid, session, lambda: server._rebuild_for_user_device(sid, session))
+    assert rebuilt == [sid]  # Off withdraws the same device: the agent and its prompt cache stay

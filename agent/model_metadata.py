@@ -2177,6 +2177,14 @@ def _resolve_provider_aware_context_length(model: str, base_url: str, api_key: s
                 logger.info("Rejecting models.dev context=%s for %r (MiniMax-M3 underreport); using hardcoded default %s", ctx, model, f"{catalog:,}")
                 ctx = catalog
             return ctx
+    # 5g. A known-provider host skipped step 2's /models probe so a provider-imposed limit cannot
+    # overrule the profile window. With every provider source above missed, that endpoint's own
+    # metadata (memoized from an earlier probe, else a live one) is still exact for this base URL
+    # and key — read it instead of letting the model fall to the 256K default (#165079).
+    if base_url and _is_known_provider_base_url(base_url):
+        ctx = _resolve_endpoint_context_length(model, base_url, api_key=api_key)
+        if ctx is not None:
+            return ctx
     return None
 
 

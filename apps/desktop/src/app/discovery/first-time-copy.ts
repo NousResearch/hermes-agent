@@ -1180,7 +1180,7 @@ const zhHant: FirstTimeCopy = {
     start: '開始工作',
     webApp: {
       title: 'Hermes 也能在瀏覽器中使用',
-      body: '在任何瀏覽器中開啟你雲端機器上的代理程式，手機也可以。',
+      body: '在任何瀏覽器中開啟你雲端機器上的代理，手機也可以。',
       open: '在瀏覽器中開啟',
       dismiss: '關閉'
     }

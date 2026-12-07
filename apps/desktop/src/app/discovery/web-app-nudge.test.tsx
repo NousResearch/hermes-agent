@@ -88,6 +88,22 @@ describe('which cloud machine the nudge opens', () => {
     expect(cloudWebAppUrl(live({ mode: 'remote', remoteKind: 'ssh' }), registry([SSH, b]))).toBe(b.url)
   })
 
+  it('counts a remote entry cloud sync adopted, or one saved by hand at a Hermes Cloud address', () => {
+    const adopted = entry({
+      cloudAccountId: 'acct',
+      cloudMachineId: 'machine',
+      id: 'adopted',
+      kind: 'remote',
+      url: 'https://my-gateway.example.com/'
+    })
+    const byHand = entry({ id: 'hand', kind: 'remote', url: `${CLOUD}/` })
+    const plainRemote = entry({ id: 'plain', kind: 'remote', url: 'https://gateway.example.com' })
+
+    expect(cloudWebAppUrl(live({}), registry([LOCAL, adopted]))).toBe('https://my-gateway.example.com')
+    expect(cloudWebAppUrl(live({}), registry([LOCAL, byHand]))).toBe(CLOUD)
+    expect(cloudWebAppUrl(live({}), registry([LOCAL, plainRemote]))).toBeNull()
+  })
+
   it('has none for local only, SSH only, or a cloud entry without an http(s) address', () => {
     expect(cloudWebAppUrl(live({}), registry([LOCAL]))).toBeNull()
     expect(cloudWebAppUrl(live({ baseUrl: 'http://127.0.0.1:9200', mode: 'remote', remoteKind: 'ssh' }), registry([SSH]))).toBeNull()
@@ -122,6 +138,32 @@ describe('the Web app nudge on the Welcome screen', () => {
     expect(openExternal).toHaveBeenCalledExactlyOnceWith(CLOUD)
   })
 
+  it('shows on a local connection for an adopted or hand-saved remote cloud machine', () => {
+    $connectionsRegistry.set(
+      registry([LOCAL, entry({ cloudAccountId: 'a', cloudMachineId: 'm', id: 'adopted', kind: 'remote', url: CLOUD })])
+    )
+    const { unmount } = renderSplash()
+    fireEvent.click(screen.getByRole('button', { name: copy.webApp.open }))
+    expect(openExternal).toHaveBeenLastCalledWith(CLOUD)
+    unmount()
+
+    $connectionsRegistry.set(registry([LOCAL, entry({ id: 'hand', kind: 'remote', url: `${CLOUD}/` })]))
+    renderSplash()
+    fireEvent.click(screen.getByRole('button', { name: copy.webApp.open }))
+    expect(openExternal).toHaveBeenLastCalledWith(CLOUD)
+  })
+
+  it('appears once the saved connections load after the splash mounted', () => {
+    $connectionsRegistry.set(null)
+    renderSplash()
+    expect(nudge()).toBeNull()
+
+    act(() => {
+      $connectionsRegistry.set(registry([LOCAL, entry({ id: 'cloud', kind: 'cloud', url: CLOUD })]))
+    })
+    expect(nudge()).toBeTruthy()
+  })
+
   it('stays hidden for local only and SSH only', () => {
     const { unmount } = renderSplash()
     expect(nudge()).toBeNull()
@@ -153,8 +195,12 @@ describe('the Web app nudge on the Welcome screen', () => {
     $connection.set(live({ baseUrl: CLOUD, mode: 'remote', remoteKind: 'cloud' }))
     const { unmount } = renderSplash()
 
-    fireEvent.click(screen.getByRole('button', { name: copy.webApp.dismiss }))
+    const dismiss = screen.getByRole('button', { name: copy.webApp.dismiss })
+    dismiss.focus()
+    fireEvent.click(dismiss)
     expect(nudge()).toBeNull()
+    // Focus stays in the splash rather than dropping to the page body.
+    expect(dismiss.ownerDocument.activeElement).toBe(screen.getByRole('region', { name: copy.title }))
     expect(window.localStorage.getItem(WEB_APP_NUDGE_DISMISSED_KEY)).toBe('true')
     expect(isSharedPreferenceKey(WEB_APP_NUDGE_DISMISSED_KEY)).toBe(false)
 

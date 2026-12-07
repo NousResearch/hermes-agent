@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { memo, type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
+import { createElement, memo, type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 
 import { settingsOwnerElsewhere } from '@/app/settings/profile-scope'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -94,9 +94,9 @@ export function pluginControlGroup(controls: (ReactNode | false | null | undefin
     return null
   }
 
-  return present.length === 1 ? present[0] : (
-    <span className="inline-flex shrink-0 items-center gap-2">{present}</span>
-  )
+  return present.length === 1
+    ? present[0]
+    : createElement('span', { className: 'inline-flex shrink-0 items-center gap-2' }, ...present)
 }
 
 /** Derive the bare profile name a `plugins.manage` call should target. */

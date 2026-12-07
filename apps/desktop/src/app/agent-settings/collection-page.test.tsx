@@ -15,6 +15,7 @@ import {
   loadAgentPlugins
 } from '@/store/agent-plugins'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
+import { $notifications, clearNotifications } from '@/store/notifications'
 import type { SkillInfo } from '@/types/hermes'
 
 import { skillsQueryKey } from '../capabilities/skills/skills-data'
@@ -26,7 +27,8 @@ import {
   type CollectionItem,
   MemoryCollection,
   PluginsCollection,
-  SwitchCollection
+  SwitchCollection,
+  undoBulkFlip
 } from './collection-page'
 import { AgentSettingsEditor } from './settings-editor'
 
@@ -759,5 +761,40 @@ describe('PluginsCollection', () => {
 
     resolveToggle()
     sharedQueryClient.removeQueries({ queryKey: key })
+  })
+})
+
+describe('undoing a bulk flip', () => {
+  const copy = { retry: 'Retry', saveFailed: 'Couldn’t save. The switch was put back.' }
+
+  afterEach(() => clearNotifications())
+
+  it('reports a failed revert with a retry instead of failing silently', async () => {
+    const revert = vi.fn(async () => {})
+
+    revert.mockRejectedValueOnce(new Error('gateway down'))
+    undoBulkFlip(revert, copy)
+
+    await waitFor(() => expect($notifications.get()).toHaveLength(1))
+
+    const [toast] = $notifications.get()
+
+    expect(toast?.kind).toBe('error')
+    expect(toast?.title).toBe(copy.saveFailed)
+    expect(toast?.action?.label).toBe('Retry')
+
+    toast?.action?.onClick()
+
+    await waitFor(() => expect(revert).toHaveBeenCalledTimes(2))
+    expect($notifications.get()).toHaveLength(1)
+  })
+
+  it('stays quiet when the revert succeeds', async () => {
+    const revert = vi.fn(async () => {})
+
+    undoBulkFlip(revert, copy)
+
+    await waitFor(() => expect(revert).toHaveBeenCalledTimes(1))
+    expect($notifications.get()).toEqual([])
   })
 })

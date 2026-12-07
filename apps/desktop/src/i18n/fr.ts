@@ -5355,6 +5355,11 @@ export const frOverrides = {
       copyFullResponse: 'Copier la réponse complète',
       readAloudFullResponseHint: 'Maj+clic : lire la réponse complète',
       contentRefusedNotice: 'Ce message a été refusé par le filtre de sécurité du modèle — essayez une autre requête.',
+      failedTurnRetry: {
+        before: "Votre requête n'a pas été traitée. ",
+        action: 'Renvoyez-la',
+        after: " si vous voulez toujours que je l'exécute."
+      },
       editMessage: 'Modifier le message',
       expandMessage: 'Développer le message',
       pinPrompts: 'Épingler les messages',

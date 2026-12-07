@@ -13,6 +13,7 @@ import type { AppendMessage, ThreadMessage } from '@assistant-ui/react'
 import { JsonRpcGatewayError, randomUuid } from '@hermes/shared'
 
 import type { ClientSessionState } from '@/app/types'
+import { unquoteReferenceValue } from '@/components/assistant-ui/reference-kinds'
 import { PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
 import {
   branchGroupForUser,
@@ -23,6 +24,7 @@ import {
   hasUnresolvedToolCall,
   textPart
 } from '@/lib/chat-messages'
+import { mediaMime } from '@/lib/media'
 import type { ConfirmRequest } from '@/store/confirm'
 
 import {
@@ -273,6 +275,39 @@ export async function resolveDurableRowId(
  * `SurvivorUserRowIds`) so the caller can rebind surviving bubbles, or
  * undefined when the submit didn't truncate a durable transcript.
  */
+/**
+ * Re-attach a source turn's original refs to its resubmitted prompt. The refs
+ * ride the wire text exactly as the composer sends them (`buildContextText`),
+ * and image refs also name the files the gateway stages as model input.
+ */
+function retryWireText(text: string, attachmentRefs: readonly string[] | undefined): string {
+  return attachmentRefs?.length ? [attachmentRefs.join('\n'), text].filter(Boolean).join('\n\n') : text
+}
+
+function retryImageAttachments(attachmentRefs: readonly string[] | undefined): { mime: string; path: string }[] {
+  if (!attachmentRefs?.length) {
+    return []
+  }
+
+  const images: { mime: string; path: string }[] = []
+
+  for (const ref of attachmentRefs) {
+    if (!ref.startsWith('@image:')) {
+      continue
+    }
+
+    const path = unquoteReferenceValue(ref.slice('@image:'.length).trim())
+
+    if (!path || /^(?:blob|data):/i.test(path)) {
+      continue
+    }
+
+    images.push({ mime: mediaMime(path), path })
+  }
+
+  return images
+}
+
 export async function runRewindSubmit(
   requestGateway: RequestGateway,
   sessionId: string,
@@ -287,11 +322,16 @@ export async function runRewindSubmit(
   // Omitted never means confirmed: restore/edit (explicit target) and a
   // confirmed deep regenerate pass true; tail regenerate passes false (#133716).
   confirmDeepTruncate?: boolean,
-  submissionId?: string
+  submissionId?: string,
+  attachmentRefs?: readonly string[]
 ): Promise<SurvivorUserRowIds | undefined> {
   // Recovery may rebind the live id mid-flight; interrupt/submit must both
   // follow it rather than pinning the dead one.
   let liveSessionId = sessionId
+  // Resubmit the source turn's attachments with its prompt: refs ride the wire
+  // text exactly as the composer sends them, images also stage as model input.
+  const wireText = retryWireText(text, attachmentRefs)
+  const imageAttachments = retryImageAttachments(attachmentRefs)
 
   // A truncation without a durable address is the #87059 shape: the gateway
   // fails it closed (4004) for any persisted session, so sending it can only
@@ -354,7 +394,8 @@ export async function runRewindSubmit(
     const params = {
       session_id: targetId,
       ...(submissionId ? { submission_id: submissionId } : {}),
-      text,
+      text: wireText,
+      ...(imageAttachments.length ? { attachments: imageAttachments } : {}),
       ...truncateSubmitParams(
         resolvedOrdinal,
         resolvedMessageId,
@@ -578,6 +619,8 @@ export interface ReloadPlan {
   /** New admission replacing a free-limit refusal, not another candidate answer. */
   submissionId?: string
   text: string
+  /** The source user turn's `@file:` / `@image:` refs, resent with the prompt. */
+  attachmentRefs?: string[]
   truncateOrdinal: number | undefined
   truncateMessageId?: string
   truncateRowId?: number
@@ -598,8 +641,9 @@ export function planReload(messages: ChatMessage[], parentId: null | string): nu
   const userIndex = parentIndex - userBack
   const userMessage = messages[userIndex]
   const text = userMessage ? chatMessageText(userMessage).trim() : ''
+  const attachmentRefs = userMessage?.attachmentRefs ?? []
 
-  if (!userMessage || !text) {
+  if (!userMessage || (!text && !attachmentRefs.length)) {
     return null
   }
 
@@ -622,6 +666,7 @@ export function planReload(messages: ChatMessage[], parentId: null | string): nu
     sourceText: text,
     ...(replacesFailure ? { submissionId: randomUuid() } : {}),
     text,
+    ...(attachmentRefs.length ? { attachmentRefs } : {}),
     truncateOrdinal: isFailedTurn ? undefined : visibleUserOrdinal(messages, userIndex),
     truncateMessageId: isFailedTurn ? undefined : userMessage.id,
     truncateRowId: isFailedTurn ? undefined : userMessage.rowId,

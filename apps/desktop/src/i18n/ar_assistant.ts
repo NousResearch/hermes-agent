@@ -272,6 +272,11 @@ export const arAssistant = {
       copyFullResponse: 'نسخ الرد الكامل',
       readAloudFullResponseHint: 'انقر مع الضغط على Shift: قراءة الرد الكامل بصوت عال',
       contentRefusedNotice: 'رفض فلتر الأمان في النموذج هذه الرسالة — جرّب طلبًا مختلفًا.',
+      failedTurnRetry: {
+        before: 'لم تتم معالجة طلبك. ',
+        action: 'أرسله مرة أخرى',
+        after: ' إذا كنت لا تزال تريدني أن أنفذه.'
+      },
       editMessage: 'تحرير الرسالة',
       pinPrompts: 'تثبيت الرسائل',
       unpinPrompts: 'إلغاء تثبيت الرسائل',

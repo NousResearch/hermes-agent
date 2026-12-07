@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
 import { cleanup, fireEvent, render } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $displayTimestamps } from '@/store/display-timestamps'
 
@@ -38,6 +38,66 @@ function Harness({ text, asyncResult }: { text: string; asyncResult?: string }) 
       <Thread />
     </AssistantRuntimeProvider>
   )
+}
+
+const FAILED_TURN_NOTICE =
+  'Your request was not processed. Send it again if you still want me to carry it out.'
+
+const noticeMessage = (): ThreadMessage =>
+  ({
+    id: 'notice-1',
+    role: 'system',
+    content: [{ type: 'text', text: FAILED_TURN_NOTICE }],
+    createdAt: timestamp,
+    metadata: {
+      custom: {
+        failedTurnRetry: { prompt: 'do the thing', attachmentRefs: ['@file:/tmp/brief.pdf'] }
+      }
+    }
+  }) as unknown as ThreadMessage
+
+function RetryHarness({
+  extraMessages = [],
+  isDisabled = false,
+  onRetryFailedTurn
+}: {
+  extraMessages?: ThreadMessage[]
+  isDisabled?: boolean
+  onRetryFailedTurn: (parentId: string | null) => Promise<void> | void
+}) {
+  const runtime = useExternalStoreRuntime<ThreadMessage>({
+    messages: [noticeMessage(), ...extraMessages],
+    isDisabled,
+    isRunning: false,
+    onNew: async () => {},
+    onReload: parentId => onRetryFailedTurn(parentId)
+  })
+
+  return (
+    <AssistantRuntimeProvider runtime={runtime}>
+      <Thread onRetryFailedTurn={onRetryFailedTurn} />
+    </AssistantRuntimeProvider>
+  )
+}
+
+function laterTurnMessages(): ThreadMessage[] {
+  return [
+    {
+      id: 'user-2',
+      role: 'user',
+      content: [{ type: 'text', text: 'a newer prompt' }],
+      createdAt: timestamp,
+      metadata: { custom: { attachmentRefs: [] } }
+    } as unknown as ThreadMessage,
+    {
+      id: 'assistant-2',
+      role: 'assistant',
+      content: [{ type: 'text', text: 'a newer reply' }],
+      createdAt: timestamp,
+      status: { type: 'complete', reason: 'stop' },
+      metadata: { custom: {} }
+    } as unknown as ThreadMessage
+  ]
 }
 
 function expectTimestampSeparated(container: HTMLElement, precedingText: string) {
@@ -168,5 +228,42 @@ describe('slash output face', () => {
     const { container } = render(<Harness text={`slash:/usage\n${output}`} />)
 
     expect(body(container)?.className).toContain('font-mono')
+  })
+})
+
+describe('failed-turn retry notice', () => {
+  it('makes only the resend phrase an underlined inline button and retries once', () => {
+    const onRetryFailedTurn = vi.fn(async () => {})
+    const { getByRole, container } = render(<RetryHarness onRetryFailedTurn={onRetryFailedTurn} />)
+
+    const button = getByRole('button', { name: 'Send it again' })
+
+    expect(button.getAttribute('type')).toBe('button')
+    expect(button.className).toContain('underline')
+    expect(button.className).toContain('focus-visible:ring-ring/50')
+    expect(container.querySelector('[data-role="system"]')?.textContent).toContain(
+      'Your request was not processed. Send it again if you still want me to carry it out.'
+    )
+
+    fireEvent.click(button)
+    fireEvent.click(button)
+
+    expect(onRetryFailedTurn).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves an older failed notice as plain informational text', () => {
+    const onRetryFailedTurn = vi.fn(async () => {})
+    const { queryByRole } = render(
+      <RetryHarness extraMessages={laterTurnMessages()} onRetryFailedTurn={onRetryFailedTurn} />
+    )
+
+    expect(queryByRole('button', { name: 'Send it again' })).toBeNull()
+  })
+
+  it('leaves a read-only chat notice as plain text', () => {
+    const onRetryFailedTurn = vi.fn(async () => {})
+    const { queryByRole } = render(<RetryHarness isDisabled onRetryFailedTurn={onRetryFailedTurn} />)
+
+    expect(queryByRole('button', { name: 'Send it again' })).toBeNull()
   })
 })

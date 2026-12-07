@@ -591,6 +591,37 @@ describe('toChatMessages', () => {
     expect(chatMessageText(messages[1])).toBe('Your request was not processed.')
   })
 
+  it('captures the failed prompt and its attachments for the notice retry', () => {
+    const messages = toChatMessages([
+      {
+        role: 'user',
+        content: '@file:/tmp/brief.pdf\n@image:/tmp/shot.png\n\nsummarize these',
+        timestamp: 1
+      },
+      {
+        role: 'assistant',
+        content: 'Your request was not processed. Send it again if you still want me to carry it out.',
+        display_kind: 'failed_turn',
+        timestamp: 2
+      }
+    ])
+
+    expect(messages.map(message => message.role)).toEqual(['user', 'system'])
+    expect(messages[1].failedTurnRetry).toEqual({
+      prompt: 'summarize these',
+      attachmentRefs: ['@file:/tmp/brief.pdf', '@image:/tmp/shot.png']
+    })
+  })
+
+  it('leaves a failed notice without the resend phrase as plain informational text', () => {
+    const messages = toChatMessages([
+      { role: 'user', content: 'do the thing', timestamp: 1 },
+      { role: 'assistant', content: 'Your request was not processed.', display_kind: 'failed_turn', timestamp: 2 }
+    ])
+
+    expect(messages[1].failedTurnRetry).toBeUndefined()
+  })
+
   it('redraws the failed turn error card kept on the boundary row', () => {
     const messages = toChatMessages([
       { role: 'user', content: 'do the thing', timestamp: 1 },

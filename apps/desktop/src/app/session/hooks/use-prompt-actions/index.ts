@@ -1095,7 +1095,8 @@ export function usePromptActions({
       sourceText?: string,
       rebindRowIds?: readonly number[],
       confirmDeepTruncate?: boolean,
-      submissionId?: string
+      submissionId?: string,
+      attachmentRefs?: readonly string[]
     ) =>
       runRewindSubmit(
         requestGateway,
@@ -1115,7 +1116,8 @@ export function usePromptActions({
         sourceText,
         rebindRowIds,
         confirmDeepTruncate,
-        submissionId
+        submissionId,
+        attachmentRefs
       ),
     [activeSessionIdRef, requestGateway, selectedStoredSessionIdRef]
   )
@@ -1167,7 +1169,8 @@ export function usePromptActions({
           plan.sourceText,
           durableRowIdsForRebind(messages),
           plan.confirmDeepTruncate,
-          plan.submissionId
+          plan.submissionId,
+          plan.attachmentRefs
         )
 
         applySurvivorRowIds(sessionId, survivorRowIds)

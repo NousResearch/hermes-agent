@@ -4644,6 +4644,11 @@ export const zhOverrides = {
       copyFullResponse: '复制完整回复',
       readAloudFullResponseHint: '按住 Shift 点击：朗读完整回复',
       contentRefusedNotice: '该消息被模型的安全过滤器拒绝 — 请换一个问题重试。',
+      failedTurnRetry: {
+        before: '你的请求未被处理。',
+        action: '再次发送',
+        after: '，如果你仍希望我执行它。'
+      },
       editMessage: '编辑消息',
       expandMessage: '展开消息',
       pinPrompts: '固定提示',

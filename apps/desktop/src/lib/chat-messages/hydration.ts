@@ -240,6 +240,42 @@ function failedTurnError(
   return { error, errorSurface }
 }
 
+const FAILED_TURN_RETRY_PHRASE_RE = /\bSend it again\b/
+
+// The notice's own resend invitation is the phrase the inline button replaces.
+// Only the failed-turn boundary carries it, and only when the prompt it closes
+// is still on the transcript (the previous user row), so the retry can resubmit
+// that exact prompt with its original attachment refs.
+function failedTurnRetryField(
+  message: SessionMessage,
+  notice: string | null | undefined,
+  result: ChatMessage[]
+): Pick<ChatMessage, 'failedTurnRetry'> | Record<string, never> {
+  if (message.display_kind !== 'failed_turn' || !notice?.trim() || !FAILED_TURN_RETRY_PHRASE_RE.test(notice)) {
+    return {}
+  }
+
+  const user = result.findLast(candidate => candidate.role === 'user' && !candidate.hidden)
+
+  if (!user) {
+    return {}
+  }
+
+  const prompt = chatMessageText(user).trim()
+  const attachmentRefs = user.attachmentRefs ?? []
+
+  if (!prompt && !attachmentRefs.length) {
+    return {}
+  }
+
+  return {
+    failedTurnRetry: {
+      prompt,
+      ...(attachmentRefs.length ? { attachmentRefs } : {})
+    }
+  }
+}
+
 function appendFailedTurnCard(result: ChatMessage[], message: SessionMessage, index: number, rowId?: number): boolean {
   const failure = message.display_kind === 'failed_turn' ? failedTurnError(message.display_metadata) : null
 
@@ -804,6 +840,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       ...(reactions.length ? { reactions } : {}),
       ...(message.role === 'assistant' && messageInterrupted(message.display_metadata) ? { interrupted: true } : {}),
       ...(extractedAttachmentRefs ? { attachmentRefs: extractedAttachmentRefs } : {}),
+      ...failedTurnRetryField(message, reply, result),
       ...contentRefused
     })
 

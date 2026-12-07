@@ -1020,3 +1020,41 @@ describe('revalidateEditPlan (#133716)', () => {
     ).toBeNull()
   })
 })
+
+describe('failed-turn notice retry payload', () => {
+  it('resubmits the original prompt with its attachment refs and images', async () => {
+    const messages: ChatMessage[] = [
+      row('u1', 'user', 'look at these', { attachmentRefs: ['@file:/tmp/brief.pdf', '@image:/tmp/shot.png'] }),
+      row('a1', 'assistant', '', { error: 'provider down' })
+    ]
+    const plan = planReload(messages, 'a1')
+
+    expect(plan?.attachmentRefs).toEqual(['@file:/tmp/brief.pdf', '@image:/tmp/shot.png'])
+    expect(plan?.text).toBe('look at these')
+
+    const request = vi.fn().mockResolvedValue({ status: 'streaming' })
+
+    await runRewindSubmit(
+      request,
+      'session',
+      plan!.text,
+      plan!.truncateOrdinal,
+      plan!.truncateMessageId,
+      false,
+      undefined,
+      plan!.truncateRowId,
+      plan!.sourceText,
+      undefined,
+      plan!.confirmDeepTruncate,
+      plan!.submissionId,
+      plan!.attachmentRefs
+    )
+
+    const [method, params] = request.mock.calls[0]
+
+    expect(method).toBe('prompt.submit')
+    expect(params.text).toBe('@file:/tmp/brief.pdf\n@image:/tmp/shot.png\n\nlook at these')
+    expect(params.attachments).toEqual([{ mime: 'image/png', path: '/tmp/shot.png' }])
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+})

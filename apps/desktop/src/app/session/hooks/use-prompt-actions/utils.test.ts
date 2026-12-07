@@ -12,6 +12,7 @@ import {
   base64FromDataUrl,
   clearSessionRecentlyInterrupted,
   clearSubmitInFlight,
+  failedTurnRetryAllowed,
   friendlyRemoteAttachError,
   type GatewayRequest,
   imageFilenameFromPath,
@@ -530,5 +531,18 @@ describe('renderRpcResult', () => {
       expect(renderRpcResult('plain string', 'x')).toBe('')
       expect(renderRpcResult(42, 'x')).toBe('')
     })
+  })
+})
+
+describe('failedTurnRetryAllowed', () => {
+  const eligible = { hasPayload: true, newerUserTurn: false, readOnly: false, running: false, retrying: false }
+
+  it('offers the retry only when the turn is latest, writable and idle', () => {
+    expect(failedTurnRetryAllowed(eligible)).toBe(true)
+    expect(failedTurnRetryAllowed({ ...eligible, readOnly: true })).toBe(false)
+    expect(failedTurnRetryAllowed({ ...eligible, newerUserTurn: true })).toBe(false)
+    expect(failedTurnRetryAllowed({ ...eligible, running: true })).toBe(false)
+    expect(failedTurnRetryAllowed({ ...eligible, retrying: true })).toBe(false)
+    expect(failedTurnRetryAllowed({ ...eligible, hasPayload: false })).toBe(false)
   })
 })

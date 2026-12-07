@@ -788,6 +788,23 @@ export function isFailedUserTurn(messages: readonly ChatMessage[], index: number
 }
 
 /**
+ * Whether a failed-turn notice may offer its inline resend. Only the latest
+ * failed turn in a writable chat qualifies: a newer user prompt means the
+ * failure is history, a read-only surface (watch window, historical page,
+ * stored transcript) cannot admit a turn, and a running/deduping retry must not
+ * admit a second copy. Callers still gate the actual submit on the same rules.
+ */
+export function failedTurnRetryAllowed(input: {
+  hasPayload: boolean
+  newerUserTurn: boolean
+  readOnly: boolean
+  running: boolean
+  retrying: boolean
+}): boolean {
+  return input.hasPayload && !input.newerUserTurn && !input.readOnly && !input.running && !input.retrying
+}
+
+/**
  * Indices of the user turns the backend also knows about — visible AND not
  * failed. This is the ONE ordinal space shared with the gateway: truncate
  * ordinals, ordinal→index resolution, survivor-rowId rebinding, and durable

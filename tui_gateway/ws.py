@@ -124,6 +124,13 @@ _WS_CONTROL_QUEUE_MAX = 8
 # How long the control lane may still be answering after the client left, before the authority
 # closes the connection out from under it.
 _WS_CONTROL_DRAIN_WAIT_S = 5.0
+# Max seconds the WS reader (or held-frame admission) may stay parked waiting for lane capacity
+# (``pending.put``, ``read_admission.acquire``, ``held_room.acquire``) before the watchdog declares
+# the dispatch lane wedged, logs the stuck head, and closes the socket with 1011 so the client can
+# reconnect instead of accumulating unread bytes forever (#165300).
+_WS_READER_PARK_DEADLINE_S = 60.0
+# Max seconds teardown waits after cancelling a stalled lane task.
+_WS_STALLED_DRAIN_WAIT_S = 1.0
 # A shared socket's frame naming a profile hot-serve is still starting (a chat opened on a profile
 # created a moment ago) waits for that start in a lane of its own: on the serial lane every later
 # control on the socket, other profiles' prompts and interrupts included, would queue behind it.
@@ -459,6 +466,10 @@ class _SendFailed(Exception):
     """Raised by handle_ws._reply when a reply could not be written: ends the read loop."""
 
 
+class _LaneStalled(Exception):
+    """Raised when a WS reader/held-lane admission wait stays parked past _WS_READER_PARK_DEADLINE_S."""
+
+
 async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: str | None = None,
                     operator: bool = False) -> None:
     """Run one WebSocket session. Wire-compatible with ``tui_gateway.entry``. *auth_identity* is the server-minted
@@ -487,6 +498,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
     control_pending: asyncio.Queue = asyncio.Queue(maxsize=_WS_CONTROL_QUEUE_MAX)
     dispatcher: asyncio.Task | None = None
     control_dispatcher: asyncio.Task | None = None
+    active_serial_req: tuple[Any, Any] | None = None
     concurrent_reads: set[asyncio.Task] = set()
     started_reads: set[asyncio.Task] = set()
     concurrent_read_slots = asyncio.Semaphore(_WS_CONCURRENT_READ_LIMIT)
@@ -589,7 +601,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
     async def _hold_for_profile_start(req: Any) -> bool:
         if authority_connection is None or authority_connection.awaits_profile_start(req, held) is None:
             return False
-        await _unless_dispatch_failed(held_room.acquire())
+        await _await_bounded_park(held_room.acquire(), "held_room.acquire")
         # Asked again after waiting for room: the start may have ended and its lane drained meanwhile,
         # and then the frame goes to the serial lane behind the frames that lane already answered.
         start = authority_connection.awaits_profile_start(req, held)
@@ -610,14 +622,18 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             lane.add_done_callback(held_lanes.discard)
         return True
 
-    async def _end_held() -> None:
+    async def _end_held(*, cancel_all: bool = False) -> None:
         """Frames held for a start that ended before the disconnect finish, as the serial lane finishes
         its queue (the others were dropped), unless the connection itself was cancelled (server shutdown)."""
         task = asyncio.current_task()
-        if task is not None and task.cancelling():
+        if cancel_all or (task is not None and task.cancelling()):
             for lane in held_lanes:
                 lane.cancel()
-        await asyncio.gather(*held_lanes, return_exceptions=True)
+        if cancel_all:
+            if held_lanes:
+                await asyncio.wait(set(held_lanes), timeout=_WS_STALLED_DRAIN_WAIT_S)
+        else:
+            await asyncio.gather(*held_lanes, return_exceptions=True)
 
     async def _next_request() -> Any:
         """The next queued frame, or ``stop`` once the read lane failed to send a reply."""
@@ -630,7 +646,9 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
 
     async def _dispatch_loop() -> None:
         """Dispatch controls in arrival order; bounded expensive read-only projections run alongside them."""
+        nonlocal active_serial_req
         while (req := await _next_request()) is not stop:
+            req_id = req.get("id") if isinstance(req, dict) else None
             req_method = req.get("method") if isinstance(req, dict) else None
             if req_method in _WS_CONCURRENT_READ_METHODS:
                 task = asyncio.create_task(_dispatch_concurrent_read(req))
@@ -639,7 +657,11 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
                 continue
             if await _hold_for_profile_start(req):
                 continue
-            await _dispatch_one(req)
+            active_serial_req = (req_id, req_method)
+            try:
+                await _dispatch_one(req)
+            finally:
+                active_serial_req = None
 
     async def _dispatch_control_loop() -> None:
         """Drain the control lane in its own arrival order, independently of the serial lane.
@@ -676,17 +698,38 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         if isinstance(req, dict) and req.get("method") in _WS_CONCURRENT_READ_METHODS:
             # A read past the waiting cap parks the reader, as the serial lane did; released
             # when its task ends (a read cancelled before it ran releases it too).
-            await _unless_dispatch_failed(read_admission.acquire())
-        await _unless_dispatch_failed(pending.put(req))
+            await _await_bounded_park(read_admission.acquire(), "read_admission.acquire")
+        await _await_bounded_park(pending.put(req), "pending.put")
 
-    async def _end_control() -> None:
+    async def _end_dispatcher(*, cancel_all: bool = False) -> None:
+        """Finish the serial lane's in-flight handler and queued frames on normal disconnect; on
+        server shutdown or a stalled-lane abort, cancel at once so teardown never deadlocks (#165300)."""
+        if dispatcher is None:
+            return
+        task = asyncio.current_task()
+        if cancel_all:
+            dispatcher.cancel()
+            await asyncio.wait({dispatcher}, timeout=_WS_STALLED_DRAIN_WAIT_S)
+        elif task is not None and task.cancelling():
+            dispatcher.cancel()
+            await asyncio.wait({dispatcher})
+        else:
+            with contextlib.suppress(_SendFailed):
+                await _unless_dispatch_failed(pending.put(stop))
+            await asyncio.wait({dispatcher})
+        if dispatcher.done():
+            failure = None if dispatcher.cancelled() else dispatcher.exception()
+            if failure is not None and not isinstance(failure, (_SendFailed, _LaneStalled)):
+                _log.error("ws dispatcher failed peer=%s", peer, exc_info=failure)
+
+    async def _end_control(*, cancel_all: bool = False) -> None:
         """Close out the control lane. A verb the client already sent still gets its answer (or its
         refusal) before the authority tears the connection down; a cancelled connection — server
         shutdown — stops the lane at once instead of waiting on it."""
         if control_dispatcher is None:
             return
         task = asyncio.current_task()
-        if task is not None and task.cancelling():
+        if cancel_all or (task is not None and task.cancelling()):
             control_dispatcher.cancel()
         else:
             with contextlib.suppress(asyncio.QueueFull):
@@ -703,15 +746,54 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             if failure is not None and not isinstance(failure, _SendFailed):
                 _log.error("ws control dispatcher failed peer=%s", peer, exc_info=failure)
 
-    async def _end_reads() -> None:
+    async def _end_reads(*, cancel_all: bool = False) -> None:
         """Reads that never started are dropped (their client is gone); started ones finish before the
         authority closes, unless the connection itself was cancelled (server shutdown)."""
         task = asyncio.current_task()
-        shutting_down = task is not None and task.cancelling()
+        shutting_down = cancel_all or (task is not None and task.cancelling())
         for read in concurrent_reads:
             if shutting_down or read not in started_reads:
                 read.cancel()
-        await asyncio.gather(*concurrent_reads, return_exceptions=True)
+        if cancel_all:
+            if concurrent_reads:
+                await asyncio.wait(set(concurrent_reads), timeout=_WS_STALLED_DRAIN_WAIT_S)
+        else:
+            await asyncio.gather(*concurrent_reads, return_exceptions=True)
+
+    async def _await_bounded_park(aw: Any, stage: str) -> Any:
+        """Await lane capacity bounded by ``_WS_READER_PARK_DEADLINE_S``; if wedged, log the stuck
+        head, close with 1011, and abort so the socket cannot sit open-but-unread forever (#165300)."""
+        nonlocal disconnect_reason
+        assert dispatcher is not None
+        started_at = time.monotonic()
+        step = asyncio.ensure_future(aw)
+        waiters: set[asyncio.Future[Any]] = {step, send_failed}
+        if asyncio.current_task() is not dispatcher:
+            waiters.add(dispatcher)
+        try:
+            done, _ = await asyncio.wait(
+                waiters, timeout=_WS_READER_PARK_DEADLINE_S, return_when=asyncio.FIRST_COMPLETED,
+            )
+            if step in done:
+                return step.result()
+            if done:
+                raise _SendFailed
+            elapsed = time.monotonic() - started_at
+            head_id, head_method = active_serial_req if active_serial_req is not None else (None, None)
+            _log.warning(
+                "ws dispatch lane stalled peer=%s stage=%s elapsed=%.2fs queue_depth=%d "
+                "head_method=%s head_id=%s — closing",
+                peer, stage, elapsed, pending.qsize(), head_method, head_id,
+            )
+            disconnect_reason = "dispatch_lane_stalled"
+            if not send_failed.done():
+                send_failed.set_result(None)
+            if transport is not None:
+                transport.close()
+                await transport._close_socket(1011, "dispatch lane stalled")
+            raise _LaneStalled
+        finally:
+            step.cancel()
 
     async def _unless_dispatch_failed(aw: Any) -> Any:
         """Await *aw*, or raise _SendFailed once a reply could not be sent (the dispatcher ended on one,
@@ -804,27 +886,15 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
                              "ws heartbeat reply send failed peer=%s id=%s", peer, req_id)
                 continue
             await _queue_request(req)
-    except _SendFailed:
+    except (_SendFailed, _LaneStalled):
         pass
     finally:
         _client_left()
-        if dispatcher is not None:
-            # Finish the in-flight handler and the frames read before the disconnect (as the serial read loop
-            # did) before the teardown below parks this transport's sessions. A cancelled connection (server
-            # shutdown) stops at once instead, as the read loop's cancelled await did.
-            task = asyncio.current_task()
-            if task is not None and task.cancelling():
-                dispatcher.cancel()
-            else:
-                with contextlib.suppress(_SendFailed):
-                    await _unless_dispatch_failed(pending.put(stop))
-            await asyncio.wait({dispatcher})
-            failure = None if dispatcher.cancelled() else dispatcher.exception()
-            if failure is not None and not isinstance(failure, _SendFailed):
-                _log.error("ws dispatcher failed peer=%s", peer, exc_info=failure)
-        await _end_control()
-        await _end_reads()
-        await _end_held()
+        stalled = disconnect_reason == "dispatch_lane_stalled"
+        await _end_dispatcher(cancel_all=stalled)
+        await _end_control(cancel_all=stalled)
+        await _end_reads(cancel_all=stalled)
+        await _end_held(cancel_all=stalled)
         if authority_connection is not None:
             # After the dispatcher drained: an in-flight authority call must not see its connection closed.
             await authority_connection.close()
@@ -846,10 +916,11 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
                 )
             except Exception:
                 _log.exception("ws transport teardown failed peer=%s", peer)
-        try:
-            await ws.close()
-        except Exception as exc:
-            _log.debug("ws close failed peer=%s error=%s", peer, exc)
+        if transport is None or not transport._close_scheduled:
+            try:
+                await ws.close()
+            except Exception as exc:
+                _log.debug("ws close failed peer=%s error=%s", peer, exc)
         _log.info(
             "ws closed peer=%s reason=%s messages=%d parse_errors=%d "
             "dispatch_crashes=%d send_failures=%d reaped_sessions=%d detached_sessions=%d",

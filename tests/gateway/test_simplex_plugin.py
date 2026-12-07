@@ -390,7 +390,7 @@ async def test_health_monitor_does_not_reconnect_quiet_healthy_ws(monkeypatch):
 # Inbound attachment message type classification
 # ---------------------------------------------------------------------------
 
-def _make_file_chat_item(file_path: str, file_name: str) -> dict:
+def _make_file_chat_item(file_path: str, file_name: str, file_id: int = 7) -> dict:
     """Minimal direct-chat rcvMsgContent item carrying a completed file."""
     return {
         "chatInfo": {
@@ -405,7 +405,7 @@ def _make_file_chat_item(file_path: str, file_name: str) -> dict:
                 "msgContent": {"type": "file", "text": "here you go"},
             },
             "file": {
-                "fileId": 7,
+                "fileId": file_id,
                 "fileName": file_name,
                 "fileSource": {"filePath": file_path},
             },
@@ -640,8 +640,8 @@ async def test_relative_file_path_without_base_warns_once(caplog):
 
     adapter.handle_message = _capture
     with caplog.at_level(_logging.WARNING, logger=_simplex.__name__):
-        await adapter._handle_chat_item(_make_file_chat_item("voice_1.m4a", "voice_1.m4a"))
-        await adapter._handle_chat_item(_make_file_chat_item("voice_2.m4a", "voice_2.m4a"))
+        await adapter._handle_chat_item(_make_file_chat_item("voice_1.m4a", "voice_1.m4a", file_id=1))
+        await adapter._handle_chat_item(_make_file_chat_item("voice_2.m4a", "voice_2.m4a", file_id=2))
 
     assert dispatched[0].media_urls == ["voice_1.m4a"]
     assert dispatched[1].media_urls == ["voice_2.m4a"]

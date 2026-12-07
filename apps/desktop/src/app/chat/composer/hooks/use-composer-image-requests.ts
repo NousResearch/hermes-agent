@@ -23,9 +23,18 @@ export function useComposerImageRequests(target: ComposerTarget, onAttachImageBl
 
       triggerHaptic('selection')
 
-      for (const blob of blobs) {
-        void onAttachImageBlob(blob)
-      }
+      // Same ordered ingestion as the focused paste: await each attach so a
+      // multi-image clipboard lands in paste order, and a refused image does
+      // not stop the remaining ones.
+      void (async () => {
+        for (const blob of blobs) {
+          try {
+            await onAttachImageBlob(blob)
+          } catch {
+            // The attach path surfaces its own failure.
+          }
+        }
+      })()
     })
   }, [onAttachImageBlob, target])
 }

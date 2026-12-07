@@ -795,9 +795,19 @@ export function ChatBar({
     if (imageBlobs.length > 0 && onAttachImageBlob) {
       triggerHaptic('selection')
 
-      for (const blob of imageBlobs) {
-        void onAttachImageBlob(blob)
-      }
+      // Serialize a multi-image paste so chips keep clipboard order: attach
+      // writes the chip only after its bytes are saved, so firing the saves in
+      // parallel lets whichever IPC settles first jump ahead. One refused
+      // image must not drop the rest.
+      void (async () => {
+        for (const blob of imageBlobs) {
+          try {
+            await onAttachImageBlob(blob)
+          } catch {
+            // The attach path reports its own failure; keep ingesting the batch.
+          }
+        }
+      })()
     }
 
     // Trim surrounding whitespace so a copy that dragged along leading/trailing

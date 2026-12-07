@@ -10,13 +10,14 @@ vi.mock('@/themes/context', () => ({
   useTheme: () => ({ resolvedMode: 'dark' as const, setMode: () => undefined })
 }))
 
+import { StatusItemRow } from '@/app/chat/composer/status-stack/status-row'
 import { usePaletteContributions } from '@/app/command-palette/contrib'
 import { registerLayoutPresets } from '@/app/contrib/layout-presets'
 import { PortalPanelAddToolMenu } from '@/app/redesign/portal-tab-overflow'
 import { $terminalInjection, $terminalTakeover, runInTerminal, setTerminalTakeover } from '@/app/right-sidebar/store'
 import { PersistentTerminal, TerminalSlot } from '@/app/right-sidebar/terminal/persistent'
 import { terminalPaletteToggle, toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
-import { $activeTerminalId, $terminals } from '@/app/right-sidebar/terminal/terminals'
+import { $activeTerminalId, $terminals, openAgentTerminal } from '@/app/right-sidebar/terminal/terminals'
 import { useStatusbarItems } from '@/app/shell/hooks/use-statusbar-items'
 import { LayoutPickerCard } from '@/components/assistant-ui/theme-picker/layout-picker-card'
 import { group, split } from '@/components/pane-shell/tree/model'
@@ -328,5 +329,47 @@ describe('Nous Portal terminal gating across UI surfaces', () => {
     expect(screen.queryByText('Terminal')).toBeNull()
     expect($terminals.get()).toEqual([])
     expect(start).not.toHaveBeenCalled()
+  })
+
+  it('omits background-task row activation on Nous Portal while keeping Stop and Dismiss working', () => {
+    const onStop = vi.fn()
+    const onDismiss = vi.fn()
+
+    setNousPortalBootstrap(true)
+    const { rerender } = render(
+      withProviders(
+        <StatusItemRow
+          item={{ id: 'bg-1', state: 'running', title: 'pnpm dev', type: 'background' }}
+          onDismiss={onDismiss}
+          onStop={onStop}
+        />
+      )
+    )
+
+    const runningRow = screen.getByText('pnpm dev').closest('[data-slot="status-row"]')
+
+    expect(runningRow?.getAttribute('role')).toBeNull()
+    fireEvent.click(runningRow!)
+    expect($terminals.get()).toEqual([])
+    expect($terminalTakeover.get()).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    expect(onStop).toHaveBeenCalledWith('bg-1')
+
+    rerender(
+      withProviders(
+        <StatusItemRow
+          item={{ id: 'bg-2', state: 'done', title: 'pytest', type: 'background' }}
+          onDismiss={onDismiss}
+          onStop={onStop}
+        />
+      )
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(onDismiss).toHaveBeenCalledWith('bg-2')
+
+    openAgentTerminal('bg-3', 'direct-call')
+    expect($terminals.get()).toEqual([])
+    expect($terminalTakeover.get()).toBe(false)
   })
 })

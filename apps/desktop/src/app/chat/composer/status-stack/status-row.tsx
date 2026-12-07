@@ -7,6 +7,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { OverflowTip } from '@/components/ui/tooltip'
 import { type Translations, useI18n } from '@/i18n'
+import { isTerminalAvailable } from '@/lib/terminal-availability'
 import { capitalize } from '@/lib/text'
 import type { TodoStatus } from '@/lib/todos'
 import { cn } from '@/lib/utils'
@@ -114,7 +115,7 @@ function rowAffordances(
     return {
       action: action ?? null,
       canOpen: false,
-      onActivate: () => openAgentTerminal(item.id, item.title)
+      onActivate: isTerminalAvailable() ? () => openAgentTerminal(item.id, item.title) : undefined
     }
   }
 

@@ -4,6 +4,7 @@ import type { Terminal } from '@xterm/xterm'
 import { atom, computed, type ReadableAtom } from 'nanostores'
 
 import { readKey, writeKey } from '@/lib/storage'
+import { isTerminalAvailable } from '@/lib/terminal-availability'
 import { notifyError } from '@/store/notifications'
 import { $currentCwd } from '@/store/session'
 
@@ -365,6 +366,10 @@ export function ensureAgentTerminal(procId: string, title: string): string | nul
 /** Open + focus an agent process's tab (the status-stack link), recreating it if
  *  the user had closed it. Opens the pane. */
 export function openAgentTerminal(procId: string, title: string): void {
+  if (!isTerminalAvailable()) {
+    return
+  }
+
   surfacedProcs.add(procId)
   seedAgentTerminalCommand(procId, title)
   let id = findByProc(procId)?.id

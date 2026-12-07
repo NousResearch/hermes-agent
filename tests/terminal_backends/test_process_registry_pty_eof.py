@@ -29,6 +29,7 @@ def registry(monkeypatch):
     ("stty -icrnl; ", "abc\r", "4"),  # without ICRNL the CR stays pending: still a partial line
     ("stty igncr; ", "abc\r", "3"),  # IGNCR drops the CR, so "abc" is still a partial line
     ("", "a\x7f", "0"),  # typed then erased: the line is empty, one EOF ends it
+    ("", ("a\x16", "\n"), "2"),  # Ctrl-V in one write quotes the newline of the next: still partial
     ("printf '\\033[6n'; ", "", "6"),  # the reader's cursor-position reply is pending input too
 ])
 def test_close_after_write_ends_input(registry, tmp_path, stty, data, expected):
@@ -40,7 +41,8 @@ def test_close_after_write_ends_input(registry, tmp_path, stty, data, expected):
         # READY: the line settings are in place before the bytes arrive.
         wait_until(lambda: "READY" in (registry.poll(session.id).get("output_preview") or ""), timeout=5,
                    what="PTY child ready")
-        assert registry.write_stdin(session.id, data)["status"] == "ok"
+        for chunk in data if isinstance(data, tuple) else (data,):
+            assert registry.write_stdin(session.id, chunk)["status"] == "ok"
         assert registry.close_stdin(session.id)["status"] == "ok"
         poll = wait_until(lambda: (p := registry.poll(session.id))["status"] == "exited" and p, timeout=8,
                           what=f"wc -c to see end of input after close (wrote {data!r})")

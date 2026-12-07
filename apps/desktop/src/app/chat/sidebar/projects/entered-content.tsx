@@ -66,11 +66,7 @@ export function EnteredProjectContent({
   const effectiveHasMore = hasMore || Boolean(project.hasMore)
   const pageTail = useMemo(
     () =>
-      project.pageTail !== undefined
-        ? project.pageTail
-        : effectiveHasMore
-          ? computeProjectPageTail(project)
-          : null,
+      project.pageTail !== undefined ? project.pageTail : effectiveHasMore ? computeProjectPageTail(project) : null,
     [effectiveHasMore, project]
   )
   const loadingMore = Boolean(paging?.loadingMore)

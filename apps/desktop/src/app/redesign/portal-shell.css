@@ -1222,8 +1222,15 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   gap: var(--portal-space-tight);
   padding: 0.5rem 0.75rem 0.25rem;
   pointer-events: auto;
-  -webkit-app-region: drag;
   user-select: none;
+}
+
+/* Only the Simple chat zone sitting on the window's top edge drags; a sheet scrim or a split below
+   it must not move the window through the band. */
+:root[data-shell='portal']:not([data-portal-sheet])
+  [data-tree-group][data-window-top]
+  > .portal-simple-panel-toggle-wrap {
+  -webkit-app-region: drag;
 }
 
 /* The chip host leads the band; the nav button follows it, and the pane button keeps the trailing

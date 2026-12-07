@@ -24,15 +24,20 @@
 }
 
 /* Simple mode's overview-only side panel has no zone header, so the top of the pane is the window's
-   top band: this matches the shell's 6px drag strip and scrolls away with the content, leaving the
-   first card's interactions untouched. */
-.portal-overview[data-top-drag]::before {
-  content: '';
-  position: absolute;
-  z-index: 1;
-  inset: 0 0 auto;
-  block-size: var(--portal-workspace-inset-top);
-  -webkit-app-region: drag;
+   top band. Scope this to a top-edge, headerless zone on the desktop canvas: sheets, splits below the
+   window edge, and panes under a tab strip keep their own drag handling (an unclipped scroll-container
+   drag rect would otherwise steal clicks from the strip). */
+@media (min-width: 640px) {
+  :root[data-shell='portal']:not([data-portal-sheet])
+    [data-tree-group][data-window-top]:not([data-zone-header])
+    .portal-overview[data-top-drag]::before {
+    content: '';
+    position: absolute;
+    z-index: 1;
+    inset: 0 0 auto;
+    block-size: var(--portal-workspace-inset-top);
+    -webkit-app-region: drag;
+  }
 }
 
 .portal-overview-inner {

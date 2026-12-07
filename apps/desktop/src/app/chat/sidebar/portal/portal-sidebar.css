@@ -1296,7 +1296,12 @@ button.portal-section-title:hover {
 
 /* The open machine's header stays at the top of the list while its agents scroll under it, until
    its card ends, and takes only the card's top corners. Painted with the sidebar's flattened
-   opaque surface + noise (no background-attachment: fixed) so the scroller stays compositor-driven. */
+   opaque surface + noise (no background-attachment: fixed) so the scroller stays compositor-driven.
+   HADESK-591: that opaque surface is an image layer, never the background-color. The heading eases
+   background-color for its hover, so a fold or unfold that swapped it between this flattened surface
+   and the folded row's translucent state faded through the opaque fill: a dark (unfold: bright) flash
+   on every toggle. The colour underneath carries the same state as a folded heading's (rest, hover,
+   press) and the opaque layers cover it, so opening and closing never move background-color. */
 .portal-sidebar [data-slot='gateway-group'][data-open='true'] > [data-slot='gateway-heading'] {
   --portal-machine-head-state: transparent;
 
@@ -1307,7 +1312,8 @@ button.portal-section-title:hover {
   background:
     linear-gradient(var(--portal-machine-head-state), var(--portal-machine-head-state)),
     linear-gradient(var(--portal-sidebar-machine-fill), var(--portal-sidebar-machine-fill)), var(--artwork-panel-noise),
-    var(--portal-sidebar-background);
+    linear-gradient(var(--portal-sidebar-background), var(--portal-sidebar-background));
+  background-color: var(--portal-machine-head-state);
 }
 
 .portal-sidebar

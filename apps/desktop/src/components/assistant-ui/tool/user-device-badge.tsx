@@ -8,12 +8,13 @@ export function ranOnUserDevice(args: unknown): boolean {
 
 /** "Your computer" on a tool row whose call ran on this computer through the Desktop app. */
 export function UserDeviceBadge({ args }: { args: unknown }) {
+  return ranOnUserDevice(args) ? <UserDeviceMark /> : null
+}
+
+/** The badge itself; a collapsed run of calls shows it when any call in it acted on this computer. */
+export function UserDeviceMark() {
   const { t } = useI18n()
   const copy = t.assistant.approval.device
-
-  if (!ranOnUserDevice(args)) {
-    return null
-  }
 
   return (
     <Tip label={copy.badgeHint}>

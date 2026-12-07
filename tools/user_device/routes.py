@@ -130,6 +130,13 @@ _registry_lock = threading.Lock()
 _env_routes: dict[str, DeviceRoute] = {}
 
 
+def forget_route(route: DeviceRoute) -> None:
+    """Unbind every device environment of *route* (its session closed): its transport is held no longer."""
+    with _registry_lock:
+        for key in [key for key, bound in _env_routes.items() if bound is route]:
+            del _env_routes[key]
+
+
 def set_env_route(env_key: str, route: DeviceRoute) -> None:
     """Bind the device environment keyed *env_key* (qualified) to *route*."""
     with _registry_lock:

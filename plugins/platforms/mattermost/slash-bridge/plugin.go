@@ -17,6 +17,11 @@ const (
 	// Key format: "cmds_<teamID>" -> JSON array of CommandRegistration.
 	kvPrefixCmds = "cmds_"
 
+	// KV store key holding the JSON array of team IDs that have persisted commands.
+	// OnActivate consults it to restore every team's registrations after a server
+	// restart (the per-team KV blobs alone are not enumerable).
+	kvTeamsKey = "teams"
+
 	// Header used by Hermes to authenticate API calls.
 	// The value must be a valid Mattermost personal access token or bot token.
 	authHeader = "Authorization"
@@ -70,6 +75,8 @@ type Plugin struct {
 	mu sync.RWMutex
 	// commands maps teamID -> trigger -> CommandRegistration.
 	commands map[string]map[string]CommandRegistration
+	// teams is the set of team IDs with persisted commands (mirrors kvTeamsKey).
+	teams map[string]bool
 	// allowed is the parsed AllowedBotUserIDs set (nil/empty = team-membership rule only).
 	allowed map[string]bool
 }
@@ -95,6 +102,37 @@ func (p *Plugin) OnConfigurationChange() error {
 	p.mu.Lock()
 	p.allowed = allowed
 	p.mu.Unlock()
+	return nil
+}
+
+// OnActivate initializes the in-memory registry (Plugin{} starts zero-valued: assigning
+// into a nil map panics, so the first /register would take down the request without this)
+// and restores every team's persisted registrations, honouring the README's durability
+// promise across server restarts.
+func (p *Plugin) OnActivate() error {
+	p.mu.Lock()
+	if p.commands == nil {
+		p.commands = make(map[string]map[string]CommandRegistration)
+	}
+	if p.teams == nil {
+		p.teams = make(map[string]bool)
+	}
+	p.mu.Unlock()
+
+	var teamIDs []string
+	if data, appErr := p.API.KVGet(kvTeamsKey); appErr == nil && len(data) > 0 {
+		if err := json.Unmarshal(data, &teamIDs); err != nil {
+			p.API.LogError("hermes-bridge: unreadable teams index", "err", err.Error())
+		}
+	}
+	for _, teamID := range teamIDs {
+		p.mu.Lock()
+		p.teams[teamID] = true
+		p.mu.Unlock()
+		if err := p.loadAndRegisterForTeam(teamID); err != nil {
+			p.API.LogError("hermes-bridge: restore failed", "team_id", teamID, "err", err.Error())
+		}
+	}
 	return nil
 }
 
@@ -269,6 +307,20 @@ func (p *Plugin) handleDeregister(w http.ResponseWriter, r *http.Request, caller
 			"team_id", req.TeamID, "err", err.Error())
 	}
 
+	// A team whose last command was just removed leaves the restore index.
+	p.mu.Lock()
+	empty := len(p.commands[req.TeamID]) == 0
+	if empty {
+		delete(p.teams, req.TeamID)
+	}
+	p.mu.Unlock()
+	if empty {
+		p.API.KVDelete(kvPrefixCmds + req.TeamID) //nolint:errcheck
+	}
+	if err := p.persistTeamsIndex(); err != nil {
+		p.API.LogError("hermes-bridge: failed to persist teams index", "err", err.Error())
+	}
+
 	p.API.LogInfo("hermes-bridge: commands deregistered",
 		"user_id", callerUserID,
 		"removed", strings.Join(removed, ","),
@@ -334,9 +386,16 @@ func (p *Plugin) registerCommand(cmd CommandRegistration) error {
 		p.commands[cmd.TeamID] = make(map[string]CommandRegistration)
 	}
 	p.commands[cmd.TeamID][cmd.Trigger] = cmd
+	if p.teams == nil {
+		p.teams = make(map[string]bool)
+	}
+	p.teams[cmd.TeamID] = true
 	p.mu.Unlock()
 
-	return p.persistTeam(cmd.TeamID)
+	if err := p.persistTeam(cmd.TeamID); err != nil {
+		return err
+	}
+	return p.persistTeamsIndex()
 }
 
 // persistTeam saves the current command registrations for a team to the KV store.
@@ -357,6 +416,27 @@ func (p *Plugin) persistTeam(teamID string) error {
 		return fmt.Errorf("KVSet: %s", appErr.Error())
 	}
 
+	return nil
+}
+
+// persistTeamsIndex writes the kvTeamsKey blob that OnActivate consults to restore
+// registrations. The per-team KV values are not enumerable, so this index is what
+// makes persistence actually survive a restart.
+func (p *Plugin) persistTeamsIndex() error {
+	p.mu.RLock()
+	ids := make([]string, 0, len(p.teams))
+	for t := range p.teams {
+		ids = append(ids, t)
+	}
+	p.mu.RUnlock()
+
+	data, err := json.Marshal(ids)
+	if err != nil {
+		return fmt.Errorf("marshal teams: %w", err)
+	}
+	if appErr := p.API.KVSet(kvTeamsKey, data); appErr != nil {
+		return fmt.Errorf("KVSet teams: %s", appErr.Error())
+	}
 	return nil
 }
 

@@ -246,10 +246,15 @@ def test_the_reports_total_duration_is_derived_from_its_own_stamps(
 
 
 def test_the_engine_uses_a_monotonic_source_for_the_check_duration():
-    """MEASURED: the source no longer references the wall clock at all. This is a
-    cheap structural guard — if someone reintroduces `time.time()` for the
-    measurement, the behavioural tests above catch it and this one says plainly
-    that wall-clock input is the wrong tool."""
+    """MEASURED, REPORTED — this guard was VACUOUS in its first shape and the
+    mutation pass proved it. The matcher looked for `time.time()` as
+    ``Attribute(attr='time', value=Attribute(attr='time'))``, but a real
+    `time.time()` call parses as ``Attribute(attr='time', value=Name('time'))``
+    — the only code the old matcher could match is nonsense like
+    ``os.path.time.time()``, which nobody writes. Measured directly: old matcher
+    0 hits on the real shape, this one fires. The behavioural tests above carry
+    the contract (all five mutations died on them alone); this one exists so a
+    reintroduced wall-clock read is named on sight, and it now really does."""
     import ast
 
     from autoschedule.verification import verification_engine as mod
@@ -262,12 +267,13 @@ def test_the_engine_uses_a_monotonic_source_for_the_check_duration():
         if not isinstance(node, ast.Call):
             continue
         func = node.func
-        # time.time(...) called as an attribute of the time module
+        # `time.time()` parses as Attribute(attr='time', value=Name('time')):
+        # the module is a NAME, not a nested attribute
         if (
             isinstance(func, ast.Attribute)
             and func.attr == "time"
-            and isinstance(func.value, ast.Attribute)
-            and func.value.attr == "time"
+            and isinstance(func.value, ast.Name)
+            and func.value.id == "time"
         ):
             offenders.append(node.lineno)
 

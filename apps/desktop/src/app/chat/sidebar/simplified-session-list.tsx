@@ -257,7 +257,7 @@ function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotSta
 function sessionRowAccessibleName(
   title: string,
   branchTag: PortalWorktreeTag | undefined,
-  stateLabel: string,
+  stateLabel: string | undefined,
   t: Translations
 ): string {
   return [title, branchTag ? t.sidebar.row.branchTag(branchTag.branchLabel) : undefined, stateLabel]

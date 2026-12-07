@@ -42,6 +42,7 @@ import {
   type OverflowTabEntry,
   PortalPanelAddToolMenu,
   PortalPanelMoreMenu,
+  PortalPanelNewTabButton,
   PortalTabOverflowChip
 } from './portal-tab-overflow'
 import { classifyPortalZone, isConversationPane } from './portal-zone-stripless'
@@ -137,11 +138,13 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
       stripTrailing: (
         <>
           {overflowCount > 0 && <PortalTabOverflowChip hiddenCount={overflowCount} tabs={toOverflowEntries()} />}
-          {advanced && (
+          {advanced ? (
             <>
               <PortalPanelAddToolMenu groupId={node.id} />
               <PortalPanelMoreMenu shownPanes={options.shown} />
             </>
+          ) : (
+            <PortalPanelNewTabButton />
           )}
         </>
       ),

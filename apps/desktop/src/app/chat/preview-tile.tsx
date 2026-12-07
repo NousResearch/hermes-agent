@@ -447,9 +447,10 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
 
     return target.kind === 'url' ? browserTabLabel(target, $browserPages.get()[tabId]) : previewTitle(tabId)
   },
-  // A Browser is a vessel, so there can be more of it — a file peek is one of
-  // a kind and leaves the strip's "+" to whatever else the zone holds.
-  newTab: tabId => (targetFor(tabId)?.kind === 'url' ? newBrowserTab : undefined),
+  // A file peek is one of a kind, but the preview zone's "+" is always a new
+  // Browser: leaving it to "whatever else the zone holds" left a zone of only
+  // file tabs with no "+" at all (#148954).
+  newTab: () => newBrowserTab,
   // Pin/unpin rides the zone tab menu for every preview tab: pinned tabs are
   // the explicit cross-session workspace, everything else belongs to the
   // session that opened it (#73890).

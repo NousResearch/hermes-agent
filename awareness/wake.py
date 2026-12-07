@@ -88,6 +88,9 @@ def run_wake(store: Any, session_id: str, items: Sequence[QueuedChange]) -> Wake
         close = getattr(agent, "close", None)
         if callable(close):
             close()
+    if result.get("failed"):
+        # A provider error comes back as the turn's text; the batch goes to the digest instead.
+        raise RuntimeError(f"Awareness wake failed: {str(result.get('error') or 'the turn failed')[:300]}")
     reply = str(result.get("final_response") or "").strip()
     return WakeResult(reply=reply, silent=not reply or _is_cron_silence_response(reply),
                       cost_usd=float(result.get("estimated_cost_usd") or 0.0),

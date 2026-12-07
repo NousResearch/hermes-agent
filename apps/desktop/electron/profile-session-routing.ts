@@ -109,6 +109,20 @@ export function tagPrimarySessionRows(
     }
   }
 
+  const rawErrors = data && typeof data === 'object' ? (data as { errors?: unknown }).errors : null
+
+  if (Array.isArray(rawErrors)) {
+    for (const entry of rawErrors) {
+      if (entry && typeof entry === 'object') {
+        const error = entry as Record<string, unknown>
+
+        if (typeof error.connection_id !== 'string' || !error.connection_id.trim()) {
+          error.connection_id = owner
+        }
+      }
+    }
+  }
+
   return data
 }
 

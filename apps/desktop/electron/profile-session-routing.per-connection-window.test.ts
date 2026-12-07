@@ -2,7 +2,11 @@ import assert from 'node:assert/strict'
 
 import { test } from 'vitest'
 
-import { composeUnifiedSessionResponse, mergePerConnectionSessionWindow } from './profile-session-routing'
+import {
+  composeUnifiedSessionResponse,
+  mergePerConnectionSessionWindow,
+  tagPrimarySessionRows
+} from './profile-session-routing'
 
 test('per-connection windowing keeps remote-only profile unpinned chats when local fills the global limit', () => {
   const localRows = Array.from({ length: 50 }, (_, index) => ({
@@ -82,4 +86,16 @@ test('mergePerConnectionSessionWindow caps each connection independently and pre
     result.filter(row => row.connection_id === 'remote-b').map(row => row.id),
     ['remote-0', 'remote-1', 'remote-2', 'remote-4']
   )
+})
+
+test('tagPrimarySessionRows stamps primary connection_id onto primary aggregate errors when pinned to a remote gateway', () => {
+  const payload = {
+    errors: [{ error: 'database is locked', profile: 'laptop' }],
+    sessions: [{ id: 'local-1', profile: 'laptop' }]
+  }
+
+  tagPrimarySessionRows(payload, 'local', 'office')
+
+  assert.equal((payload.sessions[0] as { connection_id?: string }).connection_id, 'local')
+  assert.equal((payload.errors[0] as { connection_id?: string }).connection_id, 'local')
 })

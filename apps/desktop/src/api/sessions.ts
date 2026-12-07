@@ -231,7 +231,7 @@ export interface SidebarSessionSlice {
    *  same profile errors on every slice (one DB open). Legacy per-slice calls
    *  stamp only the slice that actually failed, so a cron I/O error cannot
    *  carry-forward recents. */
-  errors?: Array<{ profile: string; error: string }>
+  errors?: Array<{ connection_id?: string; profile: string; error: string }>
   /** Saved gateways this slice holds no rows from (see `PaginatedSessions.uncovered_connections`). */
   uncovered_connections?: string[]
 }
@@ -258,7 +258,7 @@ export interface SidebarSessionsResponse {
   recents: SidebarSessionSlice
   cron: SidebarSessionSlice
   messaging: SidebarSessionSlice
-  errors?: Array<{ profile: string; error: string }>
+  errors?: Array<{ connection_id?: string; profile: string; error: string }>
   /** Profiles that failed while another profile's rows are still in the slices. */
   profiles_failed?: Record<string, { failed?: boolean; retry?: boolean; error?: string }>
   /** `{profile: 'corrupt'}` for each profile whose state.db the backend has found
@@ -319,15 +319,18 @@ async function listSidebarSessionsLegacy(req: SidebarSessionsRequest): Promise<S
     recents: {
       profiles_truncated: profilesTruncatedFrom(recents.sessions, req.recentsLimit),
       sessions: recents.sessions,
-      ...(recentsErrors.length ? { errors: recentsErrors } : {})
+      ...(recentsErrors.length ? { errors: recentsErrors } : {}),
+      ...(recents.uncovered_connections ? { uncovered_connections: recents.uncovered_connections } : {})
     },
     cron: {
       sessions: cron.sessions,
-      ...(cronErrors.length ? { errors: cronErrors } : {})
+      ...(cronErrors.length ? { errors: cronErrors } : {}),
+      ...(cron.uncovered_connections ? { uncovered_connections: cron.uncovered_connections } : {})
     },
     messaging: {
       sessions: messaging.sessions,
-      ...(messagingErrors.length ? { errors: messagingErrors } : {})
+      ...(messagingErrors.length ? { errors: messagingErrors } : {}),
+      ...(messaging.uncovered_connections ? { uncovered_connections: messaging.uncovered_connections } : {})
     }
   }
 
@@ -400,21 +403,27 @@ export async function listSidebarSessions(req: SidebarSessionsRequest): Promise<
     return listSidebarSessionsLegacy(req)
   }
 
+  const sliceErrors = (slice?: SidebarSessionSlice) =>
+    slice?.errors?.length ? slice.errors : result.errors?.length ? result.errors : undefined
+  const recentsErrors = sliceErrors(result.recents)
+  const cronErrors = sliceErrors(result.cron)
+  const messagingErrors = sliceErrors(result.messaging)
+
   return {
     recents: {
       ...result.recents,
       sessions: stampRowsWithOwningConnection(result.recents?.sessions ?? [], owner, true),
-      ...(result.errors?.length ? { errors: result.errors } : {})
+      ...(recentsErrors ? { errors: recentsErrors } : {})
     },
     cron: {
       ...result.cron,
       sessions: stampRowsWithOwningConnection(result.cron?.sessions ?? [], owner, true),
-      ...(result.errors?.length ? { errors: result.errors } : {})
+      ...(cronErrors ? { errors: cronErrors } : {})
     },
     messaging: {
       ...result.messaging,
       sessions: stampRowsWithOwningConnection(result.messaging?.sessions ?? [], owner, true),
-      ...(result.errors?.length ? { errors: result.errors } : {})
+      ...(messagingErrors ? { errors: messagingErrors } : {})
     },
     errors: result.errors,
     profiles_failed: result.profiles_failed,

@@ -113,6 +113,105 @@ const MESSAGING_EXCLUDED_SOURCES = ['cron', ...LOCAL_SESSION_SOURCE_IDS]
 // conversation has answered to (tip, root, and every intermediate lineage
 // segment) — armed on one name, it must still catch the same conversation
 // returning under another (#123685).
+type ScopedProfileScanError = { connection_id?: string; error?: string; profile?: string }
+
+/** Keep only errors belonging to `primaryConnectionId` (or untagged errors,
+ *  which come from the primary gateway) for profile-name-only stores like
+ *  `$sessionProfilesFailed` and `profiles_truncated` / `profiles_usage`. */
+function ownerScopedProfileErrors<T extends ScopedProfileScanError>(
+  errors: T[] | null | undefined,
+  primaryConnectionId: null | string
+): T[] | undefined {
+  if (!errors?.length) {
+    return undefined
+  }
+
+  const owner = (primaryConnectionId ?? '').trim() || 'local'
+  const scoped = errors.filter(error => ((error.connection_id ?? '').trim() || owner) === owner)
+
+  return scoped.length > 0 ? scoped : undefined
+}
+
+function carryForwardOwnedProfileErrors(
+  previous: SessionInfo[],
+  incoming: SessionInfo[],
+  errors: ScopedProfileScanError[] | null | undefined,
+  defaultOwner: null | string
+): SessionInfo[] {
+  if (!errors?.length || previous.length === 0) {
+    return incoming
+  }
+
+  const fallbackOwner = (defaultOwner ?? '').trim() || 'local'
+  const byOwner = new Map<string, ScopedProfileScanError[]>()
+
+  for (const error of errors) {
+    const owner = (error.connection_id ?? '').trim() || fallbackOwner
+    const group = byOwner.get(owner)
+
+    if (group) {
+      group.push(error)
+    } else {
+      byOwner.set(owner, [error])
+    }
+  }
+
+  const recency = (session: SessionInfo): number => Math.max(session.last_active || 0, session.started_at || 0)
+  const ownerOf = (session: SessionInfo): string => (session.connection_id ?? '').trim() || 'local'
+  let next = incoming
+
+  for (const [owner, ownerErrors] of byOwner) {
+    const ownedPrevious = previous.filter(session => ownerOf(session) === owner)
+    const ownedIncoming = next.filter(session => ownerOf(session) === owner)
+    const otherIncoming = next.filter(session => ownerOf(session) !== owner)
+    const carriedOwner = carryForwardFailedProfileSessions(ownedPrevious, ownedIncoming, ownerErrors)
+
+    if (carriedOwner !== ownedIncoming) {
+      next = [...otherIncoming, ...carriedOwner].sort((a, b) => recency(b) - recency(a))
+    }
+  }
+
+  return next
+}
+
+/** Carry forward rows from uncovered gateways using connection-scoped identity
+ *  (`connection_id + profile + id`) so a healthy copy on another gateway with
+ *  the same profile and session id never suppresses an offline gateway's copy. */
+function carryForwardUncoveredConnections(
+  coveredPrevious: SessionInfo[],
+  incoming: SessionInfo[],
+  uncovered: readonly string[] | undefined
+): SessionInfo[] {
+  if (!uncovered?.length || coveredPrevious.length === 0) {
+    return incoming
+  }
+
+  const unread = new Set(uncovered)
+  const keyOf = (session: SessionInfo): string =>
+    `${(session.connection_id ?? '').trim() || 'local'}\0${(session.profile ?? '').trim() || 'default'}\0${session.id}`
+  const incomingKeys = new Set(incoming.map(keyOf))
+  const carried: SessionInfo[] = []
+
+  for (const session of coveredPrevious) {
+    const owner = (session.connection_id ?? '').trim() || 'local'
+
+    if (session.hidden || !unread.has(owner) || incomingKeys.has(keyOf(session))) {
+      continue
+    }
+
+    incomingKeys.add(keyOf(session))
+    carried.push(session)
+  }
+
+  if (carried.length === 0) {
+    return incoming
+  }
+
+  const recency = (session: SessionInfo): number => Math.max(session.last_active || 0, session.started_at || 0)
+
+  return [...incoming, ...carried].sort((a, b) => recency(b) - recency(a))
+}
+
 function dropTombstoned(sessions: SessionInfo[]): SessionInfo[] {
   const tombstones = $removedSessionIds.get()
 
@@ -404,12 +503,18 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       // Drop any non-messaging source the broad exclude didn't catch (custom
       // sources) — those stay in local recents, not a platform section.
       const page = stampMessagingRowsWithListServer(result.sessions.filter(s => isMessagingSource(s.source)), listServer)
-      const rows = dropRemovalRaced(dropTombstoned(carryForwardFailedProfileSessions(
-        latestCoveredRows('messaging', $messagingSessions.get(), page, result.uncovered_connections),
-        page,
-        null,
+      const previousMessaging = $messagingSessions.get()
+      const previousMessagingRows = new Set(previousMessaging)
+      const fetchedMessagingRows = new Set(page)
+      const carriedPage = carryForwardOwnedProfileErrors(previousMessaging, page, result.errors, fetchConn)
+      const rows = dropRemovalRaced(dropTombstoned(carryForwardUncoveredConnections(
+        latestCoveredRows('messaging', previousMessaging, carriedPage, result.uncovered_connections),
+        carriedPage,
         result.uncovered_connections
       )), removalSnapshot)
+      const failedCarriedMessaging = rows.filter(
+        row => previousMessagingRows.has(row) && !fetchedMessagingRows.has(row)
+      )
 
       setMessagingListServer(listServer)
 
@@ -421,9 +526,9 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         listServer
       )
       recordListSliceRefreshCommit('messaging', {
-        carriedRows: carriedMessaging,
+        carriedRows: [...failedCarriedMessaging, ...carriedMessaging],
         connectionId: fetchConn,
-        errors: result.errors,
+        errors: ownerScopedProfileErrors(result.errors, fetchConn),
         fetchedRows: page,
         sessionProfile,
         startedAt: fetchStartedAt,
@@ -472,8 +577,11 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
       let listServer: MessagingListServer | null = null
 
+      let fetchConn: null | string = null
+
       const fetchPage = () => {
-        listServer = messagingListServerForFetch(sessionProfile, getApiRequestConnection())
+        fetchConn = getApiRequestConnection()
+        listServer = messagingListServerForFetch(sessionProfile, fetchConn)
 
         return listAllProfileSessions(loaded + SIDEBAR_SESSIONS_PAGE_SIZE, 1, 'exclude', 'recent', sessionProfile, {
           source: platform
@@ -509,7 +617,11 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         ...prev.filter(s => !inPlatform(s)),
         ...mergeSessionPage(
           prev.filter(inPlatform),
-          carryForwardFailedProfileSessions(prev.filter(inPlatform), incoming, result.errors, result.uncovered_connections),
+          carryForwardUncoveredConnections(
+            prev.filter(inPlatform),
+            carryForwardOwnedProfileErrors(prev.filter(inPlatform), incoming, result.errors, fetchConn),
+            result.uncovered_connections
+          ),
           sessionsToKeep(displayProfile)
         )
       ])
@@ -660,6 +772,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           recordPinCounts(result)
           const recents = result.recents
           const recentsErrors = recents.errors ?? result.errors
+          const primaryRecentsErrors = ownerScopedProfileErrors(recentsErrors, fetchConn)
 
           const scopedRetry =
             recents.retry === true ||
@@ -673,14 +786,14 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           setSessionsLoadError(
             shouldSurfaceSessionsLoadError({
               loading: showLoading,
-              recentsErrors,
+              recentsErrors: primaryRecentsErrors,
               recentsSessions: recents.sessions,
               scopedRetry,
               snapshot,
               storage: result.storage
             })
           )
-          setSessionProfilesFailed(recentsErrors)
+          setSessionProfilesFailed(primaryRecentsErrors)
 
           // Drop rows the user just deleted/archived: a refresh can race an
           // in-flight mutation and the backend page still carries the doomed row.
@@ -701,12 +814,18 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             const previousRows = new Set(previous)
             const fetchedRows = new Set(recents.sessions ?? [])
             // A gateway this answer did not cover keeps the rows of the last answer that covered
-            // it, else its rows on screen (a cache-painted list included).
+            // it, else its rows on screen (a cache-painted list included). Apply partial
+            // per-profile carry-forward first so `latestCoveredRows` remembers the complete page.
+            const carriedPage = carryForwardOwnedProfileErrors(
+              previous,
+              recents.sessions ?? [],
+              recents.errors ?? result.errors,
+              fetchConn
+            )
             const incoming = dropTombstoned(
-              carryForwardFailedProfileSessions(
-                latestCoveredRows('recents', prev, recents.sessions ?? [], recents.uncovered_connections),
-                carryForwardFailedProfileSessions(previous, recents.sessions ?? [], recents.errors ?? result.errors),
-                null,
+              carryForwardUncoveredConnections(
+                latestCoveredRows('recents', prev, carriedPage, recents.uncovered_connections),
+                carriedPage,
                 recents.uncovered_connections
               )
             )
@@ -730,7 +849,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           recordListSliceRefreshCommit('recents', {
             carriedRows: carriedRecents,
             connectionId: fetchConn,
-            errors: recentsErrors,
+            errors: primaryRecentsErrors,
             fetchedRows: recents.sessions,
             sessionProfile,
             startedAt: fetchStartedAt,
@@ -752,7 +871,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           // per profile DB on every refresh). Reference-stable when unchanged so
           // the sidebar's group memos don't recompute per refresh.
           setSessionProfilesTruncated(prev => {
-            const next = keepFailedProfileMeta(prev, recents.profiles_truncated ?? {}, recentsErrors)
+            const next = keepFailedProfileMeta(prev, recents.profiles_truncated ?? {}, primaryRecentsErrors)
             const prevKeys = Object.keys(prev)
 
             return prevKeys.length === Object.keys(next).length && prevKeys.every(key => prev[key] === next[key])
@@ -762,7 +881,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           // Same identity gate: these totals only move when a session bills, and
           // a fresh object every refresh would repaint every profile header.
           setSessionProfilesUsage(prev => {
-            const next = keepFailedProfileMeta(prev, recents.profiles_usage ?? {}, recentsErrors)
+            const next = keepFailedProfileMeta(prev, recents.profiles_usage ?? {}, primaryRecentsErrors)
             const prevKeys = Object.keys(prev)
 
             return prevKeys.length === Object.keys(next).length &&
@@ -783,10 +902,15 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             const page = dropRemovalRaced(dropTombstoned(result.cron.sessions ?? []), removalSnapshot)
             const fetchedRows = new Set(page)
             // Filter the carried rows too: the remembered rows can hold a run whose removal is in flight.
-            const incoming = dropRemovalRaced(dropTombstoned(carryForwardFailedProfileSessions(
-              latestCoveredRows('cron', prev, page, result.cron.uncovered_connections),
-              carryForwardFailedProfileSessions(prev, page, result.cron.errors ?? result.errors),
-              null,
+            const carriedCronPage = carryForwardOwnedProfileErrors(
+              prev,
+              page,
+              result.cron.errors ?? result.errors,
+              fetchConn
+            )
+            const incoming = dropRemovalRaced(dropTombstoned(carryForwardUncoveredConnections(
+              latestCoveredRows('cron', prev, carriedCronPage, result.cron.uncovered_connections),
+              carriedCronPage,
               result.cron.uncovered_connections
             )), removalSnapshot)
             carriedCron = incoming.filter(row => previousRows.has(row) && !fetchedRows.has(row))
@@ -796,7 +920,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           recordListSliceRefreshCommit('cron', {
             carriedRows: carriedCron,
             connectionId: fetchConn,
-            errors: result.cron.errors ?? result.errors,
+            errors: ownerScopedProfileErrors(result.cron.errors ?? result.errors, fetchConn),
             fetchedRows: result.cron.sessions,
             sessionProfile,
             startedAt: fetchStartedAt,
@@ -810,15 +934,21 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           const messagingPage = stampMessagingRowsWithListServer(
             (result.messaging.sessions ?? []).filter(s => isMessagingSource(s.source)), listServer
           )
-          const previousMessagingRows = new Set($messagingSessions.get())
+          const previousMessaging = $messagingSessions.get()
+          const previousMessagingRows = new Set(previousMessaging)
           const fetchedMessagingRows = new Set(messagingPage)
+          const carriedMessagingPage = carryForwardOwnedProfileErrors(
+            previousMessaging,
+            messagingPage,
+            messagingErrors,
+            fetchConn
+          )
 
           const messagingRows = dropRemovalRaced(
             dropTombstoned(
-              carryForwardFailedProfileSessions(
-                latestCoveredRows('messaging', $messagingSessions.get(), messagingPage, result.messaging.uncovered_connections),
-                carryForwardFailedProfileSessions($messagingSessions.get(), messagingPage, messagingErrors),
-                null,
+              carryForwardUncoveredConnections(
+                latestCoveredRows('messaging', previousMessaging, carriedMessagingPage, result.messaging.uncovered_connections),
+                carriedMessagingPage,
                 result.messaging.uncovered_connections
               )
             ),
@@ -840,7 +970,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           recordListSliceRefreshCommit('messaging', {
             carriedRows: [...failedCarriedMessaging, ...carriedMessaging],
             connectionId: fetchConn,
-            errors: messagingErrors,
+            errors: ownerScopedProfileErrors(messagingErrors, fetchConn),
             fetchedRows: messagingPage,
             sessionProfile,
             startedAt: fetchStartedAt,

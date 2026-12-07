@@ -1137,7 +1137,7 @@ describe('saved SSH machines in the Webapp', () => {
     expect(page.sessions.map(row => `${row.connection_id}:${row.id}`)).toEqual(['mini:mini-arch'])
   })
 
-  it('marks HTTP 200 remote scan failures uncovered and keeps their failure details instead of treating them as empty', async () => {
+  it('keeps a secondary gateway covered on partial per-profile HTTP 200 failures and emits connection-tagged profile errors', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: URL) => {
@@ -1150,7 +1150,11 @@ describe('saved SSH machines in the Webapp', () => {
             cron: { sessions: [] },
             errors: [],
             messaging: { sessions: [], total: 0 },
-            recents: { profile_totals: { default: 1 }, sessions: [{ id: 'local-1', profile: 'default' }], total: 1 }
+            recents: {
+              profile_totals: { default: 1 },
+              sessions: [{ id: 'local-1', last_active: 2000, profile: 'default' }],
+              total: 1
+            }
           })
         }
 
@@ -1161,8 +1165,9 @@ describe('saved SSH machines in the Webapp', () => {
             messaging: { sessions: [], total: 0 },
             recents: {
               errors: [{ error: 'database is locked', profile: 'agent-a' }],
-              failed: true,
-              profiles_failed: ['agent-a']
+              profiles_failed: { 'agent-a': { error: 'database is locked', failed: true, retry: true } },
+              sessions: [{ id: 'mini-default-1', last_active: 1000, profile: 'default' }],
+              total: 1
             }
           })
         }
@@ -1173,10 +1178,74 @@ describe('saved SSH machines in the Webapp', () => {
 
     const desktop = install()
     const sidebar = await desktop.api<{
-      errors?: Array<{ error?: string; profile?: string }>
+      errors?: Array<{ connection_id?: string; error?: string; profile?: string }>
       recents: {
-        errors?: Array<{ error?: string; profile?: string }>
+        errors?: Array<{ connection_id?: string; error?: string; profile?: string }>
         profiles_failed?: string[]
+        sessions: Array<{ connection_id?: string; id: string }>
+        uncovered_connections?: string[]
+      }
+    }>({
+      path: '/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=50'
+    })
+
+    expect(sidebar.recents.sessions.map(row => `${row.connection_id}:${row.id}`)).toEqual([
+      'local:local-1',
+      'mini:mini-default-1'
+    ])
+    expect(sidebar.recents.uncovered_connections).toEqual([])
+    // Partial per-profile secondary scan errors are tagged with the failing gateway's
+    // `connection_id` so carry-forward preserves only that gateway's failed profile while
+    // healthy sibling profiles on the same gateway remain covered.
+    expect(sidebar.recents.errors).toEqual([
+      { connection_id: 'mini', error: 'database is locked', profile: 'agent-a' }
+    ])
+    expect(sidebar.recents.profiles_failed).toBeUndefined()
+    expect(sidebar.errors).toEqual([])
+  })
+
+  it('marks a secondary gateway uncovered on whole-slice HTTP 200 failed: true without polluting errors', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: URL) => {
+        if (url.pathname === '/hermes/api/gateway-connections') {
+          return json(registryWith([MINI]))
+        }
+
+        if (url.pathname === '/hermes/api/profiles/sessions/sidebar') {
+          return json({
+            cron: { sessions: [] },
+            errors: [],
+            messaging: { sessions: [], total: 0 },
+            recents: {
+              profile_totals: { default: 1 },
+              sessions: [{ id: 'local-1', last_active: 1000, profile: 'default' }],
+              total: 1
+            }
+          })
+        }
+
+        if (url.pathname === '/hermes/api/relay/mini/api/profiles/sessions/sidebar') {
+          return json({
+            cron: { sessions: [] },
+            errors: [],
+            messaging: { sessions: [], total: 0 },
+            recents: {
+              failed: true,
+              sessions: [],
+              total: 0
+            }
+          })
+        }
+
+        return json({})
+      })
+    )
+
+    const desktop = install()
+    const sidebar = await desktop.api<{
+      recents: {
+        errors?: Array<{ connection_id?: string; error?: string; profile?: string }>
         sessions: Array<{ connection_id?: string; id: string }>
         uncovered_connections?: string[]
       }
@@ -1186,9 +1255,418 @@ describe('saved SSH machines in the Webapp', () => {
 
     expect(sidebar.recents.sessions.map(row => `${row.connection_id}:${row.id}`)).toEqual(['local:local-1'])
     expect(sidebar.recents.uncovered_connections).toEqual(['mini'])
-    expect(sidebar.recents.errors).toEqual([{ error: 'database is locked', profile: 'agent-a' }])
-    expect(sidebar.recents.profiles_failed).toEqual(['agent-a'])
-    expect(sidebar.errors).toEqual([{ error: 'database is locked', profile: 'agent-a' }])
+    expect(sidebar.recents.errors).toBeUndefined()
+  })
+
+  it('marks local uncovered and keeps primary failure errors when local returns failed: true alongside a partial secondary failure', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: URL) => {
+        if (url.pathname === '/hermes/api/gateway-connections') {
+          return json(registryWith([MINI]))
+        }
+
+        if (url.pathname === '/hermes/api/profiles/sessions/sidebar') {
+          return json({
+            cron: { sessions: [] },
+            errors: [{ error: 'primary io error', profile: 'default' }],
+            messaging: { sessions: [], total: 0 },
+            recents: {
+              errors: [{ error: 'primary io error', profile: 'default' }],
+              failed: true,
+              sessions: [],
+              total: 0
+            }
+          })
+        }
+
+        if (url.pathname === '/hermes/api/relay/mini/api/profiles/sessions/sidebar') {
+          return json({
+            cron: { sessions: [] },
+            errors: [],
+            messaging: { sessions: [], total: 0 },
+            recents: {
+              errors: [{ error: 'mini locked', profile: 'work' }],
+              sessions: [{ id: 'mini-ok', last_active: 1000, profile: 'default' }],
+              total: 1
+            }
+          })
+        }
+
+        return json({})
+      })
+    )
+
+    const desktop = install()
+    const sidebar = await desktop.api<{
+      recents: {
+        errors?: Array<{ connection_id?: string; error?: string; profile?: string }>
+        sessions: Array<{ connection_id?: string; id: string }>
+        uncovered_connections?: string[]
+      }
+    }>({
+      path: '/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=50'
+    })
+
+    expect(sidebar.recents.uncovered_connections).toEqual(['local'])
+    expect(sidebar.recents.errors).toEqual([
+      { connection_id: 'local', error: 'primary io error', profile: 'default' },
+      { connection_id: 'mini', error: 'mini locked', profile: 'work' }
+    ])
+  })
+
+  it('falls back to legacy /api/sessions for an older primary gateway without discarding healthy secondaries', async () => {
+    const primaryRows = Array.from({ length: 120 }, (_, index) => ({
+      id: `primary-legacy-${index}`,
+      last_active: 4000 - index,
+      profile: 'default'
+    }))
+    const primaryLegacyLimits: number[] = []
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: URL) => {
+        if (url.pathname === '/hermes/api/gateway-connections') {
+          return json(registryWith([MINI]))
+        }
+
+        if (url.pathname === '/hermes/api/profiles/sessions') {
+          return json({ detail: 'Not Found' }, 404)
+        }
+
+        if (url.pathname === '/hermes/api/sessions') {
+          const limit = Number(url.searchParams.get('limit') || 20)
+          const offset = Number(url.searchParams.get('offset') || 0)
+          primaryLegacyLimits.push(limit)
+
+          if (limit > 100) {
+            return json({ detail: 'limit must be <= 100' }, 422)
+          }
+
+          return json({
+            sessions: primaryRows.slice(offset, offset + limit),
+            total: primaryRows.length
+          })
+        }
+
+        if (url.pathname === '/hermes/api/relay/mini/api/profiles/sessions') {
+          return json({
+            sessions: [{ id: 'mini-1', last_active: 5000, profile: 'agent-a' }],
+            total: 1
+          })
+        }
+
+        return json({})
+      })
+    )
+
+    const desktop = install()
+    const result = await desktop.api<{
+      sessions: Array<{ connection_id?: string; id: string }>
+      uncovered_connections?: string[]
+    }>({
+      path: '/api/profiles/sessions?limit=500&offset=0&order=recent&profile=all'
+    })
+
+    expect(primaryLegacyLimits).toEqual([100, 20])
+    expect(result.uncovered_connections).toEqual([])
+    expect(result.sessions.filter(row => row.connection_id === 'local')).toHaveLength(120)
+    expect(result.sessions.some(row => row.connection_id === 'mini' && row.id === 'mini-1')).toBe(true)
+  })
+
+  it('derives profiles_truncated when primary falls back from missing /sidebar to per-slice /api/profiles/sessions', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: URL) => {
+        if (url.pathname === '/hermes/api/gateway-connections') {
+          return json(registryWith([MINI]))
+        }
+
+        if (url.pathname === '/hermes/api/profiles/sessions/sidebar') {
+          return json({ detail: 'Not Found' }, 404)
+        }
+
+        if (url.pathname === '/hermes/api/profiles/sessions') {
+          const source = url.searchParams.get('source')
+
+          if (source === 'cron') {
+            return json({ sessions: [], total: 0 })
+          }
+
+          if (url.searchParams.get('exclude_sources')?.includes('cron')) {
+            return json({
+              sessions: [
+                { id: 'local-1', last_active: 3000, profile: 'default' },
+                { id: 'local-2', last_active: 2000, profile: 'default' }
+              ],
+              storage: { broken: 'corrupt' },
+              total: 5
+            })
+          }
+
+          return json({ sessions: [], total: 0 })
+        }
+
+        if (url.pathname === '/hermes/api/relay/mini/api/profiles/sessions/sidebar') {
+          return json({
+            cron: { sessions: [] },
+            errors: [],
+            messaging: { sessions: [], total: 0 },
+            recents: {
+              profiles_truncated: { 'agent-a': false },
+              sessions: [{ id: 'mini-1', last_active: 1000, profile: 'agent-a' }],
+              total: 1
+            },
+            storage: { 'remote-only': 'corrupt' }
+          })
+        }
+
+        return json({})
+      })
+    )
+
+    const desktop = install()
+    const sidebar = await desktop.api<{
+      recents: {
+        profiles_truncated?: Record<string, boolean>
+        sessions: Array<{ connection_id?: string; id: string }>
+      }
+      storage?: Record<string, string>
+    }>({
+      path: '/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=2&recents_exclude=cron'
+    })
+
+    expect(sidebar.recents.profiles_truncated).toMatchObject({ default: true })
+    expect(sidebar.storage).toEqual({ broken: 'corrupt' })
+    expect(sidebar.recents.sessions.map(row => `${row.connection_id}:${row.id}`)).toEqual([
+      'local:local-1',
+      'local:local-2',
+      'mini:mini-1'
+    ])
+  })
+
+  it('returns healthy secondary rows with the failed primary in uncovered_connections when primary returns 503', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: URL) => {
+        if (url.pathname === '/hermes/api/gateway-connections') {
+          return json(registryWith([MINI]))
+        }
+
+        if (url.pathname === '/hermes/api/relay/mini/api/profiles/sessions/sidebar') {
+          return json({ detail: 'service unavailable' }, 503)
+        }
+
+        if (url.pathname === '/hermes/api/profiles/sessions/sidebar') {
+          return json({
+            cron: { sessions: [] },
+            errors: [],
+            messaging: { sessions: [], total: 0 },
+            recents: {
+              profile_totals: { default: 1 },
+              sessions: [{ id: 'local-1', last_active: 1000, profile: 'default' }],
+              total: 1
+            }
+          })
+        }
+
+        return json({})
+      })
+    )
+
+    const desktop = install()
+    const sidebar = await desktop.api<{
+      recents: {
+        sessions: Array<{ connection_id?: string; id: string }>
+        uncovered_connections?: string[]
+      }
+    }>({
+      connectionId: 'mini',
+      path: '/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=50'
+    })
+
+    expect(sidebar.recents.sessions.map(row => `${row.connection_id}:${row.id}`)).toEqual(['local:local-1'])
+    expect(sidebar.recents.uncovered_connections).toEqual(['mini'])
+  })
+
+  it('rethrows the primary error when both primary and every secondary fail', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: URL) => {
+        if (url.pathname === '/hermes/api/gateway-connections') {
+          return json(registryWith([MINI]))
+        }
+
+        return json({ detail: 'service unavailable' }, 503)
+      })
+    )
+
+    const desktop = install()
+
+    await expect(
+      desktop.api({
+        connectionId: 'mini',
+        path: '/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=50'
+      })
+    ).rejects.toThrow(/503/)
+  })
+
+  it('starts the primary sidebar read without waiting for a stalled cold registry discovery request', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: URL) => {
+        if (url.pathname === '/hermes/api/gateway-connections') {
+          return new Promise(() => undefined)
+        }
+
+        if (url.pathname === '/hermes/api/profiles/sessions/sidebar') {
+          return json({
+            cron: { sessions: [] },
+            errors: [],
+            messaging: { sessions: [], total: 0 },
+            recents: {
+              profile_totals: { default: 1 },
+              sessions: [{ id: 'local-1', last_active: 1000, profile: 'default' }],
+              total: 1
+            }
+          })
+        }
+
+        return json({})
+      })
+    )
+
+    const desktop = install()
+    const sidebar = await desktop.api<{
+      recents: { sessions: Array<{ connection_id?: string; id: string }> }
+    }>({
+      path: '/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=50',
+      timeoutMs: 30
+    })
+
+    expect(sidebar.recents.sessions.map(row => `${row.connection_id}:${row.id}`)).toEqual(['local:local-1'])
+  })
+
+  it('applies requested offset on the single-gateway fast path when no saved remotes exist', async () => {
+    const localRows = Array.from({ length: 600 }, (_, index) => ({
+      archived: true,
+      id: `local-arch-${index}`,
+      last_active: 5000 - index,
+      profile: 'default'
+    }))
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: URL) => {
+        if (url.pathname === '/hermes/api/gateway-connections') {
+          return json(registryWith([]))
+        }
+
+        if (url.pathname === '/hermes/api/profiles/sessions') {
+          const limit = Number(url.searchParams.get('limit') || 20)
+          const offset = Number(url.searchParams.get('offset') || 0)
+
+          return json({
+            limit,
+            offset,
+            sessions: localRows.slice(offset, offset + limit),
+            total: localRows.length
+          })
+        }
+
+        return json({})
+      })
+    )
+
+    const desktop = install()
+    const page2 = await desktop.api<{
+      sessions: Array<{ connection_id?: string; id: string }>
+      total: number
+    }>({
+      path: '/api/profiles/sessions?limit=500&offset=500&archived=only&order=recent&profile=all'
+    })
+
+    expect(page2.total).toBe(600)
+    expect(page2.sessions).toHaveLength(100)
+    expect(page2.sessions[0]).toMatchObject({ connection_id: 'local', id: 'local-arch-500' })
+    expect(page2.sessions[99]).toMatchObject({ connection_id: 'local', id: 'local-arch-599' })
+
+    // Once the empty registry is warm, subsequent single-gateway pages forward offset directly.
+    const warmOffsets: number[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: URL) => {
+        if (url.pathname === '/hermes/api/profiles/sessions') {
+          const limit = Number(url.searchParams.get('limit') || 20)
+          const offset = Number(url.searchParams.get('offset') || 0)
+          warmOffsets.push(offset)
+
+          return json({
+            limit,
+            offset,
+            sessions: localRows.slice(offset, offset + limit),
+            total: localRows.length
+          })
+        }
+
+        return json({})
+      })
+    )
+
+    const warmPage2 = await desktop.api<{
+      sessions: Array<{ connection_id?: string; id: string }>
+      total: number
+    }>({
+      path: '/api/profiles/sessions?limit=500&offset=500&archived=only&order=recent&profile=all'
+    })
+
+    expect(warmOffsets).toEqual([500])
+    expect(warmPage2.sessions).toHaveLength(100)
+    expect(warmPage2.sessions[0]).toMatchObject({ connection_id: 'local', id: 'local-arch-500' })
+  })
+
+  it('reports local in uncovered_connections when a remote gateway is primary and the local secondary read fails', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: URL) => {
+        if (url.pathname === '/hermes/api/gateway-connections') {
+          return json(registryWith([MINI]))
+        }
+
+        if (url.pathname === '/hermes/api/relay/mini/api/profiles/sessions/sidebar') {
+          return json({
+            cron: { sessions: [] },
+            errors: [],
+            messaging: { sessions: [], total: 0 },
+            recents: {
+              profile_totals: { default: 1 },
+              sessions: [{ id: 'mini-1', last_active: 1000, profile: 'default' }],
+              total: 1
+            }
+          })
+        }
+
+        if (url.pathname === '/hermes/api/profiles/sessions/sidebar') {
+          return json({ detail: 'internal error' }, 500)
+        }
+
+        return json({})
+      })
+    )
+
+    const desktop = install()
+    const sidebar = await desktop.api<{
+      recents: {
+        sessions: Array<{ connection_id?: string; id: string }>
+        uncovered_connections?: string[]
+      }
+    }>({
+      connectionId: 'mini',
+      path: '/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=50'
+    })
+
+    expect(sidebar.recents.sessions.map(row => `${row.connection_id}:${row.id}`)).toEqual(['mini:mini-1'])
+    expect(sidebar.recents.uncovered_connections).toEqual(['local'])
   })
 
   it('paginates multi-gateway archive pages past offset=500 without double-slicing rows away', async () => {

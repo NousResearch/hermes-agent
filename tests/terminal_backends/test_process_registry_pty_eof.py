@@ -6,6 +6,8 @@ Real PTY, real process: a fake PTY has no line discipline.
 """
 
 import re
+import shlex
+import sys
 
 import pytest
 
@@ -13,6 +15,16 @@ from terminal_backends.process_registry import ProcessRegistry
 from tests.waiting import wait_until
 
 pytestmark = pytest.mark.platforms("posix")
+
+# The next reader after wc: does its read() return end of input (a surplus EOF) within 1 s? Not the
+# shell's `read -t`: bash 3.2 (macOS /bin/bash) returns 1 for a timeout and for EOF alike.
+_SURPLUS_EOF_PROBE = shlex.join([sys.executable, "-c", (
+    "import os, signal\n"
+    "def timeout(*_): raise TimeoutError\n"
+    "signal.signal(signal.SIGALRM, timeout); signal.alarm(1)\n"
+    "try: eof = os.read(0, 1) == b''\n"
+    "except TimeoutError: eof = False\n"
+    "print('eof=%d' % eof)")])
 
 
 @pytest.fixture
@@ -33,9 +45,9 @@ def registry(monkeypatch):
     ("printf '\\033[6n'; ", "", "6"),  # the reader's cursor-position reply is pending input too
 ])
 def test_close_after_write_ends_input(registry, tmp_path, stty, data, expected):
-    # The `read -t` after wc reports whether a surplus EOF reached the next reader (rc=1) instead of
-    # nothing (timeout, rc>128): close_stdin sends exactly the EOFs that end wc's input.
-    session = registry.spawn_local(f"{stty}echo READY; wc -c; read -t 1 x; echo rc=$?", cwd=str(tmp_path),
+    # The probe after wc reports whether a surplus EOF reached the next reader: close_stdin sends
+    # exactly the EOFs that end wc's input.
+    session = registry.spawn_local(f"{stty}echo READY; wc -c; {_SURPLUS_EOF_PROBE}", cwd=str(tmp_path),
                                    use_pty=True)
     try:
         # READY: the line settings are in place before the bytes arrive.
@@ -46,7 +58,7 @@ def test_close_after_write_ends_input(registry, tmp_path, stty, data, expected):
         assert registry.close_stdin(session.id)["status"] == "ok"
         poll = wait_until(lambda: (p := registry.poll(session.id))["status"] == "exited" and p, timeout=8,
                           what=f"wc -c to see end of input after close (wrote {data!r})")
-        count, rc = re.findall(r"(\d+)\s+rc=(\d+)", poll["output_preview"])[-1]  # after the echo
-        assert (count, int(rc) > 128) == (expected, True), poll["output_preview"]
+        count, eof = re.findall(r"(\d+)\s+eof=(\d)", poll["output_preview"])[-1]  # after the echo
+        assert (count, eof) == (expected, "0"), poll["output_preview"]
     finally:
         registry.kill_process(session.id)

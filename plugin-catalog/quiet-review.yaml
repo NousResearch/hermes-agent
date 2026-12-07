@@ -1,0 +1,19 @@
+name: quiet-review
+title: Quiet Review
+repo: https://github.com/rainman74/hermes-plugins
+subdir: quiet-review
+sha: bd93b81c5d7d63971a518122615bbcc19c1a844a
+version: "1.1.0"
+description: "Keeps the post-turn self-improvement review running but stops its 'Self-improvement review' and 'Memory updated' notices from being posted into the chat. There is no switch for that line alone: display.review.summary_cli is a translation key and auxiliary.background_review.enabled disables the entire review. The plugin replaces GatewayTurnRunner._make_bg_review_callbacks() with a variant whose deliver() only logs. Suppressed notices are written at INFO, so with the default logging.level ERROR nothing appears. Disclosure: this rebinds one Hermes core method, so it is not catalog-eligible under the no-core-override rule; an outbound notice filter hook would make it unnecessary. Fail-open - a renamed method costs the silence, never the review."
+maintainer: rainman74
+tier: community
+category: behavior
+docs_url: https://github.com/rainman74/hermes-plugins/tree/main/quiet-review
+requires_hermes: ">=0.23.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

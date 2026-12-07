@@ -201,6 +201,10 @@
   /* Row heights: 30 chrome buttons (906:19469), 40 panel list rows (1038:7408). */
   --portal-row-chrome: 1.875rem;
   --portal-row-panel: 2.5rem;
+  /* What Compact spacing takes off each side of a list row whose height is its padding or its own
+     fixed floor (menus, page panel rows, side panel rows, Agents rows): nothing at the default, so
+     such a row subtracts it twice from its comfortable size and keeps that size exactly. */
+  --portal-row-trim: 0px;
 
   /* Shared icon glyph box and chat stage/composer/transcript spacing tokens. */
   --portal-icon-size: 1rem;
@@ -276,11 +280,15 @@
 }
 
 /* Compact spacing (Settings › Appearance › Spacing, store/portal-density.ts): shorter rows and
-   nothing else (the sidebar's rows: tokens/sidebar.css). An explicit Compact choice applies on
-   every pointer; the browser host's coarse-pointer block below still raises the chrome buttons
-   (`--portal-row-chrome`) that Compact leaves alone. */
+   nothing else (the sidebar's rows: tokens/sidebar.css). Every list takes 8px off a row: panel rows
+   40 → 32, the row pad of Settings, Routines, Library, Capabilities and Agents rows 12 → 8 a side,
+   and the trim the rest subtract. Shell chrome (rail, band, status bar) keeps its geometry. An
+   explicit Compact choice applies on every pointer; the browser host's coarse-pointer block below
+   still raises the chrome buttons (`--portal-row-chrome`) that Compact leaves alone. */
 :root[data-shell='portal'][data-portal-density='compact'] {
   --portal-row-panel: 2rem;
+  --portal-row-trim: 0.25rem;
+  --portal-settings-row-pad: 0.5rem;
   --portal-page-tab-height: var(--portal-row-chrome);
 }
 

@@ -212,10 +212,10 @@
 }
 
 .agent-overview-menu [data-slot='dropdown-menu-item'] {
-  min-height: 2.75rem;
+  min-height: calc(2.75rem - 2 * var(--portal-row-trim, 0px));
   gap: 0.75rem;
   border-radius: var(--portal-radius-surface);
-  padding: 0.5rem 0.75rem;
+  padding: calc(0.5rem - var(--portal-row-trim, 0px)) 0.75rem;
   font-size: var(--portal-type-body-size);
 }
 
@@ -274,7 +274,7 @@
 .agent-overview-row {
   display: flex;
   width: 100%;
-  min-height: 3.5rem;
+  min-height: calc(3.5rem - 2 * var(--portal-row-trim, 0px));
   align-items: center;
   gap: 0.75rem;
   padding: var(--portal-settings-row-pad) 0;
@@ -674,7 +674,7 @@
 }
 
 .agent-overview-row[data-two-line] {
-  min-height: 3.875rem;
+  min-height: calc(3.875rem - 2 * var(--portal-row-trim, 0px));
 }
 
 .agent-overview-row + .agent-overview-row {
@@ -1067,7 +1067,7 @@
 
 .agent-collection-row {
   display: flex;
-  min-height: 3.875rem;
+  min-height: calc(3.875rem - 2 * var(--portal-row-trim, 0px));
   align-items: center;
   gap: 0.75rem;
   padding: var(--portal-settings-row-pad) 0;

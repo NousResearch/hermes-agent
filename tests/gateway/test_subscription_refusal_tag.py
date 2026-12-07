@@ -53,7 +53,9 @@ def _verb_params(method: str, sid: str) -> dict:
 @pytest_asyncio.fixture
 async def session_env(tmp_path, monkeypatch):
     """In-process authority with one created local session and a helper to open fresh connections."""
-    from gateway import run
+    from gateway import run, session_controls
+
+    monkeypatch.setattr(session_controls, '_STORAGE_REFUSALS', set())
 
     home = tmp_path / 'home'
     workspace = tmp_path / 'workspace'
@@ -252,3 +254,21 @@ async def test_non_subscription_verbs_do_not_require_resume(session_env):
         'id': 20, 'method': 'rollback.list', 'params': {'session_id': session_env.sid},
     })
     assert 'result' in listed, listed
+
+
+@pytest.mark.asyncio
+async def test_repeated_subscription_refusals_warn_once_then_debug(session_env, caplog):
+    """A retrying unsubscribed client warns once per (method, profile) and logs repeats at DEBUG."""
+    reconnected = session_env.connect()
+    with caplog.at_level(logging.DEBUG, logger='gateway.session_controls'):
+        for i in range(5):
+            denied = await reconnected.dispatch({
+                'id': 30 + i, 'method': 'file.attach', 'params': _verb_params('file.attach', session_env.sid),
+            })
+            assert denied['error']['data'] == _EXPECTED_SUBSCRIPTION_DATA, denied
+
+    refusal_records = [r for r in caplog.records if 'file.attach refused' in r.getMessage()]
+    warnings = [r for r in refusal_records if r.levelno == logging.WARNING]
+    debugs = [r for r in refusal_records if r.levelno == logging.DEBUG]
+    assert len(warnings) == 1, warnings
+    assert len(debugs) == 4, debugs

@@ -136,16 +136,17 @@ export function NarrowOverlays() {
   // overlay so the transcript it revealed is actually visible. Keyed on the
   // intent revision, NOT on $activeSessionId — choosing a chat that is already
   // on screen (a tile, or main) moves focus without changing the active id,
-  // and the drawer has to close in that case too.
-  const userSessionOpen = useStore($userSessionOpenRevision)
-
-  useEffect(() => {
-    if (userSessionOpen === LAUNCH_USER_SESSION_OPEN) {
-      return
-    }
-
-    setReveal(null)
-  }, [userSessionOpen])
+  // and the drawer has to close in that case too. Listen rather than subscribe
+  // so remounting after an earlier open never dismisses a freshly revealed drawer.
+  useEffect(
+    () =>
+      $userSessionOpenRevision.listen(revision => {
+        if (revision !== LAUNCH_USER_SESSION_OPEN) {
+          setReveal(null)
+        }
+      }),
+    []
+  )
 
   // The revealed overlay spans the full viewport height (inset-y-0 below), so
   // its tab strip starts at the top edge — under the native window controls

@@ -3,14 +3,17 @@
  *
  * `fs.writeFile(target)` truncates first and writes second, so a save that
  * hits a full disk (ENOSPC) or a quota mid-write leaves the user's file empty
- * or cut short. Here the new text is first staged in a sibling temp file and
- * fsynced: when the disk cannot hold it, the save fails before the real file
- * is touched. An existing file is then rewritten IN PLACE (same inode), so its
- * hard links, ACLs, extended attributes, owner and mode stay exactly as a plain
- * write left them; only if that in-place write itself fails does the staged
- * copy get renamed over the target, so the file holds the full new text
- * (as a new inode) rather than a cut-off one. A file that does not exist yet
- * is created by renaming the staged copy into place.
+ * or cut short. Here the new text is first staged in an owner-only sibling
+ * temp file and fsynced: when the disk cannot hold it, the save fails before
+ * the real file is touched. An existing file is then rewritten IN PLACE (same
+ * inode), so its hard links, ACLs, extended attributes, owner and mode stay as
+ * a plain write left them: the bytes past the old end are written first (the
+ * only ones needing new blocks; on failure the file is cut back to its old
+ * text), then the old bytes are overwritten. If that second step fails, the
+ * staged copy is kept and named in the error. This is not crash-atomic (an
+ * atomic rename is what drops ACLs, xattrs and hard links); a crash mid-write
+ * leaves the staged copy beside the file. A file that does not exist yet is
+ * created by renaming the staged copy into place.
  *
  * `target` must already be the real path (callers resolve symlinks), so a
  * symlinked file keeps its link and the real file is the one written.
@@ -19,9 +22,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 export interface SafeTextWriteOptions {
-  /** Permission bits for a NEW file (or the fallback copy); defaults to the existing file's, or the umask default. */
+  /** Permission bits for a NEW file; defaults to the umask default. */
   mode?: number
-  /** Called with the temp path once it exists (and again before the fallback rename); throw to abort. */
+  /** Called with the temp path once it exists, before any byte is written; throw to abort. */
   checkTemp?: (tempPath: string) => Promise<void>
   /** An already identity-checked handle on `target`, opened for update without truncation. It is written in
    *  place instead of reopening `target` by name; the caller keeps ownership and closes it. */
@@ -36,58 +39,97 @@ const errorCode = (error: unknown) =>
 const tempPathFor = (target: string) =>
   path.join(path.dirname(target), `.hermes-save-${process.pid}-${Math.random().toString(36).slice(2, 10)}.tmp`)
 
-async function stageCopy(temp: string, text: string, mode: number, checkTemp?: SafeTextWriteOptions['checkTemp']) {
+// Owner-only (0600) unless it becomes a NEW file (`publishMode`): a copy with
+// the target's mode bits but not its ACL would let a user the ACL denies read
+// the text mid-save.
+async function stageCopy(temp: string, text: string, publishMode: null | number, checkTemp?: SafeTextWriteOptions['checkTemp']) {
   const handle = await fs.promises.open(temp, 'wx', 0o600)
 
   try {
     await checkTemp?.(temp)
     await handle.writeFile(text, 'utf8')
+
     // Through the open handle, never by path: a temp name swapped for a link
     // after the check must not hand these bits to some other file.
-    await handle.chmod(mode)
+    if (publishMode !== null) {
+      await handle.chmod(publishMode)
+    }
+
     await handle.sync()
   } finally {
     await handle.close()
   }
 }
 
-// Overwrite from offset 0 and only then cut the tail, so the file is never
-// empty at any point of the write.
-async function rewriteInPlace(handle: fs.promises.FileHandle, text: string) {
-  const bytes = Buffer.from(text, 'utf8')
-  let offset = 0
+async function writeRange(handle: fs.promises.FileHandle, bytes: Buffer, start: number, end: number) {
+  for (let offset = start; offset < end; ) {
+    offset += (await handle.write(bytes, offset, end - offset, offset)).bytesWritten
+  }
+}
 
-  while (offset < bytes.length) {
-    const { bytesWritten } = await handle.write(bytes, offset, bytes.length - offset, offset)
-    offset += bytesWritten
+/** The in-place write ran out after touching the old text; `recoveryPath`
+ *  holds the full new text (owner-only), left for the user to recover from. */
+export class SaveInterruptedError extends Error {
+  readonly code: string
+  readonly recoveryPath: string
+
+  constructor(target: string, recoveryPath: string, cause: unknown) {
+    super(`Saving ${target} was interrupted; the full text is kept in ${recoveryPath}`, { cause })
+    this.code = errorCode(cause)
+    this.recoveryPath = recoveryPath
+  }
+}
+
+// Grow first: the bytes past the old end are the only ones that need new
+// blocks, so a full disk fails there and the file is cut back to its old text.
+// Then overwrite the old bytes, cut the tail, fsync; the file is never empty.
+async function rewriteInPlace(handle: fs.promises.FileHandle, bytes: Buffer, target: string, temp: string) {
+  const oldSize = (await handle.stat()).size
+
+  if (bytes.length > oldSize) {
+    try {
+      await writeRange(handle, bytes, oldSize, bytes.length)
+    } catch (error) {
+      await handle.truncate(oldSize)
+
+      throw error
+    }
   }
 
-  await handle.truncate(bytes.length)
-  await handle.sync()
+  try {
+    await writeRange(handle, bytes, 0, Math.min(oldSize, bytes.length))
+    await handle.truncate(bytes.length)
+    await handle.sync()
+  } catch (error) {
+    throw new SaveInterruptedError(target, temp, error)
+  }
 }
 
 export async function writeTextFileSafe(target: string, text: string, options: SafeTextWriteOptions = {}) {
   const existing = options.handle
-    ? await options.handle.stat()
-    : await fs.promises.stat(target).catch(error => {
-        if (errorCode(error) !== 'ENOENT') {
-          throw error
+    ? true
+    : await fs.promises.stat(target).then(
+        () => true,
+        error => {
+          if (errorCode(error) !== 'ENOENT') {
+            throw error
+          }
+
+          return false
         }
+      )
 
-        return null
-      })
-
-  const mode = options.mode ?? (existing ? existing.mode & 0o7777 : 0o666 & ~process.umask())
   const temp = tempPathFor(target)
-  let published = false
+  let keepTemp = false
 
   try {
     // A full disk fails here, before the real file is touched.
-    await stageCopy(temp, text, mode, options.checkTemp)
+    await stageCopy(temp, text, existing ? null : (options.mode ?? 0o666 & ~process.umask()), options.checkTemp)
 
     if (!existing) {
+      // Nothing to keep yet: the staged copy becomes the new file.
       await fs.promises.rename(temp, target)
-      published = true
+      keepTemp = true
 
       return
     }
@@ -97,22 +139,18 @@ export async function writeTextFileSafe(target: string, text: string, options: S
     const handle = options.handle ?? (await fs.promises.open(target, 'r+'))
 
     try {
-      await rewriteInPlace(handle, text)
+      await rewriteInPlace(handle, Buffer.from(text, 'utf8'), target, temp)
     } catch (error) {
-      // The real file may now be cut off mid-text: publish the staged full copy
-      // over it (a new inode, so links/ACLs detach, but the new text is whole).
-      await options.checkTemp?.(temp)
-      await fs.promises.rename(temp, target).catch(() => {
-        throw error
-      })
-      published = true
+      keepTemp = error instanceof SaveInterruptedError
+
+      throw error
     } finally {
       if (!options.handle) {
         await handle.close()
       }
     }
   } finally {
-    if (!published) {
+    if (!keepTemp) {
       await fs.promises.rm(temp, { force: true }).catch(() => undefined)
     }
   }

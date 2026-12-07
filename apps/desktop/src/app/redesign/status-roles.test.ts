@@ -197,7 +197,8 @@ const DELIBERATE: Record<string, { count: number; why: string }> = {
   'components/provider-status-chip.tsx': { count: 4, why: 'warning on the theme-inverted tooltip bubble' },
   'components/ui/badge.tsx': { count: 6, why: 'owned by HADESK-181' },
   'lib/ansi.ts': { count: 12, why: 'ANSI terminal colours' },
-  'plugins/hermes-bots/screen-pane.tsx': { count: 4, why: 'banners over the always-black remote screen' }
+  'plugins/hermes-bots/screen-hero.tsx': { count: 3, why: 'live dot on the always-black caption scrim' },
+  'plugins/hermes-bots/screen-pane.tsx': { count: 5, why: 'banners and hold ring over the always-black remote screen' }
 }
 
 function sourceFiles(dir: string, out: string[] = []): string[] {

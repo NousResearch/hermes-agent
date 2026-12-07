@@ -604,11 +604,11 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
           </Button>
         </Tip>
       </div>
+      {/* The inset ring sits on the always-black remote screen, not on a themed surface, so it keeps a
+          fixed bright red rather than the light/dark ds- status roles. */}
       <div
         className={
-          iHold
-            ? 'relative min-h-0 grow bg-black ring-2 ring-inset ring-ds-danger/70'
-            : 'relative min-h-0 grow bg-black'
+          iHold ? 'relative min-h-0 grow bg-black ring-2 ring-inset ring-red-500/70' : 'relative min-h-0 grow bg-black'
         }
         data-holding={iHold || undefined}
         data-slot="bot-screen-stage"

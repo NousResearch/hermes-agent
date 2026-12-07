@@ -247,7 +247,7 @@ function statusGlyph(status: ToolStatus, copy: ToolStatusCopy): ReactNode {
   return (
     <CheckCircle2
       aria-label={copy.statusDone}
-      className="size-3.5 shrink-0 text-ds-success/85"
+      className="size-3.5 shrink-0 text-ds-success"
     />
   )
 }

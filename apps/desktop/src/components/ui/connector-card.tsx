@@ -108,7 +108,7 @@ export function ConnectorSummary({
         <span className="truncate text-[length:var(--conversation-tool-font-size)] text-(--ui-text-primary)">
           {connector.title || connector.name}
         </span>
-        {meta ? <span className={cn(SCAFFOLD_META_CLASS, tone === 'ok' && 'text-ds-success/85')}>{meta}</span> : null}
+        {meta ? <span className={cn(SCAFFOLD_META_CLASS, tone === 'ok' && 'text-ds-success')}>{meta}</span> : null}
       </ScaffoldRow>
     </div>
   )

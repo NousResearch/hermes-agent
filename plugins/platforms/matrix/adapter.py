@@ -73,7 +73,7 @@ except ImportError:
 from gateway.approval_actor import approval_is_list_only, approval_refusal, picker_refusal, refusal_text
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import (
-    gateway_trust_env, BasePlatformAdapter, ExecApprovalPrompt, transcode_to_ogg_opus,
+    BasePlatformAdapter, ExecApprovalPrompt, transcode_to_ogg_opus,
     SendResult, resolve_proxy_url, proxy_kwargs_for_aiohttp, safe_proxy_url_for_log, ssrf_redirect_guard, describe_proxy_error,
 )
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
@@ -83,6 +83,7 @@ from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitiz
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
 from plugins.platforms.matrix.adapter_catch_up import CatchUpRateLimited, MatrixCatchUp, resolve_catch_up_window
 from plugins.platforms.matrix.adapter_sync import _is_permanent_matrix_auth_error
+from plugins.platforms.matrix.adapter_delivery import _create_matrix_session, matrix_send_trace, track_matrix_send
 from plugins.platforms.matrix.voice_mention import ParkedVoices, VoiceGate, has_voice_marker, is_voice_event
 
 logger = logging.getLogger(__name__)
@@ -378,24 +379,6 @@ def _matrix_event_timestamp_seconds(event: Any) -> float:
         return 0.0
     # origin_server_ts is ms; some SDK objects/fakes expose seconds — keep both sane.
     return ts / 1000.0 if ts > 10_000_000_000 else ts
-
-
-def _create_matrix_session(proxy_url: str | None):
-    """ClientSession whose proxy applies to *all* requests: mautrix's ``HTTPAPI._send()`` never
-    forwards per-request ``proxy=``, so it must be session-level (``proxy=`` for HTTP(S),
-    ``ProxyConnector`` for SOCKS); with no proxy, ``trust_env`` honours HTTP(S)_PROXY."""
-    import aiohttp
-    if not proxy_url:
-        return aiohttp.ClientSession(trust_env=gateway_trust_env())
-    if proxy_url.split("://")[0].lower().startswith("socks"):
-        try:
-            from aiohttp_socks import ProxyConnector
-            return aiohttp.ClientSession(connector=ProxyConnector.from_url(proxy_url, rdns=True))
-        except ImportError:
-            logger.warning(
-                "aiohttp_socks not installed — SOCKS proxy %s ignored. Run: pip install aiohttp-socks", safe_proxy_url_for_log(proxy_url))
-            return aiohttp.ClientSession(trust_env=gateway_trust_env())
-    return aiohttp.ClientSession(proxy=proxy_url)
 
 
 def _check_e2ee_deps() -> bool:
@@ -1236,13 +1219,17 @@ class MatrixAdapter(BasePlatformAdapter):
                 self.format_message(content), self.max_message_length, len_fn=self.message_len_fn):
             msg_content = self._build_text_message_content(chunk)
             self._apply_relation_metadata(msg_content, reply_to=reply_to, metadata=metadata)
-            try:
-                last_event_id = await self._send_room_message(chat_id, msg_content)
-                logger.info("Matrix: sent event %s to %s", last_event_id, chat_id)
-            except Exception as exc:
-                if not (self._encryption and getattr(self._client, "crypto", None)):
-                    logger.error("Matrix: failed to send to %s: %s", chat_id, exc)
-                    return SendResult(success=False, error=str(exc))
+            with track_matrix_send() as attempt:
+                try:
+                    last_event_id = await self._send_room_message(chat_id, msg_content)
+                    logger.info("Matrix: sent event %s to %s", last_event_id, chat_id)
+                    continue
+                except Exception as exc:
+                    connection_failed = attempt.never_sent(exc)
+                    if connection_failed or not (self._encryption and getattr(self._client, "crypto", None)):
+                        logger.error("Matrix: failed to send to %s: %s", chat_id, exc)
+                        return SendResult(success=False, error=str(exc),
+                                          retryable=last_event_id is None and connection_failed)
                 try:  # E2EE error: retry once after sharing keys
                     await self._client.crypto.share_keys()
                     last_event_id = await self._send_room_message(chat_id, msg_content)
@@ -2980,37 +2967,38 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
         import aiohttp
     except ImportError:
         return send_error("aiohttp not installed. Run: pip install aiohttp")
-    try:
-        # In-turn reads inside an installed secret scope: honor get_secret, no env fallback — for the
-        # homeserver too, so the scoped token is never sent to the default profile's server.
-        homeserver = (extra.get("homeserver") or get_secret("MATRIX_HOMESERVER", "") or "").rstrip("/")
-        token = getattr(pconfig, "token", None) or get_secret("MATRIX_ACCESS_TOKEN", "") or ""
-        if not homeserver or not token:
-            return send_error("Matrix not configured (MATRIX_HOMESERVER, MATRIX_ACCESS_TOKEN required)")
-        from urllib.parse import quote
-        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
-        # asyncio.wait_for, not aiohttp.ClientTimeout: cron invokes this via
-        # run_coroutine_threadsafe ("Timeout context manager should be used inside a task").
-        async with aiohttp.ClientSession() as session:
-            async def _do_send(payload):
-                txn_id = f"hermes_{int(time.time() * 1000)}_{os.urandom(4).hex()}"
-                url = f"{homeserver}/_matrix/client/v3/rooms/{quote(chat_id, safe='')}/send/m.room.message/{txn_id}"
-                async with session.put(url, headers=headers, json=payload) as resp:
-                    if resp.status not in {200, 201}:
-                        return send_error(f"Matrix API error ({resp.status}): {await resp.text()}")
-                    data = await resp.json()
-                    return {"success": True, "platform": "matrix", "chat_id": chat_id,
-                            "message_id": data.get("event_id")}
-            for payload in _standalone_payloads(message):
-                try:
-                    result = await asyncio.wait_for(_do_send(payload), timeout=30)
-                except TimeoutError:
-                    return send_error("Matrix API timeout (30s)")
-                if not result.get("success"):
-                    return result
-            return result
-    except Exception as e:
-        return send_error(f"Matrix send failed: {e}")
+    with track_matrix_send() as attempt:
+        try:
+            # In-turn reads inside an installed secret scope: honor get_secret, no env fallback — for the
+            # homeserver too, so the scoped token is never sent to the default profile's server.
+            homeserver = (extra.get("homeserver") or get_secret("MATRIX_HOMESERVER", "") or "").rstrip("/")
+            token = getattr(pconfig, "token", None) or get_secret("MATRIX_ACCESS_TOKEN", "") or ""
+            if not homeserver or not token:
+                return send_error("Matrix not configured (MATRIX_HOMESERVER, MATRIX_ACCESS_TOKEN required)")
+            from urllib.parse import quote
+            headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+            # asyncio.wait_for, not aiohttp.ClientTimeout: cron invokes this via
+            # run_coroutine_threadsafe ("Timeout context manager should be used inside a task").
+            async with aiohttp.ClientSession(trace_configs=[matrix_send_trace()]) as session:
+                async def _do_send(payload):
+                    txn_id = f"hermes_{int(time.time() * 1000)}_{os.urandom(4).hex()}"
+                    url = f"{homeserver}/_matrix/client/v3/rooms/{quote(chat_id, safe='')}/send/m.room.message/{txn_id}"
+                    async with session.put(url, headers=headers, json=payload) as resp:
+                        if resp.status not in {200, 201}:
+                            return send_error(f"Matrix API error ({resp.status}): {await resp.text()}")
+                        data = await resp.json()
+                        return {"success": True, "platform": "matrix", "chat_id": chat_id,
+                                "message_id": data.get("event_id")}
+                for payload in _standalone_payloads(message):
+                    try:
+                        result = await asyncio.wait_for(_do_send(payload), timeout=30)
+                    except TimeoutError as exc:
+                        return send_error("Matrix API timeout (30s)", nothing_sent=attempt.never_sent(exc))
+                    if not result.get("success"):
+                        return result
+                return result
+        except Exception as e:
+            return send_error(f"Matrix send failed: {e}", nothing_sent=attempt.never_sent(e))
 
 
 def _standalone_payloads(message: str) -> list[dict[str, Any]]:

@@ -16,7 +16,7 @@ import { SimplifiedSessionList } from './simplified-session-list'
 
 const noop = () => {}
 
-function mountTrigger() {
+function mountTrigger(dir: 'ltr' | 'rtl' = 'ltr') {
   const session = makeCwdSession('/www/app', { connection_id: 'local', id: 'beside', profile: 'default', title: 'Beside' })
 
   $sessions.set([session])
@@ -25,17 +25,19 @@ function mountTrigger() {
     <MemoryRouter>
       <StableNavigateProvider>
         <RootTooltipProvider>
-          <SimplifiedSessionList
-            activeSessionId={null}
-            ambiguousIds={new Set()}
-            onArchiveSession={noop}
-            onBranchSession={noop}
-            onDeleteSession={noop}
-            onResumeSession={noop}
-            onUpdate={noop}
-            pinnedIds={new Set()}
-            sessions={[session]}
-          />
+          <div dir={dir}>
+            <SimplifiedSessionList
+              activeSessionId={null}
+              ambiguousIds={new Set()}
+              onArchiveSession={noop}
+              onBranchSession={noop}
+              onDeleteSession={noop}
+              onResumeSession={noop}
+              onUpdate={noop}
+              pinnedIds={new Set()}
+              sessions={[session]}
+            />
+          </div>
         </RootTooltipProvider>
       </StableNavigateProvider>
     </MemoryRouter>
@@ -82,5 +84,30 @@ describe("a chat's … menu", () => {
     })
 
     expect(openRowMenu(trigger, 'pointer')).toEqual(['bottom', 'end'])
+  })
+
+  describe('under dir=rtl, where the sidebar sits on the right edge', () => {
+    function placeTrigger(trigger: HTMLElement, left: number) {
+      Object.defineProperty(trigger, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({ bottom: 40, height: 28, left, right: left + 28, top: 12, width: 28, x: left, y: 12 }) as DOMRect
+      })
+    }
+
+    it('opens to the left, into the canvas, top-aligned', () => {
+      const trigger = mountTrigger('rtl')
+
+      placeTrigger(trigger, window.innerWidth - 60)
+
+      expect(openRowMenu(trigger, 'pointer')).toEqual(['left', 'start'])
+    })
+
+    it('drops below, end-aligned, when the window has no room to the left', () => {
+      const trigger = mountTrigger('rtl')
+
+      placeTrigger(trigger, 40)
+
+      expect(openRowMenu(trigger, 'keyboard')).toEqual(['bottom', 'end'])
+    })
   })
 })

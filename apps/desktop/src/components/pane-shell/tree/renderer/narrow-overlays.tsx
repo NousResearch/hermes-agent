@@ -133,20 +133,23 @@ export function NarrowOverlays() {
   const [reveal, setReveal] = useState<{ id: string; pinned: boolean } | null>(null)
 
   // A chat opened from this drawer is an explicit open intent: dismiss the
-  // overlay so the transcript it revealed is actually visible. Keyed on the
+  // Portal sheet so the transcript it revealed is actually visible. Keyed on the
   // intent revision, NOT on $activeSessionId — choosing a chat that is already
   // on screen (a tile, or main) moves focus without changing the active id,
-  // and the drawer has to close in that case too. Listen rather than subscribe
-  // so remounting after an earlier open never dismisses a freshly revealed drawer.
-  useEffect(
-    () =>
-      $userSessionOpenRevision.listen(revision => {
-        if (revision !== LAUNCH_USER_SESSION_OPEN) {
-          setReveal(null)
-        }
-      }),
-    []
-  )
+  // and the sheet has to close in that case too. Listen rather than subscribe
+  // so mounting or toggling into Portal after an earlier open never dismisses a
+  // revealed drawer, and keep Classic pinned overlays untouched.
+  useEffect(() => {
+    if (!portal) {
+      return
+    }
+
+    return $userSessionOpenRevision.listen(revision => {
+      if (revision !== LAUNCH_USER_SESSION_OPEN) {
+        setReveal(null)
+      }
+    })
+  }, [portal])
 
   // The revealed overlay spans the full viewport height (inset-y-0 below), so
   // its tab strip starts at the top edge — under the native window controls

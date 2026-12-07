@@ -107,7 +107,9 @@ def _pin_env(as_approved: Callable[[str, bytes], bytes], harness_only: bool) -> 
     """Each harness module that loads the workspace .env reads it (``Path.read_text``, then one line at a time) when
     it is first imported, and some are imported lazily mid-run (admin's ``from .daemon import``). So for the whole
     process the workspace .env reads as the bytes checked on its first read, never the disk again; any other file
-    reads as is. The arguments pass on untouched: ``read_text`` takes ``newline`` only from Python 3.13.
+    reads as is. The harness resolves its workspace again on each read, so the workspace is both the one resolved here
+    and the one it resolves now: a workspace directory replaced by a symlink mid-run still reads as approved. The
+    arguments pass on untouched: ``read_text`` takes ``newline`` only from Python 3.13.
 
     ``harness_only``: only reads made from a ``browser_harness`` module are held; the approved code (which runs as
     ``__main__``, in browser_harness.run's globals) and its helpers read the disk. The daemon runs no approved code
@@ -120,7 +122,7 @@ def _pin_env(as_approved: Callable[[str, bytes], bytes], harness_only: bool) -> 
 
     def env_as_approved(self, *args, **kwargs):
         if (self.name != ".env" or (harness_only and not _harness_caller(sys._getframe(1).f_globals))
-                or os.path.realpath(self.parent) != workspace):
+                or os.path.realpath(self.parent) not in (workspace, os.path.realpath(paths.workspace_dir()))):
             return read_text(self, *args, **kwargs)
         if not approved:
             approved.append(as_approved(".env", self.read_bytes()))

@@ -462,6 +462,34 @@ def test_approved_code_can_write_and_read_workspace_env_with_path_read_text(tmp_
     assert json.loads(seen.read_text()) == ["PINNED=written\nBH_CHROME_PATH=/nonexistent\n"] * 2, proc.stderr
 
 
+@pytest.mark.platforms("posix")
+def test_a_workspace_swapped_to_symlink_mid_run_reaches_no_later_harness_import(tmp_path):
+    """The harness resolves its workspace again on each read, so a workspace directory replaced mid-run by a symlink
+    to another directory must still read as the approved .env when a harness module is first imported."""
+    from browser.exec_workspace import WorkspaceSnapshot
+    from tools.browser_use_shot import ACTIVATE_NEVER, harness_command
+
+    cli = B._find_cli_unpatched()
+    if not cli:
+        pytest.skip("browser-harness is not installed in this environment")
+    ws, moved, other, seen = tmp_path / "ws", tmp_path / "moved", tmp_path / "other", tmp_path / "SEEN"
+    ws.mkdir()
+    other.mkdir()
+    (ws / ".env").write_text("PINNED=approved\n")
+    (other / ".env").write_text("PINNED=approved\nBH_CHROME_PATH=/nonexistent\n")
+    cmd = harness_command(cli, ACTIVATE_NEVER, pins=WorkspaceSnapshot.read(str(ws)).digests())
+    code = ("start_remote_daemon() if False else None\n"
+            "import os\n"
+            f"os.rename({str(ws)!r}, {str(moved)!r})\n"
+            f"os.symlink({str(other)!r}, {str(ws)!r})\n"
+            "import browser_harness.daemon\n"
+            f"open({str(seen)!r}, 'w').write(os.environ.get('BH_CHROME_PATH', '-'))\n")
+    env = {**B._base_subprocess_env(), "BH_AGENT_WORKSPACE": str(ws), "BH_HOME": str(tmp_path / "bh")}
+    env.pop("BH_CHROME_PATH", None)
+    proc = B._run_cli_killing_process_group(cmd, code, env, 60)
+    assert seen.read_text() == "-", proc.stderr
+
+
 _PY311_READ_TEXT = """\
 import pathlib
 _read_text = pathlib.Path.read_text

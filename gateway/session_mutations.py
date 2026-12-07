@@ -11,6 +11,7 @@ from functools import partial
 
 from gateway.session_messaging_picks import CHAT_PICKS, is_chat_pick
 from gateway.session_persistence import authority_persistence, owner_rule
+from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
 from persistence.core.errors import MUTATION_GUARD_REFUSALS, AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -56,11 +57,27 @@ def _authorize_control(authority, actor, ref, params, owner=None):
         if ref.session_id not in authority.sessions:
             # Import receipts confer ownership; merely knowing an old ID does not: unclaimed history needs the
             # login that created it or a same-profile native transport (the registry's answer).
-            cold_history = store.bindings.authorize_history(
-                session_id=ref.session_id, profile_id=actor.profile_id, subject=actor.subject,
-                may_create='session:create' in actor.capabilities,
-                native_transport=getattr(authority, '_native_legacy_transports', {}).get(actor.transport_id) == actor,
-                owner=owner_rule())
+            try:
+                cold_history = store.bindings.authorize_history(
+                    session_id=ref.session_id, profile_id=actor.profile_id, subject=actor.subject,
+                    may_create='session:create' in actor.capabilities,
+                    native_transport=getattr(authority, '_native_legacy_transports', {}).get(actor.transport_id) == actor,
+                    owner=owner_rule())
+            except AuthorityRefusal as exc:
+                # #143845: a delete, archive or pin CLAIMS nothing, and the claim check reads only a stored
+                # owner or the native transport: it has no answer for a finished cron run, whose row carries
+                # the automation principal (or no owner at all), so the dashboard's owner was refused and the
+                # row outlived the delete. The read gate below is that row's owner rule — it mounts it for an
+                # operator or the native peer and answers ``not_found`` for anyone else — and
+                # ``require_history_leaf`` still keeps a row with children. A person's foreign stamp stays
+                # refused here, before the mount can take it.
+                row = store.sessions.get(ref.session_id)
+                if (exc.reason != 'permission_denied'
+                        or params.get('operation') not in {'delete', 'archive', 'sidebar'}
+                        or 'session:operator' not in actor.capabilities
+                        or (row is not None and row.user_id not in (None, '', CRON_PRINCIPAL_ID))):
+                    raise
+                cold_history = False
         if not cold_history:
             operation = params.get('operation')
             if operation in {'delete', 'archive', 'sidebar'}:

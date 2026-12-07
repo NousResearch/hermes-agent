@@ -110,6 +110,12 @@ export function invalidateProfileScopedQueries(): void {
     predicate: query => {
       const root = query.queryKey[0]
 
+      // Owner-keyed job discovery and polling have their own lifecycle. A
+      // route switch must not recheck other owners' downloads or installs.
+      if (root === 'local-models' && query.queryKey[3] === 'jobs') {
+        return false
+      }
+
       return typeof root !== 'string' || !PROFILE_INDEPENDENT_QUERY_ROOTS.has(root)
     }
   })

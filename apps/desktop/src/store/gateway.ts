@@ -782,6 +782,9 @@ async function reconnectSecondary(entry: Secondary): Promise<void> {
 
   try {
     await openSecondary(entry)
+    if (entry.wantOpen && isOpen(entry.gateway) && entry.connection) {
+      g.config?.onSecondaryReconnected?.(entry.connectionId ?? null, entry.profile, entry.connection.baseUrl)
+    }
   } catch (error) {
     // Restart the background-request cooldown from the ladder's own failure too, or a poll
     // could slip a dial in between two ladder attempts on an older, expired window.

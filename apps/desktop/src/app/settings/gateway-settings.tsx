@@ -907,7 +907,14 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
           />
         ) : null}
 
-        {embedded ? null : <GatewayPageTail envOverride={state.envOverride} keychain={keychainEncryption} mode={state.mode} standalone={standalone} />}
+        {embedded ? null : (
+          <GatewayPageTail
+            envOverride={state.envOverride}
+            keychain={keychainEncryption}
+            mode={state.mode}
+            standalone={standalone}
+          />
+        )}
       </SettingsOverview>
 
       {/* Plain-text token opt-in: gated when secure storage is unavailable and a

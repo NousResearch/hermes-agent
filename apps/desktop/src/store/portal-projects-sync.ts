@@ -8,6 +8,7 @@ import {
 } from '@/api/sessions'
 import type { SidebarProjectTree } from '@/app/chat/sidebar/projects/workspace-groups'
 import type { ProjectMembershipEdit, SessionInfo } from '@/hermes'
+import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import {
   deltaSessionExclusionKey,
@@ -23,6 +24,8 @@ import { notifyError } from '@/store/notifications'
 import { scopedPinnedIdsForConnection } from '@/store/pinned-session-hints'
 import {
   $portalAgentProjects,
+  $portalLocalProjectSessions,
+  $portalNonExplicitShelfSessions,
   $portalProjectExpanded,
   $portalProjectSessions,
   agentPortalProjectsFor,
@@ -64,12 +67,16 @@ import {
   upsertPortalProject
 } from '@/store/portal-projects'
 import {
+  $portalNoProjectPreviewSessions,
   capturePortalCarrySource,
   carryPortalSession,
+  hydrateCarriedPortalSession,
+  patchPortalNoProjectPreviewSessionProjectId,
   portalCarryClock,
   type PortalCarrySource,
   portalCarrySourceIsCurrent,
-  reconcilePortalCarriedSessions
+  reconcilePortalCarriedSessions,
+  setPortalNoProjectPreviewSessions
 } from '@/store/portal-projects-carried'
 import { $activeGatewayProfile } from '@/store/profile'
 import { PROJECT_SESSIONS_PAGE_SIZE, refreshProjects, refreshProjectTree } from '@/store/projects'
@@ -235,6 +242,14 @@ export function sessionRowMatchesPortalOwner(
   )
 }
 
+const NON_CHAT_NO_PROJECT_SOURCES = new Set(['acp', 'cron', 'kanban', 'oneshot', 'subagent', 'tool'])
+
+function isSidebarChatSource(source: null | string | undefined): boolean {
+  const id = normalizeSessionSource(source)
+
+  return !id || (!NON_CHAT_NO_PROJECT_SOURCES.has(id) && !isMessagingSource(id))
+}
+
 export function patchLoadedSessionProjectId(
   owner: AgentSidebarOwner,
   sessionId: string,
@@ -272,13 +287,14 @@ export function patchLoadedSessionProjectId(
   }
 
   const hydrated = patchHydratedSessionProjectId(owner, sessionId, projectId)
+  const previewPatched = patchPortalNoProjectPreviewSessionProjectId(owner, sessionId, projectId)
 
   // A chat outside the `$sessions` window keeps its row where the move put it (a local-only project or
   // the loose list render only loaded rows), after its source project's list moves on. A write sent
   // before its owner was renamed or deleted carries nothing, even from a cache refilled since.
   if (portalCarrySourceIsCurrent(owner, source)) {
     carryPortalSession(owner, sessionId, projectId, {
-      hydrated: hydrated ?? source?.row,
+      hydrated: hydrated ?? previewPatched ?? source?.row,
       loaded,
       tombstones: source?.tombstones
     })
@@ -391,18 +407,43 @@ export function portalSessionRowFor(
   }
 
   const prefix = portalProjectCacheKey(owner, '')
+  const match = (item: SessionInfo) => item.id === sessionId || sessionMatchesStoredId(item, sessionId)
 
   for (const [key, entry] of Object.entries(hydrated)) {
     if (!key.startsWith(prefix)) {
       continue
     }
 
-    const match = (item: SessionInfo) => item.id === sessionId || sessionMatchesStoredId(item, sessionId)
     const row = entry.sessions?.find(match) ?? entry.shelfSessions?.find(match)
 
     if (row) {
       return row
     }
+  }
+
+  for (const [key, entry] of Object.entries($portalLocalProjectSessions.get())) {
+    if (!key.startsWith(prefix)) {
+      continue
+    }
+
+    const hit = entry.rows.find(item => item.filedId === sessionId || match(item.row))
+
+    if (hit) {
+      return hit.row
+    }
+  }
+
+  const ownerKey = agentSidebarKey(owner)
+  const loosePreview = $portalNoProjectPreviewSessions.get()[ownerKey]?.find(match)
+
+  if (loosePreview) {
+    return loosePreview
+  }
+
+  const nonExplicitShelf = $portalNonExplicitShelfSessions.get()[ownerKey]?.find(match)
+
+  if (nonExplicitShelf) {
+    return nonExplicitShelf
   }
 
   return options.unrouted ? liveRows.find(row => sessionMatchesStoredId(row, sessionId)) : undefined
@@ -904,6 +945,8 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
         }
       : { preview_limit: 3, profile: owner.profile }
     const treeFetchStartedAt = nextDeltaFenceTick()
+    const treeMembershipEpoch = captureMembershipWriteEpoch()
+    const treeCarryClock = portalCarryClock()
 
     const [listResult, treeResult] = await Promise.allSettled([
       requestGatewayForAgent<{ projects?: BackendProjectRecord[] }>(
@@ -940,6 +983,20 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
         removalSnapshot
       )
       setPortalNonExplicitShelfSessions(owner, nonExplicitShelf)
+      const noProjectPreview = keepLandedPortalMemberships(
+        dropTombstonedPortalRows(
+          allNodes
+            .filter(node => node.isNoProject)
+            .flatMap(node => node.previewSessions ?? [])
+            .filter(row => !row.archived && !row.hidden && isSidebarChatSource(row.source)),
+          removalSnapshot
+        ),
+        treeMembershipEpoch
+      )
+      setPortalNoProjectPreviewSessions(owner, noProjectPreview)
+      if (previewRows.length > 0) {
+        reconcilePortalCarriedSessions(owner, previewRows, treeCarryClock)
+      }
       recordDeltaRefreshCommit({
         connectionId: owner.connectionId,
         kind: 'owner',
@@ -1284,6 +1341,18 @@ export async function moveSessionToPortalProjectSynced(
   }
 
   moveSessionToPortalProject(owner, sessionId, project?.id ?? null, options)
+
+  if (project === null && options?.detach) {
+    const loaded = ownerLoadedSessions(owner).some(row => sessionMatchesStoredId(row, sessionId))
+
+    if (!loaded) {
+      const hydrated = portalSessionRowFor([], $portalProjectSessions.get(), owner, sessionId)
+
+      if (hydrated) {
+        hydrateCarriedPortalSession(owner, sessionId, hydrated, captureSessionTombstoneGenerations())
+      }
+    }
+  }
 
   if (project?.backend && project.path) {
     try {

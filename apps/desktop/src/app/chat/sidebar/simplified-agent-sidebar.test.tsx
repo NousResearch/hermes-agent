@@ -40,7 +40,12 @@ import {
   requestSessionSearchFocus,
   setSidebarOpen
 } from '@/store/layout'
-import { $portalCarriedSessions, carryPortalSession } from '@/store/portal-projects-carried'
+import {
+  $portalCarriedSessions,
+  $portalNoProjectPreviewSessions,
+  carryPortalSession,
+  setPortalNoProjectPreviewSessions
+} from '@/store/portal-projects-carried'
 import type * as ProfileModule from '@/store/profile'
 import {
   $activeGatewayProfile,
@@ -175,6 +180,7 @@ describe('Portal sidebar', () => {
     $sessionListPinDragging.set(false)
     $worktreeDialog.set(null)
     $portalCarriedSessions.set({})
+    $portalNoProjectPreviewSessions.set({})
     $sidebarPinsOpen.set(true)
     $sidebarRecentsOpen.set(true)
     $sidebarShowArchived.set(false)
@@ -237,6 +243,33 @@ describe('Portal sidebar', () => {
     act(() => tombstoneSessions(['moved-older']))
     expect(screen.queryByText('Older moved chat')).toBeNull()
     untombstoneSessions(['moved-older'])
+  })
+
+  it('lists an older detached chat from __no_project__ preview after reload without duplicating once loaded', () => {
+    const olderDetached = makeSessionInfo({
+      id: 'older-detached',
+      last_active: 1,
+      profile: 'default',
+      project_id: '',
+      started_at: 1,
+      title: 'Detached after reload'
+    })
+
+    setPortalNoProjectPreviewSessions({ connectionId: null, profile: 'default' }, [olderDetached])
+    mount()
+
+    expect(screen.getAllByText('Detached after reload')).toHaveLength(1)
+
+    // When Load more later loads the same session into $sessions with an updated title, it deduplicates cleanly.
+    act(() => {
+      $sessions.set([
+        ...$sessions.get(),
+        { ...olderDetached, title: 'Detached after reload (loaded)' }
+      ])
+    })
+
+    expect(screen.queryByText('Detached after reload')).toBeNull()
+    expect(screen.getAllByText('Detached after reload (loaded)')).toHaveLength(1)
   })
 
   it('does not list a carried chat of this machine under a remote one', () => {

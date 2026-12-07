@@ -64,3 +64,32 @@ export const expandTokens = (tokens: ComposerToken[]) => {
       })
       .trim()
 }
+
+/**
+ * Remove each image token's label from `value`, taking one adjacent space with it so no gap is
+ * left behind. A chip is ordinary text, so a command typed after one does not begin the line;
+ * stripping the labels is how `/images` after an attachment is still recognised as a command.
+ */
+export const stripImageLabels = (value: string, tokens: readonly ComposerToken[]): string => {
+  let out = value
+
+  for (const token of tokens) {
+    if (token.kind !== 'image' || !token.label) {
+      continue
+    }
+
+    let at = out.indexOf(token.label)
+
+    while (at >= 0) {
+      const before = at > 0 && (out[at - 1] === ' ' || out[at - 1] === '\t')
+      const end = at + token.label.length
+      const after = !before && (out[end] === ' ' || out[end] === '\t')
+      const start = before ? at - 1 : at
+
+      out = out.slice(0, start) + out.slice(after ? end + 1 : end)
+      at = out.indexOf(token.label)
+    }
+  }
+
+  return out.trim()
+}

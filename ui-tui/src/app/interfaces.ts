@@ -433,6 +433,8 @@ export interface ComposerActions {
   /** Attach several images in order to the destination current at the call; stops on any change. */
   attachImagePaths: (paths: readonly string[], options?: { followTyping?: boolean }) => Promise<void>
   clearIn: () => void
+  /** Clear the composer, releasing any pending images at the gateway first. */
+  discardDraft: () => void
   stage?: (text: string, display?: string, destination?: SubmissionDestination, attachments?: QueueItem['attachments']) => QueueItem
   dequeue: (retry?: boolean) => QueueItem | undefined
   enqueue: (text: string, display?: string, destination?: SubmissionDestination, attachments?: QueueItem['attachments']) => QueueItem | void
@@ -592,6 +594,9 @@ export interface GatewayEventHandlerContext {
 export interface SlashSubmission {
   attachments: Array<{ path: string; mime: string }>
   expand: (text: string) => string
+  /** Paths of the images the draft was carrying, in chip order, whether or not they carry a MIME
+   *  hint. A command that manages attachments works from these. */
+  images?: string[]
 }
 
 /** `typed` is false for programmatic calls (a picker re-issuing `/model <x>`, the backend's alias

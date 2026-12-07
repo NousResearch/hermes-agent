@@ -93,6 +93,23 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
 
     const stale = () => flight !== ctx.slashFlightRef.current || !isCurrentDestination(destination)
 
+    // A pending image rides on this submission, but only a skill/send dispatch actually sends it.
+    // Every other outcome — a local command, an exec read, a prefill, an error — ends with the
+    // composer cleared and the image still staged, and the next ordinary turn would send an image
+    // the user believed they had thrown away. `/images` manages that state itself, and the two
+    // attach commands are adding to it, not discarding it.
+    const keepsStaged = parsed.name === 'images' || parsed.name === 'image' || parsed.name === 'paste'
+
+    const releaseStaged = () => {
+      if (keepsStaged || !sid) {
+        return
+      }
+
+      for (const attachment of submission?.attachments ?? []) {
+        void gw.request('image.detach', { path: attachment.path, session_id: sid }).catch(() => undefined)
+      }
+    }
+
     const guarded =
       <T>(fn: (r: T) => void) =>
       (r: null | T): void => {
@@ -102,6 +119,8 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
       }
 
     const guardedErr = (e: unknown) => {
+      releaseStaged()
+
       if (!stale()) {
         sys(isUnsupportedCommand(e) ? describeSlashExecError(parsed.name, e) : `error: ${rpcErrorMessage(e)}`)
       }
@@ -110,7 +129,17 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
     const offers = (command: string) =>
       gw?.isCanonical ? tuiOffersSlashCommand(command, catalog, findSlashCommand) : !isRetiredSlashCommand(command, catalog)
 
-    const runCtx: SlashRunCtx = { ...ctx, flight, guarded, guardedErr, offers, sid, stale, ui }
+    const runCtx: SlashRunCtx = {
+      ...ctx,
+      flight,
+      guarded,
+      guardedErr,
+      images: submission?.images ?? [],
+      offers,
+      sid,
+      stale,
+      ui
+    }
 
     const found = findSlashCommand(parsed.name)
 
@@ -118,6 +147,8 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
       countTyped()
       // A programmatic call (a picker's re-issue, an alias re-dispatch) is not the user's command.
       found.run(parsed.arg, typed ? { ...runCtx, ran: observer(gw, parsed.name, parsed.arg, sid) } : runCtx, cmd)
+
+      releaseStaged()
 
       return true
     }
@@ -132,6 +163,8 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
       if (err) {
         sys(err)
       }
+
+      releaseStaged()
 
       return true
     }
@@ -195,6 +228,8 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
       if (d.type === 'exec' || d.type === 'plugin') {
         // The shared owner answers its slash.exec reads as `{type: 'exec'}`; they page like
         // main's bare `{output}` did. command.dispatch output keeps its system line.
+        releaseStaged()
+
         return fromExec && d.output ? showOutput(d.output) : sys(d.output || '(no output)')
       }
 
@@ -240,6 +275,9 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
           sys(d.notice)
         }
 
+        // Nothing is sent, so a pending image has nowhere to go.
+        releaseStaged()
+
         if (d.message) {
           ctx.composer.setInput(d.message)
         }
@@ -259,6 +297,7 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
 
         const body = r?.output || `/${parsed.name}: no output`
 
+        releaseStaged()
         showOutput(r?.warning ? `warning: ${r.warning}\n${body}` : body)
       })
       .catch((execErr: unknown) => {

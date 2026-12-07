@@ -5,7 +5,7 @@ import { completionToApplyOnSubmit } from '@hermes/shared/slash-input'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
 import { TYPING_IDLE_MS } from '../config/timing.js'
-import { expandTokens, imageAttachments } from '../domain/attachments.js'
+import { expandTokens, imageAttachments, stripImageLabels } from '../domain/attachments.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import { queueItem, type QueueItem } from '../hooks/useQueue.js'
 import { t } from '../i18n/runtime.js'
@@ -356,6 +356,11 @@ export function useSubmission(opts: UseSubmissionOptions) {
       const submission = prepareSubmission(full, submissionTokens)
       const toHistory = submission.text
 
+      // A chip is ordinary text in the draft, so a command typed after one does not start the
+      // line. Slash-ness is decided on the text without the chips; pastes keep their collapsed
+      // form so the transcript row stays compact.
+      const commandText = stripImageLabels(full, submissionTokens).trim()
+
       // Expanded here, before clearIn() empties the tokens the async rewind would expand against;
       // the tokens ride along so a rewind that cuts nothing restores the draft whole.
       if (sendPendingRewind({ ...submission, tokens: submissionTokens }, getUiState().sid)) {
@@ -386,13 +391,13 @@ export function useSubmission(opts: UseSubmissionOptions) {
         }
       }
 
-      if (looksLikeSlashCommand(full)) {
-        const slash = prepareSlashSubmission(full, submissionTokens)
+      if (looksLikeSlashCommand(commandText)) {
+        const slash = prepareSlashSubmission(commandText, submissionTokens)
 
         appendMessage({ kind: 'slash', role: 'system', text: slash.display })
         composerActions.pushHistory(toHistory)
 
-        const parsed = parseSlashCommand(full)
+        const parsed = parseSlashCommand(commandText)
 
         if (parsed.name === 'queue' || parsed.name === 'q') {
           // The catalog advertises list/edit/rm/move/clear. Enqueueing those words
@@ -426,7 +431,11 @@ export function useSubmission(opts: UseSubmissionOptions) {
           composerActions.clearIn()
           // Image tokens are labels in the command; the descriptors and their
           // expander ride along so a skill/alias send still carries the image.
-          slashRef.current(slash.command, { attachments: submission.attachments, expand: expandTokens(submissionTokens) })
+          slashRef.current(slash.command, {
+            attachments: submission.attachments,
+            expand: expandTokens(submissionTokens),
+            images: submissionTokens.filter(token => token.kind === 'image').map(token => token.path)
+          })
         }
 
         return

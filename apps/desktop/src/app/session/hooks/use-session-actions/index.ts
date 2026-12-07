@@ -974,7 +974,7 @@ export function useSessionActions({
         )
 
         const legacyOwnerProfile =
-          options?.route === undefined &&
+          options?.route == null &&
           !capturedRoute &&
           requestedProfile !== null &&
           requestedProfile !== 'default' &&

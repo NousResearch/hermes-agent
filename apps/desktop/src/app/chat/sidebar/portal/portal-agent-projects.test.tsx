@@ -477,7 +477,8 @@ describe('PortalAgentProjects New chat (HADESK-437)', () => {
 
     expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
       claimPendingProject: true,
-      profile: 'default'
+      profile: 'default',
+      route: null
     })
   })
 

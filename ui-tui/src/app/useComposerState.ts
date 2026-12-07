@@ -355,6 +355,26 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
   )
 
   /**
+   * Abandon the draft AND release what it was holding. Ctrl+C / Esc Esc / a cancelled queue edit
+   * use this; a submit does not — its attachments ride along to the turn, so `clearIn` stays the
+   * plain reset there. Left staged, an image the user believed they had thrown away rides along
+   * on the next ordinary turn instead.
+   */
+  const discardDraft = useCallback(() => {
+    const sid = getUiState().sid
+
+    if (sid) {
+      for (const token of tokensRef.current) {
+        if (token.kind === 'image') {
+          void gw.request('image.detach', { path: token.path, session_id: sid }).catch(() => {})
+        }
+      }
+    }
+
+    clearIn()
+  }, [clearIn, gw])
+
+  /**
    * A result inserting `text` at `cursor` of the draft it started on. Other
    * results may land on that draft first, so `land` re-places the insertion on
    * the composer's live value, after the insertions that landed since this
@@ -951,6 +971,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
       attachImagePaths,
       clearIn,
       collapsePaste,
+      discardDraft,
       stage,
       dequeue,
       enqueue,
@@ -978,6 +999,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
       appendText,
       attachImagePaths,
       clearIn,
+      discardDraft,
       stage,
       dequeue,
       enqueue,

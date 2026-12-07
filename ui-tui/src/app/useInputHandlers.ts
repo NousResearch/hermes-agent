@@ -163,7 +163,7 @@ function runDoubleEsc(o: {
       cActions.pushHistory(cState.input)
     }
 
-    cActions.clearIn()
+    cActions.discardDraft()
     // Esc Esc over the prefilled prompt also drops the armed edit.
     cancelPendingRewind(actions.sys)
 
@@ -849,7 +849,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
     // explicitly promises "Esc cancel", so honoring it takes priority over the
     // implicit selection-dismissal convention. Without an active edit, fall through.
     if (key.escape && cState.queueEditIdx !== null) {
-      return cActions.clearIn()
+      return cActions.discardDraft()
     }
 
     if (key.escape && terminal.hasSelection) {
@@ -907,7 +907,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
     if (isCtrl(key, ch, 'x') && cState.queueEditIdx !== null) {
       cActions.removeQueue(cState.queueEditIdx)
 
-      return cActions.clearIn()
+      return cActions.discardDraft()
     }
 
     if (isCtrl(key, ch, 'x')) {
@@ -944,7 +944,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       if (ctrlC === 'clear') {
         cancelPendingRewind(actions.sys)
 
-        return cActions.clearIn()
+        return cActions.discardDraft()
       }
 
       if (ctrlC === 'interrupt' && live.sid) {

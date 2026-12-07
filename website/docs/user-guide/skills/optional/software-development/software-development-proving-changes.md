@@ -29,7 +29,7 @@ Prove a change works: base-vs-head runs and evidence.
 The following is the complete skill definition that Hermes loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
 :::
 
-# Proving Changes
+# Proving Changes Skill
 
 Builds the evidence a skeptical reviewer needs to ship a fix or feature
 without reading the code: the failure captured on the unchanged code, the
@@ -55,6 +55,24 @@ exploratory QA of an app (`dogfood`).
 A git checkout of the code and a way to run it the way its users do. No extra
 installs; `hermes verify --detect-only` prints the build/test/start recipe it
 detects for a project if you do not know how to start it.
+
+## How to Run
+
+Install once with
+`terminal(command="hermes skills install official/software-development/proving-changes")`,
+then invoke it with the change to prove, e.g.
+`/proving-changes the add() fix in calc.py`. It is an optional skill, so it is
+not offered automatically from a "prove it" request; invoke it by name.
+
+## Quick Reference
+
+- Base tree: `git worktree add {scratch_dir}/base {base_sha}` (never `git stash`)
+- Which code ran: `git -C {tree} rev-parse HEAD`, plus a log line or version
+- Start recipe: `hermes verify --detect-only`
+- State readback: `sqlite3 -readonly {home}/state.db`
+- Levels: shipped product > full local stack > real component + neighbors >
+  integration test > unit test with mocks
+- Report: one-line level, per-case before/after/expected, evidence, not proven
 
 ## Procedure
 

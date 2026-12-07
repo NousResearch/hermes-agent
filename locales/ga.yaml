@@ -1388,6 +1388,12 @@ platform:
       running: "Ag rith `/{command}`…"
     handoff:
       seed: ":thread: Aistriú Hermes — *{name}*"
+  photon:
+    approval:
+      tap_legend: "Nó tapáil 👍 chun ceadú uair amháin, 👎 chun diúltú."
+      tap_legend_deny_only: "Nó tapáil 👎 chun diúltú."
+      deny_only: "Ní féidir ach diúltú don leid seo. Tapáil 👎 air."
+      expired: "Tá an leid cheadaithe seo imithe in éag. Rith an t-ordú arís más mian leat é a cheadú fós."
   matrix:
     handoff:
       default_name: "Seisiún Hermes"

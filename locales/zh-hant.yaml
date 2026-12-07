@@ -1388,6 +1388,12 @@ platform:
       running: "正在執行 `/{command}`…"
     handoff:
       seed: ":thread: Hermes 交接 — *{name}*"
+  photon:
+    approval:
+      tap_legend: "或點按 👍 核准一次，點按 👎 拒絕。"
+      tap_legend_deny_only: "或點按 👎 拒絕。"
+      deny_only: "此請求只能被拒絕。請對其點按 👎。"
+      expired: "此核准請求已過期。如果仍要核准，請重新執行該指令。"
   matrix:
     handoff:
       default_name: "Hermes 工作階段"

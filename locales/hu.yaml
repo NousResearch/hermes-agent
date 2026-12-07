@@ -1405,6 +1405,12 @@ platform:
       running: "`/{command}` futtatása…"
     handoff:
       seed: ":thread: Hermes átadás — *{name}*"
+  photon:
+    approval:
+      tap_legend: "Vagy koppints a 👍 ikonra az egyszeri jóváhagyáshoz, a 👎 ikonra az elutasításhoz."
+      tap_legend_deny_only: "Vagy koppints a 👎 ikonra az elutasításhoz."
+      deny_only: "Ez a kérés csak elutasítható. Koppints rá a 👎 ikonnal."
+      expired: "Ez a jóváhagyási kérés lejárt. Futtasd újra a parancsot, ha még jóvá szeretnéd hagyni."
   matrix:
     handoff:
       default_name: "Hermes-munkamenet"

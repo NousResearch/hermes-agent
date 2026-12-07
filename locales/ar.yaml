@@ -1388,6 +1388,12 @@ platform:
       running: "جارٍ تشغيل `/{command}`…"
     handoff:
       seed: ":thread: تسليم Hermes — *{name}*"
+  photon:
+    approval:
+      tap_legend: "أو اضغط 👍 للموافقة مرة واحدة، أو 👎 للرفض."
+      tap_legend_deny_only: "أو اضغط 👎 للرفض."
+      deny_only: "يمكن رفض هذا الطلب فقط. اضغط 👎 عليه."
+      expired: "انتهت صلاحية طلب الموافقة هذا. شغّل الأمر مرة أخرى إذا كنت ما زلت تريد الموافقة عليه."
   matrix:
     handoff:
       default_name: "جلسة Hermes"

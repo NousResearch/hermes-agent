@@ -48,6 +48,7 @@ from gateway.platforms.helpers import MessageDeduplicator, bounded_put, cancel_t
 from gateway.platforms.send_targets import regex_stripped_parser
 from utils import atomic_json_write
 
+from .approval import PhotonApprovalBase
 from .auth import load_project_credentials
 # Sidecar dir resolution is lazy (never at import): it probes the filesystem and may
 # mirror files. Tests monkeypatch sidecar_paths._SIDECAR_DIR.
@@ -673,12 +674,13 @@ def _guess_mime(path: str) -> Optional[str]:
 
 # -- Adapter -------------------------------------------------------------------
 
-class PhotonAdapter(BasePlatformAdapter):
+class PhotonAdapter(PhotonApprovalBase):
     """Bidirectional bridge to Photon Spectrum via the Node spectrum-ts sidecar."""
 
     MAX_MESSAGE_LENGTH = _MAX_MESSAGE_LENGTH
     SUPPORTS_MESSAGE_EDITING = False  # no edit API: streaming must not leave a stale cursor (▉)
     serial_receive_loop = True  # the /inbound NDJSON loop awaits each line before reading the next
+    _EA_CARD_CAP = _MAX_MESSAGE_LENGTH - 600  # leaves room for the approval legend; send() cuts past the cap
 
     def __init__(self, config: PlatformConfig):
         super().__init__(config, Platform("photon"))
@@ -721,6 +723,7 @@ class PhotonAdapter(BasePlatformAdapter):
         self._last_upstream_activity = 0.0  # monotonic; watchdog skips probe if traffic proved liveness
         self._dedup = MessageDeduplicator(max_size=_DEDUP_MAX_SIZE, ttl_seconds=_DEDUP_WINDOW_SECONDS)  # at-least-once stream
         self._sent_message_ids: dict[str, float] = {}  # only reactions targeting OUR sends are routed
+        self._init_approval_state()
         self._last_inbound_by_chat: dict[str, str] = {}  # default target for the react action
         self._recent_richlinks_by_chat: dict[str, float] = {}  # coalesce preview-art attachments
         self._typing_last_sent: dict[str, float] = {}
@@ -998,6 +1001,8 @@ class PhotonAdapter(BasePlatformAdapter):
             # Only tapbacks on messages WE sent are addressed to the bot. Checked before the
             # mention gate: a tapback never carries a wake word.
             target_id = content.get("targetMessageId")
+            if await self._handle_approval_tapback(space_id, chat_type, target_id, content.get("emoji"), sender_id):
+                return
             is_ours = content.get("targetDirection") == "outbound" or (
                 target_id and target_id in self._sent_message_ids)
             if not is_ours:

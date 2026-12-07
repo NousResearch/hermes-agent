@@ -1388,6 +1388,12 @@ platform:
       running: "Executando `/{command}`…"
     handoff:
       seed: ":thread: Transferência do Hermes — *{name}*"
+  photon:
+    approval:
+      tap_legend: "Ou toque em 👍 para aprovar uma vez, 👎 para negar."
+      tap_legend_deny_only: "Ou toque em 👎 para negar."
+      deny_only: "Este pedido só pode ser negado. Toque em 👎 nele."
+      expired: "Este pedido de aprovação expirou. Execute o comando novamente se ainda quiser aprová-lo."
   matrix:
     handoff:
       default_name: "Sessão do Hermes"

@@ -1388,6 +1388,12 @@ platform:
       running: "Führe `/{command}` aus…"
     handoff:
       seed: ":thread: Hermes-Übergabe — *{name}*"
+  photon:
+    approval:
+      tap_legend: "Oder tippe 👍 zum einmaligen Genehmigen, 👎 zum Ablehnen."
+      tap_legend_deny_only: "Oder tippe 👎 zum Ablehnen."
+      deny_only: "Diese Anfrage kann nur abgelehnt werden. Tippe 👎 darauf."
+      expired: "Diese Genehmigungsanfrage ist abgelaufen. Führe den Befehl erneut aus, wenn du ihn noch genehmigen möchtest."
   matrix:
     handoff:
       default_name: "Hermes-Sitzung"

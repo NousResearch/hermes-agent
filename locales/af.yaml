@@ -1388,6 +1388,12 @@ platform:
       running: "Voer `/{command}` uit…"
     handoff:
       seed: ":thread: Hermes-oorhandiging — *{name}*"
+  photon:
+    approval:
+      tap_legend: "Of tik 👍 om een keer goed te keur, 👎 om te weier."
+      tap_legend_deny_only: "Of tik 👎 om te weier."
+      deny_only: "Hierdie versoek kan net geweier word. Tik 👎 daarop."
+      expired: "Hierdie goedkeuringsversoek het verval. Voer die opdrag weer uit as jy dit steeds wil goedkeur."
   matrix:
     handoff:
       default_name: "Hermes-sessie"

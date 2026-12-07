@@ -1388,6 +1388,12 @@ platform:
       running: "Виконуємо `/{command}`…"
     handoff:
       seed: ":thread: Передача Hermes — *{name}*"
+  photon:
+    approval:
+      tap_legend: "Або натисніть 👍, щоб дозволити один раз, або 👎, щоб відхилити."
+      tap_legend_deny_only: "Або натисніть 👎, щоб відхилити."
+      deny_only: "Цей запит можна лише відхилити. Натисніть на ньому 👎."
+      expired: "Термін дії цього запиту на підтвердження минув. Запустіть команду знову, якщо все ще хочете її дозволити."
   matrix:
     handoff:
       default_name: "Сеанс Hermes"

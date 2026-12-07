@@ -1388,6 +1388,12 @@ platform:
       running: "`/{command}` を実行中…"
     handoff:
       seed: ":thread: Hermes ハンドオフ — *{name}*"
+  photon:
+    approval:
+      tap_legend: "または 👍 で一度だけ承認、👎 で拒否できます。"
+      tap_legend_deny_only: "または 👎 で拒否できます。"
+      deny_only: "このリクエストは拒否のみ可能です。👎 をタップしてください。"
+      expired: "この承認リクエストは期限切れです。承認したい場合はコマンドをもう一度実行してください。"
   matrix:
     handoff:
       default_name: "Hermes セッション"

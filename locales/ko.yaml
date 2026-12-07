@@ -1388,6 +1388,12 @@ platform:
       running: "`/{command}` 실행 중…"
     handoff:
       seed: ":thread: Hermes 인계 — *{name}*"
+  photon:
+    approval:
+      tap_legend: "또는 👍 를 눌러 한 번 승인하고, 👎 를 눌러 거부하세요."
+      tap_legend_deny_only: "또는 👎 를 눌러 거부하세요."
+      deny_only: "이 요청은 거부만 할 수 있습니다. 👎 를 누르세요."
+      expired: "이 승인 요청은 만료되었습니다. 계속 승인하려면 명령을 다시 실행하세요."
   matrix:
     handoff:
       default_name: "Hermes 세션"

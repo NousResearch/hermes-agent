@@ -1388,6 +1388,12 @@ platform:
       running: "`/{command}` çalıştırılıyor…"
     handoff:
       seed: ":thread: Hermes devri — *{name}*"
+  photon:
+    approval:
+      tap_legend: "Ya da bir kez onaylamak için 👍, reddetmek için 👎 simgesine dokunun."
+      tap_legend_deny_only: "Ya da reddetmek için 👎 simgesine dokunun."
+      deny_only: "Bu istek yalnızca reddedilebilir. Üzerine 👎 ile dokunun."
+      expired: "Bu onay isteğinin süresi doldu. Yine de onaylamak istiyorsanız komutu yeniden çalıştırın."
   matrix:
     handoff:
       default_name: "Hermes oturumu"

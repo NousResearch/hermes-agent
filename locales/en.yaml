@@ -1447,6 +1447,12 @@ platform:
     handoff:
       seed: ":thread: Hermes handoff — *{name}*"
 
+  photon:
+    approval:
+      tap_legend: "Or tap 👍 to approve once, 👎 to deny."
+      tap_legend_deny_only: "Or tap 👎 to deny."
+      deny_only: "This prompt can only be denied. Tap 👎 on it."
+      expired: "This approval prompt has expired. Run the command again if you still want to approve it."
   matrix:
     handoff:
       default_name: "Hermes session"

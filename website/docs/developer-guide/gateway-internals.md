@@ -380,10 +380,12 @@ works without a service, including with no messaging platforms configured.
 `hermes setup`, quick setup, and `hermes gateway setup` ask interactive users once, with
 **Yes** as the default (`[Y/n]`), whether or not a messaging platform is connected yet:
 
-> Install the gateway service so Hermes starts automatically at login and keeps mobile, messaging, and routines connected?
+> Run Hermes in the background at login? Routines and phone connections work without opening Hermes.
 
-Hermes-Setup shows the same choice as a checked-by-default box: **Keep Hermes running in the
-background** ("Start at login so mobile, messaging, and routines stay connected.").
+Hermes-Setup and Desktop onboarding show the same choice as a switch that is on by default:
+**Run Hermes in the background at login**, with an info tooltip: "Routines and phone connections
+work without opening the app. If this is off, open Hermes after you log in to use them. You can
+change this anytime in Settings → System → Startup."
 
 The profile's `gateway.service_install_choice` stores `null`, `install`, or `decline`.
 Whichever surface asks first (CLI setup, the installers, Hermes-Setup, Desktop onboarding)

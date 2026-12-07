@@ -67,13 +67,13 @@ export default function Success() {
 
       {gatewayService === 'installed' && !error && (
         <p className="m-0 font-mono text-xs text-muted-foreground">
-          Starts at login &middot; mobile, messaging, and routines stay connected
+          Runs in the background at login
         </p>
       )}
 
       {gatewayService === 'failed' && !error && (
         <p className="m-0 font-mono text-xs text-muted-foreground">
-          Couldn&apos;t enable login startup automatically &middot; you can turn it on in Settings
+          Couldn&apos;t turn on running in the background &middot; change it in Settings &rarr; System &rarr; Startup
         </p>
       )}
 

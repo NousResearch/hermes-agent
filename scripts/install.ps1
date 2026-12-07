@@ -6,9 +6,9 @@
 #   -NonInteractive       skip stages that need input
 #   -SkipSetup            deprecated alias for -NonInteractive
 #   -IncludeDesktop       add the desktop build stage
-#   -InstallGatewayService  keep Hermes running in the background: start at
-#                         login so mobile, messaging, and routines stay
-#                         connected (best effort, also with -NonInteractive)
+#   -InstallGatewayService  run Hermes in the background at login, so routines
+#                         and phone connections work without opening Hermes
+#                         (best effort, also with -NonInteractive)
 #   -NoGatewayService     do not install the background service; the choice
 #                         is saved
 #   -ProtocolVersion      print the stage protocol version

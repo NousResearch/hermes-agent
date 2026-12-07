@@ -69,6 +69,8 @@ const keep = (reason: string, ...keys: string[]) => Object.fromEntries(keys.map(
 
 /** Redesign keys that keep a classic noun on purpose, grouped by why. */
 const REDESIGN_KEEPS: Record<string, string> = {
+  // The startup tooltip's Settings path for the classic shell only, whose page is named Gateway.
+  'gatewayAutostart.changeLater.classic': 'names the Classic Settings page, shown only in the classic shell',
   // A sign-in / auth "session" (and its token), not a Hermes conversation.
   ...keep(
     'sign-in session',
@@ -274,7 +276,7 @@ const CLASSIC_KEEPS: Record<string, string> = {
     'settings.connections.cloudAddHint'
   ),
   // The login-service line is product-wide: the CLI installer and Hermes-Setup print the same words.
-  'gatewayAutostart.description': 'the shared "keep Hermes running" copy, worded the same in every installer'
+  'gatewayAutostart.tooltip': 'the shared "run in the background" copy, worded the same in every installer'
 }
 
 describe('redesign terminology', () => {

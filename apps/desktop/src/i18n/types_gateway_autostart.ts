@@ -1,17 +1,22 @@
-/** Copy for this computer's gateway login service: onboarding checkbox and the Settings row. */
+/** Copy for this computer's gateway login service: the onboarding switch and the Settings row. */
 export interface GatewayAutostartCopy {
-  /** Group heading ("Startup") for the Settings section and SetupGuide. */
+  /** Group heading ("Startup") for the Settings section. */
   sectionTitle: string
-  /** "Start Hermes at login" */
+  /** "Run Hermes in the background at login": the one visible line; the explanation lives in `tooltip`. */
   title: string
-  /** Shown when enabled; names mobile, messaging and routines (never "scheduled tasks"). */
-  description: string
-  /** Shown when disabled so the user immediately sees what turning it off gives up. */
-  descriptionOff: string
-  /** Live monospace status line in Settings showing the OS supervisor backing this toggle. */
+  /** The ⓘ tooltip: what keeps working, and what the user must do when it is off. Names routines and
+   *  phone connections (never "scheduled tasks"). */
+  tooltip: string
+  /** Appended to the tooltip outside Settings, naming where the switch lives in each shell. */
+  changeLater: {
+    portal: string
+    classic: string
+  }
+  /** Accessible name of the ⓘ button. */
+  infoLabel: string
+  /** Quiet monospace line in Settings naming the OS supervisor while the service is active. */
   status: {
     updating: string
-    off: string
     activeLaunchd: string
     activeSystemd: string
     activeWindows: string
@@ -21,7 +26,7 @@ export interface GatewayAutostartCopy {
   applyFailed: string
   loadFailed: string
   saveFailed: string
-  /** Why the toggle cannot change here, keyed by the CLI's `reason`. */
+  /** Why the switch cannot change here, keyed by the CLI's `reason`. */
   unavailable: {
     managed: string
     aliasUnavailable: string

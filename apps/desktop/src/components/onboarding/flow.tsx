@@ -348,7 +348,6 @@ function ConfirmingModelPanel({
             checked={autostart.keepRunning}
             disabled={flow.saving}
             onChange={autostart.setKeepRunning}
-            variant="inline"
           />
         )}
       </div>

@@ -3,11 +3,14 @@ import { atom } from 'nanostores'
 import { useCallback, useEffect, useId } from 'react'
 
 import { Switch } from '@/components/ui/switch'
+import { Tip } from '@/components/ui/tooltip'
 import type { GatewayServiceBridge, GatewayServiceStatus, HermesConnection } from '@/global'
 import { useI18n } from '@/i18n'
+import { Info } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
+import { usePortalShell } from '@/store/shell-variant'
 
 /** True only when the window is attached to this computer's own gateway (never remote, SSH or cloud).
  *  An unresolved connection, or one resolving to another registry entry, is not local. */
@@ -170,76 +173,107 @@ export function useGatewayAutostartOffer(connectionId?: null | string) {
   }
 }
 
+/** The full ⓘ explanation. Outside Settings it also says where the switch lives in this shell. */
+export function useGatewayAutostartTooltip({ inSettings = false }: { inSettings?: boolean } = {}): string {
+  const { t } = useI18n()
+  const copy = t.gatewayAutostart
+  const portal = usePortalShell()
+
+  return inSettings ? copy.tooltip : `${copy.tooltip} ${portal ? copy.changeLater.portal : copy.changeLater.classic}`
+}
+
+/** ⓘ beside the label: the explanation is one hover or Tab away instead of a caption under every switch. */
+export function GatewayAutostartInfo({ text }: { text: string }) {
+  const { t } = useI18n()
+
+  return (
+    <Tip className="max-w-72 font-normal leading-snug whitespace-normal" label={text}>
+      <button
+        aria-label={t.gatewayAutostart.infoLabel}
+        className="inline-flex size-4 shrink-0 cursor-help items-center justify-center rounded-full text-muted-foreground/70 transition-colors hover:text-foreground focus-visible:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/50"
+        onClick={event => event.preventDefault()}
+        type="button"
+      >
+        <Info className="size-3.5" />
+      </button>
+    </Tip>
+  )
+}
+
+/** Onboarding's startup switch: one quiet line (switch, label, ⓘ). `align="center"` sits under a splash
+ *  CTA; `align="start"` is a form row (SetupGuide) with the switch trailing. */
 export function GatewayAutostartCheckbox({
+  align = 'center',
   checked,
   className,
   disabled,
-  onChange,
-  variant = 'card'
+  onChange
 }: {
+  align?: 'center' | 'start'
   checked: boolean
   className?: string
   disabled?: boolean
   onChange: (checked: boolean) => void
-  /** `card` fits structured modal forms (SetupGuide); `inline` blends quietly into bare splash screens. */
-  variant?: 'card' | 'inline'
 }) {
   const { t } = useI18n()
   const copy = t.gatewayAutostart
   const id = useId()
-  const caption = checked ? copy.description : copy.descriptionOff
+  const tooltip = useGatewayAutostartTooltip()
 
-  if (variant === 'inline') {
-    return (
-      <div className={cn('grid justify-items-center gap-1.5', disabled && 'pointer-events-none opacity-60', className)}>
-        <div aria-hidden className="mb-1 h-px w-10 bg-border/50" />
-        <label className="inline-flex cursor-pointer select-none items-center gap-2.5" htmlFor={id}>
-          <Switch
-            aria-describedby={`${id}-description`}
-            aria-labelledby={`${id}-title`}
-            checked={checked}
-            disabled={disabled}
-            id={id}
-            onCheckedChange={next => onChange(next === true)}
-            size="xs"
-          />
-          <span className="text-xs font-medium text-foreground/85" id={`${id}-title`}>
-            {copy.title}
-          </span>
-        </label>
-        <p className="text-[11px] leading-snug text-muted-foreground/80" id={`${id}-description`}>
-          {caption}
-        </p>
-      </div>
-    )
-  }
+  const toggle = (
+    <Switch
+      aria-describedby={`${id}-tooltip`}
+      aria-labelledby={`${id}-title`}
+      checked={checked}
+      className="shrink-0"
+      disabled={disabled}
+      id={id}
+      onCheckedChange={next => onChange(next === true)}
+      size={align === 'center' ? 'xs' : undefined}
+    />
+  )
+
+  const label = (
+    <span className="inline-flex min-w-0 items-center gap-1.5">
+      <label
+        className={cn(
+          'cursor-pointer select-none',
+          align === 'center' ? 'text-xs text-muted-foreground' : 'font-medium text-foreground'
+        )}
+        htmlFor={id}
+        id={`${id}-title`}
+      >
+        {copy.title}
+      </label>
+      <GatewayAutostartInfo text={tooltip} />
+      {/* The tooltip text, always in the accessibility tree, so the switch is described without a hover. */}
+      <span className="sr-only" id={`${id}-tooltip`}>
+        {tooltip}
+      </span>
+    </span>
+  )
 
   return (
-    <label
+    <div
       className={cn(
-        'flex w-full cursor-pointer select-none items-center justify-between gap-4 rounded-xl border border-(--ui-stroke-tertiary) bg-(--ui-bg-tertiary)/40 px-4 py-3 text-left transition-colors hover:border-(--ui-stroke-secondary)',
+        'flex items-center',
+        align === 'center' ? 'justify-center gap-2.5' : 'w-full justify-between gap-4',
         disabled && 'pointer-events-none opacity-60',
         className
       )}
-      htmlFor={id}
+      data-slot="gateway-autostart"
     >
-      <span className="grid min-w-0 gap-0.5">
-        <span className="text-sm font-medium leading-snug text-foreground" id={`${id}-title`}>
-          {copy.title}
-        </span>
-        <span className="text-xs leading-snug text-muted-foreground" id={`${id}-description`}>
-          {caption}
-        </span>
-      </span>
-      <Switch
-        aria-describedby={`${id}-description`}
-        aria-labelledby={`${id}-title`}
-        checked={checked}
-        className="shrink-0"
-        disabled={disabled}
-        id={id}
-        onCheckedChange={next => onChange(next === true)}
-      />
-    </label>
+      {align === 'center' ? (
+        <>
+          {toggle}
+          {label}
+        </>
+      ) : (
+        <>
+          {label}
+          {toggle}
+        </>
+      )}
+    </div>
   )
 }

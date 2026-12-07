@@ -17,8 +17,8 @@ from types import SimpleNamespace
 import uuid
 
 from gateway.session_contract import (
-    CANONICAL_GATEWAY_PROTOCOL, AdmissionReceipt, PendingAdmission, SessionActor, SessionHandle, SessionRef, Submission,
-    SubscriptionSnapshot,
+    CANONICAL_GATEWAY_PROTOCOL, SUBSCRIPTION_REQUIRED, AdmissionReceipt, PendingAdmission, SessionActor, SessionHandle,
+    SessionRef, Submission, SubscriptionSnapshot,
 )
 from gateway.run_inbound_reaped import evict_reaped_agent_off_loop
 from gateway.session_events import READ_THEN_LOCK_READS, SessionEvents
@@ -1387,13 +1387,13 @@ class SessionAuthority:
         live = self.sessions[ref.session_id]
         with live.event_stream.lock:
             if actor not in live.subscribers.values():
-                raise AuthorityRefusal("permission_denied")
+                raise AuthorityRefusal("permission_denied", **SUBSCRIPTION_REQUIRED)
             if type(generation) is not int:
                 raise AuthorityRefusal("stale_generation")
 
         def answer():
             if actor not in live.subscribers.values():
-                raise AuthorityRefusal("permission_denied")
+                raise AuthorityRefusal("permission_denied", **SUBSCRIPTION_REQUIRED)
             if not isinstance(prompt_id, str) or not prompt_id:
                 raise AuthorityRefusal("invalid_params")
             return live.controls.respond(ref.session_id, generation, prompt_id, response, kind=kind)

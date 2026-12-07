@@ -188,3 +188,28 @@ class TestCreateRouting:
         }]))
         assert res.get("success"), res
         assert "Patched." in (brain / "patchable-skill" / "SKILL.md").read_text()
+
+    def test_categorized_skill_in_create_dir_is_findable_and_patchable(
+            self, isolated_home, tmp_path):
+        """Regression for #161547: categorized skills created under
+        ``skills.create_dir`` must be resolvable by ``category/name`` and
+        patchable, just like category-nested skills in the local skills dir."""
+        from tools.skill_manager_tool import skill_manage, _find_skill
+        brain = tmp_path / "brain-skills"
+        _write_config(isolated_home, f"skills:\n  create_dir: {brain}\n")
+        res = json.loads(skill_manage("", "", operations=[{
+            "action": "create", "name": "cat-skill", "category": "devops",
+            "content": _skill_md("cat-skill"),
+        }]))
+        assert res.get("success"), res
+        assert (brain / "devops" / "cat-skill" / "SKILL.md").exists()
+
+        found = _find_skill("devops/cat-skill")
+        assert found is not None, "categorized skill under create_dir must be findable"
+
+        res = json.loads(skill_manage("", "", operations=[{
+            "action": "patch", "name": "devops/cat-skill",
+            "old_string": "Body.", "new_string": "Patched.",
+        }]))
+        assert res.get("success"), res
+        assert "Patched." in (brain / "devops" / "cat-skill" / "SKILL.md").read_text()

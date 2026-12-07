@@ -1,8 +1,10 @@
 import { JsonRpcGatewayError } from '@hermes/shared'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 
+import { hermesApi } from '@/api/client'
 import { type ChatMessage, finalizeInterruptedMessages, textPart } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { $connection } from '@/store/session'
 
 import {
   appendMidTurnUserMessage,
@@ -22,6 +24,11 @@ import {
   survivorRowIdsFrom,
   truncateSubmitParams
 } from './rewind'
+
+vi.mock('@/api/client', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  hermesApi: vi.fn()
+}))
 
 const row = (id: string, role: ChatMessage['role'], text: string, extra: Partial<ChatMessage> = {}): ChatMessage => ({
   id,
@@ -1022,39 +1029,190 @@ describe('revalidateEditPlan (#133716)', () => {
 })
 
 describe('failed-turn notice retry payload', () => {
-  it('resubmits the original prompt with its attachment refs and images', async () => {
+  beforeEach(() => $connection.set(null))
+  afterEach(() => {
+    $connection.set(null)
+    vi.unstubAllGlobals()
+    vi.clearAllMocks()
+  })
+
+  const failedTurnPlan = () => {
     const messages: ChatMessage[] = [
       row('u1', 'user', 'look at these', { attachmentRefs: ['@file:/tmp/brief.pdf', '@image:/tmp/shot.png'] }),
       row('a1', 'assistant', '', { error: 'provider down' })
     ]
-    const plan = planReload(messages, 'a1')
 
-    expect(plan?.attachmentRefs).toEqual(['@file:/tmp/brief.pdf', '@image:/tmp/shot.png'])
-    expect(plan?.text).toBe('look at these')
+    return planReload(messages, 'a1')!
+  }
 
-    const request = vi.fn().mockResolvedValue({ status: 'streaming' })
+  const submitCall = (request: Mock) =>
+    request.mock.calls.find(([method]) => method === 'prompt.submit')
+
+  it('stages a legacy image in the pending queue and keeps it out of attachments', async () => {
+    const plan = failedTurnPlan()
+
+    expect(plan.attachmentRefs).toEqual(['@file:/tmp/brief.pdf', '@image:/tmp/shot.png'])
+    expect(plan.text).toBe('look at these')
+    expect(plan.sourceText).toBe('@file:/tmp/brief.pdf\n@image:/tmp/shot.png\n\nlook at these')
+
+    const request = vi.fn(async (method: string) => {
+      if (method === 'image.attach') {
+        return { attached: true, path: '/gateway/cache/images/shot.png' }
+      }
+
+      return { status: 'streaming' }
+    })
 
     await runRewindSubmit(
-      request,
+      request as never,
       'session',
-      plan!.text,
-      plan!.truncateOrdinal,
-      plan!.truncateMessageId,
+      plan.text,
+      plan.truncateOrdinal,
+      plan.truncateMessageId,
       false,
       undefined,
-      plan!.truncateRowId,
-      plan!.sourceText,
+      plan.truncateRowId,
+      plan.sourceText,
       undefined,
-      plan!.confirmDeepTruncate,
-      plan!.submissionId,
-      plan!.attachmentRefs
+      plan.confirmDeepTruncate,
+      plan.submissionId,
+      plan.attachmentRefs
     )
 
-    const [method, params] = request.mock.calls[0]
+    expect(request.mock.calls.map(([method]) => method)).toContain('image.attach')
 
-    expect(method).toBe('prompt.submit')
+    const [, params] = submitCall(request)!
     expect(params.text).toBe('@file:/tmp/brief.pdf\n@image:/tmp/shot.png\n\nlook at these')
-    expect(params.attachments).toEqual([{ mime: 'image/png', path: '/tmp/shot.png' }])
-    expect(request).toHaveBeenCalledTimes(1)
+    expect(params).not.toHaveProperty('attachments')
+  })
+
+  it('uploads a canonical image and keeps @image refs out of the wire text', async () => {
+    $connection.set({ mode: 'remote', wsUrl: 'wss://host.example/api/ws?native_dial=browser' } as never)
+    vi.stubGlobal('window', {
+      hermesDesktop: { readFileDataUrl: vi.fn(async () => 'data:image/png;base64,AAAA') }
+    })
+    vi.mocked(hermesApi).mockResolvedValue({ path: '/profile/cache/images/shot.png', mime_type: 'image/png' })
+
+    const plan = failedTurnPlan()
+    const request = vi.fn(async () => ({ status: 'streaming' }))
+
+    await runRewindSubmit(
+      request as never,
+      'session',
+      plan.text,
+      plan.truncateOrdinal,
+      plan.truncateMessageId,
+      false,
+      undefined,
+      plan.truncateRowId,
+      plan.sourceText,
+      undefined,
+      plan.confirmDeepTruncate,
+      plan.submissionId,
+      plan.attachmentRefs
+    )
+
+    expect(hermesApi).toHaveBeenCalledWith(
+      expect.objectContaining({ method: 'POST', path: '/api/chat/image-upload' })
+    )
+    const [, params] = submitCall(request)!
+    expect(params.text).toBe('@file:/tmp/brief.pdf\n\nlook at these')
+    expect(params.text).not.toContain('@image:')
+    expect(params.attachments).toEqual([{ path: '/profile/cache/images/shot.png', mime: 'image/png' }])
+  })
+
+  it('uses the image-only prompt when canonical attachment text is otherwise empty', async () => {
+    $connection.set({ mode: 'remote', wsUrl: 'wss://host.example/api/ws?native_dial=browser' } as never)
+    vi.stubGlobal('window', {
+      hermesDesktop: { readFileDataUrl: vi.fn(async () => 'data:image/png;base64,AAAA') }
+    })
+    vi.mocked(hermesApi).mockResolvedValue({ path: '/profile/cache/images/shot.png', mime_type: 'image/png' })
+
+    const plan = planReload(
+      [
+        row('u1', 'user', '', { attachmentRefs: ['@image:/tmp/shot.png'] }),
+        row('a1', 'assistant', '', { error: 'no vision' })
+      ],
+      'a1'
+    )!
+    const request = vi.fn(async () => ({ status: 'streaming' }))
+
+    await runRewindSubmit(
+      request as never,
+      'session',
+      plan.text,
+      plan.truncateOrdinal,
+      plan.truncateMessageId,
+      false,
+      undefined,
+      plan.truncateRowId,
+      plan.sourceText,
+      undefined,
+      plan.confirmDeepTruncate,
+      plan.submissionId,
+      plan.attachmentRefs
+    )
+
+    const [, params] = submitCall(request)!
+    expect(params.text).toBe('What do you see in this image?')
+    expect(params.attachments).toEqual([{ path: '/profile/cache/images/shot.png', mime: 'image/png' }])
+  })
+
+  it('retries a legacy pre-admission submission_id refusal without the field', async () => {
+    $connection.set({ mode: 'remote', wsUrl: 'wss://host.example/api/ws?native_dial=browser' } as never)
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new JsonRpcGatewayError('invalid params for prompt.submit: submission_id: Extra inputs are not permitted', {
+          code: 4000
+        })
+      )
+      .mockResolvedValue({ status: 'streaming' })
+
+    await runRewindSubmit(
+      request as never,
+      'session',
+      'do the thing',
+      undefined,
+      undefined,
+      false,
+      undefined,
+      undefined,
+      'do the thing',
+      undefined,
+      false,
+      'submission-1'
+    )
+
+    const submits = request.mock.calls.filter(([method]) => method === 'prompt.submit').map(([, params]) => params)
+
+    expect(submits).toHaveLength(2)
+    expect(submits[0]).toMatchObject({ submission_id: 'submission-1' })
+    expect(submits[1]).not.toHaveProperty('submission_id')
+    expect(submits[1].text).toBe('do the thing')
+  })
+
+  it('treats a notice-only failed turn as admitted and clears its stale notice', () => {
+    const notice = 'Your request was not processed. Send it again if you still want me to carry it out.'
+    const messages: ChatMessage[] = [
+      row('u1', 'user', 'look at this', { attachmentRefs: ['@image:/tmp/shot.png'], rowId: 31 }),
+      row('s1', 'system', notice, {
+        failedTurnRetry: { prompt: 'look at this', attachmentRefs: ['@image:/tmp/shot.png'] }
+      })
+    ]
+    const plan = planReload(messages, 's1')!
+
+    expect(plan.submissionId).toBeTruthy()
+    expect(plan.sourceText).toBe('@image:/tmp/shot.png\n\nlook at this')
+
+    const next = applyReloadOptimistic(createClientSessionState(null, messages), plan)
+
+    expect(next.messages).toHaveLength(1)
+    expect(next.messages[0]).toMatchObject({
+      id: `user-${plan.submissionId}`,
+      rowId: undefined,
+      submissionId: plan.submissionId
+    })
+    expect(next.messages.some(message => message.role === 'system')).toBe(false)
   })
 })

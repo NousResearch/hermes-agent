@@ -28,6 +28,7 @@ import { confirm } from '@/store/confirm'
 import { holdPrompt } from '@/store/held-prompt'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
 import { clearPreviewArtifacts } from '@/store/preview-status'
+import { isReadOnlyRuntimeId, isStoredTranscriptReadOnly } from '@/store/read-only-transcript'
 import {
   $busy,
   $currentCwd,
@@ -1129,7 +1130,12 @@ export function usePromptActions({
       // stale session deletes the wrong transcript.
       const sessionId = activeSessionIdRef.current
 
-      if (!sessionId || $sessionStates.get()[sessionId]?.busy) {
+      if (
+        !sessionId ||
+        $sessionStates.get()[sessionId]?.busy ||
+        isReadOnlyRuntimeId(sessionId) ||
+        isStoredTranscriptReadOnly(selectedStoredSessionIdRef.current)
+      ) {
         return
       }
 
@@ -1196,7 +1202,15 @@ export function usePromptActions({
         }
       }
     },
-    [activeSessionIdRef, applySurvivorRowIds, copy.regenerateFailed, submitRewindPrompt, t, updateSessionState]
+    [
+      activeSessionIdRef,
+      applySurvivorRowIds,
+      copy.regenerateFailed,
+      selectedStoredSessionIdRef,
+      submitRewindPrompt,
+      t,
+      updateSessionState
+    ]
   )
 
   const runReloadRef = useRef(runReload)

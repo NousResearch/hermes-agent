@@ -17,6 +17,8 @@ import {
   type GatewayRequest,
   imageFilenameFromPath,
   inlineErrorMessage,
+  isAdmittedFailedTurn,
+  isFailedUserTurn,
   isSessionBusyError,
   isSessionIdCandidate,
   isSessionNotFoundError,
@@ -531,6 +533,36 @@ describe('renderRpcResult', () => {
       expect(renderRpcResult('plain string', 'x')).toBe('')
       expect(renderRpcResult(42, 'x')).toBe('')
     })
+  })
+})
+
+describe('failed-turn notices in the ordinal space', () => {
+  const notice: ChatMessage = {
+    id: 'notice-1',
+    role: 'system',
+    parts: [{ type: 'text', text: 'Your request was not processed. Send it again.' }],
+    failedTurnRetry: { prompt: 'do the thing' }
+  }
+
+  const prompt = (extra: Partial<ChatMessage> = {}): ChatMessage => ({
+    id: 'user-1',
+    role: 'user',
+    parts: [{ type: 'text', text: 'do the thing' }],
+    ...extra
+  })
+
+  it('counts a persisted prompt closed only by its notice as an admitted failure', () => {
+    const messages = [prompt({ rowId: 42 }), notice]
+
+    expect(isAdmittedFailedTurn(messages, 0)).toBe(true)
+    expect(isFailedUserTurn(messages, 0)).toBe(false)
+  })
+
+  it('keeps an unpersisted prompt closed by a notice in the failed-submit space', () => {
+    const messages = [prompt(), notice]
+
+    expect(isAdmittedFailedTurn(messages, 0)).toBe(false)
+    expect(isFailedUserTurn(messages, 0)).toBe(true)
   })
 })
 

@@ -20,7 +20,7 @@ import type { FailedTurnRetry } from '@/lib/chat-messages'
 import { LinkifiedText } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
 import { cn } from '@/lib/utils'
-import { $readOnlyStoredTranscripts, isCronRunReadOnly } from '@/store/read-only-transcript'
+import { $cronRunReadOnlyVerdicts, $readOnlyStoredTranscripts, isReadOnlyRuntimeId } from '@/store/read-only-transcript'
 import { isWatchWindow } from '@/store/windows'
 
 const SLASH_STATUS_RE = /^slash:(?<command>\/[^\n]+)\n(?<output>[\s\S]*)$/
@@ -117,7 +117,11 @@ const FailedTurnRetryNotice: FC<{
   const { isHistorical } = useTranscriptWindow()
   const view = useSessionView()
   const storedId = useStore(view.$storedId)
+  const runtimeId = useStore(view.$runtimeId)
   const readOnlyTranscripts = useStore($readOnlyStoredTranscripts)
+  // Subscribe to the verdict map: a cron run can resolve after the tile opened,
+  // and a read-only verdict must remove the offered button without a remount.
+  const cronVerdicts = useStore($cronRunReadOnlyVerdicts)
 
   const parentId = useAuiState(s => {
     const index = s.thread.messages.findIndex(message => message.id === s.message.id)
@@ -137,13 +141,16 @@ const FailedTurnRetryNotice: FC<{
     isHistorical ||
     isWatchWindow() ||
     threadDisabled ||
-    Boolean(storedId && (readOnlyTranscripts.has(storedId) || isCronRunReadOnly(storedId)))
+    isReadOnlyRuntimeId(runtimeId) ||
+    Boolean(
+      storedId && (readOnlyTranscripts.has(storedId.trim()) || cronVerdicts.get(storedId.trim()) === true)
+    )
 
   const [retrying, setRetrying] = useState(false)
   const retryingRef = useRef(false)
   const hasPayload = Boolean(payload.prompt || payload.attachmentRefs?.length)
   const allowed = failedTurnRetryAllowed({ hasPayload, newerUserTurn, readOnly, retrying, running })
-  const offer = Boolean(onRetryFailedTurn) && !readOnly && !newerUserTurn
+  const offer = Boolean(onRetryFailedTurn) && hasPayload && !readOnly && !newerUserTurn && !running
 
   const retry = useCallback(async () => {
     if (!onRetryFailedTurn || !allowed || retryingRef.current) {
@@ -172,7 +179,7 @@ const FailedTurnRetryNotice: FC<{
         {copy.before}
         {offer ? (
           <Button
-            className="text-[0.6875rem] leading-5 align-baseline"
+            className="text-[length:inherit] leading-5 align-baseline"
             data-testid="failed-turn-retry"
             disabled={!allowed}
             onClick={() => void retry()}

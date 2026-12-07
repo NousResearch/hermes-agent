@@ -121,6 +121,7 @@ export function trimMachine(raw: unknown, accountId = ''): CloudMachine {
     connectionId: typeof row.connectionId === 'string' && row.connectionId ? row.connectionId : null,
     dashboardGatewayState: text(row.dashboardGatewayState, 'unknown'),
     dashboardUrl: typeof row.dashboardUrl === 'string' && row.dashboardUrl ? row.dashboardUrl : null,
+    disconnected: Boolean(row.disconnected),
     health: text(row.health, 'UNKNOWN'),
     id: text(row.id, ''),
     isSleeping: typeof row.isSleeping === 'boolean' ? row.isSleeping : null,
@@ -226,6 +227,13 @@ export function createCloudMachinesClient(options: CloudMachinesClientOptions): 
   }
 
   return {
+    connectMachine: (accountId, machineId) =>
+      read({
+        body: {},
+        method: 'POST',
+        path: `/api/cloud/agents/${encodeURIComponent(machineId)}/connect?${accountQuery(accountId)}`,
+        timeoutMs: 30_000
+      }),
     onChanged: callback => {
       listeners.add(callback)
       timer ??= setInterval(poll, pollMs)

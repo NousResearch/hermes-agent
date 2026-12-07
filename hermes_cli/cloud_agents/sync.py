@@ -114,8 +114,40 @@ def _place(connections: list[dict], listing: Listing, machine: dict, released: d
 
 def _without(registry: dict, drop: Callable[[dict], bool]) -> dict:
     for row in [c for c in registry["connections"] if drop(c)]:
-        registry = remove_connection(registry, row["id"])
+        registry = remove_connection(registry, row["id"], suppress_cloud=False)
     return registry
+
+
+def disconnected_links(registry: dict) -> set[tuple[str, str]]:
+    return {
+        (item["accountId"], item["machineId"])
+        for item in (registry.get("disconnectedCloudMachines") or ())
+        if isinstance(item, dict) and item.get("accountId") and item.get("machineId")
+    }
+
+
+def _with_disconnected(registry: dict, entries: list[dict]) -> dict:
+    out = dict(registry)
+    if entries:
+        out["disconnectedCloudMachines"] = entries
+    else:
+        out.pop("disconnectedCloudMachines", None)
+    return out
+
+
+def clear_disconnected(account_ids: Iterable[str], machine_id: str) -> dict:
+    """Clear any per-machine disconnect suppression for *machine_id* under *account_ids*."""
+    accounts_set = {a for a in account_ids if a}
+
+    def change(registry: dict):
+        kept = [
+            item
+            for item in (registry.get("disconnectedCloudMachines") or ())
+            if not (item.get("accountId") in accounts_set and item.get("machineId") == machine_id)
+        ]
+        return _with_disconnected(registry, kept), None
+
+    return store.mutate_registry(change)
 
 
 def reconcile(listing: Listing, is_self: Callable[[dict], bool], held: Callable[[], bool]) -> dict:
@@ -127,10 +159,15 @@ def reconcile(listing: Listing, is_self: Callable[[dict], bool], held: Callable[
             return registry, None
         registry = _without(registry, lambda c: bool(c.get("autoDiscovered")) and c.get("cloudAccountId")
                             == listing.account_id and c.get("cloudMachineId") in self_ids)
+        suppressed = disconnected_links(registry)
         connections = [dict(c) for c in registry["connections"]]
         released: dict[str, str] = {}
         for machine in listing.machines:
-            if connectable(machine) and machine["id"] not in self_ids:
+            if (
+                connectable(machine)
+                and machine["id"] not in self_ids
+                and (listing.account_id, machine["id"]) not in suppressed
+            ):
                 _place(connections, listing, machine, released)
         # The launch choices follow the machine to the row that took it over, not back to local.
         launch = {key: released.get(registry[key], registry[key]) for key in ("primary", "lastUsed")}
@@ -140,13 +177,17 @@ def reconcile(listing: Listing, is_self: Callable[[dict], bool], held: Callable[
 
 
 def detach_account(account_id: str) -> dict:
-    """Signing an account out: its auto rows go; hand-saved rows it adopted lose the ids only."""
+    """Signing an account out: its auto rows go; hand-saved rows it adopted lose the ids only;
+    per-machine disconnect suppressions clear so a later sign-in starts fresh."""
     def change(registry: dict):
         registry = _without(registry, lambda c: c.get("cloudAccountId") == account_id and bool(c.get("autoDiscovered")))
         strip = ("cloudAccountId", "cloudMachineId", "autoDiscovered")
-        return {**registry, "connections": [
+        connections = [
             {k: v for k, v in c.items() if k not in strip} if c.get("cloudAccountId") == account_id else c
-            for c in registry["connections"]]}, None
+            for c in registry["connections"]
+        ]
+        kept = [item for item in (registry.get("disconnectedCloudMachines") or ()) if item.get("accountId") != account_id]
+        return _with_disconnected({**registry, "connections": connections}, kept), None
 
     return store.mutate_registry(change)
 

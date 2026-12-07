@@ -115,6 +115,12 @@ def _mint_into(session: portal.Session, key: tuple[str, str], machine_id: str) -
     return fresh
 
 
+def forget_machine(account_id: str, machine_id: str) -> None:
+    """Evict any cached machine pass for *(account_id, machine_id)* after disconnect."""
+    with _lock:
+        _passes.pop((account_id, machine_id), None)
+
+
 def _mint(session: portal.Session, account_id: str, machine_id: str, rejected: str) -> str:
     try:
         return _cached(session, account_id, machine_id, rejected).token

@@ -13,6 +13,8 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { Loader } from '@/components/ui/loader'
 import type { DesktopRegistryConnection } from '@/global'
 import { Check, Cloud, Loader2, MoreHorizontal, RefreshCw } from '@/lib/icons'
+import { refreshConnectionsRegistry } from '@/store/connections'
+import { refreshFleetRoster } from '@/store/fleet-roster'
 import { notifyError } from '@/store/notifications'
 import { startCloudNousSignIn } from '@/store/onboarding'
 import { usePortalShell } from '@/store/shell-variant'
@@ -45,11 +47,20 @@ import { SettingsCard, SettingsGroup } from './settings-card'
 /** The gateway's account `errorCode` for a sign-in without the Hermes Cloud scope. */
 const SCOPE_REQUIRED = 'cloud_scope_required'
 
+/** A saved Cloud machine row queued for per-machine Disconnect confirmation. */
+export interface CloudDisconnectTarget {
+  connectionId: string
+  handSaved: boolean
+  label: string
+}
+
 /** Switching to a saved Cloud row: which one is live in this window, which is mid-switch, and how.
  *  A sleeping machine needs nothing first: the dial itself wakes it. */
 export interface CloudUseMachine {
   activeConnectionId: null | string
   connectingId: null | string
+  disconnectingId?: null | string
+  onDisconnect?: (target: CloudDisconnectTarget) => void
   onUse: (connectionId: string, url?: string) => void
 }
 
@@ -85,7 +96,7 @@ export function UseMachineAction({
 
   return (
     <Button
-      disabled={use.connectingId !== null}
+      disabled={use.connectingId !== null || Boolean(use.disconnectingId)}
       onClick={() => use.onUse(connectionId, url)}
       size="sm"
       variant="outline"
@@ -315,14 +326,13 @@ interface CloudMachineRowProps {
   use?: CloudUseMachine
 }
 
-type MachineAction = 'none' | 'start' | 'thisDevice' | 'use'
+type MachineAction = 'disconnected' | 'missing' | 'none' | 'start' | 'thisDevice' | 'use'
 
 /** A machine that is not running: an unsaved one offers Start. */
 const ASLEEP: ReadonlySet<string> = new Set(['sleeping', 'stopped'])
 
-/** What a machine row offers, first match wins. A saved machine offers Use machine whatever its
- *  state (a sleeping one wakes on the dial; a stopped one fails as any saved Cloud row does); one
- *  not saved yet offers Start. */
+/** What a machine row offers, first match wins. A saved machine offers Use machine (and Disconnect)
+ *  whatever its state; a user-disconnected one offers Reconnect; one not saved yet offers Start. */
 function machineAction(
   machine: CloudMachine,
   account: CloudAccount,
@@ -330,10 +340,13 @@ function machineAction(
   use: CloudUseMachine | undefined
 ): MachineAction {
   const usable = Boolean(use && machine.connectionId && machine.dashboardUrl)
+  const canDisconnectMissing = Boolean(use?.onDisconnect && machine.missing && machine.connectionId)
   const rules: [boolean, MachineAction][] = [
     [self, 'thisDevice'],
+    [canDisconnectMissing, 'missing'],
     [machine.missing, 'none'],
     [usable, 'use'],
+    [Boolean(machine.disconnected), 'disconnected'],
     [ASLEEP.has(machineStatusKind(machine)) && account.canCreate, 'start']
   ]
 
@@ -342,6 +355,7 @@ function machineAction(
 
 function CloudMachineRow({ account, bridge, copy, machine, publish, self, use }: CloudMachineRowProps) {
   const [starting, setStarting] = useState(false)
+  const [reconnecting, setReconnecting] = useState(false)
   const kind = machineStatusKind(machine)
   const health = machineHealthLabel(machine, copy)
 
@@ -359,7 +373,44 @@ function CloudMachineRow({ account, bridge, copy, machine, publish, self, use }:
     }
   }
 
+  const reconnect = async (): Promise<void> => {
+    setReconnecting(true)
+
+    try {
+      const next = await bridge.connectMachine(account.id, machine.id)
+      await refreshConnectionsRegistry().catch(() => undefined)
+      publish(next)
+      void refreshFleetRoster({ force: true }).catch(() => undefined)
+    } catch (err) {
+      notifyError(new Error(actionErrorMessage(err, copy)), copy.reconnectFailed)
+    } finally {
+      setReconnecting(false)
+    }
+  }
+
+  const disconnectButton = (handSaved: boolean) =>
+    use?.onDisconnect && machine.connectionId ? (
+      <Button
+        disabled={use.connectingId !== null || Boolean(use.disconnectingId)}
+        onClick={() =>
+          use.onDisconnect?.({ connectionId: machine.connectionId!, handSaved, label: machine.name })
+        }
+        size="sm"
+        variant="outline"
+      >
+        {use.disconnectingId === machine.connectionId ? <Loader2 className="animate-spin" /> : null}
+        {copy.disconnect}
+      </Button>
+    ) : null
+
   const actions: Record<MachineAction, () => ReactNode> = {
+    disconnected: () => (
+      <Button disabled={reconnecting} onClick={() => void reconnect()} size="sm" variant="outline">
+        {reconnecting ? <Loader2 className="animate-spin" /> : null}
+        {copy.reconnect}
+      </Button>
+    ),
+    missing: () => disconnectButton(true),
     none: () => undefined,
     start: () => (
       <Button disabled={starting} onClick={() => void start()} size="sm" variant="outline">
@@ -370,7 +421,10 @@ function CloudMachineRow({ account, bridge, copy, machine, publish, self, use }:
     thisDevice: () => <Pill tone="primary">{copy.page.thisDevice}</Pill>,
     use: () =>
       use && machine.connectionId ? (
-        <UseMachineAction connectionId={machine.connectionId} url={machine.dashboardUrl ?? undefined} use={use} />
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <UseMachineAction connectionId={machine.connectionId} url={machine.dashboardUrl ?? undefined} use={use} />
+          {disconnectButton(false)}
+        </div>
       ) : undefined
   }
 
@@ -391,6 +445,7 @@ function CloudMachineRow({ account, bridge, copy, machine, publish, self, use }:
           <span className="flex min-w-0 flex-wrap items-center gap-2">
             <span className="truncate">{machine.name}</span>
             {!machine.missing && <Pill tone={STATUS_TONE[kind]}>{machineStatusLabel(machine, copy)}</Pill>}
+            {machine.disconnected && !machine.missing && !self && <Pill tone="muted">{copy.disconnected}</Pill>}
             {health && <Pill tone="warn">{health}</Pill>}
             {machine.connectionId && !machine.missing && !self && !use && <Pill tone="primary">{copy.saved}</Pill>}
           </span>
@@ -442,5 +497,17 @@ export function useCloudRegistryWiring(
     return origin ? copy.removeAutoDesc(target.label, accountTeamName(origin.account)) : removeConfirmDesc(target.label)
   }
 
-  return { editorCloud, origins, removeDescription }
+  const refreshSnapshot = async (): Promise<void> => {
+    if (!bridge) {
+      return
+    }
+
+    try {
+      machines.publish(await bridge.snapshot())
+    } catch {
+      // Best-effort refresh; polling picks up the new snapshot if the local gateway is busy.
+    }
+  }
+
+  return { editorCloud, origins, refreshSnapshot, removeDescription }
 }

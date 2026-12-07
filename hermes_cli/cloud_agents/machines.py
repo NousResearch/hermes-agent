@@ -241,10 +241,13 @@ def _connection_id(rows: list[dict], account_id: str, machine: dict) -> Optional
     return own["id"] if own else None
 
 
-def _machine(machine: dict, account_id: str, rows: list[dict], is_self: SelfIdentity) -> dict[str, Any]:
+def _machine(machine: dict, account_id: str, rows: list[dict], disconnected: set[tuple[str, str]],
+             is_self: SelfIdentity) -> dict[str, Any]:
     mine = is_self.matches(machine)
-    return {**machine, "accountId": account_id, "connectionId": None if mine else _connection_id(rows, account_id, machine),
+    conn_id = None if mine else _connection_id(rows, account_id, machine)
+    return {**machine, "accountId": account_id, "connectionId": conn_id,
             "missing": False, "self": mine,
+            "disconnected": (not mine) and conn_id is None and (account_id, machine["id"]) in disconnected,
             "asleep": machine.get("isSleeping") is True or machine.get("status") != "RUNNING"}
 
 
@@ -252,7 +255,7 @@ def _missing(row: dict, account_id: str) -> dict[str, Any]:
     return {"id": row["cloudMachineId"], "name": row.get("name") or row["label"], "status": "UNKNOWN",
             "dashboardUrl": row.get("url"), "dashboardGatewayState": "unknown", "isSleeping": None,
             "health": "UNKNOWN", "accountId": account_id, "connectionId": row["id"], "missing": True,
-            "self": False, "asleep": True}
+            "self": False, "disconnected": False, "asleep": True}
 
 
 def _state(entry: AccountListing) -> str:
@@ -263,13 +266,14 @@ def _state(entry: AccountListing) -> str:
     return "ready" if entry.listed_at is not None else "idle"
 
 
-def _account_snapshot(account: Account, session: Session, rows: list[dict], is_self: SelfIdentity) -> dict[str, Any]:
+def _account_snapshot(account: Account, session: Session, rows: list[dict],
+                      disconnected: set[tuple[str, str]], is_self: SelfIdentity) -> dict[str, Any]:
     entry = listing(account.id)
     refused = pass_refused(account.id, session)
     if entry.error_code is None and refused:
         # Listed fine, but this login cannot open them: the card asks for a new sign-in.
         entry = replace(entry, error_code=SCOPE_REQUIRED)
-    machines = [_machine(m, account.id, rows, is_self) for m in entry.machines]
+    machines = [_machine(m, account.id, rows, disconnected, is_self) for m in entry.machines]
     if entry.listed_at is not None:
         machines += [_missing(r, account.id) for r in sync.missing_rows({"connections": rows}, account.id,
                                                                         (m["id"] for m in entry.machines))]
@@ -285,10 +289,26 @@ def build(is_self: SelfIdentity) -> dict[str, Any]:
     install = pairs[0][0] if pairs else None
     if install is not None or accounts.install_signed_out():
         _settle_install(install)
-    rows = store.read_registry()["connections"]
+    reg = store.read_registry()
+    rows = reg["connections"]
+    disconnected = sync.disconnected_links(reg)
     return {"portalBaseUrl": accounts.portal_base_url(),
-            "accounts": [_account_snapshot(a, s, rows, is_self) for a, s in pairs],
+            "accounts": [_account_snapshot(a, s, rows, disconnected, is_self) for a, s in pairs],
             "self": {"machineId": is_self.machine_id}}
+
+
+def reconnect(account: Account, session: Session, machine_id: str, is_self: SelfIdentity) -> dict[str, Any]:
+    """Clear disconnect suppression for *machine_id* and re-save it from cache (or a fresh listing)."""
+    owner_id = accounts.listed_id(account)
+    sync.clear_disconnected((account.id, owner_id), machine_id)
+    entry = listing(owner_id)
+    if entry.listed_at is not None and any(m.get("id") == machine_id for m in entry.machines):
+        team = ((entry.org or account.org or {}).get("name")) or ""
+        sync.reconcile(sync.Listing(owner_id, team, entry.machines), is_self.matches,
+                       lambda: accounts.is_held(account))
+    else:
+        relist_now(account, session, is_self)
+    return build(is_self)
 
 
 def forget(account_id: str) -> None:

@@ -172,6 +172,7 @@ def _run_truncating_tls_server(tmp_path: Path, payload: bytes, truncate_attempts
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     server_ctx.load_cert_chain(cert_file, key_file)
     server.socket = server_ctx.wrap_socket(server.socket, server_side=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -723,6 +724,7 @@ def _run_https_to_http_redirect_servers(tmp_path: Path, payload: bytes, *, http_
     https_server = ThreadingHTTPServer(('127.0.0.1', 0), HttpsHandler)
     https_port_holder[0] = https_server.server_port
     server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     server_ctx.load_cert_chain(cert_file, key_file)
     https_server.socket = server_ctx.wrap_socket(https_server.socket, server_side=True)
     https_thread = threading.Thread(target=https_server.serve_forever, daemon=True)

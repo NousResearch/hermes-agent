@@ -68,6 +68,7 @@ class GrantBook:
 class DeviceRoute(Protocol):
     descriptor: dict[str, Any]
     grants: GrantBook
+    withdrawn: bool  # the user turned the setting Off: the session keeps the device, nothing runs on it
 
     def connected(self) -> bool: ...
 

@@ -28,9 +28,15 @@ The setting is for this computer and applies to every remote connection the app 
 appears in the Desktop app (never in the web dashboard) and only matters for a connection to another
 machine: an agent running on this same computer already acts here.
 
-Changing the setting takes effect at the agent's next turn. Turning it on or off, or chatting from a
+Changing the setting takes effect at the agent's next turn. Turning it on, or chatting from a
 different computer, changes the agent's tools and system prompt, so that turn starts a fresh prompt
 cache for the chat.
+
+Turning it **Off** in a chat that already used your computer keeps the agent's tools and prompt as
+they were (no fresh cache): a `device="user"` call is refused at once, nothing reaches your computer,
+and the agent is told you turned the setting off and where to turn it back on. Turning it on again
+restores that chat's access, with no earlier "Allow for this chat" kept. A chat started while the
+setting is Off never gets the `device` parameter.
 
 ## What the agent sees
 

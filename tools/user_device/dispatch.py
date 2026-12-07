@@ -25,6 +25,10 @@ NOT_CONNECTED_ERROR = (
     "The user's computer is not connected right now: the Hermes Desktop app with \"Execution on this "
     "computer\" turned on must be open and connected to this chat. Ask the user to open it, or use "
     "device=\"agent\".")
+WITHDRAWN_ERROR = (
+    "The user turned off \"Execution on this computer\" in the Hermes Desktop app, so nothing can run on their "
+    "computer right now. Tell them they can turn it back on in Settings ▸ Machines ▸ Your computer, or use "
+    "device=\"agent\".")
 _AUTHORIZE_TIMEOUT_S = 600  # an Ask-every-time card waits for the person
 _RELEASE_TIMEOUT_S = 10
 _DETAIL_MAX = 64_000
@@ -131,6 +135,8 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
     if route is None or name not in device_tool_names(route.descriptor):
         return tool_error(f"device=\"user\" is not available for {name} in this session: no computer of the user's "
                           "is connected to it. Use device=\"agent\".")
+    if route.withdrawn:  # Off: answered here, before any request reaches the app
+        return _failure(WITHDRAWN_ERROR)
     if not route.connected():
         return _failure(NOT_CONNECTED_ERROR)
     env_task = device_env_key(route, str(task_id or "default"))

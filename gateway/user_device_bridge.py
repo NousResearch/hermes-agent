@@ -5,9 +5,13 @@ on (``client.capabilities {device}``, recorded on the transport by :func:`declar
 ``tui_gateway/connection_capabilities.py``). Each live session then has a **sticky device**: the
 descriptor and transport of the most recent device-declaring connection that attached to it or
 submitted in it (:func:`note_connection`). It changes only when that connection re-declares (a new
-mode, or ``device: null`` when the user turned the setting Off) or another device attaches; a
-disconnect does NOT drop it, so a notification or cron turn builds the same tools and prompt, and a
-``device="user"`` call fails with the not-connected error until the app is back.
+mode) or another device attaches. A disconnect does NOT drop it, so a notification or cron turn
+builds the same tools and prompt, and a ``device="user"`` call fails with the not-connected error
+until the app is back. ``device: null`` (the user turned the setting Off) does not drop it either:
+the route is **withdrawn**, same fingerprint, so the schema and prompt stay (no cache break) and a
+``device="user"`` call is refused at once with the turned-off error; the same device declaring
+again (on any connection) un-withdraws it with no grants. A session that had no device when the
+setting went Off never gets one.
 
 The turn reads the session's device for its agent build (:func:`turn_device`: the agent-cache
 signature carries its fingerprint, the build scope hands it to the agent) and binds the turn's task
@@ -37,15 +41,29 @@ class SessionDeviceRoute:
         self.descriptor = dict(descriptor)
         self.transport = transport
         self.grants = GrantBook()
+        self.withdrawn = False
+
+    def withdraw(self) -> None:
+        self.withdrawn = True
+        self.grants.drop()
+
+    def redeclare(self, descriptor: Mapping[str, Any], transport) -> None:
+        """The same device declared again (a mode change, a reconnect, or On after Off)."""
+        if self.withdrawn:
+            self.withdrawn = False
+            self.grants.drop()
+        self.transport, self.descriptor = transport, dict(descriptor)
 
     def connected(self) -> bool:
         declared = getattr(self.transport, "user_device", None)
-        return (self.transport is not None and not getattr(self.transport, "closed", False)
+        return (not self.withdrawn and self.transport is not None and not getattr(self.transport, "closed", False)
                 and isinstance(declared, Mapping) and declared.get("device_id") == self.descriptor.get("device_id"))
 
     def request(self, method: str, params: dict, *, timeout: float,
                 cancelled: Callable[[], bool] = lambda: False) -> dict:
         live = self.authority.sessions.get(self.session_id)
+        if self.withdrawn:
+            raise DeviceRequestError(0, "the user turned off Execution on this computer")
         if live is None or not self.connected():
             raise DeviceRequestError(0, "the Hermes Desktop app is not connected")
         result, error = ask_transport(live.event_stream, self.session_id, method, dict(params),
@@ -68,16 +86,17 @@ def _key(authority, session_id) -> tuple[str, str]:
 
 def declare(transport, device: Optional[Mapping[str, Any]]) -> None:
     """``client.capabilities {device}``: record it on *transport* and move every session whose
-    sticky device is this connection to the new declaration (``None``: the setting went Off)."""
+    sticky device is this connection to the new declaration (``None``: the setting went Off, the
+    route is withdrawn)."""
     transport.user_device = dict(device) if device else None
     with _lock:
         for key, route in list(_routes.items()):
             if route.transport is not transport:
                 continue
             if not device:
-                _routes.pop(key)
+                route.withdraw()
             elif device.get("device_id") == route.descriptor.get("device_id"):
-                route.descriptor = dict(device)
+                route.redeclare(device, transport)
                 route.grants.drop()  # the app forgets its grants when the setting changes
             else:
                 _routes[key] = SessionDeviceRoute(route.authority, route.session_id, device, transport)
@@ -93,7 +112,7 @@ def note_connection(authority, session_id, transport) -> None:
     with _lock:
         route = _routes.get(key)
         if route is not None and route.descriptor.get("device_id") == device.get("device_id"):
-            route.transport, route.descriptor = transport, dict(device)  # a reconnect keeps the chat's grants
+            route.redeclare(device, transport)  # a reconnect keeps the chat's grants (unless it was Off)
             return
         _routes[key] = SessionDeviceRoute(authority, str(session_id), device, transport)
 

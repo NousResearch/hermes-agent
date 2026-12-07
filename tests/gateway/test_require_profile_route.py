@@ -51,9 +51,10 @@ def home(tmp_path, monkeypatch):
     return hermes_home
 
 
-def _runner(home, gateway: dict, top_level: str = ""):
-    """A runner whose config comes from config.yaml through the real loader."""
-    (home / "config.yaml").write_text(top_level + yaml.safe_dump({"gateway": gateway}), encoding="utf-8")
+def _runner(home, gateway: dict, top_level: str = "", text: str | None = None):
+    """A runner whose config comes from config.yaml (*text* as written, if given) through the real loader."""
+    text = top_level + yaml.safe_dump({"gateway": gateway}) if text is None else text
+    (home / "config.yaml").write_text(text, encoding="utf-8")
     runner = MagicMock(spec=GatewayRunner)
     runner.config = load_gateway_config()
     for name in ("_profile_name_for_source", "_resolve_profile_home_for_source", "_hm_admit_event", "_canonicalize"):
@@ -194,6 +195,47 @@ def test_a_config_yaml_the_gateway_cannot_process_keeps_the_refusal(home):
     assert runner.config.profile_routes == []  # the fallback this guards against
     assert _inbound(runner, MEMBER).profile_route_rejected is True
     assert _inbound(runner, OWNER).profile_route_rejected is True
+
+
+SETS_THE_KEY = "gateway:\n  require_profile_route: [discord]\n"
+DOES_NOT_PARSE = "model: [unclosed\n"
+
+
+@pytest.mark.parametrize(("good_copy", "text", "refused"), [
+    pytest.param(None, SETS_THE_KEY + DOES_NOT_PARSE, (True, True), id="no-good-copy"),
+    pytest.param({"model": {"default": "m"}}, SETS_THE_KEY + DOES_NOT_PARSE, (True, True),
+                 id="good-copy-without-the-key"),
+    pytest.param({"gateway": REQUIRED}, SETS_THE_KEY + DOES_NOT_PARSE, (True, False), id="good-copy-with-the-key"),
+    pytest.param(None, "gateway:\n  require_profile_route:\n    - discord\n" + DOES_NOT_PARSE, (True, True),
+                 id="no-good-copy-block-list"),
+    pytest.param(None, 'gateway: {note: "see #12", require_profile_route: [discord]}\n' + DOES_NOT_PARSE,
+                 (True, True), id="no-good-copy-hash-in-a-quoted-value"),
+    pytest.param(None, "gateway:\n  # require_profile_route: [discord]\n" + DOES_NOT_PARSE, (False, False),
+                 id="key-only-in-a-comment"),
+    pytest.param(None, "model: m  # {require_profile_route: [discord]}\n" + DOES_NOT_PARSE, (False, False),
+                 id="key-only-in-a-trailing-comment"),
+    pytest.param(None, 'agent:\n  system_prompt: "mind gateway.require_profile_route"\n' + DOES_NOT_PARSE,
+                 (False, False), id="named-in-a-value"),
+    pytest.param(None, "gateway:\n  require_profile_route: []\n" + DOES_NOT_PARSE, (False, False),
+                 id="set-to-none"),
+    pytest.param(None, "platforms:\n  telegram:\n    extra: null\ndiscord:\n  require_profile_route: [discord]\n",
+                 (False, False), id="parses-key-elsewhere"),
+])
+def test_a_start_on_a_config_yaml_that_does_not_parse_keeps_the_refusal(home, monkeypatch, good_copy, text, refused):
+    # The gateway (re)starts while config.yaml does not parse: the key comes from the file's last good
+    # copy. A file that sets the key, with no copy that holds it, refuses every platform (a value Hermes
+    # cannot read). A file that only mentions it, sets it to none, or parses: as before.
+    from hermes_cli import config_effective
+
+    if good_copy is not None:
+        (home / "config.yaml").write_text(yaml.safe_dump(good_copy), encoding="utf-8")
+        config_effective.load_user_config_effective()  # a successful read keeps a good copy in backups/
+        monkeypatch.setattr(config_effective, "_LAST_GOOD_USER_RAW", {})  # a new process: only that copy
+    runner = _runner(home, {}, text=text)
+
+    assert runner.config.profile_routes == []  # the .env + gateway.json fallback
+    assert _inbound(runner, MEMBER).profile_route_rejected is refused[0]
+    assert _inbound(runner, MEMBER, platform=Platform.TELEGRAM).profile_route_rejected is refused[1]
 
 
 def test_a_profile_clone_leaves_the_key_behind_with_the_routes(home):

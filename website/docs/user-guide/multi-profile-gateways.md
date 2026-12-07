@@ -970,8 +970,10 @@ platform names is read as every platform, and a name that is not a known platfor
 protects nothing (both are logged). The setting is read when the gateway starts. If
 the gateway cannot process config.yaml then and falls back to `.env` and
 `gateway.json`, it still reads this setting from the file, or from the file's last
-good copy when the YAML does not parse; with no good copy either, the gateway runs
-without it. It applies to new messages: it does not refuse
+good copy when the YAML does not parse. With no good copy that holds it, a file that
+sets it as a key (outside a comment, to anything but `[]`, `false` or an empty text)
+reads as listing every platform; one that does not set it, or cannot be read at
+all, runs without it. It applies to new messages: it does not refuse
 a turn admitted before it took effect, or one resumed after a restart.
 
 Cron jobs owned by a routed profile deliver through the shared bot too, but
@@ -1361,7 +1363,7 @@ backup Hermes keeps of the file:
 | Setting | The file stops parsing | No good copy |
 |---|---|---|
 | `gateway.access_groups` (bot profile) | every server it governed refuses every message until the file parses again; a gateway that starts while it does not parse governs nothing and marks no profile restricted. No copy is used | the same |
-| `gateway.require_profile_route` (bot profile, read at start) | the last good copy | off |
+| `gateway.require_profile_route` (bot profile, read at start) | the last good copy; every platform if that copy lacks it but the file sets it | every platform if the file sets it, else off |
 | `discord.history_backfill` (serving profile) | no backfill for its turns; no copy is used | no backfill |
 | `context_references.enabled` | the last good copy | references stay literal |
 | `gateway.media_delivery_caches` (serving profile) | the last good copy | `none` |

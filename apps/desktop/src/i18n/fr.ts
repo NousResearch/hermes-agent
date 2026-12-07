@@ -5039,6 +5039,12 @@ export const frOverrides = {
     advanced: {
       label: 'Avancé',
       description: 'Pour les développeurs. Terminal, fichiers, diffs, barre d’état et dispositions, selon vos réglages.'
+    },
+    actions: {
+      switchToAdvanced: 'Passer au mode Avancé',
+      switchToSimple: 'Passer au mode Simple',
+      currentlySimple: 'Mode Simple actif',
+      currentlyAdvanced: 'Mode Avancé actif'
     }
   },
   zones: {

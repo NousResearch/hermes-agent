@@ -182,8 +182,23 @@ export const SETTINGS_MANIFEST = {
       copy: t => ({ label: t.simplifiedAgents.title, description: t.simplifiedAgents.description })
     },
     interfaceMode: {
-      subpage: 'window-layout',
-      keywords: ['simple', 'advanced', 'mode', 'interface', 'chrome', 'minimal', 'focus'],
+      keywords: [
+        'simple',
+        'advanced',
+        'mode',
+        'interface',
+        'interface mode',
+        'simple mode',
+        'advanced mode',
+        'switch to simple mode',
+        'switch to advanced mode',
+        'turn on simple mode',
+        'turn off simple mode',
+        'chrome',
+        'minimal',
+        'focus',
+        'layout'
+      ],
       copy: t => ({ label: t.interfaceMode.title, description: t.interfaceMode.hint })
     },
     // One id, two rows: classic's session list density, the redesign's Spacing.

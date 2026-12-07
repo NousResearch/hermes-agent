@@ -63,6 +63,12 @@ describe('the redesign’s settings in search', () => {
     }
   })
 
+  it('finds Interface mode by either mode name, whichever mode is active', () => {
+    for (const query of ['advanced', 'advanced mode', 'simple', 'simple mode', 'switch to simple mode']) {
+      expect(matchedIds(query), query).toContain(SETTING_IDS.appearance.interfaceMode)
+    }
+  })
+
   it('still finds renamed rows by their classic names', () => {
     for (const [query, id] of [
       ['Intro Splash', SETTING_IDS.appearance.introSplash],

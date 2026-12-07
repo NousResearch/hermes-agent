@@ -1,3 +1,4 @@
+import { type SettingsOwner, settingsOwnerElsewhere } from '@/app/settings/profile-scope'
 import { revokeGrantsIfUninstalled } from '@/contrib/plugin-files'
 import type { PluginRecord } from '@/contrib/plugins-store'
 import { discoverRuntimePlugins, uninstallDiskPlugin } from '@/contrib/runtime-loader'
@@ -23,13 +24,15 @@ export const removableAgentPlugin = (agent: Pick<AgentPluginRow, 'source'>) =>
   agent.source === 'user' || agent.source === 'git'
 
 /** Copy any changed unified desktop halves into the app root FIRST, then
- *  rescan the root — a concurrent scan would read the pre-copy state. */
-export async function rescanAll(requestGateway: GatewayRequest, scope: null | string) {
+ *  rescan the root — a concurrent scan would read the pre-copy state. The app's desktop halves
+ *  come from the gateway this window talks to, so an agent page owned by another machine only
+ *  reloads its own list; one on this window's gateway refreshes the halves too. */
+export async function rescanAll(requestGateway: GatewayRequest, scope: null | string, owner: SettingsOwner | undefined) {
   if (!isCurrentAgentPluginRequest(requestGateway)) {
     return
   }
 
-  if (requestGateway.ownerKey) {
+  if (settingsOwnerElsewhere(owner)) {
     await loadAgentPlugins(requestGateway, scope)
 
     return
@@ -47,10 +50,10 @@ export async function runAgentPluginUninstall(
   request: GatewayRequest,
   row: Pick<AgentPluginRow, 'name'>,
   desktop: null | Pick<PluginRecord, 'id'>,
-  scope: null | string,
-  scopeLabel: string,
+  target: { owner: SettingsOwner | undefined; scope: null | string; scopeLabel: string },
   p: PluginsCopy
 ): Promise<boolean> {
+  const { owner, scope, scopeLabel } = target
   const ok = await confirm({
     confirmLabel: p.uninstall,
     description: p.uninstallConfirmBody(row.name, scopeLabel),
@@ -70,7 +73,7 @@ export async function runAgentPluginUninstall(
   }
 
   notify({ kind: 'success', message: p.uninstalled(row.name) })
-  void rescanAll(request, scope)
+  void rescanAll(request, scope, owner)
     .then(() => desktop && revokeGrantsIfUninstalled(desktop.id))
     .catch(error => notifyError(error, p.folderAccess.revokeFailed(row.name)))
 

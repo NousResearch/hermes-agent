@@ -44,8 +44,11 @@ vi.mock('@/api/toolsets', async importOriginal => ({
   getToolsets: vi.fn(async () => []),
   setToolsetEnabled: (...args: unknown[]) => setToolsetEnabled(...args)
 }))
+const discoverRuntimePlugins = vi.fn(async () => undefined)
+
 vi.mock('@/contrib/runtime-loader', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
+  discoverRuntimePlugins: () => discoverRuntimePlugins(),
   uninstallDiskPlugin: (id: string) => uninstallDiskPlugin(id)
 }))
 
@@ -60,6 +63,7 @@ beforeEach(() => {
   request.mockImplementation(async () => ({ plugins: [] }))
   setToolsetEnabled.mockClear()
   uninstallDiskPlugin.mockClear()
+  discoverRuntimePlugins.mockClear()
 })
 
 afterEach(() => {
@@ -268,5 +272,30 @@ describe('PluginsCollection', () => {
     settleConfirm(true)
 
     await waitFor(() => expect(manageCall('remove')).toMatchObject({ name: 'Langfuse', profile: 'workbot' }))
+  })
+
+  // The app's desktop halves come from this window's gateway: removing a plugin from an agent on it
+  // must refresh them (its desktop half goes too), while an agent on another machine only reloads.
+  it.each([
+    ['this window’s gateway', 'local', 1],
+    ['another machine', 'homelab', 0]
+  ])('after an uninstall on an agent on %s, refreshes the app’s desktop halves only on this window’s gateway', async (_where, connectionId, rescans) => {
+    $agentPlugins.set([{ description: '', key: 'langfuse', name: 'Langfuse', source: 'user', status: 'enabled', version: '1' }])
+    request.mockImplementation(async (_method, params) =>
+      params?.action === 'list' ? { plugins: $agentPlugins.get() } : { ok: true }
+    )
+    render(
+      <MemoryRouter>
+        <PluginsCollection owner={{ connectionId, profile: 'workbot' }} />
+      </MemoryRouter>
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Uninstall: Langfuse' }))
+    await waitFor(() => expect($confirmRequest.get()?.title).toContain('Langfuse'))
+    settleConfirm(true)
+
+    await waitFor(() => expect(manageCall('remove')).toMatchObject({ name: 'Langfuse' }))
+    await waitFor(() => expect(manageCall('list')).toBeDefined())
+    await waitFor(() => expect(discoverRuntimePlugins).toHaveBeenCalledTimes(rescans))
   })
 })

@@ -292,8 +292,9 @@ with reconnection logic.
 ## WhatsApp Web version
 
 The bridge connects as a WhatsApp Web client and has to present a WhatsApp Web build that WhatsApp
-still accepts. By default it looks the build up on every connect: it asks both Baileys' published
-version and web.whatsapp.com and uses the newer one. When neither answers, it reuses the newest
+still accepts. By default it looks the build up on every connect: it asks Baileys' published
+version, web.whatsapp.com and wppconnect's build tracker (wppconnect.io, a separate host, so one
+rate limit cannot silence every source) and uses the newest. When none answers, it reuses the newest
 build it already saw in this run, and before any answer it falls back to the build bundled with
 Baileys, which WhatsApp is the most likely to refuse.
 

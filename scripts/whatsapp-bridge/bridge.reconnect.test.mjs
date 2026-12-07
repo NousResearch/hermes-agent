@@ -20,6 +20,7 @@ import {
   createReconnectScheduler,
   createVersionResolver,
   createVersionSelector,
+  fetchWppconnectWaVersion,
   pairCloseFailure,
   parseWaVersionOverride,
 } from './bridge_helpers.js';
@@ -93,6 +94,23 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 }
 
 // -- createVersionResolver ------------------------------------------------
+
+// wppconnect tracker: the page lists several builds out of order, so the highest wins; a
+// non-200 answer (a rate limit) is a failure the resolver skips, never a guessed build.
+{
+  const page = '<li>2.3000.1057620564-alpha</li><li>2.3000.1057625226-alpha</li><li>2.3000.1057610000</li>';
+  const ok = async () => ({ ok: true, status: 200, text: async () => page });
+  assert.deepEqual(await fetchWppconnectWaVersion({ fetchFn: ok }),
+    { version: [2, 3000, 1057625226], isLatest: true });
+  const limited = async () => ({ ok: false, status: 429, text: async () => '' });
+  await assert.rejects(fetchWppconnectWaVersion({ fetchFn: limited }), /429/);
+  const resolveVersion = createVersionResolver(
+    [async () => { throw new Error('429'); }, async () => ({ version: [2, 3000, 1], isLatest: false }),
+      () => fetchWppconnectWaVersion({ fetchFn: ok })],
+    { log: () => {} },
+  );
+  assert.deepEqual(await resolveVersion(), [2, 3000, 1057625226]);
+}
 
 // A successful fetch returns and caches the version.
 {

@@ -79,6 +79,10 @@ type Plugin struct {
 	teams map[string]bool
 	// allowed is the parsed AllowedBotUserIDs set (nil/empty = team-membership rule only).
 	allowed map[string]bool
+	// cfgBroken marks a failed settings load: the LAST known-good allowlist stays in force
+	// and (de)registration is refused until a load succeeds — a settings-reload error must
+	// never silently weaken an admin's bot lock to the team-membership fallback.
+	cfgBroken bool
 }
 
 // OnConfigurationChange parses the plugin settings (System Console -> Plugins ->
@@ -89,7 +93,14 @@ func (p *Plugin) OnConfigurationChange() error {
 	// GetPluginConfig() map depends on a key shape this repo cannot verify.
 	var cfg Configuration
 	if err := p.API.LoadPluginConfiguration(&cfg); err != nil {
-		p.API.LogError("hermes-bridge: unreadable plugin settings", "err", err.Error())
+		// Fail CLOSED: keep the last known-good allowlist and refuse (de)registration
+		// until a load succeeds — never replace an admin's bot lock with an empty map.
+		p.API.LogError("hermes-bridge: settings load failed — keeping previous allowlist; command management locked until it succeeds",
+			"err", err.Error())
+		p.mu.Lock()
+		p.cfgBroken = true
+		p.mu.Unlock()
+		return err
 	}
 	allowed := make(map[string]bool)
 	for _, id := range strings.Split(cfg.AllowedBotUserIDs, ",") {
@@ -99,6 +110,7 @@ func (p *Plugin) OnConfigurationChange() error {
 	}
 	p.mu.Lock()
 	p.allowed = allowed
+	p.cfgBroken = false
 	p.mu.Unlock()
 	if len(allowed) > 0 {
 		p.API.LogInfo("hermes-bridge: bot allowlist ACTIVE — only listed users may (de)register commands",
@@ -151,8 +163,11 @@ func (p *Plugin) OnActivate() error {
 //     hijacking and autocomplete spam by accounts with no business in the team.
 func (p *Plugin) allowManage(callerID, teamID string) error {
 	p.mu.RLock()
-	allowed := p.allowed
+	allowed, broken := p.allowed, p.cfgBroken
 	p.mu.RUnlock()
+	if broken {
+		return fmt.Errorf("plugin settings unreadable — command management is locked until the next successful load")
+	}
 	if len(allowed) > 0 {
 		if allowed[callerID] {
 			return nil

@@ -194,22 +194,32 @@ async def test_background_completion_final_plays_in_bound_active_voice_session(
 
 
 
-@pytest.mark.asyncio
-async def test_voice_turn_restored_by_native_admission_plays_in_voice_channel(monkeypatch):
-    """restore_native() drops raw_message; the guild on the restored source still finds the call."""
+def _restored_voice_turn(chat_id, *, parent_chat_id=None):
+    """A voice turn after a real snapshot -> restore_native() round trip (raw_message dropped)."""
     from gateway.session_envelope import restore_native
 
-    _fake_tts(monkeypatch)
-    adapter = _make_adapter()
-    runner = _make_runner(adapter)
-    source = SessionSource(platform=Platform.DISCORD, chat_id=TEXT_CH, chat_type="group",
-                           user_id="900000000000000003", user_name="tester", guild_id=str(GUILD_ID))
+    source = SessionSource(platform=Platform.DISCORD, chat_id=chat_id, chat_type="group",
+                           user_id="900000000000000003", user_name="tester", guild_id=str(GUILD_ID),
+                           parent_chat_id=parent_chat_id)
     payload = {"text": "status?", "native_text_v1": {
-        "source": {**source.to_dict(), "is_bot": False}, "route": "agent:main:discord:group:" + TEXT_CH,
+        "source": {**source.to_dict(), "is_bot": False}, "route": "agent:main:discord:group:" + chat_id,
         "event": {"user_id": source.user_id, "message_id": "m-restored"},
         "timestamp": "2026-12-06T12:00:00", "message_type": MessageType.VOICE.value}}
     event = restore_native(payload)
     assert event.raw_message is None and event.message_type == MessageType.VOICE
+    assert event.source.parent_chat_id == parent_chat_id
+    return event
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat_id,parent", [(TEXT_CH, None), ("900000000000000009", TEXT_CH)],
+                         ids=["bound-channel", "thread-of-bound-channel"])
+async def test_voice_turn_restored_by_native_admission_plays_in_voice_channel(monkeypatch, chat_id, parent):
+    """restore_native() drops raw_message; the call bound to this chat (or its parent) still hears it."""
+    _fake_tts(monkeypatch)
+    adapter = _make_adapter()
+    runner = _make_runner(adapter)
+    event = _restored_voice_turn(chat_id, parent_chat_id=parent)
 
     # Every guild consumer sees the call, not only playback: the agent's voice-channel note too.
     adapter.get_voice_channel_context = lambda gid: f"connected in guild {gid}"
@@ -220,3 +230,23 @@ async def test_voice_turn_restored_by_native_admission_plays_in_voice_channel(mo
     adapter.play_in_voice_channel.assert_awaited_once()
     assert adapter.play_in_voice_channel.await_args.args[0] == GUILD_ID
     adapter.send_voice.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_restored_turn_from_another_channel_never_speaks_in_that_guilds_call(monkeypatch):
+    """The call is bound to TEXT_CH; a restored turn from channel B of the same guild is not its
+    audience. The reply goes to B as an attachment and the agent in B is not told about the call."""
+    other = "900000000000000008"
+    _fake_tts(monkeypatch)
+    adapter = _make_adapter()
+    runner = _make_runner(adapter)
+    runner._voice_mode[runner._voice_key(Platform.DISCORD, other)] = "all"
+    event = _restored_voice_turn(other)
+
+    adapter.get_voice_channel_context = lambda gid: f"connected in guild {gid}"
+    assert runner._voice_channel_sidecar_note(event, event.source, "") is None
+    await runner._send_voice_reply(event, REPLY)
+
+    adapter.play_in_voice_channel.assert_not_awaited()
+    adapter.send_voice.assert_awaited_once()
+    assert adapter.send_voice.await_args.kwargs["chat_id"] == other

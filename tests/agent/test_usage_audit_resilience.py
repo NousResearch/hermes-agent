@@ -120,6 +120,32 @@ def test_audit_writer_failure_does_not_break_a_successful_response(monkeypatch):
     assert agent.session_total_tokens == 12
 
 
+def test_successful_response_without_usage_records_unavailable_audit_without_tokens(monkeypatch):
+    """A successful provider reply without usage remains visible without inventing token counts."""
+    from agent import usage_audit
+
+    agent = _agent()
+    captured = {}
+    monkeypatch.setattr(
+        usage_audit,
+        "write_invocation_audit",
+        lambda _agent, **kwargs: captured.update(kwargs),
+    )
+
+    result = _record(agent, SimpleNamespace())
+
+    assert result.compression_attempts == 0
+    assert captured == {
+        "prompt_tokens": None,
+        "completion_tokens": None,
+        "total_tokens": None,
+    }
+    assert agent.session_api_calls == 1
+    assert agent.session_prompt_tokens == 0
+    assert agent.session_completion_tokens == 0
+    assert agent.session_total_tokens == 0
+
+
 def test_windows_msvcrt_lock_is_used_when_fcntl_is_unavailable(tmp_path, monkeypatch):
     """Windows uses its byte-range lock rather than writing when ``fcntl`` is absent."""
     from agent import usage_audit

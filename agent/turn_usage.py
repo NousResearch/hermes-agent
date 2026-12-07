@@ -150,8 +150,9 @@ def record_response_usage(
     api_duration: float, compression_attempts: int, max_compression_attempts: int,
 ) -> ResponseUsageOutcome:
     """Fold ``response.usage`` into compressor, anchors, session counters, state.db
-    and the API-call log line (see module docstring). No-usage responses only
-    consume a pending compaction verdict. Returns the loop-visible outcome."""
+    and the API-call log line (see module docstring). No-usage responses record an
+    unavailable-usage invocation and only consume a pending compaction verdict.
+    Returns the loop-visible outcome."""
     rearmed = False
     compressor = agent.context_compressor
     # Count every completed provider attempt, including providers that omit usage.
@@ -159,6 +160,20 @@ def record_response_usage(
     # must remain observable.
     agent.session_api_calls += 1
     if not (hasattr(response, 'usage') and response.usage):
+        # The response was successful but the provider did not supply token usage. Keep
+        # its invocation visible (including cron job/fire attribution) without inventing
+        # token counts or changing the token/cost counters below. This is telemetry-only:
+        # a local append failure must not invalidate the received provider response.
+        try:
+            from agent import usage_audit
+            usage_audit.write_invocation_audit(
+                agent,
+                prompt_tokens=None,
+                completion_tokens=None,
+                total_tokens=None,
+            )
+        except Exception as audit_exc:
+            logger.warning("usage_audit invocation failed: %s", audit_exc)
         if getattr(compressor, "awaiting_real_usage_after_compression", False):
             # No usage -> cannot adjudicate the prior compaction; consume the
             # pending verdict so later readings aren't charged to it and

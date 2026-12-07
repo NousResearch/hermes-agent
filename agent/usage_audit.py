@@ -139,7 +139,7 @@ def _safe_provider(value: Any) -> str:
 
 
 def write_invocation_audit(
-    agent: Any, *, prompt_tokens: int, completion_tokens: int, total_tokens: int,
+    agent: Any, *, prompt_tokens: int | None, completion_tokens: int | None, total_tokens: int | None,
     non_attributable_moa_aggregate: bool = False,
 ) -> None:
     """Best-effort attribution for a completed provider invocation.

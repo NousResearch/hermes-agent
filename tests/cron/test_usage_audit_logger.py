@@ -144,3 +144,34 @@ def test_fire_summary_preserves_error_and_correlates_with_its_invocations(tmp_he
     assert row["error_code"] == 429
     assert "Secret job name" not in scheduler._usage_audit_path().read_text(encoding="utf-8")
     assert "secret prompt" not in scheduler._usage_audit_path().read_text(encoding="utf-8")
+
+
+def test_usage_unavailable_invocation_keeps_cron_fire_correlation(tmp_hermes_home, monkeypatch):
+    """A successful no-usage reply joins its cron fire without fabricating token counts."""
+    from types import SimpleNamespace
+    from agent import usage_audit
+
+    agent = SimpleNamespace(
+        provider="openai",
+        model="gpt-test",
+        auth_mode="api_key",
+        _credential_pool=None,
+        _credential_pool_entry_id=None,
+        _fallback_activated=False,
+        _primary_runtime={},
+    )
+    audit = scheduler._FireAudit({"id": "job-1", "deliver": None}, "job-1", "gpt-test", agent)
+    agent._usage_audit_job_id = "job-1"
+    agent._usage_audit_fire_id = audit.fire_id
+    monkeypatch.setattr(usage_audit, "_usage_audit_path", scheduler._usage_audit_path)
+
+    usage_audit.write_invocation_audit(
+        agent, prompt_tokens=None, completion_tokens=None, total_tokens=None,
+    )
+    audit.write({}, None)
+
+    invocation, summary = _read_jsonl(scheduler._usage_audit_path())
+    assert invocation["entry_type"] == "invocation"
+    assert invocation["outcome"] == "success"
+    assert (invocation["prompt_tokens"], invocation["completion_tokens"], invocation["total_tokens"]) == (None, None, None)
+    assert {invocation["fire_id"], summary["fire_id"]} == {audit.fire_id}

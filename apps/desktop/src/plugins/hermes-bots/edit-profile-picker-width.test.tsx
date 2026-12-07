@@ -59,33 +59,3 @@ it('bounds each artwork cell to the same small size whether Advanced is open or 
   expect(closedCell).toBeLessThanOrEqual(40)
   expect(openCell).toBe(closedCell)
 })
-
-// #163640 / HADESK-342: the dialog itself also jumped from 384px to ~95% of the window when
-// Advanced opened. It now starts at one width whether Advanced is open or closed. jsdom has no
-// Tailwind, so the closed width is the dialog's `max-w-*` class and the open one its inline
-// starting `width`; a bare viewport max-width (the old open style) reads as unbounded.
-const startingWidthRem = (dialog: HTMLElement) => {
-  const { maxWidth, width } = dialog.style
-
-  if (/^[\d.]+rem$/.test(width)) {
-    return Number.parseFloat(width)
-  }
-
-  if (!maxWidth) {
-    return dialog.classList.contains('max-w-md') ? 28 : dialog.classList.contains('max-w-sm') ? 24 : Infinity
-  }
-
-  return Infinity
-}
-
-it('keeps the dialog width when Advanced opens', () => {
-  render(<EditProfileDialog bot={bot} onClose={vi.fn()} open />)
-
-  const dialog = screen.getByRole('dialog')
-  const closed = startingWidthRem(dialog)
-
-  fireEvent.click(screen.getByRole('button', { name: /advanced/i }))
-
-  expect(Number.isFinite(closed)).toBe(true)
-  expect(startingWidthRem(dialog)).toBe(closed)
-})

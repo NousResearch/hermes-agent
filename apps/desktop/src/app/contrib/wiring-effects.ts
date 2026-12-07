@@ -2,7 +2,12 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useRef } from 'react'
 import type { NavigateFunction } from 'react-router'
 
-import { $freshSessionRequest, $freshSessionRequestOptions, refreshActiveProfile } from '@/store/profile'
+import {
+  $freshSessionRequest,
+  $freshSessionRequestOptions,
+  markFreshSessionServed,
+  refreshActiveProfile
+} from '@/store/profile'
 
 import { resetProjectTreeState } from '../right-sidebar/files/use-project-tree'
 import { SETTINGS_ROUTE } from '../routes'
@@ -61,12 +66,14 @@ export function useFreshSessionRequest(
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
-    if (freshSessionRequest === lastFreshRef.current) {
-      return
+    if (freshSessionRequest !== lastFreshRef.current) {
+      lastFreshRef.current = freshSessionRequest
+      startFreshSessionDraft({ ...$freshSessionRequestOptions.get(), preserveProfileSwitch: true })
     }
 
-    lastFreshRef.current = freshSessionRequest
-    startFreshSessionDraft({ ...$freshSessionRequestOptions.get(), preserveProfileSwitch: true })
+    // Whoever asked for this draft (host.newChat) can now show what follows
+    // it without the reset's notice sweep taking it away.
+    markFreshSessionServed(freshSessionRequest)
   }, [freshSessionRequest, startFreshSessionDraft])
 }
 

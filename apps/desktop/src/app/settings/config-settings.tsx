@@ -329,6 +329,34 @@ function ConfigSettingsInner({
     }
   }, [loadedConfig, draft, owner, writeScope, scopeProfile])
 
+  // The seed above runs once. When another surface saves (Agent Overview,
+  // Tools & Keys, …) this page's retained draft must adopt the new record —
+  // otherwise navigating back to Voice shows the provider from when the page
+  // first mounted. Only a clean draft may adopt it: any unsaved edit (version
+  // ahead of savedVersion, or a pending removal) is left alone, and so is a
+  // save still in flight (savedVersion advances only once it resolves).
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- scoped editor draft, not an atom mirror
+  useEffect(() => {
+    const pending = draft.current
+
+    if (!loadedConfig || !pending) {
+      return
+    }
+
+    if (pending.version !== pending.savedVersion || pending.removals.length > 0) {
+      return
+    }
+
+    if (loadedConfig === pending.baseline) {
+      return
+    }
+
+    pending.config = loadedConfig
+    pending.baseline = loadedConfig
+    savedDiscoverySignatureRef.current = repoDiscoveryPolicySignature(repoDiscoveryPolicyFromConfig(loadedConfig))
+    setConfig(loadedConfig)
+  }, [loadedConfig, draft])
+
   // A profile switch invalidates (but doesn't clear) the shared config query, so
   // the local draft would otherwise keep profile A's data and autosave it into
   // B. Drop the seed + draft (re-seeds from B's refetch) and zero saveVersion so

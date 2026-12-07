@@ -51,8 +51,11 @@ class UserDeviceDescriptor(Params):
     #: another install declines them).
     device_id: Annotated[str, Field(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")]
     #: ``ask``: every device action waits for the user's Allow on a consent card; ``always``: granted
-    #: without a card (the backend's own command approvals still apply). Off is ``device: null``.
-    mode: Literal["ask", "always"]
+    #: without a card (the backend's own command approvals still apply); ``off``: the setting is Off. An
+    #: ``off`` declaration withdraws the device from a session that already had it (its calls get the
+    #: turned-off error, its tools and prompt stay) and never gives it to one that did not.
+    #: ``device: null`` still means Off for a connection that declared before.
+    mode: Literal["ask", "always", "off"]
     os: Literal["windows", "macos", "linux"]
     #: Human-readable OS name and version ("Windows 11 Pro 23H2 (10.0.22631)", "macOS 15.2").
     os_version: _DeviceText

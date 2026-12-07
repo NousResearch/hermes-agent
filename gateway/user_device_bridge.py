@@ -90,17 +90,26 @@ def declare(transport, device: Optional[Mapping[str, Any]]) -> None:
     sticky device is this connection to the new declaration (``None``: the setting went Off, the
     route is withdrawn)."""
     transport.user_device = dict(device) if device else None
+    off = not device or _is_off(device)
+    device_id = device.get("device_id") if device else None
     with _lock:
         for key, route in list(_routes.items()):
-            if route.transport is not transport:
+            mine = route.transport is transport
+            same = device_id is not None and route.descriptor.get("device_id") == device_id
+            if off and (mine or same):
+                route.withdraw()  # Off on that computer, from whichever of its connections
+            elif off or not (mine or (same and route.withdrawn)):
                 continue
-            if not device:
-                route.withdraw()
-            elif device.get("device_id") == route.descriptor.get("device_id"):
+            elif same:
                 route.redeclare(device, transport)
                 route.grants.drop()  # the app forgets its grants when the setting changes
             else:
                 _routes[key] = type(route)(route.authority, route.session_id, device, transport)
+
+
+def _is_off(device: Mapping[str, Any]) -> bool:
+    """A declaration of the setting Off (``mode: "off"``): it withdraws, never grants."""
+    return device.get("mode") == "off"
 
 
 def note_connection(authority, session_id, transport, *, route_type: type[SessionDeviceRoute] = SessionDeviceRoute) -> None:
@@ -114,8 +123,14 @@ def note_connection(authority, session_id, transport, *, route_type: type[Sessio
     with _lock:
         route = _routes.get(key)
         if route is not None and route.descriptor.get("device_id") == device.get("device_id"):
-            route.redeclare(device, transport)  # a reconnect keeps the chat's grants (unless it was Off)
+            if _is_off(device):  # reconnected with the setting Off: the chat keeps the device, withdrawn
+                route.transport = transport
+                route.withdraw()
+            else:
+                route.redeclare(device, transport)  # a reconnect keeps the chat's grants (unless it was Off)
             return
+        if _is_off(device):
+            return  # a chat that never had this device does not get it while the setting is Off
         _routes[key] = route_type(authority, str(session_id), device, transport)
 
 
@@ -129,7 +144,8 @@ def session_route(authority, session_id) -> Optional[SessionDeviceRoute]:
     stream = getattr(authority.sessions.get(session_id), "event_stream", None)
     transports = stream.fanout.transports() if stream is not None else []
     for transport in reversed(transports):
-        if isinstance(getattr(transport, "user_device", None), Mapping):
+        declared = getattr(transport, "user_device", None)
+        if isinstance(declared, Mapping) and not _is_off(declared):
             note_connection(authority, session_id, transport)
             with _lock:
                 return _routes.get(_key(authority, session_id))

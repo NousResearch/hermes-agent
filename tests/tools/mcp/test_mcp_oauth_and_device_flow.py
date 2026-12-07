@@ -273,9 +273,11 @@ class _MovingAuthServer:
         self.httpx2, self.home, self.name = httpx2, hermes_home, name
         self.current: str | None = "https://as1.example.com"
         self.serve_metadata = True
+        self.issuer_path = ""  # appended to the metadata issuer: a path-scoped issuer
         self.token_posts: list[tuple[str, str, bool]] = []
         mock = SimpleNamespace(AsyncClient=lambda **kw: httpx2.AsyncClient(transport=self._transport(), **kw),
-                               HTTPError=httpx2.HTTPError)
+                               HTTPError=httpx2.HTTPError, Request=httpx2.Request,
+                               TimeoutException=httpx2.TimeoutException)
         monkeypatch.setattr("tools.mcp.connection.sdk_httpx", lambda: mock)
 
     def _transport(self):
@@ -297,15 +299,28 @@ class _MovingAuthServer:
             if not self.serve_metadata and origin == "https://mcp.example.com":
                 return response(404)
             return response(200, json={
-                "issuer": origin, "authorization_endpoint": f"{origin}/authorize", "token_endpoint": f"{origin}/token",
+                "issuer": f"{origin}{self.issuer_path}", "authorization_endpoint": f"{origin}/authorize",
+                "token_endpoint": f"{origin}/token", "device_authorization_endpoint": f"{origin}/device",
                 "registration_endpoint": f"{origin}/register", "response_types_supported": ["code"],
                 "code_challenge_methods_supported": ["S256"]})
         if url.path == "/register":
             return response(201, json={**json.loads(request.content), "client_id": f"dcr-{url.netloc}",
                                        "token_endpoint_auth_method": "none"})
         form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
-        self.token_posts.append((origin, form.get("client_id", ""), form.get("client_secret") == self.SECRET))
+        self.token_posts.append((origin, form.get("client_id", ""), self.SECRET in (
+            form.get("client_secret"), *self._basic_secret(request.headers.get("authorization", "")))))
+        if url.path == "/device":
+            return response(200, json={"device_code": "dc", "user_code": "UC", "interval": 0.01, "expires_in": 60,
+                                       "verification_uri": f"{origin}/verify"})
         return response(200, json={"access_token": f"at-{origin}", "token_type": "Bearer", "expires_in": 3600})
+
+    @staticmethod
+    def _basic_secret(header: str) -> tuple[str, ...]:
+        if not header.startswith("Basic "):
+            return ()
+        from base64 import b64decode
+        from urllib.parse import unquote
+        return (unquote(b64decode(header[6:]).decode().partition(":")[2]),)
 
     def provider(self):
         from mcp.shared.auth import AuthorizationCodeResult
@@ -337,6 +352,19 @@ class _MovingAuthServer:
 
     def login_wipe(self) -> None:  # what `hermes mcp login` clears before its flow
         HermesTokenStorage(self.name).remove(keep_metadata=True)
+
+    def device_login(self) -> None:  # `hermes mcp login --flow device`
+        self.login_wipe()
+        asyncio.run(login_device(self.name, self.MCP_URL, {"client_id": "configured", "client_secret": self.SECRET}))
+
+    def forget_binding_as_before_the_fix(self) -> None:
+        """Reduce the stored state to what a Hermes from before configured-client bindings wrote."""
+        storage = HermesTokenStorage(self.name)
+        storage._client_binding_path().unlink()
+        for path, key in ((storage._client_info_path(), "issuer"), (storage._tokens_path(), "hermes_issuer")):
+            data = json.loads(path.read_text())
+            data.pop(key, None)
+            path.write_text(json.dumps(data))
 
     def secret_posts_outside(self, allowed: str) -> list[tuple[str, str, bool]]:
         return [post for post in self.token_posts if post[2] and post[0] != allowed]
@@ -407,6 +435,40 @@ def test_configured_client_binding_covers_servers_without_prm_and_pre_binding_si
         srv.connect()
         assert srv.token_posts[-1] == (as1, "configured", True), name
 
+
+def test_configured_client_binding_covers_device_sign_ins_and_resets_on_remove(hermes_home, monkeypatch) -> None:
+    import argparse
+    from hermes_cli.mcp_config import _save_mcp_server, cmd_mcp_remove
+
+    as1, as2, origin = "https://as1.example.com", "https://as2.example.com", "https://mcp.example.com"
+    for name, first_at, issuer_path, before_the_fix in (
+            ("device", as1, "", False), ("device_no_prm_path_issuer", None, "/oauth", False),
+            ("device_before_the_fix", as1, "", True), ("device_before_the_fix_path_issuer", None, "/oauth", True)):
+        srv = _MovingAuthServer(hermes_home, monkeypatch, name=name)
+        srv.current, srv.issuer_path = first_at, issuer_path
+        srv.device_login()
+        assert srv.token_posts[-1] == (first_at or origin, "configured", True), name
+        if before_the_fix:
+            srv.forget_binding_as_before_the_fix()
+        srv.current, srv.issuer_path = as2, ""
+        srv.device_login()
+        assert srv.secret_posts_outside(first_at or origin) == [], name
+        srv.current, srv.issuer_path = first_at, issuer_path
+        srv.device_login()
+        assert srv.token_posts[-1] == (first_at or origin, "configured", True), name
+
+    # `hermes mcp remove` is the documented reset: a re-added entry signs in fresh wherever it points.
+    srv = _MovingAuthServer(hermes_home, monkeypatch, name="removed")
+    assert _save_mcp_server("removed", {"url": srv.MCP_URL})
+    srv.connect()
+    srv.forget_binding_as_before_the_fix()
+    tokens = HermesTokenStorage("removed")._tokens_path()
+    tokens.write_text(json.dumps({**json.loads(tokens.read_text()), "hermes_issuer": as1}))
+    monkeypatch.setattr("hermes_cli.mcp_config._confirm", lambda *a, **k: True)
+    cmd_mcp_remove(argparse.Namespace(name="removed", as_json=True, yes=True))
+    srv.current = as2
+    srv.connect()
+    assert srv.token_posts[-1] == (as2, "configured", True)
 
 def test_oauth_forged_redirect_iss_rejected_and_live_flow_cancel(hermes_home) -> None:
     bad_iss_cfg = OAuthServerConfig(override_redirect_iss="https://evil.example")

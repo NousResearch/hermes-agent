@@ -324,14 +324,17 @@ def bind_configured_client(context: Any, client_id: str | None, issuer: str | No
 def settle_configured_client_evidence(storage: Any, client_id: str | None, advertised: str | None) -> str | None:
     """The binding for a configured client signed in before bindings existed, from the issuer its tokens
     recorded (``HermesTokenStorage.record_configured_client_evidence``): *advertised* when the recorded
-    issuer names it in a shape the sign-in flow accepts (itself, its origin, the Entra template), else
-    the recorded issuer itself, so the SDK registers a new client at the new server (also when nothing is
-    advertised to compare with). None without evidence."""
+    issuer names it in a shape the sign-in flow accepts (itself, its origin, the Entra template) or lives on
+    the same host (a device sign-in accepts a path-scoped issuer; the secret stays on that host either
+    way), else the recorded issuer itself, so the SDK registers a new client at the new server (also when
+    nothing is advertised to compare with). None without evidence."""
     recorded = (storage.configured_client_evidence(client_id)
                 if isinstance(storage, HermesTokenStorage) and client_id else None)
     if not recorded:
         return None
-    return advertised if advertised and _metadata_names_server(SimpleNamespace(issuer=recorded), advertised) else recorded
+    same_host = advertised and urlsplit(recorded)[:2] == urlsplit(advertised)[:2]
+    names = advertised and _metadata_names_server(SimpleNamespace(issuer=recorded), advertised)
+    return advertised if same_host or names else recorded
 
 
 def enforce_refresh_token_issuer(context: Any) -> None:
@@ -877,6 +880,11 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         origin, meta = super()._expected_issuer(), self.context.oauth_metadata
         # No metadata at all: the SDK's token request went to its fallback endpoint on that origin.
         return origin if meta is None or issuers_match(str(meta.issuer), origin) else None
+
+    def _hermes_discovered_issuer(self) -> str:
+        """The SDK's comparison string for the discovery this process just ran (the device flow runs its
+        own every time, so no cached metadata is involved): the PRM-advertised server, else the origin."""
+        return str(self.context.auth_server_url) if self.context.auth_server_url else super()._expected_issuer()
 
     async def _handle_refresh_response(self, response) -> bool:
         """Accept any 2xx refresh response; never log the body.

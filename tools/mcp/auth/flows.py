@@ -1043,7 +1043,7 @@ async def _register(client, provider, cfg):
     metadata = context.client_metadata.model_dump(mode="json", exclude_none=True)
     metadata.update(grant_types=[DEVICE_GRANT, "refresh_token"], response_types=[])
     # A configured client bound to another authorization server keeps its secret: register here instead.
-    client_id, storage, advertised = cfg.get("client_id"), context.storage, provider._hermes_signed_in_issuer()
+    client_id, storage, advertised = cfg.get("client_id"), context.storage, provider._hermes_discovered_issuer()
     if client_id:
         storage.record_configured_client_evidence()
     bound = (storage.configured_client_issuer(client_id)
@@ -1176,7 +1176,7 @@ async def login_device(name, server_url, oauth_config):
         if provider.context.oauth_metadata is not None:
             storage.save_oauth_metadata(provider.context.oauth_metadata)
         await storage.set_tokens(tokens)
-        bind_configured_client(provider.context, cfg.get("client_id"), provider._hermes_signed_in_issuer())
+        bind_configured_client(provider.context, cfg.get("client_id"), provider._hermes_discovered_issuer())
     except OSError:
         storage.restore(previous)
         raise

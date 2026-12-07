@@ -1064,14 +1064,15 @@ def cmd_mcp_remove(args):
     if not _confirm(f"Remove server '{name}'?", default=True):
         _info("Cancelled.")
         return
-    _remove_mcp_server(name)
-    _success(f"Removed '{name}' from config")
+    # Tokens first: their cleanup keeps evidence of the old server, which removing the entry then drops.
     try:
         from tools.mcp.auth.coordinator import get_manager
         get_manager().remove(name)
         _success("Cleaned up OAuth tokens")
     except Exception:
         pass
+    _remove_mcp_server(name)
+    _success(f"Removed '{name}' from config")
 
 
 def cmd_mcp_list(args=None):

@@ -435,14 +435,19 @@ class HermesTokenStorage:
             _write_json(self._client_binding_path(), {"client_id": client_id, "issuer": issuer})
 
     def record_configured_client_evidence(self) -> None:
-        """A client stored by a Hermes from before bindings existed carries no issuer, but its tokens
-        record the one that issued them: keep that as evidence (``configured_client_evidence``) before
-        a wipe or a rewrite loses it. Never touches an existing binding file."""
+        """A client stored by a Hermes from before bindings existed carries no issuer, but its sign-in left
+        a record of the server that issued its tokens: their ``hermes_issuer``, else the metadata saved
+        with them (a device sign-in stamps no ``hermes_issuer``). Keep that as evidence
+        (``configured_client_evidence``) before a wipe or a rewrite loses it. Never touches an existing
+        binding file."""
         if self._client_binding_path().exists():
             return
         client, tokens = _read_json(self._client_info_path()), _read_json(self._tokens_path())
         client_id = client.get("client_id") if isinstance(client, dict) and not client.get("issuer") else None
-        recorded = tokens.get("hermes_issuer") if isinstance(tokens, dict) else None
+        if not isinstance(tokens, dict):
+            return
+        meta = _read_json(self._meta_path())
+        recorded = tokens.get("hermes_issuer") or (meta.get("issuer") if isinstance(meta, dict) else None)
         if isinstance(client_id, str) and client_id and isinstance(recorded, str) and recorded:
             _write_json(self._client_binding_path(), {"client_id": client_id, "evidence": recorded})
 

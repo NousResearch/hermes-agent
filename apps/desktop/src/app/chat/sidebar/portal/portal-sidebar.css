@@ -888,6 +888,27 @@ button.portal-section-title:hover {
   text-overflow: ellipsis;
 }
 
+/* The worktree branch tag on a project chat row (HADESK-531, Figma 3175:10891): a neutral ink
+   chip between the name and the age. It never gives up width — the title truncates first — and
+   its text reads at the AA ink floor on both sidebar modes and the selected row fill. */
+.portal-session-branch {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: var(--portal-radius-card);
+  background: var(--portal-raw-ink-5);
+  color: var(--portal-sidebar-meta);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-micro-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: var(--portal-sidebar-label-line);
+  white-space: nowrap;
+}
+
+.portal-session-branch:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
 .portal-session-meta-sep,
 .portal-session-meta time {
   flex-shrink: 0;
@@ -1047,11 +1068,8 @@ button.portal-section-title:hover {
   background: var(--portal-machine-tone);
 }
 
-.portal-sidebar [data-slot='gateway-heading']:is(
-    :hover,
-    :has(:focus-visible),
-    :has(.portal-machine-status[data-state='open'])
-  ) {
+.portal-sidebar
+  [data-slot='gateway-heading']:is(:hover, :has(:focus-visible), :has(.portal-machine-status[data-state='open'])) {
   background: var(--portal-sidebar-hover);
 }
 
@@ -1231,24 +1249,15 @@ button.portal-section-title:hover {
 }
 
 /* Focus-visible, not focus: a mouse click's leftover focus must not pin the ellipsis (HADESK-209). */
-[data-slot='gateway-heading']:is(
-    :hover,
-    :has(:focus-visible),
-    :has(.portal-machine-status[data-state='open'])
-  )
+[data-slot='gateway-heading']:is(:hover, :has(:focus-visible), :has(.portal-machine-status[data-state='open']))
   .portal-status-value {
   opacity: 0;
 }
 
-[data-slot='gateway-heading']:is(
-    :hover,
-    :has(:focus-visible),
-    :has(.portal-machine-status[data-state='open'])
-  )
+[data-slot='gateway-heading']:is(:hover, :has(:focus-visible), :has(.portal-machine-status[data-state='open']))
   .portal-status-more {
   opacity: 1;
 }
-
 
 /* Touch and pen have no hover: the ellipsis is directly visible, and the status text yields the slot. */
 @media (hover: none), (pointer: coarse) {
@@ -1295,15 +1304,13 @@ button.portal-section-title:hover {
   border-radius: var(--portal-sidebar-machine-radius) var(--portal-sidebar-machine-radius) 0 0;
   background:
     linear-gradient(var(--portal-machine-head-state), var(--portal-machine-head-state)),
-    linear-gradient(var(--portal-sidebar-machine-fill), var(--portal-sidebar-machine-fill)),
-    var(--artwork-panel-noise), var(--portal-sidebar-background);
+    linear-gradient(var(--portal-sidebar-machine-fill), var(--portal-sidebar-machine-fill)), var(--artwork-panel-noise),
+    var(--portal-sidebar-background);
 }
 
-.portal-sidebar [data-slot='gateway-group'][data-open='true'] > [data-slot='gateway-heading']:is(
-    :hover,
-    :has(:focus-visible),
-    :has(.portal-machine-status[data-state='open'])
-  ) {
+.portal-sidebar
+  [data-slot='gateway-group'][data-open='true']
+  > [data-slot='gateway-heading']:is(:hover, :has(:focus-visible), :has(.portal-machine-status[data-state='open'])) {
   --portal-machine-head-state: var(--portal-sidebar-hover);
 }
 
@@ -1380,8 +1387,7 @@ button.portal-section-title:hover {
      backdrop leaves the raw texture showing (grey metal in light). */
   --portal-agent-card-ground:
     linear-gradient(var(--portal-agent-card-hover), var(--portal-agent-card-hover)),
-    linear-gradient(var(--portal-agent-card-fill), var(--portal-agent-card-fill)),
-    var(--portal-sidebar-background);
+    linear-gradient(var(--portal-agent-card-fill), var(--portal-agent-card-fill)), var(--portal-sidebar-background);
 
   position: relative;
   display: flex;
@@ -1629,12 +1635,26 @@ button.portal-section-title:hover {
 }
 
 .portal-agent-sessions
-  .portal-session-item:is(:hover, :has(:focus-visible), [data-state='open'], :has(.portal-row-action[data-state='open']))
+  .portal-session-item:is(
+    :hover,
+    :has(:focus-visible),
+    [data-state='open'],
+    :has(.portal-row-action[data-state='open'])
+  )
   > .portal-session-row,
 .portal-agent-sessions
   .portal-session-row:is(
     [aria-current='page'],
-    :has(> .portal-row-mark:is([data-state='unread'], [data-state='working'], [data-state='stalled'], [data-state='delegating'], [data-state='background'], [data-state='needs-input']))
+    :has(
+      > .portal-row-mark:is(
+        [data-state='unread'],
+        [data-state='working'],
+        [data-state='stalled'],
+        [data-state='delegating'],
+        [data-state='background'],
+        [data-state='needs-input']
+      )
+    )
   ) {
   color: var(--portal-sidebar-row-selected-ink);
 }
@@ -1738,9 +1758,7 @@ button.portal-section-title:hover {
 }
 
 /* The renderer pause flag settles the same chrome without racing Web Animations. */
-:root[data-renderer-animations-paused]
-  .portal-sidebar
-  :is(.portal-session-row, [data-slot='agent-heading']) {
+:root[data-renderer-animations-paused] .portal-sidebar :is(.portal-session-row, [data-slot='agent-heading']) {
   transition: none;
 }
 
@@ -1921,8 +1939,7 @@ button.portal-section-title:hover {
   background: color-mix(in srgb, var(--portal-sidebar-amber) 9%, transparent);
 }
 
-.portal-hidden-row:is([data-attention='approval'], [data-attention='input'])
-  .portal-agent-subtitle {
+.portal-hidden-row:is([data-attention='approval'], [data-attention='input']) .portal-agent-subtitle {
   color: var(--portal-sidebar-amber);
 }
 

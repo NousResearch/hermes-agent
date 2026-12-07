@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { useStore } from '@nanostores/react'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { NewSessionSplitHandler } from '@/app/chat/new-session-drag'
 import { AppContextMenu } from '@/app/context-menu/app-context-menu'
 import { $contextMenu } from '@/app/context-menu/store'
+import { StableNavigateProvider } from '@/app/stable-navigate'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { I18nProvider } from '@/i18n'
@@ -31,10 +32,13 @@ import {
 } from '@/store/portal-projects'
 import { portalProjectSessionsEntry } from '@/store/portal-projects-local'
 import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
-import { $startWorkSessionRequest } from '@/store/projects'
+import { $projectTree, $startWorkSessionRequest } from '@/store/projects'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { stubMenuDomApis } from '@/test/jsdom'
+import { makeSessionInfo } from '@/test/session-info'
 
+import type { SidebarSessionGroup } from '../projects/workspace-groups'
+import { SimplifiedSessionList } from '../simplified-session-list'
 import type { SimplifiedAgent } from '../use-simplified-agents'
 
 import { PortalAgentProjects } from './portal-agent-projects'
@@ -61,10 +65,12 @@ const remoteAgent = {
 function renderProjectList(opts: {
   owner?: { connectionId: null | string; profile: string }
   agent?: SimplifiedAgent
-  onResume?: (id: string, row: SessionInfo) => void
+  onResume?: (id: string, row?: SessionInfo) => void
   gatewayOpen?: boolean
   sessionsByProject?: ReadonlyMap<string, SessionInfo[]>
   onNewSessionSplit?: NewSessionSplitHandler
+  /** Render the project chats through the real row list, tag pills included. */
+  sessionRows?: boolean
   wrapper?: (props: { children: React.ReactNode }) => React.ReactElement
 }) {
   const owner = opts.owner ?? remoteOwner
@@ -101,7 +107,7 @@ function renderProjectList(opts: {
     projectCounts.set(projectId, sessions.length)
   }
 
-  return render(
+  const list = (
     <TooltipProvider>
       <PortalAgentProjects
         agent={opts.agent ?? remoteAgent}
@@ -114,19 +120,44 @@ function renderProjectList(opts: {
         projectHydrated={projectHydrated}
         projectLoading={projectLoading}
         projects={entry.projects}
-        renderChats={chats => (
-          <div>
-            {chats.map(chat => (
-              <button key={chat.id} onClick={() => opts.onResume?.(chat.id, chat)} type="button">
-                {chat.title}
-              </button>
-            ))}
-          </div>
-        )}
+        renderChats={(chats, worktreeTags) =>
+          opts.sessionRows ? (
+            <SimplifiedSessionList
+              activeSessionId={null}
+              ambiguousIds={new Set()}
+              branchTags={worktreeTags}
+              onArchiveSession={() => {}}
+              onBranchSession={() => {}}
+              onDeleteSession={() => {}}
+              onResumeSession={(id, row) => opts.onResume?.(id, row)}
+              onUpdate={() => {}}
+              pinnedIds={new Set()}
+              sessions={chats}
+            />
+          ) : (
+            <div>
+              {chats.map(chat => (
+                <button key={chat.id} onClick={() => opts.onResume?.(chat.id, chat)} type="button">
+                  {chat.title}
+                </button>
+              ))}
+            </div>
+          )
+        }
         searching={false}
         sessionsByProject={sessionsByProject}
       />
-    </TooltipProvider>,
+    </TooltipProvider>
+  )
+
+  return render(
+    opts.sessionRows ? (
+      <MemoryRouter>
+        <StableNavigateProvider>{list}</StableNavigateProvider>
+      </MemoryRouter>
+    ) : (
+      list
+    ),
     opts.wrapper ? { wrapper: opts.wrapper } : undefined
   )
 }
@@ -140,6 +171,7 @@ beforeEach(() => {
   $portalProjectExpanded.set({})
   $portalProjectSessions.set({})
   $portalProjectOrderByAgent.set({})
+  $projectTree.set([])
   requestGatewayForAgent.mockReset()
   $activeSessionId.set(null)
   $selectedStoredSessionId.set(null)
@@ -150,6 +182,7 @@ afterEach(() => {
   $contextMenu.set(null)
   cleanup()
   previewInterfaceMode(null)
+  $projectTree.set([])
   $activeSessionId.set(null)
   $selectedStoredSessionId.set(null)
   $startWorkSessionRequest.set(null)
@@ -576,9 +609,7 @@ describe('PortalAgentProjects reordering', () => {
     const rendered = renderProjectList({
       agent: localAgent,
       owner: localOwner,
-      sessionsByProject: new Map([
-        [alphaId, [{ id: 'session-1', title: 'Chat in Alpha' } as unknown as SessionInfo]]
-      ])
+      sessionsByProject: new Map([[alphaId, [{ id: 'session-1', title: 'Chat in Alpha' } as unknown as SessionInfo]]])
     })
     const orderKey = agentSidebarKey(localOwner)
     const dataTransfer = transfer()
@@ -719,4 +750,190 @@ it('offers the legacy project-filing import in the selected language', async () 
   expect(await screen.findByText(copy.importPrompt(1))).toBeTruthy()
   expect(screen.getByRole('button', { name: copy.importSync })).toBeTruthy()
   expect(screen.getByRole('button', { name: copy.importDismiss })).toBeTruthy()
+})
+
+describe('PortalAgentProjects worktree branch tags (HADESK-531)', () => {
+  const localOwner = { connectionId: null, profile: 'default' }
+  const localAgent = { ...remoteAgent, connectionId: null }
+  const projectPath = '/home/me/projects/hermes-agent'
+
+  const chat = (id: string, title: string, cwd: string): SessionInfo =>
+    makeSessionInfo({ cwd, id, last_active: 100, message_count: 1, started_at: 100, title })
+
+  function seedProject(groups: readonly SidebarSessionGroup[]): string {
+    const created = createPortalProject(localOwner, 'Hermes Agent')!
+    const count = groups.reduce((n, group) => n + group.sessions.length, 0)
+
+    $projectTree.set([
+      {
+        id: created.project.id,
+        label: 'Hermes Agent',
+        path: projectPath,
+        repos: [
+          { groups: [...groups], id: projectPath, label: 'hermes-agent', path: projectPath, sessionCount: count }
+        ],
+        sessionCount: count
+      }
+    ])
+    $portalProjectExpanded.set({ [created.project.id]: true })
+
+    return created.project.id
+  }
+
+  function renderTagged(
+    sessions: SessionInfo[],
+    groups: readonly SidebarSessionGroup[],
+    onResume?: (id: string, row?: SessionInfo) => void
+  ) {
+    const projectId = seedProject(groups)
+
+    return renderProjectList({
+      agent: localAgent,
+      onResume,
+      owner: localOwner,
+      sessionRows: true,
+      sessionsByProject: new Map([[projectId, sessions]])
+    })
+  }
+
+  const twoLanes = (main: SessionInfo, feature: SessionInfo, kanbanLabel = 'branch') => [
+    { id: 'main-lane', isMain: true, label: 'main', path: projectPath, sessions: [main] },
+    {
+      id: `${kanbanLabel}-lane`,
+      label: kanbanLabel,
+      path: `/home/me/.worktrees/${kanbanLabel}`,
+      sessions: [feature]
+    }
+  ]
+
+  it('renders name · branch tag · time for every row when Advanced spans two worktrees', () => {
+    const main = chat('main-chat', 'Main work', projectPath)
+    const feature = chat('feature-chat', 'Feature work', '/home/me/.worktrees/fix-dark-mode')
+
+    renderTagged([main, feature], twoLanes(main, feature, 'fix-dark-mode'))
+
+    const branchTag = screen.getByText('fix-dark-mode', { selector: '.portal-session-branch' })
+    const rowButton = screen.getByRole('button', { name: 'Feature work, branch fix-dark-mode' })
+    const row = rowButton.closest('.portal-session-row')!
+    const meta = row.querySelector('.portal-session-meta')!
+
+    // Chat name (inside its button), then the tag, then the time meta.
+    expect(rowButton.querySelector('.portal-session-title')?.textContent).toBe('Feature work')
+    expect(rowButton.compareDocumentPosition(branchTag) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(branchTag.compareDocumentPosition(meta) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    // The tag never becomes a button of its own; the row and its name stay the click target.
+    expect(branchTag.closest('button')).toBeNull()
+    expect(screen.getByText('main', { selector: '.portal-session-branch' })).toBeTruthy()
+  })
+
+  it('shows no tags when every chat shares one worktree lane', () => {
+    const first = chat('one', 'First', '/home/me/.worktrees/fix-dark-mode')
+    const second = chat('two', 'Second', '/home/me/.worktrees/fix-dark-mode')
+
+    const { container } = renderTagged(
+      [first, second],
+      [
+        {
+          id: 'feature-lane',
+          label: 'fix-dark-mode',
+          path: '/home/me/.worktrees/fix-dark-mode',
+          sessions: [first, second]
+        }
+      ]
+    )
+
+    expect(container.querySelector('.portal-session-branch')).toBeNull()
+  })
+
+  it('shows no tags for a folder project with no git repo', () => {
+    const first = chat('one', 'First', '/home/me/notes')
+    const second = chat('two', 'Second', '/home/me/notes/sub')
+
+    const { container } = renderTagged(
+      [first, second],
+      [{ id: 'notes', isGit: false, label: 'notes', path: '/home/me/notes', sessions: [first, second] }]
+    )
+
+    expect(container.querySelector('.portal-session-branch')).toBeNull()
+  })
+
+  it('shows no tags anywhere in Simple mode', () => {
+    const main = chat('main-chat', 'Main work', projectPath)
+    const feature = chat('feature-chat', 'Feature work', '/home/me/.worktrees/fix-dark-mode')
+
+    previewInterfaceMode('simple')
+    const { container } = renderTagged([main, feature], twoLanes(main, feature, 'fix-dark-mode'))
+
+    expect(container.querySelector('.portal-session-branch')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Feature work' })).toBeTruthy()
+  })
+
+  it('gives kanban task worktrees one shared lane tag', () => {
+    const main = chat('main-chat', 'Main work', projectPath)
+    const taskA = chat('task-a', 'Task A', `${projectPath}/.worktrees/t_abc123`)
+    const taskB = chat('task-b', 'Task B', `${projectPath}/.worktrees/t_def456`)
+    const kanban = {
+      id: `${projectPath}::kanban`,
+      isKanban: true,
+      label: 'kanban',
+      path: `${projectPath}/.worktrees`,
+      sessions: [taskA, taskB]
+    }
+
+    const { container } = renderTagged(
+      [main, taskA, taskB],
+      [{ id: 'main-lane', isMain: true, label: 'main', path: projectPath, sessions: [main] }, kanban]
+    )
+
+    expect(screen.getAllByText('kanban', { selector: '.portal-session-branch' })).toHaveLength(2)
+    expect(container.querySelectorAll('.portal-session-branch')).toHaveLength(3)
+  })
+
+  it('shows the worktree folder path tooltip on hover and dismisses with Escape', () => {
+    const main = chat('main-chat', 'Main work', projectPath)
+    const feature = chat('feature-chat', 'Feature work', '/home/me/.worktrees/fix-dark-mode')
+
+    renderTagged([main, feature], twoLanes(main, feature, 'fix-dark-mode'))
+
+    const branchTag = screen.getByText('fix-dark-mode', { selector: '.portal-session-branch' })
+
+    // Keyboard-reachable, but never a click target of its own.
+    expect(branchTag.tabIndex).toBe(0)
+
+    act(() => branchTag.focus())
+
+    expect(branchTag.ownerDocument.activeElement).toBe(branchTag)
+
+    vi.useFakeTimers()
+
+    try {
+      act(() => {
+        fireEvent.pointerMove(branchTag, { pointerType: 'mouse' })
+        vi.advanceTimersByTime(300)
+      })
+
+      expect(screen.getByRole('tooltip').textContent).toBe('~/.worktrees/fix-dark-mode')
+
+      act(() => {
+        fireEvent.keyDown(branchTag.ownerDocument, { key: 'Escape' })
+      })
+
+      expect(screen.queryByRole('tooltip')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the row click opening its chat when the tag is clicked', () => {
+    const main = chat('main-chat', 'Main work', projectPath)
+    const feature = chat('feature-chat', 'Feature work', '/home/me/.worktrees/fix-dark-mode')
+    const onResume = vi.fn()
+
+    renderTagged([main, feature], twoLanes(main, feature, 'fix-dark-mode'), onResume)
+
+    fireEvent.click(screen.getByText('fix-dark-mode', { selector: '.portal-session-branch' }))
+
+    expect(onResume).toHaveBeenCalledWith('feature-chat', expect.objectContaining({ id: 'feature-chat' }))
+  })
 })

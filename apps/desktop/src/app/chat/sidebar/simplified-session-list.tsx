@@ -11,10 +11,11 @@ import { formatMessageTimestamp } from '@/components/assistant-ui/thread/timesta
 import { queryVisible } from '@/components/pane-shell/pane-visibility'
 import { Button } from '@/components/ui/button'
 import { RowButton } from '@/components/ui/row-button'
-import { OverflowTip, Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { OverflowTip, Tip, Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { type Translations, useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
+import { displayPath } from '@/lib/display-path'
 import { MoreHorizontal } from '@/lib/icons'
 import { SESSION_ROW_AREAS } from '@/lib/session-row-slots'
 import { coarseElapsed } from '@/lib/time'
@@ -50,6 +51,7 @@ import {
   visibleBranchesForCluster
 } from './portal/portal-branch-groups'
 import { PortalRowMark } from './portal/portal-live-mark'
+import type { PortalWorktreeTags } from './portal/portal-project-worktree-tags'
 import { buildRowStatusSegments, rowRunningStatusText, useTitleRevealMask } from './portal/portal-row-indicator'
 import {
   $subagentPopoverTarget,
@@ -186,6 +188,8 @@ function SessionFoldBar({
 }
 
 interface SimplifiedSessionListProps {
+  /** Per-chat worktree branch tags (HADESK-531); absent unless the project spans 2+ lanes. */
+  branchTags?: PortalWorktreeTags
   cap?: SessionListCap
   searching?: boolean
   /** Full non-archived session list used to recover parent context when only a branch matches search. */
@@ -240,11 +244,7 @@ function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotSta
   return <PortalRowMark color={color} slot="session-status" state={state} />
 }
 
-function formatRowAge(
-  row: SessionInfo,
-  now: number,
-  t: Translations
-): { absolute: string; age: string; iso: string } {
+function formatRowAge(row: SessionInfo, now: number, t: Translations): { absolute: string; age: string; iso: string } {
   const timestamp = new Date((row.last_active || row.started_at) * 1000)
   const { unit, value } = coarseElapsed(now - timestamp.getTime())
   const units = { day: t.sidebar.row.ageDay, hour: t.sidebar.row.ageHour, minute: t.sidebar.row.ageMin }
@@ -451,7 +451,10 @@ function SessionRow({
   const popoverId = subagentPopoverIdFor(row.id)
   const stateLabel =
     rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ?? sessionDotLabel(dotState, t.sidebar.row)
-  const rowAccessibleName = stateLabel ? `${title}, ${stateLabel}` : title
+  const branchTag = props.branchTags?.get(row.id)
+  const rowAccessibleName = [title, branchTag ? t.sidebar.row.branchTag(branchTag.branchLabel) : null, stateLabel]
+    .filter(Boolean)
+    .join(', ')
 
   // The row element can be replaced while this row stays mounted (a twin drops its context-menu
   // wrapper), so the release follows the element, not the component.
@@ -620,6 +623,13 @@ function SessionRow({
       >
         {popoverEligible ? titleSpan : <OverflowTip label={title}>{titleSpan}</OverflowTip>}
       </RowButton>
+      {branchTag && (
+        <Tip label={displayPath(branchTag.worktreePath)} placement="row">
+          <span className="portal-session-branch" data-slot="session-branch-tag" tabIndex={0}>
+            {branchTag.branchLabel}
+          </span>
+        </Tip>
+      )}
       <span className="contents" data-slot="session-row-trailing">
         <SessionRowSlot area={SESSION_ROW_AREAS.trailing} sessionId={sessionPinId(row)} />
       </span>

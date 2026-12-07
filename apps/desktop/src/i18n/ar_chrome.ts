@@ -314,6 +314,7 @@ export const arChrome = {
       copyId: 'نسخ المعرف',
       export: 'تصدير',
       branchFrom: 'فرع',
+      branchTag: branch => `الفرع ${branch}`,
       rename: 'إعادة تسمية…',
       archive: 'أرشفة',
       unarchive: 'إلغاء الأرشفة',

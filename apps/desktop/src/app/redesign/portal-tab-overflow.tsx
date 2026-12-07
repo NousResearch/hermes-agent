@@ -215,9 +215,28 @@ function showBrowserInPanel(fresh: boolean) {
 }
 
 /** Simple mode's `+` in the side panel tab row: Simple has no developer tools to
- *  pick from, so it is the Browser's new tab straight away. */
-export function PortalPanelNewTabButton() {
+ *  pick from, so it is the Browser's new tab straight away. `floating` is the
+ *  same `+` over a panel whose strip is hidden, drawn like Simple's other
+ *  floating corner control (the chat column's side panel toggle). */
+export function PortalPanelNewTabButton({ floating = false }: { floating?: boolean }) {
   const { t } = useI18n()
+
+  if (floating) {
+    return (
+      <Tip label={t.zones.newTab} placement="toolbar">
+        <button
+          aria-label={t.zones.newTab}
+          className="portal-simple-panel-toggle"
+          data-slot="portal-panel-new-tab"
+          onClick={() => showBrowserInPanel(true)}
+          onPointerDown={event => event.stopPropagation()}
+          type="button"
+        >
+          <Codicon name="add" size="0.875rem" />
+        </button>
+      </Tip>
+    )
+  }
 
   return (
     <Tip label={t.zones.newTab} placement="toolbar">
@@ -237,8 +256,9 @@ export function PortalPanelNewTabButton() {
   )
 }
 
-/** Engineer-mode `+` button at the far right of the side panel tab row (Figma J4: "Open in this panel"). */
-export function PortalPanelAddToolMenu({ groupId }: { groupId: string }) {
+/** Engineer-mode `+` button at the far right of the side panel tab row (Figma J4: "Open in this panel").
+ *  `shownPanes` are the panel's tabs: whether one is a Browser decides what "Browser" means here. */
+export function PortalPanelAddToolMenu({ groupId, shownPanes }: { groupId: string; shownPanes: readonly string[] }) {
   const { t } = useI18n()
   const filesOpen = useStore($paneVisible('files'))
   const reviewOpen = useStore($paneVisible('review'))
@@ -248,6 +268,10 @@ export function PortalPanelAddToolMenu({ groupId }: { groupId: string }) {
   const browserTab = browserTabFor(previewTabs, activeTabId)
   const browserPaneId = browserTab ? `${PREVIEW_TILE_PREFIX}:${browserTab.id}` : null
   const browserOpen = useStore($paneVisible(browserPaneId ?? ''))
+  const browserPanes = new Set(
+    previewTabs.filter(tab => tab.target.kind === 'url').map(tab => `${PREVIEW_TILE_PREFIX}:${tab.id}`)
+  )
+  const panelHasBrowser = shownPanes.some(id => browserPanes.has(id))
 
   const openOrFocus = (paneId: string, alreadyOpen: boolean, openFn: () => void) => {
     if (alreadyOpen) {
@@ -274,10 +298,10 @@ export function PortalPanelAddToolMenu({ groupId }: { groupId: string }) {
       id: 'browser',
       label: 'Browser',
       open: browserOpen,
-      // With a Browser already open this is the panel's way to a SECOND
-      // page (fronting the one you have is its tab's job); else it brings
-      // the Browser back.
-      onSelect: () => showBrowserInPanel(Boolean(browserPaneId && browserOpen))
+      // With a Browser already a tab in this panel, in front or behind
+      // Overview, this is the panel's way to a SECOND page (fronting the one
+      // you have is its tab's job); else it brings the Browser back.
+      onSelect: () => showBrowserInPanel(panelHasBrowser)
     },
     {
       icon: 'terminal',

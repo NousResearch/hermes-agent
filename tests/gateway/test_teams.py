@@ -545,8 +545,19 @@ class TestTeamsMessageHandling:
         assert aad_id not in observed_call.args[0].text
         assert cache_path.exists()
 
+        foreign_reply_id = "bot-reply-other-chat"
+        adapter._remember_sent("19:another-group@thread.v2", SimpleNamespace(id=foreign_reply_id))
+        foreign_reply = self._make_activity(
+            text="Cross chat reply", from_aad_id="33333333-4444-5555-6666-777777777777",
+            from_name="Cross Chat", conversation_id=target, conversation_type="groupChat",
+            activity_id="cross-chat-reply")
+        foreign_reply.reply_to_id = foreign_reply_id
+        await adapter._on_message(self._make_ctx(foreign_reply))
+        assert _teams_mod._group_mentions(
+            "[[teams-mention-name:Cross Chat]]", "tenant-789", target).startswith("@Cross Chat")
+
         reply_id = "22222222-3333-4444-5555-666666666666"
-        adapter._sent_ids.append("bot-reply-1")
+        adapter._remember_sent(target, SimpleNamespace(id="bot-reply-1"))
         reply = self._make_activity(
             text="Replying directly", from_aad_id=reply_id, from_name="Alex Smith",
             conversation_id=target, conversation_type="groupChat", activity_id="reply-to-bot")
@@ -1476,12 +1487,24 @@ class TestTeamsRequireMention:
         self, conversation_type, kwargs, dispatched,
     ):
         adapter = self._make_adapter(require_mention=True)
-        adapter._sent_ids.append("bot-msg-1")
+        adapter._remember_sent("19:conv@thread.v2", SimpleNamespace(id="bot-msg-1"))
         ctx = MagicMock()
         ctx.activity = self._activity(conversation_type, **kwargs)
         await adapter._on_message(ctx)
         assert adapter.handle_message.await_count == (1 if dispatched else 0)
         assert adapter._fetch_attachment_bytes.await_count == (1 if dispatched else 0)
+
+    @pytest.mark.anyio
+    async def test_reply_id_from_another_conversation_does_not_pass_mention_gate(self):
+        adapter = self._make_adapter(require_mention=True)
+        adapter._remember_sent("19:other@thread.v2", SimpleNamespace(id="bot-msg-foreign"))
+        ctx = MagicMock()
+        ctx.activity = self._activity("groupChat", reply_to_id="bot-msg-foreign")
+
+        await adapter._on_message(ctx)
+
+        adapter.handle_message.assert_not_awaited()
+        adapter._fetch_attachment_bytes.assert_not_awaited()
 
     @pytest.mark.parametrize("yaml_value, env_value, expected", [
         (None, None, False),      # opt-in: absent key leaves every conversation ungated

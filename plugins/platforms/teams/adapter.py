@@ -530,8 +530,8 @@ class TeamsAdapter(BasePlatformAdapter):
         # chat_id → ConversationReference so proactive cards use the right conversation type.
         self._conv_refs: dict[str, Any] = {}
         self._require_mention: bool = self._parse_require_mention(config)
-        # Outbound activity ids (bounded) so require_mention can exempt replies to our own messages.
-        self._sent_ids: deque = deque(maxlen=500)
+        # Bounded (chat_id, activity_id) pairs so mention-gated replies are scoped to their conversation.
+        self._sent_activity_refs: deque = deque(maxlen=500)
         # prompt id → (command preview, reason) for the resolved card; button data carries only the id,
         # because a copy per button can push a long non-ASCII command past Teams' ~28 KB card cap.
         self._approval_previews: dict[str, tuple[str, str]] = {}
@@ -677,7 +677,8 @@ class TeamsAdapter(BasePlatformAdapter):
             # RSC-delivered history: every channel/groupChat message arrives. Keep the ones that
             # @mention the bot or reply to one of its own messages; drop the rest BEFORE the
             # attachment loop so a gated post never downloads anything onto the host.
-            if not self._activity_mentions_bot(activity, bot_ids, text) and getattr(activity, "reply_to_id", None) not in self._sent_ids:
+            if (not self._activity_mentions_bot(activity, bot_ids, text)
+                    and not self._is_reply_to_sent_activity(conv_id, getattr(activity, "reply_to_id", None))):
                 logger.debug("[teams] Dropping non-personal message without a bot mention (chat=%s, msg=%s)", conv_id, msg_id)
                 return
         if "<at>" in text:  # strip the <at>BotName</at> tags Teams prepends for @mentions
@@ -724,7 +725,7 @@ class TeamsAdapter(BasePlatformAdapter):
                 and not is_bot_sender
                 and _AAD_OBJECT_ID_RE.fullmatch(aad_object_id) and sender_name
                 and (self._activity_has_verified_bot_mention(activity, bot_ids)
-                     or getattr(activity, "reply_to_id", None) in self._sent_ids)
+                     or self._is_reply_to_sent_activity(conv_id, getattr(activity, "reply_to_id", None)))
                 and self._is_sender_authorized(source.user_id, source.chat_type, source.chat_id) is True):
             try:
                 _remember_group_member(str(source.guild_id or self._tenant_id), conv_id, aad_object_id, sender_name)
@@ -749,6 +750,13 @@ class TeamsAdapter(BasePlatformAdapter):
         """
         mentions = [e for e in getattr(activity, "entities", None) or [] if getattr(e, "type", None) == "mention"]
         return any(str(getattr(getattr(e, "mentioned", None), "id", "")) in bot_ids for e in mentions)
+
+    def _is_reply_to_sent_activity(self, conversation_id: Any, reply_to_id: Any) -> bool:
+        """Match an outbound activity only in the conversation where it was sent."""
+        return (
+            isinstance(conversation_id, str) and isinstance(reply_to_id, str)
+            and (conversation_id, reply_to_id) in self._sent_activity_refs
+        )
 
     @staticmethod
     def _activity_mentions_bot(activity: Any, bot_ids: set, text: str) -> bool:
@@ -836,14 +844,14 @@ class TeamsAdapter(BasePlatformAdapter):
             # activity_sender. Keep media/card delivery compatible with both
             # SDK shapes; App.send accepts MessageActivityInput directly.
             result = await self._app.send(chat_id, activity if conv_ref else fallback)
-        self._remember_sent(result)
+        self._remember_sent(chat_id, result)
         return result
 
-    def _remember_sent(self, result: Any) -> None:
-        """Track an outbound activity id (bounded deque) for the require_mention reply exemption."""
+    def _remember_sent(self, chat_id: str, result: Any) -> None:
+        """Track a bounded outbound ``(conversation, activity id)`` pair for reply matching."""
         sent_id = getattr(result, "id", None)
-        if isinstance(sent_id, str) and sent_id:
-            self._sent_ids.append(sent_id)
+        if isinstance(chat_id, str) and chat_id and isinstance(sent_id, str) and sent_id:
+            self._sent_activity_refs.append((chat_id, sent_id))
 
     @staticmethod
     def _invoke_message(text: str) -> InvokeResponse[AdaptiveCardActionMessageResponse]:
@@ -980,7 +988,7 @@ class TeamsAdapter(BasePlatformAdapter):
                 else:
                     result = await self._app.send(chat_id, payload)
                 last_message_id = getattr(result, "id", None)
-                self._remember_sent(result)
+                self._remember_sent(chat_id, result)
             except Exception as e:  # the SDK's httpx client reads HTTPS_PROXY: the text may echo it
                 return SendResult(success=False, error=describe_proxy_error(e, env_proxy_for_redaction(*_TEAMS_SDK_URLS)) or str(e), retryable=True)
         return SendResult(success=True, message_id=last_message_id)

@@ -9,6 +9,11 @@ import { prettyName, sectionFieldEntries, voiceFieldVisible } from './helpers'
 import { settingsSubpageForTarget } from './subpages'
 import type { DesktopConfigSection, SettingsView } from './types'
 
+// React Query key for the env catalog the ⌘K settings palette searches.
+// Credential writes invalidate it so a just-added/removed key shows up (or
+// disappears) in search without waiting out the cache's staleTime.
+export const SETTINGS_SEARCH_ENV_VARS_QUERY_KEY = ['desktop-settings-search-env-vars'] as const
+
 export type CredentialSettingsView = 'custom' | 'settings' | 'tools'
 
 export interface SettingsSearchTarget {

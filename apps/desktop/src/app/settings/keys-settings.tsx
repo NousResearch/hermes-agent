@@ -7,6 +7,7 @@ import { Field, FieldHint } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { useI18n } from '@/i18n'
 import { KeyRound, Plus } from '@/lib/icons'
+import { isSubmitEnter } from '@/lib/ime'
 import { cn } from '@/lib/utils'
 import { $settingsRequestProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
@@ -103,8 +104,10 @@ function CustomKeyAddForm({ addKey, existing }: { addKey: (key: string) => void;
               id={customKeyInputId}
               onChange={e => setNewKey(e.target.value)}
               onKeyDown={e => {
-                // Ignore the Enter that confirms an IME composition candidate.
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                // Ignore the Enter that confirms an IME composition candidate
+                // (including the keyCode-229 commit that lands after
+                // compositionend with isComposing already false).
+                if (isSubmitEnter(e)) {
                   e.preventDefault()
                   handleAdd()
                 }

@@ -27,6 +27,17 @@ vi.mock('@/store/confirm', () => ({ confirm: vi.fn().mockResolvedValue(true) }))
 // + import (the first-test timeout flake under CI load).
 const { KeysSettings } = await import('./keys-settings')
 const { $settingsScopeOverride } = await import('@/store/settings-scope')
+const { queryClient } = await import('@/lib/query-client')
+
+// The ⌘K settings palette caches the env catalog under this key (see
+// useSettingsSearchCatalog). Spelled out here on purpose: the test pins the
+// exact key the palette reads, so a drifted constant can't pass vacuously.
+const SEARCH_ENV_KEY = ['desktop-settings-search-env-vars']
+
+function warmSearchEnvCache() {
+  queryClient.setQueryData(SEARCH_ENV_KEY, {})
+  expect(queryClient.getQueryState(SEARCH_ENV_KEY)?.isInvalidated).toBe(false)
+}
 
 beforeEach(() => {
   getEnvVars.mockResolvedValue({})
@@ -39,6 +50,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+  queryClient.removeQueries({ queryKey: SEARCH_ENV_KEY })
 })
 
 async function renderKeysSettings(view: KeysView, route = '/settings') {
@@ -226,6 +238,61 @@ describe('KeysSettings', () => {
     // The central claim: the value reaches the real setEnvVar seam with the
     // resolved settings request-scope profile (the active one, here 'default').
     await waitFor(() => expect(setEnvVar).toHaveBeenCalledWith('MY_SERVICE', 'secret-value', 'default'))
+  })
+
+  it('ignores the IME commit Enter (keyCode 229, isComposing false) in the custom key name field', async () => {
+    // Chromium/Electron can deliver the Enter that commits an IME candidate
+    // after compositionend — isComposing is already false, only the legacy
+    // keyCode 229 marks it. That keystroke must not add the key.
+    await renderKeysSettings('custom')
+
+    const input = screen.getByLabelText('Variable name')
+
+    fireEvent.change(input, { target: { value: 'my_service' } })
+    fireEvent.keyDown(input, { isComposing: false, key: 'Enter', keyCode: 229 })
+
+    expect(screen.queryByText('MY_SERVICE')).toBeNull()
+    expect((input as HTMLInputElement).value).toBe('my_service')
+
+    // A real Enter still adds it.
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 13 })
+    expect(await screen.findByText('MY_SERVICE')).toBeTruthy()
+  })
+
+  it('invalidates the warm ⌘K settings search env cache when a custom key is saved', async () => {
+    setEnvVar.mockResolvedValue({ ok: true })
+    await renderKeysSettings('custom')
+    warmSearchEnvCache()
+
+    fireEvent.change(screen.getByLabelText('Variable name'), { target: { value: 'my_service' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    fireEvent.change(await screen.findByPlaceholderText('Paste MY_SERVICE key'), { target: { value: 'secret-value' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(setEnvVar).toHaveBeenCalledWith('MY_SERVICE', 'secret-value', 'default'))
+    await waitFor(() => expect(queryClient.getQueryState(SEARCH_ENV_KEY)?.isInvalidated).toBe(true))
+  })
+
+  it('invalidates the warm ⌘K settings search env cache when a custom key is removed', async () => {
+    deleteEnvVar.mockResolvedValue({ ok: true })
+    getEnvVars.mockResolvedValue({
+      MY_SERVICE_TOKEN: envVar('custom', { is_password: true, is_set: true, redacted_value: 'abcd...wxyz' })
+    })
+
+    const { container } = render(
+      <MemoryRouter initialEntries={['/settings']}>
+        <KeysSettings view="custom" />
+      </MemoryRouter>
+    )
+
+    expect(await screen.findByText('MY_SERVICE_TOKEN')).toBeTruthy()
+    warmSearchEnvCache()
+
+    fireEvent.focus(container.querySelector('input[readonly]') as HTMLInputElement)
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
+
+    await waitFor(() => expect(deleteEnvVar).toHaveBeenCalledWith('MY_SERVICE_TOKEN', 'default'))
+    await waitFor(() => expect(queryClient.getQueryState(SEARCH_ENV_KEY)?.isInvalidated).toBe(true))
   })
 
   it('offers Tools, Settings and Custom as sub-view tabs on the standalone redesign page', async () => {

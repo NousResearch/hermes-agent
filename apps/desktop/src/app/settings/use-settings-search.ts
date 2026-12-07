@@ -19,7 +19,12 @@ import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
 import { SECTIONS } from './constants'
 import { OTHER_SUBPAGES } from './other-subpages'
 import { settingSearchTargets } from './settings-manifest'
-import { buildConfigSearchEntries, buildCredentialSearchEntries, type SettingsSearchEntry } from './settings-search'
+import {
+  buildConfigSearchEntries,
+  buildCredentialSearchEntries,
+  SETTINGS_SEARCH_ENV_VARS_QUERY_KEY,
+  type SettingsSearchEntry
+} from './settings-search'
 import { settingsSubpages } from './subpages'
 import type { SettingsView } from './types'
 
@@ -57,7 +62,7 @@ export function useSettingsSearchCatalog(enabled: boolean) {
     isFetching: envVarsFetching,
     refetch: refetchEnvVars
   } = useQuery({
-    queryKey: ['desktop-settings-search-env-vars'],
+    queryKey: SETTINGS_SEARCH_ENV_VARS_QUERY_KEY,
     queryFn: () => getEnvVars(),
     enabled,
     staleTime: 5 * 60 * 1000

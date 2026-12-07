@@ -11,6 +11,7 @@ import type { EnvVarInfo } from '@/types/hermes'
 import { asText, includesQuery, redactedValue, withoutKey } from './helpers'
 import { Pill } from './primitives'
 import { useSettingsRequestScope } from './profile-scope'
+import { SETTINGS_SEARCH_ENV_VARS_QUERY_KEY } from './settings-search'
 import type { EnvRowProps } from './types'
 
 // Shared filter used by every credential surface (Providers + Keys pages):
@@ -96,6 +97,13 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reload per target profile; copy is stable
   }, [profile])
 
+  // A credential write changes what model pickers offer and what the ⌘K
+  // settings palette can find (custom keys appear/disappear there).
+  function invalidateEnvDependents() {
+    void queryClient.invalidateQueries({ queryKey: ['model-options'] })
+    void queryClient.invalidateQueries({ queryKey: SETTINGS_SEARCH_ENV_VARS_QUERY_KEY })
+  }
+
   function patchVar(key: string, patch: Partial<Pick<EnvVarInfo, 'is_set' | 'redacted_value'>>) {
     setVars(c => (c ? { ...c, [key]: { ...c[key], ...patch } } : c))
   }
@@ -118,7 +126,7 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
       await setEnvVar(key, value, profile)
       patchVar(key, { is_set: true, redacted_value: redactedValue(value) })
       clearLocalState(key, editKey)
-      void queryClient.invalidateQueries({ queryKey: ['model-options'] })
+      invalidateEnvDependents()
       notify({ kind: 'success', title: toolsets.savedTitle, message: toolsets.savedMessage(key) })
     } catch (err) {
       notifyError(err, toolsets.failedSave(key))
@@ -143,7 +151,7 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
       await setEnvVar(key, trimmed, profile)
       patchVar(key, { is_set: true, redacted_value: redactedValue(trimmed) })
       clearLocalState(key)
-      void queryClient.invalidateQueries({ queryKey: ['model-options'] })
+      invalidateEnvDependents()
       notify({ kind: 'success', message: toolsets.savedMessage(key), title: toolsets.savedTitle })
 
       return { ok: true }
@@ -198,7 +206,7 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
       await deleteEnvVar(key, profile)
       patchVar(key, { is_set: false, redacted_value: null })
       clearLocalState(key, editKey)
-      void queryClient.invalidateQueries({ queryKey: ['model-options'] })
+      invalidateEnvDependents()
       notify({ kind: 'success', title: toolsets.removedTitle, message: toolsets.removedMessage(key) })
     } catch (err) {
       notifyError(err, toolsets.failedRemove(key))

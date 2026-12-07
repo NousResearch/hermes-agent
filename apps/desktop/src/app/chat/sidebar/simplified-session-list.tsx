@@ -315,23 +315,38 @@ interface SessionRowProps extends Omit<
 
 const MOVE_STEP: Record<string, -1 | 1> = { ArrowUp: -1, ArrowDown: 1 }
 
-/** Room a chat's … menu needs to the right of its button: English's ~224px menu, longer locales'
- *  labels, the 6px offset and the viewport's edge, as the machine row's dropdown budgets it. */
+/** Room a chat's … menu needs beside its button: English's ~224px menu, longer locales' labels,
+ *  the 6px offset and the viewport's edge, as the machine row's dropdown budgets it. */
 const ROW_MENU_ROOM_PX = 320
-const ROW_MENU_BESIDE = { align: 'start', side: 'right' } as const
+const ROW_MENU_BESIDE_LTR = { align: 'start', side: 'right' } as const
+// Radix's `side` is physical: under dir=rtl the sidebar sits on the window's right edge, so the
+// menu opens to the LEFT, into the canvas, instead of across the sidebar.
+const ROW_MENU_BESIDE_RTL = { align: 'start', side: 'left' } as const
 const ROW_MENU_BELOW = { align: 'end', side: 'bottom' } as const
 
-/** HADESK-467: a chat's … menu opens to the right of the button, top-aligned to it, so it never
- *  covers the chats under the row; a window with no room there keeps the below/end drop. Decided on
- *  each open (pointer or keyboard), before the menu mounts. */
+type RowMenuPlacement = typeof ROW_MENU_BELOW | typeof ROW_MENU_BESIDE_LTR | typeof ROW_MENU_BESIDE_RTL
+
+/** Free room on the canvas side of the trigger, and the placement that opens into it. */
+function besidePlacement(trigger: HTMLElement): [room: number, placement: RowMenuPlacement] {
+  const rect = trigger.getBoundingClientRect()
+
+  return getComputedStyle(trigger).direction === 'rtl'
+    ? [rect.left, ROW_MENU_BESIDE_RTL]
+    : [window.innerWidth - rect.right, ROW_MENU_BESIDE_LTR]
+}
+
+/** HADESK-467: a chat's … menu opens beside the button, toward the canvas (right in LTR, left in
+ *  RTL), top-aligned to it, so it never covers the chats under the row; a window with no room
+ *  there keeps the below/end drop. Decided on each open (pointer or keyboard), before the menu
+ *  mounts. */
 function useRowMenuPlacement() {
   const triggerRef = useRef<HTMLButtonElement | null>(null)
-  const [placement, setPlacement] = useState<typeof ROW_MENU_BESIDE | typeof ROW_MENU_BELOW>(ROW_MENU_BESIDE)
+  const [placement, setPlacement] = useState<RowMenuPlacement>(ROW_MENU_BESIDE_LTR)
 
   const onOpenChange = (next: boolean) => {
-    if (next) {
-      const right = triggerRef.current?.getBoundingClientRect().right ?? 0
-      setPlacement(window.innerWidth - right >= ROW_MENU_ROOM_PX ? ROW_MENU_BESIDE : ROW_MENU_BELOW)
+    if (next && triggerRef.current) {
+      const [room, beside] = besidePlacement(triggerRef.current)
+      setPlacement(room >= ROW_MENU_ROOM_PX ? beside : ROW_MENU_BELOW)
     }
   }
 

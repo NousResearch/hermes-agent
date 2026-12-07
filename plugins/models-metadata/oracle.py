@@ -49,6 +49,55 @@ class Grammar:
             return []
         return self.check(item["describedby"], "describedby")
 
+    def check_capture(self, facts: Any, route: Any, *, now: str | None = None) -> list[dict[str, str]]:
+        """Pre-emption findings for a per-provider capture against a candidate route.
+
+        ``route`` is the host's resolved ``{provider, base_url, model, credentials_present}``.
+        A capture and a stored route are never spliced: any leg of the triple that disagrees
+        with the capture's scope is a finding, a route the capture says requires credentials
+        with none present must not be pinned, and an exhausted window whose reset is still
+        ahead is a quota wall the same route cannot out-retry. Findings only; the caller
+        decides, and nothing raises.
+        """
+        findings: list[dict[str, str]] = []
+        try:
+            if not isinstance(facts, dict) or not isinstance(route, dict):
+                return [{"path": "(capture)", "message": "capture check needs a facts document and a route object"}]
+            scope = facts.get("scope") if isinstance(facts.get("scope"), dict) else {}
+            for leg in ("provider", "model", "base_url"):
+                captured, routed = scope.get(leg), route.get(leg)
+                if captured and routed and str(captured) != str(routed):
+                    findings.append({
+                        "path": "scope." + leg,
+                        "message": (
+                            f"route {leg} {routed!r} does not match this capture's "
+                            f"{captured!r}; take provider/base_url/model from one capture whole, never spliced"),
+                    })
+            access = facts.get("access") if isinstance(facts.get("access"), dict) else {}
+            if access.get("credentials_required") and route.get("credentials_present") is False:
+                findings.append({
+                    "path": "access.credentials_required",
+                    "message": "this route requires credentials and none resolved; do not pin it",
+                })
+            horizon = _parse_instant(now or facts.get("as_of"))
+            rate_limits = facts.get("rate_limits") if isinstance(facts.get("rate_limits"), dict) else {}
+            for window in rate_limits.get("windows") or []:
+                if not isinstance(window, dict) or not window.get("exhausted"):
+                    continue
+                resets = _parse_instant(window.get("resets_at"))
+                if resets is None or (horizon is not None and resets <= horizon):
+                    continue
+                name = window.get("name") or "window"
+                findings.append({
+                    "path": "rate_limits.windows",
+                    "message": (
+                        f"quota wall: {name} exhausted (scope {window.get('scope') or 'unknown'}) "
+                        f"until {window.get('resets_at')}; same-route retries cannot succeed before then"),
+                })
+        except Exception as error:  # a capture the checker cannot read is a finding, not a failure
+            findings.append({"path": "(capture)", "message": f"capture check stopped early: {error}"})
+        return findings
+
     def _walk(self, value: Any, doc: str, grammar: str, warnings: list[dict[str, str]]) -> None:
         spec = self.paths.get(grammar)
         if spec:
@@ -99,3 +148,20 @@ def _json_type(value: Any) -> str:
 
 def _text(value: Any) -> str:
     return value if isinstance(value, str) else json.dumps(value)
+
+
+def _parse_instant(value: Any):
+    """A date or date-time as an aware datetime; None when absent or unparseable."""
+    import datetime
+
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    try:
+        if "T" not in text:
+            parsed = datetime.date.fromisoformat(text)
+            return datetime.datetime(parsed.year, parsed.month, parsed.day, tzinfo=datetime.timezone.utc)
+        parsed_dt = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return parsed_dt if parsed_dt.tzinfo else parsed_dt.replace(tzinfo=datetime.timezone.utc)
+    except Exception:
+        return None

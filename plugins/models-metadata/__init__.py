@@ -30,10 +30,12 @@ MODELS_METADATA_SCHEMA = {
         "properties": {
             "action": {
                 "type": "string",
-                "enum": ["validate_facts", "validate_listing", "grammar"],
-                "description": "validate_facts: one facts document. validate_listing: one listing item (only describedby is checked). grammar: the sections and members the grammar knows.",
+                "enum": ["validate_facts", "validate_listing", "grammar", "capture_check"],
+                "description": "validate_facts: one facts document. validate_listing: one listing item (only describedby is checked). grammar: the sections and members the grammar knows. capture_check: check a per-provider capture against a candidate route (provider/base_url/model pairing, credentials_required, exhausted quota windows) and return pre-emption findings.",
             },
             "document": {"type": "string", "description": "The JSON document (or listing item) to check."},
+            "route": {"type": "string", "description": "For action=capture_check: JSON object {provider, base_url, model, credentials_present} — the host's resolved route to check the capture against."},
+            "now": {"type": "string", "description": "For action=capture_check: ISO date-time the capture is evaluated at (default: the capture's as_of)."},
             "path": {"type": "string", "description": "A file holding the document, used when document is absent."},
             "section": {"type": "string", "description": "For action=grammar: list only this section's paths."},
         },
@@ -57,6 +59,13 @@ def _handle(args: dict[str, Any], **_: Any) -> str:
         paths = sorted(path for path in _GRAMMAR.paths if path.startswith(section))
         return json.dumps({"count": len(paths), "paths": paths}, indent=1)
     document = _load(args)
+    if action == "capture_check":
+        route = json.loads(args["route"]) if isinstance(args.get("route"), str) and args["route"].strip() else {}
+        findings = _GRAMMAR.check_capture(document, route, now=args.get("now") or None)
+        warnings = _GRAMMAR.check(document)
+        return json.dumps(
+            {"findings": findings, "finding_count": len(findings), "warnings": warnings, "warning_count": len(warnings)},
+            indent=1)
     if action == "validate_listing":
         data = document.get("data") if isinstance(document, dict) else None
         items = data if isinstance(data, list) else [document]

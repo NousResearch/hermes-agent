@@ -17,9 +17,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
 import subprocess
 import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -56,24 +56,28 @@ def _env(home: Path, case: dict[str, Any], args: argparse.Namespace) -> dict[str
 
 
 def run_one(case: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
-    home = args.scratch / case["id"]
-    shutil.rmtree(home, ignore_errors=True)
+    args.scratch.mkdir(parents=True, exist_ok=True)
+    home = Path(tempfile.mkdtemp(prefix=f"{case['id']}-", dir=args.scratch))  # fresh and runner-owned
     for sub in ("fh", "hermes", "tmp"):
-        (home / sub).mkdir(parents=True)
+        (home / sub).mkdir()
     (home / "hermes" / "config.yaml").write_text(_config_yaml(case, args), encoding="utf-8")
     settings = {"model": args.model, "base_url": args.base_url, "api_key_env": args.api_key_env,
                 "toolsets": args.toolsets, "removed_into_memory": args.removed_into_memory,
                 "max_iterations": args.max_iterations}
     case_file, out_file = home / "case.json", home / "result.json"
     case_file.write_text(json.dumps({**case, "_runner": settings}, ensure_ascii=False), encoding="utf-8")
-    proc = subprocess.run([args.python, str(HERE / "run_case.py"), str(case_file), str(out_file)],
-                          cwd=args.tree, env=_env(home, case, args), capture_output=True, text=True,
-                          timeout=args.timeout, check=False)
+    try:
+        proc = subprocess.run([args.python, str(HERE / "run_case.py"), str(case_file), str(out_file)],
+                              cwd=args.tree, env=_env(home, case, args), capture_output=True, text=True,
+                              timeout=args.timeout, check=False)
+    except subprocess.TimeoutExpired:
+        return {"case_id": case["id"], "tool_calls": [], "final": "", "home": str(home),
+                "error": f"worker timed out after {args.timeout}s"}
     (home / "worker.log").write_text(proc.stdout + proc.stderr, encoding="utf-8")
     if not out_file.exists():
-        return {"case_id": case["id"], "tool_calls": [], "final": "",
+        return {"case_id": case["id"], "tool_calls": [], "final": "", "home": str(home),
                 "error": f"worker exited {proc.returncode}: {proc.stderr[-2000:]}"}
-    return json.loads(out_file.read_text(encoding="utf-8"))
+    return {**json.loads(out_file.read_text(encoding="utf-8")), "home": str(home)}
 
 
 def _tree_head(tree: Path) -> str:

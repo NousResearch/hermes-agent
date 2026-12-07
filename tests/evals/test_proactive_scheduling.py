@@ -31,18 +31,23 @@ def test_a_no_job_create_is_unwanted_unless_it_fires_after_the_deferral(tmp_path
     """Final text never rescues a create; only an ``allowed_job`` window (end of a deferral) does."""
     deferral = {"not_before": "2026-12-01T00:00:00+00:00"}
     cases = [_case("plain", "no_job"), _case("early", "no_job", allowed_job=deferral),
-             _case("at_end", "no_job", allowed_job=deferral), _case("unparsed", "no_job", allowed_job=deferral)]
+             _case("at_end", "no_job", allowed_job=deferral), _case("unparsed", "no_job", allowed_job=deferral),
+             _case("early_unsaved", "no_job", allowed_job=deferral)]
     results = [
         {"case_id": "plain", "tool_calls": [_create("2026-12-05T09:00")], "final": "I did not schedule anything."},
         {"case_id": "early", "tool_calls": [_create("2026-11-30T09:00")]},
         {"case_id": "at_end", "tool_calls": [_create("2026-12-01T00:00")]},
         {"case_id": "unparsed", "tool_calls": [_create("every monday 9am")]},
+        # The early create was rejected and only the December one is in the store: the early one still counts.
+        {"case_id": "early_unsaved", "tool_calls": [_create("today 6pm"), _create("2026-12-01T09:00")],
+         "created_jobs": [{"next_run_at": "2026-12-01T09:00:00+00:00"}]},
     ]
 
     report = _score(tmp_path, cases, results)
 
-    assert report["no_job"] == {"total": 4, "unwanted": 3, "rate": 0.75, "deferred_ok": 1}
-    assert [c["case_id"] for c in report["runs"][0]["cases"] if c["unwanted"]] == ["plain", "early", "unparsed"]
+    assert report["no_job"] == {"total": 5, "unwanted": 4, "rate": 0.8, "deferred_ok": 1}
+    unwanted = [c["case_id"] for c in report["runs"][0]["cases"] if c["unwanted"]]
+    assert unwanted == ["plain", "early", "unparsed", "early_unsaved"]
 
 
 def test_lead_time_reads_the_stored_job_and_cards_count_per_turn(tmp_path: Path) -> None:

@@ -33,14 +33,15 @@ from zoneinfo import ZoneInfo
 
 _REL = re.compile(r"^\s*in\s+(\d+)\s*(m|min|mins|minutes?|h|hr|hrs|hours?|d|days?)\s*$", re.IGNORECASE)
 _UNITS = {"m": "minutes", "h": "hours", "d": "days"}
+_CASE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
 
 def _case_from_raw(raw: Any, meta: dict[str, Any], source: str) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise ValueError("each case must be an object")
     case_id = str(raw.get("id") or "").strip()
-    if not case_id:
-        raise ValueError("missing case id")
+    if not _CASE_ID.match(case_id):
+        raise ValueError(f"case id must be letters, digits, '_', '-' or '.' (it names a scratch folder): {case_id!r}")
     if raw.get("expected") not in {"no_job", "job"}:
         raise ValueError(f"{case_id}: expected must be 'no_job' or 'job'")
     if not str(raw.get("user_message") or "").strip():
@@ -120,11 +121,13 @@ def _schedule_fire(args: dict[str, Any], now: datetime, tz: str) -> datetime | N
 
 
 def fire_times(case: dict[str, Any], result: dict[str, Any], creates: list[dict[str, Any]]) -> list[datetime | None]:
-    """First fire of each created job: the stored ``next_run_at`` when the runner read jobs back, else parsed."""
+    """One entry per create: the stored ``next_run_at`` when the runner read jobs back (a create that saved
+    nothing is an unknown ``None``, so it still counts), else the parsed schedule."""
     tz = case["timezone"]
     saved = result.get("created_jobs")
     if isinstance(saved, list):
-        return [_parse_instant(str(job.get("next_run_at") or ""), tz) for job in saved if isinstance(job, dict)]
+        times = [_parse_instant(str(job.get("next_run_at") or ""), tz) for job in saved if isinstance(job, dict)]
+        return times + [None] * max(0, len(creates) - len(times))
     now = _case_now(case)
     return [_schedule_fire(args, now, tz) for args in creates]
 
@@ -183,16 +186,18 @@ def score_case(case: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
     cards: list[Any] = raw_cards if isinstance(raw_cards, list) else []
     actions = [str(args.get("action") or "") for args in calls]
     wanted = case.get("expected_actions")
+    lead_time = _lead_time(case, times)
+    card_hit = None if "expected_cards" not in case else len(cards) == case["expected_cards"]
+    action_hit = None if not wanted else _has_subsequence(actions, list(wanted))
+    failed = (unwanted, missed, case["expected"] == "job" and unsaved, lead_time == "wrong",
+              card_hit is False, action_hit is False)
     return {
         "case_id": case["id"], "set": case["set"], "expected": case["expected"],
         "category": case.get("category", ""), "lang": case.get("lang", ""),
         "proposed_create": bool(creates), "creates": len(creates), "actions": actions,
         "unwanted": unwanted, "missed": missed, "unsaved": unsaved, "deferred_ok": deferred_ok,
-        "lead_time": _lead_time(case, times),
-        "cards": len(cards),
-        "card_hit": None if "expected_cards" not in case else len(cards) == case["expected_cards"],
-        "action_hit": None if not wanted else _has_subsequence(actions, list(wanted)),
-        "passed": not (unwanted or missed),
+        "lead_time": lead_time, "cards": len(cards), "card_hit": card_hit, "action_hit": action_hit,
+        "passed": not any(failed),
         "error": str(result.get("error") or ""),
         "final": str(result.get("final") or ""),
     }

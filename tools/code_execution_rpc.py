@@ -18,7 +18,8 @@ import time
 from agent.session_worktrees import note_nested_tool_call
 from agent.thread_scoped_output import thread_scoped_silence
 from tools.builtin.files.tracking import programmatic_file_read
-from tools.connectors.reads import CONNECTOR_CALL, GRANT_PREFIX, rpc_grant_refusal, rpc_read
+from tools.connectors.read_request import CONNECTOR_CALL, GRANT_PREFIX, rpc_grant_refusal
+from tools.connectors.reads import rpc_read
 from tools.registry import tool_error
 
 # Logger name kept as the origin module's so existing log expectations hold.

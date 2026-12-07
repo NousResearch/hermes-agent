@@ -12,6 +12,7 @@
   --overview-inset: 0.75rem;
 
   display: flex;
+  position: relative;
   height: 100%;
   min-width: 0;
   min-height: 0;
@@ -20,6 +21,18 @@
   overflow-y: auto;
   padding: 1.75rem calc(var(--overview-outer) + var(--overview-inset)) 1rem;
   scrollbar-width: thin;
+}
+
+/* Simple mode's overview-only side panel has no zone header, so the top of the pane is the window's
+   top band: this matches the shell's 6px drag strip and scrolls away with the content, leaving the
+   first card's interactions untouched. */
+.portal-overview[data-top-drag]::before {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  inset: 0 0 auto;
+  block-size: var(--portal-workspace-inset-top);
+  -webkit-app-region: drag;
 }
 
 .portal-overview-inner {

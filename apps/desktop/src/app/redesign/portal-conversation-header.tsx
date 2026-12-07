@@ -243,9 +243,9 @@ function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; pane
   const navLabel = left.open ? t.titlebar.hideSidebar : t.simplifiedAgents.showChats
 
   return (
-    <div className="portal-simple-panel-toggle-wrap" data-slot="portal-simple-panel-toggle">
+    <div className="portal-simple-panel-toggle-wrap" data-slot="portal-simple-panel-toggle" data-window-drag="">
       <div
-        className="portal-simple-chip-host"
+        className="portal-simple-chip-host [-webkit-app-region:no-drag]"
         data-reveal={reveal || undefined}
         data-slot={SIMPLE_CHAT_CHIP_HOST_SLOT}
         id={simpleChatChipHostId(groupId)}
@@ -256,7 +256,7 @@ function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; pane
             aria-expanded={left.expanded}
             aria-label={navLabel}
             aria-pressed={left.open}
-            className="portal-simple-panel-toggle portal-simple-panel-toggle-left"
+            className="portal-simple-panel-toggle portal-simple-panel-toggle-left [-webkit-app-region:no-drag]"
             data-active={left.open || undefined}
             data-slot="portal-simple-nav-toggle"
             onClick={() => left.toggle()}
@@ -272,7 +272,7 @@ function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; pane
           aria-expanded={right.expanded}
           aria-label={label}
           aria-pressed={right.open}
-          className="portal-simple-panel-toggle"
+          className="portal-simple-panel-toggle [-webkit-app-region:no-drag]"
           data-active={right.open || undefined}
           onClick={() => right.toggle()}
           onPointerDown={event => event.stopPropagation()}

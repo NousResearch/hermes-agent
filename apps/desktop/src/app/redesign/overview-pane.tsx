@@ -33,6 +33,7 @@ import { $clarifyRequests } from '@/store/clarify'
 import { getCronJobsSnapshotScope } from '@/store/cron'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { activeGatewayConnectionId } from '@/store/gateway'
+import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { notifyError } from '@/store/notifications'
 import { openPreview } from '@/store/preview'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -296,6 +297,7 @@ export function OverviewPane() {
 
 function OverviewPaneContent() {
   const { t } = useI18n()
+  const advancedChrome = useStore($showsAdvancedChrome)
   const copy = useChatItemsCopy()
   const navigate = useNavigate()
   const agentLabel = useAgentLabel()
@@ -373,7 +375,13 @@ function OverviewPaneContent() {
   const visibleItems = activeFilter === 'all' ? itemRows : itemRows.filter(row => row.kind === activeFilter)
 
   return (
-    <section aria-label="Overview" className="portal-overview">
+    <section
+      aria-label="Overview"
+      className="portal-overview"
+      // Simple mode draws no zone header above the overview-only side panel, so the pane gets a
+      // thin drag band at its top edge; Advanced already has the strip's drag band above it.
+      data-top-drag={advancedChrome ? undefined : ''}
+    >
       <div className="portal-overview-inner">
         <header className="portal-overview-agent" data-section="agent">
           <span className="portal-overview-orb">

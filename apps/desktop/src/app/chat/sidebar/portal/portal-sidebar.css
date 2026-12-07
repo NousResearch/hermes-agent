@@ -48,11 +48,22 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--portal-sidebar-action-gap);
-  margin-inline: calc(var(--portal-sidebar-head-start) - var(--portal-sidebar-gutter))
-    calc(var(--portal-sidebar-head-end) - var(--portal-sidebar-gutter));
+  /* Drag band: the header's box spans the whole sidebar width, so the gutters either side of the
+     "Chats" row (and the 30px of top padding above it) move the window instead of dead-clicking.
+     The inline padding restores the visual 30px/28px insets the old margins gave the content. */
+  margin-inline: calc(-1 * var(--portal-sidebar-gutter));
+  padding-inline: var(--portal-sidebar-head-start) var(--portal-sidebar-head-end);
   /* The column's gap supplies 16 of the 20px under the header. */
   padding-block: var(--portal-sidebar-head-top)
     calc(var(--portal-sidebar-head-bottom) - var(--portal-sidebar-actions-gap));
+}
+
+/* Desktop only: the sidebar becomes a sheet drawer below 640px, where the band above it already
+   carries the window controls and a drag region inside the sheet would be wrong. */
+@media (min-width: 640px) {
+  :root[data-shell='portal']:not([data-portal-sheet='sessions']) .portal-sidebar-head {
+    -webkit-app-region: drag;
+  }
 }
 
 .portal-sidebar-brand {

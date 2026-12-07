@@ -95,14 +95,27 @@ async function openChatsSheet(page: Page): Promise<void> {
 }
 
 async function setUiScale(page: Page, percent: number): Promise<void> {
-  await page.evaluate(async value => {
-    ;(window as unknown as { hermesDesktop?: { zoom?: { setPercent?: (p: number) => void } } }).hermesDesktop?.zoom?.setPercent?.(
-      value
-    )
+  const expected = percent / 100
+  const applied = await page.evaluate(async value => {
+    const zoom = (window as unknown as { hermesDesktop?: { zoom?: { setPercent?: (p: number) => void } } }).hermesDesktop?.zoom
+
+    if (typeof zoom?.setPercent !== 'function') {
+      throw new Error('window.hermesDesktop.zoom.setPercent is unavailable')
+    }
+
+    zoom.setPercent(value)
     await new Promise<void>(resolve => {
       requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
     })
+
+    return {
+      cssVar: Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--browser-ui-scale')),
+      styleZoom: Number.parseFloat(document.documentElement.style.zoom)
+    }
   }, percent)
+
+  expect(applied.cssVar, `--browser-ui-scale matches ${percent}%`).toBeCloseTo(expected, 3)
+  expect(applied.styleZoom, `documentElement.style.zoom matches ${percent}%`).toBeCloseTo(expected, 3)
 }
 
 test('compact & touch Portal Chats sheet fits under UI scale, avoids collisions, exposes project actions, and dismisses on tap', async () => {

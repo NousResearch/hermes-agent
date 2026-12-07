@@ -700,6 +700,10 @@ DESKTOP_FEATURE_AREAS = DESKTOP_SETTINGS_AREAS | {
     "browser_pane", "file_pane", "review_pane", "terminal_pane",
     # overlays and pickers
     "command_palette", "find_in_page", "model_picker", "session_picker", "session_switcher",
+    # appearance, artwork and shell mode: daily-unique state, not a press
+    "appearance_art_custom", "appearance_art_default", "appearance_art_none",
+    "appearance_mode_auto", "appearance_mode_dark", "appearance_mode_light",
+    "interface_mode_advanced", "interface_mode_simple",
     # first-class features
     "bot_mode", "classic_sidebar", "simplified_sidebar", "projects", "session_search", "skins",
     "voice_conversation", "voice_dictation", "voice_read_aloud_on", "voice_read_aloud_played",

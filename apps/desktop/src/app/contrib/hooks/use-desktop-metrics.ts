@@ -9,14 +9,17 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useMemo } from 'react'
 
 import { $apiRequestScope } from '@/api/client'
+import { $artworkChoice, appearanceArtBucket } from '@/app/redesign/artwork'
 import { contributedRoutes } from '@/app/routes'
 import { $workspaceMode } from '@/components/pane-shell/workspace-scope'
 import { $commandPaletteOpen } from '@/store/command-palette'
 import { dropHeldConnectionOutcomes } from '@/store/desktop-connection-metrics'
 import {
+  appearanceModeState,
   bindDesktopMetrics,
   cancelPendingBackendDrop,
   captureDesktopMetricsGate,
+  interfaceModeState,
   noteInteraction,
   recordFeatureUse,
   recordFriction,
@@ -34,6 +37,7 @@ import { requestGatewayForAgent } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { observeInstanceReady } from '@/store/ia-first-result'
 import { observeIaFlows } from '@/store/ia-flow-metrics'
+import { $interfaceMode } from '@/store/interface-mode'
 import { SESSION_SEARCH_FOCUS_EVENT } from '@/store/layout'
 import { $profiles, $profilesByConnection, normalizeProfileKey } from '@/store/profile'
 import { $modelPickerOpen, $sessionPickerOpen } from '@/store/session'
@@ -44,6 +48,7 @@ import {
   sharedMetricsProfileRequester
 } from '@/store/shared-metrics'
 import { $portalPreferred } from '@/store/shell-variant'
+import { modePref } from '@/themes/context'
 
 import { observeOnboardingMetrics } from './desktop-onboarding-metrics'
 
@@ -211,7 +216,19 @@ export function useDesktopMetrics({
         if (now - last >= INTERACTION_THROTTLE_MS) {
           last = now
           noteInteraction(now)
-          recordFeatureUse($portalPreferred.get() ? 'simplified_sidebar' : 'classic_sidebar', now)
+
+          const portal = $portalPreferred.get()
+          const profile = normalizeProfileKey($apiRequestScope.get().profile)
+
+          recordFeatureUse(portal ? 'simplified_sidebar' : 'classic_sidebar', now)
+          // Appearance and mode are state, not presses: report the buckets in effect once per day
+          // while the app is actually being used. Interface mode is the redesign's own dimension.
+          recordFeatureUse(appearanceModeState(modePref.resolve(profile)), now)
+          recordFeatureUse(appearanceArtBucket($artworkChoice.get()), now)
+
+          if (portal) {
+            recordFeatureUse(interfaceModeState($interfaceMode.get()), now)
+          }
         }
       }
     })()

@@ -27,6 +27,7 @@ vi.mock('@hermes/plugin-sdk', async importOriginal => {
     ...sdk,
     // The plugin bundle normally lands via `ctx.i18n.register` at load, so
     // without this every localized label renders empty.
+    useI18n: () => ({ t: { common: { cancel: 'Cancel', save: 'Save' } } }),
     usePluginI18n: () => translateBots
   }
 })
@@ -35,6 +36,44 @@ const { SectionNameDialog } = await import('./user-sections-ui')
 
 afterEach(() => {
   cleanup()
+})
+
+describe('SectionNameDialog Agents directory copy', () => {
+  const copy = {
+    title: 'Add section',
+    name: 'Section name',
+    create: 'Create section',
+    helper:
+      "Organize agents under a heading, like Clients. After you create it, use an agent's menu to move it here."
+  }
+
+  function mount() {
+    const onOpenChange = vi.fn()
+    const onSubmit = vi.fn()
+    render(
+      <SectionNameDialog copy={copy} initialName="" mode="create" onOpenChange={onOpenChange} onSubmit={onSubmit} open />
+    )
+
+    return { input: screen.getByRole('textbox', { name: copy.name }), onOpenChange, onSubmit }
+  }
+
+  it('shows the directory’s title, field label, helper text and confirm label', () => {
+    mount()
+
+    expect(screen.getByRole('dialog', { name: copy.title })).toBeTruthy()
+    expect(screen.getByText(copy.helper)).toBeTruthy()
+    expect(screen.getByRole('button', { name: copy.create })).toBeTruthy()
+  })
+
+  it('creates nothing when cancelled', () => {
+    const { input, onOpenChange, onSubmit } = mount()
+
+    fireEvent.change(input, { target: { value: 'Cancelled section' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
 })
 
 describe('SectionNameDialog Enter handling', () => {

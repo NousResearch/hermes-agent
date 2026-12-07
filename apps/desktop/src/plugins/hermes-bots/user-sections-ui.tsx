@@ -18,6 +18,7 @@ import {
   ContextMenuTrigger,
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -39,7 +40,17 @@ import { $draggingBot, BOT_DRAG_MIME } from './user-sections'
 
 // ── name dialog ──────────────────────────────────────────────────────────────
 
+/** Agents-directory wording for the create flow; the plugin's own panes omit it. */
+export interface SectionNameDialogCreateCopy {
+  create: string
+  helper: string
+  name: string
+  title: string
+}
+
 interface SectionNameDialogProps {
+  /** Agents-directory wording; omitted by the Bots pane, which keeps `b.sections`. */
+  copy?: SectionNameDialogCreateCopy
   /** Blank for New section, the current name for Rename. */
   initialName: string
   mode: 'create' | 'rename'
@@ -51,9 +62,17 @@ interface SectionNameDialogProps {
 /** One small dialog for both creating and renaming a section — the app renames
  *  sessions through the same Dialog + Input + Cancel/Save shape, so a section
  *  rename feels like every other rename. */
-export function SectionNameDialog({ initialName, mode, onOpenChange, onSubmit, open }: SectionNameDialogProps) {
+export function SectionNameDialog({
+  copy,
+  initialName,
+  mode,
+  onOpenChange,
+  onSubmit,
+  open
+}: SectionNameDialogProps) {
   const { t } = useI18n()
   const b = useBots()
+  const createCopy = mode === 'create' ? copy : undefined
   const [value, setValue] = useState(initialName)
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -82,10 +101,13 @@ export function SectionNameDialog({ initialName, mode, onOpenChange, onSubmit, o
     <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogContent className="max-w-sm">
         <DialogHeader>
-          <DialogTitle>{mode === 'create' ? b.sections.newTitle : b.sections.renameTitle}</DialogTitle>
+          <DialogTitle>
+            {createCopy?.title ?? (mode === 'create' ? b.sections.newTitle : b.sections.renameTitle)}
+          </DialogTitle>
         </DialogHeader>
+        {createCopy && <DialogDescription>{createCopy.helper}</DialogDescription>}
         <Input
-          aria-label={b.sections.nameLabel}
+          aria-label={createCopy?.name ?? b.sections.nameLabel}
           autoFocus
           maxLength={40}
           onChange={event => setValue(event.target.value)}
@@ -104,7 +126,7 @@ export function SectionNameDialog({ initialName, mode, onOpenChange, onSubmit, o
             {t.common.cancel}
           </Button>
           <Button disabled={!value.trim()} onClick={submit} type="button">
-            {mode === 'create' ? b.sections.create : t.common.save}
+            {createCopy?.create ?? (mode === 'create' ? b.sections.create : t.common.save)}
           </Button>
         </DialogFooter>
       </DialogContent>

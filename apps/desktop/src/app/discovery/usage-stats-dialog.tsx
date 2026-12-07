@@ -72,7 +72,18 @@ export function UsageStatsDialog({ choose, onClose, reask, saving }: UsageStatsD
           <p>{copy.sending}</p>
           <p>
             <Button asChild size="inline" variant="link">
-              <a href={SHARED_METRICS_DOCS_URL} rel="noreferrer" target="_blank">
+              <a
+                href={SHARED_METRICS_DOCS_URL}
+                onClick={event => {
+                  // Electron denies target="_blank"; the user's click goes via the native bridge.
+                  if (window.hermesDesktop?.openExternal) {
+                    event.preventDefault()
+                    void window.hermesDesktop.openExternal(event.currentTarget.href)
+                  }
+                }}
+                rel="noreferrer"
+                target="_blank"
+              >
                 {copy.seeShared}
                 <ExternalLink />
               </a>

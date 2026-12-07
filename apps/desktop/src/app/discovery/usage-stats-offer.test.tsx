@@ -18,7 +18,12 @@ import { $desktopOnboarding } from '@/store/onboarding'
 import { markOnboardingDecided } from '@/store/onboarding-presence'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $renameSplash } from '@/store/rename-splash'
-import { $sharedMetricsConsent, $sharedMetricsDetailsOpen, type SharedMetricsConsent } from '@/store/shared-metrics'
+import {
+  $sharedMetricsConsent,
+  $sharedMetricsDetailsOpen,
+  SHARED_METRICS_DOCS_URL,
+  type SharedMetricsConsent
+} from '@/store/shared-metrics'
 import { $shellChoice } from '@/store/shell-variant'
 import { $usageStatsOfferPlace } from '@/store/usage-stats-offer'
 import { $visitorAccess } from '@/store/visitor-access'
@@ -269,6 +274,24 @@ describe('answering', () => {
 })
 
 describe('the dialog', () => {
+  it.each([true, false])('opens the shared-stats docs without deciding consent (desktop bridge: %s)', async desktop => {
+    const openExternal = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('hermesDesktop', desktop ? { openExternal } : undefined)
+    renderApp()
+    fireEvent.click(await screen.findByRole('button', { name: copy.card.details }))
+
+    const dialog = within(await screen.findByRole('dialog', { name: copy.dialog.title }))
+    const link = dialog.getByRole('link', { name: copy.dialog.seeShared })
+    expect(link.getAttribute('href')).toBe(SHARED_METRICS_DOCS_URL)
+    expect(link.getAttribute('target')).toBe('_blank')
+
+    // Desktop intercepts navigation; in a browser the native link remains usable.
+    expect(fireEvent.click(link)).toBe(!desktop)
+    expect(openExternal.mock.calls).toEqual(desktop ? [[SHARED_METRICS_DOCS_URL]] : [])
+    expect(writes()).toEqual([])
+    expect(screen.queryByRole('dialog', { name: copy.dialog.title })).not.toBeNull()
+  })
+
   it.each([
     ['Not now', () => fireEvent.click(screen.getByRole('button', { name: copy.dialog.notNow }))],
     ['its ×', () => fireEvent.click(screen.getByRole('button', { name: en.common.close }))],

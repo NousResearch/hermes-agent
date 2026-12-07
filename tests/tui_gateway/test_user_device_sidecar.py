@@ -78,3 +78,31 @@ def test_a_sidecar_session_runs_device_user_calls_on_the_declaring_socket(tmp_pa
         user_device_sidecar.release(token)
     assert off == {"success": False, "error": WITHDRAWN_ERROR}
     assert len(desktop.frames) == sent
+
+
+def test_device_requests_are_never_replayed_to_a_resuming_client(tmp_path):
+    """A resuming window (or a second window of the same app) must never get an open device.exec again: it would
+    run the command a second time, and the params carry stdin (file content)."""
+    from tui_gateway import server_requests
+
+    class Silent:
+        auth_identity, closed = None, False
+        frames = []
+
+        def write(self, frame):
+            self.frames.append(frame)
+            return True
+    sid = f"sc-{uuid.uuid4().hex[:8]}"
+    done = threading.Event()
+    thread = threading.Thread(target=lambda: (server_requests.send(
+        "device.exec", sid, {"device_id": "testdevice01", "exec_id": "e1", "grant": "g", "command": "cat > f",
+                             "cwd": str(tmp_path), "stdin": "secret file body", "timeout_s": 5, "login": False},
+        timeout=5, transport=Silent()), done.set()), daemon=True)
+    thread.start()
+    try:
+        from tests.waiting import wait_until
+        wait_until(lambda: Silent.frames, timeout=5, what="the device.exec frame")
+        assert server_requests.open_requests(sid) == []
+    finally:
+        server_requests.cancel(sid)
+        done.wait(5)

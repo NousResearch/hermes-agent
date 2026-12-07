@@ -1,4 +1,4 @@
-"""A declared fallback entry the chain cannot use is named (redacted), never dropped silently (#165097)."""
+"""A declared fallback entry the chain cannot use is named by position and reason, never dropped silently (#165097)."""
 from __future__ import annotations
 
 import json
@@ -13,8 +13,9 @@ from hermes_cli.fallback_config import get_fallback_chain
 
 _SECRET = "sk-dropped-secret-" + "x" * 24
 _PASSWORD = "hunter2passwordvalue"
-_MISSING_PROVIDER = {"model": "fb", "base_url": f"https://svc:{_PASSWORD}@example.invalid/v1", "api_key": _SECRET}
-_MISSING_MODEL = {"provider": "custom", "base_url": f"https://example.invalid/v1?key={_SECRET}"}
+_NUMERIC_KEY = 918273645546372819  # an unquoted YAML api_key loads as an int: no redactor's token shape
+_MISSING_PROVIDER = {"model": "fb", "base_url": f"https://svc:{_PASSWORD}@example.invalid/v1", "api_key": _NUMERIC_KEY}
+_MISSING_MODEL = {"provider": "custom", "base_url": f"https://example.invalid/v1?key={_SECRET}", "api_key": _SECRET}
 _STRING_ENTRY = "custom/fb"
 
 
@@ -39,7 +40,7 @@ def test_dropped_entries_warn_once_per_value_and_profile_redacted_and_blank_decl
     assert len(messages) == 4, messages
     joined = "\n".join(messages)
     assert "missing 'provider'" in joined and "missing 'model'" in joined and "{provider, model}" in joined
-    assert _SECRET not in joined and _PASSWORD not in joined
+    assert _SECRET not in joined and _PASSWORD not in joined and str(_NUMERIC_KEY) not in joined
 
 
 def test_fallback_list_and_check_name_dropped_entries_beside_usable_ones(tmp_path, monkeypatch, capsys):
@@ -58,8 +59,8 @@ def test_fallback_list_and_check_name_dropped_entries_beside_usable_ones(tmp_pat
         yaml.safe_dump({"fallback_providers": [usable, _MISSING_PROVIDER]}), encoding="utf-8")
     cmd_fallback_list(types.SimpleNamespace())
     out = capsys.readouterr().out
-    assert "1. good" in out and "2 declared, 1 usable" in out and "missing 'provider'" in out
-    assert _SECRET not in out and _PASSWORD not in out
+    assert "1. good" in out and "2 declared, 1 usable" in out and "fallback_providers[1]: missing 'provider'" in out
+    assert _SECRET not in out and _PASSWORD not in out and str(_NUMERIC_KEY) not in out
 
     try:  # exit code follows the usable entries' verdicts, as before
         fc.cmd_fallback_check(types.SimpleNamespace(live=False, json=True))
@@ -67,4 +68,4 @@ def test_fallback_list_and_check_name_dropped_entries_beside_usable_ones(tmp_pat
         pass
     payload = json.loads(capsys.readouterr().out)
     assert len(payload["dropped_entries"]) == 1 and "missing 'provider'" in payload["dropped_entries"][0]
-    assert _SECRET not in json.dumps(payload) and _PASSWORD not in json.dumps(payload)
+    assert all(s not in json.dumps(payload) for s in (_SECRET, _PASSWORD, str(_NUMERIC_KEY)))

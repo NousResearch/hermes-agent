@@ -312,7 +312,8 @@ def _print_table(results: list[EntryCheck], *, live: bool) -> None:
 
 def print_dropped_entries(dropped: list[str], usable: int) -> None:
     """Name declared entries the chain ignores (all of them, or a typo'd one beside usable
-    entries) instead of hiding them. Descriptions are redacted (``describe_dropped_fallback_entries``)."""
+    entries) instead of hiding them. Each names its location and reason, never the entry's values
+    (``describe_dropped_fallback_entries``)."""
     declared = len(dropped) + usable
     print(f"{'' if usable else chr(10)}  {len(dropped)} {'entry' if len(dropped) == 1 else 'entries'} in config ignored ({declared} declared, {usable} usable):")
     for description in dropped:
@@ -330,7 +331,7 @@ def cmd_fallback_check(args) -> None:
     config = load_config_readonly()
     chain = get_fallback_chain(config)
     # Declared-but-unusable entries are a distinct state from 'nothing declared': report
-    # them (redacted) rather than the generic no-chain line. Exit contract is unchanged —
+    # them (location + reason, no values) rather than the generic no-chain line. Exit contract is unchanged —
     # an empty chain was vacuously ready (exit 0) and stays so; this is a diagnostic, not
     # a new failure mode for cron/CI gating on the per-entry verdicts below.
     dropped = describe_dropped_fallback_entries(config)

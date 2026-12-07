@@ -218,6 +218,38 @@ async def test_device_user_tool_calls_run_through_the_declaring_connection(devic
 
 
 @pytest.mark.asyncio
+async def test_device_and_agent_terminals_keep_their_own_directories(device_chat, tmp_path):
+    """One turn, parallel terminal calls on both machines: each pwd answers its own machine's directory, and a
+    cd on the user's computer never moves the agent's (nor the reverse)."""
+    from concurrent.futures import ThreadPoolExecutor
+    from gateway import user_device_bridge
+    agent_dir = tmp_path  # the chat's own directory on the agent's machine (session.create cwd)
+    (agent_dir / "agent-sub").mkdir()
+    client = _DesktopDevice(asyncio.get_running_loop(), scope="session")
+    chat = await device_chat(client)
+    (chat.work / "dev-sub").mkdir()
+    token = user_device_bridge.bind_turn(_turn(chat))
+
+    def pwd(device, cmd="pwd"):
+        args = {"command": cmd, **({"device": device} if device else {})}
+        return _call(chat, "terminal", args)["output"].strip().splitlines()[-1]
+
+    try:
+        def in_parallel():
+            with ThreadPoolExecutor(2) as pool:
+                on_user, on_agent = pool.submit(pwd, "user", "cd dev-sub && pwd"), pool.submit(pwd, None)
+                return on_user.result(), on_agent.result()
+        assert await asyncio.to_thread(in_parallel) == (str(chat.work / "dev-sub"), str(agent_dir))
+        assert await asyncio.to_thread(pwd, None) == str(agent_dir)  # the device's cd stayed on the device
+        assert await asyncio.to_thread(pwd, None, "cd agent-sub && pwd") == str(agent_dir / "agent-sub")
+        assert await asyncio.to_thread(pwd, "user") == str(chat.work / "dev-sub")  # and the agent's stayed home
+        assert await asyncio.to_thread(pwd, None) == str(agent_dir / "agent-sub")
+    finally:
+        user_device_bridge.release_turn(token)
+        await _close(chat)
+
+
+@pytest.mark.asyncio
 async def test_device_requests_settle_only_from_the_declaring_connection(device_chat, tmp_path):
     """A second connection answering a device request's id does not settle it: only the transport the
     request was sent to may, and the request frame never reaches any other connection."""

@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { isServerQueued } from '../app/pendingBubbles.js'
 import { captureDestination, type SubmissionDestination } from '../app/submissionDestination.js'
 import { $uiState, getUiState, patchUiState } from '../app/uiStore.js'
-import { isServerStaged } from '../domain/attachments.js'
+import { imageName, isServerStaged } from '../domain/attachments.js'
 import { t } from '../i18n/runtime.js'
 import {
   loadPendingInputs,
@@ -112,7 +112,7 @@ function nextQueueCreatedAt(floor = 0): number {
 export function useQueue(gw?: {
   request: (method: string, params: Record<string, unknown>) => Promise<unknown>
   isCanonical?: boolean
-}) {
+}, sys?: (message: string) => void) {
   const ui = useStore($uiState)
   const queues = useRef(new Map<string, PendingQueue>())
   const unbound = useRef<PendingQueue>({ edit: null, items: [] })
@@ -413,8 +413,14 @@ export function useQueue(gw?: {
   // One durable write: the row joins the queue only once its attempt is journaled,
   // so a failed write leaves the composer as the draft's only copy.
   const stage = useCallback(
-    (text: string, display = text, destination = captureDestination(), attachments?: QueueItem['attachments']) => {
-      const { queue, item } = draft(text, display, destination, attachments)
+    (
+      text: string,
+      display = text,
+      destination = captureDestination(),
+      attachments?: QueueItem['attachments'],
+      images?: QueueItem['images']
+    ) => {
+      const { queue, item } = draft(text, display, destination, attachments, images)
       item.queued = false
       claim(queue, item)
       queue.items.push(item)
@@ -508,6 +514,9 @@ export function useQueue(gw?: {
    * queue for reasons other than sending — Ctrl+X, `/queue rm`, `/queue clear` — and the files it
    * holds are only on the item, never in the composer, so `discardDraft` cannot reach them. Left
    * staged, an image the user deleted rides into the next ordinary turn.
+   *
+   * A failed drop is reported: the row is already gone from the queue by then, so silence reads as
+   * success while the gateway still holds the file.
    */
   const releaseItemImages = useCallback(
     (item?: QueueItem) => {
@@ -524,10 +533,20 @@ export function useQueue(gw?: {
           continue
         }
 
-        void gw.request('image.detach', { path: image.path, session_id: target }).catch(() => undefined)
+        const name = imageName(image.path)
+
+        void gw.request('image.detach', { path: image.path, session_id: target })
+          .then(reply => {
+            if ((reply as { detached?: boolean } | undefined)?.detached === false) {
+              sys?.(`warning: ${name} was not staged in session ${target} — it may still be sent`)
+            }
+          })
+          .catch(() => {
+            sys?.(`warning: could not drop ${name} — it may still be sent`)
+          })
       }
     },
-    [gw]
+    [gw, sys]
   )
 
   const removeQ = useCallback(

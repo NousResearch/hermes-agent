@@ -240,7 +240,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
     removeQ,
     setQueueEdit,
     takeQ
-  } = useQueue(gw)
+  } = useQueue(gw, sys)
 
   const { historyRef, historyIdx, setHistoryIdx, historyDraftRef, pushHistory } = useInputHistory()
   const { completions, compIdx, setCompIdx, compReplace } = useCompletion(input, isBlocked, gw)

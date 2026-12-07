@@ -443,7 +443,13 @@ export interface ComposerActions {
   removeImageAt: (index: number) => boolean
   /** Drop every pending image; returns how many were dropped. */
   clearImages: () => number
-  stage?: (text: string, display?: string, destination?: SubmissionDestination, attachments?: QueueItem['attachments']) => QueueItem
+  stage?: (
+    text: string,
+    display?: string,
+    destination?: SubmissionDestination,
+    attachments?: QueueItem['attachments'],
+    images?: QueueItem['images']
+  ) => QueueItem
   dequeue: (retry?: boolean) => QueueItem | undefined
   enqueue: (
     text: string,
@@ -659,7 +665,7 @@ export interface SlashHandlerContext {
     page: (text: string, title?: string) => void
     panel: (title: string, sections: PanelSection[]) => void
     send: (text: string, showUserMessage?: boolean, displayText?: string, expandOverride?: (value: string) => string,
-      submitOpts?: { attachments?: Array<{ path: string; mime: string }> }) => void
+      submitOpts?: { attachments?: Array<{ path: string; mime: string }>; images?: Array<{ path: string; sid?: string }> }) => void
     setHistoryItems: StateSetter<Msg[]>
     sys: (text: string) => void
     trimLastExchange: (items: Msg[]) => Msg[]

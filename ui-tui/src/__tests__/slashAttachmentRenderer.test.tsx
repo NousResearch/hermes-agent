@@ -566,6 +566,61 @@ it('removing a queued row with Ctrl+X releases the images its draft staged', asy
 })
 
 /**
+ * A draft submitted while the agent is busy lands in the queue, not the draft, so the row is the
+ * only place the files the gateway staged for it are named. Legacy `queue` mode re-enqueues the
+ * item the dispatcher built; that item must carry the images or removing the row detaches nothing.
+ */
+it('a busy-time queued row keeps the images its draft staged so removing it releases them', async () => {
+  const h = mount(false)
+
+  try {
+    await h.submit('/image /owned.png')
+    await vi.waitFor(() => expect(h.pending).toHaveLength(1))
+    h.pending[0]!.finish('/owned.png')
+    await flush()
+    await vi.waitFor(() => expect(h.composer.state.input).toContain('[[ Image 1 ]]'))
+
+    patchUiState({ busy: true, busyInputMode: 'queue' })
+    await h.submit(`${h.composer.state.input} note for later`)
+    await flush()
+
+    expect(h.composer.refs.queueRef.current).toHaveLength(1)
+    expect(h.composer.refs.queueRef.current[0]!.images?.map(image => image.path)).toEqual(['/owned.png'])
+
+    h.composer.actions.removeQueue(0)
+    await flush()
+
+    expect(h.images.get('owner')).toEqual([])
+  } finally { h.close() }
+})
+
+/**
+ * The row leaves the queue before the detach is even attempted, so a failed drop must say so:
+ * silence reads as success while the gateway still splices the file into the next turn.
+ */
+it('warns when a removed queue row’s image could not be dropped', async () => {
+  const h = mount(false, method =>
+    method === 'image.detach' ? Promise.reject(new Error('socket closed')) : undefined)
+
+  try {
+    await h.submit('/image /owned.png')
+    await vi.waitFor(() => expect(h.pending).toHaveLength(1))
+    h.pending[0]!.finish('/owned.png')
+    await flush()
+    await vi.waitFor(() => expect(h.composer.state.input).toContain('[[ Image 1 ]]'))
+
+    await h.submit(`${h.composer.state.input} /queue remind me later`)
+    await flush()
+
+    h.composer.actions.removeQueue(0)
+
+    await vi.waitFor(() =>
+      expect(h.sys).toHaveBeenCalledWith('warning: could not drop owned.png — it may still be sent')
+    )
+  } finally { h.close() }
+})
+
+/**
  * Canonical gateways stage chips client-side, so `image.detach` has nothing to drop there. Calling
  * it anyway answers `detached: false`, and the resulting "may still be sent" warning would train
  * users to ignore the one warning that reports a real leak.

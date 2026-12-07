@@ -282,7 +282,7 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
         const shown = display?.trim()
 
         if (submission) {
-          return send(message, true, shown || undefined, submission.expand, { attachments: submission.attachments })
+          return send(message, true, shown || undefined, submission.expand, { attachments: submission.attachments, images: submission.images })
         }
 
         return shown ? send(message, true, shown) : send(message)

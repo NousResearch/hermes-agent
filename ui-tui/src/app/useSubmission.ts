@@ -132,7 +132,14 @@ export function useSubmission(opts: UseSubmissionOptions) {
       showUserMessage = true,
       displayText?: string,
       expandOverride?: (value: string) => string,
-      submitOpts: { attachments?: Array<{ path: string; mime: string }>; skipDetectDrop?: boolean; destination?: SubmissionDestination; queueItem?: QueueItem; behindTurn?: boolean } = {}
+      submitOpts: {
+        attachments?: Array<{ path: string; mime: string }>
+        images?: QueueItem['images']
+        skipDetectDrop?: boolean
+        destination?: SubmissionDestination
+        queueItem?: QueueItem
+        behindTurn?: boolean
+      } = {}
     ) => {
       // Read tokens off the ref, not render state: a paste immediately followed
       // by Enter submits before React has re-rendered with the new token.
@@ -141,7 +148,8 @@ export function useSubmission(opts: UseSubmissionOptions) {
       const destination = submitOpts.destination ?? captureDestination()
 
       const item =
-        submitOpts.queueItem ?? (destination.sid ? composerActions.stage?.(text, displayText, destination, submitOpts.attachments) : undefined)
+        submitOpts.queueItem ??
+        (destination.sid ? composerActions.stage?.(text, displayText, destination, submitOpts.attachments, submitOpts.images) : undefined)
 
       submitPrompt(
         text,
@@ -292,12 +300,12 @@ export function useSubmission(opts: UseSubmissionOptions) {
         if (opts.fallbackToFront) {
           composerActions.prependQueue(item, destination)
         } else {
-          composerActions.enqueue(item.text, item.display, destination)
+          composerActions.enqueue(item.text, item.display, destination, item.attachments, item.images)
         }
       }
 
       if (gw.isCanonical && mode !== 'queue') {
-        const staged = item.settle ? item : composerActions.stage?.(item.text, item.display, destination)
+        const staged = item.settle ? item : composerActions.stage?.(item.text, item.display, destination, item.attachments, item.images)
 
         if (!staged) { return }
         staged.controlMethod ??= mode === 'steer' ? 'session.steer' : 'session.redirect'
@@ -314,7 +322,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
         // running turn. Legacy gateways keep the renderer-side queue.
         if (gw.isCanonical) {
           return send(item.text, true, item.display, value => value, {
-            destination, behindTurn: true, queueItem: item.settle ? item : undefined, attachments: item.attachments })
+            destination, behindTurn: true, queueItem: item.settle ? item : undefined, attachments: item.attachments, images: item.images })
         }
 
         return enqueueText()
@@ -328,7 +336,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
       // the agent is in model generation, tool execution, or an older runtime.
       // Reuse the normal submit pipeline so the correction gets its user bubble
       // and file-drop interpolation exactly once.
-      send(item.text, true, item.display, value => value, { destination, queueItem: item.settle ? item : undefined, attachments: item.attachments })
+      send(item.text, true, item.display, value => value, { destination, queueItem: item.settle ? item : undefined, attachments: item.attachments, images: item.images })
     },
     [composerActions, gw, send]
   )
@@ -493,7 +501,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
 
       if (unbound) {
         composerActions.pushHistory(toHistory)
-        journaled(() => composerActions.enqueue(submission.text, submission.display, destination, submission.attachments))
+        journaled(() => composerActions.enqueue(submission.text, submission.display, destination, submission.attachments, stagedImages))
 
         return
       }
@@ -538,7 +546,11 @@ export function useSubmission(opts: UseSubmissionOptions) {
 
       if (getUiState().busy) {
         return void journaled(() =>
-          handleBusyInput({ ...queueItem(submission.text, submission.display), attachments: submission.attachments }))
+          handleBusyInput({
+            ...queueItem(submission.text, submission.display),
+            attachments: submission.attachments,
+            ...(stagedImages.length ? { images: stagedImages } : {})
+          }))
       }
 
       if (shouldInterpolateSubmission(full)) {
@@ -560,7 +572,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
         )
       }
 
-      journaled(() => send(submission.text, true, submission.display, value => value, { attachments: submission.attachments }))
+      journaled(() => send(submission.text, true, submission.display, value => value, { attachments: submission.attachments, images: stagedImages }))
     },
     [
       appendMessage,

@@ -3,15 +3,7 @@ import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import type { DesktopConnectionsRegistry } from '@/global'
 import { selectConnection, setConnectionsRegistry } from '@/store/connections'
 import { refreshFleetRoster } from '@/store/fleet-roster'
-import {
-  $newChatConnectionId,
-  $newChatProfile,
-  $newChatRoute,
-  captureNewChatSource,
-  requestFreshSession
-} from '@/store/profile'
-import { exitProjectScope } from '@/store/project-scope'
-import { setActiveSessionId, setSelectedStoredSessionId } from '@/store/session'
+import { $newChatConnectionId, $newChatProfile, $newChatRoute, captureNewChatSource } from '@/store/profile'
 
 export interface DisconnectConnectionOptions {
   activeConnectionId: null | string
@@ -19,17 +11,22 @@ export interface DisconnectConnectionOptions {
 }
 
 function clearRemovedDraftBinding(connectionId: string): void {
-  if ($newChatConnectionId.get() !== connectionId && $newChatRoute.get()?.connectionId !== connectionId) {
+  const route = $newChatRoute.get()
+  const source = $newChatConnectionId.get()
+
+  if (route?.connectionId !== connectionId && source !== connectionId) {
     return
   }
 
-  setActiveSessionId(null)
-  setSelectedStoredSessionId(null)
-  exitProjectScope()
-  $newChatRoute.set(null)
-  $newChatProfile.set('default')
-  captureNewChatSource(LOCAL_CONNECTION_ID)
-  requestFreshSession({ preserveRoute: true })
+  if (route?.connectionId === connectionId) {
+    $newChatRoute.set(null)
+  }
+
+  if (source === connectionId) {
+    captureNewChatSource(null)
+  }
+
+  $newChatProfile.set(null)
 }
 
 /**

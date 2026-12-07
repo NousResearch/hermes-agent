@@ -1532,8 +1532,12 @@ class SessionAuthority:
                     'admission_id': row['admission_id']}
                 self.executing[ref.session_id] = row['generation']
                 from gateway.session_automation import admission_display
-                live.event_stream.publish(ref.session_id, admission_display(row.get('payload') or {}),
-                                          event_type='message.start')
+                from tui_gateway.stream_segments import TurnSegments, stamp_reply_frame
+                segments = TurnSegments()
+                live.event_stream.turn_segments = (row['generation'], segments)
+                start_payload = stamp_reply_frame(
+                    segments, 'message.start', admission_display(row.get('payload') or {}))
+                live.event_stream.publish(ref.session_id, start_payload, event_type='message.start')
             self._publish_pending(ref)  # reads storage: after the lock (persistence.core.io_guard)
         return row
 
@@ -1666,6 +1670,7 @@ class SessionAuthority:
         except ManagedExecutionUnknown:
             with live.event_stream.lock:
                 live.event_stream.execution = {}
+                live.event_stream.turn_segments = None
             self.pending_stops.pop(ref.session_id, None)
             self.pending_stop_causes.pop(ref.session_id, None)
             self.pending_steers.pop(ref.session_id, None)

@@ -774,8 +774,8 @@ class TestProfileScopedStorage:
         monkeypatch.setenv("HERMES_HOME", str(root))
         with pytest.raises(ValueError):
             PairingStore(profile=name)
-        assert not (tmp_path / "escape").exists()
         assert not (root / "profiles").exists()
+        assert not (root / "escape").exists()
 
     def test_profile_store_resolves_a_mixed_case_name_to_the_lowercase_profile(self, tmp_path, monkeypatch):
         """``hermes -p Work`` and a gateway route naming ``Work`` share the ``work`` profile's store."""

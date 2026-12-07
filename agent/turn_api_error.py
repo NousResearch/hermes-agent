@@ -412,6 +412,21 @@ def settle_unrecovered_error(
         logger.info("%sFree-tier cooldown outlasts the attended wait — ending retries after attempt %s",
                     agent.log_prefix, retry_count)
         retry_count = max_retries
+    # Quota-wall fail-fast (#117806): a usage-limit failure whose provider-declared reset
+    # sits far beyond the retry horizon cannot be out-waited by re-hammering the same
+    # exhausted primary — walk the fallback chain now instead of at max-retries. Pool
+    # rotation already had its chance in recover_after_classification; the opt-in
+    # min_switch_reset_seconds defer still vetoes inside _try_activate_fallback.
+    _ff_reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
+    if _ff_reset_at is None:
+        _ff_reset_at = (getattr(classified, "error_context", None) or {}).get("reset_at")
+    if not _hook_declines_fallback and _ff_reset_at is not None and agent._has_pending_fallback():
+        from agent.fallback_cooldown import quota_wall_failfast_due
+        if quota_wall_failfast_due(classified.reason, _ff_reset_at):
+            if agent._try_activate_fallback(reason=classified.reason, reset_at=_ff_reset_at):
+                active_system_prompt = _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry)
+                retry_count = compression_attempts = 0
+                return _verdict("break")
     if retry_count >= max_retries:
         # Before fallback, rebuild the primary client once per API call block for transient
         # transport errors (stale pool, TCP reset). A socket that never opened defers the rebuild

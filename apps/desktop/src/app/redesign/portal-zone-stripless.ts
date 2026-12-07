@@ -3,6 +3,15 @@ import { isSessionStripPane } from '@/components/pane-shell/tree/store'
 
 import { isSidePanelZone } from './developer-tool-panel'
 
+export type PortalZoneKind = 'conversation' | 'page' | 'sessions' | 'side-panel' | 'standard'
+
+export interface PortalZoneClassificationInput {
+  active: string
+  headerVeto?: boolean
+  tree: LayoutNode | null
+  workspaceIsPage: boolean
+}
+
 /** Chat panes AND group/bot chat tabs (HADESK-228) share the conversation header contract:
  *  no tab strip in Simple mode (floating toggle only), unified 48px chat bar in Engineer mode. */
 export function isConversationPane(paneId: string): boolean {
@@ -18,31 +27,31 @@ export function isPortalSidePanelZone(node: GroupNode, tree: LayoutNode | null):
   return !node.minimized && isSidePanelZone(node.panes) && !node.panes.some(id => isOutsideChatRow(tree, id))
 }
 
-/** True when the redesign fixes this zone's strip itself (or draws none for a full page) and
- *  ignores `node.tabStrip`: toggling tabs on it would be a silent no-op. Shared by the zone
- *  header (`usePortalZoneHeader`) and the window-wide fallback menu (`ShellMenuItems`). */
-export function isPortalZoneStripless(
-  node: GroupNode,
-  opts: {
-    active: string
-    headerVeto?: boolean
-    tree: LayoutNode | null
-    workspaceIsPage: boolean
-  }
-): boolean {
+/** Canonical Portal zone classification consumed by both `usePortalZoneHeader`
+ *  (to choose each zone's chrome) and `isPortalZoneStripless` / `ShellMenuItems`
+ *  (to decide whether toggling the tab strip can act on the zone). */
+export function classifyPortalZone(node: GroupNode, opts: PortalZoneClassificationInput): PortalZoneKind {
   if (opts.headerVeto || (opts.active === 'workspace' && opts.workspaceIsPage)) {
-    return true
+    return 'page'
   }
 
   if (opts.active === 'sessions') {
-    return true
+    return 'sessions'
   }
 
   if (isPortalSidePanelZone(node, opts.tree)) {
-    return true
+    return 'side-panel'
   }
 
-  const conversation = isConversationPane(opts.active) && (opts.active !== 'workspace' || !opts.workspaceIsPage)
+  if (isConversationPane(opts.active) && !node.minimized) {
+    return 'conversation'
+  }
 
-  return conversation && !node.minimized
+  return 'standard'
+}
+
+/** True when the redesign fixes this zone's strip itself (or draws none for a full page) and
+ *  ignores `node.tabStrip`: toggling tabs on it would be a silent no-op. */
+export function isPortalZoneStripless(node: GroupNode, opts: PortalZoneClassificationInput): boolean {
+  return classifyPortalZone(node, opts) !== 'standard'
 }

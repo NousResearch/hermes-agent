@@ -25,6 +25,7 @@ import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 import { $widthClass } from './breakpoints'
 import { PageStickyBar } from './page-header'
 import { usePortalZoneHeader } from './portal-conversation-header'
+import { classifyPortalZone, isPortalZoneStripless } from './portal-zone-stripless'
 
 // The contrib controller installs this at boot; TreeGroup alone draws only the shared strip.
 beforeAll(() => provideZoneHeader(usePortalZoneHeader))
@@ -681,6 +682,69 @@ it('does not attach right-sidebar controls to a dedicated bottom-row terminal zo
   } finally {
     $layoutTree.set(null)
     disposeTools()
+    dispose()
+  }
+})
+
+it('keeps usePortalZoneHeader stripless state in lockstep with classifyPortalZone across every Portal zone kind', () => {
+  const dispose = panes()
+  const disposeExtra = registry.registerMany([
+    { area: 'panes', data: { placement: 'left', uncloseable: true }, id: 'sessions', render: () => null, title: 'Chats' },
+    { area: 'panes', data: { placement: 'right', uncloseable: true }, id: OVERVIEW_PANE_ID, render: () => null, title: 'Overview' }
+  ])
+  $shellChoice.set(true)
+  setInterfaceMode('advanced')
+
+  const sessionsGroup = group(['sessions'], { active: 'sessions', id: 'grp-sessions' })
+  const mainGroup = group(['workspace'], { active: 'workspace', id: 'grp-main' })
+  const sideGroup = group([OVERVIEW_PANE_ID], { active: OVERVIEW_PANE_ID, id: 'grp-side' })
+  const dockGroup = group(['test-tool'], { active: 'test-tool', id: 'grp-dock' })
+  const tree = split('column', [split('row', [sessionsGroup, mainGroup, sideGroup]), dockGroup])
+  $layoutTree.set(tree)
+
+  const inspectStripless = (node: ReturnType<typeof group>, active: string, workspaceIsPage: boolean) => {
+    $workspaceIsPage.set(workspaceIsPage)
+    let result: ReturnType<typeof usePortalZoneHeader> | null = null
+
+    function Probe() {
+      result = usePortalZoneHeader(node, {
+        active,
+        isCollapsePane: () => false,
+        paneFor: id => registry.getArea('panes').find(c => c.id === id),
+        shown: node.panes
+      })
+
+      return null
+    }
+
+    const rendered = render(
+      <MemoryRouter>
+        <Probe />
+      </MemoryRouter>
+    )
+    rendered.unmount()
+
+    return Boolean(result!.stripless)
+  }
+
+  try {
+    const cases = [
+      { active: 'workspace', expectedKind: 'page', node: mainGroup, workspaceIsPage: true },
+      { active: 'sessions', expectedKind: 'sessions', node: sessionsGroup, workspaceIsPage: false },
+      { active: OVERVIEW_PANE_ID, expectedKind: 'side-panel', node: sideGroup, workspaceIsPage: false },
+      { active: 'workspace', expectedKind: 'conversation', node: mainGroup, workspaceIsPage: false },
+      { active: 'test-tool', expectedKind: 'standard', node: dockGroup, workspaceIsPage: false }
+    ] as const
+
+    for (const c of cases) {
+      const opts = { active: c.active, headerVeto: false, tree, workspaceIsPage: c.workspaceIsPage }
+
+      expect(classifyPortalZone(c.node, opts)).toBe(c.expectedKind)
+      expect(inspectStripless(c.node, c.active, c.workspaceIsPage)).toBe(isPortalZoneStripless(c.node, opts))
+    }
+  } finally {
+    $layoutTree.set(null)
+    disposeExtra()
     dispose()
   }
 })

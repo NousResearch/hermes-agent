@@ -55,17 +55,17 @@ def cmd_usage(args: argparse.Namespace) -> int:
     from hermes_cli.runtime_provider import resolve_requested_provider
 
     provider = resolve_requested_provider(getattr(args, "provider", None))
-    # No explicit key: the fetcher resolves the credential exactly as a session without a live agent
-    # would (singleton store, then credential pool). On a 401 it refreshes only the pool entry that
-    # issued the rejected token, the same entry a session would use; it never adopts anything else.
+    # Only human-readable output can point out a different login. Scripts using --json
+    # must never treat another account's limits as the configured credential's.
     failures: list[BaseException] = []
-    snapshot = fetch_account_usage(provider, on_error=failures.append)
+    as_json = getattr(args, "json", False)
+    snapshot = fetch_account_usage(provider, on_error=failures.append, allow_account_fallback=not as_json)
     if snapshot is None:
         # stdout stays empty on failure (documented); the one stderr line names the cause.
         print(f"No account usage available for provider '{provider}': {_usage_failure(provider, failures)}.",
               file=sys.stderr)
         return 1
-    if getattr(args, "json", False):
+    if as_json:
         print(json.dumps(usage_snapshot_document(snapshot), indent=2))
     else:
         print("\n".join(render_account_usage_lines(snapshot)))

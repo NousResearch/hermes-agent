@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 import httpx
 
 from agent.anthropic_credentials import _is_oauth_token
+from agent.allowance.anthropic import alternate_usage_token
 from agent.allowance.anthropic import resolve_anthropic_usage_token as resolve_anthropic_token
 from agent.i18n_styles import styled
 from agent.retry_utils import parse_retry_after_seconds
@@ -300,8 +301,9 @@ def account_limit_lines(provider: Optional[str], *, base_url: Optional[str] = No
     profile's ``fetch_account_usage`` hook (Claude plan limits on DirectSDK). [] when there is none."""
     if not provider:
         return []
-    return render_account_usage_lines(fetch_account_usage(provider, base_url=base_url, api_key=api_key),
-                                      markdown=markdown)
+    return render_account_usage_lines(fetch_account_usage(
+        provider, base_url=base_url, api_key=api_key, allow_account_fallback=True,
+    ), markdown=markdown)
 
 
 def _render_usage_window_lines(snapshot: AccountUsageSnapshot) -> list[str]:
@@ -744,6 +746,8 @@ class _UsageAttempt:
     base_url: Optional[str] = field(default=None, repr=False)
 
     automatic: bool = False
+    allow_account_fallback: bool = False
+    alternate_login: bool = False
 
     def bind(self, provider: str, token: str, base_url: str) -> None:
         from agent.account_usage_cache import _token_identity
@@ -766,10 +770,8 @@ class _UsageAttempt:
 def _fetch_anthropic_account_usage(
     base_url: Optional[str] = None, api_key: Optional[str] = None, attempt: Optional[_UsageAttempt] = None,
 ) -> Optional[AccountUsageSnapshot]:
-    # An explicit api_key (live agent / per-credential pool read) must not be shadowed by
-    # the ambient OAuth singleton: fetch_account_usage(base_url, api_key) promises to
-    # report THAT credential's usage. An API key answers the OAuth usage endpoint with
-    # 401, so only an OAuth-shaped token reaches the fetch.
+    # A display caller may recover the profile's default login, not an explicitly
+    # selected different login. Per-credential reads stay pinned.
     explicit = str(api_key or "").strip()
     token = explicit or (resolve_anthropic_token() or "").strip()
     if not token:
@@ -778,32 +780,34 @@ def _fetch_anthropic_account_usage(
         return _snapshot("anthropic", "oauth_usage_api", [], [],
                          unavailable_reason="Anthropic account limits are only available for OAuth-backed Claude accounts.")
     attempt = attempt or _UsageAttempt()
+    source = "oauth_usage_api"
+    details: list[str] = []
     try:
         payload = attempt.anthropic_payload(token)
     except httpx.HTTPStatusError as exc:
-        # The resolver is deliberately read-only, so a pool row whose access token expired while no
-        # inference ran (e.g. dashboards polling `hermes usage`) answers 401 here forever. Refresh
-        # exactly that row through the pool (locked, single-use-safe, persisted) and retry once.
-        # An explicit credential belongs to its caller's refresh path and is never rotated here.
-        # A 429 propagates: ``fetch_account_usage`` reports it as a rate limit for every fetcher.
-        if exc.response.status_code != 401 or explicit:
+        if exc.response.status_code == 403 and attempt.allow_account_fallback:
+            retry_token = alternate_usage_token(token, base_url, explicit=bool(explicit))
+            attempt.alternate_login = bool(retry_token)
+            source = "oauth_usage_pool_fallback"
+            details.append("Limits shown for a different OAuth login from the credential pool.")
+        elif exc.response.status_code == 401 and not explicit:
+            # Refresh only the rejected login; an explicit credential is owned by its caller.
+            retry_token = _refresh_anthropic_usage_token(token)
+        else:
             raise
-        refreshed = _refresh_anthropic_usage_token(token)
-        if not refreshed:
+        if not retry_token:
             raise
-        token = refreshed
-        payload = attempt.anthropic_payload(token)
+        payload = attempt.anthropic_payload(retry_token)
     windows = _usage_windows(
         payload, (("five_hour", "Current session"), ("seven_day", "Current week"), ("seven_day_opus", "Opus week"),
                   ("seven_day_sonnet", "Sonnet week")), "utilization", "resets_at", fraction=True,
         model_scoped={"seven_day_opus", "seven_day_sonnet"},
     )
-    details: list[str] = []
     extra = payload.get("extra_usage") or {}
     used_credits, monthly_limit = extra.get("used_credits"), extra.get("monthly_limit")
     if extra.get("is_enabled") and _is_num(used_credits) and _is_num(monthly_limit):
         details.append(f"Extra usage: {used_credits:.2f} / {monthly_limit:.2f} {extra.get('currency') or 'USD'}")
-    return _snapshot("anthropic", "oauth_usage_api", windows, details, identity=attempt.identity)
+    return _snapshot("anthropic", source, windows, details, identity=attempt.identity)
 
 
 def _fetch_openrouter_account_usage(base_url: Optional[str], api_key: Optional[str],
@@ -918,7 +922,7 @@ def describe_fetch_error(exc: BaseException) -> str:
 
 def fetch_account_usage(
     provider: Optional[str], *, base_url: Optional[str] = None, api_key: _UsageKey = None,
-    read_only: bool = False, identity_id: Optional[str] = None,
+    read_only: bool = False, identity_id: Optional[str] = None, allow_account_fallback: bool = False,
     on_error: Optional[Callable[[BaseException], None]] = None,
     _attempt: Optional[_UsageAttempt] = None,
 ) -> Optional[AccountUsageSnapshot]:
@@ -947,6 +951,9 @@ def fetch_account_usage(
     if identity_id is None and not opaque:
         login_id = _token_identity(slug, api_key.strip()) if api_key else _login_id(slug)
     attempt = _attempt or _UsageAttempt()
+    attempt.allow_account_fallback = (
+        allow_account_fallback and not attempt.automatic and not read_only and identity_id is None
+    )
     try:
         if fetcher:
             if opaque:
@@ -969,8 +976,10 @@ def fetch_account_usage(
             if not opaque:
                 note_rate_limited(slug, limited.retry_after_s, identity_id=identity_id or attempt.identity or login_id,
                                   started_monotonic=started, base_url=attempt.base_url or base_url)
-            return _snapshot(slug, slug, [], [],
-                             unavailable_reason=f"Rate limited; retry after {_format_reset(limited.reset_at)}")
+            reason = f"Rate limited; retry after {_format_reset(limited.reset_at)}"
+            if attempt.alternate_login:
+                reason = f"A different OAuth login was tried after the primary returned 403. {reason}"
+            return _snapshot(slug, slug, [], [], unavailable_reason=reason)
         # No handler means logging setup failed: lastResort would add a second stderr line to the
         # CLI's one-line contract, while the caller still gets the cause through ``on_error``.
         # A pool in cooldown is an expected state, not a failure: every background refresh would
@@ -986,7 +995,7 @@ def fetch_account_usage(
             return _snapshot(slug, slug, [], [], unavailable_reason=UNAVAILABLE_USAGE_TEXT)
         return None
     # CLI, per-turn and pooled reads all update the same slot for the resolved login.
-    if not opaque:
+    if not opaque and not attempt.alternate_login:
         remember_account_usage(provider, snapshot, identity_id=identity_id, base_url=attempt.base_url or base_url,
                                started_monotonic=started, login_id=attempt.identity or login_id)
     return snapshot

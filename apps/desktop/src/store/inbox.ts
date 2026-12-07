@@ -71,8 +71,8 @@ export const $inboxUnreadCount = atom(0)
 export const $inboxAvailable = atom(false)
 /** True once the current scope's first list landed (the page's loading gate). */
 export const $inboxLoaded = atom(false)
-/** True when the current scope's first list failed (nothing to show yet), so
- *  the page offers Retry instead of loading forever. Cleared by a landed list. */
+/** True when the first list fails or the backend no longer supports the method,
+ *  so the page offers Retry. Cleared by a landed list. */
 export const $inboxLoadError = atom(false)
 
 interface ScopeState {
@@ -211,6 +211,8 @@ async function fetchOnce(): Promise<void> {
       $inboxAvailable.set(false)
       $inboxItems.set([])
       $inboxUnreadCount.set(0)
+      $inboxLoaded.set(false)
+      $inboxLoadError.set(true)
     } else if (!$inboxLoaded.get()) {
       $inboxLoadError.set(true)
     }

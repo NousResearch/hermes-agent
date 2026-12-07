@@ -4,7 +4,8 @@ import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
-import type * as Gateway from '@/store/gateway'
+import * as Gateway from '@/store/gateway'
+import { _resetInboxForTests } from '@/store/inbox'
 import { providePortalPresentation } from '@/store/shell-presentation'
 
 import { CRON_ROUTE } from '../routes'
@@ -19,6 +20,7 @@ vi.mock('@/store/gateway', async importActual => ({
 
 afterEach(() => {
   cleanup()
+  _resetInboxForTests()
   providePortalPresentation(atom(false))
 })
 
@@ -26,7 +28,7 @@ function Where() {
   return <output aria-label="path">{useLocation().pathname}</output>
 }
 
-async function renderEmptyInbox(redesign: boolean) {
+async function renderInbox(redesign: boolean) {
   providePortalPresentation(atom(redesign))
   render(
     <MemoryRouter initialEntries={['/inbox']}>
@@ -40,7 +42,7 @@ async function renderEmptyInbox(redesign: boolean) {
 }
 
 it('says which routine results land here and where to check the rest', async () => {
-  await renderEmptyInbox(true)
+  await renderInbox(true)
 
   expect(screen.getByText('No results yet')).toBeTruthy()
   expect(
@@ -54,7 +56,7 @@ it('says which routine results land here and where to check the rest', async () 
 })
 
 it('gives the classic shell the same correction in its own words', async () => {
-  await renderEmptyInbox(false)
+  await renderInbox(false)
 
   expect(
     screen.getByText(
@@ -63,3 +65,30 @@ it('gives the classic shell the same correction in its own words', async () => {
   ).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Scheduled jobs' })).toBeTruthy()
 })
+
+it.each([false, true])(
+  'shows a load failure when the backend lacks inbox.list (previously loaded: %s)',
+  async loaded => {
+    const missingMethod = Object.assign(new Error('unknown method'), { code: -32601 })
+
+    if (loaded) {
+      await renderInbox(true)
+      expect(screen.getByText('No results yet')).toBeTruthy()
+      vi.mocked(Gateway.requestGatewayForAgent).mockRejectedValueOnce(missingMethod)
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+      })
+    } else {
+      vi.mocked(Gateway.requestGatewayForAgent).mockRejectedValueOnce(missingMethod)
+      await renderInbox(true)
+    }
+
+    expect(screen.getByText("Couldn't load the inbox")).toBeTruthy()
+    expect(screen.queryByText('No results yet')).toBeNull()
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    })
+    expect(screen.getByText('No results yet')).toBeTruthy()
+  }
+)

@@ -1,16 +1,23 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 
 import {
+  $timestampHourCycle,
   calendarBucket,
   DAY,
+  fmtClock,
+  fmtDateTime,
+  fmtDayTime,
+  fmtFullDateTime,
   fmtMonth,
   fmtMonthYear,
+  fmtTimelineClock,
   formatAgo,
   HOUR,
   MINUTE,
   nominalDayStart,
   SECOND,
-  sessionBucketLabel
+  sessionBucketLabel,
+  setTimestampFormatFromConfig
 } from './time'
 
 const labels = {
@@ -23,6 +30,55 @@ const labels = {
 
 const now = 1_000 * DAY
 const ago = (delta: number) => formatAgo(now - delta, labels, now)
+
+afterEach(() => setTimestampFormatFromConfig(undefined))
+
+describe('setTimestampFormatFromConfig', () => {
+  const afternoon = new Date(2026, 4, 1, 20, 2, 3, 456)
+
+  it('uses a 24-hour cycle everywhere when the configured strftime format contains %H', () => {
+    setTimestampFormatFromConfig('%H:%M')
+
+    for (const formatter of [fmtClock, fmtDayTime, fmtDateTime, fmtFullDateTime, fmtTimelineClock]) {
+      expect(formatter.resolvedOptions().hourCycle).toBe('h23')
+      expect(formatter.format(afternoon)).not.toMatch(/AM|PM/i)
+    }
+  })
+
+  it('uses a 12-hour cycle everywhere when the configured strftime format contains %I', () => {
+    setTimestampFormatFromConfig('%I:%M %p')
+
+    for (const formatter of [fmtClock, fmtDayTime, fmtDateTime, fmtFullDateTime, fmtTimelineClock]) {
+      expect(formatter.resolvedOptions().hourCycle).toBe('h12')
+    }
+  })
+
+  it.each(['%R', '%T', '%-H:%M', '%_H:%M', '%0H:%M', '%EH:%M', '%OH:%M'])(
+    'recognizes the 24-hour strftime form %s',
+    format => {
+      setTimestampFormatFromConfig(format)
+      expect($timestampHourCycle.get()).toBe('h23')
+      expect(fmtClock.resolvedOptions().hourCycle).toBe('h23')
+    }
+  )
+
+  it.each(['%r', '%-I:%M %p', '%_I:%M %p', '%0I:%M %p', '%EI:%M %p', '%OI:%M %p'])(
+    'recognizes the 12-hour strftime form %s',
+    format => {
+      setTimestampFormatFromConfig(format)
+      expect($timestampHourCycle.get()).toBe('h12')
+      expect(fmtClock.resolvedOptions().hourCycle).toBe('h12')
+    }
+  )
+
+  it('ignores escaped percent directives and follows the first real hour directive', () => {
+    setTimestampFormatFromConfig('literal %%H and %%R, then %I:%M %p')
+    expect(fmtClock.resolvedOptions().hourCycle).toBe('h12')
+
+    setTimestampFormatFromConfig('literal %%I and %%r, then %T')
+    expect(fmtClock.resolvedOptions().hourCycle).toBe('h23')
+  })
+})
 
 describe('formatAgo', () => {
   it('reads "now" under two seconds, then seconds', () => {

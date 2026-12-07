@@ -143,7 +143,7 @@ export function KeysSettings({ view, groupBy, onViewChange }: KeysSettingsProps)
   // path — request-shaped so the API helpers never see a primary-targeting
   // null).
   const scopeProfile = useStore($settingsRequestProfile)
-  const { addKey, isListed, rowProps, vars } = useEnvCredentials(scopeProfile)
+  const { addKey, isListed, isStored, rowProps, vars } = useEnvCredentials(scopeProfile)
   const [openKey, setOpenKey] = useState<null | string>(null)
 
   useEffect(() => {
@@ -219,6 +219,7 @@ export function KeysSettings({ view, groupBy, onViewChange }: KeysSettingsProps)
               onToggle={() => setOpenKey(prev => (prev === key ? null : key))}
               placeholder={credentialPlaceholder(key, info, label)}
               rowProps={rowProps}
+              stored={isStored(key)}
               varKey={key}
             />
           </div>

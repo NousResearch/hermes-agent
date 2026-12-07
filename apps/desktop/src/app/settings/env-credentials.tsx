@@ -300,9 +300,21 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
   // A draft is listed only while its editor is open, so Esc on a mistaken name leaves no row.
   const isListed = useCallback((key: string) => !drafts.has(key) || edits[key] !== undefined, [drafts, edits])
 
+  // On disk, so Remove has something to delete: a set key, or a custom row that is no draft (the
+  // backend lists custom keys only while they are in .env, an empty `NAME=` included).
+  const isStored = useCallback(
+    (key: string) => {
+      const info = vars?.[key]
+
+      return Boolean(info && (info.is_set || (asText(info.category) === 'custom' && !drafts.has(key))))
+    },
+    [drafts, vars]
+  )
+
   return {
     addKey,
     isListed,
+    isStored,
     saveValue,
     vars,
     rowProps: {
@@ -326,6 +338,7 @@ interface CategoryHeadingProps {
 interface UseEnvCredentials {
   addKey: (key: string) => void
   isListed: (key: string) => boolean
+  isStored: (key: string) => boolean
   rowProps: Omit<EnvRowProps, 'varKey' | 'info'>
   saveValue: (key: string, value: string) => Promise<{ message?: string; ok: boolean }>
   vars: Record<string, EnvVarInfo> | null

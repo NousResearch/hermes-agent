@@ -34,6 +34,7 @@ import { PageCard, PageSection, PageSectionHeader } from '../redesign/page-secti
 import { SETTINGS_ROUTE } from '../routes'
 
 import { isDefaultAgent } from './default-agent'
+import { useAgentDirectoryCopy } from './directory-copy'
 import { agentMachine } from './landing'
 import { NewAgentButton } from './new-agent-button'
 /** A short roster is scanned, not searched; the field appears once the list outgrows a glance. */
@@ -256,7 +257,7 @@ function AgentDirectorySections({ blocks, isDefault, searching }: AgentDirectory
 /** Bot Mode's New section, from the Bots pane's own dialog and action: an empty section the agents'
  *  menus then file into. Offered only while Bot Mode is loaded. */
 function NewSectionButton() {
-  const b = useBots()
+  const copy = useAgentDirectoryCopy()
   const botMode = useBotModeLoaded()
   const [open, setOpen] = useState(false)
 
@@ -268,9 +269,10 @@ function NewSectionButton() {
     <>
       <Button onClick={() => setOpen(true)} variant="secondary">
         <Codicon name="new-folder" />
-        {b.sections.newSection}
+        {copy.addSection}
       </Button>
       <SectionNameDialog
+        copy={copy.sectionDialog}
         initialName=""
         mode="create"
         onOpenChange={setOpen}
@@ -285,6 +287,7 @@ function NewSectionButton() {
  *  2-column Agents surface; selecting an agent opens its full-page view with an Agents / breadcrumb. */
 export function AgentDirectory({ onClose }: { onClose: () => void }) {
   const { t } = useI18n()
+  const copy = useAgentDirectoryCopy()
   const frame = usePageFrameCopy()
   const navigate = useNavigate()
   const [query, setQuery] = useState('')
@@ -299,9 +302,9 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
         variant="secondary"
       >
         <Codicon name="cloud-download" />
-        {t.profiles.importProfile}
+        {copy.importAgent}
       </Button>
-      <NewAgentButton />
+      <NewAgentButton label={copy.createAgent} />
     </div>
   )
 

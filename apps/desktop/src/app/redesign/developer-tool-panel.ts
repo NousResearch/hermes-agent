@@ -278,11 +278,17 @@ export function evacuateToolsFromSessions(): boolean {
   const tree = $layoutTree.get()
   const trapped = tree ? toolsTrappedInSessions(tree) : []
 
-  if (trapped.length === 0) {
+  if (!tree || trapped.length === 0) {
     return false
   }
 
-  const active = trapped.find(isPaneVisible) ?? (trapped.includes(OVERVIEW_PANE_ID) ? OVERVIEW_PANE_ID : trapped[0])
+  const existingPanel = toolPanel(tree)
+  const rightActive =
+    isRightRootPanel(existingPanel) && existingPanel?.active && isPaneVisible(existingPanel.active)
+      ? existingPanel.active
+      : null
+  const active =
+    rightActive ?? trapped.find(isPaneVisible) ?? (trapped.includes(OVERVIEW_PANE_ID) ? OVERVIEW_PANE_ID : trapped[0])
   prepareDeveloperToolPanel(active)
 
   return true

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { SimplifiedNavigationSurface } from '@/app/contrib/simplified-navigation-surface'
 import { allPaneIds, findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
-import { $hiddenTreePanes, $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
+import { $hiddenTreePanes, $layoutTree, $narrowViewport, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { $fileBrowserOpen } from '@/store/layout'
@@ -41,6 +41,7 @@ function reset() {
     $rotatedSessionIds.set(new Map())
     $routeCollapsedPanes.set(new Set())
     $hiddenTreePanes.set(new Set())
+    $narrowViewport.set(false)
     $layoutTree.set(null)
     noteActiveTreeGroup(null)
   })
@@ -185,6 +186,54 @@ describe('each chat keeps its own tool panel (redesign)', () => {
     act(() => $layoutTree.set(classicQuad))
     focus('chat-a')
     stops.push(bindChatToolPanels())
+
+    expect(findGroupOfPane($layoutTree.get()!, 'sessions')?.panes).toEqual(['sessions', 'files'])
+  })
+
+  it('retries sessions tool evacuation when a narrow Portal window widens, while leaving Classic untouched', () => {
+    reset()
+    $shellChoice.set(true)
+    act(() => {
+      $narrowViewport.set(true)
+      $layoutTree.set(
+        split('row', [
+          group(['sessions', 'portal-overview', 'files'], { active: 'sessions', id: 'grp-sessions' }),
+          group(['workspace'], { active: 'workspace', id: 'grp-main' })
+        ])
+      )
+    })
+    focus('chat-a')
+    stops.push(bindChatToolPanels())
+
+    // Narrow boot skips docked-panel repair.
+    expect(findGroupOfPane($layoutTree.get()!, 'sessions')?.panes).toEqual(['sessions', 'portal-overview', 'files'])
+
+    // Widening the viewport retries the repair without requiring a chat switch or toggle.
+    act(() => $narrowViewport.set(false))
+
+    const portalTree = $layoutTree.get()!
+    expect(findGroupOfPane(portalTree, 'sessions')?.panes).toEqual(['sessions'])
+    expect(portalTree.type).toBe('split')
+    const row = portalTree as Extract<typeof portalTree, { type: 'split' }>
+    const mainIndex = row.children.findIndex(child => allPaneIds(child).includes('workspace'))
+    const overviewIndex = row.children.findIndex(child => allPaneIds(child).includes('portal-overview'))
+    expect(overviewIndex).toBeGreaterThan(mainIndex)
+
+    // Classic stays untouched across narrow -> wide transitions.
+    reset()
+    $shellChoice.set(false)
+    act(() => {
+      $narrowViewport.set(true)
+      $layoutTree.set(
+        split('row', [
+          group(['sessions', 'files'], { active: 'sessions', id: 'grp-sessions' }),
+          group(['workspace'], { active: 'workspace', id: 'grp-main' })
+        ])
+      )
+    })
+    focus('chat-a')
+    stops.push(bindChatToolPanels())
+    act(() => $narrowViewport.set(false))
 
     expect(findGroupOfPane($layoutTree.get()!, 'sessions')?.panes).toEqual(['sessions', 'files'])
   })

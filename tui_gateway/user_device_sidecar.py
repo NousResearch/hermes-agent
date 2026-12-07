@@ -18,6 +18,7 @@ from tools.user_device.binding import bind_turn_route, unbind_turn_route
 from tools.user_device.descriptor import user_device_build_scope
 from tools.user_device.routes import DeviceRequestError
 from tui_gateway import server_requests
+from tui_gateway.transport import FanoutTransport
 
 
 class _SidecarOwner:
@@ -49,8 +50,11 @@ class SidecarDeviceRoute(SessionDeviceRoute):
 def note(sid: str, transport: Any) -> Optional[Mapping[str, Any]]:
     """*transport* attached to or submitted in sidecar session *sid*; returns the session's device
     descriptor (what its agent is built for), ``None`` without one."""
-    if transport is not None:
-        note_connection(_OWNER, sid, transport, route_type=SidecarDeviceRoute)
+    # A chat shared with a web viewer holds a FanoutTransport: the declaring Desktop is one of its peers.
+    peers = transport.transports() if isinstance(transport, FanoutTransport) else [transport]
+    for peer in peers:
+        if peer is not None:
+            note_connection(_OWNER, sid, peer, route_type=SidecarDeviceRoute)
     route = session_route(_OWNER, sid)
     return route.descriptor if route is not None else None
 

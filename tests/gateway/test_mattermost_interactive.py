@@ -42,6 +42,11 @@ def adapter(monkeypatch):
     inst._bot_username = "jarvis"
     inst._bot_user_id = "bot-user-id"
     inst._cb_host, inst._cb_port, inst._cb_secret = "127.0.0.1", 18766, "test-secret"
+    inst._cb_rate = {}
+    inst._cb_pending = {}
+    inst._mm_pickers = {}
+    inst._mm_clarifies = {}
+    inst._mm_confirms = {}
     inst.config = SimpleNamespace(extra={})
     return inst
 
@@ -145,3 +150,135 @@ def test_slash_command_recognition_accepts_registered_names(text):
 @pytest.mark.parametrize("text", ["hello", "/", "", "see /model in the docs", "/not-a-real-command"])
 def test_slash_command_recognition_rejects_other_text(text):
     assert mm._is_registered_slash_command(text) is False
+
+
+# --- forged-tap defenses (PR #165395 review feedback) -----------------------
+#
+# Mattermost signs nothing on an integration-action callback and the callback URL ships
+# inside the card's props, so the handler treats the body as a SELF-REPORT: identity is
+# only honoured once re-read from the server (_tapper_verified) and the tap is bound to
+# the registry's own card state. These exercise that chain at the handler level.
+
+import json as _json
+import time as _time
+
+
+class _FakeRequest:
+    """Minimal aiohttp.web.Request stand-in for _handle_mm_callback."""
+
+    def __init__(self, payload, secret="test-secret", remote="203.0.113.7"):
+        self.match_info = {"secret": secret}
+        self.remote = remote
+        self._payload = payload
+
+    async def json(self):
+        return self._payload
+
+
+def _stub_mm_api(inst, members_ok):
+    """Mattermost API stand-in: channel-membership lookups answer per `members_ok`."""
+
+    async def fake_get(path):
+        parts = path.split("/")
+        if len(parts) == 4 and parts[0] == "channels" and parts[2] == "members":
+            if not members_ok:
+                return {}  # 404 from Mattermost: not a member (or the API is down) -> fail closed
+            return {"channel_id": parts[1], "user_id": parts[3]}
+        return {"type": "O"}
+
+    inst._api_get = fake_get
+
+
+def _approval_entry():
+    return {"req1": {"post_id": "post-1", "channel_id": "chan-1", "session_key": "s",
+                     "request_id": "req1", "created": _time.monotonic()}}
+
+
+def test_rate_limiter_blocks_over_quota_per_ip(adapter):
+    for _ in range(60):
+        assert adapter._cb_rate_limited("1.2.3.4") is False
+    assert adapter._cb_rate_limited("1.2.3.4") is True, "61st hit in the window is refused"
+    assert adapter._cb_rate_limited("5.6.7.8") is False, "budget is per source ip"
+
+
+@pytest.mark.asyncio
+async def test_tapper_verified_is_fail_closed(adapter):
+    _stub_mm_api(adapter, members_ok=True)
+    assert await adapter._tapper_verified("u1", "c1") is True
+    assert await adapter._tapper_verified("", "c1") is False, "no claimed identity"
+    assert await adapter._tapper_verified("u1", "") is False, "no channel to check against"
+    _stub_mm_api(adapter, members_ok=False)
+    assert await adapter._tapper_verified("u1", "c1") is False, "non-member / API failure refuses"
+
+
+@pytest.mark.asyncio
+async def test_forged_tap_by_channel_non_member_is_refused_and_card_stays_live(adapter):
+    """The exact review scenario: a channel member NOT on the allowlist forges user_id."""
+    adapter._cb_pending = _approval_entry()
+    _stub_mm_api(adapter, members_ok=False)
+    monkey = adapter  # silence the sender gate: the refusal must come from identity, not it
+    monkey._is_sender_authorized = lambda *a, **k: True
+    payload = {"user_id": "whoever", "user_name": "whoever", "post_id": "post-1",
+               "channel_id": "chan-1", "context": {"rid": "req1", "ch": "once"}}
+    resp = await adapter._handle_mm_callback(_FakeRequest(payload))
+    body = _json.loads(resp.text)
+    assert "error" in body and "update" not in body, "refusal must not settle the card"
+    assert "req1" in adapter._cb_pending and not adapter._cb_pending["req1"].get("settled")
+
+
+@pytest.mark.asyncio
+async def test_forged_tap_with_mismatched_post_is_refused(adapter):
+    """A live rid paired with some other card's post_id cannot borrow its way through."""
+    adapter._cb_pending = _approval_entry()
+    _stub_mm_api(adapter, members_ok=True)
+    payload = {"user_id": "u1", "user_name": "u1", "post_id": "OTHER-post",
+               "channel_id": "chan-1", "context": {"rid": "req1", "ch": "always"}}
+    resp = await adapter._handle_mm_callback(_FakeRequest(payload))
+    body = _json.loads(resp.text)
+    assert "error" in body and "update" not in body
+    assert "req1" in adapter._cb_pending and not adapter._cb_pending["req1"].get("settled")
+
+
+@pytest.mark.asyncio
+async def test_callback_rate_limit_enforced_at_the_handler(adapter):
+    adapter._cb_pending = {}
+    payload = {"user_id": "u1", "context": {"rid": "nope", "ch": "once"}}
+    for _ in range(60):
+        resp = await adapter._handle_mm_callback(_FakeRequest(payload))
+        assert resp.status in (200, 400), "unknown rid answers with an error, not a refusal"
+    resp = await adapter._handle_mm_callback(_FakeRequest(payload))
+    assert resp.status == 429
+
+
+@pytest.mark.asyncio
+async def test_clarify_tap_from_non_member_stays_out(adapter):
+    adapter._mm_clarifies = {"p1": {"post_id": "p1", "chat_id": "c1", "clarify_id": "cl1",
+                                    "session_key": "s", "choices": ["a", "b"],
+                                    "created": _time.monotonic()}}
+    _stub_mm_api(adapter, members_ok=False)
+    resp = await adapter._handle_mm_clarify_tap("p1", "0", "attacker", "attacker")
+    body = _json.loads(resp.text)
+    assert "error" in body and "update" not in body
+    assert "p1" in adapter._mm_clarifies, "refused taps never consume the card"
+
+
+@pytest.mark.asyncio
+async def test_confirm_tap_from_non_member_stays_out(adapter):
+    adapter._mm_confirms = {"p1": {"post_id": "p1", "chat_id": "c1", "confirm_id": "cf1",
+                                   "session_key": "s", "created": _time.monotonic()}}
+    _stub_mm_api(adapter, members_ok=False)
+    resp = await adapter._handle_mm_confirm_tap("p1", "always", "attacker", "attacker")
+    body = _json.loads(resp.text)
+    assert "error" in body and "update" not in body
+    assert "p1" in adapter._mm_confirms, "a forged Always-Approve must not persist"
+
+
+@pytest.mark.asyncio
+async def test_picker_tap_from_non_member_stays_out(adapter):
+    adapter._mm_pickers = {"p1": {"post_id": "p1", "chat_id": "c1", "providers": [],
+                                  "model_list": ["m"], "on_model_selected": lambda *a, **k: None}}
+    _stub_mm_api(adapter, members_ok=False)
+    resp = await adapter._handle_mm_picker_tap("p1", "mm", "0", "attacker", "attacker")
+    body = _json.loads(resp.text)
+    assert "error" in body and "update" not in body
+    assert "p1" in adapter._mm_pickers

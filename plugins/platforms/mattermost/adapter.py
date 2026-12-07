@@ -57,8 +57,14 @@ _CALLBACK_PATH = "/mm-callback/"   # route prefix; the trailing path component i
 _CALLBACK_MAX_BODY = 16 * 1024     # callback JSON is tiny; larger bodies are not ours
 _CALLBACK_PENDING_CAP = 200        # bounded card registry; bounded_put evicts the oldest
 _CALLBACK_TTL_SECONDS = 3600       # registry entry lifetime; the approval gate's own timeout settles first
+_CALLBACK_RATE_LIMIT = 60          # callback requests per source IP per window (unauthenticated surface)
+_CALLBACK_RATE_WINDOW = 60.0       # seconds
+_CALLBACK_RATE_PEERS = 256         # bounded per-IP bookkeeping; oldest window evicted
 _EXPIRED_NOTICE = "⌛ Approval expired — no command was waiting."  # mirrors gateway/relay/prompt_resolvers.py
 _ALREADY_RESOLVED_NOTICE = "This approval was already answered."  # a concurrent tap claimed the card first
+_TAPPER_REFUSAL_NOTICE = ("Could not verify you are a member of this channel, so the tap was "
+                          "ignored. If you are a member, ask an admin to check the bot's channel access.")
+_CARD_MISMATCH_NOTICE = "This tap does not match the card's own routing state — nothing was changed."
 _SETTLED_ELSEWHERE_NOTICE = "✅ Answered elsewhere — this card is settled."  # typed answer or another surface
 _PICKER_PROVIDER_PAGE = 8  # provider buttons per picker card page
 _PICKER_MODEL_PAGE = 8     # model buttons per picker card page
@@ -187,7 +193,12 @@ class MattermostAdapter(BasePlatformAdapter):
         # Interactive-button callback layer: listener config (env-over-YAML via the shared readers,
         # never os.getenv), the per-startup secret path component, and the bounded pending-card
         # registry (request_id → card state) that callback taps are matched against.
-        self._cb_bind = str(_extra_or_secret(config.extra, "callback_bind", "MATTERMOST_CALLBACK_BIND", "0.0.0.0") or "0.0.0.0")
+        # Bind defaults to LOOPBACK: Mattermost signs nothing on an integration-action callback
+        # (docs.mattermost.com interactive-messages, "Authenticating the server"), so the URL
+        # secret is a bearer capability that ships inside the card's props. Reachability is the
+        # real boundary — same-host/container Mattermost needs only loopback; operators whose
+        # Mattermost lives elsewhere set MATTERMOST_CALLBACK_BIND and firewall it to the MM server.
+        self._cb_bind = str(_extra_or_secret(config.extra, "callback_bind", "MATTERMOST_CALLBACK_BIND", "127.0.0.1") or "127.0.0.1")
         try:
             self._cb_port = int(_extra_or_secret(config.extra, "callback_port", "MATTERMOST_CALLBACK_PORT", "18766"))
         except (TypeError, ValueError):
@@ -197,6 +208,7 @@ class MattermostAdapter(BasePlatformAdapter):
         self._cb_runner: Any = None  # aiohttp.web.AppRunner serving the callback route
         self._cb_pending: dict[str, Any] = {}  # request_id → {post_id, channel_id, session_key, created}
         self._cb_settle_tasks: set = set()  # in-flight retire edits (approval-wait observers)
+        self._cb_rate: dict[str, tuple[float, int]] = {}  # peer ip → (window start, hits)
         self._mm_pickers: dict[str, Any] = {}  # post_id → model-picker state (bounded by _PICKER_CAP)
         self._mm_clarifies: dict[str, Any] = {}  # post_id → clarify card state
         self._mm_confirms: dict[str, Any] = {}  # post_id → slash-confirm card state
@@ -826,6 +838,11 @@ class MattermostAdapter(BasePlatformAdapter):
             return
         self._cb_runner = runner
         logger.info("Mattermost: button-callback listener on %s:%s", self._cb_bind, self._cb_port)
+        if self._cb_bind not in ("127.0.0.1", "localhost", "::1"):
+            logger.warning("Mattermost: callback listener is reachable beyond loopback (%s) — "
+                           "restrict it to the Mattermost server at the firewall; the callback URL "
+                           "is readable in card props by anyone who can read the card",
+                           self._cb_bind)
 
     async def _stop_callback_listener(self) -> None:
         runner, self._cb_runner = self._cb_runner, None
@@ -854,6 +871,38 @@ class MattermostAdapter(BasePlatformAdapter):
     def _hash_user_id(user_id: Any) -> str:
         """Log-safe user identity (full ids and callback bodies stay out of INFO)."""
         return hashlib.sha256(str(user_id or "").encode()).hexdigest()[:8]
+
+    def _cb_rate_limited(self, peer: str) -> bool:
+        """Per-IP fixed-window limiter for the callback route. The listener is an unauthenticated
+        surface (a valid tap is indistinguishable from Mattermost's own relay), so junk gets a
+        cheap reject before any JSON parse or API round trip; the peer table is bounded so a
+        spoofed-source flood cannot grow it."""
+        now = time.monotonic()
+        hit = self._cb_rate.get(peer)
+        if hit is None or now - hit[0] >= _CALLBACK_RATE_WINDOW:
+            if len(self._cb_rate) >= _CALLBACK_RATE_PEERS:
+                oldest = min(self._cb_rate, key=lambda ip: self._cb_rate[ip][0])
+                self._cb_rate.pop(oldest, None)
+            self._cb_rate[peer] = (now, 1)
+            return False
+        if hit[1] >= _CALLBACK_RATE_LIMIT:
+            return True
+        self._cb_rate[peer] = (hit[0], hit[1] + 1)
+        return False
+
+    async def _tapper_verified(self, user_id: str, channel_id: str) -> bool:
+        """Whether MATTERMOST ITSELF confirms the tap's claimed identity.
+
+        The callback body is the tapper's self-report (the platform signs nothing, and the
+        context token ships visibly in the post's props), so a body's ``user_id`` only counts
+        when re-read from the server: the channel-membership endpoint is authoritative ground
+        truth, and every card lives in a channel the bot is a member of. Fail-closed — an
+        unverifiable tap never reaches the authority gates and never settles a card.
+        """
+        if not user_id or not channel_id:
+            return False
+        member = await self._api_get(f"channels/{channel_id}/members/{user_id}")
+        return bool(member.get("user_id")) and bool(member.get("channel_id"))
 
     def _mm_callback_url(self) -> str:
         return f"http://{self._cb_host}:{self._cb_port}{_CALLBACK_PATH}{self._cb_secret}"
@@ -954,14 +1003,22 @@ class MattermostAdapter(BasePlatformAdapter):
         return SendResult(success=True, message_id=data["id"])
 
     async def _handle_mm_callback(self, request: Any) -> Any:
-        """One button tap. Defense in depth (the listener is LAN-reachable): secret path →
-        pending-card match → sender authorization gate → the card's own authority recheck inside
-        ``resolve_gateway_approval_card`` (one critical section, same as typed ``/approve``).
+        """One button tap. Defense in depth (the platform signs nothing on action callbacks, so
+        the body is treated as a self-report): rate limit → secret path → pending-card match →
+        tap↔card binding (body post/channel must equal the registry's own card state) →
+        server-side identity check (``_tapper_verified`` re-reads the claimed user from the
+        channel-membership API, fail-closed) → sender authorization gate → the card's own
+        authority recheck inside ``resolve_gateway_approval_card`` (one critical section, same
+        as typed ``/approve``).
         Settled outcomes answer with the native ``update`` field (the card is replaced in place,
         buttons stripped, then tombstoned so late taps get an error instead of an overwrite);
         refusals and unknown cards answer with ``error`` and leave the card untouched. Payload
         bodies are never logged; user ids are hashed at INFO."""
         import aiohttp.web
+        peer = str(request.remote or "?")
+        if self._cb_rate_limited(peer):
+            logger.warning("Mattermost: callback rate limit exceeded (peer %s)", peer)
+            return aiohttp.web.json_response({"id": "mm-callback-rate-limited"}, status=429)
         secret = request.match_info.get("secret", "")
         if not secret or not hmac.compare_digest(secret, self._cb_secret):
             logger.warning("Mattermost: callback rejected — unknown secret path (peer %s)", request.remote)
@@ -991,7 +1048,16 @@ class MattermostAdapter(BasePlatformAdapter):
             if pick_kind == "sc":
                 return await self._handle_mm_confirm_tap(tapped, token, user_id, user_name)
             return await self._handle_mm_picker_tap(tapped, pick_kind, token, user_id, user_name)
+        tapped_post = str(payload.get("post_id") or "")
         if entry is not None:
+            if (tapped_post and tapped_post != str(entry.get("post_id") or "")) or (
+                    channel_id and str(entry.get("channel_id") or "") and
+                    channel_id != str(entry.get("channel_id") or "")):
+                # Tap↔card binding: a forged body that pairs a live rid with some other card's
+                # post/channel is refused before anything is read from it or settled by it.
+                logger.warning("Mattermost: callback post/channel mismatch (request=%s peer %s)",
+                               rid[:24], peer)
+                return aiohttp.web.json_response(self._mm_error_response(_CARD_MISMATCH_NOTICE))
             if entry.get("settled"):
                 # Settled (or claimed by a concurrent tap): inform, never overwrite the outcome.
                 return aiohttp.web.json_response(self._mm_error_response(_ALREADY_RESOLVED_NOTICE))
@@ -1013,6 +1079,10 @@ class MattermostAdapter(BasePlatformAdapter):
             from approval.gate import resolve_gateway_approval_card
             from gateway.approval_actor import approval_refusal, refusal_text
             # Chat type for a faithful authorization check (best effort; identity is what gates see).
+            if not await self._tapper_verified(user_id, chat_id):
+                logger.warning("Mattermost: callback identity unverifiable (user=%s peer %s)",
+                               self._hash_user_id(user_id), peer)
+                return aiohttp.web.json_response(self._mm_error_response(_TAPPER_REFUSAL_NOTICE))
             chat_type = "dm"
             ch = await self._api_get(f"channels/{chat_id}") if chat_id else {}
             if ch.get("type"):
@@ -1227,6 +1297,9 @@ class MattermostAdapter(BasePlatformAdapter):
         state = self._mm_pickers.get(post_id)
         if state is None:
             return aiohttp.web.json_response(self._mm_error_response(_PICKER_EXPIRED_NOTICE))
+        if not await self._tapper_verified(user_id, str(state.get("chat_id") or "")):
+            logger.warning("Mattermost: picker tap identity unverifiable (user=%s)", self._hash_user_id(user_id))
+            return aiohttp.web.json_response(self._mm_error_response(_TAPPER_REFUSAL_NOTICE))
         if requester := picker_refusal(state.get("on_model_selected"), user_id, extra=self.config.extra):
             logger.info("Mattermost: picker tap refused user=%s", self._hash_user_id(user_id))
             return aiohttp.web.json_response(self._mm_error_response(refusal_text(requester)))
@@ -1359,6 +1432,9 @@ class MattermostAdapter(BasePlatformAdapter):
         entry = self._mm_clarifies.get(post_id)
         if entry is None:
             return aiohttp.web.json_response(self._mm_error_response(_CLARIFY_EXPIRED_NOTICE))
+        if not await self._tapper_verified(user_id, str(entry.get("chat_id") or "")):
+            logger.warning("Mattermost: clarify tap identity unverifiable (user=%s)", self._hash_user_id(user_id))
+            return aiohttp.web.json_response(self._mm_error_response(_TAPPER_REFUSAL_NOTICE))
         clarify_id = str(entry.get("clarify_id") or "")
         if requester := clarify_refusal(clarify_id, user_id, extra=self.config.extra):
             return aiohttp.web.json_response(self._mm_error_response(refusal_text(requester)))
@@ -1407,6 +1483,9 @@ class MattermostAdapter(BasePlatformAdapter):
         entry = self._mm_confirms.get(post_id)
         if entry is None:
             return aiohttp.web.json_response(self._mm_error_response(_CONFIRM_EXPIRED_NOTICE))
+        if not await self._tapper_verified(user_id, str(entry.get("chat_id") or "")):
+            logger.warning("Mattermost: confirm tap identity unverifiable (user=%s)", self._hash_user_id(user_id))
+            return aiohttp.web.json_response(self._mm_error_response(_TAPPER_REFUSAL_NOTICE))
         session_key = str(entry.get("session_key") or "")
         confirm_id = str(entry.get("confirm_id") or "")
         if requester := slash_confirm_refusal(session_key, confirm_id, user_id, extra=self.config.extra):

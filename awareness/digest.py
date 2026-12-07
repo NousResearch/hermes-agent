@@ -94,11 +94,18 @@ def render_plain(data: DigestInput) -> str:
     return "\n\n".join(parts)
 
 
+def _urgency(item: QueuedChange) -> int:
+    return 0 if item.held is Held.cap else 1 if _unsorted_label(item.held) else 2
+
+
 def _facts(data: DigestInput) -> str:
+    # Items the cap held (they needed the user) come first, so the bound never drops them for older
+    # ordinary items; whatever does not fit is stated as a count.
+    ordered = sorted(data.items, key=_urgency)
     return json.dumps({
         "held_by_cap": data.held_by_cap,
         "items": [{"account": i.account, "kind": i.kind, "from": i.sender, "title": i.title, "why": i.reason,
-                   "held": i.held.value if i.held else None} for i in data.items[:_MAX_FACTS]],
+                   "held": i.held.value if i.held else None} for i in ordered[:_MAX_FACTS]],
         "items_not_listed": max(0, len(data.items) - _MAX_FACTS),
         "broken_watchers": [{"account": b.account, "error": b.error} for b in data.broken],
         "proposed_jobs": list(data.proposals),

@@ -59,3 +59,33 @@ def test_watch_consent_round_trips_through_the_profile_config():
     assert [a.key for a in watched_accounts()] == ["gmail/work"]
     assert set_watching(WatchAccount.parse("gmail/work"), False) is True
     assert watched_accounts() == []
+
+
+def test_awareness_settings_load_from_the_profile_config():
+    from datetime import time
+
+    from awareness.settings import awareness_settings
+    from hermes_cli.config import read_raw_config, save_config
+
+    cfg = read_raw_config()
+    cfg["awareness"] = {"window_minutes": 3, "max_wakes_per_day": 2, "max_triage_calls_per_tick": 1,
+                        "max_triage_calls_per_day": 5, "digest_at": "06:30",
+                        "quiet_hours": {"start": "23:00", "end": "06:00"}, "important_senders": ["Boss@X.example"]}
+    save_config(cfg)
+    settings = awareness_settings()
+    assert (settings.window_minutes, settings.max_wakes_per_day, settings.max_triage_calls_per_tick,
+            settings.max_triage_calls_per_day) == (3, 2, 1, 5)
+    assert (settings.digest_at, settings.quiet_start, settings.quiet_end) == (time(6, 30), time(23), time(6))
+    assert settings.important_senders == ("boss@x.example",) and settings.digest_schedule() == "30 6 * * *"
+    cfg["awareness"] = {"max_wakes_per_day": "lots", "digest_at": "25:99"}  # a typo never lifts a limit
+    save_config(cfg)
+    assert awareness_settings().max_wakes_per_day == 12 and awareness_settings().digest_at == time(8)
+
+
+def test_stopping_an_account_retires_its_pending_work():
+    from awareness.queue import retire_account
+
+    commit_tick("gmail/work", [_mail("p1"), _mail("p2")], "5")
+    commit_tick("slack", [_mail("s1")], "1")
+    assert retire_account("gmail/work") == 2
+    assert [(c.account, c.item_id) for c in list_changes()] == [("slack", "s1")]

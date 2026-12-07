@@ -17,9 +17,11 @@ What they say goes to the awareness session's Inbox item, or the job's output fo
 from __future__ import annotations
 
 import logging
+import threading
 import uuid
 from collections import Counter
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Iterator, Optional, Sequence
 
@@ -54,6 +56,29 @@ def _billed_to(store: Any, session_id: str) -> Iterator[None]:
         reset_accounting_context(token)
 
 
+@dataclass
+class _Cost:
+    usd: float = 0.0
+
+
+# The tick and the digest are separate jobs the scheduler may run at once; their cost is read as the
+# change in the session's recorded aux total, so the two measured calls never overlap in a process.
+_MEASURE_LOCK = threading.Lock()
+
+
+@contextmanager
+def _measured(store: Any, session_id: str) -> Iterator[_Cost]:
+    """Run aux calls billed to the awareness session; ``usd`` is their recorded cost afterwards."""
+    from awareness.session import aux_cost
+
+    cost = _Cost()
+    with _MEASURE_LOCK:
+        before = aux_cost(store, session_id)
+        with _billed_to(store, session_id):
+            yield cost
+        cost.usd = max(0.0, aux_cost(store, session_id) - before)
+
+
 def _per_account(items: Sequence[QueuedChange]) -> Counter:
     return Counter(item.account for item in items)
 
@@ -78,7 +103,6 @@ def _triage_calls_today(now: datetime) -> int:
 def _triage_all(store: Any, session_id: str, now: datetime) -> None:
     """Triage up to the tick's and the day's call budget; whatever is left goes to the digest unsorted,
     so the number of paid triage calls never depends on how much mail arrives."""
-    from awareness.session import aux_cost
     from awareness.settings import awareness_settings
     from awareness.triage import triage_batch
 
@@ -87,10 +111,9 @@ def _triage_all(store: Any, session_id: str, now: datetime) -> None:
     while budget > 0 and (batch := queue.take_for_triage(limit=_BATCH)):
         budget -= 1
         check_run()
-        before = aux_cost(store, session_id)
-        with _billed_to(store, session_id):
+        with _measured(store, session_id) as measured:
             result = triage_batch(batch)
-        cost = max(0.0, aux_cost(store, session_id) - before)
+        cost = measured.usd
         changes = []
         for index, item in enumerate(batch):
             if result.ok:
@@ -143,20 +166,24 @@ def _ration_and_wake(store: Any, session_id: str, now: datetime) -> Optional[str
     return None if result.silent else result.reply
 
 
-def _deliver(store: Any, session_id: str, target: Target, reply: Optional[str], notes: Sequence[str]) -> str:
-    """Inbox: notes join the session, which is filed unread; the job output stays empty. A home
-    channel: the text is the job's output, which the scheduler delivers."""
-    from awareness.session import append_note, file_to_inbox, session_tip
+def _save_notes(store: Any, notes: Sequence[str]) -> None:
+    """Messages Hermes composed without the main model (notices, the digest) join the awareness
+    session first, wherever they are delivered, so later wakes see what was already said."""
+    from awareness.session import append_note, session_tip
 
-    text = "\n\n".join([*notes, *([reply] if reply else [])]).strip()
-    if not text:
-        return ""
-    if not target.inbox:
-        return text
     tip = session_tip(store)
     for note in notes:
         append_note(store, tip, note)
-    file_to_inbox(store, tip, text)
+
+
+def _deliver(store: Any, target: Target, text: str) -> str:
+    """Inbox: the session (already holding ``text``) is filed unread and the job output stays empty.
+    A home channel: the text is the job's output, which the scheduler delivers."""
+    from awareness.session import file_to_inbox, session_tip
+
+    if not text or not target.inbox:
+        return text
+    file_to_inbox(store, session_tip(store), text)
     return ""
 
 
@@ -172,9 +199,9 @@ def run_awareness_tick(*, now: Optional[datetime] = None) -> str:
         broken = due_watcher_notices()
         _triage_all(store, session_id, now)
         reply = _ration_and_wake(store, session_id, now)
-        target = resolve_target(store)
         notes = [notice_text(broken)] if broken else []
-        output = _deliver(store, session_id, target, reply, notes)
+        _save_notes(store, notes)
+        output = _deliver(store, resolve_target(store), "\n\n".join([*notes, *([reply] if reply else [])]).strip())
         if broken:
             mark_told(broken)
             for incident in broken:
@@ -187,7 +214,7 @@ def run_awareness_tick(*, now: Optional[datetime] = None) -> str:
 def run_digest(*, now: Optional[datetime] = None) -> str:
     from awareness.digest import DigestInput, compose_digest, proposals_from
     from awareness.notices import open_watcher_incidents
-    from awareness.session import aux_cost, ensure_session, open_store, resolve_target
+    from awareness.session import ensure_session, open_store, resolve_target
 
     now = now or _hermes_now()
     store = open_store()
@@ -200,22 +227,15 @@ def run_digest(*, now: Optional[datetime] = None) -> str:
                            proposals=proposals_from(queue.events_since(last)))
         if data.empty:
             return ""
-        before = aux_cost(store, session_id)
         check_run()
-        with _billed_to(store, session_id):
+        with _measured(store, session_id) as cost:
             text, _composed = compose_digest(data)
         check_run()
-        cost = max(0.0, aux_cost(store, session_id) - before)
+        # Saved before its inputs are consumed: a crash after this point keeps the message.
+        _save_notes(store, [text])
         queue.set_states([StateChange(i.account, i.item_id, ChangeState.digested) for i in items])
-        queue.record_event("digest", items=len(items), cost_usd=cost, ref=str(data.held_by_cap))
-        target = resolve_target(store)
-        if target.inbox:
-            from awareness.session import append_note, file_to_inbox, session_tip
-            tip = session_tip(store)
-            append_note(store, tip, text)
-            file_to_inbox(store, tip, text)
-            return ""
-        return text
+        queue.record_event("digest", items=len(items), cost_usd=cost.usd, ref=str(data.held_by_cap))
+        return _deliver(store, resolve_target(store), text)
     finally:
         store.close()
 

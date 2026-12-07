@@ -75,6 +75,7 @@ def run_wake(store: Any, session_id: str, items: Sequence[QueuedChange]) -> Wake
     history = [m.as_openai_message() for m in store.messages.read_conversation(session_id)]
     agent = AIAgent(
         model=model, provider=runtime.get("provider"), api_key=runtime.get("api_key"),
+        requested_provider=runtime.get("requested_provider"),
         base_url=runtime.get("base_url"), api_mode=runtime.get("api_mode"),
         credential_pool=runtime.get("credential_pool"), request_overrides=runtime.get("request_overrides"),
         reasoning_config=resolve_reasoning_config(load_config_readonly(), model),

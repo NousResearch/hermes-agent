@@ -24,7 +24,7 @@ from hermes_time import now as _hermes_now
 __all__ = [
     "Change", "ChangeSource", "ChangeState", "Held", "QueuedChange", "StateChange", "Verdict",
     "commit_tick", "count_changes_since", "drain_changes", "events_since", "hold_untriaged", "known_item_ids",
-    "list_changes", "list_in_states", "prune", "read_cursor", "record_event", "set_states", "take_for_triage",
+    "list_changes", "list_in_states", "prune", "read_cursor", "record_event", "retire_account", "set_states", "take_for_triage",
 ]
 
 _lock = threading.RLock()
@@ -266,12 +266,13 @@ def set_states(changes: Sequence[StateChange], *, triaged: bool = False) -> None
               c.held.value if c.held else None, int(triaged), now, now, c.account, c.item_id) for c in changes])
 
 
-def list_in_states(*states: ChangeState, limit: int = 500) -> list[QueuedChange]:
+def list_in_states(*states: ChangeState, limit: Optional[int] = None) -> list[QueuedChange]:
+    """Every row in ``states`` (oldest first), or the oldest ``limit``."""
     marks = ",".join("?" for _ in states)
     with _transaction() as conn:
         rows = conn.execute(
             f"SELECT * FROM awareness_changes WHERE state IN ({marks}) ORDER BY received_at, rowid LIMIT ?",
-            (*(s.value for s in states), int(limit))).fetchall()
+            (*(s.value for s in states), -1 if limit is None else int(limit))).fetchall()
     return [QueuedChange.from_row(row) for row in rows]
 
 
@@ -338,3 +339,12 @@ def known_item_ids(account: str, item_ids: Sequence[str]) -> set[str]:
             found.update(row["item_id"] for row in conn.execute(
                 f"SELECT item_id FROM awareness_changes WHERE account=? AND item_id IN ({marks})", (account, *chunk)))
     return found
+
+
+def retire_account(account: str) -> int:
+    """Drop an account's pending rows (waiting for triage, a wake or the digest) when watching stops,
+    so a stopped account causes no further model work; finished rows stay for deduplication."""
+    with _transaction() as conn:
+        cur = conn.execute("DELETE FROM awareness_changes WHERE account=? AND state IN "
+                           "('new', 'drained', 'wake', 'digest')", (account,))
+    return int(cur.rowcount or 0)

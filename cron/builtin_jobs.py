@@ -122,9 +122,10 @@ def builtin_runner(script: Any) -> Optional[Callable[..., tuple[bool, str]]]:
         ok, output = _run_bounded(lambda: run(job, argument), name, cancel_event, timeout)
         if ok:
             # A silent success skips the delivery step that resolves incidents for other jobs, so a
-            # watcher that recovered would keep its "broken" incident open forever.
-            from cron.incidents import close_incidents_for_recovered_job
-            close_incidents_for_recovered_job(str(job.get("id") or ""))
+            # watcher that recovered would keep its "broken" incident open forever. Same best-effort
+            # helper as that step: a store error never turns the good run into a failure.
+            from cron.scheduler import _resolve_incidents_for_recovered_job
+            _resolve_incidents_for_recovered_job(job)
         return ok, output
 
     return run_and_settle

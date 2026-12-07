@@ -60,6 +60,9 @@ def remove_watcher_job(account: WatchAccount) -> bool:
 
     from awareness.pipeline import remove_pipeline_jobs
 
+    from awareness.queue import retire_account
+
+    retire_account(account.key)
     job = watcher_job(account)
     removed = bool(job) and remove_job(job["id"])
     if not watched_accounts():

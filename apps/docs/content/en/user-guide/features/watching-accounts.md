@@ -116,6 +116,9 @@ script-only jobs that run inside the scheduler; only the steps below call a mode
    `awareness.important_senders`: an exact email address (the address in `From`, or a calendar
    organizer's) or a Slack user id, case-insensitive. Display names never match, since a sender
    writes their own (`"boss@example.com" <someone@else.example>` is not `boss@example.com`).
+   A mail or invite address is still the sender's claim: Hermes relies on the provider rejecting
+   forged senders (Gmail files mail that fails sender authentication as spam, which the filter
+   drops). A Slack user id is assigned by Slack and cannot be forged.
 4. **A daily cap.** At most `awareness.max_wakes_per_day` wakes (default 12) per local day. Past it,
    due items go to the digest, which says how many the cap held back.
 5. **The awareness session.** A wake is one turn of the profile's single long-lived **Awareness**

@@ -252,6 +252,34 @@ async def test_device_and_agent_terminals_keep_their_own_directories(device_chat
 
 
 @pytest.mark.asyncio
+async def test_device_file_paths_use_the_users_home_not_this_hosts(device_chat, tmp_path):
+    """write_file("~/notes.txt", device="user") lands in the home the device declared (its shell's form), never
+    under this process's HOME; a Windows device's drive paths map to Git Bash form."""
+    from gateway import user_device_bridge
+    from terminal_backends.workspace_paths import _resolve_path_for_task
+    from tools.user_device.binding import device_env_key
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop(), scope="session"))
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        wrote = await asyncio.to_thread(_call, chat, "write_file", {"path": "~/notes.txt", "content": "hi\n",
+                                                                     "device": "user"})
+        assert wrote.get("error") is None, wrote
+        assert (tmp_path / "notes.txt").read_text() == "hi\n"  # the descriptor's home is tmp_path
+        assert not (Path(os.environ["HOME"]) / "notes.txt").exists()
+
+        route = user_device_bridge.session_route(chat.authority, chat.session_id)
+        route.descriptor = {**route.descriptor, "os": "windows", "home": "C:\\Users\\alice"}
+        task = device_env_key(route, chat.session_id)
+        resolve = lambda p: str(_resolve_path_for_task(p, task))
+        assert resolve("C:\\Users\\alice\\a.txt") == "/c/Users/alice/a.txt"
+        assert resolve("C:/Users/alice/a.txt") == "/c/Users/alice/a.txt"
+        assert resolve("~/b.txt") == "/c/Users/alice/b.txt"
+    finally:
+        user_device_bridge.release_turn(token)
+        await _close(chat)
+
+
+@pytest.mark.asyncio
 async def test_device_requests_settle_only_from_the_declaring_connection(device_chat, tmp_path):
     """A second connection answering a device request's id does not settle it: only the transport the
     request was sent to may, and the request frame never reaches any other connection."""

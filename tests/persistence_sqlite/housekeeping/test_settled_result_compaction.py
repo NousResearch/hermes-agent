@@ -242,3 +242,20 @@ def test_a_session_deleted_inside_the_horizon_is_left_to_retirement(store, owner
     clock.now += RETRY_HORIZON_S + 1
     assert store.maintenance.compact_settled_results() == 1
     assert _stored(store, gone) == retired and _is_compact(store, kept)
+
+
+def test_more_than_256_long_lived_unknown_admissions_do_not_stall_compaction(store, owner, clock):
+    holder, epoch = owner
+    for n in range(257):
+        lost = _admit(store, holder, epoch, f"paused-{n}", f"u{n}")
+        holder._execute_write(lambda conn, aid=lost["admission_id"]: conn.execute(
+            "UPDATE session_admissions SET status='unknown' WHERE admission_id=?", (aid,)))
+    settled = [_settle(store, holder, epoch, "live", f"r{n}") for n in range(5)]
+    store.maintenance.compact_settled_results()
+    clock.now += RETRY_HORIZON_S + 1
+    assert store.maintenance.compact_settled_results() == 5
+    assert all(_is_compact(store, aid) for aid in settled)
+    with counted_transactions(holder) as counts:
+        clock.now += 60
+        assert store.maintenance.compact_settled_results() == 0
+    assert counts == {"write": 0, "read": 1}

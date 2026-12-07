@@ -3644,6 +3644,7 @@ export const en: Translations = {
     queueDelete: 'Delete',
     queueLostNote: 'Turn lost during restart',
     restoreImageDraft: 'Restore image draft',
+    dismissImageDraft: 'Dismiss image draft',
     queueCancelFailed: "Couldn't remove the queued turn",
     queueLostDiscard: 'Discard',
     queueLostDiscardTip:

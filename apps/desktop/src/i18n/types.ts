@@ -3132,6 +3132,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     queueDelete: string
     queueLostNote: string
     restoreImageDraft: string
+    dismissImageDraft: string
     queueCancelFailed: string
     queueLostDiscard: string
     queueLostDiscardTip: string

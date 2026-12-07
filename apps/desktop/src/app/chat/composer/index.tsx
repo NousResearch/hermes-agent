@@ -191,7 +191,8 @@ function ComposerAboveStrip({
   onRestoreImage,
   requestBusyConfig,
   setupGuide,
-  statusSessionId
+  statusSessionId,
+  userHistory
 }: {
   activeQueueSessionKey: string | null
   busy: boolean
@@ -201,6 +202,7 @@ function ComposerAboveStrip({
   requestBusyConfig: Parameters<typeof PreparedImageRecovery>[0]['request']
   setupGuide: boolean
   statusSessionId: string | null
+  userHistory: readonly string[]
 }) {
   return (
     <div className={cn(composerFloatingStrip, 'px-[5px] pb-1.5 empty:hidden')}>
@@ -211,6 +213,7 @@ function ComposerAboveStrip({
         onRestore={onRestoreImage}
         request={requestBusyConfig}
         sessionKey={activeQueueSessionKey}
+        userHistory={userHistory}
       />
       {!setupGuide && <OnboardingSkip sessionId={statusSessionId} />}
     </div>
@@ -1448,6 +1451,7 @@ export function ChatBar({
             requestBusyConfig={requestBusyConfig}
             setupGuide={setupGuide}
             statusSessionId={statusSessionId}
+            userHistory={deriveUserHistory(scope.$messages.get(), chatMessageText)}
           />
           {/* Session-scoped status stack (todos, subagents, background tasks,
               queue). An in-flow dock child: the dock is bottom-anchored, so it

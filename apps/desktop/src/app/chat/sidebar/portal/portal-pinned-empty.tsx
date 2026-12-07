@@ -22,8 +22,13 @@ export function PortalPinnedEmpty() {
 
   return (
     <div className="portal-pinned-empty" data-slot="pinned-empty">
-      <span aria-hidden className="portal-pinned-empty-icon"><Codicon name="pinned" size={16} /></span>
-      <div><p>{title}</p><p className="text-(--ui-text-tertiary)">{hint}</p></div>
+      <span aria-hidden className="portal-pinned-empty-icon">
+        <Codicon name="pinned" size={16} />
+      </span>
+      <div>
+        <p>{title}</p>
+        <p className="text-(--ui-text-tertiary)">{hint}</p>
+      </div>
     </div>
   )
 }

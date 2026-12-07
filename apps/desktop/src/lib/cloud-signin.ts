@@ -58,7 +58,9 @@ export function runCloudNousSignIn() {
  *  window also runs a pop-out's sign-in request. */
 export function listenForCloudSignIn(): () => void {
   const offRefused = onCloudSignInRefused(offerNousSignIn)
-  const offRequested = isAuxiliaryWindow() ? undefined : window.hermesDesktop?.onCloudSignInRequested?.(startCloudNousSignIn)
+  const offRequested = isAuxiliaryWindow()
+    ? undefined
+    : window.hermesDesktop?.onCloudSignInRequested?.(startCloudNousSignIn)
 
   return () => {
     offRefused()

@@ -330,6 +330,36 @@ async def test_late_completion_after_timeout_delivers_file_without_repeating_cap
 
 
 @pytest.mark.asyncio
+async def test_late_captioned_video_completion_delivers_the_file(simplex, tmp_path):
+    adapter, _sent, events = simplex
+    adapter._file_wait_seconds = 0.02
+    captions = []
+    caption_delivered = asyncio.Event()
+
+    def _capture_caption(event):
+        captions.append(event)
+        caption_delivered.set()
+
+    adapter._enqueue_text_event = _capture_caption
+    item = _chat_item(OWNER, file_id=62, file_name="clip.mp4", msg_type="video", text="watch this")
+
+    await adapter._handle_event({"resp": {"type": "newChatItems", "chatItems": [copy.deepcopy(item)]}})
+    await asyncio.wait_for(caption_delivered.wait(), timeout=5.0)
+    assert [(e.text, e.media_urls) for e in captions] == [("watch this", [])]
+
+    mp4 = tmp_path / "clip.mp4"
+    mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+    done = copy.deepcopy(item)
+    done["chatItem"]["file"]["fileSource"] = {"filePath": str(mp4)}
+    for _ in range(2):
+        await adapter._handle_event({"resp": {"type": "rcvFileComplete", "chatItem": copy.deepcopy(done)}})
+
+    assert [(e.text, e.media_urls) for e in events] == [("", [str(mp4)])]
+    assert len(captions) == 1
+    await adapter.disconnect()
+
+
+@pytest.mark.asyncio
 async def test_extensionless_local_path_falls_back_to_file_name_suffix(simplex, tmp_path):
     adapter, _sent, events = simplex
     stored = tmp_path / "download"

@@ -178,3 +178,109 @@ class TestDispatchOnceReconciles:
         assert conn.execute(
             "SELECT status FROM tasks WHERE id=?", (tid,)
         ).fetchone()["status"] == "running"
+
+    def test_orphan_with_prior_review_requested_reconciles_to_review(self, conn):
+        """running + orphaned + prior review_requested in task_runs becomes review."""
+        tid = kb.create_task(conn, title="review-handoff-orphan", assignee="w")
+        # Record a prior run with outcome='review_requested'
+        conn.execute(
+            "INSERT INTO task_runs (task_id, profile, status, outcome, started_at, ended_at) "
+            "VALUES (?, ?, 'review', 'review_requested', 1000, 1010)",
+            (tid, "w"),
+        )
+        # Followed by a later run that crashed or active orphan
+        conn.execute(
+            "INSERT INTO task_runs (task_id, profile, status, outcome, started_at, ended_at) "
+            "VALUES (?, ?, 'crashed', 'crashed', 1020, 1030)",
+            (tid, "w"),
+        )
+        _orphan_running(conn, tid)
+
+        reconciled = kbd.reconcile_orphaned_running(conn)
+
+        assert reconciled == [tid]
+        row = conn.execute(
+            "SELECT status, claim_lock, claim_expires, worker_pid FROM tasks WHERE id=?",
+            (tid,),
+        ).fetchone()
+        assert row["status"] == "review"
+        assert row["claim_lock"] is None
+        assert row["claim_expires"] is None
+        assert row["worker_pid"] is None
+
+        # Check durable audit event
+        events = kb.list_events(conn, tid)
+        rev_events = [e for e in events if e.kind == "reconciled_to_review"]
+        assert len(rev_events) == 1
+        payload = rev_events[0].payload
+        assert payload["evidence_outcome"] == "review_requested"
+        assert payload["reason"] == "orphaned_running_with_prior_review_requested"
+
+        # Check comment
+        comments = kb.list_comments(conn, tid)
+        assert any("review" in (c.body or "").lower() for c in comments)
+
+    def test_orphan_with_crash_only_reconciles_to_ready(self, conn):
+        """Control test: crash-only/no review_requested reconciles to ready (legacy fallback)."""
+        tid = kb.create_task(conn, title="crashed-orphan", assignee="w")
+        conn.execute(
+            "INSERT INTO task_runs (task_id, profile, status, outcome, started_at, ended_at) "
+            "VALUES (?, ?, 'crashed', 'crashed', 1000, 1010)",
+            (tid, "w"),
+        )
+        _orphan_running(conn, tid)
+
+        reconciled = kbd.reconcile_orphaned_running(conn)
+
+        assert reconciled == [tid]
+        row = conn.execute(
+            "SELECT status FROM tasks WHERE id=?", (tid,)
+        ).fetchone()
+        assert row["status"] == "ready"
+
+        events = kb.list_events(conn, tid)
+        assert not any(e.kind == "reconciled_to_review" for e in events)
+        assert any(e.kind == "reconciled" for e in events)
+
+    def test_orphan_after_changes_requested_reconciles_to_ready(self, conn):
+        """A later reviewer transition wins over an older review handoff."""
+        tid = kb.create_task(conn, title="changes-requested-orphan", assignee="w")
+        conn.executemany(
+            "INSERT INTO task_runs (task_id, profile, status, outcome, started_at, ended_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                (tid, "w", "review", "review_requested", 1000, 1010),
+                (tid, "reviewer", "ready", "changes_requested", 1020, 1030),
+            ],
+        )
+        _orphan_running(conn, tid)
+
+        assert kbd.reconcile_orphaned_running(conn) == [tid]
+        assert conn.execute(
+            "SELECT status FROM tasks WHERE id=?", (tid,),
+        ).fetchone()["status"] == "ready"
+        assert not any(e.kind == "reconciled_to_review" for e in kb.list_events(conn, tid))
+
+    def test_dispatch_once_reconciles_orphaned_review_handoff_without_spawn(self, conn):
+        """dispatch_once loop reconciles orphaned review handoff and does not spawn it as ready worker."""
+        tid = kb.create_task(conn, title="review-handoff-loop", assignee="w")
+        conn.execute(
+            "INSERT INTO task_runs (task_id, profile, status, outcome, started_at, ended_at) "
+            "VALUES (?, ?, 'review', 'review_requested', 1000, 1010)",
+            (tid, "w"),
+        )
+        _orphan_running(conn, tid)
+
+        spawned_calls = []
+        result = kbd.dispatch_once(
+            conn,
+            spawn_fn=lambda *a, **k: spawned_calls.append(a) or (True, ""),
+            dry_run=False,
+        )
+
+        assert tid in result.reconciled_orphans
+        assert conn.execute(
+            "SELECT status FROM tasks WHERE id=?", (tid,)
+        ).fetchone()["status"] == "review"
+        # Must not have been spawned in this tick by either dispatch lane.
+        assert not any(call[0].id == tid for call in spawned_calls)

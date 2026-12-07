@@ -107,6 +107,25 @@ describe('New agent handoff', () => {
   })
 })
 
+describe('New agent handoff fallback', () => {
+  it('keeps the confirmation when the canonical chat fails and a plain new chat opens instead', async () => {
+    const { $notifications, clearNotifications, notify } = await import('@/store/notifications')
+    mocks.notify.mockImplementation(notify)
+    mocks.createCanonicalChat.mockRejectedValueOnce(new Error('canonical chat unavailable'))
+    // The shell's fresh-draft reset clears ordinary notices in an effect after newChat returns.
+    mocks.newChat.mockImplementationOnce(() => setTimeout(clearNotifications, 0))
+
+    await renderDialog(true)
+    fireEvent.change(nameInput(), { target: { value: 'Inbox Triage' } })
+    fireEvent.click(screen.getByRole('button', { name: translateBots('editor.createBot') }))
+
+    await waitFor(() => expect(mocks.newChat).toHaveBeenCalledWith('inbox-triage'))
+    await act(async () => new Promise(resolve => setTimeout(resolve, 200)))
+
+    expect($notifications.get().map(n => n.message)).toContain(translateBots('editor.created', 'Inbox Triage'))
+  })
+})
+
 describe('New agent Advanced', () => {
   it('opens at the same width as the closed dialog', async () => {
     const view = await renderDialog(true)

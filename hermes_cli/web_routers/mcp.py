@@ -6,10 +6,11 @@ web_server — reached via the late-binding seam so tests that mutate
 """
 
 import asyncio
-from contextlib import contextmanager
+import json
 import secrets
 import threading
 import time
+from contextlib import contextmanager
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, HTTPException, Request
@@ -31,6 +32,19 @@ save_config = late("save_config", "hermes_cli.config")
 _mcp_oauth_flows_lock = threading.Lock()
 _MCP_DASHBOARD_OAUTH_TTL = 15 * 60
 _MAX_PENDING_MCP_OAUTH_FLOWS = 8
+
+
+def _mcp_config_fingerprint(cfg: Any) -> str:
+    """Stable text for "is this the same server config?", order-insensitive.
+
+    Used to tell a plugin-provided entry the mcp.json editor merely echoed back
+    from a real edit of it. ``default=str`` keeps non-JSON values (tuples, Paths
+    from a YAML round-trip) comparable instead of raising.
+    """
+    try:
+        return json.dumps(cfg, sort_keys=True, default=str)
+    except (TypeError, ValueError):
+        return repr(cfg)
 
 
 @contextmanager
@@ -145,17 +159,32 @@ async def replace_mcp_servers(body: MCPServersReplace, profile: Optional[str] = 
     """Replace the entire ``mcp_servers`` map (the mcp.json editor's save) —
     the deep-merging ``/api/config`` can never delete a key or drop an
     ``enabled: false``, so removals wouldn't persist through it."""
-    from hermes_cli.mcp_config import _replace_mcp_servers
+    from hermes_cli.mcp_config import _get_mcp_servers, _replace_mcp_servers
 
     def _run():
         with config_write_scope(body.profile or profile):
             from tui_gateway.mcp_rpc_helpers import server_configs_with_sources
 
-            _servers, plugins = server_configs_with_sources({})
-            for name in body.servers:
+            # Ownership must be resolved against the servers the user actually owns:
+            # the editor submits the whole map it was shown, and GET returns config
+            # servers plus portable plugin ones. Judging against an empty config made
+            # every plugin-backed name look unwritable, which failed the entire save
+            # (the "Save failed" 409 for a server the user never touched).
+            current = _get_mcp_servers()
+            merged, plugins = server_configs_with_sources(current)
+            kept: dict[str, dict] = {}
+            issues: list[str] = []
+            for name, cfg in body.servers.items():
                 if plugin := plugins.get(name):
-                    return False, [f"Server '{name}' is provided by plugin '{plugin}' and cannot be modified"]
-            return _replace_mcp_servers(body.servers)
+                    # Not user-owned: pass an unchanged entry through untouched (it
+                    # is the plugin's to write), refuse a real edit.
+                    if _mcp_config_fingerprint(cfg) != _mcp_config_fingerprint(merged.get(name, {})):
+                        issues.append(f"Server '{name}' is provided by plugin '{plugin}' and cannot be modified")
+                    continue
+                kept[name] = cfg
+            if issues:
+                return False, issues
+            return _replace_mcp_servers(kept)
 
     ok, issues = await asyncio.to_thread(_run)
     if not ok:

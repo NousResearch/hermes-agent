@@ -24,7 +24,7 @@ from tools.connectors import reads
 from tools.connectors.gateway.bridge import run_remote
 from tools.connectors.gateway.errors import GatewayAuthError
 from tools.connectors.gateway.merge import partition_calls
-from tools.mcp import handlers, policy
+from tools.mcp import handlers, manager, policy
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest
 from tools.connectors.reads import connector_read
 
@@ -189,9 +189,18 @@ def test_mcp_read_runs_inside_a_read_only_call_and_keeps_the_refusal_class(monke
 
     monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "lazy"}])
     monkeypatch.setattr(reads, "registry", SimpleNamespace(get_entry=lambda _name: object()))
-    monkeypatch.setattr(reads, "classify_retry_safety", lambda *_a: reads.RetrySafety.SAFE_READ_ONLY)
     monkeypatch.setattr(tool_calls, "handle_function_call", handle)
     with pytest.raises(ConnectorReadError) as raised:
         connector_read(ReadRequest(app="inbox", tool="list_messages", mcp=True))
     assert raised.value.failure is Failure.refused
     assert seen == [True]
+
+
+def test_mcp_utility_tools_never_run_in_a_read_only_call(monkeypatch):
+    """Resource/prompt/event utilities carry no readOnlyHint (subscribe_event writes): refused, not started."""
+    started: list[str] = []
+    monkeypatch.setattr(manager, "_get_connected_server_for_call", lambda name: started.append(name))
+    with policy.read_only_call():
+        refused = json.loads(handlers._UTILITY_HANDLER_FACTORIES["subscribe_event"]("inbox", 5.0)({}))
+    assert refused.get(policy.READ_ONLY_REFUSED) is True
+    assert started == []

@@ -168,23 +168,45 @@ def test_read_only_search_does_not_wait_for_admission(tmp_path):
 
 @pytest.mark.requires_wal
 def test_slow_search_line_times_the_search_not_the_admission_wait(tmp_path, monkeypatch, caplog):
-    """A fast search that waited for admission is not logged as a slow query."""
+    """A fast search that waited long for admission is not logged as slow; a slow one is, with its wait beside it.
+    The search module's clock is driven by the test, so the result does not depend on how fast the runner is."""
     import logging
+    from types import SimpleNamespace
+
+    from persistence.sqlite.conversation._store import search as search_module
 
     monkeypatch.setenv("HERMES_SEARCH_SLOW_MS", "200")
+    clock = [1000.0]
+    monkeypatch.setattr(search_module, "time", SimpleNamespace(time=lambda: clock[0]))
     holder = StoreHolder(tmp_path / "state.db")
     create_session(holder, "s1", "cli", model="m")
     append_message(holder, "s1", role="user", content="needle")
-    permits = holder._read_budget.search_permits
-    taken = 0
-    while permits.acquire(blocking=False):
-        taken += 1
-    release = threading.Timer(0.4, lambda: [permits.release() for _ in range(taken)])
+
+    class _PermitTakingTwoSeconds:
+        def __enter__(self):
+            clock[0] += 2.0
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(holder._read_budget, "search_permits", _PermitTakingTwoSeconds())
     try:
         with caplog.at_level(logging.INFO):
-            release.start()
             assert search_messages(holder, "needle")[0]["session_id"] == "s1"
         assert not any("slow session search" in r.getMessage() for r in caplog.records)
+
+        impl = search_module._search_messages_impl
+
+        def slow_impl(*args, **kwargs):
+            clock[0] += 0.5
+            return impl(*args, **kwargs)
+
+        monkeypatch.setattr(search_module, "_search_messages_impl", slow_impl)
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            search_messages(holder, "needle")
+        lines = [r.getMessage() for r in caplog.records if "slow session search" in r.getMessage()]
+        assert len(lines) == 1 and "elapsed=500ms" in lines[0] and "admission_wait=2000ms" in lines[0], lines
     finally:
-        release.join()
         holder.close()

@@ -6,11 +6,13 @@ import { FileEntryContextMenu, InlineRenameInput } from '@/app/right-sidebar/fil
 import { registerTerminalContextMenu } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { $workspaceIsPage } from '@/app/routes'
 import { DirectiveContent } from '@/components/assistant-ui/directive-text'
+import { $layoutEditMode } from '@/components/pane-shell/edit-mode'
 import { group, type GroupNode } from '@/components/pane-shell/tree/model'
-import { $activeTreeGroup, $hoveredTreeGroup, $layoutTree } from '@/components/pane-shell/tree/store'
+import { $activeTreeGroup, $hiddenTreePanes, $hoveredTreeGroup, $layoutTree } from '@/components/pane-shell/tree/store'
 import { ContextMenu, ContextMenuTrigger, HERMES_CONTEXT_MENU_TRIGGER_ATTR } from '@/components/ui/context-menu'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { registry } from '@/contrib/registry'
+import { setInterfaceMode } from '@/store/interface-mode'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $previewTabs, closeRightRail } from '@/store/preview'
 import { $connection } from '@/store/session'
@@ -415,12 +417,64 @@ describe('AppContextMenu', () => {
 
       // Even with those docked panes mounted underneath, a full-page overlay (Agents) omits Toggle tabs.
       chatView.unmount()
-      mountMenu(['/agents'])
+      const agentsView = mountMenu(['/agents'])
       fireEvent.contextMenu(host.querySelector('p')!)
       expect(await screen.findByText('Settings')).toBeTruthy()
       expect(screen.queryByText('Toggle tabs')).toBeNull()
+
+      // A workspace full page (Connections) also omits Toggle tabs even if a docked plugin zone is active.
+      act(() => $contextMenu.set(null))
+      agentsView.unmount()
+      const connView = mountMenu(['/connections'])
+      fireEvent.contextMenu(host.querySelector('p')!)
+      expect(await screen.findByText('Settings')).toBeTruthy()
+      expect(screen.queryByText('Toggle tabs')).toBeNull()
+
+      // When a group's stored active pane is no longer shown (unregistered plugin) and TreeGroup falls
+      // back to the visible `workspace` conversation pane, the shell menu classifies the fallback too.
+      act(() => {
+        $contextMenu.set(null)
+        $layoutTree.set(group(['workspace', 'removed-plugin'], { active: 'removed-plugin', id: 'main' }))
+        $activeTreeGroup.set('main')
+      })
+      connView.unmount()
+      mountMenu(['/'])
+      fireEvent.contextMenu(host.querySelector('p')!)
+      expect(await screen.findByText('Settings')).toBeTruthy()
+      expect(screen.queryByText('Toggle tabs')).toBeNull()
+
+      // Toggle-hidden active pane alongside `workspace`: outside edit mode TreeGroup falls back to the
+      // stripless conversation (hiding Toggle tabs); in Advanced edit mode TreeGroup reveals it (showing Toggle tabs).
+      act(() => {
+        $contextMenu.set(null)
+        setInterfaceMode('advanced')
+        $layoutEditMode.set(false)
+        $hiddenTreePanes.set(new Set(['plugin-a']))
+        $layoutTree.set(group(['workspace', 'plugin-a'], { active: 'plugin-a', id: 'main' }))
+        $activeTreeGroup.set('main')
+      })
+      fireEvent.contextMenu(host.querySelector('p')!)
+      expect(await screen.findByText('Settings')).toBeTruthy()
+      expect(screen.queryByText('Toggle tabs')).toBeNull()
+
+      act(() => {
+        $contextMenu.set(null)
+        $layoutEditMode.set(true)
+      })
+      fireEvent.contextMenu(host.querySelector('p')!)
+      fireEvent.click(await screen.findByText('Toggle tabs'))
+      expect(($layoutTree.get() as GroupNode).tabStrip).toBe('never')
+
+      // Second click in edit mode restores the strip rather than writing `never` again.
+      fireEvent.contextMenu(host.querySelector('p')!)
+      fireEvent.click(await screen.findByText('Toggle tabs'))
+      expect(($layoutTree.get() as GroupNode).tabStrip).toBe('always')
     } finally {
-      act(() => disposers.forEach(dispose => dispose()))
+      act(() => {
+        $layoutEditMode.set(false)
+        $hiddenTreePanes.set(new Set())
+        disposers.forEach(dispose => dispose())
+      })
     }
   })
 

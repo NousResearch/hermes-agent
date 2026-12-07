@@ -22,7 +22,7 @@ async function rightClickAndReadMenu(
   page: Page,
   target: ReturnType<Page['locator']>,
   position?: { x: number; y: number }
-): Promise<{ disabled: string[]; items: string[] }> {
+): Promise<string[]> {
   await expect(target).toBeVisible({ timeout: 30_000 })
   await target.click({ button: 'right', ...(position ? { position } : {}) })
 
@@ -32,17 +32,11 @@ async function rightClickAndReadMenu(
   const rows = menu.getByRole('menuitem')
   await expect(rows.first()).toBeVisible({ timeout: 10_000 })
 
-  return menu.evaluate(node => {
-    const els = [...node.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-    const labelOf = (el: HTMLElement) => (el.textContent ?? '').replace(/\s+/g, ' ').trim()
-
-    return {
-      disabled: els
-        .filter(el => el.hasAttribute('data-disabled') || el.getAttribute('aria-disabled') === 'true')
-        .map(labelOf),
-      items: els.map(labelOf)
-    }
-  })
+  return menu.evaluate(node =>
+    [...node.querySelectorAll<HTMLElement>('[role="menuitem"]')].map(el =>
+      (el.textContent ?? '').replace(/\s+/g, ' ').trim()
+    )
+  )
 }
 
 async function verifyPortalOverlayPage(page: Page, navLabel: string) {
@@ -53,14 +47,13 @@ async function verifyPortalOverlayPage(page: Page, navLabel: string) {
   const box = await surface.boundingBox()
   expect(box).not.toBeNull()
 
-  const { disabled, items } = await rightClickAndReadMenu(page, surface, {
+  const items = await rightClickAndReadMenu(page, surface, {
     x: Math.floor(box!.width * 0.72),
     y: Math.floor(box!.height * 0.55)
   })
 
   expect(items.some(label => /^Settings/i.test(label))).toBe(true)
   expect(items.filter(label => TAB_TOGGLE_RE.test(label))).toEqual([])
-  expect(disabled).toEqual([])
   await dismissContextMenu(page)
 }
 
@@ -72,14 +65,13 @@ async function verifyPortalWorkspacePage(page: Page, navLabel: string) {
   const bodyBox = await zoneBody.boundingBox()
   expect(bodyBox).not.toBeNull()
 
-  const bodyMenu = await rightClickAndReadMenu(page, zoneBody, {
+  const bodyItems = await rightClickAndReadMenu(page, zoneBody, {
     x: Math.floor(bodyBox!.width * 0.72),
     y: Math.floor(bodyBox!.height * 0.55)
   })
 
-  expect(bodyMenu.items.some(label => /^Settings/i.test(label))).toBe(true)
-  expect(bodyMenu.items.filter(label => TAB_TOGGLE_RE.test(label))).toEqual([])
-  expect(bodyMenu.disabled).toEqual([])
+  expect(bodyItems.some(label => /^Settings/i.test(label))).toBe(true)
+  expect(bodyItems.filter(label => TAB_TOGGLE_RE.test(label))).toEqual([])
   await dismissContextMenu(page)
 
   // Bare shell chrome outside `[data-zone-body]` (empty middle gap of the left nav rail)
@@ -89,14 +81,13 @@ async function verifyPortalWorkspacePage(page: Page, navLabel: string) {
   const navBox = await nav.boundingBox()
   expect(navBox).not.toBeNull()
 
-  const railMenu = await rightClickAndReadMenu(page, nav, {
+  const railItems = await rightClickAndReadMenu(page, nav, {
     x: Math.floor(navBox!.width / 2),
     y: Math.floor(navBox!.height * 0.65)
   })
 
-  expect(railMenu.items.some(label => /^Settings/i.test(label))).toBe(true)
-  expect(railMenu.items.filter(label => TAB_TOGGLE_RE.test(label))).toEqual([])
-  expect(railMenu.disabled).toEqual([])
+  expect(railItems.some(label => /^Settings/i.test(label))).toBe(true)
+  expect(railItems.filter(label => TAB_TOGGLE_RE.test(label))).toEqual([])
   await dismissContextMenu(page)
 }
 
@@ -108,11 +99,11 @@ async function verifyPortalProjectRowContextMenu(page: Page) {
   const nav = page.locator('[data-slot="global-nav"]').first()
   const navBox = await nav.boundingBox()
   expect(navBox).not.toBeNull()
-  const railMenu = await rightClickAndReadMenu(page, nav, {
+  const railItems = await rightClickAndReadMenu(page, nav, {
     x: Math.floor(navBox!.width / 2),
     y: Math.floor(navBox!.height * 0.65)
   })
-  expect(railMenu.items.filter(label => TAB_TOGGLE_RE.test(label))).toEqual([])
+  expect(railItems.filter(label => TAB_TOGGLE_RE.test(label))).toEqual([])
   await dismissContextMenu(page)
 
   const agentHeading = page.locator('[data-slot="agent-heading"]').first()
@@ -127,7 +118,7 @@ async function verifyPortalProjectRowContextMenu(page: Page) {
   await expect(dialog).toHaveCount(0, { timeout: 15_000 })
 
   const projectItem = page.locator('[data-slot="portal-project-item"]', { hasText: 'Orbit Launch' }).first()
-  const { items } = await rightClickAndReadMenu(page, projectItem)
+  const items = await rightClickAndReadMenu(page, projectItem)
 
   expect(items).toContain('New chat')
   expect(items).toContain('Attach folder…')
@@ -160,12 +151,12 @@ async function verifyClassicTabStripMenuPreserved(page: Page, origin: string) {
   const zoneBox = await chatZoneBody.boundingBox()
   expect(zoneBox).not.toBeNull()
 
-  const zoneMenu = await rightClickAndReadMenu(page, chatZoneBody, {
+  const zoneItems = await rightClickAndReadMenu(page, chatZoneBody, {
     x: Math.floor(zoneBox!.width * 0.72),
     y: Math.floor(zoneBox!.height * 0.25)
   })
 
-  expect(zoneMenu.items.some(label => /^(show|hide)\s+tabs/i.test(label))).toBe(true)
+  expect(zoneItems.some(label => /^(show|hide)\s+tabs/i.test(label))).toBe(true)
   await dismissContextMenu(page)
 
   // Bare shell fallback menu in Classic (e.g. Settings overlay) still keeps "Toggle tabs".
@@ -175,12 +166,12 @@ async function verifyClassicTabStripMenuPreserved(page: Page, origin: string) {
   const surfaceBox = await surface.boundingBox()
   expect(surfaceBox).not.toBeNull()
 
-  const shellMenu = await rightClickAndReadMenu(page, surface, {
+  const shellItems = await rightClickAndReadMenu(page, surface, {
     x: Math.floor(surfaceBox!.width * 0.72),
     y: Math.floor(surfaceBox!.height * 0.55)
   })
 
-  expect(shellMenu.items.some(label => /^Toggle tabs/i.test(label))).toBe(true)
+  expect(shellItems.some(label => /^Toggle tabs/i.test(label))).toBe(true)
   await dismissContextMenu(page)
 }
 

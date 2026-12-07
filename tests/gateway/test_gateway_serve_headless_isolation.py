@@ -114,7 +114,7 @@ def test_gateway_webapp_listener_serves_spa_despite_inherited_serve_headless(tmp
 
 
 def test_mount_spa_never_disables_webapp_surface_but_keeps_standalone_serve_headless(tmp_path, monkeypatch):
-    """mount_spa honors webapp surface / explicit headless=False while keeping serve headless."""
+    """mount_spa honors the webapp surface while keeping standalone serve headless."""
     from hermes_cli import web_server, web_server_dashboard
 
     dist = tmp_path / "dist-webapp"

@@ -222,16 +222,141 @@ const FENCE_TOGGLE_RE = /^[ \t]*(?:```|~~~)/
 const FILE_LINK_RE =
   /(?<!!)\[(?<label>[^\]\n]+)\]\((?<target>(?:<(?:file:\/\/|\/(?!\/)|~\/|[a-z]:[\\/])[^>]*>)|(?:file:\/\/|\/(?!\/)|~\/|[a-z]:[\\/])[^)\s]*)\)/gi
 
-// Markdown images whose target is a filesystem path on the agent's machine:
-// `![shot](/tmp/shot.png)`, `![shot](file:///tmp/shot.png)`,
-// `![shot](~/Desktop/shot.png)`, `![shot](C:\Users\me\shot.png)`,
-// `![shot](</tmp/Screenshot 2026-12-07.png>)`. Streamdown's rehype-sanitize
-// and rehype-harden strip `file:`/`C:`/`\\` and block `~/` relative image
-// URLs into `[Image blocked: ...]` before MarkdownImage ever runs, and
-// percent-encode spaces inside `<...>`. Routing them through `#media-image:`
-// preserves alt text and literal spaces while resolving the image at view time.
-const FILE_IMAGE_RE =
-  /!\[(?<alt>[^\]\n]*)\]\((?<target>(?:<(?:file:\/\/|\/(?!\/)|~\/|[a-z]:[\\/]|\\\\)[^>]*>)|(?:file:\/\/|\/(?!\/)|~\/|[a-z]:[\\/]|\\\\)[^)\s]*)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)/gi
+// Filesystem prefixes recognized on Markdown image destinations (`![alt](target)`):
+// POSIX absolute (`/` but not protocol-relative `//`), `file://`, `~/`, Windows
+// drive (`C:\`, `C:/`), and UNC (`\\host\share`). Streamdown's rehype-sanitize
+// and rehype-harden strip `file:`/`C:`/`\\` and block `~/` relative image URLs
+// into `[Image blocked: ...]` before MarkdownImage runs, and percent-encode
+// spaces inside `<...>`. Routing them through `#media-image:` preserves alt
+// text, literal spaces, and balanced parentheses while resolving at view time.
+const FILESYSTEM_IMAGE_TARGET_RE = /^(?:file:\/\/|\/(?!\/)|~\/|[a-z]:[\\/]|\\\\)/i
+
+function parseImageDestination(text: string, start: number): { nextIndex: number; target: string } | null {
+  if (text[start] === '<') {
+    const close = text.indexOf('>', start + 1)
+
+    if (close === -1 || text.slice(start + 1, close).includes('\n')) {
+      return null
+    }
+
+    return { nextIndex: close + 1, target: text.slice(start + 1, close) }
+  }
+
+  let index = start
+  let parenDepth = 0
+
+  while (index < text.length) {
+    const ch = text[index]
+
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+      break
+    }
+
+    if (ch === '(') {
+      parenDepth += 1
+    } else if (ch === ')') {
+      if (parenDepth === 0) {
+        break
+      }
+
+      parenDepth -= 1
+    }
+
+    index += 1
+  }
+
+  if (parenDepth !== 0 || index === start) {
+    return null
+  }
+
+  return { nextIndex: index, target: text.slice(start, index) }
+}
+
+function skipOptionalMarkdownTitle(text: string, start: number): number {
+  let index = start
+
+  while (index < text.length && (text[index] === ' ' || text[index] === '\t')) {
+    index += 1
+  }
+
+  if (index === start) {
+    return start
+  }
+
+  const quote = text[index]
+
+  if (quote !== '"' && quote !== "'") {
+    return start
+  }
+
+  const close = text.indexOf(quote, index + 1)
+
+  if (close === -1 || text.slice(index + 1, close).includes('\n')) {
+    return start
+  }
+
+  return close + 1
+}
+
+function parseFilesystemImageAt(text: string, start: number): { alt: string; end: number; target: string } | null {
+  const altClose = text.indexOf(']', start + 2)
+
+  if (altClose === -1 || text[altClose + 1] !== '(') {
+    return null
+  }
+
+  const alt = text.slice(start + 2, altClose)
+
+  if (alt.includes('\n')) {
+    return null
+  }
+
+  const parsed = parseImageDestination(text, altClose + 2)
+
+  if (!parsed || !FILESYSTEM_IMAGE_TARGET_RE.test(parsed.target)) {
+    return null
+  }
+
+  const afterTitle = skipOptionalMarkdownTitle(text, parsed.nextIndex)
+
+  if (text[afterTitle] !== ')') {
+    return null
+  }
+
+  return { alt, end: afterTitle + 1, target: parsed.target }
+}
+
+function rewriteFilesystemImages(text: string): string {
+  if (!text.includes('![')) {
+    return text
+  }
+
+  let cursor = 0
+  let out = ''
+
+  while (cursor < text.length) {
+    const start = text.indexOf('![', cursor)
+
+    if (start === -1) {
+      out += text.slice(cursor)
+      break
+    }
+
+    const match = parseFilesystemImageAt(text, start)
+
+    if (!match) {
+      out += text.slice(cursor, start + 2)
+      cursor = start + 2
+      continue
+    }
+
+    out += text.slice(cursor, start)
+    out += `[${match.alt}](${mediaImageMarkdownHref(match.target)})`
+    cursor = match.end
+  }
+
+  return out
+}
 
 // Transcript directives (`::name{...}`) carry DATA in their attributes: a task
 // brief, a signed URL with `_`/`~`/`&` in its query. Every prose rewrite here
@@ -522,12 +647,7 @@ function escapeUnknownHtmlLikeTags(text: string): string {
 // reads the file directly, remote fetches it over the authenticated /api/fs
 // bridge — so the same transcript works from every machine that opens it.
 function routeFileLinksToPreview(text: string): string {
-  const withImages = text.replace(FILE_IMAGE_RE, (_match: string, ...args: unknown[]) => {
-    const groups = args.at(-1) as { alt: string; target: string }
-    const target = groups.target.replace(/^<|>$/g, '')
-
-    return `[${groups.alt}](${mediaImageMarkdownHref(target)})`
-  })
+  const withImages = rewriteFilesystemImages(text)
 
   return withImages.replace(FILE_LINK_RE, (_match: string, ...args: unknown[]) => {
     const groups = args.at(-1) as { label: string; target: string }

@@ -17,7 +17,8 @@ from awareness.filters import FILTERS, TickContext
 from awareness.queue import Change, commit_tick, known_item_ids, prune, read_cursor, record_event
 from awareness.watchers import DEFINITIONS, Call, CursorFrom, WatcherDefinition, path_get, path_values
 from hermes_time import now as _hermes_now
-from tools.connectors.reads import ConnectorReadError, Failure, ReadRequest, connector_read
+from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest
+from tools.connectors.reads import connector_read
 
 __all__ = ["TickResult", "WatcherBroken", "run_watch_tick"]
 

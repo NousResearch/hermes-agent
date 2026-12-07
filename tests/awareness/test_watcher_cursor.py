@@ -9,7 +9,7 @@ import pytest
 from awareness import pull
 from awareness.consent import WatchAccount
 from awareness.queue import list_changes, read_cursor
-from tools.connectors.reads import ReadRequest
+from tools.connectors.read_request import ReadRequest
 
 
 def _gmail_feed(total: int, page_size: int = 100):

@@ -18,18 +18,8 @@ import { beginCronJobsRequest, commitCronJobsRequest, invalidateCronJobsRequests
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $interfaceMode, setInterfaceMode } from '@/store/interface-mode'
 import { _resetItemIndexForTests } from '@/store/item-index'
-import {
-  clearApprovalRequest,
-  clearSecretRequest,
-  clearSudoRequest,
-  setApprovalRequest
-} from '@/store/prompts'
-import {
-  $gatewayState,
-  setActiveSessionId,
-  setSelectedStoredSessionId,
-  setSessions
-} from '@/store/session'
+import { clearApprovalRequest, clearSecretRequest, clearSudoRequest, setApprovalRequest } from '@/store/prompts'
+import { $gatewayState, setActiveSessionId, setSelectedStoredSessionId, setSessions } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import type { SessionInfo } from '@/types/hermes'
 

@@ -62,11 +62,7 @@ import { $selectedStoredSessionId } from '@/store/session'
 
 import type { NewSessionSplitHandler } from '../../new-session-drag'
 import { ProjectAppearancePicker } from '../projects/project-appearance'
-import {
-  newChatOpensNewTab,
-  newSessionSplitTarget,
-  startSimplifiedAgentSession
-} from '../simplified-new-session-model'
+import { newChatOpensNewTab, newSessionSplitTarget, startSimplifiedAgentSession } from '../simplified-new-session-model'
 import type { SimplifiedAgent } from '../use-simplified-agents'
 
 import { formatCollapsedRollupSpoken, PortalCollapsedRollup } from './portal-collapsed-rollup'
@@ -213,11 +209,7 @@ function PortalProjectMenuItems({
         </>
       )}
       <kit.Separator />
-      <kit.Item
-        className="text-destructive focus:text-destructive"
-        onSelect={onRequestDelete}
-        variant="destructive"
-      >
+      <kit.Item className="text-destructive focus:text-destructive" onSelect={onRequestDelete} variant="destructive">
         <Trash2 aria-hidden className="size-3.5" />
         {copy.deleteProject}
       </kit.Item>
@@ -893,12 +885,7 @@ export function PortalAgentProjects({
             >
               {isImporting ? copy.importSyncing : copy.importSync}
             </Button>
-            <Button
-              disabled={isImporting}
-              onClick={() => dismissPortalProjectImport(owner)}
-              size="xs"
-              variant="ghost"
-            >
+            <Button disabled={isImporting} onClick={() => dismissPortalProjectImport(owner)} size="xs" variant="ghost">
               {copy.importDismiss}
             </Button>
           </div>

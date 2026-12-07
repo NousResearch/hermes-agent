@@ -523,7 +523,9 @@ export function useCloudRegistryWiring(
 
     const team = accountTeamName(origin.account)
 
-    return snapshot?.canDisconnect ? copy.removeAutoDesc(target.label, team) : copy.removeAutoLegacyDesc(target.label, team)
+    return snapshot?.canDisconnect
+      ? copy.removeAutoDesc(target.label, team)
+      : copy.removeAutoLegacyDesc(target.label, team)
   }
 
   const refreshSnapshot = async (): Promise<void> => {

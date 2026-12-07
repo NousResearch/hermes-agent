@@ -158,7 +158,14 @@ describe('TreeGroup', () => {
 
       try {
         act(() => setTabStripDefault('auto'))
-        render(<TreeGroup leftEdge node={{ ...terminalGroup(false), panes: paneIds, tabStrip: undefined }} rightEdge topEdge />)
+        render(
+          <TreeGroup
+            leftEdge
+            node={{ ...terminalGroup(false), panes: paneIds, tabStrip: undefined }}
+            rightEdge
+            topEdge
+          />
+        )
         expect(container!.querySelector('[data-zone-tabstrip]')).not.toBeNull()
 
         act(() => setTabStripDefault('never'))
@@ -218,7 +225,6 @@ describe('TreeGroup', () => {
       expect(body.querySelector('[data-window-drag-handle]')).toBeNull()
     })
   })
-
 
   it('hides a keep-alive pane through hide/restore while a plain pane still parks', () => {
     const disposeBrowser = registry.register({

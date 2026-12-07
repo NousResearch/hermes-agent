@@ -27,7 +27,7 @@ async def test_todo_completion_carries_the_full_plan(adapter):
     todos = [{"id": str(i), "content": f"step {i} " + "x" * 60, "status": "pending"} for i in range(10)]
     todos[0]["status"] = "completed"
 
-    callback("tool.completed", "todo", duration=0.01, is_error=False,
+    callback("tool.completed", "todo_list", duration=0.01, is_error=False,
              result=json.dumps({"todos": todos, "summary": {"total": 10}}))
     await asyncio.sleep(0)
     _, event = adapter._run_streams["run_plan"].backlog[-1]
@@ -53,3 +53,21 @@ async def test_patch_completion_carries_a_redacted_diff(adapter):
     assert patch_event["diff"].startswith("--- a/app.env\n+++ b/app.env")
     assert "abcdefghijklmnopqrstuvwxyz" not in patch_event["diff"]
     assert "diff" not in terminal_event and "todos" not in terminal_event
+
+
+@pytest.mark.asyncio
+async def test_admitted_turn_completion_carries_its_result(adapter):
+    """The admission path (session-authority turns) forwards the tool result like the direct
+    path, so the preview and the patch diff are not silently empty."""
+    from gateway.platforms.api_server_runs import _admission_tool_callbacks
+
+    loop = asyncio.get_running_loop()
+    adapter._run_streams["run_adm"] = _RunStream()
+    _, complete = _admission_tool_callbacks(adapter._make_run_event_callback("run_adm", loop))
+    complete("call_1", "patch", {"path": "a.md"},
+             json.dumps({"success": True, "diff": "--- a/a.md\n+++ b/a.md\n@@ -1 +1 @@\n-x\n+y\n"}))
+    await asyncio.sleep(0)
+    _, event = adapter._run_streams["run_adm"].backlog[-1]
+
+    assert event["tool_call_id"] == "call_1"
+    assert event["preview"] and event["diff"].startswith("--- a/a.md")

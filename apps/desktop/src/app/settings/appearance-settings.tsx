@@ -503,7 +503,7 @@ function AppearanceThemeSettings({
           onChange={id => {
             triggerHaptic('crisp')
             setMode(id)
-            const pick = themeModePick(id)
+            const pick = themeModePick(id, mode)
             if (pick) {
               recordIaAction(pick)
             }

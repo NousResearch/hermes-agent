@@ -9,7 +9,7 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useMemo } from 'react'
 
 import { $apiRequestScope } from '@/api/client'
-import { $artworkChoice, appearanceArtBucket } from '@/app/redesign/artwork'
+import { $artworkChoice, appearanceArtBucket, type StoredArtworkChoice } from '@/app/redesign/artwork'
 import { contributedRoutes } from '@/app/routes'
 import { $workspaceMode } from '@/components/pane-shell/workspace-scope'
 import { $commandPaletteOpen } from '@/store/command-palette'
@@ -19,6 +19,7 @@ import {
   bindDesktopMetrics,
   cancelPendingBackendDrop,
   captureDesktopMetricsGate,
+  type DesktopFeatureArea,
   interfaceModeState,
   noteInteraction,
   recordFeatureUse,
@@ -37,7 +38,7 @@ import { requestGatewayForAgent } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { observeInstanceReady } from '@/store/ia-first-result'
 import { observeIaFlows } from '@/store/ia-flow-metrics'
-import { $interfaceMode } from '@/store/interface-mode'
+import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { SESSION_SEARCH_FOCUS_EVENT } from '@/store/layout'
 import { $profiles, $profilesByConnection, normalizeProfileKey } from '@/store/profile'
 import { $modelPickerOpen, $sessionPickerOpen } from '@/store/session'
@@ -63,6 +64,26 @@ function botCount(): number {
   const byConnection = [...$profilesByConnection.get().values()].reduce((sum, list) => sum + list.length, 0)
 
   return byConnection || $profiles.get().length
+}
+
+/** The shared state the daily appearance buckets describe. */
+export interface DesktopAppearanceState {
+  artwork: StoredArtworkChoice | null
+  customSkin: boolean
+  interfaceMode: InterfaceMode
+  mode: string
+  portal: boolean
+}
+
+/** The daily-unique state areas in effect: always the color mode and the interface mode (Classic
+ *  exposes Simple/Advanced too), and background art only where it can paint — the Portal shell with
+ *  its own skin. A custom skin replaces the artwork, so those windows report no art state. */
+export function appearanceStateAreas(state: DesktopAppearanceState): DesktopFeatureArea[] {
+  return [
+    appearanceModeState(state.mode),
+    ...(state.portal && !state.customSkin ? [appearanceArtBucket(state.artwork)] : []),
+    interfaceModeState(state.interfaceMode)
+  ]
 }
 
 /** Long frames (Long Animation Frames where available, else long tasks) while the window is visible:
@@ -221,13 +242,19 @@ export function useDesktopMetrics({
           const profile = normalizeProfileKey($apiRequestScope.get().profile)
 
           recordFeatureUse(portal ? 'simplified_sidebar' : 'classic_sidebar', now)
-          // Appearance and mode are state, not presses: report the buckets in effect once per day
-          // while the app is actually being used. Interface mode is the redesign's own dimension.
-          recordFeatureUse(appearanceModeState(modePref.resolve(profile)), now)
-          recordFeatureUse(appearanceArtBucket($artworkChoice.get()), now)
 
-          if (portal) {
-            recordFeatureUse(interfaceModeState($interfaceMode.get()), now)
+          // Appearance and mode are state, not presses: report the buckets in effect once per day
+          // while the app is actually being used.
+          const areas = appearanceStateAreas({
+            artwork: $artworkChoice.get(),
+            customSkin: document.documentElement.hasAttribute('data-custom-skin'),
+            interfaceMode: $interfaceMode.get(),
+            mode: modePref.resolve(profile),
+            portal
+          })
+
+          for (const area of areas) {
+            recordFeatureUse(area, now)
           }
         }
       }

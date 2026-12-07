@@ -143,8 +143,13 @@ export const IA_ACTION_IDS = [
   ])
 ]
 
-/** A color-mode pick (`ThemeMode`) → its `ia.theme_pick` counter; an unknown mode has none. */
-export function themeModePick(mode: string): IaAction | null {
+/** A color-mode pick (`ThemeMode`) → its `ia.theme_pick` counter. Re-picking the mode already on
+ *  screen is a no-op (`current`), and an unknown mode has none. */
+export function themeModePick(mode: string, current?: string): IaAction | null {
+  if (mode === current) {
+    return null
+  }
+
   return mode === 'system'
     ? 'ia.theme_pick.mode_auto'
     : mode === 'dark'

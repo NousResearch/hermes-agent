@@ -51,9 +51,13 @@ INSTALL_METADATA_FILE = ".install-metadata.json"
 CATALOG_SIDECAR_FILE = ".hermes-catalog.json"
 # Ephemeral staging directories and atomic-write/lock artifacts Hermes creates
 # directly under a plugins/ root during install/update; never user plugins.
-STAGING_DIR_PREFIXES = (".install-", ".update-", ".repin-preview-", ".previous-")
+STAGING_DIR_RE = re.compile(
+    r"^(?:\.(?:install|update|repin-preview)-[a-z0-9_]{8}|\.previous-[0-9a-f]{32})$"
+)
 TRANSIENT_ROOT_FILES = frozenset({".install-metadata.json.lock"})
-TRANSIENT_ROOT_FILE_PREFIXES = (".install-metadata.json.tmp-", ".publish-")
+TRANSIENT_ROOT_FILE_RE = re.compile(
+    r"^(?:\.install-metadata\.json\.tmp-[a-z0-9_]{8}\.tmp|\.publish-[a-z0-9_]{8})$"
+)
 # Per-profile cache markers written while default_plugins / left_core_migration
 # installs or retries a catalog plugin in the background.
 AUTO_INSTALL_MARKER_PREFIXES = (
@@ -115,11 +119,11 @@ def _read_file_hash_and_json(path: str) -> tuple[int, str, object]:
 
 
 def _is_staging_dir_name(name: str) -> bool:
-    return name.startswith(STAGING_DIR_PREFIXES)
+    return bool(STAGING_DIR_RE.fullmatch(name))
 
 
 def _is_transient_root_file_name(name: str) -> bool:
-    return name in TRANSIENT_ROOT_FILES or name.startswith(TRANSIENT_ROOT_FILE_PREFIXES)
+    return name in TRANSIENT_ROOT_FILES or bool(TRANSIENT_ROOT_FILE_RE.fullmatch(name))
 
 
 def _is_install_metadata_rel(rel: str, root_rel: str) -> bool:

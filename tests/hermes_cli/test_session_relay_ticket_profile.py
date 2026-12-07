@@ -270,6 +270,7 @@ def symlinked_beta(relayed_webapp, tmp_path):
     return relayed_webapp
 
 
+@pytest.mark.require_symlinks
 @pytest.mark.parametrize("ws_query", ["?profile=beta", ""])
 def test_symlinked_profile_ticket_dials_original_profile_path_not_link_target(symlinked_beta, ws_query):
     """The gateway is dialed with the ticket's own path so run-elsewhere markers are checked
@@ -286,6 +287,7 @@ def test_symlinked_profile_ticket_dials_original_profile_path_not_link_target(sy
     assert symlinked_beta.relay.snapshot()["state"] == "starting"
 
 
+@pytest.mark.require_symlinks
 def test_symlinked_profile_ticket_still_refuses_cross_profile_query(symlinked_beta):
     ticket = _mint_gateway_ticket(symlinked_beta.client, "beta")
 

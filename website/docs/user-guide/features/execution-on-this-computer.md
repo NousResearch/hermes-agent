@@ -102,3 +102,6 @@ The wire contract is `client.capabilities {device}` (`UserDeviceDescriptor`), an
 `device.cancel` and `device.release` (`tui_gateway/contracts/`). The gateway keeps one sticky device per
 session (`gateway/user_device_bridge.py`); the tool side is `tools/user_device/` and the `device`
 terminal backend (`terminal_backends/device.py`), which runs each command as one `device.exec`.
+A connection to a backend with no session authority (a standalone `hermes dashboard`) runs its agent on
+the legacy sidecar; it uses the same routes and tools, with the requests sent through the sidecar's own
+server-request registry (`tui_gateway/user_device_sidecar.py`).

@@ -1,0 +1,80 @@
+"""The user's computer on the legacy sidecar (a Desktop remote connection to a backend with no session
+authority): the same routes and tools, requests over the sidecar's server-request registry, pinned to the
+declaring socket. The fake socket answers device.* by running bash (it stands in for the Desktop app)."""
+import json
+import subprocess
+import threading
+import uuid
+
+import pytest
+
+from tests.gateway.test_user_device_bridge import _descriptor
+
+
+class _DesktopSocket:
+    """A sidecar transport whose app answers device.* frames on its own thread."""
+
+    def __init__(self):
+        self.frames, self.grants, self.closed = [], set(), False
+        self.auth_identity = None  # a WSTransport (the legacy path has no ticket identity)
+
+    def write(self, frame):
+        frame = json.loads(frame) if isinstance(frame, str) else frame
+        self.frames.append(frame)
+        if str(frame.get("method", "")).startswith("device."):
+            threading.Thread(target=self._answer, args=(frame,), daemon=True).start()
+        return True
+
+    def _answer(self, frame):
+        from tui_gateway import server_requests
+        params, method = frame["params"], frame["method"]
+        if method == "device.authorize":
+            grant = f"g-{uuid.uuid4().hex}"
+            self.grants.add(grant)
+            result = {"grant": grant, "scope": "once"}
+        elif method == "device.exec":
+            assert params["grant"] in self.grants
+            proc = subprocess.run(["bash", "-c", params["command"]], input=params.get("stdin"), cwd=params.get("cwd"),
+                                  capture_output=True, text=True, timeout=params.get("timeout_s", 60), check=False)
+            result = {"output": proc.stdout + proc.stderr, "exit_code": proc.returncode, "truncated": False}
+        else:
+            result = {"released": True}
+        server_requests.resolve_response({"jsonrpc": "2.0", "id": frame["id"], "result": result}, self)
+
+    def requests(self, method):
+        return [f for f in self.frames if f.get("method") == method]
+
+
+def test_a_sidecar_session_runs_device_user_calls_on_the_declaring_socket(tmp_path, monkeypatch):
+    import tools.terminal_tool  # registers the terminal tool
+    from tools.calls import handle_function_call
+    from tools.user_device.dispatch import WITHDRAWN_ERROR
+    from tui_gateway import user_device_sidecar
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    work = tmp_path / "userhome"
+    work.mkdir()
+    desktop = _DesktopSocket()
+    assert apply_client_capabilities(desktop, {"device": _descriptor(tmp_path, work)})["device_bridge"] is True
+    sid, task = f"sc-{uuid.uuid4().hex[:8]}", f"sidecar-task-{uuid.uuid4().hex[:8]}"
+    assert user_device_sidecar.note(sid, desktop)["device_id"] == "testdevice01"
+    assert user_device_sidecar.note(sid, object()) is not None  # a non-declaring viewer changes nothing
+
+    token = user_device_sidecar.bind(sid, task, desktop)
+    try:
+        ran = json.loads(handle_function_call("terminal", {"command": "pwd", "device": "user"}, task_id=task))
+    finally:
+        user_device_sidecar.release(token)
+    assert ran["output"].strip().splitlines()[-1] == str(work), ran
+    assert [f["params"]["session_id"] for f in desktop.requests("device.authorize")] == [sid]
+    assert desktop.requests("device.exec") and desktop.requests("device.release")
+
+    apply_client_capabilities(desktop, {"device": None})  # Off
+    sent = len(desktop.frames)
+    token = user_device_sidecar.bind(sid, task, desktop)
+    try:
+        off = json.loads(handle_function_call("terminal", {"command": "pwd", "device": "user"}, task_id=task))
+    finally:
+        user_device_sidecar.release(token)
+    assert off == {"success": False, "error": WITHDRAWN_ERROR}
+    assert len(desktop.frames) == sent

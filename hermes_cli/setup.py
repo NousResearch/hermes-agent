@@ -543,8 +543,8 @@ def setup_telemetry(config: dict):
           "(agent accuracy and efficiency, active time per surface, which features are",
           "used, which settings are changed or switched off, provider setup outcomes), and coarse",
           "machine facts (RAM range, GPU type, version age and channel, updates behind,",
-          "local model server yes/no). Never prompts, files, paths, setting values or",
-          "error text.")
+          "local model server yes/no). Never prompts, files, paths or error text, and",
+          "never what a setting is set to, only which ones differ from their defaults.")
     _info(*_SEND_CONSENT_EXPLAINER)
     # The answer is written to config.yaml here, not by the caller's later save: that save strips
     # values equal to the defaults, so a "no" would vanish and every surface would ask again.

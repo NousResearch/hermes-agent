@@ -25,7 +25,7 @@ def test_ranged_download_retries_cloudflare_transient_statuses(request, tmp_path
     original_get = _R2StubHandler.do_GET
     seen: dict[str, int] = {}
     lock = threading.Lock()
-    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
+    monkeypatch.setattr(r2, "_wait_for_retry", lambda _delay, events: not any(e.is_set() for e in events))
 
     def flaky_cf(handler):
         rng = handler.headers.get("Range", "")
@@ -64,7 +64,7 @@ def test_ranged_download_allows_four_attempts_per_part_and_fails_fast_on_404(req
     original_get = _R2StubHandler.do_GET
     seen: dict[str, int] = {}
     lock = threading.Lock()
-    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
+    monkeypatch.setattr(r2, "_wait_for_retry", lambda _delay, events: not any(e.is_set() for e in events))
 
     def fail_three_times(handler):
         rng = handler.headers.get("Range", "")
@@ -207,7 +207,7 @@ def test_download_single_bounds_idle_read_timeout_and_recovers_from_stall(reques
         conn.sendall(header + payload)
 
     port, _accepted, close = _stalling_tcp_server(stall_once)
-    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
+    monkeypatch.setattr(r2, "_wait_for_retry", lambda _delay, events: not any(e.is_set() for e in events))
     monkeypatch.setattr(r2, "_connection", lambda url, timeout: original_connection(url, min(timeout, 0.15)))
     capsys.readouterr()
     try:
@@ -225,3 +225,49 @@ def test_download_single_bounds_idle_read_timeout_and_recovers_from_stall(reques
         assert "attempt 1/3 failed" in capsys.readouterr().err
     finally:
         close()
+
+
+def test_retry_sleep_uses_real_cancel_wait_for_single_and_nested_events(monkeypatch):
+    import time
+
+    def forbid_sleep(_delay):
+        raise AssertionError("cancel-aware retry wait must not fall back to time.sleep")
+
+    monkeypatch.setattr(r2.time, "sleep", forbid_sleep)
+
+    # Single cancel event wakes promptly on a long retry delay.
+    single = threading.Event()
+    timer = threading.Timer(0.05, single.set)
+    timer.start()
+    try:
+        started = time.monotonic()
+        assert r2._retry_sleep(10.0, cancel=single) is False
+        assert time.monotonic() - started < 2.0
+    finally:
+        timer.cancel()
+        timer.join()
+
+    # Nested cancel events (_ACTIVE_CANCELS + explicit cancel) wake when either fires.
+    for trigger_outer in (True, False):
+        outer = threading.Event()
+        inner = threading.Event()
+        target = outer if trigger_outer else inner
+        token = r2._ACTIVE_CANCELS.set((outer,))
+        timer = threading.Timer(0.05, target.set)
+        timer.start()
+        try:
+            started = time.monotonic()
+            assert r2._retry_sleep(10.0, cancel=inner) is False
+            assert time.monotonic() - started < 2.0
+        finally:
+            timer.cancel()
+            timer.join()
+            r2._ACTIVE_CANCELS.reset(token)
+
+    # Uncancelled short waits complete and return True.
+    assert r2._retry_sleep(0.01, cancel=threading.Event()) is True
+    token = r2._ACTIVE_CANCELS.set((threading.Event(),))
+    try:
+        assert r2._retry_sleep(0.01, cancel=threading.Event()) is True
+    finally:
+        r2._ACTIVE_CANCELS.reset(token)

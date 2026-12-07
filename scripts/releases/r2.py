@@ -228,8 +228,6 @@ def _connection(url: str, timeout: float) -> http.client.HTTPConnection:
 _RETRYABLE_STATUSES = {408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524}
 _DOWNLOAD_SINGLE_READ_TIMEOUT = 60.0
 _CANCEL_POLL_INTERVAL = 0.25
-_REAL_SLEEP = time.sleep
-_REAL_MONOTONIC = time.monotonic
 
 
 class _DownloadCancelled(Exception):
@@ -341,9 +339,25 @@ class _BudgetedResponse(http.client.HTTPResponse):
         self.fp = io.BufferedReader(_BudgetedSocketReader(sock, self.fp.detach()))
 
 
+def _wait_for_retry(delay: float, events: tuple[threading.Event, ...]) -> bool:
+    if not events:
+        time.sleep(delay)
+        return True
+    if len(events) == 1:
+        return not events[0].wait(delay)
+    deadline = time.monotonic() + delay
+    while True:
+        if any(event.is_set() for event in events):
+            return False
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return True
+        events[0].wait(min(0.05, remaining))
+
+
 def _retry_sleep(delay: float, *, cancel: threading.Event | None = None) -> bool:
     """Sleep before a retry unless cancelled or an active time budget would expire first."""
-    events = [event for event in (*_ACTIVE_CANCELS.get(), cancel) if event is not None]
+    events = tuple(event for event in (*_ACTIVE_CANCELS.get(), cancel) if event is not None)
     if any(event.is_set() for event in events):
         return False
     budget = _ACTIVE_BUDGET.get()
@@ -351,19 +365,7 @@ def _retry_sleep(delay: float, *, cancel: threading.Event | None = None) -> bool
         remaining = budget.deadline - time.monotonic()
         if remaining <= delay:
             return False
-    if not events or time.sleep is not _REAL_SLEEP:
-        time.sleep(delay)
-        return not any(event.is_set() for event in events)
-    if len(events) == 1:
-        return not events[0].wait(delay)
-    deadline = _REAL_MONOTONIC() + delay
-    while True:
-        if any(event.is_set() for event in events):
-            return False
-        remaining = deadline - _REAL_MONOTONIC()
-        if remaining <= 0:
-            return True
-        events[0].wait(min(0.05, remaining))
+    return _wait_for_retry(delay, events)
 
 
 def signed_request(

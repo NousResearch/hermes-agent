@@ -217,10 +217,10 @@ def _resolve_inference_value(
 def _resolve_inference_base_url(cfg: Optional[dict[str, Any]], provider: str) -> str:
     """Best-effort base URL for the active inference provider; the runtime value is
     only trusted when it belongs to the requested provider (or none was requested)."""
-    requested = _clean_str(provider).lower()
+    requested = _canonical_provider(provider)
     return _resolve_inference_value(
         cfg, provider, "base_url",
-        runtime_ok=lambda _: not requested or requested == _runtime_main("provider").lower(),
+        runtime_ok=lambda _: not requested or requested == _canonical_provider(_runtime_main("provider")),
     )
 
 
@@ -305,14 +305,15 @@ def _probe_models_dev(provider: str, model: str, cfg: Optional[dict[str, Any]]) 
     # "unknown" would fall back to attempting the call and reintroduce the bug. This preserves the
     # historical network-on-cold-cache behavior for this one path; the fetch is cached (4h TTL) and
     # backoff-limited after failures.
-    if (provider or "").strip().lower() == "openai-codex":
+    canonical = _canonical_provider(provider)
+    if canonical == "openai-codex":
         # A Codex ``-900k`` id is a Hermes-side alias of its base slug; the catalog only knows the
         # base, so look that up. The runtime model id stays untouched (the transport owns wire
         # normalization); only the context budget needs evidence that the base extends (#102189).
         from agent.model_metadata import strip_codex_context_variant_suffix
 
         model = strip_codex_context_variant_suffix(model)
-    caps = get_model_capabilities(provider, model, allow_network=True)
+    caps = get_model_capabilities(canonical, model, allow_network=True)
     return None if caps is None else caps.supports_vision
 
 
@@ -321,12 +322,14 @@ def _probe_nous_catalog(provider: str, model: str, cfg: Optional[dict[str, Any]]
     Nous catalog, so without this every Portal model reads as unknown and ``auto`` describes its
     images through the auxiliary vision model. Network on a cold cache for the same reason as
     :func:`_probe_models_dev`; the catalog is cached in memory and mirrored to disk."""
-    if _clean_str(provider).lower() != "nous":
+    if _canonical_provider(provider) != "nous":
         return None
     from hermes_cli.models_reasoning_caps import nous_catalog_url, nous_model_supports_vision
 
     # The catalog describes the Portal the saved credentials name; a run pointed at another
     # endpoint (``--base-url`` to staging or a proxy) gets no verdict from it, so it stays unknown.
+    # Pass the un-canonicalized ``provider`` so alias-keyed ``providers.<alias>.base_url`` and
+    # runtime entries still resolve to the live endpoint.
     base = _resolve_inference_base_url(cfg, provider).rstrip("/").removesuffix("/v1")
     if base and f"{base}/v1/models" != nous_catalog_url():
         return None
@@ -428,9 +431,9 @@ def _lookup_supports_vision(
 
     for label, probe in _VISION_PROBES:
         try:
-            verdict = probe(canonical, model, cfg)
+            verdict = probe(provider, model, cfg)
         except Exception as exc:  # pragma: no cover - defensive
-            logger.debug("image_routing: %s failed for %s:%s — %s", label, canonical, model, exc)
+            logger.debug("image_routing: %s failed for %s:%s — %s", label, provider, model, exc)
             continue
         if verdict is not None:
             return verdict

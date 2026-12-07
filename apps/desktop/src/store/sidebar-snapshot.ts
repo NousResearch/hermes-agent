@@ -498,6 +498,20 @@ export function isSidebarSnapshotPainted(scopeKey: string): boolean {
   return painted.source === 'snapshot' && painted.key === scopeKey
 }
 
+/** True once a live page (populated or explicitly empty) has already settled for
+ *  `scopeKey`, so subsequent background refreshes do not re-raise loading skeletons. */
+export function isSidebarSnapshotLive(scopeKey: string): boolean {
+  return painted.source === 'live' && painted.key === scopeKey
+}
+
+/** Reset painted live/snapshot provenance when a gateway switch wipes the sidebar
+ *  lists so the incoming gateway's initial refresh raises skeletons cleanly. */
+export function resetSidebarSnapshotLiveState(): void {
+  cancelSnapshotPersist()
+  painted = { key: null, source: 'none' }
+  $sidebarSnapshotRefreshing.set(false)
+}
+
 /** Follow the window's (machine, profile) coordinate. On a machine change the
  *  previous machine's cache is dropped before the new scope hydrates, so a
  *  cold launch on a remote gateway cannot paint this machine's cached chats.
@@ -507,7 +521,7 @@ export function isSidebarSnapshotPainted(scopeKey: string): boolean {
  *  same-machine profile/scope change keeps live rows (the agents view is a
  *  filter, not another backend). */
 export function ensureSidebarSnapshotForScope(scopeKey: string): void {
-  if (painted.key === scopeKey && $sessions.get().length > 0) {
+  if (painted.key === scopeKey && (painted.source === 'live' || $sessions.get().length > 0)) {
     return
   }
 

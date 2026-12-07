@@ -5,6 +5,7 @@ import { agentMachine } from '@/app/agent-settings/landing'
 import { useI18n } from '@/i18n'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { machineOrderKey } from '@/store/portal-agent-order'
 import { $profiles } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 
@@ -30,7 +31,8 @@ export function machineState(
   gatewayState: MachineState,
   roster: null | { sources: readonly RosterSourceReach[] }
 ): MachineState {
-  const source = roster?.sources.find(source => source.connectionId === connectionId)
+  const machineKey = machineOrderKey(connectionId)
+  const source = roster?.sources.find(source => machineOrderKey(source.connectionId) === machineKey)
 
   return selected ? gatewayState : source ? (source.reachable ? 'open' : 'closed') : 'idle'
 }
@@ -71,10 +73,25 @@ export function useNewAgentOffers({ agents, owner }: ReturnType<typeof useSimpli
   const profiles = useStore($profiles)
   const activeConnection = useStore($activeConnectionId)
   const gatewayState = useStore($gatewayState)
-  const machines = new Map(agents.map(agent => [agent.connectionId, agent.gateway]))
+  const machines = new Map<string, { connectionId: null | string; label: string }>()
 
-  return [...machines].map(([connectionId, label]) => {
-    const selected = connectionId === (activeConnection ?? owner)
+  for (const agent of agents) {
+    const key = machineOrderKey(agent.connectionId)
+    const existing = machines.get(key)
+
+    if (!existing) {
+      machines.set(key, { connectionId: agent.connectionId, label: agent.gateway })
+    } else if (existing.connectionId === null && agent.connectionId !== null) {
+      existing.connectionId = agent.connectionId
+      existing.label = agent.gateway
+    }
+  }
+
+  const activeMachineKey = machineOrderKey(activeConnection ?? owner)
+  const ownerMachineKey = machineOrderKey(owner)
+
+  return [...machines].map(([machineKey, { connectionId, label }]) => {
+    const selected = machineKey === activeMachineKey
     const state = machineState(connectionId, selected, gatewayState, roster)
     const machine = { connectionId, label, selected, state }
     const waitingFor = (waiting: string) => ({ ...machine, tip: `${t.profiles.newProfile} · ${waiting}`, waiting })
@@ -86,10 +103,12 @@ export function useNewAgentOffers({ agents, owner }: ReturnType<typeof useSimpli
     // An installed agent the machine serves, from the roster or (this window's machine) its own
     // profile list: a row listed only for its chats may be of a profile the machine no longer has,
     // and the dialog reads and creates through this one.
-    const rostered = roster?.agents.find(agent => agent.connectionId === connectionId && agent.reachable !== false)
+    const rostered = roster?.agents.find(
+      agent => machineOrderKey(agent.connectionId) === machineKey && agent.reachable !== false
+    )
     const profile = rostered
       ? rostered.targetProfile || rostered.profile
-      : connectionId === owner
+      : machineKey === ownerMachineKey
         ? profiles[0]?.name
         : undefined
 

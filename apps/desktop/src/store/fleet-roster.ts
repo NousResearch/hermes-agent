@@ -1,6 +1,6 @@
 import { atom } from 'nanostores'
 
-import type { DesktopAgentRoster } from '@/global'
+import type { DesktopAgentRoster, DesktopRosterAgent } from '@/global'
 
 // The union agent roster — every profile on every registered gateway — as
 // Electron enumerates it over REST/SSH (`hermes:agents:roster`). Bot Mode and
@@ -17,6 +17,92 @@ const FLEET_ROSTER_RETRY_MS = 5_000
 let fetchedAt = 0
 let inflight: null | Promise<void> = null
 let forcedRefresh: null | Promise<void> = null
+
+type DesktopRosterSource = DesktopAgentRoster['sources'][number]
+
+function sameAgent(a: DesktopRosterAgent, b: DesktopRosterAgent): boolean {
+  if (a === b) {
+    return true
+  }
+
+  return (
+    a.connectionId === b.connectionId &&
+    a.connectionKind === b.connectionKind &&
+    a.connectionLabel === b.connectionLabel &&
+    a.profile === b.profile &&
+    a.targetProfile === b.targetProfile &&
+    a.handle === b.handle &&
+    a.reachable === b.reachable &&
+    a.profileMetadata?.display_name === b.profileMetadata?.display_name &&
+    a.profileMetadata?.title === b.profileMetadata?.title
+  )
+}
+
+function sameSource(a: DesktopRosterSource, b: DesktopRosterSource): boolean {
+  if (a === b) {
+    return true
+  }
+
+  return (
+    a.connectionId === b.connectionId &&
+    a.label === b.label &&
+    a.kind === b.kind &&
+    a.reachable === b.reachable &&
+    a.error === b.error &&
+    a.needsSignIn === b.needsSignIn &&
+    a.installId === b.installId
+  )
+}
+
+function sameFleetRoster(a: DesktopAgentRoster | null, b: DesktopAgentRoster): boolean {
+  if (!a) {
+    return false
+  }
+
+  if (a === b) {
+    return true
+  }
+
+  return (
+    a.primaryConnectionId === b.primaryConnectionId &&
+    a.sources.length === b.sources.length &&
+    a.agents.length === b.agents.length &&
+    a.sources.every((source, i) => sameSource(source, b.sources[i])) &&
+    a.agents.every((agent, i) => sameAgent(agent, b.agents[i]))
+  )
+}
+
+/** Carry settled agents forward when a source fails transiently (`!reachable` and not an explicit
+ *  `connect-on-demand` deferral), while still dropping removed connections and accepting
+ *  authoritative updates from reachable sources. Keeps reference identity on no-op refreshes. */
+export function reconcileFleetRoster(
+  previous: DesktopAgentRoster | null,
+  incoming: DesktopAgentRoster
+): DesktopAgentRoster {
+  let candidate = incoming
+
+  if (previous?.agents.length) {
+    const incomingBySource = new Set(incoming.agents.map(agent => agent.connectionId))
+    const failedWithoutAgents = new Set(
+      incoming.sources
+        .filter(
+          source =>
+            !source.reachable && source.error !== 'connect-on-demand' && !incomingBySource.has(source.connectionId)
+        )
+        .map(source => source.connectionId)
+    )
+
+    if (failedWithoutAgents.size > 0) {
+      const carried = previous.agents.filter(agent => failedWithoutAgents.has(agent.connectionId))
+
+      if (carried.length > 0) {
+        candidate = { ...incoming, agents: [...incoming.agents, ...carried] }
+      }
+    }
+  }
+
+  return sameFleetRoster(previous, candidate) ? previous! : candidate
+}
 
 export async function refreshFleetRoster(options: { force?: boolean } = {}): Promise<void> {
   const bridge = window.hermesDesktop?.getAgentRoster
@@ -49,7 +135,13 @@ export async function refreshFleetRoster(options: { force?: boolean } = {}): Pro
 
   inflight = bridge()
     .then(roster => {
-      $fleetRoster.set(roster)
+      const previous = $fleetRoster.get()
+      const next = reconcileFleetRoster(previous, roster)
+
+      if (next !== previous) {
+        $fleetRoster.set(next)
+      }
+
       fetchedAt = Date.now()
     })
     .catch((error: unknown) => {

@@ -63,6 +63,7 @@ import { $sessionTiles, $workingSessionIds, getRecentlySettledSessionIds } from 
 import {
   ensureSidebarSnapshotForScope,
   finishSidebarSnapshotRefresh,
+  isSidebarSnapshotLive,
   isSidebarSnapshotPainted,
   markSidebarSnapshotLive,
   sidebarSnapshotScopeForProfile
@@ -226,6 +227,8 @@ function sessionsToKeep(listProfile: string, scope?: string): Set<string> {
 }
 
 interface RefreshSnapshot {
+  /** A live page (populated or explicitly empty) already settled for this scope. */
+  live: boolean
   /** Rows on screen came from the cache when this refresh opened. */
   painted: boolean
   scope: null | string
@@ -241,7 +244,11 @@ function openRefreshSnapshot(sessionProfile: string): RefreshSnapshot {
     ensureSidebarSnapshotForScope(scope)
   }
 
-  return { painted: scope !== null && isSidebarSnapshotPainted(scope), scope }
+  return {
+    live: scope !== null && isSidebarSnapshotLive(scope),
+    painted: scope !== null && isSidebarSnapshotPainted(scope),
+    scope
+  }
 }
 
 /** Re-read the scope for the connection serving the NEXT attempt: a gateway
@@ -260,7 +267,15 @@ function retargetRefreshSnapshot(snapshot: RefreshSnapshot, sessionProfile: stri
     ensureSidebarSnapshotForScope(scope)
   }
 
+  snapshot.live = scope !== null && isSidebarSnapshotLive(scope)
   snapshot.painted = scope !== null && isSidebarSnapshotPainted(scope)
+}
+
+/** Whether a refresh should arm the sidebar's loading flag: initial empty loads
+ *  (never yet settled live) and provisional cache paints need it; settled live
+ *  lists (populated or explicitly empty) refresh silently. */
+function shouldRaiseSessionsLoading(snapshot: RefreshSnapshot): boolean {
+  return ($sessions.get().length === 0 && !snapshot.live) || snapshot.painted
 }
 
 /** Cache-painted failure surface: a provisional list must still surface a hard
@@ -577,11 +592,11 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       const switchToken = currentGatewaySwitchToken()
       // The loading flag exists to drive the initial skeletons (they only render
       // while the list is empty). Turn-complete / reconnect refreshes over a
-      // populated list used to flip it true→false anyway, churning every
-      // $sessionsLoading subscriber twice per turn for no visible change.
+      // populated or already-settled live empty list must not flip it true→false
+      // and flash skeletons for no visible change.
       // A cache-painted page is provisional: until a live page lands, a hard
       // failure still needs the retry surface, hence the painted arm.
-      const showLoading = $sessions.get().length === 0 || snapshot.painted
+      const showLoading = shouldRaiseSessionsLoading(snapshot)
 
       if (showLoading && shouldPublish()) {
         setSessionsLoadError(false)

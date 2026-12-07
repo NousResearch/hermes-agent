@@ -528,6 +528,40 @@ describe('Bot Mode roster sections on the Agents page', () => {
   })
 })
 
+it('lays the Agents header out as title, description, then one wrapping actions group', () => {
+  botMode = true
+  const { container } = render(
+    <MemoryRouter>
+      <AgentDirectory onClose={vi.fn()} />
+    </MemoryRouter>,
+    { wrapper: withQueries }
+  )
+
+  const header = container.querySelector<HTMLElement>('.portal-page-header')!
+  const heading = within(header).getByRole('heading', { level: 1 })
+  const description = header.querySelector<HTMLElement>('.portal-page-header-description')!
+  const actions = header.querySelector<HTMLElement>('.portal-page-header-actions')!
+  const group = actions.firstElementChild as HTMLElement
+
+  expect(heading.textContent).toBeTruthy()
+  expect(description.textContent).toBe(
+    'Every agent on this device and the machines you connect. Open one to see and change its settings.'
+  )
+
+  // Source order is the compact stack's paint order (portal-page-header.css, `portal-header` query):
+  // the H1 takes its own full-width row, the description follows, and the actions come last.
+  expect(heading.compareDocumentPosition(description) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(description.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+  // The three actions are one wrappable group, so a very narrow pane breaks them across rows
+  // instead of holding them on the H1's line and crushing the title.
+  expect(group.className).toContain('flex-wrap')
+  expect(within(group).getByRole('button', { name: directoryCopy.addSection })).toBeTruthy()
+  expect(within(group).getByRole('button', { name: directoryCopy.importAgent })).toBeTruthy()
+  expect(within(group).getByRole('button', { name: directoryCopy.createAgent })).toBeTruthy()
+  botMode = false
+})
+
 it('uses the Agents directory’s own wording for its three actions', () => {
   botMode = true
   render(

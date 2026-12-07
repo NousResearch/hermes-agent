@@ -295,7 +295,7 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
   const sectionsOf = useAgentSections()
 
   const headerActions = (
-    <div className="flex items-center gap-3">
+    <div className="flex flex-wrap items-center gap-3">
       <NewSectionButton />
       <Button
         onClick={() => void import('@/store/profile-share').then(mod => mod.runImportProfileFlow())}

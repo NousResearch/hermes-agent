@@ -96,6 +96,7 @@ import {
   type ToolOutputPreviewState,
   useToolOutputPreview
 } from './tool-output-preview'
+import { UserDeviceBadge } from './user-device-badge'
 
 // `true` when a ToolEntry is rendered inside an embedding wrapper that owns
 // the per-row chrome (timer / preview). The flat ToolGroupSlot sets this
@@ -788,6 +789,7 @@ function ToolEntry({ part }: ToolEntryProps) {
               </span>
             )}
             {!isFileEdit && !isPending && view.durationLabel && <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-duration">{view.durationLabel}</span>}
+            <UserDeviceBadge args={stablePart.args} />
           </span>
         </DisclosureRow>
       </div>

@@ -1096,6 +1096,19 @@ export const zhHantSettings = {
         multiAccount: providers =>
           `透過 ${providers} 登入可能允許多個帳戶進入。每個登入的人都以你的身分操作，使用相同的聊天、記憶、代理和終端機。請為每個人提供獨立的設定檔或 Hermes 執行個體。`,
         multiAccountDocs: '每個 Hermes 只有一個擁有者'
+      },
+      userDevice: {
+        section: '你的電腦',
+        title: '在此電腦上執行',
+        description:
+          '允許你其他機器上和 Hermes Cloud 中的代理在這台電腦上執行命令、讀取和編輯檔案以及使用應用程式。Hermes 的命令核准仍然適用。',
+        modes: { off: '關閉', ask: '每次詢問', always: '一律允許' },
+        status: (os, shell) => `${os} · ${shell}`,
+        noGitBash:
+          '需要 Git for Windows 才能在此執行命令。請從 git-scm.com 安裝，然後重新啟動 Hermes。',
+        computerUseOn: '電腦操控可用。',
+        computerUseOff: '此電腦未安裝電腦操控。',
+        failed: '無法變更此設定'
       }
     },
     keys: {

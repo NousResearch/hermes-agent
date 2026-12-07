@@ -116,5 +116,7 @@ def test_session_reports_the_clamped_default_it_sends(tmp_path):
 
     _write_config(tmp_path, DECLARED_WITHOUT_MEDIUM)
     assert effort_fields(None, "", MODEL, "custom", BASE_URL)["reasoning_effort_wire"] == "low"
+    # A profile whose unset default is a declared level (TokenHub: high) sends it verbatim: no clamp to report.
+    assert effort_fields(None, "", MODEL, "tencent-tokenhub", BASE_URL)["reasoning_effort_wire"] == ""
     _write_config(tmp_path, UNDECLARED)
     assert effort_fields(None, "", MODEL, "custom", BASE_URL)["reasoning_effort_wire"] == ""

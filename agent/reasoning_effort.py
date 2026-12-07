@@ -412,15 +412,28 @@ def session_effort_wire(
     base_url: Optional[str] = None,
 ) -> str:
     """``session.info.reasoning_effort_wire``: the level the route sends for the session's effort.
-    An unset effort is the ``medium`` default the request builders send; it reports only a real clamp
-    (a model declaring only low/high sends ``low``), so the pill never claims Medium for it. Unset and
-    verbatim stays ``""``, and Thinking off sends none."""
+    An unset effort is the provider profile's default (``unset_reasoning_default``; custom: medium);
+    it reports only a real clamp of that default (a model declaring only low/high sends ``low``), so
+    the pill never claims Medium for it. Unset and verbatim stays ``""``, and Thinking off sends none."""
     if effort == "none":
         return ""
     if effort:
         return str(route_effort(effort, provider, model, api_mode, base_url) or "")
-    sent = route_effort("medium", provider, model, api_mode, base_url)
-    return sent if sent and sent != "medium" else ""
+    default = _profile_default_effort(provider, model)
+    sent = route_effort(default, provider, model, api_mode, base_url) if default else None
+    return sent if sent and sent != default else ""
+
+
+def _profile_default_effort(provider: Optional[str], model: Optional[str]) -> Optional[str]:
+    """The effort the provider profile sends for an unset one, or None when it sends none."""
+    try:
+        from providers import get_provider_profile
+        profile = get_provider_profile(str(provider or ""))
+        default = profile.default_reasoning_config(model) if profile is not None else None
+    except Exception:  # session info must never break on a profile read
+        logging.getLogger(__name__).debug("default effort lookup failed for %s", provider, exc_info=True)
+        return None
+    return requested_effort(default)
 
 
 def requested_effort(reasoning_config: Optional[dict]) -> Optional[str]:

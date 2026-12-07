@@ -149,3 +149,25 @@ def test_a_proposal_written_while_the_digest_is_composed_lands_in_the_next_diges
     pipeline.run_digest()
     pipeline.run_digest()
     assert seen == [("Watch the build",), ("Remind me to call Dana at 9",)]
+
+
+def test_only_the_providers_own_dmarc_verdict_vouches_for_a_sender():
+    from awareness.pull import _summary
+    from awareness.watchers import DEFINITIONS
+
+    gmail = DEFINITIONS["gmail"]
+    padding = "; ".join(f"dkim=pass header.i=@example.com header.s=s{i} header.b=abcdefgh" for i in range(6))
+
+    def change(auth: str) -> QueuedChange:
+        message = {"id": "m1", "labelIds": ["INBOX"], "payload": {"headers": [
+            {"name": "From", "value": "Boss <boss@example.com>"},
+            {"name": "Authentication-Results", "value": auth}]}}
+        return QueuedChange(account="gmail", app="gmail", item_id="m1", kind="email",
+                            summary=_summary(gmail, message), received_at="2026-12-07T23:00:00+00:00",
+                            source=ChangeSource.pull, state=ChangeState.wake)
+
+    # Gmail's own verdict, with the DMARC clause past 200 characters of DKIM detail: trusted.
+    genuine = change(f"mx.google.com; {padding}; spf=pass; dmarc=pass (p=REJECT) header.from=example.com")
+    assert genuine.sender_ids == {"boss@example.com"}
+    # The same clause in a header the sender wrote (another authserv-id): never trusted.
+    assert change("evil.example; dmarc=pass header.from=example.com").sender_ids == frozenset()

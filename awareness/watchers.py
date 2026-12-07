@@ -63,6 +63,9 @@ class WatcherDefinition:
     items_scope: Path = ()
     item_stamp: Path = ()
     newest_first: bool = False
+    # Authentication-Results authserv-ids written by the provider's own receiving servers: only their
+    # verdict is kept (a sender can put any Authentication-Results header in their own mail).
+    trusted_authserv: tuple[str, ...] = ()
 
 
 _GMAIL_ID = (("id",), ("messageId",))
@@ -72,7 +75,8 @@ _GMAIL_SUMMARY = {
     "snippet": (("snippet",), ("preview", "body")),
     "labels": (("labelIds",),),
     "thread": (("threadId",),),
-    # The receiving server's verdict on the sender; important_senders trusts an address only with it.
+    # The receiving server's verdict on the sender (the topmost Authentication-Results header, which
+    # the provider adds); reduced to its DMARC passes, important_senders trusts an address only with one.
     "auth": (("payload", "headers", {"name": "Authentication-Results"}, "value"),),
 }
 
@@ -93,6 +97,7 @@ DEFINITIONS: Mapping[str, WatcherDefinition] = MappingProxyType({
         detail=Call("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", {"user_id": "me", "message_id": "{id}",
                                                           "format": "metadata"}),
         detail_unless="subject",
+        trusted_authserv=("mx.google.com",),
         item_id=(_GMAIL_ID,),
         summary=_GMAIL_SUMMARY,
     ),

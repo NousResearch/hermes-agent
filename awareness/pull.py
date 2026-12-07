@@ -8,6 +8,7 @@ cursor in one transaction, so a failed tick never skips changes.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -193,13 +194,30 @@ def _item_id(definition: WatcherDefinition, item: Mapping[str, Any]) -> Optional
     return ":".join(parts)
 
 
+_DMARC_PASS = re.compile(r"\bdmarc=pass\b[^;]*\bheader\.from=([^\s;]+)", re.IGNORECASE)
+
+
+def _auth_verdict(definition: WatcherDefinition, value: str) -> str:
+    """An Authentication-Results value reduced to its DMARC passes, kept only when the provider's own
+    receiving server wrote it (its authserv-id leads the value), before any length cut."""
+    authserv = value.split(";", 1)[0].strip().lower()
+    if authserv not in definition.trusted_authserv:
+        return ""
+    return "; ".join(f"dmarc=pass header.from={domain.strip().lower()}" for domain in _DMARC_PASS.findall(value))
+
+
 def _summary(definition: WatcherDefinition, item: Mapping[str, Any]) -> dict[str, str]:
     """Short string fields only: a summary is for triage, never a copy of the item."""
     summary: dict[str, str] = {}
     for name, candidates in definition.summary.items():
         value = next((v for v in (path_get(item, path) for path in candidates) if v not in (None, "", [])), None)
-        if value is not None:
-            summary[name] = (",".join(map(str, value)) if isinstance(value, list) else str(value))[:200]
+        if value is None:
+            continue
+        text = ",".join(map(str, value)) if isinstance(value, list) else str(value)
+        if name == "auth":
+            text = _auth_verdict(definition, text)
+        if text:
+            summary[name] = text[:200]
     return summary
 
 

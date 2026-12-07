@@ -103,7 +103,7 @@ sign-in click opens at most one window.
 
 Hermes Cloud machines live on **Settings → Machines → Hermes Cloud**. That page
 looks and works the same in the Desktop app and in the
-[Webapp](../user-guide/features/web-dashboard.md) (the same app served by a
+[Webapp](../user-guide/desktop.md#use-the-desktop-workspace-from-a-browser) (the same app served by a
 Hermes gateway to a browser on another computer), because the Nous account is
 held by **Hermes itself**, not by the app window:
 
@@ -187,3 +187,4 @@ The relevant endpoints (all public, pre-auth bootstrap, same as the existing
 - [Run Hermes with Nous Portal](./run-hermes-with-nous-portal.md)
 - [Hermes Desktop](../user-guide/desktop.md) — connection modes, including
   Hermes Cloud.
+- [Webapp Authentication](../user-guide/features/webapp-auth.md) — remote sign-in setup for the gateway Webapp.

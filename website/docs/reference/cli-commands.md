@@ -2017,35 +2017,11 @@ Launch the web dashboard to manage configuration, API keys, and sessions. For a 
 
 ### `hermes dashboard password`
 
-Set or change the username and password the dashboard sign-in asks for, without the interactive prompt `hermes dashboard --host 0.0.0.0` offers. It stores exactly what that prompt stores, in this Hermes home's `config.yaml` under `dashboard.basic_auth`: the username, an scrypt hash of the password (never the password itself), and a signing secret when there is none yet, so sign-ins survive restarts. It also re-enables the bundled `basic` sign-in plugin when `plugins.disabled` lists it.
-
-`-p <profile>` sets that profile's own sign-in. Dashboard sign-in belongs to the home a listener was started from, so it is used by `hermes -p <profile> dashboard --isolated` (or `serve --isolated`) and by a gateway that profile runs by itself. `hermes -p <profile> dashboard` without `--isolated` opens the machine dashboard, and a gateway that serves several profiles signs in with its own home's credentials: set those with `hermes -p default dashboard password`. When such a gateway serves the profile, the command names its home instead of a restart hint. Every command the output suggests names its home (`hermes -p default ...` for the default home, `hermes --profile <name> ...` for a profile), because after `hermes profile use <name>` a bare `hermes ...` would act on that sticky profile instead.
-
-The same sign-in works on `hermes dashboard` / `hermes serve` and on the gateway's Webapp. Each reads it when it starts, so restart a running one; the command says which one is running. A listener started with a new password ends every sign-in made with the old one. `HERMES_DASHBOARD_BASIC_AUTH_USERNAME`, `_PASSWORD` and `_PASSWORD_HASH` override `config.yaml`: the command removes them from this home's `.env` (it names them, never their values). When that `.env` holds a quoted value over several lines (a PEM key), it removes whole assignments as the loader reads them, so a look-alike line inside another value stays and every other byte, line endings included, is written back as it was; such a file that is not UTF-8 is refused before anything is written when it has one of those keys to remove (with none, it is left alone). It refuses, before changing anything, when your administrator pins one in the managed `.env`, when the managed `config.yaml` pins `dashboard.basic_auth.password_hash` or pins the username to another name, when the checkout's own `.env` (loaded after the home's on every start of a source checkout) would supply one (judged the way the loader applies it: `${...}` expanded, and only filling gaps when the home has its own `.env`, so an empty or unresolved value overrides nothing; the command never edits that shared file), or when `dashboard.basic_auth.username` is a `${...}` reference to a key it would remove (make the username literal first). On Windows, where environment names ignore case, it also refuses when this home's `.env` or the checkout's has one of those keys spelled in another case (such as `hermes_dashboard_basic_auth_password`): it names the file, line and key (never the value); delete or rename that line, then run it again. Lines are read one at a time, so a look-alike line inside a quoted multi-line value counts too. When the environment the command runs in sets one, it warns: a gateway or backend started from that environment still signs in with that value, so unset it there too.
-
-| Option | Description |
-|--------|-------------|
-| `--username` | Username to sign in with (default: the one in effect now: this home's `.env`, else `config.yaml`, else `admin`). Spaces are refused. |
-| `--password-stdin` | Read the password from standard input, for scripts and UIs. Standard input must be a pipe or a file, not a terminal (typed text would show; leave the option out to get the hidden prompt). Only the first line counts, without its `\n` or `\r\n`; it must be UTF-8 text of at most 1024 bytes and not empty. Without this option the command asks twice on the terminal, and exits 2 when there is no terminal. |
-
-The password is never accepted as an argument, so it never appears in the process list or the shell history. Pipe it from a file or a secret store instead of typing it into a command line:
-
-```bash
-hermes dashboard password --username admin --password-stdin < /run/secrets/dashboard_password
-hermes gateway restart
-```
-
-Exit codes: `0` stored, `2` refused (no password; an empty, overlong or non-UTF-8 one; `--password-stdin` on a terminal; prompts that don't match; a username with spaces; nothing is changed), `1` the prompt was cancelled, a refusal above (an administrator pin, the checkout's `.env`, a username reference, a multi-line `.env` that is not UTF-8 and has a key to remove; nothing is changed), `config.yaml` could not be written, an overriding key could not be removed from `.env` after `config.yaml` was updated (the message names the key and the file), or the install is managed (Nix or a package manager owns its configuration).
+**Deprecated compatibility shim.** Use [`hermes webapp password`](#hermes-webapp-password) instead.
 
 ### `hermes dashboard register`
 
-Register this install as a self-hosted dashboard with your Nous Portal account. Creates an OAuth client, writes `HERMES_DASHBOARD_OAUTH_CLIENT_ID` into `~/.hermes/.env`, and prints how to engage the login gate. Requires being logged in (`hermes setup`).
-
-| Option | Description |
-|--------|-------------|
-| `--name` | Human-readable label for the dashboard (default: auto-generated). |
-| `--redirect-uri` | Public HTTPS OAuth redirect URI (e.g. `https://hermes.example.com/auth/callback`). Omit for localhost-only use. |
-| `--portal-url` | Override the Nous Portal base URL for registration (default: the portal you logged into). Also settable via `HERMES_DASHBOARD_PORTAL_URL`. |
+**Deprecated compatibility shim.** Use [`hermes webapp register`](#hermes-webapp-register) instead.
 
 ```bash
 # Default — opens browser to http://127.0.0.1:9119
@@ -2063,13 +2039,16 @@ worker dashboard
 
 ```bash
 hermes webapp [options]
+hermes webapp register [--lan | --public-url URL | --redirect-uri URI] [--name NAME] [--portal-url URL]
+hermes webapp password [--username USERNAME] [--password-stdin]
 ```
 
 Open the Hermes Desktop workspace in a normal browser. The gateway serves it on its own listener when
 `webapp.enabled` is `true` in the config ([Configuration → Webapp](../user-guide/configuration.md#webapp)).
 This command turns that on when it is off, builds the Webapp bundle when it is out of date, starts the
 gateway if it is not running, and opens a one-use sign-in link. Chats run on that gateway, the same one
-the CLI, Desktop and messaging use. See [Desktop App → Use the Desktop workspace from a browser](../user-guide/desktop.md#use-the-desktop-workspace-from-a-browser).
+the CLI, Desktop and messaging use. See [Desktop App → Use the Desktop workspace from a browser](../user-guide/desktop.md#use-the-desktop-workspace-from-a-browser)
+and [Webapp Authentication](../user-guide/features/webapp-auth.md).
 
 The link is valid for 60 seconds and works once; the browser exchanges it for the sign-in it keeps in
 that tab. Only your own OS user can get a link: the gateway answers this command over its private
@@ -2098,15 +2077,15 @@ and opens the Webapp. `--detach` replaces a gateway started by hand in the backg
 manager restarts its own. When that restart fails (live chats refuse it, for example), the command prints why and asks you
 to run it. `--status`, `--sign-out` and `--build-only` never change `config.yaml`.
 
-Behind the dashboard sign-in gate (`webapp.host: 0.0.0.0`, `::` or one IP address of this machine, or
+Behind the sign-in gate (`webapp.host: 0.0.0.0`, `::` or one IP address of this machine, or
 `webapp.public_url` set), the command opens the Webapp's address instead of a one-use link, where
 sign-in returns: with `webapp.public_url` set, that URL; with `webapp.host` set to an IP address, the
-address the running gateway is bound to (when Web Access Start registered Nous sign-in for another
+address the running gateway is bound to (when Nous sign-in was registered for another
 address, the command says that sign-in cannot finish there instead of opening that address); on the
-LAN, the address Web Access Start registered Nous sign-in for (`webapp/sign-in-registration.json`),
+LAN, the address `hermes webapp register` or Web Access Start registered Nous sign-in for (`webapp/sign-in-registration.json`),
 while it is still this machine's LAN address and the Webapp's port; otherwise the loopback address,
 which serves a password provider or sign-in set up by
-hand for it. You sign in there with your dashboard account. On an IP address, `--status` prints
+hand for it. You sign in there with your configured sign-in provider. On an IP address, `--status` prints
 `Serving at http://<address>:<port> (this machine's own clients use http://127.0.0.1:<port>)` for the
 address the gateway is bound to, and names a different `webapp.host` in `config.yaml` that the gateway
 serves after a restart. When the gateway cannot
@@ -2116,7 +2095,7 @@ exception: this command builds it, and the running gateway serves it at once.
 
 | Option | Description |
 |--------|-------------|
-| `--host <address>` | Serve the Webapp on this address, saved as `webapp.host` (default `127.0.0.1`): `127.0.0.1`, `::1`, `localhost`, `0.0.0.0`, `::` or one IP address of this machine. An address beyond this machine puts the Webapp behind the dashboard sign-in, and the gateway keeps it off until a sign-in provider is set (`hermes dashboard password`); `hermes webapp --host 127.0.0.1` moves it back |
+| `--host <address>` | Serve the Webapp on this address, saved as `webapp.host` (default `127.0.0.1`): `127.0.0.1`, `::1`, `localhost`, `0.0.0.0`, `::` or one IP address of this machine. An address beyond this machine puts the Webapp behind the sign-in gate, and the gateway keeps it off until a sign-in provider is set (`hermes webapp register` or `hermes webapp password`); `hermes webapp --host 127.0.0.1` moves it back |
 | `--port <port>` | Serve the Webapp on this port, saved as `webapp.port` (default `9120`) |
 | `--no-open` | Print the one-use link (or, behind the sign-in gate, the address) instead of opening a browser |
 | `--skip-build` | Use the existing `apps/desktop/dist-webapp` as is |
@@ -2124,6 +2103,69 @@ exception: this command builds it, and the running gateway serves it at once.
 | `--build-only` | Build the bundle and stop |
 | `--status` | Show whether the running gateway serves the Webapp, and at which address |
 | `--sign-out` | Sign out every browser: tabs a link signed in need a new link, and behind the sign-in gate every login must sign in again; the account tokens those logins held stop working on the Webapp too. Native apps that signed in on their own stay signed in. Their connections close and the command reports how many. Waits for a gateway that is still starting; with none running, replaces the stored credential |
+
+### `hermes webapp register`
+
+Register the Webapp with Nous Portal for remote sign-in. Stores the Webapp's own OAuth client in
+`<gateway_home>/webapp/sign-in-registration.json` (never touching `HERMES_DASHBOARD_OAUTH_CLIENT_ID`
+in `.env`). Requires being logged into Nous Portal (`hermes auth add nous` or `hermes setup --portal`).
+See [Webapp Authentication → Nous Research](../user-guide/features/webapp-auth.md#nous-research).
+
+| Option | Description |
+|--------|-------------|
+| `--lan` | Register for LAN / Tailscale access (`http://<ip>:<port>/auth/callback`). Sets `webapp.enabled: true` and `webapp.host: 0.0.0.0` (preserving an existing specific IP), and clears `webapp.public_url`. |
+| `--public-url URL` | Register `<public_url>/auth/callback` for a reverse proxy or tunnel. Sets `webapp.enabled: true` and `webapp.public_url`. |
+| `--redirect-uri URI` | Register an explicit `http(s)://.../auth/callback` callback URL. Also sets `webapp.public_url` for non-loopback `https://` callbacks. |
+| `--name NAME` | Optional human-readable label in Nous Portal. |
+| `--portal-url URL` | Optional Nous Portal base URL override. |
+
+Without a target flag (`--lan`, `--public-url`, or `--redirect-uri`), `hermes webapp register`
+auto-detects from `webapp.public_url`, else a specific `webapp.host`, else this machine's LAN IPv4
+address + `webapp.port`.
+
+```bash
+# Register for LAN / Tailscale access
+hermes webapp register --lan
+hermes webapp --host 0.0.0.0
+
+# Register behind an HTTPS reverse proxy or tunnel
+hermes webapp register --public-url https://hermes.example.com
+hermes webapp --host 0.0.0.0
+```
+
+### `hermes webapp password`
+
+Set or change the username and password for Webapp sign-in. Writes `username`, an scrypt
+`password_hash` (never plaintext), and a signing `secret` (when missing) to this Hermes home's
+`config.yaml` under `dashboard.basic_auth`, and re-enables the bundled `basic` plugin if
+`plugins.disabled` lists it. See [Webapp Authentication → Username and password](../user-guide/features/webapp-auth.md#username-password).
+
+`-p <profile>` sets a standalone profile's own sign-in. A gateway that serves several profiles signs
+in with its own home's credentials: set those with `hermes -p default webapp password`. Each gateway
+reads credentials at startup, so restart a running gateway (`hermes gateway restart`) after changing
+the password; starting with a new password invalidates all earlier sign-ins. Overriding
+`HERMES_DASHBOARD_BASIC_AUTH_USERNAME`, `_PASSWORD`, and `_PASSWORD_HASH` keys in this home's `.env`
+are removed automatically (names are printed, never values).
+
+| Option | Description |
+|--------|-------------|
+| `--username USERNAME` | Username to sign in with (default: existing configured username, else `admin`). Spaces are refused. |
+| `--password-stdin` | Read the password from the first line of stdin (for scripts, containers, and services). Stdin must be a pipe or file, not a terminal; UTF-8, max 1024 bytes, non-empty. Without this flag, prompts twice on the terminal with echo disabled. |
+
+The password is never accepted as a command-line argument so it stays out of process lists and shell history:
+
+```bash
+# Interactive prompt
+hermes webapp password --username admin
+
+# Non-interactive from a secret file
+hermes webapp password --username admin --password-stdin < /run/secrets/webapp_password
+hermes gateway restart
+```
+
+Exit codes: `0` stored, `2` invalid input (empty/overlong/non-UTF-8 password, `--password-stdin` on a
+terminal, mismatched prompts, username with spaces; nothing changed), `1` prompt cancelled, managed
+config refusal (Nix/admin pin or checkout `.env` override), or write error.
 
 ```bash
 # Turn it on and open it (restarts a running gateway once when needed)

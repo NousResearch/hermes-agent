@@ -170,10 +170,12 @@ import time as _time
 class _FakeRequest:
     """Minimal aiohttp.web.Request stand-in for _handle_mm_callback."""
 
-    def __init__(self, payload, secret="test-secret", remote="203.0.113.7"):
+    def __init__(self, payload, secret="test-secret", remote="203.0.113.7", headers=None):
         self.match_info = {"secret": secret}
         self.remote = remote
         self._payload = payload
+        # Mattermost's server-side relay: JSON content type, NO Origin, NO Sec-Fetch-Site.
+        self.headers = {"Content-Type": "application/json"} if headers is None else headers
 
     async def json(self):
         return self._payload
@@ -399,6 +401,52 @@ async def test_pinned_peer_passes_the_gate(adapter):
         {"user_id": "u1", "context": {"rid": "nope", "ch": "once"}},
         secret="test-secret", remote="198.51.100.7"))
     assert resp.status != 403, "a pinned peer reaches the normal (here unknown-rid) path"
+
+
+# --- browser-delivery refusal (review round 5, P1: forged taps via a page in the
+# --- operator's browser; the loopback port is reachable and the secret ships in props) --
+
+@pytest.mark.asyncio
+async def test_browser_origin_tap_refused_card_untouched(adapter):
+    adapter._cb_pending = _approval_entry()
+    resp = await adapter._handle_mm_callback(_FakeRequest(
+        {"user_id": "u1", "context": {"rid": "req1", "ch": "once"}},
+        secret="test-secret", remote="127.0.0.1",
+        headers={"Content-Type": "text/plain", "Origin": "http://evil.test",
+                 "Sec-Fetch-Site": "cross-site"}))
+    assert resp.status == 403
+    assert "req1" in adapter._cb_pending, "a browser-delivered tap must never touch the card"
+
+
+@pytest.mark.asyncio
+async def test_sec_fetch_cross_site_refused_even_without_origin(adapter):
+    adapter._cb_pending = _approval_entry()
+    resp = await adapter._handle_mm_callback(_FakeRequest(
+        {"user_id": "u1", "context": {"rid": "req1", "ch": "once"}},
+        secret="test-secret", remote="127.0.0.1",
+        headers={"Content-Type": "application/json", "Sec-Fetch-Site": "cross-site"}))
+    assert resp.status == 403
+    assert "req1" in adapter._cb_pending
+
+
+@pytest.mark.asyncio
+async def test_form_encoded_post_refused(adapter):
+    adapter._cb_pending = _approval_entry()
+    resp = await adapter._handle_mm_callback(_FakeRequest(
+        {"user_id": "u1", "context": {"rid": "req1", "ch": "once"}},
+        secret="test-secret", remote="127.0.0.1",
+        headers={"Content-Type": "application/x-www-form-urlencoded"}))
+    assert resp.status == 403
+    assert "req1" in adapter._cb_pending
+
+
+@pytest.mark.asyncio
+async def test_server_to_server_headers_pass_the_browser_gate(adapter):
+    adapter._cb_pending = {}
+    resp = await adapter._handle_mm_callback(_FakeRequest(  # default headers = MM relay shape
+        {"user_id": "u1", "context": {"rid": "nope", "ch": "once"}},
+        secret="test-secret", remote="127.0.0.1"))
+    assert resp.status != 403, "the browser gate must not fire on server-to-server relays"
 
 
 @pytest.mark.asyncio

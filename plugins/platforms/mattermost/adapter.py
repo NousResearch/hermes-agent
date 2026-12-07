@@ -990,6 +990,13 @@ class MattermostAdapter(BasePlatformAdapter):
         return self._is_sender_authorized(user_id, chat_type, chat_id) is not False
 
     def _mm_callback_url(self) -> str:
+        """The URL handed to Mattermost for action callbacks. Plain HTTP by design: the
+        listener serves no TLS and TLS-terminating it is the operator's reverse proxy's
+        job, not a second web server inside the gateway. Remote deployments are supported
+        via peer pinning + a firewalled bind (see _cb_configure_peers); an operator who
+        needs transport security points their own https:// proxy at the listener and sets
+        the callback host accordingly — forcing https here is deliberately NOT offered.
+        """
         return f"http://{self._cb_host}:{self._cb_port}{_CALLBACK_PATH}{self._cb_secret}"
 
     async def _retire_callback_card(self, post_id: str, reason: str) -> None:
@@ -1101,11 +1108,36 @@ class MattermostAdapter(BasePlatformAdapter):
             return False
         return any(peer_ip in net for net in self._cb_peer_nets)
 
+    def _cb_pre_gate(self, request: Any, peer: str) -> Optional[tuple]:
+        """Delivery-SOURCE gates for a tap, before any body parse or secret compare:
+        rate limit → peer pinning → browser-delivery refusal.
+
+        The browser gate matters most on loopback, where peer pinning is off by design:
+        the port is reachable from ANY web page open in a browser on this machine, and
+        the URL secret cannot help because the secret ships inside the card's props.
+        A page can fetch() the listener cross-site with no preflight (text/plain is a
+        "simple" content type aiohttp will still JSON-parse), so the discriminator is
+        the headers only browsers add: server-to-server relays (Mattermost itself) send
+        NO Origin, NO Sec-Fetch-Site, and always declare application/json. Same pattern
+        as plugins/platforms/a2a/security.py's browser_post_refusal, written for exactly
+        this threat. Returns (status, error_id) to refuse, None to admit.
+        """
+        if self._cb_rate_limited(peer):
+            return (429, "mm-callback-rate-limited")
+        if not self._cb_peer_allowed(peer):
+            return (403, "mm-callback-peer-pinned")
+        hdrs = getattr(request, "headers", None) or {}
+        if hdrs.get("Origin") or str(hdrs.get("Sec-Fetch-Site") or "").lower() not in ("", "none"):
+            return (403, "mm-callback-browser-delivery")
+        if "application/json" not in str(hdrs.get("Content-Type") or "").lower():
+            return (403, "mm-callback-browser-delivery")
+        return None
+
     async def _handle_mm_callback(self, request: Any) -> Any:
         """One button tap. Defense in depth (the platform signs nothing on action callbacks, so
-        the body is treated as a self-report): rate limit → pinned peer (non-loopback binds:
-        only the Mattermost server's network, see ``_cb_configure_peers``) → secret path →
-        pending-card match →
+        the body is treated as a self-report): delivery-source gate (rate limit → pinned
+        peer on non-loopback binds, see ``_cb_configure_peers``, → browser-delivery refusal,
+        see ``_cb_pre_gate``) → secret path → pending-card match →
         tap↔card binding (body post/channel must equal the registry's own card state) →
         server-side identity check (``_tapper_verified`` re-reads the claimed user from the
         channel-membership API, fail-closed) → sender authorization gate → the card's own
@@ -1117,12 +1149,11 @@ class MattermostAdapter(BasePlatformAdapter):
         bodies are never logged; user ids are hashed at INFO."""
         import aiohttp.web
         peer = str(request.remote or "?")
-        if self._cb_rate_limited(peer):
-            logger.warning("Mattermost: callback rate limit exceeded (peer %s)", peer)
-            return aiohttp.web.json_response({"id": "mm-callback-rate-limited"}, status=429)
-        if not self._cb_peer_allowed(peer):
-            logger.warning("Mattermost: callback refused from non-pinned peer %s", peer)
-            return aiohttp.web.json_response({"id": "mm-callback-peer-pinned"}, status=403)
+        blocked = self._cb_pre_gate(request, peer)
+        if blocked is not None:
+            logger.warning("Mattermost: callback refused by the delivery-source gate (%s, peer %s)",
+                           blocked[1], peer)
+            return aiohttp.web.json_response({"id": blocked[1]}, status=blocked[0])
         secret = request.match_info.get("secret", "")
         if not secret or not hmac.compare_digest(secret, self._cb_secret):
             logger.warning("Mattermost: callback rejected — unknown secret path (peer %s)", request.remote)

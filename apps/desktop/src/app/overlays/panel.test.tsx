@@ -4,10 +4,11 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { en } from '@/i18n/en'
 import { $shellChoice } from '@/store/shell-variant'
 
-import { Panel, PanelHeader, PanelListRow, PanelRowMenu } from './panel'
+import { Panel, PanelBlock, PanelHeader, PanelListRow, PanelRowMenu } from './panel'
 
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
   $shellChoice.set(null)
 })
 
@@ -86,4 +87,57 @@ it('carves its titlebar-row actions out of the overlay drag band', () => {
   const actions = screen.getByRole('button', { name: 'Refresh' }).parentElement!
 
   expect(actions.className).toContain('[-webkit-app-region:no-drag]')
+})
+
+// jsdom's ResizeObserver is absent and scrollHeight stays 0, so the collapse
+// hook never sees overflow on its own. This single observer reads the height a
+// test sets; the hook's shared observer instance outlives a test, so the class
+// cannot capture the height at construction.
+let blockScrollHeight = 0
+
+class PanelBlockResizeObserver {
+  constructor(private readonly handler: ResizeObserverCallback) {}
+
+  observe(target: Element) {
+    Object.defineProperty(target, 'scrollHeight', { configurable: true, value: blockScrollHeight })
+    Object.defineProperty(target, 'clientHeight', { configurable: true, value: 192 })
+    this.handler([{ target } as ResizeObserverEntry], this as unknown as ResizeObserver)
+  }
+
+  unobserve() {}
+  disconnect() {}
+}
+
+describe('PanelBlock (HADESK-575)', () => {
+  it('renders a short prompt whole with no toggle', () => {
+    blockScrollHeight = 80
+    vi.stubGlobal('ResizeObserver', PanelBlockResizeObserver)
+
+    render(<PanelBlock>Prepare a status report</PanelBlock>)
+
+    expect(screen.queryByRole('button', { name: en.common.expand })).toBeNull()
+  })
+
+  it('expands a long cron prompt to its natural height instead of keeping an inner scroll box', () => {
+    blockScrollHeight = 480
+    vi.stubGlobal('ResizeObserver', PanelBlockResizeObserver)
+
+    const { container } = render(<PanelBlock>{'step\n'.repeat(40)}</PanelBlock>)
+    const block = container.querySelector('.panel-block')!
+    expect(block.className).toContain('max-h-48')
+
+    const expand = screen.getByRole('button', { name: en.common.expand })
+    expect(expand.getAttribute('aria-expanded')).toBe('false')
+
+    fireEvent.click(expand)
+
+    const collapse = screen.getByRole('button', { name: en.common.collapse })
+    expect(collapse.getAttribute('aria-expanded')).toBe('true')
+    expect(block.className).toContain('max-h-none')
+    expect(block.className).not.toContain('max-h-48')
+
+    fireEvent.click(collapse)
+    expect(screen.getByRole('button', { name: en.common.expand }).getAttribute('aria-expanded')).toBe('false')
+    expect(block.className).toContain('max-h-48')
+  })
 })

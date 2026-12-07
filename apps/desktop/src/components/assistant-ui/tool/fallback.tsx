@@ -820,13 +820,19 @@ function ToolEntry({ part }: ToolEntryProps) {
 
 interface ToolDetailBodyProps {
   detailSections: { body: string; summary: string }
+  /** Cron rows summarize bounded output (a job, or at most 20 jobs); capping
+   *  that in a 5rem scroller only hid the tail of a schedule list behind a
+   *  scrollbar nobody asked for (HADESK-575). */
+  fullHeight?: boolean
   maxRenderChars?: number
   renderDetailAsCode: boolean
   view: ToolView
 }
 
 /** Error text, stdout/stderr split, or a normal detail block — one branch each. */
-function ToolDetailBody({ detailSections, maxRenderChars, renderDetailAsCode, view }: ToolDetailBodyProps) {
+function ToolDetailBody({ detailSections, fullHeight, maxRenderChars, renderDetailAsCode, view }: ToolDetailBodyProps) {
+  const fullHeightClass = fullHeight ? 'max-h-none' : undefined
+
   return (
     view.status === 'error' ? (
       detailSections.summary || detailSections.body ? (
@@ -838,6 +844,7 @@ function ToolDetailBody({ detailSections, maxRenderChars, renderDetailAsCode, vi
             <pre
               className={cn(
                 'max-h-56 overflow-auto whitespace-pre-wrap wrap-anywhere font-mono text-[length:calc(0.7rem*var(--conversation-meta-scale,1))] leading-[1.55] text-(--ui-text-secondary)',
+                fullHeightClass,
                 detailSections.summary && 'mt-1.5'
               )}
             >
@@ -883,10 +890,13 @@ function ToolDetailBody({ detailSections, maxRenderChars, renderDetailAsCode, vi
         )}
       </div>
     ) : (
-      <div className="max-w-full text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-relaxed text-(--ui-text-secondary)">
+      <div
+        className="max-w-full text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-relaxed text-(--ui-text-secondary)"
+        data-slot="tool-detail"
+      >
         {view.detailLabel && <p className={TOOL_SECTION_LABEL_CLASS}>{view.detailLabel}</p>}
         {renderDetailAsCode ? (
-          <pre className={cn(TOOL_SECTION_PRE_CLASS, 'whitespace-pre-wrap wrap-anywhere')}>
+          <pre className={cn(TOOL_SECTION_PRE_CLASS, 'whitespace-pre-wrap wrap-anywhere', fullHeightClass)}>
             {view.rendersAnsi ? (
               <AnsiText text={clampForDisplay(view.detail, maxRenderChars)} />
             ) : (
@@ -895,7 +905,7 @@ function ToolDetailBody({ detailSections, maxRenderChars, renderDetailAsCode, vi
           </pre>
         ) : (
           <CompactMarkdown
-            className={cn(TOOL_SECTION_SURFACE_CLASS, 'wrap-anywhere')}
+            className={cn(TOOL_SECTION_SURFACE_CLASS, 'wrap-anywhere', fullHeightClass)}
             text={clampForDisplay(view.detail, maxRenderChars)}
           />
         )}
@@ -993,6 +1003,7 @@ function ToolEntryBody({
       {showDetail && !showPayload && (
         <ToolDetailBody
           detailSections={detailSections}
+          fullHeight={part.toolName === 'cronjob'}
           maxRenderChars={maxRenderChars}
           renderDetailAsCode={renderDetailAsCode}
           view={view}

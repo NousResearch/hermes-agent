@@ -56,9 +56,13 @@ export const BackgroundResult: FC<BackgroundResultProps> = ({ text, report, proc
       </div>
       {open &&
         (process ? (
-          <LogView className="mt-2 max-h-80 overscroll-x-contain overscroll-y-auto">{report}</LogView>
+          // A cron/background report is only on screen because the reader opened
+          // it, so it renders at its natural height. A capped inner scroller here
+          // trapped long job output in a box the reader could not expand
+          // (HADESK-575); collapsing the row is the way back.
+          <LogView className="mt-2" data-slot="aui_background-report">{report}</LogView>
         ) : (
-          <div className="mt-2 max-h-80 min-w-0 max-w-full overflow-auto overscroll-x-contain overscroll-y-auto wrap-anywhere">
+          <div className="mt-2 min-w-0 max-w-full wrap-anywhere" data-slot="aui_background-report">
             <MarkdownTextContent isRunning={false} text={report} />
           </div>
         ))}

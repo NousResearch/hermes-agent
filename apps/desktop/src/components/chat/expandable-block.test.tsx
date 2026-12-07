@@ -89,4 +89,29 @@ describe('ExpandableBlock', () => {
     expect(block.hasAttribute('data-horizontal-overflow')).toBe(false)
     expect(block.parentElement?.querySelector('[data-slot="expandable-horizontal-fade"]')).toBeNull()
   })
+
+  // HADESK-575: an expanded block is at natural height, so a bottom fade would
+  // sit over its final line. The control moves below the content instead.
+  it('drops the bottom fade and height cap once expanded', () => {
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+
+    const { container } = render(
+      <ExpandableBlock>
+        <pre data-testid="content">{'line\n'.repeat(20)}</pre>
+      </ExpandableBlock>
+    )
+
+    const scroller = screen.getByTestId('content').parentElement!
+
+    expect(container.querySelector('[data-slot="expandable-bottom-fade"]')).not.toBeNull()
+    expect(scroller.className).toContain('max-h-[7.5rem]')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expand' }))
+
+    expect(scroller.className).toContain('max-h-none')
+    expect(scroller.className).not.toContain('max-h-[7.5rem]')
+    expect(container.querySelector('[data-slot="expandable-bottom-fade"]')).toBeNull()
+    expect(container.querySelector('[data-slot="expandable-expanded-toggle"]')).not.toBeNull()
+    expect(screen.getByRole('button', { name: 'Collapse' }).getAttribute('aria-expanded')).toBe('true')
+  })
 })

@@ -4454,8 +4454,8 @@ def run_gateway(verbose: int = 0, quiet: bool = False, replace: bool = False, fo
     kill an existing instance first (avoids systemd restart loops); force: skip the supervised guard;
     idle_exit: a client auto-started this unsupervised gateway, so it exits once idle
     (``gateway.unmanaged_idle_exit_seconds``); sessions_only: no bots, no cron ticker (gateway.run_sessions_only)."""
-    from gateway.run_sessions_only import running_gateway_is_sessions_only  # a full run replaces that one
-    replace = replace or (not sessions_only and running_gateway_is_sessions_only())
+    from hermes_cli.gateway_runtime_replace import sessions_only_owner_replaceable  # a full run replaces an idle one
+    replace = replace or (not sessions_only and sessions_only_owner_replaceable())
     _guard_official_docker_root_gateway()
     _attach_to_host_gateway_or_guard(force=force, replace=replace)
     _guard_supervised_gateway_conflict(force=force)
@@ -5179,7 +5179,8 @@ def _print_unfolded_gateway_note(owner) -> None:
 
 
 def _cmd_start(args):
-    from hermes_cli.gateway_profile_lifecycle import host_needs_start, host_scope_for_all_verb, profile_lifecycle
+    from hermes_cli.gateway_profile_lifecycle import (
+        clear_host_for_all_start, host_needs_start, host_scope_for_all_verb, profile_lifecycle)
     if profile_lifecycle("start", args):
         return
     system = getattr(args, "system", False)
@@ -5205,12 +5206,8 @@ def _cmd_start(args):
         start_scope = contextlib.nullcontext()
 
     with start_scope:
-        if start_all:
-            killed = kill_gateway_processes(all_profiles=True)
-            if killed:
-                print(f"✓ Killed {killed} stale gateway process(es) across all profiles")
-                _wait_for_gateway_exit(timeout=10.0, force_after=5.0)
-                _wait_for_api_server_port_free()
+        if start_all and not clear_host_for_all_start(owner):
+            return
         if _service_mgmt_blocked():
             _no_backend_exit("start", "termux")
         backend = _service_backend()

@@ -1548,8 +1548,8 @@ def _cron_profile_gate(name: str, home: Path) -> bool:
     bare ``_check_gateway_running`` reports "running" for every home we serve — standing us down
     from all of them and stopping cron host-wide.
     """
+    from gateway.run_sessions_only import running_gateway_is_sessions_only as sessions_only  # it runs no ticker
     from gateway.status import get_running_pid, resolve_gateway_liveness
-
     try:
         liveness = resolve_gateway_liveness(
             profile_dir=Path(home), use_cache=False,
@@ -1557,7 +1557,7 @@ def _cron_profile_gate(name: str, home: Path) -> bool:
     except Exception as exc:
         logger.debug("Cron profile gate probe failed for %s (ticking it): %s", name, exc)
         return True
-    return not (liveness.running and liveness.pid is not None and liveness.pid != os.getpid())
+    return not liveness.running or liveness.pid in (None, os.getpid()) or sessions_only(Path(home), liveness.pid)
 
 
 def _enable_multiplex_log_routing(config: object) -> bool:

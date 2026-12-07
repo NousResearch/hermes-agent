@@ -75,6 +75,21 @@ def running_gateway_is_sessions_only(home: Path | None = None, pid: int | None =
     return isinstance(argv, list) and SESSIONS_ONLY_FLAG in argv
 
 
+def owner_is_sessions_only(home: Path) -> bool:
+    """The live gateway answering for *home* runs ``--sessions-only`` (so it ticks no cron): *home*'s own
+    gateway, else the default root's, which serves a satellite that has no gateway.pid of its own."""
+    from gateway.status import get_running_pid
+    from hermes_constants import get_default_hermes_root
+    try:
+        for owner in (Path(home), Path(get_default_hermes_root(home=home))):
+            pid = get_running_pid(owner / "gateway.pid", cleanup_stale=False)
+            if pid is not None:
+                return running_gateway_is_sessions_only(owner, pid)
+    except (OSError, ValueError, TypeError):  # an unreadable owner proves nothing, as above
+        return False
+    return False
+
+
 SESSIONS_ONLY_FIRE_ERROR = ("this gateway serves sessions only (the dashboard started it) and runs no "
                             "scheduled jobs; start the full gateway to run them")
 

@@ -63,14 +63,16 @@ def pending_auth_path(account: str) -> Path:
     return accounts_dir() / f"{account}{_PENDING_SUFFIX}"
 
 
-def gws_config_dir(account: str) -> Path:
+def ensure_gws_config_dir(account: str) -> Path:
     """Private gws config dir per account.
 
     gws caches access tokens per config dir without keying on the credentials
     file (googleworkspace/cli#572), so two accounts sharing one dir would run
     as whichever account filled the cache first.
     """
-    return accounts_dir() / "gws" / account
+    directory = ensure_accounts_dir() / "gws" / account
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return directory
 
 
 def list_accounts() -> list[str]:

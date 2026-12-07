@@ -98,9 +98,7 @@ def _gws_env() -> dict[str, str]:
     if ACCOUNT:
         # gws prefers a raw access token over the credentials file.
         env.pop("GOOGLE_WORKSPACE_CLI_TOKEN", None)
-        config_dir = _google_account.gws_config_dir(ACCOUNT)
-        config_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        env["GOOGLE_WORKSPACE_CLI_CONFIG_DIR"] = str(config_dir)
+        env["GOOGLE_WORKSPACE_CLI_CONFIG_DIR"] = str(_google_account.ensure_gws_config_dir(ACCOUNT))
     return env
 
 

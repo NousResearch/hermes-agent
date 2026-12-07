@@ -135,6 +135,8 @@ def main():
     access_token = get_valid_token()
     env = os.environ.copy()
     env["GOOGLE_WORKSPACE_CLI_TOKEN"] = access_token
+    if ACCOUNT:
+        env["GOOGLE_WORKSPACE_CLI_CONFIG_DIR"] = str(_google_account.ensure_gws_config_dir(ACCOUNT))
 
     # health: allow HX006 -- interactive passthrough to gws; runs as long as the user's command needs
     result = subprocess.run(["gws"] + args, env=env, check=False)

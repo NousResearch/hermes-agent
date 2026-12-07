@@ -147,6 +147,7 @@ def test_bridge_refreshes_the_named_account_token_only(hermes_home, monkeypatch)
     _write_token(default_path, "default", expired=True)
     _write_token(work_path, "work", expired=True)
     default_before = default_path.read_bytes()
+    monkeypatch.setenv("GOOGLE_WORKSPACE_CLI_CONFIG_DIR", str(hermes_home / "shared-cache"))
     bridge = _load("gws_bridge", monkeypatch)
 
     refreshed = io.BytesIO(json.dumps({"access_token": "ya29.work-new", "expires_in": 3600}).encode())
@@ -155,6 +156,7 @@ def test_bridge_refreshes_the_named_account_token_only(hermes_home, monkeypatch)
 
     def fake_run(cmd, **kwargs):
         seen["cmd"], seen["token"] = cmd, kwargs["env"]["GOOGLE_WORKSPACE_CLI_TOKEN"]
+        seen["config_dir"] = Path(kwargs["env"]["GOOGLE_WORKSPACE_CLI_CONFIG_DIR"])
         return MagicMock(returncode=0)
 
     monkeypatch.setattr(subprocess, "run", fake_run)
@@ -163,7 +165,11 @@ def test_bridge_refreshes_the_named_account_token_only(hermes_home, monkeypatch)
     with pytest.raises(SystemExit):
         bridge.main()
 
-    assert seen == {"cmd": ["gws", "gmail", "+triage"], "token": "ya29.work-new"}
+    assert seen == {
+        "cmd": ["gws", "gmail", "+triage"],
+        "token": "ya29.work-new",
+        "config_dir": hermes_home / "google_tokens" / "gws" / WORK,
+    }
     assert json.loads(work_path.read_text())["token"] == "ya29.work-new"
     assert default_path.read_bytes() == default_before
 

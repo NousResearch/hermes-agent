@@ -282,6 +282,7 @@ describe('the title half: each roster bot’s own profile listing', () => {
     await runSweep()
 
     expect(hiddenCalls().map(([, options]) => options.sessionId)).toEqual(['room-core-a'])
+    expect(hiddenCalls()[0]?.[0]).toMatchObject({ connectionId: 'local', mode: 'local', profile: 'alpha' })
   })
 
   it('keeps a remote connectionId even when sourceScoped/remoteSource flags are absent and skips unreachable or ownerless remote rows', async () => {

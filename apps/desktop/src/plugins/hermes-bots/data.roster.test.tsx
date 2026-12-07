@@ -819,4 +819,17 @@ describe('remote active gateway keeps explicit connection ownership when union f
     expect(remoteAgent?.sourceScoped).toBe(true)
     expect(remoteAgent?.route?.connectionId).toBe('remote-b')
   })
+
+  it('retains explicit local route ownership on fallback rows when activeConnectionId is local and union fails', async () => {
+    const rows = await mergedRoster(
+      { profiles: [{ name: 'default' }, { name: 'local-only' }] },
+      null,
+      'local'
+    )
+
+    expect(rows.map(row => `${row.route?.connectionId}:${row.name}:${row.route?.mode}`)).toEqual([
+      'local:default:local',
+      'local:local-only:local'
+    ])
+  })
 })

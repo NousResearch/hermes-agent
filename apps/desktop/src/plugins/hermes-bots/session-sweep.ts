@@ -113,6 +113,31 @@ interface RoomSessionEntry {
   owner: RosterRow
 }
 
+function withLegacyLocalRoute(owner: Partial<RosterRow>, memberKey: string): RosterRow {
+  const profile = String(owner.name || memberKey).trim() || memberKey
+
+  if (
+    memberKey.includes('::') ||
+    owner.route?.connectionId ||
+    owner.connectionId ||
+    owner.remoteSource ||
+    owner.sourceScoped
+  ) {
+    return { ...owner, name: profile }
+  }
+
+  return {
+    ...owner,
+    name: profile,
+    route: {
+      connectionId: 'local',
+      mode: 'local',
+      profile,
+      targetProfile: String(owner.targetProfile || profile).trim() || profile
+    }
+  }
+}
+
 function hideOwnedBotSessions() {
   // `.filter(Boolean)` doesn't narrow away the nulls the map returns, so the
   // element type is restated here rather than at every read below.
@@ -129,9 +154,11 @@ function hideOwnedBotSessions() {
         const memberKey = groupSessionMemberKey(key)
         const derived = (room?.members || []).find((member: GroupMember) => groupMemberKey(member) === memberKey)
 
-        // Bare keys are legacy local rooms. A source-qualified key without its
+        // Bare keys are legacy local rooms: pin an explicit local route so a
+        // sweep running while a remote gateway is active never queries or prunes
+        // against the remote gateway. A source-qualified key without its
         // immutable owner is unsafe: never let it fall through ambient routing.
-        const owner =
+        const rawOwner =
           persisted ||
           derived ||
           (!memberKey.includes('::')
@@ -139,6 +166,7 @@ function hideOwnedBotSessions() {
                 name: memberKey
               }
             : null)
+        const owner = rawOwner ? withLegacyLocalRoute(rawOwner, memberKey) : null
 
         if (memberKey.includes('::')) {
           const route = owner?.route
@@ -216,6 +244,21 @@ function pruneMissingRoomSession({ group, id, key }: RoomSessionEntry) {
   })
 }
 
+function explicitSweepRoute(bot: RosterRow, name: string): null | ProfileRoute {
+  const connectionId = String(bot.route?.connectionId || bot.connectionId || '').trim()
+
+  if (!connectionId) {
+    return null
+  }
+
+  return {
+    connectionId,
+    mode: bot.route?.mode || (connectionId === 'local' ? 'local' : 'remote'),
+    profile: String(bot.route?.profile || name).trim() || name,
+    targetProfile: String(bot.route?.targetProfile || bot.targetProfile || name).trim() || name
+  }
+}
+
 /** Resolve the owning gateway route for a background visibility sweep.
  *  Never falls back to the window's ambient connection when a roster row names
  *  a connectionId, carries remote/source-scoped flags with no connectionId
@@ -250,21 +293,7 @@ function sweepBotRoute(bot: RosterRow): { route: null | ProfileRoute; skip: bool
     return { route: null, skip: true }
   }
 
-  const connectionId = String(bot.connectionId || '').trim()
-
-  if (connectionId) {
-    return {
-      route: {
-        connectionId,
-        mode: connectionId === 'local' ? 'local' : 'remote',
-        profile: name,
-        targetProfile: String(bot.targetProfile || name).trim() || name
-      },
-      skip: false
-    }
-  }
-
-  return { route: null, skip: false }
+  return { route: explicitSweepRoute(bot, name), skip: false }
 }
 
 /** Reconcile durable visibility through the source's primary REST backend.
@@ -381,9 +410,20 @@ async function sweepBotProfileSessions(nowSeconds = Date.now() / 1000) {
     // remote-only profiles onto the local gateway.
     try {
       const activeConnectionId = String(host.state.connectionId?.get?.() || '').trim()
-      const activeBot = {
-        name: String(host.state.profile?.get?.() || 'default').trim() || 'default'
-      }
+      const activeProfile = String(host.state.profile?.get?.() || 'default').trim() || 'default'
+      const activeBot = activeConnectionId
+        ? {
+            connectionId: activeConnectionId,
+            name: activeProfile,
+            route: {
+              connectionId: activeConnectionId,
+              mode: activeConnectionId === 'local' ? ('local' as const) : ('remote' as const),
+              profile: activeProfile,
+              targetProfile: activeProfile
+            },
+            sourceScoped: true
+          }
+        : { name: activeProfile }
 
       const res = (await requestForBot(activeBot, 'profiles.list', {})) as ProfilesListResult
       const raw = Array.isArray(res?.profiles) ? res.profiles : []

@@ -512,7 +512,8 @@ a worker deadlocked on a lock stops stamping and is released once the bound
 passes. Unknown attempts are audit records and are never automatically rerun.
 
 Inspect recent attempts with `hermes cron runs [job-id] --limit 20` (alias:
-`history`). Terminal history is bounded; active attempts are never pruned. The
+`history`); each row shows the run's status and what happened to its message
+(`delivery=delivered`, `NOT delivered`, `nothing sent`, …). Terminal history is bounded; active attempts are never pruned. The
 ledger is included in quick backups.
 
 Scheduled attempts also record their exact scheduled instant, separately from
@@ -737,6 +738,27 @@ issue, and a manual `cronjob run` reports `success: false` with the delivery
 error. A delivery failure does not count toward the job's `failure_streak`
 (the agent did its job); the next fully successful run returns the status to
 `ok`.
+
+A failed delivery stays visible after later runs:
+
+- **An incident, and a notice when there is a lane for it.** Each failed send
+  opens (or refreshes) one `delivery_failed` incident per job and target, listed
+  by `hermes cron incidents`. If the job sets `failure_deliver`, one "ran, but
+  delivering its result failed: <reason>" notice goes there. The notice follows
+  the same throttle as failure pings: a target that refuses every run sends one
+  notice, then a reminder only after `cron.failure_repeat_alert_hours`. Acking
+  the incident silences it. The next clean send resolves it. A notice that
+  itself fails never triggers another notice.
+- **`last_delivery_error` survives silent runs.** A `[SILENT]` or `no_change`
+  tick sends nothing, so it keeps the previous send's error. Only a later send
+  clears it.
+- **`hermes cron runs` prints each run's delivery outcome**: `delivered`,
+  `NOT delivered`, `delivery pending`, `not delivered: no target`,
+  `nothing sent` (a silent run) or `notice withheld`.
+- **Continuity says when the user never saw the last output.** With
+  `continuity=true`, if the previous run's message was refused, had no target,
+  or was never confirmed, the injected "previous output" block says so. The
+  next run then doesn't treat it as already reported.
 
 ### Inbox delivery (`inbox`)
 

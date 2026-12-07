@@ -559,3 +559,31 @@ def test_failed_run_notice_delivery_does_not_create_another_notice(run_env, monk
     assert [call["chat_id"] for call in run_env["send"]] == ([] if mode == "abandoned" else ["alerts"])
     assert delivery_queue.get_status("exec-t:delivery-failure") is None
     assert s.drain_delivery_queue(adapters={}, loop=None) == 0
+
+
+def test_refusing_lane_notifies_once_per_incident_not_once_per_run(run_env, monkeypatch):
+    """A lane that refuses every run raises ONE notice; a clean send resolves it, so the next
+    refusal is news again (cron/incidents.py throttle, #158538)."""
+    from cron import delivery_queue
+
+    ids = iter(f"exec-{n}" for n in range(10))
+    monkeypatch.setattr(s, "create_execution", lambda *_a, **_kw: {"id": next(ids)})
+    monkeypatch.setattr(delivery_queue, "_ACTIVE_DELIVERIES", set())
+    monkeypatch.setattr(s, "run_job", _succeeding_run_job())
+    job = {"id": "refused-lane", "name": "report", "deliver": "slack:report",
+           "failure_deliver": "slack:alerts", "no_agent": True}
+
+    def notices():
+        return [call for call in run_env["send"] if call["chat_id"] == "alerts"]
+
+    run_env["transport"].update(success=False, alerts_success=True)
+    s.run_one_job(dict(job))
+    s.run_one_job(dict(job))
+    assert len(notices()) == 1, "the second refusal inside the cooldown must not notify again"
+    assert "delivering its result failed" in notices()[0]["message"]
+
+    run_env["transport"]["success"] = True
+    s.run_one_job(dict(job))
+    run_env["transport"]["success"] = False
+    s.run_one_job(dict(job))
+    assert len(notices()) == 2

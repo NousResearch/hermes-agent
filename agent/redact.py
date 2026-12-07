@@ -586,6 +586,9 @@ _PYTHON_REPR_FIELD_RE = re.compile(
     r"|(?P<double_prefix>[bB]?)\"(?P<double_value>(?:\\.|[^\"\\])+)\""
     r")"
 )
+# A bare number under a JSON/repr key (``"api_key": 918273645546372819``, escaped forms too): YAML
+# loads an all-digit credential as int and json.dumps/repr print it unquoted, past every rule above.
+_NUMERIC_FIELD_RE = re.compile(r"""(\\*+)(["'])([A-Za-z0-9_.\-]{1,128}+)\1\2(\s*+:\s*+)-?\d[\d.eE+\-]*+(?![\w.])""")
 
 # Terminal/process output normally uses ``code_file=True`` to preserve source.
 # Add repr masking only to high-confidence diagnostic lines: pytest assertion
@@ -1137,6 +1140,14 @@ def _redact_python_repr_fields(text: str) -> str:
     return _PYTHON_REPR_FIELD_RE.sub(_sub, text)
 
 
+def _redact_numeric_field(m: re.Match) -> str:
+    """Quote-and-mask a bare number whose key passes the shared JSON/repr credential-key policy."""
+    esc, quote, key, sep = m.groups()
+    if not (_JSON_KEY_NAMES_FULL_RE.fullmatch(key) or _is_python_repr_secret_key(_JSON_VALUE_SUFFIX_RE.sub("", key))):
+        return m.group(0)
+    return f"{esc}{quote}{key}{esc}{quote}{sep}{esc}{quote}***{esc}{quote}"
+
+
 def _redact_python_diagnostic_repr_fields(text: str) -> str:
     """Mask repr fields only on pytest/error lines in source-preserving output."""
     lines = text.splitlines(keepends=True)
@@ -1365,6 +1376,8 @@ def _redact_assignments(text: str, *, mask_nonreusable: bool = False) -> str:
     # above never sees them — the traceback / pytest-introspection leak shape.
     if ":" in text and "'" in text:
         text = _redact_python_repr_fields(text)
+    if ":" in text:
+        text = _NUMERIC_FIELD_RE.sub(_redact_numeric_field, text)
 
     # YAML after JSON; unwrap scalars before the shared assignment gate so
     # quoted programmatic env lookups retain the same exemption as bare ones.

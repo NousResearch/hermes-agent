@@ -156,7 +156,7 @@ export const zhHantOverrides = {
     whatIsCollected: '統計哪些內容',
     collectedActivity: '工作階段：長度、結果、錯誤類型、每日活躍時間',
     collectedModels: '模型：使用哪些模型、token 總量',
-    collectedNames: '功能：使用或關閉的內建工具、指令、應用程式區域和設定',
+    collectedNames: '功能：使用的內建工具、指令、應用程式區域，以及變更或關閉的設定',
     collectedMilestones: '設定：完成了哪些步驟、提供方連線、技能、外掛和排程工作的數量',
     collectedReliability: '應用程式健康狀態：當機、啟動與回覆速度、更新、訊息平台連線、各類型連線的閘道數量、它們的登入與啟動方式以及連線是否成功',
     collectedUsage: '代理品質：未成功的編輯、損壞的工具呼叫、卡住的迴圈、每個任務的成本',

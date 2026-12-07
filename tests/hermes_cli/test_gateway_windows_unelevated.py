@@ -44,6 +44,9 @@ wait_until(lambda: os.path.exists(done), timeout=60, what="the test's release")
 def test_a_child_started_under_a_filtered_parent_runs_on_its_normal_token(tmp_path):
     """From this elevated process, a child of a filtered-token parent gets the parent's token, not
     ours, keeps the environment it was given (non-BMP text included) and writes to the stdio log."""
+    import ctypes
+    from ctypes import wintypes
+
     import psutil
 
     from hermes_cli.gateway_windows_unelevated import spawn_as_child_of
@@ -58,8 +61,15 @@ def test_a_child_started_under_a_filtered_parent_runs_on_its_normal_token(tmp_pa
                                  log=tmp_path / "parent.log")
     out, done, log = tmp_path / "child.json", tmp_path / "done", tmp_path / "gateway-stdio.log"
     try:
-        pid = spawn_as_child_of(parent.pid, [sys.executable, "-c", _REPORT, str(out), str(done)], cwd=str(tmp_path),
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        process = kernel32.OpenProcess(0x1000 | 0x0080 | 0x0040, False, parent.pid)  # query, create, dup
+        assert process, "harness: cannot open the filtered parent"
+        pid = spawn_as_child_of(process, [sys.executable, "-c", _REPORT, str(out), str(done)], cwd=str(tmp_path),
                                 env={**env, "PROBE_159572": "kept \U0001f41b"}, stdio_log=str(log))
+        kernel32.CloseHandle(process)
         child = psutil.Process(pid)
         wait_until(out.exists, timeout=60, what="the child's report")
         assert child.ppid() == parent.pid

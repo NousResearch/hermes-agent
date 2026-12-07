@@ -21,10 +21,17 @@ import os
 import subprocess
 import sys
 from ctypes import wintypes
-from dataclasses import dataclass
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 
 _PROCESS_CREATE_PROCESS = 0x0080
 _PROCESS_DUP_HANDLE = 0x0040
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_SHELL_ACCESS = _PROCESS_QUERY_LIMITED_INFORMATION | _PROCESS_CREATE_PROCESS | _PROCESS_DUP_HANDLE
+_TOKEN_QUERY = 0x0008
+_TOKEN_ELEVATION = 20
+_TOKEN_SESSION_ID = 12
 _DUPLICATE_CLOSE_SOURCE = 0x1
 _DUPLICATE_SAME_ACCESS = 0x2
 _PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002
@@ -44,6 +51,8 @@ class ShellProcess:
     session: int | None
     same_user: bool
     elevated: bool | None
+    #: Open while the decision and the spawn use it, so the PID cannot be recycled in between.
+    handle: int = field(default=0, repr=False, compare=False)
 
 
 def should_hand_to_shell(*, own_elevated: bool, own_session: int | None, shell: ShellProcess | None) -> bool:
@@ -55,24 +64,63 @@ def should_hand_to_shell(*, own_elevated: bool, own_session: int | None, shell: 
                 and shell.session == own_session and shell.elevated is False)
 
 
-def desktop_shell() -> ShellProcess | None:
-    """The process owning this desktop's shell window, or None when there is none (no logon yet,
-    session 0)."""
-    from gateway.runtime_bootstrap_windows import _process_sid, _session_of
-    from hermes_dir_acl import process_elevation
+def _token_facts(k, process: int) -> tuple[str, int, int] | None:
+    """``(user SID, TokenElevation, TokenSessionId)`` of *process*'s token, None when unreadable."""
+    from gateway.runtime_bootstrap_windows import _token_sid
+
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)  # ty: ignore[missing-attribute]
+    advapi.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                           ctypes.POINTER(wintypes.DWORD)]
+    token = wintypes.HANDLE()
+    if not advapi.OpenProcessToken(process, _TOKEN_QUERY, ctypes.byref(token)):
+        return None
+    try:
+        values = []
+        for info_class in (_TOKEN_ELEVATION, _TOKEN_SESSION_ID):
+            value, size = wintypes.DWORD(), wintypes.DWORD()
+            if not advapi.GetTokenInformation(token, info_class, ctypes.byref(value), ctypes.sizeof(value),
+                                              ctypes.byref(size)):
+                return None
+            values.append(value.value)
+        return _token_sid(token), values[0], values[1]
+    except PermissionError:
+        return None
+    finally:
+        k.CloseHandle(token)
+
+
+@contextmanager
+def desktop_shell() -> Iterator[ShellProcess | None]:
+    """The process owning this desktop's shell window, held open for the block; None when there is
+    none (no logon yet, session 0) or it cannot be opened.
+
+    Every fact is read through that one handle, after the window is seen to still belong to its
+    PID, so a shell that exits meanwhile cannot hand its PID (and the checks) to another process."""
+    from gateway.runtime_bootstrap_windows import _process_sid
 
     user32 = ctypes.WinDLL("user32", use_last_error=True)  # ty: ignore[missing-attribute]
     user32.GetShellWindow.restype = wintypes.HWND
     user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    k = _kernel32()
+
+    def owner(window) -> int:
+        pid = wintypes.DWORD()
+        return pid.value if window and user32.GetWindowThreadProcessId(window, ctypes.byref(pid)) else 0
+
     window = user32.GetShellWindow()
-    pid = wintypes.DWORD()
-    if not window or not user32.GetWindowThreadProcessId(window, ctypes.byref(pid)) or not pid.value:
-        return None
+    pid = owner(window)
+    process = (k.OpenProcess(_SHELL_ACCESS, False, pid) or 0) if pid else 0
     try:
-        same_user = _process_sid(pid.value) == _process_sid(os.getpid())
-    except PermissionError:
-        same_user = False
-    return ShellProcess(pid.value, _session_of(pid.value), same_user, process_elevation(pid.value))
+        facts = _token_facts(k, process) if process and owner(window) == pid else None
+        if facts is None:
+            yield None
+            return
+        sid, elevated, session = facts
+        yield ShellProcess(pid, session, sid == _process_sid(os.getpid()), bool(elevated), handle=process)
+    finally:
+        if process:
+            k.CloseHandle(process)
 
 
 class _StartupInfoEx(ctypes.Structure):
@@ -129,8 +177,9 @@ def _attribute_list(k, parent: wintypes.HANDLE, inherited) -> ctypes.Array:
     return attrs
 
 
-def spawn_as_child_of(parent_pid: int, argv: list[str], *, cwd: str, env: dict[str, str], stdio_log: str) -> int:
-    """Start *argv* with *parent_pid* as its parent, so it runs on that process's token; its PID.
+def spawn_as_child_of(parent_process: int, argv: list[str], *, cwd: str, env: dict[str, str], stdio_log: str) -> int:
+    """Start *argv* with the process behind *parent_process* (a handle with ``PROCESS_CREATE_PROCESS``
+    and ``PROCESS_DUP_HANDLE``) as its parent, so it runs on that process's token; its PID.
 
     Hidden console and own process group, like a detached spawn; stdout and stderr append to
     *stdio_log*, stdin is NUL. A child inherits handles from its new parent, so the two are
@@ -138,8 +187,7 @@ def spawn_as_child_of(parent_pid: int, argv: list[str], *, cwd: str, env: dict[s
     import msvcrt
 
     k = _kernel32()
-    parent = wintypes.HANDLE(k.OpenProcess(_PROCESS_CREATE_PROCESS | _PROCESS_DUP_HANDLE, False, parent_pid))
-    _check(parent.value or 0, f"OpenProcess({parent_pid})")
+    parent = wintypes.HANDLE(parent_process)
     remote, attrs = [], None
     try:
         with open(stdio_log, "ab", buffering=0) as out, open(os.devnull, "rb") as nul:
@@ -169,7 +217,6 @@ def spawn_as_child_of(parent_pid: int, argv: list[str], *, cwd: str, env: dict[s
             k.DeleteProcThreadAttributeList(attrs)
         for dup in remote:  # the parent's copies: the child holds its own
             k.DuplicateHandle(parent, dup, None, None, 0, False, _DUPLICATE_CLOSE_SOURCE)
-        k.CloseHandle(parent)
 
 
 def _stdio_log() -> str:
@@ -194,16 +241,16 @@ def exit_if_handed_to_shell(exit_diag) -> None:
 
     if not process_elevation():
         return
-    shell = desktop_shell()
-    if not should_hand_to_shell(own_elevated=True, own_session=_session_of(os.getpid()), shell=shell):
-        exit_diag("gateway.elevated_start", shell=repr(shell), outcome="runs elevated: no filtered desktop shell")
-        return
-    argv = [sys.executable, *sys.orig_argv[1:]]
-    try:
-        # health: allow PS-P05 -- this same gateway relaunched: its own home and environment
-        pid = spawn_as_child_of(shell.pid, argv, cwd=os.getcwd(), env=dict(os.environ), stdio_log=_stdio_log())
-    except OSError as exc:
-        exit_diag("gateway.elevated_start", shell=repr(shell), outcome=f"runs elevated: relaunch failed: {exc}")
-        return
+    with desktop_shell() as shell:
+        if not should_hand_to_shell(own_elevated=True, own_session=_session_of(os.getpid()), shell=shell):
+            exit_diag("gateway.elevated_start", shell=repr(shell), outcome="runs elevated: no filtered desktop shell")
+            return
+        argv = [sys.executable, *sys.orig_argv[1:]]
+        try:
+            # health: allow PS-P05 -- this same gateway relaunched: its own home and environment
+            pid = spawn_as_child_of(shell.handle, argv, cwd=os.getcwd(), env=dict(os.environ), stdio_log=_stdio_log())
+        except OSError as exc:
+            exit_diag("gateway.elevated_start", shell=repr(shell), outcome=f"runs elevated: relaunch failed: {exc}")
+            return
     exit_diag("gateway.elevated_start", shell=repr(shell), outcome="relaunched unelevated", child_pid=pid)
     sys.exit(0)

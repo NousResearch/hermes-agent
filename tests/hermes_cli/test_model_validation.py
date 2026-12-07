@@ -225,6 +225,10 @@ class TestModelApiModeNormalization:
         assert opencode_model_api_mode("opencode-go", "muse-spark-1.2-contributor") == "codex_responses"
         assert opencode_model_api_mode("opencode-go", "opencode-go/muse-spark-1.2-contributor") == "codex_responses"
         assert opencode_model_api_mode("opencode-go", "muse-spark-1.2") == "codex_responses"
+        # subq on Go routes to Responses: a request whose history carries a tool result
+        # returns 400 on chat/completions.
+        assert opencode_model_api_mode("opencode-go", "subq-savant-1.4-free") == "codex_responses"
+        assert opencode_model_api_mode("opencode-go", "opencode-go/subq-savant-1.4-free") == "codex_responses"
         # Zen serves the standard Muse Spark variant on /v1/responses too.
         assert opencode_model_api_mode("opencode-zen", "muse-spark-1.2") == "codex_responses"
         assert opencode_model_api_mode("opencode-zen", "opencode-zen/muse-spark-1.2") == "codex_responses"

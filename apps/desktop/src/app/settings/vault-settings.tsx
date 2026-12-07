@@ -232,6 +232,24 @@ function useVaultOwnerRequest() {
   return { owner, requestGateway }
 }
 
+/** Bumped whenever the Add/Edit dialog opens or closes. A save records it when sent, and its late
+ *  answer touches the dialog only while that draft is still the open one: a save the user walked away
+ *  from never closes, or writes its error into, the next Add/Edit draft. */
+function useDraftGeneration() {
+  const generation = useRef(0)
+
+  return useMemo(
+    () => ({
+      bump: () => {
+        generation.current += 1
+      },
+      capture: () => ({ draftGen: generation.current }),
+      isCurrent: (sent?: { draftGen: number }) => sent?.draftGen === generation.current
+    }),
+    []
+  )
+}
+
 export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
   const { t } = useI18n()
   const v = t.settings.vault
@@ -258,6 +276,7 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
   // in refs the mutationFn consumes and wipes.
   const pendingMasterPassword = useRef('')
   const pendingSecret = useRef<null | Record<string, string>>(null)
+  const draft = useDraftGeneration()
 
   const { data: sourcesData, isPending: sourcesPending } = useQuery({
     enabled: gatewayState === 'open',
@@ -341,13 +360,15 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
   // Clears the secret fields with the rest of the form — the password/CVC
   // never outlive the dialog.
   const closeAdd = useCallback(() => {
+    draft.bump()
     setAddOpen(false)
     setEditing(null)
     setForm(EMPTY_FORM)
     setFormError(null)
-  }, [])
+  }, [draft])
 
   const openAdd = useCallback((prefill?: VaultPrefill) => {
+    draft.bump()
     setForm({
       ...EMPTY_FORM,
       kind: isVaultKind(prefill?.kind) ? prefill.kind : 'login',
@@ -357,14 +378,15 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
     setFormError(null)
     setEditing(null)
     setAddOpen(true)
-  }, [])
+  }, [draft])
 
   const openEdit = useCallback((item: VaultItem) => {
+    draft.bump()
     setForm(editForm(item))
     setFormError(null)
     setEditing(item)
     setAddOpen(true)
-  }, [])
+  }, [draft])
 
   // Deep link (`hermes://open/settings?tab=vault&kind=login&label=…&origin=…`,
   // e.g. relayed by the agent when a login is missing): open the Add dialog
@@ -392,6 +414,18 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
     [queryClient, VAULT_QUERY_KEY]
   )
 
+  // A save's error goes into the dialog it came from; when the user has since moved on, a toast instead.
+  const saveFailed = useCallback(
+    (err: unknown, message: string, sent?: { draftGen: number }) => {
+      if (draft.isCurrent(sent)) {
+        setFormError(message)
+      } else {
+        notifyError(err, message)
+      }
+    },
+    [draft]
+  )
+
   const addMutation = useMutation({
     mutationFn: async (payload: { kind: VaultKind; label: string; origin?: string }) => {
       const secret = pendingSecret.current
@@ -399,15 +433,18 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
 
       return requestGateway<{ id: string }>('vault.add', { ...payload, secret: secret ?? {} })
     },
-    onSuccess: () => {
+    onMutate: draft.capture,
+    onSuccess: (_data, _payload, sent) => {
       triggerHaptic('success')
       notify({ kind: 'info', message: v.added })
-      closeAdd()
+
+      if (draft.isCurrent(sent)) {
+        closeAdd()
+      }
+
       void invalidate()
     },
-    onError: err => {
-      setFormError(String(err instanceof Error ? err.message : err))
-    }
+    onError: (err, _payload, sent) => saveFailed(err, String(err instanceof Error ? err.message : err), sent)
   })
 
   const updateMutation = useMutation({
@@ -417,17 +454,21 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
 
       return requestGateway<{ id: string }>('vault.update', { ...payload, secret: secret ?? {} })
     },
-    onSuccess: () => {
+    onMutate: draft.capture,
+    onSuccess: (_data, _payload, sent) => {
       triggerHaptic('success')
       notify({ kind: 'info', message: v.updated })
-      closeAdd()
+
+      if (draft.isCurrent(sent)) {
+        closeAdd()
+      }
+
       void invalidate()
     },
-    onError: err => {
-      // An older backend has no vault.update: say so and keep the draft. Nothing was written, and
-      // a delete + re-add fallback could lose the item, so the user decides.
-      setFormError(isMissingRpcMethod(err) ? v.editUnsupported : String(err instanceof Error ? err.message : err))
-    }
+    // An older backend has no vault.update: say so and keep the draft. Nothing was written, and
+    // a delete + re-add fallback could lose the item, so the user decides.
+    onError: (err, _payload, sent) =>
+      saveFailed(err, isMissingRpcMethod(err) ? v.editUnsupported : String(err instanceof Error ? err.message : err), sent)
   })
 
   const submitAdd = useCallback(() => {

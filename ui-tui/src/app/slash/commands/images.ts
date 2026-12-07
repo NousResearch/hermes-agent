@@ -23,10 +23,19 @@ export const imagesCommands: SlashCommand[] = [
       const parts = arg.trim().split(/\s+/).filter(Boolean)
       const sub = (parts[0] ?? 'list').toLowerCase()
 
-      const detach = (path: string) => {
-        if (ctx.sid) {
-          void ctx.gateway.gw.request('image.detach', { path, session_id: ctx.sid }).catch(() => undefined)
+      // The reply is the only proof the gateway dropped anything: `detached: false` means the
+      // path was not staged in that session, and a failure means it may still be sent.
+      const detach = (image: { path: string; sid?: string }) => {
+        const target = image.sid ?? ctx.sid
+
+        if (!target) {
+          return Promise.resolve(false)
         }
+
+        return ctx.gateway.gw
+          .request<{ detached?: boolean }>('image.detach', { path: image.path, session_id: target })
+          .then(reply => reply?.detached !== false)
+          .catch(() => false)
       }
 
       if (sub === 'list') {
@@ -35,7 +44,7 @@ export const imagesCommands: SlashCommand[] = [
         }
 
         sys(`attached images (${pending.length}):`)
-        pending.forEach((path, index) => sys(`${index + 1}. ${path}`))
+        pending.forEach((image, index) => sys(`${index + 1}. ${image.path}`))
 
         return
       }
@@ -45,9 +54,20 @@ export const imagesCommands: SlashCommand[] = [
           return sys('no images attached')
         }
 
-        pending.forEach(path => detach(path))
+        void Promise.all(pending.map(detach)).then(results => {
+          const dropped = results.filter(Boolean).length
+          const failed = results.length - dropped
 
-        return sys(`cleared ${imageCount(pending.length)}`)
+          if (dropped) {
+            sys(`cleared ${imageCount(dropped)}`)
+          }
+
+          if (failed) {
+            sys(`could not drop ${imageCount(failed)} — it may still be sent`)
+          }
+        })
+
+        return
       }
 
       if (sub === 'remove') {
@@ -57,15 +77,17 @@ export const imagesCommands: SlashCommand[] = [
           return sys(usage)
         }
 
-        const path = pending[index - 1]
+        const image = pending[index - 1]
 
-        if (!path) {
+        if (!image) {
           return sys(`no attached image #${index}`)
         }
 
-        detach(path)
+        void detach(image).then(dropped => {
+          sys(dropped ? `removed image #${index}` : `could not drop image #${index} — it may still be sent`)
+        })
 
-        return sys(`removed image #${index}`)
+        return
       }
 
       sys(usage)

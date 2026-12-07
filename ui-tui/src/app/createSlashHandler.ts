@@ -106,11 +106,14 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
       }
 
       // By PATH, not by `attachments`: that list is built by `imageAttachments`, which drops every
-      // token without a MIME hint — and the gateway's attach replies carry none. On a legacy
-      // gateway the path list is the only complete one, and it is exactly where the image is
-      // staged server-side.
-      for (const path of submission?.images ?? []) {
-        void gw.request('image.detach', { path, session_id: sid }).catch(() => undefined)
+      // token without a MIME hint — and the gateway's attach replies carry none. `images` also
+      // remembers which session each was staged in, so a switch or fork cannot mis-target the drop.
+      for (const image of submission?.images ?? []) {
+        const target = image.sid ?? sid
+
+        if (target) {
+          void gw.request('image.detach', { path: image.path, session_id: target }).catch(() => undefined)
+        }
       }
     }
 

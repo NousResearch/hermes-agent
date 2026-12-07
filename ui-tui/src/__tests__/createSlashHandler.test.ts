@@ -1524,15 +1524,16 @@ describe('createSlashHandler', () => {
     })
 
     // The real shape on a legacy gateway: the attach reply has no MIME hint, so `attachments` is
-    // empty and only the path list is complete.
+    // empty and only the image list is complete. It also carries the session it was staged in, so
+    // a session switch cannot mis-target the drop.
     createSlashHandler(ctx)('/zzz', {
       attachments: [],
       expand: (text: string) => text,
-      images: ['/a.png']
+      images: [{ path: '/a.png', sid: 'staged-in' }]
     })
 
     await vi.waitFor(() => {
-      expect(ctx.gateway.gw.request).toHaveBeenCalledWith('image.detach', { path: '/a.png', session_id: 'sess' })
+      expect(ctx.gateway.gw.request).toHaveBeenCalledWith('image.detach', { path: '/a.png', session_id: 'staged-in' })
     })
   })
 
@@ -1553,7 +1554,7 @@ describe('createSlashHandler', () => {
     createSlashHandler(ctx)('/a-skill', {
       attachments: [{ mime: 'image/png', path: '/a.png' }],
       expand: (text: string) => text,
-      images: ['/a.png']
+      images: [{ path: '/a.png' }]
     })
 
     await vi.waitFor(() => {

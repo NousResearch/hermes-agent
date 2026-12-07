@@ -434,7 +434,9 @@ export function useSubmission(opts: UseSubmissionOptions) {
           slashRef.current(slash.command, {
             attachments: submission.attachments,
             expand: expandTokens(submissionTokens),
-            images: submissionTokens.filter(token => token.kind === 'image').map(token => token.path)
+            images: submissionTokens
+              .filter(token => token.kind === 'image')
+              .map(token => ({ path: token.path, ...(token.sid ? { sid: token.sid } : {}) }))
           })
         }
 

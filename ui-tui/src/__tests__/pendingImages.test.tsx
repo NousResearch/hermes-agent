@@ -165,12 +165,25 @@ it('drops only the newest image and leaves the typed draft alone', async () => {
   expect(h.composer.actions.dropLastImage()).toBe(false)
 })
 
-const twoImages = ['/a.png', '/b.png']
+it('detaches under the session the image was staged in, even after a switch', async () => {
+  const h = mount()
+  await settle()
+  await h.attach(['/a.png'])
+  await settle()
+
+  patchUiState({ sid: 'other-session' })
+  h.composer.actions.dropLastImage()
+  await settle()
+
+  expect(h.request).toHaveBeenCalledWith('image.detach', { path: '/a.png', session_id: 'sess' })
+})
+
+const twoImages = [{ path: '/a.png' }, { path: '/b.png' }]
 
 /** `/images` works from the images the submitted draft carried; no backend lookup needed. */
-function runImages(arg: string, images: string[] = []) {
+function runImages(arg: string, images: Array<{ path: string; sid?: string }> = []) {
   const sys = vi.fn()
-  const request = vi.fn(async (_method: string, _params?: Record<string, unknown>) => ({}))
+  const request = vi.fn(async (_method: string, _params?: Record<string, unknown>) => ({ detached: true }))
   const ctx: any = { gateway: { gw: { request } }, images, sid: 'sess', transcript: { sys } }
 
   imagesCommands[0]!.run(arg, ctx, `/images ${arg}`.trim())
@@ -195,9 +208,34 @@ it('/images says so when nothing is attached', async () => {
 
 it('/images remove detaches the image at that number', async () => {
   const { request, sys } = runImages('remove 2', twoImages)
+  await settle()
 
   expect(request).toHaveBeenCalledWith('image.detach', { path: '/b.png', session_id: 'sess' })
   expect(sys).toHaveBeenCalledWith('removed image #2')
+})
+
+it('/images remove targets the session the image was staged in, not the current one', async () => {
+  const { request, sys } = runImages('remove 1', [{ path: '/a.png', sid: 'older-session' }])
+  await settle()
+
+  expect(request).toHaveBeenCalledWith('image.detach', { path: '/a.png', session_id: 'older-session' })
+  expect(sys).toHaveBeenCalledWith('removed image #1')
+})
+
+it('/images remove says so when the gateway did not drop it', async () => {
+  const sys = vi.fn()
+  const request = vi.fn(async () => ({ detached: false }))
+  const ctx: any = {
+    gateway: { gw: { request } },
+    images: [{ path: '/a.png' }],
+    sid: 'sess',
+    transcript: { sys }
+  }
+
+  imagesCommands[0]!.run('remove 1', ctx, '/images remove 1')
+  await settle()
+
+  expect(sys).toHaveBeenCalledWith('could not drop image #1 — it may still be sent')
 })
 
 it('/images remove rejects a number that is not attached', async () => {
@@ -209,6 +247,7 @@ it('/images remove rejects a number that is not attached', async () => {
 
 it('/images clear detaches every image and reports how many', async () => {
   const { request, sys } = runImages('clear', twoImages)
+  await settle()
 
   expect(request.mock.calls.map(([, params]) => (params as any).path)).toEqual(['/a.png', '/b.png'])
   expect(sys).toHaveBeenCalledWith('cleared 2 images')

@@ -258,6 +258,34 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
   }, [historyDraftRef, setComposerTokens, setHistoryIdx, setInput, setInputBuf, setPasteSpan, setQueueEdit])
 
   /**
+   * Drop one staged image at the gateway and tell the user when that did not work. The chip is
+   * already gone from the draft by then, so a silent failure reads as success while the gateway
+   * still splices the file into the next turn.
+   */
+  const detachImage = useCallback(
+    (path: string, sid?: string | null) => {
+      const target = sid ?? getUiState().sid
+
+      if (!target) {
+        return Promise.resolve()
+      }
+
+      const name = path.split(/[\\/]/).pop() || path
+
+      return gw.request<{ detached?: boolean }>('image.detach', { path, session_id: target })
+        .then(reply => {
+          if (reply?.detached === false) {
+            sys(`warning: ${name} was not staged in session ${target} — it may still be sent`)
+          }
+        })
+        .catch(() => {
+          sys(`warning: could not drop ${name} — it may still be sent`)
+        })
+    },
+    [gw, sys]
+  )
+
+  /**
    * Fold the expanded paste back into a chip; its payload is the text as
    * edited. A span that can't fold (another chip landed inside it) just stops
    * being a paste: its text stays in the draft as typed text.
@@ -332,14 +360,14 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
 
       for (const token of gone) {
         if (token.kind === 'image' && !gw.isCanonical) {
-          void gw.request('image.detach', { path: token.path, session_id: getUiState().sid }).catch(() => {})
+          void detachImage(token.path, token.sid)
         }
       }
 
       gone.forEach(token => unlanded.current.delete(token))
       setComposerTokens(prev => prev.filter(token => !gone.includes(token)))
     },
-    [gw, setComposerTokens]
+    [detachImage, gw, setComposerTokens]
   )
 
   const discardToken = useCallback(
@@ -348,10 +376,10 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
       const shared = tokensRef.current.some(t => t.kind === 'image' && t.path === token.path)
 
       if (token.kind === 'image' && !shared && !gw.isCanonical) {
-        void gw.request('image.detach', { path: token.path, session_id: getUiState().sid }).catch(() => {})
+        void detachImage(token.path, token.sid)
       }
     },
-    [gw, setComposerTokens]
+    [detachImage, gw, setComposerTokens]
   )
 
   /**
@@ -368,17 +396,12 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
       return false
     }
 
-    const sid = getUiState().sid
-
-    if (sid) {
-      void gw.request('image.detach', { path: token.path, session_id: sid }).catch(() => {})
-    }
-
+    void detachImage(token.path, token.sid)
     setComposerTokens(prev => prev.filter(candidate => candidate !== token))
     setInput(prev => stripImageLabels(prev, [token]))
 
     return true
-  }, [gw, setComposerTokens, setInput])
+  }, [detachImage, setComposerTokens, setInput])
 
   /**
    * Abandon the draft AND release what it was holding. Ctrl+C / Esc Esc / a cancelled queue edit
@@ -387,18 +410,14 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
    * on the next ordinary turn instead.
    */
   const discardDraft = useCallback(() => {
-    const sid = getUiState().sid
-
-    if (sid) {
-      for (const token of tokensRef.current) {
-        if (token.kind === 'image') {
-          void gw.request('image.detach', { path: token.path, session_id: sid }).catch(() => {})
-        }
+    for (const token of tokensRef.current) {
+      if (token.kind === 'image') {
+        void detachImage(token.path, token.sid)
       }
     }
 
     clearIn()
-  }, [clearIn, gw])
+  }, [clearIn, detachImage])
 
   /**
    * A result inserting `text` at `cursor` of the draft it started on. Other
@@ -484,7 +503,8 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
         kind: 'image',
         label,
         path: attached.path ?? '',
-        ...(attached.mime ? { mime: attached.mime } : {})
+        ...(attached.mime ? { mime: attached.mime } : {}),
+        ...(getUiState().sid ? { sid: getUiState().sid! } : {})
       }
 
       setComposerTokens(prev => trimTokens([...prev, token]))

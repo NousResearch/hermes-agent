@@ -4,9 +4,9 @@ import type { SlashHandlerContext, UiState } from '../interfaces.js'
 
 export interface SlashRunCtx extends SlashHandlerContext {
   flight: number
-  /** Paths of the images the submitted draft was carrying, in chip order. Lets a command list and
-   *  drop them without asking the backend to enumerate what it has staged. */
-  images?: readonly string[]
+  /** The images the submitted draft was carrying, in chip order, with the session each was staged
+   *  in. Lets a command list and drop them without asking the backend to enumerate what it holds. */
+  images?: ReadonlyArray<{ path: string; sid?: string }>
   guarded: <T>(fn: (r: T) => void) => (r: null | T) => void
   guardedErr: (e: unknown) => void
   /** False for a command this TUI cannot run (`tuiOffersSlashCommand`): listings leave it out. */

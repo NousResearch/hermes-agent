@@ -596,9 +596,9 @@ export interface GatewayEventHandlerContext {
 export interface SlashSubmission {
   attachments: Array<{ path: string; mime: string }>
   expand: (text: string) => string
-  /** Paths of the images the draft was carrying, in chip order, whether or not they carry a MIME
-   *  hint. A command that manages attachments works from these. */
-  images?: string[]
+  /** The images the draft was carrying, in chip order, each with the session it was staged in.
+   *  A command that manages attachments works from these rather than from the MIME-gated list. */
+  images?: Array<{ path: string; sid?: string }>
 }
 
 /** `typed` is false for programmatic calls (a picker re-issuing `/model <x>`, the backend's alias
@@ -758,5 +758,14 @@ export interface AppOverlaysProps {
  * path, used to detach the image when its token is deleted.
  */
 export type ComposerToken =
-  | { index: number; kind: 'image'; label: string; path: string; mime?: string; text?: undefined }
+  | {
+      index: number
+      kind: 'image'
+      label: string
+      path: string
+      mime?: string
+      /** Session the image was staged in, so a drop still targets it after a session switch. */
+      sid?: string
+      text?: undefined
+    }
   | { index?: undefined; kind: 'paste'; label: string; path?: string; text: string }

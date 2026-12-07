@@ -293,10 +293,15 @@ _ENV_BUILDERS = {"local": _build_local_env, "docker": _build_docker_env, "modal"
 _BOUND_ENV_TYPES = frozenset({"device"})
 
 
+def bound_env_type(overrides: dict[str, Any]) -> Optional[str]:
+    """The bound backend a task's overrides name (``device``), else None."""
+    bound = overrides.get("env_type")
+    return bound if bound in _BOUND_ENV_TYPES else None
+
+
 def task_env_type(config: dict[str, Any], overrides: dict[str, Any]) -> str:
     """The backend a task runs on: its bound backend override, else the configured one."""
-    bound = overrides.get("env_type")
-    return bound if bound in _BOUND_ENV_TYPES else config["env_type"]
+    return bound_env_type(overrides) or config["env_type"]
 
 
 def _build_hosted_env(*, env_type, image, cwd, timeout, cc, **_):

@@ -118,6 +118,17 @@ describe('HADESK-322 redesign click targets', () => {
       axes: ['height']
     },
     {
+      file: 'app/capabilities/connectors/redesign/connections.css',
+      selector: ":root[data-shell='portal'] .conn-chips-clear",
+      axes: ['height']
+    },
+    {
+      file: 'app/capabilities/connectors/redesign/connections.css',
+      selector:
+        ":root[data-shell='portal'] .conn-cta-btn, :root[data-shell='portal'] :is(button, a)[data-size][data-variant][data-variant='secondary'].conn-cta-btn",
+      axes: ['height']
+    },
+    {
       file: 'app/capabilities/connectors/redesign/connections-sheet.css',
       selector: ":root[data-shell='portal'] .conn-sheet-actions :is(button, a)[data-size][data-variant]",
       axes: ['height']
@@ -133,6 +144,12 @@ describe('HADESK-322 redesign click targets', () => {
       expect(side, `${selector} ${axis}`).not.toBeNull()
       expect(side!, `${selector} ${axis}`).toBeGreaterThanOrEqual(MIN_TARGET_PX)
     }
+  })
+
+  it('stretches .portal-session-open to fill its 30-40px sidebar row', () => {
+    const decls = declarations(read('app/chat/sidebar/portal/portal-sidebar.css'), '.portal-session-open')
+
+    expect(decls.get('align-self')).toBe('stretch')
   })
 
   it('names the floor once, as a token', () => {

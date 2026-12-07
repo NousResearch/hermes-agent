@@ -426,6 +426,7 @@
   display: inline-flex;
   align-items: center;
   height: auto;
+  min-height: var(--portal-target-min);
   padding: 0;
   border: 0;
   border-radius: var(--portal-radius-control);

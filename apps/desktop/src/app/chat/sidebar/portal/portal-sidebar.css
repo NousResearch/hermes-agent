@@ -826,6 +826,7 @@ button.portal-section-title:hover {
 .portal-session-open {
   display: flex;
   flex: 1;
+  align-self: stretch;
   min-width: 0;
   align-items: center;
   color: inherit;

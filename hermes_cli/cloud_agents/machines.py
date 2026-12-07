@@ -22,107 +22,63 @@ of the snapshot and every install listing settles it.
 
 from __future__ import annotations
 
-import contextvars
-import threading
+import concurrent.futures
 import time
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from typing import Any, Optional
 
 from hermes_cli import gateway_connections as store
-from hermes_cli.cloud_agents import accounts, portal, sync
+from hermes_cli.cloud_agents import accounts, portal, state, sync
 from hermes_cli.cloud_agents.accounts import Account
 from hermes_cli.cloud_agents.portal import CloudAgentsError, Session
 from hermes_cli.cloud_agents.self_id import SelfIdentity, own_identity
+from hermes_cli.cloud_agents.state import AccountListing, SCOPE_MESSAGE, SCOPE_REFUSED, SCOPE_REQUIRED
 
 STALE_AFTER_S = 60.0
 SNAPSHOT_WAIT_S = 1.0
 #: The longest a caller waits on a re-list it needs the answer of (one portal listing).
 RELIST_WAIT_S = 20.0
-
-
-@dataclass(frozen=True)
-class AccountListing:
-    machines: tuple[dict, ...] = ()
-    org: Optional[dict] = None
-    listed_at: Optional[float] = None
-    error: Optional[str] = None
-    error_code: Optional[str] = None
-    loading: bool = False
-    seq: int = 0
-
-
-_listings: dict[str, AccountListing] = {}
-_relisting: dict[str, threading.Thread] = {}
-_lock = threading.Lock()
-#: Listings are numbered as they start (one counter for every account: an install account's id
-#: may change once its listing names its team); the newest number landed per account id.
-_started = 0
-_landed: dict[str, int] = {}
-#: Accounts whose portal refused the machine-pass exchange (``exchange_unsupported``).
-no_exchange: set[str] = set()
-#: Accounts whose token lacks ``cloud_agents:manage`` (the portal's 403 ``insufficient_scope``; a
-#: login made before the scope existed), with when the portal said so. The account shows
-#: ``errorCode: cloud_scope_required`` (``canConnect``/``canCreate`` false) and re-lists on the normal
-#: schedule, not on every snapshot, until a listing succeeds. The portal adds the scope only at a
-#: consented sign-in, never on refresh: ``hermes auth add nous`` (or the Providers page) clears it.
-no_scope: dict[str, float] = {}
-SCOPE_REFUSED = "insufficient_scope"
-SCOPE_REQUIRED = "cloud_scope_required"
-_SCOPE_MESSAGE = "Sign in to Nous again to open machines from this account."
-#: Accounts whose machine-pass exchange the portal refused for scope, by the login grant it refused
-#: (:attr:`Session.grant`): a listing may still succeed with that login (it is not proof of the
-#: scope), a refresh keeps the grant (its new token is refused the same), and a new sign-in is a new
-#: grant, so the mark clears itself without a sign-in hook.
-no_pass: dict[str, str] = {}
+_SCOPE_MESSAGE = SCOPE_MESSAGE
 
 
 def note_refusal(account_id: str, exc: CloudAgentsError, session: Optional[Session] = None) -> None:
     """Remember what a portal refusal says about *account_id* (no exchange, or no Cloud scope).
     With *session* (a refused machine-pass exchange), the refused login is remembered too."""
-    if exc.code == "exchange_unsupported":
-        no_exchange.add(account_id)
-    elif exc.code == SCOPE_REFUSED:
-        no_scope[account_id] = time.time()
-        if session is not None:
-            no_pass[account_id] = session.grant
+    state.store.note_refusal(account_id, exc, session)
 
 
 def pass_refused(account_id: str, session: Session) -> bool:
     """The portal refused a machine pass to this login grant (it lacks the Cloud scope)."""
-    return no_pass.get(account_id) == session.grant
+    return state.store.pass_refused(account_id, session)
 
 
 def listing(account_id: str) -> AccountListing:
-    with _lock:
-        return _listings.get(account_id, AccountListing())
+    return state.store.listing(account_id)
 
 
 def _store(account_id: str, value: AccountListing) -> None:
-    with _lock:
-        _listings[account_id] = value
+    state.store.set_listing(account_id, value)
 
 
 def _next_listing() -> int:
-    global _started
-    with _lock:
-        _started += 1
-        return _started
+    return state.store.next_seq()
 
 
 def _land(account_id: str, seq: int) -> bool:
     """Claim *account_id* for listing *seq*: False when a listing that started later has landed."""
-    with _lock:
-        if _landed.get(account_id, 0) > seq:
-            return False
-        _landed[account_id] = seq
-        return True
+    return state.store.claim_seq(account_id, seq)
 
 
-def _store_if_newest(account_id: str, seq: int, value: AccountListing) -> None:
-    with _lock:
-        if _landed.get(account_id, 0) <= seq:
-            _landed[account_id] = seq
-            _listings[account_id] = value
+def _store_if_newest(
+    account_id: str,
+    seq: int,
+    value: AccountListing,
+    *,
+    clear_listing_scope_refusal: bool = False,
+) -> None:
+    state.store.store_listing_if_newest(
+        account_id, seq, value, clear_listing_scope_refusal=clear_listing_scope_refusal
+    )
 
 
 def _rekeyed(account: Account, org: Optional[dict]) -> Account:
@@ -151,9 +107,12 @@ def ingest(account: Account, body: dict[str, Any], is_self: SelfIdentity, seq: i
     sync.reconcile(sync.Listing(account.id, team, machines), is_self.matches,
                    lambda: accounts.is_held(account) and _land(account.id, seq))
     if accounts.is_held(account):
-        no_scope.pop(account.id, None)
-        _store_if_newest(account.id, seq, AccountListing(machines=machines, org=body.get("org") or account.org,
-                                                         listed_at=time.time(), seq=seq))
+        _store_if_newest(
+            account.id,
+            seq,
+            AccountListing(machines=machines, org=body.get("org") or account.org, listed_at=time.time(), seq=seq),
+            clear_listing_scope_refusal=True,
+        )
     return account
 
 
@@ -181,25 +140,14 @@ def relist(account: Account, session: Session, is_self: SelfIdentity) -> Account
         return account
 
 
-def _start_relist(account: Account, session: Session, is_self: SelfIdentity) -> Optional[threading.Thread]:
-    with _lock:
-        running = _relisting.get(account.id)
-        if running is not None and running.is_alive():
-            return running
-        thread = threading.Thread(target=contextvars.copy_context().run, args=(relist, account, session, is_self),
-                                  name=f"cloud-relist-{account.id}", daemon=True)
-        _relisting[account.id] = thread
-        # Started under the lock: until start() returns the thread is not alive, and a caller that
-        # saw it registered but not alive would start a second listing beside it.
-        thread.start()
-    return thread
+def _start_relist(account: Account, session: Session, is_self: SelfIdentity) -> concurrent.futures.Future[Any]:
+    return state.store.submit_relist(account.id, lambda: relist(account, session, is_self))
 
 
 def relist_now(account: Account, session: Session, is_self: SelfIdentity) -> None:
     """Re-list *account* and wait for it, joining a re-list already running for it."""
-    thread = _start_relist(account, session, is_self)
-    if thread is not None:
-        thread.join(RELIST_WAIT_S)
+    future = _start_relist(account, session, is_self)
+    concurrent.futures.wait([future], timeout=RELIST_WAIT_S)
 
 
 def list_in_background(is_self: Optional[SelfIdentity] = None) -> None:
@@ -211,21 +159,16 @@ def list_in_background(is_self: Optional[SelfIdentity] = None) -> None:
 
 
 def _stale(account_id: str, now: float) -> bool:
-    refused = no_scope.get(account_id)
-    if refused is not None and now - refused <= STALE_AFTER_S:
-        return False
-    listed = listing(account_id).listed_at
-    return listed is None or now - listed > STALE_AFTER_S
+    return state.store.is_stale(account_id, now, STALE_AFTER_S)
 
 
 def snapshot(is_self: SelfIdentity) -> dict[str, Any]:
     """Cached listings; stale ones re-list in the background (this waits for them at most 1 s)."""
     pairs = accounts.sessions()
     now = time.time()
-    threads = [t for a, s in pairs if _stale(a.id, now) and (t := _start_relist(a, s, is_self))]
-    deadline = time.monotonic() + SNAPSHOT_WAIT_S
-    for thread in threads:
-        thread.join(max(0.0, deadline - time.monotonic()))
+    futures = [_start_relist(a, s, is_self) for a, s in pairs if _stale(a.id, now)]
+    if futures:
+        concurrent.futures.wait(futures, timeout=SNAPSHOT_WAIT_S)
     return build(is_self)
 
 
@@ -273,7 +216,7 @@ def _account_snapshot(account: Account, session: Session, rows: list[dict],
                       disconnected: set[tuple[str, str]], is_self: SelfIdentity) -> dict[str, Any]:
     account_id = accounts.listed_id(account)
     entry = listing(account_id)
-    refused = pass_refused(account_id, session)
+    can_create, can_connect, refused = state.store.capabilities(account_id, session)
     if entry.error_code is None and refused:
         # Listed fine, but this login cannot open them: the card asks for a new sign-in.
         entry = replace(entry, error_code=SCOPE_REQUIRED)
@@ -281,9 +224,8 @@ def _account_snapshot(account: Account, session: Session, rows: list[dict],
     if entry.listed_at is not None:
         machines += [_missing(r, account_id) for r in sync.missing_rows({"connections": rows}, account_id,
                                                                         (m["id"] for m in entry.machines))]
-    scoped = account_id not in no_scope and not refused
-    return {"account": {**account.public(), "org": entry.org or account.org, "canCreate": scoped,
-                        "canConnect": scoped and account_id not in no_exchange},
+    return {"account": {**account.public(), "org": entry.org or account.org, "canCreate": can_create,
+                        "canConnect": can_connect},
             "machines": machines, "state": _state(entry), "error": entry.error, "errorCode": entry.error_code,
             "listedAt": int(entry.listed_at * 1000) if entry.listed_at else None}
 
@@ -361,9 +303,4 @@ def reconnect(account: Account, session: Session, machine_id: str, is_self: Self
 
 
 def forget(account_id: str) -> None:
-    with _lock:
-        _listings.pop(account_id, None)
-        _landed.pop(account_id, None)
-    no_exchange.discard(account_id)
-    no_scope.pop(account_id, None)
-    no_pass.pop(account_id, None)
+    state.store.forget_account(account_id)

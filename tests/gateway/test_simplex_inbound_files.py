@@ -3,6 +3,9 @@
 Drives the real adapter with the real GatewayRunner authorization callback wired as startup wires it;
 only the daemon WebSocket write is stubbed.
 """
+import asyncio
+import copy
+
 import pytest
 
 from gateway.config import GatewayConfig, Platform, PlatformConfig
@@ -77,7 +80,8 @@ async def test_voice_note_is_received_only_for_authorized_senders(simplex):
     await adapter._handle_event({"resp": {"type": "newChatItems", "chatItems": [
         _chat_item(OWNER, file_id=22, file_name="note.m4a", msg_type="voice", text="")]}})
     assert sent == ["/freceive 22"]
-    assert 22 in adapter._pending_file_transfers
+    assert f"direct:{OWNER}:22" in adapter._pending_file_transfers
+    await adapter.disconnect()
 
 
 def _group_item(group_id, member_id, *, file_id):
@@ -115,3 +119,136 @@ async def test_unknown_chat_or_unwired_check_receives_nothing(simplex):
     await _descr_ready(adapter, _chat_item(OWNER, file_id=42, file_name="doc.pdf"), 42)
 
     assert sent == []
+
+
+@pytest.mark.asyncio
+async def test_rcv_invitation_with_populated_path_is_deferred_until_complete(simplex, tmp_path):
+    """Daemons can populate fileSource.filePath during rcvInvitation while the file is missing
+    or 0 bytes (#55180); it must wait for rcvFileComplete instead of failing admission."""
+    adapter, sent, events = simplex
+    target = tmp_path / "my_report_2026.pdf"
+    target.write_bytes(b"")  # 0-byte placeholder while transfer is still rcvInvitation
+    item = _chat_item(OWNER, file_id=57, file_name="my_report_2026.pdf", text="please review")
+    item["chatItem"]["file"]["fileSource"] = {"filePath": str(target)}
+    item["chatItem"]["file"]["fileStatus"] = {"type": "rcvInvitation"}
+
+    await adapter._handle_event({"resp": {"type": "newChatItems", "chatItems": [item]}})
+    assert sent == ["/freceive 57"]
+    assert events == []
+    assert f"direct:{OWNER}:57" in adapter._pending_file_transfers
+
+    target.write_bytes(b"%PDF-1.4\nbody")
+    done = copy.deepcopy(item)
+    done["chatItem"]["file"]["fileStatus"] = {"type": "rcvComplete"}
+    await adapter._handle_event({"resp": {
+        "type": "rcvFileComplete", "rcvFileTransfer": {"fileId": 57}, "chatItem": done}})
+
+    assert len(events) == 1
+    assert events[0].media_urls == [str(target)]
+    assert events[0].media_filenames == ["my_report_2026.pdf"]
+    assert events[0].message_type.value == "document"
+    assert events[0].text == "please review"
+    assert adapter._pending_file_transfers == {}
+    await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_completion_path_read_from_rcv_file_transfer_without_chat_item(simplex, tmp_path):
+    """Some daemon versions report filePath only on rcvFileTransfer and omit chatItem."""
+    adapter, sent, events = simplex
+    item = _chat_item(OWNER, file_id=71, file_name="x.png", msg_type="image", text="")
+    await _descr_ready(adapter, item, 71)
+    await adapter._handle_event({"resp": {"type": "newChatItems", "chatItems": [item]}})
+    # rcvFileDescrReady + newChatItems must only send /freceive once.
+    assert sent == ["/freceive 71"]
+
+    png = tmp_path / "x.png"
+    png.write_bytes(b"\x89PNG\r\n")
+    await adapter._handle_event({"resp": {
+        "type": "rcvFileComplete",
+        "rcvFileTransfer": {"fileId": 71, "fileSource": {"filePath": str(png)}}}})
+
+    assert [e.media_urls for e in events] == [[str(png)]]
+    assert events[0].message_type.value == "photo"
+    await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_same_file_id_across_two_contacts_delivers_both(simplex, tmp_path, monkeypatch):
+    """fileId uniqueness across conversations is undocumented; keys must be chat-scoped."""
+    adapter, _sent, events = simplex
+    other_owner = 5
+    monkeypatch.setenv("SIMPLEX_ALLOWED_USERS", f"{OWNER},{other_owner}")
+
+    first = tmp_path / "a.pdf"
+    second = tmp_path / "b.pdf"
+    first.write_bytes(b"%PDF-1")
+    second.write_bytes(b"%PDF-2")
+
+    item_a = _chat_item(OWNER, file_id=7, file_name="a.pdf", text="from A")
+    item_b = _chat_item(other_owner, file_id=7, file_name="b.pdf", text="from B")
+    await adapter._handle_event({"resp": {"type": "newChatItems", "chatItems": [item_a, item_b]}})
+    assert len(adapter._pending_file_transfers) == 2
+
+    done_a = copy.deepcopy(item_a)
+    done_a["chatItem"]["file"]["fileSource"] = {"filePath": str(first)}
+    done_b = copy.deepcopy(item_b)
+    done_b["chatItem"]["file"]["fileSource"] = {"filePath": str(second)}
+    await adapter._handle_event({"resp": {"type": "rcvFileComplete", "chatItem": done_a}})
+    await adapter._handle_event({"resp": {"type": "rcvFileComplete", "chatItem": done_b}})
+
+    assert [(e.source.chat_id, e.media_urls) for e in events] == [
+        (str(OWNER), [str(first)]),
+        (str(other_owner), [str(second)]),
+    ]
+    await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_stalled_transfer_timeout_delivers_caption_and_disconnect_clears_state(simplex):
+    adapter, _sent, events = simplex
+    adapter._file_wait_seconds = 0.05
+    delivered = asyncio.Event()
+
+    def _capture_text(event):
+        events.append(event)
+        delivered.set()
+
+    adapter._enqueue_text_event = _capture_text
+
+    await adapter._handle_event({"resp": {"type": "newChatItems", "chatItems": [
+        _chat_item(OWNER, file_id=81, file_name="stuck.pdf", text="still send text")]}})
+    assert events == []
+    await asyncio.wait_for(delivered.wait(), timeout=1.0)
+
+    assert len(events) == 1
+    assert events[0].text == "still send text"
+    assert events[0].media_urls == []
+    assert adapter._pending_file_transfers == {}
+
+    # Pending transfer + timeout + requested state are cleared on disconnect.
+    await adapter._handle_event({"resp": {"type": "newChatItems", "chatItems": [
+        _chat_item(OWNER, file_id=82, file_name="stuck2.pdf", text="bye")]}})
+    assert adapter._pending_file_transfers
+    assert adapter._pending_file_timeouts
+    await adapter.disconnect()
+    assert adapter._pending_file_transfers == {}
+    assert adapter._pending_file_timeouts == {}
+    assert adapter._requested_files == {}
+
+
+@pytest.mark.asyncio
+async def test_unauthorized_non_audio_file_is_never_requested_or_parked(simplex, tmp_path):
+    adapter, sent, events = simplex
+    adapter._enqueue_text_event = events.append
+    item = _chat_item(STRANGER, file_id=91, file_name="secret.pdf", text="check this")
+    item["chatItem"]["file"]["fileStatus"] = {"type": "rcvInvitation"}
+    item["chatItem"]["file"]["fileSource"] = {"filePath": str(tmp_path / "missing.pdf")}
+
+    await adapter._handle_event({"resp": {"type": "newChatItems", "chatItems": [item]}})
+
+    assert sent == []
+    assert adapter._pending_file_transfers == {}
+    # Still dispatched (text-only) so the runner's deny/pairing flow executes.
+    assert [e.source.user_id for e in events] == [str(STRANGER)]
+    assert events[0].media_urls == []

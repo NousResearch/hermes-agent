@@ -443,7 +443,7 @@ async def test_incomplete_file_is_delivered_on_rcv_file_complete(tmp_path, file_
     await adapter._handle_chat_item(_pending_file_chat_item(file_name))
 
     adapter.handle_message.assert_not_awaited()
-    assert 7 in adapter._pending_file_transfers
+    assert "direct:42:7" in adapter._pending_file_transfers
     sent = json.loads(adapter._ws.send.await_args.args[0])
     assert sent["cmd"] == "/freceive 7"
 
@@ -453,26 +453,29 @@ async def test_incomplete_file_is_delivered_on_rcv_file_complete(tmp_path, file_
     adapter.handle_message.assert_awaited_once()
     event = adapter.handle_message.await_args.args[0]
     assert event.media_urls == [path]
+    assert event.media_filenames == [file_name]
     assert event.message_type == getattr(MessageType, message_type)
     assert event.text == "here you go"
-    assert 7 not in adapter._pending_file_transfers
+    assert "direct:42:7" not in adapter._pending_file_transfers
+    await adapter.disconnect()
 
 
 @pytest.mark.asyncio
 async def test_rcv_file_complete_before_new_chat_items_delivers_once(tmp_path):
     """XFTP downloads start on rcvFileDescrReady, so completion can overtake newChatItems."""
     adapter = _file_adapter()
-    path = str(tmp_path / "photo.jpg")
+    path = tmp_path / "photo.jpg"
+    path.write_bytes(b"\xff\xd8\xff\xd9")
 
-    await adapter._handle_event(_rcv_file_complete(path, "photo.jpg"))
+    await adapter._handle_event(_rcv_file_complete(str(path), "photo.jpg"))
     adapter.handle_message.assert_awaited_once()
-    assert adapter.handle_message.await_args.args[0].media_urls == [path]
+    assert adapter.handle_message.await_args.args[0].media_urls == [str(path)]
 
-    # The late newChatItems, with or without the path, must not deliver it again
+    # The late newChatItems, with or without the completed path, must not deliver it again
     # nor start a second transfer.
     adapter._ws.send.reset_mock()
     await adapter._handle_chat_item(_pending_file_chat_item("photo.jpg"))
-    await adapter._handle_chat_item(_make_file_chat_item(path, "photo.jpg"))
+    await adapter._handle_chat_item(_make_file_chat_item(str(path), "photo.jpg"))
     adapter.handle_message.assert_awaited_once()
     adapter._ws.send.assert_not_awaited()
     assert adapter._pending_file_transfers == {}
@@ -481,10 +484,11 @@ async def test_rcv_file_complete_before_new_chat_items_delivers_once(tmp_path):
 @pytest.mark.asyncio
 async def test_completed_file_in_new_chat_items_is_not_redelivered(tmp_path):
     adapter = _file_adapter()
-    path = str(tmp_path / "order.pdf")
+    path = tmp_path / "order.pdf"
+    path.write_bytes(b"%PDF-1.4\n")
 
-    await adapter._handle_chat_item(_make_file_chat_item(path, "order.pdf"))
-    await adapter._handle_event(_rcv_file_complete(path, "order.pdf"))
+    await adapter._handle_chat_item(_make_file_chat_item(str(path), "order.pdf"))
+    await adapter._handle_event(_rcv_file_complete(str(path), "order.pdf"))
 
     adapter.handle_message.assert_awaited_once()
 
@@ -496,16 +500,17 @@ async def test_rcv_file_complete_without_path_delivers_nothing():
     await adapter._handle_event(_rcv_file_complete("", "photo.jpg"))
 
     adapter.handle_message.assert_not_awaited()
-    assert 7 in adapter._pending_file_transfers
+    assert "direct:42:7" in adapter._pending_file_transfers
+    await adapter.disconnect()
 
 
 def test_delivered_file_ids_are_bounded():
     adapter = _adapter_with_ws()
     adapter._max_delivered_files = 3
     for file_id in range(5):
-        assert adapter._mark_file_delivered(file_id)
-    assert list(adapter._delivered_file_ids) == [2, 3, 4]
-    assert not adapter._mark_file_delivered(4)
+        assert adapter._mark_file_delivered(f"direct:42:{file_id}")
+    assert list(adapter._delivered_file_ids) == ["direct:42:2", "direct:42:3", "direct:42:4"]
+    assert not adapter._mark_file_delivered("direct:42:4")
 
 
 

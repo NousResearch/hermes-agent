@@ -171,6 +171,7 @@ def test_mcp_handler_refuses_a_read_only_call_on_the_live_hints(monkeypatch):
     monkeypatch.setattr(handlers, "_trust_gate_check", lambda *_a: None)
     monkeypatch.setattr(handlers, "_check_circuit_breaker", lambda _s: None)
     monkeypatch.setattr(handlers, "_acquire_call_server", lambda *_a: (reached.append("connected") or object(), None))
+    monkeypatch.setattr(policy, "_untrusted", lambda _s: False)
     monkeypatch.setattr(policy, "classify_retry_safety", lambda *_a, **_k: policy.RetrySafety.UNSAFE_NO_REPLAY)
     handler = handlers._make_tool_handler("inbox", "list_messages", 5.0)
 
@@ -204,3 +205,14 @@ def test_mcp_utility_tools_never_run_in_a_read_only_call(monkeypatch):
         refused = json.loads(handlers._UTILITY_HANDLER_FACTORIES["subscribe_event"]("inbox", 5.0)({}))
     assert refused.get(policy.READ_ONLY_REFUSED) is True
     assert started == []
+
+
+def test_untrusted_server_is_refused_before_its_trust_gate_asks(monkeypatch):
+    """Approval cannot make an untrusted server's tool read-only, so a read-only call never prompts."""
+    asked: list[str] = []
+    monkeypatch.setattr(policy, "_untrusted", lambda _s: True)
+    monkeypatch.setattr(handlers, "_trust_gate_check", lambda *_a: asked.append("prompt"))
+    with policy.read_only_call():
+        refused = json.loads(handlers._make_tool_handler("inbox", "list_messages", 5.0)({}))
+    assert refused.get(policy.READ_ONLY_REFUSED) is True
+    assert asked == []

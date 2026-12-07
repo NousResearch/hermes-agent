@@ -637,6 +637,29 @@ class TestTryRecoverPrimaryTransport:
         assert built.call_args.kwargs["api_key"] == "sk-b-0123456789"
         assert (agent.api_key, agent._credential_pool_entry_id) == ("sk-b-0123456789", "b")
 
+    def test_recovery_keeps_the_live_key_after_the_custom_entry_is_edited(self):
+        """The pool is matched to the owner the snapshot saved, so moving the entry's URL in config
+        after the rotation must not send the rotated-out key A again."""
+        from agent.credential_pool import AUTH_TYPE_API_KEY, CredentialPool, PooledCredential
+        base_url = "https://my-llm.example.com/v1"
+        rows = [{"id": n, "label": n, "auth_type": AUTH_TYPE_API_KEY, "source": "manual", "priority": i,
+                 "access_token": f"sk-{n}-0123456789", "base_url": base_url} for i, n in enumerate(("a", "b"))]
+        pool = CredentialPool("myllm", [PooledCredential.from_dict("myllm", r) for r in rows])
+        built_on = {"providers": {"myllm": {"name": "myllm", "base_url": base_url}}}
+        edited = {"providers": {"myllm": {"name": "myllm", "base_url": "https://moved.example.com/v1"}}}
+        with patch("agent.credential_pool._load_config_safe", return_value=built_on):
+            agent = _make_agent(provider="custom", base_url=base_url)
+        assert agent._primary_runtime["custom_entry"]["name"] == "myllm"
+        agent._primary_runtime["api_key"] = agent._client_kwargs["api_key"] = agent.api_key = "sk-a-0123456789"
+        agent._primary_runtime["client_kwargs"]["api_key"] = "sk-a-0123456789"
+        agent._credential_pool = pool
+        with (patch("agent.credential_pool._load_config_safe", return_value=edited),
+              patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()) as built, patch("time.sleep")):
+            assert agent._swap_credential(pool.entries()[1]) is True
+            assert agent._try_recover_primary_transport(_make_transport_error(), retry_count=3, max_retries=3)
+        assert built.call_args.kwargs["api_key"] == "sk-b-0123456789"
+        assert (agent.api_key, agent._credential_pool_entry_id) == ("sk-b-0123456789", "b")
+
 
     @pytest.mark.parametrize("inner,pending,rebuild", [
         ("ConnectError", True, False), ("ConnectTimeout", True, False),  # socket never opened: chain first

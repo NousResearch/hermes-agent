@@ -474,12 +474,15 @@ class SessionRelay:
             return
         if dialed is None:
             return
-        gateway, early, reader = dialed
+        (gateway, early, reader), dialed = dialed, None
         if not ws.query_params.get("profile"):
             self._note(None)
         watch = self.display_admissions.watch(getattr(gateway, "hermes_api_origin", None), admitted)
         try:
-            await self._pipe(ws, gateway, watch, early=early, reader=reader)
+            # The pipe owns the early frames and the pending read from here: an upload forwarded from
+            # either is not held for the life of the socket.
+            pipe, reader = self._pipe(ws, gateway, watch, early=early, reader=reader), None
+            await pipe
         finally:
             await _cancel_task(reader)
             with contextlib.suppress(Exception):  # cancelled mid-pipe (shutdown): never leak the gateway socket
@@ -505,20 +508,36 @@ class SessionRelay:
         from hermes_cli.web_server_session_relay_prompts import OldPromptWire
         prompts = OldPromptWire()  # an older client's approval / clarify prompts, both ways
         ws_send_lock = asyncio.Lock()
-        pending = reader
+        pending, reader = reader, None
+        backlog = early if early is not None else []
+
+        def client_close(msg: dict) -> tuple[str, int, str]:
+            return "client", int(msg.get("code") or 1000), str(msg.get("reason") or "")
+
+        async def client_close_or_relay(exc: Exception) -> tuple[str, int, str]:
+            """A send to the client failed: a client closing on its own reports disconnect on its next
+            read, so its code and reason are kept when that read comes within the grace window."""
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + _CLOSE_GRACE_S
+            with contextlib.suppress(Exception):  # the window ran out, or the read failed as well
+                while (left := deadline - loop.time()) > 0:
+                    if (msg := await asyncio.wait_for(ws.receive(), left))["type"] == "websocket.disconnect":
+                        return client_close(msg)
+            return "relay", 1011, type(exc).__name__
 
         async def client_to_gateway() -> tuple[str, int, str]:
             nonlocal pending
-            backlog = list(early or ())
             while True:
+                # Nothing already forwarded stays referenced while the next read waits.
+                msg = data = text = reply = None
                 if backlog:
                     msg = backlog.pop(0)
                 elif pending is not None:
-                    msg, pending = await pending, None
+                    msg, pending = await pending, None  # dropped once read: a finished task keeps its result
                 else:
                     msg = await ws.receive()
                 if msg["type"] == "websocket.disconnect":
-                    return "client", int(msg.get("code") or 1000), str(msg.get("reason") or "")
+                    return client_close(msg)
                 data = msg.get("bytes")
                 if (text := msg.get("text")) is not None:
                     if (data := fix_up_old_shape(text)) is not text:
@@ -529,7 +548,7 @@ class SessionRelay:
                             async with ws_send_lock:
                                 await ws.send_text(reply)
                         except Exception as exc:  # health: allow BLE001 -- the client leg broke
-                            return "relay", 1011, type(exc).__name__
+                            return await client_close_or_relay(exc)
                     if data is None:
                         continue
                     if watch is not None and isinstance(data, str):

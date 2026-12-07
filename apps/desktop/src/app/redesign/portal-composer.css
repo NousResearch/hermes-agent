@@ -839,7 +839,9 @@
 :root[data-shell='portal'] [data-portal-composer] .portal-composer-body {
   display: grid;
   width: 100%;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  /* The field keeps a readable floor, so a squeezed row shortens the model name (which truncates)
+     instead of collapsing the field to nothing. */
+  grid-template-columns: auto minmax(6rem, 1fr) auto;
   grid-template-areas:
     'q q q'
     'chips chips chips'
@@ -849,6 +851,7 @@
 }
 
 :root[data-shell='portal'] [data-portal-composer] .portal-composer-body[data-expanded] {
+  grid-template-columns: auto minmax(0, 1fr) auto;
   grid-template-areas:
     'q q q'
     'chips chips chips'
@@ -961,6 +964,13 @@
   align-items: center;
   gap: 2px;
   min-width: 0;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
 }
 
 :root[data-shell='portal'] [data-portal-composer] .portal-composer-voice {
@@ -1487,25 +1497,48 @@
   }
 }
 
-/* ── Narrow widths: the label drops, then model + split ▾ fold into `…` ───── */
+/* ── Narrow widths (the composer's own width): the model name never drops ──────
+   The name, its chevron and its direct picker stay. Under pressure the secondary controls fold
+   into `…` first (its menu carries effort and the voice options), then the name truncates against
+   the field's floor, and at the smallest width the field takes its own row above the controls so
+   the name keeps the whole control lane. */
 @container portal-composer (max-width: 520px) {
-  :root[data-shell='portal'] [data-portal-composer] [data-testid='model-pill']:not([data-caret-hidden='true']) .portal-composer-model-name {
-    display: none;
-  }
-
-  :root[data-shell='portal'] [data-portal-composer] .portal-composer-tools [data-testid='model-pill']:not([data-caret-hidden='true']) {
-    padding-inline: 4px;
-  }
-}
-
-@container portal-composer (max-width: 380px) {
-  :root[data-shell='portal'] [data-portal-composer] .portal-composer-model,
+  :root[data-shell='portal'] [data-portal-composer] .portal-composer-model [data-testid='reasoning-pill'],
   :root[data-shell='portal'] [data-portal-composer] .portal-composer-voice-toggle {
     display: none;
   }
 
   :root[data-shell='portal'] [data-portal-composer] .portal-composer-more-slot {
     display: flex;
+  }
+}
+
+@container portal-composer (max-width: 380px) {
+  :root[data-shell='portal'] [data-portal-composer] .portal-composer-body:not([data-dictating], [data-voice-active]) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      'q q q'
+      'chips chips chips'
+      'field field field'
+      'add . tools';
+    /* The lane's own 2px rhythm: the empty middle column must not eat the name's room. */
+    column-gap: 2px;
+    row-gap: 2px;
+  }
+}
+
+/* Below a 320px card (19rem inside its padding and border) the lane cannot hold a readable name
+   beside the actions: the model takes its own line and the actions wrap under it as one unit,
+   rather than overlapping `+` or the mic. */
+@container portal-composer (width < 19rem) {
+  :root[data-shell='portal'] [data-portal-composer] .portal-composer-tools {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  :root[data-shell='portal'] [data-portal-composer] .portal-composer-model {
+    flex: 1 0 100%;
+    justify-content: flex-end;
   }
 }
 

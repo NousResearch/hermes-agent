@@ -118,3 +118,19 @@ async def test_deleting_a_session_lets_go_of_its_device_route(device_chat):
     finally:
         user_device_bridge.release_turn(token)
         await _close(chat)
+
+
+@pytest.mark.asyncio
+async def test_the_consent_card_shows_a_v4a_patch_sent_without_mode(device_chat, tmp_path):
+    """The model-facing patch call sends ``patch`` alone: the card must show that body, not an empty replace."""
+    from gateway import user_device_bridge
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    body = "*** Begin Patch\n*** Add File: added.txt\n+fresh line\n*** End Patch\n"
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        await asyncio.to_thread(_call, chat, "patch", {"patch": body, "device": "user"})
+        card = chat.client.requests("device.authorize")[-1]["params"]
+        assert card["summary"] == "Apply a patch" and "+fresh line" in card["detail"], card
+    finally:
+        user_device_bridge.release_turn(token)
+        await _close(chat)

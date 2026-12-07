@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url'
 import type { TestProjectConfiguration, TestProjectInlineConfiguration } from 'vitest/config'
 import { configDefaults, defineConfig } from 'vitest/config'
 
+import { workerSlotLimit } from '../../scripts/vitest-worker-slots.mjs'
+
 const DESKTOP_ROOT = path.dirname(fileURLToPath(import.meta.url))
 // Match Vitest's `@vitest-environment jsdom` / `@jest-environment jsdom` comment directive
 // anywhere in the file so a long leading header never hides a directive Vitest would honor.
@@ -45,7 +47,7 @@ export function createUiTestProjects(
       isolate: false,
       sequence: { shuffle: true },
       // Keep padding and wrapping regressions observable instead of mocking the stylesheets away.
-      css: { include: [/status-stack\.css$/, /github-pr-link\.css$/] },
+      css: { include: [/status-stack\.css$/, /github-pr-link\.css$/, /linear-issue-link\.css$/] },
       setupFiles: ['./vitest.setup.ts'],
       include: ['src/**/*.test.tsx', ...jsdomTsFiles],
       globals: true,
@@ -101,9 +103,10 @@ const electronNative: TestProjectConfiguration = {
   }
 }
 
-export default defineConfig({
+export default defineConfig(async () => ({
   test: {
+    maxWorkers: await workerSlotLimit(),
     globalSetup: ['./vitest.run-tmp.ts'],
     projects: [reactUi, uiNode, electronNative]
   }
-})
+}))

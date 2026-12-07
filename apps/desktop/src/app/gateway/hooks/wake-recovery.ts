@@ -1,6 +1,4 @@
-import { JsonRpcGatewayError } from '@hermes/shared'
-
-import { decideLivenessForceClose, LIVENESS_REPROBE_DELAY_MS } from '@/lib/gateway-liveness-policy'
+import { decideLivenessForceClose, JsonRpcGatewayError, LIVENESS_REPROBE_DELAY_MS } from '@hermes/shared'
 
 // Paired browser tab-wake events (visibilitychange followed by focus) fire within the same wake
 // gesture; coalescing prevents a freshly launched wake dial from queueing an immediate back-to-back retry.

@@ -143,6 +143,10 @@ interface AvatarPickerProps {
   /** Feeds the Generate tab when the user leaves the description blank. */
   generateSeed?: { description?: string; name?: string; title?: string } | null
   image: null | string
+  /** What the automatic orb and colour are drawn from; defaults to the
+   *  Generate seed's name. New agent passes a seed fixed for the dialog, so
+   *  typing the name does not re-roll the look. */
+  lookName?: string
   onColor: (color: null | string) => void
   onImage: (image: null | string) => void
   onShape: (shape: string) => void
@@ -150,9 +154,18 @@ interface AvatarPickerProps {
 }
 
 /** Streamlined Style / Upload / Generate avatar picker with legible 14px typography. */
-export function AvatarPicker({ shape, color, image, onShape, onColor, onImage, generateSeed }: AvatarPickerProps) {
+export function AvatarPicker({
+  shape,
+  color,
+  image,
+  lookName,
+  onShape,
+  onColor,
+  onImage,
+  generateSeed
+}: AvatarPickerProps) {
   const b = useBots()
-  const pickerName = generateSeed?.name || 'agent'
+  const pickerName = lookName || generateSeed?.name || 'agent'
   const imagen = useValue($imagenAvailable)
   const [tab, setTab] = useState('bot')
   const [describe, setDescribe] = useState('')

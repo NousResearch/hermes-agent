@@ -929,13 +929,13 @@ def find_windows_gateway_services(
     return [found[name] for name in sorted(found)]
 
 
-def _gateway_run_args_for_profile(profile: str, *, idle_exit: bool = False) -> list[str]:
+def _gateway_run_args_for_profile(profile: str, *, idle_exit: bool = False, sessions_only: bool = False) -> list[str]:
     """Restart command outside a service; *idle_exit*: it replaces an on-demand gateway, so it is one too."""
     from hermes_cli._launchers import runtime_command
-    from hermes_cli.gateway_runtime_start import ON_DEMAND_RUN_FLAGS
+    from hermes_cli.gateway_runtime_start import on_demand_run_flags
     selector = ["--profile", profile] if profile != "default" else []
     return runtime_command(PROJECT_ROOT, [*selector, "gateway", "run", "--replace",
-                                          *(ON_DEMAND_RUN_FLAGS if idle_exit else ())])
+                                          *(on_demand_run_flags(sessions_only) if idle_exit else ())])
 
 
 def _capture_gateway_argv(pid: int) -> list[str] | None:
@@ -992,11 +992,9 @@ def launch_detached_gateway_restart_by_cmdline(old_pid: int, run_argv: list[str]
 
 def launch_detached_profile_gateway_restart(profile: str, old_pid: int) -> bool:
     """Relaunch a manually-run profile gateway after its current PID exits (on demand if it ran on demand)."""
-    return old_pid > 0 and _spawn_gateway_restart_watcher(
-        old_pid,
-        _gateway_run_args_for_profile(profile, idle_exit="--idle-exit" in (_capture_gateway_argv(old_pid) or ())),
-        host=profile == "default",
-    )
+    argv = (_capture_gateway_argv(old_pid) or ()) if old_pid > 0 else ()
+    return old_pid > 0 and _spawn_gateway_restart_watcher(old_pid, _gateway_run_args_for_profile(
+        profile, idle_exit="--idle-exit" in argv, sessions_only="--sessions-only" in argv), host=profile == "default")
 
 
 GATEWAY_RESTART_WATCHER_TIMEOUT_S = 120
@@ -4451,11 +4449,13 @@ def _respawn_storm_backoff() -> None:
 
 
 def run_gateway(verbose: int = 0, quiet: bool = False, replace: bool = False, force: bool = False,
-                idle_exit: bool = False):
+                idle_exit: bool = False, sessions_only: bool = False):
     """Run the gateway in foreground. verbose 1=INFO/2+=DEBUG on stderr; quiet: no stderr logs; replace:
     kill an existing instance first (avoids systemd restart loops); force: skip the supervised guard;
     idle_exit: a client auto-started this unsupervised gateway, so it exits once idle
-    (``gateway.unmanaged_idle_exit_seconds``)."""
+    (``gateway.unmanaged_idle_exit_seconds``); sessions_only: no bots, no cron ticker (gateway.run_sessions_only)."""
+    from hermes_cli.gateway_runtime_replace import sessions_only_owner_replaceable  # a full run replaces an idle one
+    replace = replace or (not sessions_only and sessions_only_owner_replaceable())
     _guard_official_docker_root_gateway()
     _attach_to_host_gateway_or_guard(force=force, replace=replace)
     _guard_supervised_gateway_conflict(force=force)
@@ -4523,7 +4523,7 @@ def run_gateway(verbose: int = 0, quiet: bool = False, replace: bool = False, fo
     success = False
     try:
         success = asyncio.run(start_gateway(replace=replace, force=force, verbosity=verbosity,
-                                            idle_exit=idle_exit))
+                                            idle_exit=idle_exit, sessions_only=sessions_only))
         _exit_diag("asyncio.run.returned", success=success)
     except KeyboardInterrupt:
         # Detached Windows runs absorb SIGINT above; keep the handler for console runs.
@@ -4949,7 +4949,7 @@ def _cmd_run(args):
     run_gateway(
         getattr(args, "verbose", 0), quiet=getattr(args, "quiet", False),
         replace=getattr(args, "replace", False), force=getattr(args, "force", False),
-        idle_exit=getattr(args, "idle_exit", False),
+        idle_exit=getattr(args, "idle_exit", False), sessions_only=getattr(args, "sessions_only", False),
     )
 
 
@@ -5179,7 +5179,8 @@ def _print_unfolded_gateway_note(owner) -> None:
 
 
 def _cmd_start(args):
-    from hermes_cli.gateway_profile_lifecycle import host_scope_for_all_verb, profile_lifecycle
+    from hermes_cli.gateway_profile_lifecycle import (
+        clear_host_for_all_start, host_needs_start, host_scope_for_all_verb, profile_lifecycle)
     if profile_lifecycle("start", args):
         return
     system = getattr(args, "system", False)
@@ -5187,7 +5188,7 @@ def _cmd_start(args):
     force = getattr(args, "force", False)
     if start_all:
         owner = None if force else _host_multiplexer_for_all_verb()
-        if owner is not None:
+        if owner is not None and not host_needs_start(owner):
             # Already up: `--all` has nothing to start, and the old sweep here SIGTERMed this very
             # process before starting a single-profile replacement.
             print(f"✓ The host gateway is already running — {owner.describe()}")
@@ -5205,12 +5206,8 @@ def _cmd_start(args):
         start_scope = contextlib.nullcontext()
 
     with start_scope:
-        if start_all:
-            killed = kill_gateway_processes(all_profiles=True)
-            if killed:
-                print(f"✓ Killed {killed} stale gateway process(es) across all profiles")
-                _wait_for_gateway_exit(timeout=10.0, force_after=5.0)
-                _wait_for_api_server_port_free()
+        if start_all and not clear_host_for_all_start(owner):
+            return
         if _service_mgmt_blocked():
             _no_backend_exit("start", "termux")
         backend = _service_backend()

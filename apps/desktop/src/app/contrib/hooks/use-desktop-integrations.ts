@@ -117,10 +117,14 @@ function useSecondaryGatewaySessionRefresh(refreshSessions: () => Promise<unknow
     let disposed = false
     const seenRosterSecondaries = new Set<string>()
     const seenOpenedSecondaries = new Set<string>()
+    // Secondaries that already completed an initial post-connect refresh stay
+    // stale-while-revalidate on later offline/online blips: we still refresh
+    // silently, without re-marking them hydrating ("Loading…") on settled cards.
+    const hydratedSecondaries = new Set<string>()
     const pendingHydrating = new Set<string>()
 
     const scheduleRefresh = (connectionId?: string) => {
-      if (connectionId) {
+      if (connectionId && !hydratedSecondaries.has(connectionId)) {
         pendingHydrating.add(connectionId)
         markSecondaryConnectionsHydrating([connectionId])
       }
@@ -131,11 +135,22 @@ function useSecondaryGatewaySessionRefresh(refreshSessions: () => Promise<unknow
         const batch = [...pendingHydrating]
         pendingHydrating.clear()
 
-        void Promise.resolve(refreshSessions()).finally(() => {
-          if (batch.length > 0) {
-            clearSecondaryConnectionsHydrating(batch)
+        void Promise.resolve(refreshSessions()).then(
+          () => {
+            for (const id of batch) {
+              hydratedSecondaries.add(id)
+            }
+
+            if (batch.length > 0) {
+              clearSecondaryConnectionsHydrating(batch)
+            }
+          },
+          () => {
+            if (batch.length > 0) {
+              clearSecondaryConnectionsHydrating(batch)
+            }
           }
-        })
+        )
       }, KEPT_ROUTE_REFRESH_COALESCE_MS)
     }
 

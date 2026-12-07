@@ -2,6 +2,7 @@ import {
   BROWSER_NATIVE_DIAL,
   type CanonicalClientIdentity,
   type ConnectionState,
+  type GatewayClientOptions,
   type GatewayEvent,
   type GatewayEventName,
   JsonRpcGatewayClient,
@@ -498,6 +499,35 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // naming the segment go to that owner (the id the subscription is keyed by).
   private resumedAs = new Map<string, string>()
 
+  protected override resolveHelloReplayProfile(sessionId: string, epoch: string | undefined): string | null | undefined {
+    // Runs on `resumed_handshake: true` (canonical session authority) before `gateway.ready`
+    // listeners flip `this.canonical`. Mirror `routeCanonicalParams`: resolve sibling profiles
+    // from `replayProfiles` and omit unknown cursors rather than routing them to the launch profile.
+    if (typeof epoch === 'string' && epoch) {
+      const owner = this.replayProfiles.get(epoch)
+
+      if (!owner || owner.sessionId !== sessionId) {
+        return null
+      }
+
+      return owner.profile
+    }
+
+    const profiles = this.sessionProfiles.get(sessionId)
+
+    if (profiles?.size) {
+      if (profiles.size !== 1) {
+        return null
+      }
+
+      const profile = profiles.values().next().value!
+
+      return profile === 'default' ? undefined : profile
+    }
+
+    return undefined
+  }
+
   private routeCanonicalParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
     if (method === 'session.events.since' && params.profile === undefined && typeof params.replay_epoch === 'string') {
       const owner = this.replayProfiles.get(params.replay_epoch)
@@ -788,8 +818,9 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
   }
 
-  constructor() {
+  constructor(options: Pick<GatewayClientOptions, 'workingSessionCount'> = {}) {
     super({
+      ...options,
       closedErrorMessage: 'Hermes gateway connection closed',
       connectErrorMessage: 'Could not connect to Hermes gateway',
       createRequestId: nextId => nextId,

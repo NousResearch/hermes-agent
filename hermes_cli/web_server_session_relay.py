@@ -167,7 +167,9 @@ def _resolve_gateway(home: Path, settle_s: float | None = None, *, start: bool =
     deadline = time.monotonic() + (_SETTLE_S if settle_s is None else settle_s)
     while True:
         left = max(deadline - time.monotonic(), 0.5)
-        found = (ensure_gateway_runtime(owner_home, timeout=left, idle_exit=True) if why is None and start
+        # Sessions only: a user who never started a gateway must not wake its messaging bots or cron.
+        found = (ensure_gateway_runtime(owner_home, timeout=left, idle_exit=True, sessions_only=True)
+                 if why is None and start
                  else discover_gateway_endpoint(owner_home, timeout=min(left, 5.0)))
         if attachable(found) or found.state not in {"draining", "starting"} or time.monotonic() >= deadline:
             break
@@ -207,8 +209,12 @@ async def dial_gateway(home: Path, subject: str | None, *, start: bool = True):
     try:
         # Frames the client may send here (``ws_max_size``) must fit the other way too: a whole-history
         # ``session.resume`` answer can be as large as an attachment upload.
+        # No keepalive ping on this loopback hop (#164247): the gateway answers pings on its agent
+        # event loop, which a long tool call can hold past one 20 s cycle, and a single missed pong
+        # would drop a healthy relayed socket. A dead local gateway still ends TCP with FIN/RST.
         gateway = await connect(url, subprotocols=protocols, open_timeout=10, proxy=None,
-                                max_size=_DESKTOP_ATTACHMENT_WS_MAX_BYTES)
+                                max_size=_DESKTOP_ATTACHMENT_WS_MAX_BYTES,
+                                ping_interval=None, ping_timeout=None)
     except (OSError, TimeoutError, ValueError) as exc:  # InvalidHandshake is neither: caught below
         raise GatewayUnavailable("dial_failed", type(exc).__name__) from exc
     except Exception as exc:  # health: allow BLE001 -- websockets handshake refusals (403, 1013) have no common base

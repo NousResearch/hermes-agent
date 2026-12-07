@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { Button } from '@/components/ui/button'
+import { Codicon } from '@/components/ui/codicon'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -19,6 +20,7 @@ import { useI18n } from '@/i18n'
 import { selectDesktopPaths } from '@/lib/desktop-fs'
 import { displayPath, pathLeaf } from '@/lib/display-path'
 import { Check, ChevronDown, FolderOpen, Pencil, Plus, Shield, ShieldOff } from '@/lib/icons'
+import { isSamePath } from '@/lib/path-compare'
 import { cn } from '@/lib/utils'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
 import { $approvalModes, type ApprovalMode, setApprovalModeForProfile } from '@/store/approval-mode'
@@ -34,6 +36,7 @@ import {
   projectNameForCwd,
   projectRootCwd,
   refreshProjectTree,
+  requestStartHomeSession,
   scanAndRecordRepos,
   setActiveProject
 } from '@/store/projects'
@@ -98,17 +101,15 @@ export function ComposerProjectPill({
 
   const effectiveCwd = (cwdProp || viewCwd || globalCwd || '').trim()
 
-  if (!effectiveCwd) {
-    return null
-  }
-
-  const projectName = projectNameForCwd(effectiveCwd)
+  const isHome = !effectiveCwd
+  const projectName = isHome ? '' : projectNameForCwd(effectiveCwd)
   const activeProjectId = projectIdForCwd(effectiveCwd)
   const activeProject = activeProjectId ? projects.find(project => project.id === activeProjectId) : undefined
-  const label = projectName || pathLeaf(effectiveCwd)
-  const fullPath = displayPath(effectiveCwd)
+  const label = isHome ? t.sidebar.projects.home : projectName || pathLeaf(effectiveCwd)
+  const fullPath = isHome ? t.sidebar.projects.home : displayPath(effectiveCwd)
 
   const pickableProjects = projects
+    .filter(project => !project.isNoProject)
     .map(project => ({ cwd: projectRootCwd(project), project }))
     .filter(entry => Boolean(entry.cwd))
 
@@ -130,7 +131,7 @@ export function ComposerProjectPill({
     }
 
     const [dir] = await selectDesktopPaths({
-      defaultPath: effectiveCwd,
+      defaultPath: effectiveCwd || undefined,
       directories: true,
       multiple: false,
       title: t.rightSidebar.changeCwdTitle
@@ -153,7 +154,11 @@ export function ComposerProjectPill({
             type="button"
             variant="ghost"
           >
-            <FolderOpen className="size-3 shrink-0 opacity-70" />
+            {isHome ? (
+              <Codicon className="shrink-0 opacity-70" name="home" size="0.75rem" />
+            ) : (
+              <FolderOpen className="size-3 shrink-0 opacity-70" />
+            )}
             <span className="truncate">{label}</span>
             <ChevronDown className="size-2.5 shrink-0 opacity-50" />
           </Button>
@@ -164,18 +169,37 @@ export function ComposerProjectPill({
           {fullPath}
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
+        <DropdownMenuItem
+          disabled={busy}
+          onSelect={() => {
+            if (!isHome) {
+              requestStartHomeSession({ openTab: true })
+            }
+          }}
+        >
+          <Codicon className="shrink-0 opacity-70" name="home" size="0.875rem" />
+          <span className="min-w-0 flex-1 truncate">{t.sidebar.projects.home}</span>
+          {isHome && <Check className="size-3.5 shrink-0 opacity-80" />}
+        </DropdownMenuItem>
         {onChangeCwd && pickableProjects.length > 0 && (
           <>
             {pickableProjects.slice(0, 8).map(({ cwd: projectCwd, project }) => {
-              const isCurrent = project.id === activeProjectId
+              const isCurrent = !isHome && project.id === activeProjectId
+              // A worktree or subfolder chat belongs to the project without
+              // sitting at its root, so picking the project still moves it.
+              const atProjectRoot = !isHome && isSamePath(projectCwd, effectiveCwd)
 
               return (
                 <DropdownMenuItem
                   disabled={busy}
                   key={project.id}
                   onSelect={() => {
+                    if (atProjectRoot) {
+                      return
+                    }
+
                     if (!project.isAuto) {
-                      void setActiveProject(project.id)
+                      void setActiveProject(project.id).catch(() => undefined)
                     }
 
                     void onChangeCwd(projectCwd, sessionId ?? undefined)
@@ -217,10 +241,10 @@ export function ComposerProjectPill({
           </>
         )}
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => void copyFilePath(effectiveCwd)}>
+        <DropdownMenuItem disabled={isHome} onSelect={() => void copyFilePath(effectiveCwd)}>
           <span>{t.fileMenu.copyPath}</span>
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => revealFileInTree(effectiveCwd)}>
+        <DropdownMenuItem disabled={isHome} onSelect={() => revealFileInTree(effectiveCwd)}>
           <span>{t.fileMenu.revealInSidebar}</span>
         </DropdownMenuItem>
       </DropdownMenuContent>

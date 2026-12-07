@@ -56,6 +56,10 @@ export const ruCatalog = {
     verified: 'Проверенный',
     community: 'Сообщество'
   },
+  searchCategories: 'Поиск категорий',
+  noCategoryMatches: (query: string) => `Нет категорий, соответствующих «${query}».`,
+  clearSearch: 'Очистить поиск',
+  showAllCategories: (count: number) => `Показать все (${count})`,
   searchPlugins: 'Поиск плагинов',
   allSources: 'Все источники',
   allCategories: 'Все категории',

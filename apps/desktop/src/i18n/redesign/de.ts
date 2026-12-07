@@ -8,6 +8,8 @@ export const deRedesign: RedesignOverlay = {
     newResultsTitle: (count: number) => `${count} neue Routine-Ergebnisse`
   },
   sharedMetrics: {
+    collectedReliability:
+      'App-Zustand: Abstürze, Start- und Antwortgeschwindigkeit, Updates, Messaging-Verbindungen, wie viele Maschinen welcher Art du verbindest, wie sie sich anmelden und starten und ob die Verbindung klappt',
     collectedMilestones:
       'Einrichtung: welche Schritte abgeschlossen sind, Anbieterverbindungen, wie viele Skills, Plugins und Routinen',
     sending:
@@ -285,10 +287,6 @@ export const deRedesign: RedesignOverlay = {
       remoteTitle: 'Remote-Rechner',
       remoteAuthHint:
         'Gehostete Rechner verwenden OAuth oder Benutzername und Passwort; selbst gehostete können ein Session-Token verwenden.',
-      cloudSavedTitle: 'Gespeicherte Cloud-Rechner',
-      cloudSavedDesc:
-        'Verwenden Sie einen gespeicherten Rechner, ohne Ihren Standard zu ändern. Melden Sie sich unten an, um Instanzen hinzuzufügen. Namen und Anmeldung verwalten Sie in der Liste der gespeicherten Verbindungen.',
-      cloudUseSaved: 'Rechner verwenden',
       probing: 'Authentifizierungsmethode dieses Rechners wird geprüft…',
       probeError:
         'Dieser Rechner ist noch nicht erreichbar. Prüfen Sie die URL – die Authentifizierungsmethode erscheint, sobald er antwortet.',
@@ -314,9 +312,7 @@ export const deRedesign: RedesignOverlay = {
       applyFailed: 'Rechnereinstellungen konnten nicht angewendet werden',
       saveFailed: 'Rechnereinstellungen konnten nicht gespeichert werden',
       webappHostTitle: 'Hermes-Rechner',
-      envOverrideTitle: 'Diese Verbindung wurde durch den Start von Hermes festgelegt.',
-      cloudSignedInDesc:
-        'Sie sind angemeldet. Wählen Sie unten einen Agenten; die Session wird automatisch aktualisiert.'
+      envOverrideTitle: 'Diese Verbindung wurde durch den Start von Hermes festgelegt.'
     },
     profileScope: {
       editsProfile: profile => `Änderungen auf dieser Seite gelten für den Agenten „${profile}“.`

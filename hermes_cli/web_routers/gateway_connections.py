@@ -43,8 +43,8 @@ def list_connections() -> dict:
     return store.public_registry(_call(store.read_registry))
 
 
-def _dial(registry: dict, connection_id: object) -> object:
-    entry = next((c for c in registry["connections"] if c["id"] == connection_id), None)
+def _dial(connection_id: object) -> object:
+    entry = _call(lambda: store.find_connection(connection_id))
     return entry and {k: entry.get(k) for k in ("kind", "url", "authMode", "token", "headers")}
 
 
@@ -52,23 +52,27 @@ def _dial(registry: dict, connection_id: object) -> object:
 def save_connection(payload: dict = Body(...)) -> dict:
     from hermes_cli.web_routers.webapp_relay_proxy import close_gateway_sockets
 
-    before = _dial(_call(store.read_registry), payload.get("id")) if payload.get("id") else None
+    before = _dial(payload.get("id")) if payload.get("id") else None
     connection, registry = _call(lambda: store.save_connection(payload))
     # An edit that moves the dial ends the Webapp's relayed sockets to the old target.
-    if before is not None and before != _dial(_call(store.read_registry), connection["id"]):
+    if before is not None and before != _dial(connection["id"]):
         close_gateway_sockets(connection["id"])
     return _answer(registry, connection=connection)
 
 
 @router.delete("/api/gateway-connections/{connection_id}")
 def remove_connection(connection_id: str) -> dict:
+    from hermes_cli.cloud_agents import passes, sync
+    from hermes_cli.gateway_connections_reach import forget
     from hermes_cli.web_routers.webapp_relay_proxy import close_gateway_sockets
 
-    from hermes_cli.gateway_connections_reach import forget
-
+    existing = _call(lambda: store.find_connection(connection_id))
     registry = _call(lambda: store.remove_connection(connection_id))
     close_gateway_sockets(connection_id)
     forget(connection_id)
+    link = sync.machine_link(existing) if existing else None
+    if link is not None:
+        passes.forget_machine(*link)
     return _answer(registry)
 
 

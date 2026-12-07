@@ -12,6 +12,7 @@
   --overview-inset: 0.75rem;
 
   display: flex;
+  position: relative;
   height: 100%;
   min-width: 0;
   min-height: 0;
@@ -20,6 +21,23 @@
   overflow-y: auto;
   padding: 1.75rem calc(var(--overview-outer) + var(--overview-inset)) 1rem;
   scrollbar-width: thin;
+}
+
+/* Simple mode's overview-only side panel has no zone header, so the top of the pane is the window's
+   top band. Scope this to a top-edge, headerless zone on the desktop canvas: sheets, splits below the
+   window edge, and panes under a tab strip keep their own drag handling (an unclipped scroll-container
+   drag rect would otherwise steal clicks from the strip). */
+@media (min-width: 640px) {
+  :root[data-shell='portal']:not([data-portal-sheet])
+    [data-tree-group][data-window-top]:not([data-zone-header])
+    .portal-overview[data-top-drag]::before {
+    content: '';
+    position: absolute;
+    z-index: 1;
+    inset: 0 0 auto;
+    block-size: var(--portal-workspace-inset-top);
+    -webkit-app-region: drag;
+  }
 }
 
 .portal-overview-inner {
@@ -66,6 +84,50 @@
 
 .portal-overview-orb-tile {
   clip-path: circle(50%);
+}
+
+/* Group chat avatar stack (Figma 3175:11109): up to 4 overlapping 88px orbs + optional +N pill. */
+.portal-overview-orb-stack {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  justify-content: center;
+}
+
+.portal-overview-orb-group {
+  display: inline-flex;
+  flex-direction: row-reverse;
+  align-items: center;
+}
+
+.portal-overview-orb-group .portal-overview-orb {
+  border: 3px solid var(--portal-sidebar-panel-background);
+}
+
+.portal-overview-orb-group .portal-overview-orb:not(:last-child) {
+  margin-inline-start: -1.75rem;
+}
+
+.portal-overview-orb-more {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  min-width: 2.25rem;
+  height: 2.25rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  margin-inline-start: -0.75rem;
+  padding-inline: 0.5rem;
+  border: 3px solid var(--portal-sidebar-panel-background);
+  border-radius: var(--portal-radius-round);
+  background: var(--portal-surface-elevated);
+  box-shadow: var(--portal-shadow-floating);
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-signal);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1;
 }
 .portal-overview-name {
   margin: 0;
@@ -244,6 +306,12 @@
   line-height: 1;
 }
 
+
+.portal-overview-section-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
 .portal-overview-count {
   display: inline-flex;
   align-items: center;
@@ -571,6 +639,50 @@
   font-weight: var(--portal-weight-display);
   line-height: 1;
   white-space: nowrap;
+}
+
+.portal-overview-member-row {
+  cursor: default;
+}
+
+.portal-overview-member-row:hover,
+.portal-overview-member-row:focus-within {
+  background: none;
+}
+
+.portal-overview-member-orb {
+  width: 1.25rem;
+  height: 1.25rem;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: var(--portal-radius-round);
+}
+
+.portal-overview-row-meta[data-status-tone='working'] {
+  color: var(--portal-text-brand);
+}
+
+.portal-overview-row-meta[data-status-tone='attention'] {
+  color: var(--portal-badge-warn-ink);
+}
+
+.portal-overview-row-meta[data-status-tone='error'] {
+  color: var(--portal-status-error-ink);
+}
+
+.portal-overview-purpose-card {
+  padding: 1rem var(--overview-inset);
+}
+
+.portal-overview-purpose-text {
+  margin: 0;
+  color: var(--portal-text-secondary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 /* ── Status motion: M6's rhythms, and nothing under reduced motion ─────────────────────────── */

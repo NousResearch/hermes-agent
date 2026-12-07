@@ -73,7 +73,7 @@ import {
   ROSTER_KEY,
   saveBotMeta
 } from './data'
-import { labeled } from './dialog-parts'
+import { AGENT_DIALOG_CLASS, agentDialogStyle, FieldHint, labeled } from './dialog-parts'
 import { GROUP_CHAT_MAX_MEMBERS, uniqueGroupChatName } from './group-chat'
 import { memberMachineOffline, setGroupMembership } from './group-chat-view-members'
 import {
@@ -499,6 +499,8 @@ interface CreatedAgentAppearance {
   color: null | string
   createTarget: string
   image: null | string
+  /** What the dialog's automatic look was drawn from (see `newLookSeed`). */
+  lookName: string
   portal: boolean
   remoteTarget: boolean
   requestForTarget: CreatedAgentRequest
@@ -522,9 +524,10 @@ function resolveCreatedShape(portal: boolean, image: null | string, shape: strin
 
 function saveCreatedAgentAppearance({
   activeConnectionId,
-  color,
+  color: pickedColor,
   createTarget,
   image,
+  lookName,
   portal,
   remoteTarget,
   requestForTarget,
@@ -532,8 +535,10 @@ function saveCreatedAgentAppearance({
   slug,
   title
 }: CreatedAgentAppearance): void {
-  // Redesign's artwork sheet: materialize the deterministic Figma orb when unpicked.
-  const savedShape = resolveCreatedShape(portal, image, shape, slug)
+  // Redesign's artwork sheet: materialize the orb and colour the preview showed
+  // when unpicked, so the agent keeps the look the dialog offered it.
+  const savedShape = resolveCreatedShape(portal, image, shape, lookName)
+  const color = pickedColor ?? (portal ? avatarColor(null, lookName) : null)
 
   if (!remoteTarget) {
     saveBotMeta(
@@ -632,6 +637,51 @@ function useCreateDialogTarget(open: boolean) {
   }
 }
 
+/** Birth the new agent's forever chat and open it: it introduces itself as
+ *  the first thing the user sees, and the pin exists from minute one. This is
+ *  the ONE caller allowed to request the intro turn — genuine New Agent
+ *  creation. Click-path resolution (openBotCanonicalChat) mints silently so a
+ *  resolution miss never burns a turn (ScottFive). */
+async function openCreatedAgentChat(slug: string, kickoff: boolean): Promise<void> {
+  try {
+    if (await createCanonicalChat(slug, { kickoff })) {
+      return
+    }
+  } catch {
+    // Fall through to a plain new chat with the agent.
+  }
+
+  if (typeof host.newChat === 'function') {
+    // Resolves once the fresh draft is on screen; that reset clears ordinary
+    // notices, so the confirmation waits for it.
+    await host.newChat(slug)
+  }
+}
+
+/** The new agent's id, its Title, the name it is shown by and the seed of its
+ *  automatic look. The name as the user typed it ("Inbox Triage", "iOS
+ *  helper") is what the agent is called everywhere when Title is blank; only
+ *  its id is the slug. */
+function newAgentIdentity(name: string, title: string, portal: boolean, lookSeed: string) {
+  const { slug, title: botTitle } = botProfileIdentity(name, title)
+  const enteredName = name.trim()
+
+  return {
+    botTitle,
+    lookName: portal ? lookSeed : slug || 'agent',
+    shownTitle: botTitle || (enteredName && enteredName !== slug ? enteredName : ''),
+    slug
+  }
+}
+
+/** Redesign's automatic orb and colour come from a seed fixed when the dialog
+ *  opens, not from the Name being typed: keyed off the name, every keystroke
+ *  re-rolled the preview, the pressed swatch and the tinted grid. Create saves
+ *  that look, so the agent gets what the preview showed. */
+function newLookSeed(): string {
+  return `new-agent-${Math.random().toString(36).slice(2, 10)}`
+}
+
 export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: CreateAgentDialogProps) {
   const { t } = useI18n()
   const b = useBots()
@@ -652,6 +702,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
   const [shape, setShape] = useState(blobatarSvg ? 'blobatar' : 'circle')
   const [color, setColor] = useState<null | string>(null)
   const [image, setImage] = useState<null | string>(null)
+  const [lookSeed, setLookSeed] = useState(newLookSeed)
   const [advanced, setAdvanced] = useState(false)
   const [cloneFrom, setCloneFrom] = useState('default')
   const [model, setModel] = useState('')
@@ -685,7 +736,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
   const [capFilter, setCapFilter] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<null | string>(null)
-  const { slug, title: botTitle } = botProfileIdentity(name, title)
+  const { botTitle, lookName, shownTitle, slug } = newAgentIdentity(name, title, portal, lookSeed)
   const descriptionText = [botTitle, description].filter(Boolean).join(' — ')
   const reserved = RESERVED_PROFILE_NAMES.has(slug)
   const valid = slug.length > 0 && PROFILE_ID_ARG_RE.test(slug) && !reserved
@@ -704,6 +755,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
     setShape(blobatarSvg ? 'blobatar' : 'circle')
     setColor(null)
     setImage(null)
+    setLookSeed(newLookSeed())
     setAdvanced(false)
     // Same default as the initial useState — resetting to '__none__' made
     // the second agent you create silently start from a fresh profile
@@ -930,12 +982,13 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
         color,
         createTarget,
         image,
+        lookName,
         portal,
         remoteTarget,
         requestForTarget,
         shape,
         slug,
-        title: botTitle
+        title: shownTitle
       })
 
       queryClient.invalidateQueries({ queryKey: ROSTER_KEY })
@@ -977,13 +1030,13 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
       }).catch(() => null)
 
       const needsModel = readiness?.ok === false
-      const who = displayName({ name: slug, title: botTitle })
+      const who = displayName({ name: slug, title: shownTitle })
       const createdMessage = remoteTarget ? b.editor.createdOn(who, targetLabel) : b.editor.created(who)
 
       const bot: RosterRow = {
         name: slugCreated,
         description: descriptionText,
-        title: botTitle,
+        title: shownTitle,
         ...(remoteTarget ? { connectionId: targetConnection, remoteSource: true } : {})
       }
 
@@ -992,26 +1045,24 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
         host.notify({ kind: 'warning', title: receipt.warning.title, message: receipt.warning.message, persistent: true })
       }
 
-      // Persistent: opening the chat clears ordinary notices.
-      host.notify(
-        needsModel
-          ? {
-              kind: 'warning',
-              title: createdMessage,
-              message: b.editor.needsModel,
-              persistent: true,
-              detail: readiness?.error,
-              ...(!remoteTarget && onConfigureModel
-                ? {
-                    action: {
-                      label: b.editor.configureModel,
-                      onClick: () => onConfigureModel(liveRosterRow(slugCreated, createdOn, bot))
-                    }
+      // Persistent when it carries an action the user still has to take.
+      const notice = needsModel
+        ? {
+            kind: 'warning' as const,
+            title: createdMessage,
+            message: b.editor.needsModel,
+            persistent: true,
+            detail: readiness?.error,
+            ...(!remoteTarget && onConfigureModel
+              ? {
+                  action: {
+                    label: b.editor.configureModel,
+                    onClick: () => onConfigureModel(liveRosterRow(slugCreated, createdOn, bot))
                   }
-                : {})
-            }
-          : { kind: 'success', message: createdMessage }
-      )
+                }
+              : {})
+          }
+        : { kind: 'success' as const, message: createdMessage }
       const wasRemote = remoteTarget
       reset()
       onClose()
@@ -1020,6 +1071,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
         // The bot lives on another machine: it appears in the roster via the
         // union enumeration; chat routes through its own source. No local
         // canonical chat to birth here.
+        host.notify(notice)
         queryClient.invalidateQueries({
           queryKey: ROSTER_KEY
         })
@@ -1028,26 +1080,10 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
       }
 
       $selectedBot.set(slug)
-
-      // Birth the bot's forever chat right away: it introduces itself as
-      // the first thing the user sees, and the pin exists from minute one.
-      try {
-        // Creates, pins, opens, and kicks off the intro in one flow. This is
-        // the ONE caller allowed to request the intro turn — genuine New
-        // Agent creation. Click-path resolution (openBotCanonicalChat) mints
-        // silently so a resolution miss never burns a turn (ScottFive).
-        const sid = await createCanonicalChat(slug, {
-          kickoff: !needsModel
-        })
-
-        if (!sid && typeof host.newChat === 'function') {
-          host.newChat(slug)
-        }
-      } catch {
-        if (typeof host.newChat === 'function') {
-          host.newChat(slug)
-        }
-      }
+      await openCreatedAgentChat(slug, !needsModel)
+      // After the switch: opening a chat clears ordinary notices, so one sent
+      // before it flashed for a moment and was gone.
+      host.notify(notice)
     } catch (err) {
       setBusy(false)
       setError(createErrorText(err))
@@ -1067,30 +1103,14 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
       }}
       open={open}
     >
-      <DialogContent
-        className={advanced ? 'max-w-3xl' : 'max-w-md'} // Native resize handle (bottom-right corner): the dialog becomes a
-        // window the user can grow/shrink. overflow:auto is required for CSS
-        // resize to engage; caps keep it on screen.
-        style={
-          advanced
-            ? {
-                resize: 'both',
-                overflow: 'auto',
-                minWidth: 420,
-                minHeight: 360,
-                maxWidth: '95vw',
-                maxHeight: '90vh'
-              }
-            : undefined
-        }
-      >
+      <DialogContent className={AGENT_DIALOG_CLASS} style={agentDialogStyle(advanced)}>
         <DialogHeader>
           <DialogTitle>{b.bot.newTitle}</DialogTitle>
           <DialogDescription>{b.editor.newDescription}</DialogDescription>
         </DialogHeader>
         <div className="grid gap-3.5">
           <div className="flex justify-center py-1">
-            <AvatarEditorPreview color={color} image={image} name={slug || 'agent'} shape={shape} size={56} />
+            <AvatarEditorPreview color={color} image={image} name={lookName} shape={shape} size={56} />
           </div>
           <AvatarPicker
             color={color}
@@ -1100,6 +1120,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
               description
             }}
             image={image}
+            lookName={lookName}
             onColor={setColor}
             onImage={setImage}
             onShape={setShape}
@@ -1107,7 +1128,10 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
           />
           {labeled(
             b.editor.name,
-            <Input autoFocus onChange={event => setName(event.target.value)} placeholder="inbox-triage" value={name} />
+            <>
+              <Input autoFocus onChange={event => setName(event.target.value)} placeholder="inbox-triage" value={name} />
+              <FieldHint>{b.editor.nameHint}</FieldHint>
+            </>
           )}
           <NameNotice reserved={reserved} slug={slug} taken={taken} targetLabel={remoteTarget ? targetLabel : ''} />
           {/* Multi-connection desktops choose WHERE the agent lives. Hidden */
@@ -1151,7 +1175,10 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
           ) : null}
           {labeled(
             b.editor.title,
-            <Input onChange={event => setTitle(event.target.value)} placeholder="Inbox Triage" value={title} />
+            <>
+              <Input onChange={event => setTitle(event.target.value)} placeholder="Inbox Triage" value={title} />
+              <FieldHint>{b.editor.titleHint}</FieldHint>
+            </>
           )}
           {labeled(
             b.editor.description,

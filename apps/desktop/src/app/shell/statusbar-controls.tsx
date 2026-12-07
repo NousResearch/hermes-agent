@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, createContext, memo, type ReactNode, useMemo, useState } from 'react'
+import { type ComponentProps, createContext, Fragment, memo, type ReactNode, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import {
@@ -11,10 +11,17 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger
 } from '@/components/ui/context-menu'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { Tip, TipKeybindLabel, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { ContribRender } from '@/contrib/react/boundary'
 import { useI18n } from '@/i18n'
+import { Check } from '@/lib/icons'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { cn } from '@/lib/utils'
 import {
@@ -49,11 +56,13 @@ export interface StatusbarMenuItem {
   id: string
   icon?: ReactNode
   label: string
+  checked?: boolean
   className?: string
   disabled?: boolean
   hidden?: boolean
   href?: string
   onSelect?: () => void
+  separatorBefore?: boolean
   title?: string
   to?: string
 }
@@ -76,6 +85,7 @@ export interface StatusbarItem {
   // A render fn receives a `close()` to dismiss the popover from inside the content.
   menuContent?: ((close: () => void) => ReactNode) | ReactNode
   menuItems?: readonly StatusbarMenuItem[]
+  onMenuOpenChange?: (open: boolean) => void
   onSelect?: (modifiers: StatusbarSelectModifiers) => void
   /** Keybind action id — when set, the tooltip shows the label + keybind hint. */
   actionId?: string
@@ -321,7 +331,13 @@ export const StatusbarItemView = memo(function StatusbarItemView({
     )
 
     return (
-      <DropdownMenu onOpenChange={setMenuOpen} open={menuOpen}>
+      <DropdownMenu
+        onOpenChange={next => {
+          setMenuOpen(next)
+          item.onMenuOpenChange?.(next)
+        }}
+        open={menuOpen}
+      >
         {item.title ? (
           <TooltipProvider delayDuration={0}>
             <Tooltip>
@@ -342,36 +358,40 @@ export const StatusbarItemView = memo(function StatusbarItemView({
             ? renderMenuContent(item.menuContent, () => setMenuOpen(false))
             : (item.menuItems ?? [])
                 .filter(menuItem => !menuItem.hidden)
-                .map(menuItem => (
-                  <DropdownMenuItem
-                    className={cn('gap-2 text-foreground focus:bg-accent [&_svg]:size-4', menuItem.className)}
-                    disabled={menuItem.disabled}
-                    key={menuItem.id}
-                    onSelect={() => {
-                      if (menuItem.to) {
-                        navigate(menuItem.to)
-                      }
+                .map((menuItem, index) => (
+                  <Fragment key={menuItem.id}>
+                    {index > 0 && menuItem.separatorBefore && <DropdownMenuSeparator />}
+                    <DropdownMenuItem
+                      className={cn('gap-2 text-foreground focus:bg-accent [&_svg]:size-4', menuItem.className)}
+                      disabled={menuItem.disabled}
+                      onSelect={() => {
+                        if (menuItem.to) {
+                          void navigate(menuItem.to)
+                        }
 
-                      menuItem.onSelect?.()
-                    }}
-                  >
-                    {menuItem.href ? (
-                      <a
-                        className="inline-flex w-full items-center gap-2"
-                        href={menuItem.href}
-                        rel="noreferrer"
-                        target="_blank"
-                      >
-                        {menuItem.icon}
-                        <span className="truncate">{menuItem.label}</span>
-                      </a>
-                    ) : (
-                      <>
-                        {menuItem.icon}
-                        <span className="truncate">{menuItem.label}</span>
-                      </>
-                    )}
-                  </DropdownMenuItem>
+                        menuItem.onSelect?.()
+                      }}
+                    >
+                      {menuItem.href ? (
+                        <a
+                          className="inline-flex w-full items-center gap-2"
+                          href={menuItem.href}
+                          rel="noreferrer"
+                          target="_blank"
+                        >
+                          {menuItem.icon}
+                          <span className="min-w-0 flex-1 truncate">{menuItem.label}</span>
+                          {menuItem.checked && <Check className="ml-auto size-3.5 shrink-0 opacity-80" />}
+                        </a>
+                      ) : (
+                        <>
+                          {menuItem.icon}
+                          <span className="min-w-0 flex-1 truncate">{menuItem.label}</span>
+                          {menuItem.checked && <Check className="ml-auto size-3.5 shrink-0 opacity-80" />}
+                        </>
+                      )}
+                    </DropdownMenuItem>
+                  </Fragment>
                 ))}
         </DropdownMenuContent>
       </DropdownMenu>

@@ -203,3 +203,44 @@ def literal_targets_metadata(literal: str) -> bool:
 def expression_targets_private_url(expression: str, *, blocked: Callable[[str], bool] = url_blocked) -> Optional[str]:
     """The first ``http(s)://`` literal in a JS expression that ``blocked`` refuses (best-effort), else None."""
     return next((c for c in url_literals(expression) if blocked(c)), None)
+
+
+# Raw CDP script entry points, split by whether a per-evaluation option can bound them. The first group
+# leaves a script in the page or runs compiled / live-edited source, so no Runtime.evaluate option applies;
+# the second evaluates a script body under V8's read-only option.
+_UNBOUNDED_SCRIPT_METHODS = frozenset({
+    "Page.addScriptToEvaluateOnNewDocument", "Runtime.runScript", "Debugger.setScriptSource",
+})
+_EVALUATE_METHODS = frozenset({"Runtime.evaluate", "Runtime.callFunctionOn", "Debugger.evaluateOnCallFrame"})
+
+
+def guard_runtime_evaluate(method: str, params: dict) -> dict:
+    """The params to dispatch for raw CDP ``method`` under the guarded-evaluation policy.
+
+    ``expression_targets_private_url`` only sees URL literals, so a script that assembles its target at
+    runtime (``String.fromCharCode(...)``) reaches any address the browser can. While the private-address
+    guard is active, the evaluation methods therefore run with V8's ``throwOnSideEffect``: network calls,
+    global mutations and callback registration are rejected before execution, without touching the page's
+    APIs (a patch restored in ``finally`` re-opens deferred callbacks; one left installed breaks the page's
+    own traffic). The program text is passed unchanged. Entry points that cannot honor a per-evaluation
+    fence, and requests for asynchronous execution, raise ``ValueError`` for the caller to render as a
+    blocked tool error; an engine rejection is never retried without the fence.
+
+    This bounds these evaluation entry points only; it is not an egress firewall for every CDP command.
+    Returns ``params`` untouched when the guard is off or ``method`` is not a script entry point.
+    """
+    if not eval_ssrf_guard_active():
+        return params
+    if method in _UNBOUNDED_SCRIPT_METHODS:
+        raise ValueError(f"Blocked: {method} cannot enforce guarded read-only browser evaluation; "
+                         "persistent/compiled script execution is unsupported while the private-address "
+                         "guard is active.")
+    if method in _EVALUATE_METHODS:
+        if params.get("awaitPromise") or params.get("replMode"):
+            raise ValueError("Blocked: guarded browser evaluation is read-only; awaitPromise/replMode "
+                             "and asynchronous execution are unsupported. Use synchronous inspection.")
+        guarded = {**params, "throwOnSideEffect": True, "awaitPromise": False}
+        if method == "Debugger.evaluateOnCallFrame":
+            guarded.pop("awaitPromise")  # this method has no awaitPromise parameter
+        return guarded
+    return params

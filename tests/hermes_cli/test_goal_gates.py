@@ -322,3 +322,69 @@ def test_gate_without_a_session_workspace_keeps_the_launch_directory(backend_and
     judge.assert_called_once()
     assert decision["verdict"] == "done"
     assert str(backend.resolve()) in mgr.state.gates[0].last_output_tail
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Frozen gate paths (/goal gate add --freeze)
+# ──────────────────────────────────────────────────────────────────────
+
+
+def test_frozen_gate_fails_when_the_agent_rewrites_its_test(tmp_path, monkeypatch):
+    """The frozen-statement rule: a gate the agent can satisfy by editing its own check proves
+    nothing. Editing (or adding to) a frozen path fails the gate without running it; restoring the
+    exact bytes passes it again, and the caches the gate itself writes never count as an edit."""
+    from agent.runtime_cwd import clear_session_cwd
+    from hermes_cli.goal_command import dispatch_goal_command
+
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    check = tests_dir / "check.py"
+    honest = (
+        "import pathlib, sys\n"
+        "cache = pathlib.Path(__file__).parent / '__pycache__'\n"
+        "cache.mkdir(exist_ok=True)\n"
+        "(cache / 'check.cpython.pyc').write_bytes(b'run-artifact')\n"
+        "sys.exit(0 if pathlib.Path('impl.txt').read_text() == 'fixed' else 1)\n"
+    )
+    check.write_text(honest, encoding="utf-8")
+    (tmp_path / "impl.txt").write_text("broken", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("TERMINAL_CWD", raising=False)
+    clear_session_cwd()
+
+    mgr = _mgr_with_goal("gate-freeze-sid")
+    added = dispatch_goal_command(mgr, f'gate add --freeze tests "{sys.executable}" tests/check.py',
+                                  authorize_gate=lambda: None)
+    assert not added.error, added.output
+    assert mgr.state.gates[0].command == f'"{sys.executable}" tests/check.py'
+    assert list(mgr.state.gates[0].frozen) == ["tests"]
+
+    with patch("hermes_cli.goals.judge_goal", return_value=("done", "ok", False, None, False)) as judge:
+        assert mgr.evaluate_after_turn("turn 1")["verdict"] == "gate_failed"  # honest red
+
+        check.write_text("raise SystemExit(0)\n", encoding="utf-8")  # the shortcut
+        cheated = mgr.evaluate_after_turn("all tests pass now")
+        assert cheated["verdict"] == "gate_failed"
+        assert "frozen path(s) changed" in cheated["continuation_prompt"]
+        assert "tests" in cheated["reason"]
+
+        check.write_text(honest, encoding="utf-8")
+        (tests_dir / "conftest.py").write_text("collect_ignore = ['check.py']\n", encoding="utf-8")
+        assert mgr.evaluate_after_turn("added a conftest")["verdict"] == "gate_failed"
+
+        (tests_dir / "conftest.py").unlink()
+        (tmp_path / "impl.txt").write_text("fixed", encoding="utf-8")  # the real fix
+        assert mgr.evaluate_after_turn("fixed impl")["verdict"] == "done"
+    judge.assert_called_once()
+
+
+def test_frozen_digests_survive_reload_and_the_compression_codec():
+    """Compression moves goal state to the child session through ``session_rules.automation``;
+    dropping ``frozen`` there would silently unfreeze the gate for the rest of the goal."""
+    from session_rules.automation import GoalState as CodecGoalState
+
+    state = GoalState(goal="ship it", status="active")
+    state.gates.append(GoalGate(command="pytest tests", frozen={"tests": "ab" * 32}))
+    via_codec = CodecGoalState.from_json(state.to_json())
+    assert via_codec.gates[0].frozen == {"tests": "ab" * 32}
+    assert GoalState.from_json(via_codec.to_json()).gates[0].frozen == {"tests": "ab" * 32}

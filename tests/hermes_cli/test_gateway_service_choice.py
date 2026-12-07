@@ -47,7 +47,9 @@ def supervisor(tmp_path, monkeypatch):
                 "if 'disable' in args and os.getenv('DISABLE_FAIL'): sys.exit(1)\n"
                 "if 'enable' in args: enabled.touch()\n"
                 "if 'disable' in args: enabled.unlink(missing_ok=True)\n"
-                "if 'is-enabled' in args: sys.exit(0 if enabled.exists() else 1)\n"
+                "if 'is-enabled' in args:\n"
+                "    print('enabled' if enabled.exists() else 'disabled')\n"
+                "    sys.exit(0 if enabled.exists() else 1)\n"
                 "if 'start' in args: active.touch()\n"
                 "if 'is-active' in args: print('active' if active.exists() else 'inactive')\n"
                 "elif 'show-user' in args: print('yes')\n"
@@ -344,7 +346,7 @@ def test_uninstall_records_decline_only_when_asked(supervisor, decline):
 def test_install_and_uninstall_reach_the_gateway_command(monkeypatch, argv):
     ran = []
     monkeypatch.setattr(setup_service, "record_service_choice", lambda choice: ran.append(choice))
-    monkeypatch.setattr(setup_service, "service_enabled", lambda backend: False)
+    monkeypatch.setattr(setup_service, "service_enabled", lambda backend, **kw: False)
     args = _parse(argv, lambda a: ran.append(a.gateway_command))
     args.func(args)
     assert ran[0] == argv[1]
@@ -779,3 +781,185 @@ def test_windows_store_alias_enabled_with_stale_launcher_stays_available(monkeyp
 
     monkeypatch.setattr(store, "logon_program", _raise_unavailable)
     assert setup_service.service_unavailable_reason() == "alias_unavailable"
+
+
+@pytest.mark.platforms("linux")
+def test_install_warns_without_traceback_when_enabled_probe_fails(supervisor, monkeypatch, capsys):
+    """A hung/failing ``is-enabled`` probe during ``install --start-on-login --no-start-now`` or
+    ``install --if-missing --start-on-login --no-start-now`` prints a clear warning without a
+    traceback and leaves the recorded choice untouched."""
+    from argparse import Namespace
+    import subprocess
+
+    config_api.save_config({"gateway": {"service_install_choice": None}})
+    real = gateway._run_systemctl
+
+    def hanging(args, *a, **k):
+        if "is-enabled" in args:
+            raise subprocess.TimeoutExpired(args, k.get("timeout", 10))
+        return real(args, *a, **k)
+
+    monkeypatch.setattr(gateway, "_run_systemctl", hanging)
+    capsys.readouterr()
+    gateway._cmd_install(Namespace(start_now=False, start_on_login=True))
+    out, err = capsys.readouterr()
+    assert "could not confirm start-at-login" in (out + err).lower()
+    assert gateway.get_systemd_unit_path().exists()
+    assert config_api.load_config()["gateway"]["service_install_choice"] is None
+
+    # Already-installed unit under --if-missing --start-on-login also warns cleanly and returns.
+    gateway._cmd_install(Namespace(if_missing=True, force=False, system=False, run_as_user=None,
+                                   start_now=False, start_on_login=True))
+    out, err = capsys.readouterr()
+    assert "could not confirm start-at-login" in (out + err).lower()
+    assert config_api.load_config()["gateway"]["service_install_choice"] is None
+
+
+@pytest.mark.platforms("linux")
+def test_uninstall_keep_running_records_decline_and_warns_when_probe_fails(supervisor, monkeypatch, capsys):
+    """If ``disable`` ran cleanly and only the post-disable ``is-enabled`` probe hangs/fails,
+    ``uninstall --decline --keep-running`` warns without a traceback and still records ``decline``."""
+    from argparse import Namespace
+    import subprocess
+
+    _profile, calls = supervisor
+    gateway._cmd_install(Namespace(start_now=False, start_on_login=True))
+    assert config_api.load_config()["gateway"]["service_install_choice"] == "install"
+    real = gateway._run_systemctl
+
+    def hanging(args, *a, **k):
+        if "is-enabled" in args:
+            raise subprocess.TimeoutExpired(args, k.get("timeout", 10))
+        return real(args, *a, **k)
+
+    monkeypatch.setattr(gateway, "_run_systemctl", hanging)
+    capsys.readouterr()
+    args = _parse(["gateway", "uninstall", "--decline", "--keep-running"],
+                  lambda a: pytest.fail("--keep-running never runs the full uninstall"))
+    args.func(args)
+    out, err = capsys.readouterr()
+    assert "could not confirm start-at-login" in (out + err).lower()
+    assert any("disable" in op for op in _operations(calls))
+    assert config_api.load_config()["gateway"]["service_install_choice"] == "decline"
+
+
+@pytest.mark.platforms("linux")
+def test_service_status_errors_on_nonzero_systemctl_bus_failure_but_accepts_disabled(supervisor, monkeypatch, capsys):
+    """Nonzero ``systemctl is-enabled`` is ``False`` only for known disabled/off states; operational
+    errors such as ``Failed to connect to bus`` raise so ``service-status`` exits 1."""
+    from argparse import Namespace
+    import subprocess
+    from hermes_cli.gateway_runtime_cli import cmd_gateway_service_status
+
+    gateway._cmd_install(Namespace(start_now=False, start_on_login=False))
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as exc:
+        cmd_gateway_service_status(Namespace(json=True))
+    assert exc.value.code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert (payload["installed"], payload["enabled"]) == (True, False)
+
+    real = gateway._run_systemctl
+    for off_state in ("disabled", "masked", "masked-runtime", "static", "indirect", "not-found"):
+        monkeypatch.setattr(
+            gateway, "_run_systemctl",
+            lambda args, *a, _s=off_state, **k: (
+                subprocess.CompletedProcess(args, 1, stdout=f"{_s}\n", stderr="")
+                if "is-enabled" in args else real(args, *a, **k)
+            ),
+        )
+        assert setup_service.service_enabled("systemd") is False
+
+    def bus_error(args, *a, **k):
+        if "is-enabled" in args:
+            return subprocess.CompletedProcess(
+                args, 1, stdout="", stderr="Failed to connect to bus: No medium found\n",
+            )
+        return real(args, *a, **k)
+
+    monkeypatch.setattr(gateway, "_run_systemctl", bus_error)
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as exc:
+        cmd_gateway_service_status(Namespace(json=True))
+    assert exc.value.code == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "error"
+
+
+@pytest.mark.platforms("posix")
+def test_service_status_errors_on_nonzero_launchctl_print_disabled(tmp_path, monkeypatch, capsys):
+    """A nonzero ``launchctl print-disabled`` with empty stdout must raise (exit 1 in
+    ``service-status``), never report ``enabled: True``."""
+    from argparse import Namespace
+    import subprocess
+    from hermes_cli.gateway_runtime_cli import cmd_gateway_service_status
+
+    plist = tmp_path / "ai.hermes.gateway.plist"
+    plist.write_text("<plist/>", encoding="utf-8")
+    monkeypatch.setattr("hermes_constants.is_container", lambda: False)
+    monkeypatch.setattr("hermes_cli.config.is_managed", lambda: False)
+    monkeypatch.setattr(gateway, "_service_mgmt_blocked", lambda: False)
+    monkeypatch.setattr(gateway, "_service_backend", lambda **kw: "launchd")
+    monkeypatch.setattr(gateway, "_is_service_installed", lambda: True)
+    monkeypatch.setattr(gateway, "get_launchd_plist_path", lambda: plist)
+    monkeypatch.setattr(gateway, "get_launchd_label", lambda: "ai.hermes.gateway")
+    monkeypatch.setattr(setup_service, "_recorded_choice", lambda: None)
+    monkeypatch.setattr(
+        subprocess, "run",
+        lambda cmd, *a, **k: subprocess.CompletedProcess(
+            cmd, 113, stdout="", stderr="Could not find domain for\n",
+        ),
+    )
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as exc:
+        cmd_gateway_service_status(Namespace(json=True))
+    assert exc.value.code == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "error"
+
+
+@pytest.mark.platforms("linux")
+def test_uninstall_decline_checks_only_targeted_scope_when_both_systemd_units_enabled(
+    supervisor, monkeypatch, tmp_path
+):
+    """With both user and system systemd units enabled, ``uninstall --decline --keep-running``
+    (and plain ``uninstall --decline``) disables/removes only the user unit, saves ``decline``,
+    and exits 0 even though the system unit remains enabled."""
+    from argparse import Namespace
+    import subprocess
+
+    _profile, _calls = supervisor
+    gateway._cmd_install(Namespace(start_now=False, start_on_login=True))
+    user_unit = gateway.get_systemd_unit_path(system=False)
+    sys_unit = tmp_path / "etc-systemd" / user_unit.name
+    sys_unit.parent.mkdir(parents=True)
+    sys_unit.write_text(user_unit.read_text(encoding="utf-8"), encoding="utf-8")
+
+    monkeypatch.setattr(
+        gateway, "get_systemd_unit_path",
+        lambda system=False: sys_unit if system else user_unit,
+    )
+    real = gateway._run_systemctl
+
+    def scoped_systemctl(args, *a, system=False, **k):
+        if system and "is-enabled" in args:
+            return subprocess.CompletedProcess(args, 0, stdout="enabled\n", stderr="")
+        return real(args, *a, system=system, **k)
+
+    monkeypatch.setattr(gateway, "_run_systemctl", scoped_systemctl)
+    assert setup_service._systemd_unit_enabled(gateway, False) is True
+    assert setup_service._systemd_unit_enabled(gateway, True) is True
+
+    args = _parse(["gateway", "uninstall", "--decline", "--keep-running"],
+                  lambda a: pytest.fail("--keep-running never runs the full uninstall"))
+    args.func(args)
+    assert setup_service._systemd_unit_enabled(gateway, False) is False
+    assert setup_service._systemd_unit_enabled(gateway, True) is True
+    assert config_api.load_config()["gateway"]["service_install_choice"] == "decline"
+
+    # Re-enable user unit and verify plain ``uninstall --decline`` (without --keep-running) too.
+    gateway._cmd_install(Namespace(start_now=False, start_on_login=True))
+    assert config_api.load_config()["gateway"]["service_install_choice"] == "install"
+    args = _parse(["gateway", "uninstall", "--decline"], gateway._cmd_uninstall)
+    args.func(args)
+    assert not user_unit.exists()
+    assert setup_service._systemd_unit_enabled(gateway, True) is True
+    assert config_api.load_config()["gateway"]["service_install_choice"] == "decline"

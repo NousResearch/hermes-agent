@@ -50,27 +50,38 @@ export function runCloudNousSignIn() {
   if (isAuxiliaryWindow() && request) {
     request()
   } else {
-    startCloudNousSignIn()
+    signInToNous()
   }
 }
 
+/** The sign-in, then (once it succeeds) the word to every Desktop window through main: the user
+ *  signed in to reach the machine that asked, so a window parked on that refusal redials it. */
+function signInToNous() {
+  startCloudNousSignIn(() => window.hermesDesktop?.cloudSignInDone?.())
+}
+
 /** Offer the prompt for every refusal a user's request meets (both shells, once, at boot); the main
- *  window also runs a pop-out's sign-in request. */
-export function listenForCloudSignIn(): () => void {
+ *  window also runs a pop-out's sign-in request. *onSignedIn* runs in every Desktop window when the
+ *  sign-in succeeds (main.tsx passes `redialParkedCloudWindowMachine`). */
+export function listenForCloudSignIn(onSignedIn: () => void): () => void {
   const offRefused = onCloudSignInRefused(offerNousSignIn)
+  const desktop = window.hermesDesktop
+  const offSignedIn = desktop?.onCloudSignedIn?.(onSignedIn)
 
   if (isAuxiliaryWindow()) {
-    return offRefused
+    return () => {
+      offRefused()
+      offSignedIn?.()
+    }
   }
 
   // A pop-out's request is queued in main until this window takes it: when poked, and once now
   // (a request made while this window was closed or still loading).
-  const desktop = window.hermesDesktop
 
   const takeRequest = () =>
     void desktop?.takeCloudSignInRequest?.().then(queued => {
       if (queued) {
-        startCloudNousSignIn()
+        signInToNous()
       }
     })
 
@@ -80,5 +91,6 @@ export function listenForCloudSignIn(): () => void {
   return () => {
     offRefused()
     offRequested?.()
+    offSignedIn?.()
   }
 }

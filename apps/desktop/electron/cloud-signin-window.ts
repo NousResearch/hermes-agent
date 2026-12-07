@@ -5,11 +5,15 @@ import type { BrowserWindow, IpcMain } from 'electron'
  * (only it mounts onboarding). A pop-out's prompt asks main for it; main queues the request, shows
  * the main window (recreating it like a dock `activate` when it was closed) and pokes it. The main
  * window's renderer takes the queued request when poked and once when it mounts, so a request made
- * while it was closed or still loading is run exactly once, never dropped.
+ * while it was closed or still loading is run exactly once, never dropped. When that sign-in
+ * succeeds, main tells every window (`CLOUD_SIGNIN_SIGNED_IN`): one whose own machine is a Cloud row
+ * parked on the refusal redials it, the pop-out that asked included.
  */
 export const CLOUD_SIGNIN_REQUEST = 'hermes:cloud-signin:request'
 export const CLOUD_SIGNIN_START = 'hermes:cloud-signin:start'
 export const CLOUD_SIGNIN_TAKE = 'hermes:cloud-signin:take'
+export const CLOUD_SIGNIN_DONE = 'hermes:cloud-signin:done'
+export const CLOUD_SIGNIN_SIGNED_IN = 'hermes:cloud-signin:signed-in'
 
 export function routeCloudSignInToMainWindow(
   ipc: Pick<IpcMain, 'handle' | 'on'>,
@@ -17,6 +21,7 @@ export function routeCloudSignInToMainWindow(
     activate: (window: BrowserWindow) => void
     createMainWindow: () => void
     mainWindow: () => BrowserWindow | null
+    windows: () => BrowserWindow[]
   }
 ): void {
   let pending = false
@@ -48,5 +53,13 @@ export function routeCloudSignInToMainWindow(
     pending = false
 
     return taken
+  })
+
+  ipc.on(CLOUD_SIGNIN_DONE, () => {
+    for (const window of deps.windows()) {
+      if (!window.isDestroyed()) {
+        window.webContents.send(CLOUD_SIGNIN_SIGNED_IN)
+      }
+    }
   })
 }

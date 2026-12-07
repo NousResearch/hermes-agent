@@ -51,7 +51,9 @@ export interface OnboardingSignedIn {
   handoff: AppHandoffStatus | null
 }
 
-function signedInFrom(result: Pick<OAuthPollResponse, 'account_email' | 'handoff_status'>): OnboardingSignedIn | undefined {
+function signedInFrom(
+  result: Pick<OAuthPollResponse, 'account_email' | 'handoff_status'>
+): OnboardingSignedIn | undefined {
   const email = result.account_email ?? null
   const handoff = result.handoff_status ?? null
 
@@ -811,8 +813,27 @@ export function startManualProviderOAuth(providerId: string, profile?: ProfileSc
 export const CLOUD_NOUS_SIGN_IN_SCOPE = { connectionId: LOCAL_CONNECTION_ID, profile: 'default' } as const
 
 /** Sign in to Nous again for Hermes Cloud (a login the portal refuses machines to). */
-export function startCloudNousSignIn() {
+export function startCloudNousSignIn(onSignedIn?: () => void) {
   startManualProviderOAuth('nous', CLOUD_NOUS_SIGN_IN_SCOPE)
+
+  if (!onSignedIn) {
+    return
+  }
+
+  // Told once, when this sign-in succeeds; a failed or abandoned one says nothing. The flow is idle
+  // until the overlay launches the provider, so only an idle AFTER it started ends the wait.
+  let started = false
+
+  const off = $desktopOnboarding.listen(({ flow }) => {
+    if (flow.status === 'success') {
+      off()
+      onSignedIn()
+    } else if (flow.status === 'error' || (started && flow.status === 'idle')) {
+      off()
+    }
+
+    started ||= flow.status !== 'idle'
+  })
 }
 
 // Read the pending provider id without clearing it. The overlay only clears it

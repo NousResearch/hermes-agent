@@ -742,6 +742,10 @@ declare global {
       /** The main window's half: whether a pop-out's sign-in request is queued (and take it). */
       takeCloudSignInRequest?: () => Promise<boolean>
       onCloudSignInRequested?: (callback: () => void) => () => void
+      /** The main window's Cloud Nous sign-in succeeded: tell every window. */
+      cloudSignInDone?: () => void
+      /** Every window: the Cloud Nous sign-in succeeded (a parked Cloud machine redials). */
+      onCloudSignedIn?: (callback: () => void) => () => void
       probePluginRepo?: (payload: {
         identifier?: string
         repo?: string

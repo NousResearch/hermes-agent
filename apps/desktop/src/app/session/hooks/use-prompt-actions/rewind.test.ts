@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vite
 import { hermesApi } from '@/api/client'
 import { type ChatMessage, finalizeInterruptedMessages, textPart } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { readDesktopFileDataUrl } from '@/lib/desktop-fs'
 import { $connection } from '@/store/session'
 
 import {
@@ -28,6 +29,18 @@ import {
 vi.mock('@/api/client', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   hermesApi: vi.fn()
+}))
+
+vi.mock('@/lib/desktop-fs', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  readDesktopFileDataUrl: vi.fn()
+}))
+
+// Recovery resolves the stored session's profile through a gateway ladder the
+// unit test does not have: a bare resume is the behavior under test.
+vi.mock('../use-session-actions/utils', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  resolveSessionProfile: vi.fn(async () => undefined)
 }))
 
 const row = (id: string, role: ChatMessage['role'], text: string, extra: Partial<ChatMessage> = {}): ChatMessage => ({
@@ -1045,6 +1058,15 @@ describe('failed-turn notice retry payload', () => {
     return planReload(messages, 'a1')!
   }
 
+  const imageRetryPlan = () =>
+    planReload(
+      [
+        row('u1', 'user', '', { attachmentRefs: ['@image:/tmp/shot.png'] }),
+        row('a1', 'assistant', '', { error: 'no vision' })
+      ],
+      'a1'
+    )!
+
   const submitCall = (request: Mock) =>
     request.mock.calls.find(([method]) => method === 'prompt.submit')
 
@@ -1086,11 +1108,9 @@ describe('failed-turn notice retry payload', () => {
     expect(params).not.toHaveProperty('attachments')
   })
 
-  it('uploads a canonical image and keeps @image refs out of the wire text', async () => {
+  it('uploads a canonical image read through the session FS route', async () => {
     $connection.set({ mode: 'remote', wsUrl: 'wss://host.example/api/ws?native_dial=browser' } as never)
-    vi.stubGlobal('window', {
-      hermesDesktop: { readFileDataUrl: vi.fn(async () => 'data:image/png;base64,AAAA') }
-    })
+    vi.mocked(readDesktopFileDataUrl).mockResolvedValue('data:image/png;base64,AAAA')
     vi.mocked(hermesApi).mockResolvedValue({ path: '/profile/cache/images/shot.png', mime_type: 'image/png' })
 
     const plan = failedTurnPlan()
@@ -1112,8 +1132,16 @@ describe('failed-turn notice retry payload', () => {
       plan.attachmentRefs
     )
 
+    expect(readDesktopFileDataUrl).toHaveBeenCalledWith(
+      '/tmp/shot.png',
+      expect.objectContaining({ sessionId: 'session' })
+    )
     expect(hermesApi).toHaveBeenCalledWith(
-      expect.objectContaining({ method: 'POST', path: '/api/chat/image-upload' })
+      expect.objectContaining({
+        method: 'POST',
+        path: '/api/chat/image-upload',
+        body: expect.objectContaining({ data_url: 'data:image/png;base64,AAAA' })
+      })
     )
     const [, params] = submitCall(request)!
     expect(params.text).toBe('@file:/tmp/brief.pdf\n\nlook at these')
@@ -1123,9 +1151,7 @@ describe('failed-turn notice retry payload', () => {
 
   it('uses the image-only prompt when canonical attachment text is otherwise empty', async () => {
     $connection.set({ mode: 'remote', wsUrl: 'wss://host.example/api/ws?native_dial=browser' } as never)
-    vi.stubGlobal('window', {
-      hermesDesktop: { readFileDataUrl: vi.fn(async () => 'data:image/png;base64,AAAA') }
-    })
+    vi.mocked(readDesktopFileDataUrl).mockResolvedValue('data:image/png;base64,AAAA')
     vi.mocked(hermesApi).mockResolvedValue({ path: '/profile/cache/images/shot.png', mime_type: 'image/png' })
 
     const plan = planReload(
@@ -1156,6 +1182,96 @@ describe('failed-turn notice retry payload', () => {
     const [, params] = submitCall(request)!
     expect(params.text).toBe('What do you see in this image?')
     expect(params.attachments).toEqual([{ path: '/profile/cache/images/shot.png', mime: 'image/png' }])
+  })
+
+  it('recovers a stale legacy runtime when image.attach reports session not found', async () => {
+    const plan = imageRetryPlan()
+    const onSessionRecovered = vi.fn()
+    const attachedFor: string[] = []
+    const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
+      if (method === 'image.attach') {
+        const sessionId = String(params.session_id)
+        attachedFor.push(sessionId)
+
+        if (sessionId === 'old') {
+          throw new Error('session not found')
+        }
+
+        return { attached: true, path: '/gateway/cache/images/shot.png' }
+      }
+
+      if (method === 'session.resume') {
+        return { session_id: 'new' }
+      }
+
+      return { status: 'streaming' }
+    })
+
+    await runRewindSubmit(
+      request as never,
+      'old',
+      plan.text,
+      plan.truncateOrdinal,
+      plan.truncateMessageId,
+      false,
+      { storedSessionId: 'stored-attach', onSessionRecovered },
+      plan.truncateRowId,
+      plan.sourceText,
+      undefined,
+      plan.confirmDeepTruncate,
+      plan.submissionId,
+      plan.attachmentRefs
+    )
+
+    expect(attachedFor).toEqual(['old', 'new'])
+    expect(submitCall(request)![1].session_id).toBe('new')
+    expect(onSessionRecovered).toHaveBeenCalledWith('new')
+  })
+
+  it('stages legacy images again when prompt.submit recovers onto a new runtime', async () => {
+    const plan = imageRetryPlan()
+    const attachedFor: string[] = []
+    const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
+      if (method === 'image.attach') {
+        attachedFor.push(String(params.session_id))
+
+        return { attached: true, path: '/gateway/cache/images/shot.png' }
+      }
+
+      if (method === 'session.resume') {
+        return { session_id: 'new' }
+      }
+
+      if (method === 'prompt.submit') {
+        if (params.session_id === 'old') {
+          throw new Error('session not found')
+        }
+
+        return { status: 'streaming' }
+      }
+
+      return {}
+    })
+
+    await runRewindSubmit(
+      request as never,
+      'old',
+      plan.text,
+      plan.truncateOrdinal,
+      plan.truncateMessageId,
+      false,
+      { storedSessionId: 'stored-submit' },
+      plan.truncateRowId,
+      plan.sourceText,
+      undefined,
+      plan.confirmDeepTruncate,
+      plan.submissionId,
+      plan.attachmentRefs
+    )
+
+    expect(attachedFor).toEqual(['old', 'new'])
+    const submits = request.mock.calls.filter(([method]) => method === 'prompt.submit')
+    expect(submits.at(-1)?.[1].session_id).toBe('new')
   })
 
   it('retries a legacy pre-admission submission_id refusal without the field', async () => {

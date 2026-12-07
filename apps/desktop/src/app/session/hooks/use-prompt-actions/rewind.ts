@@ -24,6 +24,7 @@ import {
   hasUnresolvedToolCall,
   textPart
 } from '@/lib/chat-messages'
+import { readDesktopFileDataUrl } from '@/lib/desktop-fs'
 import type { ComposerAttachment } from '@/store/composer'
 import { serverOwnsComposerQueue } from '@/store/composer-queue'
 import type { ConfirmRequest } from '@/store/confirm'
@@ -35,6 +36,7 @@ import {
   isAdmittedFailedTurn,
   isFailedUserTurn,
   isSessionBusyError,
+  isSessionNotFoundError,
   isVisibleUserMessage,
   readImageForRemoteAttach,
   visibleUserIndexAtOrdinal,
@@ -313,11 +315,24 @@ async function uploadRetryImages(
   }
 
   const destination = captureSubmissionDestination(storedSessionId ?? sessionId, requestGateway)
+  const owner =
+    typeof destination.owner === 'object' && destination.owner
+      ? {
+          connectionId: destination.owner.connectionId || undefined,
+          profile: destination.owner.targetProfile || destination.owner.profile || undefined
+        }
+      : typeof destination.owner === 'string'
+        ? { profile: destination.owner }
+        : undefined
   const attachments: { mime: string; path: string }[] = []
 
   for (const path of paths) {
     const label = path.split(/[\\/]/).pop() || path
-    const attachment = { id: `retry-image:${path}`, kind: 'image', label, path } as ComposerAttachment
+    // A remote canonical owner stages bytes over HTTP: read through the session's
+    // own FS route (local bridge or `/api/fs/read-data-url`) instead of assuming
+    // this client can see the path.
+    const previewUrl = await readDesktopFileDataUrl(path, { owner, sessionId })
+    const attachment = { id: `retry-image:${path}`, kind: 'image', label, path, previewUrl } as ComposerAttachment
     const staged = await uploadServerOwnedImage(attachment, destination, path, label, sessionId)
 
     if (!staged.path || !staged.mime) {
@@ -340,7 +355,13 @@ async function stageLegacyImage(requestGateway: RequestGateway, sessionId: strin
     if (attached?.attached) {
       return
     }
-  } catch {
+  } catch (error) {
+    // Let the caller's withSessionNotFoundResume recover a stale runtime
+    // instead of masking it as an unreadable local file.
+    if (isSessionNotFoundError(error)) {
+      throw error
+    }
+
     // A remote gateway cannot see a desktop-local path; upload bytes below.
   }
 
@@ -431,12 +452,12 @@ export async function runRewindSubmit(
   const hasImages = allRefs.some(ref => ref.startsWith('@image:'))
   let legacyWire = !serverOwnsComposerQueue(recovery?.storedSessionId ?? sessionId)
   let canonicalImagesStaged = false
-  let legacyImagesStaged = false
+  let legacyImagesStagedFor: string | null = null
   let imageAttachments: { mime: string; path: string }[] = []
 
   const stageImages = async (targetId: string) => {
     if (legacyWire) {
-      if (legacyImagesStaged) {
+      if (legacyImagesStagedFor === targetId) {
         return
       }
 
@@ -444,7 +465,9 @@ export async function runRewindSubmit(
         await stageLegacyImage(requestGateway, targetId, path)
       }
 
-      legacyImagesStaged = true
+      // A recovered runtime is a different pending-image queue: staging once
+      // for the dead id would leave the retry's prompt without its images.
+      legacyImagesStagedFor = targetId
 
       return
     }

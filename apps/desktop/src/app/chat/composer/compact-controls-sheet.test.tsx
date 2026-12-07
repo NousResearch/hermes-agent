@@ -39,6 +39,13 @@ vi.mock('@/store/interface-mode', async importOriginal => ({
   $showsAdvancedChrome: atom(true)
 }))
 
+// The Git row probes its repo 100 ms after mounting. With no bridge that probe wipes the seeded
+// status and unmounts the row (and any menu opened from it) mid-test, so answer with the seed.
+vi.mock('@/lib/desktop-git', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  desktopGit: () => ({ repoStatus: async () => SEEDED_REPO_STATUS, worktreeList: async () => [] })
+}))
+
 vi.mock('@/store/projects', async importOriginal => {
   const actual = await importOriginal<Record<string, unknown>>()
 
@@ -106,24 +113,24 @@ function Harness({
   )
 }
 
+const SEEDED_REPO_STATUS = {
+  added: 12,
+  ahead: 0,
+  behind: 0,
+  branch: 'bb/hitbox',
+  changed: 1,
+  conflicted: 0,
+  defaultBranch: 'main',
+  detached: false,
+  files: [],
+  removed: 3,
+  staged: 0,
+  unstaged: 1,
+  untracked: 0
+}
+
 function seedRepoStatus() {
-  $repoStatusByCwd.set({
-    '/home/user/hermes-desktop': {
-      added: 12,
-      ahead: 0,
-      behind: 0,
-      branch: 'bb/hitbox',
-      changed: 1,
-      conflicted: 0,
-      defaultBranch: 'main',
-      detached: false,
-      files: [],
-      removed: 3,
-      staged: 0,
-      unstaged: 1,
-      untracked: 0
-    }
-  })
+  $repoStatusByCwd.set({ '/home/user/hermes-desktop': SEEDED_REPO_STATUS })
 }
 
 describe('ComposerCompactControlsSheet (HADESK-369)', () => {

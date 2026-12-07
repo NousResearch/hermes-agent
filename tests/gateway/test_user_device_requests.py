@@ -1,0 +1,44 @@
+"""Targeted device requests: the one answerer's lifetime bounds the wait, and only it hears about them."""
+import asyncio
+import json
+import time
+
+import pytest
+
+from tests.gateway import test_user_device_bridge as bridge_tests
+from tests.gateway.test_user_device_bridge import _call, _close, _DesktopDevice, _turn
+
+device_chat = bridge_tests.device_chat  # the live-chat fixture, shared
+
+
+class _HangingDesktop(_DesktopDevice):
+    """Grants, then never answers a device.exec (the app is mid-restart)."""
+
+    def write(self, frame):
+        if isinstance(frame, dict) and frame.get("method") == "device.exec":
+            self.frames.append(frame)
+            return True
+        return super().write(frame)
+
+
+@pytest.mark.asyncio
+async def test_a_device_request_stops_waiting_when_its_connection_closes(device_chat):
+    """The exec's only possible answerer closed: the call fails at once with not-connected, not at the tool's
+    timeout as "did not run" (the command may well have run)."""
+    from gateway import user_device_bridge
+    client = _HangingDesktop(asyncio.get_running_loop())
+    chat = await device_chat(client)
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        began = time.monotonic()
+        call = asyncio.ensure_future(asyncio.to_thread(_call, chat, "terminal", {"command": "sleep 1; echo hi",
+                                                                                   "device": "user", "timeout": 60}))
+        await asyncio.sleep(1.5)  # health: allow HX013 -- the exec must be in flight when the connection closes
+        client.closed = True
+        result = await asyncio.wait_for(call, 20)
+        assert time.monotonic() - began < 15, "the call waited past its connection's close"
+        assert "not connected" in json.dumps(result), result
+    finally:
+        user_device_bridge.release_turn(token)
+        client.closed = False
+        await _close(chat)

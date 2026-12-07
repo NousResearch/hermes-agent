@@ -231,6 +231,9 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
             break
         if timeout is not None and waited >= timeout:
             break
+        if target is not None and getattr(target, "closed", False):
+            reason = "interrupted"  # its one answerer is gone: nothing can settle it now
+            break
     with _lock:
         still_open = _open.pop(request_id, None) is pending
         if still_open and pending.qids is not None:

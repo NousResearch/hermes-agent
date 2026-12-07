@@ -175,7 +175,6 @@ export function createBrowserFilesBridge({
       try {
         return await downloadUrl(url)
       } catch (error) {
-        // Context-menu consumers fire and forget; surface failures here.
         notifyError(error, translateNow('fileMenu.downloadFailed'))
 
         return false

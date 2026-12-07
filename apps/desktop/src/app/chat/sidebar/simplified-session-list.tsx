@@ -58,7 +58,7 @@ import {
   visibleBranchesForCluster
 } from './portal/portal-branch-groups'
 import { PortalRowMark } from './portal/portal-live-mark'
-import type { PortalWorktreeTags } from './portal/portal-project-worktree-tags'
+import type { PortalWorktreeTag, PortalWorktreeTags } from './portal/portal-project-worktree-tags'
 import { buildRowStatusSegments, rowRunningStatusText, useTitleRevealMask } from './portal/portal-row-indicator'
 import {
   $subagentPopoverTarget,
@@ -249,6 +249,20 @@ function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotSta
   )
 
   return <PortalRowMark color={color} slot="session-status" state={state} />
+}
+
+/** The row's spoken name: title, worktree branch when tagged, live status. Kept out of
+ *  `SessionRow` so the accessible-name format stays one contract and the row carries no branch
+ *  for it. */
+function sessionRowAccessibleName(
+  title: string,
+  branchTag: PortalWorktreeTag | undefined,
+  stateLabel: string,
+  t: Translations
+): string {
+  return [title, branchTag ? t.sidebar.row.branchTag(branchTag.branchLabel) : undefined, stateLabel]
+    .filter(Boolean)
+    .join(', ')
 }
 
 function formatRowAge(row: SessionInfo, now: number, t: Translations): { absolute: string; age: string; iso: string } {
@@ -460,9 +474,7 @@ function SessionRow({
     rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ?? sessionDotLabel(dotState, t.sidebar.row)
   const branchTag = props.branchTags?.get(row.id)
   const [branchTipOpen, setBranchTipOpen] = useState(false)
-  const rowAccessibleName = [title, branchTag ? t.sidebar.row.branchTag(branchTag.branchLabel) : null, stateLabel]
-    .filter(Boolean)
-    .join(', ')
+  const rowAccessibleName = sessionRowAccessibleName(title, branchTag, stateLabel, t)
 
   // The row element can be replaced while this row stays mounted (a twin drops its context-menu
   // wrapper), so the release follows the element, not the component.

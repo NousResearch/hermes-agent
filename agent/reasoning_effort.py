@@ -394,6 +394,22 @@ def clamp_config_to_levels(cfg: Optional[dict], levels: Optional[Sequence[str]])
     return cfg if clamped == effort else {**cfg, "effort": clamped}
 
 
+def session_effort_wire(
+    effort: Optional[str], provider: Optional[str], model: Optional[str], api_mode: Optional[str] = None,
+    base_url: Optional[str] = None,
+) -> str:
+    """``session.info.reasoning_effort_wire``: the level the route sends for the session's effort.
+    An unset effort is the ``medium`` default the request builders send; it reports only a real clamp
+    (a model declaring only low/high sends ``low``), so the pill never claims Medium for it. Unset and
+    verbatim stays ``""``, and Thinking off sends none."""
+    if effort == "none":
+        return ""
+    if effort:
+        return str(route_effort(effort, provider, model, api_mode, base_url) or "")
+    sent = route_effort("medium", provider, model, api_mode, base_url)
+    return sent if sent and sent != "medium" else ""
+
+
 def effort_display_label(
     effort: Optional[str], provider: Optional[str] = None, model: Optional[str] = None,
     api_mode: Optional[str] = None, base_url: Optional[str] = None,

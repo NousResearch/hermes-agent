@@ -2,19 +2,24 @@
 
 ``agent.redact._PREFIX_RE`` was built to mask key-shaped text, where an over-match costs a masked
 word. As a URL blocklist an over-match refuses a public page: a news slug such as
-``/sk-hynix-to-build-new-fab`` reads as an ``sk-`` key (#164266). Keys travel in the userinfo,
-query and fragment, so those keep the full prefix check. In the host and path only a match of
-the built-in generic ``sk-`` pattern, whose body admits separated lowercase words, can pass: its
-body must read as words and hold no match of any other pattern (built-in or plugin-registered,
-glued by ``-``/``_`` included). Every other pattern blocks wherever it matches, as before.
+``/sk-hynix-to-build-new-fab`` reads as an ``sk-`` key (#164266). The guard runs main's check on
+the whole URL string (scheme, userinfo, query and fragment included) and excuses exactly one kind
+of match: one of the built-in generic ``sk-`` pattern, inside the host or path, whose body reads
+as separated lowercase words and overlaps no match of any other pattern (built-in or
+plugin-registered, glued by ``-``/``_`` included). Every other match blocks, as before.
 """
 
+import bisect
 import functools
 import re
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote
 
 from agent import redact
 
+# The host and path of ``scheme://[userinfo@]host/path``: the authority ends at ``/``, ``?`` or
+# ``#`` (urlsplit's split, which reads a ``\`` as authority so ``…\@host`` counts as userinfo) and
+# the path ends at ``?`` or ``#``. A URL without this shape gets no exception.
+_URL_HEAD_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://([^/?#]*)[^?#]*")
 _WORD_CHUNK_RE = re.compile(r"[a-z]{1,20}|[0-9]{1,4}")
 
 
@@ -31,8 +36,10 @@ def _reads_as_words(token: str) -> bool:
 
 
 @functools.lru_cache(maxsize=4)
-def _strict_matcher(patterns: tuple) -> re.Pattern[str]:
-    return redact._compile_prefix_sub_matcher(list(patterns))
+def _strict_starts_matcher(patterns: tuple) -> re.Pattern[str]:
+    """Zero-width matcher at every position a strict pattern match begins (group 1 = that match),
+    so one scan finds matches nested inside or overlapping one another."""
+    return re.compile(f"(?=({redact._compile_prefix_sub_matcher(list(patterns)).pattern}))")
 
 
 def _strict_patterns() -> tuple:
@@ -42,27 +49,29 @@ def _strict_patterns() -> tuple:
     return tuple(builtin + redact._plugin_patterns())  # read at call time: plugins extend the set
 
 
-def _is_word_slug(target: str, match: re.Match) -> bool:
-    """``match`` is the generic ``sk-`` pattern's, reads as words, and no other pattern matches
-    over it. Strict patterns run on the whole component, so their lookarounds see real context."""
-    token = match.group(1)
-    if not re.fullmatch(redact._GENERIC_SK_PATTERN, token) or not _reads_as_words(token):
-        return False
-    strict = next(_strict_matcher(_strict_patterns()).finditer(target, match.start()), None)
-    return strict is None or strict.start() >= match.end()
-
-
 def _form_carries_secret(url: str) -> bool:
-    prefix_re = redact._PREFIX_RE  # read at call time: plugins can extend the pattern set
-    try:
-        parts = urlsplit(url)
-    except ValueError:  # unparseable: judge the whole string the strict way
-        return bool(prefix_re.search(url))
-    userinfo, _, host = parts.netloc.rpartition("@")
-    if any(prefix_re.search(p) for p in (userinfo, parts.query, parts.fragment)):
+    matches = list(redact._PREFIX_RE.finditer(url))  # read at call time: plugins extend the set
+    if not matches:
+        return False
+    head = _URL_HEAD_RE.match(url)
+    if head is None:
         return True
-    target = host + parts.path
-    return any(not _is_word_slug(target, m) for m in prefix_re.finditer(target))
+    lo, hi = head.start(1) + head.group(1).rfind("@") + 1, head.end()  # host start, path end
+    # One scan over the original string, so plugin lookarounds see the real context.
+    strict = [(m.start(1), m.end(1)) for m in _strict_starts_matcher(_strict_patterns()).finditer(url)]
+    starts = [s for s, _ in strict]
+    longest = max((e - s for s, e in strict), default=0)
+
+    def excused(m: re.Match) -> bool:
+        token = m.group(1)
+        if not (lo <= m.start(1) and m.end(1) <= hi and re.fullmatch(redact._GENERIC_SK_PATTERN, token)
+                and _reads_as_words(token)):
+            return False
+        first = bisect.bisect_left(starts, m.start(1) - longest)
+        last = bisect.bisect_left(starts, m.end(1))
+        return all(e <= m.start(1) for _, e in strict[first:last])
+
+    return not all(excused(m) for m in matches)
 
 
 def url_carries_secret(url: str) -> bool:

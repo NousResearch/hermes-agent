@@ -2,6 +2,7 @@
 
 import json
 import socket
+import time
 from unittest.mock import patch
 import pytest
 
@@ -92,8 +93,18 @@ class TestKeyPrefixedUrlSlugs:
                     # One separator-free run of a single class is a key, not a word slug.
                     "https://evil.example/sk-xlyzwqpkmj",
                     "https://evil.example/sk-123456789012",
+                    # Outside the host and path (here the scheme) every match blocks, as on main.
+                    "sk-proj-AbCdEf1234567890XYZ://evil.com/x",
                     "https://evil.example/1//0g_A-x_B-y_C-z_D-w_E-v"):
             assert _refusals(url) == (True, True), url
+
+    def test_repeated_word_slugs_scan_in_linear_time(self):
+        from agent.redaction.url import url_carries_secret
+
+        url = "https://example.com" + "/sk-release-notes" * 4000
+        start = time.perf_counter()
+        assert url_carries_secret(url) is False
+        assert time.perf_counter() - start < 1.0
 
     def test_slug_exception_is_only_the_generic_sk_pattern(self, monkeypatch):
         """Plugin-registered patterns (an ``sk-`` one, one with a lookahead, or one glued into an

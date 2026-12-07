@@ -8,6 +8,7 @@ import cli as cli_module
 from agent.i18n import t
 from cli import HermesCLI
 from hermes_cli.cli_modal_mixin import ClarifyLine
+from tests.waiting import wait_until
 
 
 class _FakeBuffer:
@@ -95,6 +96,127 @@ class TestCliApprovalUi:
         cli._approval_state["response_queue"].put("deny")
         thread.join(timeout=2)
         assert result["value"] == "deny"
+
+    def test_schedule_card_shows_the_job_not_the_synthetic_command(self):
+        """kind=schedule draws a schedule card whose body is the description; command cards are unchanged."""
+        import shutil as _shutil
+
+        synthetic = "<cronjob_manage> (schedule a new job)"
+        description = 'Schedule "water" (every 2h, first run 10:00 AM PST, forever): remind me to drink water'
+
+        def _render(**kw):
+            cli = _make_cli_stub()
+            thread = threading.Thread(
+                target=cli._approval_callback, args=(synthetic + " " * 80, description), kwargs=kw, daemon=True)
+            thread.start()
+            wait_until(lambda: cli._approval_state is not None, what="the approval panel")
+            with patch("cli.shutil.get_terminal_size", return_value=_shutil.os.terminal_size((100, 40))):
+                rendered = "".join(text for _style, text in cli._get_approval_display_fragments())
+            cli._approval_state["response_queue"].put("deny")
+            thread.join(timeout=2)
+            return rendered
+
+        schedule = _render(kind="schedule")
+        assert t("cli.tui.approval_title_schedule") in schedule
+        assert synthetic not in schedule and t("cli.tui.approval_view") not in schedule
+        assert "remind me to drink water" in schedule
+        for key in ("approval_schedule_once", "approval_schedule_session", "approval_schedule_always",
+                    "approval_deny"):
+            assert t(f"cli.tui.{key}") in schedule
+
+        edit = _render(kind="schedule_edit", allow_session=False, allow_permanent=False)
+        assert t("cli.tui.approval_title_schedule_edit") in edit and synthetic not in edit
+        assert t("cli.tui.approval_schedule_session") not in edit
+
+        command = _render()
+        assert t("cli.tui.approval_title") in command and synthetic in command
+        assert t("cli.tui.approval_once") in command and t("cli.tui.approval_view") in command
+
+    def test_a_cut_schedule_card_printed_the_job_above(self):
+        """A short pane cuts even a one-line job; whenever the panel says "full job printed above", the
+        whole job really went to scrollback first (100x18, a 380-char job on one line)."""
+        import shutil as _shutil
+
+        job = 'Schedule "trip" (once at 09:00): ' + "pack the bags and check the train times " * 9
+        assert len(job) >= 380 and "\n" not in job
+        printed = []
+        cli = _make_cli_stub()
+        with patch("cli.shutil.get_terminal_size", return_value=_shutil.os.terminal_size((100, 18))), \
+                patch("cli._cprint", side_effect=printed.append):
+            thread = threading.Thread(target=cli._approval_callback, args=("<cronjob_manage>", job),
+                                      kwargs={"kind": "schedule"}, daemon=True)
+            thread.start()
+            wait_until(lambda: cli._approval_state is not None, what="the approval panel")
+            rendered = "".join(text for _style, text in cli._get_approval_display_fragments())
+            cli._approval_state["response_queue"].put("deny")
+            thread.join(timeout=2)
+        assert t("cli.tui.approval_schedule_truncated") in rendered
+        assert any(job in line for line in printed), printed
+
+    def test_a_resize_never_claims_an_unprinted_job_was_printed_above(self):
+        """The job fit when the card opened (so nothing went to scrollback); a later shrink cuts it,
+        and the panel must not say "full job printed above" (PR #158289 review)."""
+        import shutil as _shutil
+
+        job = 'Schedule "trip" (once at 09:00): ' + "pack the bags and check the train times " * 9
+        printed = []
+        cli = _make_cli_stub()
+        size = {"value": _shutil.os.terminal_size((100, 40))}
+        with patch("cli.shutil.get_terminal_size", side_effect=lambda *a, **k: size["value"]), \
+                patch("cli._cprint", side_effect=printed.append):
+            thread = threading.Thread(target=cli._approval_callback, args=("<cronjob_manage>", job),
+                                      kwargs={"kind": "schedule"}, daemon=True)
+            thread.start()
+            wait_until(lambda: cli._approval_state is not None, what="the approval panel")
+            size["value"] = _shutil.os.terminal_size((100, 18))
+            rendered = "".join(text for _style, text in cli._get_approval_display_fragments())
+            cli._approval_state["response_queue"].put("deny")
+            thread.join(timeout=2)
+        assert not any(job in line for line in printed), printed
+        assert t("cli.tui.approval_schedule_truncated") not in rendered
+        assert t("cli.approval.schedule_truncated_enlarge") in rendered
+
+    def test_batched_schedule_card_toggles_jobs_and_returns_the_kept_ones(self):
+        """Number keys toggle jobs ([x]/[ ]); the approve answer carries ``include``; none kept = deny."""
+        import shutil as _shutil
+
+        jobs = [{"index": 1, "name": "water", "summary": '"water" (every 2h): drink water'},
+                {"index": 2, "name": "walk", "summary": '"walk" (daily 18:00): go for a walk'},
+                {"index": 3, "name": "read", "summary": '"read" (daily 21:00): read a chapter'}]
+        description = "\n".join(["Schedule these 3 jobs (uncheck any you don't want):",
+                                 *(f"{j['index']}. {j['summary']}" for j in jobs), "You asked for reminders."])
+        event = SimpleNamespace(app=SimpleNamespace(invalidate=MagicMock()))
+
+        def _answer(toggles, choice="once"):
+            cli = _make_cli_stub()
+            out = {}
+            thread = threading.Thread(
+                target=lambda: out.update(value=cli._approval_callback(
+                    "<cronjob_manage>", description, kind="schedule", jobs=jobs)), daemon=True)
+            thread.start()
+            wait_until(lambda: cli._approval_state is not None, what="the approval panel")
+            for idx in toggles:
+                cli._tui_make_approval_number_handler(idx)(event)
+            with patch("cli.shutil.get_terminal_size", return_value=_shutil.os.terminal_size((100, 40))):
+                rendered = "".join(text for _style, text in cli._get_approval_display_fragments())
+            cli._approval_state["response_queue"].put(choice)
+            thread.join(timeout=2)
+            return out["value"], rendered
+
+        value, rendered = _answer([1])  # key "2" drops the walk
+        assert value == "once" and value.include == [1, 3]
+        assert '[x] 1. "water"' in rendered and '[ ] 2. "walk"' in rendered and '[x] 3. "read"' in rendered
+        assert rendered.count('"walk" (daily 18:00)') == 1  # the description's own list is not repeated
+
+        value, _ = _answer([])
+        assert value == "once" and value.include == [1, 2, 3]
+
+        value, rendered = _answer([0, 1, 2])
+        assert value == "deny" and getattr(value, "include", None) is None
+        assert t("cli.approval.jobs_none_kept") in rendered
+
+        value, _ = _answer([1], choice="deny")
+        assert value == "deny" and getattr(value, "include", None) is None
 
     def test_session_less_gate_offers_only_once_and_deny(self):
         """A gate that re-asks every time must not advertise a session scope.

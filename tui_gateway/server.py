@@ -651,6 +651,9 @@ def _approval_request_payload(data: dict | None) -> dict:
         payload["choices"] = choices + ["deny"]
     from gateway.run import _redact_approval_command  # description too: consent prompts carry MCP/vault text
     payload.update({k: _redact_approval_command(payload[k]) for k in ("command", "description", "path", "host", "label", "risk") if k in payload})
+    if isinstance(payload.get("jobs"), list):
+        payload["jobs"] = [{**job, **{k: _redact_approval_command(str(job.get(k) or "")) for k in ("name", "summary")}}
+                           for job in payload["jobs"] if isinstance(job, dict)]
     return payload
 
 
@@ -692,6 +695,22 @@ def _pending_approval_request_payload(session_key: str) -> dict | None:
     return _approval_request_payload(approval) if approval else None
 
 
+def _deny_reason(answer: dict) -> dict:
+    """``{"reason": ...}`` when the answer carries the user's typed deny reason (a Desktop folder/site card), else
+    nothing: ``resolve_gateway_approval`` relays it to the agent in the BLOCKED message."""
+    reason = answer.get("reason")
+    return {"reason": reason} if isinstance(reason, str) and reason.strip() else {}
+
+
+def _approval_answer(answer: dict) -> dict:
+    """The optional answer fields ``resolve_gateway_approval`` takes: the deny ``reason`` and, on a batched
+    schedule card, ``include`` (the 1-based jobs to keep; absent = all)."""
+    include = answer.get("include")
+    kept = ({"include": [i for i in include if isinstance(i, int) and not isinstance(i, bool)]}
+            if isinstance(include, list) else {})
+    return {**_deny_reason(answer), **kept}
+
+
 def _emit_approval_request(sid: str, data: dict | None) -> None:
     """Send an ``approval`` server request with the command redacted: a credential-shaped value
     would otherwise echo verbatim to the TUI (third egress alongside chat platforms and the SSE/API stream).
@@ -719,7 +738,7 @@ def _emit_approval_request(sid: str, data: dict | None) -> None:
             return
         choice = str(result.get("choice") or "deny")
         _approval.resolve_gateway_approval(session_key, choice, resolve_all=bool(result.get("all")),
-                                           request_id=request_id or None)
+                                           request_id=request_id or None, **_approval_answer(result))
 
     settle = server_requests.send_async("approval", sid, payload, on_result)
     # The wait can end between the frame going out and the hook attaching (the client answered by RPC, another

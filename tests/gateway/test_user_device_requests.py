@@ -60,3 +60,22 @@ async def test_answered_device_requests_publish_nothing_into_the_session_stream(
     finally:
         user_device_bridge.release_turn(token)
         await _close(chat)
+
+
+@pytest.mark.asyncio
+async def test_a_grant_the_app_forgot_is_asked_for_again_once(device_chat):
+    """The app restarted and forgot the chat's "Allow for this chat" grant: the next call's exec is refused as an
+    unknown grant, so the call asks for consent again and runs, instead of failing "did not run"."""
+    from gateway import user_device_bridge
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop(), scope="session"))
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        first = await asyncio.to_thread(_call, chat, "terminal", {"command": "echo one", "device": "user"})
+        assert "one" in first["output"], first
+        chat.client.grants.clear()  # restart: every grant it minted is gone, the gateway still holds one
+        again = await asyncio.to_thread(_call, chat, "terminal", {"command": "echo two", "device": "user"})
+        assert "two" in again["output"], again
+        assert len(chat.client.requests("device.authorize")) == 2
+    finally:
+        user_device_bridge.release_turn(token)
+        await _close(chat)

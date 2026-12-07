@@ -146,7 +146,17 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
         grant, once = _authorize(route, name, args, tool_call_id)
     except _Refused as refused:
         return refused.result
-    held = CallGrant(grant)
+    renewed: list[str] = []
+
+    def reauthorize() -> str | None:
+        try:
+            fresh, fresh_once = _authorize(route, name, args, tool_call_id)
+        except _Refused:
+            return None
+        if fresh_once:
+            renewed.append(fresh)
+        return fresh
+    held = CallGrant(grant, reauthorize)
     token = current_call.set(held)
     keep = once and name == "terminal" and bool(args.get("background"))
     try:
@@ -154,10 +164,11 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
     finally:
         held.active = False
         current_call.reset(token)
-        if keep:
-            route.grants.keep_for_background(grant)
-        elif once:
-            _release(route, grant)
+        for used in ([grant] if once else []) + renewed:
+            if keep:
+                route.grants.keep_for_background(used)
+            else:
+                _release(route, used)
 
 
 def _release(route, grant: str) -> None:

@@ -105,12 +105,23 @@ class CallGrant:
     call started (a background command's poller) copies the context, so the call marks it ended: past that,
     work runs on the route's standing grant instead."""
 
-    def __init__(self, grant: str) -> None:
+    def __init__(self, grant: str, reauthorize: Optional[Callable[[], Optional[str]]] = None) -> None:
         self.grant = grant
         self.active = True
+        self._reauthorize = reauthorize
 
     def current(self) -> Optional[str]:
         return self.grant if self.active else None
+
+    def reauthorize(self) -> Optional[str]:
+        """A fresh grant for this call once the app refused its grant as unknown (an app restart): asked once."""
+        reauthorize, self._reauthorize = self._reauthorize, None
+        if reauthorize is None or not self.active:
+            return None
+        fresh = reauthorize()
+        if fresh:
+            self.grant = fresh
+        return fresh
 
 
 current_call: contextvars.ContextVar[Optional[CallGrant]] = contextvars.ContextVar("user_device_call", default=None)

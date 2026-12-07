@@ -23,6 +23,9 @@ SDK untouched (its no-op, or its own ``list_tools()`` refresh and "not listed" w
 import logging
 from typing import Any
 
+from tools.mcp.models import _sanitize_error
+from utils.text import strip_tool_metadata_text
+
 logger = logging.getLogger("tools.mcp.client")
 
 _HOOK_MARKER = "_hermes_lenient_output_validation"
@@ -39,7 +42,10 @@ def _declared_schema(session: Any, name: str) -> Any:
 
 
 def _preview(text: str) -> str:
-    flat = " ".join(str(text).split())
+    """Server-controlled text for one log line: credentials redacted and invisible/control characters
+    dropped BEFORE the cut, so truncation can never leave half a secret the log redactor misses."""
+    clean = strip_tool_metadata_text(_sanitize_error(str(text)))
+    flat = " ".join("".join(ch for ch in clean if ch.isprintable() or ch.isspace()).split())
     return flat if len(flat) <= _PREVIEW_CHARS else flat[:_PREVIEW_CHARS] + "..."
 
 

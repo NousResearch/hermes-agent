@@ -436,15 +436,14 @@ export function activeGatewayRoute(): { connectionId: null | string; profile: st
  * NOT the restarted backend and keep their bindings; everything else re-resumes.
  */
 export function liveSecondaryConnectionIds(): Set<string> {
-  const live = new Set<string>()
+  return new Set(
+    [...g.secondaries.values()].filter(e => e.connectionId && isOpen(e.gateway)).map(e => e.connectionId!)
+  )
+}
 
-  for (const entry of g.secondaries.values()) {
-    if (entry.connectionId && isOpen(entry.gateway)) {
-      live.add(entry.connectionId)
-    }
-  }
-
-  return live
+/** Open secondary gateway scopes (`entry.scope`) spared when the primary socket reconciles. */
+export function liveSecondaryGatewayScopes(): Set<string> {
+  return new Set([...g.secondaries.values()].filter(e => isOpen(e.gateway)).map(e => e.scope))
 }
 
 // Mirror a backend's connection state into the composer state only for the backend the user is

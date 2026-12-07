@@ -61,6 +61,7 @@ import { $activeGatewayProfile, normalizeProfileKey } from './profile'
 import { renameLocalOwnerRoute } from './profile-owner-rename'
 import { $projectTree, allProjectTreeSessions } from './project-tree'
 import { clearAllProviderWaits, clearSessionProviderWait } from './provider-wait'
+import { matchesReconnectScope, type ReconcileBusyReconnectScope } from './reconnect-scope'
 import {
   $activeSessionId,
   $connection,
@@ -1074,15 +1075,12 @@ export function clearAllSessionStates() {
  *  wiring mounted). A PRIMARY reconcile also clears the focused draft
  *  latches, which outlive the state they mirrored; a scoped one leaves them
  *  alone — a background socket says nothing about the primary composer. */
-export function reconcileBusyStatesOnReconnect(scope?: string) {
+export function reconcileBusyStatesOnReconnect(scope?: ReconcileBusyReconnectScope) {
   const states = $sessionStates.get()
   const focusedRuntimeId = $activeSessionId.get()
   let retiredFocusedTurn = false
-
-  // Only the primary socket has a confirm producer for a parked completion
-  // (the active profile's `session.active_list` poll); a scoped reconcile
-  // lights the dot immediately — see handleTransition.
-  deferringReconcileUnread = scope === undefined
+  const isPrimary = scope === undefined || typeof scope !== 'string'
+  deferringReconcileUnread = isPrimary
 
   try {
     for (const [runtimeId, state] of Object.entries(states)) {
@@ -1090,9 +1088,7 @@ export function reconcileBusyStatesOnReconnect(scope?: string) {
         continue
       }
 
-      const recorded = sessionScopeByRuntimeId.get(runtimeId)
-
-      if (scope === undefined ? recorded !== undefined : recorded !== scope) {
+      if (!matchesReconnectScope(sessionScopeByRuntimeId.get(runtimeId), scope)) {
         continue
       }
 
@@ -1101,31 +1097,21 @@ export function reconcileBusyStatesOnReconnect(scope?: string) {
       }
 
       sessionTileDelegate()?.retireBusyClaim?.(runtimeId)
-
-      // Re-read — the write path may have republished (and released) this entry.
       const published = $sessionStates.get()[runtimeId]
 
-      if (published?.busy || published?.awaitingResponse) {
-        publishSessionState(runtimeId, {
-          ...published,
-          awaitingResponse: false,
-          busy: false,
-          turnLive: false,
-          turnStartedAt: null
-        })
+      if (published && (published.busy || published.awaitingResponse || published.turnLive || published.turnStartedAt != null)) {
+        publishSessionState(runtimeId, { ...published, awaitingResponse: false, busy: false, turnLive: false, turnStartedAt: null })
       }
     }
   } finally {
     deferringReconcileUnread = false
   }
 
-  if (scope === undefined) {
+  if (isPrimary) {
     setBusy(false)
     setAwaitingResponse(false)
   }
 
-  // The global clock mirrors the focused session, whichever socket owns it.
-  // A reconnect for a different backend must not reset that session's timer.
   if (retiredFocusedTurn) {
     setTurnStartedAt(null)
   }

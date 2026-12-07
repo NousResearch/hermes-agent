@@ -57,6 +57,7 @@ import { singleFlightSessionResume } from '../../session/hooks/use-prompt-action
 import { markSessionRecentlyInterrupted, withSessionNotFoundResume } from '../../session/hooks/use-prompt-actions/utils'
 import type { useSessionActions } from '../../session/hooks/use-session-actions'
 import {
+  busyChangedDuringResume,
   chatMessageArraysEquivalent,
   overlayConcurrentMessageChanges,
   preserveLocalPendingTurnMessages,
@@ -205,6 +206,58 @@ interface SessionTileDelegateParams {
   runtimeIdByStoredSessionIdRef: SessionStateCache['runtimeIdByStoredSessionIdRef']
   sessionStateByRuntimeIdRef: SessionStateCache['sessionStateByRuntimeIdRef']
   updateSessionState: SessionStateCache['updateSessionState']
+}
+
+function resolveResumedTileMessages(params: {
+  authoritativeSnapshot: boolean
+  baselineMessages: ChatMessage[]
+  cachedStreamId: string | null | undefined
+  prefetchedMessages: ChatMessage[]
+  previousMessages: ChatMessage[]
+  resumedMessages: ChatMessage[]
+  resumeRequestBaselineMessages: ChatMessage[]
+  running: boolean
+  stateStreamId: string | null
+}): ChatMessage[] {
+  const {
+    authoritativeSnapshot,
+    baselineMessages,
+    cachedStreamId,
+    prefetchedMessages,
+    previousMessages,
+    resumedMessages,
+    resumeRequestBaselineMessages,
+    running,
+    stateStreamId
+  } = params
+
+  if (authoritativeSnapshot) {
+    if (resumedMessages.length === 0) {
+      return previousMessages
+    }
+
+    return overlayConcurrentMessageChanges(
+      mergeTileTranscript(resumeRequestBaselineMessages, resumedMessages, running ? cachedStreamId : null),
+      resumeRequestBaselineMessages,
+      previousMessages
+    )
+  }
+
+  if (previousMessages.length === 0) {
+    return prefetchedMessages
+  }
+
+  if (prefetchedMessages.length === 0) {
+    return previousMessages
+  }
+
+  const activeStreamId = running ? (cachedStreamId ?? stateStreamId) : null
+
+  return overlayConcurrentMessageChanges(
+    mergeTileTranscript(baselineMessages, prefetchedMessages, activeStreamId),
+    baselineMessages,
+    previousMessages
+  )
 }
 
 /**
@@ -497,6 +550,8 @@ export function useSessionTileDelegate({
           return existing
         }
 
+        const statesAtResumeStart = new Map(sessionStateByRuntimeIdRef.current)
+
         // #94724 no-owner recovery: dispatching the resume through the same
         // fail-closed gate as the window's RPC dispatcher keeps an unknown
         // owner off the ambient socket, and the wrapper opens the stored
@@ -579,31 +634,26 @@ export function useSessionTileDelegate({
         updateSessionState(
           runtimeId,
           state => {
-            const previousMessages = state.messages.length > 0 ? state.messages : resumeRequestBaselineMessages
-
-            const messages = authoritativeSnapshot
-              ? resumed.messages.length > 0
-                ? overlayConcurrentMessageChanges(
-                    mergeTileTranscript(
-                      resumeRequestBaselineMessages,
-                      toChatMessages(resumed.messages),
-                      cached?.streamId
-                    ),
-                    resumeRequestBaselineMessages,
-                    previousMessages
-                  )
-                : previousMessages
-              : previousMessages.length > 0
-                ? previousMessages
-                : toChatMessages(prefetch?.messages ?? resumed.messages ?? [])
-
-            const busyChangedWhileResuming = cached
-              ? Boolean(
-                  state.busy && (state.turnStartedAt !== cached.turnStartedAt || (state.turnLive && !cached.turnLive))
-                )
-              : state.busy
-
+            const baselineState = cached ?? statesAtResumeStart.get(runtimeId)
+            const baselineMessages = baselineState?.messages ?? resumeRequestBaselineMessages
+            const previousMessages = state.messages.length > 0 ? state.messages : baselineMessages
+            const busyChangedWhileResuming = busyChangedDuringResume(state, baselineState)
             const running = resolveResumedBusy(resumed.running ?? info?.running, busyChangedWhileResuming)
+            const messages = resolveResumedTileMessages({
+              authoritativeSnapshot,
+              baselineMessages,
+              cachedStreamId: baselineState?.streamId,
+              prefetchedMessages: toChatMessages(prefetch?.messages ?? resumed.messages ?? []),
+              previousMessages,
+              resumedMessages: toChatMessages(resumed.messages ?? []),
+              resumeRequestBaselineMessages,
+              running,
+              stateStreamId: state.streamId
+            })
+            const resumedTurnStartedAt =
+              typeof resumed.turn_started_at === 'number' && resumed.turn_started_at > 0
+                ? resumed.turn_started_at * 1000
+                : null
 
             return {
               // The deferred build reports the session's own effort later (#79807).
@@ -611,6 +661,9 @@ export function useSessionTileDelegate({
               ...tileResumeRuntimeFields(info, state, runtimeId, owner),
               awaitingResponse: running && !resumed.inflight?.assistant,
               busy: running,
+              turnLive: running,
+              turnStartedAt: running ? (resumedTurnStartedAt ?? state.turnStartedAt ?? Date.now()) : null,
+              ...(running ? {} : { streamId: null }),
               messages: running ? rearmRunningToolTail(messages) : messages
             }
           },

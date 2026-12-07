@@ -835,6 +835,78 @@ describe('useSessionTileDelegate resumeTile', () => {
     expect(runtimeId).toBe('runtime-fresh')
   })
 
+  // #159809: mid-turn WS drop (code 1005) while a tile is mounted; the turn
+  // finishes server-side while detached, leaving the session parked under the
+  // SAME runtime id. On reconnect the tile re-resumes and must clear stale
+  // running/timer state AND merge the completed turn's final answer from REST.
+  it('merges completed reply and clears stale running state when a mounted tile re-resumes the same parked runtime (#159809)', async () => {
+    setSessions([row({ id: 'stored-159809', profile: 'default' })])
+
+    const staleBusyState = {
+      ...createClientSessionState('stored-159809', [
+        { id: 'u1', role: 'user' as const, parts: [{ type: 'text' as const, text: 'Run long task' }] },
+        {
+          id: 'assistant-stream-rt-parked',
+          pending: true,
+          role: 'assistant' as const,
+          parts: [{ type: 'text' as const, text: 'Working...' }]
+        }
+      ]),
+      awaitingResponse: true,
+      busy: true,
+      streamId: 'assistant-stream-rt-parked',
+      turnLive: true,
+      turnStartedAt: 10_000
+    }
+
+    const runtimeIdByStoredSessionIdRef = { current: new Map<string, string>() }
+    const sessionStateByRuntimeIdRef = { current: new Map<string, ClientSessionState>([['rt-parked', staleBusyState]]) }
+    let latestState: ClientSessionState = staleBusyState
+
+    const updateSessionState = vi.fn((runtimeId: string, updater: (state: ClientSessionState) => ClientSessionState) => {
+      latestState = updater(sessionStateByRuntimeIdRef.current.get(runtimeId) ?? createClientSessionState('stored-159809'))
+      sessionStateByRuntimeIdRef.current.set(runtimeId, latestState)
+
+      return latestState
+    })
+
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+      messages: [
+        { id: 1, role: 'user', content: 'Run long task', timestamp: 10 },
+        { id: 2, role: 'assistant', content: 'Final completed answer', timestamp: 20 }
+      ],
+      session_id: 'stored-159809'
+    } as never)
+
+    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({
+      info: { running: false },
+      messages: [],
+      messages_omitted: true,
+      resumed: 'stored-159809',
+      running: false,
+      session_id: 'rt-parked',
+      session_key: 'stored-159809'
+    } as never)
+
+    renderTile(vi.fn(async () => ({}) as never), {
+      runtimeIdByStoredSessionIdRef,
+      sessionStateByRuntimeIdRef,
+      updateSessionState
+    })
+
+    const runtimeId = await sessionTileDelegate()!.resumeTile('stored-159809')
+
+    expect(runtimeId).toBe('rt-parked')
+    expect(latestState.busy).toBe(false)
+    expect(latestState.awaitingResponse).toBe(false)
+    expect(latestState.turnLive).toBe(false)
+    expect(latestState.turnStartedAt).toBeNull()
+    expect(latestState.messages.map(m => m.parts.map(p => ('text' in p ? p.text : '')).join(''))).toEqual([
+      'Run long task',
+      'Final completed answer'
+    ])
+  })
+
   it('branches a tile from the live message array that rendered the clicked action', async () => {
     const messages = [
       { id: 'q1', role: 'user' as const, parts: [{ type: 'text' as const, text: 'question one' }] },

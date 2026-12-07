@@ -52,7 +52,11 @@ function useChatIdentityChipInput({
   enabled,
   sessionId,
   title
-}: { enabled?: boolean; sessionId?: string; title?: string }) {
+}: {
+  enabled?: boolean
+  sessionId?: string
+  title?: string
+}) {
   const view = useSessionView()
   const storedId = useStore(view.$storedId)
   const runtimeId = useStore(view.$runtimeId)
@@ -60,7 +64,9 @@ function useChatIdentityChipInput({
   const sessions = useStore($sessions)
   const botChatScopes = useStore($botChatScopes)
   const resolvedSessionId = sessionId || storedId || runtimeId || ''
-  const row = resolvedSessionId ? sessions.find(session => sessionMatchesStoredId(session, resolvedSessionId)) : undefined
+  const row = resolvedSessionId
+    ? sessions.find(session => sessionMatchesStoredId(session, resolvedSessionId))
+    : undefined
   const scopedTitle = botChatScopes[resolvedSessionId]?.workspaceTabTitle
   const resolvedTitle = title || (row ? sessionTitle(row) : scopedTitle || NEW_SESSION_TITLE)
   const contributed = useChatHeaderIdentity({ sessionId: resolvedSessionId, title: resolvedTitle })
@@ -141,9 +147,7 @@ function ChatIdentityChipMenu({ identity, inBand }: ChipMenuProps) {
             type="button"
           >
             <span className="chat-agent-chip-avatar" data-slot="chat-agent-chip-avatar">
-              {identity.badge ?? (
-                <AgentOrb connectionId={identity.connectionId} profile={identity.profile} size={16} />
-              )}
+              {identity.badge ?? <AgentOrb connectionId={identity.connectionId} profile={identity.profile} size={16} />}
             </span>
             {!compact && (
               <span className="chat-agent-chip-name" data-slot="chat-agent-chip-name">

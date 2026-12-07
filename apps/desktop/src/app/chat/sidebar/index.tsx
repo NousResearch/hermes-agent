@@ -600,7 +600,12 @@ export function ChatSidebar({
   // Index sessions by every id a pin might be stored under — recents, cron,
   // messaging, AND project shelf rows (so pinned chats beyond page 1 resolve).
   const sessionByAnyId = useMemo(
-    () => buildSessionByAnyId(mergeWithProjectShelf(visibleSessions, projectTree), visibleCronSessions, visibleMessagingSessions),
+    () =>
+      buildSessionByAnyId(
+        mergeWithProjectShelf(visibleSessions, projectTree),
+        visibleCronSessions,
+        visibleMessagingSessions
+      ),
     [visibleSessions, projectTree, visibleCronSessions, visibleMessagingSessions]
   )
 
@@ -616,7 +621,15 @@ export function ChatSidebar({
         [...mergeWithProjectShelf(visibleSessions, projectTree), ...cronSessions, ...messagingSessions],
         unconfirmedPinWrites
       ),
-    [pinnedSessionIds, sessionByAnyId, visibleSessions, projectTree, cronSessions, messagingSessions, unconfirmedPinWrites]
+    [
+      pinnedSessionIds,
+      sessionByAnyId,
+      visibleSessions,
+      projectTree,
+      cronSessions,
+      messagingSessions,
+      unconfirmedPinWrites
+    ]
   )
 
   // Every id a pin is reachable under: the raw stored ids, plus BOTH identities
@@ -971,8 +984,18 @@ export function ChatSidebar({
 
   // Entering a project lazily hydrates its full lanes (repo -> lane -> sessions)
   // from the backend — same grouping/ids as the overview, just with rows.
-  const entered = useEnteredProjectSessions(enteredProjectId, gatewayReady, projectTree, `${activeConnectionId}:${profileScope}`)
-  const { project: enteredProjectTree, failed: projectLoadFailed, loading: projectLoading, retry: retryProject } = entered
+  const entered = useEnteredProjectSessions(
+    enteredProjectId,
+    gatewayReady,
+    projectTree,
+    `${activeConnectionId}:${profileScope}`
+  )
+  const {
+    project: enteredProjectTree,
+    failed: projectLoadFailed,
+    loading: projectLoading,
+    retry: retryProject
+  } = entered
 
   // Prefer the hydrated tree; fall back to the overview node (empty lanes) while
   // the drill-in fetch is in flight, so the header/structure render immediately.

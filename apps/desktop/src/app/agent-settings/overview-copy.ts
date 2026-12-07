@@ -107,7 +107,7 @@ const en = {
   deleteAgentTitle: (name: string) => `Delete ${name}?`,
   deleteAgentDescription:
     'This deletes the agent and its folder, with its chats, memory and skills. This can’t be undone.',
-  deleteAgent: 'Delete agent',
+  deleteAgent: 'Delete agent'
 }
 
 export type AgentOverviewCopy = typeof en
@@ -188,8 +188,7 @@ const copy = {
     turnAllOn: 'Tout activer',
     turnAllOff: 'Tout désactiver',
     undo: 'Annuler',
-    bulkDone: (count: number, on: boolean) =>
-      on ? `${count} activées` : `${count} désactivées`,
+    bulkDone: (count: number, on: boolean) => (on ? `${count} activées` : `${count} désactivées`),
     searchPlaceholder: (count: number, noun: string) => `Rechercher ${count} ${noun}`,
     on: 'Activé',
     off: 'Désactivé',
@@ -218,7 +217,7 @@ const copy = {
     deleteAgentTitle: (name: string) => `Supprimer ${name} ?`,
     deleteAgentDescription:
       'Cela supprime l’agent et son dossier, avec ses discussions, sa mémoire et ses compétences. C’est irréversible.',
-    deleteAgent: 'Supprimer l’agent',
+    deleteAgent: 'Supprimer l’agent'
   },
   de: {
     needsAttention: 'Braucht deine Aufmerksamkeit',
@@ -312,8 +311,7 @@ const copy = {
     instructionsLeaveDescription: 'Deine Änderungen an den Anweisungen gehen verloren.',
     keepEditing: 'Weiter bearbeiten',
     discardChanges: 'Änderungen verwerfen',
-    instructionsPageDescription:
-      'Systemanweisungen und Persönlichkeit dieses Agenten. Jeder neue Chat beginnt damit.',
+    instructionsPageDescription: 'Systemanweisungen und Persönlichkeit dieses Agenten. Jeder neue Chat beginnt damit.',
     generalPageDescription: 'Name, Ordner und Verwaltungsaktionen dieses Agenten.',
     workspacePageDescription: 'Wo dieser Agent arbeitet und wie sein Code läuft.',
     limitsPageDescription: 'Wo die Befehle dieses Agenten laufen und wie weit ein Lauf gehen kann.',
@@ -323,7 +321,7 @@ const copy = {
     deleteAgentTitle: (name: string) => `${name} löschen?`,
     deleteAgentDescription:
       'Dadurch werden der Agent und sein Ordner samt Chats, Gedächtnis und Skills gelöscht. Das lässt sich nicht rückgängig machen.',
-    deleteAgent: 'Agent löschen',
+    deleteAgent: 'Agent löschen'
   },
   es: {
     needsAttention: 'Necesita tu atención',
@@ -428,7 +426,7 @@ const copy = {
     deleteAgentTitle: (name: string) => `¿Eliminar ${name}?`,
     deleteAgentDescription:
       'Esto elimina el agente y su carpeta, con sus chats, memoria y habilidades. No se puede deshacer.',
-    deleteAgent: 'Eliminar agente',
+    deleteAgent: 'Eliminar agente'
   },
   ja: {
     needsAttention: '確認が必要です',
@@ -522,7 +520,8 @@ const copy = {
     instructionsLeaveDescription: '指示への変更は失われます。',
     keepEditing: '編集を続ける',
     discardChanges: '変更を破棄',
-    instructionsPageDescription: 'このエージェントのシステム指示とペルソナです。新しいチャットはすべてここから始まります。',
+    instructionsPageDescription:
+      'このエージェントのシステム指示とペルソナです。新しいチャットはすべてここから始まります。',
     generalPageDescription: 'このエージェントの名前、フォルダー、管理操作です。',
     workspacePageDescription: 'このエージェントが作業する場所とコードの実行方法です。',
     limitsPageDescription: 'このエージェントのコマンドが実行される場所と、実行の制限です。',
@@ -531,7 +530,7 @@ const copy = {
     chatsPageDescription: 'このエージェントのチャットとルーティン実行です。',
     deleteAgentTitle: (name: string) => `${name}を削除しますか？`,
     deleteAgentDescription: 'エージェントとそのフォルダー、チャット、メモリ、スキルを削除します。元に戻せません。',
-    deleteAgent: 'エージェントを削除',
+    deleteAgent: 'エージェントを削除'
   },
   zh: {
     needsAttention: '需要你关注',
@@ -634,7 +633,7 @@ const copy = {
     chatsPageDescription: '这个智能体的对话和例行任务运行。',
     deleteAgentTitle: (name: string) => `删除 ${name}？`,
     deleteAgentDescription: '这会删除该智能体及其文件夹，包括它的对话、记忆和技能。此操作无法撤销。',
-    deleteAgent: '删除智能体',
+    deleteAgent: '删除智能体'
   },
   'zh-hant': {
     needsAttention: '需要你關注',
@@ -737,8 +736,7 @@ const copy = {
     chatsPageDescription: '這個智慧體的對話和例行任務執行。',
     deleteAgentTitle: (name: string) => `刪除 ${name}？`,
     deleteAgentDescription: '這會刪除該智慧體及其資料夾，包括它的對話、記憶和技能。此操作無法復原。',
-    deleteAgent: '刪除智慧體',
-
+    deleteAgent: '刪除智慧體'
   },
   ru: {
     needsAttention: 'Требует вашего внимания',
@@ -840,9 +838,8 @@ const copy = {
     messagingPageDescription: 'Каналы, где вы можете общаться с этим агентом вне Hermes.',
     chatsPageDescription: 'Чаты и запуски рутин этого агента.',
     deleteAgentTitle: (name: string) => `Удалить ${name}?`,
-    deleteAgentDescription:
-      'Это удалит агента и его папку вместе с чатами, памятью и навыками. Отменить это нельзя.',
-    deleteAgent: 'Удалить агента',
+    deleteAgentDescription: 'Это удалит агента и его папку вместе с чатами, памятью и навыками. Отменить это нельзя.',
+    deleteAgent: 'Удалить агента'
   },
   ar: {
     needsAttention: 'يحتاج إلى انتباهك',
@@ -945,7 +942,7 @@ const copy = {
     chatsPageDescription: 'محادثات هذا الوكيل وتشغيلات روتيناته.',
     deleteAgentTitle: (name: string) => `حذف ${name}؟`,
     deleteAgentDescription: 'سيؤدي هذا إلى حذف الوكيل ومجلده مع محادثاته وذاكرته ومهاراته. لا يمكن التراجع عن ذلك.',
-    deleteAgent: 'حذف الوكيل',
+    deleteAgent: 'حذف الوكيل'
   }
 } satisfies Record<BundledLocale, AgentOverviewCopy>
 

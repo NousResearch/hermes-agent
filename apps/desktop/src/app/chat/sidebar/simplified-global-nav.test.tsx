@@ -104,18 +104,15 @@ it('keeps the six redesign destinations in order, each with its own glyph', () =
   expect(screen.getByRole('button', { name: 'Hermes Market' }).querySelector('.codicon-plug')).toBeTruthy()
 })
 
-it.each(['skills', 'plugins'])(
-  'keeps Hermes Market active for its %s tab without a dropdown',
-  tab => {
-    const navigate = mount(`/capabilities?tab=${tab}`)
-    const button = screen.getByRole('button', { name: 'Hermes Market' })
-    expect(button.getAttribute('aria-current')).toBe('page')
-    expect(screen.queryByRole('button', { name: 'Skills' })).toBeNull()
-    fireEvent.click(button)
-    expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/capabilities' }))
-    expect(screen.queryByRole('menu')).toBeNull()
-  }
-)
+it.each(['skills', 'plugins'])('keeps Hermes Market active for its %s tab without a dropdown', tab => {
+  const navigate = mount(`/capabilities?tab=${tab}`)
+  const button = screen.getByRole('button', { name: 'Hermes Market' })
+  expect(button.getAttribute('aria-current')).toBe('page')
+  expect(screen.queryByRole('button', { name: 'Skills' })).toBeNull()
+  fireEvent.click(button)
+  expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/capabilities' }))
+  expect(screen.queryByRole('menu')).toBeNull()
+})
 
 it.each(['connectors', 'messaging'])('keeps Connections active for its %s tab', tab => {
   const navigate = mount(`/connections?tab=${tab}`)
@@ -299,28 +296,25 @@ describe('the open destination folds its own panel (Figma 1054:20985 / 1054:2166
     )
   }
 
-  it.each([
-    en.simplifiedAgents.library,
-    en.profiles.title,
-    CONNECTIONS,
-    'Hermes Market',
-    en.cron.title
-  ])('keeps a hidden chat list hidden after a trip to %s and back', label => {
-    $widthClass.set('wide')
-    mountRouted('/')
-    const chats = screen.getByRole('button', { name: 'Chats' })
+  it.each([en.simplifiedAgents.library, en.profiles.title, CONNECTIONS, 'Hermes Market', en.cron.title])(
+    'keeps a hidden chat list hidden after a trip to %s and back',
+    label => {
+      $widthClass.set('wide')
+      mountRouted('/')
+      const chats = screen.getByRole('button', { name: 'Chats' })
 
-    fireEvent.click(chats)
-    expect($sidebarOpen.get()).toBe(false)
+      fireEvent.click(chats)
+      expect($sidebarOpen.get()).toBe(false)
 
-    fireEvent.click(screen.getByRole('button', { name: label }))
-    expect(screen.getByRole('button', { name: label }).getAttribute('aria-current')).toBe('page')
-    fireEvent.click(chats)
+      fireEvent.click(screen.getByRole('button', { name: label }))
+      expect(screen.getByRole('button', { name: label }).getAttribute('aria-current')).toBe('page')
+      fireEvent.click(chats)
 
-    expect(chats.getAttribute('aria-current')).toBe('page')
-    expect($sidebarOpen.get()).toBe(false)
-    expect(chats.getAttribute('aria-expanded')).toBe('false')
-  })
+      expect(chats.getAttribute('aria-current')).toBe('page')
+      expect($sidebarOpen.get()).toBe(false)
+      expect(chats.getAttribute('aria-expanded')).toBe('false')
+    }
+  )
 
   it.each([
     ['hidden', false],
@@ -449,7 +443,9 @@ describe('the resize splitter and its one render tree (HADESK-326)', () => {
   it('anchors the Routines alert dot to the icon box at every width', () => {
     $cronJobs.set([failingRoutine])
     mount('/')
-    const icon = screen.getByRole('button', { name: en.cron.title }).querySelector('.portal-nav-row-icon') as HTMLElement
+    const icon = screen
+      .getByRole('button', { name: en.cron.title })
+      .querySelector('.portal-nav-row-icon') as HTMLElement
     const dot = icon.querySelector('[data-slot="rail-alert"]') as HTMLElement
 
     expect(dot).toBeTruthy()
@@ -628,9 +624,9 @@ describe('the resize splitter and its one render tree (HADESK-326)', () => {
 
     expect(screen.getAllByText('Release to collapse').length).toBeGreaterThan(0)
     expect(screen.queryByText('140px')).toBeNull()
-    expect(
-      screen.getByRole('navigation').querySelector('[data-slot="global-nav-drag-pill"]')?.textContent
-    ).toBe('Release to collapse')
+    expect(screen.getByRole('navigation').querySelector('[data-slot="global-nav-drag-pill"]')?.textContent).toBe(
+      'Release to collapse'
+    )
     expect(screen.getByRole('navigation').querySelector('[data-slot="global-nav-collapse-outline"]')).toBeTruthy()
   })
 

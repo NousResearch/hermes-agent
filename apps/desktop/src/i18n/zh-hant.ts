@@ -44,7 +44,7 @@ export const zhHantOverrides = {
   keybinds: { actions: { 'agents.new': '新增設定檔（設定檔頁面）', 'nav.back': '上一頁', 'nav.forward': '下一頁' } },
   gatewayGroupOpen: {
     opening: '正在開啟群組聊天…',
-    lookupFailed: "無法在閘道上查找此群組，請重試。",
+    lookupFailed: '無法在閘道上查找此群組，請重試。',
     missing: '此群組聊天已不存在。'
   },
 
@@ -154,7 +154,8 @@ export const zhHantOverrides = {
     collectedModels: '模型：使用哪些模型、token 總量',
     collectedNames: '功能：使用或關閉的內建工具、指令、應用程式區域和設定',
     collectedMilestones: '設定：完成了哪些步驟、提供方連線、技能、外掛和排程工作的數量',
-    collectedReliability: '應用程式健康狀態：當機、啟動與回覆速度、更新、訊息平台連線、各類型連線的閘道數量、它們的登入與啟動方式以及連線是否成功',
+    collectedReliability:
+      '應用程式健康狀態：當機、啟動與回覆速度、更新、訊息平台連線、各類型連線的閘道數量、它們的登入與啟動方式以及連線是否成功',
     collectedUsage: '代理品質：未成功的編輯、損壞的工具呼叫、卡住的迴圈、每個任務的成本',
     collectedMachine: '機器：作業系統、記憶體範圍、GPU 類型、Hermes 版本、本機模型使用情況',
     sending:

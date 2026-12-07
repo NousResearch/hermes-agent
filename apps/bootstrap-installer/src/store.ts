@@ -81,6 +81,22 @@ export const $hermesHome = atom<string | null>(null)
 /// Welcome screen's "Keep Hermes running in the background" box; checked by default.
 export const $installGatewayService = atom<boolean>(true)
 
+/** What the gateway stage actually did with that box, for the success screen. */
+export type GatewayServiceOutcome = 'installed' | 'failed' | 'declined' | null
+export const $gatewayServiceOutcome = atom<GatewayServiceOutcome>(null)
+
+/** A gateway frame with a reason (install.sh/install.ps1: "gateway service not enabled") or a
+ * non-succeeded state means login start did not turn on, even though the install went on. */
+export function gatewayServiceOutcome(
+  wanted: boolean,
+  state: StageState,
+  reason?: string | null
+): GatewayServiceOutcome {
+  if (!wanted) {return 'declined'}
+
+  return state === 'succeeded' && !reason ? 'installed' : 'failed'
+}
+
 export const $progress = computed($bootstrap, (b) => {
   const total = b.stageOrder.length
 
@@ -141,6 +157,8 @@ interface BootstrapStageEvent {
   name: string
   state: StageState
   durationMs?: number
+  /** The stage's JSON frame, on terminal states (src-tauri/src/events.rs StageResultPayload). */
+  result?: { ok: boolean; skipped?: boolean; reason?: string | null } | null
   error?: string
 }
 
@@ -231,6 +249,7 @@ export async function initialize(): Promise<void> {
           error: null,
           logs: []
         })
+        $gatewayServiceOutcome.set(null)
         $route.set('progress')
 
         break
@@ -246,6 +265,12 @@ export async function initialize(): Promise<void> {
         $bootstrap.set(
           withStageState(cur, payload.name, payload.state, payload.durationMs, payload.error)
         )
+
+        if (payload.name === 'gateway' && payload.state !== 'running') {
+          $gatewayServiceOutcome.set(
+            gatewayServiceOutcome($installGatewayService.get(), payload.state, payload.result?.reason)
+          )
+        }
 
         break
       }
@@ -481,6 +506,7 @@ async function runFakeBoot(kind: FakeMode): Promise<void> {
     }
 
     $bootstrap.set({ ...$bootstrap.get(), status: 'completed', currentStage: null })
+    $gatewayServiceOutcome.set($installGatewayService.get() ? 'installed' : 'declined')
 
     // Install lands on success; update stays on progress (the real updater
     // relaunches the desktop and exits from there).

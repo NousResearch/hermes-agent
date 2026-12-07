@@ -410,6 +410,22 @@ def test_atomic_write_leaves_no_staging_file_when_swap_fails(monkeypatch, tmp_pa
     assert sorted(p.name for p in startup.iterdir()) == []
 
 
+def test_uninstall_exits_nonzero_when_the_scheduled_task_stays_registered(monkeypatch, tmp_path):
+    """A task schtasks would not delete keeps login start on: uninstall (and ``--decline``) must
+    see a failure, not exit 0."""
+    monkeypatch.setattr(gateway_windows, "_assert_windows", lambda: None)
+    monkeypatch.setattr(gateway_windows, "get_task_name", lambda: "Hermes_Gateway_alice")
+    monkeypatch.setattr(gateway_windows, "get_task_script_path", lambda: tmp_path / "Hermes_Gateway_alice.cmd")
+    monkeypatch.setattr(gateway_windows, "get_startup_entry_path", lambda: tmp_path / "Hermes_Gateway_alice.vbs")
+    monkeypatch.setattr(gateway_windows, "_legacy_startup_entry_path", lambda: tmp_path / "legacy.cmd")
+    monkeypatch.setattr(gateway_windows, "_startup_staging_path", lambda: tmp_path / "Hermes_Gateway_alice.tmp")
+    monkeypatch.setattr(gateway_windows, "is_task_registered", lambda: True)
+    monkeypatch.setattr(gateway_windows, "_exec_schtasks", lambda args, timeout=0: (1, "", "ERROR: task is locked"))
+    with pytest.raises(SystemExit) as exc:
+        gateway_windows.uninstall()
+    assert exc.value.code == 1
+
+
 def test_uninstall_and_reinstall_sweep_stale_startup_staging_file(monkeypatch, tmp_path):
     """Debris from a pre-fix failed swap is removed by uninstall() and by an install() that takes the
     Scheduled Task path (which never rewrites the Startup folder itself)."""

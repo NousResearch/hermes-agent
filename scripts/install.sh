@@ -1209,8 +1209,15 @@ stage_config() {
 # node in its mount namespace but opening it fails (ENXIO).
 has_terminal() { (: </dev/tty) 2>/dev/null; }
 
+save_gateway_decline() {
+    "$INSTALL_DIR/.hermes/bin/hermes" gateway install --decline </dev/null \
+        || log_warn "could not save the gateway service choice"
+}
+
 stage_setup() {
     if [ "$NON_INTERACTIVE" = true ]; then return 0; fi
+    # Save --no-gateway-service before setup runs, so setup never asks about the service.
+    if [ "$GATEWAY_SERVICE" = decline ]; then save_gateway_decline; fi
     if ! has_terminal; then
         log "setup skipped (no terminal); run 'hermes setup' after install"
         return 0
@@ -1219,16 +1226,20 @@ stage_setup() {
 }
 
 stage_gateway() {
-    local hermes="$INSTALL_DIR/.hermes/bin/hermes"
+    local hermes="$INSTALL_DIR/.hermes/bin/hermes" status=""
     case "$GATEWAY_SERVICE" in
-        decline)
-            "$hermes" gateway install --decline </dev/null \
-                || log_warn "could not save the gateway service choice"
-            return 0 ;;
+        decline) save_gateway_decline; return 0 ;;
         install)
-            # Best effort: a container or a host without a service manager must not fail the install.
-            "$hermes" gateway install --if-missing --start-on-login --no-start-now </dev/null \
-                || log_warn "gateway service not installed; run 'hermes gateway install' later"
+            # Best effort: a container or a host without a service manager must not fail the
+            # install. The frame's reason tells Hermes-Setup that login start did not turn on.
+            if "$hermes" gateway install --if-missing --start-on-login --no-start-now </dev/null; then
+                status=$("$hermes" gateway service-status --json </dev/null 2>/dev/null) || status=""
+            fi
+            case "$status" in
+                *'"enabled":true'*) ;;
+                *) STAGE_REASON="gateway service not enabled"
+                   log_warn "gateway service not installed; run 'hermes gateway install' later" ;;
+            esac
             return 0 ;;
     esac
     if [ "$NON_INTERACTIVE" = true ]; then return 0; fi

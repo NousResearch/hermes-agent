@@ -42,7 +42,12 @@ def supervisor(tmp_path, monkeypatch):
                 "with calls.open('a') as stream: stream.write(json.dumps([pathlib.Path(sys.argv[0]).name, *sys.argv[1:]]) + '\\n')\n"
                 f"active = pathlib.Path({str(state)!r})\n"
                 "args = sys.argv[1:]\n"
+                "enabled = active.with_name('enabled')\n"
                 "if 'enable' in args and os.getenv('CHOICE_FAIL'): sys.exit(1)\n"
+                "if 'disable' in args and os.getenv('DISABLE_FAIL'): sys.exit(1)\n"
+                "if 'enable' in args: enabled.touch()\n"
+                "if 'disable' in args: enabled.unlink(missing_ok=True)\n"
+                "if 'is-enabled' in args: sys.exit(0 if enabled.exists() else 1)\n"
                 "if 'start' in args: active.touch()\n"
                 "if 'is-active' in args: print('active' if active.exists() else 'inactive')\n"
                 "elif 'show-user' in args: print('yes')\n"
@@ -277,7 +282,7 @@ def test_service_status_json_is_one_read_only_line(supervisor, capsys):
     assert exc.value.code == 0
     out = capsys.readouterr().out
     assert out.count("\n") == 1
-    assert json.loads(out) == {"available": True, "backend": "systemd", "installed": False,
+    assert json.loads(out) == {"available": True, "backend": "systemd", "installed": False, "enabled": False,
                                "choice": None, "managed": False, "reason": None}
     assert (profile / "config.yaml").read_bytes() == before
     assert not any(set(op) & {"enable", "start", "daemon-reload"} for op in _operations(calls))
@@ -338,10 +343,139 @@ def test_uninstall_records_decline_only_when_asked(supervisor, decline):
 def test_install_and_uninstall_reach_the_gateway_command(monkeypatch, argv):
     ran = []
     monkeypatch.setattr(setup_service, "record_service_choice", lambda choice: ran.append(choice))
+    monkeypatch.setattr(setup_service, "service_enabled", lambda backend: False)
     args = _parse(argv, lambda a: ran.append(a.gateway_command))
     args.func(args)
     assert ran[0] == argv[1]
     assert ran[1:] == (["decline"] if "--decline" in argv else [])
+
+
+@pytest.mark.platforms("linux")
+def test_service_status_enabled_needs_an_enabled_unit_and_opt_in_reenables_it(supervisor):
+    """A unit installed with ``--no-start-on-login`` is installed but not enabled. The installers'
+    and Desktop's ``install --if-missing --start-on-login --no-start-now`` then enables it (it used
+    to stop at "already installed"), and still starts nothing."""
+    from argparse import Namespace
+
+    _profile, calls = supervisor
+    gateway._cmd_install(Namespace(start_now=False, start_on_login=False))
+    status = setup_service.service_status()
+    assert (status["installed"], status["enabled"]) == (True, False)
+    args = _parse(["gateway", "install", "--if-missing", "--start-on-login", "--no-start-now"], gateway._cmd_install)
+    args.func(args)
+    status = setup_service.service_status()
+    assert (status["installed"], status["enabled"], status["choice"]) == (True, True, "install")
+    assert not any("start" in op for op in _operations(calls))
+
+
+@pytest.mark.platforms("linux")
+def test_uninstall_keep_running_turns_off_login_start_and_leaves_the_gateway_running(supervisor):
+    from argparse import Namespace
+
+    _profile, calls = supervisor
+    gateway._cmd_install(Namespace(start_now=True, start_on_login=True))
+    assert setup_service.service_status()["enabled"] is True
+    args = _parse(["gateway", "uninstall", "--decline", "--keep-running"],
+                  lambda a: pytest.fail("--keep-running never runs the full uninstall"))
+    args.func(args)
+    status = setup_service.service_status()
+    assert (status["enabled"], status["choice"]) == (False, "decline")
+    assert gateway._is_service_running()
+    operations = _operations(calls)
+    assert any("disable" in op for op in operations)
+    assert not any(set(op) & {"stop", "kill"} for op in operations)
+
+
+@pytest.mark.platforms("linux")
+def test_uninstall_decline_is_not_saved_when_login_start_stays_on(supervisor, monkeypatch):
+    from argparse import Namespace
+
+    gateway._cmd_install(Namespace(start_now=False, start_on_login=True))
+    monkeypatch.setenv("DISABLE_FAIL", "1")
+    args = _parse(["gateway", "uninstall", "--decline", "--keep-running"],
+                  lambda a: pytest.fail("--keep-running never runs the full uninstall"))
+    with pytest.raises(SystemExit) as exc:
+        args.func(args)
+    assert exc.value.code == 1
+    assert config_api.load_config()["gateway"]["service_install_choice"] == "install"
+
+
+@pytest.mark.parametrize("removed", [True, False])
+def test_windows_keep_running_removes_launchers_and_saves_decline_only_on_success(monkeypatch, removed):
+    events = []
+
+    class _Win:
+        def uninstall(self):
+            events.append("uninstall")
+
+        def is_installed(self):
+            return not removed
+
+        def stop(self):
+            pytest.fail("--keep-running never stops the gateway")
+
+    monkeypatch.setattr(gateway, "_service_mgmt_blocked", lambda: False)
+    monkeypatch.setattr(gateway, "_service_backend", lambda **kw: "windows")
+    monkeypatch.setattr(gateway, "_gw_windows", lambda: _Win())
+    monkeypatch.setattr(config_api, "is_managed", lambda: False)
+    monkeypatch.setattr(setup_service, "record_service_choice", events.append)
+    args = _parse(["gateway", "uninstall", "--decline", "--keep-running"],
+                  lambda a: pytest.fail("--keep-running never runs the full uninstall"))
+    if removed:
+        args.func(args)
+        assert events == ["uninstall", "decline"]
+        return
+    with pytest.raises(SystemExit) as exc:
+        args.func(args)
+    assert exc.value.code == 1
+    assert events == ["uninstall"]
+
+
+@pytest.mark.platforms("linux")
+def test_recorded_choice_honours_env_refs_and_the_managed_overlay(supervisor, monkeypatch, tmp_path):
+    from hermes_cli import managed_scope
+
+    profile, _calls = supervisor
+    (profile / "config.yaml").write_text("gateway:\n  service_install_choice: ${SERVICE_CHOICE}\n", encoding="utf-8")
+    monkeypatch.setenv("SERVICE_CHOICE", "decline")
+    assert setup_service._recorded_choice() == "decline"
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / "config.yaml").write_text("gateway:\n  service_install_choice: install\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    managed_scope.invalidate_managed_cache()
+    try:
+        assert setup_service._recorded_choice() == "install"
+    finally:
+        managed_scope.invalidate_managed_cache()
+    assert sorted(p.name for p in profile.iterdir()) == ["config.yaml"]
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("marker", [None, "nixos"])
+def test_service_status_cli_writes_nothing_under_hermes_home(tmp_path, marker):
+    """The real ``hermes --profile default gateway service-status --json`` entrypoint answers before
+    startup logging and boot maintenance, so an empty writable home and a minimal Nix-managed home
+    stay exactly as they were. TMPDIR is set like a desktop session's, which keeps the bootstrap's
+    temp-dir setup (shared by every command) out of the home."""
+    import subprocess
+
+    home = tmp_path / "home"
+    home.mkdir()
+    if marker:
+        (home / ".managed").write_text(marker, encoding="utf-8")
+    temp = tmp_path / "tmp"
+    temp.mkdir()
+    before = sorted(home.rglob("*"))
+    env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_")}
+    env.update(HOME=str(tmp_path), HERMES_HOME=str(home), TMPDIR=str(temp))
+    result = subprocess.run(
+        [sys.executable, "-m", "hermes_cli.main", "--profile", "default", "gateway", "service-status", "--json"],
+        cwd=Path(__file__).resolve().parents[2], env=env, capture_output=True, text=True, timeout=120, check=False)
+    assert result.returncode == 0, result.stderr
+    status = json.loads(result.stdout)
+    assert (status["managed"], status["installed"], status["enabled"]) == (bool(marker), False, False)
+    assert sorted(home.rglob("*")) == before
 
 
 def _windows_install_stubs(monkeypatch, *, interactive: bool):
@@ -434,6 +568,7 @@ def test_service_status_is_readonly_on_minimal_managed_home(tmp_path, monkeypatc
         "available": False,
         "backend": "systemd",
         "installed": False,
+        "enabled": False,
         "choice": None,
         "managed": True,
         "reason": "managed",

@@ -61,38 +61,36 @@ function preview(identifier: string, extra: Partial<LinearIssuePreview> = {}): L
 
 let api: Mock
 
-function installApi(handler?: (path: string) => unknown) {
-  api = vi.fn(async ({ path }: { path: string }) => {
-    if (handler) {
-      return handler(path)
+function defaultAnswer(path: string): unknown {
+  const params = new URLSearchParams(path.split('?')[1])
+
+  if (path.startsWith('/api/git/github-pr')) {
+    return {
+      additions: 1,
+      author: 'a',
+      baseRef: 'main',
+      bodyExcerpt: '',
+      changedFiles: 1,
+      deletions: 1,
+      draft: false,
+      headRef: 'feat',
+      isPrivate: false,
+      merged: true,
+      number: Number(params.get('number')),
+      owner: 'NousResearch',
+      repo: 'hermes-agent',
+      state: 'merged',
+      title: 'PR title',
+      updatedAt: '2026-12-05T08:00:44Z',
+      url: PR_URL
     }
+  }
 
-    const params = new URLSearchParams(path.split('?')[1])
+  return preview(params.get('identifier')!)
+}
 
-    if (path.startsWith('/api/git/github-pr')) {
-      return {
-        additions: 1,
-        author: 'a',
-        baseRef: 'main',
-        bodyExcerpt: '',
-        changedFiles: 1,
-        deletions: 1,
-        draft: false,
-        headRef: 'feat',
-        isPrivate: false,
-        merged: true,
-        number: Number(params.get('number')),
-        owner: 'NousResearch',
-        repo: 'hermes-agent',
-        state: 'merged',
-        title: 'PR title',
-        updatedAt: '2026-12-05T08:00:44Z',
-        url: PR_URL
-      }
-    }
-
-    return preview(params.get('identifier')!)
-  })
+function installApi(handler: (path: string) => unknown = defaultAnswer) {
+  api = vi.fn(async ({ path }: { path: string }) => handler(path))
   Object.defineProperty(window, 'hermesDesktop', {
     configurable: true,
     value: { api, openExternal: vi.fn().mockResolvedValue(undefined) },
@@ -381,6 +379,70 @@ describe('Linear issue hover card', () => {
     act(() => anchor.blur())
     act(() => anchor.focus())
     expect(slots()).toEqual(['linear-issue-card'])
+    matches.mockRestore()
+  })
+
+  it('a PR card drops a Linear request still loading, so the late preview never opens beside it', async () => {
+    let resolveLinear: (value: LinearIssuePreview) => void = () => {}
+    installApi(path =>
+      path.startsWith('/api/git/github-pr')
+        ? defaultAnswer(path)
+        : new Promise<LinearIssuePreview>(resolve => {
+            resolveLinear = resolve
+          })
+    )
+    render(<MarkdownTextContent isRunning={false} text={`See ${URL_455} and ${PR_URL}.`} />)
+    await settle()
+    vi.useFakeTimers()
+    const anchor = screen.getAllByRole('link').find(link => link.getAttribute('href') === URL_455)!
+    const matches = vi.spyOn(anchor, 'matches').mockImplementation(selector => selector === ':focus-visible')
+    const slots = () => screen.queryAllByRole('tooltip').map(card => card.getAttribute('data-slot'))
+
+    // Keyboard focus asks for the Linear card while its preview is still loading…
+    act(() => anchor.focus())
+    expect(slots()).toEqual([])
+
+    // …then a ready PR card opens under the pointer…
+    fireEvent.mouseEnter(linkFor(PR_URL))
+    act(() => {
+      vi.advanceTimersByTime(PR_CARD_OPEN_DELAY_MS + 1)
+    })
+    expect(slots()).toEqual(['github-pr-card'])
+
+    // …and the Linear preview arriving afterwards stays a glyph, not a second card.
+    await act(async () => {
+      resolveLinear(preview('HADESK-455'))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await flush()
+    expect(screen.getByRole('img', { name: 'In Progress' })).toBeTruthy()
+    expect(slots()).toEqual(['github-pr-card'])
+    matches.mockRestore()
+  })
+
+  it('a PR card cancels a Linear card still waiting out its open delay', async () => {
+    await renderReady(`See ${URL_455} and ${PR_URL}.`)
+    await flush()
+    const prAnchor = screen.getAllByRole('link').find(link => link.getAttribute('href') === PR_URL)!
+    const matches = vi.spyOn(prAnchor, 'matches').mockImplementation(selector => selector === ':focus-visible')
+    const slots = () => screen.queryAllByRole('tooltip').map(card => card.getAttribute('data-slot'))
+
+    // The pointer rests on the Linear link, arming its open delay…
+    fireEvent.mouseEnter(linkFor(URL_455))
+    act(() => {
+      vi.advanceTimersByTime(LINEAR_CARD_OPEN_DELAY_MS / 2)
+    })
+    expect(slots()).toEqual([])
+
+    // …keyboard focus opens the PR card at once…
+    act(() => prAnchor.focus())
+    expect(slots()).toEqual(['github-pr-card'])
+
+    // …and the Linear delay elapsing no longer opens a card over it.
+    act(() => {
+      vi.advanceTimersByTime(LINEAR_CARD_OPEN_DELAY_MS * 2)
+    })
+    expect(slots()).toEqual(['github-pr-card'])
     matches.mockRestore()
   })
 

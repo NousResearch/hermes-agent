@@ -88,10 +88,7 @@ export function sessionKeysForRows(
   return keys.size > 0 ? [...keys] : undefined
 }
 
-export function recordListSliceRefreshCommit(
-  target: DeltaWriteTarget,
-  params: ListSliceRefreshCommitParams
-): void {
+export function recordListSliceRefreshCommit(target: DeltaWriteTarget, params: ListSliceRefreshCommitParams): void {
   const isAll = params.sessionProfile === 'all' || params.sessionProfile === ALL_PROFILES
   const excludedProfiles = failedProfileNames(params.errors)
   // On a primary `profile: 'all'` scan error, per-profile remote overrides can still

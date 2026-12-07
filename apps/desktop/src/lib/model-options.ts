@@ -53,21 +53,21 @@ export function currentModelCapabilities(
 }
 
 /** The current model's declared effort levels (`capabilities.reasoning_efforts`, #164122) from
- *  the cached `model.options` catalogs — the session's own query first, then any other — for
- *  callers outside the menu's React tree (the reasoning step shortcut). undefined = none known. */
+ *  the owner's cached `model.options` catalog — this session's query, else the same owner's
+ *  `global` one, never another profile's or connection's — for callers outside the menu's React
+ *  tree (the reasoning step shortcut). undefined = none known. */
 export function cachedDeclaredEffortLevels(
-  sessionId: null | string | undefined,
+  owner: { ownerConnectionId?: null | string; profile: null | string | undefined; sessionId?: null | string },
   provider: string,
   model: string
 ): readonly string[] | undefined {
-  const sessionKey = sessionId || 'global'
+  const keys = [
+    modelOptionsQueryKey(owner.profile, owner.sessionId, owner.ownerConnectionId),
+    modelOptionsQueryKey(owner.profile, null, owner.ownerConnectionId)
+  ]
 
-  const cached = queryClient
-    .getQueriesData<ModelOptionsResult>({ queryKey: ['model-options'] })
-    .sort(([a], [b]) => Number(b[2] === sessionKey) - Number(a[2] === sessionKey))
-
-  for (const [, data] of cached) {
-    const caps = currentModelCapabilities(data, provider, model)
+  for (const key of keys) {
+    const caps = currentModelCapabilities(queryClient.getQueryData<ModelOptionsResult>(key), provider, model)
 
     if (caps) {
       return caps.reasoning_efforts ?? undefined

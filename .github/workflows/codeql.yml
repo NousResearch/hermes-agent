@@ -166,7 +166,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CATEGORY: '/language:${{ matrix.language }}${{ matrix.category-suffix }}'
-          BASELINE: refs/heads/${{ github.event.repository.default_branch }}
+          # A schedule event carries no repository object, so default_branch is empty there.
+          BASELINE: refs/heads/${{ github.event.repository.default_branch || 'main' }}
         run: >-
           python3 scripts/ci/codeql_alert_drift.py --sarif "$RUNNER_TEMP/codeql-sarif"
           --category "$CATEGORY" --baseline-ref "$BASELINE"

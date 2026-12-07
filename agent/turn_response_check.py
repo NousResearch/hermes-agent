@@ -16,7 +16,7 @@ from typing import Any, Dict, Optional
 from agent.credential_auth_recovery import end_auth_episodes
 from agent.error_classifier import FailoverReason
 from agent.prompt_cache_lifecycle import start_prompt_cache_warming
-from agent.token_density import note_response_density
+from agent.token_density import note_server_token_count
 from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import invalid_response_failure_reason, provider_label_for, site_copy, stamp_failure
 from agent.turn_truncation import handle_content_policy_refusal, recover_from_truncation
@@ -99,7 +99,7 @@ def check_api_response(
     max_compression_attempts: Any, length_continue_retries: Any, truncated_response_parts: Any,
     truncated_tool_call_retries: Any, current_turn_user_idx: Any, api_call_count: Any,
     api_request_id: Any, api_start_time: Any, effective_task_id: Any, turn_id: Any,
-    _preflight_compression_blocked: Any, _last_preflight_pressure: Any,
+    _preflight_compression_blocked: Any, _last_preflight_pressure: Any, sent_request_tokens: int = 0,
 ) -> ResponseCheckVerdict:
     """Verify ``response`` in the original order. The retry buffer is NOT cleared on success
     (bytes back != usable content); ``_preflight_compression_blocked``/``_last_preflight_pressure``
@@ -206,7 +206,11 @@ def check_api_response(
         api_duration=api_duration, compression_attempts=compression_attempts,
         max_compression_attempts=max_compression_attempts,
     )
-    note_response_density(agent, _usage_outcome.context_prompt_tokens, api_messages)
+    # The provider's count of this request (first hop, before MoA folds advisor usage in) against
+    # the estimate assembly made of the same request on its route, never a re-estimate of another view.
+    note_server_token_count(
+        getattr(agent, "context_compressor", None), _usage_outcome.context_prompt_tokens, sent_request_tokens,
+    )
     compression_attempts = _usage_outcome.compression_attempts
     if _usage_outcome.rearmed:
         _preflight_compression_blocked = False

@@ -81,6 +81,8 @@ class _Recovery(OverflowVerdict):
     result: Optional[dict[str, Any]] = None
     provider_overflow_recovery_pending: bool = False
     is_context_length_error: bool = False
+    # Assembly's route-aware estimate of the rejected request (turn_request_assembly.AssembledRequest).
+    sent_request_tokens: int = 0
 
     def done(self, action: str, result: Optional[dict[str, Any]] = None) -> OverflowVerdict:
         self.action, self.result = action, result
@@ -360,12 +362,12 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
 
 def _calibrated_request_tokens(st: _Recovery, error_msg: str) -> int:
     """The rejected request's rough size, after teaching the compressor how the server counts it: the
-    count the error quotes against the estimate of the same request sizes this pass's tail (#62605)."""
-    estimated = st.request_tokens()
+    count the error quotes against assembly's route-aware estimate of that same request sizes this
+    pass's tail (#62605)."""
     measured = server_prompt_tokens(error_msg)
     if measured:
-        note_server_token_count(st.agent.context_compressor, measured, estimated)
-    return estimated
+        note_server_token_count(st.agent.context_compressor, measured, st.sent_request_tokens)
+    return st.request_tokens()
 
 
 def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: str) -> OverflowVerdict:
@@ -479,7 +481,7 @@ def recover_from_overflow(
     messages: list[dict[str, Any]], api_messages: Any, system_message: Any,
     active_system_prompt: Any, conversation_history: Any, approx_tokens: int,
     compression_attempts: int, max_compression_attempts: int, api_call_count: int,
-    effective_task_id: Any,
+    effective_task_id: Any, sent_request_tokens: int = 0,
 ) -> OverflowVerdict:
     """413 payload-too-large and context-length recovery (compress + retry, output-cap
     clamp, provider-reported context limit, endpoint hard-cap hints). Order is
@@ -493,7 +495,7 @@ def recover_from_overflow(
         max_compression_attempts=max_compression_attempts, messages=messages,
         active_system_prompt=active_system_prompt, conversation_history=conversation_history,
         approx_tokens=approx_tokens, compression_attempts=compression_attempts,
-        overflow_reason=getattr(classified.reason, "value", None),
+        overflow_reason=getattr(classified.reason, "value", None), sent_request_tokens=sent_request_tokens,
     )
 
     # An endpoint whose hard cap no recovery can meet (a provider profile's

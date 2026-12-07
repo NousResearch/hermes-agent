@@ -379,10 +379,17 @@ counted by the server's tokenizer, and a local model's tokenizer can be about tw
 (`agent/token_density.py`): the server's own prompt count for a request, from a response's
 `usage.prompt_tokens` or the count an overflow error quotes (llama.cpp
 `request (N tokens) exceeds…`, vLLM `(N in the messages, …)`, Anthropic `prompt is too long: N
-tokens`, OpenAI, SGLang, Gemini), divided by the rough estimate of that same request. The tail
-budget is divided by that ratio, so a compaction keeps the tail it intends in the server's tokens
-instead of twice that, which left a 65K local session at the window after every compaction,
-overflowing and auto-resetting on "cannot compress further" (#62605). The ratio is floored at 1
+tokens`, OpenAI, SGLang, Gemini), divided by the estimate request assembly made of that same
+request on its route (`AssembledRequest.sent_request_tokens`). That estimate prices replayed
+reasoning at its billed size on every carrier: native Anthropic signed thinking, signed or
+encrypted `reasoning_details` on a chat-completions relay (Claude through OpenRouter or Nous
+Portal), and Codex encrypted items. A generic re-estimate of the messages skips those carriers, and
+the provider still counts them, so the gap read as about 2x density and halved the tail of every
+thinking session. The tail budget is divided by that ratio, so a compaction keeps the tail it
+intends in the server's tokens instead of twice that, which left a 65K local session at the window
+after every compaction, overflowing and auto-resetting on "cannot compress further" (#62605).
+Cloud tokenizers are denser too (claude-opus-5.5 counted a 72K-estimate request of developer docs
+as 106K, 1.46x), so their rough tail shrinks by the same factor. The ratio is floored at 1
 (an estimate that overcounts never grows the tail), a gap past 3x is ignored (that is content the
 estimator cannot see, such as image pricing or a provider-side prompt, not tokenizer density), and
 it is cleared with the rest of the per-model and per-session usage state (model switch, `/new`,

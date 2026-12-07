@@ -57,7 +57,7 @@ def handle_api_error(
     conversation_history: Any, approx_tokens: Any, retry_count: Any, max_retries: Any,
     compression_attempts: Any, max_compression_attempts: Any, api_call_count: Any,
     api_request_id: Any, api_start_time: Any, effective_task_id: Any, turn_id: Any,
-    current_turn_user_idx: Any = None,
+    current_turn_user_idx: Any = None, sent_request_tokens: int = 0,
 ) -> ApiErrorVerdict:
     """Recover from ``api_error`` in the original order. Every fallback activation must leave
     the retry loop with ``restart_with_rebuilt_messages`` armed (``"break"``) so the pre-API
@@ -210,7 +210,7 @@ def handle_api_error(
         active_system_prompt=active_system_prompt, conversation_history=conversation_history,
         approx_tokens=approx_tokens, compression_attempts=compression_attempts,
         max_compression_attempts=max_compression_attempts, api_call_count=api_call_count,
-        effective_task_id=effective_task_id,
+        effective_task_id=effective_task_id, sent_request_tokens=sent_request_tokens,
     )
     messages = _ov.messages
     active_system_prompt = _ov.active_system_prompt

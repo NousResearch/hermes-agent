@@ -58,6 +58,25 @@ def _legacy_tokens(items: list[Any]) -> int:
     )
 
 
+# ``reasoning_details`` entries the provider re-expands server-side (an Anthropic signature, OpenAI
+# encrypted reasoning, ``redacted`` data) rather than reading as text.
+_OPAQUE_DETAIL_KEYS = ("signature", "encrypted_content", "data")
+
+
+def chat_details_replay_tokens(msg: Any, readable_tokens: int) -> int:
+    """Billed input a chat-completions request copy's signed/encrypted ``reasoning_details`` add on top of
+    the ``readable_tokens`` the text estimate already charged for the row's reasoning. The relay hands the
+    carrier to the model's own API, which bills the FULL reasoning (the turn's stamped count, e.g. Claude
+    via OpenRouter or Nous Portal), not the readable summary riding next to it. Only a copy that still
+    carries the key counts: the route's reasoning policy drops it wherever the wire does not read it."""
+    details = msg.get("reasoning_details") if isinstance(msg, dict) and msg.get("role") == "assistant" else None
+    if not isinstance(details, list) or not any(
+        isinstance(d, dict) and any(d.get(k) for k in _OPAQUE_DETAIL_KEYS) for d in details
+    ):
+        return 0
+    return max(0, stamped_reasoning_tokens(msg) - readable_tokens)
+
+
 def signed_thinking_replay_tokens(msg: Any, readable_tokens: int) -> int:
     """Billed input cost of an Anthropic-signed thinking carrier a kept-thinking route replays: the
     provider-reported count when stamped (the server re-expands the FULL thinking from the

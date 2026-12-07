@@ -36,6 +36,10 @@ class AssembledRequest:
     approx_tokens: Any
     request_pressure_tokens: Any
     total_chars: Any
+    # Route-aware rough estimate of this exact request (replayed thinking at its billed size on every
+    # carrier, tools, images at the per-image price), before any usage anchor: the denominator the
+    # provider's own count for this request is compared with (agent/token_density.py).
+    sent_request_tokens: int = 0
 
 
 def _append_moa_context(agent: Any, api_messages: Any, moa_config: Any, original_user_message: Any) -> None:
@@ -129,6 +133,29 @@ def plan_request_cache(agent: Any, api_messages: Any, tools: Any) -> Any:
             getattr(agent, "provider", ""), getattr(agent, "base_url", "")
         ),
     )
+
+
+def _chat_details_replay_tokens(agent: Any, api_messages: Any) -> int:
+    """What the request's signed ``reasoning_details`` replays bill beyond the readable reasoning text the
+    message estimate charged (``replayed_reasoning.chat_details_replay_tokens``); chat-completions wires
+    only (native Anthropic and Responses price their carriers inside their own estimators). Read before
+    the request-only stamp is dropped."""
+    if getattr(agent, "api_mode", "") != "chat_completions" or not isinstance(api_messages, list):
+        return 0
+    from agent.message_sanitization import _replayable_reasoning_text
+    from agent.model_metadata import estimate_tokens_rough
+    from agent.replayed_reasoning import chat_details_replay_tokens
+    from agent.turn_context import _agent_stale_thinking_on_wire
+
+    stale_charged = _agent_stale_thinking_on_wire(agent)
+    newest = max((i for i, m in enumerate(api_messages) if isinstance(m, dict) and m.get("role") == "assistant"),
+                 default=-1)
+    return sum(
+        chat_details_replay_tokens(m, estimate_tokens_rough(_replayable_reasoning_text(m) or "")
+                                   if stale_charged or i == newest else 0)
+        for i, m in enumerate(api_messages) if isinstance(m, dict) and m.get("role") == "assistant"
+    )
+
 
 def assemble_api_request(
     agent: Any, *, messages: Any, current_turn_user_idx: Any, _ext_prefetch_cache: Any,
@@ -280,6 +307,7 @@ def assemble_api_request(
     request_pressure_tokens = _midturn_request_pressure_tokens(
         agent, api_messages, effective_system or "", approx_tokens
     )
+    sent_request_tokens = request_pressure_tokens + _chat_details_replay_tokens(agent, api_messages)
     # Usage-anchored override: real prompt_tokens (incl. system + tool schemas) +
     # delta estimate replaces the whole-history heuristic when the anchor is fresh.
     _anchored_pressure = anchored_context_tokens(messages, getattr(agent, "_usage_anchor", None))
@@ -300,4 +328,5 @@ def assemble_api_request(
     return AssembledRequest(
         "fallthrough", api_messages, tools_for_api, _moa_prepared_request,
         pending_moa_prepared_request, approx_tokens, request_pressure_tokens, approx_tokens * 4,
+        sent_request_tokens,
     )

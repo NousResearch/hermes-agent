@@ -6,17 +6,19 @@ compacted request stays near the window, the next tool result overflows it, and 
 "cannot compress further" while the server is quoting a prompt twice the logged size (#62605).
 
 The ratio is measured per request, never guessed: the provider's own prompt count for a request (a
-response's ``usage.prompt_tokens`` or the count an overflow error quotes) against the rough estimate of
-that same request. The compressor divides its tail budget by the latest ratio and forgets it with the
-rest of its per-model / per-session usage state.
+response's ``usage.prompt_tokens`` or the count an overflow error quotes) against the estimate request
+assembly made of that same request on its route (``AssembledRequest.sent_request_tokens``: replayed
+signed thinking at its billed size, stale reasoning only where the route replays it, tool schemas,
+images at the per-image price). Any other view of the request (the generic transcript estimate) leaves
+out content the provider does count, and that gap would read as tokenizer density and cut the tail of
+every Anthropic thinking session by half. The compressor divides its tail budget by the latest ratio
+and forgets it with the rest of its per-model / per-session usage state.
 """
 
 from __future__ import annotations
 
 import re
 from typing import Any, Optional
-
-from agent.model_metadata import estimate_request_tokens_rough
 
 # The prompt size a server MEASURED, as quoted in its own overflow error (group 1; never the window
 # or the output reservation). vLLM's "at least N input tokens" is derived, not measured: no match.
@@ -59,12 +61,3 @@ def note_server_token_count(compressor: Any, measured: int, estimated: int) -> N
     ratio = measured / estimated
     if ratio <= _MAX_TOKENIZER_DENSITY:
         compressor.server_token_ratio = max(1.0, ratio)
-
-
-def note_response_density(agent: Any, prompt_tokens: int, api_messages: Any) -> None:
-    """Pair a response's own prompt count (``ResponseUsageOutcome.context_prompt_tokens``: first hop,
-    before MoA folds advisor usage in; 0 without usage) with the rough estimate of the exact request it
-    priced."""
-    if prompt_tokens > 0 and api_messages:
-        note_server_token_count(agent.context_compressor, prompt_tokens,
-                                estimate_request_tokens_rough(api_messages, tools=agent.tools or None))

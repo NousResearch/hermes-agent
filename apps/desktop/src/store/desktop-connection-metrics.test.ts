@@ -5,6 +5,7 @@ import type { DesktopConnectionsRegistry } from '@/global'
 
 import { $connectionsRegistry } from './connection-registry-state'
 import {
+  activateConnectionScope,
   CONNECTION_METRICS_KEY,
   flushConnectionDays,
   noteConnectionInUse,
@@ -12,7 +13,8 @@ import {
   purgeConnectionMetrics,
   releaseConnectionScope,
   renameConnectionMetricsScope,
-  resetConnectionMetricsForTests
+  resetConnectionMetricsForTests,
+  setConnectionMetricsPermit
 } from './desktop-connection-metrics'
 import type { SharedMetricsRequester } from './shared-metrics'
 
@@ -71,12 +73,14 @@ afterEach(() => {
 
 describe('desktop connection metrics', () => {
   it('reports each finished day once, through one backend, as counts and types only', async () => {
-    noteConnectionInUse('scope-local', null, DAY1)
+    await noteConnectionInUse('scope-local', null, DAY1)
     noteConnectionSwitch('ssh', false, 'failed_dial', DAY1)
-    // A switch that lands before the new profile's collection switch is read waits for it.
+    // A switch that lands before the new profile's collection switch is read waits for it, and
+    // keeps its own day when that read lands after midnight.
     releaseConnectionScope('hold')
     noteConnectionSwitch('ssh', false, 'ok', DAY1)
-    noteConnectionInUse('scope-ssh', 'c-ssh', DAY1)
+    await activateConnectionScope('scope-ssh')
+    await noteConnectionInUse('scope-ssh', 'c-ssh', DAY1)
 
     const lost = recorder(false)
     const other = recorder()
@@ -129,15 +133,20 @@ describe('desktop connection metrics', () => {
   })
 
   it('a profile that is off keeps nothing: what it contributed, under any name, and what it saw', async () => {
-    noteConnectionInUse('scope-local', null, DAY1)
-    noteConnectionInUse('scope-old-name', 'c-ssh', DAY1)
+    await noteConnectionInUse('scope-local', null, DAY1)
+    await noteConnectionInUse('scope-old-name', 'c-ssh', DAY1)
     noteConnectionSwitch('ssh', true, 'timed_out', DAY1)
     // Renamed, then turned off under the new name.
-    renameConnectionMetricsScope('scope-old-name', 'scope-new-name')
-    purgeConnectionMetrics('scope-new-name')
+    await renameConnectionMetricsScope('scope-old-name', 'scope-new-name')
+    await purgeConnectionMetrics('scope-new-name')
     // Still bound to the off profile: a failed pick there is not held for the next profile.
     noteConnectionSwitch('remote', false, 'failed_dial', DAY1)
-    noteConnectionInUse('scope-local', null, DAY1)
+    await noteConnectionInUse('scope-local', null, DAY1)
+    // A window whose cached gate outlived a withdrawal in another window records nothing.
+    setConnectionMetricsPermit(() => false)
+    await noteConnectionInUse('scope-stale', 'c-url', DAY1)
+    noteConnectionSwitch('cloud', false, 'ok', DAY1)
+    setConnectionMetricsPermit(() => true)
 
     const { calls, request } = recorder()
 

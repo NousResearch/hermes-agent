@@ -50,7 +50,8 @@ import {
   noteConnectionInUse,
   purgeConnectionMetrics,
   releaseConnectionScope,
-  renameConnectionMetricsScope
+  renameConnectionMetricsScope,
+  setConnectionMetricsPermit
 } from './desktop-connection-metrics'
 import { sendDesktopDaily } from './desktop-metrics-daily'
 import { type DesktopFrameConsent, DesktopFrameMetrics } from './desktop-metrics-frames'
@@ -1672,10 +1673,13 @@ function forgetInMemory(): void {
   frameMetrics = null
 }
 
+// Connection counts ride the same consent permit as the frame collector.
+setConnectionMetricsPermit(() => desktopMetricsEnabled() && frameMetrics?.isCurrent() === true)
+
 /** The user worked in the bound scope today (only while its collection is on). */
 function noteBoundConnection(now?: number): void {
   if (boundOwner !== null) {
-    noteConnectionInUse(scope, boundOwner.slice(0, boundOwner.lastIndexOf('|')) || null, now)
+    void noteConnectionInUse(scope, boundOwner.slice(0, boundOwner.lastIndexOf('|')) || null, now)
   }
 }
 
@@ -1707,7 +1711,7 @@ export async function captureDesktopMetricsGate(profileScope?: string): Promise<
   async function withdrawCapturedConsent(decided: boolean): Promise<boolean> {
     const currentOwner = ownsView() && sameCohort(DesktopFrameMetrics.capture(key))
 
-    purgeConnectionMetrics(ownerScope)
+    void purgeConnectionMetrics(ownerScope)
 
     if (currentOwner) {
       closeDesktopMetricsGate(decided)
@@ -1790,7 +1794,7 @@ function setDesktopMetricsGate(next: Exclude<DesktopMetricsGate, 'off'>, capture
     frameMetrics = new DesktopFrameMetrics(stateKey(), captured)
     frameMetrics.track(visibleMaxSpanMs)
     tellMain(true)
-    activateConnectionScope(scope)
+    void activateConnectionScope(scope)
     flushDesktopMetrics()
     held.forEach(replay => replay())
   }
@@ -1854,7 +1858,7 @@ export function dropDesktopMetricsForProfile(profile: string, connectionId = 'lo
       $desktopMetricsGate.set(null)
     }
 
-    purgeConnectionMetrics(scopeKey(`${connection}|${profile}`))
+    void purgeConnectionMetrics(scopeKey(`${connection}|${profile}`))
     void DesktopFrameMetrics.purge(key)
   }
 }
@@ -1876,7 +1880,7 @@ export async function migrateDesktopMetricsForProfile(from: string, to: string):
       $desktopMetricsGate.set(null)
     }
 
-    renameConnectionMetricsScope(scopeKey(`${connection}|${from}`), scopeKey(`${connection}|${to}`))
+    void renameConnectionMetricsScope(scopeKey(`${connection}|${from}`), scopeKey(`${connection}|${to}`))
     await DesktopFrameMetrics.migrate(oldKey, newKey)
   }
 }
@@ -1894,7 +1898,7 @@ export function tickDesktopMetrics(): void {
   void persistBufferedMetrics(false)
   void flushPendingDays()
 
-  if (desktopMetricsEnabled() && request) {
+  if (desktopMetricsEnabled() && request && frameMetrics?.isCurrent()) {
     void flushConnectionDays(request, scope)
   }
 }

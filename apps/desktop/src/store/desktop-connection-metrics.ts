@@ -9,8 +9,9 @@
  * (localStorage `hermes.desktop.connection-metrics.v1`): the saved connections are a fact about this
  * Desktop, and reporting them through every connected backend would count one person once per
  * machine. Each finished UTC day is pinned to the first opted-in scope it is sent through and is
- * retried only there (that backend's day latch makes a retry after a lost reply a no-op), then
- * dropped; unsent days expire after a week. Connection ids stay in this record; only counts and
+ * retried only there, even after that scope turns off (that backend's day latch makes a retry after a
+ * lost reply a no-op), then dropped; unsent days expire after a week. Every change to the record
+ * runs under one `navigator.locks` lock, so windows never overwrite each other's counts or purges. Connection ids stay in this record; only counts and
  * connection types are sent, never a label, host, URL, user or key path.
  */
 
@@ -55,9 +56,35 @@ let activeScope: string | null = null
 let between: 'drop' | 'hold' = 'drop'
 /** `scope|connection|day` last written, so repeated interactions cost no storage write. */
 let lastNoted: string | null = null
-/** Outcomes noted while a published scope's consent is being read. */
-let held: string[] = []
+/** Outcomes noted while a published scope's consent is being read, with when they finished. */
+let held: { at: number; key: string }[] = []
 let flushing = false
+/** The bound collector's consent permit (desktop-metrics): a window whose cached gate outlived a
+ *  withdrawal elsewhere records nothing. */
+let permitted: () => boolean = () => true
+/** This window's record changes, in order; `navigator.locks` orders them against other windows. */
+let chain: Promise<void> = Promise.resolve()
+const RECORD_LOCK = `${CONNECTION_METRICS_KEY}.write`
+
+function serialize(task: () => Promise<void> | void): Promise<void> {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
+  const run = async () => {
+    if (locks) {
+      await locks.request(RECORD_LOCK, async () => task())
+    } else {
+      await task()
+    }
+  }
+  const next = chain.then(run, run)
+
+  chain = next.catch(() => undefined)
+
+  return next
+}
+
+export function setConnectionMetricsPermit(permit: () => boolean): void {
+  permitted = permit
+}
 
 function utcDay(now = Date.now()): string {
   return new Date(now).toISOString().slice(0, 10)
@@ -138,16 +165,19 @@ function mutateScopeDay(scope: string, update: (entry: ScopeDay) => void, now = 
   write(record, now)
 }
 
-function commit(scope: string, keys: readonly string[], now?: number): void {
-  if (keys.length === 0) {
-    return
+function commit(scope: string, outcomes: readonly { at: number; key: string }[]): Promise<void> {
+  if (outcomes.length === 0) {
+    return Promise.resolve()
   }
 
-  mutateScopeDay(scope, entry => {
-    for (const key of keys) {
-      entry.switches[key] = (entry.switches[key] ?? 0) + 1
+  // Each outcome lands on the UTC day it finished, even when its scope's read came after midnight.
+  return serialize(() => {
+    for (const { at, key } of outcomes) {
+      mutateScopeDay(scope, entry => {
+        entry.switches[key] = (entry.switches[key] ?? 0) + 1
+      }, at)
     }
-  }, now)
+  })
 }
 
 function connectionKind(connectionId: string): DesktopConnectionKind | null {
@@ -157,23 +187,38 @@ function connectionKind(connectionId: string): DesktopConnectionKind | null {
 }
 
 /** The bound scope's collection is on: outcomes count under it, and those waiting for its read land. */
-export function activateConnectionScope(scope: string, now = Date.now()): void {
+export function activateConnectionScope(scope: string): Promise<void> {
+  if (!permitted()) {
+    return Promise.resolve()
+  }
+
   activeScope = scope
   const waiting = held
 
   held = []
-  commit(scope, waiting, now)
+
+  return commit(scope, waiting)
 }
 
 /** The user worked in the bound scope while its collection is on: its connection was used today.
  *  `connectionId` '' or null is the local pool. */
-export function noteConnectionInUse(scope: string, connectionId: string | null, now = Date.now()): void {
-  activateConnectionScope(scope, now)
+export function noteConnectionInUse(scope: string, connectionId: string | null, now = Date.now()): Promise<void> {
+  if (!permitted()) {
+    return Promise.resolve()
+  }
+
+  const landed = activateConnectionScope(scope)
   const id = connectionId || 'local'
   const kind = connectionKind(id)
   const noted = `${scope}|${id}|${kind}|${utcDay(now)}`
 
-  if (noted !== lastNoted) {
+  if (noted === lastNoted) {
+    return landed
+  }
+
+  lastNoted = noted
+
+  return serialize(() =>
     mutateScopeDay(scope, entry => {
       if (!entry.connections.includes(id)) {
         entry.connections.push(id)
@@ -182,9 +227,7 @@ export function noteConnectionInUse(scope: string, connectionId: string | null, 
       if (kind && !entry.kinds.includes(kind)) {
         entry.kinds.push(kind)
       }
-    }, now)
-    lastNoted = noted
-  }
+    }, now))
 }
 
 /** A new scope was published (`hold`: outcomes wait for its consent read), or the bound scope read
@@ -221,9 +264,11 @@ export function noteConnectionSwitch(
     }
 
     if (activeScope) {
-      commit(activeScope, [key], now)
+      if (permitted()) {
+        void commit(activeScope, [{ at: now, key }])
+      }
     } else if (between === 'hold') {
-      held = [...held, key].slice(-HELD_MAX)
+      held = [...held, { at: now, key }].slice(-HELD_MAX)
     }
   } catch {
     // Telemetry never surfaces.
@@ -248,7 +293,7 @@ export function noteConnectionSwitchFailure(
 
 /** A scope read or turned collection off, or its profile was deleted: drop what it contributed,
  *  and anything waiting for a scope. */
-export function purgeConnectionMetrics(scope: string): void {
+export function purgeConnectionMetrics(scope: string): Promise<void> {
   lastNoted = null
 
   if (activeScope === scope || activeScope === null) {
@@ -256,26 +301,24 @@ export function purgeConnectionMetrics(scope: string): void {
   }
 
   held = []
-  const record = read()
 
-  for (const scopes of Object.values(record.days)) {
-    delete scopes[scope]
-  }
+  // A day's first destination stays pinned even when it goes off: its backend may have recorded
+  // the day already, so the rest of that day expires rather than reach a second backend.
+  return serialize(() => {
+    const record = read()
 
-  // A scope that is off can no longer send the days pinned to it.
-  for (const [day, owner] of Object.entries(record.sent)) {
-    if (owner === scope) {
-      delete record.sent[day]
+    for (const scopes of Object.values(record.days)) {
+      delete scopes[scope]
     }
-  }
 
-  write(record)
+    write(record)
+  })
 }
 
 /** A profile rename: its contribution moves with it, so turning the new name off still removes it. */
-export function renameConnectionMetricsScope(from: string, to: string): void {
+export function renameConnectionMetricsScope(from: string, to: string): Promise<void> {
   if (from === to) {
-    return
+    return Promise.resolve()
   }
 
   lastNoted = null
@@ -284,33 +327,35 @@ export function renameConnectionMetricsScope(from: string, to: string): void {
     releaseConnectionScope('hold')
   }
 
-  const record = read()
+  return serialize(() => {
+    const record = read()
 
-  for (const scopes of Object.values(record.days)) {
-    const moved = scopes[from]
+    for (const scopes of Object.values(record.days)) {
+      const moved = scopes[from]
 
-    if (moved) {
-      const into = scopes[to] ?? { connections: [], kinds: [], switches: {} }
+      if (moved) {
+        const into = scopes[to] ?? { connections: [], kinds: [], switches: {} }
 
-      moved.connections.forEach(id => into.connections.includes(id) || into.connections.push(id))
-      moved.kinds.forEach(kind => into.kinds.includes(kind) || into.kinds.push(kind))
+        moved.connections.forEach(id => into.connections.includes(id) || into.connections.push(id))
+        moved.kinds.forEach(kind => into.kinds.includes(kind) || into.kinds.push(kind))
 
-      for (const [key, count] of Object.entries(moved.switches)) {
-        into.switches[key] = (into.switches[key] ?? 0) + count
+        for (const [key, count] of Object.entries(moved.switches)) {
+          into.switches[key] = (into.switches[key] ?? 0) + count
+        }
+
+        scopes[to] = into
+        delete scopes[from]
       }
-
-      scopes[to] = into
-      delete scopes[from]
     }
-  }
 
-  for (const [day, owner] of Object.entries(record.sent)) {
-    if (owner === from) {
-      record.sent[day] = to
+    for (const [day, owner] of Object.entries(record.sent)) {
+      if (owner === from) {
+        record.sent[day] = to
+      }
     }
-  }
 
-  write(record)
+    write(record)
+  })
 }
 
 /** Counts read from the saved registry when a day is reported (no label, host, URL or id). */
@@ -410,17 +455,8 @@ export async function flushConnectionDays(
   flushing = true
 
   try {
-    const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
-
-    if (locks) {
-      await locks.request(`${CONNECTION_METRICS_KEY}.flush`, { ifAvailable: true }, async lock => {
-        if (lock) {
-          await sendFinishedDays(request, through, now)
-        }
-      })
-    } else {
-      await sendFinishedDays(request, through, now)
-    }
+    // Under the record lock: no other window edits or sends while a day is out.
+    await serialize(() => sendFinishedDays(request, through, now))
   } catch {
     // An older backend (no such method) or a flap: the day waits for the next attach.
   } finally {
@@ -435,4 +471,6 @@ export function resetConnectionMetricsForTests(): void {
   lastNoted = null
   held = []
   flushing = false
+  permitted = () => true
+  chain = Promise.resolve()
 }

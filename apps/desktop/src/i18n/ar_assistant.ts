@@ -349,6 +349,22 @@ export const arAssistant = {
         badge: 'حاسوبك',
         badgeHint: 'تم التشغيل على حاسوبك، وليس على جهاز الوكيل.',
         sendFailed: 'تعذر إرسال إجابتك'
+      },
+      schedule: {
+        title: 'جدولة هذه المهمة؟',
+        allowSession: 'السماح لهذه المحادثة',
+        alwaysAllowMenu: 'السماح دائمًا بالمهام الجديدة…',
+        alwaysTitle: 'السماح دائمًا بالمهام المجدولة الجديدة؟',
+        alwaysDescription:
+          'سينشئ Hermes مهام مجدولة دون أن يسأل أولًا. يمكنك إعادة تفعيل السؤال بإزالة cron_create من command_allowlist في config.yaml.',
+        timedOutSystemLine:
+          'انتهت مهلة الموافقة — لم تُنشأ المهمة. اطلب من Hermes المحاولة مرة أخرى، أو ارفع الحد من الإعدادات ← الأمان ← مهلة الموافقة.',
+        editTitle: 'تعديل هذه المهمة؟',
+        editTimedOutSystemLine:
+          'انتهت مهلة الموافقة — لم تُعدَّل المهمة. اطلب من Hermes المحاولة مرة أخرى، أو ارفع الحد من الإعدادات ← الأمان ← مهلة الموافقة.',
+        batchTitle: 'جدولة هذه المهام؟',
+        batchSelected: (kept: number, total: number) => `تم اختيار ${kept} من ${total}`,
+        batchNone: 'اختر مهمة واحدة على الأقل للسماح'
       }
     },
     clarify: {

@@ -353,6 +353,22 @@ export const zhHantAssistant = {
         badge: '你的電腦',
         badgeHint: '此操作在你的電腦上執行，而不是在代理的機器上。',
         sendFailed: '無法傳送你的回答'
+      },
+      schedule: {
+        title: '排定此工作？',
+        allowSession: '在此對話中允許',
+        alwaysAllowMenu: '一律允許新工作…',
+        alwaysTitle: '一律允許新的排程工作？',
+        alwaysDescription:
+          'Hermes 將不經詢問直接建立排程工作。從 config.yaml 的 command_allowlist 移除 cron_create 即可重新開啟詢問。',
+        timedOutSystemLine:
+          '審核已逾時 — 工作未建立。請讓 Hermes 再試一次，或在 設定 → 安全 → 審核逾時 中提高上限。',
+        editTitle: '修改此工作？',
+        editTimedOutSystemLine:
+          '審核已逾時 — 工作未修改。請讓 Hermes 再試一次，或在 設定 → 安全 → 審核逾時 中提高上限。',
+        batchTitle: '排定這些工作？',
+        batchSelected: (kept: number, total: number) => `已選 ${kept}/${total}`,
+        batchNone: '至少選擇一個工作才能允許'
       }
     },
     clarify: {

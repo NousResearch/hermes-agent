@@ -49,5 +49,21 @@ export const deApproval: Partial<ApprovalCopy> = {
     badge: 'Dein Computer',
     badgeHint: 'Lief auf deinem Computer, nicht auf dem Rechner des Agenten.',
     sendFailed: 'Antwort konnte nicht gesendet werden'
+  },
+  schedule: {
+    title: 'Diesen Job planen?',
+    allowSession: 'Für diesen Chat erlauben',
+    alwaysAllowMenu: 'Neue Jobs immer erlauben…',
+    alwaysTitle: 'Neue geplante Jobs immer erlauben?',
+    alwaysDescription:
+      'Hermes erstellt geplante Jobs, ohne vorher zu fragen. Du kannst die Nachfrage wieder einschalten, indem du cron_create aus command_allowlist in config.yaml entfernst.',
+    timedOutSystemLine:
+      'Zeit für die Freigabe abgelaufen — der Job wurde nicht erstellt. Bitte Hermes, es erneut zu versuchen, oder erhöhe das Limit unter Einstellungen → Sicherheit → Freigabe-Zeitlimit.',
+    editTitle: 'Diesen Job ändern?',
+    editTimedOutSystemLine:
+      'Zeit für die Freigabe abgelaufen — der Job wurde nicht geändert. Bitte Hermes, es erneut zu versuchen, oder erhöhe das Limit unter Einstellungen → Sicherheit → Freigabe-Zeitlimit.',
+    batchTitle: 'Diese Jobs planen?',
+    batchSelected: (kept: number, total: number) => `${kept} von ${total} ausgewählt`,
+    batchNone: 'Wähle mindestens einen Job zum Erlauben'
   }
 }

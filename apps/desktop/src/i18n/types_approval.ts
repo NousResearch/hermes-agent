@@ -36,6 +36,19 @@ export interface ApprovalCopy {
   }
   /** The card a remote agent's `device.authorize` raises in Ask every time mode, and the tool row badge. */
   device: DeviceConsentCopy
+  schedule: {
+    title: string
+    allowSession: string
+    alwaysAllowMenu: string
+    alwaysTitle: string
+    alwaysDescription: string
+    timedOutSystemLine: string
+    editTitle: string
+    editTimedOutSystemLine: string
+    batchTitle: string
+    batchSelected: (kept: number, total: number) => string
+    batchNone: string
+  }
 }
 
 export interface DeviceConsentCopy {

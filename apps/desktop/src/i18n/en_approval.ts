@@ -48,5 +48,21 @@ export const enApproval: ApprovalCopy = {
     badge: 'Your computer',
     badgeHint: 'This ran on your computer, not where the agent runs.',
     sendFailed: 'Could not send your answer'
+  },
+  schedule: {
+    title: 'Schedule this job?',
+    allowSession: 'Allow for this chat',
+    alwaysAllowMenu: 'Always allow new jobs…',
+    alwaysTitle: 'Always allow new scheduled jobs?',
+    alwaysDescription:
+      'Hermes will create scheduled jobs without asking first. You can turn this back on by removing cron_create from command_allowlist in config.yaml.',
+    timedOutSystemLine:
+      'Approval timed out — the job was not created. Ask Hermes to try again, or raise the limit in Settings → Safety → Approval timeout.',
+    editTitle: 'Change this job?',
+    editTimedOutSystemLine:
+      'Approval timed out — the job was not changed. Ask Hermes to try again, or raise the limit in Settings → Safety → Approval timeout.',
+    batchTitle: 'Schedule these jobs?',
+    batchSelected: (kept: number, total: number) => `${kept} of ${total} selected`,
+    batchNone: 'Select at least one job to allow'
   }
 }

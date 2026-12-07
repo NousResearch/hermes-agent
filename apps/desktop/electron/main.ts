@@ -8268,10 +8268,10 @@ async function saveRegistryConnection(input: any = {}) {
 // preference file, but only the explicit action changes the default route.
 const desktopProfilePreferences = createDesktopProfilePreferences(DESKTOP_PROFILE_CONFIG_PATH, {
   validateRoute: validateDesktopProfileRoute,
-  onDefaultChanged: route => {
+  onDefaultChanged: (route, change) => {
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.webContents.isDestroyed()) {
-        win.webContents.send('hermes:profile:default:changed', route)
+        win.webContents.send('hermes:profile:default:changed', route, change)
       }
     }
   }

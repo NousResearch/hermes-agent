@@ -313,7 +313,10 @@ declare global {
       profile: {
         getDefault: () => Promise<DesktopProfileRoute | null>
         setDefault: (route: DesktopProfileRoute) => Promise<DesktopProfileRoute>
-        onDefaultChanged: (callback: (route: DesktopProfileRoute | null) => void) => () => void
+        // `change` says whether a user chose a new default, or a rename/delete rewrote the saved one.
+        onDefaultChanged: (
+          callback: (route: DesktopProfileRoute | null, change?: DesktopDefaultProfileChange) => void
+        ) => () => void
         get: () => Promise<DesktopActiveProfile>
         // Remembers last use without interrupting a live workspace switch or
         // replacing an explicit default route.
@@ -1291,6 +1294,9 @@ export interface DesktopProfileRoute {
   connectionId: null | string
   profile: string
 }
+
+/** Why the saved default route changed: a user chose it, or a profile rename/delete rewrote it. */
+export type DesktopDefaultProfileChange = 'chosen' | 'removed' | 'renamed'
 
 export interface DesktopActiveProfile {
   // The desktop's stored profile preference, or null when unset (legacy launch

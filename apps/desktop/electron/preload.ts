@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 
-import type { DesktopProfileRoute } from './desktop-profile'
+import type { DesktopDefaultProfileChange, DesktopProfileRoute } from './desktop-profile'
 import type { HudModifierApi, HudModifierStatus } from './hud-modifier-types'
 import { customWindowControlsEnabled } from './window-controls'
 
@@ -348,8 +348,12 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   profile: {
     getDefault: () => ipcRenderer.invoke('hermes:profile:default:get'),
     setDefault: (route: DesktopProfileRoute) => ipcRenderer.invoke('hermes:profile:default:set', route),
-    onDefaultChanged: (callback: (route: DesktopProfileRoute | null) => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, route: DesktopProfileRoute | null) => callback(route)
+    onDefaultChanged: (callback: (route: DesktopProfileRoute | null, change?: DesktopDefaultProfileChange) => void) => {
+      const listener = (
+        _event: Electron.IpcRendererEvent,
+        route: DesktopProfileRoute | null,
+        change?: DesktopDefaultProfileChange
+      ) => callback(route, change)
       ipcRenderer.on('hermes:profile:default:changed', listener)
 
       return () => ipcRenderer.removeListener('hermes:profile:default:changed', listener)

@@ -1,5 +1,5 @@
 import { NO_PROJECT_ID } from '@/app/chat/sidebar/projects/workspace-groups'
-import { $defaultProfileRoute, profilePickedInWindow } from '@/store/default-profile'
+import { $defaultProfileRoute, clearProfilePick, profilePickedInWindow } from '@/store/default-profile'
 import { notifyError } from '@/store/notifications'
 import {
   $newChatProfile,
@@ -59,13 +59,19 @@ export function prepareDefaultNewSession(): void {
   const target = defaultNewSessionTarget()
 
   if (target) {
+    // The default wins this new session: a pick still dialing no longer counts.
+    clearProfilePick()
     prepareNewSessionFor(target)
   }
 }
 
 /** Pin the next new chat to `target` exactly (a null route is the legacy
- *  profile-only door, never the active remote) and bring its backend forward. */
-export function prepareNewSessionFor(target: { profile: string; route: AgentProfileRoute | null }): void {
+ *  profile-only door, never the active remote) and bring its backend forward;
+ *  `onOpened` runs once that backend opened. */
+export function prepareNewSessionFor(
+  target: { profile: string; route: AgentProfileRoute | null },
+  onOpened?: () => void
+): void {
   if (target.route) {
     $newChatProfile.set(target.profile)
     $newChatRoute.set(target.route)
@@ -78,7 +84,7 @@ export function prepareNewSessionFor(target: { profile: string; route: AgentProf
     ? ensureGatewayAgent(target.route.connectionId, target.profile)
     : ensureGatewayProfile(target.profile, { forceLegacyRoute: true })
 
-  void activation.catch(error => {
+  void activation.then(onOpened).catch(error => {
     notifyError(error, `Failed to open profile "${target.profile}"`)
   })
 }

@@ -40,6 +40,7 @@ vi.mock('@/store/profile', async original => ({
 vi.mock('@/store/gateway', async original => ({
   ...(await original<Record<string, unknown>>()),
   activeGatewayConnectionId: vi.fn(() => 'previous'),
+  ensureGatewayForAgent: vi.fn(async () => true),
   requestGatewayForAgent: vi.fn(),
   retainGatewayForAgent: vi.fn(async () => () => undefined)
 }))
@@ -281,13 +282,14 @@ describe('generic new session default routing', () => {
     }
   )
 
-  it("starts /new typed in a chat with that chat's agent ahead of the saved default", async () => {
+  // `/new <name>` keeps both halves: the chat's own agent and the pending title.
+  it.each(['/new', '/new Quarterly planning'])("starts %s typed in a chat with that chat's agent ahead of the saved default", async command => {
     const { result } = mountActions()
     await act(() => setDefaultProfile({ connectionId: 'lab', profile: 'research' }))
     setSessionOwnerHint('open-chat', { connectionId: 'previous', profile: 'chosen' })
     const slash = mountSlashCommand(result.current.startFreshSessionDraft, 'open-chat')
 
-    await act(() => slash.result.current('/new'))
+    await act(() => slash.result.current(command))
     await act(() => result.current.createBackendSessionForSend())
 
     expect(requestGatewayForAgent).toHaveBeenCalledWith(
@@ -296,6 +298,10 @@ describe('generic new session default routing', () => {
       'session.create',
       expect.objectContaining({ profile: 'chosen' }),
       ...FOREGROUND_CREATE_DIAL
+    )
+    const titled = vi.mocked(requestGatewayForAgent).mock.calls.filter(call => call[2] === 'session.title')
+    expect(titled.map(call => [call[0], call[1], (call[3] as { title?: string }).title])).toEqual(
+      command === '/new' ? [] : [['previous', 'chosen', 'Quarterly planning']]
     )
   })
 
@@ -347,7 +353,7 @@ describe('generic new session default routing', () => {
   it.each(['draft', 'slash', 'tile'])('keeps an agent pick ahead of the saved default for a %s', async action => {
     const { result } = mountActions()
     await act(() => setDefaultProfile({ connectionId: 'lab', profile: 'research' }))
-    act(() => newSessionInAgent({ connectionId: 'previous', profile: 'chosen' }))
+    await act(async () => newSessionInAgent({ connectionId: 'previous', profile: 'chosen' }))
 
     if (action === 'tile') {
       await act(() => result.current.openNewSessionTile('right'))

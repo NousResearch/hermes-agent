@@ -23,12 +23,52 @@ describe('default profile preference', () => {
     vi.stubGlobal('window', { hermesDesktop: { profile } })
 
     const loading = preference.refreshDefaultProfile()
-    preference.noteProfilePick()
+    preference.beginProfilePick()()
     read.resolve({ connectionId: null, profile: 'personal' })
     await loading
     expect(preference.profilePickedInWindow()).toBe(true)
 
     await preference.setDefaultProfile(saved)
+    expect(preference.profilePickedInWindow()).toBe(false)
+  })
+
+  // Another window renaming the saved default rewrites the same preference;
+  // only a default someone chose (or a bridge that names no change) expires a pick.
+  it.each([
+    ['renamed', true],
+    ['removed', true],
+    ['chosen', false],
+    [undefined, false]
+  ] as const)('a cross-window %s default keeps this window\'s pick: %s', (change, kept) => {
+    let listener!: (route: DesktopProfileRoute | null, change?: 'chosen' | 'removed' | 'renamed') => void
+    const onDefaultChanged = vi.fn(callback => {
+      listener = callback
+
+      return vi.fn()
+    })
+    vi.stubGlobal('window', { hermesDesktop: { profile: { onDefaultChanged } } })
+    preference.$defaultProfileRoute.set({ connectionId: null, profile: 'personal' })
+    const stop = preference.subscribeDefaultProfile()
+    preference.beginProfilePick()()
+
+    listener(change === 'removed' ? null : { connectionId: null, profile: 'personal-2' }, change)
+    expect(preference.profilePickedInWindow()).toBe(kept)
+    stop?.()
+  })
+
+  it('a pick counts only once committed, and only while no later pick or generic New session replaced it', () => {
+    preference.$defaultProfileRoute.set({ connectionId: null, profile: 'personal' })
+    const stale = preference.beginProfilePick()
+    expect(preference.profilePickedInWindow()).toBe(false)
+    const current = preference.beginProfilePick()
+    stale()
+    expect(preference.profilePickedInWindow()).toBe(false)
+    current()
+    expect(preference.profilePickedInWindow()).toBe(true)
+
+    const pending = preference.beginProfilePick()
+    preference.clearProfilePick()
+    pending()
     expect(preference.profilePickedInWindow()).toBe(false)
   })
 

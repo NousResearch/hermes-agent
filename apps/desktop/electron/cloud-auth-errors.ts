@@ -101,6 +101,26 @@ export function isCloudSignInRequired(error: unknown): error is CloudSignInRequi
   )
 }
 
+/** A Cloud machine its listing names stopped or failed: no dial wakes it, so it is reported as itself. */
+export type CloudMachineNotRunningError = Error & { cloudMachineNotRunning: true }
+
+export function cloudMachineNotRunningError(status: string): CloudMachineNotRunningError {
+  const error = new Error(
+    `This Hermes Cloud machine is ${status.toLowerCase()}. Start it in Hermes Cloud, then try again.`
+  ) as CloudMachineNotRunningError
+  error.cloudMachineNotRunning = true
+
+  return error
+}
+
+export function isCloudMachineNotRunning(error: unknown): error is CloudMachineNotRunningError {
+  return Boolean(
+    error &&
+    typeof error === 'object' &&
+    (error as { cloudMachineNotRunning?: unknown }).cloudMachineNotRunning === true
+  )
+}
+
 export function cloudAgentAccessLostError(cause?: unknown): CloudAgentAccessLostError {
   const error = new Error(CLOUD_AGENT_ACCESS_LOST_MESSAGE) as CloudAgentAccessLostError
   error.cloudAgentAccessLost = true

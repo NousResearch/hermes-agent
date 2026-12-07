@@ -25,6 +25,7 @@ import {
   cloudAgentAccessLostError,
   cloudDiscoveryUnavailableError,
   cloudExchangeRateLimitedError,
+  cloudMachineNotRunningError,
   cloudSignInRequiredError,
   isCloudSignInRequired
 } from './cloud-auth-errors'
@@ -240,9 +241,7 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
 
     // Stopped or failed is not asleep: no dial wakes it, so the user sees why at once.
     if (NOT_STARTABLE.has(machine.status.toUpperCase())) {
-      throw new Error(
-        `This Hermes Cloud machine is ${machine.status.toLowerCase()}. Start it in Hermes Cloud, then try again.`
-      )
+      throw cloudMachineNotRunningError(machine.status)
     }
 
     return machine.id

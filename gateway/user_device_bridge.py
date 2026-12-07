@@ -105,8 +105,8 @@ def session_route(authority, session_id) -> Optional[SessionDeviceRoute]:
         route = _routes.get(_key(authority, session_id))
     if route is not None:
         return route
-    live = authority.sessions.get(session_id)
-    transports = live.event_stream.fanout.transports() if live is not None else []
+    stream = getattr(authority.sessions.get(session_id), "event_stream", None)
+    transports = stream.fanout.transports() if stream is not None else []
     for transport in reversed(transports):
         if isinstance(getattr(transport, "user_device", None), Mapping):
             note_connection(authority, session_id, transport)

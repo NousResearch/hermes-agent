@@ -207,8 +207,13 @@ test('Webapp renders file://, ~/, spaced-path markdown screenshots and tool scre
         socket.on('framesent', frame => {
           try {
             const msg = JSON.parse(String(frame.payload))
+            const targetSession = msg?.params?.session_id ?? msg?.params?.sessionId
 
-            if ((msg?.method === 'session.resume' || msg?.method === 'session.open') && msg.id != null) {
+            if (
+              (msg?.method === 'session.resume' || msg?.method === 'session.open') &&
+              msg.id != null &&
+              targetSession === SESSION_ID
+            ) {
               resumeIds.add(String(msg.id))
             }
           } catch {

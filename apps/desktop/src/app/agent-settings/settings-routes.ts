@@ -79,7 +79,9 @@ export function resolveAgentSettingsSection(params: URLSearchParams): AgentSetti
   }
 
   if (tab === 'keys') {
-    return params.get('kview') === 'settings' ? null : 'tools-advanced'
+    // Only the tool keys live on an agent's Tools › Advanced page; the Settings and Custom
+    // sub-views are global Tools & Keys pages.
+    return ['settings', 'custom'].includes(params.get('kview') ?? '') ? null : 'tools-advanced'
   }
 
   if (tab === 'providers') {

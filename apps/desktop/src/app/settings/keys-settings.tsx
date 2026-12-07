@@ -23,6 +23,7 @@ import { asText } from './helpers'
 import { SectionHeading, SettingsContent, SettingsSkeleton } from './primitives'
 import { SettingsProfileScope } from './profile-scope'
 import { SettingsCard } from './settings-card'
+import { SettingsSubviewTabs } from './settings-subview-tabs'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
 
 // Sub-views surfaced as sidebar subnav under Tools & Keys (see settings/index.tsx).
@@ -127,7 +128,7 @@ function CustomKeyAddForm({ addKey, existing }: { addKey: (key: string) => void;
   )
 }
 
-export function KeysSettings({ view, groupBy }: KeysSettingsProps) {
+export function KeysSettings({ view, groupBy, onViewChange, showViewSwitcher = false }: KeysSettingsProps) {
   const { t } = useI18n()
   const redesign = usePortalShell()
   // Shared settings "Applies to" scope: fetch + edit the selected profile's
@@ -213,6 +214,19 @@ export function KeysSettings({ view, groupBy }: KeysSettingsProps) {
 
   return (
     <SettingsContent>
+      {/* The redesign hides the sidebar subnav, so the standalone page carries its own sub-view tabs. */}
+      {showViewSwitcher && onViewChange ? (
+        <SettingsSubviewTabs
+          label={t.settings.nav.apiKeys}
+          onChange={onViewChange}
+          tabs={[
+            { id: 'tools', label: t.settings.nav.keysTools },
+            { id: 'settings', label: t.settings.nav.keysSettings },
+            { id: 'custom', label: t.settings.nav.keysCustom }
+          ]}
+          value={view}
+        />
+      ) : null}
       <SettingsProfileScope className="mb-5" />
       {view === 'custom' ? (
         <>
@@ -249,6 +263,9 @@ interface KeysSettingsProps {
   view: KeysView
   /** Group the keys under labelled cards, lowest `order` first (Tools › Advanced, 895:23456). */
   groupBy?: (info: EnvVarInfo) => KeyGroup
+  onViewChange?: (view: KeysView) => void
+  /** Show the Tools / Settings / Custom tabs (the redesign's standalone page, which has no sidebar subnav). */
+  showViewSwitcher?: boolean
 }
 
 export interface KeyGroup {

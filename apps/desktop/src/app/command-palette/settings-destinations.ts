@@ -1,6 +1,17 @@
 import { codiconIcon } from '@/components/ui/codicon'
 import type { Translations } from '@/i18n'
-import { Activity, Archive, BarChart3, Globe, type IconComponent, Info, KeyRound, Settings2, Zap } from '@/lib/icons'
+import {
+  Activity,
+  Archive,
+  BarChart3,
+  Globe,
+  type IconComponent,
+  Info,
+  KeyRound,
+  Settings2,
+  SlidersHorizontal,
+  Zap
+} from '@/lib/icons'
 
 import { SECTIONS } from '../settings/constants'
 import { redesignSettingsLabels, type RedesignSettingsSection } from '../settings/redesign-navigation'
@@ -12,6 +23,7 @@ type SettingsDestinationKey =
   | 'archivedChats'
   | 'billing'
   | 'gateway'
+  | 'keysCustom'
   | 'keysSettings'
   | 'keysTools'
   | 'plugins'
@@ -61,6 +73,12 @@ const DESTINATIONS: readonly SettingsDestination[] = [
     keywords: ['gateway', 'proxy', 'server', 'webhook', 'env', 'egress proxy', 'iron proxy'],
     key: 'keysSettings',
     tab: 'keys&kview=settings'
+  },
+  {
+    icon: SlidersHorizontal,
+    keywords: ['custom', 'env', '.env', 'keys', 'secrets', 'variables', 'environment variables'],
+    key: 'keysCustom',
+    tab: 'keys&kview=custom'
   },
   {
     icon: Archive,

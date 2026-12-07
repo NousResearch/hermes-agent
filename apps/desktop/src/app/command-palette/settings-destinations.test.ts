@@ -100,6 +100,17 @@ it('adds Usage and System to the redesign search with the moved Command Center t
   expect(matches(system, 'troubleshooting')).toBe(true)
 })
 
+it.each([true, false])('offers Tools & Keys › Custom in both shells (portal: %s)', portal => {
+  const custom = items(portal).find(row => row.tab === 'keys&kview=custom')!
+
+  expect(custom.id).toBe('set-keys&kview=custom')
+  expect(custom.label).toBe(TRANSLATIONS.en.settings.nav.keysCustom)
+
+  for (const query of ['custom', 'env', '.env', 'secrets', 'variables']) {
+    expect(matches(custom, query)).toBe(true)
+  }
+})
+
 it('keeps classic free of the redesign-only Usage and System destinations', () => {
   const tabs = items(false).map(row => row.tab)
 

@@ -228,6 +228,42 @@ describe('KeysSettings', () => {
     await waitFor(() => expect(setEnvVar).toHaveBeenCalledWith('MY_SERVICE', 'secret-value', 'default'))
   })
 
+  it('offers Tools, Settings and Custom as sub-view tabs on the standalone redesign page', async () => {
+    // The redesign hides the classic sidebar subnav, so these tabs are the
+    // only on-page way to reach Tools & Keys › Custom there.
+    const { $shellChoice } = await import('@/store/shell-variant')
+    $shellChoice.set(true)
+    const onViewChange = vi.fn()
+
+    try {
+      await act(async () => {
+        render(
+          <MemoryRouter initialEntries={['/settings?tab=keys']}>
+            <KeysSettings onViewChange={onViewChange} showViewSwitcher view="tools" />
+          </MemoryRouter>
+        )
+      })
+
+      expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Tools', 'Settings', 'Custom'])
+      fireEvent.click(screen.getByRole('tab', { name: 'Custom' }))
+      expect(onViewChange).toHaveBeenCalledWith('custom')
+    } finally {
+      $shellChoice.set(null)
+    }
+  })
+
+  it('keeps the sub-view tabs off when the page does not ask for them (Agent Settings › Tools)', async () => {
+    const { $shellChoice } = await import('@/store/shell-variant')
+    $shellChoice.set(true)
+
+    try {
+      await renderKeysSettings('tools')
+      expect(screen.queryAllByRole('tab')).toHaveLength(0)
+    } finally {
+      $shellChoice.set(null)
+    }
+  })
+
   it('expands and highlights a deep-linked credential card', async () => {
     getEnvVars.mockResolvedValue({
       BRAVE_SEARCH_API_KEY: envVar('tool', { description: 'Search the web with Brave.' }),

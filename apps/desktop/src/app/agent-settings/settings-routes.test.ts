@@ -34,7 +34,10 @@ describe('agent settings routes', () => {
       'tab=config:appearance',
       'tab=billing',
       'tab=config:model&page=unknown',
-      'tab=agent:limits&page=desktop'
+      'tab=agent:limits&page=desktop',
+      // Tools & Keys › Settings and › Custom are global pages, not an agent's Tools › Advanced.
+      'tab=keys&kview=settings',
+      'tab=keys&kview=custom'
     ]) {
       expect(resolveAgentSettingsSection(new URLSearchParams(route))).toBeNull()
     }

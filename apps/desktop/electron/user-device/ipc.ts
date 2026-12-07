@@ -33,7 +33,7 @@ export function deviceExecEnv(
     }
   }
 
-  // A PM-installed cua-driver is off PATH: put it on so `cua-driver call ...` resolves.
+  // Put the chosen cua-driver first on PATH so `cua-driver call ...` names it, not another copy.
   if (cuaDriver) {
     const pathKey = Object.keys(env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH'
 

@@ -146,14 +146,12 @@ export function shellPath(nativePath: string, platform: NodeJS.Platform): string
 
 const CUA_DRIVER_NAMES = ['cua-driver', 'cua-driver.exe']
 
-/** cua-driver on PATH, else the newest PM install under a Hermes tools dir. */
+/**
+ * The newest PM install under a Hermes tools dir, else cua-driver on PATH. The pinned PM copy
+ * wins, as it does for the backend's own driver (`resolve_cua_driver_cmd`): a stale driver left
+ * on PATH (`~/.local/bin`) may predate the runtime contract the backend speaks.
+ */
 export function findCuaDriver(host: DescriptorHost): null | string {
-  const onPath = CUA_DRIVER_NAMES.map(name => host.findOnPath(name)).find(Boolean)
-
-  if (onPath) {
-    return onPath
-  }
-
   for (const root of host.hermesToolsDirs) {
     let entries: string[]
 
@@ -174,14 +172,14 @@ export function findCuaDriver(host: DescriptorHost): null | string {
     }
   }
 
-  return null
+  return CUA_DRIVER_NAMES.map(name => host.findOnPath(name)).find(Boolean) ?? null
 }
 
 export interface DeviceFacts {
   descriptor: Omit<UserDeviceDescriptor, 'mode'>
   /** The spawnable shell, native path (null: commands cannot run). */
   shellExecutable: null | string
-  /** A cua-driver found off PATH: its dir is prepended to the exec PATH. */
+  /** The cua-driver commands run with: its dir is prepended to the exec PATH so `cua-driver` names it. */
   cuaDriver: null | string
 }
 

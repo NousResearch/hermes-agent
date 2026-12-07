@@ -56,6 +56,7 @@ import {
   validImageDimensions
 } from '@/lib/media'
 import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
+import { obsidianNoteFromMarkdownHref, remarkObsidianNoteLinks } from '@/lib/remark-obsidian-note-links'
 import { remarkSoftBreaks } from '@/lib/remark-soft-breaks'
 import { remarkWrittenListNumbers } from '@/lib/remark-written-list-numbers'
 import { sessionRefFromMarkdownHref } from '@/lib/session-refs'
@@ -125,6 +126,7 @@ function useCodePlugin(): CodePlugin | null {
 const REMARK_PLUGINS = [
   ...Object.values(defaultRemarkPlugins),
   remarkTranscriptDirectives,
+  remarkObsidianNoteLinks,
   remarkSoftBreaks,
   remarkWrittenListNumbers
 ]
@@ -426,6 +428,26 @@ function renderInternalMarkdownLink(href: string | undefined, children: ReactNod
 }
 
 function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a'>) {
+  const noteUrl = obsidianNoteFromMarkdownHref(href)
+
+  if (noteUrl) {
+    const openNote = window.hermesDesktop?.openObsidianNote
+
+    return openNote ? (
+      <button
+        className={cn('ref wrap-anywhere', className)}
+        onClick={() => void openNote(noteUrl)}
+        role="link"
+        title={noteUrl}
+        type="button"
+      >
+        {children}
+      </button>
+    ) : (
+      <span>{children}</span>
+    )
+  }
+
   const internalLink = renderInternalMarkdownLink(href, children)
 
   if (internalLink) {
@@ -984,6 +1006,7 @@ function MarkdownTextSurface({
             components={components}
             containerClassName={cn(MARKDOWN_CONTAINER_CLASS_NAME, containerClassName)}
             containerProps={surfaceContainerProps}
+            key={previewOnly ? 'preview' : 'transcript'}
             lineNumbers={false}
             mode="streaming"
             // Incomplete-markdown repair runs in preprocessWithTailRepair on the

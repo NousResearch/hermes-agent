@@ -248,6 +248,7 @@ import { embedHostOrigin } from './embed-host'
 import { installEmbedReferer } from './embed-referer'
 import { createAmbientClaimArbiter } from './event-dedupe'
 import { openExternalUrl as externalOpen, type ExternalOpenDeps, reportPreOpenStatFailure } from './external-open'
+import { registerExternalOpenIpc } from './external-open-ipc'
 import {
   buildTerminalScript,
   resolveTerminalLaunch,
@@ -2208,14 +2209,6 @@ const GUARD_REPORT_DEPS = {
 // module so it unit-tests without loading electron.
 function openExternalUrl(rawUrl: string) {
   return externalOpen(String(rawUrl || '').trim(), EXTERNAL_OPEN_DEPS)
-}
-
-async function openPreviewInBrowser(rawUrl: string) {
-  const result = await externalOpen(String(rawUrl || '').trim(), EXTERNAL_OPEN_DEPS)
-
-  // Only an invalid/unsupported URL is a hard "no" for the caller; an open
-  // failure already raised the fallback modal with the URL.
-  return !(result.ok === false && result.reason === 'invalid')
 }
 
 // `file://` URLs come from the artifacts panel (the renderer can't open them
@@ -16158,13 +16151,7 @@ registerChallengeWindowIpc({
   rememberLog
 })
 
-ipcMain.handle('hermes:openExternal', async (_event, url) => {
-  const result = await openExternalUrl(url)
-
-  if (result.ok === false && result.reason === 'invalid') {
-    throw new Error('Invalid external URL')
-  }
-})
+registerExternalOpenIpc(EXTERNAL_OPEN_DEPS)
 
 // ── Find-in-page (Ctrl/Cmd+F) ─────────────────────────────────────────────
 // The desktop supports multiple BrowserWindows (one primary plus any
@@ -16223,12 +16210,6 @@ ipcMain.handle('hermes:stop-find-in-page', event => {
 // The renderer can't know whether a loopback URL is reachable — only main
 // knows which transport backs this gateway. Ask before loading one.
 ipcMain.handle('hermes:preview:reach', async (event, url) => reachablePreviewUrl(event.sender.id, String(url || '')))
-
-ipcMain.handle('hermes:openPreviewInBrowser', async (_event, url) => {
-  if (!(await openPreviewInBrowser(url))) {
-    throw new Error('Invalid preview URL')
-  }
-})
 
 // User-configurable default project directory. The renderer reads this on
 // settings mount and seeds the value into the picker; writing back persists

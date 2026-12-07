@@ -15,7 +15,7 @@
 
 import type { ChildProcess, SpawnOptions } from 'node:child_process'
 
-import { externalUrlTarget } from '../../shared/src/external-url'
+import { externalUrlTarget, obsidianNoteUrl } from '../../shared/src/external-url'
 
 import { absolutizeProtocolRelativeUrl, looksLikeLocalFilesystemPath } from './local-filesystem-path'
 
@@ -141,8 +141,16 @@ export async function openExternalUrl(rawUrl: string, deps: ExternalOpenDeps): P
     return { ok: true }
   }
 
-  const { url } = target
+  return openWithOs(target.url, deps)
+}
 
+export async function openObsidianNote(rawUrl: string, deps: ExternalOpenDeps): Promise<ExternalOpenResult> {
+  const url = obsidianNoteUrl(rawUrl)
+
+  return url ? openWithOs(url, deps) : { ok: false, reason: 'invalid' }
+}
+
+async function openWithOs(url: string, deps: ExternalOpenDeps): Promise<ExternalOpenResult> {
   if (deps.isWsl) {
     return openViaWsl(url, deps)
   }

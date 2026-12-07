@@ -15,6 +15,7 @@ import {
   type ExternalOpenDeps,
   isUnsafeWslLaunchArgument,
   openExternalUrl,
+  openObsidianNote,
   reportPreOpenStatFailure
 } from './external-open'
 
@@ -59,6 +60,28 @@ test('resolves ok and opens when openExternal succeeds', async () => {
   assert.deepEqual(result, { ok: true })
   assert.deepEqual(calls.opened, ['https://example.com/x'])
   assert.equal(calls.notified.length, 0)
+})
+
+test('opens only validated Obsidian note links from the trusted renderer route', async () => {
+  const { deps, calls } = makeDeps()
+  const note = 'obsidian://open?vault=Example%20Vault&file=Projects%2F%C3%89quipe%20Notes.md%23Tasks'
+
+  assert.deepEqual(await openExternalUrl(note, deps), { ok: false, reason: 'invalid' })
+
+  for (const url of [
+    'obsidian://new?vault=Example%20Vault&file=Note.md',
+    'obsidian://open?path=%2Ftmp%2FNote.md&vault=Example%20Vault',
+    `${note}&x-success=https%3A%2F%2Fexample.com`,
+    `${note}&vault=Other`,
+    'obsidian://open?vault=Example%20Vault&file=..%2FNote.md',
+    'obsidian://open?vault=Example%20Vault&file=C%3A%5CNote.md'
+  ]) {
+    assert.deepEqual(await openObsidianNote(url, deps), { ok: false, reason: 'invalid' })
+  }
+
+  assert.deepEqual(calls.opened, [])
+  assert.deepEqual(await openObsidianNote(note, deps), { ok: true })
+  assert.deepEqual(calls.opened, [note])
 })
 
 test('notifies and resolves failed when openExternal rejects', async () => {

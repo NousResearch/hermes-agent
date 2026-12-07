@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { MarkdownTextContent } from './markdown-text'
@@ -13,6 +13,30 @@ import { MarkdownTextContent } from './markdown-text'
 // `README.Md`).
 describe('MarkdownLink authored labels', () => {
   afterEach(cleanup)
+
+  it('opens a validated Obsidian note on click, only in the local Desktop transcript', () => {
+    const openObsidianNote = vi.fn().mockResolvedValue(undefined)
+    const fetchLinkTitle = vi.fn()
+    const note = 'obsidian://open?vault=Example%20Vault&file=Projects%2FRelease%20Notes.md%23Tasks'
+    const text = `[Owner note](${note}) [Other action](obsidian://new?vault=Example%20Vault&file=Note.md)`
+
+    vi.stubGlobal('hermesDesktop', { fetchLinkTitle, openObsidianNote })
+
+    try {
+      const view = render(<MarkdownTextContent isRunning={false} text={text} />)
+
+      expect(openObsidianNote).not.toHaveBeenCalled()
+      expect(fetchLinkTitle).not.toHaveBeenCalled()
+      expect(screen.queryByRole('link', { name: 'Other action' })).toBeNull()
+      fireEvent.click(screen.getByRole('link', { name: 'Owner note' }))
+      expect(openObsidianNote).toHaveBeenCalledExactlyOnceWith(note)
+
+      view.rerender(<MarkdownTextContent isRunning={false} previewOnly text={text} />)
+      expect(screen.queryByRole('link', { name: 'Owner note' })).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 
   it('preserves an inline-code link label with its exact casing', async () => {
     render(<MarkdownTextContent isRunning={false} text="Tagged [`v1.0.1`](https://example.com/releases/tag/v1.0.1)." />)

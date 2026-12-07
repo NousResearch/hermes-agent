@@ -655,9 +655,9 @@ describe('a Webapp on a machine with saved gateway connections', () => {
     expect(reached()).toBe(0)
     // The user's open is the one request that may wake it: unmarked, so the relay sends it on.
     await desktop.getConnectionFor!({ connectionId: 'mini', profile: 'default', wake: true })
-    expect(requests.filter(entry => entry.path === '/hermes/api/relay/mini/api/status').map(e => e.background)).toEqual([
-      false
-    ])
+    expect(requests.filter(entry => entry.path === '/hermes/api/relay/mini/api/status').map(e => e.background)).toEqual(
+      [false]
+    )
   })
 
   it('keeps the agents a Cloud machine last answered with listed once it falls asleep', async () => {
@@ -1214,9 +1214,7 @@ describe('saved SSH machines in the Webapp', () => {
     // Partial per-profile secondary scan errors are tagged with the failing gateway's
     // `connection_id` so carry-forward preserves only that gateway's failed profile while
     // healthy sibling profiles on the same gateway remain covered.
-    expect(sidebar.recents.errors).toEqual([
-      { connection_id: 'mini', error: 'database is locked', profile: 'agent-a' }
-    ])
+    expect(sidebar.recents.errors).toEqual([{ connection_id: 'mini', error: 'database is locked', profile: 'agent-a' }])
     expect(sidebar.recents.profiles_failed).toBeUndefined()
     expect(sidebar.errors).toEqual([])
   })

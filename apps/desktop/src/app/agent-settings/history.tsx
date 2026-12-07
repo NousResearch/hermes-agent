@@ -336,19 +336,19 @@ function AgentHistoryContent({ owner, onClose }: AgentHistoryProps) {
         </div>
       )}
       {empty > 0 && (
-      <p className="agent-chats-cleanup">
-        <span>{c.emptyLine(empty)}</span>
-        <button
-          onClick={() => {
-            cleanupDelete.current = true
-            setCleanup({ days: 0, messages: 'empty' })
-            setDeletedBanner(null)
-          }}
-          type="button"
-        >
-          {c.deleteThem}
-        </button>
-      </p>
+        <p className="agent-chats-cleanup">
+          <span>{c.emptyLine(empty)}</span>
+          <button
+            onClick={() => {
+              cleanupDelete.current = true
+              setCleanup({ days: 0, messages: 'empty' })
+              setDeletedBanner(null)
+            }}
+            type="button"
+          >
+            {c.deleteThem}
+          </button>
+        </p>
       )}
 
       <div className="agent-chats-toolbar">
@@ -465,11 +465,7 @@ function AgentHistoryContent({ owner, onClose }: AgentHistoryProps) {
         ))}
         <div className="agent-chats-footer">
           {hasNextPage && (
-            <Button
-              disabled={isFetching || busy}
-              onClick={() => void recent.fetchNextPage()}
-              variant="secondary"
-            >
+            <Button disabled={isFetching || busy} onClick={() => void recent.fetchNextPage()} variant="secondary">
               {isFetching ? c.loading : c.more}
             </Button>
           )}
@@ -555,7 +551,11 @@ function ChatRow({
   const { label, absolute } = historyLastActive(row.last_active, locale)
 
   return (
-    <div className="agent-chat-row portal-row-bleed-hover" data-selected={selected ? '' : undefined} data-unread={unread ? '' : undefined}>
+    <div
+      className="agent-chat-row portal-row-bleed-hover"
+      data-selected={selected ? '' : undefined}
+      data-unread={unread ? '' : undefined}
+    >
       {selecting && (
         <span className="agent-chat-check">
           <Checkbox
@@ -646,7 +646,6 @@ function ChatSkeleton() {
     </PageCard>
   )
 }
-
 
 function dayBucket(seconds: number) {
   const now = new Date()

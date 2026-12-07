@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Iterator, Optional
+from typing import Any, Generator, Optional
 
 from agent.vault_backends.base import LoginBackend
 from agent.vault_store import VaultError, VaultItemMeta
@@ -27,7 +27,7 @@ class LocalLoginBackend(LoginBackend):
     prefix = "vault_"
 
     @contextmanager
-    def fill_context(self) -> Iterator[None]:
+    def fill_context(self) -> Generator[None]:
         """Freeze the vault for one fill: the in-context origin re-check (``snapshot_refusal``) and every
         secret resolved inside read the same locked snapshot, so an item edited mid-fill (origin and
         password changed under the same id) can never put the new site's secret on the checked page.

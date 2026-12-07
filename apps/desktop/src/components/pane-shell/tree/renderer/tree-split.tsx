@@ -26,7 +26,14 @@ import { browserUiScale } from '@/lib/browser-zoom'
 import { guardGuestPointers } from '@/lib/guest-pointer-guard'
 import { rafCoalesce } from '@/lib/raf-coalesce'
 import { cn } from '@/lib/utils'
-import { $paneStates, type PaneStateSnapshot, setPaneHeightOverride, setPaneWidthOverride } from '@/store/panes'
+import {
+  $paneStates,
+  clearPaneHeightOverride,
+  clearPaneWidthOverride,
+  type PaneStateSnapshot,
+  setPaneHeightOverride,
+  setPaneWidthOverride
+} from '@/store/panes'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -753,7 +760,7 @@ export function TreeSplit({
         return
       }
 
-      const setOverride = horizontal ? setPaneWidthOverride : setPaneHeightOverride
+      const resetOverride = horizontal ? clearPaneWidthOverride : clearPaneHeightOverride
 
       for (const [child, edge] of [
         [node.children[aIndex], 'end'],
@@ -762,7 +769,7 @@ export function TreeSplit({
         const zone = edgeFixedZone(child, edge, axis, trackCtx)
 
         for (const paneId of zone ? shownPaneIds(zone, trackCtx) : []) {
-          setOverride(paneId, undefined)
+          resetOverride(paneId)
         }
       }
 

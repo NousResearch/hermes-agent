@@ -1,7 +1,7 @@
 import { atom, computed, type WritableAtom } from 'nanostores'
 
 import { allPaneIds, type LayoutNode } from '@/components/pane-shell/tree/model'
-import { $hiddenTreePanes, $layoutTree } from '@/components/pane-shell/tree/store'
+import { $hiddenTreePanes, $layoutTree, $narrowViewport } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes, setPaneRouteCollapsed } from '@/components/pane-shell/tree/store-route-collapse'
 import { persistentAtom } from '@/lib/persisted'
 import { $fileBrowserOpen } from '@/store/layout'
@@ -214,9 +214,16 @@ export function bindChatToolPanels(): () => void {
 
     apply(chat === null ? draftTools : ($chatToolPanels.get()[chat] ?? []))
   }
+  const onViewportChange = (narrow: boolean) => {
+    if (!narrow && $portalShell.get()) {
+      evacuateToolsFromSessions()
+    }
+  }
+
   const stops = [
     $focusedStoredSessionId.subscribe(follow),
     $portalShell.listen(follow),
+    $narrowViewport.listen(onViewportChange),
     ...CHAT_TOOLS.map(tool => TOOL_STORES[tool].listen(record))
   ]
 

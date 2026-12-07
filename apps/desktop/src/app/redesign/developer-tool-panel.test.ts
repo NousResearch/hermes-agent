@@ -31,6 +31,7 @@ import { $shellChoice } from '@/store/shell-variant'
 
 import {
   $developerToolPanelWidth,
+  evacuateToolsFromSessions,
   hideDeveloperToolPanel,
   installDeveloperToolPanelWidth,
   prepareDeveloperToolPanel,
@@ -461,4 +462,24 @@ it('re-docks a standalone tool panel standing left of workspace onto the right o
   expect(isPaneVisible('portal-overview')).toBe(true)
 
   stopOverview()
+})
+
+it('evacuateToolsFromSessions preserves the active visible tab of an existing right panel', () => {
+  $shellChoice.set(true)
+  $layoutTree.set(
+    split('row', [
+      group(['sessions', 'terminal'], { active: 'sessions', id: 'grp-sessions' }),
+      group(['workspace'], { active: 'workspace', id: 'grp-main' }),
+      group(['portal-overview', 'files'], { active: 'portal-overview', id: 'grp-right' })
+    ])
+  )
+  setTreePaneHidden('terminal', true)
+
+  expect(evacuateToolsFromSessions()).toBe(true)
+
+  const tree = $layoutTree.get()!
+  expect(findGroupOfPane(tree, 'sessions')?.panes).toEqual(['sessions'])
+  const right = findGroupOfPane(tree, 'portal-overview')!
+  expect(right.panes).toContain('terminal')
+  expect(right.active).toBe('portal-overview')
 })

@@ -215,6 +215,20 @@ def _stamp_version_info() -> VersionInfo | None:
 # --- Git provenance (source/dev installs) -----------------------------------
 
 
+def _git_base_version(repo_dir: Path) -> str:
+    """Resolve only the latest merged ``v<semver>`` (or calver fallback) without running status/log/rev-list."""
+    tags = _run_git(repo_dir, "tag", "--merged", "HEAD", "--list", "v[0-9]*")
+    releases = [
+        tag[1:]
+        for tag in (tags or "").splitlines()
+        if STABLE_TAG_RE.fullmatch(tag)
+    ]
+    if releases:
+        return max(releases, key=lambda value: tuple(int(part) for part in value.split(".")))
+    calver = _calver_release_version(repo_dir)
+    return calver[0] if calver else "unknown"
+
+
 def _git_version_info(repo_dir: Path, *, include_untracked: bool = False) -> VersionInfo:
     commit = _run_git(repo_dir, "rev-parse", "HEAD")
     # A detached HEAD has no branch. Leave the field None: every formatter
@@ -279,12 +293,14 @@ def _git_version_info(repo_dir: Path, *, include_untracked: bool = False) -> Ver
 # --- Cache + public API -----------------------------------------------------
 
 _cached_version_info: VersionInfo | None = None
+_cached_base_version: str | None = None
 
 
 def _reset_version_info_cache() -> None:
     """Test-only cache reset."""
-    global _cached_version_info
+    global _cached_version_info, _cached_base_version
     _cached_version_info = None
+    _cached_base_version = None
 
 
 def _stamp_or_none() -> VersionInfo | None:
@@ -325,6 +341,24 @@ def get_version_info() -> VersionInfo:
     return info
 
 
+def get_base_version() -> str:
+    """Return cached base release version without running full git status/rev-list provenance."""
+    global _cached_base_version
+    if _cached_version_info is not None:
+        return _cached_version_info.base_version
+    if _cached_base_version is not None:
+        return _cached_base_version
+
+    info = _stamp_or_none()
+    if info is not None:
+        _cached_base_version = info.base_version
+        return _cached_base_version
+
+    repo_dir = _resolve_repo_dir()
+    _cached_base_version = _git_base_version(repo_dir) if repo_dir is not None else "unknown"
+    return _cached_base_version
+
+
 def hermes_user_agent(product: str = "hermes-cli") -> str:
     """``<product>/<base version>`` for an outbound request.
 
@@ -332,7 +366,7 @@ def hermes_user_agent(product: str = "hermes-cli") -> str:
     release from git, so a module-level read made every Hermes start pay that walk whether or not
     it ever sent the request.
     """
-    return f"{product}/{get_version_info().base_version}"
+    return f"{product}/{get_base_version()}"
 
 
 def get_code_identity(refresh: bool = False) -> dict:

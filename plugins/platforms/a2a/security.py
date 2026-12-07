@@ -16,9 +16,6 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Optional
 from agent.proxy_bypass import is_loopback_host
-from gateway.platforms._shared import get_scoped_secret as _get_scoped_secret
-from gateway.platforms._shared import profile_scoped as _profile_scoped
-from gateway.platforms._shared import secrets_match
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +26,9 @@ def _startup_env(name: str) -> str:
     Unscoped, a miss in ``os.environ`` falls back to the profile's own secret scope (``.env``
     plus external secret sources, via ``external_fallback``). A token that exists nowhere still
     yields "" — localhost-only stays fail-closed."""
+    from gateway.platforms._shared import get_scoped_secret as _get_scoped_secret
+    from gateway.platforms._shared import profile_scoped as _profile_scoped
+
     if _profile_scoped():
         from agent.secret_scope import get_secret
         return (get_secret(name) or "").strip()
@@ -122,6 +122,8 @@ class A2ASecurityContext:
         parts = (auth_header or "").split(None, 1)
         if len(parts) != 2 or parts[0].lower() != "bearer":
             return None
+        from gateway.platforms._shared import secrets_match
+
         presented = parts[1].strip()
         for token, name in self.peer_tokens:
             if secrets_match(presented, token):

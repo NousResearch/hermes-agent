@@ -197,3 +197,45 @@ def test_settled_marker_fallback_spawns_for_unrecorded_home(install, tmp_path, m
     res = default_plugins.step_install_default_plugins()
     assert res == {"ok": True, "spawned": True, "owed": True}
     assert len(spawned) == 1
+
+
+def test_step_install_default_plugins_skips_yaml_parse_when_config_sigs_match(install, tmp_path, monkeypatch):
+    """When config_sigs match every home's config.yaml stat signature, step_install_default_plugins
+    returns settled without parsing YAML; editing config.yaml invalidates the fast path."""
+    import gateway.config_loader as config_loader
+
+    home = tmp_path / ".hermes"
+    (home / "config.yaml").write_text("_default_plugins_installed:\n  - hermes-security\n", encoding="utf-8")
+    cache_file = home / "cache" / "plugin-catalog.json"
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    cache_file.write_text(json.dumps({"entries": [], "removed": []}), encoding="utf-8")
+
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    monkeypatch.delenv("HERMES_CONFIG_BACKEND", raising=False)
+    monkeypatch.setattr(default_plugins, "_identity", lambda: "aaaa1111")
+    monkeypatch.setattr(pm.plugins_state, "dependency_homes", lambda: [home])
+
+    default_plugins._write_settled(
+        home / "cache" / "default-plugins.settled",
+        "aaaa1111",
+        default_plugins._defaults_hash([]),
+        default_names=["hermes-security"],
+        live_cache_sig=default_plugins._live_cache_signature(),
+        config_sigs={str(home): default_plugins._config_signature(home) or "missing"},
+    )
+
+    monkeypatch.setattr(
+        config_loader,
+        "read_yaml_layers",
+        lambda _h: pytest.fail("steady-state settled boot must not parse config.yaml"),
+    )
+    assert default_plugins.step_install_default_plugins() == {"ok": True}
+
+    # Editing config.yaml changes its stat signature and falls through to fetch_policy.
+    monkeypatch.undo()
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    monkeypatch.delenv("HERMES_CONFIG_BACKEND", raising=False)
+    monkeypatch.setattr(default_plugins, "_identity", lambda: "aaaa1111")
+    monkeypatch.setattr(pm.plugins_state, "dependency_homes", lambda: [home])
+    (home / "config.yaml").write_text("security:\n  allow_lazy_installs: false\n", encoding="utf-8")
+    assert default_plugins.step_install_default_plugins() == {"ok": True, "skipped": "lazy-installs-disabled"}

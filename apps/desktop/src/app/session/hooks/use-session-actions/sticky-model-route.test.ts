@@ -3,6 +3,8 @@ import { QueryClient } from '@tanstack/react-query'
 import { cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { setPrimaryGatewayConnection } from '@/store/gateway'
+import { $activeGatewayProfile } from '@/store/profile'
 import {
   $activeSessionId,
   $currentProvider,
@@ -83,6 +85,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  setPrimaryGatewayConnection(null)
+  $activeGatewayProfile.set('default')
   clearComposerSelectionOwner()
   $activeSessionId.set(null)
   setCurrentModelSource('')
@@ -91,6 +95,31 @@ afterEach(() => {
 })
 
 describe('new chats launch on the picked route', () => {
+  it('does not leak a multiplexed secondary profile’s manual pick onto the primary profile', async () => {
+    setPrimaryGatewayConnection({ connectionId: 'local', mode: 'local' }, 'default')
+    $activeGatewayProfile.set('work')
+    setComposerSelectionOwner('local', 'work')
+    setCurrentModel('work-manual-model')
+    setCurrentProvider('work-manual-provider')
+    markComposerSelectionManual()
+
+    const defaultRoute = { connectionId: 'local', profile: 'default' }
+    const defaultParams = await desktopSessionCreateParams('/default-project', defaultRoute)
+    expect(defaultParams).not.toHaveProperty('model')
+    expect(defaultParams).not.toHaveProperty('provider')
+
+    setComposerSelectionOwner('local', 'default')
+    setCurrentModel('default-manual-model')
+    setCurrentProvider('default-manual-provider')
+    markComposerSelectionManual()
+    setComposerSelectionOwner('local', 'work')
+
+    await expect(desktopSessionCreateParams('/default-project', defaultRoute)).resolves.toMatchObject({
+      model: 'default-manual-model',
+      provider: 'default-manual-provider'
+    })
+  })
+
   it('does not send the previous profile’s manual model when sending before activation', async () => {
     setComposerSelectionOwner('studio', 'previous')
     setCurrentModel('previous-model')

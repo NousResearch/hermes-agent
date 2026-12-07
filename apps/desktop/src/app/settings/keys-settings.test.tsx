@@ -187,6 +187,8 @@ describe('KeysSettings', () => {
   it('lists custom rows and excludes every catalog category', async () => {
     getEnvVars.mockResolvedValue({
       MY_SERVICE_API_KEY: envVar('custom', { is_set: true, redacted_value: 'abc•••' }),
+      MY_SERVICE_TOKEN: envVar('custom', { is_set: true, redacted_value: 'def•••' }),
+      _TOKEN: envVar('custom', { is_set: true, redacted_value: 'ghi•••' }),
       BRAVE_SEARCH_API_KEY: envVar('tool'),
       API_SERVER_TOKEN: envVar('setting'),
       GATEWAY_PROXY: envVar('messaging')
@@ -194,7 +196,11 @@ describe('KeysSettings', () => {
 
     await renderKeysSettings('custom')
 
-    expect(screen.getByText('MY SERVICE')).toBeTruthy()
+    // A custom key's env var name is its only identity: no suffix stripping that merges
+    // MY_SERVICE_API_KEY with MY_SERVICE_TOKEN or blanks `_TOKEN`.
+    expect(screen.getByText('MY_SERVICE_API_KEY')).toBeTruthy()
+    expect(screen.getByText('MY_SERVICE_TOKEN')).toBeTruthy()
+    expect(screen.getByText('_TOKEN')).toBeTruthy()
     expect(screen.queryByText('BRAVE SEARCH')).toBeNull()
     expect(screen.queryByText('API SERVER')).toBeNull()
     expect(screen.queryByText('GATEWAY PROXY')).toBeNull()
@@ -236,13 +242,15 @@ describe('KeysSettings', () => {
       fireEvent.change(screen.getByLabelText('Variable name'), { target: { value: ' my_service_token ' } })
       fireEvent.click(screen.getByRole('button', { name: 'Add' }))
 
-      expect(await screen.findByText('MY SERVICE')).toBeTruthy()
+      expect(await screen.findByText('MY_SERVICE_TOKEN')).toBeTruthy()
       expect((screen.getByLabelText('Variable name') as HTMLInputElement).value).toBe('')
+      // Nothing to expand on a custom row, so adding it leaves no open (undismissable) card state.
+      expect(screen.getByText('MY_SERVICE_TOKEN').closest('[data-setting]')?.hasAttribute('data-expanded')).toBe(false)
 
       // Adding a name alone writes nothing: the value is the save.
       expect(setEnvVar).not.toHaveBeenCalled()
 
-      const editor = (await screen.findByPlaceholderText('Paste MY SERVICE key')) as HTMLInputElement
+      const editor = (await screen.findByPlaceholderText('Paste MY_SERVICE_TOKEN key')) as HTMLInputElement
 
       expect(editor.type).toBe('password')
       fireEvent.change(editor, { target: { value: 'secret-value' } })
@@ -272,7 +280,7 @@ describe('KeysSettings', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
       })
       expect(deleteEnvVar).toHaveBeenCalledWith('MY_SERVICE_TOKEN', 'profile-b')
-      await waitFor(() => expect(screen.queryByText('MY SERVICE')).toBeNull())
+      await waitFor(() => expect(screen.queryByText('MY_SERVICE_TOKEN')).toBeNull())
     } finally {
       cleanup()
       $settingsScopeOverride.set(null)
@@ -284,7 +292,7 @@ describe('KeysSettings', () => {
     getEnvVars.mockResolvedValue({ EMPTY_TOKEN: envVar('custom', { is_set: false }) })
     await renderKeysSettings('custom')
 
-    expect(screen.getByText('EMPTY')).toBeTruthy()
+    expect(screen.getByText('EMPTY_TOKEN')).toBeTruthy()
 
     fireEvent.change(screen.getByLabelText('Variable name'), { target: { value: 'empty_token' } })
     expect(screen.getByText('A variable with this name already exists.')).toBeTruthy()
@@ -296,11 +304,11 @@ describe('KeysSettings', () => {
     fireEvent.change(screen.getByLabelText('Variable name'), { target: { value: 'typo_key' } })
     fireEvent.click(screen.getByRole('button', { name: 'Add' }))
 
-    const editor = await screen.findByPlaceholderText('Paste TYPO key')
+    const editor = await screen.findByPlaceholderText('Paste TYPO_KEY key')
 
     fireEvent.keyDown(editor, { key: 'Escape' })
 
-    await waitFor(() => expect(screen.queryByText('TYPO')).toBeNull())
+    await waitFor(() => expect(screen.queryByText('TYPO_KEY')).toBeNull())
 
     // Nothing was written, and the name is free again rather than blocked as "already exists".
     fireEvent.change(screen.getByLabelText('Variable name'), { target: { value: 'typo_key' } })
@@ -335,6 +343,58 @@ describe('KeysSettings', () => {
 
       expect(screen.queryByDisplayValue('profile-b-secret')).toBeNull()
       expect(screen.getByRole('button', { name: 'Reveal value' })).toBeTruthy()
+    } finally {
+      cleanup()
+      $settingsScopeOverride.set(null)
+    }
+  })
+  it('a reveal or save that resolves after a newer write or a profile switch changes nothing', async () => {
+    // Same profile: the reveal reply lands after a new value was saved, and must not repaint the old one.
+    let answerReveal: (value: { key: string; value: string }) => void = () => undefined
+    let answerSave: (value: { ok: boolean }) => void = () => undefined
+
+    revealEnvVar.mockImplementation(() => new Promise(resolve => (answerReveal = resolve)))
+    setEnvVar.mockResolvedValue({ ok: true })
+    getEnvVars.mockResolvedValue({ SHARED_TOKEN: envVar('custom', { is_set: true, redacted_value: 'abc•••' }) })
+    $settingsScopeOverride.set('profile-b')
+
+    try {
+      await renderKeysSettings('custom')
+      await waitFor(() => expect(getEnvVars).toHaveBeenCalledWith('profile-b'))
+      fireEvent.click(await screen.findByRole('button', { name: 'Reveal value' }))
+      fireEvent.focus(screen.getByDisplayValue('abc•••'))
+      fireEvent.change(await screen.findByPlaceholderText('Paste SHARED_TOKEN key'), { target: { value: 'new-secret' } })
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      })
+      expect(setEnvVar).toHaveBeenCalledWith('SHARED_TOKEN', 'new-secret', 'profile-b')
+      await act(async () => {
+        answerReveal({ key: 'SHARED_TOKEN', value: 'old-secret' })
+      })
+      expect(screen.queryByDisplayValue('old-secret')).toBeNull()
+
+      // Across profiles: a save for profile-b that lands after the switch leaves profile-c's row alone.
+      getEnvVars.mockResolvedValue({ SHARED_TOKEN: envVar('custom', { is_set: false }) })
+      await act(async () => {
+        $settingsScopeOverride.set('profile-c')
+      })
+      await waitFor(() => expect(getEnvVars).toHaveBeenCalledWith('profile-c'))
+      setEnvVar.mockImplementation(() => new Promise(resolve => (answerSave = resolve)))
+      fireEvent.change(await screen.findByPlaceholderText('Paste SHARED_TOKEN key'), { target: { value: 'v1' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      expect(setEnvVar).toHaveBeenCalledWith('SHARED_TOKEN', 'v1', 'profile-c')
+      getEnvVars.mockResolvedValue({ SHARED_TOKEN: envVar('custom', { is_set: false }) })
+      await act(async () => {
+        $settingsScopeOverride.set('profile-b')
+      })
+      await waitFor(() => expect(getEnvVars).toHaveBeenLastCalledWith('profile-b'))
+      await screen.findByPlaceholderText('Paste SHARED_TOKEN key')
+      await act(async () => {
+        answerSave({ ok: true })
+      })
+      // Still the unset row profile-b reported, not a stored key painted from profile-c's write.
+      expect(screen.queryByRole('button', { name: 'Reveal value' })).toBeNull()
+      expect(screen.getByPlaceholderText('Paste SHARED_TOKEN key')).toBeTruthy()
     } finally {
       cleanup()
       $settingsScopeOverride.set(null)

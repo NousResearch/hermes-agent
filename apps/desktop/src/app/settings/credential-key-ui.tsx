@@ -238,6 +238,9 @@ export function CredentialKeyCard({
   const docsUrl = info.url?.trim()
   const description = info.description?.trim()
   const expandable = Boolean(description || docsUrl)
+  // Nothing to expand (a custom key has no description or docs link) means no expanded state:
+  // an open ring with no way to collapse it would stick to the row.
+  const open = expandable && expanded
 
   return (
     <div
@@ -248,11 +251,11 @@ export function CredentialKeyCard({
           : cn(
               'rounded-[6px] p-3',
               expandable && 'cursor-pointer',
-              expandable && !expanded && 'row-hover',
-              expanded && 'bg-(--ui-bg-quaternary) ring-1 ring-(--ui-stroke-secondary)'
+              expandable && !open && 'row-hover',
+              open && 'bg-(--ui-bg-quaternary) ring-1 ring-(--ui-stroke-secondary)'
             )
       )}
-      data-expanded={expanded ? '' : undefined}
+      data-expanded={open ? '' : undefined}
       data-setting=""
       onClick={expandable ? onToggle : undefined}
       onKeyDown={
@@ -292,7 +295,7 @@ export function CredentialKeyCard({
             <ChevronDown
               className={cn(
                 'size-3.5 shrink-0 text-muted-foreground transition',
-                expanded ? 'rotate-180 opacity-100' : 'opacity-0 group-hover/card:opacity-100'
+                open ? 'rotate-180 opacity-100' : 'opacity-0 group-hover/card:opacity-100'
               )}
             />
           )}
@@ -308,7 +311,7 @@ export function CredentialKeyCard({
           }}
         >
           <KeyField
-            expanded={expanded}
+            expanded={open}
             info={info}
             placeholder={placeholder}
             revealable
@@ -317,7 +320,7 @@ export function CredentialKeyCard({
           />
         </div>
 
-        {expandable && expanded && (
+        {open && (
           <div className="grid gap-3 @2xl:col-span-2" onClick={e => e.stopPropagation()}>
             {description && (
               <p className="text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">
@@ -490,6 +493,12 @@ export function ProviderKeyRows({ expanded, group, onExpand, onToggle, rowProps 
 }
 
 export function credentialRowLabel(varKey: string, info: EnvVarInfo): string {
+  // A custom key has no catalog entry to name it: its env var name is the only identity, and
+  // prettifying it merges MY_X_API_KEY / MY_X_TOKEN / MY_X into one label (or blanks `_TOKEN`).
+  if (info.category === 'custom') {
+    return varKey
+  }
+
   if (isKeyVar(varKey, info)) {
     return prettyName(varKey.replace(/(?:_API_KEY|_TOKEN|_KEY)$/i, ''))
   }

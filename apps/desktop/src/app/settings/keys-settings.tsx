@@ -175,15 +175,6 @@ export function KeysSettings({ view, groupBy, onViewChange }: KeysSettingsProps)
     [isListed, vars]
   )
 
-  // A freshly added custom key opens straight into its value editor.
-  const handleAddKey = useCallback(
-    (key: string) => {
-      addKey(key)
-      setOpenKey(key)
-    },
-    [addKey]
-  )
-
   const resolveDeepLink = useCallback((key: string) => {
     setOpenKey(key)
   }, [])
@@ -276,7 +267,7 @@ export function KeysSettings({ view, groupBy, onViewChange }: KeysSettingsProps)
           {t.settings.keys.empty}
         </div>
       )}
-      {view === 'custom' && <CustomKeyAddForm addKey={handleAddKey} existing={existingKeys} />}
+      {view === 'custom' && <CustomKeyAddForm addKey={addKey} existing={existingKeys} />}
     </SettingsContent>
   )
 }

@@ -108,7 +108,7 @@ describe('settings search index', () => {
     expect(entries).toHaveLength(1)
     expect(entries[0]).toMatchObject({
       context: 'Custom',
-      label: 'MY SERVICE',
+      label: 'MY_SERVICE_API_KEY',
       target: { key: 'MY_SERVICE_API_KEY', keysView: 'custom', view: 'keys' }
     })
   })

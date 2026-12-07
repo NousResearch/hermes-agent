@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { deleteEnvVar, getEnvVars, revealEnvVar, setEnvVar } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -64,6 +64,11 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
   // still exists and must stay listed.
   const [drafts, setDrafts] = useState<ReadonlySet<string>>(() => new Set())
   const [scopeToken, setScopeToken] = useState({ closed: false })
+  // Per-key write counter: a reveal that resolves after a later save, removal or hide of the same
+  // key would otherwise repaint the old (or deleted) value.
+  const writes = useRef<Record<string, number>>({})
+
+  const bumpWrite = (key: string) => (writes.current[key] = (writes.current[key] ?? 0) + 1)
 
   // Best-effort cleanup of a retired localStorage flag (global "Show
   // advanced" toggle) — everything in these views is configuration-level.
@@ -150,12 +155,19 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
     }
 
     setSaving(key)
+    bumpWrite(key)
+    const requested = scopeToken
 
     try {
       await setEnvVar(key, value, profile)
-      patchVar(key, { is_set: true, redacted_value: redactedValue(value) })
-      markDraft(key, false)
-      clearLocalState(key, editKey)
+
+      // The write landed in the profile it was typed for; a switch since then owns the rows.
+      if (!requested.closed) {
+        patchVar(key, { is_set: true, redacted_value: redactedValue(value) })
+        markDraft(key, false)
+        clearLocalState(key, editKey)
+      }
+
       invalidateEnvConsumers()
       notify({ kind: 'success', title: toolsets.savedTitle, message: toolsets.savedMessage(key) })
     } catch (err) {
@@ -176,12 +188,18 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
     }
 
     setSaving(key)
+    bumpWrite(key)
+    const requested = scopeToken
 
     try {
       await setEnvVar(key, trimmed, profile)
-      patchVar(key, { is_set: true, redacted_value: redactedValue(trimmed) })
-      markDraft(key, false)
-      clearLocalState(key)
+
+      if (!requested.closed) {
+        patchVar(key, { is_set: true, redacted_value: redactedValue(trimmed) })
+        markDraft(key, false)
+        clearLocalState(key)
+      }
+
       invalidateEnvConsumers()
       notify({ kind: 'success', message: toolsets.savedMessage(key), title: toolsets.savedTitle })
 
@@ -235,13 +253,19 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
     }
 
     setSaving(key)
+    bumpWrite(key)
+    const requested = scopeToken
 
     try {
       await deleteEnvVar(key, profile)
-      patchVar(key, { is_set: false, redacted_value: null })
-      // The backend lists custom keys only while they are on disk, so a removed one goes too.
-      markDraft(key, asText(vars?.[key]?.category) === 'custom')
-      clearLocalState(key, editKey)
+
+      if (!requested.closed) {
+        patchVar(key, { is_set: false, redacted_value: null })
+        // The backend lists custom keys only while they are on disk, so a removed one goes too.
+        markDraft(key, asText(vars?.[key]?.category) === 'custom')
+        clearLocalState(key, editKey)
+      }
+
       invalidateEnvConsumers()
       notify({ kind: 'success', title: toolsets.removedTitle, message: toolsets.removedMessage(key) })
     } catch (err) {
@@ -252,18 +276,20 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
   }
 
   async function handleReveal(key: string) {
-    if (revealed[key]) {
+    if (revealed[key] !== undefined) {
+      bumpWrite(key)
       setRevealed(c => withoutKey(c, key))
 
       return
     }
 
     const requested = scopeToken
+    const write = writes.current[key] ?? 0
 
     try {
       const result = await revealEnvVar(key, profile)
 
-      if (!requested.closed) {
+      if (!requested.closed && (writes.current[key] ?? 0) === write) {
         setRevealed(c => ({ ...c, [key]: result.value }))
       }
     } catch (err) {

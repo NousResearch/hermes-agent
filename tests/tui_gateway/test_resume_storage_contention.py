@@ -55,8 +55,8 @@ def test_resume_retry_is_bounded_and_does_not_retry_permanent_failures(monkeypat
 
     with pytest.raises(StoreContention):
         resume.read_with_retry(contended)
-    assert len(calls) == 3
-    assert delays == [0.25, 0.5]
+    assert len(calls) == 2
+    assert delays == [0.25]
 
     calls.clear()
     delays.clear()

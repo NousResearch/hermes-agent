@@ -44,7 +44,7 @@ from hermes_cli.web_server_profiles import (
     _fallback_profile_dicts, _hub_action_name,
 )
 from hermes_cli.web_server_sessions import _open_session_db_at_path, _session_rows
-from persistence import StorageState
+from persistence import SessionId, StorageState
 from persistence.conversation.sessions import SessionCountQuery
 from persistence_assembly import profile_scope, storage_health, store_location
 from starlette.concurrency import run_in_threadpool
@@ -468,31 +468,48 @@ def _csv_list(value: Optional[str]) -> list[str]:
     return [s.strip() for s in (value or "").split(",") if s.strip()]
 
 
+def _fold_case(text: str) -> str:
+    """Case-fold that matches whatever a client locale lowers to: Turkish dotted/dotless I fold to ``i``, so
+    the server's matches are a superset of the client's own locale-aware filter, which still runs."""
+    return text.casefold().replace("\u0307", "").replace("\u0131", "i")
+
+
+def _pinned_conversation(store, row: dict[str, Any]) -> bool:
+    """A pinned row, or one whose delete also removes a pinned earlier segment of its local lineage."""
+    return bool(row.get("pinned")) or any(
+        (record := store.sessions.get(SessionId(sid))) is not None and record.pinned
+        for sid in row.get("_lineage_ids") or () if sid != row.get("id"))
+
+
 @dataclass(frozen=True)
 class _ListRowFilter:
     """Row predicates a client would otherwise apply over EVERY page (#165272): Desktop's History
     search (``search`` in a row's title, first-message preview or id, case-insensitive) and its
-    clean-up dry run (``active_before``: last activity before that epoch; ``max_messages``). While
-    one is set the profile is read once and matched here, ``total`` counts the matches, and the
+    clean-up dry run (``active_before``: last activity before that epoch; ``max_messages``;
+    ``exclude_pinned``: no pinned conversation, an earlier pinned segment of a reset chat included).
+    While one is set the profile is read once and matched here, ``total`` counts the matches, and the
     archived view is a predicate (a pinned back-fill row outside it is not a match)."""
 
     archived: str
     search: str = ""
     active_before: Optional[float] = None
     max_messages: Optional[int] = None
+    exclude_pinned: bool = False
 
     @property
     def active(self) -> bool:
-        return bool(self.search) or self.active_before is not None or self.max_messages is not None
+        return (bool(self.search) or self.active_before is not None or self.max_messages is not None
+                or self.exclude_pinned)
 
-    def matches(self, row: dict[str, Any]) -> bool:
+    def matches(self, store, row: dict[str, Any]) -> bool:
         if self.archived != "include" and bool(row.get("archived")) != (self.archived == "only"):
             return False
-        haystack = f"{row.get('title') or ''}\n{row.get('preview') or ''}\n{row.get('id') or ''}".lower()
+        haystack = _fold_case(f"{row.get('title') or ''}\n{row.get('preview') or ''}\n{row.get('id') or ''}")
         last_active = row.get("last_active") or row.get("started_at") or 0
         return ((not self.search or self.search in haystack)
                 and (self.active_before is None or 0 < last_active < self.active_before)
-                and (self.max_messages is None or (row.get("message_count") or 0) <= self.max_messages))
+                and (self.max_messages is None or (row.get("message_count") or 0) <= self.max_messages)
+                and not (self.exclude_pinned and _pinned_conversation(store, row)))
 
 
 @sessions_router.get("/api/profiles/sessions")
@@ -504,12 +521,13 @@ def get_profiles_sessions(
     limit: int = Query(20, ge=0, le=500), offset: int = Query(0, ge=0), min_messages: int = 0,
     archived: str = "exclude", order: str = "recent", profile: str = "all",
     source: str | None = None, sources: str | None = None, exclude_sources: str | None = None, full: bool = False,
-    search: str | None = None, active_before: float | None = None, max_messages: int | None = Query(None, ge=0)):
+    search: str | None = None, active_before: float | None = None, max_messages: int | None = Query(None, ge=0),
+    exclude_pinned: bool = False):
     """Unified, read-only session list aggregated across ALL profiles: opens each profile's
     ``state.db`` directly (no dashboard backend per profile) and tags rows with their owning
     ``profile``. Rows omit ``system_prompt`` / ``model_config`` unless ``full=1`` — same
-    projection as ``/api/sessions``. ``search`` / ``active_before`` / ``max_messages`` filter
-    rows server-side (:class:`_ListRowFilter`); the answer echoes the applied ``search``.
+    projection as ``/api/sessions``. ``search`` / ``active_before`` / ``max_messages`` /
+    ``exclude_pinned`` filter rows server-side (:class:`_ListRowFilter`); the answer echoes the applied ``search``.
 
     Clients revalidate this aggregate with If-None-Match, so it gets the same conditional
     treatment as ``/api/sessions`` (#165247): content ETag + no-cache, and a matching
@@ -534,8 +552,9 @@ def get_profiles_sessions(
     # Otherwise page 3 of a 577-row profile is permanently empty even though ``total``
     # reports the remaining rows.
     per_profile = limit + offset
-    row_filter = _ListRowFilter(archived=archived, search=(search or "").strip().lower(),
-                                active_before=active_before, max_messages=max_messages)
+    row_filter = _ListRowFilter(archived=archived, search=_fold_case((search or "").strip()),
+                                active_before=active_before, max_messages=max_messages,
+                                exclude_pinned=exclude_pinned)
 
     merged: list[dict[str, Any]] = []
     totals: dict[str, int] = {}
@@ -553,7 +572,7 @@ def get_profiles_sessions(
                 # Same SQL-level blob skip as /api/sessions.
                 compact_rows=not full, include_pinned=True, **scoped)
             if row_filter.active:
-                rows = [row for row in rows if row_filter.matches(row)]
+                rows = [row for row in rows if row_filter.matches(store, row)]
                 totals[name] = len(rows)
                 merged.extend(_tag_rows(rows, name, now))
                 return

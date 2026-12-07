@@ -42,3 +42,40 @@ def test_profiles_sessions_search_and_cleanup_filters_match_rows_and_page_totals
     assert get("limit=500&offset=0&active_before=1")["total"] == 0
     plain = get("limit=25&offset=0")
     assert (plain["total"], len(plain["sessions"]), "search" in plain) == (33, 25, False)
+
+
+def test_cleanup_read_drops_a_reset_chat_whose_earlier_segment_is_pinned_and_folds_turkish_i(_isolate_hermes_home):
+    """Deleting a reset chat's listed row removes its earlier segments too, so ``exclude_pinned`` drops a chat
+    whose pinned segment is no longer the listed one; ``search`` folds case for every locale (dotted capital I)."""
+    from hermes_cli.web_server import app, _SESSION_HEADER_NAME, _SESSION_TOKEN
+    from persistence import SessionId
+    from persistence.authority.bindings import local_session_id
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.contracts.authority.test_bindings_contract import begin, make_binding
+    from tests.fixtures.storage_seed import seed_session
+
+    client = TestClient(app)
+    client.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
+
+    with open_persistence(profile_scope()) as store:
+        epoch = begin(store)
+        owner = SessionId(local_session_id("default", "user-1", "req-pin"))
+        binding = make_binding(owner, route="route-pin", request_id="req-pin")
+        store.bindings.reserve(epoch=epoch, binding=binding, owner=None)
+        store.sessions.set_pinned(owner, True)
+        store.bindings.reset_target(epoch=epoch, parent_session_id=owner, entry={**dict(binding.entry), "session_id": "reset-tip"})
+        seed_session(store, "plain", "cli", title="istanbul trip")
+
+    def rows(query):
+        response = client.get(f"/api/profiles/sessions?profile=default&archived=include&min_messages=0&limit=500&{query}")
+        assert response.status_code == 200
+        return {row["id"]: row for row in response.json()["sessions"]}
+
+    def ids(query):
+        return set(rows(query))
+
+    # The listed row is the unpinned reset tip; only its earlier segment carries the pin.
+    tip = rows("offset=0")["reset-tip"]
+    assert (tip["pinned"], owner in tip["_lineage_ids"]) == (False, True)
+    assert ids("offset=0&exclude_pinned=true") == {"plain"}
+    assert ids("offset=0&search=%C4%B0stanbul") == {"plain"}

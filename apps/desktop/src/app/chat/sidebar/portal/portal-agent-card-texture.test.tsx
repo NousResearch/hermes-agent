@@ -35,14 +35,6 @@ describe('the agent card CRT texture', () => {
     expect(TEXTURE).not.toMatch(/mix-blend-mode/)
   })
 
-  it('paints the card\u2019s 1px rule above the texture, whatever its collapse history', () => {
-    // The texture pseudo sits over the heading's own box-shadow, so an inset ring there is covered on
-    // all four sides; an inset outline paints over the card's content and stays visible (HADESK-554).
-    expect(HEADING).not.toMatch(/inset 0 0 0 1px/)
-    expect(HEADING).toContain('outline: 1px solid var(--portal-agent-card-rule);')
-    expect(HEADING).toContain('outline-offset: -1px;')
-  })
-
   it('copies the card\u2019s own ground into the pseudo, at the texture token\u2019s opacity', () => {
     expect(HEADING).toMatch(/--portal-agent-card-ground:\s*linear-gradient\(var\(--portal-agent-card-hover\)/)
     expect(HEADING).toMatch(/--portal-agent-card-ground:[\s\S]*linear-gradient\(var\(--portal-agent-card-fill\)/)

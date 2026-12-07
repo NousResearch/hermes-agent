@@ -279,11 +279,14 @@ it('never offers a pinned chat to clean-up, and asks the server for the criteria
   expect(preview.candidates.map(row => row.id)).toEqual(['stale'])
   expect(cleanupMatches(inventory[1], { ...criteria, days: 0, messages: 'any' }, now)).toBe(false)
   const query = new URL(vi.mocked(hermesApi).mock.calls[0][0].path, 'https://fixture').searchParams
-  expect(Object.fromEntries(['limit', 'max_messages', 'active_before', 'archived'].map(key => [key, query.get(key)]))).toEqual({
+  expect(
+    Object.fromEntries(['limit', 'max_messages', 'active_before', 'archived', 'exclude_pinned'].map(key => [key, query.get(key)]))
+  ).toEqual({
     limit: '500',
     max_messages: '0',
     active_before: String(now - 30 * 86_400),
-    archived: 'include'
+    archived: 'include',
+    exclude_pinned: 'true'
   })
 })
 

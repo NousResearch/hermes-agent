@@ -36,3 +36,19 @@ def test_bare_custom_row_on_a_shared_url_resumes_on_the_entry_serving_its_model(
         assert resolve_runtime_provider(requested=healed, target_model=model)["api_key"] == key
     # A model no entry declares still lands on the URL's first entry, as before.
     assert canonical_custom_identity(base_url=RELAY, model="unlisted") == "custom:77-api"
+
+
+def test_withheld_bare_custom_row_never_heals_onto_the_same_url_sibling(monkeypatch):
+    """A bare ``custom`` model block with its own key beside another account's entry on the same URL
+    stays bare on resume: no model lookup or URL fallback names the sibling (and its key)."""
+    from hermes_constants import get_hermes_home
+
+    (get_hermes_home() / "config.yaml").write_text(json.dumps({
+        "model": {"provider": "custom", "base_url": RELAY, "default": "own-model", "api_key": "own-key-1111"},
+        "providers": {"second": {"api": RELAY, "api_key": "second-key-2222", "discover_models": False,
+                                 "models": {"second-model": {}}}},
+    }))
+    for model in ("own-model", "second-model", None):
+        assert canonical_custom_identity(base_url=RELAY, model=model) is None
+        assert canonical_custom_identity(base_url=RELAY, model=model, requested="custom") is None
+    assert canonical_custom_identity(base_url=RELAY, model="second-model", requested="custom:second") == "custom:second"

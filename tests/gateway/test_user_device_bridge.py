@@ -335,24 +335,41 @@ async def test_device_user_fails_clearly_when_declined_or_disconnected(device_ch
 
 @pytest.mark.asyncio
 async def test_background_process_on_the_device_is_polled_and_killed_through_it(device_chat, tmp_path):
-    """terminal(background=true, device="user") starts the process on the user's computer; process_manage
-    poll reads it and kill stops it there, all over device.exec after the starting call returned."""
+    """terminal(background=true, device="user") starts the process on the user's computer and returns at once
+    (the launch exec must not hold the app's pipes, or a strict executor waits to its timeout and kills the
+    group); the process stays alive across poller ticks, and process_manage kill stops it there."""
+    import time
     from gateway import user_device_bridge
+    from tests.waiting import wait_until
     chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    marker = tmp_path / "bg.pid"
     token = user_device_bridge.bind_turn(_turn(chat))
     try:
+        began = time.monotonic()
         started = await asyncio.to_thread(_call, chat, "terminal", {
-            "command": "echo bg-started; sleep 60", "background": True, "device": "user"})
+            "command": f"echo $$ > {marker}; echo bg-started; sleep 60", "background": True, "device": "user"})
+        assert time.monotonic() - began < 5, "the launch exec waited on the background job's pipes"
         process_id = started.get("session_id")
         assert process_id, started
+        await asyncio.to_thread(wait_until, lambda: marker.exists() and marker.read_text().strip(), timeout=10,
+                                what="the background job started")
+        pid = int(marker.read_text())
         execs_before = len(chat.client.requests("device.exec"))
+        await asyncio.sleep(4.5)  # health: allow HX013 -- two poller ticks must pass with the job still alive
+        os.kill(pid, 0)  # still alive on the device
         poll = await asyncio.to_thread(_call, chat, "process_manage", {"action": "poll", "session_id": process_id})
         assert poll.get("status") == "running", poll
         killed = await asyncio.to_thread(_call, chat, "process_manage", {"action": "kill", "session_id": process_id})
-        assert killed.get("status") in {"killed", "already_exited"}, killed
+        assert killed.get("status") == "killed", killed
         assert len(chat.client.requests("device.exec")) > execs_before  # the poll/kill went to the device
-        after = await asyncio.to_thread(_call, chat, "process_manage", {"action": "poll", "session_id": process_id})
-        assert after.get("status") != "running", after
+
+        def gone():
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            return False
+        await asyncio.to_thread(wait_until, gone, timeout=10, what="the job stopped on the device")
     finally:
         user_device_bridge.release_turn(token)
         await _close(chat)

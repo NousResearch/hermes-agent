@@ -2,6 +2,8 @@ import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime }
 import { act, fireEvent, render, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
+import { $activeSessionId } from '@/store/session'
+
 import { stubThreadEnvironment, stubThreadViewportSize } from '../test-utils'
 
 import { TranscriptWindowProvider } from './transcript-window'
@@ -189,5 +191,32 @@ describe('transcript row identity', () => {
 
     expect(container.textContent).not.toContain('Stanzas about the river first.')
     expect(container.textContent).toContain('Dawn comes up over the East River')
+  })
+
+  it('keeps a reader\'s reasoning choice to the session that made it', async () => {
+    // Row ids are per profile database: another session can hold the same row.
+    const settle = async () =>
+      act(async () => {
+        await new Promise<void>(resolve => window.setTimeout(resolve, 0))
+      })
+
+    const reasoningShown = (container: HTMLElement) => container.textContent?.includes('Stanzas about the river first.')
+
+    $activeSessionId.set('profile-a-session')
+    const first = render(<Harness messages={settlingTurn('stored')} />)
+    await settle()
+    expect(reasoningShown(first.container)).toBe(false)
+
+    fireEvent.click(within(first.container).getByRole('button', { name: /thought/i }))
+    expect(reasoningShown(first.container)).toBe(true)
+    first.unmount()
+
+    $activeSessionId.set('profile-b-session')
+    const second = render(<Harness messages={settlingTurn('stored')} />)
+    await settle()
+
+    expect(reasoningShown(second.container)).toBe(false)
+    second.unmount()
+    $activeSessionId.set(null)
   })
 })

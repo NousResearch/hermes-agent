@@ -398,6 +398,8 @@ const ReasoningAccordionGroup: FC<{ children?: ReactNode; endIndex: number; star
   // The turn's list key, not its id: settling re-reads the turn under its stored
   // ids, and the block's measured duration and played entrance must carry over.
   const messageKey = use(TranscriptRowKeysContext).keyFor(messageId)
+  // Row ids are per profile database, so the block's registries key on the session too.
+  const runtimeId = useStore(useSessionView().$runtimeId)
   const messageRunning = useAuiState(s => s.message.status?.type === 'running')
 
   const pending = useAuiState(
@@ -450,7 +452,7 @@ const ReasoningAccordionGroup: FC<{ children?: ReactNode; endIndex: number; star
       completedAt={completedAt}
       messageRunning={messageRunning}
       pending={pending}
-      timerKey={`reasoning:${messageKey}:${startIndex}`}
+      timerKey={`reasoning:${runtimeId ?? ''}:${messageKey}:${startIndex}`}
       timestamp={timestamp}
     >
       {children}

@@ -1,142 +1,19 @@
 import { useStore } from '@nanostores/react'
-import { atom } from 'nanostores'
 import { useCallback, useEffect, useId } from 'react'
 
 import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
-import type { GatewayServiceBridge, GatewayServiceStatus, HermesConnection } from '@/global'
 import { useI18n } from '@/i18n'
+import { isLocalGatewayTarget, shouldOfferGatewayAutostart } from '@/lib/gateway-autostart'
 import { Info } from '@/lib/icons'
 import { cn } from '@/lib/utils'
-import { notifyError } from '@/store/notifications'
+import {
+  $gatewayAutostartOffer,
+  applyGatewayAutostart,
+  attachGatewayAutostartBridge,
+  setGatewayAutostartKeepRunning
+} from '@/store/gateway-autostart'
 import { $connection } from '@/store/session'
-import { usePortalShell } from '@/store/shell-variant'
-
-/** True only when the window is attached to this computer's own gateway (never remote, SSH or cloud).
- *  An unresolved connection, or one resolving to another registry entry, is not local. */
-export function isLocalGatewayTarget(
-  connection: Pick<HermesConnection, 'connectionId' | 'mode'> | null | undefined,
-  connectionId?: null | string
-): boolean {
-  if (connection?.mode !== 'local') {
-    return false
-  }
-
-  return !connectionId || !connection.connectionId || connection.connectionId === connectionId
-}
-
-/** Offer the login service only on a first decision: an enabled or installed service, or a recorded
- *  choice, is never re-asked. */
-export const shouldOfferGatewayAutostart = (status: GatewayServiceStatus | null | undefined): boolean =>
-  Boolean(status?.available && !status.enabled && !status.installed && status.choice === null)
-
-/** Onboarding's one pending startup choice. It outlives any single panel, so switching provider flows
- *  (guide -> provider -> confirm, free tier -> other providers -> confirm) keeps what the user picked. */
-export const $gatewayAutostartOffer = atom<{ keepRunning: boolean; status: GatewayServiceStatus | null }>({
-  keepRunning: true,
-  status: null
-})
-
-// Every status write takes a revision, so a slow get() never overwrites a newer onChanged result.
-let revision = 0
-let pendingRead: Promise<void> | null = null
-let applying = false
-let attached = 0
-let detachBridge: (() => void) | null = null
-
-// apply() is never awaited by navigation; this only bounds how long a finished onboarding waits on a read.
-const PENDING_READ_LIMIT_MS = 30_000
-
-function writeStatus(status: GatewayServiceStatus | null) {
-  revision += 1
-  $gatewayAutostartOffer.set({ ...$gatewayAutostartOffer.get(), status })
-}
-
-function readStatus(bridge: GatewayServiceBridge): Promise<void> {
-  const version = ++revision
-
-  const read = bridge
-    .get()
-    .then(
-      status => status,
-      () => null
-    )
-    .then(status => {
-      if (revision === version) {
-        writeStatus(status)
-      }
-    })
-    .finally(() => {
-      if (pendingRead === read) {
-        pendingRead = null
-      }
-    })
-
-  pendingRead = read
-
-  return read
-}
-
-function attachBridge(bridge: GatewayServiceBridge) {
-  attached += 1
-
-  if (attached === 1) {
-    detachBridge = bridge.onChanged(writeStatus)
-  }
-
-  void readStatus(bridge)
-
-  return () => {
-    attached -= 1
-
-    if (attached === 0) {
-      detachBridge?.()
-      detachBridge = null
-    }
-  }
-}
-
-export function setGatewayAutostartKeepRunning(keepRunning: boolean) {
-  $gatewayAutostartOffer.set({ ...$gatewayAutostartOffer.get(), keepRunning })
-}
-
-/** Back to a fresh, pre-checked offer (a new onboarding run, or tests). */
-export function resetGatewayAutostartOffer() {
-  revision += 1
-  pendingRead = null
-  applying = false
-  $gatewayAutostartOffer.set({ keepRunning: true, status: null })
-}
-
-/** Applies the pending choice once. A completion that beats the first status read waits (bounded) for
- *  it, then applies only if the offer stands. Best-effort: it never throws. */
-async function applyGatewayAutostart(bridge: GatewayServiceBridge, failedCopy: string) {
-  if (applying) {
-    return
-  }
-
-  applying = true
-
-  try {
-    if (pendingRead) {
-      await Promise.race([pendingRead, new Promise(resolve => setTimeout(resolve, PENDING_READ_LIMIT_MS))])
-    }
-
-    const { keepRunning, status } = $gatewayAutostartOffer.get()
-
-    if (!shouldOfferGatewayAutostart(status)) {
-      return
-    }
-
-    writeStatus(await bridge.set(keepRunning))
-    // The choice is settled; the next onboarding run starts from a fresh, pre-checked offer.
-    setGatewayAutostartKeepRunning(true)
-  } catch (error) {
-    notifyError(error, failedCopy)
-  } finally {
-    applying = false
-  }
-}
 
 /** Onboarding's pre-checked "keep running" choice. `apply` is best-effort and never throws, so
  *  finishing onboarding can never be held up or blocked by the login service. */
@@ -154,7 +31,7 @@ export function useGatewayAutostartOffer(connectionId?: null | string) {
       return
     }
 
-    return attachBridge(bridge)
+    return attachGatewayAutostartBridge(bridge)
   }, [local])
 
   const apply = useCallback(async () => {
@@ -173,21 +50,28 @@ export function useGatewayAutostartOffer(connectionId?: null | string) {
   }
 }
 
-/** The full ⓘ explanation. Outside Settings it also says where the switch lives in this shell. */
+/** The full ⓘ explanation. Outside Settings it also says where the switch lives; the shell overlay
+ *  already words that path for the classic or redesigned Settings. */
 export function useGatewayAutostartTooltip({ inSettings = false }: { inSettings?: boolean } = {}): string {
   const { t } = useI18n()
   const copy = t.gatewayAutostart
-  const portal = usePortalShell()
 
-  return inSettings ? copy.tooltip : `${copy.tooltip} ${portal ? copy.changeLater.portal : copy.changeLater.classic}`
+  return inSettings ? copy.tooltip : `${copy.tooltip} ${copy.changeLater}`
 }
 
-/** ⓘ beside the label: the explanation is one hover or Tab away instead of a caption under every switch. */
-export function GatewayAutostartInfo({ text }: { text: string }) {
+/** ⓘ beside the label: the explanation is one hover or Tab away instead of a caption under every switch.
+ *  `aboveOnboarding` lifts the tip over the onboarding surface, whose layer sits above `--z-over-modal`. */
+export function GatewayAutostartInfo({ aboveOnboarding = false, text }: { aboveOnboarding?: boolean; text: string }) {
   const { t } = useI18n()
 
   return (
-    <Tip className="max-w-72 font-normal leading-snug whitespace-normal" label={text}>
+    <Tip
+      className={cn(
+        'max-w-72 font-normal leading-snug whitespace-normal',
+        aboveOnboarding && 'z-(--z-onboarding-popover)'
+      )}
+      label={text}
+    >
       <button
         aria-label={t.gatewayAutostart.infoLabel}
         className="inline-flex size-4 shrink-0 cursor-help items-center justify-center rounded-full text-muted-foreground/70 transition-colors hover:text-foreground focus-visible:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/50"
@@ -245,7 +129,7 @@ export function GatewayAutostartCheckbox({
       >
         {copy.title}
       </label>
-      <GatewayAutostartInfo text={tooltip} />
+      <GatewayAutostartInfo aboveOnboarding text={tooltip} />
       {/* The tooltip text, always in the accessibility tree, so the switch is described without a hover. */}
       <span className="sr-only" id={`${id}-tooltip`}>
         {tooltip}

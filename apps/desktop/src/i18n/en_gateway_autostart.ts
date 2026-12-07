@@ -5,10 +5,7 @@ export const enGatewayAutostart: GatewayAutostartCopy = {
   title: 'Run Hermes in the background at login',
   tooltip:
     'Routines and phone connections work without opening the app. If this is off, open Hermes after you log in to use them.',
-  changeLater: {
-    portal: 'You can change this anytime in Settings → System → Startup.',
-    classic: 'You can change this anytime in Settings → Gateway.'
-  },
+  changeLater: 'You can change this anytime in Settings → Gateway.',
   infoLabel: 'About running Hermes in the background',
   status: {
     updating: 'Updating…',

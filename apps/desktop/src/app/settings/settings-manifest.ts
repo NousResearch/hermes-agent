@@ -1,6 +1,6 @@
-import { isLocalGatewayTarget } from '@/components/onboarding/gateway-autostart-offer'
 import type { Translations } from '@/i18n'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
+import { isLocalGatewayTarget } from '@/lib/gateway-autostart'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import { hostHas } from '@/lib/host-capabilities'
 import { isBrowserHostedDesktop } from '@/lib/platform'

@@ -1,15 +1,12 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import {
-  GatewayAutostartInfo,
-  isLocalGatewayTarget,
-  useGatewayAutostartTooltip
-} from '@/components/onboarding/gateway-autostart-offer'
+import { GatewayAutostartInfo, useGatewayAutostartTooltip } from '@/components/onboarding/gateway-autostart-offer'
 import { Button } from '@/components/ui/button'
 import type { GatewayServiceStatus } from '@/global'
 import { useI18n } from '@/i18n'
 import type { GatewayAutostartCopy } from '@/i18n/types_gateway_autostart'
+import { isLocalGatewayTarget } from '@/lib/gateway-autostart'
 import { notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
 
@@ -158,8 +155,7 @@ export function GatewayAutostartSetting() {
   const enabled = status?.enabled ?? false
   // The why lives in the ⓘ; a caption appears only when the switch cannot change here.
   const description = unavailable && !saving ? unavailable : undefined
-  const statusHint =
-    status && !unavailable ? gatewayAutostartStatusText(status, saving, copy) : undefined
+  const statusHint = status && !unavailable ? gatewayAutostartStatusText(status, saving, copy) : undefined
 
   return (
     <>

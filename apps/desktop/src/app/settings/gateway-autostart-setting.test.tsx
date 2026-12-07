@@ -147,7 +147,7 @@ test('copy says what keeps working and what to do when off, and names routines, 
   expect(copy.tooltip).toBe(
     'Routines and phone connections work without opening the app. If this is off, open Hermes after you log in to use them.'
   )
-  expect(copy.changeLater.portal).toBe('You can change this anytime in Settings → System → Startup.')
+  expect(copy.changeLater).toBe('You can change this anytime in Settings → Gateway.')
   expect(JSON.stringify(copy)).not.toMatch(/scheduled (tasks|jobs)/i)
 })
 

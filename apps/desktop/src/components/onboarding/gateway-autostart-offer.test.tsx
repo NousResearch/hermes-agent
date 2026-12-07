@@ -2,16 +2,15 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import type { GatewayServiceStatus, HermesConnection } from '@/global'
+import { I18nProvider } from '@/i18n'
 import { en } from '@/i18n/en'
+import { resolveTranslations } from '@/i18n/registry'
+import { isLocalGatewayTarget, shouldOfferGatewayAutostart } from '@/lib/gateway-autostart'
+import { resetGatewayAutostartOffer } from '@/store/gateway-autostart'
 import { $connection } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 
-import {
-  GatewayAutostartCheckbox,
-  isLocalGatewayTarget,
-  resetGatewayAutostartOffer,
-  shouldOfferGatewayAutostart,
-  useGatewayAutostartOffer
-} from './gateway-autostart-offer'
+import { GatewayAutostartCheckbox, GatewayAutostartInfo, useGatewayAutostartOffer } from './gateway-autostart-offer'
 
 const errors = vi.hoisted(() => vi.fn())
 vi.mock('@/store/notifications', () => ({ notifyError: errors }))
@@ -87,7 +86,7 @@ test('offers a pre-checked choice on a first decision and installs on finish', a
   expect(box.getAttribute('aria-checked')).toBe('true')
   // One line plus an ⓘ: the why is the switch's description (the tooltip text), never a visible caption.
   expect(screen.getByRole('button', { name: copy.infoLabel })).toBeTruthy()
-  expect(screen.getByText(`${copy.tooltip} ${copy.changeLater.portal}`).id).toBe(box.getAttribute('aria-describedby'))
+  expect(screen.getByText(`${copy.tooltip} ${copy.changeLater}`).id).toBe(box.getAttribute('aria-describedby'))
 
   fireEvent.click(screen.getByRole('button', { name: 'Finish' }))
 
@@ -253,4 +252,64 @@ test('a late status read never reopens a choice a newer onChanged settled', asyn
   fireEvent.click(screen.getByRole('button', { name: 'Finish' }))
   await act(async () => undefined)
   expect(api.set).not.toHaveBeenCalled()
+})
+
+/** Hover the ⓘ until Radix mounts its tip, and return the tip's content element. */
+async function openInfoTip() {
+  const info = screen.getByRole('button', { name: copy.infoLabel })
+  fireEvent.pointerMove(info, { pointerType: 'mouse' })
+
+  return waitFor(() => {
+    const content = info.ownerDocument.body.querySelector('[data-slot="tooltip-content"]')
+    expect(content).toBeTruthy()
+
+    return content as HTMLElement
+  })
+}
+
+test('the onboarding ⓘ tip renders above the onboarding surface', async () => {
+  render(<GatewayAutostartCheckbox checked onChange={() => undefined} />)
+
+  expect((await openInfoTip()).className).toContain('z-(--z-onboarding-popover)')
+})
+
+test('the Settings ⓘ tip keeps the ordinary over-modal layer', async () => {
+  render(<GatewayAutostartInfo text={copy.tooltip} />)
+
+  const content = await openInfoTip()
+  expect(content.className).toContain('z-(--z-over-modal)')
+  expect(content.className).not.toContain('z-(--z-onboarding-popover)')
+})
+
+test.each([
+  ['classic', false, 'You can change this anytime in Settings → Gateway.'],
+  ['redesigned', true, 'You can change this anytime in Settings → System → Startup.']
+])('the %s shell names its own Settings path through the catalog alone', async (_shell, portal, changeLater) => {
+  const previous = $shellChoice.get()
+  $shellChoice.set(portal)
+
+  try {
+    bridge(status())
+    render(
+      <I18nProvider configClient={null}>
+        <Harness />
+      </I18nProvider>
+    )
+
+    const box = await screen.findByRole('switch', { name: copy.title })
+    expect(box.ownerDocument.getElementById(box.getAttribute('aria-describedby') ?? '')?.textContent).toBe(
+      `${copy.tooltip} ${changeLater}`
+    )
+  } finally {
+    $shellChoice.set(previous)
+  }
+})
+
+test('one changeLater key: the base catalog names the classic page and the redesign overlay its own', () => {
+  expect(resolveTranslations('en', 'classic').gatewayAutostart.changeLater).toBe(
+    'You can change this anytime in Settings → Gateway.'
+  )
+  expect(resolveTranslations('en', 'redesign').gatewayAutostart.changeLater).toBe(
+    'You can change this anytime in Settings → System → Startup.'
+  )
 })

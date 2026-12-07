@@ -3,12 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { GatewayServiceStatus, HermesConnection } from '@/global'
 import { en } from '@/i18n/en'
+import { resetGatewayAutostartOffer } from '@/store/gateway-autostart'
 import { $desktopOnboarding, type DesktopOnboardingState, type OnboardingContext } from '@/store/onboarding'
 import { $connection } from '@/store/session'
 import { makeOAuthProvider } from '@/test/oauth-provider'
 import type { OAuthProvider } from '@/types/hermes'
-
-import { resetGatewayAutostartOffer } from './gateway-autostart-offer'
 
 import { ApiKeyForm, FreeTierReadyPanel, Picker } from '.'
 

@@ -16,12 +16,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from hermes_cli.profiles_remove import gateway_stop_notice
 from agent.file_safety import HOME_CREDENTIAL_DIRS
 from hermes_cli.archive_safe import archive_root_dirs, make_targz, normalize_archive_parts, safe_extract_targz
 from hermes_cli import config_backend as _config_backend
 from hermes_cli.profiles_config import _migrate_profile_config_if_outdated
 from hermes_cli.home_data_layout import PM_RUNTIME_ROOT_DIRS, SECRET_CACHE_STORES
-from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry, gateway_stop_notice, wait_profile_unowned
+from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry, wait_profile_unowned
 from hermes_constants import (
     LOCAL_RUNTIME_ROOT_DIRS, PROFILE_ID_RE, clear_named_profile_deleted, mark_named_profile_deleted,
     named_profile_has_identity, named_profile_is_deleted, named_profile_is_live,
@@ -755,8 +756,7 @@ def _check_gateway_running(profile_dir: Path) -> bool:
 
 
 def _served_by_running_multiplexer(profile_name: str) -> bool:
-    """True when the live default gateway multiplexes ``profile_name`` (such a profile has no
-    gateway.pid of its own, so ``_stop_gateway_process`` cannot stop it — only its routes are released).
+    """True when the live default gateway serves ``profile_name`` without a standalone gateway.
 
     Single shared lookup with the named-profile start guard and cron liveness (#97120).
     """

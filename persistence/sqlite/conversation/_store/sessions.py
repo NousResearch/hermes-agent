@@ -1467,6 +1467,9 @@ def list_sessions_rich(
     if heads:
         from persistence.sqlite.conversation._store.local import annotate_local_lineages
         sessions = annotate_local_lineages(sessions, heads)
+    if include_preview:
+        from persistence.sqlite.conversation._store.portability import hydrate_branch_first_messages
+        hydrate_branch_first_messages(holder, sessions)
     # last_read_at is lineage-stamped, so root and tip watermarks agree.
     for s in sessions:
         s["unread"] = session_unread(s)

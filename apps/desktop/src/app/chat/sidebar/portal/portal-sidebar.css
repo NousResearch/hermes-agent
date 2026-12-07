@@ -615,6 +615,79 @@ button.portal-section-title:hover {
   min-width: 0;
 }
 
+.portal-session-cluster {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* Branched chats nested under their parent (Figma 3159:10891 / 3159:10935): pure 24px
+   indentation, zero connector lines/elbows, 32px pills on a 36px pitch (4px gap), indenting
+   each branch's hover/selected pill along with its label while keeping the parent's right edge. */
+.portal-branch-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--portal-sidebar-branch-gap);
+  min-width: 0;
+  padding-inline-start: var(--portal-sidebar-branch-indent);
+  margin-top: var(--portal-sidebar-branch-gap);
+  margin-bottom: var(--portal-sidebar-branch-gap);
+}
+
+.portal-branch-list .portal-session-row,
+.portal-agent-sessions .portal-branch-list .portal-session-row {
+  min-height: var(--portal-sidebar-branch-row);
+  padding-inline: var(--portal-sidebar-branch-pad);
+  border-radius: var(--portal-sidebar-chat-radius);
+}
+
+.portal-branch-list .portal-row-mark:empty {
+  display: none;
+}
+
+.portal-agent-sessions .portal-branch-list .portal-session-meta {
+  margin-inline-start: var(--portal-space-tight);
+}
+
+.portal-branch-more-item {
+  display: flex;
+  min-width: 0;
+}
+
+.portal-branch-more {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--portal-sidebar-branch-row);
+  align-items: center;
+  padding-inline: var(--portal-sidebar-branch-pad);
+  border-radius: var(--portal-sidebar-chat-radius);
+  background: transparent;
+  color: var(--portal-sidebar-meta);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-sidebar-row-weight);
+  line-height: var(--portal-sidebar-row-line);
+  text-align: start;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.portal-branch-more:hover {
+  background: var(--portal-sidebar-hover);
+  color: var(--ui-text-primary);
+}
+
+.portal-branch-more:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
+.portal-session-item[data-search-context-parent='true'] > .portal-session-row:not([aria-current='page']) {
+  color: var(--portal-sidebar-meta);
+}
+
 .portal-session-row,
 .portal-machine-row {
   position: relative;
@@ -1966,6 +2039,7 @@ button.portal-section-title:hover {
     --portal-sidebar-row: var(--portal-touch-target);
     --portal-sidebar-pin-row: var(--portal-touch-target);
     --portal-sidebar-chat-row: var(--portal-touch-target);
+    --portal-sidebar-branch-row: var(--portal-touch-target);
   }
 
   /* The field's text is 16px on touch (no iOS zoom), and a shortcut is rarely typed there: the

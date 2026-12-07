@@ -161,6 +161,7 @@ export function currentSidebarSnapshotScope(): null | string {
  *  not listed here is deliberately dropped before it reaches localStorage. */
 const SNAPSHOT_ROW_FIELDS = [
   'title',
+  'title_source',
   'profile',
   'connection_id',
   'source',
@@ -179,6 +180,8 @@ const SNAPSHOT_ROW_FIELDS = [
   'parent_session_id',
   '_reset_from',
   '_branched_from',
+  'fork_after_row_id',
+  'first_branch_message',
   '_lineage_root_id',
   '_lineage_ids',
   'continuation_kind',
@@ -245,6 +248,10 @@ function boundedRows(rows: readonly SessionInfo[]): SessionInfo[] {
 const number = (value: unknown, fallback = 0): number => (typeof value === 'number' && Number.isFinite(value) ? value : fallback)
 const optionalNumber = (value: unknown): null | number => (typeof value === 'number' && Number.isFinite(value) ? value : null)
 const optionalString = (value: unknown): null | string => (typeof value === 'string' ? value : null)
+const optionalTitleSource = (value: unknown): SessionInfo['title_source'] =>
+  value === 'user' || value === 'llm' || value === 'derived' ? value : undefined
+const optionalNonNegativeInt = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
 
 const stringList = (value: unknown): string[] | undefined =>
   Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : undefined
@@ -267,6 +274,7 @@ function parseStoredRow(value: unknown): null | SessionInfo {
   const parsed: SessionInfo = {
     id,
     title: optionalString(row.title),
+    title_source: optionalTitleSource(row.title_source),
     profile: typeof row.profile === 'string' ? row.profile : undefined,
     connection_id: typeof row.connection_id === 'string' ? row.connection_id : undefined,
     source: optionalString(row.source),
@@ -284,6 +292,8 @@ function parseStoredRow(value: unknown): null | SessionInfo {
     parent_session_id: optionalString(row.parent_session_id),
     _reset_from: optionalString(row._reset_from),
     _branched_from: optionalString(row._branched_from),
+    fork_after_row_id: optionalNonNegativeInt(row.fork_after_row_id),
+    first_branch_message: typeof row.first_branch_message === 'string' ? row.first_branch_message : undefined,
     _lineage_root_id: optionalString(row._lineage_root_id),
     _lineage_ids: stringList(row._lineage_ids),
     continuation_kind: row.continuation_kind === 'compression' ? 'compression' : undefined,

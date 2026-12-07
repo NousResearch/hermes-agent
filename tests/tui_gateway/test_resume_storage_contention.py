@@ -1,5 +1,7 @@
 """Transient transcript contention must not strand a resume (#162062)."""
 
+import types
+
 import pytest
 
 from persistence import StoreContention
@@ -7,28 +9,39 @@ from tests.tui_gateway.test_resume_readonly_mount import _finalized_db, _mount
 from tui_gateway import server
 
 
-@pytest.mark.parametrize("mode", ["cold", "lazy", "deferred"])
-def test_resume_retries_transient_queue_retirement(tmp_path, monkeypatch, mode):
-    db, home = _finalized_db(tmp_path)
-    events, built = _mount(monkeypatch, db, home, tmp_path)
-    monkeypatch.setattr(server, "_schedule_agent_build", lambda *args: built.set())
-    sessions_type = type(db.sessions)
-    retire = sessions_type.retire_undrained_queue_rows
+# One ancestor display row, so a test can see the prefix the retry read reach the session.
+_ANCESTOR = types.SimpleNamespace(as_openai_message=lambda: {"role": "user", "content": "ancestor ask"})
+
+
+def _contend_once(monkeypatch, repository, name: str, then=None) -> list:
+    """The repository method's first call raises StoreContention; later calls return ``then``, or run for real."""
+    real = getattr(type(repository), name)
     calls = []
 
     def contended_once(self, session_id):
         calls.append(session_id)
         if len(calls) == 1:
             raise StoreContention("database is locked")
-        return retire(self, session_id)
+        return real(self, session_id) if then is None else then
 
-    monkeypatch.setattr(sessions_type, "retire_undrained_queue_rows", contended_once)
+    monkeypatch.setattr(type(repository), name, contended_once)
+    return calls
+
+
+def _resume(**params) -> dict:
+    return server.handle_request({"id": "resume", "method": "session.resume", "params": {
+        "session_id": "finalized", "source": "desktop", **params}})
+
+
+@pytest.mark.parametrize("mode", ["cold", "lazy", "deferred"])
+def test_resume_retries_transient_queue_retirement(tmp_path, monkeypatch, mode):
+    db, home = _finalized_db(tmp_path)
+    events, built = _mount(monkeypatch, db, home, tmp_path)
+    monkeypatch.setattr(server, "_schedule_agent_build", lambda *args: built.set())
+    calls = _contend_once(monkeypatch, db.sessions, "retire_undrained_queue_rows")
     sid = None
     try:
-        response = server.handle_request({"id": "resume", "method": "session.resume", "params": {
-            "session_id": "finalized", "source": "desktop", "lazy": mode == "lazy",
-            "defer_history": mode == "deferred",
-        }})
+        response = _resume(lazy=mode == "lazy", defer_history=mode == "deferred")
         assert "error" not in response, response
         sid = response["result"]["session_id"]
         if mode == "deferred":
@@ -46,24 +59,51 @@ def test_cold_resume_retries_a_contended_ancestor_prefix_read(tmp_path, monkeypa
     db, home = _finalized_db(tmp_path)
     events, built = _mount(monkeypatch, db, home, tmp_path)
     monkeypatch.setattr(server, "_schedule_agent_build", lambda *args: built.set())
-    lineage_type = type(db.lineage)
-    prefix = lineage_type.ancestor_display_prefix
-    calls = []
-
-    def contended_once(self, session_id):
-        calls.append(session_id)
-        if len(calls) == 1:
-            raise StoreContention("database is locked")
-        return prefix(self, session_id)
-
-    monkeypatch.setattr(lineage_type, "ancestor_display_prefix", contended_once)
+    calls = _contend_once(monkeypatch, db.lineage, "ancestor_display_prefix", then=(_ANCESTOR,))
     sid = None
     try:
-        response = server.handle_request({"id": "resume", "method": "session.resume", "params": {
-            "session_id": "finalized", "source": "desktop"}})
+        response = _resume()
         assert "error" not in response, response
         sid = response["result"]["session_id"]
         assert len(calls) == 2
+        assert server._sessions[sid]["display_history_prefix"] == [_ANCESTOR.as_openai_message()]
+        assert not any(kind == "error" for kind, _payload in events)
+    finally:
+        if sid is not None:
+            server._sessions.pop(sid, None)
+        db.close()
+
+
+@pytest.mark.parametrize("contended", [("sessions", "retire_undrained_queue_rows"),
+                                       ("lineage", "ancestor_display_prefix")])
+def test_eager_resume_retries_a_contended_read(tmp_path, monkeypatch, contended):
+    db, home = _finalized_db(tmp_path)
+    events, _built = _mount(monkeypatch, db, home, tmp_path)
+    histories = []
+
+    def init_session(sid, key, agent, history, **_kwargs):
+        histories.append(history)
+        with server._sessions_lock:
+            server._sessions[sid] = {"agent": agent, "session_key": key}
+
+    monkeypatch.setattr(server, "_make_agent", lambda *args, **kwargs: types.SimpleNamespace(
+        model="test", close=lambda: None))
+    monkeypatch.setattr(server, "_init_session", init_session)
+    monkeypatch.setattr(server, "_set_session_context", lambda _target, cwd=None: [])
+    monkeypatch.setattr(server, "_clear_session_context", lambda _tokens: None)
+    monkeypatch.setattr(server, "_stored_session_runtime_overrides", lambda _found: {})
+    monkeypatch.setattr(server, "_session_info", lambda agent, *args: {"model": "test"})
+    repository, name = contended
+    prefix = name == "ancestor_display_prefix"
+    calls = _contend_once(monkeypatch, getattr(db, repository), name, then=(_ANCESTOR,) if prefix else None)
+    sid = None
+    try:
+        response = _resume(eager_build=True)
+        assert "error" not in response, response
+        sid = response["result"]["session_id"]
+        assert len(calls) == 2
+        assert histories and histories[0]
+        assert server._sessions[sid]["display_history_prefix"] == ([_ANCESTOR.as_openai_message()] if prefix else [])
         assert not any(kind == "error" for kind, _payload in events)
     finally:
         if sid is not None:

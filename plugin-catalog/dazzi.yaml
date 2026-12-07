@@ -1,0 +1,37 @@
+name: dazzi
+title: Dazzi
+repo: https://github.com/Marker-Inc-Korea/AutoRAG
+sha: "9bc11ce7bbd3e2614d021572bb779e5b79239ca6"
+subdir: plugins/dazzi
+version: "1.0.0"
+description: >-
+  Search the files on your own computer from Hermes through Dazzi: find files by name, search
+  inside indexed documents and archives, inspect cited passages, and spot duplicate copies without
+  editing original files. Portable Agent Plugins v1 package with the hosted Dazzi MCP relay
+  (remote streamable-http at https://relay.dazziapp.com/mcp, OAuth 2.1 with PKCE, Client ID
+  Metadata Document, and Dynamic Client Registration, or a 10-minute connection code, so no API
+  keys in config) and one search skill; no local code, no executables, no stored credentials.
+  Disclosure: requires the Dazzi desktop app or @autorag/librarian gateway
+  (autorag-mcp --http --relay https://relay.dazziapp.com) running and online on your computer, and
+  searches only the folders and archives you explicitly indexed there. OAuth 2.1 authorization runs
+  through relay.dazziapp.com with Dazzi account sign-in via api.dazziapp.com; tokens are managed by
+  Hermes, not the plugin. Every tool call goes through relay.dazziapp.com/mcp to your bound
+  computer, and returned file names and passages traverse the relay and are sent to your selected
+  Hermes LLM provider. Every tool exposed over the relay is read-only (no re-indexing, editing,
+  moving, deleting, or sending files), and personal data (phone numbers, email addresses, card/bank
+  numbers, national IDs, street addresses, IP addresses, and secrets) is masked on your computer by
+  default before results leave it unless you disable masking in Dazzi; people's names are not
+  masked. Remote tool definitions are served by relay.dazziapp.com/mcp at runtime and are not
+  covered by the pinned sha.
+maintainer: Marker-Inc-Korea
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://dazziapp.com/guides/connect-ai/
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -151,12 +151,20 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
 
   // Machine back online (HADESK-305 §2): rows that failed while it was offline read again once it
   // answers, whether Retry brought it back or it reconnected by itself. This window's own machine
-  // counts as back only once its socket is open, not while it is still connecting.
-  const [recovering, setRecovering] = useState<'other' | 'selected' | false>(false)
+  // counts as back only once its socket is open, not while it is still connecting. The recovery is
+  // keyed to the machine (and whether it is this window's), so it never carries to another agent's.
+  const activeMachine = useStore($activeConnectionId)
+  const machine = `${machineOrderKey(owner.connectionId)}:${activeMachine ?? ''}`
+  const [recovery, setRecovery] = useState<{ machine: string; state: 'other' | 'selected' } | null>(null)
+  const recovering = recovery?.machine === machine ? recovery.state : false
+
+  // A reconnect dial (closed -> connecting -> closed) is still offline: the notice, the hidden New
+  // chat and the label-only rows hold until the socket opens instead of flickering on each dial.
+  const machineOffline = offline || (recovering === 'selected' && !connected ? 'selected' : false)
 
   useEffect(() => {
     if (offline) {
-      setRecovering(offline)
+      setRecovery({ machine, state: offline })
 
       return
     }
@@ -165,11 +173,11 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
       return
     }
 
-    setRecovering(false)
+    setRecovery(null)
     refetchAllRows()
     // Only the offline -> online edge re-reads; the row handles change every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [connected, offline, recovering])
+  }, [connected, machine, offline, recovering])
 
   // One Retry asks the roster (and, for this window's own machine, the gateway) again. For this
   // window's machine the rows wait for the socket: the online effect above re-reads them once it
@@ -177,7 +185,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
   const retryMachine = () => {
     void refreshFleetRoster({ force: true })
 
-    if (offline === 'selected') {
+    if (machineOffline === 'selected') {
       void reconnectGateway().catch(() => undefined)
 
       return
@@ -195,7 +203,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
     title: string,
     options: Omit<OverviewRowProps, 'onClick' | 'title'> & { onClick: () => void }
   ) =>
-    offline ? (
+    machineOffline ? (
       <OverviewRow description={options.description} offline title={title} />
     ) : (
       <OverviewRow {...options} onClick={options.onClick} title={title} />
@@ -211,7 +219,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
       <PageHeader
         actions={
           <>
-            {!offline && (
+            {!machineOffline && (
               <button className="agent-open-chat" onClick={onOpenChat} type="button">
                 {c.openChat}
               </button>
@@ -265,7 +273,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
       />
       <PageHeaderSentinel />
 
-      {offline && (
+      {machineOffline && (
         <div className="conn-banner conn-banner-error agent-overview-offline" role="alert">
           <div className="conn-banner-text">
             <strong>{copy.machineOffline(gateway)}</strong>
@@ -277,7 +285,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
       )}
 
       <div className="agent-overview-stack">
-        {!offline && attention.length > 0 && (
+        {!machineOffline && attention.length > 0 && (
           <Section alert title={copy.needsAttention}>
             {attention.map(item => (
               <OverviewRow
@@ -397,7 +405,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
           })}
         </Section>
 
-        {botMode && !offline && <AgentScreenRow onOpened={onClose} owner={owner} />}
+        {botMode && !machineOffline && <AgentScreenRow onOpened={onClose} owner={owner} />}
 
         {advanced && (
           <Section title={copy.advanced}>

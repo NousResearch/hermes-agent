@@ -219,6 +219,95 @@ describe('agent Overview · machine comes back online', () => {
     }
   })
 
+  it('keeps the offline notice steady while a reconnect dials and fails, then reloads once it opens', () => {
+    $gatewayState.set('closed')
+    state.config = { isError: true, refetch: vi.fn(async () => undefined) }
+    mount(vi.fn(), local)
+
+    const notice = screen.getByRole('alert')
+
+    // A dial that fails: closed -> connecting -> closed, twice over.
+    for (const dial of ['connecting', 'closed', 'connecting', 'closed'] as const) {
+      act(() => $gatewayState.set(dial))
+
+      expect(screen.getByRole('alert')).toBe(notice)
+      expect(screen.queryByRole('button', { name: 'Chat with agent' })).toBeNull()
+      expect(screen.queryByText('Couldn’t load')).toBeNull()
+    }
+
+    for (const read of rowReads()) {
+      expect(read).not.toHaveBeenCalled()
+    }
+
+    act(() => $gatewayState.set('open'))
+
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Chat with agent' })).toBeTruthy()
+
+    for (const read of rowReads()) {
+      expect(read).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('keeps the offline notice steady while a Retry dials and fails', async () => {
+    $gatewayState.set('closed')
+    state.config = { isError: true, refetch: vi.fn(async () => undefined) }
+
+    let failReconnect = () => {}
+
+    offReconnect = registerGatewayReconnect(() => {
+      $gatewayState.set('connecting')
+
+      return new Promise<void>(resolve => {
+        failReconnect = () => {
+          $gatewayState.set('closed')
+          resolve()
+        }
+      })
+    })
+
+    mount(vi.fn(), local)
+
+    const notice = screen.getByRole('alert')
+
+    fireEvent.click(within(notice).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(refreshFleetRoster).toHaveBeenCalledWith({ force: true }))
+
+    expect(screen.getByRole('alert')).toBe(notice)
+    expect(screen.queryByRole('button', { name: 'Chat with agent' })).toBeNull()
+    expect(screen.queryByText('Couldn’t load')).toBeNull()
+
+    await act(async () => failReconnect())
+
+    expect(screen.getByRole('alert')).toBe(notice)
+    expect(screen.queryByText('Couldn’t load')).toBeNull()
+
+    for (const read of rowReads()) {
+      expect(read).not.toHaveBeenCalled()
+    }
+  })
+
+  it('shows no offline notice while this window’s machine first connects', () => {
+    $gatewayState.set('connecting')
+    mount(vi.fn(), local)
+
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Chat with agent' })).toBeTruthy()
+  })
+
+  it('does not carry a reconnecting machine’s offline notice to an agent on another machine', () => {
+    $gatewayState.set('closed')
+    const view = mount(vi.fn(), local)
+
+    act(() => $gatewayState.set('connecting'))
+    expect(screen.getByRole('alert')).toBeTruthy()
+
+    view.rerender(<AgentOverview onClose={vi.fn()} onOpenChat={vi.fn()} owner={owner} />)
+
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Chat with agent' })).toBeTruthy()
+  })
+
   it('re-reads rows when another machine turns reachable again', () => {
     $fleetRoster.set(roster(false))
     mount()

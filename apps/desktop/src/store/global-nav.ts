@@ -77,11 +77,7 @@ export const $globalNavWidth = persistentAtom<number>(
 )
 
 /** Whether the global nav sidebar is collapsed to the 80px icon strip. */
-export const $globalNavCollapsed = persistentAtom<boolean>(
-  'hermes.desktop.globalNavCollapsed.v1',
-  false,
-  Codecs.bool
-)
+export const $globalNavCollapsed = persistentAtom<boolean>('hermes.desktop.globalNavCollapsed.v1', false, Codecs.bool)
 
 /** Live width during a pointer drag or a release snap, or null when idle. */
 export const $globalNavDragWidth = atom<null | number>(null)
@@ -94,10 +90,7 @@ export const $globalNavEffectiveWidth = computed(
     // under-drag snap and the over-drag asymptote both survive the round trip to the painted width.
     if (dragWidth !== null) {
       return Math.round(
-        Math.min(
-          GLOBAL_NAV_MAX_WIDTH + GLOBAL_NAV_RUBBER_MAX_PX,
-          Math.max(GLOBAL_NAV_COLLAPSED_WIDTH, dragWidth)
-        )
+        Math.min(GLOBAL_NAV_MAX_WIDTH + GLOBAL_NAV_RUBBER_MAX_PX, Math.max(GLOBAL_NAV_COLLAPSED_WIDTH, dragWidth))
       )
     }
 

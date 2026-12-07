@@ -154,6 +154,18 @@ def test_a_pass_is_bounded_and_one_settled_after_a_mark_waits_for_the_next(store
     assert all(_is_compact(store, aid) for aid in ids) and not _is_compact(store, late)
     _assert_drained(store, clock)
     assert _compact(store, clock, T0 + 2 * RETRY_HORIZON_S + 2) == 1 and _is_compact(store, late)
+    # Cancelled waiting rows without saved results also spend the max_rows pass budget.
+    for n in range(5):
+        _admit(store, holder, epoch, f"cancel-{n}", f"c{n}")
+    assert _compact(store, clock, T0 + 3 * RETRY_HORIZON_S) == 0
+    holder._execute_write(lambda conn: conn.execute(
+        "UPDATE session_admissions SET status='terminal', outcome='cancelled' WHERE status!='terminal'"))
+    assert _compact(store, clock, T0 + 3 * RETRY_HORIZON_S + 3600) == 0
+    clock.now = T0 + 4 * RETRY_HORIZON_S + 3601
+    assert _compact(store, clock, max_rows=2) == 0
+    with holder._read_ctx() as conn:
+        raw_state = conn.execute("SELECT value FROM state_meta WHERE key=?", (_settled_results.STATE_KEY,)).fetchone()[0]
+    assert len(json.loads(raw_state)["waiting"]) == 3
 
 
 def test_a_session_deleted_inside_the_horizon_is_left_to_retirement(store, owner, clock, tmp_path):

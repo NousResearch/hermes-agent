@@ -6,7 +6,7 @@ import type { HermesConnection } from '@/global'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
-import { OverlayView } from './overlay-view'
+import { OverlayView, RouteTileContext } from './overlay-view'
 
 afterEach(() => {
   cleanup()
@@ -14,9 +14,9 @@ afterEach(() => {
   $shellChoice.set(null)
 })
 
-const withNativeControls = (nativeOverlayWidth: number) =>
+const withNativeControls = (nativeOverlayWidth: number, isFullscreen = false) =>
   $connection.set({
-    isFullscreen: false,
+    isFullscreen,
     nativeOverlayWidth,
     windowButtonPosition: null
   } as HermesConnection)
@@ -113,13 +113,23 @@ it('never moves focus in the classic card', () => {
   expect(surface.getAttribute('tabindex')).toBeNull()
 })
 
-// The regression: on Windows/Linux the native min/max/close overlay holds the window's top-right
-// corner. The redesign page runs flush to that corner, so its floating close landed on the native X
-// because the shell publishes --titlebar-tools-right only to its own subtree, and the overlay (a
-// sibling of that subtree) read 0. The overlay root re-pins the real footprint instead.
-it('clears the native caption buttons in the redesign page (Windows/Linux)', () => {
+// The regression #163110 fixed: on Windows/Linux the native min/max/close overlay holds the
+// window's top-right corner. The redesign page runs flush to that corner, so its floating close
+// landed on the native X because the shell publishes --titlebar-tools-right only to its own subtree
+// and the overlay (a sibling) read 0. With the 34px caption band reserved above the frame the page
+// already starts below those buttons, so the overlay must not also reserve their width inline.
+it('lets the 34px caption band seat the redesign page below the native caption buttons (Windows/Linux)', () => {
   $shellChoice.set(true)
   withNativeControls(144)
+  const { container } = render(<OverlayView onClose={() => undefined}>Settings</OverlayView>)
+  const surface = container.querySelector<HTMLElement>('[data-overlay-surface]')!
+
+  expect(surface.style.getPropertyValue('--window-controls-right')).toBe('0px')
+})
+
+it('reserves the native caption buttons’ width where no caption band seats the page (fullscreen fallback)', () => {
+  $shellChoice.set(true)
+  withNativeControls(144, true)
   const { container } = render(<OverlayView onClose={() => undefined}>Settings</OverlayView>)
   const surface = container.querySelector<HTMLElement>('[data-overlay-surface]')!
 
@@ -133,6 +143,19 @@ it('reserves nothing where the platform paints no native caption buttons (macOS 
   const surface = container.querySelector<HTMLElement>('[data-overlay-surface]')!
 
   // max(--portal-space-tight, 0px) leaves the close exactly where it is today.
+  expect(surface.style.getPropertyValue('--window-controls-right')).toBe('0px')
+})
+
+it('reserves nothing inside a split route tile, which already sits below the frame’s caption band', () => {
+  $shellChoice.set(true)
+  withNativeControls(144)
+  const { container } = render(
+    <RouteTileContext.Provider value>
+      <OverlayView onClose={() => undefined}>Settings</OverlayView>
+    </RouteTileContext.Provider>
+  )
+  const surface = container.querySelector<HTMLElement>('[data-overlay-surface]')!
+
   expect(surface.style.getPropertyValue('--window-controls-right')).toBe('0px')
 })
 

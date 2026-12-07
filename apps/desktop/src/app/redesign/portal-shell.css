@@ -174,7 +174,9 @@
   --portal-workspace-inset-top: var(--titlebar-band-height, 34px);
 }
 
-:root[data-shell='portal'][data-window-controls-bar] [data-overlay-surface][data-page-surface]::before {
+/* Full-viewport page overlays paint their own 34px drag strip over the frame's band; a split
+   route tile already lives inside that frame below the band, so it must not reserve a second one. */
+:root[data-shell='portal'][data-window-controls-bar] [data-overlay-surface][data-page-surface]:not([data-in-tile])::before {
   content: '';
   position: absolute;
   z-index: 1;
@@ -183,9 +185,21 @@
   -webkit-app-region: drag;
 }
 
+/* The frame's band seats a full-viewport page below the OS caption buttons; a split tile is
+   already seated there, so it keeps its own content's top edge. */
+:root[data-shell='portal'][data-window-controls-bar] [data-overlay-surface][data-page-surface][data-in-tile] {
+  padding-block-start: 0;
+}
+
 @media (max-width: 639.98px) {
   :root[data-shell='portal'][data-window-controls-bar] [data-slot='layout-cover'] {
     margin-block-start: var(--portal-workspace-inset-top);
+  }
+
+  /* The compact frame starts below the 34px band and its own ::before drag strip, so a page opened
+     over it must start there too or its close, nav toggle and search badge land under both. */
+  :root[data-shell='portal'][data-window-controls-bar] [data-overlay-surface][data-page-surface]:not([data-in-tile]) {
+    padding-block-start: var(--portal-workspace-inset-top);
   }
 
   :root[data-shell='portal'][data-window-controls-bar] [data-contrib-shell]::before {
@@ -1281,7 +1295,11 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
     --global-nav-width: max(var(--portal-rail-reserve), var(--window-native-start, 0px));
   }
 
-  :root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] > .portal-simple-panel-toggle-wrap {
+  /* Without the caption band the top-edge toggle row can sit under the native buttons, so it
+     clears their footprint; with the band it already starts below them and keeps its plain inset. */
+  :root[data-shell='portal']:not([data-window-controls-bar])
+    [data-tree-group][data-window-top][data-window-end]
+    > .portal-simple-panel-toggle-wrap {
     padding-inline-end: max(0.75rem, calc(var(--window-controls-right, 0px) + 0.5rem));
   }
 }

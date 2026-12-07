@@ -6,7 +6,7 @@ import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'
 import { ShellSheetScrim } from '@/app/shell/shell-sheet-view'
 import { TITLEBAR_HEIGHT } from '@/app/shell/titlebar'
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
-import { useTitlebarHeight } from '@/app/shell/use-touch-titlebar'
+import { $portalNativeCaptionBar, useTitlebarHeight } from '@/app/shell/use-touch-titlebar'
 import { Button } from '@/components/ui/button'
 import { translateNow, useI18n } from '@/i18n'
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
@@ -15,9 +15,30 @@ import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { $pageHasSidebar } from './page-sidebar'
+
 /** True when an OverlayView-backed page (Routines, Agents, Settings) is mounted inside a split
  *  route tile rather than covering the full viewport. */
 export const RouteTileContext = createContext(false)
+
+/** The CSS vars an overlay root re-pins: the real titlebar height, and the native caption buttons'
+ *  inline footprint where no 34px caption band already seats the page below them vertically. A
+ *  split route tile always lives inside the frame below that band, so it reserves neither. */
+function overlaySurfaceStyle(opts: {
+  captionBand: boolean
+  inTile: boolean
+  nativeControlsWidth: number
+  page: boolean
+  titlebarHeight: number
+}): CSSProperties {
+  if (opts.inTile) {
+    return { '--window-controls-right': '0px' } as CSSProperties
+  }
+
+  return {
+    '--titlebar-height': `${opts.page ? opts.titlebarHeight : TITLEBAR_HEIGHT}px`,
+    ...(opts.page ? { '--window-controls-right': `${opts.captionBand ? 0 : opts.nativeControlsWidth}px` } : null)
+  } as CSSProperties
+}
 
 // Shared top clearance for overlay content that sits *beside* the floating
 // close button (which is absolute at `0.1875rem + titlebar/2`, -translate-y-1/2,
@@ -167,8 +188,9 @@ function PortalOverlayChrome({
       </div>
       {(titlebarActions || !hideClose) && (
         // The close rides the window's end edge, where Windows/Linux paint their native caption
-        // buttons: clear their real footprint (--window-controls-right) rather than sitting on the
-        // native X. They stay on the physical right in RTL, so the end edge only needs it in LTR.
+        // buttons: clear their real footprint (--window-controls-right, zeroed when the 34px
+        // caption band already clears them vertically) rather than sitting on the native X. They
+        // stay on the physical right in RTL, so the end edge only needs it in LTR.
         <div
           className="pointer-events-auto absolute end-[var(--portal-space-tight)] sm:end-[max(var(--portal-space-tight),var(--window-controls-right,0px))] top-[var(--portal-space-tight)] z-20 flex items-center gap-1.5 [-webkit-app-region:no-drag] rtl:end-[var(--portal-space-tight)]"
           data-slot="overlay-chrome-end"
@@ -213,8 +235,12 @@ export function OverlayView({
   // The shell publishes the native caption buttons' footprint only to its own subtree, and an
   // overlay renders beside that subtree, not inside it — so a page that runs flush to the window's
   // end (below) would read 0 and put its close button on top of the native X on Windows/Linux.
-  // Re-pin the real footprint here, exactly as --titlebar-height is re-pinned.
+  // Re-pin the real footprint here, exactly as --titlebar-height is re-pinned — but only where no
+  // caption band is reserved: the 34px band already clears the buttons vertically, so reserving
+  // their width again would push the page chrome 144px off the end for nothing.
   const nativeControlsWidth = useNativeWindowControlsWidth()
+  const captionBand = useStore($portalNativeCaptionBar)
+  const overlayStyle = overlaySurfaceStyle({ captionBand, inTile, nativeControlsWidth, page, titlebarHeight })
 
   const closeOverlay = () => {
     triggerHaptic('close')
@@ -284,17 +310,7 @@ export function OverlayView({
       // below its in-flow title bar), and CSS vars inherit through the DOM —
       // so a fixed overlay mounted inside a zone would read 0 and bleed to
       // the edges. Re-pin the real height at the overlay root.
-      // Classic's card insets from its compact band on every host, as on main.
-      // --window-controls-right is the native caption buttons' footprint for the
-      // redesign page, whose card runs flush to the window's end.
-      style={
-        inTile
-          ? undefined
-          : ({
-              '--titlebar-height': `${page ? titlebarHeight : TITLEBAR_HEIGHT}px`,
-              ...(page ? { '--window-controls-right': `${nativeControlsWidth}px` } : null)
-            } as CSSProperties)
-      }
+      style={overlayStyle}
       // A redesign page's container is programmatically focused (usePageOverlayFocus) so Tab enters
       // the page; it is not a control, so it stays out of the tab order and draws no focus ring.
       tabIndex={page && !inTile ? -1 : undefined}

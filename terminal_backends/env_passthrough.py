@@ -1,14 +1,18 @@
-"""Environment variable passthrough registry: the session-scoped allowlist of vars a
-skill's ``required_environment_variables`` (registered by ``skill_view``) or
-``terminal.env_passthrough`` in config.yaml may forward into sandboxed children
-(execute_code, terminal), which strip secrets by default. Under profile multiplexing,
-forwarded values resolve through the profile's secret scope, not the process env."""
+"""Environment variable passthrough registry: the allowlist of vars a skill's
+``required_environment_variables`` (registered by ``skill_view``),
+``terminal.env_passthrough`` in config.yaml, or an opted-in secret source may forward
+into sandboxed children (execute_code, terminal), which strip secrets by default. Under
+profile multiplexing, forwarded values resolve through the profile's secret scope, not
+the process env."""
 
 from __future__ import annotations
 
 import logging
+import threading
 from typing import Iterable
 from hermes_cli.config import cfg_get
+from agent.secret_scope import current_secret_scope_home
+from hermes_constants import get_hermes_home_override, hermes_home_key
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +45,53 @@ def _get_allowed() -> set[str]:
 # many profiles, and a single slot would let the first profile's operator allowlist decide which env
 # vars tunnel into every other profile's sandbox children.
 _config_passthrough: dict[str, frozenset[str]] = {}
+
+# Source-passthrough names, keyed by the profile home they were published for. The lock
+# covers the read-replace-clear cycle shared by the env_loader publisher and child builders.
+_source_passthrough: dict[str, frozenset[str]] = {}
+_source_passthrough_lock = threading.RLock()
+
+
+def _current_home_key() -> str:
+    """Resolve the active home: stamped secret scope, then override, then the process home."""
+    try:
+        home = current_secret_scope_home() or get_hermes_home_override()
+        return hermes_home_key(home) if home else hermes_home_key()
+    except (RuntimeError, OSError):
+        return ""
+
+
+def set_source_passthrough(home, names: Iterable[str]) -> frozenset[str]:
+    """Replace one home's source-provided passthrough names."""
+    home_key = hermes_home_key(home)
+    accepted = frozenset(
+        n.strip() for n in names if isinstance(n, str) and n.strip()
+    )
+    with _source_passthrough_lock:
+        if accepted:
+            _source_passthrough[home_key] = accepted
+        else:
+            _source_passthrough.pop(home_key, None)
+    return accepted
+
+
+def clear_source_passthrough(home) -> None:
+    home_key = hermes_home_key(home)
+    with _source_passthrough_lock:
+        _source_passthrough.pop(home_key, None)
+
+
+def clear_all_source_passthrough() -> None:
+    with _source_passthrough_lock:
+        _source_passthrough.clear()
+
+
+def _load_source_passthrough() -> frozenset[str]:
+    home_key = _current_home_key()
+    if not home_key:
+        return frozenset()
+    with _source_passthrough_lock:
+        return _source_passthrough.get(home_key, frozenset())
 
 
 def _is_hermes_provider_credential(name: str) -> bool:
@@ -99,8 +150,6 @@ def _load_config_passthrough() -> frozenset[str]:
     """Load ``terminal_backends.env_passthrough`` from config.yaml (cached). Same credential
     filter as register_env_passthrough: operator config must not tunnel provider
     credentials into sandbox children either (GHSA-rhgp-j443-p4rf)."""
-    from hermes_constants import hermes_home_key
-
     try:
         home_key = hermes_home_key()
     except (RuntimeError, OSError):
@@ -126,24 +175,31 @@ def _load_config_passthrough() -> frozenset[str]:
             "GHSA-rhgp-j443-p4rf."
         )))
     except Exception as e:
-        logger.debug("Could not read tools.env_passthrough from config: %s", e)
+        logger.debug("Could not read terminal_backends.env_passthrough from config: %s", e)
     _config_passthrough[home_key] = frozenset(result)
     return _config_passthrough[home_key]
 
 
 def is_env_passthrough(var_name: str) -> bool:
-    """True if *var_name* was registered by a skill or listed in config and is not a
-    Hermes-managed credential NOW. Ownership changes after acceptance (a platform plugin
-    registered later declares the name in its ``required_env`` or manifest), so the refusal applied at registration
-    is re-applied here, where every child builder consumes the allowlist."""
-    return ((var_name in _get_allowed() or var_name in _load_config_passthrough())
-            and not _is_hermes_provider_credential(var_name))
+    """True if *var_name* was registered by a skill, listed in config, or published by an
+    opted-in secret source, and is not a Hermes-managed credential NOW. Ownership changes
+    after acceptance (a platform plugin registered later declares the name in its
+    ``required_env`` or manifest), so the refusal applied at registration is re-applied
+    here, where every child builder consumes the allowlist."""
+    return (
+        (var_name in _get_allowed()
+         or var_name in _load_config_passthrough()
+         or var_name in _load_source_passthrough())
+        and not _is_hermes_provider_credential(var_name)
+    )
 
 
 def get_all_passthrough() -> frozenset[str]:
-    """Return the union of skill-registered and config-based passthrough vars, minus names
-    that have become Hermes-managed credentials since they were accepted."""
-    return frozenset(name for name in frozenset(_get_allowed()) | _load_config_passthrough()
+    """Return the union of skill-, config- and secret-source passthrough names, minus
+    names that have become Hermes-managed credentials since they were accepted."""
+    return frozenset(name for name in frozenset(_get_allowed())
+                     | _load_config_passthrough()
+                     | _load_source_passthrough()
                      if not _is_hermes_provider_credential(name))
 
 

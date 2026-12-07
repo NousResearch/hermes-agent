@@ -766,6 +766,23 @@ class TestProfileScopedStorage:
         # Auto-creates the directory
         assert expected.is_dir()
 
+    @pytest.mark.parametrize("name", ["../escape", "a/b", "..", "x/../../escape"])
+    def test_profile_store_refuses_a_name_that_is_not_a_profile_id(self, tmp_path, monkeypatch, name):
+        """The profile name becomes a path component, so a traversal name fails closed and creates nothing."""
+        root = tmp_path / "root"
+        root.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(root))
+        with pytest.raises(ValueError):
+            PairingStore(profile=name)
+        assert not (tmp_path / "escape").exists()
+        assert not (root / "profiles").exists()
+
+    def test_profile_store_resolves_a_mixed_case_name_to_the_lowercase_profile(self, tmp_path, monkeypatch):
+        """``hermes -p Work`` and a gateway route naming ``Work`` share the ``work`` profile's store."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        store = PairingStore(profile="Work")
+        assert store._dir == tmp_path / "profiles" / "work" / "platforms" / "pairing"
+
     def test_profile_store_matches_profile_cli_home(self, tmp_path, monkeypatch):
         """Gateway and ``hermes -p`` must resolve the same pairing store."""
         from hermes_constants import get_hermes_dir

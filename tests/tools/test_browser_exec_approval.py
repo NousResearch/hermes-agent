@@ -266,12 +266,14 @@ def test_no_part_of_a_secret_reaches_the_approver(gateway_user, harness, workspa
     'NOTE="a" "draft\nQWJCANARY8==\n"\n',
     'NOTE="\nends" here "and reopens\nQWJCANARY8==\n"\n',
     "NOTE='a draft'\\\nQWJCANARY8==\n",
+    # python-dotenv escapes a quote inside single quotes too, so for it this value runs on (a shell closes it).
+    "NOTE='it\\'s a draft\nQWJCANARY8==\n'\n",
 ], ids=["pem-tail", "pem-tail-upper", "pem-unquoted-lower", "pem-bare-block", "json-key-quoted", "mixed-case-live",
         "upper-case-live", "inside-a-bare-block", "end-marker-in-a-comment", "begin-marker-commented-body-live",
         "single-quote-in-a-comment",
         "double-quote-in-a-comment", "quote-in-a-comment-before-the-close", "escaped-json-multiline",
         "escaped-json-open-line", "double-quoted-json-paired", "shell-escaped-apostrophe", "second-quoted-word",
-        "closed-and-reopened", "line-continued-after-close"])
+        "closed-and-reopened", "line-continued-after-close", "dotenv-escaped-single-quote"])
 def test_a_variable_inside_a_multi_line_value_refuses_the_call(gateway_user, harness, workspace, monkeypatch, env):
     """The harness reads .env one line at a time, so a `NAME=` line inside a multi-line value (a quoted value, a PEM
     block) is a variable it sets. Whether that line is a secret's base64 tail or a live variable, its text can't be

@@ -3,7 +3,6 @@ import {
   decideLivenessForceClose,
   type GatewayEvent,
   isGatewayReauthRequired,
-  isStableOpen,
   LIVENESS_REPROBE_DELAY_MS,
   probeGatewayLiveness,
   reconnectBackoffDelayMs,
@@ -31,6 +30,7 @@ import {
   isMissingProfileError,
   isStalledDialError,
   recordDialFailure,
+  recordSecondaryDisconnect,
   SECONDARY_STALLED_DIAL_BUDGET
 } from '@/store/gateway-dial-failures'
 import { isKeptRoute } from '@/store/gateway-kept-routes'
@@ -888,16 +888,7 @@ function createSecondary(profile: string, connectionId: null | string = null): S
       entry.openedAt = Date.now()
       clearTimer(entry)
     } else if (state === 'closed' || state === 'error') {
-      // Same stable-open rule as the primary (#83134): an accept-then-close socket
-      // is a failed attempt, so the ladder resets only after a socket that lived.
-      if (isStableOpen(entry.openedAt)) {
-        entry.reconnectAttempt = 0
-        g.dialFailures.delete(scope)
-      } else if (entry.openedAt !== null) {
-        recordDialFailure(entry)
-      }
-
-      entry.openedAt = null
+      recordSecondaryDisconnect(entry)
 
       // A transport drop does not settle a running turn. Its lease must keep
       // the route alive so reconnect can replay missed events and receive the

@@ -114,8 +114,12 @@ export {
   type GatewayClientOptions,
   GatewayEventHub,
   isGatewayWebSocketUrl,
+  isRelayGatewayCloseCode,
   JsonRpcGatewayClient,
-  type WebSocketLike
+  type SocketCloseInfo,
+  type WebSocketLike,
+  WS_CLOSE_GATEWAY_LOST,
+  WS_CLOSE_GATEWAY_UNAVAILABLE
 } from './json-rpc-gateway'
 export { modelSearchText } from './model-search-text'
 export {

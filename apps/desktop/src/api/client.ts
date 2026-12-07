@@ -5,6 +5,7 @@ import {
   type GatewayClientOptions,
   type GatewayEvent,
   type GatewayEventName,
+  isRelayGatewayCloseCode,
   JsonRpcGatewayClient,
   type ServerRequest,
   type ServerRequestHandler
@@ -828,6 +829,15 @@ export class HermesGateway extends JsonRpcGatewayClient {
       // The channel already answered -32603; surface the crash in devtools like the dial-failure sink.
       onRequestHandlerError: (error, request) =>
         console.error(`[gateway] server request handler crashed for ${request.method} (${request.id}):`, error),
+      onSocketClose: event => {
+        if (isRelayGatewayCloseCode(event.code)) {
+          console.warn(
+            `[gateway] relay closed socket (code=${event.code}${event.reason ? `, reason=${event.reason}` : ''})`
+          )
+        }
+
+        return false
+      },
       onUncorrelatedError: error =>
         console.error(`[gateway] error frame with no request id (code ${error.code ?? 'none'}): ${error.message}`),
       // The channel already answered -32601; note the missing registry in devtools.
@@ -843,7 +853,17 @@ export class HermesGateway extends JsonRpcGatewayClient {
         this.canonical = event.payload?.session_authority === true
       })
     )
-    super.onState(state => this.readiness.trackTransport(state))
+    super.onState(state => {
+      const close = state === 'closed' ? this.lastSocketClose : null
+      const detail =
+        close && isRelayGatewayCloseCode(close.code)
+          ? close.reason
+            ? `code ${close.code}: ${close.reason}`
+            : `code ${close.code}`
+          : undefined
+
+      this.readiness.trackTransport(state, detail)
+    })
     this.onEvent(event => {
       if (!this.canonical) {
         return

@@ -111,6 +111,11 @@ function createHoverSubmenus() {
 
   return {
     cancelOpen,
+    cancelOpenOf: (setOpen: SetSubOpen) => {
+      if (pending === setOpen) {
+        cancelOpen()
+      }
+    },
     dispose: () => {
       cancelOpen()
       keep()
@@ -198,11 +203,14 @@ function DropdownMenuSearch({
   const hoverSubmenus = React.useContext(HoverSubmenusContext)
 
   return (
-    <div className="px-2.5 py-1.5" data-slot="dropdown-menu-search">
+    <div
+      className="px-2.5 py-1.5 has-[>input:focus]:shadow-[inset_0_-1px_0_var(--color-ring)]"
+      data-slot="dropdown-menu-search"
+    >
       <input
         autoFocus
         className={cn(
-          'h-4 w-full bg-transparent text-xs leading-none text-foreground placeholder:text-(--ui-text-tertiary) focus:outline-none',
+          'h-4 w-full bg-transparent text-xs leading-none text-foreground placeholder:text-(--ui-text-tertiary) focus:outline-hidden',
           className
         )}
         onChange={event => {
@@ -231,9 +239,16 @@ function DropdownMenuSearch({
   )
 }
 
+function isModelPickerPortal(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest('[data-model-picker-portal="true"]'))
+}
+
 function DropdownMenuContent({
   className,
   collisionPadding = 8,
+  onFocusOutside,
+  onInteractOutside,
+  onPointerDownOutside,
   portalContainer,
   sideOffset = 4,
   ...props
@@ -256,13 +271,40 @@ function DropdownMenuContent({
             className={cn(
               menuSurfaceClass,
               menuMotionClass,
-              'z-50 max-h-(--radix-dropdown-menu-content-available-height) min-w-36 origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto',
+              'z-50 max-h-(--radix-dropdown-menu-content-available-height) min-w-36 origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto [-webkit-app-region:no-drag]',
               className
             )}
             // Keep the menu inside the viewport: Radix flips/shifts away from edges
             // (avoidCollisions defaults on); the padding stops it kissing the edge.
             collisionPadding={collisionPadding}
             data-slot="dropdown-menu-content"
+            onFocusOutside={event => {
+              if (isModelPickerPortal(event.target)) {
+                event.preventDefault()
+
+                return
+              }
+
+              onFocusOutside?.(event)
+            }}
+            onInteractOutside={event => {
+              if (isModelPickerPortal(event.target)) {
+                event.preventDefault()
+
+                return
+              }
+
+              onInteractOutside?.(event)
+            }}
+            onPointerDownOutside={event => {
+              if (isModelPickerPortal(event.target)) {
+                event.preventDefault()
+
+                return
+              }
+
+              onPointerDownOutside?.(event)
+            }}
             sideOffset={sideOffset}
             {...props}
           />
@@ -440,13 +482,48 @@ function DropdownMenuSubTrigger({
   hideChevron = false,
   children,
   ...props
-}: React.ComponentProps<typeof DropdownMenuPrimitive.SubTrigger> & {
+}: Omit<React.ComponentProps<typeof DropdownMenuPrimitive.SubTrigger>, 'ref'> & {
   inset?: boolean
   /** Suppress the trailing caret — for triggers that own their right-side affordance. */
   hideChevron?: boolean
 }) {
   const sub = React.useContext(SubOpenContext)
   const hoverSubmenus = React.useContext(HoverSubmenusContext)
+  const triggerRef = React.useRef<HTMLDivElement>(null)
+  const subOpen = sub?.open ?? false
+  const setSubOpen = sub?.setOpen
+
+  // The submenu tracks its trigger every frame (see SubContent), so when the
+  // parent list scrolls it would ride the row up and float detached over the
+  // window once the row leaves the list (#158986). Close it on any scroll that
+  // moves this trigger, and drop a hover-open still pending on it so the
+  // submenu cannot open after the row has scrolled away. Scrolls inside the
+  // portaled submenu or other menus never contain the trigger, so they leave
+  // it alone.
+  React.useEffect(() => {
+    const trigger = triggerRef.current
+
+    if (!setSubOpen || !trigger) {
+      return
+    }
+
+    const closeOnAncestorScroll = (event: Event) => {
+      if (!(event.target instanceof Node && event.target.contains(trigger))) {
+        return
+      }
+
+      if (subOpen) {
+        setSubOpen(false)
+      } else {
+        hoverSubmenus?.cancelOpenOf(setSubOpen)
+      }
+    }
+
+    const doc = trigger.ownerDocument
+    doc.addEventListener('scroll', closeOnAncestorScroll, true)
+
+    return () => doc.removeEventListener('scroll', closeOnAncestorScroll, true)
+  }, [hoverSubmenus, subOpen, setSubOpen])
 
   const hoverProps = useSearchSafeHover(props, {
     enter: () => sub && hoverSubmenus?.enterSub(sub.setOpen, sub.open),
@@ -457,13 +534,14 @@ function DropdownMenuSubTrigger({
     <DropdownMenuPrimitive.SubTrigger
       className={cn(
         searchHoverClass,
-        "flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs outline-hidden select-none focus:bg-(--ui-control-active-background) focus:text-foreground data-[inset]:pl-7 data-[state=open]:bg-(--ui-control-active-background) data-[state=open]:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5 [&_svg:not([class*='text-'])]:text-(--ui-text-tertiary)",
+        "flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs focus-visible:outline-hidden select-none focus:bg-(--ui-control-active-background) focus:text-foreground data-[inset]:pl-7 data-[state=open]:bg-(--ui-control-active-background) data-[state=open]:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5 [&_svg:not([class*='text-'])]:text-(--ui-text-tertiary)",
         className
       )}
       data-inset={inset}
       data-slot="dropdown-menu-sub-trigger"
       {...props}
       {...hoverProps}
+      ref={triggerRef}
     >
       {children}
       {!hideChevron && <Codicon className="ml-auto text-(--ui-text-tertiary)" name="chevron-right" size="1rem" />}

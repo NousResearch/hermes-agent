@@ -23,11 +23,14 @@
 
 import { atom } from 'nanostores'
 
+import { ambientOwnerConnectionId } from '@/api/client'
 import { setSessionPinnedRemote } from '@/hermes'
 import { onConnectionScopeChange } from '@/lib/connection-scoped'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import {
+  $connection,
   $cronSessions,
   $messagingSessions,
   $sessions,
@@ -85,6 +88,14 @@ export const $unconfirmedPinWrites = atom<ReadonlySet<string>>(new Set())
 // slow ones), short enough that a genuine server-side change still wins.
 const WRITE_GUARD_MS = 10_000
 
+// A newer shared pin write supersedes older optimistic values in other pin surfaces.
+export const $sessionPinWriteIntent = atom<{
+  id: string
+  connectionId: string | null
+  profile: string
+  value: boolean
+} | null>(null)
+
 function publishUnconfirmed(): void {
   const published = $unconfirmedPinWrites.get()
 
@@ -99,8 +110,35 @@ function profileFor(pinId: string): null | string | undefined {
   return loadedRowFor(pinId)?.profile
 }
 
+/**
+ * Whether `row` lives on the gateway the pin set is scoped to.
+ *
+ * `$pinnedSessionIds` follows `$connection` (setConnection rescopes it), but
+ * the loaded slices can hold other gateways' rows: a gateway pick publishes
+ * the new connection while the previous one's rows are still painted, and
+ * kept gateways pool their rows into the same lists. Another gateway's
+ * `pinned` flag says nothing about this gateway's state.db, and a PATCH for it
+ * would ride the ambient connection to a backend that never had the row. A
+ * row with no `connection_id` belongs to the primary pool (the row stamp never
+ * tags `local` or the primary's own rows): `local` for a local primary, else
+ * the primary's registry id; a primary with no registry id keeps counting as
+ * the active backend's, as before. A descriptor that names no connection falls
+ * back to the ambient owner id (the request scope's tag, or `local` for the
+ * local pool).
+ */
+function ownedByPinScope(row: SessionInfo): boolean {
+  const primary = $primaryGatewayRoute.get()
+  const owner = row.connection_id?.trim() || (primary.mode === 'local' ? 'local' : primary.connectionId?.trim())
+
+  if (!owner) {
+    return true
+  }
+
+  return owner === ($connection.get()?.connectionId?.trim() || ambientOwnerConnectionId())
+}
+
 function loadedSessionRows(): SessionInfo[] {
-  return [...$sessions.get(), ...$cronSessions.get(), ...$messagingSessions.get()]
+  return [...$sessions.get(), ...$cronSessions.get(), ...$messagingSessions.get()].filter(ownedByPinScope)
 }
 
 /**
@@ -173,6 +211,7 @@ function applyRowPinned(pinId: string, pinned: boolean, profile?: null | string)
         typeof row.pinned !== 'boolean' ||
         row.pinned === pinned ||
         !sessionMatchesStoredId(row, pinId) ||
+        !ownedByPinScope(row) ||
         (owner != null && normalizeProfileKey(row.profile) !== owner)
       ) {
         return row
@@ -193,11 +232,24 @@ function applyRowPinned(pinId: string, pinned: boolean, profile?: null | string)
 }
 
 /** PATCH the flag, guarding reads against pages that predate the write. */
-function writePin(id: string, pinned: boolean, profile?: null | string): Promise<void> {
+function writePin(id: string, pinned: boolean, profile?: null | string, connectionId?: null | string): Promise<void> {
+  const ownerConnectionId = connectionId?.trim() || $connection.get()?.connectionId?.trim() || ambientOwnerConnectionId() || null
+  const resolvedProfile = normalizeProfileKey(profile || $activeGatewayProfile.get())
+  $sessionPinWriteIntent.set({
+    id,
+    connectionId: ownerConnectionId,
+    profile: resolvedProfile,
+    value: pinned
+  })
   unconfirmed.set(id, { at: Date.now(), value: pinned })
   applyRowPinned(id, pinned, profile)
 
-  return setSessionPinnedRemote(id, pinned, profile).then(
+  const scopeConnectionId = connectionId?.trim() || $connection.get()?.connectionId?.trim() || ''
+  const scope = scopeConnectionId
+    ? { connectionId: scopeConnectionId, profile: resolvedProfile }
+    : profile
+
+  return setSessionPinnedRemote(id, pinned, scope).then(
     () => {
       // Deliberately NOT cleared here: a list request issued before this PATCH
       // can still land after the ack carrying the pre-write value. The guard
@@ -337,7 +389,8 @@ function reconcileInner(): void {
       // Removal owns the durable write; a separate unpin would race its
       // revision snapshot. Archive clears the pin in the same PATCH.
       if (!isSessionRemovalPending(id)) {
-        void writePin(id, false, profileFor(id)).catch(() => {})
+        const row = loadedRowFor(id)
+        void writePin(id, false, row?.profile ?? profileFor(id), row?.connection_id).catch(() => {})
       }
     }
   }
@@ -360,7 +413,7 @@ function reconcileInner(): void {
 
     pending.delete(id)
     mirrored.add(id)
-    void writePin(id, true, row.profile).catch(() => {
+    void writePin(id, true, row.profile, row.connection_id).catch(() => {
       // Let a later reconcile retry the mirror.
       mirrored.delete(id)
       pending.add(id)

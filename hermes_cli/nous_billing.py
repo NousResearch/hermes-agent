@@ -14,6 +14,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from enum import Enum
 from typing import Any, Optional
 
 DEFAULT_PORTAL_BASE_URL = "https://portal.nousresearch.com"
@@ -94,12 +95,46 @@ class BillingUpgradeCapExceeded(BillingTransient):
     """
 
 
+class BillingLookupFailure(str, Enum):
+    """Why a read-only billing/account lookup failed, decided once where the failure is caught."""
+
+    AUTH_REJECTED = "auth_rejected"  # the credential was refused or is missing → sign in again
+    RETRYABLE = "retryable"  # outage, timeout, transport, or a refresh the server asked to retry
+
+
+def classify_billing_lookup_failure(exc: BaseException) -> BillingLookupFailure:
+    """Classify a lookup failure from its type and status, never its text.
+
+    Walks the ``__cause__`` chain so a :class:`BillingAuthError` raised over a retryable refresh
+    ``AuthError`` (portal 5xx during token refresh) still classifies as RETRYABLE.
+    """
+    from hermes_cli.auth_constants import AuthError
+
+    link: Optional[BaseException] = exc
+    while link is not None:
+        if isinstance(link, AuthError):
+            return BillingLookupFailure.RETRYABLE if link.retryable else BillingLookupFailure.AUTH_REJECTED
+        if isinstance(link, BillingAuthError):
+            if isinstance(link.__cause__, AuthError):
+                link = link.__cause__
+                continue
+            return BillingLookupFailure.AUTH_REJECTED
+        if isinstance(link, urllib.error.HTTPError) and link.code in (401, 403):
+            return BillingLookupFailure.AUTH_REJECTED
+        if isinstance(link, (BillingError, urllib.error.HTTPError)):
+            return BillingLookupFailure.RETRYABLE
+        link = link.__cause__
+    return BillingLookupFailure.RETRYABLE
+
+
 # --- Base-URL + auth resolution ---
 
 
 def resolve_portal_base_url(state: Optional[dict[str, Any]] = None) -> str:
     """Resolve the portal base URL with login-time precedence: env, stored state, default."""
-    env = os.getenv("HERMES_PORTAL_BASE_URL") or os.getenv("NOUS_PORTAL_BASE_URL")
+    from hermes_cli.auth_nous import _nous_portal_env_override
+
+    env = _nous_portal_env_override()
     for candidate in (env, state.get("portal_base_url") if state else None):
         if isinstance(candidate, str) and candidate.strip():
             return candidate.strip().rstrip("/")

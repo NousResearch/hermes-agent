@@ -63,6 +63,14 @@ def read_config_version_stamp(*, raise_on_parse_error: bool = False) -> tuple[Op
     return _coerce_config_version(config.get("_config_version")), latest
 
 
+def newer_stamp_message(stamp: int) -> str:
+    """Why a config stamped *stamp* by a newer build gets no migration."""
+    latest = _coerce_config_version(DEFAULT_CONFIG.get("_config_version", 1)) or 1
+    return (f"config.yaml is at version {stamp}, written by a newer Hermes (this build knows up to "
+            f"{latest}). No migration runs on it, so this build does not rewrite settings the newer one "
+            "wrote. Update Hermes to migrate it.")
+
+
 def check_config_version(*, raise_on_parse_error: bool = False) -> tuple[int, int]:
     """Return ``(current_version, latest_version)`` from the raw on-disk config.
     Reads the raw file rather than ``load_config()``: the deep-merge would make a file lacking
@@ -79,8 +87,8 @@ def note_first_stamp(home, on_disk: dict, to_write: dict) -> list[str]:
     """``save_config`` is about to give *home*'s config.yaml (*on_disk*: missing or never stamped) its first
     ``_config_version`` outside a migration, so the steps up to that version never see this home. Do into
     *to_write* what they would have done with the home's pre-split files: record the left-core rows in use
-    (``left_core_migration.record_core_use``), or the stamp would make a home that ran the core feature look
-    newer than the split, and move its AGENT_BROWSER_* settings (``config_migrations_browser``), which
+    (``left_core_migration.record_core_use``; a Labs row is not, a missing file proving no use), or the stamp
+    would make a home that ran the core feature look newer than the split, and move its AGENT_BROWSER_* settings (``config_migrations_browser``), which
     nothing reads any more. Returns those browser moves."""
     if "_config_version" in on_disk or "_config_version" not in to_write:
         return []
@@ -90,7 +98,7 @@ def note_first_stamp(home, on_disk: dict, to_write: dict) -> list[str]:
     from hermes_cli.config_migrations_browser import adopt_agent_browser_env
     from hermes_cli.left_core_migration import LEFT_CORE, record_core_use
     for version in sorted({feature.left_at for feature in LEFT_CORE if feature.left_at}):
-        record_core_use(home, to_write, version)
+        record_core_use(home, to_write, version, first_stamp=True)
     return adopt_agent_browser_env(home, to_write)
 
 

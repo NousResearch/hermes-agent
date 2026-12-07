@@ -127,7 +127,7 @@ Hermes 已经可以通过自定义 provider 路径与任何 OpenAI 兼容的端�
 
 当你的 provider 需要以下任何内容时，使用下面的完整清单：
 
-- OAuth 或 token 刷新（Nous Portal、Codex、Qwen Portal、Copilot）
+- OAuth 或 token 刷新（Nous Portal、Codex、Qwen Portal）
 - 需要新适配器的非 OpenAI API 格式（Anthropic Messages、Codex Responses）
 - 自定义端点检测或多区域探测（z.ai、Kimi）
 - 精选的静态模型目录或实时 `/models` 获取
@@ -251,14 +251,12 @@ kimi:model-name
 
 ### `agent/auxiliary_client.py`
 
-如果这是一个直接 API key provider，在 `_API_KEY_PROVIDER_AUX_MODELS` 中添加一个廉价/快速的默认辅助模型。
+如果这是一个直接 API key provider，在该 provider 的 `ProviderProfile` 上把 `default_aux_model` 设为一个廉价/快速的模型（见 [Model Provider 插件指南](./model-provider-plugin.md)）。不要再往旧的 `_API_KEY_PROVIDER_AUX_MODELS_FALLBACK` 表里添加新 provider。
 
 辅助任务包括：
 
 - 视觉摘要
-- 网页提取摘要
 - 上下文压缩摘要
-- 会话搜索摘要
 - 记忆刷新
 
 如果 provider 没有合理的辅助默认值，辅助任务可能会严重回退，或意外使用昂贵的主模型。
@@ -449,7 +447,7 @@ provider 路由等字段只属于支持它们的 provider。
 - `_model_flow_`
 - `select_provider_and_model`
 - `api_mode`
-- `_API_KEY_PROVIDER_AUX_MODELS`
+- `default_aux_model`
 - `self.client.`
 
 ## 相关文档

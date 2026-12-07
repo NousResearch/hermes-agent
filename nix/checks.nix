@@ -456,7 +456,7 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
                 # default would look correct while it shipped a second
                 # runtime to anyone who customises theirs. The group must be
                 # one the default package does not already ship.
-                extraDependencyGroups = [ "google-meet" ];
+                extraDependencyGroups = [ "mistral" ];
                 backend = {
                   mode = "serve";
                   port = 9231;
@@ -488,19 +488,32 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
             agentPackages = builtins.filter (p: (p.pname or "") == "hermes-agent") cfg.home.packages;
 
             # The backend of the service, as the unit or the agent runs it.
+            backendArgvList =
+              if pkgs.stdenv.hostPlatform.isDarwin then
+                cfg.launchd.agents.hermes-backend.config.ProgramArguments
+              else
+                [ cfg.systemd.user.services.hermes-backend.Service.ExecStart ];
+            backendArgvText = lib.concatStringsSep " " (lib.flatten backendArgvList);
             backendScript =
               let
-                argv =
-                  if pkgs.stdenv.hostPlatform.isDarwin then
-                    cfg.launchd.agents.hermes-backend.config.ProgramArguments
-                  else
-                    [ cfg.systemd.user.services.hermes-backend.Service.ExecStart ];
-                first = lib.head (lib.flatten argv);
                 # writeShellScript gives a store path. Read the real text, so
                 # the check tests the script and not the option that made it.
-                path = lib.head (lib.splitString " " first);
+                path = lib.head (lib.splitString " " (lib.head (lib.flatten backendArgvList)));
               in
               builtins.readFile path;
+            # The unit text that carries the token's path: an Environment
+            # list (systemd) or an EnvironmentVariables set (launchd).
+            backendTokenText =
+              # Same NAME=value shape on both platforms, so one assertion
+              # covers each: systemd renders an Environment list (with the
+              # value quoted), launchd an attribute set that holds the bare
+              # value.
+              if pkgs.stdenv.hostPlatform.isDarwin then
+                "HERMES_DASHBOARD_SESSION_TOKEN=file:"
+                + (cfg.launchd.agents.hermes-backend.config.EnvironmentVariables.HERMES_DASHBOARD_SESSION_TOKEN
+                  or "")
+              else
+                lib.concatStringsSep "\n" cfg.systemd.user.services.hermes-backend.Service.Environment;
 
             failures =
               lib.optional (
@@ -524,20 +537,35 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
               ++ lib.optional (
                 !lib.hasInfix "HERMES_DESKTOP_REMOTE_TOKEN" wrapper
               ) "the launcher must give a token with the URL: the desktop resolver throws when the URL is set alone"
-              ++ lib.optional (
-                !lib.hasInfix "HERMES_DASHBOARD_SESSION_TOKEN" backendScript
-              ) "the backend must read the session token, or it makes a new one that the application cannot know"
 
               # ── The token never enters the Nix store ────────────────────
-              # Each side must read the file at start time. A --set flag or
-              # an Environment= value writes the literal into a store path
-              # that all users can read.
+              # The desktop launcher reads the file at start time (--run, not
+              # --set: a --set value writes the token into a store path that
+              # all users can read). The backend unit instead carries the
+              # token's PATH in its environment and hermes reads the file
+              # itself, so the store never sees the token either way.
               ++ lib.optional (
                 !lib.hasInfix tokenFile wrapper || !lib.hasInfix "--run" wrapper
               ) "the launcher must read the token from ${tokenFile} at start time, with --run"
               ++ lib.optional (
-                !lib.hasInfix tokenFile backendScript
-              ) "the backend must read the token from ${tokenFile} at start time"
+                !lib.hasInfix "HERMES_DASHBOARD_SESSION_TOKEN=" backendTokenText
+                || !lib.hasInfix "file:${tokenFile}" backendTokenText
+              ) "the backend unit must name the token file in its environment, or hermes mints a token the application cannot know"
+              # With no waitFor, a token must no longer force the launcher:
+              # nothing in the command line has to read a secret any more.
+              ++ lib.optional (
+                lib.hasInfix "hermes-backend-launch" backendArgvText
+              ) "a sessionTokenFile alone must not force the launcher; the token path rides in the unit environment (got: ${backendArgvText})"
+
+              # Secret managers leave a "$XDG_RUNTIME_DIR" placeholder in
+              # secret paths for a shell to expand (agenix's Home Manager
+              # module does). escapeShellArg freezes the placeholder into a
+              # literal, so the desktop reader must expand it before its
+              # readability check. The backend takes the path from the unit
+              # environment verbatim, so nothing renders it through a shell.
+              ++ lib.optional (
+                !lib.hasInfix ''_token_file=''${_token_file//\$\{XDG_RUNTIME_DIR\}/''${XDG_RUNTIME_DIR:-}}'' wrapper
+              ) "the desktop launcher must expand an unexpanded \"$XDG_RUNTIME_DIR\" in the token path"
               ++ lib.optional (
                 setValue "HERMES_DESKTOP_REMOTE_TOKEN" != null
               ) "the token must never be a --set value: makeWrapper writes it into the world-readable Nix store";
@@ -1020,12 +1048,19 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
                 waitFor = null;
                 interfaceName = null;
                 waitTimeout = 120;
-                # No token here: this case asserts the plain argv, which the
-                # module builds only when nothing must run before the
-                # backend. A token needs the launcher script instead.
+                # No token here: this case asserts the plain argv. The
+                # withToken case below proves a token alone still yields the
+                # same plain argv -- only a wait needs the launcher.
                 sessionTokenFile = null;
               };
             };
+            withToken =
+              (cfgFor "serve")
+              // {
+                backend = (cfgFor "serve").backend // {
+                  sessionTokenFile = "/run/secrets/hermes-argv-probe-token";
+                };
+              };
             sentinel = "--hermes-nix-argv-probe";
             probe = argv: lib.escapeShellArgs (argv ++ [ sentinel ]);
           in
@@ -1058,6 +1093,7 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
             check "gateway"   ${probe (common.gatewayArgv (cfgFor "none"))}
             check "serve"     ${probe (common.backendArgv { inherit pkgs; cfg = cfgFor "serve"; })}
             check "dashboard" ${probe (common.backendArgv { inherit pkgs; cfg = cfgFor "dashboard"; })}
+            check "serve+token" ${probe (common.backendArgv { inherit pkgs; cfg = withToken; })}
 
             mkdir -p $out
             echo "ok" > $out/result
@@ -1199,34 +1235,6 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
           echo "ok" > $out/result
         '';
 
-        # Verify bundled optional-mcps catalog is present and resolvable.
-        # optional-mcps/ is a bare data dir shipped via symlink +
-        # HERMES_OPTIONAL_MCPS (not via wheel data-files).
-        bundled-mcps = pkgs.runCommand "hermes-bundled-mcps" { } ''
-          set -e
-          echo "=== Checking bundled optional-mcps ==="
-          test -d ${hermes-agent}/share/hermes-agent/optional-mcps || (echo "FAIL: optional-mcps directory missing"; exit 1)
-          echo "PASS: optional-mcps directory exists"
-
-          MANIFEST_COUNT=$(find -L ${hermes-agent}/share/hermes-agent/optional-mcps -name "manifest.yaml" | wc -l)
-          test "$MANIFEST_COUNT" -gt 0 || (echo "FAIL: no manifest.yaml files found"; exit 1)
-          echo "PASS: $MANIFEST_COUNT catalog manifests found"
-
-          grep -q "HERMES_OPTIONAL_MCPS" ${hermes-agent}/bin/hermes || \
-            (echo "FAIL: HERMES_OPTIONAL_MCPS not in wrapper"; exit 1)
-          echo "PASS: HERMES_OPTIONAL_MCPS set in wrapper"
-
-          export HOME=$(mktemp -d)
-          CATALOG=$(cd "$HOME" && ${hermes-agent}/bin/hermes mcp catalog 2>/dev/null || true)
-          echo "catalog output: $CATALOG"
-          test -n "$CATALOG" || (echo "FAIL: hermes mcp catalog returned empty"; exit 1)
-          echo "PASS: mcp catalog resolves entries"
-
-          echo "=== All bundled optional-mcps checks passed ==="
-          mkdir -p $out
-          echo "ok" > $out/result
-        '';
-
         # Verify bundled TUI is present and compiled
         bundled-tui = pkgs.runCommand "hermes-bundled-tui" { } ''
           set -e
@@ -1291,7 +1299,9 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
             # Case-insensitive: the message names the managing system as the
             # identifier it is keyed by, and the display form is not the
             # property under test here.
-            echo "$OUTPUT" | grep -qi "managed by nixos" || (echo "FAIL: $label not guarded"; echo "$OUTPUT"; exit 1)
+            # A here-string, not `echo | grep -q`: grep exits at the first match, and an echo still
+            # writing its second line then fails the pipeline under pipefail.
+            grep -qi "managed by nixos" <<<"$OUTPUT" || (echo "FAIL: $label not guarded"; echo "$OUTPUT"; exit 1)
             echo "PASS: $label blocked in managed mode"
           }
 
@@ -1304,7 +1314,9 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
           echo "ok" > $out/result
         '';
 
-        # Verify extraPythonPackages PYTHONPATH injection
+        # extraPythonPackages join the venv itself: importable with PYTHONPATH cleared (the TUI and
+        # the test runner start Python that way), named in the stamp PM admits against, and never
+        # carried by a wrapper PYTHONPATH.
         extra-python-packages = let
           # Built with the lock-derived interpreter, so this check fails
           # loudly if the package set and the lock drift apart.
@@ -1314,19 +1326,26 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
           };
         in pkgs.runCommand "hermes-extra-python-packages" { } ''
           set -e
-          echo "=== Checking extraPythonPackages PYTHONPATH injection ==="
+          echo "=== Checking extraPythonPackages join the venv ==="
 
-          grep -q "PYTHONPATH" ${hermesWithExtra}/bin/hermes || \
-            (echo "FAIL: PYTHONPATH not in wrapper"; exit 1)
-          echo "PASS: PYTHONPATH present in wrapper"
+          env -u PYTHONPATH ${hermesWithExtra.hermesVenv}/bin/python3 -c 'import pyfiglet' || \
+            (echo "FAIL: pyfiglet not importable from the venv without PYTHONPATH"; exit 1)
+          echo "PASS: pyfiglet imports from the venv"
 
-          grep -q "${testPkg}" ${hermesWithExtra}/bin/hermes || \
-            (echo "FAIL: test package path not in PYTHONPATH"; exit 1)
-          echo "PASS: test package path found in wrapper"
+          if grep -q "PYTHONPATH" ${hermesWithExtra}/bin/hermes; then
+            echo "FAIL: the wrapper should not carry PYTHONPATH"; exit 1
+          fi
+          echo "PASS: wrapper carries no PYTHONPATH"
 
-          echo "=== Checking base package has no PYTHONPATH ==="
-          if grep -q "PYTHONPATH" ${hermes-agent}/bin/hermes; then
-            echo "FAIL: base package should not have PYTHONPATH"; exit 1
+          ${hermesVenv}/bin/python3 -c '
+          import json, sys
+          stamp = json.load(open("${hermesWithExtra}/share/hermes-agent/install-stamp.json"))
+          assert stamp["pythonPath"] == ["${hermesWithExtra.hermesVenv}/${pythonLock.interpreter.sitePackages}"], stamp["pythonPath"]
+          '
+          echo "PASS: the stamp names the venv PM admits against"
+
+          if env -u PYTHONPATH ${hermesVenv}/bin/python3 -c 'import pyfiglet' 2>/dev/null; then
+            echo "FAIL: the base venv should not carry the extra"; exit 1
           fi
           echo "PASS: base package clean"
 
@@ -1345,7 +1364,7 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
         extras-extend-package = let
           testPkg = pythonLock.interpreter.pkgs.pyfiglet;
           # Not in the default package's groups, so adding it must show.
-          newGroup = "google-meet";
+          newGroup = "mistral";
           path = drv: builtins.unsafeDiscardStringContext drv.drvPath;
           modulePackage = settings:
             (evalHomeModule ({ enable = true; } // settings)).config.programs.hermes-agent.package;
@@ -1380,12 +1399,12 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
 
           cases = [
             {
-              what = "module extraPythonPackages reaches the package (wrapper PYTHONPATH)";
+              what = "module extraPythonPackages reaches the package";
               ok = path viaModulePlugin != path hermes-agent;
             }
             {
-              what = "module extraPythonPackages keeps the default sealed venv";
-              ok = path viaModulePlugin.hermesVenv == path hermesVenv;
+              what = "module extraPythonPackages join the venv";
+              ok = path viaModulePlugin.hermesVenv != path hermesVenv;
             }
             {
               what = "a new group changes the venv (not ignored)";

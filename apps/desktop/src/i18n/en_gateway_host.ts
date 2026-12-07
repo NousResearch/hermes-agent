@@ -6,10 +6,19 @@ export const enGatewayHost: GatewayHostTranslations = {
   unavailableDesc: 'Connection settings can only be changed from the Hermes Desktop app on the computer running it.',
   webappHostTitle: 'Hermes host',
   webappHostDesc:
-    'The Webapp always uses the Hermes host that serves it. To switch gateways, sign in to Hermes Cloud or manage saved connections, use the Hermes Desktop app.',
+    'The Webapp always runs on the Hermes host that serves it. The saved connections below are this machine\'s list, shared with the Hermes Desktop app; other gateways are reached through this host.',
+  webappOauthPaste: {
+    title: 'Finish signing in',
+    description:
+      'If the sign-in tab ended on an address that would not load (this browser is not on the gateway\'s machine), paste that address here.',
+    placeholder: 'http://127.0.0.1:…/webapp/gateway-connections/oauth/callback?…',
+    finish: 'Finish',
+    failed: 'Could not finish signing in'
+  },
   webAccess: {
     title: 'Web access',
-    intro: 'Open Hermes on this computer from your phone or another computer, signed in with your Nous account. Whoever signs in can run commands on this computer.',
+    intro:
+      'Open Hermes on this computer from your phone or another computer, signed in with your Nous account. Whoever signs in can run commands on this computer.',
     failed: "Couldn't change web access",
     running: 'Running',
     stopped: 'Stopped',
@@ -27,8 +36,16 @@ export const enGatewayHost: GatewayHostTranslations = {
     unavailableDetail: reason => `The gateway couldn't serve the web app: ${reason}`,
     restartBusy: "Saved. A chat is running, so the gateway didn't restart. Choose Restart gateway once it ends.",
     restartFailed: "Saved, but the gateway couldn't restart. Choose Restart gateway to try again.",
+    restartFailedBecause: reason => `The gateway couldn't restart: ${reason}`,
     startTimedOut: "The gateway didn't serve the web app within 90 seconds.",
     stopTimedOut: "The gateway didn't stop serving the web app within 90 seconds.",
+    startStages: {
+      preparing: 'Getting the web app ready. Building it can take a few minutes.',
+      building: 'Building the web app. This can take a few minutes.',
+      registering: 'Setting up Nous sign-in for this address.',
+      restarting: 'Restarting the gateway to serve the web app.'
+    },
+    startElapsed: time => `${time} elapsed`,
     start: 'Start',
     stop: 'Stop',
     restartGateway: 'Restart gateway',
@@ -37,6 +54,10 @@ export const enGatewayHost: GatewayHostTranslations = {
     lanUnencrypted: 'The connection is not encrypted: others on this network could read what you send and receive.',
     noLan: 'This computer has no network address other devices can reach.',
     modePublic: 'My own URL',
-    modePublicDetail: port => `An HTTPS address you already run, such as Tailscale Serve or a tunnel, forwarding to http://127.0.0.1:${port}.`
+    modePublicDetail: port =>
+      `An HTTPS address you already run, such as Tailscale Serve or a tunnel, forwarding to http://127.0.0.1:${port}.`,
+    multiAccount: providers =>
+      `Sign-in through ${providers} can let in more than one account. Everyone who signs in acts as you, with the same chats, memory, agent and terminal. Give each person their own profile or Hermes instance.`,
+    multiAccountDocs: 'One owner per Hermes'
   }
 }

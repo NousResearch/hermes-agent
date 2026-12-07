@@ -1,5 +1,5 @@
 import { useIsMutating, useQuery } from '@tanstack/react-query'
-import { type ReactElement, useEffect, useRef, useState } from 'react'
+import { type ReactElement, type ReactNode, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { NEW_CHAT_ROUTE } from '@/app/routes'
@@ -12,6 +12,7 @@ import {
   useLocalModelsStatus,
   useLocalRuntimeJobs
 } from '@/store/local-runtime-jobs'
+import { usePortalShell } from '@/store/shell-variant'
 import type { LocalRuntimeJob } from '@/types/hermes'
 
 import { isActiveStatus } from './local-models-actions'
@@ -23,18 +24,25 @@ import { LocalModelsQuickstart } from './local-models-quickstart'
 import { LocalModelsRuntimeSection } from './local-models-runtime-section'
 import { SettingsContent, SettingsSkeleton } from './primitives'
 import { ActiveProfileNote } from './profile-scope'
+import { SettingsOverview } from './settings-card'
 
-export function LocalModelsSettings(): ReactElement {
+interface LocalModelsSettingsProps {
+  /** The standalone Providers page's sub-view switcher (Portal only). */
+  header?: ReactNode
+}
+
+export function LocalModelsSettings({ header }: LocalModelsSettingsProps = {}): ReactElement {
   const owner: LocalModelsOwner = useLocalModelsOwner()
 
   return (
     <LocalModelsOwnerProvider key={JSON.stringify(localModelsKey(owner))} value={owner}>
-      <ScopedLocalModelsSettings />
+      <ScopedLocalModelsSettings header={header} />
     </LocalModelsOwnerProvider>
   )
 }
 
-function ScopedLocalModelsSettings(): ReactElement {
+function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactElement {
+  const redesign = usePortalShell()
   const owner: LocalModelsOwner = useScopedLocalModelsOwner()
   const installStarting: boolean = useIsMutating({ mutationKey: localModelsKey(owner, 'install') }) > 0
   const { data: status } = useLocalModelsStatus(owner, true, true)
@@ -109,6 +117,7 @@ function ScopedLocalModelsSettings(): ReactElement {
   if ((qJob || (needsSetup && !configure && heroModel)) && !otherActiveJob && !installStarting && !failedInstall) {
     return (
       <LocalModelsQuickstart
+        header={header}
         heroModel={heroModel}
         job={qJob}
         lastError={lastError}
@@ -117,13 +126,20 @@ function ScopedLocalModelsSettings(): ReactElement {
     )
   }
 
-  return (
-    <SettingsContent>
-      <ActiveProfileNote className="mb-5" />
+  const sections = (
+    <>
       <LocalModelsRuntimeSection jobs={jobs} lastError={lastError} status={status} />
       <LocalModelsHardwareSection hardware={hardware} />
       <LocalModelsModelsSection catalog={catalog} jobs={jobs} lastError={lastError} status={status} />
       <LocalModelsBrowseSection />
+    </>
+  )
+
+  return (
+    <SettingsContent>
+      {header}
+      <ActiveProfileNote className={redesign ? undefined : 'mb-5'} />
+      {redesign ? <SettingsOverview>{sections}</SettingsOverview> : sections}
     </SettingsContent>
   )
 }

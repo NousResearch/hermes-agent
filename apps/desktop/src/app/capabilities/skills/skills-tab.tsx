@@ -1,14 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { ArchiveSkillConfirmDialog } from '@/app/learning/archive-skill-confirm-dialog'
-import { CodeEditor } from '@/components/chat/code-editor'
+import { CodeEditor, type CodeEditorApi } from '@/components/chat/code-editor'
 import { Button } from '@/components/ui/button'
 import { Loader } from '@/components/ui/loader'
 import { editLearningNode, getLearningNode, type ProfileScope, profileScopeKey, setSkillEnabled } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { Lock } from '@/lib/icons'
 import { queryClient } from '@/lib/query-client'
 import { invalidateSlashCompletions } from '@/lib/slash-completion-cache'
 import { notify, notifyError } from '@/store/notifications'
+import { $paneHeightOverride, setPaneHeightOverride } from '@/store/panes'
+import { usePortalShell } from '@/store/shell-variant'
 import type { SkillInfo } from '@/types/hermes'
 
 import { DetailPane, ListStripMenu, type ListStripMenuToggle } from '../../master-detail'
@@ -30,6 +33,10 @@ interface SkillsTabProps {
   installedPending?: boolean
   installedError?: unknown
   onRefresh: () => void
+  agentControls?: boolean
+  agentLayout?: boolean
+  drilldownActive?: boolean
+  onDrilldownChange?: (active: boolean) => void
 }
 
 /** One management controller for the unified catalog, remounted on scope changes
@@ -45,20 +52,31 @@ function ScopedSkillsTab({
   onQueryChange,
   skills,
   installedPending = false,
-  installedError
+  installedError,
+  agentControls = true,
+  agentLayout = false,
+  drilldownActive,
+  onDrilldownChange
 }: SkillsTabProps) {
   const { t } = useI18n()
+  // The redesign paints the catalog's frame at once; its add buttons wait for the installed list
+  // (disabled), so a spinner above the feed would only push the page down when it goes.
+  const redesign = usePortalShell()
   const mounted = useRef(true)
   const mutationBusy = useRef(false)
   const editorRequest = useRef(0)
+  const openingName = useRef<string | null>(null)
+  const editorApi = useRef<CodeEditorApi | null>(null)
+  const editorContainer = useRef<HTMLElement | null>(null)
   const saving = useRef(false)
   const [busy, setBusy] = useState(false)
+  const [editorLoading, setEditorLoading] = useState(false)
   const [skillEditor, setSkillEditor] = useState<null | { name: string }>(null)
   const [skillDraft, setSkillDraft] = useState('')
   const [skillSaving, setSkillSaving] = useState(false)
   const [archiveTarget, setArchiveTarget] = useState<null | string>(null)
 
-  // eslint-disable-next-line no-restricted-syntax -- lifecycle guard drops stale async completions; it does not mirror an atom
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- lifecycle guard drops stale async completions; it does not mirror an atom
   useEffect(() => {
     mounted.current = true
 
@@ -77,7 +95,7 @@ function ScopedSkillsTab({
   // The backend saves one disabled-list config value: serialize individual and
   // bulk changes together, not merely the members of a bulk action.
   async function applyEnabled(targets: SkillInfo[], enabled: boolean, bulk = false) {
-    if (mutationBusy.current || installedPending || installedError || targets.length === 0) {
+    if (!agentControls || mutationBusy.current || installedPending || installedError || targets.length === 0) {
       return
     }
 
@@ -147,12 +165,47 @@ function ScopedSkillsTab({
       )
   }
 
-  const openSkillEditor = async (name: string) => {
-    if (saving.current || skillEditor?.name === name) {
+  const expandSkillPaneIfCollapsed = () => {
+    const height = $paneHeightOverride('skill-editor').get()
+
+    if (height !== undefined && height <= 4) {
+      setPaneHeightOverride('skill-editor', undefined)
+    }
+  }
+
+  const focusSkillEditor = (inDialog: boolean) => {
+    if (!inDialog) {
+      expandSkillPaneIfCollapsed()
+    }
+
+    editorContainer.current?.scrollIntoView?.({ block: 'nearest' })
+    editorApi.current?.focus()
+  }
+
+  useLayoutEffect(() => {
+    if (skillEditor) {
+      editorContainer.current?.scrollIntoView?.({ block: 'nearest' })
+    }
+  }, [skillEditor])
+
+  const openSkillEditor = async (name: string, inDialog: boolean) => {
+    if (saving.current) {
+      return
+    }
+
+    if (skillEditor?.name === name) {
+      focusSkillEditor(inDialog)
+
+      return
+    }
+
+    if (openingName.current === name) {
       return
     }
 
     const request = ++editorRequest.current
+    openingName.current = name
+    setEditorLoading(true)
 
     try {
       const node = await getLearningNode(name, profile)
@@ -161,19 +214,33 @@ function ScopedSkillsTab({
         return
       }
 
+      if (!inDialog) {
+        expandSkillPaneIfCollapsed()
+      }
+
       setSkillEditor({ name })
       setSkillDraft(node.content)
     } catch (err) {
       if (mounted.current && request === editorRequest.current) {
         notifyError(err, name)
       }
+    } finally {
+      if (openingName.current === name) {
+        openingName.current = null
+      }
+
+      if (mounted.current && request === editorRequest.current) {
+        setEditorLoading(false)
+      }
     }
   }
 
-  const closeSkillEditor = () => {
+  const closeSkillEditor = useCallback(() => {
     editorRequest.current += 1
+    openingName.current = null
+    setEditorLoading(false)
     setSkillEditor(null)
-  }
+  }, [])
 
   const saveSkillEdit = async () => {
     if (!skillEditor || saving.current) {
@@ -224,8 +291,8 @@ function ScopedSkillsTab({
     <CatalogAlert onRetry={onRefresh} retryLabel={t.skills.refresh} title={t.skills.skillsLoadFailed}>
       {installedError instanceof Error ? installedError.message : null}
     </CatalogAlert>
-  ) : installedPending ? (
-    <Loader className="mx-auto my-2 size-6 text-(--ui-text-tertiary)" label={t.skills.loading} type="rose-curve" />
+  ) : installedPending && !redesign ? (
+    <Loader className="mx-auto my-2 grid size-6 text-(--ui-text-tertiary)" label={t.skills.loading} type="rose-curve" />
   ) : null
 
   return (
@@ -234,82 +301,132 @@ function ScopedSkillsTab({
         actions={
           <>
             <UpdateSkillsButton profile={profile} />
-            <ListStripMenu
-              items={[
-                {
-                  disabled: controlsDisabled || !skills.some(skill => skill.enabled && usageOf(skill) === 0),
-                  label: t.skills.disableUnused,
-                  onSelect: () =>
-                    void applyEnabled(
-                      skills.filter(skill => skill.enabled && usageOf(skill) === 0),
-                      false,
-                      true
-                    )
-                }
-              ]}
-              label={t.skills.tabSkills}
-              toggle={bulkSwitch}
-            />
+            {agentControls && (
+              <ListStripMenu
+                items={[
+                  {
+                    disabled: controlsDisabled || !skills.some(skill => skill.enabled && usageOf(skill) === 0),
+                    label: t.skills.disableUnused,
+                    onSelect: () =>
+                      void applyEnabled(
+                        skills.filter(skill => skill.enabled && usageOf(skill) === 0),
+                        false,
+                        true
+                      )
+                  }
+                ]}
+                label={t.skills.tabSkills}
+                toggle={bulkSwitch}
+              />
+            )}
           </>
         }
+        agentLayout={agentLayout}
+        drilldownActive={drilldownActive}
         installedPending={installedPending || Boolean(installedError)}
         notice={notice}
+        onDetailEscape={() => {
+          if (!skillEditor) {
+            return false
+          }
+
+          closeSkillEditor()
+
+          return true
+        }}
+        onDetailExit={closeSkillEditor}
+        onDrilldownChange={onDrilldownChange}
         onQueryChange={onQueryChange}
         profile={profile}
         query={query}
-        renderInstalledAction={skill => (
-          <CatalogSwitch
-            aria-label={skill.name}
-            checked={skill.enabled}
-            disabled={controlsDisabled}
-            onCheckedChange={enabled => void applyEnabled([skill], enabled)}
-            size="xs"
-          />
-        )}
-        renderInstalledDetail={skill => (
-          <>
-            {usageOf(skill) > 0 && (
-              <p className="text-xs text-(--ui-text-tertiary)">{t.skills.usageCount(usageOf(skill))}</p>
-            )}
-            <SkillDetail
-              onArchive={() => {
-                if (!saving.current) {
-                  setArchiveTarget(skill.name)
-                }
-              }}
-              onEdit={() => void openSkillEditor(skill.name)}
-              profile={profile}
-              skill={skill}
+        renderDetailPane={skill =>
+          skillEditor?.name === skill.name ? (
+            <SkillEditor
+              apiRef={editorApi}
+              draft={skillDraft}
+              mode="pane"
+              name={skill.name}
+              onCancel={closeSkillEditor}
+              onChange={setSkillDraft}
+              onSave={() => void saveSkillEdit()}
+              saving={skillSaving}
             />
-            <p className="text-xs text-(--ui-text-tertiary)">{t.skills.changesApplyNewSessions}</p>
-            {skillEditor?.name === skill.name && (
-              <DetailPane
-                actions={
-                  <Button disabled={skillSaving} onClick={() => void saveSkillEdit()} size="xs">
-                    {skillSaving ? t.common.saving : t.common.save}
-                  </Button>
-                }
-                id="skill-editor"
-                onClose={closeSkillEditor}
-                title={
-                  <span className="text-[0.68rem] font-normal text-muted-foreground/60">
-                    {skillEditor.name}/SKILL.md
-                  </span>
-                }
-              >
-                <CodeEditor
-                  disabled={skillSaving}
-                  filePath="SKILL.md"
-                  initialValue={skillDraft}
-                  key={skillEditor.name}
-                  onCancel={closeSkillEditor}
-                  onChange={setSkillDraft}
-                  onSave={() => void saveSkillEdit()}
+          ) : null
+        }
+        renderInstalledAction={(skill, surface = 'item') => {
+          // Inside the detail view the interactive Lock/Locked toggle lives in SkillDetail;
+          // never place an inert padlock glyph in the dialog title row beside Close.
+          const showIndicator = surface !== 'detail' && Boolean(skill.locked)
+
+          if (!showIndicator && !agentControls) {
+            return false
+          }
+
+          return (
+            <span className="inline-flex items-center gap-2">
+              {showIndicator && (
+                <span
+                  aria-label={t.skills.locked}
+                  className="inline-flex text-(--ui-text-tertiary)"
+                  data-slot="skill-locked-indicator"
+                  role="img"
+                  title={t.skills.lockHint}
+                >
+                  <Lock className="size-3.5" />
+                </span>
+              )}
+              {agentControls && (
+                <CatalogSwitch
+                  aria-label={skill.name}
+                  checked={skill.enabled}
+                  disabled={controlsDisabled}
+                  onCheckedChange={enabled => void applyEnabled([skill], enabled)}
+                  size="xs"
                 />
-              </DetailPane>
-            )}
-          </>
-        )}
+              )}
+            </span>
+          )
+        }}
+        renderInstalledDetail={(skill, inDialog) => {
+          const editing = skillEditor?.name === skill.name
+
+          const inlineEditor =
+            inDialog && editing ? (
+              <SkillEditor
+                apiRef={editorApi}
+                containerRef={editorContainer}
+                draft={skillDraft}
+                mode="inline"
+                name={skill.name}
+                onCancel={closeSkillEditor}
+                onChange={setSkillDraft}
+                onSave={() => void saveSkillEdit()}
+                saving={skillSaving}
+              />
+            ) : null
+
+          return (
+            <>
+              {usageOf(skill) > 0 && (
+                <p className="text-xs text-(--ui-text-tertiary)">{t.skills.usageCount(usageOf(skill))}</p>
+              )}
+              <SkillDetail
+                editing={editing}
+                editLoading={editorLoading}
+                editor={inlineEditor}
+                onArchive={() => {
+                  if (!saving.current) {
+                    setArchiveTarget(skill.name)
+                  }
+                }}
+                onEdit={() => void openSkillEditor(skill.name, Boolean(inDialog))}
+                profile={profile}
+                skill={skill}
+              />
+              <p className="text-xs text-(--ui-text-tertiary)">{t.skills.changesApplyNewSessions}</p>
+            </>
+          )
+        }}
         skills={skills}
       />
       {archiveTarget && (
@@ -360,5 +477,76 @@ function ScopedSkillsTab({
         />
       )}
     </>
+  )
+}
+
+interface SkillEditorProps {
+  apiRef: RefObject<CodeEditorApi | null>
+  containerRef?: RefObject<HTMLElement | null>
+  draft: string
+  mode: 'inline' | 'pane'
+  name: string
+  onCancel: () => void
+  onChange: (value: string) => void
+  onSave: () => void
+  saving: boolean
+}
+
+function SkillEditor({
+  apiRef,
+  containerRef,
+  draft,
+  mode,
+  name,
+  onCancel,
+  onChange,
+  onSave,
+  saving
+}: SkillEditorProps) {
+  const { t } = useI18n()
+  const title = `${name}/SKILL.md`
+  const saveButton = (
+    <Button disabled={saving} onClick={onSave} size="xs">
+      {saving ? t.common.saving : t.common.save}
+    </Button>
+  )
+  const editor = (
+    <CodeEditor
+      apiRef={apiRef}
+      disabled={saving}
+      filePath="SKILL.md"
+      framed={mode === 'inline'}
+      initialValue={draft}
+      key={name}
+      onCancel={onCancel}
+      onChange={onChange}
+      onSave={onSave}
+    />
+  )
+
+  if (mode === 'pane') {
+    return (
+      <DetailPane
+        actions={saveButton}
+        id="skill-editor"
+        onClose={onCancel}
+        title={<span className="text-[0.68rem] font-normal text-muted-foreground/60">{title}</span>}
+      >
+        {editor}
+      </DetailPane>
+    )
+  }
+
+  return (
+    <section aria-label={title} className="grid gap-2" data-slot="skill-editor" ref={containerRef}>
+      <div className="flex items-center gap-2">
+        <span className="min-w-0 flex-1 truncate font-mono text-xs text-(--ui-text-tertiary)">{title}</span>
+        <Button disabled={saving} onClick={onCancel} size="xs" variant="ghost">
+          {t.common.cancel}
+        </Button>
+        {saveButton}
+      </div>
+      <div className="h-[min(20rem,40vh)] min-h-48">{editor}</div>
+    </section>
   )
 }

@@ -361,7 +361,7 @@ class TestDefaultModelFromCache:
             fetch.assert_not_called()
 
 
-    def test_shipped_manifest_labels_glm52_default(self, isolated_home):
+    def test_shipped_manifest_labels_the_silent_default(self, isolated_home):
         """Contract with the in-repo manifest: both provider blocks label the
         same default entry the code constant points at."""
         from hermes_cli import model_catalog
@@ -432,12 +432,10 @@ class TestRefreshCadence:
         with patch.object(model_catalog, "_load_catalog_config", return_value={
             "enabled": True, "url": "http://master", "ttl_hours": 1.0, "providers": {},
         }), patch.object(model_catalog, "get_catalog", return_value=_valid_manifest()) as gc, \
-             patch("hermes_cli.models.fetch_openrouter_models") as orm, \
-             patch("hermes_cli.models.fetch_nous_recommended_models") as nous:
+             patch("hermes_cli.models.fetch_openrouter_models") as orm:
             assert model_catalog.refresh_catalogs() is True
         gc.assert_called_once_with(force_refresh=True)
         orm.assert_called_once_with(force_refresh=True)
-        nous.assert_called_once_with(force_refresh=True)
 
 
 class TestIntegrationWithModelsModule:
@@ -707,36 +705,3 @@ class TestManifestMatchesInRepoLists:
             "Run: python scripts/build_model_catalog.py && "
             "git add website/static/api/model-catalog.json"
         )
-
-    def test_inclusion_ling_free_is_curated_and_published(self):
-        """inclusionai/ling-3.0-flash:free must reach the picker from BOTH sources (#73686).
-
-        The model works when named explicitly via ``hermes config set model.default`` but was
-        absent from the curated fallback list, so the runtime fetcher's stale-while-revalidate
-        and offline floors never offered it in the Desktop model picker. The static list is
-        the floor; the published manifest is what fresh installs fetch — both must carry it.
-        """
-        from hermes_cli.models_catalog_static import OPENROUTER_MODELS
-
-        curated_ids = [mid for mid, _desc in OPENROUTER_MODELS]
-        assert "inclusionai/ling-3.0-flash:free" in curated_ids
-
-        repo_root = Path(__file__).resolve().parents[2]
-        manifest_path = repo_root / "website" / "static" / "api" / "model-catalog.json"
-        if not manifest_path.exists():
-            pytest.skip(f"manifest missing at {manifest_path}")
-        with open(manifest_path, encoding="utf-8") as fh:
-            manifest_ids = [
-                entry["id"]
-                for entry in json.load(fh)["providers"]["openrouter"]["models"]
-            ]
-        assert "inclusionai/ling-3.0-flash:free" in manifest_ids
-
-    def test_nous_lists_portal_served_muse_spark_but_not_contributor_twins(self):
-        """The Portal serves plain muse-spark 1.2/1.3; only the -contributor twins are OpenRouter-only."""
-        from hermes_cli.models_catalog_static import _PROVIDER_MODELS
-
-        nous = _PROVIDER_MODELS["nous"]
-        for version in ("1.2", "1.3"):
-            assert f"meta/muse-spark-{version}" in nous
-            assert f"meta/muse-spark-{version}-contributor" not in nous

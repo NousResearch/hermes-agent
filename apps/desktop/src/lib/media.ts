@@ -1,11 +1,11 @@
 import { fileUrlToNativePath, LOCAL_CONNECTION_ID } from '@hermes/shared'
 
-import { capabilityScoped, hermesApi, type OwnerScope } from '@/api/client'
+import { capabilityScoped, hermesApi, type OwnerScope, sessionFileOwnerScope } from '@/api/client'
 import type { HermesConnection } from '@/global'
 import { translateNow } from '@/i18n'
-import { desktopFsCacheKey, isReadFileErrorResult, readDesktopFileDataUrl } from '@/lib/desktop-fs'
+import { desktopFsCacheKey, type DesktopFsSessionScope, isReadFileErrorResult, readDesktopFileDataUrl } from '@/lib/desktop-fs'
+import { hostHas } from '@/lib/host-capabilities'
 import { LruCache } from '@/lib/lru-cache'
-import { isBrowserHostedDesktop } from '@/lib/platform'
 import { capitalize } from '@/lib/text'
 import { notify, notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
@@ -38,8 +38,38 @@ const MEDIA_BY_EXT: Record<string, MediaInfo> = {
   webp: { kind: 'image', mime: 'image/webp' }
 }
 
+// A native path may contain a literal `#` or `?` (`C:\Music\track #07.mp3`).
+// Cutting the path there drops the extension, so a playable file is typed as
+// a plain file. A real URL still loses its query and fragment first.
+function pathExtension(path: string, known: (ext: string) => boolean): string | undefined {
+  const extOf = (value: string): string | undefined => {
+    const base = value.split(/[\\/]/).pop() ?? ''
+    const dot = base.lastIndexOf('.')
+
+    if (dot <= 0 || dot === base.length - 1) {
+      return undefined
+    }
+
+    return base.slice(dot + 1).toLowerCase()
+  }
+
+  const isUrl = /^[a-z][a-z0-9+.-]*:/i.test(path) && !/^[a-z]:[\\/]/i.test(path)
+
+  if (isUrl) {
+    return extOf(path.split(/[?#]/, 1)[0] ?? '')
+  }
+
+  const literal = extOf(path)
+
+  if (literal && known(literal)) {
+    return literal
+  }
+
+  return extOf(path.split(/[?#]/, 1)[0] ?? '')
+}
+
 function mediaInfo(path: string): MediaInfo | undefined {
-  const ext = path.split(/[?#]/, 1)[0]?.split('.').pop()?.toLowerCase()
+  const ext = pathExtension(path, value => Object.prototype.hasOwnProperty.call(MEDIA_BY_EXT, value))
 
   return ext ? MEDIA_BY_EXT[ext] : undefined
 }
@@ -54,7 +84,7 @@ export function mediaKind(path: string): MediaKind {
 const MARKDOWN_EXTENSIONS = new Set(['md', 'markdown', 'mdown', 'mkd'])
 
 export function isMarkdownDocumentPath(path: string): boolean {
-  const ext = path.split(/[?#]/, 1)[0]?.split('.').pop()?.toLowerCase()
+  const ext = pathExtension(path, value => MARKDOWN_EXTENSIONS.has(value))
 
   return ext ? MARKDOWN_EXTENSIONS.has(ext) : false
 }
@@ -78,6 +108,75 @@ export function mediaName(path: string): string {
 
 export function mediaMarkdownHref(path: string): string {
   return `#media:${encodeURIComponent(path)}`
+}
+
+const MEDIA_IMAGE_HREF_PREFIX = '#media-image:'
+const LOCAL_FILESYSTEM_IMAGE_TARGET_RE = /^(?:\/(?!(?:[/\\]|%2f|%5c))|~\/|[a-z]:[\\/])/i
+const REMOTE_UNC_OR_MIXED_PREFIX_RE = /^(?:[\\/]{2}|[\\/](?:%2f|%5c))/i
+
+/** Whether a markdown or tool image path targets the local filesystem rather
+ *  than a remote UNC/SMB share (`\\host\share`, `file://host/...`,
+ *  `file:////host/...`, `/\host\...`). Auto-rendered images must never open
+ *  outbound SMB sessions on Windows. */
+export function isLocalFilesystemImageTarget(target: string): boolean {
+  const trimmed = target.trim()
+
+  if (!trimmed) {
+    return false
+  }
+
+  if (/^file:/i.test(trimmed)) {
+    if (!/^file:\/\/\//i.test(trimmed)) {
+      return false
+    }
+
+    try {
+      const parsed = new URL(trimmed)
+
+      if (parsed.protocol !== 'file:' || parsed.hostname !== '') {
+        return false
+      }
+
+      if (!parsed.pathname.startsWith('/') || parsed.pathname.startsWith('//')) {
+        return false
+      }
+    } catch {
+      return false
+    }
+
+    const nativePath = fileUrlToNativePath(trimmed)
+
+    return Boolean(nativePath && !REMOTE_UNC_OR_MIXED_PREFIX_RE.test(nativePath))
+  }
+
+  return LOCAL_FILESYSTEM_IMAGE_TARGET_RE.test(trimmed)
+}
+
+/** Whether a candidate image/media src names a remote UNC/SMB or remote-host
+ *  `file://` path (including mixed `\/`, `/\`, and percent-encoded separator
+ *  prefixes) that must not be auto-fetched on render. */
+export function isBlockedRemoteFileMediaPath(target: string): boolean {
+  const trimmed = target.trim()
+
+  if (!trimmed) {
+    return false
+  }
+
+  if (REMOTE_UNC_OR_MIXED_PREFIX_RE.test(trimmed)) {
+    return true
+  }
+
+  return isFileMediaPath(trimmed) && !isLocalFilesystemImageTarget(trimmed)
+}
+
+export function mediaImageMarkdownHref(path: string): string {
+  // Escape `~` and parentheses so home-relative paths (`~/...`) and filenames
+  // like `Screenshot (1).png` cannot trigger GFM strikethrough, lone-tilde
+  // escaping, or premature Markdown link termination.
+  return `${MEDIA_IMAGE_HREF_PREFIX}${encodeURIComponent(path)
+    .replace(/~/g, '%7E')
+    .replace(/\(/g, '%28')
+    .replace(/\)/g, '%29')}`
 }
 
 /**
@@ -110,57 +209,77 @@ export function isFileMediaPath(path: string): boolean {
   return /^(?:file:|\/|~\/|[a-z]:[\\/]|\\\\)/i.test(path)
 }
 
-export async function resolveMediaDisplaySrc(path: string, owner?: OwnerScope): Promise<string> {
-  if (isInlineMediaSrc(path) || !isFileMediaPath(path)) {
-    return path
-  }
+type NativeReadFileDataUrl = NonNullable<NonNullable<typeof window.hermesDesktop>['readFileDataUrl']>
 
-  // An explicit local owner is this device, even with a remote foreground.
-  // Keep the native reader and its configured size cap; the backend preview
-  // endpoint has a separate fixed limit. A browser page's local connection is
-  // the serving backend instead, whose bridge reads follow the foreground
-  // profile; it takes the owner-pinned read below.
-  if (
-    owner?.connectionId === LOCAL_CONNECTION_ID &&
-    !isBrowserHostedDesktop() &&
-    window.hermesDesktop?.readFileDataUrl
-  ) {
-    const dataUrl = await window.hermesDesktop.readFileDataUrl(filePathFromMediaPath(path))
-
-    if (isReadFileErrorResult(dataUrl)) {
-      throw new Error(dataUrl.message || `Media file read failed: ${dataUrl.error}`)
-    }
-
-    return dataUrl
-  }
-
-  // A tile can belong to a different gateway than the foreground. Pin both
-  // halves at read admission rather than resolving them when the read settles.
-  if (window.hermesDesktop && (owner?.connectionId || owner?.profile)) {
-    const result = await hermesApi<string | { dataUrl?: string }>({
-      path: `/api/fs/read-data-url?path=${encodeURIComponent(filePathFromMediaPath(path))}`,
-      ...(owner.connectionId ? { connectionId: owner.connectionId } : {}),
-      ...(owner.profile ? { profile: owner.profile } : {})
-    })
-
-    return typeof result === 'string' ? result : result.dataUrl || ''
-  }
-
-  if (window.hermesDesktop && isRemoteGateway()) {
-    return gatewayMediaDataUrl(path)
-  }
-
-  if (!window.hermesDesktop?.readFileDataUrl) {
-    return mediaExternalUrl(path)
-  }
-
-  const dataUrl = await window.hermesDesktop.readFileDataUrl(filePathFromMediaPath(path))
+async function readNativeHostMediaDataUrl(readFileDataUrl: NativeReadFileDataUrl, path: string): Promise<string> {
+  const dataUrl = await readFileDataUrl(filePathFromMediaPath(path))
 
   if (isReadFileErrorResult(dataUrl)) {
     throw new Error(dataUrl.message || `Media file read failed: ${dataUrl.error}`)
   }
 
   return dataUrl
+}
+
+async function readOwnerMediaDataUrl(path: string, via: OwnerScope, sessionId?: string): Promise<string> {
+  const query = `path=${encodeURIComponent(filePathFromMediaPath(path))}${
+    sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : ''
+  }`
+
+  const result = await hermesApi<string | { dataUrl?: string }>({
+    path: `/api/fs/read-data-url?${query}`,
+    ...(via.connectionId ? { connectionId: via.connectionId } : {}),
+    ...(via.profile ? { profile: via.profile } : {})
+  })
+
+  return typeof result === 'string' ? result : result.dataUrl || ''
+}
+
+export async function resolveMediaDisplaySrc(path: string, owner?: OwnerScope, sessionId?: string): Promise<string> {
+  if (isInlineMediaSrc(path) || !isFileMediaPath(path)) {
+    return path
+  }
+
+  // A Docker agent's /workspace is its session's own sandbox. Only send
+  // session_id alongside the profile/connection proven to own it; when the
+  // owner is unknown, keep the read sessionless (#0ecbd041526).
+  // sessionFileOwnerScope omits connectionId when the session lives on the
+  // ambient connection, so restore LOCAL_CONNECTION_ID on local Electron
+  // sessions to keep them on the native reader (honoring Settings size limits).
+  const session = sessionId ? sessionFileOwnerScope(sessionId) : null
+  const via: OwnerScope | undefined = session
+    ? {
+        ...session,
+        ...(!session.connectionId && !isRemoteGateway() ? { connectionId: LOCAL_CONNECTION_ID } : {})
+      }
+    : owner
+  const scopedSessionId = session && sessionId ? sessionId : undefined
+  const nativeReader = window.hermesDesktop?.readFileDataUrl
+
+  // An explicit local owner is this device, even with a remote foreground.
+  // Keep the native reader and its configured size cap; the backend preview
+  // endpoint has a separate fixed limit. A browser page's local connection is
+  // the serving backend instead, whose bridge reads follow the foreground
+  // profile; it takes the owner-pinned read below.
+  if (via?.connectionId === LOCAL_CONNECTION_ID && hostHas('nativeHostFiles') && nativeReader) {
+    return readNativeHostMediaDataUrl(nativeReader, path)
+  }
+
+  // A tile can belong to a different gateway than the foreground. Pin both
+  // halves at read admission rather than resolving them when the read settles.
+  if (window.hermesDesktop && (via?.connectionId || via?.profile)) {
+    return readOwnerMediaDataUrl(path, via, scopedSessionId)
+  }
+
+  if (window.hermesDesktop && isRemoteGateway()) {
+    return gatewayMediaDataUrl(path, scopedSessionId ? { sessionId: scopedSessionId } : undefined)
+  }
+
+  if (!nativeReader) {
+    return mediaExternalUrl(path)
+  }
+
+  return readNativeHostMediaDataUrl(nativeReader, path)
 }
 
 export interface MediaImageDimensions {
@@ -174,7 +293,12 @@ export interface MediaImageDimensions {
 // of reserving a frame that collapses again.
 const imageDimensions = new LruCache<string, 'broken' | MediaImageDimensions>(512)
 
-export function mediaImageKey(path: string, connection: HermesConnection | null, owner?: OwnerScope): string {
+export function mediaImageKey(
+  path: string,
+  connection: HermesConnection | null,
+  owner?: OwnerScope,
+  sessionId?: string
+): string {
   // File reads ignore URL query/fragment, but callers can use them to identify
   // a new revision. Keep them in the geometry key while joining proven aliases.
   const revision = /^file:/i.test(path) ? (path.match(/[?#].*$/)?.[0] ?? '') : ''
@@ -185,7 +309,8 @@ export function mediaImageKey(path: string, connection: HermesConnection | null,
       desktopFsCacheKey(connection && { ...connection, profile: owner?.profile ?? connection.profile }),
     owner?.profile ?? connection?.profile ?? '',
     mediaSourceIdentity(path),
-    revision
+    revision,
+    ...(sessionId ? [sessionId] : [])
   ])
 }
 
@@ -239,7 +364,7 @@ export function rememberMediaImageFailure(key: string): void {
 // Audio/video need a seekable source instead of a whole-file data URL. Keep
 // remote URLs untouched. The Webapp supplies an authenticated HTTP source;
 // Electron's media protocol reads local files or proxies remote gateways.
-export async function resolveMediaPlaybackSrc(path: string, owner?: OwnerScope): Promise<string> {
+export async function resolveMediaPlaybackSrc(path: string, owner?: OwnerScope, sessionId?: string): Promise<string> {
   if (isInlineMediaSrc(path)) {
     return path
   }
@@ -247,34 +372,43 @@ export async function resolveMediaPlaybackSrc(path: string, owner?: OwnerScope):
   if (window.hermesDesktop && ['audio', 'video'].includes(mediaKind(path))) {
     if (window.hermesDesktop.getGatewayFileStreamUrl) {
       const conn = $connection.get()
+      // A Docker agent's /workspace is its session's own sandbox. The session id goes only with
+      // the profile that owns it; with no known owner the clip names no session.
+      const session = sessionId ? sessionFileOwnerScope(sessionId) : null
+      const via = session ?? owner
 
       // A tile keeps its owner's profile for every ticket, renewals included, as its image reads do.
       return window.hermesDesktop.getGatewayFileStreamUrl({
-        connectionId: owner?.connectionId || conn?.connectionId,
+        connectionId: via?.connectionId || conn?.connectionId,
         // The gateway OS owns file-URI conversion, including drive letters and UNC hosts.
         path,
-        profile: owner?.profile || conn?.profile
+        profile: via?.profile || conn?.profile,
+        ...(session ? { sessionId } : {})
       })
     }
 
     return isRemoteGateway() ? mediaGatewayStreamUrl(path) : mediaStreamUrl(path)
   }
 
-  return resolveMediaDisplaySrc(path, owner)
+  return resolveMediaDisplaySrc(path, owner, sessionId)
 }
 
 // Resolve a media path to a URL the shell can open. Remote mode rewrites
 // gateway-local paths to an authenticated /api/files/download URL (the file
 // lives on the gateway, not this disk); local mode keeps the file:// form.
+// The browser-hosted Desktop's token grants host shells and never enters a
+// URL: its gateway files save through the ticketed bridge
+// (downloadGatewayMediaFile) instead. A data: or blob: URL is no gateway
+// path: it stays as it is, on every host.
 export function mediaExternalUrl(path: string): string {
-  if (/^https?:/i.test(path)) {
+  if (/^(?:https?|data|blob):/i.test(path)) {
     return path
   }
 
   if (isRemoteGateway()) {
     const conn = $connection.get()
 
-    if (conn?.baseUrl && conn.token) {
+    if (conn?.baseUrl && conn.token && hostHas('urlTokenAuth')) {
       const file = encodeURIComponent(filePathFromMediaPath(path))
 
       return `${conn.baseUrl}/api/files/download?path=${file}&token=${encodeURIComponent(conn.token)}`
@@ -326,6 +460,24 @@ export function mediaPathFromMarkdownHref(href?: string): string | null {
   }
 }
 
+export function mediaImagePathFromMarkdownHref(href?: string): string | null {
+  if (!href?.startsWith(MEDIA_IMAGE_HREF_PREFIX)) {
+    return null
+  }
+
+  try {
+    const decoded = decodeURIComponent(href.slice(MEDIA_IMAGE_HREF_PREFIX.length))
+
+    // Only accept local filesystem destinations that `rewriteFilesystemImages`
+    // emits; reject hand-authored remote/protocol-relative/data URLs and UNC or
+    // remote-host file:// targets so they cannot bypass Streamdown's hardening
+    // or trigger zero-click Windows SMB authentication.
+    return isLocalFilesystemImageTarget(decoded) ? decoded.trim() : null
+  } catch {
+    return null
+  }
+}
+
 // A drive or UNC URL becomes its Windows path (`C:\…`, `\\host\share\…`): the
 // desktop fs bridge and the gateway's fs routes open those on Windows, while
 // the URL's own `/C:/…` pathname opens nothing there. A URL that does not
@@ -348,8 +500,8 @@ export function isRemoteGateway(): boolean {
 // bridge. Remote Desktop artifacts can live anywhere the gateway can read
 // (workspace, skills, ~/.hermes/cache, etc.); /api/media is intentionally
 // narrower and rejects non-images plus images outside its media roots.
-export async function gatewayMediaDataUrl(path: string): Promise<string> {
-  return readDesktopFileDataUrl(filePathFromMediaPath(path))
+export async function gatewayMediaDataUrl(path: string, scope?: DesktopFsSessionScope): Promise<string> {
+  return readDesktopFileDataUrl(filePathFromMediaPath(path), scope)
 }
 
 /** Retry an inline remote image through the gateway's authenticated proxy

@@ -77,7 +77,7 @@ print(js("[...document.querySelectorAll('article h2 a')].slice(0, 10).map(a => a
 **使用哪个 Chromium。** Hermes 按顺序选择第一个存在的：
 
 1. `browser.executable_path`（如已设置）。
-2. Hermes 包管理器安装的 Chromium（Chrome for Testing）——安装脚本和 `hermes update` 默认会安装它。
+2. Hermes 包管理器安装的 Chromium（Chrome for Testing）——源码安装脚本和 `hermes update` 默认会安装它。桌面应用安装包（macOS、Windows 和 Linux）不预装它：首次使用浏览器时会自动下载（约 200 MB，受 `security.allow_lazy_installs` 控制）到 Hermes 的可写工具目录（macOS/Linux 为 `~/.hermes/tools`，Windows 为 `%LOCALAPPDATA%\hermes\tools`）。
 3. 官方 Docker 镜像中的 `/etc/hermes/chromium-executable-path`。
 4. `PATH` 上的系统 `chromium` / `chromium-browser`（Android/Termux，以及包管理器没有 Chromium 构建的平台）。
 
@@ -207,7 +207,7 @@ browser:
 
 禁用自动路由后，私有 URL 将被拒绝并返回 `"Blocked: URL targets a private or internal address"`，除非同时设置 `browser.allow_private_urls: true`（允许云端提供商尝试访问，但通常无法成功，因为 Browserbase 等无法访问您的 LAN）。
 
-辅助进程就是[上文](#local-chromium-default)所述的本地 Chromium，因此需要安装该 Chromium。从公网 URL 导航后重定向到私有地址的情况仍会被阻止（无法通过公网路径的重定向访问 LAN）。
+辅助进程就是[上文](#local-chromium-default)所述的本地 Chromium，因此需要安装该 Chromium。
 
 ## 真实 profile 浏览（使用您自己的登录状态） {#real-profile-browsing-use-your-own-logins}
 

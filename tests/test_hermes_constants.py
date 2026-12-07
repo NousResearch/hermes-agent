@@ -656,3 +656,35 @@ class TestProjectVenvDirOutOfTree:
         assert hermes_constants.project_venv_dir(other) is None
         (checkout / ".venv").mkdir()
         assert hermes_constants.project_venv_dir(checkout) == checkout / ".venv"
+
+
+@pytest.mark.parametrize("name", ["HERMES_MANAGED_DIR", "hermes_managed_dir", "Hermes_Home", "HERMES_HOME"])
+def test_is_launch_only_env_key_folds_case(name):
+    """Windows env names are case-insensitive, so every guard must fold case (#135200)."""
+    assert hermes_constants.is_launch_only_env_key(name)
+
+
+@pytest.mark.parametrize("name", ["HERMES_MANAGED_DIRX", "HERMES_HOMEDIR", "PATH", ""])
+def test_is_launch_only_env_key_rejects_other_names(name):
+    assert not hermes_constants.is_launch_only_env_key(name)
+
+
+class TestProfileCliSelector:
+    """Copy-paste guidance must reach the profile that produced it, not the sticky one."""
+
+    @pytest.mark.parametrize("sticky, expected", [(None, ""), ("default", ""), ("work", "-p default ")])
+    def test_default_home_names_itself_only_when_another_profile_is_sticky(
+            self, tmp_path, monkeypatch, sticky, expected):
+        root = tmp_path / ".hermes"
+        (root / "profiles" / "work").mkdir(parents=True)
+        if sticky is not None:
+            (root / "active_profile").write_text(sticky + "\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(root))
+        assert hermes_constants.profile_cli_selector() == expected
+
+    def test_named_profile_home_keeps_its_own_selector(self, tmp_path, monkeypatch):
+        root = tmp_path / ".hermes"
+        (root / "profiles" / "work").mkdir(parents=True)
+        (root / "active_profile").write_text("other\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(root / "profiles" / "work"))
+        assert hermes_constants.profile_cli_selector() == "-p work "

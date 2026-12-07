@@ -58,18 +58,20 @@ def _form_carries_secret(url: str) -> bool:
         return True
     lo, hi = head.start(1) + head.group(1).rfind("@") + 1, head.end()  # host start, path end
     # One scan over the original string, so plugin lookarounds see the real context.
-    strict = [(m.start(1), m.end(1)) for m in _strict_starts_matcher(_strict_patterns()).finditer(url)]
-    starts = [s for s, _ in strict]
-    longest = max((e - s for s, e in strict), default=0)
+    # Starts come out ascending; reach[i] is the furthest end among the first i + 1 matches, so
+    # one bisect answers "does any strict match overlap this one" however long a glued match is.
+    starts, reach = [], []
+    for sm in _strict_starts_matcher(_strict_patterns()).finditer(url):
+        starts.append(sm.start(1))
+        reach.append(max(sm.end(1), reach[-1] if reach else 0))
 
     def excused(m: re.Match) -> bool:
         token = m.group(1)
         if not (lo <= m.start(1) and m.end(1) <= hi and re.fullmatch(redact._GENERIC_SK_PATTERN, token)
                 and _reads_as_words(token)):
             return False
-        first = bisect.bisect_left(starts, m.start(1) - longest)
-        last = bisect.bisect_left(starts, m.end(1))
-        return all(e <= m.start(1) for _, e in strict[first:last])
+        before_end = bisect.bisect_left(starts, m.end(1))
+        return before_end == 0 or reach[before_end - 1] <= m.start(1)
 
     return not all(excused(m) for m in matches)
 

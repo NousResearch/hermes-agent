@@ -54,3 +54,26 @@ it("a real failure ends the user's one attempt with its reason, no retry storm",
     true
   )
 })
+
+it("switching the window to another machine ends the old wake: it never reconnects the new one", async () => {
+  vi.useFakeTimers()
+  $connectionsRegistry.set({
+    connections: [
+      { cloudAccountId: 'acct', cloudMachineId: 'm1', id: 'night-owl', kind: 'remote', label: 'Night owl' },
+      { cloudAccountId: 'acct', cloudMachineId: 'm2', id: 'day-owl', kind: 'remote', label: 'Day owl' }
+    ],
+    primary: 'night-owl'
+  } as never)
+  setGatewayState('closed')
+  // Night owl is still cold-starting; the user then moves the window to Day owl.
+  attempts.fail = () => {
+    setGatewayState('closed')
+    $connectionsRegistry.set({ ...($connectionsRegistry.get() as object), primary: 'day-owl' } as never)
+  }
+
+  const done = redialParkedCloudWindowMachine()
+  await vi.advanceTimersByTimeAsync(125_000)
+  await done
+
+  expect(attempts.count).toBe(1)
+})

@@ -1041,7 +1041,7 @@ class GatewayAgent:
         self._turn.seen.add(str(text or "").strip())
         if self.interim_assistant_callback is not None:
             self.interim_assistant_callback(text, already_streamed=bool(payload.get("already_streamed")))
-        elif text and str(text).strip():
+        elif not payload.get("already_streamed") and text and str(text).strip():
             self._emit_print(text)
 
     def _on_tool_generating(self, payload, stream_callback, starts):

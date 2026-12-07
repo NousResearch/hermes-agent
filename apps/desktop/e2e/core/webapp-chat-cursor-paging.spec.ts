@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 
-import { expect, test } from '@playwright/test'
+import { expect, type Locator, type Page, test } from '@playwright/test'
 
 import { coreAppEnv, REPO_ROOT, webappLaunchLink, withWebapp } from './harness'
 
@@ -124,6 +124,73 @@ with open_persistence(profile_scope(home=home)) as db:
   runPython(script, [hermesHome, SEG3_ID, tag, String(count)], env)
 }
 
+function isBeforeCursorMessageUrl(url: string): boolean {
+  return url.includes(`/api/sessions/${SEG3_ID}/messages?`) && url.includes('before_cursor=')
+}
+
+async function pageBackToCursorCount(
+  page: Page,
+  showEarlier: Locator,
+  targetCount: number,
+  getStartedCount: () => number,
+  getCompletedCount: () => number
+): Promise<void> {
+  for (let attempt = 0; attempt < 10 && getCompletedCount() < targetCount; attempt += 1) {
+    // Once a before_cursor request for this page is already in flight (or awaiting body parse),
+    // wait for its response instead of clicking Show earlier again while the landing page may
+    // retire and detach the button mid-click.
+    if (getStartedCount() >= targetCount) {
+      await expect.poll(getCompletedCount, { timeout: 15_000 }).toBeGreaterThanOrEqual(targetCount)
+
+      return
+    }
+
+    await expect(showEarlier).toBeVisible({ timeout: 15_000 })
+    const startedBeforeClick = getStartedCount()
+
+    // Bounded click timeout: scrolling Show earlier into view can trigger top-edge auto-paging
+    // and retire the button before the pointer click finishes; if a cursor request fired, that
+    // detachment is the expected completion, not a hang.
+    await showEarlier.click({ timeout: 5_000 }).catch(() => false)
+
+    if (getStartedCount() > startedBeforeClick || getStartedCount() >= targetCount) {
+      await expect.poll(getCompletedCount, { timeout: 15_000 }).toBeGreaterThanOrEqual(targetCount)
+
+      return
+    }
+
+    // Wait briefly AFTER the click completes for a REST request to be dispatched (distinguishing
+    // a slower async dispatch from a synchronous in-memory DOM-window reveal).
+    const dispatched = await page
+      .waitForRequest(req => isBeforeCursorMessageUrl(req.url()), { timeout: 500 })
+      .catch(() => null)
+
+    if (dispatched || getStartedCount() >= targetCount) {
+      await expect.poll(getCompletedCount, { timeout: 15_000 }).toBeGreaterThanOrEqual(targetCount)
+
+      return
+    }
+  }
+
+  await expect.poll(getCompletedCount, { timeout: 15_000 }).toBeGreaterThanOrEqual(targetCount)
+}
+
+async function revealMessageByText(page: Page, showEarlier: Locator, text: string): Promise<void> {
+  const target = page.getByText(text)
+
+  for (let clicks = 0; clicks < 10; clicks += 1) {
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+
+    if (await target.isVisible().catch(() => false)) {
+      return
+    }
+
+    if (await showEarlier.isVisible().catch(() => false)) {
+      await showEarlier.click({ timeout: 3_000 }).catch(() => false)
+    }
+  }
+}
+
 test('Webapp pages older messages by before_cursor without drift under live appends across compacted segments and preserves C1 previews', async () => {
   await withWebapp('chat-cursor-paging', async (sandbox, _provider, browser) => {
     const env = coreAppEnv(sandbox)
@@ -135,8 +202,15 @@ test('Webapp pages older messages by before_cursor without drift under live appe
     try {
       const page = await context.newPage()
 
+      let cursorRequestsStarted = 0
       const messagePages: Array<{ body: any; url: string }> = []
       const expandedToolRows: Array<{ body: any; url: string }> = []
+
+      page.on('request', request => {
+        if (isBeforeCursorMessageUrl(request.url())) {
+          cursorRequestsStarted += 1
+        }
+      })
 
       page.on('response', async response => {
         const url = response.url()
@@ -187,25 +261,13 @@ test('Webapp pages older messages by before_cursor without drift under live appe
       // Click "Show earlier messages" until the first REST cursor backfill fires (the first click(s) may reveal the DOM window).
       const beforeCursorPages = () => messagePages.filter(p => p.url.includes('before_cursor='))
 
-      const waitForCursorResponse = () =>
-        page
-          .waitForResponse(
-            r =>
-              r.status() === 200 &&
-              r.url().includes(`/api/sessions/${SEG3_ID}/messages?`) &&
-              r.url().includes('before_cursor='),
-            { timeout: 300 }
-          )
-          .catch(() => null)
-
-      for (let clicks = 0; clicks < 6 && beforeCursorPages().length < 1; clicks += 1) {
-        await expect(showEarlier).toBeVisible({ timeout: 15_000 })
-        const pending = waitForCursorResponse()
-        await showEarlier.click()
-        await pending
-      }
-
-      await expect.poll(() => beforeCursorPages().length, { timeout: 15_000 }).toBeGreaterThanOrEqual(1)
+      await pageBackToCursorCount(
+        page,
+        showEarlier,
+        1,
+        () => cursorRequestsStarted,
+        () => beforeCursorPages().length
+      )
       const cursorPage1 = beforeCursorPages()[0]!
       expect(cursorPage1.url).toContain(`before_cursor=${encodeURIComponent(cursor1)}`)
       expect(cursorPage1.url).not.toContain('offset=')
@@ -224,15 +286,13 @@ test('Webapp pages older messages by before_cursor without drift under live appe
       // Live append another 15 rows BEFORE paging back into segment 1.
       appendLiveTurns(sandbox.hermesHome, env, 'BATCH2', 15)
 
-      for (let clicks = 0; clicks < 8 && beforeCursorPages().length < 2; clicks += 1) {
-        if (await showEarlier.isVisible().catch(() => false)) {
-          const pending = waitForCursorResponse()
-          await showEarlier.click()
-          await pending
-        }
-      }
-
-      await expect.poll(() => beforeCursorPages().length, { timeout: 15_000 }).toBeGreaterThanOrEqual(2)
+      await pageBackToCursorCount(
+        page,
+        showEarlier,
+        2,
+        () => cursorRequestsStarted,
+        () => beforeCursorPages().length
+      )
       const cursorPage2 = beforeCursorPages()[1]!
       expect(cursorPage2.url).toContain(`before_cursor=${encodeURIComponent(cursor2)}`)
       expect(cursorPage2.url).not.toContain('offset=')
@@ -256,20 +316,13 @@ test('Webapp pages older messages by before_cursor without drift under live appe
       expect(String(olderToolMsg?.content ?? '')).not.toContain(OLDER_TERMINAL_TAIL)
 
       // Reveal remaining in-memory DOM window slices until SEG1_MSG_000 is mounted and Show earlier retires.
-      for (let clicks = 0; clicks < 10; clicks += 1) {
-        if (await page.getByText('SEG1_MSG_000 first prompt').isVisible().catch(() => false)) {
-          break
-        }
-        if (await showEarlier.isVisible().catch(() => false)) {
-          await showEarlier.click()
-        }
-        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-      }
+      await revealMessageByText(page, showEarlier, 'SEG1_MSG_000 first prompt')
 
       await expect(page.getByText('SEG1_MSG_000 first prompt')).toBeVisible({ timeout: 15_000 })
       // Once has_more: false landed and DOM window reached the start, Show earlier is retired with no 3rd cursor call.
       await expect(showEarlier).toHaveCount(0)
       expect(beforeCursorPages()).toHaveLength(2)
+      expect(cursorRequestsStarted).toBe(2)
 
       // Expand the older terminal tool preview drawer and click "Show all" to prove C1 full-row expansion still works.
       const terminalToggle = page

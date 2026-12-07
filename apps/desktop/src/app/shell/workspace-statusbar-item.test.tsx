@@ -70,8 +70,10 @@ function WorkspaceBarHarness({
 /** A whole press, down then up, as a real pointer sends it. On the Portal bar a menu chip opens when
  *  the press is let go, since a press there may turn into a drag; the classic bar opens at the press. */
 function pressAndRelease(target: Element) {
-  fireEvent.pointerDown(target, { button: 0, ctrlKey: false })
-  fireEvent.pointerUp(target, { button: 0, ctrlKey: false })
+  const pointer = { button: 0, ctrlKey: false, isPrimary: true, pointerId: 1, pointerType: 'mouse' }
+
+  fireEvent.pointerDown(target, pointer)
+  fireEvent.pointerUp(target, pointer)
 }
 
 describe('useWorkspaceStatusbarItem', () => {

@@ -7,7 +7,9 @@ import {
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
   useContext,
+  useEffect,
   useMemo,
+  useRef,
   useState
 } from 'react'
 import { useNavigate } from 'react-router'
@@ -318,6 +320,11 @@ export const StatusbarItemView = memo(function StatusbarItemView({
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const dragHost = useContext(StatusbarDragHostContext)
+  // The document listeners of a press still waiting for its release; dropped on unmount so a late
+  // release never reaches a chip that is gone.
+  const disposePress = useRef<(() => void) | null>(null)
+
+  useEffect(() => () => disposePress.current?.(), [])
 
   // Render escape hatch: the contribution owns its own chrome/state/tooltip.
   if (item.render) {
@@ -354,14 +361,35 @@ export const StatusbarItemView = memo(function StatusbarItemView({
               return
             }
 
+            // Still claimed from Radix (which would toggle on press) even when the press is ignored.
             event.preventDefault()
 
+            // A second finger's press neither arms a release of its own nor replaces the first one's.
+            if (!event.isPrimary) {
+              return
+            }
+
+            disposePress.current?.()
+
             const wasOpen = menuOpen
+            const activePointerId = event.pointerId
             const doc = event.currentTarget.ownerDocument
 
-            const settle = (released: Event) => {
+            const dispose = () => {
               doc.removeEventListener('pointerup', settle)
               doc.removeEventListener('pointercancel', settle)
+
+              if (disposePress.current === dispose) {
+                disposePress.current = null
+              }
+            }
+
+            const settle = (released: PointerEvent) => {
+              if (released.pointerId !== activePointerId) {
+                return
+              }
+
+              dispose()
 
               if (released.type === 'pointerup' && !dragHost.pressBecameDrag()) {
                 changeMenuOpen(!wasOpen)
@@ -370,6 +398,7 @@ export const StatusbarItemView = memo(function StatusbarItemView({
 
             doc.addEventListener('pointerup', settle)
             doc.addEventListener('pointercancel', settle)
+            disposePress.current = dispose
           }
         }
       : undefined

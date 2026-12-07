@@ -89,6 +89,8 @@
   flex: none;
   height: 100%;
   border-radius: var(--portal-radius-surface);
+  /* A finger dragging a chip sideways is a move, not a pan the browser cancels the press for. */
+  touch-action: none;
 }
 
 /* Inset: the strip clips on x (`overflow-x: clip` above), so an outset ring would lose its sides. */

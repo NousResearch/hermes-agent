@@ -1,0 +1,42 @@
+name: officesdk
+title: OfficeSDK
+repo: https://github.com/officesdk/officesdk-plugin
+sha: ce1dc2f2807a2bf6cb4c8cba6a42ee7a720300ad
+subdir: catalog/hermes
+version: "1.0.5"
+description: Create, edit, and save Word, Excel, and PowerPoint files beside a Hermes Desktop conversation.
+maintainer: OfficeSDK
+tier: community
+category: desktop
+platforms: [macos]
+requires_hermes: ">=0.22.0"
+docs_url: https://github.com/officesdk/officesdk-plugin/blob/ce1dc2f2807a2bf6cb4c8cba6a42ee7a720300ad/catalog/hermes/README.md
+screenshots:
+  - https://raw.githubusercontent.com/officesdk/officesdk-plugin/ce1dc2f2807a2bf6cb4c8cba6a42ee7a720300ad/catalog/hermes/docs/presentation-editor.png
+known_issues:
+  - "Requires an Apple silicon Mac, Node.js 22.19 or later, and an internet connection for initial engine setup."
+capabilities:
+  provides_tools:
+    - document_create
+    - document_edit
+    - document_finish_meeting_table
+    - document_finish_project_table
+    - document_finish_proposal_table
+    - document_read
+    - document_save
+    - office_open
+    - presentation_create
+    - presentation_edit
+    - presentation_plan
+    - presentation_read
+    - presentation_save
+    - presentation_suggest_styles
+    - presentation_undo
+    - selection_rewrite
+    - spreadsheet_create
+    - spreadsheet_edit
+    - spreadsheet_read
+    - spreadsheet_save
+  provides_hooks: [pre_llm_call, post_tool_call, transform_llm_output]
+  provides_middleware: [llm_request]
+  requires_env: []

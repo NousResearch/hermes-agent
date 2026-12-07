@@ -16,7 +16,7 @@ import { $displayTimestamps } from '@/store/display-timestamps'
 
 import { stubThreadEnvironment } from '../test-utils'
 
-import { REVIEW_ENTRANCE_TIMING, reviewSweepEdges } from './review-note'
+import { REVIEW_ENTRANCE_TIMING, reviewSweepEdges, sparkleLifetime, sparkleSpawnRate } from './review-note'
 import { SystemMessage } from './system-message'
 
 import { Thread } from '.'
@@ -411,6 +411,30 @@ describe('other system rows are untouched', () => {
     for (const selector of selectors) {
       expect(selector).toMatch(/review-entrance/)
       expect(selector).not.toMatch(/^\.tool-memory-legendary/)
+    }
+  })
+
+  it('tapers sparkle spawns and caps sparkle lifetimes so no glitter survives past sparkleSettle', () => {
+    const deadline = REVIEW_ENTRANCE_TIMING.sparkleSettle
+    const sweepEnd = REVIEW_ENTRANCE_TIMING.titleSweep.delay + REVIEW_ENTRANCE_TIMING.titleSweep.cross * 1.22
+
+    expect(sparkleSpawnRate(REVIEW_ENTRANCE_TIMING.titleSweep.delay - 1)).toBe(0)
+    expect(sparkleSpawnRate(sweepEnd)).toBeGreaterThan(0)
+    expect(sparkleSpawnRate(sweepEnd + 10)).toBeGreaterThan(0)
+    expect(sparkleSpawnRate(sweepEnd + 10)).toBeLessThan(sparkleSpawnRate(sweepEnd))
+    expect(sparkleSpawnRate(deadline - 90)).toBe(0)
+    expect(sparkleSpawnRate(deadline)).toBe(0)
+
+    for (let t = 0; t <= deadline + 50; t += 15) {
+      for (const sample of [0, 0.5, 1]) {
+        const life = sparkleLifetime(t, sample)
+
+        expect(life).toBeGreaterThanOrEqual(0)
+
+        if (life > 0) {
+          expect(t + life).toBeLessThanOrEqual(deadline)
+        }
+      }
     }
   })
 })

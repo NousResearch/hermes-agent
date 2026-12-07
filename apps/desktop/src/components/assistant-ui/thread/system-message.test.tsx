@@ -93,6 +93,42 @@ describe('background report disclosure', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(container.textContent).not.toContain('blockers')
   })
+
+  // HADESK-575: a cron job's delivered output used to live in a `max-h-80`
+  // inner scroller, so long reports could only be paged by scrolling inside a
+  // little box. Opening the row is now the only height decision.
+  it('renders a short cron report whole, without an inner scroll box', () => {
+    const { container, getByRole } = render(
+      <Harness asyncResult="Daily brief: all clear." text="Cron job Morning brief finished" />
+    )
+
+    fireEvent.click(getByRole('button', { name: 'Cron job Morning brief finished' }))
+
+    const report = container.querySelector('[data-slot="aui_background-report"]')
+    expect(report).toBeTruthy()
+    expect(report!.className).not.toContain('max-h-')
+    expect(report!.className).not.toContain('overflow-auto')
+  })
+
+  it('renders a long cron report at full height instead of trapping it in a scroll box', () => {
+    const report = Array.from({ length: 120 }, (_, index) => `report line ${index + 1}`).join('\n')
+    const { container, getByRole } = render(<Harness asyncResult={report} text="Cron job Nightly digest" />)
+    const toggle = getByRole('button', { name: 'Cron job Nightly digest' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+
+    const body = container.querySelector('[data-slot="aui_background-report"]')
+    expect(body).toBeTruthy()
+    expect(body!.textContent).toContain('report line 120')
+    expect(body!.className).not.toContain('max-h-')
+    expect(body!.className).not.toContain('overflow-auto')
+
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(container.textContent).not.toContain('report line 120')
+  })
 })
 
 describe('system message timestamp text separation', () => {

@@ -310,7 +310,8 @@ def _alias_credential(authority, result):
     ``api_key: "${VAR}"`` is the pointer ``VAR``; ``(None, None, None)`` when it declares none."""
     from gateway.run import _load_gateway_config
     from gateway.session_persistence import authority_persistence
-    from hermes_cli.config import _env_ref_var_name, read_user_config_raw
+    from hermes_cli.config import read_user_config_raw
+    from hermes_cli.config_env_refs import _env_ref_var_name
     name = result.resolved_via_alias if result.success else ''
     path = authority_persistence(authority).scope.profile_dir / 'config.yaml'
     raw = read_user_config_raw(path) if name else {}

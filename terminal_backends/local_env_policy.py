@@ -471,7 +471,7 @@ def _config_credential_env_refs(node: Any) -> set:
     (``api_key: "prefix-${VAR}"``), parsed exactly as the config loader expands them.
     Must be the unexpanded config: the merged one already holds the value, not the name. The
     top-level ``mcp_servers`` block is skipped: its ``env:`` refs are what a server is meant to get."""
-    from hermes_cli.config import _ENV_REF_RE, _env_ref_var_name
+    from hermes_cli.config_env_refs import _ENV_REF_RE, _env_ref_var_name
 
     def ref_name(value: str) -> set:
         return {name for ref in _ENV_REF_RE.finditer(value) if (name := _env_ref_var_name(ref.group(1)))}

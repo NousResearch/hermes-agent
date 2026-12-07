@@ -19,7 +19,7 @@ def merge_partial_save(raw: dict, override: dict) -> dict:
     Omitted top-level sections are preserved; shared dict sections deep-merge so one nested key
     can change without dropping siblings on disk. Key REMOVALS are not supported here —
     migrations go through ``_persist_migration`` with a full ``read_raw_config()`` dict."""
-    from hermes_cli.config import _deep_merge
+    from hermes_cli.managed_scope import _deep_merge
 
     result = copy.deepcopy(override)
     for key, value in raw.items():

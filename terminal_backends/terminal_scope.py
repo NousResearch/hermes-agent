@@ -184,7 +184,7 @@ def build_profile_terminal_scope(
     still win (``apply_terminal_config_to_env``).
     """
     from hermes_cli import managed_scope
-    from hermes_cli.config import _deep_merge
+    from hermes_cli.managed_scope import _deep_merge
     from hermes_cli.config_backend import config_exists
 
     home = Path(hermes_home)

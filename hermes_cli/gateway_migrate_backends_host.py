@@ -603,9 +603,8 @@ class SystemHost:
         ``load_config``'s merge without its writes (it creates the home layout and backs up config.yaml
         on a cache miss)."""
         import copy
-        from hermes_cli.config import (
-            DEFAULT_CONFIG, _canonicalize_config, _deep_merge, _expand_env_vars, _merge_managed_overlay,
-        )
+        from hermes_cli.config import DEFAULT_CONFIG, _canonicalize_config, _expand_env_vars, _merge_managed_overlay
+        from hermes_cli.managed_scope import _deep_merge
         merged = _deep_merge(copy.deepcopy(DEFAULT_CONFIG), self.read_config() if user is None else user)
         return _merge_managed_overlay(_expand_env_vars(_canonicalize_config(merged)))[0]
 

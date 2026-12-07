@@ -286,7 +286,7 @@ def _apply_managed_extra(authored: dict, managed: dict, platforms_data: dict) ->
     sets under ``platforms.<plat>.extra`` stays authored."""
     if not managed:
         return {}
-    from hermes_cli.config import _deep_merge
+    from hermes_cli.managed_scope import _deep_merge
 
     managed_platforms = merge_platform_sections(managed, managed.get("gateway"), {})
     hook_pins = {}

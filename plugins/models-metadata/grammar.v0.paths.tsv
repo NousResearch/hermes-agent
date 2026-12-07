@@ -42,6 +42,7 @@ access.programs	array
 access.programs	string		
 access.auth	array		
 access.auth	string		
+access.credentials_required	boolean		
 access.source	string		
 access.basis	any	published,reported,measured,contracted,assumed	
 access.note	string		
@@ -416,6 +417,8 @@ rate_limits.windows.name	string
 rate_limits.windows.period	string		
 rate_limits.windows.used_percent	number		
 rate_limits.windows.resets_at	string		
+rate_limits.windows.scope	string	account,credential,model,route	
+rate_limits.windows.exhausted	boolean		
 rate_limits.source	string		
 rate_limits.basis	any	published,reported,measured,contracted,assumed	
 rate_limits.note	string		

@@ -23,7 +23,8 @@ function Harness() {
     requestGateway: <T,>() => Promise.resolve(undefined as T),
     startFreshSession: () => undefined,
     toggleCommandCenter: () => undefined,
-    toggleSelectedPin: () => undefined
+    toggleSelectedPin: () => undefined,
+    isActiveRunBusy: () => false
   })
 
   // jsdom has no isContentEditable, so a textarea stands in for CodeMirror's editable content.

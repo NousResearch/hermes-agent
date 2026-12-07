@@ -432,6 +432,51 @@ describe('JsonRpcGatewayClient folded post-upgrade handshake', () => {
     client.close()
   })
 
+  it('releases every held barrier and keeps live frames flowing when a replay listener throws', async () => {
+    const client = makeClient()
+    const seen: string[] = []
+    client.on('message.delta', event => {
+      seen.push(`${event.session_id}:${event.seq}`)
+
+      if (event.session_id === 's1' && event.seq === 5) {
+        throw new Error('listener boom during replay')
+      }
+    })
+
+    const socket = await reconnectWithWatermarks(client)
+    const barrierS1 = client.sessionReplayBarrier('s1')
+    const barrierS2 = client.sessionReplayBarrier('s2')
+
+    socket.serverFrame(readyFrame(true))
+    await vi.waitFor(() => expect(socket.requestFor('client.hello')).toBeTruthy())
+
+    // Live frame racing the fold for s2 must still flush after s1's listener throws.
+    socket.serverFrame({ jsonrpc: '2.0', method: 'event', params: { type: 'message.delta', session_id: 's2', seq: 9 } })
+
+    const hello = socket.requestFor('client.hello')!
+    socket.answer(hello, {
+      capabilities_result: { server_requests: [] },
+      skin_etag: '',
+      open_requests: [],
+      per_session_replay: [
+        { session_id: 's1', events: [{ type: 'message.delta', session_id: 's1', seq: 5, payload: {} }], latest_seq: 5, last_sequence: 5, epoch: 'proc-1', replay_epoch: 'proc-1', truncated: false, snapshot_required: false, count: 1 },
+        { session_id: 's2', events: [{ type: 'message.delta', session_id: 's2', seq: 8, payload: {} }], latest_seq: 8, last_sequence: 8, epoch: 'proc-1', replay_epoch: 'proc-1', truncated: false, snapshot_required: false, count: 1 }
+      ]
+    })
+
+    await expect(barrierS1).resolves.toBe(true)
+    await expect(barrierS2).resolves.toBe(true)
+    expect(client.sessionReplayBarrier('s1')).toBeUndefined()
+    expect(client.sessionReplayBarrier('s2')).toBeUndefined()
+
+    // Subsequent live frames on both sessions must dispatch immediately, not park behind a stuck hold.
+    socket.serverFrame({ jsonrpc: '2.0', method: 'event', params: { type: 'message.delta', session_id: 's1', seq: 10 } })
+    socket.serverFrame({ jsonrpc: '2.0', method: 'event', params: { type: 'message.delta', session_id: 's2', seq: 11 } })
+
+    expect(seen).toEqual(['s1:4', 's2:7', 's1:5', 's2:8', 's2:9', 's1:10', 's2:11'])
+    client.close()
+  })
+
   it('fans out on the same socket when a fold-armed reconnect never sees a ready frame', async () => {
     const client = makeClient()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })

@@ -845,26 +845,48 @@ export class JsonRpcGatewayClient {
     }
 
     const windows = Array.isArray(result.per_session_replay) ? (result.per_session_replay as unknown[]) : []
+    let firstError: unknown
+    let hasError = false
 
-    for (const entry of windows) {
-      if (this.replayGeneration !== generation) {
-        return
+    try {
+      for (const entry of windows) {
+        if (this.replayGeneration !== generation) {
+          return
+        }
+
+        const window = (entry ?? {}) as ReplayFrame
+        const sid = typeof window.session_id === 'string' ? window.session_id : ''
+
+        if (sid && this.replayHold?.has(sid)) {
+          try {
+            this.applyReplayWindow(sid, window, generation)
+          } catch (error) {
+            if (!hasError) {
+              firstError = error
+              hasError = true
+            }
+          }
+        }
       }
+    } finally {
+      for (const sid of [...(this.replayHold?.keys() ?? [])]) {
+        if (this.replayGeneration !== generation) {
+          break
+        }
 
-      const window = (entry ?? {}) as ReplayFrame
-      const sid = typeof window.session_id === 'string' ? window.session_id : ''
-
-      if (sid && this.replayHold?.has(sid)) {
-        this.applyReplayWindow(sid, window, generation)
+        try {
+          this.flushReplayHold(sid, generation)
+        } catch (error) {
+          if (!hasError) {
+            firstError = error
+            hasError = true
+          }
+        }
       }
     }
 
-    for (const sid of [...(this.replayHold?.keys() ?? [])]) {
-      if (this.replayGeneration !== generation) {
-        return
-      }
-
-      this.flushReplayHold(sid, generation)
+    if (hasError) {
+      throw firstError
     }
   }
 
@@ -1087,22 +1109,23 @@ export class JsonRpcGatewayClient {
 
     // Keep the barrier visible through dispatch, including synchronous live
     // frames emitted by a handler. Remove consumed frames before callbacks
-    // can revoke this epoch and flush the remainder.
-    while (this.replayGeneration === generation && replay.events.length) {
-      this.dispatchIfNewer({ ...replay.events.shift()!, replayed: true })
+    // can revoke this epoch and flush the remainder. Always release the hold
+    // in finally so a throwing listener cannot leave later frames parked.
+    try {
+      while (this.replayGeneration === generation && replay.events.length) {
+        this.dispatchIfNewer({ ...replay.events.shift()!, replayed: true })
+      }
+    } finally {
+      if (this.replayGeneration === generation) {
+        this.replayHold?.delete(sid)
+
+        if (this.replayHold?.size === 0) {
+          this.replayHold = null
+        }
+
+        replay.resolve(true)
+      }
     }
-
-    if (this.replayGeneration !== generation) {
-      return
-    }
-
-    this.replayHold?.delete(sid)
-
-    if (this.replayHold?.size === 0) {
-      this.replayHold = null
-    }
-
-    replay.resolve(true)
   }
 
   /** Returns true when an established session numbering has changed. */

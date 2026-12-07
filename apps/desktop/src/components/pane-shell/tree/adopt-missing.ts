@@ -120,10 +120,13 @@ function findFallbackTarget(
   mainPaneId: string | undefined,
   fallbackToAnyLeaf: boolean
 ): AdoptTarget | null {
+  const edge = edgeForPlacement(placement)
   const mainGroup = mainPaneId ? findGroupOfPane(next, mainPaneId) : null
 
   if (mainGroup && mainPaneId) {
-    return { anchorPaneId: mainPaneId, groupId: mainGroup.id, pos: edgeForPlacement(placement) }
+    const pos = !allowSessions && mainGroup.panes.includes('sessions') && edge === 'center' ? 'right' : edge
+
+    return { anchorPaneId: mainPaneId, groupId: mainGroup.id, pos }
   }
 
   if (!fallbackToAnyLeaf) {
@@ -134,7 +137,13 @@ function findFallbackTarget(
   const leaves = groupLeafIds(next)
   const targetId = allowSessions ? leaves[0] : (leaves.find(id => id !== sessionsGroupId) ?? leaves[0])
 
-  return targetId ? { groupId: targetId, pos: 'center' } : null
+  if (!targetId) {
+    return null
+  }
+
+  const pos = !allowSessions && targetId === sessionsGroupId ? (edge === 'center' ? 'right' : edge) : 'center'
+
+  return { groupId: targetId, pos }
 }
 
 /** Shared target-selection policy for adopting a missing pane into `next`:
@@ -158,13 +167,19 @@ export function resolveAdoptTarget(
   )
 }
 
+export interface AdoptMissingOptions {
+  mainPaneId?: string
+  preserveSingleGroup?: boolean
+}
+
 export function adoptMissingPanesFromSource(
   target: LayoutNode,
   source: LayoutNode,
   hintOf: (paneId: string) => AdoptPaneHint | undefined,
   skip?: ReadonlySet<string>,
-  mainPaneId = 'workspace'
+  options: AdoptMissingOptions = {}
 ): LayoutNode {
+  const mainPaneId = options.mainPaneId ?? 'workspace'
   const have = new Set(allPaneIds(target))
   const missing = allPaneIds(source).filter(id => !have.has(id) && !skip?.has(id))
 
@@ -178,6 +193,21 @@ export function adoptMissingPanesFromSource(
   ).map(item => item.id)
 
   let next = target
+
+  // Explicit solo presets (onboarding DEMO_TREE) intentionally keep one single
+  // group with every other pane stacked behind it; do not rebuild side columns.
+  if (options.preserveSingleGroup && target.type === 'group') {
+    for (const paneId of ordered) {
+      if (have.has(paneId)) {
+        continue
+      }
+
+      next = insertAtGroup(next, target.id, paneId, 'center', null, false) ?? next
+      have.add(paneId)
+    }
+
+    return next
+  }
 
   for (const paneId of ordered) {
     if (have.has(paneId)) {

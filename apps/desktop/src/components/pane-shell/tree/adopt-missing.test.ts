@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { DEFAULT_TREE } from '@/app/contrib/layout-presets'
+import { DEFAULT_TREE, DEMO_TREE } from '@/app/contrib/layout-presets'
 import { registry } from '@/contrib/registry'
 
+import { adoptMissingPanesFromSource, resolveAdoptTarget } from './adopt-missing'
 import { allPaneIds, findGroupOfPane, group, split } from './model'
 import { $dismissedPanes, $layoutTree, adoptContributedPanes, applyTree, declareDefaultTree } from './store'
 
@@ -147,5 +148,51 @@ describe('adoptMissingPanes keeps non-left panes out of sessions', () => {
     expect(findGroupOfPane(tree, 'plugin-workspace:hermes-bots:screen:docked-to-files')?.id).not.toBe(sessionsId)
     expect(findGroupOfPane(tree, 'review')?.id).not.toBe(sessionsId)
     expect(findGroupOfPane(tree, 'portal-overview')?.id).not.toBe(sessionsId)
+  })
+
+  it('preserves the single workspace group when applying onboarding DEMO_TREE from DEFAULT_TREE', () => {
+    $layoutTree.set(DEFAULT_TREE)
+
+    applyTree(DEMO_TREE, 'demo')
+
+    const tree = $layoutTree.get()!
+    expect(tree.type).toBe('group')
+
+    if (tree.type === 'group') {
+      expect(tree.tabStrip).toBe('never')
+      expect(tree.active).toBe('workspace')
+      expect(tree.panes).toContain('sessions')
+    }
+  })
+
+  it('does not treat a persisted tabStrip: never single group as the onboarding demo during declareDefaultTree', () => {
+    $layoutTree.set(group(['sessions', 'workspace'], { id: 'grp-persisted', tabStrip: 'never' }))
+
+    declareDefaultTree(DEFAULT_TREE)
+
+    const tree = $layoutTree.get()!
+    const sessionsId = findGroupOfPane(tree, 'sessions')?.id
+    expect(findGroupOfPane(tree, 'files')?.id).not.toBe(sessionsId)
+    expect(findGroupOfPane(tree, 'review')?.id).not.toBe(sessionsId)
+  })
+
+  it('splits beside sessions instead of center-docking non-left panes when fallback only sees sessions', () => {
+    const stacked = group(['sessions', 'workspace'], { id: 'grp-stacked' })
+    const mainLanding = resolveAdoptTarget(
+      stacked,
+      'preview-tile:doc',
+      id => (id === 'workspace' || id === 'preview-tile:doc' ? { placement: 'main' } : { placement: 'left' }),
+      { mainPaneId: 'workspace' }
+    )
+    expect(mainLanding).not.toBeNull()
+    expect(mainLanding?.pos).not.toBe('center')
+
+    const sessionsOnly = group(['sessions'], { id: 'grp-sessions-only' })
+    const source = split('row', [group(['sessions']), group(['review'])])
+    const adopted = adoptMissingPanesFromSource(sessionsOnly, source, id =>
+      id === 'sessions' ? { placement: 'left' } : { placement: 'right' }
+    )
+    expect(findGroupOfPane(adopted, 'sessions')?.panes).toEqual(['sessions'])
+    expect(findGroupOfPane(adopted, 'review')?.id).not.toBe(findGroupOfPane(adopted, 'sessions')?.id)
   })
 })

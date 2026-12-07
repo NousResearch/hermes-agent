@@ -1,12 +1,13 @@
 import { windowPrimaryRowId } from '@/app/gateway/hooks/cloud-primary'
-import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
+import { cloudSignInRefusedHere } from '@/lib/cloud-signin-refusal'
 import { wakingWhile } from '@/lib/cloud-waking'
 import { CLOUD_WAKE_TIMEOUT_MS } from '@/lib/with-timeout'
+import { cloudDialFailure, noteCloudDialFailure } from '@/store/cloud-dial-failure'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { reconnectGateway } from '@/store/gateway-reconnect'
-import { $notifications } from '@/store/notifications'
+import { notify } from '@/store/notifications'
 import { machineOrderKey } from '@/store/portal-agent-order'
 import { $gatewayState } from '@/store/session'
 
@@ -27,9 +28,18 @@ export async function redialWindowMachineForUserOpen(connectionId: null | string
   }
 }
 
-/** The user just finished the Nous sign-in a refused Cloud machine asked for (their request to reach
- *  it), or opened an agent on it. A pop-out parked at its open has no row to click, so without the
- *  sign-in's redial it would wait forever. */
+/** A Nous sign-in succeeded with *refused* the machines it lifted in this window: the window parked on
+ *  one of them redials it (the sign-in was the user's request to reach it; a pop-out parked at its
+ *  open has no row to click). A window whose machine is merely asleep is left asleep. */
+export async function redialAfterNousSignIn(refused: ReadonlySet<string>): Promise<void> {
+  const row = windowCloudRow()
+
+  if (row && refused.has(row.id)) {
+    await redialParkedCloudWindowMachine()
+  }
+}
+
+/** The user's own act reaching the window's Cloud machine (an agent open, a sign-in it asked for). */
 export async function redialParkedCloudWindowMachine(): Promise<void> {
   const row = windowCloudRow()
 
@@ -37,17 +47,28 @@ export async function redialParkedCloudWindowMachine(): Promise<void> {
     return
   }
 
-  // One user act keeps reaching inside the budget: an attempt that joined the app start's own dial
-  // can fail while the machine is still cold-starting. A refused login stops it (its prompt is up).
+  // A new ask of the user's: a real failure the last one met no longer stands until this one meets it.
+  noteCloudDialFailure(row.id, null)
+  // One user act keeps reaching inside the budget only while the machine is cold-starting (an attempt
+  // that joined the app start's dial can time out mid-start). A refused login stops it (its prompt is
+  // up), and so does a real failure (stopped, access lost): it is shown with its reason, never retried.
   const deadline = Date.now() + CLOUD_WAKE_TIMEOUT_MS
 
   const reach = async () => {
-    while ($gatewayState.get() !== 'open' && !signInPromptUp(row.id) && Date.now() < deadline) {
+    while ($gatewayState.get() !== 'open' && !cloudSignInRefusedHere(row.id) && Date.now() < deadline) {
       if ($gatewayState.get() !== 'connecting') {
         await reconnectGateway()
       }
 
       await settledWithin(deadline - Date.now())
+
+      const failure = cloudDialFailure(row.id)
+
+      if (failure) {
+        notify({ kind: 'error', message: failure, title: row.label || row.id })
+
+        return
+      }
 
       if ($gatewayState.get() !== 'open') {
         await new Promise(resolve => setTimeout(resolve, RETRY_PAUSE_MS))
@@ -61,7 +82,9 @@ export async function redialParkedCloudWindowMachine(): Promise<void> {
 /** The window's own machine is a Cloud row whose socket is down (asleep, waking, or waiting on a
  *  sign-in): available, never a failure the window reports (its chat list says nothing). */
 export function windowCloudMachineParked(): boolean {
-  return $gatewayState.get() !== 'open' && Boolean(windowCloudRow())
+  const row = windowCloudRow()
+
+  return $gatewayState.get() !== 'open' && Boolean(row) && !cloudDialFailure(row?.id)
 }
 
 /** Resolves once the window's dial settles (open, or failed: a refusal then shows its prompt), or
@@ -84,9 +107,6 @@ function settledWithin(ms: number): Promise<void> {
 }
 
 const RETRY_PAUSE_MS = 2_000
-
-const signInPromptUp = (connectionId: string) =>
-  $notifications.get().some(notice => notice.id === cloudSignInNoticeId(connectionId))
 
 function windowCloudRow() {
   const id = windowMachineRow()

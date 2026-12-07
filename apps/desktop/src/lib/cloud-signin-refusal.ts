@@ -29,3 +29,31 @@ export function announceCloudSignIn(refusal: CloudSignInRequiredError): void {
   refusal.announced = true
   listeners.forEach(listener => listener(refusal))
 }
+
+/**
+ * The machines this window is parked on a refused Nous login for: raised with its Sign in again
+ * prompt, cleared by the machine's next good answer, and taken (all at once) by a successful Nous
+ * sign-in. One rule for both: a sign-in retires exactly these prompts and redials only a window
+ * parked on one of them, never one whose machine is merely asleep (background never wakes).
+ */
+const refusedHere = new Set<string>()
+
+export function markCloudSignInRefused(connectionId: string): void {
+  refusedHere.add(connectionId)
+}
+
+export function clearCloudSignInRefused(connectionId: string): void {
+  refusedHere.delete(connectionId)
+}
+
+export function cloudSignInRefusedHere(connectionId: string): boolean {
+  return refusedHere.has(connectionId)
+}
+
+/** A sign-in succeeded: every refusal this window was parked on, now lifted. */
+export function takeCloudSignInRefusals(): ReadonlySet<string> {
+  const taken = new Set(refusedHere)
+  refusedHere.clear()
+
+  return taken
+}

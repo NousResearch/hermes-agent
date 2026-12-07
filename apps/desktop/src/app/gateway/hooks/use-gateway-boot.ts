@@ -602,7 +602,7 @@ export function useGatewayBoot({
         // its explicit profile so a foreground secondary cannot retarget it.
         const lookupRevision = primaryRouteRevision
 
-        const budget = cloudPrimary.primaryAttemptBudget(source)
+        const budget = cloudPrimary.primaryAttemptClock(source)
 
         const conn = await withTimeout(
           primaryConnection?.registryScoped && primaryConnection.connectionId
@@ -612,7 +612,7 @@ export function useGatewayBoot({
                 ...userWakeOpts(source)
               }) ?? Promise.reject(new Error('Registry gateway connection is unavailable')))
             : desktop.getConnection(primaryConnection?.profile, userWakeOpts(source)),
-          budget,
+          budget(),
           'Timed out reconnecting to Hermes backend'
         )
 
@@ -643,7 +643,7 @@ export function useGatewayBoot({
         // long-lived token and the re-mint is a cheap no-op.
         const wsUrl = await withTimeout(
           cloudPrimary.wakingPrimary(source, resolveDesktopGatewayWsUrl(desktop, conn, userWakeOpts(source))),
-          budget,
+          budget(),
           'Timed out re-minting the gateway WebSocket URL'
         )
 
@@ -687,12 +687,15 @@ export function useGatewayBoot({
           refreshRevision = dialRevision
         }
 
+        cloudPrimary.notePrimaryDialOutcome(null)
         wakeRecovery.settleReconnectDial(attempt, { connected: true, reauthError: null })
       } catch (err) {
         const reauthError = wakeRecovery.isRouteCurrent(attempt) ? primaryReauth.recordFailure(err) : null
+        cloudPrimary.notePrimaryDialOutcome(err)
         wakeRecovery.settleReconnectDial(attempt, { connected: false, reauthError })
       } finally {
-        const retryAction = wakeRecovery.finishReconnectAttempt(attempt)
+        // A Cloud primary's real failure waits on the user (its reason shown); no background redial.
+        const retryAction = cloudPrimary.retryUnlessWaitingOnUser(wakeRecovery.finishReconnectAttempt(attempt))
 
         if (retryAction !== 'none') {
           if (reconnectFailingSince === null) {
@@ -1671,14 +1674,12 @@ export function useGatewayBoot({
       let stage: BootStage = 'resolving'
 
       try {
-        // A profile-pinned helper window (the HUD) dials its target profile's
-        // backend directly — ensureBackend spawns/reuses it from the pool.
-        // Full peers use the source/profile Electron pinned before loading.
-        // Bounded like the reconnect path (#93454): a wedged main-process
-        // round-trip must not hang "Starting Hermes…" forever. Initial boot
-        // rides out a full backend cold spawn, so it gets the shared 45s
-        // backend-boot budget, not the 20s reconnect budget.
-        const first = cloudPrimary.startupDial(getWindowBackend(true), BACKEND_BOOT_WAIT_TIMEOUT_MS)
+        // A profile-pinned helper window (the HUD) dials its target profile's backend directly —
+        // ensureBackend spawns/reuses it from the pool. Full peers use the source/profile Electron
+        // pinned before loading. Bounded like the reconnect path (#93454): a wedged main-process
+        // round-trip must not hang "Starting Hermes…" forever. Initial boot rides out a full backend
+        // cold spawn, so it gets the shared 45s backend-boot budget, not the 20s reconnect budget.
+        const first = await cloudPrimary.startupDial(() => getWindowBackend(true), BACKEND_BOOT_WAIT_TIMEOUT_MS)
 
         const conn = await withPausableTimeout(
           first.dial,

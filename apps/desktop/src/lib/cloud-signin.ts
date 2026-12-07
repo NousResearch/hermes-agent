@@ -1,7 +1,13 @@
 import { cloudMachinesCopy } from '@/app/settings/cloud-machines-copy'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import type { CloudSignInRequiredError } from '@/lib/browser-transport'
-import { cloudSignInNoticeId, onCloudSignInRefused } from '@/lib/cloud-signin-refusal'
+import {
+  clearCloudSignInRefused,
+  cloudSignInNoticeId,
+  markCloudSignInRefused,
+  onCloudSignInRefused,
+  takeCloudSignInRefusals
+} from '@/lib/cloud-signin-refusal'
 import { $notifications, dismissNotification, notify } from '@/store/notifications'
 import { $desktopOnboarding, startCloudNousSignIn } from '@/store/onboarding'
 import { isAuxiliaryWindow } from '@/store/windows'
@@ -21,6 +27,7 @@ const copy = () => cloudMachinesCopy(getRuntimeI18nLocale())
  *  starts the sign-in and retires the prompt; the machine's next good answer retires it too. */
 export function offerNousSignIn(refusal: CloudSignInRequiredError) {
   const id = cloudSignInNoticeId(refusal.connectionId)
+  markCloudSignInRefused(refusal.connectionId)
 
   notify({
     action: {
@@ -39,6 +46,7 @@ export function offerNousSignIn(refusal: CloudSignInRequiredError) {
 
 /** A machine answered: its sign-in prompt, if any, no longer applies. */
 export function cloudSignInAnswered(connectionId: string) {
+  clearCloudSignInRefused(connectionId)
   dismissNotification(cloudSignInNoticeId(connectionId))
 }
 
@@ -87,28 +95,29 @@ function watchNousSignIns(signedIn: () => void): () => void {
   })
 }
 
-/** A sign-in succeeded: every stale Sign in again prompt in this window is retired (a new refusal
- *  raises its own), so nothing left over stops the redial that follows. */
-function retireCloudSignInPrompts() {
+/** A sign-in succeeded: the refusals this window was parked on are lifted, and their Sign in again
+ *  prompts retired (a new refusal raises its own). Returns those machines. */
+function liftCloudSignInRefusals(): ReadonlySet<string> {
+  const lifted = takeCloudSignInRefusals()
+
   for (const notice of $notifications.get()) {
     if (notice.id.startsWith(cloudSignInNoticeId(''))) {
       dismissNotification(notice.id)
     }
   }
+
+  return lifted
 }
 
 /** Offer the prompt for every refusal a user's request meets (both shells, once, at boot); the main
  *  window also runs a pop-out's sign-in request and watches for every successful Nous sign-in.
- *  *onSignedIn* runs in every window when one succeeds, after its stale prompts are retired
- *  (main.tsx passes `redialParkedCloudWindowMachine`). */
-export function listenForCloudSignIn(onSignedIn: () => void): () => void {
+ *  *onSignedIn* runs in every window when one succeeds, with the refusals it lifted there (their
+ *  prompts retired; main.tsx passes `redialAfterNousSignIn`). */
+export function listenForCloudSignIn(onSignedIn: (refused: ReadonlySet<string>) => void): () => void {
   const offRefused = onCloudSignInRefused(offerNousSignIn)
   const desktop = window.hermesDesktop
 
-  const signedIn = () => {
-    retireCloudSignInPrompts()
-    onSignedIn()
-  }
+  const signedIn = () => onSignedIn(liftCloudSignInRefusals())
 
   const offSignedIn = desktop?.onCloudSignedIn?.(signedIn)
 

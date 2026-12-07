@@ -161,6 +161,9 @@ export function parseListing(body: any, fetchedAt = 0): Listing {
 
 const awake = (machine: ListedMachine) => machine.isSleeping !== true && machine.status === 'RUNNING'
 
+/** Portal lifecycles a dial cannot wake (asleep machines list RUNNING + isSleeping). */
+const NOT_STARTABLE = new Set(['ERROR', 'FAILED', 'STOPPED', 'STOPPING'])
+
 export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
   const now = () => deps.nowMs?.() ?? Date.now()
   let listing: Listing | null = null
@@ -221,8 +224,9 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
     const call = dialGateway()
     let machine = listedAt(await currentListing(LISTING_MAX_AGE_MS, call), ids, baseUrl)
 
-    // Saved from a listing newer than ours (a machine just created): re-list once, sooner.
-    if (!machine) {
+    // Saved from a listing newer than ours (a machine just created), or listed stopped by an older
+    // listing (the user may have started it since): re-list once, sooner.
+    if (!machine || NOT_STARTABLE.has(machine.status.toUpperCase())) {
       machine = listedAt(await currentListing(CONFIRM_RELIST_MS, call), ids, baseUrl)
     }
 
@@ -232,6 +236,13 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
 
     if (machine === null) {
       throw cloudAgentAccessLostError()
+    }
+
+    // Stopped or failed is not asleep: no dial wakes it, so the user sees why at once.
+    if (NOT_STARTABLE.has(machine.status.toUpperCase())) {
+      throw new Error(
+        `This Hermes Cloud machine is ${machine.status.toLowerCase()}. Start it in Hermes Cloud, then try again.`
+      )
     }
 
     return machine.id

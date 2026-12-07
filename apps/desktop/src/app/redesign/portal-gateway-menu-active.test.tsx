@@ -46,3 +46,32 @@ it("the parked Cloud primary's popover reads Connected, from its saved row", () 
   expect(screen.getByText(copy.connected)).toBeTruthy()
   expect(screen.queryByText(copy.offline)).toBeNull()
 })
+
+// "This device" (a null id) in a window whose primary is a Cloud machine reads its OWN reach, never
+// the Cloud primary's status.
+it('"This device" reads its own reach, not the Cloud primary\'s, in a Cloud-primary window', async () => {
+  const { MachineStatusPanel } = await import('./portal-gateway-menu-panel')
+  const { $fleetRoster } = await import('@/store/fleet-roster')
+
+  $connectionsRegistry.set({
+    connections: [
+      { cloudAccountId: 'acct', cloudMachineId: 'm1', id: 'night-owl', kind: 'remote', label: 'Night owl' },
+      { id: 'local', kind: 'local', label: 'This device' }
+    ],
+    primary: 'night-owl'
+  } as never)
+  ;($fleetRoster as unknown as { set: (value: unknown) => void }).set({
+    sources: [{ connectionId: 'local', error: 'ECONNREFUSED', kind: 'local', label: 'This device', reachable: false }]
+  })
+  setGatewayState('closed')
+
+  render(
+    <StableNavigateContext.Provider value={() => undefined}>
+      <MachineStatusPanel connectionId={null} label="This device" onClose={() => undefined} />
+    </StableNavigateContext.Provider>
+  )
+
+  expect(screen.getByText(copy.offline)).toBeTruthy()
+  expect(screen.queryByText(copy.connected)).toBeNull()
+  ;($fleetRoster as unknown as { set: (value: unknown) => void }).set(null)
+})

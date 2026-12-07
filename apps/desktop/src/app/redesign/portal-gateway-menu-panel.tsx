@@ -1,3 +1,4 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 
@@ -275,7 +276,8 @@ export function MachineStatusPanel({
       .finally(() => setSwitching(false))
   }
 
-  const status = useMachineState(connectionId)
+  // A null id here is "This device", never the window's own machine (useMachineState's null).
+  const status = useMachineState(connectionId ?? LOCAL_CONNECTION_ID)
   const state = status === 'open' ? 'open' : status === 'closed' || status === 'error' ? 'closed' : 'connecting'
 
   return (

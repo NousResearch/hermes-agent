@@ -1,5 +1,7 @@
 import { useStore } from '@nanostores/react'
 
+import { windowPrimaryRowId } from '@/app/gateway/hooks/cloud-primary'
+import { $cloudDialFailures } from '@/store/cloud-dial-failure'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
@@ -24,7 +26,8 @@ interface RosterSourceReach {
 
 /** A machine's state as the app knows it: the gateway's own for the window's machine, the roster's
  *  reach for another. A Hermes Cloud machine (*cloud*: its saved row carries the machine link) that
- *  is asleep or waiting on a Nous sign-in is available, Connected, everywhere: the roster only stops
+ *  is asleep or waiting on a Nous sign-in (never one whose dial met a real failure, *failed*) is
+ *  available, Connected, everywhere: the roster only stops
  *  BACKGROUND contact with it (it is not asked, so it is not woken), and the user's open, send or
  *  Reconnect is what wakes it or meets the Sign in again prompt. It reads so from the saved row at
  *  once, before any roster; a live dial still shows Connecting, and a machine the roster could not
@@ -34,11 +37,19 @@ export function machineState(
   selected: boolean,
   gatewayState: MachineState,
   roster: null | { sources: readonly RosterSourceReach[] },
-  cloud = false
+  cloud = false,
+  failed = false
 ): MachineState {
   const machineKey = machineOrderKey(connectionId)
   const source = roster?.sources.find(source => machineOrderKey(source.connectionId) === machineKey)
-  const waitingCloud = (cloud && source?.reachable !== false) || Boolean(source?.needsSignIn && source.reachable)
+
+  // Asleep or waiting on a sign-in is available; a real failure the user's dial met (*failed*) is not.
+  const waitingCloud =
+    !failed && ((cloud && source?.reachable !== false) || Boolean(source?.needsSignIn && source.reachable))
+
+  if (failed && !selected) {
+    return 'error'
+  }
 
   if (selected) {
     return waitingCloud && gatewayState !== 'connecting' ? 'open' : gatewayState
@@ -57,10 +68,11 @@ export function useMachineState(connectionId: null | string): MachineState {
   const active = useStore($activeConnectionId)
   const primaryRoute = useStore($primaryGatewayRoute)
   const gatewayState = useStore($gatewayState)
-  const windowRow = active ?? primaryRoute.connectionId ?? registry?.primary ?? null
+  const failures = useStore($cloudDialFailures)
+  const windowRow = active ?? windowPrimaryRowId(registry, primaryRoute)
   const row = connectionId ?? windowRow
   const selected = machineOrderKey(row) === machineOrderKey(windowRow)
   const cloud = Boolean(registry?.connections.find(entry => entry.id === row)?.cloudMachineId)
 
-  return machineState(row, selected, gatewayState, roster, cloud)
+  return machineState(row, selected, gatewayState, roster, cloud, Boolean(row && failures[row]))
 }

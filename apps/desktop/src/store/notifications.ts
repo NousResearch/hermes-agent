@@ -10,7 +10,10 @@ import { isTimeoutError } from '@/lib/with-timeout'
 import { type ErrorToastCategory, recordFriction } from '@/store/desktop-metrics'
 import { requestBackendRestart, requestRoute } from '@/store/recovery-requests'
 
-import { decodeSshGatewayAttachIpcMessage, sshGatewayAttachErrorKind } from '../../../shared/src/ssh-gateway-attach-errors'
+import {
+  decodeSshGatewayAttachIpcMessage,
+  sshGatewayAttachErrorKind
+} from '../../../shared/src/ssh-gateway-attach-errors'
 
 export type NotificationKind = 'error' | 'warning' | 'info' | 'success'
 

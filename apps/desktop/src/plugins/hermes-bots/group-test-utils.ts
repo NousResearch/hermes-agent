@@ -548,7 +548,11 @@ export async function pluginSdkMock(host: Record<string, unknown>) {
     PixelIcon: () => null,
     publishOverviewContribution: undefined,
     unpublishOverviewContribution: undefined,
-    useChatItemsCopy: () => ({ pane: 'Items', tabs: { all: 'All', artifacts: 'Artifacts', files: 'Files', web: 'Web' }, tabsLabel: 'Items' }),
+    useChatItemsCopy: () => ({
+      pane: 'Items',
+      tabs: { all: 'All', artifacts: 'Artifacts', files: 'Files', web: 'Web' },
+      tabsLabel: 'Items'
+    }),
     queryClient: { invalidateQueries: () => undefined },
     useQuery: () => ({ data: [], isLoading: false }),
     useValue: <T>(store: { get: () => T }) => store.get()

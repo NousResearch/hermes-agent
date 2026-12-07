@@ -1870,7 +1870,11 @@ export {
   unpublishOverviewContribution
 } from '@/store/overview-contributions'
 export {
-  defaultAvatarIndexFor, formatOrbShape, parseOrbShape, type PortalAgentAvatarConfig, setPortalAgentAvatar
+  defaultAvatarIndexFor,
+  formatOrbShape,
+  parseOrbShape,
+  type PortalAgentAvatarConfig,
+  setPortalAgentAvatar
 } from '@/store/portal-agent-avatar'
 export { openPreview } from '@/store/preview'
 export { setProfileColor } from '@/store/profile'

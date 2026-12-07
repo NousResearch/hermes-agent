@@ -54,12 +54,7 @@ interface ComposerPopoutChromeProps {
 }
 
 /** The fade and grab margin sit behind the surface, never over its controls. */
-export function ComposerPopoutChrome({
-  dragging,
-  onToggle,
-  popoutAllowed,
-  poppedOut
-}: ComposerPopoutChromeProps) {
+export function ComposerPopoutChrome({ dragging, onToggle, popoutAllowed, poppedOut }: ComposerPopoutChromeProps) {
   return (
     <>
       {!poppedOut && (

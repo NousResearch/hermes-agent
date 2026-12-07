@@ -499,7 +499,10 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // naming the segment go to that owner (the id the subscription is keyed by).
   private resumedAs = new Map<string, string>()
 
-  protected override resolveHelloReplayProfile(sessionId: string, epoch: string | undefined): string | null | undefined {
+  protected override resolveHelloReplayProfile(
+    sessionId: string,
+    epoch: string | undefined
+  ): string | null | undefined {
     // Runs on `resumed_handshake: true` (canonical session authority) before `gateway.ready`
     // listeners flip `this.canonical`. Mirror `routeCanonicalParams`: resolve sibling profiles
     // from `replayProfiles` and omit unknown cursors rather than routing them to the launch profile.

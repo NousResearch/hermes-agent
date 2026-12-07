@@ -2,8 +2,8 @@ import { cloudMachinesCopy } from '@/app/settings/cloud-machines-copy'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import type { CloudSignInRequiredError } from '@/lib/browser-transport'
 import { cloudSignInNoticeId, onCloudSignInRefused } from '@/lib/cloud-signin-refusal'
-import { dismissNotification, notify } from '@/store/notifications'
-import { startCloudNousSignIn } from '@/store/onboarding'
+import { $notifications, dismissNotification, notify } from '@/store/notifications'
+import { $desktopOnboarding, startCloudNousSignIn } from '@/store/onboarding'
 import { isAuxiliaryWindow } from '@/store/windows'
 
 /**
@@ -54,19 +54,63 @@ export function runCloudNousSignIn() {
   }
 }
 
-/** The sign-in, then (once it succeeds) the word to every Desktop window through main: the user
- *  signed in to reach the machine that asked, so a window parked on that refusal redials it. */
 function signInToNous() {
-  startCloudNousSignIn(() => window.hermesDesktop?.cloudSignInDone?.())
+  startCloudNousSignIn()
+}
+
+/**
+ * Every successful Nous sign-in in this window, whichever entry point ran it (a prompt, Settings →
+ * Machines, Settings → Providers, onboarding): only the main window mounts the sign-in, and every one
+ * settles through the onboarding flow. Each is the one sign-in-success signal: main tells every
+ * window (and drops its parked refusals); without Electron (the Webapp) this tab hears it directly.
+ */
+function watchNousSignIns(signedIn: () => void): () => void {
+  const nousSuccess = ({ flow }: ReturnType<typeof $desktopOnboarding.get>) =>
+    flow.status === 'success' && flow.provider.id === 'nous'
+
+  let succeeded = nousSuccess($desktopOnboarding.get())
+
+  return $desktopOnboarding.listen(state => {
+    const success = nousSuccess(state)
+
+    if (success && !succeeded) {
+      const done = window.hermesDesktop?.cloudSignInDone
+
+      if (done) {
+        done()
+      } else {
+        signedIn()
+      }
+    }
+
+    succeeded = success
+  })
+}
+
+/** A sign-in succeeded: every stale Sign in again prompt in this window is retired (a new refusal
+ *  raises its own), so nothing left over stops the redial that follows. */
+function retireCloudSignInPrompts() {
+  for (const notice of $notifications.get()) {
+    if (notice.id.startsWith(cloudSignInNoticeId(''))) {
+      dismissNotification(notice.id)
+    }
+  }
 }
 
 /** Offer the prompt for every refusal a user's request meets (both shells, once, at boot); the main
- *  window also runs a pop-out's sign-in request. *onSignedIn* runs in every Desktop window when the
- *  sign-in succeeds (main.tsx passes `redialParkedCloudWindowMachine`). */
+ *  window also runs a pop-out's sign-in request and watches for every successful Nous sign-in.
+ *  *onSignedIn* runs in every window when one succeeds, after its stale prompts are retired
+ *  (main.tsx passes `redialParkedCloudWindowMachine`). */
 export function listenForCloudSignIn(onSignedIn: () => void): () => void {
   const offRefused = onCloudSignInRefused(offerNousSignIn)
   const desktop = window.hermesDesktop
-  const offSignedIn = desktop?.onCloudSignedIn?.(onSignedIn)
+
+  const signedIn = () => {
+    retireCloudSignInPrompts()
+    onSignedIn()
+  }
+
+  const offSignedIn = desktop?.onCloudSignedIn?.(signedIn)
 
   if (isAuxiliaryWindow()) {
     return () => {
@@ -86,11 +130,13 @@ export function listenForCloudSignIn(onSignedIn: () => void): () => void {
     })
 
   const offRequested = desktop?.onCloudSignInRequested?.(takeRequest)
+  const offSignIns = watchNousSignIns(signedIn)
   takeRequest()
 
   return () => {
     offRefused()
     offRequested?.()
     offSignedIn?.()
+    offSignIns()
   }
 }

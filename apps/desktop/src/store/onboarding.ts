@@ -809,31 +809,18 @@ export function startManualProviderOAuth(providerId: string, profile?: ProfileSc
 
 /** Where a Hermes Cloud sign-in lands: the Nous login is the install's (one grant every profile
  *  shares), held by the gateway that owns Cloud machines -- this computer's on Desktop, the serving
- *  one in the Webapp -- under its default profile, whichever connection the window shows. */
-export const CLOUD_NOUS_SIGN_IN_SCOPE = { connectionId: LOCAL_CONNECTION_ID, profile: 'default' } as const
+ *  one in the Webapp -- under its default profile, whichever connection the window shows. `authHost`:
+ *  that default is this machine's own even under a remote override for it, the one the pass mint reads. */
+export const CLOUD_NOUS_SIGN_IN_SCOPE = {
+  authHost: true,
+  connectionId: LOCAL_CONNECTION_ID,
+  profile: 'default'
+} as const
 
-/** Sign in to Nous again for Hermes Cloud (a login the portal refuses machines to). */
-export function startCloudNousSignIn(onSignedIn?: () => void) {
+/** Sign in to Nous again for Hermes Cloud (a login the portal refuses machines to). Its success is
+ *  heard like every Nous sign-in's (lib/cloud-signin.ts). */
+export function startCloudNousSignIn() {
   startManualProviderOAuth('nous', CLOUD_NOUS_SIGN_IN_SCOPE)
-
-  if (!onSignedIn) {
-    return
-  }
-
-  // Told once, when this sign-in succeeds; a failed or abandoned one says nothing. The flow is idle
-  // until the overlay launches the provider, so only an idle AFTER it started ends the wait.
-  let started = false
-
-  const off = $desktopOnboarding.listen(({ flow }) => {
-    if (flow.status === 'success') {
-      off()
-      onSignedIn()
-    } else if (flow.status === 'error' || (started && flow.status === 'idle')) {
-      off()
-    }
-
-    started ||= flow.status !== 'idle'
-  })
 }
 
 // Read the pending provider id without clearing it. The overlay only clears it

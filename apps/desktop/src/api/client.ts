@@ -499,7 +499,10 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // naming the segment go to that owner (the id the subscription is keyed by).
   private resumedAs = new Map<string, string>()
 
-  protected override resolveHelloReplayProfile(sessionId: string, epoch: string | undefined): string | null | undefined {
+  protected override resolveHelloReplayProfile(
+    sessionId: string,
+    epoch: string | undefined
+  ): string | null | undefined {
     // Runs on `resumed_handshake: true` (canonical session authority) before `gateway.ready`
     // listeners flip `this.canonical`. Mirror `routeCanonicalParams`: resolve sibling profiles
     // from `replayProfiles` and omit unknown cursors rather than routing them to the launch profile.
@@ -1069,9 +1072,17 @@ export function hermesApi<T>(request: HermesApiRequest): Promise<T> {
 //     remote/cloud/ssh gateway: the v1 fallback route treats a remote registry
 //     primary as global-remote, so the explicit pin is the ONLY way back to
 //     this machine (see apiRequestRegistryConnectionId in Electron main).
-export type ProfileScope = undefined | null | string | { connectionId?: null | string; profile?: null | string }
+//   `authHost` pins `local`/`default` to THIS machine's own default profile even under a remote
+//   override for `default`: the Nous auth host that mints Hermes Cloud passes, so the Cloud sign-in
+//   lands on the same login the mint reads (Electron main's nousAuthHostRequest).
+export type ProfileScope =
+  | undefined
+  | null
+  | string
+  | { authHost?: true; connectionId?: null | string; profile?: null | string }
 
 export function capabilityScoped(scope?: ProfileScope): {
+  authHost?: true
   connectionId?: string
   priority?: 'foreground'
   profile?: string
@@ -1081,6 +1092,7 @@ export function capabilityScoped(scope?: ProfileScope): {
     const connectionId = (scope.connectionId ?? '').trim()
 
     return {
+      ...(scope.authHost ? { authHost: true as const } : {}),
       ...(profile ? { profile } : {}),
       ...(connectionId ? { connectionId } : {}),
       priority: 'foreground'
@@ -1101,7 +1113,10 @@ export function profileScopeKey(scope?: ProfileScope): string {
     const profile = (scope.profile ?? '').trim() || 'default'
     const connectionId = (scope.connectionId ?? '').trim()
 
-    return connectionId ? `${connectionId}::${profile}` : profile
+    const key = connectionId ? `${connectionId}::${profile}` : profile
+
+    // Not the same backend as the ordinary pin under a remote override for `default`.
+    return scope.authHost ? `${key}::auth-host` : key
   }
 
   return (scope ?? '').trim() || 'default'

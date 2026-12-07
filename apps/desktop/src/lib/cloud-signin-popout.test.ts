@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 // the Nous sign-in (electron/cloud-signin-window.ts) instead of starting a flow nothing renders.
 
 const aux = vi.hoisted(() => ({ value: true }))
-const startCloudNousSignIn = vi.hoisted(() => vi.fn((_onSignedIn?: () => void) => undefined))
+const startCloudNousSignIn = vi.hoisted(() => vi.fn(() => undefined))
 const reconnectGateway = vi.hoisted(() => vi.fn(async () => undefined))
 
 vi.mock(import('@/store/windows'), async importOriginal => ({
@@ -27,6 +27,13 @@ const { $notifications, clearNotifications } = await import('@/store/notificatio
 const { $connectionsRegistry } = await import('@/store/connection-registry-state')
 const { setGatewayState } = await import('@/store/session')
 const { redialParkedCloudWindowMachine } = await import('@/store/window-machine-redial')
+const { $desktopOnboarding } = await import('@/store/onboarding')
+
+const nousSignInSucceeds = () => {
+  const before = $desktopOnboarding.get()
+  $desktopOnboarding.set({ ...before, flow: { provider: { id: 'nous', name: 'Nous' }, status: 'success' } as never })
+  $desktopOnboarding.set(before)
+}
 
 afterEach(() => {
   clearNotifications()
@@ -85,9 +92,8 @@ it("the main window's successful sign-in redials the pop-out parked on the refus
   aux.value = false
   const stop = listenForCloudSignIn(() => void redialParkedCloudWindowMachine())
   await vi.waitFor(() => expect(startCloudNousSignIn).toHaveBeenCalledOnce())
-  // The sign-in succeeded (startCloudNousSignIn tells its caller once, on success).
-  const onSignedIn = startCloudNousSignIn.mock.calls[0]?.[0] as (() => void) | undefined
-  onSignedIn?.()
+  // The sign-in succeeded (the onboarding flow every Nous sign-in settles through).
+  nousSignInSucceeds()
 
   expect(cloudSignInDone).toHaveBeenCalledOnce()
   await vi.waitFor(() => expect(reconnectGateway).toHaveBeenCalledOnce())
@@ -96,6 +102,43 @@ it("the main window's successful sign-in redials the pop-out parked on the refus
   signedIn!()
   await Promise.resolve()
   expect(reconnectGateway).toHaveBeenCalledOnce()
+  stop()
+  $connectionsRegistry.set(null)
+})
+
+// The prompt is not the only way to sign in: Settings → Machines or Providers, onboarding, or another
+// window's prompt. Whichever ran it, a successful Nous sign-in is the one signal: every window
+// retires its stale Sign in again prompt (which would otherwise stop the redial before it starts)
+// and the window parked on the refusal redials.
+it('a Nous sign-in from any entry point retires the stale prompt and redials the parked window', async () => {
+  let signedIn: (() => void) | null = null
+  const cloudSignInDone = vi.fn(() => signedIn!())
+  ;(window as { hermesDesktop?: unknown }).hermesDesktop = {
+    cloudSignInDone,
+    onCloudSignedIn: (callback: () => void) => ((signedIn = callback), () => undefined),
+    onCloudSignInRequested: () => () => undefined,
+    takeCloudSignInRequest: async () => false
+  }
+  $connectionsRegistry.set({
+    connections: [
+      { cloudAccountId: 'acct', cloudMachineId: 'm1', id: 'night-owl', kind: 'remote', label: 'Night owl' }
+    ],
+    primary: 'night-owl'
+  } as never)
+  setGatewayState('idle')
+
+  aux.value = false
+  const stop = listenForCloudSignIn(() => void redialParkedCloudWindowMachine())
+  offerNousSignIn(new CloudSignInRequiredError('night-owl', 'insufficient_scope'))
+  expect($notifications.get()).toHaveLength(1)
+
+  // Signed in somewhere other than this prompt: its button was never pressed.
+  nousSignInSucceeds()
+
+  expect(cloudSignInDone).toHaveBeenCalledOnce()
+  expect($notifications.get()).toHaveLength(0)
+  await vi.waitFor(() => expect(reconnectGateway).toHaveBeenCalled())
+  expect(startCloudNousSignIn).not.toHaveBeenCalled()
   stop()
   $connectionsRegistry.set(null)
 })

@@ -406,6 +406,7 @@ import { createNativeTokenCoordinatorDeps } from './native-token-coordinator-dep
 import { createNativeTokenCache, type NativeTokenStoreIo } from './native-token-store'
 import { execGit, killTimedGitChildren, setNoConsoleGitRoots } from './no-console-git'
 import { registerNativeNotifications } from './notification-ipc'
+import { nousAuthHostRequest } from './nous-auth-host'
 import { connectionConfigUrls, createRemovedConnectionCookieCleaner } from './oauth-jar-removal'
 import { loginFlightKey, OauthLoginFlights } from './oauth-login-flights'
 import { startOauthLoginWindow } from './oauth-login-window'
@@ -15229,15 +15230,13 @@ async function dispatchRegistryApiRequest(
   routeProfile = request?.profile,
   requestProfile = request?.profile
 ) {
-  // Claim-guarded (#90812): every registry-scoped REST call funnels through
-  // here, so it can race a renderer's own WS reconnect dial for the same
-  // (connectionId, profile) scope; coalescing avoids bootstrapping a second
-  // SSH tunnel / remote dashboard. A passive read never dials, so it stays
-  // OUT of the claim: an interactive open coalescing onto an in-flight
-  // passive read would otherwise inherit its "no warm backend" rejection.
-  // A local descriptor a gateway restart retired re-ensures once (sendRegistryApiRequest).
-  // A passive read is background contact: it never reaches a Cloud machine the listing has not
-  // confirmed awake (same rule as the roster), before any health probe or request is sent.
+  // Claim-guarded (#90812): every registry-scoped REST call funnels through here, so it can race a
+  // renderer's own WS reconnect dial for the same (connectionId, profile) scope; coalescing avoids
+  // bootstrapping a second SSH tunnel / remote dashboard. A passive read never dials, so it stays OUT
+  // of the claim: an interactive open coalescing onto an in-flight passive read would otherwise inherit
+  // its "no warm backend" rejection; it is background contact, so it never reaches a Cloud machine the
+  // listing has not confirmed awake (as the roster), before any probe. A local descriptor a gateway restart
+  // retired re-ensures once (sendRegistryApiRequest). The Cloud Nous sign-in gets this machine's default.
   if (request?.passive) {
     const row = readDesktopConnectionsRegistry().connections.find(c => c.id === registryConnectionId)
 
@@ -15246,10 +15245,11 @@ async function dispatchRegistryApiRequest(
     }
   }
 
+  const authHost = nousAuthHostRequest(request, registryConnectionId)
   const { connection, requestPath, response } = await sendRegistryApiRequest<any, any>({
     ensure: () => request?.passive
-      ? ensureRegistryBackend(registryConnectionId, routeProfile, '', { passive: true })
-      : backendDialClaims.run(backendScopeKey(registryConnectionId, routeProfile), () => ensureRegistryBackend(registryConnectionId, routeProfile)),
+      ? ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost, passive: true })
+      : backendDialClaims.run(`${backendScopeKey(registryConnectionId, routeProfile)}${authHost ? '#auth-host' : ''}`, () => ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost })),
     fetch: (current, currentPath) => fetchJsonForBackend(current, currentPath, { method: request?.method, body: request?.body,
       upload: request?.upload, timeoutMs: resolveTimeoutMs(request?.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS) }),
     forget: failed => forgetRegistryLocalGatewayDescriptor(registryConnectionId, routeProfile, failed),
@@ -16952,7 +16952,7 @@ function handleDeepLink(url) {
   }
 }
 
-routeCloudSignInToMainWindow(ipcMain, { activate: activateWindow, createMainWindow: () => createWindow(), mainWindow: () => mainWindow, windows: () => BrowserWindow.getAllWindows() })
+routeCloudSignInToMainWindow(ipcMain, { activate: activateWindow, createMainWindow: () => createWindow(), mainWindow: () => mainWindow, onSignedIn: () => hermesCloud.machines.forgetRefusedLogins(), windows: () => BrowserWindow.getAllWindows() })
 
 // Renderer calls this (via IPC) once it has mounted its deep-link listener, so
 // a link that arrived during boot/install is flushed exactly once.

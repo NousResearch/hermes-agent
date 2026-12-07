@@ -15,3 +15,32 @@ test('the Nous auth host is this machine even under a remote override or a remot
   // With no override and a local route it stays the ordinary delegate.
   assert.deepEqual(resolveRegistryLocalRoute('default', { authHost: true }), { delegate: true, poolKey: 'default' })
 })
+
+// The Cloud Nous sign-in (its provider reads, start and polls) must land on the same login the pass
+// mint reads: with a remote override for `default`, an ordinary `local`/`default` call follows the
+// override, so the sign-in asks for the auth host and gets this machine's default.
+test("the Cloud sign-in's requests reach the auth host the pass mint reads, not a remote override", async () => {
+  const { nousAuthHostRequest } = await import('./nous-auth-host')
+  const route = (request: object, connectionId: string) =>
+    resolveRegistryLocalRoute('default', {
+      authHost: nousAuthHostRequest(request, connectionId),
+      profileRemoteOverride: true
+    })
+
+  const forced = { delegate: false, poolKey: `${backendScopePrefix(LOCAL_CONNECTION_ID)}default` }
+  const signIn = {
+    authHost: true,
+    connectionId: LOCAL_CONNECTION_ID,
+    path: '/api/providers/oauth/nous/start',
+    profile: 'default'
+  }
+
+  assert.deepEqual(route(signIn, LOCAL_CONNECTION_ID), forced)
+  // Everything else under the override keeps following it.
+  assert.deepEqual(route({ ...signIn, authHost: undefined }, LOCAL_CONNECTION_ID), {
+    delegate: true,
+    poolKey: 'default'
+  })
+  assert.equal(nousAuthHostRequest({ ...signIn, profile: 'work' }, LOCAL_CONNECTION_ID), false)
+  assert.equal(nousAuthHostRequest(signIn, 'night-owl'), false)
+})

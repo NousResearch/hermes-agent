@@ -23,7 +23,7 @@ export function cloudPrimaryRow() {
 }
 
 function cloudPrimaryRowOf(registry: DesktopConnectionsRegistry | null, route: PrimaryGatewayRoute) {
-  const id = route.connectionId ?? registry?.primary
+  const id = windowPrimaryRowId(registry, route)
 
   return registry?.connections.find(row => row.id === id && row.cloudMachineId)
 }
@@ -69,10 +69,7 @@ export function parkCloudPrimaryBoot(err: unknown, recordRefusal: (err: unknown)
     return true
   }
 
-  const opened = openedOnMachine()
-  const id =
-    cloudPrimaryRow()?.id ??
-    $connectionsRegistry.get()?.connections.find(row => row.id === opened && row.cloudMachineId)?.id
+  const id = cloudPrimaryRow()?.id
 
   if (!id || isGatewayReauthRequired(err)) {
     return false
@@ -81,6 +78,16 @@ export function parkCloudPrimaryBoot(err: unknown, recordRefusal: (err: unknown)
   setPrimaryGatewayConnectionId(id, 'remote')
 
   return true
+}
+
+/** The saved row this window's primary is: its live route, else the machine the window was opened
+ *  onto (a pop-out's own, before its first dial answers), else the app's primary. A pop-out never
+ *  takes the app's primary for its own: that is another window's machine. */
+export function windowPrimaryRowId(
+  registry: DesktopConnectionsRegistry | null,
+  route: PrimaryGatewayRoute
+): null | string {
+  return route.connectionId ?? openedOnMachine() ?? registry?.primary ?? null
 }
 
 /** The remote machine a window the user opened onto it (a session pop-out pinned to that machine)

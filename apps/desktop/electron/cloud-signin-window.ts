@@ -6,8 +6,9 @@ import type { BrowserWindow, IpcMain } from 'electron'
  * the main window (recreating it like a dock `activate` when it was closed) and pokes it. The main
  * window's renderer takes the queued request when poked and once when it mounts, so a request made
  * while it was closed or still loading is run exactly once, never dropped. When that sign-in
- * succeeds, main tells every window (`CLOUD_SIGNIN_SIGNED_IN`): one whose own machine is a Cloud row
- * parked on the refusal redials it, the pop-out that asked included.
+ * succeeds (any Nous sign-in, from any entry point), main drops its parked refusals and tells every
+ * window (`CLOUD_SIGNIN_SIGNED_IN`): each retires its stale prompts, and one whose own machine is a
+ * Cloud row parked on the refusal redials it, the pop-out that asked included.
  */
 export const CLOUD_SIGNIN_REQUEST = 'hermes:cloud-signin:request'
 export const CLOUD_SIGNIN_START = 'hermes:cloud-signin:start'
@@ -21,6 +22,8 @@ export function routeCloudSignInToMainWindow(
     activate: (window: BrowserWindow) => void
     createMainWindow: () => void
     mainWindow: () => BrowserWindow | null
+    /** A Nous sign-in succeeded: the refusals main parked (background never re-asks them) are stale. */
+    onSignedIn: () => void
     windows: () => BrowserWindow[]
   }
 ): void {
@@ -56,6 +59,8 @@ export function routeCloudSignInToMainWindow(
   })
 
   ipc.on(CLOUD_SIGNIN_DONE, () => {
+    deps.onSignedIn()
+
     for (const window of deps.windows()) {
       if (!window.isDestroyed()) {
         window.webContents.send(CLOUD_SIGNIN_SIGNED_IN)

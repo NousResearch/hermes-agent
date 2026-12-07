@@ -1,3 +1,4 @@
+import { windowPrimaryRowId } from '@/app/gateway/hooks/cloud-primary'
 import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
 import { wakingWhile } from '@/lib/cloud-waking'
 import { CLOUD_WAKE_TIMEOUT_MS } from '@/lib/with-timeout'
@@ -95,7 +96,5 @@ function windowCloudRow() {
 
 /** Its live connection, else its primary ROW (a parked Cloud primary has no live connection yet). */
 function windowMachineRow(): null | string {
-  return (
-    $activeConnectionId.get() ?? $primaryGatewayRoute.get().connectionId ?? $connectionsRegistry.get()?.primary ?? null
-  )
+  return $activeConnectionId.get() ?? windowPrimaryRowId($connectionsRegistry.get(), $primaryGatewayRoute.get())
 }

@@ -308,7 +308,10 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
     return !machine || !awake(machine)
   }
 
-  return { routes, confirmedMachineId, isBindingCurrent, mint, shouldDeferRoster }
+  /** A Nous sign-in succeeded: every parked refusal is stale (the next ask, background too, may mint). */
+  const forgetRefusedLogins = () => refusedLogins.clear()
+
+  return { routes, confirmedMachineId, isBindingCurrent, mint, shouldDeferRoster, forgetRefusedLogins }
 }
 
 export type GatewayCloudMachines = ReturnType<typeof createGatewayCloudMachines>

@@ -37,6 +37,7 @@ test('a sign-in request with the main window closed recreates it and is taken ex
   const activate = vi.fn()
 
   routeCloudSignInToMainWindow(ipc as never, {
+    onSignedIn: () => undefined,
     activate,
     createMainWindow,
     mainWindow: () => main as never,
@@ -63,6 +64,7 @@ test('only the real main window can take the queued sign-in', () => {
   const helper = fakeWindow()
 
   routeCloudSignInToMainWindow(ipc as never, {
+    onSignedIn: () => undefined,
     activate: vi.fn(),
     createMainWindow: vi.fn(),
     mainWindow: () => main as never,
@@ -81,6 +83,7 @@ test("the main window's successful sign-in reaches every window", () => {
   const windows = [fakeWindow(), fakeWindow()]
 
   routeCloudSignInToMainWindow(ipc as never, {
+    onSignedIn: () => undefined,
     activate: vi.fn(),
     createMainWindow: vi.fn(),
     mainWindow: () => windows[0] as never,

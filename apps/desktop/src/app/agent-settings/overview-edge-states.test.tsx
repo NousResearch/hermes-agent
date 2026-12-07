@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DesktopAgentRoster } from '@/global'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
 import type * as FleetRoster from '@/store/fleet-roster'
+import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 import { $gatewayState } from '@/store/session'
 import type { SkillInfo, ToolsetInfo } from '@/types/hermes'
 
@@ -80,7 +81,7 @@ const toolset = (name: string, enabled: boolean, configured: boolean): ToolsetIn
   tools: [`${name}_tool`]
 })
 
-function mount(onOpenChat = vi.fn()) {
+function mount(onOpenChat = vi.fn(), target: { connectionId: string; profile: string } = owner) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
   const wrapper = ({ children }: { children: ReactNode }) => (
@@ -89,7 +90,7 @@ function mount(onOpenChat = vi.fn()) {
     </QueryClientProvider>
   )
 
-  return render(<AgentOverview onClose={vi.fn()} onOpenChat={onOpenChat} owner={owner} />, { wrapper })
+  return render(<AgentOverview onClose={vi.fn()} onOpenChat={onOpenChat} owner={target} />, { wrapper })
 }
 
 /** The Overview row whose title is `title`, wherever it sits. */
@@ -142,6 +143,99 @@ describe('agent Overview · machine offline', () => {
     expect(screen.queryByText(/is offline/)).toBeNull()
     expect(screen.getByRole('button', { name: 'Chat with agent' })).toBeTruthy()
     expect(rowOf('Skills').tagName).toBe('BUTTON')
+  })
+})
+
+describe('agent Overview · machine comes back online', () => {
+  // This window's own machine: with no active connection set, the local machine is the selected one.
+  const local = { connectionId: 'local', profile: 'research' }
+
+  const rowReads = () => [
+    state.config.refetch,
+    state.skills.refetch,
+    state.tools.refetch,
+    state.connectors.retry,
+    state.plugins.retry
+  ]
+
+  let offReconnect: (() => void) | null = null
+
+  afterEach(() => {
+    offReconnect?.()
+    offReconnect = null
+  })
+
+  it('waits for Retry to open the socket, then re-reads every row once, Plugins included', async () => {
+    $gatewayState.set('closed')
+
+    let finishReconnect = () => {}
+
+    offReconnect = registerGatewayReconnect(
+      () =>
+        new Promise<void>(resolve => {
+          finishReconnect = () => {
+            $gatewayState.set('open')
+            resolve()
+          }
+        })
+    )
+
+    mount(vi.fn(), local)
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Retry' }))
+
+    // Nothing is asked of the closed socket while the reconnect is still dialing.
+    await waitFor(() => expect(refreshFleetRoster).toHaveBeenCalledWith({ force: true }))
+
+    for (const read of rowReads()) {
+      expect(read).not.toHaveBeenCalled()
+    }
+
+    await act(async () => finishReconnect())
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+
+    for (const read of rowReads()) {
+      expect(read).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('re-reads failed rows when the machine reconnects by itself, but not while still connecting', async () => {
+    $gatewayState.set('closed')
+    state.config = { isError: true, refetch: vi.fn(async () => undefined) }
+    state.plugins = { failed: true, retry: vi.fn() }
+    mount(vi.fn(), local)
+
+    expect(screen.getByRole('alert')).toBeTruthy()
+
+    act(() => $gatewayState.set('connecting'))
+
+    for (const read of rowReads()) {
+      expect(read).not.toHaveBeenCalled()
+    }
+
+    act(() => $gatewayState.set('open'))
+
+    for (const read of rowReads()) {
+      expect(read).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('re-reads rows when another machine turns reachable again', () => {
+    $fleetRoster.set(roster(false))
+    mount()
+
+    act(() => $fleetRoster.set(roster(true)))
+
+    for (const read of rowReads()) {
+      expect(read).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('does not re-read rows on mount for a machine that was never offline', () => {
+    mount()
+
+    for (const read of rowReads()) {
+      expect(read).not.toHaveBeenCalled()
+    }
   })
 })
 

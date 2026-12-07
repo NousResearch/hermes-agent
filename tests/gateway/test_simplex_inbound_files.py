@@ -276,3 +276,31 @@ async def test_failed_freceive_write_is_retried_and_successful_write_is_not(simp
     cmds = [json.loads(c.args[0])["cmd"] for c in adapter._ws.send.await_args_list]
     assert cmds == ["/freceive 7"]
     await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_late_completion_after_timeout_delivers_file_without_repeating_caption(simplex, tmp_path):
+    adapter, _sent, events = simplex
+    adapter._file_wait_seconds = 0.02
+    captions = []
+    adapter._enqueue_text_event = captions.append
+    item = _chat_item(OWNER, file_id=61, file_name="snap.jpg", msg_type="image", text="here you go")
+
+    await adapter._handle_event({"resp": {"type": "newChatItems", "chatItems": [copy.deepcopy(item)]}})
+    for _ in range(50):
+        if captions:
+            break
+        await asyncio.sleep(0.01)
+    assert [(e.text, e.media_urls) for e in captions] == [("here you go", [])]
+
+    jpg = tmp_path / "snap.jpg"
+    jpg.write_bytes(b"\xff\xd8\xff")
+    done = copy.deepcopy(item)
+    done["chatItem"]["file"]["fileSource"] = {"filePath": str(jpg)}
+    for _ in range(2):
+        await adapter._handle_event({"resp": {"type": "rcvFileComplete", "chatItem": copy.deepcopy(done)}})
+
+    assert [(e.text, e.message_type.value, e.media_urls) for e in events] == [("", "photo", [str(jpg)])]
+    assert len(captions) == 1
+    await adapter.disconnect()
+    assert adapter._timed_out_file_ids == {}

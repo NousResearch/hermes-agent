@@ -517,17 +517,46 @@ def _join_turn_thread(sess, timeout=10.0):
     assertions or leaks into the next test. The submit's dispatch thread hands off to a
     ``prompt-turn-*`` worker that replaces ``_run_thread``: follow the handle until it
     stops changing. Production publishes each handle before ``start()``, so a handle can
-    be not-started-yet (``join`` would raise): wait for it to start first."""
+    be not-started-yet (``join`` would raise): wait for it to start first. ``join`` gates on
+    the thread's ``_started`` event, which the new thread sets only after ``ident``, so a
+    non-null ``ident`` does not make ``join`` legal yet."""
     deadline = time.monotonic() + timeout
     while isinstance(run_thread := sess.get("_run_thread"), threading.Thread):
-        if run_thread.ident is None:
-            wait_until(lambda: run_thread.ident is not None or sess.get("_run_thread") is not run_thread,
+        if not run_thread._started.is_set():
+            wait_until(lambda: run_thread._started.is_set() or sess.get("_run_thread") is not run_thread,
                        timeout=max(0.0, deadline - time.monotonic()), what="prompt.submit turn thread start")
             continue
         run_thread.join(timeout=max(0.0, deadline - time.monotonic()))
         assert not run_thread.is_alive(), "prompt.submit turn thread did not finish"
         if sess.get("_run_thread") is run_thread:
             return
+
+
+class _IdentBeforeStartedThread(threading.Thread):
+    """Holds the new thread between ``_set_ident`` and ``_started.set()``: the window where
+    ``ident`` is already set but ``join`` still raises."""
+
+    def __init__(self, gate):
+        super().__init__(target=lambda: None, daemon=True)
+        self._gate = gate
+
+    def _set_ident(self):
+        super()._set_ident()
+        self._gate.wait(5)
+
+
+def test_join_turn_thread_waits_out_the_ident_set_but_not_started_window():
+    gate = threading.Event()
+    thread = _IdentBeforeStartedThread(gate)
+    sess = {"_run_thread": thread}
+    threading.Thread(target=thread.start, daemon=True).start()
+    wait_until(lambda: thread.ident is not None, timeout=5, what="turn thread ident set")
+    assert not thread._started.is_set()
+    threading.Timer(0.2, gate.set).start()
+
+    _join_turn_thread(sess, timeout=5)
+
+    assert not thread.is_alive()
 
 
 @pytest.mark.parametrize("turn_isolation", [False, True])

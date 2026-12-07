@@ -159,6 +159,31 @@ Full contract in `agent/web_search_provider.py`. Methods you may override:
 
 Providers can advertise multiple capabilities from a single class — Firecrawl, Tavily, Perplexity, Keenable, Exa, and Parallel all implement both search and extract. Brave Search and DDGS are search-only; SearXNG is search-only with a documented "pair me with an extract provider" workflow.
 
+## Conversation identity
+
+Providers can read a key for the current conversation without changing their method signatures:
+
+```python
+from agent.web_search_provider import shared_web_conversation_id, web_conversation_id
+
+ring_key = web_conversation_id()           # for local choices, such as a stable first provider
+session_id = shared_web_conversation_id()  # for an outbound request; "" unless the user opts in
+```
+
+Both return a SHA-256 hex digest of the conversation ID, never the raw ID, so the value is safe in an
+HTTP header. They return `""` for calls without a conversation ID. `shared_web_conversation_id()` also
+returns `""` unless `web.share_conversation_id` is `true`; send only that one to a provider.
+
+The tool dispatcher binds the ID for the agent's search and extract calls. It stays local to the current
+thread or async task and reaches sync extract workers through `asyncio.to_thread`. Other callers bind it
+with `web_request_context(conversation_id)`, or pass `conversation_id=` to `ctx.dispatch_tool`; a dispatch
+without one keeps the outer binding.
+
+The ID stays the same across turns and compression. `/new` and `/branch` start a new ID; delegated
+children inherit their parent's ID. The free-tier ring uses it to select a stable first provider.
+Keenable sends the shared value as `session_id` through the `X-Keenable-Session-Id` header for search
+and fetch, on free and paid paths.
+
 ## Response shape
 
 The tool wrapper expects a fixed envelope so it doesn't have to translate between backends.

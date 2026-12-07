@@ -384,12 +384,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # per-page char budget for web_extract; larger pages truncate, full text kept in cache/web
         "extract_char_limit": 15000,
         # Keyless free-tier ring: with NO web backend configured or keyed, web_search/web_extract
-        # rotate round-robin across exa, parallel, firecrawl, keenable public free tiers, failing
-        # over on rate limits. Never pre-empts a configured/keyed backend. false = disable.
+        # use exa, parallel, firecrawl, keenable free tiers (a stable first vendor per conversation),
+        # failing over on rate limits. Never pre-empts a configured/keyed backend. false = disable.
         "keyless_fallback": True,
-        # One-shot rescue: when the chosen/keyed backend fails a call, THAT call retries once on the
-        # keyless ring; the next call tries the chosen backend again (no sticky failover). Off when
-        # keyless_fallback is false.
+        "share_conversation_id": False,  # opt in: Keenable gets sha256(conversation id) as session_id
+        # One-shot rescue: a call the chosen/keyed backend fails retries once on the keyless ring;
+        # the next call tries the chosen backend again (not sticky). Off when keyless_fallback is off.
         "keyless_rescue": True,
         # Per-vendor tier for vendors with both a keyless free endpoint and a keyed paid path (exa,
         # parallel, firecrawl, keenable; tavily is opt-in keyless via `hermes tools`, not a ring

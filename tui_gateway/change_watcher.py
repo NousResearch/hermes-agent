@@ -685,7 +685,8 @@ def _skills_sig():
 
 
 def _skills_changed_payload(before, after) -> dict | None:
-    """Emit ``{}`` only when an already-observed scope's skill signature moved.
+    """Emit ``{}`` only when a scope's skill signature moved: an already-observed scope against the
+    previous poll, a newly watched scope against the baseline its command map was published at.
 
     Opening a session in a new profile or repo publishes a new scope row (and LRU eviction drops
     an old one) without any skill changing on disk; treating scope-set churn as a change made
@@ -699,9 +700,23 @@ def _skills_changed_payload(before, after) -> dict | None:
     except (TypeError, ValueError):
         return {}
     for scope, sig in after_map.items():
-        if scope in before_map and before_map[scope] != sig:
+        if scope in before_map:
+            if before_map[scope] != sig:
+                return {}
+        elif scope[0] and _new_scope_moved_since_publish(scope, sig):
             return {}
     return None
+
+
+def _new_scope_moved_since_publish(scope, sig) -> bool:
+    """A scope new to the watcher compares against the baseline its command map was published at:
+    a skill installed between a client's catalog fetch and the watcher's first sighting of that
+    scope would otherwise be absorbed into the seed signature and never reach the client."""
+    try:
+        from agent.skill_commands import published_scope_baseline_differs
+        return published_scope_baseline_differs(scope[0], scope[1], sig)
+    except Exception:  # health: allow BLE001 -- a failed baseline lookup degrades to the old seed-silently behavior
+        return False
 
 
 # event → (check interval, signature fn, payload fn). Signatures are stat-cheap; the interval
@@ -759,32 +774,29 @@ def _update_probe_backoff(event: str, base_interval: float, elapsed: float, *, c
     _change_backoff[event] = max(base_interval, cost_floor, idle_next)
 
 
-def _due_watch_interval(event: str, interval: float, synthetic_now: bool) -> float:
-    if synthetic_now or event not in _change_checked_at:
+def _due_watch_interval(event: str, interval: float) -> float:
+    if event not in _change_checked_at:
         return interval
     return max(interval, _change_backoff.get(event, interval))
 
 
-def _process_watch_event(
-    event: str, interval: float, sig_fn, payload_fn, diff_fn, *, synthetic_now: bool, check_now: float,
-) -> None:
-    """Evaluate one due change watch, update backoff/timestamps, and broadcast if changed."""
-    started = check_now if synthetic_now else time.monotonic()
+def _process_watch_event(event: str, interval: float, sig_fn, payload_fn, diff_fn, *, clock) -> None:
+    """Evaluate one due change watch, update backoff/timestamps, and broadcast if changed.
+    *clock* returns the current monotonic time (the probe's cost is ``finish - start``)."""
+    started = clock()
     try:
         sig = sig_fn()
     except Exception:  # health: allow BLE001 -- a failing signature probe must never kill the shared change-watcher thread or skip sibling watches
-        finished = check_now if synthetic_now else time.monotonic()
+        finished = clock()
         _change_checked_at[event] = finished
-        if not synthetic_now:
-            _update_probe_backoff(event, interval, finished - started, changed=False)
+        _update_probe_backoff(event, interval, finished - started, changed=False)
         return
-    finished = check_now if synthetic_now else time.monotonic()
-    elapsed = 0.0 if synthetic_now else max(0.0, finished - started)
+    finished = clock()
+    elapsed = max(0.0, finished - started)
     _change_checked_at[event] = finished
 
     def _finish(changed: bool) -> None:
-        if not synthetic_now:
-            _update_probe_backoff(event, interval, elapsed, changed=changed)
+        _update_probe_backoff(event, interval, elapsed, changed=changed)
 
     if event not in _change_sigs:
         if event == "sessions.changed" and isinstance(sig, dict):
@@ -818,16 +830,16 @@ def _process_watch_event(
 
 def _broadcast_watched_changes(now: float | None = None) -> None:
     """One pass: recompute due signatures, broadcast events whose signature moved.
-    First sighting seeds silently so a gateway boot never fires a refresh storm."""
-    synthetic_now = now is not None
+    First sighting seeds silently so a gateway boot never fires a refresh storm. *now* pins the
+    clock for the whole pass (same due/backoff rules as the live ``time.monotonic()`` loop)."""
+    clock = time.monotonic if now is None else (lambda: now)
     for event, (interval, sig_fn, payload_fn, *diff_slot) in _CHANGE_WATCHES.items():
-        check_now = now if synthetic_now else time.monotonic()
-        due_interval = _due_watch_interval(event, interval, synthetic_now)
+        check_now = clock()
+        due_interval = _due_watch_interval(event, interval)
         if check_now - _change_checked_at.get(event, -due_interval) < due_interval:
             continue
         _process_watch_event(
-            event, interval, sig_fn, payload_fn, diff_slot[0] if diff_slot else None,
-            synthetic_now=synthetic_now, check_now=check_now,
+            event, interval, sig_fn, payload_fn, diff_slot[0] if diff_slot else None, clock=clock,
         )
 
 

@@ -41,7 +41,8 @@ _READ_POOL_MAX = 8
 _READ_POOL_WAIT_S = 0.5
 
 # Ceiling ALIVE in this PROCESS across every state.db (a multiplexed gateway
-# opens one per profile); three profiles' worth, then readers degrade likewise.
+# opens one per profile); three profiles' worth by default, then readers degrade likewise. A gateway that
+# serves more profiles raises it with ``gateway.state_read_pool_max`` (see set_process_read_ceiling).
 # _READ_POOL_MAX bounds one file. A multiplexed gateway serves N profiles from one process and each profile
 # has its OWN state.db, so a per-file ceiling still lets the descriptor cost grow with the profile count —
 # the same shape as the per-instance bug, one level out (#98573). Past it, readers on the (N+1)th file
@@ -65,7 +66,46 @@ _FD_HEADROOM_RESERVE = 64
 # syscall per query (staleness lets through at most the ceiling's worth of opens).
 _FD_USAGE_CACHE_SECONDS = 0.25
 
-_process_read_permits = threading.BoundedSemaphore(_READ_POOL_PROCESS_MAX)
+
+class _ProcessReadCeiling:
+    """Process-wide read-connection permits whose ceiling can change while held.
+
+    The gateway sets the ceiling from ``gateway.state_read_pool_max`` after import, and a multiplexed
+    gateway may already hold permits by then. Lowering the ceiling below what is held refuses new
+    permits until enough release; nothing open is closed."""
+
+    def __init__(self, limit: int) -> None:
+        self._lock = threading.Lock()
+        self._limit = limit
+        self._held = 0
+
+    def set_limit(self, limit: int) -> None:
+        if limit < 1:
+            raise ValueError(f"read-connection ceiling must be at least 1, got {limit}")
+        with self._lock:
+            self._limit = limit
+
+    def try_acquire(self) -> bool:
+        with self._lock:
+            if self._held >= self._limit:
+                return False
+            self._held += 1
+            return True
+
+    def release(self) -> None:
+        with self._lock:
+            if self._held <= 0:
+                raise ValueError("process read permit released more times than acquired")
+            self._held -= 1
+
+
+_process_read_permits = _ProcessReadCeiling(_READ_POOL_PROCESS_MAX)
+
+
+def set_process_read_ceiling(limit: int) -> None:
+    """Set the process-wide read-connection ceiling (``gateway.state_read_pool_max``)."""
+    _process_read_permits.set_limit(limit)
+
 
 # Process-wide generation counter + Condition for overflow readers: incremented whenever ANY
 # holder on ANY path returns a pooled read connection, releases a permit, or closes. Coupling
@@ -270,8 +310,8 @@ class _PathReadBudget:
 
     def _acquire_process_permit(self) -> bool:
         # Another thread may take a freed permit first: legitimate loss, no looping.
-        return _process_read_permits.acquire(blocking=False) or (
-            _reclaim_idle_read_conn_anywhere() and _process_read_permits.acquire(blocking=False)
+        return _process_read_permits.try_acquire() or (
+            _reclaim_idle_read_conn_anywhere() and _process_read_permits.try_acquire()
         )
 
     def _acquire_path_permit(self, requester: "StoreHolder") -> bool:

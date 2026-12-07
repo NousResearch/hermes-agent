@@ -752,3 +752,48 @@ class TestHookMode:
                    for m in llm_call["messages"] if isinstance(m, dict))
         hook_record = captured[1]
         assert hook_record["hook_returned"] == "rewrote it"
+
+# ---------------------------------------------------------------------------
+# Per-call reasoning effort: value checks (#158448)
+# ---------------------------------------------------------------------------
+
+class TestReasoningEffortValues:
+    """Edge cases on top of the reasoning-effort tests above: every level, case and
+    whitespace, omission, and values a typed per-call argument must refuse."""
+
+    @staticmethod
+    def _llm(captured: list):
+        def fake_caller(**kwargs):
+            captured.append(kwargs)
+            return "openrouter", "openai/gpt-4o", _fake_response("ok")
+
+        return make_plugin_llm_for_test(
+            plugin_id="my-plugin", policy=_TrustPolicy(plugin_id="my-plugin"), sync_caller=fake_caller
+        )
+
+    @pytest.mark.parametrize(
+        ("effort", "expected"),
+        [
+            ("minimal", {"enabled": True, "effort": "minimal"}),
+            (" Low ", {"enabled": True, "effort": "low"}),
+            ("XHIGH", {"enabled": True, "effort": "xhigh"}),
+            ("ultra", {"enabled": True, "effort": "ultra"}),
+            ("disabled", {"enabled": False}),
+        ],
+    )
+    def test_each_level_maps_like_the_config_key(self, effort, expected):
+        captured: list = []
+        result = self._llm(captured).complete([{"role": "user", "content": "hi"}], reasoning_effort=effort)
+        assert captured[0]["reasoning_config"] == expected == result.audit["reasoning_config"]
+
+    def test_omitting_it_keeps_the_route_default(self):
+        captured: list = []
+        result = self._llm(captured).complete([{"role": "user", "content": "hi"}])
+        assert captured[0]["reasoning_config"] is None and result.audit["reasoning_config"] is None
+
+    @pytest.mark.parametrize("effort", ["hgih", "", "  ", True, False, 3, {"effort": "high"}])
+    def test_a_bad_value_is_refused_before_any_request(self, effort):
+        captured: list = []
+        with pytest.raises(ValueError, match="unsupported reasoning_effort.*use one of none, minimal, low"):
+            self._llm(captured).complete([{"role": "user", "content": "hi"}], reasoning_effort=effort)
+        assert captured == []

@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 def _parse_plugin_reasoning_effort(
     reasoning_effort: Optional[str],
-) -> Optional[Dict[str, Any]]:
+) -> Optional[dict[str, Any]]:
     """Resolve an explicit plugin reasoning request through Hermes policy.
 
     ``None`` means the plugin accepts the host/provider default.  Any supplied
@@ -35,11 +35,14 @@ def _parse_plugin_reasoning_effort(
 
     if reasoning_effort is None:
         return None
-    from hermes_constants import parse_reasoning_effort
+    from hermes_constants import VALID_REASONING_EFFORTS, parse_reasoning_effort
 
-    reasoning_config = parse_reasoning_effort(reasoning_effort)
+    # Strings only: parse_reasoning_effort also reads config shapes (True, dicts), which a
+    # typed per-call argument should not accept.
+    reasoning_config = parse_reasoning_effort(reasoning_effort) if isinstance(reasoning_effort, str) else None
     if reasoning_config is None:
-        raise ValueError(f"unsupported reasoning_effort: {reasoning_effort!r}")
+        allowed = ", ".join(("none", *VALID_REASONING_EFFORTS))
+        raise ValueError(f"unsupported reasoning_effort: {reasoning_effort!r}; use one of {allowed}")
     return reasoning_config
 
 

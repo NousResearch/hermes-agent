@@ -244,7 +244,12 @@ without operator opt-in raises `PluginLlmTrustError`.
 named level and translates it for the selected provider; `"none"` explicitly
 disables provider reasoning when that provider supports the control. Omit the
 argument to keep the host/provider default. An unknown explicit value raises
-`ValueError` instead of silently falling back.
+`ValueError` instead of silently falling back. It takes the same values as the
+`reasoning_effort` config key, and Hermes fits it to the model the same way: a
+level the model does not list is clamped to the nearest one it does, and a
+provider that rejects reasoning controls gets one retry without them. Use it when
+a background task needs less (or more) reasoning than the user's chat, without
+touching the profile's settings.
 
 ### `complete_structured()`
 
@@ -511,7 +516,7 @@ config block, a plugin can:
 * run any of the four methods against the user's active provider
   and model,
 * set request-shaping arguments (`temperature`, `max_tokens`,
-  `timeout`, `system_prompt`, `purpose`, `messages`, `instructions`,
+  `timeout`, `reasoning_effort`, `system_prompt`, `purpose`, `messages`, `instructions`,
   `input`, `json_schema`),
 
 …and that's it. `provider=`, `model=`, `agent_id=`, and `profile=`
@@ -583,7 +588,7 @@ it gets the provider gate as well.
 ### What the gate does NOT need to enforce
 
 * Request-shaping arguments — `temperature`, `max_tokens`,
-  `timeout`, `system_prompt`, `purpose`, `messages`, `instructions`,
+  `timeout`, `reasoning_effort`, `system_prompt`, `purpose`, `messages`, `instructions`,
   `input`, `json_schema`, `schema_name`, `json_mode` — are always
   allowed; they don't pick credentials or routes.
 * The default deny posture means an unconfigured plugin can still do

@@ -17,13 +17,14 @@ import {
   useSortable
 } from '@dnd-kit/sortable'
 import { useStore } from '@nanostores/react'
-import { createContext, type PointerEventHandler, type ReactNode, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router'
 
 import {
   STATUSBAR_WAITING,
   StatusbarControls,
+  StatusbarDragHostContext,
   type StatusbarItem,
   StatusbarItemView,
   StatusbarVisibilityRows
@@ -248,8 +249,20 @@ export function PortalStatusBar({ children }: { children?: ReactNode }) {
 /** One chip on the bar, in the box the bar lays out. A sortable chip is its own keyboard stop for
  *  the move (Space lifts it, arrows carry it, Space drops it, Escape puts it back). Only a press or
  *  key aimed at the box itself starts a move: Space on the chip's own button is that button's, and a
- *  click that does not travel past the pointer's activation distance stays a click. */
-function SortableStatusChip({ children, item }: { children: ReactNode; item: StatusbarItem }) {
+ *  click that does not travel past the pointer's activation distance stays a click.
+ *
+ *  The press arms in the capture phase, before the chip's own element sees it: a menu chip's Radix
+ *  trigger cancels its pointerdown, and dnd-kit ignores a cancelled one. A press inside a menu the
+ *  chip portalled to the body still bubbles here through React, so it must land in the box's DOM. */
+function SortableStatusChip({
+  children,
+  item,
+  onPress
+}: {
+  children: ReactNode
+  item: StatusbarItem
+  onPress: () => void
+}) {
   const { attributes, isDragging, listeners, setNodeRef, transform, transition } = useSortable({ id: item.id })
 
   return (
@@ -264,7 +277,12 @@ function SortableStatusChip({ children, item }: { children: ReactNode; item: Sta
           listeners?.onKeyDown?.(event)
         }
       }}
-      onPointerDown={listeners?.onPointerDown as PointerEventHandler<HTMLDivElement> | undefined}
+      onPointerDownCapture={event => {
+        if (event.target instanceof Node && event.currentTarget.contains(event.target)) {
+          onPress()
+          listeners?.onPointerDown?.(event)
+        }
+      }}
       ref={setNodeRef}
       style={{
         // A row: the lifted chip travels on x only.
@@ -294,6 +312,9 @@ export function PortalStatusBarItems(props: { contributed: ReadonlySet<string>; 
   const copy = usePortalStatusBarCopy()
   // Escape during a move cancels the move and nothing under it (lib/escape-layers.ts).
   const releaseEscape = useRef<(() => void) | null>(null)
+  // Whether the latest press on a chip became a drag: a menu chip opens on release only if not.
+  const pressDragged = useRef(false)
+  const dragHost = useMemo(() => ({ pressBecameDrag: () => pressDragged.current }), [])
 
   // A small travel before a press becomes a move, so a click still opens a chip's popover or runs it.
   const sensors = useSensors(
@@ -309,9 +330,38 @@ export function PortalStatusBarItems(props: { contributed: ReadonlySet<string>; 
     []
   )
 
+  // dnd-kit's pointer sensor cancels on the Escape keydown at the document, before that keydown
+  // reaches the window handlers of the layers under the move, so the move keeps its escape layer
+  // until the event is done (a task later, not a microtask, which can run between listeners).
   const endMove = () => {
-    releaseEscape.current?.()
+    const release = releaseEscape.current
+
     releaseEscape.current = null
+
+    if (release) {
+      window.setTimeout(release, 0)
+    }
+  }
+
+  const startMove = () => {
+    endMove()
+    pressDragged.current = true
+
+    const releaseLayer = pushEscapeLayer(ESCAPE_PRIORITY.drag)
+
+    // Marks the Escape handled for the layers that honour `defaultPrevented` (Radix's dismiss
+    // included) without stopping it, so the sensors still see it and cancel the move.
+    const claimEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+      }
+    }
+
+    window.addEventListener('keydown', claimEscape, true)
+    releaseEscape.current = () => {
+      window.removeEventListener('keydown', claimEscape, true)
+      releaseLayer()
+    }
   }
 
   const shown = statusBarItems(props.items, props.contributed, hiddenIds, order)
@@ -361,18 +411,23 @@ export function PortalStatusBarItems(props: { contributed: ReadonlySet<string>; 
         collisionDetection={closestCenter}
         onDragCancel={endMove}
         onDragEnd={handleDragEnd}
-        onDragStart={() => {
-          endMove()
-          releaseEscape.current = pushEscapeLayer(ESCAPE_PRIORITY.drag)
-        }}
+        onDragStart={startMove}
         sensors={sensors}
       >
         <SortableContext items={sortableIds} strategy={horizontalListSortingStrategy}>
-          {sortable.map(item => (
-            <SortableStatusChip item={item} key={item.id}>
-              <StatusbarItemView item={item} navigate={navigate} />
-            </SortableStatusChip>
-          ))}
+          <StatusbarDragHostContext.Provider value={dragHost}>
+            {sortable.map(item => (
+              <SortableStatusChip
+                item={item}
+                key={item.id}
+                onPress={() => {
+                  pressDragged.current = false
+                }}
+              >
+                <StatusbarItemView item={item} navigate={navigate} />
+              </SortableStatusChip>
+            ))}
+          </StatusbarDragHostContext.Provider>
         </SortableContext>
       </DndContext>
       {shown.filter(isTrailing).map(item => (

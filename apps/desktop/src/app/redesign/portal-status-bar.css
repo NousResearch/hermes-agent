@@ -91,9 +91,10 @@
   border-radius: var(--portal-radius-surface);
 }
 
+/* Inset: the strip clips on x (`overflow-x: clip` above), so an outset ring would lose its sides. */
 :root[data-shell='portal'] [data-slot='portal-status-bar-chip']:focus-visible {
   outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
-  outline-offset: var(--portal-focus-ring-offset);
+  outline-offset: var(--portal-focus-ring-inset);
 }
 
 /* The lifted chip rides over its neighbours while they make room. */

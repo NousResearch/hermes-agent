@@ -249,3 +249,15 @@ it('a refused pick is final: the store does not redial the profile the gateway d
   expect(dials.mock.calls.filter(([profile]) => profile === 'solo')).toHaveLength(1)
   expect(FakeWebSocket.instances).toHaveLength(1)
 })
+
+it('a direct session URL without ?profile= does not stamp the saved default profile into the address bar', async () => {
+  window.localStorage.setItem(
+    'hermes:webapp:default-profile:/',
+    JSON.stringify({ connectionId: 'local', profile: 'research' })
+  )
+  await bootWebappTab('/#/remote-chat-1?connection=dados-fly&profile=default')
+
+  expect($activeGatewayProfile.get()).toBe('default')
+  expect(new URLSearchParams(window.location.search).has('profile')).toBe(false)
+  expect(window.location.hash).toBe('#/remote-chat-1?connection=dados-fly&profile=default')
+})

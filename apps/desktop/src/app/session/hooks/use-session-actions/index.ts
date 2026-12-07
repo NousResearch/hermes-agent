@@ -135,7 +135,7 @@ import { dropTranscriptTail, saveTranscriptTail } from '@/store/transcript-tail-
 import { isWatchWindow } from '@/store/windows'
 import type { SessionCreateResponse, SessionMessagesResponse, SessionResumeResult, UsageStats } from '@/types/hermes'
 
-import { navigateToWorkspacePage, NEW_CHAT_ROUTE, sessionRoute, SETTINGS_ROUTE } from '../../../routes'
+import { navigateToWorkspacePage, NEW_CHAT_ROUTE, routeSessionOwnerFromHash, sessionRoute, SETTINGS_ROUTE } from '../../../routes'
 import type { ClientSessionState, SidebarNavItem } from '../../../types'
 import {
   pinStoredSessionForOwner,
@@ -186,7 +186,8 @@ import {
   openResumeGateway,
   primaryResumeParams,
   rememberResolvedResumeOwner,
-  resolveResumeOwner
+  resolveResumeOwner,
+  sessionRouteOwnerForWindow
 } from './resume-owner'
 import { coldTranscriptPrefetch, startHoistedTranscriptPrefetch } from './resume-prefetch'
 import {
@@ -473,7 +474,7 @@ export function useSessionActions({
     // chat still needs to follow the continuation. Update that selection in
     // place without navigating out of the surface the user deliberately opened.
     if (routedStoredSessionId === previousId) {
-      navigate(sessionRoute(nextId), { replace: true })
+      void navigate(sessionRoute(nextId, routeSessionOwnerFromHash()), { replace: true })
     }
   }, [
     activeSessionId,
@@ -719,7 +720,7 @@ export function useSessionActions({
           armPendingCreatedSession(stored)
 
           try {
-            navigate(sessionRoute(stored), { replace: true })
+            void navigate(sessionRoute(stored, sessionRouteOwnerForWindow(capturedRoute)), { replace: true })
           } catch {
             releaseCreatingSessionGuard()
           }
@@ -1124,13 +1125,11 @@ export function useSessionActions({
   }, [navigate])
 
   const closeSettings = useCallback(() => {
-    if (selectedStoredSessionId) {
-      navigate(sessionRoute(selectedStoredSessionId))
-
-      return
-    }
-
-    navigate(NEW_CHAT_ROUTE)
+    void navigate(
+      selectedStoredSessionId
+        ? sessionRoute(selectedStoredSessionId, sessionRouteOwnerForWindow(rememberedOwnerForResume(selectedStoredSessionId)))
+        : NEW_CHAT_ROUTE
+    )
   }, [navigate, selectedStoredSessionId])
 
   const resumeSession = useCallback(
@@ -2724,8 +2723,8 @@ export function useSessionActions({
         // unconditionally). resumeSession reuses the runtime warm-cached above
         // (ensureSessionState/updateSessionState) instead of an extra resume RPC.
         if (parentStoredId !== null && selectedStoredSessionIdRef.current === parentStoredId) {
-          navigate(sessionRoute(routedSessionId), { replace: true })
-          await resumeSession(routedSessionId)
+          void navigate(sessionRoute(routedSessionId, sessionRouteOwnerForWindow(ownerRoute)), { replace: true })
+          await resumeSession(routedSessionId, false, ownerRoute)
         } else {
           // Carry the exact owner onto the tile: its persisted ownerRoute is
           // what pins the owning backend's socket in the gateway keep-set

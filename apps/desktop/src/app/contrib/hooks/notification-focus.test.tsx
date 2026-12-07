@@ -417,7 +417,7 @@ it('queues requestSessionResume with the captured notification owner when openin
 
     act(() => fire('shared-chat', { connectionId: 'mini', profile: 'research' }))
 
-    expect(navigate).toHaveBeenCalledWith(sessionRoute('shared-chat'))
+    expect(navigate).toHaveBeenCalledWith(sessionRoute('shared-chat', { connectionId: 'mini', profile: 'research' }))
     expect($sessionResumeRequest.get()).toMatchObject({
       ownerRoute: { connectionId: 'mini', profile: 'research' },
       sessionId: 'shared-chat'

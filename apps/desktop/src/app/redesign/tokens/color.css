@@ -285,6 +285,17 @@
   --portal-status-pending: var(--portal-raw-orange);
   --portal-status-attention: var(--portal-raw-amber);
   --portal-status-error-ink: var(--portal-raw-danger-soft);
+  /* Status badges (components/ui/badge.tsx success / warn): the status ink on a tint of itself, so
+     each mode's ink brings its own tint. */
+  --portal-badge-online-fill: color-mix(in srgb, var(--portal-status-online) 12%, transparent);
+  --portal-badge-pending-fill: color-mix(in srgb, var(--portal-status-pending) 12%, transparent);
+  /* Alerts (components/ui/alert.tsx): the redesign card, ink 2 under an ink 5 hairline; the variant
+     speaks through its icon's status ink only. */
+  --portal-surface-alert: var(--portal-raw-ink-2);
+  --portal-stroke-alert: var(--portal-raw-ink-5);
+  /* Keycaps (components/ui/kbd.tsx and the New agent row, 1038:7401): ink 4 under a 1px ink 14 rim. */
+  --portal-surface-keycap: var(--portal-raw-ink-4);
+  --portal-stroke-keycap: var(--portal-raw-ink-14);
   /* GitHub pull-request state inks (chat PR link chips and their hover card): merged violet, open green,
      closed red, draft the muted tertiary ink; each is the swatch set's AA ink for its mode. */
   --portal-pr-merged-ink: var(--portal-raw-violet-ink-dark);

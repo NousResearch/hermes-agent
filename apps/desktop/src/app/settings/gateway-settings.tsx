@@ -30,6 +30,7 @@ import { CloudModePanel } from './cloud-mode-panel'
 import { CloudSignInPendingRow } from './cloud-sign-in-pending'
 import { ConnectionsRegistrySection } from './connections-registry'
 import { CONTROL_TEXT } from './constants'
+import { GatewayAutostartSetting, useGatewayAutostartShown } from './gateway-autostart-setting'
 import { type GatewayMode, GatewayModeSection } from './gateway-mode-section'
 import { KeychainEncryptionSetting, useKeychainEncryption } from './keychain-encryption-setting'
 import { ManagedUpdatesSection } from './managed-updates-section'
@@ -964,6 +965,7 @@ function GatewayPageTail({ keychain, standalone }: GatewayPageTailProps) {
   const { t } = useI18n()
   const redesign = usePortalShell()
   const webAccessAvailable = useWebAccessAvailable()
+  const autostartShown = useGatewayAutostartShown()
 
   return redesign ? (
     standalone ? (
@@ -999,6 +1001,12 @@ function GatewayPageTail({ keychain, standalone }: GatewayPageTailProps) {
     )
   ) : (
     <>
+      {/* Classic only (the redesign shows it under System); parity with settings-manifest (local active target). */}
+      {autostartShown ? (
+        <div className="mt-5" id={settingElementId(SETTING_IDS.gateway.gatewayAutostart)}>
+          <GatewayAutostartSetting />
+        </div>
+      ) : null}
       <div className="mt-6 grid gap-1">
         <GatewayDiagnosticsRows keychain={keychain} />
       </div>

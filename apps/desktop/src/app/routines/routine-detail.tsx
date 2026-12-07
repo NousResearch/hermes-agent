@@ -178,7 +178,7 @@ function RoutineSummary({ job }: { job: CronJob }) {
         <h2>{copy.instruction}</h2>
         <p data-folded={long && !expanded ? '' : undefined}>{instruction}</p>
         {long && (
-          <Button onClick={() => setExpanded(!expanded)} size="inline" variant="textStrong">
+          <Button aria-expanded={expanded} onClick={() => setExpanded(!expanded)} size="inline" variant="textStrong">
             {expanded ? t.common.collapse : t.common.expand}
           </Button>
         )}

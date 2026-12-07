@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished,
 import { en } from '@/i18n/en'
 import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
 import { $notifications } from '@/store/notifications'
+import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import { deferred } from '@/test/deferred'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
@@ -846,5 +847,32 @@ describe('GatewaySettings', () => {
     fireEvent.blur(input)
     expect(await within(hostRow).findByRole('combobox')).toBeTruthy()
     expect(within(hostRow).queryByRole('textbox')).toBeNull()
+  })
+
+  it('keeps the Classic startup toggle visible on a local connection even with envOverride (parity with Settings search)', async () => {
+    const prevConnection = $connection.get()
+    onTestFinished(() => $connection.set(prevConnection))
+    $shellChoice.set(false)
+    $connection.set({ mode: 'local', url: 'http://127.0.0.1:8642' } as any)
+    getConnectionConfig.mockResolvedValue({ ...localConnection, envOverride: true })
+    Object.assign(window.hermesDesktop, {
+      gatewayService: {
+        get: vi.fn().mockResolvedValue({
+          available: true,
+          backend: 'systemd',
+          choice: 'install',
+          enabled: true,
+          installed: true,
+          managed: false,
+          reason: null
+        }),
+        onChanged: vi.fn(() => () => {}),
+        set: vi.fn()
+      }
+    })
+
+    render(<GatewaySettings />)
+
+    expect(await screen.findByRole('switch', { name: en.gatewayAutostart.title })).toBeTruthy()
   })
 })

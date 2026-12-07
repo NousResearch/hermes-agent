@@ -15,7 +15,7 @@ from hermes_cli.web_routers._common import (
     REDACTED_CREDENTIAL_WRITE_DETAIL, config_scoped_to_thread, http_failure,
     is_redacted_credential_preview, redacted_credential_preview, scoped_to_thread,
 )
-from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, refusing_locked_omissions
+from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, ConfigBackendUnavailable, refusing_locked_omissions
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_config import (
     _denormalize_config_from_web, _normalize_config_for_web, _schema_with_dynamic_provider_options,
@@ -91,6 +91,22 @@ async def get_config(profile: Optional[str] = None, include_defaults: bool = Tru
     )
     # Strip internal keys that the frontend shouldn't see or send back
     return {k: v for k, v in config.items() if not k.startswith("_")}
+
+
+@config_router.get("/api/config/issues")
+async def get_config_issues(profile: Optional[str] = None):
+    """The startup config.yaml warnings (``print_config_warnings``) for clients that never see stderr.
+
+    The gateway and classic CLI print these at launch; Desktop and the dashboard read them here so a
+    section Hermes ignores (a custom provider missing its URL, a bad timezone) is not silent there.
+    """
+    from hermes_cli.config import validate_config_structure
+
+    try:
+        issues = await scoped_to_thread(profile, validate_config_structure)
+    except ConfigBackendUnavailable as exc:  # a SystemExit: `except Exception` below the route misses it
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"issues": [{"severity": i.severity, "message": i.message, "hint": i.hint} for i in issues]}
 
 
 @config_router.get("/api/config/defaults")

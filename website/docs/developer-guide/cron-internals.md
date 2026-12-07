@@ -34,7 +34,7 @@ The model-facing surface is a single `cronjob_manage` tool with action-style ope
 
 ## Per-job timezone
 
-`compute_next_run(schedule, last_run_at, *, timezone=...)` resolves the zone as *job pin → profile
+`compute_next_run(schedule, last_run_at, *, timezone=...)` resolves the zone as *job pin → agent
 `timezone` → base offset*, and **every** caller that advances `next_run_at` passes the job's pin
 (the advance sites, the claim path, resume/re-arm, the recovery paths, and the quota/unreachable
 planners). One missed site shows up as a burst re-run or a skipped slot, because the stored instant
@@ -43,15 +43,15 @@ and the expression would be interpreted in different zones.
 The dispatch path needs the pin just as much as the compute does. `_evaluate_due_job` builds its
 `_DueJob` with `_ensure_aware(raw, zone_for_job(job))`, which gives every downstream predicate the
 job's clock; a job with a pinned zone **skips `_repair_timezone_shifted_cron` entirely**. That
-repair exists for jobs that FOLLOW the profile zone across a zone change: for a pinned job its
-stored offset legitimately differs from the profile's, and the repair's wall-clock comparison
+repair exists for jobs that FOLLOW the agent zone across a zone change: for a pinned job its
+stored offset legitimately differs from the agent's, and the repair's wall-clock comparison
 (`_stored_wall_clock_is_future`) then reads a due occurrence as still-in-the-future and re-anchors
 to the next one — the job silently never fires. This is why a fix to `compute_next_run` alone is
 not enough.
 
 `timezone` and `grace_minutes` are top-level record fields (not inside `schedule`), validated by
 `jobs_time.normalize_*` at both the create and update door. A corrupt persisted value degrades to
-the profile zone with one warning per value — the 60s scan must not die on one bad record. No
+the agent zone with one warning per value — the 60s scan must not die on one bad record. No
 migration is needed: the keys simply do not exist in older stores, and every reader uses `.get()`.
 
 ## Job Storage
@@ -105,7 +105,7 @@ Desktop routine inspector) maps each literal explicitly — a consumer must neve
 ### Queued delivery lifecycle and write-back
 
 An agent run with a delivery target and an `execution_id` does not send inline: it
-hands the content to `cron/delivery_queue.py` (the profile's `cron/deliveries.db`,
+hands the content to `cron/delivery_queue.py` (the agent's `cron/deliveries.db`,
 keyed by `execution_id`) and books `last_status = "delivery_queued"` with ledger
 `delivery_outcome = "queued"`. A gateway's housekeeping tick drains the queue through
 its live adapters (`scheduler.drain_delivery_queue`); each row is claimed at most once
@@ -217,12 +217,12 @@ dropped silently. The mechanics, in the order the due scan applies them
    One-shots and future instants recompute from now on resume.
 
 The same store fields drive every topology: a standalone `hermes -p X gateway
-run` and a profile served by the host gateway (`_start_multiplex` ticks each
+run` and an agent served by the host gateway (`_start_multiplex` ticks each
 home under `_profile_cron_scope`) evaluate the identical record. One gateway
-process per host ticks *every* profile's store — `gateway.multiplex_profiles`
+process per host ticks *every* agent's store — `gateway.multiplex_profiles`
 gates adapters, not cron — and per-run bookkeeping (in-flight claims, the
-parallel worker pool, the stale-code yield decision) is keyed by profile home,
-so two profiles may carry identically named jobs without colliding. A profile
+parallel worker pool, the stale-code yield decision) is keyed by agent home,
+so two agents may carry identically named jobs without colliding. An agent
 that runs its own gateway is skipped per tick, so the two processes never race
 its store and its deliveries always leave through its own live adapters.
 
@@ -308,14 +308,14 @@ On hosted instances that callback lands on the dashboard, which hands it to the
 gateway over the gateway's local control socket (`cron-fire` verb,
 `gateway/cron_fire.py`), so scheduled jobs keep firing with the API server
 channel switched off. The verb admits fires only for the scheduler the gateway
-actually started (on a multi-profile host that is the built-in ticker, which
-takes no external fire), delivers a secondary profile's fire through that
-profile's own bot, and counts each fire as running work from admission to the
+actually started (on a multi-agent host that is the built-in ticker, which
+takes no external fire), delivers a secondary agent's fire through that
+agent's own bot, and counts each fire as running work from admission to the
 end of its run, so a shutdown drain waits for a fire that is still being
 claimed.
 
 Config (all non-secret; on hosted agents Nous sets these at provision time, in the root
-Hermes home's `config.yaml`, and every profile reads the `cron.chronos.*` keys from there):
+Hermes home's `config.yaml`, and every agent reads the `cron.chronos.*` keys from there):
 
 | key | meaning |
 |---|---|
@@ -424,7 +424,7 @@ Most platforms also accept an optional thread/topic as a third segment: `platfor
 | WeCom | `wecom` or `wecom:<chat_id>` | Bare name delivers to WeCom |
 | BlueBubbles | `bluebubbles` or `bluebubbles:<chat_guid>` | Bare name delivers to iMessage via BlueBubbles |
 | QQ Bot (plugin) | `qqbot` or `qqbot:<chat_id>` | Bare name delivers to `QQBOT_HOME_CHANNEL`; from the official `qqbot` plugin (installed by default) |
-| Bot Chat | `bot-chat` or `bot-chat:<profile>` | Inject into a local profile's canonical Bot Chat (the bot responds) |
+| Bot Chat | `bot-chat` or `bot-chat:<profile>` | Inject into a local agent's canonical Bot Chat (the agent responds) |
 
 Platforms in the first group have explicit, validated target syntax — named channels (`#channel`), topics/threads, room/user IDs, group IDs, or phone numbers. The remaining platforms accept the generic `platform:<chat_id>` form (the value after the colon is used verbatim as the destination ID); a bare platform name always delivers to the home channel.
 
@@ -432,7 +432,7 @@ Platforms in the first group have explicit, validated target syntax — named ch
 
 For **Telegram topics**, use `telegram:<chat_id>:<thread_id>` (e.g., `telegram:-1001234567890:17585`). For **Slack threads**, the third segment is the parent message's `thread_ts` (e.g., `slack:C0123ABCD45:1700000000.000100`), so it only applies when replying under an existing message.
 
-**Bot Chat** (`bot-chat`, `bot-chat:<profile>`) is a machine-local pseudo-platform, not a gateway adapter. A mailbox-capable canonical live owner receives durable admission immediately (idle or busy); only that owner executes the incoming turn. `scheduler_delivery._deliver_to_bot_chat` resolves the target with `get_profile_dir` or the job's current `get_hermes_home`, derives the receipt ID from the source home, job ID, durable `execution_id`, and target home, and checks the receipt before discovering an owner. A profile with no Bot Chat yet gets one created by the authority on first delivery (the `--create-if-missing` semantics of the retired CLI lane). There is no local CLI fallback: without a running authority the run is recorded `delivery_failed` with the reason in `last_delivery_error` and the output kept under `hermes cron runs`; it is not redelivered automatically, and the scheduler never becomes a second writer to the profile's store. Delivery is a real inbound turn, not a transcript mirror. Queued/claimed receipts populate `last_delivery_queued` with receipt IDs. The delivery aggregator excludes admission notices from genuine errors and records execution `delivery_outcome=queued`; successful jobs use `last_status=delivery_queued`. Genuine errors on mixed targets take precedence as failed while retaining queued receipt metadata. The target profile’s durable receipt is authoritative for terminal completion. Queued is the historical admission outcome, not proof of delivery. When the Bot Chat send went through the gateway delivery queue (an agent run), the write-back above settles the cron run once the drain's send returns: `ok`/`delivered` then means the target's authority **accepted** the turn, and `last_delivery_queued` keeps the receipt IDs whose Bot Chat turn may still be running. A Bot Chat delivery made inline (a `no_agent` job, or a Bot-Chat-only external worker) is not on the queue, so its run keeps `last_status=delivery_queued` / `delivery_outcome=queued`; nothing writes the later receipt completion back into cron history. Bot-chat targets are excluded from `all` and credential preflight. Bot-chat-only external workers bypass the gateway delivery queue; mixed external-worker targets retain gateway handoff.
+**Bot Chat** (`bot-chat`, `bot-chat:<profile>`) is a machine-local pseudo-platform, not a gateway adapter. A mailbox-capable canonical live owner receives durable admission immediately (idle or busy); only that owner executes the incoming turn. `scheduler_delivery._deliver_to_bot_chat` resolves the target with `get_profile_dir` or the job's current `get_hermes_home`, derives the receipt ID from the source home, job ID, durable `execution_id`, and target home, and checks the receipt before discovering an owner. An agent with no Bot Chat yet gets one created by the authority on first delivery (the `--create-if-missing` semantics of the retired CLI lane). There is no local CLI fallback: without a running authority the run is recorded `delivery_failed` with the reason in `last_delivery_error` and the output kept under `hermes cron runs`; it is not redelivered automatically, and the scheduler never becomes a second writer to the agent's store. Delivery is a real inbound turn, not a transcript mirror. Queued/claimed receipts populate `last_delivery_queued` with receipt IDs. The delivery aggregator excludes admission notices from genuine errors and records execution `delivery_outcome=queued`; successful jobs use `last_status=delivery_queued`. Genuine errors on mixed targets take precedence as failed while retaining queued receipt metadata. The target agent’s durable receipt is authoritative for terminal completion. Queued is the historical admission outcome, not proof of delivery. When the Bot Chat send went through the gateway delivery queue (an agent run), the write-back above settles the cron run once the drain's send returns: `ok`/`delivered` then means the target's authority **accepted** the turn, and `last_delivery_queued` keeps the receipt IDs whose Bot Chat turn may still be running. A Bot Chat delivery made inline (a `no_agent` job, or a Bot-Chat-only external worker) is not on the queue, so its run keeps `last_status=delivery_queued` / `delivery_outcome=queued`; nothing writes the later receipt completion back into cron history. Bot-chat targets are excluded from `all` and credential preflight. Bot-chat-only external workers bypass the gateway delivery queue; mixed external-worker targets retain gateway handoff.
 
 ### Response Wrapping
 

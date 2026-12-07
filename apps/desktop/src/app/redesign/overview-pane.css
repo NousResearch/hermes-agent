@@ -7,7 +7,8 @@
   --overview-pulse-duration: 1.2s;
   --overview-shimmer-duration: 1.6s;
   --overview-section-size: 0.8125rem;
-  --overview-row-height: 2.25rem;
+  /* 36px; Compact spacing trims it (tokens/space.css). */
+  --overview-row-height: calc(2.25rem - 2 * var(--portal-row-trim, 0px));
   --overview-outer: 0.75rem;
   --overview-inset: 0.75rem;
 

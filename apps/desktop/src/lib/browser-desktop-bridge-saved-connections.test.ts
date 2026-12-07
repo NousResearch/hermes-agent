@@ -15,7 +15,7 @@ import { WEBAPP_LAUNCH_REQUIRED } from './browser-launch-session'
 import { dropBrowserProfilePrefs, migrateBrowserProfilePrefs } from './browser-profile-prefs'
 import { RELAYED_ROSTER_TIMEOUT_MS } from './browser-saved-connections'
 import { UnservedProfileError } from './browser-served-profiles'
-import { BrowserReauthRequiredError } from './browser-transport'
+import { BrowserReauthRequiredError, CloudMachineAsleepError } from './browser-transport'
 
 type RelayWindow = Window & {
   __HERMES_AUTH_REQUIRED__?: boolean
@@ -658,6 +658,26 @@ describe('a Webapp on a machine with saved gateway connections', () => {
     expect(requests.filter(entry => entry.path === '/hermes/api/relay/mini/api/status').map(e => e.background)).toEqual([
       false
     ])
+  })
+
+  it('never dials a sleeping Cloud machine’s socket for an automatic redial; the user’s open still does', async () => {
+    const cloud = { ...MINI, cloudAccountId: 'acct', cloudMachineId: 'm1', kind: 'cloud' as const }
+    const requests = servingGateway({ mini: { own: 'default', row: cloud }, miniAsleep: true })
+    const desktop = install()
+    await desktop.connections!.list()
+    const relayTickets = () => requests.filter(entry => entry.search === '?socket=relay').length
+
+    // The store's redial after this gateway restarted (wake: false): refused without minting the
+    // socket's relay ticket, so the relay never mints the machine's ws-ticket that would wake it.
+    await expect(desktop.getGatewayWsUrlFor!({ connectionId: 'mini', profile: 'default', wake: false })).rejects.toThrow(
+      CloudMachineAsleepError
+    )
+    expect(relayTickets()).toBe(0)
+    // The user's open (wake: true) dials it.
+    await expect(
+      desktop.getGatewayWsUrlFor!({ connectionId: 'mini', profile: 'default', wake: true })
+    ).resolves.toMatchObject({ ok: true })
+    expect(relayTickets()).toBe(1)
   })
 
   it('keeps the agents a Cloud machine last answered with listed once it falls asleep', async () => {
@@ -1808,5 +1828,168 @@ describe('saved SSH machines in the Webapp', () => {
     expect(result.uncovered_connections).toEqual([])
     expect(result.sessions.filter(row => row.connection_id === 'mini')).toHaveLength(135)
     expect(result.sessions.some(row => row.connection_id === 'mini' && row.id === 'legacy-134')).toBe(true)
+  })
+
+  it('keeps relayed secondary pop-out session lists isolated from Hub and other gateways', async () => {
+    const requests: RecordedRequest[] = []
+    const sidebarPage = (id: string, lastActive: number) =>
+      json({
+        cron: { sessions: [] },
+        errors: [],
+        messaging: { sessions: [], total: 0 },
+        recents: { profile_totals: { default: 1 }, sessions: [{ id, last_active: lastActive, profile: 'default' }], total: 1 }
+      })
+    window.history.replaceState(null, '', '/hermes/?win=secondary&connectionId=mini&profile=default')
+
+    try {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: URL, init?: RequestInit) => {
+          recorded(requests, url, init)
+          if (url.pathname === '/hermes/api/gateway-connections') {
+            return json(registryWith([MINI]))
+          }
+
+          if (url.pathname === '/hermes/api/profiles/sessions/sidebar') {
+            return sidebarPage('hub-1', 2000)
+          }
+
+          if (url.pathname === '/hermes/api/relay/mini/api/profiles/sessions/sidebar') {
+            return sidebarPage('mini-1', 1000)
+          }
+
+          return json({})
+        })
+      )
+
+      const desktop = install()
+      const sidebar = await desktop.api<{ recents: { sessions: Array<{ connection_id?: string; id: string }> } }>({
+        connectionId: 'mini',
+        path: '/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=50'
+      })
+
+      expect(sidebar.recents.sessions).toEqual([
+        expect.objectContaining({ connection_id: 'mini', id: 'mini-1', profile: 'default' })
+      ])
+      expect(requests.some(req => req.path === '/hermes/api/profiles/sessions/sidebar')).toBe(false)
+      expect(requests.some(req => req.path === '/hermes/api/relay/mini/api/profiles/sessions/sidebar')).toBe(true)
+    } finally {
+      window.history.replaceState(null, '', '/hermes/')
+    }
+  })
+
+  it('preserves legacy /api/sessions fallback in a pinned relayed pop-out without calling Hub', async () => {
+    const requests: RecordedRequest[] = []
+    const legacyRows = Array.from({ length: 135 }, (_, index) => ({
+      archived: false,
+      id: `mini-legacy-${index}`,
+      last_active: 3000 - index,
+      pinned: index === 134,
+      profile: 'default'
+    }))
+    const legacyLimits: number[] = []
+    window.history.replaceState(null, '', '/hermes/?win=secondary&connectionId=mini&profile=default')
+
+    try {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: URL, init?: RequestInit) => {
+          recorded(requests, url, init)
+          if (url.pathname === '/hermes/api/gateway-connections') {
+            return json(registryWith([MINI]))
+          }
+
+          if (
+            url.pathname === '/hermes/api/relay/mini/api/profiles/sessions/sidebar' ||
+            url.pathname === '/hermes/api/relay/mini/api/profiles/sessions'
+          ) {
+            return json({ detail: 'Not Found' }, 404)
+          }
+
+          if (url.pathname === '/hermes/api/relay/mini/api/sessions') {
+            const limit = Number(url.searchParams.get('limit') || 20)
+            const offset = Number(url.searchParams.get('offset') || 0)
+
+            if (limit > 100) {
+              return json({ detail: 'limit must be <= 100' }, 422)
+            }
+            if (url.searchParams.get('source') === 'cron' || url.searchParams.get('exclude_source') === 'cli') {
+              return json({ sessions: [], total: 0 })
+            }
+            legacyLimits.push(limit)
+            const windowRows = legacyRows.slice(offset, offset + limit)
+            const pinnedBackfill = legacyRows.slice(offset + limit).filter(row => row.pinned)
+
+            return json({ sessions: [...windowRows, ...pinnedBackfill], total: legacyRows.length })
+          }
+
+          return json({})
+        })
+      )
+
+      const desktop = install()
+      const sidebar = await desktop.api<{ recents: { sessions: Array<{ connection_id?: string; id: string }> } }>({
+        connectionId: 'mini',
+        path: '/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=50&cron_limit=50&messaging_limit=100'
+      })
+      expect(sidebar.recents.sessions[0]).toMatchObject({ connection_id: 'mini', id: 'mini-legacy-0' })
+      expect(sidebar.recents.sessions.some(row => row.id === 'mini-legacy-134')).toBe(true)
+
+      legacyLimits.length = 0
+      const archive = await desktop.api<{ sessions: Array<{ connection_id?: string; id: string }> }>({
+        path: '/api/profiles/sessions?limit=500&offset=0&order=recent&profile=all'
+      })
+      expect(legacyLimits).toEqual([100, 35])
+      expect(archive.sessions).toHaveLength(135)
+      expect(archive.sessions.every(row => row.connection_id === 'mini')).toBe(true)
+      expect(
+        requests.some(
+          req =>
+            req.path === '/hermes/api/profiles/sessions/sidebar' ||
+            req.path === '/hermes/api/profiles/sessions' ||
+            req.path === '/hermes/api/sessions'
+        )
+      ).toBe(false)
+    } finally {
+      window.history.replaceState(null, '', '/hermes/')
+    }
+  })
+
+  it('excludes non-archived pinned backfill on archived=only reads in a pinned relayed pop-out', async () => {
+    window.history.replaceState(null, '', '/hermes/?win=secondary&connectionId=mini&profile=default')
+
+    try {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: URL) => {
+          if (url.pathname === '/hermes/api/gateway-connections') {
+            return json(registryWith([MINI]))
+          }
+
+          if (url.pathname === '/hermes/api/relay/mini/api/profiles/sessions') {
+            expect(url.searchParams.get('offset')).toBe('500')
+
+            return json({
+              sessions: [
+                { archived: true, id: 'mini-arch-500', pinned: false, profile: 'default' },
+                { archived: false, id: 'mini-live-pin', pinned: true, profile: 'default' }
+              ],
+              total: 501
+            })
+          }
+
+          return json({})
+        })
+      )
+
+      const desktop = install()
+      const page = await desktop.api<{ sessions: Array<{ connection_id?: string; id: string }> }>({
+        connectionId: 'mini',
+        path: '/api/profiles/sessions?limit=500&offset=500&archived=only&order=recent&profile=all'
+      })
+      expect(page.sessions.map(row => `${row.connection_id}:${row.id}`)).toEqual(['mini:mini-arch-500'])
+    } finally {
+      window.history.replaceState(null, '', '/hermes/')
+    }
   })
 })

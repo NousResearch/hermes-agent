@@ -295,3 +295,47 @@ it('HADESK-439: preserves distinct listed rows when a roster alias targets the s
   expect(result.current.agents.map(a => a.profile)).toEqual(['default', 'research'])
   unmount()
 })
+
+it('does not synthesize foreign-connection agents from sessions in a pinned relayed secondary window', () => {
+  window.history.replaceState(null, '', '/?win=secondary&connectionId=mini&profile=default')
+
+  try {
+    $apiRequestScope.set({ connectionId: 'mini', profile: 'default' })
+    $fleetRoster.set({
+      primaryConnectionId: 'local',
+      agents: [
+        {
+          connectionId: 'local',
+          connectionKind: 'local',
+          connectionLabel: 'This device',
+          handle: 'default',
+          profile: 'default'
+        },
+        {
+          connectionId: 'mini',
+          connectionKind: 'remote',
+          connectionLabel: 'Mini',
+          handle: 'default',
+          profile: 'default'
+        }
+      ],
+      sources: [
+        { connectionId: 'local', kind: 'local', label: 'This device', reachable: true },
+        { connectionId: 'mini', kind: 'remote', label: 'Mini', reachable: true }
+      ]
+    } as unknown as NonNullable<typeof $fleetRoster.value>)
+
+    const sessions = [
+      makeSessionInfo({ id: 'mini-s1', connection_id: 'mini', profile: 'default' }),
+      makeSessionInfo({ id: 'hub-s1', connection_id: 'local', profile: 'default' })
+    ]
+
+    const { result, unmount } = renderHook(() => useSimplifiedAgents(sessions))
+
+    expect(result.current.agents.map(a => a.connectionId)).toEqual(['mini'])
+    expect([...result.current.sessionsByAgent.values()].flat().map(s => s.id)).toEqual(['mini-s1'])
+    unmount()
+  } finally {
+    window.history.replaceState(null, '', '/')
+  }
+})

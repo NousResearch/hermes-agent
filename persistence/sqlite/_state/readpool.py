@@ -198,7 +198,16 @@ class _PathReadBudget:
 
     def __init__(self) -> None:
         self.permits = threading.BoundedSemaphore(_READ_POOL_MAX)
+        # Reserve reader capacity so long searches do not spill onto the writer.
+        self.search_permits = threading.BoundedSemaphore(max(1, _READ_POOL_MAX // 2))
         self._lock = threading.Lock()
+        self.path = ""  # canonical key, set by _read_budget_for (stats and their log line name the file)
+        # Counters for sizing the pool from data, cumulative since this budget was created. The budget lives while
+        # a handle on the file does (see _read_budgets), so they restart when the last handle on the file goes.
+        self._in_use = 0
+        self._stats = {"reads": 0, "peak_in_use": 0, "waits": 0, "wait_s_total": 0.0, "wait_s_max": 0.0,
+                       "waits_unserved": 0, "writer_reads": 0}
+        self._stats_logged_at = time.monotonic()  # the first line comes one window in, never on a file's first read
         # Weak: a holder dropped without close() must not pin peers' budget.
         self._members: weakref.WeakSet[StoreHolder] = weakref.WeakSet()
         self._duplicate_handles_warned = False
@@ -279,6 +288,54 @@ class _PathReadBudget:
             self.reclaim_idle(exclude=requester) and self.permits.acquire(blocking=False)
         )
 
+    def note_borrow(self) -> None:
+        """A pooled reader was handed to a read."""
+        with self._lock:
+            self._in_use += 1
+            st = self._stats
+            st["reads"] += 1
+            st["peak_in_use"] = max(st["peak_in_use"], self._in_use)
+        self._maybe_log_stats()
+
+    def note_return(self) -> None:
+        with self._lock:
+            self._in_use -= 1
+
+    def note_wait(self, seconds: float, served: bool) -> None:
+        """A read waited ``seconds`` for a returned pooled reader; ``served`` False when the wait ended without one
+        (out of time, the handle closed, open backoff, no descriptor headroom)."""
+        with self._lock:
+            st = self._stats
+            st["waits"] += 1
+            st["wait_s_total"] += seconds
+            st["wait_s_max"] = max(st["wait_s_max"], seconds)
+            if not served:
+                st["waits_unserved"] += 1
+
+    def note_writer_read(self) -> None:
+        """A read ran on a writable handle's writer connection, holding the writer lock for its duration."""
+        with self._lock:
+            self._stats["writer_reads"] += 1
+        self._maybe_log_stats()
+
+    def stats(self) -> dict:
+        with self._lock:
+            return {**self._stats, "in_use": self._in_use, "cap": _READ_POOL_MAX}
+
+    def _maybe_log_stats(self) -> None:
+        now = time.monotonic()
+        with self._lock:
+            if now - self._stats_logged_at < _POOL_EXHAUSTION_WARN_INTERVAL_S:
+                return
+            self._stats_logged_at = now
+        st = self.stats()
+        logger.info(
+            "read pool stats for %s: reads=%d peak_in_use=%d/%d waits=%d wait_total=%.3fs wait_max=%.3fs "
+            "waits_unserved=%d writer_reads=%d",
+            self.path, st["reads"], st["peak_in_use"], st["cap"], st["waits"], st["wait_s_total"],
+            st["wait_s_max"], st["waits_unserved"], st["writer_reads"],
+        )
+
     def reclaim_idle(self, exclude: "Optional[StoreHolder]" = None) -> bool:
         """Close one idle pooled connection held by a member; True if one went.
         Its release() returns both permits, so both ceilings reclaim through here."""
@@ -307,8 +364,17 @@ def _read_budget_for(db_path) -> _PathReadBudget:
         budget = _read_budgets.get(key)
         if budget is None:
             budget = _PathReadBudget()
+            budget.path = key
             _read_budgets[key] = budget
         return budget
+
+
+def read_pool_stats() -> dict[str, dict]:
+    """Cumulative read-path counters per live database file (canonical path -> counters). One INFO line per file
+    per window (the exhaustion warning's) carries the same numbers into the log while reads happen."""
+    with _read_budgets_lock:
+        budgets = list(_read_budgets.items())
+    return {key: budget.stats() for key, budget in budgets}
 
 
 # A read that finds every permit out is served on the writer connection under SessionDB._lock, so it queues

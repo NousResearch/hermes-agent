@@ -24,7 +24,7 @@ import { useState } from 'react'
 import { botAppearance } from './avatar'
 import { AvatarEditorPreview, AvatarPicker } from './avatar-picker'
 import { $botMeta, botSelectionKey, ROSTER_KEY, saveBotMeta } from './data'
-import { AGENT_DIALOG_CLASS, agentDialogStyle, labeled } from './dialog-parts'
+import { AGENT_DIALOG_CLASS, labeled } from './dialog-parts'
 import { editedLook, type EditProfileLook } from './edit-profile-look'
 import { useBots } from './i18n'
 import { displayName } from './labels'
@@ -183,7 +183,7 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
 
   return (
     <Dialog onOpenChange={value => !value && !busy && onClose()} open={open}>
-      <DialogContent className={AGENT_DIALOG_CLASS} style={agentDialogStyle(advanced)}>
+      <DialogContent className={AGENT_DIALOG_CLASS}>
         <DialogHeader>
           <DialogTitle>{b.bot.editTitle}</DialogTitle>
           <DialogDescription>{b.editor.editDescription(displayName(bot, null), bot.name)}</DialogDescription>
@@ -232,12 +232,15 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
             {b.bot.advancedHint}
           </Button>
           {advanced ? (
-            <div className="rounded-md border border-(--ui-stroke-secondary) p-3">
+            <div
+              className="rounded-[var(--portal-radius-card,0.375rem)] border border-(--ui-stroke-secondary) p-[var(--portal-settings-card-pad,0.75rem)]"
+              data-slot="advanced-profile-frame"
+            >
               <AdvancedProfileConfig bot={bot} setState={setAdv} state={adv} />
             </div>
           ) : null}
         </div>
-        <DialogFooter>
+        <DialogFooter className="border-t border-(--portal-stroke-divider,var(--ui-stroke-secondary)) pt-4" data-divider="true">
           <Button disabled={busy} onClick={onClose} variant="ghost">
             {t.common.cancel}
           </Button>

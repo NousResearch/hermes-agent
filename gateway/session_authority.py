@@ -17,8 +17,8 @@ from types import SimpleNamespace
 import uuid
 
 from gateway.session_contract import (
-    CANONICAL_GATEWAY_PROTOCOL, AdmissionReceipt, PendingAdmission, SessionActor, SessionHandle, SessionRef, Submission,
-    SubscriptionSnapshot,
+    CANONICAL_GATEWAY_PROTOCOL, SUBSCRIPTION_REQUIRED, AdmissionReceipt, PendingAdmission, SessionActor, SessionHandle,
+    SessionRef, Submission, SubscriptionSnapshot,
 )
 from gateway.run_inbound_reaped import evict_reaped_agent_off_loop
 from gateway.session_events import READ_THEN_LOCK_READS, SessionEvents
@@ -1353,6 +1353,13 @@ class SessionAuthority:
             # callback (an agent thread outliving a timed-out turn) never follows the completion.
             if self.executing.get(session_id) != generation:
                 return False
+            # The turn's wire identity (tui_gateway/stream_segments.py), from the cursor ``_stamp_claim``
+            # minted with ``message.start``: advanced under the lock that publishes the frame, so every
+            # publisher of this execution (TurnRunner, a managed worker) shares the one cursor.
+            segments = live.event_stream.turn_segments
+            if segments is not None and segments[0] == generation:
+                from tui_gateway.stream_segments import stamp_reply_frame
+                payload = stamp_reply_frame(segments[1], event_type, payload)
             live.event_stream.note_progress(generation, event_type, payload)
             delivered = live.event_stream.publish(session_id, payload, event_type=event_type)
             from gateway.session_api_turn import publish_api_event
@@ -1387,13 +1394,13 @@ class SessionAuthority:
         live = self.sessions[ref.session_id]
         with live.event_stream.lock:
             if actor not in live.subscribers.values():
-                raise AuthorityRefusal("permission_denied")
+                raise AuthorityRefusal("permission_denied", **SUBSCRIPTION_REQUIRED)
             if type(generation) is not int:
                 raise AuthorityRefusal("stale_generation")
 
         def answer():
             if actor not in live.subscribers.values():
-                raise AuthorityRefusal("permission_denied")
+                raise AuthorityRefusal("permission_denied", **SUBSCRIPTION_REQUIRED)
             if not isinstance(prompt_id, str) or not prompt_id:
                 raise AuthorityRefusal("invalid_params")
             return live.controls.respond(ref.session_id, generation, prompt_id, response, kind=kind)
@@ -1532,8 +1539,12 @@ class SessionAuthority:
                     'admission_id': row['admission_id']}
                 self.executing[ref.session_id] = row['generation']
                 from gateway.session_automation import admission_display
-                live.event_stream.publish(ref.session_id, admission_display(row.get('payload') or {}),
-                                          event_type='message.start')
+                from tui_gateway.stream_segments import TurnSegments, stamp_reply_frame
+                segments = TurnSegments()
+                live.event_stream.turn_segments = (row['generation'], segments)
+                start_payload = stamp_reply_frame(
+                    segments, 'message.start', admission_display(row.get('payload') or {}))
+                live.event_stream.publish(ref.session_id, start_payload, event_type='message.start')
             self._publish_pending(ref)  # reads storage: after the lock (persistence.core.io_guard)
         return row
 
@@ -1666,6 +1677,7 @@ class SessionAuthority:
         except ManagedExecutionUnknown:
             with live.event_stream.lock:
                 live.event_stream.execution = {}
+                live.event_stream.turn_segments = None
             self.pending_stops.pop(ref.session_id, None)
             self.pending_stop_causes.pop(ref.session_id, None)
             self.pending_steers.pop(ref.session_id, None)

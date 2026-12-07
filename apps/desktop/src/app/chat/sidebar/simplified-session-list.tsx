@@ -1,11 +1,21 @@
 import { PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
 import { arrayMove } from '@dnd-kit/sortable'
 import { useStore } from '@nanostores/react'
-import { Fragment, type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react'
+import {
+  Fragment,
+  type HTMLAttributes,
+  type KeyboardEvent,
+  type MouseEvent,
+  type PointerEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState
+} from 'react'
 
 import { $apiRequestScope } from '@/api/client'
 import { sessionDotLabel } from '@/app/chat/session-status-dot'
-import { openSession } from '@/app/open-session'
+import { openSession, type OpenSessionNavigate } from '@/app/open-session'
 import { useStableNavigate } from '@/app/stable-navigate'
 import { formatMessageTimestamp } from '@/components/assistant-ui/thread/timestamp'
 import { queryVisible } from '@/components/pane-shell/pane-visibility'
@@ -23,7 +33,7 @@ import type { SessionInfo } from '@/hermes'
 import { type Translations, useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
 import { displayPath } from '@/lib/display-path'
-import { MoreHorizontal } from '@/lib/icons'
+import { CornerDownRight, MoreHorizontal } from '@/lib/icons'
 import { SESSION_ROW_AREAS } from '@/lib/session-row-slots'
 import { coarseElapsed } from '@/lib/time'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
@@ -31,10 +41,10 @@ import { recordIaAction } from '@/store/ia-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
-import { $activeSessionId, $messages, knownSessionOwner, ownerLookupSessionRows, sessionPinId } from '@/store/session'
+import { $activeSessionId, $freshDraftReady, $messages, knownSessionOwner, ownerLookupSessionRows, sessionPinId } from '@/store/session'
 import { $sessionColorById, $sessionColorOverrides, sessionColorFor } from '@/store/session-color'
 import { $sessionDotStateById, hasLiveTurn, type SessionDotState } from '@/store/session-dot-state'
-import { $focusedSessionIsTile } from '@/store/session-focus'
+import { $focusedSessionIsTile, $focusedTreePaneId } from '@/store/session-focus'
 import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $sessionTiles, runtimeSessionOwner } from '@/store/session-states'
@@ -49,7 +59,7 @@ import {
   MAX_FOLDED_UNREAD_KEEP,
   MAX_FOLDED_VISITED_KEEP
 } from './portal/agent-chat-cap'
-import { usePortalBranchCopy } from './portal/portal-branch-copy'
+import { type PortalBranchCopy, usePortalBranchCopy } from './portal/portal-branch-copy'
 import {
   branchDisplayTitle,
   firstNewUserMessageText,
@@ -70,6 +80,7 @@ import {
   subagentPopoverIdFor
 } from './portal/portal-subagent-popover'
 import { PortalTypeLabel } from './portal/portal-type-label'
+import { NEW_SESSION_DRAFT_ID } from './provisional-chats'
 import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings } from './reorderable-list'
 import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
 import { SessionRowSlot } from './session-row-slots'
@@ -232,6 +243,65 @@ const PIN_METRIC = {
   agent: 'ia.pin.agent_request'
 } as const
 
+/** Resolve a row press without re-deriving any of it inside the row component:
+ *  provisional drafts only front their own tab; every stored chat keeps the
+ *  modifier semantics (new tab / new window) and owner gate it always had. */
+function activateSessionRow(input: {
+  event: MouseEvent<HTMLElement>
+  navigate: OpenSessionNavigate
+  onResumeSession: (id: string, row?: SessionInfo) => void
+  row: SessionInfo
+  surface: ListSurface
+}): void {
+  recordIaAction(OPEN_METRIC[input.surface])
+
+  if (input.surface === 'search') {
+    recordIaAction('ia.search.selected')
+  }
+
+  if (input.row.provisional) {
+    input.onResumeSession(input.row.id, input.row)
+
+    return
+  }
+
+  if (input.event.metaKey || input.event.ctrlKey) {
+    openSession(input.row.id, input.navigate, input.event.shiftKey ? 'window' : 'tab', {
+      workspaceMode: 'sessions',
+      ownerRoute: sessionOwnerRouteFromRow(input.row)
+    })
+  } else if (canOpenSessionOwner(input.row.id, sessionOwnerRouteFromRow(input.row))) {
+    input.onResumeSession(input.row.id, input.row)
+  }
+}
+
+/** Arm the row's two drags, or decline the press: a right/middle click and a
+ *  touch scroll never grab; the ⋯ cluster keeps its own press. Both drags share
+ *  one press and decline where the other commits, so no timing rule arbitrates
+ *  them. */
+function beginRowGesture(input: {
+  carryable: boolean
+  event: PointerEvent<HTMLDivElement>
+  onSessionDrag: () => void
+  reorderHandle?: HTMLAttributes<HTMLElement>
+}): void {
+  if (input.event.button !== 0 || !shellOwnsPress(input.event) || input.event.pointerType === 'touch') {
+    return
+  }
+
+  // The ⋯ cluster keeps its own press, as the classic row's does (session-row.tsx).
+  if (input.carryable && !(input.event.target as HTMLElement).closest('.portal-row-action')) {
+    // Esc belongs to both drags: hand it to the list's before the session takes it.
+    if (input.reorderHandle) {
+      handEscapeToListDrag()
+    }
+
+    input.onSessionDrag()
+  }
+
+  input.reorderHandle?.onPointerDown?.(input.event)
+}
+
 /** Live status marks the row. Every row keeps the mark's slot, empty when settled (HADESK-443),
  *  so the titles of a list share one inset. */
 function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotState }) {
@@ -251,18 +321,39 @@ function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotSta
   return <PortalRowMark color={color} slot="session-status" state={state} />
 }
 
-/** The row's spoken name: title, worktree branch when tagged, live status. Kept out of
- *  `SessionRow` so the accessible-name format stays one contract and the row carries no branch
- *  for it. */
+/** The row's spoken name: title, its parent when it is a branch, worktree branch when tagged, live
+ *  status. Kept out of `SessionRow` so the accessible-name format stays one contract and the row
+ *  carries no branch for it. */
 function sessionRowAccessibleName(
   title: string,
+  branchParent: SessionInfo | null | undefined,
   branchTag: PortalWorktreeTag | undefined,
   stateLabel: string | undefined,
-  t: Translations
+  t: Translations,
+  branchCopy: PortalBranchCopy
 ): string {
-  return [title, branchTag ? t.sidebar.row.branchTag(branchTag.branchLabel) : undefined, stateLabel]
+  return [
+    title,
+    branchParent ? branchCopy.branchOf(sessionTitle(branchParent)) : undefined,
+    branchTag ? t.sidebar.row.branchTag(branchTag.branchLabel) : undefined,
+    stateLabel
+  ]
     .filter(Boolean)
     .join(', ')
+}
+
+/** The faint corner arrow before a nested branch's title (HADESK-585). Decorative: the row's
+ *  accessible name already says "branch of <parent>", and a non-branch row renders nothing. */
+function BranchArrow({ branchParent }: { branchParent?: SessionInfo | null }) {
+  if (!branchParent) {
+    return null
+  }
+
+  return (
+    <span aria-hidden="true" className="portal-branch-arrow" data-slot="branch-arrow">
+      <CornerDownRight aria-hidden="true" height={11} width={10} />
+    </span>
+  )
 }
 
 function formatRowAge(row: SessionInfo, now: number, t: Translations): { absolute: string; age: string; iso: string } {
@@ -442,7 +533,7 @@ function handEscapeToListDrag() {
   window.addEventListener('blur', off, { once: true })
 }
 
-function SessionRow({
+function StoredSessionRow({
   row,
   selected,
   surface,
@@ -454,6 +545,7 @@ function SessionRow({
   ...props
 }: SessionRowProps) {
   const { t } = useI18n()
+  const branchCopy = usePortalBranchCopy()
   const navigate = useStableNavigate()
   const rowRef = useRef<HTMLDivElement | null>(null)
   const liveBranchMessage = useStoreSelector($messages, messages =>
@@ -474,7 +566,7 @@ function SessionRow({
     rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ?? sessionDotLabel(dotState, t.sidebar.row)
   const branchTag = props.branchTags?.get(row.id)
   const [branchTipOpen, setBranchTipOpen] = useState(false)
-  const rowAccessibleName = sessionRowAccessibleName(title, branchTag, stateLabel, t)
+  const rowAccessibleName = sessionRowAccessibleName(title, branchParent, branchTag, stateLabel, t, branchCopy)
 
   // The row element can be replaced while this row stays mounted (a twin drops its context-menu
   // wrapper), so the release follows the element, not the component.
@@ -494,6 +586,8 @@ function SessionRow({
   const ambiguous = props.ambiguousIds.has(row.id)
   // Carried into a pane a chat opens there (split · stack · link), as it does from classic. A row
   // whose id is live in two profiles has no single owner to open: its menu stands down too.
+  // A provisional new-chat row only fronts its own draft tab: it has no stored chat to drag,
+  // pin, label or delete until the first send promotes it.
   const carryable = !ambiguous && Boolean(row.id)
   const menu = useRowMenuPlacement()
 
@@ -537,22 +631,9 @@ function SessionRow({
       aria-current={selected ? 'page' : undefined}
       className="portal-session-row"
       data-working={liveTurn ? 'true' : undefined}
-      onClick={event => {
-        recordIaAction(OPEN_METRIC[surface])
-
-        if (surface === 'search') {
-          recordIaAction('ia.search.selected')
-        }
-
-        if (event.metaKey || event.ctrlKey) {
-          openSession(row.id, navigate, event.shiftKey ? 'window' : 'tab', {
-            workspaceMode: 'sessions',
-            ownerRoute: sessionOwnerRouteFromRow(row)
-          })
-        } else if (canOpenSessionOwner(row.id, sessionOwnerRouteFromRow(row))) {
-          props.onResumeSession(row.id, row)
-        }
-      }}
+      onClick={event =>
+        activateSessionRow({ event, navigate, onResumeSession: props.onResumeSession, row, surface })
+      }
       // Alt+Up/Down moves the row a place, the keyboard's way to the order a drag makes.
       onKeyDown={
         onMove &&
@@ -585,39 +666,29 @@ function SessionRow({
       // carries a chat into a pane — or, the other way, lands it back in a list as a pin · unpin.
       // Each declines where the other commits, so no timing rule arbitrates them. A press that
       // started in the row's menu or a dialog is not a grab, and a finger scrolls the list.
-      onPointerDown={event => {
-        // Primary button only: a right/middle click never arms either drag, so neither the shared
-        // session drag nor the Esc forwarder can be left listening.
-        if (event.button !== 0 || !shellOwnsPress(event) || event.pointerType === 'touch') {
-          return
-        }
-
-        // The ⋯ cluster keeps its own press, as the classic row's does (session-row.tsx).
-        if (carryable && !(event.target as HTMLElement).closest('.portal-row-action')) {
-          // Esc belongs to both drags: hand it to the list's before the session takes it.
-          if (sortable) {
-            handEscapeToListDrag()
-          }
-
-          startSessionDrag(
-            {
-              id: row.id,
-              ownerRoute: sessionOwnerRouteFromRow(row),
-              profile: row.profile || 'default',
-              title
-            },
-            event,
-            {
-              // Pin · unpin belong to the list's own drag here: it commits them through the
-              // sidebar's owner-qualified write (the outside drops below), and a second resolver on
-              // this press would resolve one drop twice.
-              pins: false
-            }
-          )
-        }
-
-        sortable?.dragHandleProps.onPointerDown?.(event)
-      }}
+      onPointerDown={event =>
+        beginRowGesture({
+          carryable,
+          event,
+          onSessionDrag: () =>
+            startSessionDrag(
+              {
+                id: row.id,
+                ownerRoute: sessionOwnerRouteFromRow(row),
+                profile: row.profile || 'default',
+                title
+              },
+              event,
+              {
+                // Pin · unpin belong to the list's own drag here: it commits them through the
+                // sidebar's owner-qualified write (the outside drops below), and a second resolver
+                // on this press would resolve one drop twice.
+                pins: false
+              }
+            ),
+          reorderHandle: sortable?.dragHandleProps
+        })
+      }
       ref={attachRow}
     >
       <SessionRowMark row={row} state={dotState} />
@@ -649,6 +720,7 @@ function SessionRow({
           }
         }}
       >
+        <BranchArrow branchParent={branchParent} />
         {popoverEligible ? titleSpan : <OverflowTip label={title}>{titleSpan}</OverflowTip>}
       </RowButton>
       {branchTag && (
@@ -718,6 +790,55 @@ function SessionRow({
   return ambiguous ? item : <SessionContextMenu {...actions}>{item}</SessionContextMenu>
 }
 
+/** A new chat that has not been sent yet: a real, selectable row under its agent,
+ *  but no stored conversation to rename, pin, label or delete. The muted ink
+ *  comes from `data-provisional` (portal-sidebar.css), and activating it fronts
+ *  the draft tab that owns the unsent prompt (HADESK-587). */
+function ProvisionalSessionRow({
+  onResumeSession,
+  row,
+  selected
+}: {
+  onResumeSession: (id: string, row?: SessionInfo) => void
+  row: SessionInfo
+  selected: boolean
+}) {
+  const title = sessionTitle(row)
+
+  return (
+    <div
+      aria-current={selected ? 'page' : undefined}
+      className="portal-session-row"
+      data-provisional="true"
+      data-session-key={sessionRowKey(row)}
+      onClick={() => onResumeSession(row.id, row)}
+    >
+      <SessionRowMark row={row} state="idle" />
+      <span className="contents" data-slot="session-row-leading">
+        <SessionRowSlot area={SESSION_ROW_AREAS.leading} sessionId={sessionPinId(row)} />
+      </span>
+      <RowButton aria-current={selected ? 'page' : undefined} aria-label={title} className="portal-session-open">
+        <span className="portal-session-title" data-slot="session-title">
+          {title}
+        </span>
+      </RowButton>
+      <span className="contents" data-slot="session-row-trailing">
+        <SessionRowSlot area={SESSION_ROW_AREAS.trailing} sessionId={sessionPinId(row)} />
+      </span>
+    </div>
+  )
+}
+
+/** Every list row: an ordinary stored chat gets the full row, while a draft's
+ *  provisional row stays a light, history-free placeholder. */
+function SessionRow(props: SessionRowProps) {
+  return props.row.provisional ? (
+    <ProvisionalSessionRow onResumeSession={props.onResumeSession} row={props.row} selected={props.selected} />
+  ) : (
+    <StoredSessionRow {...props} />
+  )
+}
+
 function useFocusedOwner(activeSessionId: string | null) {
   const activeScope = useStore($apiRequestScope)
   const activeProfile = useStore($activeGatewayProfile)
@@ -769,6 +890,19 @@ export function SimplifiedSessionList({
   const branchCopy = usePortalBranchCopy()
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }))
   const isSelected = useFocusedOwner(activeSessionId)
+  const freshDraftReady = useStore($freshDraftReady)
+  const focusedPaneId = useStore($focusedTreePaneId)
+  // The sessionless main draft has no stored id to match: it is selected while
+  // the fresh draft is the chat on screen (main workspace focused, no session).
+  const mainDraftSelected =
+    freshDraftReady && activeSessionId === null && (focusedPaneId === 'workspace' || focusedPaneId == null)
+  const isRowSelected = (row: SessionInfo) => {
+    if (!row.provisional) {
+      return isSelected(row)
+    }
+
+    return row.id === NEW_SESSION_DRAFT_ID ? mainDraftSelected : row.id === activeSessionId
+  }
   const dots = useStore($sessionDotStateById)
   const now = useMinuteClock(true)
   const surface: ListSurface = props.searching ? 'search' : props.showAgent ? 'pinned' : 'agent'
@@ -808,7 +942,7 @@ export function SimplifiedSessionList({
   // never swallow sibling agents.
   const foldAt = cap && !cap.showAll && !props.searching ? cap.limit + (cap.extra ?? 0) : null
   const opened = orderedClusters
-    .filter(cluster => clusterRows(cluster).some(isSelected))
+    .filter(cluster => clusterRows(cluster).some(isRowSelected))
     .map(cluster => sessionRowKey(cluster.parent))
 
   if (foldAt !== null) {
@@ -827,7 +961,7 @@ export function SimplifiedSessionList({
   }
 
   const keep = (row: SessionInfo) =>
-    isSelected(row) || hasLiveTurn(dots[row.id] ?? 'idle') || visited.keys.includes(sessionRowKey(row))
+    row.provisional || isRowSelected(row) || hasLiveTurn(dots[row.id] ?? 'idle') || visited.keys.includes(sessionRowKey(row))
 
   const fold = resolveSessionFold(
     orderedClusters,
@@ -849,11 +983,14 @@ export function SimplifiedSessionList({
       mergeVisibleReorder(
         orderedClusters.map(cluster => sessionRowKey(cluster.parent)),
         keys
-      ).flatMap(key => {
-        const cluster = clusterByParentKey.get(key)
+      )
+        .flatMap(key => {
+          const cluster = clusterByParentKey.get(key)
 
-        return cluster ? clusterRows(cluster) : []
-      })
+          return cluster ? clusterRows(cluster) : []
+        })
+        // A provisional draft has no place in the persisted arrangement.
+        .filter(row => !row.provisional)
     )
   }
 
@@ -874,7 +1011,7 @@ export function SimplifiedSessionList({
   const droppable = (key: string) => {
     const row = byKey.get(key)
 
-    return Boolean(row && !props.ambiguousIds.has(row.id) && !props.pinPending?.(row))
+    return Boolean(row && !row.provisional && !props.ambiguousIds.has(row.id) && !props.pinPending?.(row))
   }
 
   // Let go over Pinned, a chat is pinned: the row menu's Pin, by hand.
@@ -896,27 +1033,37 @@ export function SimplifiedSessionList({
 
   const lists = partitionClusters(shown).map((clusters, part) => {
     const keys = clusters.map(cluster => sessionRowKey(cluster.parent))
+    // Draft rows are selectable but never arrangeable: they have no persisted
+    // chat identity, so keyboard moves and drags may not name them.
+    const sortableKeys = keys.filter(key => !byKey.get(key)?.provisional)
+    const sortableIndex = new Map(sortableKeys.map((key, index) => [key, index]))
     // The unpinned chats of an agent's list can also be carried onto Pinned, even a lone one; and
     // a pinned chat can be carried back out of Pinned, so a lone pinned one is draggable too.
     const pinnable = reorder && !props.showAgent && part === 1
-    const unpinnable = reorder && props.showAgent && clusters.length > 0
-    const sortable = reorder && (clusters.length > 1 || pinnable || unpinnable)
-    const Row = sortable ? SortableSessionRow : SessionRow
+    const unpinnable = reorder && props.showAgent && sortableKeys.length > 0
+    const sortable = reorder && sortableKeys.length > 0 && (sortableKeys.length > 1 || pinnable || unpinnable)
     // Which way this list carries a chat out of it — onto Pinned, or out of it: one or the other.
     const outside = unpinnable ? unpinDrop : pinnable ? pinDrop : undefined
 
     const renderCluster = (index: number) => {
       const cluster = clusters[index]
       const parentKey = keys[index]
+      const rowSortable = sortable && !cluster.parent.provisional
+      const Row = rowSortable ? SortableSessionRow : SessionRow
+      const moveIndex = sortableIndex.get(parentKey)
       const parentRow = (
         <Row
           {...props}
           key={parentKey}
           now={now}
-          onMove={sortable ? step => move(keys, index, step, document.activeElement as HTMLElement) : undefined}
+          onMove={
+            rowSortable && moveIndex !== undefined
+              ? step => move(sortableKeys, moveIndex, step, document.activeElement as HTMLElement)
+              : undefined
+          }
           row={cluster.parent}
           searchContextParent={cluster.searchContextParent}
-          selected={isSelected(cluster.parent)}
+          selected={isRowSelected(cluster.parent)}
           surface={surface}
         />
       )
@@ -959,6 +1106,7 @@ export function SimplifiedSessionList({
                     })
                   }}
                 >
+                  <span aria-hidden="true" className="portal-branch-more-spacer" data-slot="branch-more-spacer" />
                   {branchCopy.moreBranches(hiddenCount)}
                 </RowButton>
               </div>
@@ -981,7 +1129,7 @@ export function SimplifiedSessionList({
     return (
       <Fragment key={part}>
         {sortable ? (
-          <ReorderableList ids={keys} onReorder={commit} outside={outside} sensors={sensors}>
+          <ReorderableList ids={sortableKeys} onReorder={commit} outside={outside} sensors={sensors}>
             {list}
           </ReorderableList>
         ) : (

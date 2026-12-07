@@ -91,9 +91,11 @@
     [data-slot='select-item'],
     [data-slot='command-item']
   ) {
-  min-height: 2rem;
+  /* 32px; Compact spacing trims it (tokens/space.css). */
+  min-height: calc(2rem - 2 * var(--portal-row-trim, 0px));
   gap: 0.625rem;
   border-radius: var(--portal-radius-control);
+  padding-block: calc(0.25rem - var(--portal-row-trim, 0px) / 2);
   padding-inline: 0.625rem;
   color: var(--ui-text-primary);
   font-size: var(--portal-type-ui-size);
@@ -312,6 +314,13 @@
   padding-top: 0.5rem;
 }
 
+/* A footer that closes a long, scrollable body draws its own divider; the base half-step would
+   tuck Cancel/Save against it. The semantic attribute (agent profile dialogs) wins over the
+   unlayered base rule above, where Tailwind's `pt-4` utility cannot. */
+:root[data-shell='portal'] [data-slot='dialog-footer'][data-divider] {
+  padding-top: var(--portal-settings-card-pad);
+}
+
 /* A dialog taller than the window scrolls its body; the actions stay pinned to the bottom edge
    instead of scrolling away with the form (the body box owns the scroll). The closing footer takes
    over the body's bottom padding, so its plate runs to the body's edge whether the body scrolls or
@@ -462,7 +471,7 @@
 :root[data-shell='portal']
   [data-slot='dropdown-menu-content']:has([data-slot='model-picker-filter-bar'])
   :is([data-slot='dropdown-menu-item'], [data-slot='dropdown-menu-sub-trigger']):not([data-model-picker-heading]) {
-  min-height: 2.25rem;
+  min-height: calc(2.25rem - 2 * var(--portal-row-trim, 0px));
   color: var(--portal-raw-ink-90);
   font-family: var(--portal-font-body);
   font-size: var(--portal-type-body-size);

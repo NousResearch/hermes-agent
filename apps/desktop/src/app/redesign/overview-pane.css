@@ -52,7 +52,11 @@
   -webkit-app-region: no-drag;
 }
 
-:root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] > .portal-panel-floating-tools {
+/* Without the 34px caption band the pane's top-end corner sits under the native buttons, so the
+   tools clear them inline; with the band the frame already seats them below. */
+:root[data-shell='portal']:not([data-window-controls-bar])
+  [data-tree-group][data-window-top][data-window-end]
+  > .portal-panel-floating-tools {
   inset-inline-end: max(0.75rem, calc(var(--window-controls-right, 0px) + 0.5rem));
 }
 

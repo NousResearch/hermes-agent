@@ -171,7 +171,9 @@
    below the 34px OS window-controls band so min/max/close hover boxes never overhang the card's
    top edge or rounded corner, and full-page plugins never collide with OS caption buttons. */
 :root[data-shell='portal'][data-window-controls-bar] {
-  --portal-workspace-inset-top: var(--titlebar-band-height, 34px);
+  /* The native buttons stay physical at low zoom while page CSS scales, so the frame must clear
+     the taller of the logical 34px band and Electron's clamped physical overlay (--window-native-top). */
+  --portal-workspace-inset-top: max(var(--titlebar-band-height, 34px), var(--window-native-top, 0px));
 }
 
 /* Full-viewport page overlays paint their own 34px drag strip over the frame's band; a split
@@ -1772,9 +1774,12 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   }
 }
 /* Windows/Linux/WSLg top-right caption guard for window-edge panel headers on desktop widths;
-   compact (<640px) frames already start below --window-native-top (HADESK-303). */
+   compact (<640px) frames already start below --window-native-top (HADESK-303). The 34px caption
+   band seats the header below the native buttons, so only a frame without it clears them inline. */
 @media (min-width: 640px) {
-  :root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] > [data-panel-header] {
+  :root[data-shell='portal']:not([data-window-controls-bar])
+    [data-tree-group][data-window-top][data-window-end]
+    > [data-panel-header] {
     padding-inline-end: max(0.5rem, var(--window-controls-right, 0px));
   }
 }

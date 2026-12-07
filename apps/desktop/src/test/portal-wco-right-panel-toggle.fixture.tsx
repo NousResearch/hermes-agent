@@ -1,5 +1,6 @@
 import '@/styles.css'
 import '@/app/redesign/tokens/index.css'
+import '@/app/redesign/overview-pane.css'
 import '@/app/redesign/portal-shell.css'
 
 import { useStore } from '@nanostores/react'
@@ -26,6 +27,7 @@ import { ThemeProvider } from '@/themes/context'
 import { portalTheme } from '@/themes/portal'
 
 export interface FixtureOptions {
+  band?: boolean
   mode?: InterfaceMode
   panelOpen?: boolean
   wcoWidth?: number
@@ -206,13 +208,16 @@ function setFixtureState(options: FixtureOptions) {
   const {
     macStart = 0,
     mode = 'advanced',
-    nativeTop = 60,
+    nativeTop = 34,
     panelOpen = false,
     shell = 'portal',
     showWcoGuide = false,
     theme = 'dark',
     wcoWidth = 0
   } = options
+  // The caption band normally follows the WCO width; `band: false` models the pre-band fallback
+  // where the shell still reports the native footprint for horizontal clearance only.
+  const band = options.band ?? wcoWidth > 0
 
   showWcoGuideState = showWcoGuide
   applyThemeSeeds(theme)
@@ -223,13 +228,14 @@ function setFixtureState(options: FixtureOptions) {
   $connection.set({
     isFullscreen: false,
     nativeChrome: { end: wcoWidth, start: macStart, top: wcoWidth > 0 || macStart > 0 ? nativeTop : 0 },
-    nativeOverlayWidth: wcoWidth,
+    nativeOverlayWidth: band ? wcoWidth : 0,
     windowButtonPosition: macStart > 0 ? { x: 11, y: 23 } : null
   } as HermesConnection)
 
-  // Toggle side-panel visibility cleanly through the layout store.
+  // Toggle side-panel visibility cleanly through the layout store. Simple mode mirrors the real
+  // overview-only side panel (its strip is hidden, so the "+" floats) by hiding the second pane.
   for (const paneId of [OVERVIEW_PANE_ID, 'files']) {
-    setTreePaneHidden(paneId, !panelOpen)
+    setTreePaneHidden(paneId, !panelOpen || (mode === 'simple' && paneId === 'files'))
   }
 
   // Trigger a fresh tree snapshot if needed so TreeSplit recomputes visibleOrder immediately.

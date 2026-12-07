@@ -4,6 +4,7 @@ import { type Browser, chromium, expect, type Page, test } from '@playwright/tes
 import { createServer, type ViteDevServer } from 'vite'
 
 interface FixtureState {
+  band?: boolean
   mode?: 'advanced' | 'simple'
   panelOpen?: boolean
   wcoWidth?: number
@@ -15,7 +16,9 @@ interface FixtureState {
 }
 
 interface ToggleGeometry {
+  captionBand: boolean
   viewportWidth: number
+  nativeTop: number
   windowEnd: string | null
   windowTop: string | null
   workspaceRight: number
@@ -26,6 +29,9 @@ interface ToggleGeometry {
   toolsRight: number
   gapToWorkspaceRight: number
   gapToWcoLeft: number
+  floatingToolsInsetEnd: string | null
+  floatingToolsParent: string | null
+  floatingToolsRight: number | null
   sideHeaderPaddingRight: number | null
   sideTrailingRight: number | null
   sideGapToWcoLeft: number | null
@@ -108,16 +114,29 @@ async function measureGeometry(page: Page, mode: 'advanced' | 'simple', wcoWidth
       const toolsRect = tools.getBoundingClientRect()
       const headerPaddingRight = Number.parseFloat(getComputedStyle(header).paddingRight) || 0
       const wcoLeft = window.innerWidth - overlayWidth
+      const nativeTop =
+        Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--window-native-top')) || 0
 
       const sideHeader = sideZone?.querySelector<HTMLElement>(':scope > [data-panel-header]') ?? null
+      const floatingTools = document.querySelector<HTMLElement>('.portal-panel-floating-tools')
+      const floatingToolsRight = floatingTools ? Math.round(floatingTools.getBoundingClientRect().right) : null
+      const floatingToolsInsetEnd = floatingTools ? getComputedStyle(floatingTools).insetInlineEnd : null
+      const floatingToolsParent = floatingTools?.parentElement
+        ? `${floatingTools.parentElement.tagName}[${floatingTools.parentElement.getAttribute('data-tree-group') ?? ''}]`
+        : null
       const sideTrailingBtn =
         sideHeader?.querySelector<HTMLElement>('.portal-panel-more-tool, [data-slot="zone-minimize"]') ?? null
       const sideTrailingRight = sideTrailingBtn ? sideTrailingBtn.getBoundingClientRect().right : null
 
       return {
+        captionBand: document.documentElement.hasAttribute('data-window-controls-bar'),
         gapToWcoLeft: Math.round(wcoLeft - toolsRect.right),
+        floatingToolsInsetEnd,
+        floatingToolsParent,
+        floatingToolsRight,
         gapToWorkspaceRight: Math.round(workspaceRect.right - toolsRect.right),
         headerPaddingRight: Math.round(headerPaddingRight),
+        nativeTop: Math.round(nativeTop),
         sideGapToWcoLeft: sideTrailingRight === null ? null : Math.round(wcoLeft - sideTrailingRight),
         sideHeaderPaddingRight: sideHeader
           ? Math.round(Number.parseFloat(getComputedStyle(sideHeader).paddingRight) || 0)
@@ -144,29 +163,37 @@ test('Engineer mode keeps right-panel toggle anchored near the right edge in ope
     await page.goto(url)
     await expect(page.locator('[data-slot="portal-side-panel-toggle"]')).toBeVisible()
 
-    // Windows 138px WCO: panel closed -> single WCO clearance (no double-spacer inboard drift).
+    // Windows 138-192px WCO with the 34px caption band: the frame starts below the native
+    // buttons, so the header keeps its plain end inset instead of reserving their width twice.
     for (const wcoWidth of [138, 144, 192]) {
       await setState(page, { mode: 'advanced', panelOpen: false, showWcoGuide: wcoWidth === 138, wcoWidth })
       const closed = await measureGeometry(page, 'advanced', wcoWidth)
 
+      expect(closed.captionBand, `wco=${wcoWidth} must reserve the caption band`).toBe(true)
       expect(closed.windowTop).toBe('true')
       expect(closed.windowEnd).toBe('true')
-      expect(closed.toolsRight, `wco=${wcoWidth} must not overlap WCO`).toBeLessThanOrEqual(
-        closed.viewportWidth - wcoWidth
+      expect(closed.workspaceTop, `wco=${wcoWidth} must clear the 34px band`).toBeGreaterThanOrEqual(34)
+      expect(closed.workspaceTop, `wco=${wcoWidth} must clear the physical overlay top`).toBeGreaterThanOrEqual(
+        closed.nativeTop
       )
-      expect(closed.gapToWcoLeft, `wco=${wcoWidth} must stay anchored near WCO edge`).toBeGreaterThanOrEqual(0)
-      expect(closed.gapToWcoLeft, `wco=${wcoWidth} must not double-offset inboard`).toBeLessThanOrEqual(24)
+      expect(closed.headerPaddingRight, `wco=${wcoWidth} keeps the plain header inset`).toBeGreaterThanOrEqual(4)
+      expect(closed.headerPaddingRight, `wco=${wcoWidth} must not reserve the footprint again`).toBeLessThanOrEqual(12)
+      expect(closed.gapToWorkspaceRight, `wco=${wcoWidth} stays anchored at the frame edge`).toBeGreaterThanOrEqual(4)
+      expect(closed.gapToWorkspaceRight, `wco=${wcoWidth} must not double-offset inboard`).toBeLessThanOrEqual(16)
     }
 
-    // Windows 138px WCO: panel open -> workspace toggle sits at workspace edge; side-panel header has single WCO clearance.
+    // Windows 138px WCO: panel open -> workspace toggle sits at the workspace edge; the side-panel
+    // header keeps the same single inset under the band.
     await setState(page, { mode: 'advanced', panelOpen: true, showWcoGuide: true, wcoWidth: 138 })
     const openWin = await measureGeometry(page, 'advanced', 138)
+    expect(openWin.captionBand).toBe(true)
     expect(openWin.windowEnd).toBeNull()
     expect(openWin.gapToWorkspaceRight).toBeGreaterThanOrEqual(4)
     expect(openWin.gapToWorkspaceRight).toBeLessThanOrEqual(16)
-    expect(openWin.sideGapToWcoLeft).not.toBeNull()
-    expect(openWin.sideGapToWcoLeft!).toBeGreaterThanOrEqual(0)
-    expect(openWin.sideGapToWcoLeft!).toBeLessThanOrEqual(24)
+    expect(openWin.sideHeaderPaddingRight).not.toBeNull()
+    expect(openWin.sideHeaderPaddingRight!).toBeGreaterThanOrEqual(4)
+    expect(openWin.sideHeaderPaddingRight!).toBeLessThanOrEqual(12)
+    expect(openWin.sideTrailingRight!).toBeLessThanOrEqual(openWin.viewportWidth)
 
     // macOS (0px right WCO, 77px left traffic lights) & Webapp (0px): both open and closed stay at 8px inset.
     for (const { macStart, panelOpen } of [
@@ -177,6 +204,7 @@ test('Engineer mode keeps right-panel toggle anchored near the right edge in ope
     ]) {
       await setState(page, { macStart, mode: 'advanced', panelOpen, wcoWidth: 0 })
       const measured = await measureGeometry(page, 'advanced', 0)
+      expect(measured.captionBand).toBe(false)
       expect(measured.gapToWorkspaceRight).toBeGreaterThanOrEqual(4)
       expect(measured.gapToWorkspaceRight).toBeLessThanOrEqual(16)
     }
@@ -185,28 +213,36 @@ test('Engineer mode keeps right-panel toggle anchored near the right edge in ope
   }
 })
 
-test('Simple mode clears Windows WCO when right panel is closed and hugs the divider when open', async () => {
+test('Simple mode seats the toggle and floating tools below the Windows caption band and hugs the divider when open', async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
 
   try {
     await page.goto(url)
 
+    // With the 34px band the toggle row sits below the native buttons and keeps its plain inset.
     await setState(page, { mode: 'simple', panelOpen: false, showWcoGuide: true, wcoWidth: 138 })
     await expect(page.locator('.portal-simple-panel-toggle')).toBeVisible()
     const closedWin = await measureGeometry(page, 'simple', 138)
-    expect(closedWin.toolsRight).toBeLessThanOrEqual(closedWin.viewportWidth - 138)
-    expect(closedWin.gapToWcoLeft).toBeGreaterThanOrEqual(0)
-    expect(closedWin.gapToWcoLeft).toBeLessThanOrEqual(24)
+    expect(closedWin.captionBand).toBe(true)
+    expect(closedWin.workspaceTop).toBeGreaterThanOrEqual(34)
+    expect(closedWin.gapToWorkspaceRight).toBeGreaterThanOrEqual(8)
+    expect(closedWin.gapToWorkspaceRight).toBeLessThanOrEqual(20)
 
     await setState(page, { mode: 'simple', panelOpen: true, showWcoGuide: true, wcoWidth: 138 })
     const openWin = await measureGeometry(page, 'simple', 138)
+    expect(openWin.captionBand).toBe(true)
     expect(openWin.windowEnd).toBeNull()
     expect(openWin.gapToWorkspaceRight).toBeGreaterThanOrEqual(8)
     expect(openWin.gapToWorkspaceRight).toBeLessThanOrEqual(20)
+    // The Simple Overview "+" keeps its plain 0.75rem inset: the band already clears the buttons.
+    expect(openWin.floatingToolsRight).not.toBeNull()
+    expect(openWin.viewportWidth - openWin.floatingToolsRight!).toBeLessThanOrEqual(24)
+    expect(openWin.floatingToolsInsetEnd).toBe('12px')
 
     for (const panelOpen of [false, true]) {
       await setState(page, { mode: 'simple', panelOpen, wcoWidth: 0 })
       const zero = await measureGeometry(page, 'simple', 0)
+      expect(zero.captionBand).toBe(false)
       expect(zero.gapToWorkspaceRight).toBeGreaterThanOrEqual(8)
       expect(zero.gapToWorkspaceRight).toBeLessThanOrEqual(20)
     }
@@ -221,26 +257,63 @@ test('Medium (800px) and Compact (500px) Windows layouts and Classic shell prese
   try {
     await page.goto(url)
 
-    // Medium (640..1023px): header shares top row with WCO -> single WCO clearance.
+    // Medium (640..1023px): the band seats the header below the native buttons; it keeps the
+    // plain inset rather than reserving their width in the same row.
     await setState(page, { mode: 'advanced', panelOpen: false, wcoWidth: 138 })
     const mediumAdv = await measureGeometry(page, 'advanced', 138)
-    expect(mediumAdv.toolsRight).toBeLessThanOrEqual(mediumAdv.viewportWidth - 138)
-    expect(mediumAdv.gapToWcoLeft).toBeGreaterThanOrEqual(0)
-    expect(mediumAdv.gapToWcoLeft).toBeLessThanOrEqual(24)
+    expect(mediumAdv.captionBand).toBe(true)
+    expect(mediumAdv.workspaceTop).toBeGreaterThanOrEqual(34)
+    expect(mediumAdv.headerPaddingRight).toBeGreaterThanOrEqual(4)
+    expect(mediumAdv.headerPaddingRight).toBeLessThanOrEqual(12)
+    expect(mediumAdv.gapToWorkspaceRight).toBeGreaterThanOrEqual(4)
+    expect(mediumAdv.gapToWorkspaceRight).toBeLessThanOrEqual(16)
 
     // Compact (<640px): frame starts below --window-native-top (60px), so no right WCO dead space.
     await page.setViewportSize({ width: 500, height: 800 })
     await setState(page, { mode: 'advanced', nativeTop: 60, panelOpen: false, wcoWidth: 138 })
     const compactAdv = await measureGeometry(page, 'advanced', 138)
+    expect(compactAdv.captionBand).toBe(true)
     expect(compactAdv.workspaceTop).toBeGreaterThanOrEqual(60)
     expect(compactAdv.gapToWorkspaceRight).toBeGreaterThanOrEqual(4)
     expect(compactAdv.gapToWorkspaceRight).toBeLessThanOrEqual(16)
 
     await setState(page, { mode: 'simple', nativeTop: 60, panelOpen: false, wcoWidth: 138 })
     const compactSimple = await measureGeometry(page, 'simple', 138)
+    expect(compactSimple.captionBand).toBe(true)
     expect(compactSimple.workspaceTop).toBeGreaterThanOrEqual(60)
     expect(compactSimple.gapToWorkspaceRight).toBeGreaterThanOrEqual(8)
     expect(compactSimple.gapToWorkspaceRight).toBeLessThanOrEqual(20)
+
+    // Wide low zoom: Electron clamps the physical overlay taller than 34 CSS px, and the frame
+    // must follow the taller native top instead of overhanging it.
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await setState(page, { mode: 'advanced', nativeTop: 60, panelOpen: false, wcoWidth: 138 })
+    const lowZoom = await measureGeometry(page, 'advanced', 138)
+    expect(lowZoom.captionBand).toBe(true)
+    expect(lowZoom.workspaceTop).toBeGreaterThanOrEqual(60)
+    expect(lowZoom.workspaceTop).toBeGreaterThanOrEqual(lowZoom.nativeTop)
+
+    // Without the caption band the shell still reports the native footprint, so the header and the
+    // toggle row clear it inline exactly as #163110 landed.
+    await setState(page, { band: false, mode: 'advanced', nativeTop: 60, panelOpen: false, wcoWidth: 138 })
+    const fallbackAdv = await measureGeometry(page, 'advanced', 138)
+    expect(fallbackAdv.captionBand).toBe(false)
+    expect(fallbackAdv.workspaceTop).toBeLessThan(60)
+    expect(fallbackAdv.headerPaddingRight).toBeGreaterThanOrEqual(138)
+    expect(fallbackAdv.gapToWcoLeft).toBeGreaterThanOrEqual(0)
+    expect(fallbackAdv.gapToWcoLeft).toBeLessThanOrEqual(24)
+
+    await setState(page, { band: false, mode: 'simple', nativeTop: 60, panelOpen: false, wcoWidth: 138 })
+    const fallbackSimple = await measureGeometry(page, 'simple', 138)
+    expect(fallbackSimple.captionBand).toBe(false)
+    expect(fallbackSimple.gapToWcoLeft).toBeGreaterThanOrEqual(0)
+    expect(fallbackSimple.gapToWcoLeft).toBeLessThanOrEqual(24)
+
+    // The Overview pane itself must keep the same clearance inline without the band.
+    await setState(page, { band: false, mode: 'simple', nativeTop: 60, panelOpen: true, wcoWidth: 138 })
+    const fallbackFloating = await measureGeometry(page, 'simple', 138)
+    expect(fallbackFloating.floatingToolsParent).toBe('DIV[side-zone]')
+    expect(fallbackFloating.floatingToolsInsetEnd).toBe('146px')
 
     // Classic shell keeps data-shell unset, renders ClassicTitlebarTrailing, and applies no Portal WCO padding.
     await page.setViewportSize({ width: 1280, height: 800 })

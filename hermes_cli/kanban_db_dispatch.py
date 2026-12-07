@@ -1212,20 +1212,20 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
 def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]:
     """Count each crash against the breaker; returns the task ids it tripped.
 
-    Protocol violations get a BOUNDED violation-only budget independent of
-    ``consecutive_failures`` (per-task ``max_retries`` takes precedence);
-    systemic same-error crashes (>= 3 identical fingerprints this tick) and
-    terminal provider errors (credential revoked, model gone — a retry cannot
-    heal them) trip immediately.
+    Protocol violations get a BOUNDED violation-only budget independent of ``consecutive_failures`` (per-task
+    ``max_retries`` takes precedence); systemic same-error crashes (>= 3 identical fingerprints this tick) and
+    terminal provider errors (credential revoked, model gone — a retry cannot heal them) trip immediately. A loss
+    the owner noted as a planned gateway stop (``host_loss``) goes to ``_book_host_loss``, never to "systemic".
     """
+    from hermes_cli.kanban_owner_recovery import _book_host_loss
     auto_blocked: list[str] = []
-    fp_counts: dict[str, int] = {}
-    for _, _, _, dead in crash_details:
-        fp = _error_fingerprint(dead.error_text)
-        fp_counts[fp] = fp_counts.get(fp, 0) + 1
+    fps = [_error_fingerprint(d.error_text) for *_, d in crash_details if not d.event_payload.get("host_loss")]
+    fp_counts = {fp: fps.count(fp) for fp in fps}
     for tid, pid, claimer, dead in crash_details:
         error_text = dead.error_text
-        if dead.protocol_violation:
+        if cause := dead.event_payload.get("host_loss"):
+            tripped = _book_host_loss(conn, tid, error_text, outcome="crashed", cause=cause, event_payload_extra={"pid": pid, "claimer": claimer})
+        elif dead.protocol_violation:
             streak = _protocol_violation_streak(conn, tid)
             trow = conn.execute("SELECT max_retries FROM tasks WHERE id = ?", (tid,)).fetchone()
             if trow is None:

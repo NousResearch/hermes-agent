@@ -218,6 +218,78 @@ def owner_attempt_note(conn, task_id, lost=None) -> str:
     return ""
 
 
+_OWNER_STOP_CAUSES = frozenset({'gateway_restart', 'gateway_shutdown'})
+
+
+def owner_stop_cause(conn, task_id, claim_lock):
+    """The planned stop the owner noted on the task's current run under ``claim_lock``, or None.
+
+    The owner writes ``owner_stop`` (``gateway.session_kanban.record_owner_stop``) when a gateway
+    restart or shutdown stopped the card's turn, before the turn settles. A missing, unreadable or
+    mismatched note, or a cause outside the closed set, is no evidence: the loss counts.
+    """
+    stop = _latest_run_event(conn, task_id, 'owner_stop')
+    cause = stop.get('cause')
+    if not claim_lock or stop.get('claim_lock') != claim_lock or not isinstance(cause, str):
+        return None
+    return cause if cause in _OWNER_STOP_CAUSES else None
+
+
+# Consecutive noted host losses (since the last unblock) that still park a card: a card whose own
+# work keeps restarting its gateway loses its owner every time. The same bound as the protocol-violation
+# streak (``kanban_db_dispatch._PROTOCOL_VIOLATION_FAILURE_LIMIT``). Per-task ``max_retries`` does not
+# override it: that limits the card's own failures, and a loss the owner caused is not one.
+_HOST_LOSS_LIMIT = 3
+
+
+def _host_loss_streak(conn, task_id) -> int:
+    """The task's trailing run of noted host losses, newest first, since its last ``unblocked``.
+
+    Includes the run just closed. ``rate_limited`` runs and infrastructure ``spawn_failed`` runs are
+    neutral (skipped); any other closed run ends the streak. An operator's unblock is a fresh start
+    for the retry budget (``unblock_task``), so a run that ended at or before it is not counted.
+    """
+    from hermes_cli import kanban_db as kb
+    from hermes_cli.kanban_db_dispatch import _PROTOCOL_VIOLATION_SCAN_LIMIT
+    unblocked = conn.execute(
+        "SELECT created_at FROM task_events WHERE task_id=? AND kind='unblocked' ORDER BY id DESC LIMIT 1",
+        (task_id,)).fetchone()
+    since = kb._to_epoch(unblocked['created_at']) if unblocked else None
+    rows = conn.execute(
+        "SELECT outcome, ended_at, metadata FROM task_runs WHERE task_id=? AND ended_at IS NOT NULL "
+        "ORDER BY id DESC LIMIT ?", (task_id, _PROTOCOL_VIOLATION_SCAN_LIMIT)).fetchall()
+    streak = 0
+    for row in rows:
+        ended = kb._to_epoch(row['ended_at'])
+        if since is not None and ended is not None and ended <= since:
+            break
+        metadata = kb._json_dict(row['metadata'])
+        if row['outcome'] == 'rate_limited' or (row['outcome'] == 'spawn_failed' and metadata.get('infrastructure')):
+            continue
+        if not metadata.get('host_loss'):
+            break
+        streak += 1
+    return streak
+
+
+def _book_host_loss(conn, task_id, error, *, outcome, cause, event_payload_extra) -> bool:
+    """Book a closed run the owner noted as a planned stop; True when it tripped the breaker.
+
+    Below the streak cap it goes through the ``infrastructure`` path: ``consecutive_failures``
+    does not move and the breaker does not trip. At the cap it trips, sticky like a
+    protocol-violation trip, so a person looks before the card runs again.
+    """
+    from hermes_cli.kanban_db_dispatch import _record_task_failure
+    streak = _host_loss_streak(conn, task_id)
+    extra = {**event_payload_extra, 'host_loss': cause}
+    if streak >= _HOST_LOSS_LIMIT:
+        return _record_task_failure(
+            conn, task_id, error, outcome=outcome, force_trip=True, release_claim=False, end_run=False,
+            event_payload_extra={**extra, 'host_losses': streak, 'host_loss_limit': _HOST_LOSS_LIMIT})
+    return _record_task_failure(conn, task_id, error, outcome=outcome, infrastructure=True,
+                                release_claim=False, end_run=False, event_payload_extra=extra)
+
+
 def reclaim_error(conn, task_id, claim_lock) -> str:
     """A stale-lock reclaim's run error, naming how the attempt ended when the owner recorded it."""
     note = owner_attempt_note(conn, task_id)
@@ -231,23 +303,35 @@ def apply_attempt_note(conn, task_id, pid, dead) -> None:
     lost reads as a protocol violation. The owner's ``worker_lost`` evidence outranks it: the
     turn never finished, so it books as a crash and charges the breaker, and the
     protocol-violation streak (which reads the persisted payload) does not count it.
+
+    The owner's ``owner_stop`` note (a planned gateway restart or shutdown under this claim)
+    marks the booking ``host_loss`` (``event_payload``, copied into the run metadata), which
+    ``_account_crashes`` books through ``_book_host_loss``. A rate-limit requeue and a terminal
+    provider error keep their own booking.
     """
     lost = _latest_run_event(conn, task_id, "worker_lost")
     note = owner_attempt_note(conn, task_id, lost)
+    lost = lost if note else {}  # an unreadable loss record is no evidence
+    host_loss = None
+    if not (dead.rate_limited or dead.terminal_provider):
+        host_loss = owner_stop_cause(conn, task_id, dead.event_payload.get("claimer"))
+    if host_loss:
+        dead.event_payload["host_loss"] = host_loss
+    if lost:
+        dead.event_payload["worker_lost"] = lost
+    if (lost or host_loss) and dead.protocol_violation:
+        from hermes_cli.kanban_db_dispatch import _PROTOCOL_VIOLATION_ERROR
+        dead.protocol_violation = False
+        dead.event_payload.pop("protocol_violation", None)
+        dead.event_payload["exit_kind"] = dead.kind
+        dead.event_kind = "crashed"
+        how = "its managed worker was lost" if lost else f"a planned stop ({host_loss})"
+        # Keep the worker's last output that _classify_dead_worker appended.
+        dead.error_text = (f"pid {pid} exited cleanly after {how}."
+                           + dead.error_text.removeprefix(_PROTOCOL_VIOLATION_ERROR))
     if not note:
         return
     dead.event_payload["attempt_note"] = note
-    if lost:
-        dead.event_payload["worker_lost"] = lost
-        if dead.protocol_violation:
-            from hermes_cli.kanban_db_dispatch import _PROTOCOL_VIOLATION_ERROR
-            dead.protocol_violation = False
-            dead.event_payload.pop("protocol_violation", None)
-            dead.event_payload["exit_kind"] = dead.kind
-            dead.event_kind = "crashed"
-            # Keep the worker's last output that _classify_dead_worker appended.
-            dead.error_text = (f"pid {pid} exited cleanly after its managed worker was lost."
-                               + dead.error_text.removeprefix(_PROTOCOL_VIOLATION_ERROR))
     # Before the worker's own output: the stored error is capped, and the output may be long.
     from hermes_cli.kanban_db_dispatch import WORKER_OUTPUT_SEP
     head, sep, output = dead.error_text.partition(WORKER_OUTPUT_SEP)

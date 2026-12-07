@@ -6,7 +6,7 @@ import { useI18n } from '@/i18n'
 
 import { type CatalogEntry, type CatalogKind, catalogLabel } from './catalog-data'
 import type { CatalogFacets, CatalogSort } from './catalog-query'
-import { categoryLabel } from './skills-category-groups'
+import { categoryKey, categoryLabel, type SkillCategoryGrouping } from './skills-category-groups'
 
 const MARKET_TITLE = 'Hermes Market'
 
@@ -167,11 +167,13 @@ export function useCatalogDrilldown({
 export function CatalogDrilldownHead({
   active,
   count,
+  grouping,
   kind,
   onBack
 }: {
   active: CatalogDrilldown | null
   count: number
+  grouping?: SkillCategoryGrouping | null
   kind: CatalogKind
   onBack: () => void
 }) {
@@ -181,8 +183,15 @@ export function CatalogDrilldownHead({
     return null
   }
 
+  const grouped =
+    kind === 'skills'
+      ? grouping?.categories.find(
+          category => category.values.includes(active.category) || category.key === categoryKey(active.category)
+        )
+      : undefined
   const label =
     (kind === 'plugins' ? PLUGIN_CATEGORIES[active.category]?.label : undefined) ??
+    grouped?.label ??
     (kind === 'skills' ? categoryLabel(active.category) : catalogLabel(active.category))
   const blurb = kind === 'plugins' ? PLUGIN_CATEGORIES[active.category]?.blurb : t.catalog.skillsFor(label)
 

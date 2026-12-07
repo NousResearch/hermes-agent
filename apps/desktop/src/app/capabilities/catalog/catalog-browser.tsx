@@ -61,7 +61,12 @@ import {
   sortCatalog
 } from './catalog-query'
 import { CatalogSkeleton } from './catalog-skeleton'
-import { categoryValues, distinctCategoryCount, skillCategoryGrouping } from './skills-category-groups'
+import {
+  categoryValues,
+  distinctCategoryCount,
+  type SkillCategoryGrouping,
+  skillCategoryGrouping
+} from './skills-category-groups'
 import { $catalogCardView } from './store'
 import { useCatalogFilters } from './use-catalog-filters'
 
@@ -566,6 +571,7 @@ const CatalogCards = memo(function CatalogCards({
   drilled,
   entries,
   grid,
+  grouping,
   kind,
   limit,
   onCategory,
@@ -584,6 +590,7 @@ const CatalogCards = memo(function CatalogCards({
   drilled: boolean
   entries: CatalogEntry[]
   grid: boolean
+  grouping: SkillCategoryGrouping | null
   kind: CatalogKind
   limit: number
   onCategory: (category: string) => void
@@ -592,7 +599,9 @@ const CatalogCards = memo(function CatalogCards({
   scrollKey: string
 }) {
   const selectedCategories =
-    kind === 'skills' ? distinctCategoryCount(discoveryFacets.categories) : discoveryFacets.categories.length
+    kind === 'skills'
+      ? distinctCategoryCount(discoveryFacets.categories, grouping)
+      : discoveryFacets.categories.length
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-catalog-cards={kind}>
@@ -634,8 +643,15 @@ const detailRelated = (entries: CatalogEntry[], selected: CatalogEntry | undefin
  *  while only tiers (plugins) or several categories do: Official / Verified
  *  stay their own shelves, Community and multi-category picks keep their
  *  category shelves. One category is a drill-in, so it stays a flat grid. */
-const isDiscoverView = (facets: CatalogFacets, query: string, kind: CatalogKind, sort: CatalogSort) => {
-  const categories = kind === 'skills' ? distinctCategoryCount(facets.categories) : facets.categories.length
+const isDiscoverView = (
+  facets: CatalogFacets,
+  query: string,
+  kind: CatalogKind,
+  sort: CatalogSort,
+  grouping: SkillCategoryGrouping | null
+) => {
+  const categories =
+    kind === 'skills' ? distinctCategoryCount(facets.categories, grouping) : facets.categories.length
 
   return (
     sort !== 'usage' &&
@@ -1193,7 +1209,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     [chooseCategory, resolveCategoryValues]
   )
 
-  const discover = isDiscoverView(facets, deferredQuery, kind, sort)
+  const discover = isDiscoverView(facets, deferredQuery, kind, sort, grouping)
   const pageOrder = filtered
   const currentKey = catalogFilterKey(facets, deferredQuery, sort)
 
@@ -1235,7 +1251,9 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     filtered,
     currentKey
   )
-  const head = <CatalogDrilldownHead active={active} count={filtered.length} kind={kind} onBack={back} />
+  const head = (
+    <CatalogDrilldownHead active={active} count={filtered.length} grouping={grouping} kind={kind} onBack={back} />
+  )
 
   const clearFilters = () => {
     reset()
@@ -1422,6 +1440,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
                   drilled={Boolean(record)}
                   entries={filtered}
                   grid={twoRow}
+                  grouping={grouping}
                   kind={kind}
                   limit={limit}
                   onCategory={drill}

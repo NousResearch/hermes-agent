@@ -220,6 +220,33 @@ const ecommerceShelf = () => [
   ...community(Array.from({ length: 2 }, (_, index) => [`tool-${index}`, 'tools'] as [string, string]))
 ]
 
+const labeledCommunity = (rows: [name: string, category: string, categoryLabel: string][]) =>
+  parseCatalog(
+    'skills',
+    rows.map(([name, category, categoryLabel]) => ({
+      name,
+      identifier: `community/${name}`,
+      source: 'community',
+      category,
+      categoryLabel,
+      description: `${name} workflow`,
+      tags: []
+    }))
+  )
+
+const aiAgentsShelf = () => [
+  ...labeledCommunity(
+    Array.from(
+      { length: 14 },
+      (_, index) => [`auto-${index}`, 'autonomous-ai-agents', 'AI Agents'] as [string, string, string]
+    )
+  ),
+  ...labeledCommunity(
+    Array.from({ length: 7 }, (_, index) => [`agent-${index}`, 'ai-agents', 'ai-agents'] as [string, string, string])
+  ),
+  ...community(Array.from({ length: 2 }, (_, index) => [`tool-${index}`, 'tools'] as [string, string]))
+]
+
 const breadcrumb = () => screen.queryByRole('navigation', { name: 'Hermes Market' })
 
 async function drillIntoMemory() {
@@ -383,6 +410,23 @@ it('drills every folded key of a merged category and clears them in one click', 
 
   fireEvent.click(filters().getByRole('button', { name: 'E-commerce' }))
   await waitFor(() => expect(breadcrumb()).toBeNull())
+})
+
+it('drills a label-aliased merged category as one canonical category', async () => {
+  $shellChoice.set(true)
+  const { container } = setup('skills', false, true, aiAgentsShelf())
+  const filters = () => within(container.querySelector<HTMLElement>('[data-catalog-filters]')!)
+
+  await waitFor(() => expect(screen.getAllByRole('button', { name: 'See all' }).length).toBeGreaterThan(0))
+  fireEvent.click(screen.getAllByRole('button', { name: 'See all' })[0])
+
+  const trail = breadcrumb()!
+  expect(within(trail).getByRole('button', { name: 'Hermes Market' })).toBeTruthy()
+  expect(screen.getByRole('heading', { name: 'AI Agents', level: 1 })).toBeTruthy()
+  await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(21))
+  expect(container.querySelector('.catalog-filtered-results [data-catalog-section]')).toBeNull()
+  expect(filters().getByRole('button', { name: 'AI Agents' }).getAttribute('aria-pressed')).toBe('true')
+  expect(screen.getByRole('button', { name: 'Filters · 1' })).toBeTruthy()
 })
 
 it('returns focus to the visible drilled card, never the hidden shelf copy', async () => {

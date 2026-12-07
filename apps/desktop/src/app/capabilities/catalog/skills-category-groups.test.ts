@@ -155,6 +155,19 @@ describe('canonical selection', () => {
     expect(distinctCategoryCount(['ecommerce', 'e-commerce', 'ai-agents', 'ai agents'])).toBe(2)
   })
 
+  it('matches a raw key whose label carries the canonical name', () => {
+    const aliased = skillCategoryGrouping([
+      row('autonomous-ai-agents', 'AI Agents', 5),
+      row('ai-agents', 'ai-agents', 3)
+    ])
+
+    expect(aliased.categories).toHaveLength(1)
+    expect(aliased.categories[0].label).toBe('AI Agents')
+    expect(distinctCategoryCount(['autonomous-ai-agents', 'ai-agents'], aliased)).toBe(1)
+    expect(distinctCategoryCount(['autonomous-ai-agents', 'ai-agents'])).toBe(2)
+    expect(categoryValues('autonomous-ai-agents', aliased)).toEqual(['autonomous-ai-agents', 'ai-agents'])
+  })
+
   it('expands a raw key to every folded key behind its category', () => {
     expect(categoryValues('ecommerce', grouping)).toEqual(['ecommerce', 'e-commerce'])
     expect(categoryValues('e-commerce', grouping)).toEqual(['ecommerce', 'e-commerce'])

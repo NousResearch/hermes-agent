@@ -500,12 +500,23 @@ export function categoryCheckState(values: readonly string[], selected: readonly
 }
 
 /** Distinct canonical categories behind a raw selection; one merged pick counts once. */
-export function distinctCategoryCount(values: readonly string[]): number {
-  return new Set(values.map(categoryKey)).size
+export function distinctCategoryCount(
+  values: readonly string[],
+  grouping: SkillCategoryGrouping | null = null
+): number {
+  return new Set(
+    values.map(
+      value =>
+        grouping?.categories.find(category => category.values.includes(value) || category.key === categoryKey(value))
+          ?.key ?? categoryKey(value)
+    )
+  ).size
 }
 
 /** Every raw feed key folded into the canonical category behind `value`. */
 export function categoryValues(value: string, grouping: SkillCategoryGrouping): string[] {
   const key = categoryKey(value)
-  return grouping.categories.find(category => category.key === key)?.values ?? [value]
+  return (
+    grouping.categories.find(category => category.values.includes(value) || category.key === key)?.values ?? [value]
+  )
 }

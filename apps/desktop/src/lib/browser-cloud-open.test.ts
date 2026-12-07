@@ -8,6 +8,7 @@ import { $notifications, clearNotifications, notifyError } from '@/store/notific
 import { $desktopOnboarding, closeManualOnboarding } from '@/store/onboarding'
 
 import { reachCloudMachine } from './browser-cloud-open'
+import { createBrowserConnectionBridge } from './browser-connection'
 import { createBrowserSavedConnections } from './browser-saved-connections'
 import type { BrowserBootstrap } from './browser-transport'
 import { browserApi, BrowserApiError, BrowserReauthRequiredError, CloudSignInRequiredError } from './browser-transport'
@@ -219,4 +220,31 @@ it('never reads marker text from a remote answer as a Cloud sign-in refusal', as
   expect(cloudSignInRefusalOf(new Error(body))).toBeNull()
   expect(cloudSignInRefusalOf(new Error(`Error invoking remote method 'hermes:api': Error: 409: ${body}`))).toBeNull()
   expect(cloudSignInRefusalOf(desktopRefusal())).toMatchObject({ connectionId: 'owl' })
+})
+
+it('keeps a Cloud machine listed with needsSignIn when a roster poll meets cloud_signin_required', async () => {
+  const { relays } = relaysAnswering(path => {
+    if (path === '/api/profiles') {
+      return Promise.resolve(new Response(JSON.stringify({ profiles: [{ name: 'default' }] })))
+    }
+
+    if (path === '/api/relay/owl/api/profiles') {
+      return Promise.resolve(refused('insufficient_scope'))
+    }
+
+    return Promise.resolve(new Response(JSON.stringify({ profiles: [] })))
+  })
+
+  const methods = createBrowserConnectionBridge({
+    api: request => browserApi(bootstrap, request),
+    bootstrap,
+    relays
+  })
+
+  const roster = await methods.getAgentRoster!()
+  expect(roster.agents.filter(agent => agent.connectionId === 'owl').map(agent => agent.profile)).toEqual(['default'])
+  expect(roster.sources.find(source => source.connectionId === 'owl')).toMatchObject({
+    needsSignIn: true,
+    reachable: true
+  })
 })

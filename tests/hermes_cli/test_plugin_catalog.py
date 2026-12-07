@@ -22,6 +22,17 @@ def _entry(name="good-plugin", **over):
     return data
 
 
+def test_search_finds_display_title_and_keeps_description_matches(tmp_path):
+    for name, fields in [
+        ("lens", {"title": "A11Y Lens"}),
+        ("reader", {"description": "Works with A11Y Lens."}),
+        ("other", {}),
+    ]:
+        (tmp_path / f"{name}.yaml").write_text(yaml.safe_dump(_entry(name, **fields)))
+    entries = pc.load_catalog(tmp_path)
+    assert [e.name for e in pc.filter_entries(entries, " A11y lens ")] == ["lens", "reader"]
+
+
 def test_shipped_catalog_entries_are_all_valid_and_pinned():
     """Every file in plugin-catalog/ (minus removed.yaml) must parse — a dropped entry is a silent
     shipping regression the admission CI only catches on changed files."""

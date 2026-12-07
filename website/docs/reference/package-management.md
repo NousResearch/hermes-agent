@@ -431,6 +431,15 @@ shebang.
 scripts/run-in-hermes-env python scripts/release.py --help
 ```
 
+The installed launcher's `--run-module` argument is an implementation detail,
+not a portable way to run user scripts across installation types. From a Git
+checkout, use the helper above when you specifically need that checkout's
+environment. For a Python cron job that needs its own dependencies, see
+[Using your own Python environment](../guides/cron-script-only.md#using-your-own-python-environment).
+For a script that only needs the Hermes model catalog, query the
+[API server's picker inventory](./cli-commands.md#list-provider-models-from-a-script)
+rather than importing Hermes' Python internals.
+
 Verify the interpreter and source before doing work:
 
 ```bash

@@ -280,6 +280,25 @@ Use this when you want to:
 **If you need to add a new provider:** Exit your Hermes session first (`Ctrl+C` or `/quit`), then run `hermes model` from your terminal prompt.
 :::
 
+### List provider models from a script
+
+`hermes model` is interactive; it does not have a `list` subcommand. If your
+profile already exposes the [Hermes API server](../user-guide/features/api-server.md#get-apimodeloptions),
+query its model-picker inventory instead. Use the Hermes API server key, not
+your provider key. This example prints the configured catalog's model IDs for
+one provider; replace `openrouter` with that provider's slug:
+
+```bash
+curl -fsS -H "Authorization: Bearer $API_SERVER_KEY" \
+  "http://127.0.0.1:8642/api/model/options?include_unconfigured=false" \
+  | jq -er --arg provider openrouter '.providers[] | select(.slug == $provider) | .models[]?'
+```
+
+This reads the picker's catalog without changing the configured model. It is
+not a guarantee that a listed model is available for inference right now.
+`/v1/models` lists the API server's advertised model aliases, not its provider
+catalog.
+
 ### `/model` slash command (mid-session)
 
 Switch between already-configured models without leaving a session:

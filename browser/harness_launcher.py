@@ -57,6 +57,8 @@ def run(shot_path: str, activate: str, pins: Pins) -> None:
         _pin_env(as_approved, harness_only=True)
         _pin_daemon(pins)
     spec = importlib.util.spec_from_file_location("hermes_browser_use_shot", shot_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load the screenshot helpers from {shot_path}")
     shot = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(shot)
     import browser_harness.helpers
@@ -141,4 +143,4 @@ def _pin_daemon(pins: dict[str, Optional[str]]) -> None:
             if isinstance(args, (list, tuple)) and list(args[1:]) == _DAEMON_ARGS:
                 args = [args[0], "-c", source, *_DAEMON_ARGS]
             super().__init__(args, *rest, **kwargs)
-    subprocess.Popen = PinnedDaemonPopen
+    subprocess.Popen = PinnedDaemonPopen  # ty: ignore[invalid-assignment]  # a Popen subclass stands in for Popen

@@ -302,6 +302,9 @@ def trace(monkeypatch) -> dict[State, Outcome]:
 
     monkeypatch.setattr(approval_smart, "_smart_approve", ask_guardian)
     config, stamp, backends = None, time.time() - 3600, {}
+    # Filled locally and published only once every state ran: a guard raising midway must not leave
+    # a partial trace that later theorem tests would check as if it were complete.
+    outcomes: dict[State, Outcome] = {}
     try:
         for state in sorted(_states(), key=lambda s: (POLICIES[s.policy][0], s.ctx_mode or "deny", s.stores)):
             wanted = (POLICIES[state.policy][0], state.ctx_mode or "deny", state.stores)
@@ -313,7 +316,7 @@ def trace(monkeypatch) -> dict[State, Outcome]:
             human = _Human()
             with monkeypatch.context() as mp:
                 result, dry_run = _run(state, human, keys, mp, _bind_backend(mp, state.env, backends))
-            _TRACE[state] = Outcome(
+            outcomes[state] = Outcome(
                 approved=result.get("approved") is True, prompts=human.prompts, guardian=guardian["calls"],
                 pending=bool(result.get("approval_pending")) or result.get("status") in (
                     "pending_approval", "approval_required"),
@@ -322,6 +325,7 @@ def trace(monkeypatch) -> dict[State, Outcome]:
         gate.clear_session(SESSION)
         (get_hermes_home() / "config.yaml").write_text("{}\n", encoding="utf-8")
         gate.load_permanent_allowlist()
+    _TRACE.update(outcomes)
     return _TRACE
 
 

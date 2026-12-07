@@ -43,6 +43,7 @@ from terminal_backends.local_pythonpath import (
 from terminal_backends.environment_session_env import (
     _secret_fd_token, _secret_gen_token, _secret_restore_token, _secret_src_token)
 from terminal_backends.local_secret_handoff import SecretHandoff, profile_secret_names
+from terminal_backends.remote_common import COMMAND_ENV_VAR, bash_env_argv
 from hermes_cli._startup_fast import project_root_str
 
 
@@ -1573,7 +1574,12 @@ class LocalEnvironment(BaseEnvironment):
             # Leave some headroom and count the complete script, including login init.
             if _IS_WINDOWS and len(cmd_string) > 8_000:
                 command_file, cmd_string = _stage_bash_command(cmd_string, self.get_temp_dir())
-            args = [bash, *(["-l"] if login else []), "-c", cmd_string]
+            if _IS_WINDOWS:  # Git Bash ships no pkill/pgrep -f; keep the command on argv there
+                args = [bash, *(["-l"] if login else []), "-c", cmd_string]
+            else:
+                # Off argv: a `pkill -f`/`pgrep -f` in the command would match (and kill) this shell.
+                args = [bash, *bash_env_argv(login)[1:]]
+                run_env[COMMAND_ENV_VAR] = cmd_string
             # Not spawn_owned: an awaited command needs no spawn-ledger entry; own_process_groups below hands
             # its group to the owner-death supervisor and _wait_for_process releases it.
             # Foreground parity with the background scope: an OOM/limit breach inside the

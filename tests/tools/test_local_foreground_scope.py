@@ -87,10 +87,13 @@ def test_gateway_command_is_wrapped_recorded_and_given_the_bus_env(monkeypatch, 
     proc = env._run_bash("true")
 
     argv, kwargs = seen["argv"], seen["kwargs"]
+    # The command rides the env, off the shell's argv (a `pkill -f` in it would match the shell).
+    shell = ["/bin/bash", *local_env.bash_env_argv()[1:]]
+    assert kwargs["env"][local_env.COMMAND_ENV_VAR] == "true"
     if case not in ("scoped", "private_bus"):
-        assert argv == ["/bin/bash", "-c", "true"]
+        assert argv == shell
         assert getattr(proc, "_hermes_scope_unit", None) is None
-        assert kwargs["env"] == local_env._make_run_env(env.env)
+        assert kwargs["env"] == {**local_env._make_run_env(env.env), local_env.COMMAND_ENV_VAR: "true"}
         assert local_env._foreground_scope_issued is False  # nothing for the host-exit sweep
         # No systemd unit: the free INVOCATION_ID check decides before the gateway probe
         # (which reads the gateway PID record) runs on every foreground command.
@@ -101,7 +104,7 @@ def test_gateway_command_is_wrapped_recorded_and_given_the_bus_env(monkeypatch, 
     assert argv[0].endswith("systemd-run")
     # systemd-run reaches the user manager, but the command keeps the bus it was given.
     own_bus = ["env", "DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/xfce-bus"] if case == "private_bus" else []
-    assert argv[argv.index("--") + 1:] == [*own_bus, "/bin/bash", "-c", "true"]
+    assert argv[argv.index("--") + 1:] == [*own_bus, *shell]
     properties = [argv[i + 1] for i, token in enumerate(argv) if token == "--property"]
     assert "MemoryAccounting=yes" in properties
     # Own cgroup, but no background-worker cap: a big foreground build must not be OOM-killed.

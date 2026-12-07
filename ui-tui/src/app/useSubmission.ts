@@ -333,6 +333,32 @@ export function useSubmission(opts: UseSubmissionOptions) {
     [composerActions, gw, send]
   )
 
+  /**
+   * Drop the images a queue item still has staged. `/queue rm` and `/queue clear` abandon an item
+   * that was carrying files the gateway holds in `attached_images`; `discardDraft` only reaches the
+   * current draft, so without this the files surface on the next ordinary turn.
+   */
+  const releaseQueuedImages = useCallback(
+    (item?: QueueItem) => {
+      if (gw.isCanonical) {
+        return
+      }
+
+      for (const image of item?.images ?? []) {
+        const target = image.sid ?? getUiState().sid
+
+        if (!target) {
+          continue
+        }
+
+        void gw
+          .request<{ detached?: boolean }>('image.detach', { path: image.path, session_id: target })
+          .catch(() => undefined)
+      }
+    },
+    [gw]
+  )
+
   const dispatchSubmission = useCallback(
     (input: string | QueueItem) => {
       if (typeof input !== 'string') {
@@ -365,6 +391,12 @@ export function useSubmission(opts: UseSubmissionOptions) {
       // as a message rather than executing whatever follows it.
       const commandText = stripImageLabels(full, submissionTokens).trim()
       const isCommand = looksLikeSlashCommand(commandText) && !hasImageLabel(commandText, submissionTokens)
+
+      // The gateway-staged images of this draft. `attachments` cannot carry them (no MIME hint), so
+      // anything that must remember them later — a queued item above all — takes this list.
+      const stagedImages = submissionTokens
+        .filter(token => token.kind === 'image')
+        .map(token => ({ path: token.path, ...(token.sid ? { sid: token.sid } : {}) }))
 
       // Expanded here, before clearIn() empties the tokens the async rewind would expand against;
       // the tokens ride along so a rewind that cuts nothing restores the draft whole.
@@ -414,7 +446,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
             const preview = plan.display.slice(0, 50)
 
             const saved = journaled(() =>
-              composerActions.enqueue(plan.text, plan.display, destination, submission.attachments)
+              composerActions.enqueue(plan.text, plan.display, destination, submission.attachments, stagedImages)
             )
 
             if (saved) {
@@ -429,7 +461,12 @@ export function useSubmission(opts: UseSubmissionOptions) {
               applyQueuePlan(plan, {
                 items: composerRefs.queueRef.current,
                 refresh: () => composerActions.setQueueEdit(null),
-                removeAt: index => composerActions.removeQueue(index),
+                removeAt: index => {
+                  // The item being dropped may still have files staged for it. `discardDraft` covers
+                  // the current draft only, so release the item's own before it leaves the queue.
+                  releaseQueuedImages(composerRefs.queueRef.current[index])
+                  composerActions.removeQueue(index)
+                },
                 rows: composerState.queuedDisplay
               })
             )
@@ -560,6 +597,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
       gw,
       handleBusyInput,
       interpolate,
+      releaseQueuedImages,
       send,
       sendQueued,
       shellExec,

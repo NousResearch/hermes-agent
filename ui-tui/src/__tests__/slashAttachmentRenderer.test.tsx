@@ -504,3 +504,53 @@ it('a pasted line that copies a chip label is sent as a message, not run as a co
     expect(h.sys.mock.calls.flat()).not.toEqual(expect.arrayContaining([expect.stringContaining('Unknown command')]))
   } finally { h.close() }
 })
+
+/**
+ * A queued item carries files the gateway keeps staged for it. Dropping the item must drop them
+ * too: `discardDraft` only knows the current draft, so a removed item's images used to survive and
+ * ride into the next ordinary turn.
+ */
+it('removing a queued item releases the images its draft staged', async () => {
+  const h = mount(false)
+
+  try {
+    await h.submit('/image /owned.png')
+    await vi.waitFor(() => expect(h.pending).toHaveLength(1))
+    h.pending[0]!.finish('/owned.png')
+    await flush()
+    await vi.waitFor(() => expect(h.composer.state.input).toContain('[[ Image 1 ]]'))
+
+    await h.submit(`${h.composer.state.input} /queue remind me later`)
+    await flush()
+    expect(h.images.get('owner')).toEqual(['/owned.png'])
+
+    await h.submit('/queue clear')
+    await flush()
+
+    expect(h.images.get('owner')).toEqual([])
+  } finally { h.close() }
+})
+
+/**
+ * Canonical gateways stage chips client-side, so `image.detach` has nothing to drop there. Calling
+ * it anyway answers `detached: false`, and the resulting "may still be sent" warning would train
+ * users to ignore the one warning that reports a real leak.
+ */
+it('a canonical gateway drops a chip without an RPC detach or a false warning', async () => {
+  const h = mount(true)
+  vi.stubEnv('HERMES_TUI_GATEWAY_URL', '')
+  const path = join(h.home, 'shot.png')
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nL8AAAAASUVORK5CYII=', 'base64')
+  writeFileSync(path, bytes)
+
+  try {
+    await h.submit(`/image ${path}`)
+    await vi.waitFor(() => expect(h.composer.refs.tokensRef.current).toHaveLength(1))
+
+    h.composer.actions.dropLastImage()
+    await flush()
+
+    expect(h.request.mock.calls.some(([method]) => method === 'image.detach')).toBe(false)
+    expect(h.sys.mock.calls.flat()).not.toEqual(expect.arrayContaining([expect.stringContaining('warning:')]))
+  } finally { h.close() }
+})

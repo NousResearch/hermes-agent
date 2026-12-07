@@ -104,7 +104,9 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
     const keepsStaged = parsed.name === 'images'
 
     const releaseStaged = () => {
-      if (keepsStaged || !sid) {
+      // Canonical gateways stage chips client-side (`stageImagePath`); the server holds no copy, so
+      // an `image.detach` here would answer `detached: false` and print a warning that is not true.
+      if (keepsStaged || !sid || gw.isCanonical) {
         return
       }
 

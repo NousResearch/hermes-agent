@@ -27,6 +27,9 @@ export interface QueueItem {
   inFlight?: boolean
   failed?: boolean
   attachments?: Array<{ path: string; mime: string }>
+  /** Files the gateway is still staging for this item's draft (no MIME hint, so they ride via
+   *  `attached_images`). Removing the item must detach them, or they surface on the next turn. */
+  images?: Array<{ path: string; sid?: string }>
   controlMethod?: 'session.steer' | 'session.redirect'
   executionGeneration?: number
   preparedText?: string
@@ -272,13 +275,20 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
   )
 
   const draft = useCallback(
-    (text: string, display: string, destination?: SubmissionDestination, attachments?: QueueItem['attachments']) => {
+    (
+      text: string,
+      display: string,
+      destination?: SubmissionDestination,
+      attachments?: QueueItem['attachments'],
+      images?: QueueItem['images']
+    ) => {
       const owner = pendingInputOwner(destination ?? captureDestination())
       const queue = getQueue(owner)
 
       const item: QueueItem = {
         ...queueItem(text, display),
         ...(attachments?.length ? { attachments } : {}),
+        ...(images?.length ? { images } : {}),
         submissionId: randomUUID(),
         destination: owner,
         createdAt: nextQueueCreatedAt(queue.items.at(-1)?.createdAt)
@@ -290,8 +300,14 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
   )
 
   const enqueue = useCallback(
-    (text: string, display = text, destination?: SubmissionDestination, attachments?: QueueItem['attachments']) => {
-      const { queue, item } = draft(text, display, destination, attachments)
+    (
+      text: string,
+      display = text,
+      destination?: SubmissionDestination,
+      attachments?: QueueItem['attachments'],
+      images?: QueueItem['images']
+    ) => {
+      const { queue, item } = draft(text, display, destination, attachments, images)
       savePendingInput(item)
       queue.items.push(item)
       syncQueue()

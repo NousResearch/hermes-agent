@@ -264,6 +264,14 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
    */
   const detachImage = useCallback(
     (path: string, sid?: string | null) => {
+      // Canonical gateways keep chip images client-side (`stageImagePath` writes a cache file and the
+      // path rides on `prompt.submit`): there is nothing staged on the server to drop, so calling
+      // `image.detach` would answer `detached: false` and report a leak that cannot happen. Every
+      // pre-existing detach site keeps this guard; this one is the shared drop path.
+      if (gw.isCanonical) {
+        return Promise.resolve()
+      }
+
       const target = sid ?? getUiState().sid
 
       if (!target) {

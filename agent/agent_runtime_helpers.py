@@ -16,6 +16,7 @@ import hermes_time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
 from hermes_cli.timeouts import get_provider_request_timeout
 from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, coerce_tool_name
 from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants
@@ -1775,8 +1776,7 @@ def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_
     if hasattr(agent, "_transport_cache"):
         agent._transport_cache.clear()
     reset_route_verdicts(agent)
-    if api_key:
-        agent.api_key = api_key
+    agent.api_key = api_key or (NO_KEY_PLACEHOLDER if old_norm != new_norm else agent.api_key)  # never the old provider's key
     # Reload the credential pool on provider change: a pool with a mismatched provider makes
     # recover_with_credential_pool short-circuit. Reload failure is non-fatal.
     if old_norm != new_norm or getattr(agent, "_credential_pool", None) is None:

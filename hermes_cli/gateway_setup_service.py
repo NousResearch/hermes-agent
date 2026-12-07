@@ -107,7 +107,8 @@ def _systemd_unit_enabled(gw, system: bool) -> bool:
     if gw.gateway_service_owner.foreign_systemd_unit_home(system) is not None:
         return False
     result = gw._run_systemctl(["is-enabled", gw.get_service_name()], system=system,
-                               check=False, timeout=10, capture_output=True, text=True)
+                               check=False, timeout=10, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace")
     return result.returncode == 0
 
 
@@ -121,7 +122,7 @@ def _launchd_login_enabled(gw) -> bool:
     domain = f"gui/{os.getuid()}"  # windows-footgun: ok — launchd only, never reached on Windows
     try:
         out = subprocess.run(["launchctl", "print-disabled", domain], capture_output=True,
-                             text=True, timeout=10, check=False).stdout
+                             text=True, encoding="utf-8", errors="replace", timeout=10, check=False).stdout
     except (OSError, subprocess.TimeoutExpired):
         return True  # no probe: an existing plist loads at login
     label = f'"{gw.get_launchd_label()}"'

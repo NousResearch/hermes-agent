@@ -1353,14 +1353,14 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
     def _restart_watcher_env() -> dict:
         """Watcher env minus ``_HERMES_GATEWAY`` (else the CLI's self-restart guard refuses; gateway stays down).
 
-        The host multiplexer is respawned with ``host_gateway_child_env`` (default-root
-        secrets plus available launch stamps, not ``os.environ.copy()``). A standalone
-        named-profile gateway keeps that profile's home — only a multiplexer, or a process
-        already on the default root, is the host.
-        """
+        The host multiplexer is respawned with ``host_gateway_child_env`` (default-root secrets plus
+        available launch stamps, not ``os.environ.copy()``) and the profile pin: the helper's selector-less
+        ``gateway restart`` otherwise follows the sticky ``active_profile`` into a named profile and the
+        host stays down (#132645). A standalone named-profile gateway keeps that profile's home."""
         from gateway.config_loader import drop_bridged_env
         from hermes_constants import get_default_hermes_root, get_hermes_home
         from terminal_backends.local import gateway_child_env, host_gateway_child_env
+        from terminal_backends.local_env_policy import GATEWAY_PROFILE_PIN_ENV
 
         home = get_hermes_home()
         try:
@@ -1392,7 +1392,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             except Exception:
                 multiplex = False
         if on_default or settled_multiplex or multiplex:
-            watcher_env = host_gateway_child_env()
+            watcher_env = {**host_gateway_child_env(), GATEWAY_PROFILE_PIN_ENV: "1"}
         else:
             watcher_env = gateway_child_env(home)
         watcher_env = drop_bridged_env(watcher_env)

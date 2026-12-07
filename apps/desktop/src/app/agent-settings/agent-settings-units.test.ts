@@ -19,7 +19,7 @@ interface Declaration {
 }
 
 const declarations = (css: string): Declaration[] =>
-  [...stripComments(css).matchAll(/(?:^|[;{])\s*(-{0,2}[a-z][a-z-]*)\s*:\s*([^;{}]+);/g)].map(match => ({
+  [...stripComments(css).matchAll(/(?<=^|[;{])\s*(-{0,2}[a-z][a-z-]*)\s*:\s*([^;{}]+?)\s*(?=;|})/g)].map(match => ({
     prop: match[1].toLowerCase(),
     value: match[2].trim()
   }))

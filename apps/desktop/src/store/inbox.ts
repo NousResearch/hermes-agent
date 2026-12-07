@@ -90,6 +90,9 @@ export const $inboxLoaded = atom(false)
 /** True while there is nothing to show and a visible agent's last list failed, so
  *  the page offers Retry instead of loading forever or claiming "No results yet". */
 export const $inboxLoadError = atom(false)
+/** True once every visible agent answered -32601: their Hermes predates the Inbox, so
+ *  the page says so instead of loading forever. Cleared by the next other answer. */
+export const $inboxUnsupported = atom(false)
 
 interface OwnerPage {
   items: InboxRow[]
@@ -178,17 +181,19 @@ function publish(): void {
   const loaded = pages.size > 0
   const lists = [...pages.values()]
   const empty = lists.every(page => !page.items.length)
+  const allUnsupported = Boolean(scope?.profiles.every(profile => unsupported.has(profile)))
 
   batch(() => {
     $inboxItems.set(lists.flatMap(page => page.items).sort((a, b) => b.delivered_at - a.delivered_at))
     $inboxUnreadCount.set(lists.reduce((sum, page) => sum + page.unreadCount, 0))
     // An agent still loading or failing transiently says nothing about support.
-    if (loaded || scope?.profiles.every(profile => unsupported.has(profile))) {
+    if (loaded || allUnsupported) {
       $inboxAvailable.set(loaded)
     }
 
     $inboxLoaded.set(loaded)
     $inboxLoadError.set(empty && failed.size > 0)
+    $inboxUnsupported.set(allUnsupported)
   })
 }
 

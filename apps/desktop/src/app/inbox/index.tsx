@@ -20,6 +20,7 @@ import {
   $inboxItems,
   $inboxLoaded,
   $inboxLoadError,
+  $inboxUnsupported,
   type InboxRow,
   markInboxItemRead,
   refreshInbox
@@ -81,6 +82,7 @@ export function InboxView(props: InboxViewProps) {
   const items = useStore($inboxItems)
   const loaded = useStore($inboxLoaded)
   const loadError = useStore($inboxLoadError)
+  const unsupported = useStore($inboxUnsupported)
   const labels = new Map(useStore($profiles).map(profile => [profile.name, profileLabel(profile)]))
   const now = useMinuteClock()
   const [refreshing, setRefreshing] = useState(false)
@@ -146,7 +148,7 @@ export function InboxView(props: InboxViewProps) {
   )
 
   const body =
-    loadError && items.length === 0 ? (
+    unsupported || (loadError && items.length === 0) ? (
       <div className="grid h-full place-items-center px-6">
         <ErrorState title={copy.loadFailed}>
           <Button disabled={refreshing} onClick={() => void refresh()} size="sm" variant="outline">

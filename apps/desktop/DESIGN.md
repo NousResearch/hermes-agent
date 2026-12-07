@@ -1600,6 +1600,13 @@ states (U18). What remains, one reviewable change per row:
   `rounded-ds-card`, `bg-ds-card`, `text-ds-text-3`, from `tokens/tailwind.css`), not arbitrary
   visual values such as a literal rem size, a px radius or an inline colour mix: the
   `hermes-desktop/no-portal-arbitrary` lint warns on them.
+- Status ink in any TSX, mixed included, is a status role: `ds-success`, `ds-warning`, `ds-danger`
+  (`text-ds-warning`, `bg-ds-success/15`, `border-ds-danger/40`), not Tailwind's emerald / amber /
+  red / rose scale. Under the redesign they read `--portal-status-online`,
+  `--portal-status-attention` and `--portal-text-danger`; classic falls back to `--ui-green`,
+  `--ui-status-warning` and the skin's `--dt-destructive`, each with its own light and dark value,
+  so no `dark:` twin is needed. Diff, syntax, ANSI and chart colours are not statuses and keep
+  their palettes (`app/redesign/status-roles.test.ts` lists each one).
 
 ### How to change a token
 

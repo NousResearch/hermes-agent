@@ -588,12 +588,7 @@ function AsciiBar({
   }
 
   // Green / yellow / red: how much of the allowance is used.
-  const color =
-    style === 'red'
-      ? 'text-red-600 dark:text-red-400'
-      : style === 'yellow'
-        ? 'text-amber-600 dark:text-amber-400'
-        : 'text-emerald-600 dark:text-emerald-400'
+  const color = style === 'red' ? 'text-ds-danger' : style === 'yellow' ? 'text-ds-warning' : 'text-ds-success'
 
   return (
     <span className="inline-flex items-center gap-1 font-mono" title={percentLabel}>
@@ -684,11 +679,11 @@ export function UsageMultiplierChip({
         isCurrent
           ? 'bg-primary-foreground/20 text-primary-foreground'
           : chip.kind === 'free'
-            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+            ? 'bg-ds-success/15 text-ds-success'
             : tone === 'high'
-              ? 'bg-red-500/15 text-red-600 dark:text-red-400'
+              ? 'bg-ds-danger/15 text-ds-danger'
               : tone === 'mid'
-                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+                ? 'bg-ds-warning/15 text-ds-warning'
                 : 'bg-muted text-muted-foreground'
       )}
       data-usage-tone={tone ?? undefined}
@@ -741,9 +736,7 @@ export function PlanLimitLine({ className, provider }: { className?: string; pro
 
   return (
     <div className={cn('text-[0.62rem] leading-snug', className)}>
-      <span className={limit.then === 'wait' ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'}>
-        {head}
-      </span>
+      <span className={limit.then === 'wait' ? 'text-ds-warning' : 'text-muted-foreground'}>{head}</span>
       {then ? (
         <span className={limit.then === 'credits' ? 'text-foreground' : 'text-muted-foreground'}> · {then}</span>
       ) : null}
@@ -810,7 +803,7 @@ function ModelPrice({ price, isCurrent }: { price?: ModelPricing; isCurrent: boo
           <span
             className={cn(
               'rounded-sm px-1 py-0.5 text-[0.62rem] font-semibold',
-              isCurrent ? 'bg-primary-foreground/20' : 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+              isCurrent ? 'bg-primary-foreground/20' : 'bg-ds-warning/15 text-ds-warning'
             )}
           >
             -{price.discount_percent}%
@@ -819,7 +812,7 @@ function ModelPrice({ price, isCurrent }: { price?: ModelPricing; isCurrent: boo
         <span
           className={cn(
             'shrink-0 rounded-sm px-1 py-0.5 text-[0.62rem] font-semibold uppercase tracking-wide',
-            isCurrent ? 'bg-primary-foreground/20' : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+            isCurrent ? 'bg-primary-foreground/20' : 'bg-ds-success/15 text-ds-success'
           )}
         >
           {copy.free}
@@ -842,7 +835,7 @@ function ModelPrice({ price, isCurrent }: { price?: ModelPricing; isCurrent: boo
         <span
           className={cn(
             'rounded-sm px-1 py-0.5 text-[0.62rem] font-semibold',
-            isCurrent ? 'bg-primary-foreground/20' : 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+            isCurrent ? 'bg-primary-foreground/20' : 'bg-ds-warning/15 text-ds-warning'
           )}
         >
           -{price.discount_percent}%
@@ -893,7 +886,7 @@ function ProviderHeading({ provider }: { provider: ModelOptionProvider }) {
         {planName}
       </span>
     ) : provider.free_tier === true || provider.free_tier_row === true ? (
-      <span className="rounded-sm bg-emerald-500/15 px-1 py-0.5 text-[0.6rem] font-semibold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">
+      <span className="rounded-sm bg-ds-success/15 px-1 py-0.5 text-[0.6rem] font-semibold uppercase tracking-wide text-ds-success">
         {copy.freeTier}
       </span>
     ) : provider.free_tier === false ? (

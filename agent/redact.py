@@ -589,7 +589,9 @@ _PYTHON_REPR_FIELD_RE = re.compile(
 # A bare number under a JSON/repr key (``"api_key": 918273645546372819``, escaped forms too): YAML
 # loads an all-digit credential as int and json.dumps/repr print it unquoted, past every rule above.
 # A match starts only at the first backslash of a run: a start inside it rescans the run (quadratic).
-_NUMERIC_FIELD_RE = re.compile(r"""(?<!\\)(\\*+)(["'])([A-Za-z0-9_.\-]{1,128}+)\1\2(\s*+:\s*+)-?\d[\d.eE+\-]*+(?![\w.])""")
+# The closing run is captured on its own: an opening run longer than it (``\\\"api_key\": n``, a
+# literal backslash before an escaped quote) is the same key at the closing run's depth.
+_NUMERIC_FIELD_RE = re.compile(r"""(?<!\\)(\\*+)(["'])([A-Za-z0-9_.\-]{1,128}+)(\\*+)\2(\s*+:\s*+)-?\d[\d.eE+\-]*+(?![\w.])""")
 
 # Terminal/process output normally uses ``code_file=True`` to preserve source.
 # Add repr masking only to high-confidence diagnostic lines: pytest assertion
@@ -1143,10 +1145,10 @@ def _redact_python_repr_fields(text: str) -> str:
 
 def _redact_numeric_field(m: re.Match) -> str:
     """Quote-and-mask a bare number whose key passes the shared JSON/repr credential-key policy."""
-    esc, quote, key, sep = m.groups()
-    if not _is_numeric_secret_key(key):
+    opening, quote, key, esc, sep = m.groups()
+    if len(esc) > len(opening) or not _is_numeric_secret_key(key):
         return m.group(0)
-    return f"{esc}{quote}{key}{esc}{quote}{sep}{esc}{quote}***{esc}{quote}"
+    return f"{opening}{quote}{key}{esc}{quote}{sep}{esc}{quote}***{esc}{quote}"
 
 
 def _is_numeric_secret_key(key: str) -> bool:

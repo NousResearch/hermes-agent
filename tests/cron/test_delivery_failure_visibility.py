@@ -16,6 +16,8 @@ def test_silent_run_keeps_the_last_delivery_error(tmp_path, monkeypatch):
     jobs.mark_job_run(job["id"], True, delivery_error=REFUSAL)
     jobs.mark_job_run(job["id"], True, silent=True)
     assert REFUSAL in jobs.get_job(job["id"])["last_delivery_error"]
+    jobs.mark_job_run(job["id"], True, status="delivery_queued")  # handed off, not sent yet
+    assert REFUSAL in jobs.get_job(job["id"])["last_delivery_error"]
 
     jobs.mark_job_run(job["id"], True)  # a later send that arrived clears it
     assert jobs.get_job(job["id"])["last_delivery_error"] is None

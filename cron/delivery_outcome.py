@@ -84,7 +84,7 @@ def _due_delivery_incident(job: dict) -> Optional[str]:
     incident is new or re-opened, or ``alerted`` past ``cron.failure_repeat_alert_hours``; a
     ``detected`` row whose last notice never left and an operator-``closed`` one stay quiet, so a
     lane that rejects every run costs one notice per cooldown, not one per tick."""
-    from cron.incidents import DELIVERY_FAILURE_TYPE, get_incident, upsert_incident
+    from cron.incidents import DELIVERY_FAILURE_TYPE, get_incident, set_incident_state, upsert_incident
     from cron.scheduler import _repeat_alert_withheld
 
     lane = job.get("deliver") or "local"
@@ -93,8 +93,13 @@ def _due_delivery_incident(job: dict) -> Optional[str]:
     incident_id, is_new = upsert_incident(
         job["id"], f"output delivery to {lane} failed", job_name=job.get("name"),
         failure_type=DELIVERY_FAILURE_TYPE)
+    if is_new:
+        return incident_id
     incident = get_incident(incident_id) or {}
-    if is_new or (incident.get("state") == "alerted" and not _repeat_alert_withheld(incident)):
+    if incident.get("state") == "alerted" and not _repeat_alert_withheld(incident):
+        # Restart the window now, not when the reminder lands: two refusals already queued
+        # behind each other would both find the old stamp and send two reminders.
+        set_incident_state(incident_id, "alerted")
         return incident_id
     return None
 
@@ -106,8 +111,13 @@ def _send_notice_now(notice_id: str) -> None:
     from cron.delivery_queue import drain
 
     def send(job, text, for_failure):
+        # The notice's own key, not the run's: a restart-safe worker re-queues a send keyed by the
+        # run's execution id, which already holds the refused output. A script job has no run
+        # session to file into the Inbox, so nothing needs the run's id here.
+        job = dict(job, execution_id=notice_id)
         error = scheduler._deliver_result(job, text, for_failure=for_failure)
-        if not error:
+        # A notice every target hid (warning notifications off) is a disposition, not an alert.
+        if not error and not job.get("_notification_all_targets_suppressed"):
             scheduler._mark_incident_alerted(job.get("_failure_incident_id"))
         return error
 
@@ -154,8 +164,9 @@ def record_delivery_result(
         cleaned = redact_sensitive_text(str(delivery_error), force=True, redact_url_credentials=True)
         content = delivery_failed_notice(
             job.get("name") or job["id"], job["id"], " ".join(cleaned.split())[:180])
-        enqueue(notice_id, dict(job, execution_id=notice_id, _failure_incident_id=incident_id),
-                content, for_failure=True)
+        # The payload keeps the run's execution id (an Inbox failure lane files into that run's
+        # session); the queue key is the notice's own.
+        enqueue(notice_id, dict(job, _failure_incident_id=incident_id), content, for_failure=True)
         if direct:
             _send_notice_now(notice_id)
     except Exception:

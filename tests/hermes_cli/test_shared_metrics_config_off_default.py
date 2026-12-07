@@ -11,13 +11,14 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
 import hermes_yaml
 from hermes_cli import lifecycle
-from hermes_cli.observability import relay_shared_metrics
+from hermes_cli.observability import relay_shared_metrics, shared_metrics
 from hermes_cli.observability import shared_metrics_contract as contract
 from hermes_cli.observability.shared_metrics import SharedMetricsStore
 from hermes_cli.observability.shared_metrics_config_off_default import off_default_settings
@@ -69,16 +70,28 @@ def test_the_daily_snapshot_names_only_changed_shipped_settings(direct_runtime, 
         {"origin": "custom", "setting": "delegation.fallback_providers"}]
 
 
-def test_each_setting_counts_once_a_day_and_packages_against_the_v4_schema(tmp_path):
+def test_each_setting_counts_once_a_day_and_packages_against_the_v4_schema(tmp_path, monkeypatch):
     jsonschema = pytest.importorskip("jsonschema")
     store = SharedMetricsStore(tmp_path / "metrics.sqlite3", tmp_path / "outbox")
     for setting in ("agent.max_turns", "agent.max_turns", "compression.enabled"):
         store.record_counter_once_per_day(
             contract.CONFIG_OFF_DEFAULT_METRIC, {"origin": "custom", "setting": setting}, RESOURCE)
-    [package_path] = store.create_and_export_package()
+    # A clock set ahead and then corrected records again at once, still once a day.
+    real_now = shared_metrics._utc_now
+    clock = {"now": real_now() + timedelta(days=3)}
+    monkeypatch.setattr(shared_metrics, "_utc_now", lambda: clock["now"])
+    dims = {"origin": "custom", "setting": "display.personality"}
+    assert store.record_counter_once_per_day(contract.CONFIG_OFF_DEFAULT_METRIC, dims, RESOURCE) is True
+    clock["now"] = real_now()
+    assert store.record_counter_once_per_day(contract.CONFIG_OFF_DEFAULT_METRIC, dims, RESOURCE) is True
+    assert store.record_counter_once_per_day(contract.CONFIG_OFF_DEFAULT_METRIC, dims, RESOURCE) is False
+    monkeypatch.setattr(shared_metrics, "_utc_now", real_now)
+    [package_path] = [p for p in store.create_and_export_package()
+                      if json.loads(p.read_text(encoding="utf-8-sig"))["period_start"].startswith(
+                          real_now().date().isoformat())]
     package = json.loads(package_path.read_text(encoding="utf-8-sig"))
     jsonschema.Draft202012Validator(json.loads(SCHEMA_PATH.read_text(encoding="utf-8-sig"))).validate(package)
     rows = [m for m in package["metrics"] if m["name"] == contract.CONFIG_OFF_DEFAULT_METRIC]
     assert sorted((m["dimensions"]["setting"], m["value"]) for m in rows) == [
-        ("agent.max_turns", 1), ("compression.enabled", 1),
+        ("agent.max_turns", 1), ("compression.enabled", 1), ("display.personality", 1),
     ]

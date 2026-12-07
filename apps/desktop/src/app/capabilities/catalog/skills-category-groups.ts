@@ -498,3 +498,14 @@ export function categoryCheckState(values: readonly string[], selected: readonly
 
   return picked === 0 ? 'unchecked' : picked === values.length ? 'checked' : 'mixed'
 }
+
+/** Distinct canonical categories behind a raw selection; one merged pick counts once. */
+export function distinctCategoryCount(values: readonly string[]): number {
+  return new Set(values.map(categoryKey)).size
+}
+
+/** Every raw feed key folded into the canonical category behind `value`. */
+export function categoryValues(value: string, grouping: SkillCategoryGrouping): string[] {
+  const key = categoryKey(value)
+  return grouping.categories.find(category => category.key === key)?.values ?? [value]
+}

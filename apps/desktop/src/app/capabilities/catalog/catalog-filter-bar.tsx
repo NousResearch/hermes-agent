@@ -15,7 +15,7 @@ import { usePortalShell } from '@/store/shell-variant'
 import { type CatalogKind, catalogLabel } from './catalog-data'
 import type { FacetRow } from './catalog-filters'
 import type { CatalogFacets } from './catalog-query'
-import { skillCategoryGrouping } from './skills-category-groups'
+import { categoryCheckState, skillCategoryGrouping } from './skills-category-groups'
 import { CatalogCategoryFacet } from './skills-category-menu'
 
 interface CatalogFilterBarProps {
@@ -115,8 +115,13 @@ export function CatalogFilterBar(props: CatalogFilterBarProps) {
   const visible = rows.filter((row, index) => index < VISIBLE_CHIPS || isSelected(row))
   const overflow = rows.filter(row => !visible.includes(row))
 
+  const categoryCount = grouping
+    ? grouping.categories.filter(
+        category => categoryCheckState(category.values, props.facets.categories) !== 'unchecked'
+      ).length
+    : props.facets.categories.length
   const activeCount =
-    props.facets.categories.length +
+    categoryCount +
     props.facets.sources.length +
     props.facets.tags.length +
     Number(props.facets.updatesOnly)

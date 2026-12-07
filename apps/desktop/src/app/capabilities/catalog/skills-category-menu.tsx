@@ -53,7 +53,7 @@ function CategoryRow({
       aria-checked={checked}
       aria-label={category.label}
       className={cn(
-        'flex h-8 w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-(--chrome-action-hover)',
+        'flex h-8 w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-start transition-colors hover:bg-(--chrome-action-hover)',
         className
       )}
       onClick={onToggle}
@@ -82,7 +82,7 @@ function SearchRow({
     <button
       aria-checked={checked}
       aria-label={category.label}
-      className="flex min-h-11 w-full items-center gap-2.5 rounded-md px-2 py-1 text-left transition-colors hover:bg-(--chrome-action-hover)"
+      className="flex min-h-11 w-full items-center gap-2.5 rounded-md px-2 py-1 text-start transition-colors hover:bg-(--chrome-action-hover)"
       onClick={onToggle}
       role="checkbox"
       type="button"
@@ -122,7 +122,7 @@ function GroupSection({
 
   return (
     <div>
-      <div className="flex h-8 items-center gap-2.5 rounded-md px-2 py-1.5">
+      <div className="flex h-8 items-center gap-2.5 rounded-md px-2 py-1.5 hover:bg-(--chrome-action-hover)">
         <button
           aria-expanded={expanded}
           aria-label={group.label}
@@ -156,12 +156,18 @@ function GroupSection({
           {state === 'checked' && <Codicon name="check" size="0.75rem" />}
           {state === 'mixed' && <span className="h-0.5 w-2 rounded-full bg-primary-foreground" />}
         </button>
-        <span className={cn('min-w-0 flex-1 truncate text-sm leading-5', expanded ? 'font-semibold' : 'font-medium')}>
-          {group.label}
-        </span>
-        <span className="shrink-0 font-mono text-xs leading-4 text-(--ui-text-tertiary)">
-          {compactNumber(group.count)}
-        </span>
+        <button
+          className="flex min-w-0 flex-1 items-center gap-2.5 text-start"
+          onClick={onToggleExpand}
+          type="button"
+        >
+          <span className={cn('min-w-0 flex-1 truncate text-sm leading-5', expanded ? 'font-semibold' : 'font-medium')}>
+            {group.label}
+          </span>
+          <span className="shrink-0 font-mono text-xs leading-4 text-(--ui-text-tertiary)">
+            {compactNumber(group.count)}
+          </span>
+        </button>
       </div>
       {expanded && (
         <div className="flex flex-col">

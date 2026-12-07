@@ -6,11 +6,15 @@ import { useI18n } from '@/i18n'
 
 import { type CatalogEntry, type CatalogKind, catalogLabel } from './catalog-data'
 import type { CatalogFacets, CatalogSort } from './catalog-query'
+import { categoryLabel } from './skills-category-groups'
 
 const MARKET_TITLE = 'Hermes Market'
 
 export interface CatalogDrilldown {
   category: string
+  /** Every raw feed key behind the canonical category; the drill stays active while all are picked. */
+  values: readonly string[]
+
   /** The shelves' own feed: frozen while drilled so the discovery's memoized grouping is never
    *  rebuilt against the narrowed category rows (and its paging survives Back). */
   previousEntries: CatalogEntry[]
@@ -35,7 +39,9 @@ interface UseCatalogDrilldownOptions {
   enabled: boolean
   /** The page's scroller (the redesign scrolls the page; Classic scrolls the tab). */
   scroller: () => HTMLElement | null
-  onChoose: (category: string) => void
+  /** Expanded raw keys for a category; merged skills categories check every folded key at once. */
+  resolveValues?: (category: string) => readonly string[]
+  onChoose: (values: readonly string[]) => void
   onRestoreFacets: (facets: CatalogFacets) => void
   onRestoreQuery: (query: string) => void
   onRestoreSort: (sort: CatalogSort) => void
@@ -57,7 +63,8 @@ export function useCatalogDrilldown({
   onRestoreFacets,
   onRestoreQuery,
   onRestoreSort,
-  onActiveChange
+  onActiveChange,
+  resolveValues
 }: UseCatalogDrilldownOptions) {
   const [open, setOpen] = useState<CatalogDrilldown | null>(null)
   // Back keeps the closed record until the restored content key is rendered, so the shelves stay
@@ -66,12 +73,19 @@ export function useCatalogDrilldown({
   // A chip change that leaves the drilled category no longer describes this page, so the trail is
   // derived from the facets rather than cleared in an effect (no one-frame stale Back).
   const active =
-    enabled && open && facets.categories.length === 1 && facets.categories[0] === open.category ? open : null
+    enabled &&
+    open &&
+    open.values.length === facets.categories.length &&
+    open.values.every(value => facets.categories.includes(value))
+      ? open
+      : null
 
   const drill = useCallback(
     (category: string) => {
+      const values = resolveValues?.(category) ?? [category]
+
       if (!enabled) {
-        onChoose(category)
+        onChoose(values)
 
         return
       }
@@ -79,8 +93,9 @@ export function useCatalogDrilldown({
       setClosed(null)
       // Chaining from the open category keeps the caller's original shelf and offset; entering
       // from the shelves again starts a fresh Back target.
-      setOpen(active ? { ...active, category } : {
+      setOpen(active ? { ...active, category, values } : {
         category,
+        values,
         previousEntries: entries,
         previousFacets: facets,
         previousQuery: query,
@@ -88,7 +103,7 @@ export function useCatalogDrilldown({
         returnKey: currentKey,
         scrollTop: scroller()?.scrollTop ?? 0
       })
-      onChoose(category)
+      onChoose(values)
       onActiveChange?.(true)
       // The new page opens at its head, so its breadcrumb is on screen; Back restores the offset.
       const node = scroller()
@@ -97,7 +112,7 @@ export function useCatalogDrilldown({
         node.scrollTop = 0
       }
     },
-    [currentKey, enabled, entries, facets, onActiveChange, onChoose, query, scroller, sort, active]
+    [currentKey, enabled, entries, facets, onActiveChange, onChoose, query, resolveValues, scroller, sort, active]
   )
 
   const back = useCallback(() => {
@@ -167,7 +182,8 @@ export function CatalogDrilldownHead({
   }
 
   const label =
-    (kind === 'plugins' ? PLUGIN_CATEGORIES[active.category]?.label : undefined) ?? catalogLabel(active.category)
+    (kind === 'plugins' ? PLUGIN_CATEGORIES[active.category]?.label : undefined) ??
+    (kind === 'skills' ? categoryLabel(active.category) : catalogLabel(active.category))
   const blurb = kind === 'plugins' ? PLUGIN_CATEGORIES[active.category]?.blurb : t.catalog.skillsFor(label)
 
   return (

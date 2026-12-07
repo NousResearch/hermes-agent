@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest'
 import {
   categoryCheckState,
   categoryKey,
+  categoryValues,
+  distinctCategoryCount,
   OTHER_CATEGORY_PARENT,
   skillCategoryGrouping,
   SKILLS_CATEGORY_PARENTS
@@ -137,5 +139,26 @@ describe('categoryCheckState', () => {
     expect(categoryCheckState(['a', 'b'], [])).toBe('unchecked')
     expect(categoryCheckState(['a', 'b'], ['a'])).toBe('mixed')
     expect(categoryCheckState(['a', 'b'], ['a', 'b', 'c'])).toBe('checked')
+  })
+})
+
+describe('canonical selection', () => {
+  const grouping = skillCategoryGrouping([
+    row('ecommerce', 'ecommerce', 23),
+    row('e-commerce', 'e-commerce', 2),
+    row('ai-agents', 'AI Agents', 3),
+    row('ai agents', 'Ai Agents', 2)
+  ])
+
+  it('counts one merged category once', () => {
+    expect(distinctCategoryCount(['ecommerce', 'e-commerce'])).toBe(1)
+    expect(distinctCategoryCount(['ecommerce', 'e-commerce', 'ai-agents', 'ai agents'])).toBe(2)
+  })
+
+  it('expands a raw key to every folded key behind its category', () => {
+    expect(categoryValues('ecommerce', grouping)).toEqual(['ecommerce', 'e-commerce'])
+    expect(categoryValues('e-commerce', grouping)).toEqual(['ecommerce', 'e-commerce'])
+    expect(categoryValues('ai agents', grouping)).toEqual(['ai-agents', 'ai agents'])
+    expect(categoryValues('unknown', grouping)).toEqual(['unknown'])
   })
 })

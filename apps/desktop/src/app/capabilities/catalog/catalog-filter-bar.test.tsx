@@ -204,6 +204,55 @@ describe('skills category groups', () => {
     expect(panel.getByRole('checkbox', { name: 'AI' })).toBeTruthy()
   })
 
+  it('shows a drilled merged category as checked across its folded keys', () => {
+    const { onCategory, panel } = renderSkills(skillsCategories, ['ecommerce', 'e-commerce'])
+
+    fireEvent.click(panel.getByRole('button', { name: 'Shopping' }))
+    const box = panel.getByRole('checkbox', { name: 'E-commerce' })
+
+    expect(box.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(box)
+    expect(onCategory).toHaveBeenCalledWith(['ecommerce', 'e-commerce'])
+  })
+
+  it('counts one merged category in the active filter badge', () => {
+    renderSkills(skillsCategories, ['ecommerce', 'e-commerce'])
+
+    expect(screen.getByRole('button', { name: 'Filters · 1' })).toBeTruthy()
+  })
+
+  it('expands or collapses a parent from its label and count', () => {
+    const { panel } = renderSkills()
+
+    const parentRow = panel.getByText('Science & research').closest('div')!
+    expect(panel.getByText('Science & research').closest('button')?.querySelector('button')).toBeNull()
+
+    fireEvent.click(panel.getByText('Science & research'))
+    expect(panel.getByRole('checkbox', { name: 'Science' })).toBeTruthy()
+    expect(panel.getByRole('button', { name: 'Science & research' }).getAttribute('aria-expanded')).toBe('true')
+    expect(panel.getByText('605').closest('button')).toBe(panel.getByText('Science & research').closest('button'))
+    expect(panel.getByText('605').closest('div')).toBe(parentRow)
+
+    fireEvent.click(panel.getByText('Science & research'))
+    expect(panel.queryByRole('checkbox', { name: 'Science' })).toBeNull()
+  })
+
+  it('uses logical start alignment for grouped and flat rows', () => {
+    const { panel } = renderSkills()
+
+    fireEvent.click(panel.getByRole('button', { name: 'Science & research' }))
+    const subcategory = panel.getByRole('checkbox', { name: 'Science' })
+    expect(subcategory.className).toContain('text-start')
+    expect(subcategory.className).not.toContain('text-left')
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search categories' }), {
+      target: { value: 'robotics' }
+    })
+    const searchRow = panel.getByRole('checkbox', { name: 'Robotics' })
+    expect(searchRow.className).toContain('text-start')
+    expect(searchRow.className).not.toContain('text-left')
+  })
+
   it('leaves the classic skills category group on its chips', () => {
     $shellChoice.set(false)
 

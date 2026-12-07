@@ -27,6 +27,13 @@ def test_structured_masks_numeric_credentials_and_keeps_other_numbers():
         assert (out["max_tokens"], out["port"], out["ratio"], out["token"]) == (4096, 8080, 0.5, True)
 
 
+def test_structured_masks_numeric_credentials_inside_lists_under_a_secret_key():
+    out = redact_structured({"api_keys": [SECRET, [SECRET, {"port": 8080}]], "password": (SECRET,),
+                             "ports": [8080, 443], "stop_tokens": [50256, 2]})
+    assert out == {"api_keys": ["***", ["***", {"port": 8080}]], "password": ("***",),
+                   "ports": [8080, 443], "stop_tokens": [50256, 2]}
+
+
 def test_structured_masks_number_equal_to_registered_secret_and_keeps_siblings():
     register_vault_redaction_value("123456")
     try:

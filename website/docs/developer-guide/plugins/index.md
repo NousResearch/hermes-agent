@@ -1908,6 +1908,8 @@ Each hook is documented in full on the **[Event Hooks reference](../../user-guid
 | [`on_session_delete`](../../user-guide/features/hooks.md#on_session_delete) | A session delete or deliberate archive commits (every surface, sweeps, prune) | `session_id: str, reason: str, profile: str \| None`, optional `deleted_ids: list[str]`, `sessions_dir: str` | ignored |
 | [`post_compaction`](../../user-guide/features/hooks.md#post_compaction) | A compaction committed (any path: auto, `/compress`, gateway, Codex, micro, prune) | `session_id: str, old_session_id: str, kind: str, reason: str, before_tokens: int \| None, after_tokens: int \| None, messages_removed: int \| None` | ignored |
 | [`post_curator_run`](../../user-guide/features/hooks.md#post_curator_run) | A curator pass wrote its report directory | `run_dir: str, run_json_path: str, report_md_path: str, dry_run: bool` | ignored |
+| [`pre_cron_delivery`](../../user-guide/features/hooks.md#pre_cron_delivery) | A cron run's success notice is about to be sent (agent and `no_agent` jobs) | `job_id, job_name, execution_id, profile, no_agent: bool, outcome: str, text: str, targets: list[dict]` | `{"action": "allow" \| "replace" \| "hold", "text", "reason"}` |
+| [`on_cron_run_finished`](../../user-guide/features/hooks.md#on_cron_run_finished) | A cron run's terminal record is written (agent and `no_agent` jobs) | `job_id, job_name, execution_id, profile, no_agent, started_at, ended_at, outcome, error_class, delivered, held_by, targets` | ignored |
 | [`gateway_platform_event`](../../user-guide/features/hooks.md#gateway_platform_event) | An authorized platform-native event is normalized at the gateway boundary (Telegram reactions and message edits; Discord message edits and deletes, thread create and rename; see the [per-event contracts](../../user-guide/features/hooks.md#gateway_platform_event)) | `platform: str, event_type: str, payload: dict` | ignored |
 | `kanban_task_claimed` | A kanban task is claimed (dispatcher process, before the worker spawns) | `task_id: str, board: str \| None, assignee: str \| None, run_id: int \| None, profile_name: str` | ignored |
 | `kanban_task_completed` | A kanban task completes (worker process) | `task_id, board, assignee, run_id, profile_name, summary: str \| None` | ignored |
@@ -1973,6 +1975,8 @@ Every name in `hermes_cli.plugins.VALID_HOOKS` has at least one core fire site. 
 | `pre_command` | `hermes_cli/plugins.py` `fire_pre_command_hook`, called from `cli.py` `HermesCLI.process_command`, `gateway/run_inbound_hooks.py` `GatewayInboundHooksMixin._hm_command_hooks` and `gateway/session_commands.py` |
 | `post_compaction` | `agent/compaction_events.py` `fire_post_compaction` |
 | `post_curator_run` | `agent/curator.py` `_notify_post_curator_run` |
+| `pre_cron_delivery` | `cron/scheduler_hooks.py` `pre_cron_delivery`, called from `cron/scheduler.py` `_save_compose_deliver` |
+| `on_cron_run_finished` | `cron/scheduler_hooks.py` `cron_run_finished`, called from `cron/scheduler.py` `_run_one_job_body` and `cron/scheduler_authority.py` (receipt recovery) |
 
 ### `pre_llm_call` context injection
 

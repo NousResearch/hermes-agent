@@ -92,7 +92,8 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
         mark_kwargs["expected_fire_owner"] = fire_owner
     # A successful run with nothing to deliver is a silent tick ([SILENT], no_change, an
     # empty/gated script); the desktop tray must not announce it as a result.
-    mark_kwargs["silent"] = bool(d.success and not d.should_deliver)
+    # A notice a plugin held (pre_cron_delivery) is a deliberate silence too.
+    mark_kwargs["silent"] = bool(d.success and (not d.should_deliver or d.held_by))
     if d.blocked_config:
         mark_kwargs["status"] = "blocked_config"
     # A run that removed its own record has nothing left to mark; the delivery above is its result.
@@ -114,7 +115,7 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
             scheduler._delivery_lane_value(job, for_failure=not d.success)),
         incident_acked=d.incident_acked,
         success=d.success,
-    )
+    ) if not d.held_by else "held"
     from cron.delivery_outcome import record_delivery_result, settle_quietly, settled_outcome
     if d.delivery_error or delivery_outcome == "delivered":
         # Only the direct send path sets delivery_error here; queued sends report from the drain.

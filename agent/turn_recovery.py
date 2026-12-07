@@ -620,9 +620,12 @@ def _recover_rejected_effort(agent, api_error, sent: dict) -> None:
     (#100536: ``reasoning.effort: max`` on a Responses relay). A rejection listing the levels it
     accepts (llama-server's chat template, #164122) gets the nearest one for this route; otherwise
     the reasoning fields are omitted (route default), since resending would 400 identically."""
-    from agent.reasoning_effort import clamp_config_to_levels, rejection_listed_efforts
+    from agent.reasoning_effort import chat_endpoint_efforts, clamp_config_to_levels, rejection_listed_efforts
 
-    levels = rejection_listed_efforts(str(api_error))
+    # Only listed levels the request builder's entry clamp also keeps: one it remaps (a model's
+    # declared or catalog list lacks it) would go out as the rejected level again.
+    entry = chat_endpoint_efforts(agent.model, agent.base_url)
+    levels = tuple(lv for lv in rejection_listed_efforts(str(api_error)) if lv in entry)
     clamped = clamp_config_to_levels(sent, levels)
     if clamped is not None and clamped is not sent:
         agent._reasoning_effort_levels = levels

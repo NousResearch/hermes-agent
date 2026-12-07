@@ -1,0 +1,111 @@
+"""Behaviour contracts for read-only connector calls from scripts (``hermes connectors call`` and
+execute_code's ``connector_call``): only marked-read tools run, failures keep their class, a script
+reads only what its session may call, and a call reads the profile it runs under."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from hermes_cli.connectors_cmd import cmd_connectors
+from hermes_cli.subcommands.connectors import build_connectors_parser
+from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from tools.code_execution_rpc import _handle_rpc_request
+from tools.code_execution_tool import _sandbox_tools_for
+from tools.connectors import reads
+from tools.connectors.reads import ConnectorReadError, Failure, ReadRequest, connector_read
+
+
+def _parse(*argv: str) -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    build_connectors_parser(parser.add_subparsers(dest="command"))
+    return parser.parse_args(list(argv))
+
+
+@pytest.fixture
+def hosted(monkeypatch):
+    """A signed-in profile whose gmail listing has one read tool and one write tool."""
+    dispatched: list[tuple[str, dict]] = []
+    reply: dict = {"response": {"messages": [{"id": "m1"}]}, "account": "work"}
+    tools = [SimpleNamespace(slug="GMAIL_FETCH_EMAILS", facet="read"),
+             SimpleNamespace(slug="GMAIL_SEND_EMAIL", facet="write")]
+    monkeypatch.setattr(reads.gateway_config, "connectors_available", lambda: True)
+    monkeypatch.setattr(reads.gateway_config, "guest_identity_pending", lambda: False)
+    monkeypatch.setattr(reads.portal_client, "PortalConnectorClient", lambda: object())
+    monkeypatch.setattr(reads.tools_cache, "read_tools", lambda slug, client: SimpleNamespace(tools=tools))
+
+    def handle(name, args, **_ids):
+        dispatched.append((name, args))
+        return json.dumps(reply)
+
+    monkeypatch.setattr(reads.tool_calls, "handle_function_call", handle)
+    return SimpleNamespace(dispatched=dispatched, reply=reply)
+
+
+def test_cli_call_refuses_a_write_tool_without_calling_it(hosted, capsys):
+    assert cmd_connectors(_parse("connectors", "call", "gmail", "GMAIL_SEND_EMAIL", "--args", "{}")) == 2
+    assert hosted.dispatched == []
+    assert "GMAIL_SEND_EMAIL" in capsys.readouterr().err
+
+
+def test_cli_call_prints_a_read_and_classes_its_failures(hosted, capsys):
+    rc = cmd_connectors(_parse("connectors", "call", "gmail", "fetch_emails", "--account", "work",
+                               "--args", '{"max_results": 2}'))
+    assert rc == 0
+    assert json.loads(capsys.readouterr().out) == hosted.reply
+    assert hosted.dispatched == [("connectors__gmail__FETCH_EMAILS", {"max_results": 2, "connector_alias": "work"})]
+
+    hosted.reply.clear()
+    hosted.reply["error"] = {"code": "CONNECTION_EXPIRED", "message": "expired"}
+    assert cmd_connectors(_parse("connectors", "call", "gmail", "GMAIL_FETCH_EMAILS")) == 3
+
+
+def test_hosted_tool_off_the_allowlist_is_refused_even_when_portal_says_read(hosted, monkeypatch):
+    monkeypatch.setattr(reads, "READ_ALLOWLIST", {"gmail": frozenset()})
+    with pytest.raises(ConnectorReadError) as raised:
+        connector_read(ReadRequest(app="gmail", tool="GMAIL_FETCH_EMAILS"))
+    assert raised.value.failure is Failure.refused
+    assert hosted.dispatched == []
+
+
+def test_script_reads_only_what_its_session_may_call():
+    allowed = _sandbox_tools_for(["terminal", "mcp__inbox__list_messages"])
+    dispatched: list[str] = []
+
+    def call(tool, args):
+        return _handle_rpc_request({"tool": tool, "args": args}, allowed_tools=allowed, tool_call_counter=[0],
+                                   max_tool_calls=10, dispatch=lambda name, _a: dispatched.append(name) or "{}",
+                                   tool_call_log=[], call_start=0.0, where="test")
+
+    # The grant is not a dispatchable tool, and neither is the MCP tool it names.
+    assert "error" in json.loads(call("mcp__inbox__list_messages", {}))
+    assert "error" in json.loads(call("connector_call:mcp__inbox__list_messages", {}))
+    refused = json.loads(call("connector_call", {"app": "gmail", "tool": "GMAIL_FETCH_EMAILS"}))
+    assert refused["connector_error"] == "refused"
+    assert dispatched == []
+    call("connector_call", {"app": "inbox", "tool": "list_messages", "mcp": True})
+    assert dispatched == ["connector_call"]
+
+
+def test_mcp_read_uses_the_bound_profile_not_the_launch_profile(tmp_path, monkeypatch):
+    launch, routed = tmp_path / "launch", tmp_path / "routed"
+    for home, servers in ((launch, {}), (routed, {"only_routed": {"command": "true"}})):
+        home.mkdir()
+        (home / "config.yaml").write_text(json.dumps({"mcp_servers": servers}))
+    monkeypatch.setenv("HERMES_HOME", str(launch))
+    request = ReadRequest(app="only_routed", tool="list_messages", mcp=True)
+
+    with pytest.raises(ConnectorReadError) as at_launch:
+        connector_read(request)
+    token = set_hermes_home_override(str(routed))
+    try:
+        with pytest.raises(ConnectorReadError) as at_routed:
+            connector_read(request)
+    finally:
+        reset_hermes_home_override(token)
+    assert "no MCP server" in str(at_launch.value)
+    # The routed profile has the server (configured, never started here): past the lookup.
+    assert "no MCP server" not in str(at_routed.value)

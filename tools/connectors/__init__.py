@@ -2,7 +2,8 @@
 
 Only the names below are cross-package surface; imports beyond it need a design decision.
 Siblings: ``contract`` (states, actors, transition table), ``operation`` (the record),
-``live`` (open operation per session), ``run`` (the lifecycle loop), ``managed`` / ``mcp``
+``live`` (open operation per session), ``run`` (the lifecycle loop), ``reads`` (one read-only
+call for scripts), ``managed`` / ``mcp``
 (per-kind hooks), ``targets``, ``search``, ``dispatch``, ``gateway/`` (HTTP wire + client).
 
 The surface is exported lazily (PEP 562): eager submodule imports here deadlocked the
@@ -14,6 +15,10 @@ import importlib
 # name -> module owning it: the single source of truth for __all__ and __getattr__.
 _LAZY_EXPORTS: dict[str, str] = {
     "CONNECTOR_BATCH_SENTINEL": "tools.connectors.gateway.names",
+    "CONNECTOR_CALL": "tools.connectors.reads",
+    "ConnectorReadError": "tools.connectors.reads",
+    "ReadRequest": "tools.connectors.reads",
+    "connector_read": "tools.connectors.reads",
     "MANAGE_CONNECTIONS_SCHEMA": "tools.connectors.tool",
     "connector_describe": "tools.connectors.gateway.bridge",
     "connector_search_hits": "tools.connectors.gateway.bridge",

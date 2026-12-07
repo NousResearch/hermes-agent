@@ -1077,6 +1077,40 @@ it.each(['still in flight', 'request failed', 'source check failed'])('offers no
   expect(within(dialog).getByRole('button', { name: 'Review uninstall' })).toBeTruthy()
 })
 
+// A source whose check failed leaves its installs without a verdict, so a real update stays hidden.
+// The answer must say so where the source's other notices live, with a retry that re-asks the check.
+const sourceCheckFailed = { updates: [], provider_errors: [{ source: source.id, code: 'timeout', message: 'Catalog request timed out.' }] }
+
+it('shows a failed source check with retry, and the retry recovers the update the failure hid', async () => {
+  const original = api.getMockImplementation()!
+  let checks = 0
+  api.mockImplementation((request: { path: string }) => request.path === '/api/skills/hub/updates' ? Promise.resolve(checks++ === 0 ? sourceCheckFailed : updatesReady) : original(request))
+  setup([managedAtLatest()])
+  const card = await teamCard()
+  const alert = await screen.findByRole('alert')
+  expect(within(alert).getByText(source.label)).toBeTruthy()
+  expect(within(alert).getByText('Catalog request timed out.')).toBeTruthy()
+  expect(within(card).queryByRole('button', { name: 'Review update' })).toBeNull()
+  fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }))
+  await within(card).findByRole('button', { name: 'Review update' })
+  expect(requests('updates')).toHaveLength(2)
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('does not keep a check answer naming a failed source for the stale time: the next mount asks again', async () => {
+  const original = api.getMockImplementation()!
+  api.mockImplementation((request: { path: string }) => request.path === '/api/skills/hub/updates' ? Promise.resolve(sourceCheckFailed) : original(request))
+  const view = setup([managedAtLatest()])
+  await teamCard()
+  await screen.findByRole('alert')
+  expect(requests('updates')).toHaveLength(1)
+  view.unmount()
+  setup([managedAtLatest()])
+  await teamCard()
+  await waitFor(() => expect(requests('updates')).toHaveLength(2))
+  await screen.findByRole('alert')
+})
+
 // A fresh install lands in the installed list before or after the check answers for it; the
 // update offer waits for the verdict either way and appears only on update_available.
 it('the check answers after the install refresh: offers the update only once it reports one', async () => {

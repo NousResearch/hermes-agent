@@ -202,7 +202,8 @@ function ScopedSkillCatalog({
 
   const providerSources = stableProviderSources(...published.sources)
   const bootstrapPending = officialPending || (hasHubSkills && hubPending)
-  const updatesData = useProviderUpdates(profile, { hasHubSkills, hasManagedSkills, bootstrapPending }, providerSources)
+  const check = useProviderUpdates(profile, { hasHubSkills, hasManagedSkills, bootstrapPending }, providerSources)
+  const updatesData = check.data
 
   // A source retry goes back to the bootstrap that published its descriptor.
   const refreshSources = published.origin === 'hub' ? refreshHub : refreshOfficial
@@ -262,7 +263,7 @@ function ScopedSkillCatalog({
       notice={
         <>
           {notice}
-          <ProviderNotices catalog={providers} onRefresh={() => void refreshSources()} sources={providerSources} />
+          <ProviderNotices catalog={providers} check={check} onRefresh={() => void refreshSources()} sources={providerSources} />
           {(officialError || hubError) && (
             <CatalogAlert
               onRetry={() => {

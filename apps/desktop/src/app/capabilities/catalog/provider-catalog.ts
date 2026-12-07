@@ -3,7 +3,7 @@ import { useEffect } from 'react'
 
 import { type ProfileScope, profileScopeKey } from '@/api/client'
 import { type ProviderSearchPage, searchProvider } from '@/api/skill-catalog'
-import { getSkillHubUpdates } from '@/api/skills'
+import { getSkillHubUpdates, type SkillHubUpdatesResponse } from '@/api/skills'
 import { memoArgs } from '@/lib/memo-args'
 import { queryClient } from '@/lib/query-client'
 import { HUB_SOURCES_KEY } from '@/store/hub-actions'
@@ -26,13 +26,22 @@ export const PROVIDER_PREVIEW_KEY = 'skill-provider-preview'
 export function useProviderUpdates(profile: ProfileScope, flags: { hasHubSkills: boolean; hasManagedSkills: boolean; bootstrapPending: boolean }, sources: CatalogSource[]) {
   const checkSources = flags.hasManagedSkills ? sources.filter(source => source.state === 'ready').map(source => source.id) : []
 
-  return useQuery({
+  const check = useQuery({
     queryKey: [...HUB_SOURCES_KEY, 'updates', profileScopeKey(profile), checkSources],
     queryFn: () => getSkillHubUpdates(profile),
     enabled: flags.hasManagedSkills ? !flags.bootstrapPending && (flags.hasHubSkills || checkSources.length > 0) : flags.hasHubSkills,
-    staleTime: 15 * 60_000,
+    // An answer naming a checked source whose check failed leaves that source's installs without
+    // a verdict: it is shown with a retry and not kept for the stale time, so the next mount re-asks.
+    staleTime: query => checkFailures(query.state.data, checkSources).length ? 0 : 15 * 60_000,
     retry: false
-  }).data
+  })
+
+  return { data: check.data, failures: checkFailures(check.data, checkSources), refetch: check.refetch }
+}
+
+/** The checked sources whose `/hub/updates` check failed; their managed installs have no verdict. */
+function checkFailures(data: SkillHubUpdatesResponse | undefined, checkSources: string[]) {
+  return (data?.provider_errors ?? []).filter(error => checkSources.includes(error.source))
 }
 
 /**

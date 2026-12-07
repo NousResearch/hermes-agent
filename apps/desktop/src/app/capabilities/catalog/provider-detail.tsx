@@ -8,7 +8,7 @@ import type { CatalogAction, CatalogSource } from '@/types/skill-catalog'
 
 import { CatalogAlert } from './catalog-alert'
 import type { CatalogEntry } from './catalog-data'
-import { PROVIDER_PREVIEW_KEY, type useProviderCatalog } from './provider-catalog'
+import { PROVIDER_PREVIEW_KEY, type useProviderCatalog, type useProviderUpdates } from './provider-catalog'
 
 export function ProviderActions({ entry, onAction, disabled }: { entry: CatalogEntry; onAction: (entry: CatalogEntry, action: CatalogAction) => void; disabled: boolean }) {
   const { t } = useI18n()
@@ -21,11 +21,12 @@ export function ProviderActions({ entry, onAction, disabled }: { entry: CatalogE
   >{action === 'install' ? t.catalog.install : c.review(c.actions[action])}</Button>)}</span>
 }
 
-export function ProviderNotices({ catalog, sources, onRefresh }: { catalog: ReturnType<typeof useProviderCatalog>; sources: CatalogSource[]; onRefresh: () => void }) {
+export function ProviderNotices({ catalog, check, sources, onRefresh }: { catalog: ReturnType<typeof useProviderCatalog>; check: ReturnType<typeof useProviderUpdates>; sources: CatalogSource[]; onRefresh: () => void }) {
   const { t } = useI18n()
 
   return <>
     {sources.map(source => source.state !== 'ready' ? <CatalogAlert key={source.id} onRetry={onRefresh} retryLabel={t.catalog.retry} title={source.label}>{source.message || (source.state === 'sign_in_required' ? t.catalog.provider.signIn : t.catalog.provider.unavailable)}</CatalogAlert> : null)}
+    {check.failures.map(failure => <CatalogAlert key={`check:${failure.source}`} onRetry={() => void check.refetch()} retryLabel={t.catalog.retry} title={sources.find(source => source.id === failure.source)?.label ?? failure.source}>{failure.message}</CatalogAlert>)}
     {sources.length > 0 && catalog.isFetching && <p role="status">{t.catalog.provider.loading}</p>}
     {sources.length > 0 && (catalog.error || catalog.failures.length > 0) && <CatalogAlert onRetry={() => void catalog.refetch()} retryLabel={t.catalog.retry} title={t.catalog.loadFailed}>{catalog.error?.message ?? catalog.failures.join('\n')}</CatalogAlert>}
     {sources.some(source => source.state === 'ready') && catalog.isSuccess && !catalog.failures.length && !catalog.entries.length && <p role="status">{t.catalog.provider.empty}</p>}

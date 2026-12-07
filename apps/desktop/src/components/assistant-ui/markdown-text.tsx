@@ -44,8 +44,8 @@ import { parseMarkdownIntoBlocksCached } from '@/lib/markdown-blocks'
 import { preprocessMarkdown } from '@/lib/markdown-preprocess'
 import {
   downloadGatewayMediaFile,
+  isBlockedRemoteFileMediaPath,
   isFileMediaPath,
-  isLocalFilesystemImageTarget,
   isMarkdownDocumentPath,
   isRemoteGateway,
   mediaExternalUrl,
@@ -148,7 +148,9 @@ function useOpenMediaFile(path: string) {
         setOpenFailed(true)
       )
     } else {
-      openExternalLink(mediaExternalUrl(path))
+      // Bare UNC paths (`\\server\share\...`) must reach Electron's local-path
+      // opener verbatim; prepending `file://` produces an invalid empty-host URL.
+      openExternalLink(path.startsWith('\\\\') ? path : mediaExternalUrl(path))
     }
   }
 
@@ -180,7 +182,34 @@ function OpenMediaButton({ kind, path }: { kind: 'audio' | 'video'; path: string
   )
 }
 
+function OpenMediaAttachmentLink({ path }: { path: string }) {
+  const { open, openFailed } = useOpenMediaFile(path)
+  const name = mediaName(path)
+
+  return (
+    <span className="wrap-anywhere">
+      <a
+        className="ref wrap-anywhere"
+        href="#"
+        onClick={event => {
+          event.preventDefault()
+          open()
+        }}
+      >
+        Open {name}
+      </a>
+      {openFailed && <OpenMediaFailedNote name={name} />}
+    </span>
+  )
+}
+
 function MediaAttachment({ path }: { path: string }) {
+  // Never auto-read UNC or remote-host file:// media on render (triggers
+  // silent Windows SMB/NTLM auth); keep an explicit click-to-open action.
+  if (isBlockedRemoteFileMediaPath(path)) {
+    return <OpenMediaAttachmentLink path={path} />
+  }
+
   return mediaKind(path) === 'image' ? (
     <MarkdownImage alt={mediaName(path)} src={path} />
   ) : (
@@ -484,7 +513,7 @@ export function MarkdownImage(props: ComponentProps<'img'>) {
 
   // Never auto-fetch UNC or remote-host file:// targets from markdown: on
   // Windows, stat/read opens an outbound SMB session with NTLM auth on render.
-  if (rawSrc && isFileMediaPath(rawSrc.trim()) && !isLocalFilesystemImageTarget(rawSrc)) {
+  if (isBlockedRemoteFileMediaPath(rawSrc)) {
     return null
   }
 

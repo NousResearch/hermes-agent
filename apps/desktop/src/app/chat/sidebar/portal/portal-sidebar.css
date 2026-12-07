@@ -749,6 +749,17 @@ button.portal-section-title:hover {
   border-radius: var(--portal-sidebar-chat-radius);
 }
 
+/* HADESK-587: a new chat that has not sent its first prompt is a real, selectable
+   row, but its name is a placeholder rather than a conversation title. Muted
+   readable ink keeps it visibly provisional without dimming it out of legibility. */
+.portal-session-row[data-provisional='true'] {
+  color: var(--ui-text-tertiary);
+}
+
+.portal-session-row[data-provisional='true'] .portal-session-title {
+  color: var(--ui-text-tertiary);
+}
+
 /* HADESK-436: hover and selection crossfade on their own layers, so neither the label nor the row's
    box moves while the fill fades in or out. */
 .portal-session-row::before,

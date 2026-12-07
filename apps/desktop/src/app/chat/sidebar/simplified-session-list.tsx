@@ -1,11 +1,21 @@
 import { PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
 import { arrayMove } from '@dnd-kit/sortable'
 import { useStore } from '@nanostores/react'
-import { Fragment, type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react'
+import {
+  Fragment,
+  type HTMLAttributes,
+  type KeyboardEvent,
+  type MouseEvent,
+  type PointerEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState
+} from 'react'
 
 import { $apiRequestScope } from '@/api/client'
 import { sessionDotLabel } from '@/app/chat/session-status-dot'
-import { openSession } from '@/app/open-session'
+import { openSession, type OpenSessionNavigate } from '@/app/open-session'
 import { useStableNavigate } from '@/app/stable-navigate'
 import { formatMessageTimestamp } from '@/components/assistant-ui/thread/timestamp'
 import { queryVisible } from '@/components/pane-shell/pane-visibility'
@@ -232,6 +242,65 @@ const PIN_METRIC = {
   agent: 'ia.pin.agent_request'
 } as const
 
+/** Resolve a row press without re-deriving any of it inside the row component:
+ *  provisional drafts only front their own tab; every stored chat keeps the
+ *  modifier semantics (new tab / new window) and owner gate it always had. */
+function activateSessionRow(input: {
+  event: MouseEvent<HTMLElement>
+  navigate: OpenSessionNavigate
+  onResumeSession: (id: string, row?: SessionInfo) => void
+  row: SessionInfo
+  surface: ListSurface
+}): void {
+  recordIaAction(OPEN_METRIC[input.surface])
+
+  if (input.surface === 'search') {
+    recordIaAction('ia.search.selected')
+  }
+
+  if (input.row.provisional) {
+    input.onResumeSession(input.row.id, input.row)
+
+    return
+  }
+
+  if (input.event.metaKey || input.event.ctrlKey) {
+    openSession(input.row.id, input.navigate, input.event.shiftKey ? 'window' : 'tab', {
+      workspaceMode: 'sessions',
+      ownerRoute: sessionOwnerRouteFromRow(input.row)
+    })
+  } else if (canOpenSessionOwner(input.row.id, sessionOwnerRouteFromRow(input.row))) {
+    input.onResumeSession(input.row.id, input.row)
+  }
+}
+
+/** Arm the row's two drags, or decline the press: a right/middle click and a
+ *  touch scroll never grab; the ⋯ cluster keeps its own press. Both drags share
+ *  one press and decline where the other commits, so no timing rule arbitrates
+ *  them. */
+function beginRowGesture(input: {
+  carryable: boolean
+  event: PointerEvent<HTMLDivElement>
+  onSessionDrag: () => void
+  reorderHandle?: HTMLAttributes<HTMLElement>
+}): void {
+  if (input.event.button !== 0 || !shellOwnsPress(input.event) || input.event.pointerType === 'touch') {
+    return
+  }
+
+  // The ⋯ cluster keeps its own press, as the classic row's does (session-row.tsx).
+  if (input.carryable && !(input.event.target as HTMLElement).closest('.portal-row-action')) {
+    // Esc belongs to both drags: hand it to the list's before the session takes it.
+    if (input.reorderHandle) {
+      handEscapeToListDrag()
+    }
+
+    input.onSessionDrag()
+  }
+
+  input.reorderHandle?.onPointerDown?.(input.event)
+}
+
 /** Live status marks the row. Every row keeps the mark's slot, empty when settled (HADESK-443),
  *  so the titles of a list share one inset. */
 function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotState }) {
@@ -442,7 +511,7 @@ function handEscapeToListDrag() {
   window.addEventListener('blur', off, { once: true })
 }
 
-function SessionRow({
+function StoredSessionRow({
   row,
   selected,
   surface,
@@ -494,6 +563,8 @@ function SessionRow({
   const ambiguous = props.ambiguousIds.has(row.id)
   // Carried into a pane a chat opens there (split · stack · link), as it does from classic. A row
   // whose id is live in two profiles has no single owner to open: its menu stands down too.
+  // A provisional new-chat row only fronts its own draft tab: it has no stored chat to drag,
+  // pin, label or delete until the first send promotes it.
   const carryable = !ambiguous && Boolean(row.id)
   const menu = useRowMenuPlacement()
 
@@ -537,22 +608,9 @@ function SessionRow({
       aria-current={selected ? 'page' : undefined}
       className="portal-session-row"
       data-working={liveTurn ? 'true' : undefined}
-      onClick={event => {
-        recordIaAction(OPEN_METRIC[surface])
-
-        if (surface === 'search') {
-          recordIaAction('ia.search.selected')
-        }
-
-        if (event.metaKey || event.ctrlKey) {
-          openSession(row.id, navigate, event.shiftKey ? 'window' : 'tab', {
-            workspaceMode: 'sessions',
-            ownerRoute: sessionOwnerRouteFromRow(row)
-          })
-        } else if (canOpenSessionOwner(row.id, sessionOwnerRouteFromRow(row))) {
-          props.onResumeSession(row.id, row)
-        }
-      }}
+      onClick={event =>
+        activateSessionRow({ event, navigate, onResumeSession: props.onResumeSession, row, surface })
+      }
       // Alt+Up/Down moves the row a place, the keyboard's way to the order a drag makes.
       onKeyDown={
         onMove &&
@@ -585,39 +643,29 @@ function SessionRow({
       // carries a chat into a pane — or, the other way, lands it back in a list as a pin · unpin.
       // Each declines where the other commits, so no timing rule arbitrates them. A press that
       // started in the row's menu or a dialog is not a grab, and a finger scrolls the list.
-      onPointerDown={event => {
-        // Primary button only: a right/middle click never arms either drag, so neither the shared
-        // session drag nor the Esc forwarder can be left listening.
-        if (event.button !== 0 || !shellOwnsPress(event) || event.pointerType === 'touch') {
-          return
-        }
-
-        // The ⋯ cluster keeps its own press, as the classic row's does (session-row.tsx).
-        if (carryable && !(event.target as HTMLElement).closest('.portal-row-action')) {
-          // Esc belongs to both drags: hand it to the list's before the session takes it.
-          if (sortable) {
-            handEscapeToListDrag()
-          }
-
-          startSessionDrag(
-            {
-              id: row.id,
-              ownerRoute: sessionOwnerRouteFromRow(row),
-              profile: row.profile || 'default',
-              title
-            },
-            event,
-            {
-              // Pin · unpin belong to the list's own drag here: it commits them through the
-              // sidebar's owner-qualified write (the outside drops below), and a second resolver on
-              // this press would resolve one drop twice.
-              pins: false
-            }
-          )
-        }
-
-        sortable?.dragHandleProps.onPointerDown?.(event)
-      }}
+      onPointerDown={event =>
+        beginRowGesture({
+          carryable,
+          event,
+          onSessionDrag: () =>
+            startSessionDrag(
+              {
+                id: row.id,
+                ownerRoute: sessionOwnerRouteFromRow(row),
+                profile: row.profile || 'default',
+                title
+              },
+              event,
+              {
+                // Pin · unpin belong to the list's own drag here: it commits them through the
+                // sidebar's owner-qualified write (the outside drops below), and a second resolver
+                // on this press would resolve one drop twice.
+                pins: false
+              }
+            ),
+          reorderHandle: sortable?.dragHandleProps
+        })
+      }
       ref={attachRow}
     >
       <SessionRowMark row={row} state={dotState} />
@@ -716,6 +764,51 @@ function SessionRow({
 
   // shortcut: legacy actions accept bare IDs; restore menus for twins when those actions accept owners.
   return ambiguous ? item : <SessionContextMenu {...actions}>{item}</SessionContextMenu>
+}
+
+/** A new chat that has not been sent yet: a real, selectable row under its agent,
+ *  but no stored conversation to rename, pin, label or delete. The muted ink
+ *  comes from `data-provisional` (portal-sidebar.css), and activating it fronts
+ *  the draft tab that owns the unsent prompt (HADESK-587). */
+function ProvisionalSessionRow({
+  onResumeSession,
+  row
+}: {
+  onResumeSession: (id: string, row?: SessionInfo) => void
+  row: SessionInfo
+}) {
+  const title = sessionTitle(row)
+
+  return (
+    <div
+      className="portal-session-row"
+      data-provisional="true"
+      onClick={() => onResumeSession(row.id, row)}
+    >
+      <SessionRowMark row={row} state="idle" />
+      <span className="contents" data-slot="session-row-leading">
+        <SessionRowSlot area={SESSION_ROW_AREAS.leading} sessionId={sessionPinId(row)} />
+      </span>
+      <RowButton aria-label={title} className="portal-session-open">
+        <span className="portal-session-title" data-slot="session-title">
+          {title}
+        </span>
+      </RowButton>
+      <span className="contents" data-slot="session-row-trailing">
+        <SessionRowSlot area={SESSION_ROW_AREAS.trailing} sessionId={sessionPinId(row)} />
+      </span>
+    </div>
+  )
+}
+
+/** Every list row: an ordinary stored chat gets the full row, while a draft's
+ *  provisional row stays a light, history-free placeholder. */
+function SessionRow(props: SessionRowProps) {
+  return props.row.provisional ? (
+    <ProvisionalSessionRow onResumeSession={props.onResumeSession} row={props.row} />
+  ) : (
+    <StoredSessionRow {...props} />
+  )
 }
 
 function useFocusedOwner(activeSessionId: string | null) {

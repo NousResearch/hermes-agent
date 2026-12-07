@@ -19,7 +19,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
-from agent.monitoring.cron_health import classify_cron_error
+# Module, not name: cron_health imports cron.jobs, so importing it first runs cron/__init__,
+# which loads this module while cron_health is still initializing.
+from agent.monitoring import cron_health
 from cron.executions import get_execution
 from cron.scheduler_delivery import _resolve_delivery_targets
 from hermes_constants import get_hermes_home, profile_name_for_home
@@ -80,8 +82,10 @@ def _decide(results: list[tuple[str, Any]], text: str, job_id: str) -> str | _Ho
         action = result.get("action")
         if action == "hold":
             return _Hold(plugin or "unknown", str(result.get("reason") or "").strip() or "no reason given")
-        if action == "replace" and isinstance(result.get("text"), str) and result["text"].strip():
-            text = result["text"]
+        if action == "replace":
+            replacement = result.get("text")
+            if isinstance(replacement, str) and replacement.strip():
+                text = replacement
         elif action not in (None, "allow"):
             logger.warning("Job '%s': plugin %s returned an unknown pre_cron_delivery action %r; allowing",
                            job_id, plugin, action)
@@ -134,7 +138,7 @@ def _outcome(record: dict, d) -> tuple[str, Optional[str]]:
     if status in _FAILED_STATUSES:
         if status == "cancelled":
             return "failed", "cancelled"
-        return "failed", classify_cron_error(record.get("error"))
+        return "failed", cron_health.classify_cron_error(record.get("error"))
     if d is not None and d.success and not d.should_deliver:
         return "silent", None
     return "ok", None

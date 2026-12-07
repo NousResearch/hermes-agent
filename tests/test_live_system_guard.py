@@ -194,7 +194,7 @@ def test_classic_tmux_teardown_kills_detached_home_process_inside_guard(tmp_path
         "import signal, time; "
         "signal.signal(signal.SIGHUP, signal.SIG_IGN); "  # windows-footgun: ok — Linux-only test
         "print('TMUX_CHILD_READY', flush=True); "
-        "time.sleep(15)"
+        "time.sleep(60)"
     )
 
     def _argv(*args: str) -> list[str]:
@@ -215,23 +215,24 @@ def test_classic_tmux_teardown_kills_detached_home_process_inside_guard(tmp_path
             return True
 
     try:
-        pane.launch()
-        wait_until(
-            lambda: "TMUX_CHILD_READY" in pane.scrollback() and bool(home_pids(ch.hermes_home)),
-            timeout=15.0,
-            what="tmux pane child to start",
-        )
-        server_pid = int(pane.tmux("display-message", "-p", "#{pid}").strip())
-        pane_pids = home_pids(ch.hermes_home)
-    finally:
-        pane.kill()
-        if server_pid:
+        try:
+            pane.launch()
             wait_until(
-                lambda: _gone_or_zombie(server_pid),
-                timeout=10.0,
-                what="tmux server to exit after kill-server",
+                lambda: "TMUX_CHILD_READY" in pane.scrollback() and bool(home_pids(ch.hermes_home)),
+                timeout=15.0,
+                what="tmux pane child to start",
             )
+            server_pid = int(pane.tmux("display-message", "-p", "#{pid}").strip())
+            pane_pids = home_pids(ch.hermes_home)
+        finally:
+            pane.kill()
+        wait_until(
+            lambda: _gone_or_zombie(server_pid),
+            timeout=10.0,
+            what="tmux server to exit after kill-server",
+        )
         assert home_pids(ch.hermes_home), "SIGHUP-ignoring pane child should still be alive for kill_home_processes"
+    finally:
         ch.reap()
 
     assert not home_pids(ch.hermes_home)
@@ -263,24 +264,26 @@ def test_adopt_tmux_orphans_keeps_double_forked_home_process_in_subtree(tmp_path
         "if pid > 0:\n"
         "    os._exit(0)\n"
         f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8')\n"
-        "time.sleep(15)\n"
+        "time.sleep(60)\n"
     )
     before_subreaper = _linux_child_subreaper_flag()
 
     with adopt_tmux_orphans():
-        env = {**os.environ, "HERMES_HOME": str(fake_home)}
-        subprocess.run([sys.executable, "-c", launcher_code], env=env, check=True, timeout=15)
-        daemon_pid = wait_until(
-            lambda: int(pid_file.read_text(encoding="utf-8-sig")) if pid_file.exists() and pid_file.read_text(encoding="utf-8-sig").strip().isdigit() else 0,
-            timeout=10.0,
-            what="double-forked daemon pid file",
-        )
-        wait_until(
-            lambda: daemon_pid in home_pids(fake_home) and psutil.Process(daemon_pid).ppid() == os.getpid(),
-            timeout=10.0,
-            what="double-forked daemon to reparent to test process",
-        )
-        kill_home_processes(fake_home)
+        try:
+            env = {**os.environ, "HERMES_HOME": str(fake_home)}
+            subprocess.run([sys.executable, "-c", launcher_code], env=env, check=True, timeout=15)
+            daemon_pid = wait_until(
+                lambda: int(pid_file.read_text(encoding="utf-8-sig")) if pid_file.exists() and pid_file.read_text(encoding="utf-8-sig").strip().isdigit() else 0,
+                timeout=10.0,
+                what="double-forked daemon pid file",
+            )
+            wait_until(
+                lambda: daemon_pid in home_pids(fake_home) and psutil.Process(daemon_pid).ppid() == os.getpid(),
+                timeout=10.0,
+                what="double-forked daemon to reparent to test process",
+            )
+        finally:
+            kill_home_processes(fake_home)
         assert not home_pids(fake_home)
         with pytest.raises(RuntimeError, match="PID is outside the test process subtree"):
             os.kill(os.getppid(), signal.SIGCONT)
@@ -301,3 +304,4 @@ def test_adopt_tmux_orphans_preserves_outer_subreaper_when_nested():
             assert _linux_child_subreaper_flag() == 1
         assert _linux_child_subreaper_flag() == 1
     assert _linux_child_subreaper_flag() == before
+

@@ -51,8 +51,8 @@ from hermes_cli.backup_restore import (
     _safe_restore_db,
     _set_config_path_value,
     _validate_backup_zip,
-    kanban_restore_fence,
 )
+from hermes_cli import kanban_db_boards
 
 logger = logging.getLogger(__name__)
 
@@ -933,7 +933,7 @@ def _import_members_exclusive(
                 kanban_before = None if before else _count_kanban_rows(target)
                 # Count the staged bytes, not the live file a writer may refill after the restore.
                 count = _count_session_rows if before else _count_kanban_rows if kanban_before else None
-                with kanban_restore_fence(target):
+                with kanban_db_boards.restore_fence(target):
                     after = _import_db_member(zf, member, target, new_file_mode, count_staged=count)
                 if before and after and after[1] < before[1]:
                     db_shrunk.append((rel, before, after))

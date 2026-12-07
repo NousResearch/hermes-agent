@@ -80,10 +80,7 @@ def _resolve_signal_board(raw: str | None) -> str:
     """Require an existing board expressed as its exact canonical slug."""
     if not raw:
         raise ValueError("board is required")
-    try:
-        board = kanban_db._normalize_board_slug(raw)
-    except ValueError as exc:
-        raise ValueError(str(exc)) from exc
+    board = kanban_db._normalize_board_slug(raw)
     if not board or board != raw:
         raise ValueError("board must be a canonical slug")
     if not kanban_db.board_exists(board):
@@ -106,8 +103,6 @@ def _open_signal_connection(board: str) -> sqlite3.Connection:
     """
     try:
         conn = kbc._connect_existing_query_only(board=board)
-    except FileNotFoundError:
-        raise
     except (RuntimeError, sqlite3.DatabaseError) as exc:
         raise SignalUnavailable(f"board {board!r} signal state is unavailable") from exc
     try:

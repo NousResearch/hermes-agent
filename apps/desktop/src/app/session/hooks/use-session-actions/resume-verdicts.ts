@@ -48,9 +48,58 @@ export function goneSessionVerdict(options: {
  * the only authority that ends it, and the background-sync reaper clears
  * truly lost turns.
  *
- * A snapshot that says `running: true` always wins — adopting a live turn is
- * never stale.
+ * A snapshot that says `running: true` adopts a live turn — unless that very
+ * turn settled while the RPC was in flight (#158118). Its terminal events were
+ * consumed then, so nothing is left to clear a busy/turnStartedAt re-armed from
+ * the stale snapshot: the activity row and its timer tick under a finished
+ * reply. `settledWhileInFlight` is that case; a newer turn still wins via
+ * `liveBusy`.
  */
-export function resolveResumedBusy(snapshotRunning: boolean | null | undefined, liveBusy: boolean): boolean {
-  return Boolean(snapshotRunning) || liveBusy
+export function resolveResumedBusy(
+  snapshotRunning: boolean | null | undefined,
+  liveBusy: boolean,
+  settledWhileInFlight = false
+): boolean {
+  return (Boolean(snapshotRunning) && !settledWhileInFlight) || liveBusy
+}
+
+/** The turn the request started under ended before its response landed. */
+export const turnSettledWhileInFlight = (
+  baseline: { busy?: boolean } | undefined,
+  latest: { busy?: boolean } | undefined
+): boolean => Boolean(baseline?.busy) && !latest?.busy
+
+interface TurnClock {
+  busy?: boolean
+  turnLive?: boolean
+  turnStartedAt?: null | number
+}
+
+/**
+ * The busy value a warm `session.activate` lands with. A cleared clarify plus a
+ * snapshot `running: false` ends the turn, unless a newer turn went live while
+ * the RPC was in flight (#70449); otherwise resolveResumedBusy decides.
+ */
+export function activatedBusy(options: {
+  baseline: TurnClock
+  clarifyCleared: boolean
+  fallbackBusy: boolean
+  latest: TurnClock | undefined
+  snapshotRunning: boolean | null | undefined
+}): boolean {
+  const { baseline, clarifyCleared, fallbackBusy, latest, snapshotRunning } = options
+
+  const busyChangedWhileActivating = Boolean(
+    latest?.busy && (latest.turnStartedAt !== baseline.turnStartedAt || (latest.turnLive && !baseline.turnLive))
+  )
+
+  if (clarifyCleared && snapshotRunning === false && !busyChangedWhileActivating) {
+    return false
+  }
+
+  return resolveResumedBusy(
+    snapshotRunning ?? fallbackBusy,
+    Boolean(latest?.busy),
+    turnSettledWhileInFlight(baseline, latest)
+  )
 }

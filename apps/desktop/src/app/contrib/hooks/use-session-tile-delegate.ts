@@ -62,7 +62,8 @@ import {
   preserveLocalPendingTurnMessages,
   reconcileResumeMessages,
   resolveResumedBusy,
-  resolveSessionOwner
+  resolveSessionOwner,
+  turnSettledWhileInFlight
 } from '../../session/hooks/use-session-actions/utils'
 import type { useSessionStateCache } from '../../session/hooks/use-session-state-cache'
 import type { ClientSessionState } from '../../types'
@@ -603,7 +604,11 @@ export function useSessionTileDelegate({
                 )
               : state.busy
 
-            const running = resolveResumedBusy(resumed.running ?? info?.running, busyChangedWhileResuming)
+            const running = resolveResumedBusy(
+              resumed.running ?? info?.running,
+              busyChangedWhileResuming,
+              turnSettledWhileInFlight(cached, state)
+            )
 
             return {
               // The deferred build reports the session's own effort later (#79807).

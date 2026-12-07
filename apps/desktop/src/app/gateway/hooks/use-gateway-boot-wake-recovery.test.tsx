@@ -620,6 +620,41 @@ describe('useGatewayBoot tab-wake recovery', () => {
     stopListening()
   })
 
+  // A Cloud machine as the primary, asleep or still cold-starting at app start: it is available, so
+  // the start never fails or blocks on it ("Hermes couldn't start", the connecting overlay) and
+  // never redials it by itself; the user's own reconnect is the wake.
+  it('renders the shell for a Cloud primary that cannot be reached at app start', async () => {
+    const { $connectionsRegistry } = await import('@/store/connection-registry-state')
+    $connectionsRegistry.set({
+      connections: [
+        { cloudAccountId: 'a', cloudMachineId: 'm', id: 'primary-vps', kind: 'remote', label: 'Night owl' }
+      ],
+      primary: 'primary-vps'
+    } as never)
+    const desktop = fakeDesktop()
+    desktop.getConnection.mockRejectedValue(
+      new Error('Could not reach the remote Hermes gateway while refreshing its WebSocket ticket. Try reconnecting.')
+    )
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+
+    render(<Harness />)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+
+    expect($desktopBoot.get().error).toBeNull()
+    expect($desktopBoot.get().running).toBe(false)
+    expect(desktop.getConnection).toHaveBeenCalledTimes(1)
+
+    desktop.getConnection.mockResolvedValue({ ...primaryConn, authMode: 'oauth' })
+    await act(async () => {
+      void reconnectGateway().catch(() => undefined)
+      await vi.advanceTimersByTimeAsync(1_000)
+    })
+    expect($gatewayState.get()).toBe('open')
+    $connectionsRegistry.set(null)
+  })
+
   it('runs post-reconnect refreshHermesConfig and refreshSessions in parallel with independent error isolation', async () => {
     const heldConfigRefresh = deferred<void>()
     let configCalls = 0

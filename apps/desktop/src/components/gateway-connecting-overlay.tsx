@@ -6,9 +6,11 @@ import { Button } from '@/components/ui/button'
 import { DecodeText } from '@/components/ui/decode-text'
 import { prefersReducedMotion } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
+import { wakingMessage } from '@/lib/cloud-waking'
 import { cn } from '@/lib/utils'
 import { $desktopBoot, type DesktopBootState } from '@/store/boot'
 import { $gatewaySwitching } from '@/store/gateway-switch'
+import { $notifications } from '@/store/notifications'
 import { $decideExit, $introStartExit, $introView } from '@/store/onboarding-intro'
 import { $onboardingDecided } from '@/store/onboarding-presence'
 import { $gatewayState } from '@/store/session'
@@ -84,6 +86,7 @@ function SlowSetupStart({ onExit }: { onExit: () => void }) {
 function ConnectingOverlayView({ decoding, onExit, phase }: ConnectingOverlayViewProps) {
   const leaving = phase !== 'live'
   const overlayHidden = phase === 'overlay-out' || phase === 'gone'
+  const waking = wakingMessage(useStore($notifications))
 
   return (
     <div
@@ -99,17 +102,24 @@ function ConnectingOverlayView({ decoding, onExit, phase }: ConnectingOverlayVie
       {onExit ? (
         <SlowSetupStart onExit={onExit} />
       ) : (
-        <DecodeText
-          active={decoding}
-          className={cn(
-            'pl-[0.4em] text-(--theme-primary) transition duration-300 ease-out',
-            leaving ? 'translate-y-2 opacity-0 saturate-0' : 'translate-y-0 opacity-100 saturate-100'
+        <div className="grid justify-items-center gap-3">
+          <DecodeText
+            active={decoding}
+            className={cn(
+              'pl-[0.4em] text-(--theme-primary) transition duration-300 ease-out',
+              leaving ? 'translate-y-2 opacity-0 saturate-0' : 'translate-y-0 opacity-100 saturate-100'
+            )}
+            cursor
+            loop
+            prefix={4}
+            text={TEXT}
+          />
+          {waking && (
+            <div className="text-xs text-muted-foreground" role="status">
+              {waking}
+            </div>
           )}
-          cursor
-          loop
-          prefix={4}
-          text={TEXT}
-        />
+        </div>
       )}
     </div>
   )

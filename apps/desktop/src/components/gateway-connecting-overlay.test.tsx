@@ -184,6 +184,26 @@ describe('connecting overlay vs recovery surface', () => {
   })
 })
 
+// A pop-out the user opened onto a Cloud machine that is cold-starting stays behind this screen
+// until its socket opens, where no toast can show: the screen itself says the machine is waking.
+it('says "Waking <name>…" while a machine the window waits on is waking', async () => {
+  const { notify, dismissNotification } = await import('@/store/notifications')
+  const { cloudMachinesCopy } = await import('@/app/settings/cloud-machines-copy')
+  const waking = cloudMachinesCopy('en').waking('Night owl')
+
+  $desktopBoot.set({ ...$desktopBoot.get(), phase: 'renderer.boot', progress: 4, running: true, visible: true })
+  setGatewayState('connecting')
+  notify({ id: 'cloud-waking:night-owl', kind: 'info', message: waking })
+
+  await act(async () => {
+    render(<GatewayConnectingOverlay />)
+  })
+
+  expect(isConnectingShown()).toBe(true)
+  expect(screen.getByRole('status').textContent).toBe(waking)
+  dismissNotification('cloud-waking:night-owl')
+})
+
 describe('first-run starting screen', () => {
   afterEach(() => {
     $introView.set('off')

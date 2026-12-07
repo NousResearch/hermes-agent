@@ -18,7 +18,6 @@ import type { DesktopBootProgress, HermesConnection, HermesWindowState } from '@
 import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { bootStepCopy } from '@/lib/boot-copy'
-import { cloudSignInRefusalOf } from '@/lib/browser-transport'
 import { desktopDefaultCwd } from '@/lib/desktop-fs'
 import { resolveDesktopGatewayWsUrl } from '@/lib/gateway-ws-url'
 import { hostHas } from '@/lib/host-capabilities'
@@ -64,8 +63,7 @@ import {
   reportPrimaryGatewayState,
   type ScopedServerRequest,
   setPrimaryGateway,
-  setPrimaryGatewayConnection,
-  setPrimaryGatewayConnectionId
+  setPrimaryGatewayConnection
 } from '@/store/gateway'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import {
@@ -127,6 +125,7 @@ import { isPeerInstanceWindow, secondaryWindowOwnerRoute, windowProfileOverride 
 
 import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway-attach-errors'
 
+import * as cloudPrimary from './cloud-primary'
 import { stashGatewaySurvivor, survivorIsStale, takeGatewaySurvivor } from './gateway-hmr-survivor'
 import { createPrimaryReauthState } from './primary-reauth-notice'
 import { useConnectionsRegistry } from './use-connections-registry'
@@ -603,6 +602,8 @@ export function useGatewayBoot({
         // its explicit profile so a foreground secondary cannot retarget it.
         const lookupRevision = primaryRouteRevision
 
+        const budget = cloudPrimary.primaryAttemptBudget(source)
+
         const conn = await withTimeout(
           primaryConnection?.registryScoped && primaryConnection.connectionId
             ? (desktop.getConnectionFor?.({
@@ -611,7 +612,7 @@ export function useGatewayBoot({
                 ...userWakeOpts(source)
               }) ?? Promise.reject(new Error('Registry gateway connection is unavailable')))
             : desktop.getConnection(primaryConnection?.profile, userWakeOpts(source)),
-          RECONNECT_ATTEMPT_TIMEOUT_MS,
+          budget,
           'Timed out reconnecting to Hermes backend'
         )
 
@@ -641,8 +642,8 @@ export function useGatewayBoot({
         // this reconnect loop. For local/token gateways the URL carries a
         // long-lived token and the re-mint is a cheap no-op.
         const wsUrl = await withTimeout(
-          resolveDesktopGatewayWsUrl(desktop, conn, userWakeOpts(source)),
-          RECONNECT_ATTEMPT_TIMEOUT_MS,
+          cloudPrimary.wakingPrimary(source, resolveDesktopGatewayWsUrl(desktop, conn, userWakeOpts(source))),
+          budget,
           'Timed out re-minting the gateway WebSocket URL'
         )
 
@@ -831,7 +832,7 @@ export function useGatewayBoot({
       // Initial registry publication can precede boot. Resolve captured launch
       // intent explicitly rather than through that still-initializing mirror.
       if (route?.connectionId && desktop.getConnectionFor) {
-        return desktop.getConnectionFor(route)
+        return desktop.getConnectionFor(cloudPrimary.startupRoute(route, startup))
       }
 
       return desktop.getConnection(route?.profile ?? undefined)
@@ -1677,9 +1678,11 @@ export function useGatewayBoot({
         // round-trip must not hang "Starting Hermes…" forever. Initial boot
         // rides out a full backend cold spawn, so it gets the shared 45s
         // backend-boot budget, not the 20s reconnect budget.
+        const first = cloudPrimary.startupDial(getWindowBackend(true), BACKEND_BOOT_WAIT_TIMEOUT_MS)
+
         const conn = await withPausableTimeout(
-          getWindowBackend(true),
-          BACKEND_BOOT_WAIT_TIMEOUT_MS,
+          first.dial,
+          first.budgetMs,
           'Timed out connecting to Hermes backend',
           onChange => $desktopBoot.subscribe(onChange),
           () => $desktopBoot.get().phase === 'backend.default-plugins',
@@ -1838,14 +1841,9 @@ export function useGatewayBoot({
         // launch is the common path, so it must warn too, not only softSwitch.
         void warnIfTerminalBackendUnavailable()
       } catch (err) {
-        // A Cloud primary's refused Nous login: its one prompt, parked (no boot retry, no recovery
-        // overlay, no automatic redial); the user's own open is what tries again.
-        const refused = cancelled ? null : cloudSignInRefusalOf(err)
-
-        if (refused && primaryReauth.recordFailure(err)) {
-          // The window's primary is that (remote) Cloud machine: owner routing and the first-run
-          // check read it as such, so neither waits behind a socket only the user's open retries.
-          setPrimaryGatewayConnectionId(refused.connectionId, 'remote')
+        // A Cloud primary (refused login, asleep, waking) parks: the normal shell, no boot retry or
+        // recovery overlay, no automatic redial; the user's own open is the wake (./cloud-primary).
+        if (!cancelled && cloudPrimary.parkCloudPrimaryBoot(err, error => primaryReauth.recordFailure(error))) {
           primaryReauth.finishBootOverlay()
           setSessionsLoading(false)
 

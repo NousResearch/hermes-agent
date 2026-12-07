@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * A Cloud machine as the window's primary, parked on its Sign in again prompt (a refused Nous
  * login): every automatic path leaves it parked, so after Sign in to Nous it is the user's click on
@@ -38,7 +39,8 @@ const { openRosterBot } = await import('./roster-actions')
 
 beforeEach(() => {
   vi.clearAllMocks()
-  reconnectGateway.mockResolvedValue(undefined)
+  // The redial opens the window's socket (the open then finds it up).
+  reconnectGateway.mockImplementation(async () => setGatewayState('open'))
   prepareBotSource.mockResolvedValue(undefined)
   openBotCanonicalChat.mockResolvedValue({ openedId: 'bot-chat', registryId: 'bot-chat' })
   $openBotChat.set(null)

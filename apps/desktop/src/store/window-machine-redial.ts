@@ -1,35 +1,96 @@
+import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
+import { wakingWhile } from '@/lib/cloud-waking'
+import { CLOUD_WAKE_TIMEOUT_MS } from '@/lib/with-timeout'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { reconnectGateway } from '@/store/gateway-reconnect'
+import { $notifications } from '@/store/notifications'
 import { machineOrderKey } from '@/store/portal-agent-order'
 import { $gatewayState } from '@/store/session'
 
 /**
- * The window's own machine, redialed only on the user's word. Every automatic path leaves a Cloud
- * primary parked on its Sign in again prompt alone (INTENT: background never wakes); these are the
- * two user acts that lift the park, each redialing it as the manual Reconnect does.
+ * The window's own Cloud machine, reached only on the user's word. Every automatic path leaves a
+ * Cloud primary that is asleep, waking or parked on its Sign in again prompt alone (INTENT:
+ * background never wakes); these are the two user acts that reach it. Each redials it as the
+ * manual Reconnect does (or joins the dial already in flight) and waits for its socket inside the
+ * one wake budget (CLOUD_WAKE_TIMEOUT_MS), saying "Waking <name>…" while it cold-starts, so the open
+ * that follows finds it up.
  */
 
-/** The user's own open of an agent (a row click, Open chat) on the window's Cloud machine while
- *  its socket is down. Agents on another machine dial their own route and need nothing here. */
+/** The user's own open of an agent (a row click, Open chat) on the window's machine. Agents on
+ *  another machine dial their own route and need nothing here. */
 export async function redialWindowMachineForUserOpen(connectionId: null | string | undefined): Promise<void> {
   if (machineOrderKey(connectionId ?? null) === machineOrderKey(windowMachineRow())) {
     await redialParkedCloudWindowMachine()
   }
 }
 
-/** The user just finished the Nous sign-in a refused Cloud machine asked for: their request to reach
- *  it. A window whose own machine is a Cloud row still down redials it once; a pop-out parked at its
- *  open has no row to click, so without this it would wait forever after the sign-in. */
+/** The user just finished the Nous sign-in a refused Cloud machine asked for (their request to reach
+ *  it), or opened an agent on it. A pop-out parked at its open has no row to click, so without the
+ *  sign-in's redial it would wait forever. */
 export async function redialParkedCloudWindowMachine(): Promise<void> {
-  const row = windowMachineRow()
+  const row = windowCloudRow()
 
-  if (windowMachineUp() || !$connectionsRegistry.get()?.connections.find(entry => entry.id === row)?.cloudMachineId) {
+  if (!row || $gatewayState.get() === 'open') {
     return
   }
 
-  await reconnectGateway()
+  // One user act keeps reaching inside the budget: an attempt that joined the app start's own dial
+  // can fail while the machine is still cold-starting. A refused login stops it (its prompt is up).
+  const deadline = Date.now() + CLOUD_WAKE_TIMEOUT_MS
+
+  const reach = async () => {
+    while ($gatewayState.get() !== 'open' && !signInPromptUp(row.id) && Date.now() < deadline) {
+      if ($gatewayState.get() !== 'connecting') {
+        await reconnectGateway()
+      }
+
+      await settledWithin(deadline - Date.now())
+
+      if ($gatewayState.get() !== 'open') {
+        await new Promise(resolve => setTimeout(resolve, RETRY_PAUSE_MS))
+      }
+    }
+  }
+
+  await wakingWhile(row.id, row.label || row.id, reach())
+}
+
+/** The window's own machine is a Cloud row whose socket is down (asleep, waking, or waiting on a
+ *  sign-in): available, never a failure the window reports (its chat list says nothing). */
+export function windowCloudMachineParked(): boolean {
+  return $gatewayState.get() !== 'open' && Boolean(windowCloudRow())
+}
+
+/** Resolves once the window's dial settles (open, or failed: a refusal then shows its prompt), or
+ *  when *ms* passes. */
+function settledWithin(ms: number): Promise<void> {
+  if ($gatewayState.get() !== 'connecting') {
+    return Promise.resolve()
+  }
+
+  return new Promise(resolve => {
+    const timer = setTimeout(done, ms)
+    const off = $gatewayState.listen(state => state !== 'connecting' && done())
+
+    function done() {
+      clearTimeout(timer)
+      off()
+      resolve()
+    }
+  })
+}
+
+const RETRY_PAUSE_MS = 2_000
+
+const signInPromptUp = (connectionId: string) =>
+  $notifications.get().some(notice => notice.id === cloudSignInNoticeId(connectionId))
+
+function windowCloudRow() {
+  const id = windowMachineRow()
+
+  return $connectionsRegistry.get()?.connections.find(entry => entry.id === id && entry.cloudMachineId)
 }
 
 /** Its live connection, else its primary ROW (a parked Cloud primary has no live connection yet). */
@@ -37,10 +98,4 @@ function windowMachineRow(): null | string {
   return (
     $activeConnectionId.get() ?? $primaryGatewayRoute.get().connectionId ?? $connectionsRegistry.get()?.primary ?? null
   )
-}
-
-function windowMachineUp(): boolean {
-  const state = $gatewayState.get()
-
-  return state === 'open' || state === 'connecting'
 }

@@ -608,6 +608,7 @@ def _with_entry_pick(params, config):
 
 def _drop_replaced_route_pins(params, config):
     """Drop the profile's route pins a launch pick replaces, before the overrides fold in."""
+    from gateway.session_route_identity import resolved_route
     from hermes_cli.runtime_provider_custom import _route_key
     if 'provider' in params and not _keeps_profile_route(params['provider'], config):
         model = config.setdefault('model', {})
@@ -622,7 +623,8 @@ def _drop_replaced_route_pins(params, config):
         # The replaced provider's context window goes too: it was sized for the old model.
         for stale in ROUTE_BOUND_KEYS:
             model.pop(stale, None)
-    elif 'base_url' in params and _route_key(params['base_url']) != _route_key(model_route(config.get('model'))[1]):
+    elif 'base_url' in params and _route_key(params['base_url']) != _route_key(
+            model_route(config.get('model'))[1] or resolved_route(config.get('model'), config)[1]):
         # The same provider at another endpoint (a model alias with its own base_url): the profile's
         # credential pins were declared for its own endpoint and are never sent to this one (#161848);
         # its wire and context window were declared for that endpoint's model, so they go too.

@@ -115,3 +115,17 @@ def test_launch_at_another_endpoint_drops_the_profiles_wire_and_window_pins():
     same = {"model": {"provider": "custom", "base_url": A_URL, "api_mode": "anthropic_messages"}}
     _drop_replaced_route_pins({"provider": "custom", "base_url": A_URL}, same)
     assert same["model"]["api_mode"] == "anthropic_messages"
+
+
+@pytest.mark.parametrize("model", [
+    {"provider": "custom:a"},  # the entry's URL, model.base_url unset
+    {"base_url": A_URL},  # an explicit model.base_url with no provider
+])
+def test_launch_restating_the_profiles_own_endpoint_keeps_its_pins(model):
+    from gateway.session_policy import _drop_replaced_route_pins
+    config = {"model": {**model, "api_mode": "anthropic_messages", "context_length": 200000},
+              "providers": {"a": {"api": A_URL, "api_key": "sk-key-a"}}}
+    _drop_replaced_route_pins({**({"provider": model["provider"]} if "provider" in model else {}), "base_url": A_URL},
+                              config)
+    assert config["model"]["api_mode"] == "anthropic_messages"
+    assert config["model"]["context_length"] == 200000

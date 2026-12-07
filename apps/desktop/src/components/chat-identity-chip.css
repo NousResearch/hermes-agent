@@ -147,6 +147,39 @@
   display: none;
 }
 
+/* Compact tab: the face alone, so the 160→100px chat-tab track and the lead's
+   own margins would leave a dead shelf around it. Both the chat track and the
+   generic strip are matched so the fixed-width rule cannot win. */
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab']:has(.chat-agent-tab-avatar[data-compact]),
+:root[data-shell='portal']
+  [data-tree-group][data-zone-pane='workspace']
+  > [data-panel-header]
+  [role='tab']:has(.chat-agent-tab-avatar[data-compact]) {
+  flex: 0 0 auto;
+  min-inline-size: auto;
+  max-inline-size: none;
+}
+
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab']:has(.chat-agent-tab-avatar[data-compact])
+  > .pane-tab-content
+  > span:first-child {
+  margin-inline: 0;
+}
+
+/* The hover close lane must never paint over the face (and the hover fade mask
+   would erode it): reserve the close width and keep the face unmasked. */
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab']:has(.chat-agent-tab-avatar[data-compact])
+  > .pane-tab-content {
+  mask-image: none;
+}
+
+:root[data-shell='portal']
+  [data-zone-tabstrip]
+  [role='tab'][data-closeable]:has(.chat-agent-tab-avatar[data-compact])
+  > .pane-tab-content {
+  padding-inline-end: var(--pane-tab-close-width, 1.5rem);
+}
+
 :root[data-shell='portal'] .chat-agent-chip-menu {
   padding: var(--portal-space-tight);
 }

@@ -18,6 +18,13 @@ import { setPortalPreferred } from '@/store/shell-variant'
 
 import { ChatIdentityChip } from './chat-identity-chip'
 
+const compactTabsState = vi.hoisted(() => ({ value: false }))
+
+vi.mock('@/components/pane-shell/tree/renderer/compact-chat-tabs', () => ({
+  compactChatTabsNow: () => compactTabsState.value,
+  useCompactChatTabs: () => compactTabsState.value
+}))
+
 const RESEARCH = {
   has_env: false,
   is_default: false,
@@ -64,6 +71,7 @@ describe('ChatIdentityChip', () => {
   }
 
   beforeEach(() => {
+    compactTabsState.value = false
     setPortalPreferred(true)
     $chatAgentChipCompact.set(false)
     $fleetRoster.set(null)
@@ -79,6 +87,7 @@ describe('ChatIdentityChip', () => {
     dispose = undefined
     cleanup()
     setPortalPreferred(false)
+    compactTabsState.value = false
     $chatAgentChipCompact.set(false)
     $fleetRoster.set(null)
     $profiles.set([])
@@ -296,6 +305,26 @@ describe('ChatIdentityChip', () => {
     } finally {
       previewInterfaceMode(null)
       $sessionTiles.set([])
+    }
+  })
+
+  it('keeps the floating chip when a narrow touch window uses the compact picker', () => {
+    $profiles.set([DEFAULT])
+    $sessions.set([])
+    $botChatScopes.set({
+      'hidden-bot-chat': { workspaceMode: 'bots', workspaceOwnerKey: 'bot:ada', workspaceTabTitle: 'Bot Chat' } as never
+    })
+    registerIdentity(botIdentityContribution)
+    previewInterfaceMode('advanced')
+    compactTabsState.value = true
+
+    try {
+      renderChip({ sessionId: 'hidden-bot-chat', title: 'Bot Chat' })
+
+      expect(screen.getByTestId('chat-agent-chip')).toBeTruthy()
+    } finally {
+      compactTabsState.value = false
+      previewInterfaceMode(null)
     }
   })
 

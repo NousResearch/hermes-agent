@@ -18,7 +18,7 @@ import { useStore } from '@nanostores/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { atom, computed } from 'nanostores'
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
-import type { ReactNode } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
 import { useModelControls } from '@/app/session/hooks/use-model-controls'
@@ -28,7 +28,7 @@ import { ModelMenuPanel } from '@/app/shell/model-menu-panel'
 import { ReasoningMenuPanel } from '@/app/shell/reasoning-menu-panel'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { CenteredThreadSpinner } from '@/components/assistant-ui/thread/status'
-import { BotChatTabLead, botChatTabMenuItems, isCanonicalBotChatSession } from '@/components/chat-agent-tab'
+import { BotChatTabLead, botChatTabMenuItems, useCanonicalBotChatSession } from '@/components/chat-agent-tab'
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import type { TabActionsMenu, TabActionsMenuProps } from '@/components/pane-shell/tree/renderer/track-model'
 import { $layoutTree, closeTreePane, moveTreePane, setTreeGroupTabStrip } from '@/components/pane-shell/tree/store'
@@ -952,8 +952,32 @@ function useSessionTabActions({ onClose, onHideTabBar, storedSessionId, tabPaneI
 export function SessionTabMenu({ children, extraItems, ...target }: SessionTabMenuTarget & { children: React.ReactElement }) {
   const actions = useSessionTabActions(target)
 
+  // Radix opens its context menu from a real `contextmenu` event. The keyboard
+  // gesture has no coordinates of its own, so translate Shift+F10 / the
+  // ContextMenu key into one anchored on the focused tab, exactly as a mouse
+  // press would. This keeps Hide/Show agent name reachable without a pointer.
+  const openContextMenuFromKeyboard = (event: ReactKeyboardEvent<HTMLSpanElement>) => {
+    if (event.defaultPrevented || !(event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey))) {
+      return
+    }
+
+    const target = event.target instanceof HTMLElement ? event.target : event.currentTarget
+    const rect = target.getBoundingClientRect()
+
+    event.preventDefault()
+    target.dispatchEvent(
+      new MouseEvent('contextmenu', {
+        bubbles: true,
+        button: 2,
+        cancelable: true,
+        clientX: rect.left + rect.width / 2,
+        clientY: rect.top + rect.height / 2
+      })
+    )
+  }
+
   return (
-    <span className="contents" onContextMenu={event => event.stopPropagation()}>
+    <span className="contents" onContextMenu={event => event.stopPropagation()} onKeyDown={openContextMenuFromKeyboard}>
       <SessionContextMenu {...actions} extraItems={extraItems}>
         {children}
       </SessionContextMenu>
@@ -1027,12 +1051,11 @@ const tileTabTarget = (storedSessionId: string): SessionTabMenuTarget => ({
 })
 
 function SessionTileTabLead({ storedSessionId }: { storedSessionId: string }) {
-  if (usePortalShell()) {
-    return isCanonicalBotChatSession(storedSessionId) ? (
-      <BotChatTabLead sessionId={storedSessionId} title={tileTitle(storedSessionId)} />
-    ) : (
-      <span />
-    )
+  const portal = usePortalShell()
+  const canonicalBotChat = useCanonicalBotChatSession(storedSessionId)
+
+  if (portal) {
+    return canonicalBotChat ? <BotChatTabLead sessionId={storedSessionId} title={tileTitle(storedSessionId)} /> : null
   }
 
   return <SessionStatusDot session={tileStoredRow(storedSessionId)} storedSessionId={storedSessionId} />

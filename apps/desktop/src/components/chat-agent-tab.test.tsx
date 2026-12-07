@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { SessionTabMenu } from '@/app/chat/session-tile'
 import { ActionsContextMenu } from '@/components/ui/actions-menu'
 import { registry } from '@/contrib'
 import { CHAT_HEADER_IDENTITY_AREA, type ChatHeaderIdentityContribution } from '@/lib/chat-header-identity'
@@ -11,6 +12,13 @@ import { $botChatScopes, $sessionTiles } from '@/store/session-states'
 import { setPortalPreferred } from '@/store/shell-variant'
 
 import { BotChatTabLead, botChatTabMenuItems, isCanonicalBotChatSession } from './chat-agent-tab'
+
+const compactTabsState = vi.hoisted(() => ({ value: false }))
+
+vi.mock('@/components/pane-shell/tree/renderer/compact-chat-tabs', () => ({
+  compactChatTabsNow: () => compactTabsState.value,
+  useCompactChatTabs: () => compactTabsState.value
+}))
 
 const BOT = {
   badge: <span data-testid="bot-badge" />,
@@ -42,6 +50,7 @@ describe('bot chat tab identity', () => {
   let dispose: (() => void) | undefined
 
   beforeEach(() => {
+    compactTabsState.value = false
     setPortalPreferred(true)
     previewInterfaceMode('advanced')
     $chatAgentChipCompact.set(false)
@@ -56,6 +65,7 @@ describe('bot chat tab identity', () => {
     cleanup()
     setPortalPreferred(false)
     previewInterfaceMode(null)
+    compactTabsState.value = false
     $chatAgentChipCompact.set(false)
     $botChatScopes.set({})
     $sessionTiles.set([])
@@ -138,6 +148,87 @@ describe('bot chat tab identity', () => {
 
     expect(isCanonicalBotChatSession('tile-bot')).toBe(true)
     expect(isCanonicalBotChatSession('bot-chat')).toBe(false)
+  })
+
+  it('updates the face when the Bot Mode scope arrives after render', () => {
+    renderLead()
+
+    expect(screen.queryByRole('button', { name: 'Ada Lovelace' })).toBeNull()
+
+    act(() => {
+      $botChatScopes.set({
+        'bot-chat': { workspaceMode: 'bots', workspaceOwnerKey: 'bot:ada', workspaceTabTitle: 'Bot Chat' }
+      })
+    })
+
+    expect(screen.getByRole('button', { name: 'Ada Lovelace' })).toBeTruthy()
+  })
+
+  it('drops the face when the scope stops being a bot chat', () => {
+    $botChatScopes.set({
+      'bot-chat': { workspaceMode: 'bots', workspaceOwnerKey: 'bot:ada', workspaceTabTitle: 'Bot Chat' }
+    })
+    renderLead()
+
+    expect(screen.getByRole('button', { name: 'Ada Lovelace' })).toBeTruthy()
+
+    act(() => $botChatScopes.set({}))
+
+    expect(screen.queryByRole('button', { name: 'Ada Lovelace' })).toBeNull()
+  })
+
+  it('toggles the compact tab class reactively', () => {
+    $botChatScopes.set({
+      'bot-chat': { workspaceMode: 'bots', workspaceOwnerKey: 'bot:ada', workspaceTabTitle: 'Bot Chat' }
+    })
+    $chatAgentChipCompact.set(true)
+    renderLead()
+
+    expect(screen.getByRole('button', { name: 'Ada Lovelace' }).getAttribute('data-compact')).toBe('true')
+
+    act(() => $chatAgentChipCompact.set(false))
+
+    expect(screen.getByRole('button', { name: 'Ada Lovelace' }).hasAttribute('data-compact')).toBe(false)
+  })
+
+  it('opens the tab menu from Shift+F10 and reaches Hide agent name', async () => {
+    $botChatScopes.set({
+      'bot-chat': { workspaceMode: 'bots', workspaceOwnerKey: 'bot:ada', workspaceTabTitle: 'Bot Chat' }
+    })
+
+    render(
+      <SessionTabMenu
+        extraItems={kit => botChatTabMenuItems(kit, 'bot-chat')}
+        storedSessionId="bot-chat"
+        tabPaneId="session-tile:bot-chat"
+      >
+        <button type="button">Tab</button>
+      </SessionTabMenu>
+    )
+
+    const tab = screen.getByRole('button', { name: 'Tab' })
+    tab.focus()
+    fireEvent.keyDown(tab, { key: 'F10', shiftKey: true })
+
+    expect(await screen.findByRole('menuitem', { name: 'Hide agent name' })).toBeTruthy()
+  })
+
+  it('offers no agent-name row while the compact picker replaces the tab strip', async () => {
+    compactTabsState.value = true
+    $botChatScopes.set({
+      'bot-chat': { workspaceMode: 'bots', workspaceOwnerKey: 'bot:ada', workspaceTabTitle: 'Bot Chat' }
+    })
+
+    render(
+      <ActionsContextMenu items={kit => botChatTabMenuItems(kit, 'bot-chat')}>
+        <button type="button">Tab</button>
+      </ActionsContextMenu>
+    )
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Tab' }))
+
+    expect(await screen.findByRole('menu')).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: /agent name/i })).toBeNull()
   })
 
   it('adds Hide/Show agent name to a bot chat tab menu', async () => {

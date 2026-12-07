@@ -640,6 +640,9 @@ $sessions.listen(syncWorkspaceTitle)
 $cronSessions.listen(syncWorkspaceTitle)
 $messagingSessions.listen(syncWorkspaceTitle)
 $botChatScopes.listen(syncWorkspaceTitle)
+// The tab lead is Portal-only chrome: Classic keeps the status dot, the redesign
+// puts the bot's face in the tab. A runtime shell flip must re-register now.
+$portalShell.listen(syncWorkspaceTitle)
 $workspaceOwnerLabels.listen(syncWorkspaceTitle)
 $workspaceIsPage.listen(syncWorkspaceTitle)
 registry.subscribeArea(WORKSPACE_PAGE_HEADER_AREA, syncWorkspaceTitle)

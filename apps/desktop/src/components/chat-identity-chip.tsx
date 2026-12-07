@@ -11,6 +11,7 @@ import { useSessionView } from '@/app/chat/session-view'
 import { isCanonicalBotChatScope, sessionTabScope } from '@/components/chat-agent-tab'
 import { useChatHeaderIdentity } from '@/components/chat-header-identity-slot'
 import { usePaneGroup, usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import { useCompactChatTabs } from '@/components/pane-shell/tree/renderer/compact-chat-tabs'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { HERMES_CONTEXT_MENU_TRIGGER_ATTR } from '@/components/ui/context-menu'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
@@ -200,6 +201,7 @@ export function ChatIdentityChip({
   title
 }: { enabled?: boolean; sessionId?: string; title?: string } = {}) {
   const portal = usePortalShell()
+  const compactChatTabs = useCompactChatTabs()
   const input = useChatIdentityChipInput({ enabled, sessionId, title })
   const band = useChatChipBandHost()
 
@@ -209,8 +211,9 @@ export function ChatIdentityChip({
 
   // Advanced mode names the agent ONCE, in its tab: the tab's face replaces
   // the floating pill for a bot-mode agent chat. Simple mode keeps the 44px
-  // band chip, and every other chat keeps the pill's existing behavior.
-  if (!band.simple && isCanonicalBotChatScope(input.botChatScope)) {
+  // band chip, and a narrow touch window keeps it too: the compact picker has
+  // no tab face to merge into.
+  if (!band.simple && !compactChatTabs && isCanonicalBotChatScope(input.botChatScope)) {
     return null
   }
 

@@ -4,12 +4,12 @@ import { useNavigate } from 'react-router'
 
 import { agentPageHref } from '@/app/agent-settings/landing'
 import { useChatHeaderIdentity } from '@/components/chat-header-identity-slot'
+import { compactChatTabsNow } from '@/components/pane-shell/tree/renderer/compact-chat-tabs'
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { Tip } from '@/components/ui/tooltip'
 import { translateNow } from '@/i18n'
 import type { ChatHeaderIdentity } from '@/lib/chat-header-identity'
-import { CANONICAL_CHAT_TITLE } from '@/plugins/hermes-bots/canonical-chat'
 import { $chatAgentChipCompact } from '@/store/chat-agent-chip'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $botChatScopes, $sessionTiles, type SessionTile, type SessionTileWorkspaceScope } from '@/store/session-states'
@@ -21,11 +21,11 @@ type ChatTabScope = {
   workspaceTabTitle?: string
 }
 
-/** A bot-mode agent chat is the bot's canonical chat: the one stored id whose
- *  workspace title is the gateway's UNIQUE placeholder. A side thread opened
- *  from Bot Mode carries its own title and keeps the plain tab. */
+/** A bot-mode agent chat is a bot-scoped tab that owns a caption. Side threads
+ *  opened from Sessions have no workspace title; the tab keeps its plain name.
+ *  Mirrors `workspaceSessionRenameable` so core never imports a plugin. */
 export function isCanonicalBotChatScope(scope: ChatTabScope | undefined): boolean {
-  return scope?.workspaceMode === 'bots' && scope.workspaceTabTitle === CANONICAL_CHAT_TITLE
+  return scope?.workspaceMode === 'bots' && Boolean(scope.workspaceTabTitle)
 }
 
 /** The scope a session tab was opened under — the tile's own record, or the
@@ -53,11 +53,24 @@ export function isCanonicalBotChatSession(sessionId: string): boolean {
   return isCanonicalBotChatScope(sessionTabScope(sessionId))
 }
 
+/** Reactive form for surfaces rendered beside a live tab strip. */
+export function useCanonicalBotChatSession(sessionId: string): boolean {
+  const tiles = useStore($sessionTiles)
+  const scopes = useStore($botChatScopes)
+
+  return isCanonicalBotChatScope(sessionTabScope(sessionId, tiles, scopes))
+}
+
 /** The pill's Hide/Show agent name row, offered by the agent chat's tab menu
  *  now that the floating chip no longer renders in Advanced mode. Other tabs
  *  get no row (and no separator). */
 export function botChatTabMenuItems(kit: MenuKit, sessionId: string): ReactNode {
-  if (!$portalShell.get() || !$showsAdvancedChrome.get() || !isCanonicalBotChatSession(sessionId)) {
+  if (
+    !$portalShell.get() ||
+    !$showsAdvancedChrome.get() ||
+    compactChatTabsNow() ||
+    !isCanonicalBotChatSession(sessionId)
+  ) {
     return null
   }
 
@@ -90,9 +103,10 @@ export function botChatTabMenuItems(kit: MenuKit, sessionId: string): ReactNode 
  * session tabs keep their plain title and width.
  */
 export function BotChatTabLead({ sessionId, title }: { sessionId: string; title: string }) {
+  const canonical = useCanonicalBotChatSession(sessionId)
   const identity = useChatHeaderIdentity({ sessionId, title })
 
-  return identity && isCanonicalBotChatSession(sessionId) ? <BotChatTabLeadButton identity={identity} /> : null
+  return canonical && identity ? <BotChatTabLeadButton identity={identity} /> : null
 }
 
 function BotChatTabLeadButton({ identity }: { identity: ChatHeaderIdentity }) {

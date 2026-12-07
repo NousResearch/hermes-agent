@@ -22,7 +22,7 @@ describe('MarkdownTextContent local images', () => {
   // desktop file bridge with the markdown alt text, instead of "Image blocked".
   it.each([
     ['![Iceland](file:///home/user/Downloads/iceland.png)', '/home/user/Downloads/iceland.png', 'Iceland'],
-    ['![](<file:///home/user/My Images/iceland.png>)', '/home/user/My Images/iceland.png', 'Image: iceland.png'],
+    ['![](<file:///home/user/My Images/iceland.png>)', '/home/user/My Images/iceland.png', 'iceland.png'],
     ['![chart](D:/work/chart.png)', 'D:/work/chart.png', 'chart'],
     ['![chart](D:\\work\\chart.png)', 'D:\\work\\chart.png', 'chart'],
     ['![chart](file:///D:/work/chart.png)', 'D:\\work\\chart.png', 'chart'],

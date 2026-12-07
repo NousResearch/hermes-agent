@@ -753,6 +753,43 @@ async function resolveReadableFileForIpc(
   return { realPath, resolvedPath, stat }
 }
 
+/** Markdown hrefs often percent-encode spaces (`/tmp/Screenshot%201.png`), while
+ *  the file on disk keeps literal spaces. Mirror the gateway's `_decoded_candidate`
+ *  (#103425): decode only non-`file:` paths when the raw path misses with ENOENT,
+ *  and refuse any candidate whose decoding alters path segments or introduces `.`/`..`. */
+function percentDecodedPathCandidate(filePath: unknown): string | null {
+  if (typeof filePath !== 'string' || /^file:/i.test(filePath) || !/%[0-9a-fA-F]{2}/.test(filePath)) {
+    return null
+  }
+
+  let decoded: string
+
+  try {
+    decoded = decodeURIComponent(filePath)
+  } catch {
+    return null
+  }
+
+  if (decoded === filePath || decoded.includes('\0')) {
+    return null
+  }
+
+  const rawSegments = filePath.split(/[/\\]/)
+  const decodedSegments = decoded.split(/[/\\]/)
+
+  if (rawSegments.length !== decodedSegments.length) {
+    return null
+  }
+
+  for (let i = 0; i < decodedSegments.length; i += 1) {
+    if ((decodedSegments[i] === '.' || decodedSegments[i] === '..') && rawSegments[i] !== decodedSegments[i]) {
+      return null
+    }
+  }
+
+  return decoded
+}
+
 async function readFileDataUrlForIpc(
   filePath,
   options: {
@@ -765,8 +802,21 @@ async function readFileDataUrlForIpc(
   }
 ): Promise<string> {
   const fsImpl = options.fs || fs
-  const { resolvedPath } = await resolveReadableFileForIpc(filePath, options)
-  const data = await fsImpl.promises.readFile(resolvedPath)
+  let resolved: { realPath: string; resolvedPath: string; stat: fs.Stats }
+
+  try {
+    resolved = await resolveReadableFileForIpc(filePath, options)
+  } catch (error) {
+    const decoded = isMissingFileError(error) ? percentDecodedPathCandidate(filePath) : null
+
+    if (!decoded) {
+      throw error
+    }
+
+    resolved = await resolveReadableFileForIpc(decoded, options)
+  }
+
+  const data = await fsImpl.promises.readFile(resolved.resolvedPath)
 
   return `data:${options.mimeType};base64,${data.toString('base64')}`
 }

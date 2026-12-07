@@ -218,3 +218,107 @@ describe('MessageTextContent MEDIA directives', () => {
     expect(container.textContent).not.toContain('MEDIA:')
   })
 })
+
+describe('MessageTextContent filesystem markdown images', () => {
+  const api = vi.fn()
+  const originalDesktop = window.hermesDesktop
+  const SHOT_DATA_URL =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+
+  beforeEach(() => {
+    api.mockReset().mockResolvedValue({ dataUrl: SHOT_DATA_URL })
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { api }
+    })
+    $connection.set({ mode: 'remote' } as never)
+  })
+
+  afterEach(() => {
+    cleanup()
+    $connection.set(null)
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: originalDesktop
+    })
+  })
+
+  it.each([
+    ['file URL', '![Desktop capture](file:///tmp/screenshot.png)', 'Desktop capture', '/tmp/screenshot.png'],
+    ['home tilde path', '![Home capture](~/.hermes/cache/images/shot.png)', 'Home capture', '~/.hermes/cache/images/shot.png'],
+    ['Windows backslash path', '![Win capture](C:\\Users\\demo\\shot.png)', 'Win capture', 'C:\\Users\\demo\\shot.png'],
+    ['Windows forward-slash path', '![Win slash](C:/Users/demo/shot.png)', 'Win slash', 'C:/Users/demo/shot.png'],
+    [
+      'angle-bracket path with spaces',
+      '![Spaced shot](</tmp/Screenshot 2026-12-07.png>)',
+      'Spaced shot',
+      '/tmp/Screenshot 2026-12-07.png'
+    ],
+    [
+      'tilde angle-bracket path with spaces',
+      '![Home spaced](<~/Desktop/Screenshot 2026-12-07.png>)',
+      'Home spaced',
+      '~/Desktop/Screenshot 2026-12-07.png'
+    ],
+    [
+      'angle-bracket path with parentheses',
+      '![Paren shot](</tmp/Screenshot (1).png>)',
+      'Paren shot',
+      '/tmp/Screenshot (1).png'
+    ],
+    ['optional markdown title', '![Titled shot](file:///tmp/titled.png "Screen")', 'Titled shot', '/tmp/titled.png']
+  ])('renders %s inline instead of blocking it in Streamdown', async (_label, markdown, expectedAlt, expectedPath) => {
+    const { container } = render(<MessageTextContent text={markdown} />)
+
+    const image = await screen.findByRole('img', { name: expectedAlt })
+
+    expect(image.getAttribute('src')).toBe(SHOT_DATA_URL)
+    expect(container.textContent).not.toContain('Image blocked')
+    expect(api).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: `/api/fs/read-data-url?path=${encodeURIComponent(expectedPath)}`
+      })
+    )
+  })
+
+  it('renders empty-alt file:// markdown images inline instead of blocking them', async () => {
+    const { container } = render(<MessageTextContent text="![](file:///tmp/blank-alt.png)" />)
+
+    await waitFor(() => expect(container.querySelector('img')?.getAttribute('src')).toBe(SHOT_DATA_URL))
+    expect(container.textContent).not.toContain('Image blocked')
+    expect(api).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: `/api/fs/read-data-url?path=${encodeURIComponent('/tmp/blank-alt.png')}`
+      })
+    )
+  })
+
+  it('keeps previewOnly inert for file:// and ~/ markdown images', async () => {
+    const { container } = render(
+      <MessageTextContent
+        media={false}
+        previewOnly
+        text={'![Foreign file](file:///tmp/foreign.png)\n\n![Foreign home](~/foreign.png)'}
+      />
+    )
+
+    expect(await screen.findByText('Foreign file')).toBeTruthy()
+    expect(screen.getByText('Foreign home')).toBeTruthy()
+    expect(container.querySelector('img')).toBeNull()
+    expect(container.querySelector('a')).toBeNull()
+    expect(api).not.toHaveBeenCalled()
+  })
+
+  it('leaves filesystem markdown images inside code spans and fences untouched', async () => {
+    const { container } = render(
+      <MessageTextContent
+        text={'Inline: `![inline](file:///tmp/a.png)`\n\n```md\n![fenced](~/b.png)\n```'}
+      />
+    )
+
+    await waitFor(() => expect(container.textContent).toContain('![fenced](~/b.png)'))
+    expect(container.textContent).toContain('![inline](file:///tmp/a.png)')
+    expect(container.querySelector('img')).toBeNull()
+    expect(api).not.toHaveBeenCalled()
+  })
+})

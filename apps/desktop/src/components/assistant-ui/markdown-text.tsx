@@ -48,6 +48,7 @@ import {
   isMarkdownDocumentPath,
   isRemoteGateway,
   mediaExternalUrl,
+  mediaImagePathFromMarkdownHref,
   mediaKind,
   mediaName,
   mediaPathFromMarkdownHref,
@@ -178,9 +179,9 @@ function OpenMediaButton({ kind, path }: { kind: 'audio' | 'video'; path: string
   )
 }
 
-function MediaAttachment({ label, path }: { label?: string; path: string }) {
+function MediaAttachment({ path }: { path: string }) {
   return mediaKind(path) === 'image' ? (
-    <MarkdownImage alt={label || mediaName(path)} src={path} />
+    <MarkdownImage alt={mediaName(path)} src={path} />
   ) : (
     <MediaPlaybackAttachment path={path} />
   )
@@ -345,7 +346,13 @@ function trackedLinkPreview({ children, className, props, target, text }: Tracke
   return null
 }
 
-function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a'>) {
+function renderInternalMarkdownLink(href: string | undefined, children: ReactNode): ReactNode | null {
+  const mediaImagePath = mediaImagePathFromMarkdownHref(href)
+
+  if (mediaImagePath) {
+    return <MarkdownImage alt={childrenToText(children) || mediaName(mediaImagePath)} src={mediaImagePath} />
+  }
+
   const mediaPath = mediaPathFromMarkdownHref(href)
 
   if (mediaPath) {
@@ -364,7 +371,7 @@ function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a
       isMarkdownDocumentPath(mediaPath) || mediaKind(mediaPath) === 'file' ? (
         <PreviewAttachment target={mediaPath} />
       ) : (
-        <MediaAttachment label={childrenToText(children) || undefined} path={mediaPath} />
+        <MediaAttachment path={mediaPath} />
       )
 
     // The plugin that owns the tool which produced this file may draw it instead.
@@ -379,8 +386,14 @@ function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a
 
   const sessionRef = sessionRefFromMarkdownHref(href)
 
-  if (sessionRef) {
-    return <SessionRefLink value={sessionRef} />
+  return sessionRef ? <SessionRefLink value={sessionRef} /> : null
+}
+
+function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a'>) {
+  const internalLink = renderInternalMarkdownLink(href, children)
+
+  if (internalLink) {
+    return internalLink
   }
 
   const target = href ? normalizeExternalUrl(href) : href

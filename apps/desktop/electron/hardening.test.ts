@@ -1285,3 +1285,46 @@ test('missingFileResult builds the structured missing-file IPC answer', () => {
   const url = 'file:///tmp/gone.txt'
   assert.equal(missingFileResult(url, { code: 'ENOTDIR' }).path, url)
 })
+
+test('readFileDataUrlForIpc decodes percent-encoded filenames on ENOENT without allowing traversal', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-data-url-decode-'))
+
+  try {
+    const spaced = path.join(tempDir, 'Screenshot 2026-12-07.png')
+    const pngBytes = Buffer.from('fake-png-bytes')
+    fs.writeFileSync(spaced, pngBytes)
+
+    const encodedPath = path.join(tempDir, 'Screenshot%202026-12-07.png')
+    const dataUrl = await readFileDataUrlForIpc(encodedPath, {
+      maxBytes: 1024,
+      mimeType: 'image/png',
+      purpose: 'Chat image'
+    })
+
+    assert.equal(dataUrl, `data:image/png;base64,${pngBytes.toString('base64')}`)
+
+    // An exact literal filename with %20 on disk still wins over the decoded form.
+    const literalBytes = Buffer.from('literal-percent-bytes')
+    fs.writeFileSync(encodedPath, literalBytes)
+    const literalDataUrl = await readFileDataUrlForIpc(encodedPath, {
+      maxBytes: 1024,
+      mimeType: 'image/png',
+      purpose: 'Chat image'
+    })
+    assert.equal(literalDataUrl, `data:image/png;base64,${literalBytes.toString('base64')}`)
+
+    // Encoded path separators or traversal segments must never be decoded.
+    const nested = path.join(tempDir, 'sub')
+    fs.mkdirSync(nested)
+    await rejectsWithCode(
+      readFileDataUrlForIpc(`${nested}${path.sep}%2e%2e%2fScreenshot%202026-12-07.png`, {
+        maxBytes: 1024,
+        mimeType: 'image/png',
+        purpose: 'Chat image'
+      }),
+      'ENOENT'
+    )
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  }
+})

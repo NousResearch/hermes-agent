@@ -33,6 +33,10 @@ describe('buildToolView image handling', () => {
   it('keeps local image paths for the activity renderer to resolve', () => {
     expect(buildToolView(part({ args: { path: '/Users/me/shot.png' } }), '').imageUrl).toBe('/Users/me/shot.png')
     expect(buildToolView(part({ result: { image_path: '/tmp/out.jpg' } }), '').imageUrl).toBe('/tmp/out.jpg')
+    expect(
+      buildToolView(part({ result: { screenshot_path: '/tmp/browser-shot.png' }, toolName: 'browser_exec' }), '')
+        .imageUrl
+    ).toBe('/tmp/browser-shot.png')
   })
 
   it('keeps fetchable data URLs', () => {

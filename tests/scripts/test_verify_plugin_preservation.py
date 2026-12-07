@@ -672,11 +672,19 @@ def test_leftover_marker_fails_closed_when_config_yaml_is_malformed_or_runs_unde
     snap_path = tmp_path / "stdlib-snap.json"
     r = subprocess.run(
         [sys.executable, "-I", "-S", VERIFIER, "snapshot", "--home", str(home), "--out", str(snap_path)],
+        cwd=str(tmp_path),
         capture_output=True, text=True, timeout=30, check=False,
     )
     assert r.returncode == 0, r.stderr
     stdlib_snap = json.loads(snap_path.read_text(encoding="utf-8"))
     assert "profiles/broken-cfg/plugins/langfuse/keep.txt" in stdlib_snap["entries"]
+
+    r_ver = subprocess.run(
+        [sys.executable, "-I", "-S", VERIFIER, "verify", "--home", str(home), "--snapshot", str(snap_path)],
+        cwd=str(tmp_path),
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert r_ver.returncode == 0, r_ver.stderr
 
 
 @pytest.mark.parametrize(

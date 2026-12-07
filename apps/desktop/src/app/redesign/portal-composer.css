@@ -833,8 +833,10 @@
   border-color: var(--portal-stroke-field) !important;
 }
 
+/* Clip without creating a scroll container, so focus/scroll-into-view cannot shift the card's rows. */
 :root[data-shell='portal'] [data-portal-composer] [data-slot='composer-fade'] {
   min-height: 0;
+  overflow: clip;
 }
 
 /* The editor's own placeholder stands down: the cycling headline is a separate, aria-hidden

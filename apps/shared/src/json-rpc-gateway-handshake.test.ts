@@ -388,9 +388,9 @@ describe('JsonRpcGatewayClient folded post-upgrade handshake', () => {
     client.close()
   })
 
-  it('arms the fold on a reconnect whose dial carries a fresh one-use ticket', async () => {
+  it('arms the fold on a reconnect whose dial carries a fresh one-use ticket and native_dial nonce', async () => {
     const client = makeClient()
-    const first = client.connect('ws://x/api/ws?native_dial=1&ticket=one')
+    const first = client.connect('ws://x/api/ws?native_dial=11111111-1111-4111-8111-111111111111&ticket=one')
     const firstSocket = sockets[sockets.length - 1]
     firstSocket.open()
     await first
@@ -398,7 +398,7 @@ describe('JsonRpcGatewayClient folded post-upgrade handshake', () => {
     firstSocket.serverFrame({ jsonrpc: '2.0', method: 'event', params: { type: 'message.delta', session_id: 's1', seq: 4 } })
     client.invalidate('drop')
 
-    const second = client.connect('ws://x/api/ws?native_dial=1&ticket=two')
+    const second = client.connect('ws://x/api/ws?native_dial=22222222-2222-4222-8222-222222222222&ticket=two')
     const socket = sockets[sockets.length - 1]
     socket.open()
     await second
@@ -407,6 +407,28 @@ describe('JsonRpcGatewayClient folded post-upgrade handshake', () => {
     socket.serverFrame(readyFrame(true))
     await vi.waitFor(() => expect(socket.requestFor('client.hello')?.params.watermarks).toEqual({ s1: 4 }))
     expect(socket.requestFor('session.events.since')).toBeUndefined()
+    client.close()
+  })
+
+  it('keeps browser and native dial modes distinct when deciding whether to arm the fold', async () => {
+    const client = makeClient()
+    const first = client.connect('ws://x/api/ws?native_dial=browser&ticket=one')
+    const firstSocket = sockets[sockets.length - 1]
+    firstSocket.open()
+    await first
+    firstSocket.serverFrame(readyFrame(true))
+    firstSocket.serverFrame({ jsonrpc: '2.0', method: 'event', params: { type: 'message.delta', session_id: 's1', seq: 4 } })
+    client.invalidate('drop')
+
+    const second = client.connect('ws://x/api/ws?native_dial=22222222-2222-4222-8222-222222222222&ticket=two')
+    const socket = sockets[sockets.length - 1]
+    socket.open()
+    await second
+
+    await vi.waitFor(() => expect(socket.requests().filter(r => r.method === 'session.events.since')).toHaveLength(1))
+    socket.serverFrame(readyFrame(true))
+    await vi.waitFor(() => expect(socket.requestFor('client.hello')).toBeTruthy())
+    expect(socket.requestFor('client.hello')!.params.watermarks).toEqual({})
     client.close()
   })
 

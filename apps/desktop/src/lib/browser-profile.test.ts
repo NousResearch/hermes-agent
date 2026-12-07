@@ -6,6 +6,7 @@ import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 import { browserOpensWebappWindows } from '@/test/webapp-windows'
 
 import { installBrowserDesktopBridge } from './browser-desktop-bridge'
+import { migrateBrowserStartupProfile } from './browser-startup-profile'
 
 const bootstrap = window as Window & {
   __HERMES_AUTH_REQUIRED__?: boolean
@@ -42,7 +43,7 @@ it('persists the default separately from the active chat and synchronizes only t
   await expect(profile.setDefault(route)).resolves.toEqual(route)
   expect(window.location.href).toBe(originalUrl)
   await expect(profile.get()).resolves.toEqual({ profile: 'active' })
-  expect(changed).toHaveBeenLastCalledWith(route)
+  expect(changed).toHaveBeenLastCalledWith(route, 'chosen')
   await profile.remember('work')
   await expect(profile.getDefault()).resolves.toEqual(route)
 
@@ -57,9 +58,19 @@ it('persists the default separately from the active chat and synchronizes only t
   const key = window.localStorage.key(0)!
   const updated = { ...route, profile: 'review' }
   window.localStorage.setItem(key, JSON.stringify(updated))
-  const storageEvent = () => Object.assign(new Event('storage'), { key, storageArea: window.localStorage })
+
+  const storageEvent = () =>
+    Object.assign(new Event('storage'), { key, newValue: window.localStorage.getItem(key), storageArea: window.localStorage })
+
   window.dispatchEvent(storageEvent())
-  expect(changed).toHaveBeenLastCalledWith(updated)
+  expect(changed).toHaveBeenLastCalledWith(updated, 'chosen')
+  // A rename in another tab rewrites the same preference, and says so.
+  migrateBrowserStartupProfile('/hermes', 'review', 'reviewed')
+  window.dispatchEvent(storageEvent())
+  expect(changed).toHaveBeenLastCalledWith({ ...route, profile: 'reviewed' }, 'renamed')
+  window.localStorage.setItem(key, 'null')
+  window.dispatchEvent(storageEvent())
+  expect(changed).toHaveBeenLastCalledWith(null, 'removed')
   unsubscribe()
   changed.mockClear()
   window.dispatchEvent(storageEvent())

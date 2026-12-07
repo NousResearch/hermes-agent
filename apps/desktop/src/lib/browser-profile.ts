@@ -1,4 +1,4 @@
-import type { DesktopProfileRoute } from '@/global'
+import type { DesktopDefaultProfileChange, DesktopProfileRoute } from '@/global'
 
 import { requireBrowserConnection } from './browser-connection'
 import { browserStartupProfileKey, readBrowserStartupProfile, requireProfileRoute } from './browser-startup-profile'
@@ -55,6 +55,17 @@ function setUrlProfile(url: URL, profile: string | null): void {
   }
 }
 
+// Another tab's write reaches this one only as the stored value, so a rename
+// marks the record it rewrites (browser-startup-profile.ts); any other write is
+// a default someone chose.
+function storedDefaultChange(value: null | string): DesktopDefaultProfileChange {
+  try {
+    return (JSON.parse(value ?? 'null') as null | { change?: unknown })?.change === 'renamed' ? 'renamed' : 'chosen'
+  } catch {
+    return 'chosen'
+  }
+}
+
 export function createBrowserProfileBridge({
   basePath,
   bootstrap,
@@ -64,7 +75,7 @@ export function createBrowserProfileBridge({
 }: BrowserProfileOptions): Pick<Window['hermesDesktop'], 'openWindow' | 'profile'> {
   // localStorage supplies origin isolation; the base path separates colocated servers.
   const storageKey = browserStartupProfileKey(basePath)
-  const listeners = new Set<(route: DesktopProfileRoute | null) => void>()
+  const listeners = new Set<(route: DesktopProfileRoute | null, change?: DesktopDefaultProfileChange) => void>()
 
   const readDefault = (): DesktopProfileRoute | null => readBrowserStartupProfile(basePath)
 
@@ -144,7 +155,7 @@ export function createBrowserProfileBridge({
       setDefault: async value => {
         const route = requireProfileRoute(value)
         window.localStorage.setItem(storageKey, JSON.stringify(route))
-        listeners.forEach(listener => listener(route))
+        listeners.forEach(listener => listener(route, 'chosen'))
 
         return route
       },
@@ -153,7 +164,8 @@ export function createBrowserProfileBridge({
 
         const onStorage = (event: StorageEvent) => {
           if (event.storageArea === window.localStorage && (event.key === storageKey || event.key === null)) {
-            callback(readDefault())
+            const route = readDefault()
+            callback(route, route ? storedDefaultChange(event.newValue) : 'removed')
           }
         }
 

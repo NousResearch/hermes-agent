@@ -19,7 +19,7 @@ import {
 } from '@/lib/storage'
 import { withTimeout } from '@/lib/with-timeout'
 import { registryConnectionKind } from '@/store/connection-registry-state'
-import { clearProfilePick, noteProfilePick } from '@/store/default-profile'
+import { beginProfilePick } from '@/store/default-profile'
 import {
   $gateway,
   activeGatewayConnectionId,
@@ -1100,7 +1100,7 @@ export function selectProfile(name: string): void {
   $showAllProfiles.set(false)
   // Until this switch lands the window has not moved, so New session keeps the
   // default meanwhile (and after a failure) instead of the profile it may never reach.
-  clearProfilePick()
+  const commitPick = beginProfilePick()
   $newChatProfile.set(target)
   $newChatRoute.set(null)
   // Clearing the agent route must NOT discard the registry identity: the pick
@@ -1129,7 +1129,7 @@ export function selectProfile(name: string): void {
 
   runRailSwitch(target, `Failed to switch to profile "${target}"`, async () => {
     // The switch landed: the window now works in `target`.
-    noteProfilePick()
+    commitPick()
 
     if (await shouldRememberStartupProfile) {
       await window.hermesDesktop?.profile?.remember(target)
@@ -1221,7 +1221,6 @@ function leaveForeignProjectScope(profile: string, connectionId: null | string =
 // $activeGatewayProfile holds once an in-flight profile swap settles (#79005).
 export function pinNewChatProfile(name: string): string {
   const target = normalizeProfileKey(name)
-  noteProfilePick()
   $newChatProfile.set(target)
   $newChatRoute.set(null)
   captureNewChatSource(profilePickConnectionId(target))
@@ -1236,11 +1235,13 @@ export function pinNewChatProfile(name: string): string {
 // is in. Points new chats at the profile and opens its backend so the next
 // message lands in the right place.
 export function newSessionInProfile(name: string): void {
+  // The pick counts once the profile opened (a Retry that lands included).
+  const commitPick = beginProfilePick()
   const target = pinNewChatProfile(name)
   leaveForeignProjectScope(target)
   requestFreshSession()
   // #81094: surface the failed dial instead of failing silently.
-  runRailSwitch(target, `Failed to open profile "${target}"`)
+  runRailSwitch(target, `Failed to open profile "${target}"`, async () => commitPick())
 }
 
 /** Pin the next new chat to an exact registry agent; session.create reads this route. */
@@ -1256,7 +1257,6 @@ export function pinNewChatRoute(route: AgentProfileRoute): AgentProfileRoute {
     throw new Error('Agent profile route is missing connectionId')
   }
 
-  noteProfilePick()
   $newChatProfile.set(captured.profile)
   $newChatRoute.set(captured)
   captureNewChatSource(captured.connectionId)
@@ -1268,13 +1268,17 @@ export function pinNewChatRoute(route: AgentProfileRoute): AgentProfileRoute {
  * only a presentation step; the route stays attached to the draft for the
  * eventual session.create request. */
 export function newSessionInAgent(route: AgentProfileRoute): void {
+  // The pick counts once the agent's backend opened.
+  const commitPick = beginProfilePick()
   const captured = pinNewChatRoute(route)
   leaveForeignProjectScope(captured.profile, captured.connectionId)
   requestFreshSession()
   // #81094: surface the failed dial instead of failing silently.
-  void ensureGatewayAgent(captured.connectionId, captured.profile).catch((error: unknown) => {
-    notifyError(error, `Failed to open profile "${captured.profile}"`)
-  })
+  void ensureGatewayAgent(captured.connectionId, captured.profile, { rejectIfNotActivated: true })
+    .then(commitPick)
+    .catch((error: unknown) => {
+      notifyError(error, `Failed to open profile "${captured.profile}"`)
+    })
 }
 
 export function setShowAllProfiles(value: boolean): void {

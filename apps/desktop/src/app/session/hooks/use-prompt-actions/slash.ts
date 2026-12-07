@@ -30,7 +30,7 @@ import { setSessionYolo } from '@/lib/yolo-session'
 import { openCommandPalettePage } from '@/store/command-palette'
 import { markCompressDeferred } from '@/store/compaction'
 import { $composerAttachments, setComposerDraft } from '@/store/composer'
-import { noteProfilePick } from '@/store/default-profile'
+import { beginProfilePick } from '@/store/default-profile'
 import { applyGoalStatusText } from '@/store/goals'
 import { dismissNotification, notify, notifyError } from '@/store/notifications'
 import { setPetScale } from '@/store/pet-gallery'
@@ -677,9 +677,9 @@ export function useSlashCommand(deps: SlashCommandDeps) {
 
           if (isSessionOwnerRoute(owner) || (typeof owner === 'string' && owner)) {
             prepareNewSessionFor(
-              typeof owner === 'string' ? { profile: owner, route: null } : { profile: owner.profile, route: owner }
+              typeof owner === 'string' ? { profile: owner, route: null } : { profile: owner.profile, route: owner },
+              beginProfilePick()
             )
-            noteProfilePick()
           } else {
             prepareDefaultNewSession()
           }
@@ -1228,6 +1228,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               return
             }
 
+            const commitPick = beginProfilePick()
             const key = pinNewChatProfile(match.name)
             intent = currentNewChatIntent()
             await ensureGatewayProfile(key)
@@ -1235,6 +1236,8 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             if (intent !== currentNewChatIntent()) {
               return
             }
+
+            commitPick()
 
             // Capture the source the swap landed on (null on the v1 profile path)
             // so the draft's owner matches the socket that will mint it.

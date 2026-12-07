@@ -40,7 +40,8 @@ declare global {
       // Resolve a backend connection. Omit `profile` (or pass the primary) for
       // the window's backend; pass a named profile to dial/reuse that profile's
       // cached gateway descriptor.
-      getConnection: (profile?: string | null) => Promise<HermesConnection>
+      /** `wake`: the user's own reconnect, which may re-ask a refused Cloud sign-in. */
+      getConnection: (profile?: string | null, opts?: { wake?: boolean }) => Promise<HermesConnection>
       // Registry-scoped backend resolution: dial (connectionId, profile). An
       // empty/local connectionId delegates to the legacy getConnection path.
       getConnectionFor?: (payload: {
@@ -57,7 +58,8 @@ declare global {
           connectionId?: null | string
           profile?: null | string
           /** The store's dial says whether it is the user's own open (true) or automatic (false):
-           *  an automatic one never wakes a sleeping Hermes Cloud machine. */
+           *  an automatic one never wakes a sleeping Hermes Cloud machine, and only the user's own
+           *  reconnect may re-ask a refused Cloud sign-in. */
           wake?: boolean
         },
         options?: { signal?: AbortSignal }
@@ -95,7 +97,10 @@ declare global {
       // self-heal via the child 'exit' handler). `rebuilt` is true when a stale
       // remote cache was dropped.
       revalidateConnection: () => Promise<{ ok: boolean; rebuilt: boolean }>
-      getGatewayWsUrl: (profile?: null | string, options?: { signal?: AbortSignal }) => Promise<GatewayWsUrlResult>
+      getGatewayWsUrl: (
+        profile?: null | string,
+        options?: { signal?: AbortSignal; wake?: boolean }
+      ) => Promise<GatewayWsUrlResult>
       // Browser host only: before a pick routes `profile`, re-read the served
       // set when its cached answer does not serve that profile. Bounded, and
       // never rejects: on a timeout or failure the cached set stands.
@@ -736,7 +741,13 @@ declare global {
       signalDeepLinkReady?: () => Promise<{ ok: boolean }>
       /** A pop-out's Sign in to Nous: the main window runs it. */
       requestCloudSignIn?: () => void
+      /** The main window's half: whether a pop-out's sign-in request is queued (and take it). */
+      takeCloudSignInRequest?: () => Promise<boolean>
       onCloudSignInRequested?: (callback: () => void) => () => void
+      /** The main window's Cloud Nous sign-in succeeded: tell every window. */
+      cloudSignInDone?: () => void
+      /** Every window: the Cloud Nous sign-in succeeded (a parked Cloud machine redials). */
+      onCloudSignedIn?: (callback: () => void) => () => void
       probePluginRepo?: (payload: {
         identifier?: string
         repo?: string

@@ -131,20 +131,17 @@ class VisionMessagePrepMixin:
         return note
 
     def _model_supports_vision(self) -> bool:
-        """True if the active provider+model reports native vision (or ``agent.image_input_mode``
-        explicitly forces ``"native"``; see ``image_routing._supports_vision_override``)."""
+        """True if the active provider+model reports native vision (config override
+        > models.dev; see ``image_routing._supports_vision_override``)."""
         try:
             from hermes_cli.config import load_config
-            from agent.image_routing import _configured_image_input_mode, _lookup_supports_vision
+            from agent.image_routing import _lookup_supports_vision
             provider = (getattr(self, "provider", "") or "").strip()
             model = (getattr(self, "model", "") or "").strip()
             if not provider or not model:
                 return False
-            cfg = load_config()
-            if _configured_image_input_mode(cfg) == "native":
-                return True
             requested_provider = (getattr(self, "requested_provider", "") or "").strip()
-            return _lookup_supports_vision(provider, model, cfg, requested_provider=requested_provider) is True
+            return _lookup_supports_vision(provider, model, load_config(), requested_provider=requested_provider) is True
         except Exception:
             return False
 

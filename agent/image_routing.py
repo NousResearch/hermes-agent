@@ -437,11 +437,6 @@ def _lookup_supports_vision(
     return None
 
 
-def _configured_image_input_mode(cfg: Optional[dict[str, Any]]) -> str:
-    """Return the normalized ``agent.image_input_mode`` setting (``auto``/``native``/``text``)."""
-    return _coerce_mode(_dict_or_empty(_dict_or_empty(cfg).get("agent")).get("image_input_mode"))
-
-
 def decide_image_input_mode(
     provider: str,
     model: str,
@@ -451,7 +446,7 @@ def decide_image_input_mode(
 ) -> str:
     """Return ``"native"`` or ``"text"`` for the given turn (``cfg`` None behaves as
     auto; ``requested_provider`` is the identity before runtime canonicalization)."""
-    mode_cfg = _configured_image_input_mode(cfg)
+    mode_cfg = _coerce_mode(_dict_or_empty(_dict_or_empty(cfg).get("agent")).get("image_input_mode"))
     if mode_cfg != "auto":
         return mode_cfg
     if _explicit_aux_vision_override(cfg):  # auto: an explicit auxiliary.vision backend wins

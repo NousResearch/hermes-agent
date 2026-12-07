@@ -115,6 +115,9 @@ def build_gateway_parser(
     # Internal: set only by a client that auto-starts its own gateway (chat, TUI, cron/kanban
     # clients). Never in service units, Desktop's `gateway ensure` start or a hand-run gateway.
     _flag(gateway_run, "--idle-exit", help=argparse.SUPPRESS)
+    # Internal: the dashboard's session relay starts its on-demand gateway with this, so a user who
+    # never started a gateway does not wake messaging bots or the cron ticker (gateway.run_sessions_only).
+    _flag(gateway_run, "--sessions-only", help=argparse.SUPPRESS)
     add_accept_hooks_flag(gateway_run)
     add_accept_hooks_flag(gateway_parser)
 
@@ -270,7 +273,8 @@ def build_gateway_parser(
     _flag(gateway_migrate, "--keep-webapp-address", dest="keep_webapp_address",
         help="With --backends --apply: retire the old backend but keep the Webapp on its current address")
     _flag(gateway_migrate, "--force-interrupt", dest="force_interrupt",
-        help="With --backends --apply: proceed although a turn is running on the old backend (it is interrupted)")
+        help="With --backends --apply: proceed although a turn is running on the old backend (it is interrupted) "
+        "or a gateway of this home runs outside its service (it is stopped)")
     gateway_migrate.add_argument("--expect", dest="expect", metavar="TOKEN",
         help="With --backends --apply: change nothing (exit 8) unless the backend found now is the one whose "
         "expect_token the --dry-run --json plan printed")

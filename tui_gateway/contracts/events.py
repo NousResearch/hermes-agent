@@ -15,6 +15,8 @@ closed, so a drifted emitter fails the suite (``registry.check_payload`` raises 
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field
 
 from .base import JsonValue, Payload, WireEnum
@@ -112,9 +114,11 @@ event("free_tier.challenge", FreeTierChallengePayload,
 
 
 class ErrorPayload(Payload):
-    """Every ``_emit("error", …)`` site sets exactly ``message``."""
+    """Session-level error event (``tui_gateway/session_registry.py`` and pre-turn refusals)."""
 
     message: str
+    code: str | None = None
+    error_surface: ErrorSurface | None = None
 
 
 event("error", ErrorPayload, doc="A session-level failure outside a turn (agent init, model switch, compression, resume).")
@@ -236,7 +240,7 @@ class UsageLimit(Payload):
 class ErrorSurface(Payload):
     """``agent/error_surface.py::_surface`` — advisory {layer, code, retryable} (+ identity, + auth hint,
     + ``resets_at`` epoch seconds when the provider named when its limit lifts, + ``usage_limit`` on a
-    usage-window plan's limit)."""
+    usage-window plan's limit, or ``org_id`` and an external ``billing_url`` on ``free_plan_limit``)."""
 
     layer: str
     code: str
@@ -244,8 +248,13 @@ class ErrorSurface(Payload):
     provider: str | None = None
     model: str | None = None
     resets_at: float | None = None
+    billing_url: str | None = None
+    org_id: str | None = None
     usage_limit: UsageLimit | None = None
     model_config = Payload.model_config | {"extra": "allow"}
+
+
+ErrorPayload.model_rebuild()
 
 
 class BillingBlock(Payload):
@@ -351,6 +360,7 @@ class SessionUsagePayload(Payload):
     provider: str | None = None
     fallback_model: str | None = None
     plan_gauge: PlanGauge | None = None
+    prompt_cache_warm_until: float | None = None
 
 
 event("session.usage", SessionUsagePayload, doc="Mid-turn usage tick; message.complete carries the authoritative final usage.")
@@ -382,6 +392,23 @@ class ReviewSummaryPayload(Payload):
 
 
 event("review.summary", ReviewSummaryPayload, doc="Background review of the last turn finished.")
+
+
+class PluginCardDirectivePayload(Payload):
+    name: str
+    attrs: dict[str, str] = Field(default_factory=dict)
+
+
+class PluginCardPayload(Payload):
+    """``gateway.session_completion_notes`` after a plugin card's note row committed."""
+
+    plugin_id: str
+    card_id: str
+    text: str
+    directive: PluginCardDirectivePayload | None = None
+
+
+event("plugin.card", PluginCardPayload, doc="A plugin posted a card into the session (a note, no model turn).")
 
 
 class AgentPrintPayload(Payload):
@@ -458,7 +485,7 @@ event("tool.output_risk", ToolOutputRiskPayload, doc="Tool output was classified
 
 
 class ToolProgressPayload(Payload):
-    """``agent.tool_progress_relay.tool_progress_payload`` — an MCP server's
+    """``tools.context.tool_progress_payload`` — an MCP server's
     ``notifications/progress`` for a running call, throttled to one per 500 ms per call."""
 
     tool_id: str
@@ -501,7 +528,13 @@ class NotificationShowPayload(Payload):
 
 
 class NotificationClearPayload(Payload):
+    """``scope`` names what ended. ``session``: the emitting session no longer needs the notice (it left the
+    Nous route, or its free model suppresses the line). ``account``: the account recovered, for every session
+    of this backend/profile. A client showing one notice per key for many sessions withdraws only those claims
+    and dismisses once no owner remains. Absent (older gateways): the notice is withdrawn outright."""
+
     key: str
+    scope: Literal["session", "account"] | None = None
 
 
 event("notification.show", NotificationShowPayload, doc="Show / replace a keyed out-of-band notice (toast or status bar).")
@@ -627,7 +660,7 @@ event("preview.restart.progress", PreviewRestartProgressPayload, doc="Progress l
 
 
 class SubagentOutputTailEntry(Payload):
-    """``tools/delegate_tool_results.py::_extract_output_tail`` row."""
+    """``agent/subagents/results.py::_extract_output_tail`` row."""
 
     tool: str
     preview: str
@@ -857,13 +890,48 @@ event("pet.hatch.progress", PetHatchProgressPayload, doc="Pet hatch (row drawing
 
 
 class ChangeSignalPayload(OpenPayload):
-    """``change_watcher._CHANGE_WATCHES`` payload fn — ``{}`` for every watch except pet.changed."""
+    """``change_watcher._CHANGE_WATCHES`` payload fn — ``{}`` for every watch except pet/groups/sessions/projects."""
+
+
+class ProfileSessionsChangePayload(Payload):
+    """Per-profile delta inside a ``sessions.changed`` broadcast."""
+
+    profile: str
+    seq: int
+    session_ids: list[str] | None = None
+    deleted_ids: list[str] | None = None
+    full_refresh: bool = False
+    tree_changed: bool = False
+
+
+class SessionsChangedPayload(OpenPayload):
+    """``change_watcher._sessions_changed_payload``: names affected profile(s), monotonic
+    per-profile ``seq``, and changed/deleted ``session_id``s (or ``full_refresh: true`` when
+    rows cannot be attributed individually). All fields are optional so legacy empty ``{}``
+    payloads remain valid in both directions."""
+
+    profiles: list[str] | None = None
+    changes: list[ProfileSessionsChangePayload] | None = None
+    full_refresh: bool | None = None
+    broadcast_id: str | None = None
+
+
+class ProjectsChangedPayload(OpenPayload):
+    """``change_watcher._projects_changed_payload``: names affected profile(s) and monotonic
+    per-profile ``seq`` when ``projects.db`` moves. Empty ``{}`` remains valid for older gateways."""
+
+    profiles: list[str] | None = None
+    profile_seqs: dict[str, int] | None = None
+    full_refresh: bool | None = None
+    broadcast_id: str | None = None
 
 
 event("cron.changed", ChangeSignalPayload, doc="cron/jobs.json moved; refetch the cron list.")
-event("sessions.changed", ChangeSignalPayload, doc="state.db moved; refetch the session list.")
+event("sessions.changed", SessionsChangedPayload,
+      doc="state.db moved; names affected profile(s) and changed chat ids (empty {} = legacy full refresh).")
 event("platforms.changed", ChangeSignalPayload, doc="gateway_state.json moved; refetch platform status.")
-event("projects.changed", ChangeSignalPayload, doc="projects.db moved; refetch the project list + tree.")
+event("projects.changed", ProjectsChangedPayload,
+      doc="projects.db moved; names affected profile(s) (empty {} = legacy full refresh).")
 event("pairing.changed", ChangeSignalPayload, doc="Pairing state moved; refetch pairing.")
 event("skills.changed", ChangeSignalPayload,
       doc="A skill root moved (installed/removed elsewhere); refetch commands.catalog from the gateway.")
@@ -893,9 +961,11 @@ __all__ = [
     "MoaPhasePayload", "MoaProgressPayload", "MoaReferencePayload", "NoticePayload",
     "NotificationClearPayload", "NotificationShowPayload", "OpenPayload", "PaneRevealPayload",
     "PetChangedPayload", "PetGenerateProgressPayload", "PetHatchProgressPayload", "PreviewClosePayload",
-    "PreviewOpenPayload", "PreviewRestartProgressPayload", "ReactionPayload", "ResumePhaseStatus",
+    "PreviewOpenPayload", "PreviewRestartProgressPayload", "ProfileSessionsChangePayload",
+    "ProjectsChangedPayload", "ReactionPayload", "ResumePhaseStatus",
     "ReviewSummaryPayload", "SessionControlSnapshot", "SessionControlUpdatePayload",
-    "SessionReclaimedPayload", "SessionResumeProgressPayload", "SessionTitlePayload", "SessionUsagePayload",
+    "SessionReclaimedPayload", "SessionResumeProgressPayload", "SessionTitlePayload",
+    "SessionUsagePayload", "SessionsChangedPayload",
     "SetupReadyPayload", "SideAgentCompletePayload", "SkinPayload", "StatusUpdatePayload",
     "StreamDeltaPayload", "SubagentEventPayload", "SubagentOutputTailEntry", "TerminalClosePayload",
     "TerminalOutputPayload", "TipShowPayload", "TodoUpdatedPayload", "ToolCompletePayload",

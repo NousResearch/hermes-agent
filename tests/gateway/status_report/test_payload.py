@@ -79,13 +79,34 @@ def test_the_report_body_matches_the_v1_fixture(kind):
     assert ERROR_TEXT not in raw.decode("utf-8") and "install-0001" not in raw.decode("utf-8")
 
 
-@pytest.mark.parametrize("name", ["beat.json", "beat-minimal.json", "goodbye.json"])
+@pytest.mark.parametrize("name", ["beat.json", "beat-minimal.json", "goodbye.json", "beat-stopping.json"])
 def test_the_fixtures_are_what_the_sender_would_send(name):
     """A fixture the sender itself would reduce further is not a body it can produce."""
     example = fixture(name)
 
-    assert_matches_contract(example, example["kind"])
+    assert_matches_contract(example, example["kind"], running=name != "beat-stopping.json")
     assert allowlisted_status(example["status"]) == example["status"]
+
+
+def test_the_last_report_of_a_stopping_gateway_says_not_running_and_draining():
+    """Whatever the runtime record read: a stop writes its state a moment after it begins, so the
+    record can still say ``running`` when the last report is built."""
+    source = _full_status_body()
+
+    body = json.loads(build_report("beat", seq=4, boot_id="0" * 32, source=source, running=False))
+
+    assert_matches_contract(body, "beat", running=False)
+    running = json.loads(build_report("beat", seq=4, boot_id="0" * 32, source=source))
+    assert running["status"]["gateway_running"] is True and running["status"]["gateway_state"] == "running"
+    assert body == {**running, "status": {**running["status"], "gateway_running": False, "gateway_state": "draining"}}
+
+
+def test_the_stopping_fixture_is_the_full_beat_saying_not_running():
+    full, stopping = fixture("beat.json"), fixture("beat-stopping.json")
+
+    built = build_report("beat", seq=stopping["seq"], boot_id=stopping["boot_id"], source=full["status"], running=False)
+
+    assert json.loads(built) == stopping
 
 
 def test_the_status_comes_from_this_gateways_runtime_record():

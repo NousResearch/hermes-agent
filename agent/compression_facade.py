@@ -318,7 +318,7 @@ class CompressionFacadeMixin:
             with fence_registration_lock:
                 # Re-read rather than reuse the try-block local: an early exception before
                 # the append would otherwise raise NameError here and mask the real failure.
-                fence_stack = vars(self).get("_compression_commit_fence_stack") or ()
+                fence_stack = vars(self).get("_compression_commit_fence_stack") or []
                 for idx in range(len(fence_stack) - 1, -1, -1):
                     if fence_stack[idx] is registration:
                         del fence_stack[idx]

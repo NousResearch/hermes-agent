@@ -96,8 +96,10 @@ Hardening invariants — each guards a real failure; don't weaken without answer
   (`cron/__init__.py` → `cron/worker_bootstrap.py`, ahead of the `cron.jobs` import — `-m
   cron.scheduler` runs the package first) then runs PM's `activate_dependencies`, which
   leases the committed generation for the worker's lifetime, runs its `.pth` files and
-  activates it before the first third-party import. A failed activation is fatal: the worker
-  exits before its ownership ack (a reported dispatch failure) rather than run on an unleased
+  activates it before the first third-party import. A generation built for another Python is
+  instead dropped from the path: a venv worker keeps its own packages, PM's store Python
+  refuses. A failed activation is fatal: the worker exits before its ownership ack (a reported
+  dispatch failure) rather than run on an unleased
   generation the collector may delete. The gateway never re-runs the boot — `hermes_bootstrap`
   already did at its own launch (#122222). The worker's `__main__` imports `hermes_bootstrap`
   (`finish_worker_boot`) and runs `run_agent`'s interrupted-pull recovery before it reads the

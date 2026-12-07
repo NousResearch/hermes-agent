@@ -8,6 +8,8 @@ it from the SAME process: no restart, no drain, and unscoped secret reads fail c
 import asyncio
 import os
 import shutil
+import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -155,3 +157,27 @@ def test_launch_profile_work_on_a_standalone_host_binds_its_scope_once_a_second_
     activate_multi_profile_hosting()
     with owner_scope(SimpleNamespace(runner=runner, profile_id=str(home))):
         assert get_secret("XAI_API_KEY") is None
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.asyncio
+async def test_the_single_profile_switch_hashes_the_launch_profile_off_the_loop(standalone_host, monkeypatch):
+    """The switch hashes the launch profile before it arms multiplexing, off the loop (#153063)."""
+    from gateway import run_profile_reconcile as reconcile_mod
+
+    runner, home, _restarts = standalone_host
+    loop_thread = threading.get_ident()
+    seen = []
+    real = reconcile_mod.profile_serve_signature
+
+    def spy(profile_home):
+        seen.append((threading.get_ident(), profile_home))
+        return real(profile_home)
+
+    monkeypatch.setattr(reconcile_mod, 'profile_serve_signature', spy)
+    _mkprofile(home, 'daily-news-bot')
+    result = await runner.reconcile_served_profiles(reason='control-socket')
+
+    assert result.get('multiplex', True) and result['added'] == ['daily-news-bot'], result
+    assert any(Path(h).resolve() == home.resolve() for _t, h in seen), 'the launch profile was not hashed'
+    assert all(t != loop_thread for t, _h in seen), 'a signature was hashed on the event loop thread'

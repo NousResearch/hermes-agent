@@ -4,7 +4,7 @@ import './preview-mind'
 
 import { useStore } from '@nanostores/react'
 import type { ComponentProps, PointerEvent as ReactPointerEvent } from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { requestComposerAttachImages, requestComposerFocus, requestComposerInsert } from '@/app/chat/composer/focus'
 import { openGuestContextMenu } from '@/app/context-menu/store'
@@ -12,13 +12,15 @@ import { PanelEmpty } from '@/app/overlays/panel'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { Tip } from '@/components/ui/tooltip'
 import { type Translations, useI18n } from '@/i18n'
-import { isDesktopFsRemoteMode, isReadFileErrorResult } from '@/lib/desktop-fs'
 import { guardGuestPointers } from '@/lib/guest-pointer-guard'
 import { hostHas } from '@/lib/host-capabilities'
-import { isLoopbackPreviewUrl, openPreviewTargetInBrowser, remoteHtmlPreviewDocument } from '@/lib/local-preview'
+import { isLoopbackPreviewUrl, openPreviewTargetInBrowser } from '@/lib/local-preview'
 import { isRemoteGateway } from '@/lib/media'
 import {
   addAnnotatePin,
+  ANNOTATE_PILL_BG,
+  ANNOTATE_PILL_FG,
+  ANNOTATE_PILL_SEND,
   beginAnnotateMode,
   clearAnnotatePins,
   compactIdentity,
@@ -32,6 +34,7 @@ import { admitPreviewExternalUrl, PREVIEW_EXTERNAL_CHANNEL } from '@/lib/preview
 import { reachablePreviewUrl } from '@/lib/preview-reach'
 import { rafCoalesce } from '@/lib/raf-coalesce'
 import { cn } from '@/lib/utils'
+import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { notify, notifyError } from '@/store/notifications'
 import {
   $browserPages,
@@ -47,6 +50,7 @@ import {
 } from '@/store/preview'
 import { currentSessionId } from '@/store/preview-ownership'
 import { $selectedStoredSessionId, knownSessionProfile, ownerLookupSessionRows } from '@/store/session'
+import { usePortalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow } from '@/store/windows'
 
 import { previewPartitionForProfile } from '../../../../electron/preview-guest-throttle'
@@ -62,7 +66,7 @@ import {
   waitAnnotateEvent
 } from './preview-annotate-host'
 import { ArtifactPreview } from './preview-artifact'
-import { externalOpenerFor, PreviewBrowserBar } from './preview-browser-bar'
+import { externalOpenerFor, PreviewBrowserToolbar } from './preview-browser-bar'
 import { mountBrowserPreviewFrame, type PreviewNavigationSurface } from './preview-browser-frame'
 import { PreviewBrowserFrameHint } from './preview-browser-frame-hint'
 import {
@@ -76,6 +80,7 @@ import { type ConsoleEntry, type PreviewConsoleState } from './preview-console-s
 import { previewConsoleState } from './preview-console-store'
 import { runPreviewGuestScript, usePreviewDriveChannels, withPreviewDeadline } from './preview-drive-channels'
 import { LocalFilePreview, PreviewEmptyState, PreviewModeSwitcher } from './preview-file'
+import { usePreviewFileWatch, usePreviewReloads, useRemoteHtmlPreviewData } from './preview-file-watch'
 import { usePreviewGuestOffscreen } from './preview-guest-offscreen'
 import { type PreviewInputEvent } from './preview-input'
 import { PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
@@ -172,7 +177,6 @@ interface PreviewLoadErrorState {
   url: string
 }
 
-const FILE_RELOAD_DEBOUNCE_MS = 200
 const SERVER_RESTART_TIMEOUT_MS = 45_000
 
 function loadErrorTitle(error: PreviewLoadErrorState, copy: Translations['preview']['web']): string {
@@ -303,6 +307,59 @@ function previewPartitionForTab(sessionId: null | string | undefined, tabId?: nu
   return previewPartitionForProfile(sessionProfile ?? previewTabOwnerProfile(tabId))
 }
 
+/** Figma L4's floating comment pill: over the page (not in the bar), so the
+ *  address row stays a browser row. Add sends the pins to the chat; Stop
+ *  leaves comment mode without sending; the numbered pins stay put. */
+function PortalAnnotatePill({
+  commentCount,
+  onAdd,
+  onStop
+}: {
+  commentCount: number
+  onAdd: () => void
+  onStop: () => void
+}) {
+  const { t } = useI18n()
+  const copy = t.preview.web
+
+  return (
+    <div
+      className="pointer-events-none absolute inset-x-0 top-3 z-10 flex justify-center px-3"
+      data-annotate-pill="commenting"
+    >
+      <div
+        className="pointer-events-auto flex items-center gap-1 rounded-full py-1 pr-1 pl-3 text-xs font-medium shadow-lg"
+        style={{ backgroundColor: ANNOTATE_PILL_BG, color: ANNOTATE_PILL_FG }}
+      >
+        <span>{copy.commenting}</span>
+        <span aria-hidden className="px-0.5 opacity-50">
+          ·
+        </span>
+        <button
+          aria-label={copy.annotateOn}
+          className="rounded-full px-1.5 py-0.5 opacity-80 hover:opacity-100"
+          onClick={onStop}
+          type="button"
+        >
+          {t.composer.stop}
+        </button>
+        <span aria-hidden className="px-0.5 opacity-50">
+          ·
+        </span>
+        <button
+          className="rounded-full px-2 py-0.5 font-semibold hover:opacity-90 disabled:opacity-40"
+          disabled={commentCount === 0}
+          onClick={onAdd}
+          style={{ backgroundColor: ANNOTATE_PILL_SEND, color: ANNOTATE_PILL_FG }}
+          type="button"
+        >
+          {copy.addComments(commentCount)}
+        </button>
+      </div>
+    </div>
+  )
+}
+
 export function PreviewPane({
   embedded = false,
   onClose,
@@ -314,6 +371,8 @@ export function PreviewPane({
 }: PreviewPaneProps) {
   const { t } = useI18n()
   const copy = t.preview.web
+  const portal = usePortalShell()
+  const advanced = useStore($showsAdvancedChrome)
   // The console store belongs to the TAB, not this render: the toggles live on
   // the tab and must read the same logs this pane appends to.
   const consoleState = previewConsoleState(tabId ?? target.url)
@@ -343,7 +402,6 @@ export function PreviewPane({
   const [history, setHistory] = useState({ back: false, forward: false })
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<PreviewLoadErrorState | null>(null)
-  const [localReloadKey, setLocalReloadKey] = useState(0)
   const [annotate, setAnnotate] = useState(emptyAnnotateSession)
   const [draftNote, setDraftNote] = useState('')
   const annotateRef = useRef(annotate)
@@ -403,10 +461,9 @@ export function PreviewPane({
   const usesBrowserIframe = webSurface === 'iframe'
   const usesWebview = webSurface === 'webview'
 
-  const remoteHtmlDocument = useMemo(
-    () => (isRemoteHtml ? remoteHtmlPreviewDocument(target.dataUrl!) : null),
-    [isRemoteHtml, target.dataUrl]
-  )
+  const remoteHtml = useRemoteHtmlPreviewData(target, isRemoteHtml, sessionId)
+  const reloads = usePreviewReloads(setLoadError, isRemoteHtml, isRemoteHtmlTarget, isWebPreview, navigationRef, remoteHtml.reload, target.url, webviewRef)
+  const reloadPreview = reloads.reloadPreview
 
   const currentLabel = compactUrl(currentUrl)
 
@@ -479,22 +536,6 @@ export function PreviewPane({
     },
     [consoleState]
   )
-
-  const reloadPreview = useCallback(() => {
-    setLoadError(null)
-
-    if (!isWebPreview) {
-      setLocalReloadKey(key => key + 1)
-
-      return
-    }
-
-    if (webviewRef.current?.reloadIgnoringCache) {
-      webviewRef.current.reloadIgnoringCache()
-    } else {
-      navigationRef.current?.reload?.()
-    }
-  }, [isWebPreview])
 
   const annotateGuest = useCallback(() => createPreviewAnnotateGuest(webviewRef.current), [])
 
@@ -891,7 +932,7 @@ export function PreviewPane({
 
   usePreviewDriveChannels(webviewRef, tabId, usesWebview)
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     if (!consoleOpen) {
       return
@@ -907,7 +948,7 @@ export function PreviewPane({
     return () => window.cancelAnimationFrame(handle)
   }, [consoleOpen])
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     if (
       !previewServerRestart ||
@@ -966,7 +1007,7 @@ export function PreviewPane({
     return () => window.clearTimeout(timer)
   }, [copy.stillWorking, previewServerRestart, restartingServer])
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     if (reloadRequest === lastReloadRequestRef.current) {
       return
@@ -987,107 +1028,14 @@ export function PreviewPane({
     reloadPreview()
   }, [appendConsoleEntry, copy.workspaceReloading, currentUrl, reloadPreview, reloadRequest, target.kind])
 
-  useEffect(() => {
-    if (
-      target.kind !== 'file' ||
-      isDesktopFsRemoteMode() ||
-      !window.hermesDesktop?.watchPreviewFile ||
-      !window.hermesDesktop?.onPreviewFileChanged
-    ) {
-      return
-    }
-
-    let active = true
-    let pendingReloadCount = 0
-    let pendingReloadUrl = ''
-    let reloadTimer: ReturnType<typeof setTimeout> | null = null
-    let watchId = ''
-
-    const flushReload = () => {
-      if (!active || pendingReloadCount === 0) {
-        return
-      }
-
-      const changedCount = pendingReloadCount
-      const changedUrl = pendingReloadUrl
-
-      pendingReloadCount = 0
-      pendingReloadUrl = ''
-
-      appendConsoleEntry({
-        level: 1,
-        message:
-          changedCount === 1
-            ? copy.fileChanged(compactUrl(changedUrl))
-            : copy.filesChanged(changedCount, compactUrl(changedUrl))
-      })
-
-      reloadPreview()
-    }
-
-    const unsubscribe = window.hermesDesktop.onPreviewFileChanged(payload => {
-      if (!active || payload.id !== watchId) {
-        return
-      }
-
-      pendingReloadCount += 1
-      pendingReloadUrl = payload.url
-
-      if (reloadTimer) {
-        clearTimeout(reloadTimer)
-      }
-
-      reloadTimer = setTimeout(() => {
-        reloadTimer = null
-        flushReload()
-      }, FILE_RELOAD_DEBOUNCE_MS)
-    })
-
-    void window.hermesDesktop
-      .watchPreviewFile(target.url)
-      .then(watch => {
-        // The file was already gone when the watch was requested (a restored
-        // tab probing a deleted path): structured data, not a rejection. The
-        // read below surfaces the tombstone; nothing to watch.
-        if (isReadFileErrorResult(watch)) {
-          return
-        }
-
-        if (!active) {
-          void window.hermesDesktop?.stopPreviewFileWatch?.(watch.id)
-
-          return
-        }
-
-        watchId = watch.id
-      })
-      .catch(error => {
-        appendConsoleEntry({
-          level: 2,
-          message: copy.watchFailed(error instanceof Error ? error.message : String(error))
-        })
-      })
-
-    return () => {
-      active = false
-      unsubscribe()
-
-      if (reloadTimer) {
-        clearTimeout(reloadTimer)
-      }
-
-      if (watchId) {
-        void window.hermesDesktop?.stopPreviewFileWatch?.(watchId)
-      }
-    }
-  }, [appendConsoleEntry, copy, reloadPreview, target.kind, target.url])
+  usePreviewFileWatch(target, sessionId, copy, appendConsoleEntry, reloads.autoRefreshPreview)
 
   // The guest is created ONCE per preview kind and reused across URL changes
   // within the session (#120265): an external target.url change steers the
   // live guest with loadURL() in the sync effect below, instead of destroying
   // the webview and rebuilding it (which dropped JS state, cookies, form
   // data, scroll, refs, and detached the console/annotate channels).
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const host = hostRef.current
 
@@ -1476,7 +1424,9 @@ export function PreviewPane({
                   onClick={event => {
                     if (isRemoteHtmlTarget) {
                       event.preventDefault()
-                      void openPreviewTargetInBrowser(target).catch(error => notifyError(error, t.preview.unavailable))
+                      void openPreviewTargetInBrowser(
+                        remoteHtml.dataUrl ? { ...target, dataUrl: remoteHtml.dataUrl } : target
+                      ).catch(error => notifyError(error, t.preview.unavailable))
                     }
                   }}
                   rel="noreferrer"
@@ -1499,8 +1449,8 @@ export function PreviewPane({
 
         {usesBrowserIframe && !isBlankPage && <PreviewBrowserFrameHint target={target} />}
 
-        {usesWebview && (
-          <PreviewBrowserBar
+        {webSurface && (
+          <PreviewBrowserToolbar
             annotateMode={annotate.mode}
             canGoBack={history.back}
             canGoForward={history.forward}
@@ -1549,15 +1499,16 @@ export function PreviewPane({
               className="absolute inset-0 size-full border-0 bg-white"
               referrerPolicy="no-referrer"
               sandbox=""
-              srcDoc={remoteHtmlDocument || ''}
+              srcDoc={remoteHtml.document || ''}
               title={target.label || copy.fallbackTitle}
             />
           )}
           {!isWebPreview && (
             <PreviewDocumentBody
+              autoReloadKey={reloads.localAutoReloadKey}
               onClose={onClose}
               onSelectRendered={canRenderHtmlFile ? () => selectRenderMode('preview') : undefined}
-              reloadKey={localReloadKey}
+              reloadKey={reloads.localReloadKey}
               sessionId={sessionId}
               target={target}
             />
@@ -1578,34 +1529,117 @@ export function PreviewPane({
             />
           )}
 
-          {isWebPreview && annotate.draft ? (
-            <PreviewAnnotateCard
-              {...placeAnnotateCard({
-                paneHeight: previewContentRef.current?.clientHeight || 360,
-                paneWidth: previewContentRef.current?.clientWidth || 360,
-                rect: annotate.draft.rect
-              })}
-              note={draftNote}
-              number={annotate.stack.nextNumber}
-              onCancel={() => void cancelAnnotateDraft()}
-              onChange={setDraftNote}
-              onSave={() => void saveAnnotateDraft()}
-              placeholder={copy.commentPlaceholder}
-              saveLabel={copy.saveComment}
-              title={copy.commentTitle(annotate.stack.nextNumber)}
-            />
-          ) : null}
-
-          {usesWebview && consoleOpen && (
-            <PreviewConsolePanel
-              consoleBodyRef={consoleBodyRef}
-              consoleShouldStickRef={consoleShouldStickRef}
-              consoleState={consoleState}
-              startConsoleResize={startConsoleResize}
-            />
-          )}
+          <PreviewAnnotateAndConsoleOverlays
+            advanced={advanced}
+            annotate={annotate}
+            consoleBodyRef={consoleBodyRef}
+            consoleOpen={consoleOpen}
+            consoleShouldStickRef={consoleShouldStickRef}
+            consoleState={consoleState}
+            copy={copy}
+            draftNote={draftNote}
+            isWebPreview={isWebPreview}
+            loadError={loadError}
+            onCancelDraft={() => void cancelAnnotateDraft()}
+            onChangeDraft={setDraftNote}
+            onFlushComments={() => void flushComments()}
+            onSaveDraft={() => void saveAnnotateDraft()}
+            onStopAnnotate={stopAnnotate}
+            portal={portal}
+            previewContentRef={previewContentRef}
+            startConsoleResize={startConsoleResize}
+            usesWebview={usesWebview}
+          />
         </div>
       </div>
     </aside>
+  )
+}
+
+function PreviewAnnotateAndConsoleOverlays({
+  advanced,
+  annotate,
+  consoleBodyRef,
+  consoleOpen,
+  consoleShouldStickRef,
+  consoleState,
+  copy,
+  draftNote,
+  isWebPreview,
+  loadError,
+  onCancelDraft,
+  onChangeDraft,
+  onFlushComments,
+  onSaveDraft,
+  onStopAnnotate,
+  portal,
+  previewContentRef,
+  startConsoleResize,
+  usesWebview
+}: {
+  advanced: boolean
+  annotate: {
+    draft: { rect: { height: number; width: number; x: number; y: number } } | null
+    mode: boolean
+    stack: { nextNumber: number; pins: readonly unknown[] }
+  }
+  consoleBodyRef: React.RefObject<HTMLDivElement | null>
+  consoleOpen: boolean
+  consoleShouldStickRef: React.RefObject<boolean>
+  consoleState: ReturnType<typeof previewConsoleState>
+  copy: ReturnType<typeof useI18n>['t']['preview']['web']
+  draftNote: string
+  isWebPreview: boolean
+  loadError: unknown
+  onCancelDraft: () => void
+  onChangeDraft: (note: string) => void
+  onFlushComments: () => void
+  onSaveDraft: () => void
+  onStopAnnotate: () => void
+  portal: boolean
+  previewContentRef: React.RefObject<HTMLDivElement | null>
+  startConsoleResize: (event: React.PointerEvent<HTMLDivElement>) => void
+  usesWebview: boolean
+}) {
+  return (
+    <>
+      {isWebPreview && annotate.draft ? (
+        <PreviewAnnotateCard
+          {...placeAnnotateCard({
+            paneHeight: previewContentRef.current?.clientHeight || 360,
+            paneWidth: previewContentRef.current?.clientWidth || 360,
+            rect: annotate.draft.rect
+          })}
+          note={draftNote}
+          number={annotate.stack.nextNumber}
+          onCancel={onCancelDraft}
+          onChange={onChangeDraft}
+          onSave={onSaveDraft}
+          placeholder={copy.commentPlaceholder}
+          saveLabel={copy.saveComment}
+          title={copy.commentTitle(annotate.stack.nextNumber)}
+        />
+      ) : null}
+      {portal && annotate.mode && isWebPreview && !loadError ? (
+        <PortalAnnotatePill
+          commentCount={annotate.stack.pins.length}
+          onAdd={onFlushComments}
+          onStop={onStopAnnotate}
+        />
+      ) : null}
+      {usesWebview && consoleOpen && (!portal || advanced) && (
+        <div
+          className={portal ? 'contents [&_.font-mono]:text-xs [&_.font-mono]:leading-relaxed' : 'contents'}
+          data-slot="preview-console-host"
+        >
+          <PreviewConsolePanel
+            consoleBodyRef={consoleBodyRef}
+            consoleShouldStickRef={consoleShouldStickRef}
+            consoleState={consoleState}
+            startConsoleResize={startConsoleResize}
+          />
+        </div>
+      )}
+    </>
   )
 }

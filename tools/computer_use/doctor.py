@@ -6,6 +6,7 @@ list_apps, CLI --version). Exit codes: 0 overall=="ok"; 1 degraded/failed; 2 bin
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import platform as _platform_mod
@@ -13,7 +14,7 @@ import re
 import subprocess
 import sys
 from contextlib import contextmanager, suppress
-from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Generator, Iterator, List, Optional, Sequence, Tuple, TypeGuard, Union
 
 from hermes_cli._subprocess_compat import windows_hide_flags
 from tools.computer_use.permissions import _child_env as _sanitized_cua_env
@@ -47,7 +48,7 @@ def _run_cli(binary: str, *args: str, timeout: float) -> subprocess.CompletedPro
     return subprocess.run([binary, *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
                           env=_sanitized_cua_env(), stdin=subprocess.DEVNULL, check=False)
 
-def _cli_text(binary: str, *args: str, timeout: float, exc_types: tuple[type, ...] = _IO_EXC) -> subprocess.CompletedProcess | BaseException:
+def _cli_text(binary: str, *args: str, timeout: float, exc_types: tuple[type[BaseException], ...] = _IO_EXC) -> subprocess.CompletedProcess | BaseException:
     """``_run_cli`` that returns (not raises) any exception in *exc_types*."""
     try:
         return _run_cli(binary, *args, timeout=timeout)
@@ -84,13 +85,13 @@ def _cli_doctor_snippet(binary: str, timeout: float = 8.0) -> Optional[str]:
 def _build_identity(binary: str, report: Report) -> Report:
     """Hermes-side identity block comparing resolved binary vs health_report."""
     def token(text: str) -> str:  # dotted version-ish token out of a free-form string
-        m = text and re.search(r"(\d+\.\d+(?:\.\d+)?(?:[-+][\w.]+)?)", text)
+        m = re.search(r"(\d+\.\d+(?:\.\d+)?(?:[-+][\w.]+)?)", text) if text else None
         return m.group(1) if m else text.strip().lower()
     cli, report_v = _read_cli_version(binary) or "", str(report.get("driver_version") or "")
     return {"resolved_binary": binary, "cli_version": cli or None, "health_report_driver_version": report_v or None,
             "version_mismatch": bool(token(cli) and token(report_v) and token(cli) != token(report_v))}
 
-def _is_valid_health_report(payload: Any) -> bool:  # looks like a schema_version=1 health_report
+def _is_valid_health_report(payload: Any) -> TypeGuard[Report]:  # looks like a schema_version=1 health_report
     return isinstance(payload, dict) and {"schema_version", "overall"} <= payload.keys() and isinstance(payload.get("checks"), list)
 
 def _text_items(result: Report) -> Iterator[str]:  # text of every {"type": "text"} content item
@@ -106,7 +107,7 @@ def _extract_health_report_from_result(result: Report) -> Report:
         raise HealthReportUnavailable(_first_text(result, "health_report returned isError=true"))
     sc = result.get("structuredContent")
     if _is_valid_health_report(sc):
-        return sc  # type: ignore[return-value]
+        return sc
     for text in _text_items(result):  # older builds: JSON text block with schema_version
         with suppress(ValueError, TypeError):
             if _is_valid_health_report(parsed := json.loads(text)):
@@ -123,6 +124,8 @@ def _open_mcp(binary: str) -> subprocess.Popen:
 
 def _mcp_rpc(proc: subprocess.Popen, msg_id: int, method: str, params: Any = None) -> Report:
     """Write one JSON-RPC request and read one response line."""
+    if proc.stdin is None or proc.stdout is None:
+        raise RuntimeError(f"cua-driver mcp pipes unavailable for {method!r}")
     payload: Report = {"jsonrpc": "2.0", "id": msg_id, "method": method, **({"params": params} if params is not None else {})}
     proc.stdin.write(json.dumps(payload) + "\n")
     proc.stdin.flush()
@@ -130,7 +133,8 @@ def _mcp_rpc(proc: subprocess.Popen, msg_id: int, method: str, params: Any = Non
     if not line:
         tail: list[str] = []
         with suppress(Exception):  # last 3 stderr lines, best-effort
-            tail = [str(x) for x in (proc.stderr.read() or "").strip().splitlines()[-3:]]
+            if proc.stderr is not None:
+                tail = [str(x) for x in (proc.stderr.read() or "").strip().splitlines()[-3:]]
         raise RuntimeError(f"cua-driver mcp produced no response for {method!r}. stderr tail: {tail or '(empty)'}")
     try:
         resp = json.loads(line)
@@ -145,14 +149,15 @@ def _call_tool(proc: subprocess.Popen, msg_id: int, name: str, arguments: Any = 
     return _mcp_rpc(proc, msg_id, "tools/call", {"name": name, "arguments": arguments or {}}).get("result") or {}
 
 @contextmanager
-def _mcp_session(binary: str, timeout: float) -> Iterator[subprocess.Popen]:
+def _mcp_session(binary: str, timeout: float) -> Generator[subprocess.Popen, None, None]:
     """Spawn ``<binary> mcp`` and always close stdin / wait / kill it on exit."""
     proc = _open_mcp(binary)
     try:
         yield proc
     finally:
         with suppress(Exception):
-            proc.stdin.close()
+            if proc.stdin is not None:
+                proc.stdin.close()
         try:
             proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -430,8 +435,9 @@ def run_doctor(driver_cmd: Optional[str] = None, *, include: Sequence[str] = (),
     `health_report`, render; on 0.10.x (denied) a report is synthesized from probes."""
     # Windows' locale codec (cp1252, cp936, ...) cannot encode the ✅ ❌ ⚠️ ⏭️ glyphs — force UTF-8.
     for stream in (sys.stdout, sys.stderr):
-        with suppress(AttributeError, OSError):
-            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+        if isinstance(stream, io.TextIOWrapper):
+            with suppress(AttributeError, OSError):
+                stream.reconfigure(encoding="utf-8", errors="replace")
     from tools.computer_use.cua_backend_driver import resolve_cua_driver_cmd
     binary = resolve_cua_driver_cmd(driver_cmd)
     if not binary:

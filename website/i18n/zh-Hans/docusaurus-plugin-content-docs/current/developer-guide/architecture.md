@@ -54,8 +54,6 @@ description: "Hermes Agent 内部结构——主要子系统、执行路径、�
 hermes-agent/
 ├── run_agent.py              # AIAgent — 核心对话循环（大文件）
 ├── cli.py                    # HermesCLI — 交互式终端 UI（大文件）
-├── model_tools.py            # 工具发现、schema 收集、分发
-├── toolsets.py               # 工具分组与平台预设
 ├── persistence/              # 存储契约；persistence/sqlite/ 是带 FTS5 的 SQLite 会话/状态后端
 ├── persistence_assembly.py   # open_persistence()：打开 profile 存储的唯一入口
 ├── hermes_constants.py       # HERMES_HOME、感知 profile 的路径
@@ -102,8 +100,8 @@ hermes-agent/
 │   ├── web_tools.py          # web_search、web_extract
 │   ├── browser_tool.py       # 10 个浏览器自动化工具
 │   ├── code_execution_tool.py # execute_code 沙箱
-│   ├── delegate_tool.py      # 子 agent 委托
-│   ├── mcp_tool.py           # MCP 客户端（大文件）
+│   ├── delegate_task_tool.py # delegate_task 工具（运行时位于 agent/subagents/）
+│   ├── mcp/                  # MCP 客户端（包）
 │   ├── credential_files.py   # 基于文件的凭据透传
 │   ├── env_passthrough.py    # 沙箱环境变量透传
 │   ├── ansi_strip.py         # ANSI 转义字符剥离
@@ -121,8 +119,8 @@ hermes-agent/
 │                             #   msgraph_webhook
 │
 ├── plugins/platforms/        # 随包平台插件：telegram、discord、slack、whatsapp、
-│                             #   whatsapp_cloud、signal、weixin、bluebubbles、qqbot、
-│                             #   matrix、feishu 等（元宝：`yuanbao` Hermes Labs 插件）
+│                             #   whatsapp_cloud、signal、weixin、bluebubbles、
+│                             #   matrix、feishu 等（QQ Bot：默认安装的官方 `qqbot` 插件；元宝、钉钉：Hermes Labs 插件）
 ├── acp_adapter/              # ACP 服务器（VS Code / Zed / JetBrains）
 ├── cron/                     # 调度器（jobs.py、scheduler.py）
 ├── plugins/memory/           # 记忆提供者插件
@@ -143,7 +141,7 @@ hermes-agent/
     → prompt_builder.build_system_prompt()
     → runtime_provider.resolve_runtime_provider()
     → API 调用（chat_completions / codex_responses / anthropic_messages）
-    → tool_calls? → model_tools.handle_function_call() → 循环
+    → tool_calls? → tools.calls.handle_function_call() → 循环
     → 最终响应 → 显示 → 保存至会话存储
 ```
 
@@ -269,9 +267,9 @@ tools/registry.py  （无依赖——被所有工具文件导入）
        ↑
 tools/*.py  （每个文件在导入时调用 registry.register()）
        ↑
-model_tools.py  （导入 tools/registry 并触发工具发现）
+tools/schemas.py  （导入 tools/registry 并触发工具发现）
        ↑
 run_agent.py, cli.py, batch_runner.py, environments/
 ```
 
-这条依赖链意味着工具注册发生在导入时，早于任何 agent 实例的创建。任何在顶层调用 `registry.register()` 的 `tools/*.py` 文件都会被自动发现——无需手动维护导入列表。
+这条依赖链意味着工具注册发生在导入时，早于任何 agent 实例的创建。`discover_builtin_tools()` 导入 `tools/registry.py` 中 `_TOOL_MODULES` 列出的工具模块；如果某个注册了工具的文件不在该列表中，`just check` 会失败。

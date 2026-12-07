@@ -43,6 +43,7 @@ export interface ToolsEditor {
   local: string[]
   phase: ToolsEditorPhase
   save: () => Promise<SaveResult>
+  saveFailed: boolean
   toggle: (slug: string) => void
   toggleFacet: (facet: string, on: boolean) => void
 }
@@ -57,6 +58,7 @@ export function useToolsEditor({
   const [local, setLocal] = useState<string[]>([...savedDisabled])
   const [baseline, setBaseline] = useState<string[]>([...savedDisabled])
   const [editing, setEditing] = useState<'conflict' | 'ready' | 'saving'>('ready')
+  const [saveFailed, setSaveFailed] = useState(false)
   const [pressed, setPressed] = useState<QuickActionId | null>(null)
   const [overwrite, setOverwrite] = useState(false)
 
@@ -66,6 +68,7 @@ export function useToolsEditor({
     setLocal([...savedDisabled])
     setBaseline([...savedDisabled])
     setEditing('ready')
+    setSaveFailed(false)
     setPressed(null)
     setOverwrite(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -83,6 +86,7 @@ export function useToolsEditor({
         return
       }
 
+      setSaveFailed(false)
       setPressed(null)
       setLocal(previous => (previous.includes(slug) ? previous.filter(s => s !== slug) : [...previous, slug]))
     },
@@ -93,6 +97,7 @@ export function useToolsEditor({
     (facet: string, on: boolean) => {
       const slugs = facetTools(tools, facet)
 
+      setSaveFailed(false)
       setPressed(null)
       setLocal(previous => {
         const without = previous.filter(slug => !slugs.includes(slug))
@@ -107,6 +112,7 @@ export function useToolsEditor({
     (id: QuickActionId) => {
       const action = quickActionById(id)
 
+      setSaveFailed(false)
       setPressed(id)
       setLocal(previous => {
         const kept = previous.filter(slug => {
@@ -124,6 +130,7 @@ export function useToolsEditor({
   const discard = useCallback(() => {
     setLocal(baseline)
     setEditing('ready')
+    setSaveFailed(false)
     setPressed(null)
     setOverwrite(false)
   }, [baseline])
@@ -131,10 +138,12 @@ export function useToolsEditor({
   const write = useCallback(
     async (asOverwrite: boolean) => {
       setEditing('saving')
+      setSaveFailed(false)
 
       const result = await onSave(local, { overwrite: asOverwrite })
 
       setEditing(result === 'conflict' ? 'conflict' : 'ready')
+      setSaveFailed(result === 'failed')
 
       if (result === 'saved') {
         setBaseline(local)
@@ -170,6 +179,7 @@ export function useToolsEditor({
     local,
     phase: status ?? editing,
     save,
+    saveFailed,
     toggle,
     toggleFacet
   }

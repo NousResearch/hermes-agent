@@ -50,6 +50,7 @@ _ROUTES: dict[tuple[str, str], str] = {
         ("POST", "v1/runs/*/steer"), ("POST", "v1/runs/*/approval"), ("POST", "v1/runs/*/clarify"),
         ("POST", "v1/runs/*/resolve-unknown"),
         ("PATCH", "api/sessions/*"), ("DELETE", "api/sessions/*"), ("GET", "api/sessions/*/messages"),
+        ("GET", "api/sessions/*/messages/*"),
         ("POST", "api/sessions/*/fork"), ("POST", "api/sessions/*/model"),
         ("GET", "api/jobs"), ("POST", "api/jobs"), ("GET", "api/jobs/*"), ("PATCH", "api/jobs/*"),
         ("DELETE", "api/jobs/*"), ("POST", "api/jobs/*/pause"), ("POST", "api/jobs/*/resume"),
@@ -238,7 +239,7 @@ async def _outside_the_bot_chat(client: httpx.AsyncClient, base: str, key: str, 
     """The refusal for a messaging pass's request that would reach beyond the agent's canonical Bot
     Chat (other chats' titles and previews, turns in them, a session of its own), or None. A
     session id is checked by its title on the gateway itself, which keeps that title unique."""
-    from tools.bot_mode_probe import BOT_CHAT_TITLE
+    from bots.roster_probe import BOT_CHAT_TITLE
     if template == "api/sessions" and body is None:  # the listing: only the exact-title lookup
         titles = [value for name, value in query if name == "title"]
         return None if titles and all(title.strip() == BOT_CHAT_TITLE for title in titles) else _bot_chat_only()
@@ -294,8 +295,8 @@ async def peer_forward(request: Request, path: str):
     body: Optional[dict] = None
     if (method, template) in _MESSAGING_FIELDS:
         body, invalid = await _json_object(request)
-        if invalid is not None:
-            return invalid
+        if invalid is not None or body is None:
+            return invalid or _refusal("invalid_params", "Request body must be a JSON object.", 400)
         parts = [] if control else _control_only_parts(method, template, body)
         if parts:
             audit_log(AuditEvent.TOKEN_AUTH_FAILURE, reason="insufficient_scope", principal=principal.principal,

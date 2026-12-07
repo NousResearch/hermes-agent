@@ -175,13 +175,17 @@ async def test_lost_admission_reply_and_refused_replay_run_the_turn_once(
     connect. That refusal says nothing about the first request, so the home must recover the
     same attempt rather than requeue the turn under a new idempotency key."""
     # Keep the lease valid through the refused replay; only then may expiry trigger recovery.
-    target, server, home = await _linked_home(tmp_path, lease_ttl_seconds=30.0, poll_interval_seconds=0.05)
+    # Recovery waits out the lease, so it is as short as lets the replay land well inside it.
+    target, server, home = await _linked_home(tmp_path, lease_ttl_seconds=10.0, poll_interval_seconds=0.05)
     keys, agent = _lose_first_reply(monkeypatch), _agent()
     try:
         with patch.object(target, "_create_agent", return_value=agent):
             home.start()
             home.send(room_id="room-1", event_id="user-1",
                       payload={"text": "@reviewer inspect", "thread_id": "thread-1"})
+            # The replay is refused while the lease is still live (a runner slow enough to replay
+            # only after expiry would be testing expiry recovery, not the refused-replay path).
+            await async_wait_until(lambda: len(keys) >= 2, timeout=8.0, what="the refused replay")
             task = await _peer_task(home, timeout=60)
             assert home.stop(timeout=5.0)
     finally:
@@ -261,7 +265,7 @@ async def test_retry_of_a_deferred_turn_follows_its_running_attempt_to_the_reply
 @pytest.mark.asyncio
 async def test_retry_of_deferred_task_does_not_steal_newer_turn_observation(tmp_path, monkeypatch):
     """Retry may resolve the older run while a retained transport still watches the newer one."""
-    from tools.bot_relay import TurnBusyError, acquire_turn_lock
+    from bots.relay import TurnBusyError, acquire_turn_lock
 
     target, server, home = await _linked_home(
         tmp_path, lease_ttl_seconds=1.0, poll_interval_seconds=0.05, active_poll_interval_seconds=0.05,

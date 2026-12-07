@@ -1,0 +1,121 @@
+/* The chat stage's floating agent identity (HADESK-397, Figma 3097:38852).
+   Absolute over the top-left of the conversation column, so the transcript
+   keeps its full height and scrolls underneath. The start inset tracks the
+   centred conversation column when the stage is wide. */
+:root[data-shell='portal'] .chat-agent-chip-anchor {
+  position: absolute;
+  z-index: var(--portal-layer-stage-overlay);
+  inset-block-start: var(--portal-space-compact);
+  inset-inline-start: max(
+    var(--portal-space-compact),
+    calc((100% - var(--portal-conversation-column)) / 2)
+  );
+  pointer-events: none;
+}
+
+/* Simple mode mounts the chip in the 44px top band beside the panel toggle, so
+   it shares that row instead of floating over the first message. */
+:root[data-shell='portal'] .chat-agent-chip-anchor[data-placement='band'] {
+  position: static;
+  inset: auto;
+}
+
+:root[data-shell='portal'] .portal-simple-chip-host {
+  display: flex;
+  align-items: center;
+  min-inline-size: 0;
+}
+
+/* No chip (empty chat, single agent): the band is the toggle row alone. */
+:root[data-shell='portal'] .portal-simple-chip-host:empty {
+  display: none;
+}
+
+/* Simple mode's floating panel-reveal button sits at the stage's leading edge;
+   push the chip past it so the two never overlap while the sidebar is folded. */
+:root[data-shell='portal'] .portal-simple-chip-host[data-reveal] {
+  margin-inline-start: calc(
+    var(--portal-panel-reveal-inset) + var(--portal-panel-reveal-width) + var(--portal-space-tight) -
+      var(--portal-space-compact)
+  );
+}
+
+:root[data-shell='portal'] .chat-agent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--portal-space-tight);
+  block-size: 1.75rem;
+  max-inline-size: 12.5rem;
+  padding-inline: 0.375rem 0.625rem;
+  border: 1px solid var(--portal-stroke-hairline);
+  border-radius: var(--portal-radius-round);
+  background-color: var(--portal-surface-elevated);
+  box-shadow: var(--portal-shadow-floating);
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-semibold);
+  line-height: 1;
+  cursor: pointer;
+  pointer-events: auto;
+  transition:
+    background-color var(--portal-motion-fast) var(--portal-ease),
+    border-color var(--portal-motion-fast) var(--portal-ease);
+}
+
+:root[data-shell='portal'] .chat-agent-chip:hover {
+  border-color: var(--portal-stroke-control);
+  /* Keep the elevated fill opaque: a translucent wash would let transcript
+     text bleed through the floating chip while the stage scrolls under it. */
+  background-image: linear-gradient(var(--portal-surface-floating-hover) 0 0);
+}
+
+:root[data-shell='portal'] .chat-agent-chip:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: 2px;
+}
+
+:root[data-shell='portal'] .chat-agent-chip[data-compact] {
+  inline-size: 1.75rem;
+  padding-inline: 0;
+  justify-content: center;
+}
+
+:root[data-shell='portal'] .chat-agent-chip-avatar {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+}
+
+:root[data-shell='portal'] .chat-agent-chip-name {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-shell='portal'] .chat-agent-chip-menu {
+  padding: var(--portal-space-tight);
+}
+
+:root[data-shell='portal'] .chat-agent-chip-menu-item {
+  display: flex;
+  inline-size: 100%;
+  align-items: center;
+  padding: 0.375rem var(--portal-space-tight);
+  border: 0;
+  border-radius: var(--portal-radius-surface);
+  background-color: transparent;
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-ui-size);
+  text-align: start;
+  cursor: pointer;
+}
+
+:root[data-shell='portal'] .chat-agent-chip-menu-item:hover,
+:root[data-shell='portal'] .chat-agent-chip-menu-item:focus-visible {
+  background-color: var(--portal-surface-chrome-hover);
+  outline: none;
+}

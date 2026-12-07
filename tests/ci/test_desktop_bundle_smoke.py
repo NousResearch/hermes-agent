@@ -7,7 +7,7 @@ import hermes_yaml
 import pytest
 
 from tests.ci.desktop_release_roles import (
-    CANARY_TAG as TAG, NATIVE_TARGETS, SHA, native_builds, needs_of, phase_result, selection_gates,
+    CANARY_TAG as TAG, NATIVE_TARGETS, SHA, linux_builds, native_builds, needs_of, phase_result, selection_gates,
     smoke_callers, stage_step, termux_builder, universal_assembler,
 )
 from tests.ci.test_commit_build_staging import ROOT, shell_step
@@ -89,6 +89,41 @@ def test_public_smoke_fetches_the_receipt_bound_native_format(tmp_path, r2_serve
     witness = json.loads((tmp_path / 'smoke/out/download.json').read_text(encoding='utf-8-sig'))
     assert witness['commit'] == SHA and witness['artifact']['sha256'] == hashlib.sha256(payload).hexdigest()
     assert not any(file.name.startswith('Store-') for file in selected.parent.iterdir())
+    assert all(method == 'GET' and 'Authorization' not in headers for method, _, headers in r2_server.requests)
+
+
+@pytest.mark.parametrize('arch,appimage_arch', [('x64', 'x86_64'), ('arm64', 'arm64')])
+def test_public_smoke_fetches_the_receipt_bound_linux_appimage(tmp_path, r2_server, arch, appimage_arch):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+    env = transport_env(tmp_path, r2_server, commit=False)
+    release = tmp_path / 'apps/desktop/release'
+    release.mkdir(parents=True)
+    target = f'linux-{arch}'
+    filename = f'HermesBundled-0.28.0-linux-{appimage_arch}.AppImage'
+    payload = b'AppImage transport fixture only'
+    (release / filename).write_bytes(payload)
+    (release / ('canary-linux.yml' if arch == 'x64' else 'canary-linux-arm64.yml')).write_bytes(b'version: fixture\n')
+    jobs = _workflow()['jobs']
+    (stage,) = [step for step in jobs[linux_builds(jobs)[target]]['steps']
+                if 'scripts.releases.handoff stage' in step.get('run', '')]
+    staged = shell_step(tmp_path, r2_server, '', '', {**env, 'HERMES_ARCHIVE_TAG': TAG, 'TARGET': target},
+                        script=stage['run'])
+    assert staged.returncode == 0, staged.stdout + staged.stderr
+
+    # Public smoke must validate and fetch the exact arch-pinned AppImage without R2 credentials.
+    validate_step = smoke_workflow()['jobs']['validate']['steps'][0]['run']
+    for bad in ('linux/x64/zip', 'linux/arm64/dmg', 'linux/riscv64/appimage'):
+        assert shell_step(tmp_path, r2_server, '', '', {'TARGET': bad}, script=validate_step).returncode != 0
+    assert shell_step(tmp_path, r2_server, '', '', {'TARGET': f'linux/{arch}/appimage'}, script=validate_step).returncode == 0
+
+    public_env = {key: '' if key.startswith('CLOUDFLARE_') else value for key, value in env.items()}
+    public_env.update(PLATFORM='linux', ARCH=arch, FORMAT='appimage')
+    r2_server.requests.clear()
+    result = shell_step(tmp_path, r2_server, '', '', public_env, script=smoke_fetch_script())
+    assert result.returncode == 0, result.stdout + result.stderr
+    selected = Path((tmp_path / 'output').read_text(encoding='utf-8-sig').strip().removeprefix('path='))
+    assert selected.name == filename and selected.read_bytes() == payload
+    witness = json.loads((tmp_path / 'smoke/out/download.json').read_text(encoding='utf-8-sig'))
+    assert witness['commit'] == SHA and witness['artifact']['sha256'] == hashlib.sha256(payload).hexdigest()
     assert all(method == 'GET' and 'Authorization' not in headers for method, _, headers in r2_server.requests)
 
 

@@ -192,8 +192,10 @@ class AuthorityConnection:
         bind_native_transport(authority, self.actor, identity)
         self.native_owner = identity.get('native_bootstrap') is True
         self.subscriptions = {}
-        # session_id -> [{'path', 'mime'}, ...] staged via image.attach_bytes for plain prompt.submit.
+        # session_id -> [{'path', 'mime'}, ...] staged via image.attach_bytes for non-canonical plain prompt.submit.
         self.staged_images = {}
+        # (session_id, request_id) -> staged attachments admitted on this connection (idempotent same-connection retry).
+        self._admitted_staged = {}
         # session_id -> (epoch, sequence) the last reconnect replay answered; spent by the next resume.
         self.replay_cursors = {}
         # Sessions this connection asked to catch up on (``session.events.since``): a reconnect, so its
@@ -216,6 +218,16 @@ class AuthorityConnection:
         from gateway.session_client import client_problem
         value = getattr(self.transport, 'client_identity', None)
         return value if value is not None and client_problem(value) is None else None
+
+    def explicit_attachments_client(self) -> bool:
+        """True when this peer negotiates the canonical explicit-attachments contract (called
+        ``runtime.describe`` or announced ``desktop``/``webapp``/``tui`` via ``client.capabilities``).
+        Those clients manage composer attachments explicitly and skip ``image.detach`` on canonical
+        gateways, so auto-attaching staged uploads on a text-only submit would send deleted pastes."""
+        if getattr(self.transport, 'canonical_attachments', False):
+            return True
+        client = self.client
+        return isinstance(client, dict) and client.get('kind') in {'desktop', 'webapp', 'tui'}
 
     def _sibling_for(self, profile):
         """Connection bound to the sibling authority a ``profile`` param names, or None for our own
@@ -611,6 +623,7 @@ class AuthorityConnection:
 
     async def describe(self, ref, params):
         await self.ping(ref, params)
+        self.transport.canonical_attachments = True
         from gateway.session_policy import CREATE_FIELDS, SURFACES
         from gateway.session_skin import resolved_skin
         return {'instance_id': self.authority.instance_id, 'profile_id': self.authority.profile_id,
@@ -837,6 +850,8 @@ class AuthorityConnection:
         if self.subscriptions.get(session_id) == subscription_id:
             del self.subscriptions[session_id]
         self.staged_images.pop(session_id, None)
+        for key in [k for k in self._admitted_staged if k[0] == session_id]:
+            self._admitted_staged.pop(key, None)
         (self.handed_back.discard if end_reason else self.handed_back.add)(session_id)
         self.reconnects.discard(session_id)
         result['detached'] = True
@@ -866,6 +881,13 @@ class AuthorityConnection:
             self._record_voice_stop(ref, params)
             return {'voice_stopped': True}
         submission = self.submission(ref, params)  # an attached viewer's well-formed input only
+        explicit_attachments = 'attachments' in params
+        staged_key = (ref.session_id, submission.request_id)
+        consumed_staged = (
+            list(submission.payload['attachments'])
+            if not explicit_attachments and 'attachments' in submission.payload and staged_key not in self._admitted_staged
+            else None
+        )
         self.authority.authorize(self.actor, ref, 'session:submit')
         from gateway.session_inbox import continue_if_inbox
         await continue_if_inbox(self, ref)  # a finished inbox run becomes this client's chat, once
@@ -873,7 +895,17 @@ class AuthorityConnection:
         # person's new input resumes the queue their Stop held (``session_queue_hold``).
         receipt = await self.authority.submit(self.actor, submission, queue_while_restarting=self._operator is True,
                                               resumes_hold=True)
-        self.staged_images.pop(ref.session_id, None)
+        if explicit_attachments:
+            self.staged_images.pop(ref.session_id, None)
+        elif consumed_staged:
+            current = self.staged_images.get(ref.session_id)
+            if current:
+                del current[:len(consumed_staged)]
+                if not current:
+                    self.staged_images.pop(ref.session_id, None)
+            self._admitted_staged[staged_key] = consumed_staged
+            while len(self._admitted_staged) > 64:
+                self._admitted_staged.pop(next(iter(self._admitted_staged)))
         return asdict(receipt)
 
     def _voice_stop_key(self, ref, params):
@@ -947,8 +979,11 @@ class AuthorityConnection:
                    **submit_display_fields(params), **submit_cli_turn_fields(params)}
         if 'attachments' in params:
             payload['attachments'] = params['attachments']
-        elif use_staged_images and (staged := self.staged_images.get(ref.session_id)):
-            payload['attachments'] = list(staged)
+        elif use_staged_images and not self.explicit_attachments_client():
+            if (replayed := self._admitted_staged.get((ref.session_id, request_id))):
+                payload['attachments'] = list(replayed)
+            elif (staged := self.staged_images.get(ref.session_id)):
+                payload['attachments'] = list(staged)
         if self.client is not None:
             # The owner stamps the turn with the connection's announced label; the wire cannot.
             payload['client'] = self.client
@@ -1120,4 +1155,5 @@ class AuthorityConnection:
         unbind_native_transport(self.authority, self.actor)
         self.subscriptions.clear()
         self.staged_images.clear()
+        self._admitted_staged.clear()
         self.authority.events.pop(self.actor.transport_id, None)

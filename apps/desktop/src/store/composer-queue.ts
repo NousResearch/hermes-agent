@@ -20,13 +20,19 @@ export function serverOwnsComposerQueue(sessionId: string | null | undefined): b
   const connection = $connection.get()
   const wire = connectionWire(route ?? connection)
 
-  if (wire) { return wire === 'canonical' }
+  if (wire) {
+    return wire === 'canonical'
+  }
 
   // Before the owner's socket is ready: a local owner is a native dial, and so is a window whose
   // own socket carries the native-dial marker.
-  if (route?.mode === 'local') { return true }
+  if (route?.mode === 'local') {
+    return true
+  }
 
-  if (route && route.connectionId !== connection?.connectionId) { return false }
+  if (route && route.connectionId !== connection?.connectionId) {
+    return false
+  }
 
   return Boolean(connection?.wsUrl && new URL(connection.wsUrl).searchParams.has('native_dial'))
 }
@@ -85,7 +91,8 @@ export interface EnqueueQueuedPromptPayload {
 }
 
 export type ResolvedQueuedPromptTransport =
-  { ok: true; transportText: string; displayText?: string } | { ok: false; reason: 'missing-terminal-payload' }
+  | { ok: true; transportText: string; displayText?: string }
+  | { ok: false; reason: 'missing-terminal-payload' }
 
 /**
  * Frozen terminal transport for queued entries, keyed by stable `queuedPromptId`.
@@ -308,8 +315,7 @@ const mutateSession = (sid: string, op: (queue: QueuedPromptEntry[]) => null | Q
 
 /** Replace one session's queue wholesale (canonical receipt reconciliation),
  *  through the same live-merge path as every other mutation. */
-export const writeSessionQueue = (sid: string, queue: QueuedPromptEntry[]): boolean =>
-  mutateSession(sid, () => queue)
+export const writeSessionQueue = (sid: string, queue: QueuedPromptEntry[]): boolean => mutateSession(sid, () => queue)
 
 if (typeof window !== 'undefined') {
   // Cross-window sync (#46732): every desktop window boots the queue atom from
@@ -479,11 +485,7 @@ export const removeQueuedPrompt = (
  * send that creates the session is still in flight. When that send is the queue's own entry, the
  * entry has moved too: it is removed from whichever queue holds it now, or it would be sent again.
  */
-export const removeSentQueuedPrompt = (
-  drainedFrom: string,
-  id: string,
-  options?: RemoveQueuedPromptOptions
-): boolean =>
+export const removeSentQueuedPrompt = (drainedFrom: string, id: string, options?: RemoveQueuedPromptOptions): boolean =>
   isFreshDraftScope(drainedFrom)
     ? Object.keys(current()).filter(sid => removeQueuedPrompt(sid, id, options)).length > 0
     : removeQueuedPrompt(drainedFrom, id, options)

@@ -507,11 +507,11 @@ if __name__ == "__main__" and getattr(sys.modules.get("__main__"), "__file__", N
     # override on the stripped argv, and `--profile default` would fall to the sticky profile.
     sys.modules.setdefault("hermes_cli.main", sys.modules["__main__"])
 _apply_profile_override()
-# ``-p``/active_profile re-homed the process after hermes_bootstrap ran: re-point the temp vars
-# at THIS home's scratch dir (a user-set TMPDIR is still left alone).
+from hermes_cli.gateway_runtime_cli import answer_service_status_early  # read-only probe: before any home writes
+answer_service_status_early(sys.argv[1:])
+# ``-p``/active_profile re-homed the process: re-point temp vars at THIS home's scratch (a user TMPDIR stays).
 try:
     from hermes_constants import export_scratch_tmp_env as _export_scratch_tmp_env
-
     _export_scratch_tmp_env()
 except Exception:
     pass  # an unwritable home leaves the system temp dir in place; never block startup

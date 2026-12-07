@@ -1542,21 +1542,41 @@ function Invoke-InstalledHermes([string[]]$CommandArgs) {
     }
 }
 
+function Save-GatewayDecline {
+    try { Invoke-InstalledHermes @('gateway', 'install', '--decline') }
+    catch { $script:FailureClass = ""; Write-Warn "could not save the gateway service choice: $_" }
+}
+
+function Test-GatewayServiceEnabled {
+    # `gateway service-status --json` is read-only; any failure reads as "not enabled".
+    try {
+        $runtimeHelper = Join-Path $InstallDir 'scripts/desktop-update/runtime.ps1'
+        . ([ScriptBlock]::Create([IO.File]::ReadAllText($runtimeHelper)))
+        $runtimeCommand = @(Get-HermesRuntimeCommand -InstallRoot $InstallDir)
+        $runtimeArgs = @($runtimeCommand | Select-Object -Skip 1) + @('gateway', 'service-status', '--json')
+        $out = & $runtimeCommand[0] @runtimeArgs 2>$null | Out-String
+        return [bool](($out | ConvertFrom-Json).enabled)
+    } catch { return $false }
+}
+
 function Stage-Setup {
     if ($NonInteractive) { return }
+    # Save -NoGatewayService before setup runs, so setup never asks about the service.
+    if ($NoGatewayService) { Save-GatewayDecline }
     Invoke-InstalledHermes @('setup')
 }
 
 function Stage-Gateway {
-    if ($NoGatewayService) {
-        try { Invoke-InstalledHermes @('gateway', 'install', '--decline') }
-        catch { $script:FailureClass = ""; Write-Warn "could not save the gateway service choice: $_" }
-        return
-    }
+    if ($NoGatewayService) { Save-GatewayDecline; return }
     if ($InstallGatewayService) {
-        # Best effort: a host that cannot run a login service must not fail the install.
+        # Best effort: a host that cannot run a login service must not fail the install. The
+        # frame's reason tells Hermes-Setup that login start did not turn on.
         try { Invoke-InstalledHermes @('gateway', 'install', '--if-missing', '--start-on-login', '--no-start-now') }
-        catch { $script:FailureClass = ""; Write-Warn "gateway service not installed; run 'hermes gateway install' later: $_" }
+        catch { $script:FailureClass = ""; Write-Warn "gateway service install failed: $_" }
+        if (-not (Test-GatewayServiceEnabled)) {
+            $script:StageReason = "gateway service not enabled"
+            Write-Warn "gateway service not installed; run 'hermes gateway install' later"
+        }
         return
     }
     if ($NonInteractive) { return }
@@ -1771,7 +1791,7 @@ if ($Stage) {
     }
     try {
         Invoke-StageByName $Stage
-        if ($Json) { Emit-Frame $true $Stage $false }
+        if ($Json) { Emit-Frame $true $Stage $false $script:StageReason }
         exit 0
     } catch {
         Write-Err "$_"

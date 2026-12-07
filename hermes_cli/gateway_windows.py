@@ -1008,10 +1008,8 @@ def _offer_elevated_install(headline: str, force: bool, start_now: bool, start_o
     return False
 
 
-def install(
-    force: bool = False, *, start_now: bool | None = None, start_on_login: bool | None = None,
-    elevated_handoff: bool = False, offer_elevation: bool = True,
-) -> None:
+def install(force: bool = False, *, start_now: bool | None = None, start_on_login: bool | None = None,
+            elevated_handoff: bool = False, offer_elevation: bool = True) -> None:
     """Install the gateway as a Windows Scheduled Task (with Startup fallback). Idempotent — we
     always reconcile; ``force`` exists for API parity with launchd/systemd."""
     _assert_windows()
@@ -1456,6 +1454,7 @@ def uninstall() -> None:
 
     if is_task_registered() and not scheduled_task_removed:
         print(f"⚠ Scheduled Task still registered: {task_name}")
+        sys.exit(1)  # login start is still on: callers (and --decline) must not read success
 
 
 # ── Status / start / stop / restart
@@ -1808,12 +1807,8 @@ def start() -> None:
         start_on_login = _install_choice_from_env("HERMES_GATEWAY_INSTALL_START_ON_LOGIN")
         if start_on_login is None:
             from hermes_cli.setup import prompt_yes_no
-
             print("✗ Gateway service is not installed")
-            if not _console_can_answer():
-                start_on_login = False
-            else:
-                start_on_login = prompt_yes_no("  Install it now so the gateway starts on login?", True)
+            start_on_login = _console_can_answer() and prompt_yes_no("  Install it now so the gateway starts on login?", True)
         if start_on_login:
             # install() starts the gateway itself (start_now) and reports the outcome — including a UAC
             # hand-off to an elevated child — so there is nothing left to spawn or to warn about here.

@@ -5,7 +5,7 @@ import { useState } from 'react'
 import { HackeryButton } from '../components/hackery-button'
 import { Wing } from '../components/wing'
 import { LaunchStillOpenError } from '../lib/launch'
-import { $installGatewayService, launchHermesDesktop } from '../store'
+import { $gatewayServiceOutcome, launchHermesDesktop } from '../store'
 
 interface LaunchFailure {
   title: string
@@ -23,7 +23,7 @@ interface LaunchFailure {
  * the rejection and left the user staring at an unresponsive button.
  */
 export default function Success() {
-  const installGatewayService = useStore($installGatewayService)
+  const gatewayService = useStore($gatewayServiceOutcome)
   const [error, setError] = useState<LaunchFailure | null>(null)
   const [launching, setLaunching] = useState(false)
 
@@ -65,9 +65,15 @@ export default function Success() {
         onClick={() => void handleLaunch()}
       />
 
-      {installGatewayService && !error && (
+      {gatewayService === 'installed' && !error && (
         <p className="m-0 font-mono text-xs text-muted-foreground">
           Starts at login &middot; mobile, messaging, and routines stay connected
+        </p>
+      )}
+
+      {gatewayService === 'failed' && !error && (
+        <p className="m-0 font-mono text-xs text-muted-foreground">
+          Couldn&apos;t enable login startup automatically &middot; you can turn it on in Settings
         </p>
       )}
 

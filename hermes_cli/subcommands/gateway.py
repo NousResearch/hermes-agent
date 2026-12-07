@@ -241,6 +241,8 @@ def build_gateway_parser(
     _add_system_flag(gateway_uninstall)
     _flag(gateway_uninstall, "--decline",
         help="After uninstalling, record that you do not want the gateway service")
+    _flag(gateway_uninstall, "--keep-running", dest="keep_running",
+        help="Only turn off start at login; leave a running gateway running")
     from hermes_cli.gateway_setup_service import with_service_choice
     for service_parser in (gateway_install, gateway_uninstall):
         service_parser.set_defaults(func=with_service_choice(cmd_gateway))

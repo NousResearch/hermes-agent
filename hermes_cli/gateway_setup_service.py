@@ -46,21 +46,100 @@ def wants_service_install(*, interactive: bool, install: bool = False,
 
 def with_service_choice(cmd_gateway):
     """``gateway install|uninstall`` with ``--decline``: install records the opt-out and installs
-    nothing; uninstall records it once the service is gone. Without the flag: ``cmd_gateway``."""
+    nothing; uninstall records it once login start is off. ``uninstall --keep-running`` turns off
+    login start only. Without either flag: ``cmd_gateway``."""
     def run(args):
+        from hermes_cli import gateway as gw
         from hermes_cli.config import is_managed, managed_error
 
-        if getattr(args, "decline", False) and args.gateway_command == "install":
+        decline = getattr(args, "decline", False)
+        if decline and args.gateway_command == "install":
             if is_managed():
                 managed_error("configure gateway service")
                 return
             record_service_choice("decline")
             print("✓ Gateway service declined. Install it any time: hermes gateway install")
             return
-        cmd_gateway(args)
-        if getattr(args, "decline", False) and not is_managed():
+        if args.gateway_command == "uninstall" and getattr(args, "keep_running", False):
+            if is_managed():
+                managed_error("uninstall gateway service")
+                return
+            disable_login_service(args)
+        else:
+            cmd_gateway(args)
+        if decline and not is_managed():
+            # Never record an opt-out the host does not honour (e.g. a task Windows kept).
+            if args.gateway_command == "uninstall" and service_enabled(gw._service_backend()):
+                gw.print_error("Start at login is still on; the gateway service choice was not saved.")
+                raise SystemExit(1)
             record_service_choice("decline")
     return run
+
+
+def disable_login_service(args) -> None:
+    """``gateway uninstall --keep-running``: turn off login start; the live gateway keeps running.
+    systemd disables the unit (no stop), launchd drops the plist (no bootout), Windows removes the
+    Scheduled Task and Startup launcher (neither stops the gateway). Exits 1 if login start stays on."""
+    from hermes_cli import gateway as gw
+
+    backend = None if gw._service_mgmt_blocked() else gw._service_backend()
+    if backend == "systemd":
+        system = gw._systemd_scope_preamble("uninstall", getattr(args, "system", False), require_installed=False)
+        if gw.get_systemd_unit_path(system=system).exists():
+            if not gw._systemd_unit_belongs_to_current_home(system):
+                raise SystemExit(1)
+            gw._run_systemctl(["disable", gw.get_service_name()], system=system, check=False, timeout=30)
+    elif backend == "launchd":
+        gw.gateway_service_owner.refuse_foreign_launchd_plist("uninstall")
+        gw.get_launchd_plist_path().unlink(missing_ok=True)
+    elif backend == "windows":
+        gw._gw_windows().uninstall()
+    if service_enabled(backend):
+        gw.print_error("Could not turn off start at login; the gateway service is still enabled.")
+        raise SystemExit(1)
+    print("✓ Start at login is off. A running gateway keeps running until it stops.")
+
+
+def _systemd_unit_enabled(gw, system: bool) -> bool:
+    if not gw.get_systemd_unit_path(system=system).exists():
+        return False
+    if gw.gateway_service_owner.foreign_systemd_unit_home(system) is not None:
+        return False
+    result = gw._run_systemctl(["is-enabled", gw.get_service_name()], system=system,
+                               check=False, timeout=10, capture_output=True, text=True)
+    return result.returncode == 0
+
+
+def _launchd_login_enabled(gw) -> bool:
+    """The plist exists and ``launchctl print-disabled`` does not mark its label disabled."""
+    import os
+    import subprocess
+
+    if not gw.get_launchd_plist_path().exists():
+        return False
+    domain = f"gui/{os.getuid()}"  # windows-footgun: ok — launchd only, never reached on Windows
+    try:
+        out = subprocess.run(["launchctl", "print-disabled", domain], capture_output=True,
+                             text=True, timeout=10, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return True  # no probe: an existing plist loads at login
+    label = f'"{gw.get_launchd_label()}"'
+    line = next((ln for ln in out.splitlines() if label in ln), "")
+    return not ("=> disabled" in line or "=> true" in line)
+
+
+def service_enabled(backend: str | None) -> bool:
+    """Login start is actually on: an enabled systemd unit, an enabled launchd plist, or a
+    Windows Scheduled Task / Startup launcher. An installed but disabled unit is False."""
+    from hermes_cli import gateway as gw
+
+    if backend == "systemd":
+        return any(_systemd_unit_enabled(gw, system) for system in (False, True))
+    if backend == "launchd":
+        return _launchd_login_enabled(gw)
+    if backend == "windows":
+        return bool(gw._gw_windows().is_installed())
+    return False
 
 
 def ensure_gateway_service(context: str = "setup", *, interactive: bool = False,
@@ -133,19 +212,19 @@ def ensure_gateway_service(context: str = "setup", *, interactive: bool = False,
 
 
 def _recorded_choice():
-    """Read ``gateway.service_install_choice`` without touching the filesystem (no dir creation)."""
-    from hermes_cli.config import get_config_path
+    """Effective ``gateway.service_install_choice``: config.yaml, ``${VAR}`` expansion and the
+    managed overlay, read without creating anything under HERMES_HOME (no dirs, no backups)."""
+    from hermes_cli.config import _expand_env_vars, get_config_path
     from hermes_cli.config_backend import config_exists, read_config_doc
+    from hermes_cli.managed_scope import apply_managed_overlay
 
     path = get_config_path()
-    if not config_exists(path):
-        return None
     try:
-        data = read_config_doc(path)
+        raw = read_config_doc(path) if config_exists(path) else {}
+        # Same order as load_config: user ${VAR} expansion first, then the managed overlay wins.
+        data = apply_managed_overlay(_expand_env_vars(raw if isinstance(raw, dict) else {}))
     except Exception:
         logger.debug("service choice read failed", exc_info=True)
-        return None
-    if not isinstance(data, dict):
         return None
     gateway_cfg = data.get("gateway")
     return gateway_cfg.get("service_install_choice") if isinstance(gateway_cfg, dict) else None
@@ -168,6 +247,9 @@ def install_after_setup(args) -> bool:
     from hermes_constants import is_container
 
     if gw._is_service_installed():
+        # An explicit --start-on-login re-enables a unit left installed but disabled.
+        if getattr(args, "start_on_login", None) and not service_enabled(gw._service_backend()):
+            return True
         print("✓ Gateway service already installed")
         return False
     if _recorded_choice() == "decline":
@@ -230,11 +312,13 @@ def service_status() -> dict:
     backend = gw._service_backend()
     try:
         installed = backend is not None and gw._is_service_installed()
+        enabled = installed and service_enabled(backend)
     except Exception:
         logger.debug("service install probe failed", exc_info=True)
-        installed = False
+        installed = enabled = False
     choice = _recorded_choice()
     return {"available": reason is None, "backend": backend, "installed": bool(installed),
+            "enabled": bool(enabled),
             "choice": choice if choice in ("install", "decline") else None,
             "managed": bool(is_managed()), "reason": reason}
 

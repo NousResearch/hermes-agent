@@ -9,7 +9,8 @@ import {
   prepareTerminalFontFamily,
   resolveTerminalFontFamily,
   scaledTerminalFontSize,
-  startTerminalFontPrewarm
+  startTerminalFontPrewarm,
+  warmTerminalFontFamily
 } from './terminal-font'
 
 describe('terminal font resolution', () => {
@@ -32,8 +33,11 @@ describe('terminal font resolution', () => {
 describe('terminal font prewarm', () => {
   it('loads the configured family once, and again when the preference changes', async () => {
     const load = vi.fn<(font: string, text?: string) => Promise<FontFace[]>>(async () => [])
-    const fonts = document.fonts ?? { load }
-    const spy = vi.spyOn(fonts, 'load').mockImplementation(load)
+    // Without document.fonts (jsdom), the stand-in's load is the mock itself:
+    // spying on it and pointing the spy at it made it call itself until the
+    // stack overflowed, thousands of calls per face.
+    const fonts = document.fonts ?? ({ load } as unknown as FontFaceSet)
+    const spy = document.fonts ? vi.spyOn(fonts, 'load').mockImplementation(load) : null
     Object.defineProperty(document, 'fonts', { configurable: true, value: fonts })
     $terminalFontFamily.set('')
 
@@ -43,7 +47,8 @@ describe('terminal font prewarm', () => {
       await Promise.resolve()
       await Promise.resolve()
       const warmed = load.mock.calls.length
-      expect(warmed).toBeGreaterThan(0)
+      // One boot warm: the bundled face in 400, 700 and italic 400.
+      expect(warmed).toBe(3)
       expect(String(load.mock.calls[0]?.[0])).toContain('JetBrains Mono')
       expect(load.mock.calls.some(call => String(call[0]).includes('Cascadia Code'))).toBe(false)
 
@@ -58,8 +63,36 @@ describe('terminal font prewarm', () => {
       expect(load.mock.calls.some(call => String(call[0]).includes('Cascadia Code'))).toBe(false)
     } finally {
       $terminalFontFamily.set('')
-      spy.mockRestore()
+      spy?.mockRestore()
     }
+  })
+})
+
+describe('terminal font warming', () => {
+  const loadedFaces = async (stack: string, check: (spec: string) => boolean = () => false) => {
+    const load = vi.fn<(font: string) => Promise<FontFace[]>>(async () => [])
+    await warmTerminalFontFamily(stack, { check, load } as unknown as FontFaceSet)
+
+    return [...new Set(load.mock.calls.map(([spec]) => spec.replace(/^(italic )?\d+ 11px /, '')))]
+  }
+
+  it('keeps a quoted family that holds a comma whole', async () => {
+    await expect(loadedFaces("'Mono, Custom', monospace")).resolves.toEqual(["'Mono, Custom'", "'JetBrains Mono'"])
+  })
+
+  it('quotes an unquoted family with an apostrophe so the font shorthand parses', async () => {
+    await expect(loadedFaces("Foo's Mono, monospace")).resolves.toEqual(["'Foo\\'s Mono'", "'JetBrains Mono'"])
+  })
+
+  it('still warms, and resolves, when check() cannot parse a spec', async () => {
+    const check = () => {
+      throw new SyntaxError('Could not resolve')
+    }
+
+    await expect(loadedFaces("'Mono, Custom', monospace", check)).resolves.toEqual([
+      "'Mono, Custom'",
+      "'JetBrains Mono'"
+    ])
   })
 })
 

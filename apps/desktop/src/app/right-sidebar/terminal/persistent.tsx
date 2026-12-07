@@ -1,68 +1,35 @@
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
-import {
-  type ComponentType,
-  type CSSProperties,
-  lazy,
-  Suspense,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState
-} from 'react'
+import { type CSSProperties, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { isElementInHiddenPane, PANE_HIDDEN_ATTR } from '@/components/pane-shell/pane-visibility'
 import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { markRightPanePerf } from '@/debug/right-pane-events'
 import { browserUiScale } from '@/lib/browser-zoom'
+import { lazyView } from '@/lib/lazy-view'
 import { createRendererLoopPauseController } from '@/lib/renderer-loop-pause'
 import { $paneStates } from '@/store/panes'
 
 import { $terminalTakeover } from '../store'
 
 import { ensureTerminal } from './terminals'
-import type { TerminalWorkspace } from './workspace'
 
-interface WorkspaceModule {
-  TerminalWorkspace: typeof TerminalWorkspace
-}
-
-type WorkspaceComponent = ComponentType<{ onAddSelectionToChat: (text: string, label?: string) => void }>
-
-let workspaceModule: WorkspaceModule | null = null
-let workspaceLoad: Promise<WorkspaceModule> | null = null
-
-function loadTerminalWorkspace(): Promise<WorkspaceModule> {
-  workspaceLoad ??= import('./workspace').then(mod => (workspaceModule = mod))
-
-  return workspaceLoad
-}
-
-const LazyTerminalWorkspace = lazy(async () => ({ default: (await loadTerminalWorkspace()).TerminalWorkspace }))
+// lazyView renders the preloaded component in the same commit and drops a
+// failed warm-up, so the open after a download problem fetches again.
+const TerminalWorkspaceView = lazyView(async () => (await import('./workspace')).TerminalWorkspace)
 
 /** Fetch the workspace chunk once the window is idle after boot. It stays out of the startup
  *  bundle, and a first reveal after this has run mounts xterm in its own commit instead of
  *  suspending on the chunk. */
 export function scheduleTerminalWorkspacePreload(): void {
-  const run = () => void loadTerminalWorkspace()
+  // A failed warm-up is retried by the open itself.
+  const run = () => void TerminalWorkspaceView.preload().catch(() => {})
 
   if (typeof window.requestIdleCallback === 'function') {
     window.requestIdleCallback(run, { timeout: 5000 })
   } else {
     window.setTimeout(run, 2000)
   }
-}
-
-/** Mounted when the terminal first opens. The component is chosen once: the preloaded module
- *  renders in this commit, and a reveal that beats the preload suspends on the chunk. */
-function WorkspaceHost({ onAddSelectionToChat }: { onAddSelectionToChat: (text: string, label?: string) => void }) {
-  const [Workspace] = useState<WorkspaceComponent>(() => workspaceModule?.TerminalWorkspace ?? LazyTerminalWorkspace)
-
-  return (
-    <Suspense fallback={null}>
-      <Workspace onAddSelectionToChat={onAddSelectionToChat} />
-    </Suspense>
-  )
 }
 
 /**
@@ -134,9 +101,9 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
 
   useEffect(() => {
     if (terminalTakeover && ready) {
-      const boot = ((window as Window & { __TERMINAL_BOOT__?: Record<string, number> }).__TERMINAL_BOOT__ ??= {})
+      const boot = (window as Window & { __TERMINAL_BOOT__?: Record<string, number> }).__TERMINAL_BOOT__
 
-      if (boot.mounted === undefined) {
+      if (boot && boot.mounted === undefined) {
         boot.mounted = performance.now()
       }
 
@@ -399,7 +366,11 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
   // conhost on Windows. After that `mounted` latches: shells persist while hidden.
   return (
     <div aria-hidden={!visible} data-persistent-terminal="" inert={!visible} style={style}>
-      {mounted && <WorkspaceHost onAddSelectionToChat={onAddSelectionToChat} />}
+      {mounted && (
+        <Suspense fallback={null}>
+          <TerminalWorkspaceView onAddSelectionToChat={onAddSelectionToChat} />
+        </Suspense>
+      )}
     </div>
   )
 }

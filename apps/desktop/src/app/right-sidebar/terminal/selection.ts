@@ -82,20 +82,21 @@ export function terminalTheme(mode: 'light' | 'dark', palette?: DesktopTerminalP
 }
 
 // One probe per turn. Mounting the user terminal and the agent mirror each
-// resolved the surface, and each probe flushed layout. The theme effect reads
-// again on the next frame, after ThemeProvider has repainted the CSS variables,
-// so the cache dies at that frame instead of keeping the pre-paint color.
+// resolved the surface, and each probe flushed layout. Clearing on a microtask
+// shares one probe across synchronous calls in the same commit without racing
+// FIFO next-frame theme-switch rAF callbacks.
 let cachedSurface: string | null = null
-let surfaceCacheFrame = 0
+let surfaceCacheScheduled = false
 
-function dropSurfaceCacheNextFrame(): void {
-  if (surfaceCacheFrame !== 0 || typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+function dropSurfaceCacheAfterTurn(): void {
+  if (surfaceCacheScheduled) {
     return
   }
 
-  surfaceCacheFrame = window.requestAnimationFrame(() => {
+  surfaceCacheScheduled = true
+  queueMicrotask(() => {
     cachedSurface = null
-    surfaceCacheFrame = 0
+    surfaceCacheScheduled = false
   })
 }
 
@@ -118,12 +119,15 @@ export function resolveSurfaceColor(fallback: string): string {
   document.body.appendChild(probe)
   const resolved = getComputedStyle(probe).backgroundColor
   probe.remove()
-  const surface = resolved && resolved !== 'rgba(0, 0, 0, 0)' ? resolved : fallback
 
-  cachedSurface = surface
-  dropSurfaceCacheNextFrame()
+  if (!resolved || resolved === 'rgba(0, 0, 0, 0)') {
+    return fallback
+  }
 
-  return surface
+  cachedSurface = resolved
+  dropSurfaceCacheAfterTurn()
+
+  return resolved
 }
 
 export { isMacPlatform }

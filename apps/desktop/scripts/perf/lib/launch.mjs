@@ -176,7 +176,7 @@ function stopIsolatedGateway(home) {
 
   const pid = record?.pid
 
-  if (record?.kind !== 'hermes-gateway' || !Number.isInteger(pid) || !sameDir(record.hermes_home, home)) {
+  if (record?.kind !== 'hermes-gateway' || !Number.isInteger(pid) || pid <= 0 || !sameDir(record.hermes_home, home)) {
     return
   }
 
@@ -184,7 +184,7 @@ function stopIsolatedGateway(home) {
   // record describes, by the start-time fingerprint gateway/status.py wrote.
   const birth = processBirth(pid)
 
-  if (birth === null || !Number.isFinite(record.start_time) || Math.abs(birth - record.start_time) > 200) {
+  if (!Number.isFinite(birth) || !Number.isFinite(record.start_time) || Math.abs(birth - record.start_time) > 200) {
     return
   }
 
@@ -228,7 +228,7 @@ function processBirth(pid) {
 
   // macOS: `ps` reports the start to the second.
   const { stdout } = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' })
-  const ms = Date.parse(stdout.trim())
+  const ms = Date.parse((stdout ?? '').trim())
 
   return Number.isFinite(ms) ? Math.round(ms / 10) : null
 }

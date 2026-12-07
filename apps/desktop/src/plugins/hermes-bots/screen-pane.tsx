@@ -12,7 +12,16 @@
  * attaches is bounded to a few rapid retries before the error state.
  */
 
-import { Button, Codicon, EmptyState, GlyphSpinner, host, Tip, useValue } from '@hermes/plugin-sdk'
+import {
+  Button,
+  Codicon,
+  EmptyState,
+  GlyphSpinner,
+  host,
+  onBrowserZoomSettled,
+  Tip,
+  useValue
+} from '@hermes/plugin-sdk'
 import type { RpcEvent } from '@hermes/plugin-sdk'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
@@ -116,45 +125,15 @@ function bindClientDomHooks(
   }
 
   pasteTarget.addEventListener('paste', handlePaste)
-
-  let raf1 = 0
-  let raf2 = 0
-
-  const cancelZoomFrames = () => {
-    if (raf1) {
-      window.cancelAnimationFrame(raf1)
-      raf1 = 0
-    }
-
-    if (raf2) {
-      window.cancelAnimationFrame(raf2)
-      raf2 = 0
-    }
-  }
-
-  const rescale = () => {
+  const offZoom = onBrowserZoomSettled(() => {
     if (isCurrent()) {
       client.scaleViewport = true
     }
-  }
-
-  // Blink lags container-subtree rects by up to two frames after root style.zoom changes.
-  const offZoom = window.hermesDesktop?.zoom?.onChanged?.(() => {
-    cancelZoomFrames()
-    raf1 = window.requestAnimationFrame(() => {
-      raf1 = 0
-      rescale()
-      raf2 = window.requestAnimationFrame(() => {
-        raf2 = 0
-        rescale()
-      })
-    })
   })
 
   return () => {
     pasteTarget.removeEventListener('paste', handlePaste)
-    cancelZoomFrames()
-    offZoom?.()
+    offZoom()
   }
 }
 

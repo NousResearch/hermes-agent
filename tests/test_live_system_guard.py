@@ -305,3 +305,42 @@ def test_adopt_tmux_orphans_preserves_outer_subreaper_when_nested():
         assert _linux_child_subreaper_flag() == 1
     assert _linux_child_subreaper_flag() == before
 
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("fail_on", ["get", "set_on", "set_off"])
+def test_adopt_tmux_orphans_raises_oserror_on_prctl_failure(monkeypatch, fail_on):
+    from tests.e2e.core.cli_tmux import _classic
+
+    calls: list[tuple[int, int]] = []
+    reaped: list[set[int]] = []
+
+    class _FakeLibc:
+        def prctl(self, op, arg2, *_rest):
+            op_val = op.value
+            if op_val == _classic._PR_GET_CHILD_SUBREAPER:
+                calls.append((op_val, 0))
+                return -1 if fail_on == "get" else 0
+            arg_val = arg2.value
+            calls.append((op_val, arg_val))
+            if fail_on == "set_on" and arg_val == 1:
+                return -1
+            if fail_on == "set_off" and arg_val == 0:
+                return -1
+            return 0
+
+    monkeypatch.setattr(_classic.ctypes, "CDLL", lambda *_a, **_kw: _FakeLibc())
+    monkeypatch.setattr(_classic, "_reap_zombie_children", lambda exclude=frozenset(): reaped.append(set(exclude)))
+
+    entered = False
+    with pytest.raises(OSError, match="prctl"):
+        with _classic.adopt_tmux_orphans():
+            entered = True
+
+    if fail_on in ("get", "set_on"):
+        assert not entered
+        assert not reaped
+    else:
+        assert entered
+        assert len(reaped) == 1
+    if fail_on == "get":
+        assert calls == [(_classic._PR_GET_CHILD_SUBREAPER, 0)]

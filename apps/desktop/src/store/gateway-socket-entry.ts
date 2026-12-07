@@ -145,6 +145,10 @@ export async function joinedDialOpened(entry: Secondary, wake: boolean): Promise
       entry.connectPromise = null
     }
 
+    // The joined automatic dial may have parked the entry (a sleeping Cloud machine): the user's
+    // own open re-arms it, or the socket it opens next would be closed at once.
+    entry.wantOpen = true
+
     return false
   }
 }

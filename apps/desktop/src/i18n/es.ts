@@ -27,6 +27,7 @@ import { esPluginUpdate } from './es_plugin_update'
 import { esPluginUpdateAll } from './es_plugin_update_all'
 import { esPreviewWeb } from './es_preview_web'
 import { esProjects } from './es_projects'
+import { esReviewContext } from './es_review_context'
 import { esSharedMetrics } from './es_shared_metrics'
 import { esThemePicker } from './es_theme_picker'
 import { esUpdateChannel } from './es_update_channel'
@@ -4296,9 +4297,7 @@ export const esOverrides = {
       noChanges: 'Sin cambios',
       notRepo: 'No es un repositorio Git',
       noDiff: 'No hay diferencias que mostrar',
-      scopeUncommitted: 'Sin confirmar',
-      scopeBranch: 'Rama',
-      scopeLastTurn: 'Último turno',
+      ...esReviewContext,
       commit: 'Hacer commit',
       commitAndPush: 'Hacer commit y enviar',
       commitPlaceholder: (shortcut: string) => `Mensaje (${shortcut} para hacer commit)`,

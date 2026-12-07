@@ -26,6 +26,7 @@ import { dePluginUpdate } from './de_plugin_update'
 import { dePluginUpdateAll } from './de_plugin_update_all'
 import { dePreviewWeb } from './de_preview_web'
 import { deProjects } from './de_projects'
+import { deReviewContext } from './de_review_context'
 import { deSharedMetrics } from './de_shared_metrics'
 import { deThemePicker } from './de_theme_picker'
 import { deUpdateChannel } from './de_update_channel'
@@ -4305,9 +4306,7 @@ export const deOverrides = {
       noChanges: 'Keine Änderungen',
       notRepo: 'Kein git-Repository',
       noDiff: 'Kein Diff zum Anzeigen',
-      scopeUncommitted: 'Nicht committet',
-      scopeBranch: 'Branch',
-      scopeLastTurn: 'Letzte Runde',
+      ...deReviewContext,
       commit: 'Commit',
       commitAndPush: 'Commit & Push',
       commitPlaceholder: shortcut => `Nachricht (${shortcut} zum Committen)`,

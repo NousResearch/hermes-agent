@@ -1,18 +1,25 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesReviewFile } from '@/global'
 import { I18nProvider } from '@/i18n'
 import { $panesFlipped } from '@/store/layout'
 import {
+  $reviewDetectedRepos,
   $reviewDiff,
+  $reviewDiffFromTurn,
   $reviewDiffLoading,
+  $reviewFallbackMode,
   $reviewFiles,
   $reviewIsRepo,
   $reviewLoading,
+  $reviewOpen,
   $reviewScope,
+  $reviewScopeCwd,
+  $reviewScopeSource,
   $reviewSelectedPath
 } from '@/store/review'
+import { $currentCwd } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { ReviewPane } from './index'
@@ -37,19 +44,35 @@ function renderPane() {
 describe('ReviewPane header gating', () => {
   beforeEach(() => {
     $panesFlipped.set(false)
+    $reviewOpen.set(false)
+    $currentCwd.set('/repo-a')
+    $reviewScopeCwd.set(null)
+    $reviewScopeSource.set('session')
+    $reviewDetectedRepos.set([])
     $reviewFiles.set([file('a.ts')])
     $reviewIsRepo.set(true)
     $reviewLoading.set(false)
     $reviewDiff.set(null)
+    $reviewDiffFromTurn.set(false)
     $reviewDiffLoading.set(false)
+    $reviewFallbackMode.set(false)
     $reviewSelectedPath.set(null)
     $reviewScope.set('uncommitted')
   })
 
   afterEach(() => {
     cleanup()
+    $reviewOpen.set(false)
     $reviewFiles.set([])
     $reviewScope.set('uncommitted')
+    $reviewScopeCwd.set(null)
+    $reviewScopeSource.set('session')
+    $reviewDetectedRepos.set([])
+    $reviewFallbackMode.set(false)
+    $reviewDiffFromTurn.set(false)
+    $reviewSelectedPath.set(null)
+    $reviewDiff.set(null)
+    delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
   })
 
   // Main caps the selected file's diff at 55% under the tree; the redesign's panel gives it 2/3.
@@ -103,5 +126,77 @@ describe('ReviewPane header gating', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Uncommitted' }))
 
     expect($reviewScope.get()).toBe('uncommitted')
+  })
+
+  it('hides git repo chrome and empty scope tabs when cwd is not a git repo', () => {
+    $reviewIsRepo.set(false)
+    $reviewFallbackMode.set(false)
+    $reviewFiles.set([])
+
+    renderPane()
+
+    expect(screen.getByText('Not a git repository')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Uncommitted' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Branch' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Last turn' })).toBeNull()
+    expect(screen.queryByLabelText('Stage all')).toBeNull()
+  })
+
+  it('renders captured turn diff read-only in FileDiffPanel without git scope tabs on non-repo fallback', () => {
+    $reviewIsRepo.set(false)
+    $reviewFallbackMode.set(true)
+    $reviewDiffFromTurn.set(true)
+    $reviewFiles.set([file('/home/user/.hermes/config.yaml')])
+    $reviewSelectedPath.set('/home/user/.hermes/config.yaml')
+    $reviewDiff.set('@@ -1 +1 @@\n-old_value\n+new_value')
+
+    const { container } = renderPane()
+
+    // No empty git tabs or working-tree commit controls for a non-repo turn diff.
+    expect(screen.queryByRole('button', { name: 'Uncommitted' })).toBeNull()
+    expect(screen.queryByLabelText('Stage all')).toBeNull()
+    expect(screen.queryByText('Commit')).toBeNull()
+
+    // Clearly labeled as a read-only turn diff and renders the diff panel.
+    expect(container.querySelector('[data-slot="review-turn-diff-badge"]')?.textContent).toBe('Turn diff · Read-only')
+    expect(container.querySelector('[data-slot="file-diff-panel"]')).not.toBeNull()
+    expect(screen.getByText(/Read-only turn diff/)).toBeTruthy()
+  })
+
+  it('shows active repo/worktree name and lets the user return to session cwd or switch repos', () => {
+    const list = vi.fn(async () => ({ base: null, files: [] }))
+
+    ;(window as unknown as { hermesDesktop?: unknown }).hermesDesktop = {
+      git: {
+        review: {
+          diff: vi.fn(async () => ''),
+          list,
+          revParse: vi.fn(async () => null),
+          shipInfo: vi.fn(async () => ({ ghReady: false, pr: null }))
+        }
+      },
+      gitRoot: vi.fn(async (p: string) => p)
+    }
+
+    $currentCwd.set('/home/user/repo-a')
+    $reviewScopeCwd.set('/home/user/worktrees/feat-b')
+    $reviewScopeSource.set('turn')
+    $reviewDetectedRepos.set(['/home/user/worktrees/feat-b', '/home/user/repo-c'])
+
+    renderPane()
+
+    // Repo bar shows the active worktree name and offers a repo switcher + return button.
+    const switcher = screen.getByRole('button', { name: /Switch repository: feat-b/ })
+    expect(switcher).toBeTruthy()
+
+    // Switch to another detected repo via the dropdown.
+    fireEvent.keyDown(switcher, { key: 'Enter' })
+    fireEvent.click(screen.getByRole('menuitem', { name: /repo-c/ }))
+    expect($reviewScopeCwd.get()).toBe('/home/user/repo-c')
+
+    // Return to the chat folder via the one-click return button.
+    fireEvent.click(screen.getByLabelText('Return to chat folder'))
+    expect($reviewScopeCwd.get()).toBeNull()
+    expect($reviewScopeSource.get()).toBe('session')
   })
 })

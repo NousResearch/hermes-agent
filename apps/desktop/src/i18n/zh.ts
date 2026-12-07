@@ -28,6 +28,7 @@ import { zhPluginUpdate } from './zh_plugin_update'
 import { zhPluginUpdateAll } from './zh_plugin_update_all'
 import { zhPreviewWeb } from './zh_preview_web'
 import { zhProjects } from './zh_projects'
+import { zhReviewContext } from './zh_review_context'
 import { zhSharedMetrics } from './zh_shared_metrics'
 import { zhThemePicker } from './zh_theme_picker'
 import { zhUpdateChannel } from './zh_update_channel'
@@ -3755,10 +3756,7 @@ export const zhOverrides = {
       noChanges: '没有更改',
       notRepo: '不是 Git 仓库',
       noDiff: '没有可显示的差异',
-      scopeUncommitted: '未提交',
-      scopeBranch: '分支',
-      scopeLastTurn: '上一轮',
-      readOnlyScope: '只读视图 — 暂存、还原和提交操作仅适用于“未提交”',
+      ...zhReviewContext,
       commit: '提交',
       commitAndPush: '提交并推送',
       commitPlaceholder: shortcut => `信息（${shortcut} 提交）`,

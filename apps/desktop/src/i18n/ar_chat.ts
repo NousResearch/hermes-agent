@@ -1,3 +1,4 @@
+import { arReviewContext } from './ar_review_context'
 import type { TranslationOverrides } from './define-locale'
 
 export const arChat = {
@@ -322,10 +323,7 @@ export const arChat = {
       noChanges: 'لا توجد تغييرات',
       notRepo: 'ليس مستودع git',
       noDiff: 'لا يوجد فرق لعرضه',
-      scopeUncommitted: 'غير مُودَع',
-      scopeBranch: 'فرع',
-      scopeLastTurn: 'آخر دور',
-      readOnlyScope: 'عرض للقراءة فقط — التخزين المؤقت والاستعادة والإيداع تنطبق على غير المُودَع',
+      ...arReviewContext,
       commit: 'إيداع',
       commitAndPush: 'إيداع ودفع',
       commitPlaceholder: shortcut => `رسالة (${shortcut} للإيداع)`,

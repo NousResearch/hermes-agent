@@ -7,8 +7,11 @@ import type { HermesReviewFile, HermesReviewShipInfo } from '@/global'
 import {
   $reviewCommitDefault,
   $reviewCommitMsgBusy,
+  $reviewDetectedRepos,
   $reviewDiff,
+  $reviewDiffFromTurn,
   $reviewDiffLoading,
+  $reviewFallbackMode,
   $reviewFiles,
   $reviewIsRepo,
   $reviewLoading,
@@ -17,11 +20,14 @@ import {
   $reviewRevertTarget,
   $reviewScope,
   $reviewScopeCwd,
+  $reviewScopeSource,
   $reviewScopeTarget,
   $reviewSelectedPath,
   $reviewShipBusy,
   $reviewShipInfo,
   $reviewTurnBase,
+  $reviewTurnFiles,
+  $reviewTurnRoots,
   clearReviewSelection,
   closeReview,
   commitChanges,
@@ -33,14 +39,17 @@ import {
   refreshReview,
   refreshShipInfo,
   requestRevert,
+  resetReviewScopeToSession,
   revealReview,
   revertReviewFile,
   selectReviewFile,
+  selectReviewScope,
   stageReviewFile,
+  switchReviewRepo,
   toggleReview,
   unstageReviewFile
 } from './review'
-import { $busy, $currentCwd } from './session'
+import { $activeSessionId, $busy, $connection, $currentCwd, $selectedStoredSessionId } from './session'
 import { $sessionStates } from './session-states'
 
 // requestOneShot is the only cross-module dependency that must be faked (it
@@ -116,8 +125,17 @@ beforeEach(() => {
   $reviewScope.set('uncommitted')
   $reviewTurnBase.set({})
   $reviewScopeCwd.set(null)
+  $reviewScopeSource.set('session')
   $reviewScopeTarget.set('main')
+  $reviewDetectedRepos.set([])
+  $reviewTurnFiles.set([])
+  $reviewTurnRoots.set({})
+  $reviewFallbackMode.set(false)
+  $reviewDiffFromTurn.set(false)
+  $connection.set({ mode: 'local' } as never)
   $currentCwd.set('/repo')
+  $selectedStoredSessionId.set(null)
+  $activeSessionId.set(null)
   $busy.set(false)
   $sessionStates.set({})
 })
@@ -125,6 +143,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.clearAllTimers()
   vi.useRealTimers()
+  delete document.documentElement.dataset.hermesDesktopHost
   delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
 })
 
@@ -719,5 +738,348 @@ describe('mutation gating', () => {
     await stageReviewFile('a.ts')
 
     expect(review.stage).toHaveBeenCalledWith('/repo', 'a.ts')
+  })
+
+  it('blocks mutations and revert confirm in turn-diff fallback mode', async () => {
+    const review = stubReview()
+    $reviewScope.set('uncommitted')
+    $reviewFallbackMode.set(true)
+
+    await stageReviewFile('a.ts')
+    await unstageReviewFile('a.ts')
+    await revertReviewFile('a.ts')
+    requestRevert('a.ts')
+
+    expect(review.stage).not.toHaveBeenCalled()
+    expect(review.unstage).not.toHaveBeenCalled()
+    expect(review.revert).not.toHaveBeenCalled()
+    expect($reviewRevertTarget.get()).toBeUndefined()
+  })
+})
+
+describe('non-repo detection, repo resolution, smart scope fallback, and turn diffs', () => {
+  const turnFile = (path: string, diff = '@@ -1 +1 @@\n-old\n+new') => ({
+    added: 1,
+    diffs: [diff],
+    name: path.split('/').pop() ?? path,
+    path,
+    removed: 1
+  })
+
+  it('sets $reviewIsRepo false when desktopGitRoot reports cwd is not a git repo', async () => {
+    stubReview({ list: vi.fn(async () => ({ base: null, files: [] })) })
+    ;(window as unknown as { hermesDesktop: Record<string, unknown> }).hermesDesktop.gitRoot = vi.fn(async () => null)
+
+    $currentCwd.set('/home/user')
+    $reviewOpen.set(true)
+
+    await refreshReview()
+
+    expect($reviewIsRepo.get()).toBe(false)
+    expect($reviewFiles.get()).toEqual([])
+    expect($reviewLoading.get()).toBe(false)
+  })
+
+  it('re-homes Review from Repo A to Repo B without corrupting Repo A and resets on session change', async () => {
+    const review = stubReview({
+      diff: vi.fn(async (cwd: string, p: string) => `diff:${cwd}:${p}`),
+      list: vi.fn(async (cwd: string) => ({
+        base: null,
+        files: cwd === '/repo-b' ? [file('src/b.ts')] : [file('src/a.ts')]
+      }))
+    })
+    ;(window as unknown as { hermesDesktop: Record<string, unknown> }).hermesDesktop.gitRoot = vi.fn(
+      async (p: string) => (p.startsWith('/repo-b') ? '/repo-b' : '/repo-a')
+    )
+
+    $currentCwd.set('/repo-a')
+    $selectedStoredSessionId.set('session-1')
+    openReview()
+    await refreshReview()
+    await selectReviewFile(file('src/a.ts'))
+
+    expect($reviewDiff.get()).toBe('diff:/repo-a:src/a.ts')
+
+    await openReviewForPath('/repo-b/src/b.ts', null, 'main', {
+      baseCwd: '/repo-a',
+      turnFiles: [turnFile('/repo-b/src/b.ts')]
+    })
+
+    expect($currentCwd.get()).toBe('/repo-a')
+    expect($reviewScopeCwd.get()).toBe('/repo-b')
+    expect($reviewScopeSource.get()).toBe('turn')
+    expect($reviewSelectedPath.get()).toBe('src/b.ts')
+    expect($reviewDiff.get()).toBe('diff:/repo-b:src/b.ts')
+
+    // Switching sessions clears the turn-pinned repo so the new session isn't stuck on Repo B.
+    $selectedStoredSessionId.set('session-2')
+
+    expect($reviewScopeCwd.get()).toBeNull()
+    expect($reviewScopeSource.get()).toBe('session')
+    expect($reviewDetectedRepos.get()).toEqual([])
+    expect(review.list).toHaveBeenCalledWith('/repo-b', 'uncommitted', null)
+  })
+
+  it('auto-falls back from uncommitted to lastTurn when edits were committed and baseline exists', async () => {
+    const review = stubReview({
+      diff: vi.fn(async (_cwd: string, _p: string, scope: string) => `diff-${scope}`),
+      list: vi.fn(async (_cwd: string, scope: string) => ({
+        base: scope === 'lastTurn' ? 'base-sha' : null,
+        files: scope === 'lastTurn' ? [file('src/committed.ts')] : []
+      }))
+    })
+    ;(window as unknown as { hermesDesktop: Record<string, unknown> }).hermesDesktop.gitRoot = vi.fn(
+      async () => '/repo'
+    )
+
+    $reviewTurnBase.set({ '/repo': 'base-sha' })
+
+    await openReviewForPath('/repo/src/committed.ts', null, 'main', {
+      baseCwd: '/repo',
+      turnFiles: [turnFile('/repo/src/committed.ts')]
+    })
+
+    expect($reviewScope.get()).toBe('lastTurn')
+    expect($reviewSelectedPath.get()).toBe('src/committed.ts')
+    expect($reviewDiff.get()).toBe('diff-lastTurn')
+    expect(review.list).toHaveBeenCalledWith('/repo', 'uncommitted', null)
+    expect(review.list).toHaveBeenCalledWith('/repo', 'lastTurn', 'base-sha')
+  })
+
+  it('auto-falls back to branch when uncommitted is clean and no lastTurn baseline exists', async () => {
+    const worktree = '/home/user/worktrees/committed-branch'
+    const review = stubReview({
+      diff: vi.fn(async (_cwd: string, _p: string, scope: string) => `diff-${scope}`),
+      list: vi.fn(async (_cwd: string, scope: string) => ({
+        base: scope === 'branch' ? 'merge-base' : null,
+        files: scope === 'branch' ? [file('src/feature.ts')] : []
+      }))
+    })
+    ;(window as unknown as { hermesDesktop: Record<string, unknown> }).hermesDesktop.gitRoot = vi.fn(
+      async (p: string) => (p.startsWith(worktree) ? worktree : null)
+    )
+
+    $currentCwd.set('/home/user')
+
+    await openReviewForPath(`${worktree}/src/feature.ts`, null, 'main', {
+      baseCwd: '/home/user',
+      turnFiles: [turnFile(`${worktree}/src/feature.ts`)]
+    })
+
+    expect($reviewScopeCwd.get()).toBe(worktree)
+    expect($reviewScope.get()).toBe('branch')
+    expect($reviewSelectedPath.get()).toBe('src/feature.ts')
+    expect($reviewDiff.get()).toBe('diff-branch')
+    expect(review.list).toHaveBeenCalledWith(worktree, 'uncommitted', null)
+    expect(review.list).toHaveBeenCalledWith(worktree, 'branch', null)
+  })
+
+  it('falls back to read-only turn diff when git has no diff across all three scopes', async () => {
+    const captured = '--- a/src/merged.ts\n+++ b/src/merged.ts\n@@ -1 +1 @@\n-old\n+merged'
+    stubReview({
+      diff: vi.fn(async () => ''),
+      list: vi.fn(async () => ({ base: null, files: [] }))
+    })
+    ;(window as unknown as { hermesDesktop: Record<string, unknown> }).hermesDesktop.gitRoot = vi.fn(
+      async () => '/repo'
+    )
+
+    await openReviewForPath('/repo/src/merged.ts', null, 'main', {
+      baseCwd: '/repo',
+      turnFiles: [turnFile('/repo/src/merged.ts', captured)]
+    })
+
+    expect($reviewIsRepo.get()).toBe(true)
+    expect($reviewFallbackMode.get()).toBe(true)
+    expect($reviewDiffFromTurn.get()).toBe(true)
+    expect($reviewSelectedPath.get()).toBe('src/merged.ts')
+    expect($reviewDiff.get()).toBe(captured)
+
+    // Switching manually to Last turn when no git baseline exists still surfaces the captured turn diff.
+    selectReviewScope('lastTurn')
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect($reviewFallbackMode.get()).toBe(true)
+    expect($reviewFiles.get().map(f => f.path)).toEqual(['src/merged.ts'])
+  })
+
+  it('switches between multiple detected repos and resets cleanly to session folder', async () => {
+    stubReview({
+      diff: vi.fn(async (cwd: string, p: string) => `diff:${cwd}:${p}`),
+      list: vi.fn(async (cwd: string) => ({
+        base: null,
+        files: cwd === '/repo-a' ? [file('a.ts')] : cwd === '/repo-b' ? [file('b.ts')] : []
+      }))
+    })
+    ;(window as unknown as { hermesDesktop: Record<string, unknown> }).hermesDesktop.gitRoot = vi.fn(
+      async (p: string) => (p.startsWith('/repo-a') ? '/repo-a' : p.startsWith('/repo-b') ? '/repo-b' : null)
+    )
+
+    $currentCwd.set('/home/user')
+    revealReview(null, 'main', {
+      baseCwd: '/home/user',
+      turnFiles: [turnFile('/repo-a/a.ts'), turnFile('/repo-b/b.ts')]
+    })
+
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect($reviewDetectedRepos.get()).toEqual(['/repo-a', '/repo-b'])
+    expect($reviewScopeCwd.get()).toBe('/repo-a')
+    expect($reviewFiles.get().map(f => f.path)).toEqual(['a.ts'])
+
+    await switchReviewRepo('/repo-b')
+
+    expect($reviewScopeCwd.get()).toBe('/repo-b')
+    expect($reviewFiles.get().map(f => f.path)).toEqual(['b.ts'])
+
+    resetReviewScopeToSession()
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect($reviewScopeCwd.get()).toBeNull()
+    expect($reviewIsRepo.get()).toBe(false)
+  })
+
+  it('works over the remote/Webapp REST gateway without Electron-only gitRoot IPC', async () => {
+    const worktree = '/srv/worktrees/webapp-branch'
+    const api = vi.fn(async (req: { path: string }) => {
+      if (req.path.startsWith('/api/fs/git-root?')) {
+        return { root: req.path.includes('webapp-branch') ? worktree : null }
+      }
+
+      if (req.path.startsWith('/api/git/review/list?')) {
+        return { base: null, files: [file('src/web.ts')] }
+      }
+
+      if (req.path.startsWith('/api/git/review/diff?')) {
+        return { diff: '@@ -1 +1 @@\n-before\n+after' }
+      }
+
+      if (req.path.startsWith('/api/git/review/ship-info?')) {
+        return { ghReady: false, pr: null }
+      }
+
+      return {}
+    })
+
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    $connection.set({ mode: 'remote', profile: 'remote-box' } as never)
+    ;(window as unknown as { hermesDesktop?: unknown }).hermesDesktop = { api }
+    $currentCwd.set('/home/user')
+
+    await openReviewForPath(`${worktree}/src/web.ts`, null, 'main', {
+      baseCwd: '/home/user',
+      turnFiles: [turnFile(`${worktree}/src/web.ts`)]
+    })
+
+    expect($reviewScopeCwd.get()).toBe(worktree)
+    expect($reviewSelectedPath.get()).toBe('src/web.ts')
+    expect($reviewDiff.get()).toBe('@@ -1 +1 @@\n-before\n+after')
+    expect(api).toHaveBeenCalledWith(expect.objectContaining({ path: expect.stringContaining('/api/fs/git-root?path=') }))
+    expect(api).toHaveBeenCalledWith(
+      expect.objectContaining({ path: expect.stringContaining('/api/git/review/list?') })
+    )
+    expect(api).toHaveBeenCalledWith(
+      expect.objectContaining({ path: expect.stringContaining('/api/git/review/diff?') })
+    )
+  })
+
+  it('preserves tile-pinned review when primary session switches', async () => {
+    stubReview({
+      list: vi.fn(async () => ({ base: null, files: [file('tile.ts')] }))
+    })
+    $selectedStoredSessionId.set('primary-1')
+    openReview('/tile-worktree', 'tile:1')
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    $selectedStoredSessionId.set('primary-2')
+    $activeSessionId.set('rt-2')
+
+    expect($reviewScopeCwd.get()).toBe('/tile-worktree')
+    expect($reviewScopeSource.get()).toBe('tile')
+    expect($reviewScopeTarget.get()).toBe('tile:1')
+  })
+
+  it('keeps primary session tracking when openReview receives $currentCwd with main target', async () => {
+    const review = stubReview({
+      list: vi.fn(async (cwd: string) => ({
+        base: null,
+        files: cwd === '/home/user/project-repo' ? [file('docs/guide.md')] : []
+      }))
+    })
+    ;(window as unknown as { hermesDesktop: Record<string, unknown> }).hermesDesktop.gitRoot = vi.fn(
+      async (p: string) => (p === '/home/user/project-repo' ? p : null)
+    )
+
+    // Portal's `+` menu calls openReview($focusedWorkspaceCwd) while on a non-repo primary chat.
+    $currentCwd.set('/home/user')
+    openReview('/home/user')
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect($reviewScopeCwd.get()).toBeNull()
+    expect($reviewScopeSource.get()).toBe('session')
+    expect($reviewIsRepo.get()).toBe(false)
+
+    // Switching primary chat to a git repo updates Review instead of staying frozen on /home/user.
+    $currentCwd.set('/home/user/project-repo')
+    await new Promise(resolve => setTimeout(resolve, 150))
+
+    expect($reviewIsRepo.get()).toBe(true)
+    expect($reviewFiles.get().map(f => f.path)).toEqual(['docs/guide.md'])
+    expect(review.list).toHaveBeenCalledWith('/home/user/project-repo', 'uncommitted', null)
+  })
+
+  it('refreshes stale non-repo state when $reviewOpen flips true directly or connection switches', async () => {
+    const worktree = '/home/user/project-repo'
+    let activeHost = 'gateway-a'
+    const api = vi.fn(async (req: { path: string }) => {
+      if (req.path.startsWith('/api/fs/git-root?')) {
+        return { root: activeHost === 'gateway-b' ? worktree : null }
+      }
+
+      if (req.path.startsWith('/api/git/review/list?')) {
+        return {
+          base: activeHost === 'gateway-b' ? 'origin/main' : null,
+          files: activeHost === 'gateway-b' ? [file('docs/guide.md')] : []
+        }
+      }
+
+      if (req.path.startsWith('/api/git/review/ship-info?')) {
+        return { ghReady: false, pr: null }
+      }
+
+      return {}
+    })
+
+    ;(window as unknown as { hermesDesktop?: unknown }).hermesDesktop = { api }
+    $connection.set({ connectionId: 'gateway-a', mode: 'remote', profile: 'default' } as never)
+    $currentCwd.set(worktree)
+    $reviewIsRepo.set(false)
+
+    // Direct `$reviewOpen.set(true)` (chat-tool-panel restore) triggers a refresh against current connection.
+    $reviewOpen.set(true)
+    await new Promise(resolve => setTimeout(resolve, 150))
+    expect($reviewIsRepo.get()).toBe(false)
+
+    // Switching connection to gateway-b re-runs refreshReview and detects the repo.
+    activeHost = 'gateway-b'
+    $connection.set({ connectionId: 'gateway-b', mode: 'remote', profile: 'default' } as never)
+    await new Promise(resolve => setTimeout(resolve, 150))
+
+    expect($reviewIsRepo.get()).toBe(true)
+    expect($reviewFiles.get().map(f => f.path)).toEqual(['docs/guide.md'])
+  })
+
+  it('keeps $reviewIsRepo true when review.list returns files or a base even if gitRoot returns null', async () => {
+    stubReview({
+      list: vi.fn(async () => ({ base: 'origin/main', files: [file('docs/guide.md')] }))
+    })
+    ;(window as unknown as { hermesDesktop: Record<string, unknown> }).hermesDesktop.gitRoot = vi.fn(async () => null)
+
+    $currentCwd.set('/home/user/project-repo')
+    $reviewOpen.set(true)
+    await refreshReview()
+
+    expect($reviewIsRepo.get()).toBe(true)
+    expect($reviewFiles.get().map(f => f.path)).toEqual(['docs/guide.md'])
   })
 })

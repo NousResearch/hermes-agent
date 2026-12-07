@@ -285,10 +285,10 @@ export async function readDesktopFileDataUrlLocalFirst(path: string): Promise<st
 }
 
 export async function desktopGitRoot(path: string): Promise<string | null> {
-  const desktop = bridge()
-
   if (!isDesktopFsRemoteMode()) {
-    return desktop.gitRoot ? desktop.gitRoot(path) : null
+    const desktop = typeof window === 'undefined' ? undefined : window.hermesDesktop
+
+    return desktop?.gitRoot ? desktop.gitRoot(path) : null
   }
 
   return (await remoteFsApi<{ root: string | null }>(fsPath('git-root', path))).root

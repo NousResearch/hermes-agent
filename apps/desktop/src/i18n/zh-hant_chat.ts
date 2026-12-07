@@ -1,4 +1,5 @@
 import type { TranslationOverrides } from './define-locale'
+import { zhHantReviewContext } from './zh-hant_review_context'
 
 export const zhHantChat = {
   composer: {
@@ -345,10 +346,7 @@ export const zhHantChat = {
       noChanges: '沒有變更',
       notRepo: '不是 Git 儲存庫',
       noDiff: '沒有可顯示的差異',
-      scopeUncommitted: '未提交',
-      scopeBranch: '分支',
-      scopeLastTurn: '上一輪',
-      readOnlyScope: '唯讀檢視 — 暫存、還原和提交操作僅適用於「未提交」',
+      ...zhHantReviewContext,
       commit: '提交',
       commitAndPush: '提交並推送',
       commitPlaceholder: shortcut => `訊息（${shortcut} 提交）`,

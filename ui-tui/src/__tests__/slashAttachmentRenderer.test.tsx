@@ -390,3 +390,54 @@ it('runs a command typed after an image chip instead of sending it as a message'
     expect(h.sys).toHaveBeenCalledWith('1. /owned.png')
   } finally { h.close() }
 })
+
+/**
+ * `/images` must not clear the draft it manages: the chips are its only list, and a cleared
+ * composer leaves the gateway staging files nothing can name. The earlier design listed once and
+ * then answered "no images attached" while the image still rode along on the next turn.
+ */
+it('/images keeps the draft, so a second call still sees the image and can remove it', async () => {
+  const h = mount(false)
+
+  try {
+    await h.submit('/image /owned.png')
+    await vi.waitFor(() => expect(h.pending).toHaveLength(1))
+    h.pending[0]!.finish('/owned.png')
+    await flush()
+    await vi.waitFor(() => expect(h.composer.state.input).toContain('[[ Image 1 ]]'))
+
+    await h.submit(`${h.composer.state.input} /images`)
+    await vi.waitFor(() => expect(h.sys).toHaveBeenCalledWith('attached images (1):'))
+
+    // The command's own text is gone; the chip and the gateway's staged copy are not.
+    expect(h.composer.state.input).toBe('[[ Image 1 ]]')
+    expect(h.composer.refs.tokensRef.current).toHaveLength(1)
+    expect(h.images.get('owner')).toEqual(['/owned.png'])
+
+    await h.submit(`${h.composer.state.input} /images remove 1`)
+
+    await vi.waitFor(() => expect(h.composer.state.input).toBe(''))
+    expect(h.composer.refs.tokensRef.current).toEqual([])
+    expect(h.images.get('owner')).toEqual([])
+  } finally { h.close() }
+})
+
+/** A queue subcommand abandons the draft without sending it, so it must release what it held. */
+it('a queue subcommand releases the images the draft was carrying', async () => {
+  const h = mount(false)
+
+  try {
+    await h.submit('/image /owned.png')
+    await vi.waitFor(() => expect(h.pending).toHaveLength(1))
+    h.pending[0]!.finish('/owned.png')
+    await flush()
+    await vi.waitFor(() => expect(h.composer.state.input).toContain('[[ Image 1 ]]'))
+
+    await h.submit(`${h.composer.state.input} /queue clear`)
+    await flush()
+
+    expect(h.composer.state.input).toBe('')
+    expect(h.composer.refs.tokensRef.current).toEqual([])
+    expect(h.images.get('owner')).toEqual([])
+  } finally { h.close() }
+})

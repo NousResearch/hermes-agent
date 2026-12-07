@@ -403,6 +403,46 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
     return true
   }, [detachImage, setComposerTokens, setInput])
 
+  /** The draft's pending images in attach order — what `/images` lists. */
+  const pendingImages = useCallback(
+    () => tokensRef.current.filter(token => token.kind === 'image'),
+    []
+  )
+
+  /** Drop the image at a 0-based attach index: chip, label text, and staged copy. */
+  const removeImageAt = useCallback(
+    (index: number): boolean => {
+      const token = tokensRef.current.filter(candidate => candidate.kind === 'image')[index]
+
+      if (!token) {
+        return false
+      }
+
+      void detachImage(token.path, token.sid)
+      setComposerTokens(prev => prev.filter(candidate => candidate !== token))
+      setInput(prev => stripImageLabels(prev, [token]))
+
+      return true
+    },
+    [detachImage, setComposerTokens, setInput]
+  )
+
+  /** Drop every pending image. The text around them stays; returns how many went. */
+  const clearImages = useCallback((): number => {
+    const images = tokensRef.current.filter(token => token.kind === 'image')
+
+    for (const token of images) {
+      void detachImage(token.path, token.sid)
+    }
+
+    if (images.length > 0) {
+      setComposerTokens(prev => prev.filter(candidate => candidate.kind !== 'image'))
+      setInput(prev => stripImageLabels(prev, images))
+    }
+
+    return images.length
+  }, [detachImage, setComposerTokens, setInput])
+
   /**
    * Abandon the draft AND release what it was holding. Ctrl+C / Esc Esc / a cancelled queue edit
    * use this; a submit does not — its attachments ride along to the turn, so `clearIn` stays the
@@ -1016,9 +1056,12 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
       appendText,
       attachImagePaths,
       clearIn,
+      clearImages,
       collapsePaste,
       discardDraft,
       dropLastImage,
+      pendingImages,
+      removeImageAt,
       stage,
       dequeue,
       enqueue,

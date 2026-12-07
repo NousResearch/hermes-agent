@@ -416,7 +416,10 @@ export function useSubmission(opts: UseSubmissionOptions) {
               sys(`queued: "${preview}${plan.display.length > 50 ? '…' : ''}"`)
             }
           } else {
-            composerActions.clearIn()
+            // A queue subcommand abandons the draft without sending it, so it must release what
+            // the draft was holding — `clearIn` alone leaves the files staged and invisible, and
+            // the next ordinary turn splices them in.
+            composerActions.discardDraft()
             sys(
               applyQueuePlan(plan, {
                 items: composerRefs.queueRef.current,
@@ -426,6 +429,19 @@ export function useSubmission(opts: UseSubmissionOptions) {
               })
             )
           }
+        } else if (parsed.name === 'images') {
+          // `/images` edits the images the DRAFT is carrying, so it must not clear it first: the
+          // chips are both the user's record and this command's only list, and a cleared composer
+          // would leave the gateway staging files nothing can name. The command removes its own
+          // text from the draft instead.
+          slashRef.current(slash.command, {
+            attachments: submission.attachments,
+            expand: expandTokens(submissionTokens),
+            images: submissionTokens
+              .filter(token => token.kind === 'image')
+              .map(token => ({ path: token.path, ...(token.sid ? { sid: token.sid } : {}) }))
+          })
+          composerActions.setInput(prev => prev.replace(commandText, '').trim())
         } else {
           // Attachment commands capture the cleared composer's revision.
           composerActions.clearIn()

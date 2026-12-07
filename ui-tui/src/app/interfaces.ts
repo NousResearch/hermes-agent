@@ -437,6 +437,12 @@ export interface ComposerActions {
   discardDraft: () => void
   /** Drop only the most recent image chip; false when the draft holds none. */
   dropLastImage: () => boolean
+  /** Pending image tokens in attach order (index 0 renders as `[[ Image 1 ]]`). */
+  pendingImages: () => ComposerToken[]
+  /** Drop one pending image: its chip, its text label, and the gateway's staged copy. */
+  removeImageAt: (index: number) => boolean
+  /** Drop every pending image; returns how many were dropped. */
+  clearImages: () => number
   stage?: (text: string, display?: string, destination?: SubmissionDestination, attachments?: QueueItem['attachments']) => QueueItem
   dequeue: (retry?: boolean) => QueueItem | undefined
   enqueue: (text: string, display?: string, destination?: SubmissionDestination, attachments?: QueueItem['attachments']) => QueueItem | void
@@ -612,10 +618,13 @@ export interface SlashHandlerContext {
     appendPaste: ComposerActions['appendPaste']
     appendText: ComposerActions['appendText']
     attachImagePaths: ComposerActions['attachImagePaths']
+    clearImages: ComposerActions['clearImages']
     enqueue: ComposerActions['enqueue']
     hasSelection: boolean
     openEditor: () => Promise<void>
+    pendingImages: ComposerActions['pendingImages']
     queueRef: MutableRefObject<QueueItem[]>
+    removeImageAt: ComposerActions['removeImageAt']
     restoreDraft?: ComposerActions['restoreDraft']
     selection: SelectionApi
     setInput: StateSetter<string>

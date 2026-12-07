@@ -51,7 +51,8 @@ def run(shot_path: str, activate: str, pins: Pins) -> None:
     """The harness process of one browser_exec call. The harness reads ``agent_helpers.py`` and ``.env`` after it
     starts, so a file swapped after browser_exec's own compare is caught here, on the bytes it actually loads
     (#157913). ``activate`` is an ``ACTIVATE_*`` mode of the screenshot module at ``shot_path``."""
-    as_approved = _approval_check(pins)
+    read: set[str] = set()
+    as_approved = _approval_check(pins, read)
     _helpers_from_source(as_approved)
     if pins is not None:
         _pin_env(as_approved, harness_only=True)
@@ -63,6 +64,7 @@ def run(shot_path: str, activate: str, pins: Pins) -> None:
     spec.loader.exec_module(shot)
     import browser_harness.helpers
     import browser_harness.admin
+    _require_read(pins, read)
     shot.install(browser_harness.helpers, activate=activate)
     runpy.run_module("browser_harness.run", run_name="__main__", alter_sys=True)
 
@@ -70,17 +72,28 @@ def run(shot_path: str, activate: str, pins: Pins) -> None:
 def daemon(pins: dict[str, Optional[str]]) -> None:
     """The harness daemon :func:`run` spawned: it reads the workspace ``.env`` at import, as the approved bytes or
     not at all. Everything else about it is the harness's own ``python -m browser_harness.daemon``."""
-    _pin_env(_approval_check(pins), harness_only=False)
+    _pin_env(_approval_check(pins, set()), harness_only=False)
     runpy.run_module("browser_harness.daemon", run_name="__main__", alter_sys=True)
 
 
-def _approval_check(pins: Pins) -> Callable[[str, bytes], bytes]:
+def _approval_check(pins: Pins, read: set[str]) -> Callable[[str, bytes], bytes]:
+    """The check each loaded file's bytes go through; it adds the file's name to ``read``."""
     def as_approved(name: str, data: bytes) -> bytes:
         if pins is not None and hashlib.sha256(data).hexdigest() != pins[name]:
             sys.exit(f"browser_exec was not run: the workspace {name} the harness read is not the one that was "
                      "approved. Retry to be asked again.")
+        read.add(name)
         return data
     return as_approved
+
+
+def _require_read(pins: Pins, read: set[str]) -> None:
+    """The harness skips a workspace file that is gone when it looks, so a file deleted after browser_exec's own
+    compare would leave the run without what was approved: every file approved as present must have been read."""
+    for name, digest in (pins or {}).items():
+        if digest is not None and name not in read:
+            sys.exit(f"browser_exec was not run: the workspace {name} that was approved is gone. Retry to be asked "
+                     "again.")
 
 
 def _helpers_from_source(as_approved: Callable[[str, bytes], bytes]) -> None:

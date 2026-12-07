@@ -390,6 +390,31 @@ def test_files_swapped_after_the_last_compare_never_load(gateway_user, harness, 
 
 
 @pytest.mark.platforms("posix")
+@pytest.mark.parametrize("name", ["agent_helpers.py", ".env"])
+def test_a_file_deleted_after_the_last_compare_stops_the_run(gateway_user, harness, workspace, monkeypatch, name):
+    """The harness skips a workspace file that is gone when it looks for it, so a file deleted between the
+    pre-launch compare and that look must stop the run rather than let it go ahead without what was approved."""
+    answers, _ = gateway_user
+    cli = B._find_cli_unpatched()
+    if not cli:
+        pytest.skip("browser-harness is not installed in this environment")
+    (workspace / "agent_helpers.py").write_text(_PINNED_HELPERS)
+    (workspace / ".env").write_text("PINNED=approved\n")
+    procs = []
+
+    def delete_then_spawn(cmd, code, env, timeout):
+        (workspace / name).unlink()
+        procs.append(_REAL_RUN_CLI(cmd, code, env, timeout))
+        return procs[-1]
+
+    monkeypatch.setattr(B, "_find_cli", lambda: cli)
+    monkeypatch.setattr(B, "_run_cli_killing_process_group", delete_then_spawn)
+    answers.append("once")
+    B.browser_exec(CODE, timeout_s=60)
+    assert f"the workspace {name} that was approved is gone" in procs[0].stderr
+
+
+@pytest.mark.platforms("posix")
 def test_the_approved_files_load_as_approved(gateway_user, harness, workspace, monkeypatch):
     """The positive control for the swap test: unchanged files pass the launcher's check and load."""
     answers, _ = gateway_user

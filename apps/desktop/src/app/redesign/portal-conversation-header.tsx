@@ -1,8 +1,16 @@
 import { useStore } from '@nanostores/react'
-import { useLocation, useNavigate } from 'react-router'
+import {
+  useLocation
+  // useNavigate
+} from 'react-router'
 
 import { hudTargetSessionId } from '@/app/hud/handoff'
-import { $workspaceIsPage, appViewForPath, isOverlayView, SETTINGS_ROUTE } from '@/app/routes'
+import {
+  $workspaceIsPage,
+  appViewForPath,
+  isOverlayView
+  // SETTINGS_ROUTE
+} from '@/app/routes'
 import { $sidebarRevealSurface } from '@/app/shell/band-tools'
 import { useSidebarEdges } from '@/app/shell/titlebar-controls'
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
@@ -273,7 +281,7 @@ export function PortalSidePanelToggle() {
 /** Engineer mode compact ⌄ "View" menu next to the side-panel toggle (Figma J3). */
 function PortalViewMenu() {
   const { t } = useI18n()
-  const navigate = useNavigate()
+  // const navigate = useNavigate()
   const { right } = useSidebarEdges()
   const hud = canUseHud()
 
@@ -310,11 +318,13 @@ function PortalViewMenu() {
             <span>{t.titlebar.enterHud}</span>
           </DropdownMenuItem>
         )}
+        {/*
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => navigate(SETTINGS_ROUTE)}>
           <Codicon name="settings-gear" />
           <span>{t.titlebar.openSettings}</span>
         </DropdownMenuItem>
+        */}
       </DropdownMenuContent>
     </DropdownMenu>
   )

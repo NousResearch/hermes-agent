@@ -267,7 +267,10 @@ test('Webapp renders file://, ~/, spaced-path markdown screenshots and tool scre
       const toolToggle = page.getByRole('button', { name: /browser_exec|Capturing staging dashboard/i }).first()
       await expect(toolToggle).toBeVisible({ timeout: 15_000 })
       await toolToggle.click()
-      const toolImage = page.locator('[data-slot="aui_markdown-image"] img').first()
+      const toolBody = page.locator('[data-slot="tool-entry-body"]').first()
+      await expect(toolBody).toBeVisible({ timeout: 15_000 })
+      const toolImage = toolBody.locator('[data-slot="aui_markdown-image"] img').first()
+      await expect(toolImage).toBeVisible({ timeout: 15_000 })
       await expect
         .poll(() =>
           toolImage.evaluate(

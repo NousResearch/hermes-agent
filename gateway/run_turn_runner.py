@@ -400,6 +400,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                         ),
                         on_before_finalize=pause_typing_before_finalize,
                         initial_reply_to_id=ctx.event_message_id, run_still_current=ctx._run_still_current,
+                        # Reconnects swap the live adapter mid-turn (see the
+                        # ``adapter_resolver`` note in GatewayStreamConsumer).
+                        adapter_resolver=(lambda: self._runner._delivery_adapter_for(ctx.source)),
                     )
                     ctx.stream_consumer_holder[0] = stream_consumer
                     # #105341: a consumer created only for interim commentary (text streaming off)

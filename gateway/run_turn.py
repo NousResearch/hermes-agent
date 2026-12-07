@@ -145,9 +145,11 @@ from gateway.run_turn_prepare import GatewayTurnPrepareMixin
 from gateway.run_background import GatewayBackgroundMixin
 from gateway.run_turn_hygiene import GatewayTurnHygieneMixin
 from gateway.run_turn_persistence import GatewayTurnPersistenceMixin
+from gateway.run_turn_proxy import GatewayTurnProxyMixin
 
 
-class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayTurnHygieneMixin, GatewayTurnPersistenceMixin):
+class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayTurnHygieneMixin,
+                      GatewayTurnPersistenceMixin, GatewayTurnProxyMixin):
     """Agent-turn execution for GatewayRunner (see module docstring)."""
 
 
@@ -561,41 +563,6 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             return self._is_session_run_current(session_key, run_generation)
         return _run_still_current
 
-    @staticmethod
-    def _proxy_error_result(text: str) -> dict[str, Any]:
-        return {"final_response": text, "messages": [], "api_calls": 0, "tools": []}
-
-    def _proxy_stream_consumer(self, source: SessionSource, event_message_id, _thread_metadata, _run_still_current):
-        """Platform stream consumer for the proxy path when streaming is enabled, else ``None``."""
-        from gateway.run import _load_gateway_config, _platform_config_key
-        from gateway.run_config_loaders import streaming_config_for_source
-        _scfg = streaming_config_for_source(self, source)
-        # #60671 — streaming TTS consumer is created on the outer event-loop thread before run_sync
-        # launches.  run_sync only reads it via ``streaming_tts_consumer_holder[0]`` for delta callback
-        # wiring.
-        # Global master switch first: skips the config.yaml re-read on the default (off) path.
-        if not _scfg.globally_enabled:
-            return None
-        from gateway.display_config import resolve_display_setting
-        _plat_streaming = resolve_display_setting(_load_gateway_config(), _platform_config_key(source.platform), "streaming")
-        if not _scfg.enabled_for(_plat_streaming):
-            return None
-        try:
-            from gateway.stream_consumer import GatewayStreamConsumer
-            _adapter = self._delivery_adapter_for(source)
-            if not _adapter:
-                return None
-            _consumer_cfg, _pause_typing_before_finalize = self._build_stream_consumer_config(
-                source, _scfg, _adapter, on_missing_cursor="fallback",
-            )
-            return GatewayStreamConsumer(
-                adapter=_adapter, chat_id=source.chat_id, config=_consumer_cfg,
-                metadata=_thread_metadata, on_before_finalize=_pause_typing_before_finalize,
-                initial_reply_to_id=event_message_id, run_still_current=_run_still_current,
-            )
-        except Exception as _sc_err:
-            logger.debug("Proxy: could not set up stream consumer: %s", _sc_err)
-            return None
 
     async def _run_agent_via_proxy(
         self, message: str, context_prompt: str, history: list[dict[str, Any]],

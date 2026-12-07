@@ -116,6 +116,29 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
     # is answered out of the OLD tombstone and dropped.  49 bits stays inside JS 2^53.
     _draft_id_counter: int = secrets.randbits(49)
 
+    @property
+    def adapter(self) -> Any:
+        """The adapter every send should go through RIGHT NOW.
+
+        Resolves the live adapter when a resolver was supplied (see the
+        ``adapter_resolver`` note in ``__init__``), so a mid-turn gateway
+        reconnect cannot leave the consumer writing to a disconnected object.
+        Falls back to the adapter this consumer was built with, and never
+        raises: a resolver failure must not break delivery.
+        """
+        resolver = getattr(self, "_adapter_resolver", None)
+        if resolver is not None:
+            try:
+                current = resolver()
+            except Exception:
+                # A resolver failure must not break delivery: keep the pinned
+                # adapter, but leave the traceback in the log.
+                logger.debug("stream consumer adapter resolver failed", exc_info=True)
+                current = None
+            if current is not None:
+                self._adapter = current
+        return getattr(self, "_adapter", None)
+
     def __init__(
         self,
         adapter: Any,
@@ -125,8 +148,25 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         on_new_message: Optional[callable] = None,
         on_before_finalize: Optional[Callable[[], Any]] = None,
         initial_reply_to_id: Optional[str] = None,
-        run_still_current: Optional[Callable[[], bool]] = None):
-        self.adapter = adapter
+        run_still_current: Optional[Callable[[], bool]] = None,
+        adapter_resolver: Optional[Callable[[], Any]] = None,
+    ):
+        self._adapter = adapter
+        # Live-adapter resolver (added 2026-10-18). A turn can outlive the
+        # adapter object it started on: the gateway's reconnect path builds a
+        # NEW adapter and swaps it into ``self.adapters[platform]``, then
+        # disconnects the old one (``BasePlatformAdapter.disconnect()`` sets
+        # its transport handle to None). Every send the in-flight stream
+        # consumer made afterwards went to the dead object and returned
+        # ``SendResult(success=False, error="Not connected")`` without raising
+        # — logged as ``success=False, message_id=none`` and read by the user
+        # as "it stopped replying" while the turn kept running.
+        # Measured live 2026-10-18 14:50:12 (discord forced reconnect mid-turn)
+        # → 14:59:33 commentary send failed; the turn's final answer was lost.
+        # The resolver is consulted on every ``self.adapter`` access so a
+        # swapped adapter is picked up mid-turn; ``None`` keeps the old
+        # fixed-reference behaviour (tests and non-reconnecting callers).
+        self._adapter_resolver = adapter_resolver
         self.chat_id = chat_id
         self.cfg = config or StreamConsumerConfig()
         self.metadata = metadata

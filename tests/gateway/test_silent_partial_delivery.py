@@ -59,7 +59,12 @@ def _make_consumer(adapter=None, **overrides):
         splits_long_messages=True,
     )
     consumer = GatewayStreamConsumer.__new__(GatewayStreamConsumer)
-    consumer.adapter = adapter
+    # `adapter` is a read-only property (mid-turn adapter swap; see
+    # `GatewayStreamConsumer.adapter`):
+    # it resolves the live adapter through `_adapter_resolver` and falls back
+    # to `_adapter`. A fixture built with __new__ must seed the BACKING
+    # attribute; assigning `consumer.adapter` raises AttributeError.
+    consumer._adapter = adapter
     consumer.chat_id = "c1"
     consumer.cfg = StreamConsumerConfig(cursor="▉")
     consumer._final_response_sent = True

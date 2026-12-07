@@ -148,3 +148,19 @@ def test_turning_execution_on_in_an_existing_sidecar_chat_rebuilds_its_agent_onc
     apply_client_capabilities(desktop, {"device": {**_descriptor(tmp_path, tmp_path), "mode": "off"}})
     user_device_sidecar.sync_agent(sid, session, lambda: server._rebuild_for_user_device(sid, session))
     assert rebuilt == [sid]  # Off withdraws the same device: the agent and its prompt cache stay
+
+
+def test_a_chat_whose_desktop_declared_the_computer_never_moves_to_a_compute_worker(tmp_path, monkeypatch):
+    """With dashboard.turn_isolation on, a lazy session's turns go to a compute worker, which can neither
+    reach the declaring socket nor offer the device: such a chat keeps its turns in this process."""
+    from tui_gateway import server
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    from tui_gateway.transport import FanoutTransport
+    monkeypatch.delenv("HERMES_COMPUTE_HOST_CHILD", raising=False)
+    cfg = {"turn_isolation": True}
+    desktop, viewer = _DesktopSocket(), _DesktopSocket()
+    lazy = {"agent": None, "agent_ready": object()}
+    assert server._session_uses_compute_host({**lazy, "transport": viewer}, cfg) is True
+    apply_client_capabilities(desktop, {"device": _descriptor(tmp_path, tmp_path)})
+    assert server._session_uses_compute_host({**lazy, "transport": desktop}, cfg) is False
+    assert server._session_uses_compute_host({**lazy, "transport": FanoutTransport(viewer, desktop)}, cfg) is False

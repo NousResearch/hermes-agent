@@ -49,12 +49,20 @@ class SidecarDeviceRoute(SessionDeviceRoute):
         return result
 
 
+def _peers(transport: Any) -> list:
+    return transport.transports() if isinstance(transport, FanoutTransport) else [transport]
+
+
+def declares_device(transport: Any) -> bool:
+    """True when *transport* (or a fanout peer) is a Desktop connection that declared the user's computer."""
+    return any(isinstance(getattr(peer, "user_device", None), Mapping) for peer in _peers(transport))
+
+
 def note(sid: str, transport: Any) -> Optional[Mapping[str, Any]]:
     """*transport* attached to or submitted in sidecar session *sid*; returns the session's device
     descriptor (what its agent is built for), ``None`` without one."""
     # A chat shared with a web viewer holds a FanoutTransport: the declaring Desktop is one of its peers.
-    peers = transport.transports() if isinstance(transport, FanoutTransport) else [transport]
-    for peer in peers:
+    for peer in _peers(transport):
         if peer is not None:
             note_connection(_OWNER, sid, peer, route_type=SidecarDeviceRoute)
     route = session_route(_OWNER, sid)

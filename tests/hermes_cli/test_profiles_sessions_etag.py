@@ -123,21 +123,36 @@ class TestProfilesSessionsEtag(_ProfilesEtagBase):
     def _route(self):
         return "/api/profiles/sessions"
 
+    def _set_started_at(self, session_id: str, started_at: float):
+        from persistence_assembly import open_persistence, profile_scope
+        from tests.fixtures.storage_holder import raw_holder
+
+        with open_persistence(profile_scope(home=self.home)) as store:
+            raw_holder(store)._execute_write(lambda conn: conn.execute(
+                "UPDATE sessions SET started_at = ? WHERE id = ?",
+                (started_at, session_id)))
+
     def test_etag_covers_totals_not_just_the_page_window(self):
-        # Same 1-row page under both store sizes; only `total` differs (a SQL
-        # count, independent of the window). If the ETag hashed the rows alone,
-        # the second read would answer 304 and the client would keep a stale
-        # total forever.
+        # Seed an older session outside the 1-row `order=created` page so the
+        # returned page stays identical and only the total counts change. If
+        # the ETag omitted totals, the second read would answer 304 and the
+        # client would keep a stale total forever.
         self._seed("p-window-a")
         first = self._get(extra="limit=1&offset=0&order=created")
         etag = first.headers["etag"]
-        assert first.json()["total"] == 1
+        first_body = first.json()
+        assert first_body["total"] == 1
+        assert [s["id"] for s in first_body["sessions"]] == ["p-window-a"]
 
-        self._seed("p-window-b")
+        self._seed("p-window-older")
+        self._set_started_at("p-window-older", first_body["sessions"][0]["started_at"] - 60)
         changed = self._get(headers={"If-None-Match": etag}, extra="limit=1&offset=0&order=created")
 
         assert changed.status_code == 200
-        assert changed.json()["total"] == 2
+        changed_body = changed.json()
+        assert changed_body["sessions"] == first_body["sessions"]
+        assert changed_body["total"] == 2
+        assert changed_body["profile_totals"]["default"] == 2
 
     def test_error_paths_stay_error_paths_under_a_conditional_get(self):
         # A 400 (bad param) must not be turned into a 304 by a validator, and

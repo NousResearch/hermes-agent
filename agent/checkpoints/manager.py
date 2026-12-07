@@ -62,12 +62,12 @@ import time
 from pathlib import Path, PurePosixPath
 from hermes_constants import get_hermes_home
 from hermes_cli._subprocess_compat import selected_git_env, windows_hide_flags
+from hermes_platform.resolver.git import resolve_usable_git
 from typing import Optional, Sequence
 
 from utils import env_int, env_var_enabled
 
-# Pinned name: these lines stay under `hermes logs --component tools`.
-logger = logging.getLogger("tools.checkpoint_manager")
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -443,7 +443,7 @@ def _git_env(
     normalized_working_dir = _normalize_path(working_dir)
     # git child with hand-isolated config env; exact preservation — a HOME
     # rewrite would change which ~/.gitconfig the isolation vars are hiding.
-    from tools.environments.local import build_subprocess_env
+    from terminal_backends.local import build_subprocess_env
 
     env = selected_git_env(build_subprocess_env(scrub_secrets=False, inherit_profile_home=False))
     env["GIT_DIR"] = str(store)
@@ -488,7 +488,7 @@ def _run_git(
     env = _git_env(store, str(normalized_working_dir), index_file=index_file)
     if extra_env:
         env.update(extra_env)
-    git = shutil.which("git", path=env.get("PATH", ""))
+    git = resolve_usable_git(env)
     if git is None:
         return False, "", "git is not installed or not on PATH"
     cmd = [git, *args]
@@ -632,7 +632,7 @@ def _init_store(store: Path, working_dir: str) -> Optional[str]:
     # ``git init --bare`` rejects GIT_WORK_TREE, so we can't use _run_git
     # here (which always sets GIT_DIR + GIT_WORK_TREE).  Use a raw
     # subprocess with just the config-isolation env vars.
-    from tools.environments.local import build_subprocess_env
+    from terminal_backends.local import build_subprocess_env
 
     init_env = selected_git_env(build_subprocess_env(scrub_secrets=False, inherit_profile_home=False))
     init_env["GIT_CONFIG_GLOBAL"] = os.devnull
@@ -643,7 +643,7 @@ def _init_store(store: Path, working_dir: str) -> Optional[str]:
               "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
         init_env.pop(k, None)
     try:
-        git = shutil.which("git", path=init_env.get("PATH", ""))
+        git = resolve_usable_git(init_env)
         if git is None:
             return "Shadow store init failed: git is not installed or not on PATH"
         result = subprocess.run(
@@ -977,7 +977,7 @@ class CheckpointManager:
 
         Classifies the task's backend at call time (nothing is remembered), so /rollback is
         refused before the first mutation and follows a backend change within the session."""
-        from tools.file_tools_paths import container_backend_for_task
+        from terminal_backends.workspace_paths import container_backend_for_task
         backend = container_backend_for_task(task_id)
         if backend is None:
             return None
@@ -1091,7 +1091,7 @@ class CheckpointManager:
         Never raises — all errors are silently logged. Never in a hosted scope: the working
         directory is the agent's sandbox's, not this host's.
         """
-        from tools.hosted_tool_policy import host_feature_enabled
+        from tools.context import host_feature_enabled
         if not self.enabled or not host_feature_enabled("checkpoints"):
             return False
 
@@ -1309,7 +1309,7 @@ class CheckpointManager:
         ``failed_deletes`` listing paths that could not be removed.
         """
         from agent.checkpoints.pruning import PruneError, store_lock
-        from tools.hosted_tool_policy import host_feature_refusal
+        from tools.context import host_feature_refusal
         if refusal := host_feature_refusal("checkpoints", "Checkpoint restore"):
             return {"success": False, "error": refusal}
 
@@ -1501,6 +1501,9 @@ class CheckpointManager:
                     ["checkout", commit_hash, "--", *checkout_targets],
                     store, abs_dir, timeout=_GIT_TIMEOUT * 2,
                     index_file=index_file,
+                    # Exact names from the plan: read as globs, `a[12].txt` would also
+                    # check out `a1.txt`, the user edit the plan just chose to keep.
+                    extra_env={"GIT_LITERAL_PATHSPECS": "1"},
                 )
         elif selected_paths is not None:
             # Check out exactly the entries inspected above. Re-evaluating
@@ -1898,15 +1901,17 @@ class CheckpointManager:
 
     def _prune(self, store: Path, working_dir: str, ref: str) -> None:
         """Checkpoint-take path: snapshot-count budget plus one size round, gc deferred to the
-        periodic prune — a repack here held the tool call for the whole gc on a large store."""
+        periodic prune — a repack here held the tool call for the whole gc on a large store.
+        No further size round runs until that prune has reclaimed the last one."""
         from agent.checkpoints.pruning import Pruner, PruneError
 
         pruner = Pruner(_run_git, store, working_dir, _GIT_TIMEOUT, _dir_size_bytes, _REFS_PREFIX)
         try:
             pruner.trim(ref, self.max_snapshots)
             if pruner.drop_one_round(self.max_total_size_mb * 1024 * 1024):
-                logger.info("Checkpoint store exceeded %d MB — dropped the oldest snapshot per project; "
-                            "space is reclaimed by the next prune", self.max_total_size_mb)
+                logger.warning("Checkpoint store exceeded checkpoints.max_total_size_mb (%d MB): dropped "
+                               "the oldest snapshot of every project; the next prune reclaims the space",
+                               self.max_total_size_mb)
         except (PruneError, OSError) as exc:
             logger.warning("Checkpoint pruning stopped: %s", exc)
 

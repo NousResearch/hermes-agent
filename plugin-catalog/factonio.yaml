@@ -1,0 +1,44 @@
+name: factonio
+repo: https://github.com/omnim-ai/factonio
+sha: 7255ca819bc2f8367ebe90f05aa69dbedcd827f9
+description: "Phase-based software factory for GitHub repositories: Define, optional Design (pure-Hermes default, optional Claude Design), isolated worktree Build, and parallel Verify (Code Check + Behavior Check) with per-phase model routing, a tick Watchdog, and Desktop metrics UI. Disclosure — runs git, gh (with your full environment), the optional claude CLI, and repository check/test commands; repository commands from `.factonio/` run only after you approve their exact command list with `hermes factonio harness approve` or the dashboard, and again whenever it changes, with a minimal environment. Reads and pushes branches and opens and merges PRs through your existing gh login; under the default `ask` policy each merge or publish needs your approval in an interactive session. Stores trail.db and run artifacts under HERMES_HOME/plugin-data/factonio/. An explicit `hermes factonio init` (never run on load, hook or tool call) creates an isolated `factonio` worker profile with approvals.mode: off, leaving your active profile's approvals unchanged, and `--apply-config` updates root Kanban dispatch settings."
+maintainer: tozes
+tier: community
+category: automation
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/omnim-ai/factonio#readme
+version: "0.4.2"
+image: https://raw.githubusercontent.com/omnim-ai/factonio/7255ca819bc2f8367ebe90f05aa69dbedcd827f9/docs/images/social-preview.png
+screenshots:
+  - https://raw.githubusercontent.com/omnim-ai/factonio/7255ca819bc2f8367ebe90f05aa69dbedcd827f9/docs/images/dashboard.png
+  - https://raw.githubusercontent.com/omnim-ai/factonio/7255ca819bc2f8367ebe90f05aa69dbedcd827f9/docs/images/sidebar.png
+  - https://raw.githubusercontent.com/omnim-ai/factonio/7255ca819bc2f8367ebe90f05aa69dbedcd827f9/docs/images/settings.png
+platforms: []
+capabilities:
+  provides_tools:
+    - factonio_add_repo
+    - factonio_update_repo
+    - factonio_start
+    - factonio_spawn_design
+    - factonio_spawn_implement
+    - factonio_spawn_verify
+    - factonio_status
+    - factonio_pr_gate
+    - factonio_merge_pr
+    - factonio_publish_pr
+    - factonio_log_decision
+    - factonio_bootstrap_verify
+    - factonio_restack_pr
+    - factonio_evaluate_panel
+    - factonio_spawn_arena
+    - factonio_evaluate_arena
+    - factonio_triage_issues
+  provides_hooks:
+    - on_kanban_dispatch_tick
+    - kanban_task_blocked
+    - kanban_task_completed
+    - on_kanban_worker_exited
+    - pre_tool_call
+    - post_approval_response
+  provides_middleware: []
+  requires_env: []

@@ -1,7 +1,10 @@
-import { atom } from 'nanostores'
+import { atom, computed } from 'nanostores'
 
+import { isOutsideChatRow } from '@/components/pane-shell/tree/model'
+import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { persistBoolean, storedBoolean } from '@/lib/storage'
-import { modeBound } from '@/store/interface-mode'
+import { $showsAdvancedChrome, modeBound } from '@/store/interface-mode'
+import { $portalShell } from '@/store/shell-variant'
 
 const TAKEOVER_KEY = 'hermes.desktop.terminalTakeover'
 
@@ -13,6 +16,12 @@ $terminalTakeoverPref.subscribe(active => persistBoolean(TAKEOVER_KEY, active))
 
 export const $terminalTakeover = modeBound('terminalOpen', $terminalTakeoverPref, active =>
   $terminalTakeoverPref.set(active)
+)
+
+// Keep the collapsed bottom restore rail visible in Redesigned UI when terminal owns a dedicated band outside the chat row.
+export const $terminalCollapsedRail = computed(
+  [$showsAdvancedChrome, $portalShell, $layoutTree],
+  (advanced, redesigned, tree) => advanced && (!redesigned || isOutsideChatRow(tree, 'terminal'))
 )
 
 export const setTerminalTakeover = (active: boolean) => $terminalTakeover.set(active)

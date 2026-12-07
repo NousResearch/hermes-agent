@@ -1,0 +1,160 @@
+"""Fold one account's SUCCESSFUL listing into the shared gateway-connections store.
+
+The gateway is the only writer of auto-saved cloud rows (Electron reads the same file). Rules:
+
+- a machine with a dashboard that is not STARTING gets a ``cloud`` / ``oauth`` row carrying
+  ``cloudAccountId``, ``cloudMachineId``, ``autoDiscovered: true``, labelled with its name (the team
+  name is appended on a label collision);
+- a row saved by hand at the same URL is ADOPTED: it gains the ids, keeps its label and stays
+  ``autoDiscovered`` unset;
+- a machine whose dashboard URL changed moves its row (same id);
+- a saved machine absent from the listing is never deleted here (the snapshot reports it
+  ``missing``); a failed listing never reaches this module;
+- the machine this gateway IS (``self``) is never saved, and an auto row for it is removed;
+- primary / last-used are never touched, except that they follow a machine whose auto row was
+  replaced by the hand-saved row it moved onto (the store resets any other removed row's to local);
+- a listing whose account was signed out while it was in flight changes nothing (``held`` is read
+  under the registry lock, after which sign-out's own detach runs).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable, Iterable, Optional
+from urllib.parse import urlsplit
+
+from hermes_cli import gateway_connections as store
+from hermes_cli.gateway_connections_normalize import (
+    ConnectionStoreError,
+    connection_id_for_label,
+    label_key,
+    normalize_remote_base_url,
+    remove_connection,
+    unique_label,
+)
+
+_LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+
+
+@dataclass(frozen=True)
+class Listing:
+    """One account's successful listing as sync needs it."""
+    account_id: str
+    team_name: str
+    machines: tuple[dict, ...]
+
+
+def machine_link(entry: dict) -> Optional[tuple[str, str]]:
+    """``(cloudAccountId, cloudMachineId)``: the server-owned link that makes *entry* a Cloud machine
+    row, whatever its ``kind`` (an adopted hand-saved ``remote`` row keeps its own kind and fields)."""
+    account_id, machine_id = entry.get("cloudAccountId"), entry.get("cloudMachineId")
+    if isinstance(account_id, str) and account_id and isinstance(machine_id, str) and machine_id:
+        return account_id, machine_id
+    return None
+
+
+def url_key(url: object) -> Optional[str]:
+    try:
+        return normalize_remote_base_url(url) if url else None
+    except ConnectionStoreError:
+        return None
+
+
+def _dialable(url: str) -> bool:
+    """https, or http on loopback (``cloudDashboardUrlAllowed``)."""
+    return url.startswith("https://") or urlsplit(url).hostname in _LOOPBACK
+
+
+def connectable(machine: dict) -> bool:
+    url = url_key(machine.get("dashboardUrl"))
+    return bool(url) and _dialable(url) and machine.get("status") != "STARTING"
+
+
+def _label(machine: dict, team: str, taken: set[str]) -> str:
+    name = str(machine.get("name") or "").strip() or machine["id"]
+    candidate = f"{name} ({team})" if label_key(name) in taken and team else name
+    return unique_label(candidate, taken)
+
+
+_LINK = ("cloudAccountId", "cloudMachineId")
+
+
+def _place(connections: list[dict], listing: Listing, machine: dict, released: dict[str, str]) -> None:
+    """Save *machine* into *connections*; an auto row it no longer needs goes into *released*, mapped
+    to the row that took the machine over."""
+    url = url_key(machine["dashboardUrl"])
+    at_url = next((c for c in connections if c["id"] not in released and c.get("kind") in ("cloud", "remote")
+                   and url_key(c.get("url")) == url), None)
+    own = next((c for c in connections
+                if c.get("cloudAccountId") == listing.account_id and c.get("cloudMachineId") == machine["id"]), None)
+    if own is not None:
+        if url_key(own.get("url")) == url or (at_url is not None and at_url.get("cloudMachineId")):
+            return
+        if at_url is None:
+            own["url"] = url
+            return
+        # Moved onto an address a hand-saved row holds: that row is adopted (its fields kept) and the
+        # old one lets go of the machine; an auto row has nothing of the user's, so it goes.
+        for key in _LINK:
+            own.pop(key, None)
+        at_url.update(cloudAccountId=listing.account_id, cloudMachineId=machine["id"])
+        if own.get("autoDiscovered"):
+            released[own["id"]] = at_url["id"]
+        return
+    if at_url is not None:
+        if not at_url.get("cloudMachineId"):
+            at_url.update(cloudAccountId=listing.account_id, cloudMachineId=machine["id"])
+        return
+    live = [c for c in connections if c["id"] not in released]
+    label = _label(machine, listing.team_name, {label_key(c["label"]) for c in live})
+    connections.append({"id": connection_id_for_label(label, [c["id"] for c in connections]), "kind": "cloud",
+                        "label": label, "url": url, "authMode": "oauth", "name": machine.get("name") or machine["id"],
+                        "cloudAccountId": listing.account_id, "cloudMachineId": machine["id"], "autoDiscovered": True})
+
+
+def _without(registry: dict, drop: Callable[[dict], bool]) -> dict:
+    for row in [c for c in registry["connections"] if drop(c)]:
+        registry = remove_connection(registry, row["id"])
+    return registry
+
+
+def reconcile(listing: Listing, is_self: Callable[[dict], bool], held: Callable[[], bool]) -> dict:
+    """Apply *listing* while its account is still ``held``; returns the registry as written."""
+    self_ids = {m["id"] for m in listing.machines if is_self(m)}
+
+    def change(registry: dict):
+        if not held():
+            return registry, None
+        registry = _without(registry, lambda c: bool(c.get("autoDiscovered")) and c.get("cloudAccountId")
+                            == listing.account_id and c.get("cloudMachineId") in self_ids)
+        connections = [dict(c) for c in registry["connections"]]
+        released: dict[str, str] = {}
+        for machine in listing.machines:
+            if connectable(machine) and machine["id"] not in self_ids:
+                _place(connections, listing, machine, released)
+        # The launch choices follow the machine to the row that took it over, not back to local.
+        launch = {key: released.get(registry[key], registry[key]) for key in ("primary", "lastUsed")}
+        return _without({**registry, **launch, "connections": connections}, lambda c: c["id"] in released), None
+
+    return store.mutate_registry(change)
+
+
+def detach_account(account_id: str) -> dict:
+    """Signing an account out: its auto rows go; hand-saved rows it adopted lose the ids only."""
+    def change(registry: dict):
+        registry = _without(registry, lambda c: c.get("cloudAccountId") == account_id and bool(c.get("autoDiscovered")))
+        strip = ("cloudAccountId", "cloudMachineId", "autoDiscovered")
+        return {**registry, "connections": [
+            {k: v for k, v in c.items() if k not in strip} if c.get("cloudAccountId") == account_id else c
+            for c in registry["connections"]]}, None
+
+    return store.mutate_registry(change)
+
+
+def rows_for(registry: dict, account_id: str) -> list[dict]:
+    return [c for c in registry["connections"] if (machine_link(c) or ("",))[0] == account_id]
+
+
+def missing_rows(registry: dict, account_id: str, listed: Iterable[str]) -> list[dict]:
+    ids = set(listed)
+    return [c for c in rows_for(registry, account_id) if c["cloudMachineId"] not in ids]

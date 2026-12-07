@@ -68,6 +68,73 @@ def test_gateway_start_on_the_host_is_still_blocked():
         subprocess.run(["python", "-m", "hermes_cli.main", "gateway", "start"], check=False)
 
 
+@pytest.mark.platforms("posix")
+def test_killing_an_own_group_whose_leader_is_reaped_mid_check_is_not_blocked(monkeypatch):
+    """A cancelled exec quick command SIGKILLs its shell, then its group, while the command's
+    reading thread reaps the shell: the leader can vanish between the guard looking it up and
+    walking its ancestry. That is a group the test owns, never a foreign one."""
+    import signal
+
+    import psutil
+
+    from tests.waiting import wait_until
+
+    leader = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    os.kill(leader.pid, signal.SIGKILL)
+    wait_until(lambda: psutil.Process(leader.pid).status() == psutil.STATUS_ZOMBIE,
+               what="the killed leader to become a zombie")
+    real_ppid = psutil.Process.ppid
+
+    def ppid_after_the_reader_reaps(self):
+        if self.pid == leader.pid and leader.returncode is None:
+            leader.wait()  # the reading thread wins the race
+        return real_ppid(self)
+
+    monkeypatch.setattr(psutil.Process, "ppid", ppid_after_the_reader_reaps)
+    with pytest.raises(ProcessLookupError):
+        os.killpg(leader.pid, signal.SIGKILL)  # windows-footgun: ok — posix-only test
+
+
+@pytest.mark.platforms("posix")
+def test_a_live_foreign_pid_whose_ancestor_vanishes_mid_check_is_still_blocked(monkeypatch):
+    """Only the target itself vanishing makes it stale: a live foreign PID (the test runner's
+    parent) stays foreign when some ancestor exits during the walk. SIGCONT, so a guard
+    regression signals nothing harmful."""
+    import signal
+
+    import psutil
+
+    foreign = os.getppid()
+    real_ppid = psutil.Process.ppid
+
+    def ppid_of_a_vanishing_ancestor(self):
+        if self.pid != foreign:
+            raise psutil.NoSuchProcess(self.pid)
+        return real_ppid(self)
+
+    monkeypatch.setattr(psutil.Process, "ppid", ppid_of_a_vanishing_ancestor)
+    with pytest.raises(RuntimeError, match="PID is outside the test process subtree"):
+        os.kill(foreign, signal.SIGCONT)
+
+
+@pytest.mark.platforms("posix")
+def test_a_foreign_process_on_a_reused_pid_is_still_blocked(monkeypatch):
+    """psutil reports a reused PID as the target vanishing; a process living on that PID again is
+    someone else's, never the stale child the guard lets through."""
+    import signal
+
+    import psutil
+
+    foreign = os.getppid()
+
+    def ppid_of_a_reused_pid(self):
+        raise psutil.NoSuchProcess(self.pid, msg="PID has been reused")
+
+    monkeypatch.setattr(psutil.Process, "ppid", ppid_of_a_reused_pid)
+    with pytest.raises(RuntimeError, match="PID is outside the test process subtree"):
+        os.kill(foreign, signal.SIGCONT)
+
+
 def test_custom_home_tmpdir_is_relocated_before_pytest_uses_it(tmp_path):
     home = tmp_path / "custom-home"
     scratch = home / "cache" / "scratch"

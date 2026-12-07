@@ -1,0 +1,31 @@
+name: dexra
+title: Dexra
+repo: https://github.com/dexra-dev/mcp
+sha: 4be32014c99a6f262383081776afe9bcaa371339
+description: >-
+  Read-only Solana risk checks for liquidity pools, actual Orca Whirlpools Position
+  accounts and proposed swaps, with a task-specific skill and hosted Streamable
+  HTTP MCP connection. Requires a registered-account API key for analytical tools;
+  metered calls consume credits. Only service_stats and score_performance are
+  anonymous reports. Disclosure: tool calls send the selected inputs to
+  api.dexra.dev; results enter the agent session and may reach its model provider.
+  The pinned package supplies configuration and instructions, not local runtime
+  code, telemetry, shell hooks, self-updates or a background service. The existing
+  optional npm bridge is not launched by this portable manifest. Configure the
+  account header through the active Hermes profile's native MCP/secret settings;
+  the bundled portable connection has no credentials. Results preserve unknown
+  and partial coverage; no signing, execution or safety/returns guarantee.
+maintainer: dexra-dev
+tier: community
+category: tools
+requires_hermes: ">=0.23.5"
+docs_url: https://github.com/dexra-dev/mcp/blob/4be32014c99a6f262383081776afe9bcaa371339/docs/plugins.md
+version: "1.0.0"
+platforms: []
+known_issues:
+  - "Configure DEXRA_API_KEY through the active profile's secret handling and native mcp_servers.dexra Authorization header before analysis; portable mcp.json alone allows metadata/public reports only."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

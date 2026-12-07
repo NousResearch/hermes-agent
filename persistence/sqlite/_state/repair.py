@@ -127,9 +127,11 @@ def _open_lock_file(db_path: Path, suffix: str, what: str, tail: str):
 
 
 def _msvcrt_lock(handle, flag_name: str) -> None:
+    if sys.platform != "win32":
+        return
     import msvcrt
     handle.seek(0)
-    msvcrt.locking(handle.fileno(), getattr(msvcrt, flag_name), 1)  # type: ignore[attr-defined]
+    msvcrt.locking(handle.fileno(), getattr(msvcrt, flag_name), 1)
 
 
 def _try_lock_nonblocking(handle) -> None:
@@ -771,10 +773,15 @@ class _ProbeFailure(str):
     """A ``_db_opens_cleanly`` reason raised by SQLite, keeping its result code so a caller probing a disposable
     copy can tell the copy's file failures from the store's state."""
 
+    sqlite_errorcode: int
+
     def __new__(cls, text: str, exc: BaseException):
         reason = super().__new__(cls, text)
         reason.sqlite_errorcode = getattr(exc, "sqlite_errorcode", 0)
         return reason
+
+    def __getnewargs_ex__(self):  # copy/pickle rebuild via __new__; only the code survives the exception
+        return (str(self), sqlite3.Error()), {}
 
 
 def _is_temporary_file_failure(failure) -> bool:
@@ -858,8 +865,10 @@ def _db_opens_cleanly(db_path: Path) -> Optional[str]:
                     # Builds without fts5/trigram raise "no such module|tokenizer"; calling that corruption would
                     # send the DB into repair, whose final fallback deletes messages_fts%. "no such table/column" =
                     # not built yet.
-                    benign = _is_fts5_unavailable_error(exc) or _schema_not_built(exc)
-                    if not (isinstance(exc, sqlite3.OperationalError) and benign):
+                    if not (
+                        isinstance(exc, sqlite3.OperationalError)
+                        and (_is_fts5_unavailable_error(exc) or _schema_not_built(exc))
+                    ):
                         # This is the corruption class #66724 actually wants caught: partial shadow-table
                         # damage where MATCH / snippet / rank queries raise DatabaseError("database disk
                         # image is malformed") while reads of the FTS5 table itself parse fine.

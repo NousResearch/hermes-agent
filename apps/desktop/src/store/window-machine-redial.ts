@@ -1,5 +1,5 @@
 import { windowPrimaryRowId } from '@/app/gateway/hooks/cloud-primary'
-import { clearCloudSignInRefused, cloudSignInRefusedHere } from '@/lib/cloud-signin-refusal'
+import { clearCloudSignInRefused, cloudSignInRefusalHere, cloudSignInRefusedHere } from '@/lib/cloud-signin-refusal'
 import { wakingWhile } from '@/lib/cloud-waking'
 import { CLOUD_WAKE_TIMEOUT_MS } from '@/lib/with-timeout'
 import { cloudDialFailure, noteCloudDialFailure } from '@/store/cloud-dial-failure'
@@ -23,8 +23,20 @@ import { $gatewayState } from '@/store/session'
 /** The user's own open of an agent (a row click, Open chat) on the window's machine. Agents on
  *  another machine dial their own route and need nothing here. */
 export async function redialWindowMachineForUserOpen(connectionId: null | string | undefined): Promise<void> {
-  if (machineOrderKey(connectionId ?? null) === machineOrderKey(windowMachineRow())) {
-    await redialParkedCloudWindowMachine()
+  if (machineOrderKey(connectionId ?? null) !== machineOrderKey(windowMachineRow())) {
+    return
+  }
+
+  await redialParkedCloudWindowMachine()
+
+  // The dial met a refused Nous login: its Sign in again prompt is the answer, so the open stops
+  // here with that refusal (the opener shows nothing beside the prompt), never on a later
+  // "gateway is not connected" that would read as a second failure.
+  const row = windowCloudRow()
+  const refusal = row ? cloudSignInRefusalHere(row.id) : null
+
+  if (refusal) {
+    throw refusal
   }
 }
 

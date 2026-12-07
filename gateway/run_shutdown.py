@@ -1374,14 +1374,14 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         settled_multiplex = is_multiplex_active()
         multiplex = False
         if not on_default and not settled_multiplex:
-            # Second settled source: the live host gateway's OWN published record
-            # (its settled served set). Only when NO settled identity exists may the
-            # raw config re-read stand — it reads the UNSET flag as False, which is
-            # wrong exactly when this process IS the default-on host (#120305).
+            # Second settled source: THIS gateway's own published host record (another host's record
+            # says nothing about a worker). Only when NO settled identity exists may the raw config
+            # re-read stand — it reads the UNSET flag as False, wrong exactly when this IS the host (#120305).
             try:
                 from gateway import host_rendezvous as hr
                 record = hr.read_record(hr.ROLE_GATEWAY)
-                if record is not None and hr.record_names_live_owner(record) and len(record.profiles) > 1:
+                if (record is not None and record.pid == os.getpid() and hr.record_names_live_owner(record)
+                        and len(record.profiles) > 1):
                     multiplex = True
             except Exception:
                 multiplex = False

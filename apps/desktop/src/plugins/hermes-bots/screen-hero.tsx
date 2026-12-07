@@ -105,10 +105,12 @@ const TONE_RING: Partial<Record<PortalTone, string>> = {
   other: 'ring-2 ring-ds-warning/70'
 }
 
+// The dot sits on the always-black caption scrim, not on a themed surface, so it keeps fixed
+// bright tints rather than the light/dark ds- status roles.
 const HERO_DOT_CLASS: Partial<Record<PortalTone | 'idle', string>> = {
-  human: 'bg-ds-danger',
-  live: 'bg-ds-success',
-  other: 'bg-ds-warning'
+  human: 'bg-red-400',
+  live: 'bg-emerald-400',
+  other: 'bg-amber-400'
 }
 export function ScreenHero({ bot, meta }: { bot: RosterRow; meta?: BotMeta | null }) {
   // A profile switch must discard the previous owner's pixels before painting.

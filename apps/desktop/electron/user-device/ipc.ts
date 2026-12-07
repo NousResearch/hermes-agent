@@ -114,13 +114,11 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
       return state()
     }
 
-    const changed = mode !== authority.mode
-
-    authority.setMode(mode as UserDeviceMode)
-
-    if (changed) {
+    if (mode !== authority.mode) {
+      // Saved first: a failed save rejects with the mode unchanged here too, as the renderer shows it.
+      writeUserDeviceSettings(settingsFile, { ...settings, mode })
       settings.mode = mode
-      writeUserDeviceSettings(settingsFile, settings)
+      authority.setMode(mode as UserDeviceMode)
       rememberLog(`[user-device] execution on this computer: ${mode}`)
 
       for (const win of BrowserWindow.getAllWindows()) {

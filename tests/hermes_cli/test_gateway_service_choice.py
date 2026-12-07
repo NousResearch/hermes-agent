@@ -388,6 +388,87 @@ def test_uninstall_keep_running_turns_off_login_start_and_leaves_the_gateway_run
 
 
 @pytest.mark.platforms("linux")
+def test_installer_if_missing_keeps_a_saved_opt_out_and_explicit_install_overrides_it(supervisor):
+    """Startup turned off in Settings leaves a disabled unit and a saved decline. The installers'
+    ``--if-missing --start-on-login --no-start-now`` keeps it off; Desktop's plain ``install
+    --start-on-login --no-start-now`` turns it back on. Neither stops the running gateway."""
+    from argparse import Namespace
+
+    _profile, calls = supervisor
+    gateway._cmd_install(Namespace(start_now=True, start_on_login=True))
+    off = _parse(["gateway", "uninstall", "--decline", "--keep-running"],
+                 lambda a: pytest.fail("--keep-running never runs the full uninstall"))
+    off.func(off)
+    installer = _parse(["gateway", "install", "--if-missing", "--start-on-login", "--no-start-now"],
+                       gateway._cmd_install)
+    installer.func(installer)
+    status = setup_service.service_status()
+    assert (status["installed"], status["enabled"], status["choice"]) == (True, False, "decline")
+    settings = _parse(["gateway", "install", "--start-on-login", "--no-start-now"], gateway._cmd_install)
+    settings.func(settings)
+    status = setup_service.service_status()
+    assert (status["installed"], status["enabled"], status["choice"]) == (True, True, "install")
+    assert gateway._is_service_running()
+    assert not any(set(op) & {"stop", "kill", "restart"} for op in _operations(calls))
+
+
+@pytest.mark.platforms("posix")
+def test_launchd_startup_off_then_on_keeps_the_live_gateway(tmp_path, monkeypatch):
+    """Settings turns Startup off (``uninstall --decline --keep-running``) and back on (``install
+    --start-on-login --no-start-now``) while launchd runs the gateway: the plist comes back, the
+    label is enabled, and nothing boots the live job out (a bootstrap of the loaded label fails EIO,
+    whose recovery is a bootout)."""
+    import subprocess
+
+    from hermes_cli import gateway_service_owner
+
+    label, uid = "ai.hermes.gateway", os.getuid()
+    plist = tmp_path / "LaunchAgents" / f"{label}.plist"
+    state = SimpleNamespace(pid=4242, disabled={label}, ran=[])
+    monkeypatch.setattr("hermes_cli.config.is_managed", lambda: False)
+    monkeypatch.setattr(gateway, "is_managed", lambda: False)
+    monkeypatch.setattr(gateway, "_service_mgmt_blocked", lambda: False)
+    monkeypatch.setattr(gateway, "_service_backend", lambda *a, **k: "launchd")
+    monkeypatch.setattr(gateway, "_guard_named_profile_under_multiplexer", lambda **k: None)
+    monkeypatch.setattr(gateway, "get_launchd_plist_path", lambda: plist)
+    monkeypatch.setattr(gateway, "get_launchd_label", lambda: label)
+    monkeypatch.setattr(gateway, "_launchd_domain", lambda: f"gui/{uid}")
+    monkeypatch.setattr(gateway, "_launchctl_supervised_pid", lambda _label: state.pid)
+    monkeypatch.setattr(gateway, "_clear_launchd_unsupported_marker", lambda: None)
+    monkeypatch.setattr(gateway_service_owner, "refuse_temp_home_service_write", lambda *a: False)
+    monkeypatch.setattr(setup_service, "record_service_choice", lambda choice, config=None: None)
+
+    def launchctl(cmd, *a, **k):
+        state.ran.append(cmd)
+        verb = cmd[1] if cmd[0] == "launchctl" else None
+        if verb == "bootout":
+            state.pid = None
+        if verb == "bootstrap" and state.pid is not None:
+            raise subprocess.CalledProcessError(5, cmd)
+        if verb == "enable":
+            state.disabled.discard(label)
+        out = "".join(f'\t"{name}" => disabled\n' for name in state.disabled)
+        return SimpleNamespace(returncode=0, stdout=out if verb == "print-disabled" else "", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", launchctl)
+    plist.parent.mkdir()
+    plist.write_text(gateway.generate_launchd_plist(), encoding="utf-8")
+    state.disabled.clear()
+    assert setup_service.service_enabled("launchd") is True
+    off = _parse(["gateway", "uninstall", "--decline", "--keep-running"],
+                 lambda a: pytest.fail("--keep-running never runs the full uninstall"))
+    off.func(off)
+    assert setup_service.service_enabled("launchd") is False
+    state.disabled.add(label)  # a label left disabled by launchctl must not keep login start off
+    on = _parse(["gateway", "install", "--start-on-login", "--no-start-now"], gateway._cmd_install)
+    on.func(on)
+    assert not any(cmd[:2] in (["launchctl", "bootout"], ["launchctl", "bootstrap"]) for cmd in state.ran)
+    assert state.pid == 4242
+    assert plist.exists()
+    assert setup_service.service_enabled("launchd") is True
+
+
+@pytest.mark.platforms("linux")
 def test_uninstall_decline_is_not_saved_when_login_start_stays_on(supervisor, monkeypatch):
     from argparse import Namespace
 

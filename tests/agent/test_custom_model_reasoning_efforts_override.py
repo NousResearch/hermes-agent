@@ -83,6 +83,13 @@ def test_thinking_off_stays_off_when_the_declaration_omits_none(tmp_path):
     assert sent == "none", sent
 
 
+def test_a_declared_ultra_is_ignored_like_a_typo(tmp_path):
+    """The documented vocabulary stops at ``max``: Hermes-internal ``ultra`` in a declaration never
+    reaches the wire, it clamps onto the rest of the list like any undeclared level."""
+    sent = _wired_effort(tmp_path, "        reasoning_efforts: [high, ultra]\n", {"enabled": True, "effort": "ultra"})
+    assert sent == "high", sent
+
+
 def test_responses_reads_the_declaration_of_the_endpoint_it_calls(tmp_path):
     """Two named endpoints serving the same model id declare different lists; each request keeps its own."""
     from agent.transports.codex import _resolve_reasoning

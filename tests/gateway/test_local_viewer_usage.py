@@ -272,3 +272,57 @@ def test_resume_snapshot_carries_the_resident_agents_own_readouts():
         stored = snapshot_usage(authority, ref, agent)
         assert stored['cache_hit_pct'] == 80 and stored['calls'] == 3 and 'avg_tps' not in stored
     assert snapshot_usage(authority, SimpleNamespace(session_id='gone'), None) is None
+    # After a background compaction evicted the agent, a reopen shows the compacted size and its count.
+    authority.persistence.lineage = SimpleNamespace(tip=lambda sid: sid)
+    authority.persistence.messages = SimpleNamespace(active_watermark=lambda sid: SimpleNamespace(last_active=9))
+    authority.sessions['s'] = SimpleNamespace(compression_count=3, compacted_context={'mark': ('s', 9, 3), 'stats': {
+        'last_prompt_tokens': 5000, 'context_tokens': 5000, 'context_source': 'local_estimate', 'context_length': 100000}})
+    reopened = snapshot_usage(authority, ref, None)
+    assert (reopened['context_used'], reopened['context_estimated'], reopened['compressions']) == (5000, True, 3)
+
+
+@pytest.mark.asyncio
+async def test_a_keep_alive_between_turns_moves_every_viewers_cache_deadline(tmp_path, monkeypatch):
+    """A keep-alive renews the cache with no turn running, when nothing else publishes: the session's own
+    stream carries a usage frame with the renewed end, or the viewers' indicator goes cold at the old one."""
+    import agent.prompt_cache_clock as clock
+    from agent.prompt_cache_lifecycle.warmer import get_prompt_cache_warmer
+    from agent.usage_pricing import normalize_usage
+    from gateway.session_usage import idle_usage_publisher
+    from tests.gateway.test_surface_admission import _authority
+    from tui_gateway.contracts.registry import EVENTS
+
+    async def answer(event):
+        return 'ok'
+    authority = await _authority(tmp_path, monkeypatch, answer)
+    frames = []
+    authority.sessions['s'].event_stream.observers.add(frames.append)
+    agent = _agent()
+    agent.__dict__.update(provider='anthropic', base_url='https://api.anthropic.com', model='claude-sonnet-4-6',
+                          api_mode='anthropic_messages', session_id='s', _cache_ttl='5m', _use_prompt_caching=True,
+                          _session_db=None)
+    request = {'messages': [{'role': 'system', 'content': [
+        {'type': 'text', 'text': 'sys', 'cache_control': {'type': 'ephemeral'}}]}]}
+    monkeypatch.setattr(clock.time, 'time', lambda: 1_000.0)
+    clock.record_attempt_sent(agent, request)
+    clock.record_cache_response(agent, normalize_usage({'input_tokens': 5, 'output_tokens': 1,
+                                                        'cache_read_input_tokens': 4096}, provider='anthropic',
+                                                       api_mode='anthropic_messages'),
+                                model=agent.model, provider=agent.provider, base_url=agent.base_url,
+                                api_mode=agent.api_mode)
+    agent.prompt_cache_callback = idle_usage_publisher((authority, 's', 1), agent)
+    resident = {'agent': agent}
+    monkeypatch.setattr(authority, 'agent', lambda ref: resident['agent'] if ref.session_id == 's' else None)
+
+    get_prompt_cache_warmer(agent)._announce()  # what a keep-alive's folded reply does
+
+    usage_frames = [f['params'] for f in frames if f['params']['type'] == 'session.usage']
+    frame = usage_frames[0]
+    assert frame['payload']['usage']['cache_warm_until'] == 1_300.0
+    assert frame['payload']['prompt_cache_warm_until'] == 1_300.0
+    EVENTS['session.usage'].payload.model_validate(frame['payload'])
+
+    # /model or /new evicted it while its refresh was on the wire: the replaced agent's window is not the session's.
+    resident['agent'] = _agent()
+    get_prompt_cache_warmer(agent)._announce()
+    assert [f['params'] for f in frames if f['params']['type'] == 'session.usage'] == usage_frames

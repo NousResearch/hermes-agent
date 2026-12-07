@@ -126,7 +126,7 @@ export interface HandoffFailResponse {
 }
 
 export type SidebarNavId =
-  'artifacts' | 'capabilities' | 'command-center' | 'cron' | 'messaging' | 'new-session' | 'settings'
+  'artifacts' | 'capabilities' | 'command-center' | 'cron' | 'inbox' | 'messaging' | 'new-session' | 'settings'
 
 export interface SidebarNavItem extends Tiered {
   /** Built-in view id, or a contributed row's namespaced contribution id. */
@@ -157,6 +157,8 @@ export interface ClientSessionState {
   cwd: string
   model: string
   provider: string
+  revision?: number
+  modelRevision?: number
   reasoningEffort: string
   /** Gateway-reported wire level for `reasoningEffort`; '' until the backend
    *  has stamped the current pick (so a clamp is never inferred client-side). */

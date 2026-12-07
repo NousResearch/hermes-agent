@@ -1,0 +1,152 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
+import type { HermesApiRequest } from '@/global'
+import { $notifications, clearNotifications, notifyError } from '@/store/notifications'
+import { $desktopOnboarding, closeManualOnboarding } from '@/store/onboarding'
+
+import { offerNousSignIn, reachCloudMachine } from './browser-cloud-open'
+import { createBrowserSavedConnections } from './browser-saved-connections'
+import type { BrowserBootstrap } from './browser-transport'
+import { browserApi, BrowserApiError, BrowserReauthRequiredError, CloudSignInRequiredError } from './browser-transport'
+import { onCloudSignInRefused } from './cloud-signin-refusal'
+
+const bootstrap: BrowserBootstrap = { authRequired: true, basePath: '', privateSession: false, token: '' }
+
+const ROWS = {
+  connections: [
+    { cloudAccountId: 'a', cloudMachineId: 'm1', id: 'owl', kind: 'cloud', label: 'Night owl', url: 'https://owl.test' },
+    { id: 'box', kind: 'remote', label: 'Box', url: 'https://box.test' }
+  ],
+  lastUsed: 'local',
+  primary: 'local'
+}
+
+let unsubscribe: () => void = () => undefined
+
+beforeEach(() => {
+  unsubscribe = onCloudSignInRefused(offerNousSignIn)
+})
+
+afterEach(() => {
+  unsubscribe()
+  clearNotifications()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+const refused = (reason = 'insufficient_scope') =>
+  new Response(JSON.stringify({ connection_id: 'owl', detail: 'x', error: 'cloud_signin_required', reason }), {
+    status: 409
+  })
+
+const notices = (prefix: string) => $notifications.get().filter(n => n.id.startsWith(prefix))
+
+function relaysAnswering(status: (path: string) => Promise<Response>) {
+  const fetchMock = vi.fn((url: URL) =>
+    url.pathname === '/api/gateway-connections' ? Promise.resolve(new Response(JSON.stringify(ROWS))) : status(url.pathname)
+  )
+
+  vi.stubGlobal('fetch', fetchMock)
+  const relays = createBrowserSavedConnections({ api: request => browserApi(bootstrap, request), bootstrap })
+
+  return { fetchMock, relays }
+}
+
+it('waits out a sleeping Cloud machine’s cold start past the socket’s 15 s budget, saying it is waking', async () => {
+  vi.useFakeTimers()
+  let wake: (response: Response) => void = () => undefined
+  const { fetchMock, relays } = relaysAnswering(() => new Promise<Response>(resolve => (wake = resolve)))
+  await relays.gateways()
+
+  const opening = reachCloudMachine(relays, 'owl')
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect($notifications.get().some(n => n.id === 'cloud-waking:owl')).toBe(true)
+  wake(new Response(JSON.stringify({ version: 'x' })))
+  await expect(opening).resolves.toBeUndefined()
+  expect($notifications.get().some(n => n.id === 'cloud-waking:owl')).toBe(false)
+  expect(fetchMock.mock.calls.map(([url]) => url.pathname)).toContain('/api/relay/owl/api/status')
+
+  // A machine that is not a Cloud machine dials exactly as before: nothing is sent first.
+  const calls = fetchMock.mock.calls.length
+  await reachCloudMachine(relays, 'box')
+  expect(fetchMock.mock.calls.length).toBe(calls)
+})
+
+it('turns the relay’s refused Nous login into a sign-in on the serving gateway, whichever connection is shown', async () => {
+  const { relays } = relaysAnswering(() => Promise.resolve(refused()))
+
+  const api = vi.fn(async (_request: HermesApiRequest) => ({ providers: [] }))
+  vi.stubGlobal('hermesDesktop', { api })
+  setApiRequestConnection('box')
+  setApiRequestProfile('coder')
+
+  await relays.gateways()
+  await expect(reachCloudMachine(relays, 'owl')).rejects.toBeInstanceOf(CloudSignInRequiredError)
+  const prompt = $notifications.get().find(n => n.id === 'cloud-signin:owl')
+  expect(prompt?.title).toBe('Sign in again')
+  expect(prompt?.action?.label).toBe('Sign in to Nous')
+
+  prompt?.action?.onClick()
+  await vi.waitFor(() => expect(api).toHaveBeenCalled())
+  // The Nous login is the install's: the sign-in never goes to the remote connection on screen.
+  expect($desktopOnboarding.get().targetScope).toEqual({ connectionId: 'local', profile: 'default' })
+  expect(api.mock.calls.map(([request]) => request.connectionId)).toEqual(api.mock.calls.map(() => 'local'))
+  closeManualOnboarding()
+})
+
+it('meets a refused Nous login on any relayed request the user makes with one prompt worded for its cause', async () => {
+  const { relays } = relaysAnswering(() => Promise.resolve(refused('portal_signin_required')))
+  await relays.gateways()
+
+  // A background read fails typed but offers nothing; the user's own request offers the prompt.
+  await expect(browserApi(relays.bootstrapFor('owl'), { passive: true, path: '/api/profiles' })).rejects.toBeInstanceOf(
+    CloudSignInRequiredError
+  )
+  expect(notices('cloud-signin:')).toEqual([])
+
+  const error = await browserApi(relays.bootstrapFor('owl'), { path: '/api/profiles' }).catch((e: unknown) => e)
+  expect(error).toBeInstanceOf(CloudSignInRequiredError)
+  // Still the relay's HTTP 409 to every caller that reads one (a preview watch stops on it).
+  expect(error).toBeInstanceOf(BrowserApiError)
+  expect((error as BrowserApiError).status).toBe(409)
+  expect((error as Error).message).toMatch(/sign-in has expired/)
+  expect((error as Error).message).not.toMatch(/409|cloud_signin_required/)
+
+  // The caller's own error toast does not repeat it: the prompt is the one notice.
+  notifyError(error, 'Could not open the agent')
+  expect($notifications.get().map(n => [n.id, n.message])).toEqual([['cloud-signin:owl', (error as Error).message]])
+})
+
+it('shares one reach (and one waking notice) between overlapping opens, and a good answer retires the prompt', async () => {
+  vi.useFakeTimers()
+  let wake: (response: Response) => void = () => undefined
+  const { fetchMock, relays } = relaysAnswering(() => new Promise<Response>(resolve => (wake = resolve)))
+  await relays.gateways()
+  offerNousSignIn(new CloudSignInRequiredError('owl'))
+
+  const first = reachCloudMachine(relays, 'owl')
+  await vi.advanceTimersByTimeAsync(1_000)
+  const second = reachCloudMachine(relays, 'owl')
+  await vi.advanceTimersByTimeAsync(1_000)
+  wake(new Response(JSON.stringify({ version: 'x' })))
+  await Promise.all([first, second])
+  await vi.advanceTimersByTimeAsync(5_000)
+
+  expect(fetchMock.mock.calls.filter(([url]) => url.pathname.endsWith('/api/status'))).toHaveLength(1)
+  expect(notices('cloud-waking:')).toEqual([])
+  expect(notices('cloud-signin:')).toEqual([])
+})
+
+it('stops the open on this page’s own expired sign-in instead of dialing on', async () => {
+  const { relays } = relaysAnswering(() =>
+    Promise.resolve(
+      new Response(JSON.stringify({ error: 'session_expired', login_url: '/login' }), { status: 401 })
+    )
+  )
+
+  window.addEventListener('hermes:browser-reauth-required', event => event.preventDefault(), { once: true })
+  await relays.gateways()
+  await expect(reachCloudMachine(relays, 'owl')).rejects.toBeInstanceOf(BrowserReauthRequiredError)
+})

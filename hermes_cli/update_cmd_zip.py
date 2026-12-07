@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Collection, Optional
+from typing import Any, Collection, Optional
 
 from hermes_cli._early_recovery import _keep_aside
 from hermes_cli._early_recovery_zip import (
@@ -161,7 +161,7 @@ def _hardlink_backup(path: str, backup: str) -> bool:
     killed swap never leaves a short backup the restore would put back."""
     try:
         os.link(path, backup)
-    except OSError:
+    except (OSError, AttributeError):
         return False
     return True
 
@@ -416,7 +416,7 @@ def _link_or_copy_artifact(source: str, destination: str) -> None:
     where copy2 raises); byte copy otherwise."""
     try:
         os.link(source, destination)
-    except OSError:
+    except (OSError, AttributeError):
         shutil.copy2(source, destination)
 
 
@@ -486,8 +486,8 @@ def _journaled_stage_and_swap(extracted: str, entries: list[str], root: Path, ta
         # Each entry also carries the identities recovery needs before it may delete anything (review
         # Z1): its staging copy's, recorded as the copy comes into existence, and the live entry's (the
         # one its backup links or renames), recorded at the swapping phase.
-        journal_entries = [[item, any(os.path.lexists(os.path.join(root, item + suffix))
-                                      for suffix in ("", ".hermes-update-old")), "", ""] for item in entries]
+        journal_entries: list[list[Any]] = [[item, any(os.path.lexists(os.path.join(root, item + suffix))
+                                                       for suffix in ("", ".hermes-update-old")), "", ""] for item in entries]
         gen = os.urandom(6).hex()
         write_zip_swap_journal(root, "staging", journal_entries, gen)
 
@@ -524,6 +524,13 @@ def _journaled_stage_and_swap(extracted: str, entries: list[str], root: Path, ta
         # under the interpreter the target admits (``startup_syntax_error``, review N15).
         if broken := _commit.tree_syntax_error(Path(extracted), _UPDATE_CRITICAL_FILES):
             raise SyntaxError(f"{broken[0]}: {broken[1]}")
+        # Shared atomic pre-commit cancel gate: abort untouched if Cancel won while downloading/staging.
+        if refused := _commit.claim_commit_gate_or_refuse():
+            _discard_staged(staged)
+            _drop_journal_if_clean(root, entries)
+            print(f"✗ {refused}.")
+            _record_stop("commit_point_refused")
+            _m().sys.exit(1)
         # The commit point: tail + fleet restart owed before the first live rename.
         _commit.arm_commit_obligations(root, target_sha or "")
         for entry in journal_entries:

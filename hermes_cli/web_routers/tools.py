@@ -62,24 +62,34 @@ def _probe_docker_backend(_cfg) -> tuple:
     because Podman has no ServerVersion field and the agent already probes with
     ``version``.
     """
-    from tools.environments.docker import docker_runtime_name, docker_runtime_start_hint, find_docker
-    from tools.environments.remote_common import run_capture
+    from hermes_constants import is_container
+    from terminal_backends.docker import docker_runtime_name, docker_runtime_start_hint, find_docker
+    from terminal_backends.remote_common import run_capture
 
     docker_exe = find_docker()
-    if not docker_exe:
+    if docker_exe:
+        runtime = docker_runtime_name(docker_exe)
+        try:
+            if run_capture([docker_exe, "version"], timeout=2).returncode == 0:
+                return ("ready", "")
+            if not is_container():
+                return ("needs_setup", f"{runtime} not reachable — {docker_runtime_start_hint(docker_exe)}.")
+        except subprocess.TimeoutExpired:
+            return ("needs_setup", f"{runtime} not responding (timed out).")
+        except Exception as exc:
+            return ("unavailable", f"{runtime} probe failed: {exc}")
+    elif not is_container():
         return (
             "needs_setup",
             "Docker CLI not found — install Docker Desktop, docker-ce, or Podman.",
         )
-    runtime = docker_runtime_name(docker_exe)
-    try:
-        if run_capture([docker_exe, "version"], timeout=2).returncode == 0:
-            return ("ready", "")
-        return ("needs_setup", f"{runtime} not reachable — {docker_runtime_start_hint(docker_exe)}.")
-    except subprocess.TimeoutExpired:
-        return ("needs_setup", f"{runtime} not responding (timed out).")
-    except Exception as exc:
-        return ("unavailable", f"{runtime} probe failed: {exc}")
+    # Inside a container (the Docker image, a cloud agent) there is nothing to install or start:
+    # an engine only exists if the host's socket was mounted in when the container was created.
+    return (
+        "unavailable",
+        "Hermes runs inside a container with no Docker engine attached, so it cannot start Docker "
+        "sandboxes. Run the container with the host's Docker socket mounted to use this backend.",
+    )
 
 
 def _probe_ssh_backend(terminal_cfg: dict) -> tuple:
@@ -224,11 +234,11 @@ def _no_models(name: str) -> dict:
 @router.get("/api/tools/toolsets")
 async def get_toolsets(profile: Optional[str] = None):
     from hermes_cli.tools_config import (
-        _CONFIG_ONLY_TOOLSETS, _get_effective_configurable_toolsets, _get_platform_tools,
-        _toolset_configuration_platform, _toolset_has_keys, get_nous_subscription_features,
-        gui_toolset_label)
+        _CONFIG_ONLY_TOOLSETS, _get_effective_configurable_toolsets, _toolset_configuration_platform,
+        _toolset_has_keys, get_nous_subscription_features, gui_toolset_label)
+    from tools.toolsets import _get_platform_tools
     from hermes_cli.platforms import platform_label
-    from toolsets import resolve_toolset
+    from tools.toolsets import resolve_toolset
     from utils import is_truthy_value
 
     def _read():
@@ -276,9 +286,8 @@ async def toggle_toolset(name: str, body: ToolsetToggle, profile: Optional[str] 
     """Enable/disable a configurable toolset for its configuration platform
     (``platform_toolsets.cli`` for most; platform-restricted toolsets target
     their own platform) via the same ``_save_platform_tools`` the CLI uses."""
-    from hermes_cli.tools_config import (
-        _CONFIG_ONLY_TOOLSETS, _get_platform_tools, _save_platform_tools,
-        _toolset_configuration_platform)
+    from hermes_cli.tools_config import _CONFIG_ONLY_TOOLSETS, _save_platform_tools, _toolset_configuration_platform
+    from tools.toolsets import _get_platform_tools
 
     target_platform = _toolset_configuration_platform(name)
     scope_profile = body.profile or profile

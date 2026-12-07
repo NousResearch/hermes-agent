@@ -52,6 +52,9 @@ export const zhGatewayHost: GatewayHostTranslations = {
     lanUnencrypted: '连接未加密：同一网络中的其他人可能读取你发送和接收的内容。',
     noLan: '这台电脑没有其他设备可以访问的网络地址。',
     modePublic: '我自己的网址',
-    modePublicDetail: port => `你已有的 HTTPS 地址（例如 Tailscale Serve 或隧道），并转发到 http://127.0.0.1:${port}。`
+    modePublicDetail: port => `你已有的 HTTPS 地址（例如 Tailscale Serve 或隧道），并转发到 http://127.0.0.1:${port}。`,
+    multiAccount: providers =>
+      `通过 ${providers} 登录可能允许多个账户进入。每个登录的人都以你的身份操作，使用相同的聊天、记忆、智能体和终端。请为每个人提供独立的配置文件或 Hermes 实例。`,
+    multiAccountDocs: '每个 Hermes 只有一个所有者'
   }
 }

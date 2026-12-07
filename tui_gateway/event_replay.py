@@ -35,6 +35,10 @@ _REPLAY_SESSIONS_MAX = 64
 _REPLAY_BUFFER_BYTES_MAX = 4 * 1024 * 1024
 _REPLAY_PROCESS_BYTES_MAX = 64 * 1024 * 1024
 
+# Per-token frames: high-frequency and display-only, so no durable state changes with one. The WS
+# transport coalesces them; a resume snapshot stays valid across them (``SessionEvents.durable_watermark``).
+STREAMING_EVENT_TYPES = frozenset({"message.delta", "reasoning.delta", "thinking.delta"})
+
 _replay_lock = threading.Lock()
 # sid -> deque of (seq, frozen params JSON bytes without the server-owned seq, retained bytes).
 # Bytes detach the replay ring from the live event object: later caller mutation cannot grow or

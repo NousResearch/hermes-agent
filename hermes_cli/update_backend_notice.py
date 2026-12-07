@@ -27,8 +27,8 @@ _SCAN_TIMEOUT_SECONDS = 5.0
 
 def _serves_this_home(item, home: Path, host) -> bool:
     if not item.running and item.unit and item.scope and item.supervisor in ("systemd", "nix-systemd"):
-        # A system unit must also name this home in its own `Environment=`: the planner does not read an
-        # `env HERMES_HOME=...` launcher in ExecStart, and naming another home's backend is worse than missing one.
+        # A system unit must also name this home in its own `Environment=`: naming another home's backend is
+        # worse than missing one (the planner refuses an `env` launcher that may set the home).
         if item.scope != "user" and not item.this_home:
             return False
         from hermes_cli.gateway_migrate_backends_plan import _for_this_home
@@ -47,6 +47,20 @@ def _serves_this_home(item, home: Path, host) -> bool:
     from hermes_constants import _get_platform_default_hermes_home
     return (_normalized_home_for_compare(str(home))
             == _normalized_home_for_compare(str(_get_platform_default_hermes_home())))
+
+
+def backends_serving_home(items, home: Path) -> list:
+    """The *items* (``collect_backends``) that are an old backend of *home*: none Desktop owns, no stopped
+    unit a migration retired, and each judged by :func:`_serves_this_home` (a stopped systemd unit by the
+    environment systemd would give it). Only reads."""
+    from hermes_cli.backend_migration_marker import backend_retired_by_migration
+    from hermes_cli.gateway_migrate_backends_host import SystemHost
+    host = SystemHost(home)
+    # A unit a migration stopped but could not make `disabled` (a `static` one) is not a backend left over.
+    retired = backend_retired_by_migration(home)
+    return [item for item in items
+            if item.supervisor not in _DESKTOP_OWNED and (item.running or not retired)
+            and _serves_this_home(item, home, host)]
 
 
 def _describe(item) -> str:
@@ -72,24 +86,23 @@ def plan_command(home: Path) -> str:
 
 
 def old_backend_notice(home: Path | None = None) -> str | None:
-    """The paragraph, or None when no old backend serves *home* (the active home by default)."""
-    from hermes_cli.backend_migration_marker import backend_retired_by_migration
+    """The paragraph, or None when no old backend serves *home* (the active home by default) or a plugin
+    runs its profile elsewhere."""
     from hermes_cli.gateway_migrate_backends import collect_backends
-    from hermes_cli.gateway_migrate_backends_host import SystemHost
+    from hermes_cli.profiles_run_elsewhere import run_elsewhere_for_home
     from hermes_constants import get_hermes_home
     home = Path(home) if home is not None else get_hermes_home()
-    host = SystemHost(home)
-    # A unit a migration stopped but could not make `disabled` (a `static` one) is not a backend left over.
-    retired = backend_retired_by_migration(home)
-    found = [item for item in collect_backends()
-             if item.supervisor not in _DESKTOP_OWNED and (item.running or not retired)
-             and _serves_this_home(item, home, host)]
+    if run_elsewhere_for_home(home) is not None:
+        return None  # a plugin runs this profile elsewhere: a backend of its home is not one to move
+    found = backends_serving_home(collect_backends(), home)
     if not found:
         return None
     what = "; ".join(_describe(item) for item in found)
     noun = "an old Hermes backend" if len(found) == 1 else f"{len(found)} old Hermes backends"
     return (f"Found {noun} for this profile: {what}. Phones and browsers connected to it use a second copy "
-            "of Hermes that runs its own chats, apart from the gateway. To see what moving it to the gateway "
+            "of Hermes that runs its own chats, apart from the gateway. Moving it to the gateway makes its "
+            "address serve the Webapp (the browser version of Hermes Desktop); the Web Dashboard's pages are "
+            "not served at that address. The dry run lists what changes. To see what moving it to the gateway "
             f"would do (this changes nothing): {plan_command(home)}")
 
 

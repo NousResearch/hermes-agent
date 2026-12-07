@@ -8,11 +8,13 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Mapping, NoReturn, Sequence
 
@@ -28,6 +30,7 @@ __all__ = [
     "noninteractive_repo_git_env",
     "pid_exists_stdlib",
     "pid_is_hermes",
+    "popen_detached",
     "resolve_node_command",
     "restore_ambient_pythonpath",
     "selected_git_env",
@@ -184,8 +187,9 @@ def windows_detach_flags() -> int:
     console descendants (git, gh, cmd, node, …) inherit so they don't flash — deliberately replacing
     the old DETACHED_PROCESS approach, which re-created the per-descendant console-flash bug
     (#54220/#56747) at every spawn; CREATE_BREAKAWAY_FROM_JOB escapes Electron/Tauri job objects. A
-    job that forbids breakaway yields PermissionError from Popen — callers catch OSError and fall
-    back to :func:`windows_detach_flags_without_breakaway`.
+    job that forbids breakaway yields PermissionError (WinError 5) from Popen: :func:`popen_detached`
+    retries with :func:`windows_detach_flags_without_breakaway`. Only for children that must outlive
+    this process; an owned child (``process_identity.spawn_owned``) never breaks away.
 
     Rationale: This both detaches it from the parent's console lifetime (closing the launching terminal
     doesn't CTRL_CLOSE it) AND gives every console-subsystem descendant (git, gh, cmd, node, …) a console to
@@ -275,6 +279,44 @@ def windows_detach_popen_kwargs() -> dict:
     return {"start_new_session": True}
 
 
+_ERROR_ACCESS_DENIED = 5
+
+
+def popen_detached(argv, **popen_kwargs) -> subprocess.Popen:
+    """``subprocess.Popen`` for a child that must OUTLIVE this process: the one way to detach.
+
+    POSIX: ``start_new_session=True``. Windows: :func:`windows_detach_flags`, so the child escapes a
+    job that would take it down with its parent. A job without ``JOB_OBJECT_LIMIT_BREAKAWAY_OK`` (an
+    IDE or agent host, Task Scheduler, some service wrappers) refuses ``CREATE_BREAKAWAY_FROM_JOB``
+    with ERROR_ACCESS_DENIED; the child is then started inside that job with
+    :func:`windows_detach_flags_without_breakaway`, which is the best that parent allows. Any other
+    refusal propagates. ``popen_kwargs`` must not carry ``creationflags``/``start_new_session``.
+    A child that must die WITH this process uses ``process_identity.spawn_owned`` instead.
+    """
+    try:
+        return subprocess.Popen(argv, **popen_kwargs, **windows_detach_popen_kwargs())  # detached-spawn: ok — the detach helper itself
+    except OSError as exc:
+        if not IS_WINDOWS or getattr(exc, "winerror", None) != _ERROR_ACCESS_DENIED:
+            raise
+        return subprocess.Popen(argv, **popen_kwargs, creationflags=windows_detach_flags_without_breakaway())
+
+
+def reap_in_background(proc: subprocess.Popen) -> None:
+    """Reap a detached, fire-and-forget child once it exits; returns at once, never raises.
+
+    A child nobody waits for stays a zombie (STAT=Z) under a long-lived parent: CPython only polls
+    abandoned ``Popen`` objects when the same process starts another one, and a process that spawns
+    one helper and nothing else (a plugin host, an idle dashboard) never does. A daemon thread
+    blocked in ``wait()`` holds that one responsibility and ends with the child; it dies with a
+    short-lived parent, whose exit already hands the child to init.
+    """
+    try:
+        # health: allow HX012 -- the thread only wait()s on one child; it reads no profile scope
+        threading.Thread(target=proc.wait, name=f"reap-child-{proc.pid}", daemon=True).start()
+    except RuntimeError:  # "can't start new thread": the child stays unreaped until its parent exits
+        pass
+
+
 # Read-only probes must never lazy-fetch. In a partial (blobless/treeless) clone a missing object makes
 # git spawn ``git fetch`` from the promisor remote, and a probe's timeout kills only its own git: the
 # startup update check's ``merge-base --is-ancestor <fresh upstream tip>`` started a ~233k-object
@@ -333,6 +375,37 @@ def _safe_directory_cache_key(env: Mapping[str, str]) -> tuple:
 _safe_directory_cache: dict[tuple, list[str]] = {}
 
 
+def _git_resolver():
+    """Import ``hermes_platform.resolver.git`` lazily; returns None during cold bootstrap
+    when ``hermes_platform`` is not yet on ``sys.path``."""
+    try:
+        from hermes_platform.resolver import git as git_resolver
+        return git_resolver
+    except ModuleNotFoundError as exc:
+        if exc.name and exc.name.split(".", 1)[0] == "hermes_platform":
+            return None
+        raise
+
+
+def _git_usable(env: Mapping[str, str] | None = None) -> bool:
+    resolver = _git_resolver()
+    return True if resolver is None else resolver.resolve_usable_git(env) is not None
+
+
+def _git_argv0_unusable(
+    argv: Sequence[str],
+    env: Mapping[str, str] | None = None,
+    *,
+    cwd: str | os.PathLike[str] | None = None,
+) -> bool:
+    if not argv:
+        return False
+    resolver = _git_resolver()
+    if resolver is None:
+        return False
+    return resolver.is_git_command(argv[0], cwd=cwd) and not resolver.is_usable_git_command(argv[0], env, cwd=cwd)
+
+
 def _user_safe_directories(base_env: Mapping[str, str]) -> list[str]:
     """The user's configured ``safe.directory`` values, in git's own effective order.
 
@@ -352,6 +425,8 @@ def _user_safe_directories(base_env: Mapping[str, str]) -> list[str]:
     marker, either of which would resurrect a revoked wildcard and widen trust. ``-z`` keeps a
     value containing whitespace or a newline as the single entry git reads it as.
     """
+    if not _git_usable(base_env):
+        return []
     cache_key = _safe_directory_cache_key(base_env)
     cached = _safe_directory_cache.get(cache_key)
     if cached is not None:
@@ -448,8 +523,8 @@ def noninteractive_git_env(base: Mapping[str, str] | None = None) -> dict[str, s
     ``stdin=subprocess.DEVNULL``. Internal plumbing only — the agent-facing terminal tool has its
     own policy layer and visible PTY.
 
-    Hermes shells out to git from many non-interactive contexts — MCP catalog installs, plugin
-    install/update, profile distribution staging, worktree base fetches, desktop review-pane fetch/push.
+    Hermes shells out to git from many non-interactive contexts — plugin install/update, profile
+    distribution staging, worktree base fetches, desktop review-pane fetch/push.
     When the remote is private, misconfigured, or requires auth, git's default behavior is to prompt on the
     inherited terminal (or via an askpass helper), which silently hangs the operation until its timeout — or
     forever at call sites without one. Ported from openai/codex#34540 / #34612 ("detach non-interactive
@@ -532,6 +607,8 @@ def noninteractive_repo_git_env(
     bounded and fail-closed: if filter discovery cannot be trusted, callers skip the
     automatic git operation instead of running with only partial hardening.
     """
+    if not _git_usable(base):
+        return None
     env = noninteractive_git_env(base)
     # bounded_probe_run, not subprocess.run: Windows' post-timeout communicate() can deadlock and
     # a bare spawn flashes a console. (Not bounded_git_probe: rc 1 = "no filters" is a verdict.)
@@ -868,6 +945,10 @@ def bounded_probe_run(
     ``Get-CimInstance Win32_Process`` gateway scan hit exactly this during ``hermes update`` on slow-WMI
     machines (#87134); the git probes hit it first (#68609 / #66037).
     """
+    if _git_argv0_unusable(argv, env, cwd=cwd):
+        if raise_on_spawn_failure:
+            raise FileNotFoundError(errno.ENOENT, "git is unavailable", os.fspath(argv[0]))
+        return None
     # detached-spawn: ok — awaited probe; a timeout or failure tree-kills its group (kill_and_drain)
     _popen_kwargs: dict = {"creationflags": windows_hide_flags()} if IS_WINDOWS else {"process_group": 0}
     job = None
@@ -958,6 +1039,8 @@ def bounded_git_probe(argv: Sequence[str], *, timeout: float, env: Mapping[str, 
     openai/codex#36793). ``process_group`` only changes which group the child belongs to; it does not detach
     the terminal or alter the fast path.
     """
+    if _git_argv0_unusable(argv, env):
+        return ""
     result = bounded_probe_run(argv, timeout=timeout, env={**(env or noninteractive_git_env()), **NO_LAZY_FETCH_ENV})
     if result is None or result.returncode != 0:
         return ""

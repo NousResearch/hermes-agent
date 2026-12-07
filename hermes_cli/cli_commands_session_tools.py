@@ -139,11 +139,17 @@ class CLICommandsSessionToolsMixin:
         from agent.memory_provider import spawn_context_thread
         spawn_context_thread(_stop_background_work, name="cli-stop").start()
 
+    def _handle_pause_command(self, cmd: str):
+        """Handle ``/pause [reason]`` / ``/pause off`` — the global emergency stop, with the messaging
+        reply (``agent.estop.pause_command``): the sentinel holds new turns on every surface."""
+        from agent.estop import pause_command
+        _cp(f"  {pause_command(_command_arg(cmd))}")
+
     def _handle_agents_command(self):
         """Handle /agents — show background processes and agent status. On the gateway both run there:
         the session's ``process.list`` and its usage's running-subagent count (no per-delegation rows)."""
         from hermes_cli.gateway_tools import process_registry as _registry, process_view
-        from tools.process_registry import format_uptime_short
+        from terminal_backends.process_registry import format_uptime_short
         process_registry, view = _registry(), process_view()
         if view is not None:
             view.refresh(force=True)
@@ -277,7 +283,7 @@ class CLICommandsSessionToolsMixin:
         _cp(_accent(_t("tools.disabling" if subcommand == "disable" else "tools.enabling",
                        names=", ".join(names))))
         self._run_tools_config(tools_action=subcommand, names=names, platform="cli")
-        from hermes_cli.tools_config import _get_platform_tools
+        from tools.toolsets import _get_platform_tools
         from hermes_cli.config import load_config
         self.enabled_toolsets = sorted(_get_platform_tools(load_config(), "cli"))  # plain data for session.create
         self.new_session()
@@ -319,7 +325,7 @@ def _stop_background_work() -> None:
         view.refresh(force=True)
     running = [p for p in process_registry.list_sessions() if p.get("status") == "running"]
     # Background subagents live in their own registry, not the process registry.
-    n_async = view.active_delegations() if view is not None else _probe("tools.async_delegation", "active_count", 0)
+    n_async = view.active_delegations() if view is not None else _probe("agent.subagents.background", "active_count", 0)
     if not running and not n_async:
         return _cp(f"  {_t('stop.none_running')}")
     if running:
@@ -329,7 +335,7 @@ def _stop_background_work() -> None:
         if view is not None:
             interrupted = view.interrupt_delegations()  # the gateway interrupts this session's own
         else:
-            from tools.async_delegation import interrupt_all
+            from agent.subagents.background import interrupt_all
             interrupted = interrupt_all(reason='/stop')
         _cp(f"  {_t('stop.interrupted_delegations', count=interrupted)}")
 
@@ -350,7 +356,7 @@ def print_session_diff(cli, result: dict, stat_only: bool) -> None:
 
 def _print_local_delegations() -> None:
     """This process's background (async) delegations — delegate_task(background=true)."""
-    delegations = _probe("tools.async_delegation", "list_async_delegations", [])
+    delegations = _probe("agent.subagents.background", "list_async_delegations", [])
     if not delegations:
         return
     running_d = [d for d in delegations if d.get("status") in ("running", "stalling")]

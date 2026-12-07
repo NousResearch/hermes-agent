@@ -13,12 +13,15 @@ import json
 import logging
 import os
 import time
+from dataclasses import dataclass
 from typing import Any, Mapping, Optional
 from utils import atomic_write_text
+from agent.plan_limits import cached_pricing, is_free
 from agent.retry_utils import parse_retry_after_seconds
 from agent.rate_limit_tracker import (
     _BUCKET_TAGS, _fmt_seconds, _safe_float, _safe_int, has_rate_limit_headers, lower_headers,
 )
+from hermes_cli.auth_constants import _decode_jwt_claims
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +49,51 @@ def _state_path(*, anonymous: bool = False) -> str:
     return os.path.join(base, "rate_limits", "nous-anonymous.json" if anonymous else "nous.json")
 
 
+@dataclass(frozen=True)
+class NousCooldown:
+    reset_at: float
+    org_id: Optional[str] = None
+    billing_url: Optional[str] = None
+
+    def free_plan_fields(self, agent: Any) -> dict:
+        if not self.org_id or _request_org(agent) != self.org_id or not _free_model(agent):
+            return {}
+        return {"free_plan_limit": {"org_id": self.org_id, "billing_url": self.billing_url},
+                "failure_resets_at": self.reset_at}
+
+
+def _request_org(agent: Any) -> Optional[str]:
+    key = getattr(agent, "api_key", None)
+    claims = _decode_jwt_claims(key)
+    if not claims.get("sub") or claims.get("account_tier") == "anonymous":
+        return None
+    org = claims.get("org_id")
+    if not org:
+        # Older invoke tokens omit the org. Only the *same* stored login may supply it.
+        from hermes_cli.anon_auth import current_nous_state
+        state = current_nous_state() or {}
+        org = state.get("org_id") if state.get("access_token") == key else None
+    return org if isinstance(org, str) and org else None
+
+
+def _free_model(agent: Any) -> bool:
+    model = getattr(agent, "model", "") or ""
+    return model.endswith(":free") or is_free(model, cached_pricing())
+
+
+def _free_plan_fields(agent: Any) -> dict:
+    """The request org and the live subscription must agree. Credit balance/paid_access is not a plan."""
+    from agent.subscription_view import build_subscription_state, subscription_manage_url
+
+    org = _request_org(agent)
+    if not org or not _free_model(agent):
+        return {}
+    state = build_subscription_state()
+    if state.org_id != org or state.paid_plan is not False:
+        return {}
+    return {"org_id": org, "billing_url": subscription_manage_url(state)}
+
+
 def _parse_reset_seconds(headers: Optional[Mapping[str, str]]) -> Optional[float]:
     """Best reset estimate (seconds from now) from hourly, per-minute, then retry-after headers."""
     lowered = lower_headers(headers)
@@ -57,10 +105,32 @@ def _parse_reset_seconds(headers: Optional[Mapping[str, str]]) -> Optional[float
     return retry_after if retry_after else None
 
 
+def record_turn_rate_limit(agent: Any, headers: Optional[Mapping[str, str]], context: dict,
+                           classified: Any, anonymous: bool) -> None:
+    # Last-known state can trip the breaker, but only this 429's own exhausted bucket proves
+    # it wasn't an upstream capacity failure. Don't schedule against a healthy bucket's reset.
+    plan = {}
+    if not anonymous and getattr(classified, "status_code", None) == 429:
+        wait = max((reset for remaining, reset in _parse_buckets_from_headers(headers).values()
+                    if _is_exhausted(remaining, reset)), default=None)
+        if wait:
+            reset_at = time.time() + wait
+            try:
+                plan = _free_plan_fields(agent)
+            except Exception:
+                logger.debug("Free subscription lookup unavailable", exc_info=True)
+            if plan:
+                # The classifier reads a Retry-After/body wait, not unrelated per-bucket headers.
+                explicit = _safe_float(classified.error_context.get("reset_at"), 0.0)
+                context = {**context, "reset_at": max(reset_at, explicit)}
+    record_nous_rate_limit(headers=headers, error_context=context, anonymous=anonymous, free_plan=plan)
+
+
 def record_nous_rate_limit(
     *, headers: Optional[Mapping[str, str]] = None, error_context: Optional[dict[str, Any]] = None,
     default_cooldown: float = 300.0,
     anonymous: bool = False,
+    free_plan: Optional[dict] = None,
 ) -> None:
     """Record that Nous Portal is rate-limited in the shared state file.
 
@@ -74,12 +144,12 @@ def record_nous_rate_limit(
         ctx_reset = error_context.get("reset_at")
         if isinstance(ctx_reset, (int, float)) and ctx_reset > now:
             reset_at = float(ctx_reset)
-    if reset_at is None and (header_seconds := _parse_reset_seconds(headers)) is not None:
-        reset_at = now + header_seconds
+    if reset_at is None and (delay := _parse_reset_seconds(headers)) is not None:
+        reset_at = now + delay
     if reset_at is None:
         reset_at = now + default_cooldown
 
-    state = {"reset_at": reset_at, "recorded_at": now, "reset_seconds": reset_at - now}
+    state = {"reset_at": reset_at, "recorded_at": now, "reset_seconds": reset_at - now, **(free_plan or {})}
     try:
         atomic_write_text(_state_path(anonymous=anonymous), json.dumps(state))
         logger.info("Nous rate limit recorded: resets in %.0fs (at %.0f)", reset_at - now, reset_at)
@@ -87,20 +157,33 @@ def record_nous_rate_limit(
         logger.debug("Failed to write Nous rate limit state: %s", exc)
 
 
-def nous_rate_limit_remaining(*, anonymous: bool = False) -> Optional[float]:
-    """Seconds remaining until reset, or None if not rate-limited (expired state is removed)."""
+def active_nous_cooldown(*, anonymous: bool = False) -> Optional[NousCooldown]:
+    """Active cooldown; old files have no plan attribution and retain plain rate-limit recovery."""
     path = _state_path(anonymous=anonymous)
     try:
         with open(path, encoding="utf-8-sig") as f:
             state = json.load(f)
+        if not isinstance(state, dict):
+            return None
         remaining = state.get("reset_at", 0) - time.time()
         if remaining > 0:
-            return remaining
+            return NousCooldown(state["reset_at"], state.get("org_id"), state.get("billing_url"))
         with contextlib.suppress(OSError):
             os.unlink(path)
         return None
-    except (FileNotFoundError, json.JSONDecodeError, KeyError, TypeError):
+    except (OSError, json.JSONDecodeError, TypeError):
         return None
+
+
+def nous_rate_limit_remaining(*, anonymous: bool = False) -> Optional[float]:
+    cooldown = active_nous_cooldown(anonymous=anonymous)
+    return cooldown.reset_at - time.time() if cooldown else None
+
+
+def clear_upgraded_free_plan_limit(org_id: str) -> None:
+    cooldown = active_nous_cooldown()
+    if cooldown and cooldown.org_id == org_id:
+        clear_nous_rate_limit()
 
 
 def clear_nous_rate_limit(*, anonymous: bool = False) -> None:

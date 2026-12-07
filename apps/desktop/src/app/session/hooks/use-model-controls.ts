@@ -13,6 +13,7 @@ import {
   modelOptionsQueryKey,
   requestModelOptions
 } from '@/lib/model-options'
+import { isTimeoutError } from '@/lib/with-timeout'
 import { noteQueuedLaunchPick } from '@/store/composer-queued-pick'
 import { notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -27,16 +28,32 @@ import {
   getCurrentModelSource,
   markComposerSelectionManual,
   releaseComposerModelSelection,
+  setCurrentFastMode,
   setCurrentModel,
   setCurrentModelSource,
   setCurrentModelTransient,
   setCurrentProvider,
   setCurrentProviderTransient,
-  setCurrentReasoningEffortWire
+  setCurrentReasoningEffort,
+  setCurrentReasoningEffortWire,
+  setCurrentServiceTier
 } from '@/store/session'
 import { $sessionStates, sessionTileDelegate } from '@/store/session-states'
 
-import { beginModelPick, isPickSuperseded, type ModelPickSnapshot, settleModelPick } from './model-pick-ledger'
+import {
+  type AuthoritativeModelState,
+  type AuthoritativePolicySnapshot,
+  beginModelPick,
+  bumpModelPickEpoch,
+  clearReconciledPickRoute,
+  isPickSuperseded,
+  modelPickKey,
+  type ModelPickSnapshot,
+  noteReconciledPickRoute,
+  retireModelPickEpoch,
+  settleModelPick
+} from './model-pick-ledger'
+import { monotonicRevision } from './use-message-stream/utils'
 
 interface ModelControlsOptions {
   cacheOwnerConnectionId?: string
@@ -49,6 +66,146 @@ interface ModelSwitchResponse {
   confirm_message?: string
   confirm_required?: boolean
   deferred?: boolean
+  model?: string
+  provider?: string
+  revision?: number
+}
+
+function readLiveAuthoritative(liveSessionId: null | string): AuthoritativeModelState | undefined {
+  const liveState = liveSessionId ? $sessionStates.get()[liveSessionId] : undefined
+
+  if (!liveState || typeof liveState.modelRevision !== 'number') {
+    return undefined
+  }
+
+  return {
+    model: liveState.model,
+    provider: liveState.provider,
+    reasoningEffortWire: liveState.reasoningEffortWire,
+    revision: liveState.modelRevision
+  }
+}
+
+function isRpcTimeoutError(err: unknown): boolean {
+  if (isTimeoutError(err)) {
+    return true
+  }
+
+  const message = err instanceof Error ? err.message : typeof err === 'string' ? err : ''
+
+  return /timed?\s*out/i.test(message)
+}
+
+function livePolicyMatches(
+  state: { fast: boolean; reasoningEffort: string; serviceTier?: string },
+  policy: AuthoritativePolicySnapshot | undefined
+): boolean {
+  if (!policy) {
+    return true
+  }
+
+  return (
+    (policy.fast === undefined || policy.fast === state.fast) &&
+    (policy.reasoningEffort === undefined || policy.reasoningEffort === state.reasoningEffort) &&
+    (policy.serviceTier === undefined || policy.serviceTier === state.serviceTier)
+  )
+}
+
+function livePolicyPatch(policy: AuthoritativePolicySnapshot | undefined) {
+  if (!policy) {
+    return {}
+  }
+
+  return {
+    ...(policy.fast !== undefined ? { fast: policy.fast } : {}),
+    ...(policy.reasoningEffort !== undefined
+      ? { reasoningEffort: policy.reasoningEffort, reasoningEffortPending: false }
+      : {}),
+    ...(policy.serviceTier !== undefined ? { serviceTier: policy.serviceTier } : {})
+  }
+}
+
+function paintLiveSessionState(
+  liveSessionId: null | string,
+  next: {
+    model: string
+    policy?: AuthoritativePolicySnapshot
+    provider: string
+    reasoningEffortWire?: string
+    revision?: number
+  }
+): void {
+  if (!liveSessionId) {
+    return
+  }
+
+  sessionTileDelegate()?.updateSession(liveSessionId, state => {
+    const routeChanged = state.model !== next.model || state.provider !== next.provider
+
+    const wire =
+      next.policy?.reasoningEffortWire ?? next.reasoningEffortWire ?? (routeChanged ? '' : state.reasoningEffortWire)
+
+    const revision = monotonicRevision(state.revision, next.revision)
+    const modelRevision = monotonicRevision(state.modelRevision, next.revision)
+
+    if (
+      !routeChanged &&
+      state.reasoningEffortWire === wire &&
+      state.revision === revision &&
+      state.modelRevision === modelRevision &&
+      livePolicyMatches(state, next.policy)
+    ) {
+      return state
+    }
+
+    return {
+      ...state,
+      model: next.model,
+      provider: next.provider,
+      reasoningEffortWire: wire,
+      ...livePolicyPatch(next.policy),
+      ...(revision !== undefined ? { revision } : {}),
+      ...(modelRevision !== undefined ? { modelRevision } : {})
+    }
+  })
+}
+
+function isConfirmedRouteTimeout(confirmedSameRoute: boolean, err: unknown): boolean {
+  return confirmedSameRoute && isRpcTimeoutError(err)
+}
+
+function applyRollbackPolicyGlobals(policy: AuthoritativePolicySnapshot | undefined): void {
+  if (!policy) {
+    return
+  }
+
+  if (policy.reasoningEffort !== undefined) {
+    setCurrentReasoningEffort(policy.reasoningEffort)
+  }
+
+  if (policy.reasoningEffortWire !== undefined) {
+    setCurrentReasoningEffortWire(policy.reasoningEffortWire)
+  }
+
+  if (policy.fast !== undefined) {
+    setCurrentFastMode(policy.fast)
+  }
+
+  if (policy.serviceTier !== undefined) {
+    setCurrentServiceTier(policy.serviceTier)
+  }
+}
+
+function receiptFromSwitchResult(selection: ModelSelection, result: ModelSwitchResponse | undefined) {
+  if (!result) {
+    return undefined
+  }
+
+  return {
+    model: result.model || selection.model,
+    provider: result.provider || selection.provider,
+    ...(!result.deferred && typeof result.revision === 'number' ? { revision: result.revision } : {})
+  }
 }
 
 export function useModelControls({
@@ -266,19 +423,28 @@ export function useModelControls({
       const touchesPrimary = !liveSessionId || liveSessionId === primaryRuntimeId
 
       const readSnapshot = (): ModelPickSnapshot => {
-        const tileState = touchesPrimary ? undefined : $sessionStates.get()[liveSessionId!]
+        // The slice is the rollback baseline, not the composer globals: the pill
+        // renders `view.$model`, which is slice-first for a live session, so a
+        // snapshot taken from the globals would paint a model the gateway never
+        // accepted back into the pill when a switch is rejected. The globals stay
+        // as the fallback for a session that has no slice yet (cold resume);
+        // `composerSelection` pins the persisted pick separately.
+        const liveState = liveSessionId ? $sessionStates.get()[liveSessionId] : undefined
 
         return {
           composerSelection: getComposerModelSelection(),
-          model: touchesPrimary ? $currentModel.get() : (tileState?.model ?? ''),
-          provider: touchesPrimary ? $currentProvider.get() : (tileState?.provider ?? ''),
-          reasoningEffortWire: touchesPrimary
-            ? $currentReasoningEffortWire.get()
-            : (tileState?.reasoningEffortWire ?? '')
+          model: liveState ? liveState.model : touchesPrimary ? $currentModel.get() : '',
+          provider: liveState ? liveState.provider : touchesPrimary ? $currentProvider.get() : '',
+          reasoningEffortWire: liveState
+            ? (liveState.reasoningEffortWire ?? '')
+            : touchesPrimary
+              ? $currentReasoningEffortWire.get()
+              : ''
         }
       }
 
       const before = readSnapshot()
+      const baseRevision = liveSessionId ? $sessionStates.get()[liveSessionId]?.revision : undefined
       const composerScope = getComposerSelectionScope()
       const liveGatewayProfile = cacheProfile || $activeGatewayProfile.get()
 
@@ -287,24 +453,30 @@ export function useModelControls({
           setCurrentModel(selection.model)
           setCurrentProvider(selection.provider)
           markComposerSelectionManual()
-        } else if (liveSessionId) {
-          // Optimistic tile paint — session.info will confirm; rollback on error. The wire stamp
-          // belongs to the old route, so it is withdrawn until session.info re-stamps it.
-          sessionTileDelegate()?.updateSession(liveSessionId, state => ({
-            ...state,
-            model: selection.model,
-            provider: selection.provider,
-            reasoningEffortWire: ''
-          }))
         }
+
+        // Optimistic — session.info confirms; a failed pick rolls back. The wire stamp belongs to
+        // the old route, so it is withdrawn until session.info re-stamps it.
+        paintLiveSessionState(liveSessionId, {
+          model: selection.model,
+          provider: selection.provider,
+          reasoningEffortWire: ''
+        })
       }
 
       const cacheSelection = (provider: string, model: string) => {
         updateModelOptionsCache(liveSessionId, provider, model, touchesPrimary && !liveSessionId, liveGatewayProfile)
       }
 
-      const restoreSnapshot = (snapshot: ModelPickSnapshot) => {
-        if (touchesPrimary) {
+      const restoreSnapshot = (
+        snapshot: ModelPickSnapshot,
+        repaintUi = true,
+        revision?: number,
+        policy?: AuthoritativePolicySnapshot
+      ) => {
+        // The composer globals are what the UI currently shows, so they are
+        // only repainted while the user is still looking at this session.
+        if (touchesPrimary && repaintUi) {
           setCurrentModel(snapshot.composerSelection.model)
           setCurrentProvider(snapshot.composerSelection.provider)
           setCurrentModelSource(snapshot.composerSelection.source)
@@ -312,15 +484,18 @@ export function useModelControls({
           setCurrentModelTransient(snapshot.model)
           setCurrentProviderTransient(snapshot.provider)
           setCurrentReasoningEffortWire(snapshot.reasoningEffortWire)
-        } else if (liveSessionId) {
-          sessionTileDelegate()?.updateSession(liveSessionId, state => ({
-            ...state,
-            model: snapshot.model,
-            provider: snapshot.provider,
-            reasoningEffortWire: snapshot.reasoningEffortWire
-          }))
+          applyRollbackPolicyGlobals(policy)
         }
 
+        // The session's own slice and model-options cache describe that session,
+        // so both must roll back even after the user navigated elsewhere.
+        paintLiveSessionState(liveSessionId, {
+          model: snapshot.model,
+          policy,
+          provider: snapshot.provider,
+          reasoningEffortWire: snapshot.reasoningEffortWire,
+          revision
+        })
         cacheSelection(snapshot.provider, snapshot.model)
       }
 
@@ -330,32 +505,119 @@ export function useModelControls({
       // No live session yet: session.create snapshots the persisted composer pick
       // (not the runtime display) and applies it as that session's override.
       if (!liveSessionId) {
+        bumpModelPickEpoch(modelPickKey('draft', cacheOwnerConnectionId, liveGatewayProfile))
+
         return true
       }
 
-      // Overlapping picks on one session settle through the shared ledger: a
-      // failed pick repaints the newest pick still in flight, else the last
-      // confirmed selection — never its own pre-pick snapshot, which may be an
-      // earlier pick's optimistic paint that never applied. A primary session
-      // switch while config.set is in flight means nothing is repainted. The
-      // composer selection generation is deliberately not consulted: effort
-      // steps and preset edits bump it without touching the model.
       // Per owner: another owner can hold a session with the same id (imports).
-      const pickKey = `${composerScope}\n${liveSessionId}`
-      const pickToken = beginModelPick(pickKey, before, readSnapshot())
+      const pickKey = modelPickKey(liveSessionId, cacheOwnerConnectionId, liveGatewayProfile)
+      const pickToken = beginModelPick(pickKey, before, readSnapshot(), baseRevision)
 
-      // The snapshot to repaint after this pick failed to apply, or null to leave the paint alone.
-      const settleUnapplied = () => {
-        const repaint = settleModelPick(pickKey, pickToken, false)
+      const handleApplied = (token: number, result?: ModelSwitchResponse) => {
+        const receipt = receiptFromSwitchResult(selection, result)
 
-        if (repaint && touchesPrimary && $activeSessionId.get() !== liveSessionId) {
-          // Its chat is no longer on screen to repaint, but the failed pick is still the saved one.
-          releaseComposerModelSelection(selection, composerScope)
+        const settlement = settleModelPick(pickKey, token, true, {
+          liveAuthoritative: readLiveAuthoritative(liveSessionId),
+          receipt
+        })
 
-          return null
+        if (settlement.kind !== 'reconcile') {
+          if (settlement.kind === 'keep' && settlement.superseded === false) {
+            noteReconciledPickRoute(
+              pickKey,
+              token,
+              { model: selection.model, provider: selection.provider },
+              { model: receipt?.model || selection.model, provider: receipt?.provider || selection.provider },
+              receipt?.revision
+            )
+
+            return
+          }
+
+          retireModelPickEpoch(pickKey, token)
+          clearReconciledPickRoute(pickKey, token)
+
+          return
         }
 
-        return repaint
+        noteReconciledPickRoute(
+          pickKey,
+          token,
+          { model: selection.model, provider: selection.provider },
+          { model: settlement.model, provider: settlement.provider },
+          settlement.revision
+        )
+
+        paintLiveSessionState(liveSessionId, {
+          model: settlement.model,
+          provider: settlement.provider,
+          revision: settlement.revision
+        })
+
+        if (touchesPrimary && $activeSessionId.get() === liveSessionId) {
+          if ($currentModel.get() !== settlement.model) {
+            setCurrentModelTransient(settlement.model)
+          }
+
+          if ($currentProvider.get() !== settlement.provider) {
+            setCurrentProviderTransient(settlement.provider)
+          }
+        }
+
+        cacheSelection(settlement.provider, settlement.model)
+      }
+
+      // Settle an unapplied pick: leave newer server state intact on `overtaken`,
+      // or return the rollback snapshot + whether this session is still on screen.
+      const handleUnapplied = (token: number) => {
+        const settlement = settleModelPick(pickKey, token, false, {
+          liveAuthoritative: readLiveAuthoritative(liveSessionId)
+        })
+
+        if (settlement.kind === 'overtaken') {
+          const auth = settlement.authoritative
+          const liveState = $sessionStates.get()[liveSessionId]
+          const confirmedSameRoute = auth.model === selection.model && auth.provider === selection.provider
+
+          cacheSelection(auth.provider || liveState?.provider || '', auth.model || liveState?.model || '')
+
+          if (touchesPrimary && !confirmedSameRoute) {
+            releaseComposerModelSelection(selection, composerScope)
+          }
+
+          return {
+            confirmedSameRoute,
+            restored: null as null | {
+              policy?: AuthoritativePolicySnapshot
+              repaintUi: boolean
+              revision?: number
+              snapshot: ModelPickSnapshot
+            }
+          }
+        }
+
+        if (settlement.kind !== 'rollback') {
+          return { confirmedSameRoute: false, restored: null }
+        }
+
+        clearReconciledPickRoute(pickKey, token)
+
+        const movedAway = touchesPrimary && $activeSessionId.get() !== liveSessionId
+
+        if (movedAway) {
+          releaseComposerModelSelection(selection, composerScope)
+        }
+
+        return {
+          confirmedSameRoute: false,
+          restored: {
+            policy: settlement.policy,
+            repaintUi: !movedAway,
+            revision: settlement.revision,
+            snapshot: settlement.snapshot
+          }
+        }
       }
 
       // The PRIMARY profile's main agent lets the gateway decide persistence
@@ -409,13 +671,21 @@ export function useModelControls({
         if (result?.confirm_required) {
           // A newer pick already owns the pill; asking to confirm this one
           // would only offer to undo it.
-          const restored = settleUnapplied()
+          const { restored } = handleUnapplied(pickToken)
 
           if (!restored) {
             return false
           }
 
-          restoreSnapshot(restored)
+          restoreSnapshot(restored.snapshot, restored.repaintUi, restored.revision, restored.policy)
+
+          // The user moved on to another session: its own slice is restored
+          // above, but a dialog for a pick they abandoned would only offer to
+          // undo the one they are making now.
+          if (!restored.repaintUi) {
+            return false
+          }
+
           let retryToken: null | number = null
           // ONE shared applier for guarded switches (#95293): the same
           // confirm flow the Bots editor routes through — never fork this
@@ -432,34 +702,49 @@ export function useModelControls({
             isStale: () =>
               touchesPrimary
                 ? $activeSessionId.get() !== liveSessionId ||
-                  $currentModel.get() !== restored.model ||
-                  $currentProvider.get() !== restored.provider
+                  ($sessionStates.get()[liveSessionId]?.model ?? $currentModel.get()) !== restored.snapshot.model ||
+                  ($sessionStates.get()[liveSessionId]?.provider ?? $currentProvider.get()) !==
+                    restored.snapshot.provider
                 : !liveSessionId ||
-                  $sessionStates.get()[liveSessionId]?.model !== restored.model ||
-                  $sessionStates.get()[liveSessionId]?.provider !== restored.provider,
+                  $sessionStates.get()[liveSessionId]?.model !== restored.snapshot.model ||
+                  $sessionStates.get()[liveSessionId]?.provider !== restored.snapshot.provider,
             model: selection.model,
             // The confirmed retry is a fresh pick in the ledger: it joins whatever is still in
             // flight, becomes the confirmed selection when it applies, and settles like any pick
             // when it fails — so an older pick failing later cannot restore what it replaced.
             repaint: () => {
               const retryBefore = readSnapshot()
+              const retryBaseRevision = $sessionStates.get()[liveSessionId]?.revision
               paintSelection()
               cacheSelection(selection.provider, selection.model)
-              retryToken = beginModelPick(pickKey, retryBefore, readSnapshot())
+              retryToken = beginModelPick(pickKey, retryBefore, readSnapshot(), retryBaseRevision)
             },
             requestConfirmed: () => requestSwitch(true),
-            finish: result => {
+            finish: confirmedResult => {
               if (retryToken !== null) {
-                settleModelPick(pickKey, retryToken, true)
+                handleApplied(retryToken, confirmedResult)
               }
 
-              finishSwitch(result, retryToken ?? pickToken)
+              finishSwitch(confirmedResult, retryToken ?? pickToken)
             },
-            rollback: () => {
-              const repaint = retryToken === null ? restored : settleModelPick(pickKey, retryToken, false)
+            rollback: err => {
+              if (retryToken === null) {
+                return
+              }
 
-              if (repaint && !(touchesPrimary && $activeSessionId.get() !== liveSessionId)) {
-                restoreSnapshot(repaint)
+              const { confirmedSameRoute, restored: retryRestored } = handleUnapplied(retryToken)
+
+              if (retryRestored) {
+                restoreSnapshot(
+                  retryRestored.snapshot,
+                  retryRestored.repaintUi,
+                  retryRestored.revision,
+                  retryRestored.policy
+                )
+              }
+
+              if (isConfirmedRouteTimeout(confirmedSameRoute, err)) {
+                return 'confirmed'
               }
             }
           })
@@ -467,7 +752,7 @@ export function useModelControls({
           return false
         }
 
-        settleModelPick(pickKey, pickToken, true)
+        handleApplied(pickToken, result)
         finishSwitch(result, pickToken)
 
         return true
@@ -478,7 +763,7 @@ export function useModelControls({
         // what the NEXT turn runs anyway. Current gateways never take this
         // path — they answer `deferred`.
         if (isBusySessionModelSwitch(err)) {
-          settleModelPick(pickKey, pickToken, true)
+          handleApplied(pickToken)
 
           return true
         }
@@ -488,13 +773,13 @@ export function useModelControls({
         const abandoned =
           isPickSuperseded(pickKey, pickToken) || (touchesPrimary && $activeSessionId.get() !== liveSessionId)
 
-        const restored = settleUnapplied()
+        const { confirmedSameRoute, restored } = handleUnapplied(pickToken)
 
         if (restored) {
-          restoreSnapshot(restored)
+          restoreSnapshot(restored.snapshot, restored.repaintUi, restored.revision, restored.policy)
         }
 
-        if (!abandoned) {
+        if (!abandoned && !isConfirmedRouteTimeout(confirmedSameRoute, err)) {
           notifyError(err, copy.modelSwitchFailed)
         }
 

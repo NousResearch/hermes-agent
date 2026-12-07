@@ -1262,7 +1262,11 @@
 
 .agent-title-switch > span {
   min-width: 0;
-  overflow: hidden;
+  /* The H1's 1.1 display line is shorter than Oswald's glyph box, so the descenders of g, j, p, q
+     and y reach past it. Clip the inline axis only, as the H1 itself does: `hidden` would slice
+     their bottoms, while `clip` still draws the ellipsis for a long name. */
+  overflow-x: clip;
+  overflow-y: visible;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

@@ -1481,11 +1481,12 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 accepted.append((url, "unknown"))
         return [u for u, _ in accepted], [m for _, m in accepted]
 
-    def _inject_document_text(self, cached_urls: list, body: str) -> tuple[str, list[bool]]:
+    def _inject_document_text(self, cached_urls: list, body: str, own: Optional[int] = None) -> tuple[str, list[bool]]:
         """Prepend text-readable document contents (≤100KB) so the agent reads them inline; returns
-        ``(body, media_text_inlined)`` with one flag per ``cached_urls`` entry (True = injected)."""
+        ``(body, media_text_inlined)`` with one flag per ``cached_urls`` entry (True = injected). Only the
+        sender's ``own`` leading entries (default: all) are injected; a quoted message's file keeps its path note."""
         inlined = [False] * len(cached_urls)
-        for i, doc_path in enumerate(cached_urls):
+        for i, doc_path in enumerate(cached_urls[:own]):
             p = Path(doc_path)
             if p.suffix.lower() not in _TEXT_INJECT_EXTS:
                 continue
@@ -1562,13 +1563,12 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             # Quoted message stays in structured fields only — GatewayRunner renders the "[Replying to: ...]" pointer.
             quoted = bool(data.get("hasQuotedMessage"))
             raw_reply_id = data.get("quotedMessageId") if quoted else None
-            if quoted:
-                for path, mime in self._quoted_media(data, raw_reply_id):
-                    cached_urls.append(path)
-                    media_types.append(mime)
+            quoted_media = self._quoted_media(data, raw_reply_id) if quoted else []
+            cached_urls += [path for path, _ in quoted_media]
+            media_types += [mime for _, mime in quoted_media]
             media_text_inlined: list[bool] = []
             if msg_type == MessageType.DOCUMENT and cached_urls and not caption_is_command(body):
-                body, media_text_inlined = self._inject_document_text(cached_urls, body)
+                body, media_text_inlined = self._inject_document_text(cached_urls, body, len(cached_urls) - len(quoted_media))
             native_metadata = data.get("nativeMetadata")
             metadata: dict[str, Any] = {k: v for k, v in (
                 ("whatsapp_native_type", str(data.get("nativeType") or "").strip()),

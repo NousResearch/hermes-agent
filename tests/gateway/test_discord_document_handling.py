@@ -186,6 +186,26 @@ class TestIncomingDocumentHandling:
 
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("replied_author_id, inlined", [(77, False), (42, True)], ids=["someone-else", "own-message"])
+    async def test_replied_to_txt_is_inlined_only_from_the_senders_own_message(self, adapter, replied_author_id, inlined):
+        """A text file on someone else's replied-to message is their text, not the sender's: it is
+        cached and noted by path. Replying to your own upload still inlines it."""
+        replied = SimpleNamespace(
+            id=5, content="see file", author=SimpleNamespace(id=replied_author_id),
+            attachments=[make_attachment(filename="todo.txt", content_type="text/plain")])
+        msg = make_message(attachments=[], content="can you look?")
+        msg.reference = SimpleNamespace(message_id=5, resolved=replied)
+
+        with _mock_aiohttp_download(b"from the replied-to file"):
+            await adapter._handle_message(msg)
+
+        event = adapter.handle_message.call_args[0][0]
+        assert len(event.media_urls) == 1 and os.path.exists(event.media_urls[0])
+        assert event.media_text_inlined == [inlined]
+        assert ("from the replied-to file" in event.text) is inlined
+        assert event.text.endswith("can you look?")
+
+    @pytest.mark.asyncio
     async def test_large_txt_cached_not_injected(self, adapter):
         """.txt over 100KB should be cached but NOT injected into event.text."""
         large_content = b"x" * (200 * 1024)

@@ -947,7 +947,7 @@ interface SessionActionsMenuProps
 }
 
 /** The redesign's longer rows ("Move to project") keep one line: the menu grows past 160px. */
-const SESSION_MENU_WIDTH = { classic: 'w-40', portal: 'w-max min-w-40' } as const
+const SESSION_MENU_WIDTH = { classic: 'w-max min-w-40', portal: 'w-max min-w-40' } as const
 
 export function SessionActionsMenu({
   children,

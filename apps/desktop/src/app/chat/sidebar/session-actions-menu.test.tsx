@@ -233,6 +233,19 @@ describe('SessionActionsMenu', () => {
     // The old label is gone, so the state is only expressed by the disabled hint.
     expect(screen.queryByRole('menuitem', { name: 'Open in new tab' })).toBeNull()
 
+    // Classic menus must grow to the content so neither the label nor the hint wraps,
+    // and the hint's leading space/margin follow the writing direction (RTL-safe).
+    const menu = screen.getByRole('menu')
+    expect(menu.className).toContain('w-max')
+    expect(menu.className).toContain('min-w-40')
+    const hint = within(openInNewTab).getByText('Already open')
+    expect(hint.className).toContain('ms-auto')
+    expect(hint.className).toContain('shrink-0')
+    expect(hint.className).toContain('ps-4')
+    expect(hint.className).toContain('whitespace-nowrap')
+    expect(hint.className).not.toContain('ml-auto')
+    expect(within(openInNewTab).getByText('Open in new tab').className).toContain('whitespace-nowrap')
+
     fireEvent.click(openInNewTab)
     expect(openSession).not.toHaveBeenCalled()
 

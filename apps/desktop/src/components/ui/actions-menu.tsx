@@ -98,8 +98,10 @@ export function renderActionItem(
       variant={variant}
     >
       {iconNode ?? (icon ? <Codicon name={icon} size="0.875rem" /> : null)}
-      {typeof label === 'string' ? <span>{label}</span> : label}
-      {hint ? <span className="ml-auto pl-4 text-(--ui-text-tertiary)">{hint}</span> : null}
+      {typeof label === 'string' ? <span className={hint ? 'whitespace-nowrap' : undefined}>{label}</span> : label}
+      {hint ? (
+        <span className="ms-auto shrink-0 ps-4 whitespace-nowrap text-(--ui-text-tertiary)">{hint}</span>
+      ) : null}
     </kit.Item>
   )
 }

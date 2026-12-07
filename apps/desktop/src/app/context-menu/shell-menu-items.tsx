@@ -21,13 +21,13 @@ import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '@/compone
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { $registryVersion, registry } from '@/contrib/registry'
 import { type Translations, useI18n } from '@/i18n'
-import { cloudOwnsUpdates } from '@/store/cloud-updates'
 import { openCommandPalette } from '@/store/command-palette'
 import { toggleProfileRailVisible } from '@/store/profile-rail-prefs'
 import { usePortalShell } from '@/store/shell-variant'
 import { toggleStatusbarVisible } from '@/store/statusbar-prefs'
 import { $profileRailAvailable, $statusbarStripAvailable } from '@/store/statusbar-strip'
-import { requestActiveUpdate } from '@/store/updates'
+import { updateWaiting } from '@/store/update-waiting'
+import { $backendUpdateStatus, $updateStatus, requestActiveUpdate } from '@/store/updates'
 import { canOpenNewWindow, openNewWindow } from '@/store/windows'
 
 import {
@@ -120,7 +120,8 @@ function shellSections(
   primaryOnly: boolean,
   statusbarStrip: boolean,
   profileRail: boolean,
-  onToggleTabStrip: (() => void) | null
+  onToggleTabStrip: (() => void) | null,
+  updateIsWaiting: boolean
 ): ReactNode[][] {
   const newChat = renderActionItem(kit, {
     icon: 'add',
@@ -136,18 +137,17 @@ function shellSections(
     onSelect: () => navigateToWorkspacePage(navigate, SETTINGS_ROUTE)
   })
 
-  // A Webapp served by Hermes Cloud has nothing to update. Desktop connected to Cloud keeps
-  // the row: it updates this machine's app and skips the agent.
-  const updateHidden = cloudOwnsUpdates('client')
-
-  const update = updateHidden
-    ? null
-    : renderActionItem(kit, {
+  // Right-click menus hold actions for what was clicked; updates live in Settings and the status
+  // bar. The row appears only while an update is actually waiting for a target Hermes Cloud does
+  // not own.
+  const update = updateIsWaiting
+    ? renderActionItem(kit, {
         icon: 'cloud-download',
         key: 'shell-update',
         label: t.commandCenter.updateHermes,
         onSelect: requestActiveUpdate
       })
+    : null
 
   if (primaryOnly) {
     return [update ? [newChat, settings, update] : [newChat, settings]]
@@ -212,8 +212,11 @@ export function ShellMenuItems({ kit, primaryOnly = false }: { kit: MenuKit; pri
   const statusbarStrip = useStore($statusbarStripAvailable)
   const profileRail = useStore($profileRailAvailable)
   const onToggleTabStrip = useTabStripToggleAction(primaryOnly)
+  useStore($updateStatus)
+  useStore($backendUpdateStatus)
+  const updateIsWaiting = updateWaiting()
 
-  return shellSections(kit, navigate, t, primaryOnly, statusbarStrip, profileRail, onToggleTabStrip).map(
+  return shellSections(kit, navigate, t, primaryOnly, statusbarStrip, profileRail, onToggleTabStrip, updateIsWaiting).map(
     (section, index) => (
       <div className="contents" key={index}>
         {index > 0 && <kit.Separator />}

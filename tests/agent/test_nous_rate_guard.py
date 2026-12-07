@@ -307,7 +307,7 @@ class TestWelcomeRouteCopy:
         assert statuses == [f"⏳ {expected}"]
         assert expected in verdict.result["final_response"]
         # Both ways on are named; no refresh time is promised (the 600 s reset is not in it).
-        assert "/login" in expected and "/model" in expected
+        assert "/login" in expected and "hermes model" in expected
         assert "refresh" not in expected and "10 minutes" not in expected
         assert buffered == [f"⏳ {expected} Trying fallback..."]
 

@@ -225,7 +225,7 @@ VALID_HOOKS: set[str] = {
 
 # Hooks whose directive the shell-hook response parser has no channel for. VALID_HOOKS doubles as
 # the shell-hook allow-list, so these are refused loudly instead of having output silently ignored.
-SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification"}
+SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification", "pre_cron_delivery"}
 
 _env_enabled = env_var_enabled  # imported by plugins/memory
 
@@ -1164,9 +1164,9 @@ async def ainvoke_hook(hook_name: str, **kwargs: Any) -> list[Any]:
     return await _delivery_manager().ainvoke_hook(hook_name, **kwargs)
 
 
-def invoke_hook_by_plugin(hook_name: str, **kwargs: Any) -> list[tuple[str, Any]]:
-    """:func:`invoke_hook` with each result paired with the name of the plugin that returned it."""
-    return _delivery_manager().invoke_hook_by_plugin(hook_name, **kwargs)
+def iter_hook_results_by_plugin(hook_name: str, payload: dict[str, Any]) -> Iterator[tuple[str, Any]]:
+    """``PluginManager.iter_hook_results_by_plugin`` on this profile's manager (lazy-discovers)."""
+    return _delivery_manager().iter_hook_results_by_plugin(hook_name, payload)
 
 
 def render_system_prompt_sections(session_info: Mapping[str, Any]) -> list[RenderedPluginSystemPromptSection]:

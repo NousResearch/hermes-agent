@@ -1277,13 +1277,13 @@ def my_callback(job_id: str, job_name: str, execution_id: str, profile: str | No
 - `{"action": "replace", "text": "..."}`: send this text instead (an empty string is ignored).
 - `{"action": "hold", "reason": "..."}`: send nothing. The run's saved output file (`cron/output/<job_id>/<timestamp>.md` in the profile's home) gets a `## Delivery held` section naming the plugin and the reason, the execution row records `delivery_outcome = "held"`, and the run counts as a silent tick, not a failure.
 
-Callbacks run in registration order: the first `hold` wins, and each `replace` passes its text to the callbacks after it. A callback that raises or runs past `plugins.hook_callback_timeout` counts as `allow`.
+Callbacks run in registration order: a `replace` becomes the `text` every later callback receives, and the first `hold` ends the chain (later callbacks are not called). A callback that raises or runs past `plugins.hook_callback_timeout` counts as `allow`. Python plugins only: a shell hook cannot return these decisions, so `hooks:` entries for it are refused.
 
 **Never gated:** a failed run's notice (every failure opens a cron incident; `hermes cron incidents`) is sent without calling the hook, so a plugin cannot silence a broken job.
 
 ### `on_cron_run_finished`
 
-Fires once per cron run, agent and `no_agent` jobs alike, after the run's terminal execution record is written, in the process that ran it and under the job's profile. A run that never started (a one-shot already spent, a lost claim before start) fires nothing.
+Fires once per cron run, agent and `no_agent` jobs alike, after the run's terminal execution record is written, in the process that ran it and under the job's profile. A run that never started (a one-shot already spent, a lost claim before start) fires nothing. A run whose result is `unknown` (its admission could not be verified) fires when receipt recovery books the real result, never twice.
 
 **Callback signature:**
 

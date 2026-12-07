@@ -36,7 +36,7 @@ _DELIVERED_BY_OUTCOME = {
     "delivered": "yes", "failed": "failed", "queued": "unknown", "held": "no",
     "suppressed": "no", "suppressed_acked": "no", "not_configured": "no",
 }
-_FAILED_STATUSES = frozenset({"failed", "cancelled", "unknown"})
+_FAILED_STATUSES = frozenset({"failed", "cancelled"})
 
 
 @dataclass(frozen=True)
@@ -73,23 +73,23 @@ def _profile() -> Optional[str]:
     return profile_name_for_home(get_hermes_home())
 
 
-def _decide(results: list[tuple[str, Any]], text: str, job_id: str) -> str | _Hold:
-    """Apply callback results in registration order: the first ``hold`` wins; each ``replace``
-    hands its text to the rest of the decision; anything else allows."""
-    for plugin, result in results:
-        if not isinstance(result, dict):
-            continue
-        action = result.get("action")
+def _decide(payload: dict[str, Any], job_id: str) -> str | _Hold:
+    """Run the callbacks in registration order: the first ``hold`` ends the chain; a ``replace``
+    becomes the ``text`` every later callback sees; anything else allows."""
+    from hermes_cli.plugins import iter_hook_results_by_plugin
+
+    for plugin, result in iter_hook_results_by_plugin(PRE_CRON_DELIVERY, payload):
+        action = result.get("action") if isinstance(result, dict) else None
         if action == "hold":
             return _Hold(plugin or "unknown", str(result.get("reason") or "").strip() or "no reason given")
         if action == "replace":
             replacement = result.get("text")
             if isinstance(replacement, str) and replacement.strip():
-                text = replacement
+                payload["text"] = replacement
         elif action not in (None, "allow"):
             logger.warning("Job '%s': plugin %s returned an unknown pre_cron_delivery action %r; allowing",
                            job_id, plugin, action)
-    return text
+    return payload["text"]
 
 
 def _record_hold(job: dict, output_file: Optional[Path], hold: _Hold) -> None:
@@ -112,19 +112,22 @@ def pre_cron_delivery(d, content: str, output_file: Optional[Path]) -> Optional[
     if not d.success:
         return content
     try:
-        from hermes_cli.plugins import has_hook, invoke_hook_by_plugin
+        from hermes_cli.plugins import has_hook
 
         if not has_hook(PRE_CRON_DELIVERY):
             return content
-        results = invoke_hook_by_plugin(
-            PRE_CRON_DELIVERY, job_id=job["id"], job_name=job.get("name") or job["id"],
-            execution_id=job.get("execution_id"), profile=_profile(), no_agent=bool(job.get("no_agent")),
-            outcome="ok", text=content, targets=_targets(job, for_failure=False))
+        decision = _decide({
+            "job_id": job["id"], "job_name": job.get("name") or job["id"],
+            "execution_id": job.get("execution_id"), "profile": _profile(),
+            "no_agent": bool(job.get("no_agent")), "outcome": "ok", "text": content,
+            "targets": _targets(job, for_failure=False)}, job["id"])
     except Exception:  # health: allow BLE001 -- fail-open decision seam: a broken plugin layer sends the notice unchanged
         logger.warning("Job '%s': pre_cron_delivery failed; sending the notice unchanged", job["id"], exc_info=True)
         return content
-    decision = _decide(results, content, job["id"])
     if isinstance(decision, _Hold):
+        # The ordinary no-send state, so bookkeeping treats it like any notice that was not sent
+        # (silent tick, stale queue marker cleared); ``held_by`` keeps the reason apart.
+        d.should_deliver = False
         d.held_by = decision.plugin
         _record_hold(job, output_file, decision)
         return None
@@ -139,15 +142,16 @@ def _outcome(record: dict, d) -> tuple[str, Optional[str]]:
         if status == "cancelled":
             return "failed", "cancelled"
         return "failed", cron_health.classify_cron_error(record.get("error"))
-    if d is not None and d.success and not d.should_deliver:
+    if d is not None and d.success and not d.should_deliver and not d.held_by:
         return "silent", None
     return "ok", None
 
 
 def cron_run_finished(job: dict, execution_id: Optional[str], d) -> None:
-    """Fire ``on_cron_run_finished`` for a run that started and whose terminal execution record
-    exists; never raises. A row with no ``started_at`` never ran here (a spent one-shot, a claim
-    lost before start), so it reports nothing.
+    """Fire ``on_cron_run_finished`` once for a run that started and whose result is settled;
+    never raises. A row with no ``started_at`` never ran here (a spent one-shot, a claim lost
+    before start). An ``unknown`` row is not settled: receipt recovery reports it when it books
+    the real result, so the event never fires twice for one execution.
 
     ``d`` is the run's ``_RunDelivery``, or ``None`` when the run raised before composing a notice."""
     if not execution_id:
@@ -158,7 +162,8 @@ def cron_run_finished(job: dict, execution_id: Optional[str], d) -> None:
         if not has_hook(CRON_RUN_FINISHED):
             return
         record = get_execution(execution_id)
-        if not record or not record.get("started_at") or not record.get("finished_at"):
+        if (not record or not record.get("started_at") or not record.get("finished_at")
+                or record.get("status") == "unknown"):
             return
         outcome, error_class = _outcome(record, d)
         for_failure = outcome == "failed"

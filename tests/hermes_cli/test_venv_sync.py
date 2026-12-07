@@ -43,6 +43,30 @@ def test_bare_import_and_passive_paths(tmp_path):
     assert result.returncode == 0, result.stderr
 
 
+def test_desktop_source_probe_skips_pending_dependency_repair(tmp_path, monkeypatch):
+    import pm
+    from hermes_cli import steward, update_lock
+    from pm import environments
+
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "pyproject.toml").touch()
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    monkeypatch.setattr(steward, "read_install_stamp", lambda root: {"updateMechanism": "self"})
+    monkeypatch.setattr(environments, "named_install_state_dir", lambda: None)
+    monkeypatch.setattr(environments, "owning_home_root", lambda root: None)
+    monkeypatch.setattr(pm, "venv_is_current", lambda **kwargs: False)
+    monkeypatch.setattr(venv_sync, "completion_retry_state", lambda root: (True, 0, 0))
+    monkeypatch.setattr(update_lock.UpdateLock, "acquire", lambda self: False)
+
+    # A normal launch still respects the lock held by the active update.
+    with pytest.raises(RuntimeError, match="an update is still running"):
+        venv_sync.prepare_launch(tmp_path, ["chat"])
+
+    assert venv_sync.prepare_launch(
+        tmp_path, ["--run-module", "hermes_cli.source_check", "--install-root", str(tmp_path)]
+    ) is None
+
+
 def test_bare_harness_rejects_third_party_import():
     result = _run_bare('import requests')
     assert result.returncode != 0 and 'ModuleNotFoundError' in result.stderr

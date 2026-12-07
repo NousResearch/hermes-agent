@@ -553,6 +553,9 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
     command = command_argv(argv)
     if (command[:1] == ["pm"]
             or _METADATA_FLAGS & set(argv)
+            # Desktop polls source metadata through the managed launcher.
+            # Let the probe report while the update owns dependency completion.
+            or argv[:2] == ["--run-module", "hermes_cli.source_check"]
             # This is the recovery path shown by the Desktop when a pending update has
             # fenced the gateway. Completing that same tail first can take minutes and
             # leaves the user without the fence diagnosis or a usable restart remedy.

@@ -3,7 +3,7 @@ import { DEFAULT_REASONING_EFFORT, REASONING_EFFORT_VALUES } from '@hermes/share
 import { useStore } from '@nanostores/react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Dispatch, ReactNode, SetStateAction } from 'react'
+import type { ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
@@ -283,29 +283,43 @@ function refreshEmptyProviderModels(
 // (#59063). Programmatic switches (initial load, profile switch,
 // activate-key auto-select) set state directly and keep their own model
 // restore semantics.
-function switchProviderFor(
+function useMainProviderSelection(
   providers: readonly ModelOptionProvider[],
   scopeProfile: ProfileScope | undefined,
   profileEpoch: { current: number },
-  setCatalogProviders: (rows: ModelOptionProvider[]) => void,
-  setSelectedProvider: Dispatch<SetStateAction<string>>,
-  setSelectedModel: Dispatch<SetStateAction<string>>
+  setCatalogProviders: (rows: ModelOptionProvider[]) => void
 ) {
-  return (slug: string) => {
-    const epoch = profileEpoch.current
+  const [selectedProvider, setSelectedProvider] = useState('')
+  const [selectedModel, setSelectedModel] = useState('')
+  const providerSelectionEpoch = useRef(0)
 
-    setSelectedProvider((prev: string) => {
-      if (prev === slug) {
-        return prev
-      }
+  const switchProvider = useCallback(
+    (slug: string) => {
+      const epoch = profileEpoch.current
+      const selectionEpoch = ++providerSelectionEpoch.current
 
-      setSelectedModel('')
+      setSelectedProvider((prev: string) => {
+        if (prev === slug) {
+          return prev
+        }
 
-      return slug
-    })
+        setSelectedModel('')
 
-    refreshEmptyProviderModels(slug, providers, scopeProfile, () => profileEpoch.current === epoch, setCatalogProviders)
-  }
+        return slug
+      })
+
+      refreshEmptyProviderModels(
+        slug,
+        providers,
+        scopeProfile,
+        () => profileEpoch.current === epoch && providerSelectionEpoch.current === selectionEpoch,
+        setCatalogProviders
+      )
+    },
+    [profileEpoch, providers, scopeProfile, setCatalogProviders, setSelectedModel, setSelectedProvider]
+  )
+
+  return { selectedProvider, selectedModel, setSelectedProvider, setSelectedModel, switchProvider }
 }
 
 // A slot is complete when both halves are chosen. Changing a slot's provider
@@ -558,8 +572,6 @@ export function ModelSettings({
   const moaPendingSave = useRef<(() => void) | null>(null)
   const moaRead = moaStatusReady(showMoa, loading, mainModel)
   const { reloadStatus: reloadMoaStatus, slotRow: moaSlotRow } = useMoaSlotRows(moaRead, scopeProfile, agentLayout, moaPendingSave)
-  const [selectedProvider, setSelectedProvider] = useState('')
-  const [selectedModel, setSelectedModel] = useState('')
   const [auxiliary, setAuxiliary] = useState<AuxiliaryModelsResponse | null>(null)
   const [moa, setMoa] = useState<MoaConfigResponse | null>(null)
   const [selectedMoaPreset, setSelectedMoaPreset] = useState('')
@@ -595,6 +607,9 @@ export function ModelSettings({
     },
     []
   )
+
+  const { selectedProvider, selectedModel, setSelectedProvider, setSelectedModel, switchProvider } =
+    useMainProviderSelection(providers, scopeProfile, profileEpoch, setCatalogProviders)
 
   const setCaughtError = useCallback(
     (err: unknown, fallback: string) => {
@@ -689,7 +704,7 @@ export function ModelSettings({
         }
       }
     },
-    [m.loadFailed, scopeProfile, setCaughtError]
+    [m.loadFailed, scopeProfile, setCaughtError, setSelectedModel, setSelectedProvider]
   )
 
   useEffect(() => {
@@ -712,20 +727,6 @@ export function ModelSettings({
 
   const providerOptions = providers.length ? providers : NO_PROVIDERS
   const mainProviderOptions = mainProviderOptionsFor(providers, selectedProvider)
-
-  // User-driven switch: never carries the old provider's model over (#59063).
-  const switchProvider = useMemo(
-    () =>
-      switchProviderFor(
-        providers,
-        scopeProfile,
-        profileEpoch,
-        setCatalogProviders,
-        setSelectedProvider,
-        setSelectedModel
-      ),
-    [providers, scopeProfile]
-  )
 
   // MoA reference/aggregator slots must never be the moa virtual provider —
   // that would create a recursive MoA tree (the backend rejects it on save).
@@ -1005,7 +1006,7 @@ export function ModelSettings({
     } finally {
       setActivating(false)
     }
-  }, [apiKeyDraft, m.loadFailed, reloadMoaStatus, scopeProfile, selectedProviderRow, setCaughtError])
+  }, [apiKeyDraft, m.loadFailed, reloadMoaStatus, scopeProfile, selectedProviderRow, setCaughtError, setSelectedModel])
 
   // OAuth / external providers can't be activated with a pasted key — hand off
   // to the shared onboarding flow scoped to this provider's real sign-in. The

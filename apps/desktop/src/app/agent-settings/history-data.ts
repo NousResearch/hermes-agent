@@ -495,15 +495,23 @@ export async function deleteHistorySelection(
       // A clean-up never removes a pinned record: the server refuses that inside the delete itself.
       const payload = cleanup ? { keep_pinned: true } : {}
 
-      const response = await mutateHistorySession(owner, selected.id, 'DELETE', payload, current, upgradeMessage, row => {
-        if (cleanup && !cleanupMatches(row, cleanup.criteria, cleanup.now)) {
-          throw new HistoryRowChanged('Session no longer matches cleanup')
-        }
+      const response = await mutateHistorySession(
+        owner,
+        selected.id,
+        'DELETE',
+        payload,
+        current,
+        upgradeMessage,
+        row => {
+          if (cleanup && !cleanupMatches(row, cleanup.criteria, cleanup.now)) {
+            throw new HistoryRowChanged('Session no longer matches cleanup')
+          }
 
-        if (historyRunning(row, running)) {
-          throw new Error('session_busy')
+          if (historyRunning(row, running)) {
+            throw new Error('session_busy')
+          }
         }
-      })
+      )
 
       if (!response.ok) {
         throw new Error('Deletion was not acknowledged')

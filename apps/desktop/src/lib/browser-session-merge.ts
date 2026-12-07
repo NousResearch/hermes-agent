@@ -56,10 +56,7 @@ function rowsOf(payload: unknown): SessionRecord[] {
 }
 
 function rowTimestamp(row: SessionRecord, order: string): number {
-  const raw =
-    order === 'created'
-      ? (row.started_at ?? row.last_active)
-      : (row.last_active ?? row.started_at)
+  const raw = order === 'created' ? (row.started_at ?? row.last_active) : (row.last_active ?? row.started_at)
 
   return Number(raw) || 0
 }
@@ -261,8 +258,12 @@ async function fetchLegacySessionsPrefix(
     return browserApi<SessionSlicePayload>(bootstrap, buildRequest(`/api/sessions?${legacy}`))
   }
 
-  return fetchPagedSessionPrefix('/api/sessions', legacy, prefixLimit, LEGACY_SESSION_PAGE_LIMIT, pagePath =>
-    browserApi<SessionSlicePayload>(bootstrap, buildRequest(pagePath)),
+  return fetchPagedSessionPrefix(
+    '/api/sessions',
+    legacy,
+    prefixLimit,
+    LEGACY_SESSION_PAGE_LIMIT,
+    pagePath => browserApi<SessionSlicePayload>(bootstrap, buildRequest(pagePath)),
     startOffset
   )
 }
@@ -561,18 +562,16 @@ function resolveSavedGatewaysBounded(
   return new Promise(resolve => {
     const timer = setTimeout(() => resolve([]), timeoutMs)
 
-    relays
-      .gateways()
-      .then(
-        rows => {
-          clearTimeout(timer)
-          resolve(rows)
-        },
-        () => {
-          clearTimeout(timer)
-          resolve([])
-        }
-      )
+    relays.gateways().then(
+      rows => {
+        clearTimeout(timer)
+        resolve(rows)
+      },
+      () => {
+        clearTimeout(timer)
+        resolve([])
+      }
+    )
   })
 }
 
@@ -627,11 +626,7 @@ function mergeSidebarGatewayResponses(
   }
 }
 
-function sliceSingleGatewayResponse(
-  response: unknown,
-  pathname: string,
-  searchParams: URLSearchParams
-): unknown {
+function sliceSingleGatewayResponse(response: unknown, pathname: string, searchParams: URLSearchParams): unknown {
   if (pathname !== '/api/profiles/sessions' || !response || typeof response !== 'object') {
     return response
   }
@@ -698,13 +693,10 @@ export async function fetchMergedBrowserSessions<T>(
   const timeoutMs = Math.min(request.timeoutMs ?? RELAYED_SESSION_LIST_TIMEOUT_MS, RELAYED_SESSION_LIST_TIMEOUT_MS)
 
   const startPrimary = (singleGateway = false) =>
-    fetchGatewaySessions(
-      bootstrapFor(owner),
-      request,
-      parsed.pathname,
-      parsed.searchParams,
-      { passive: false, singleGateway }
-    ).then(
+    fetchGatewaySessions(bootstrapFor(owner), request, parsed.pathname, parsed.searchParams, {
+      passive: false,
+      singleGateway
+    }).then(
       raw => ({ ok: true as const, response: tagRegistrySessionResponse(request.path, raw, owner) }),
       error => ({ error, ok: false as const, response: null })
     )

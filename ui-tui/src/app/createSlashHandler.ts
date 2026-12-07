@@ -97,9 +97,11 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
     // A pending image rides on this submission, but only a skill/send dispatch actually sends it.
     // Every other outcome — a local command, an exec read, a prefill, an error — ends with the
     // composer cleared and the image still staged, and the next ordinary turn would send an image
-    // the user believed they had thrown away. `/images` manages that state itself, and the two
-    // attach commands are adding to it, not discarding it.
-    const keepsStaged = parsed.name === 'images' || parsed.name === 'image' || parsed.name === 'paste'
+    // the user believed they had thrown away. `/images` is the one exception: it runs against the
+    // draft itself (see the `images` branch in `useSubmission`), so its chips are still there and
+    // the command, not this release, is what drops an image. The attach commands clear the draft
+    // like any other command, so their submission's images go with it.
+    const keepsStaged = parsed.name === 'images'
 
     const releaseStaged = () => {
       if (keepsStaged || !sid) {

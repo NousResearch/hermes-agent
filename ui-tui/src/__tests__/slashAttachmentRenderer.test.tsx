@@ -441,3 +441,29 @@ it('a queue subcommand releases the images the draft was carrying', async () => 
     expect(h.images.get('owner')).toEqual([])
   } finally { h.close() }
 })
+
+/**
+ * An attach command runs through the ordinary clearing path, so the image the draft WAS holding
+ * leaves with it. Keeping the exemption would have stranded that earlier image: invisible, still
+ * staged, and spliced into the next turn.
+ */
+it('an attach command releases the image the draft it cleared was holding', async () => {
+  const h = mount(false)
+
+  try {
+    await h.submit('/image /owned.png')
+    await vi.waitFor(() => expect(h.pending).toHaveLength(1))
+    h.pending[0]!.finish('/owned.png')
+    await flush()
+    await vi.waitFor(() => expect(h.composer.state.input).toContain('[[ Image 1 ]]'))
+
+    await h.submit('/image /second.png')
+    await vi.waitFor(() => expect(h.pending).toHaveLength(2))
+    h.pending[1]!.finish('/second.png')
+    await flush()
+
+    await vi.waitFor(() => expect(h.composer.refs.tokensRef.current).toHaveLength(1))
+    expect(h.composer.refs.tokensRef.current.map(token => token.path)).toEqual(['/second.png'])
+    expect(h.images.get('owner')).toEqual(['/second.png'])
+  } finally { h.close() }
+})

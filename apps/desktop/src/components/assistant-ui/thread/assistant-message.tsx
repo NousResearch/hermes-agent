@@ -1193,6 +1193,10 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
     )
   },
   sign_in_free_tier: ({ className, copy }) => textButton(className, openFreeTierSignIn, copy.errorSignInFreeTier),
+  connect_provider: ({ className, copy, inRouter }) =>
+    inRouter ? (
+      <SettingsLinkAction className={className} label={copy.errorConnectProvider} to={`${SETTINGS_ROUTE}?tab=providers`} />
+    ) : null,
   switch_provider: ({ className, copy, inRouter }) =>
     inRouter ? <SwitchProviderAction className={className} label={copy.errorSwitchProvider} /> : null,
   open_model_settings: ({ className, copy, inRouter }) =>

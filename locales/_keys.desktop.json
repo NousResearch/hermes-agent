@@ -309,6 +309,7 @@
     "assistant.thread.errorCodes.workspace_unavailable.title",
     "assistant.thread.errorCompressConversation",
     "assistant.thread.errorCompressFailed",
+    "assistant.thread.errorConnectProvider",
     "assistant.thread.errorContinue",
     "assistant.thread.errorCopyRaw",
     "assistant.thread.errorDetails",

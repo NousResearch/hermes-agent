@@ -473,6 +473,7 @@ export type ErrorActionId =
   | 'update_api_key'
   | 'sign_in_again'
   | 'sign_in_free_tier'
+  | 'connect_provider'
   | 'switch_provider'
   | 'choose_model'
   | 'compress'
@@ -516,6 +517,8 @@ const CODE_ACTIONS: Partial<Record<ErrorCodeKey, ErrorCardActions>> = {
   context_overflow: { primary: 'compress', secondary: 'start_new_session' },
   disk_full: { primary: 'open_hermes_folder', secondary: 'retry' },
   free_tier_at_capacity: { primary: 'sign_in_free_tier', secondary: 'retry' },
+  // The allowance is several limits at once, so neither the card nor Retry promises a refresh.
+  free_tier_rate_limited: { primary: 'sign_in_free_tier', secondary: 'connect_provider' },
   format_error: { primary: 'switch_provider', secondary: 'start_new_session' },
   free_tier_outage: { primary: 'retry' },
   model_not_found: { primary: 'choose_model' },

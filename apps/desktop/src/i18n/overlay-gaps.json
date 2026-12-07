@@ -118,6 +118,7 @@
   "assistant.thread.errorCodes.upstream_rate_limit.title": ["ru"],
   "assistant.thread.errorCompressConversation": ["ar","ja","ru","zh","zh-hant"],
   "assistant.thread.errorCompressFailed": ["ar","ja","ru","zh","zh-hant"],
+  "assistant.thread.errorConnectProvider": ["ru"],
   "assistant.thread.errorDetails": ["ru"],
   "assistant.thread.errorGenericProvider": ["ar","ru"],
   "assistant.thread.errorLayerBodies.auth": ["ar","ja","ru","zh","zh-hant"],

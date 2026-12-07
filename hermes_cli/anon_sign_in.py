@@ -33,11 +33,13 @@ LOGIN_STARTING = "Starting sign-in..."
 LOGIN_DM_ONLY = "Sign in from a direct message with Hermes."
 LOGIN_BUSY_ELSEWHERE = "Another sign-in is already running on this Hermes. Try again in a few minutes."
 LOGIN_NOT_ALLOWED = "Only an operator of this Hermes can sign it in."
-# The card form (a surface with its own sign-in button) and the chat form (names /login).
+# The card form (a surface with its own buttons) and the chat form (names /login and /model).
+# No refresh time: the allowance is several limits at once, so the soonest reset does not mean
+# the next message gets through.
 FREE_TIER_RATE_LIMIT_CARD = (
-    "You've used up the allowance for chatting without signing in. It refreshes in {reset}. "
-    "Sign in for a bigger allowance, it's free.")
-FREE_TIER_RATE_LIMIT_CHAT = FREE_TIER_RATE_LIMIT_CARD + " To sign in: /login."
+    "You've used up the free allowance for chatting without an account. "
+    "Sign in or sign up for Nous Portal to keep going, or connect a different provider.")
+FREE_TIER_RATE_LIMIT_CHAT = FREE_TIER_RATE_LIMIT_CARD + " To sign in: /login. To use a different provider: /model."
 
 
 def format_wait_line(expires_in: int) -> str:

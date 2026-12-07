@@ -825,6 +825,8 @@ _WELCOME_ROUTE_COPY = {
 # The sign-in door, phrased for a chat surface (slash command) and for a terminal.
 _SIGNIN_CHAT = "To sign in: /login."
 _SIGNIN_TERMINAL = "To sign in: `hermes auth upgrade`."
+_PROVIDER_CHAT = "To use a different provider: /model."
+_PROVIDER_TERMINAL = "To use a different provider: `hermes model`."
 _MODEL_HINT_CHAT = "Run /model and pick the Nous row again."
 _MODEL_HINT_TERMINAL = "Run `hermes model` and pick the Nous row again."
 # Terminal copy for a free-model outage once the retries are spent (5xx, transport failure).
@@ -880,8 +882,8 @@ def welcome_refusal_copy(refusal: dict[str, Any], *, model: str = "", in_chat: b
         return ("Chatting without signing in is full right now. Sign in to keep going, "
                 f"it's free, or try again in {wait}. {signin}").rstrip()
     if reason == "rate_limited":
-        return (f"You've used up the allowance for chatting without signing in. It refreshes in {wait}. "
-                f"Sign in for a bigger allowance, it's free. {signin}").rstrip()
+        provider = (_PROVIDER_CHAT if in_chat else _PROVIDER_TERMINAL) if door else ""
+        return " ".join(part for part in (FREE_TIER_RATE_LIMIT_CARD, signin, provider) if part)
     return f"Hermes couldn't send that without signing in. Signing in is free. {signin}".rstrip()
 
 

@@ -9,6 +9,7 @@ import {
   LIVENESS_REPROBE_DELAY_MS,
   probeGatewayLiveness
 } from './gateway-liveness-policy.js'
+import { DEVICE_NOT_THIS } from './user-device.js'
 
 export type GatewayRequestId = number | string
 
@@ -582,6 +583,14 @@ export class JsonRpcRequestChannel {
           void send({ error: { code: JSON_RPC_SESSION_NOT_SHOWN, message } })
         }
       }
+    }
+
+    // Only a generation this window offered the computer to may act on it: any backend that learned
+    // the device id (another connection, a resumed replay on a new socket) is turned away here.
+    if (method.startsWith('device.') && (!this.transport || this.deviceDeclaredTo !== this.transport)) {
+      request.fail(DEVICE_NOT_THIS, 'This computer was not offered on this connection.')
+
+      return true
     }
 
     for (const handler of this.requestHandlers) {

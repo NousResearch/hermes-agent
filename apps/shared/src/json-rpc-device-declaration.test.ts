@@ -147,4 +147,29 @@ describe('user device declaration', () => {
     expect(declarations(old)).toEqual([])
     expect(declarations(socket)).toEqual([])
   })
+
+  it('answers device.* only on a connection it declared on, and 4404 elsewhere', async () => {
+    const seen: string[] = []
+    const never = makeClient()
+
+    never.onRequest(request => void seen.push(`never:${request.method}`))
+
+    const undeclared = await connected(never, true)
+    const declaredClient = makeClient()
+
+    declaredClient.device = DEVICE
+    declaredClient.onRequest(request => void seen.push(`declared:${request.method}`))
+
+    const declared = await connected(declaredClient, true)
+
+    await vi.waitFor(() => expect(declarations(declared)).toEqual([DEVICE]))
+
+    const exec = { id: 'srv-1', jsonrpc: '2.0', method: 'device.exec', params: { device_id: 'dev-1', grant_id: 'g' } }
+
+    undeclared.serverFrame(exec)
+    declared.serverFrame({ ...exec, id: 'srv-2' })
+
+    expect(seen).toEqual(['declared:device.exec'])
+    expect(undeclared.requests().find(r => r.id === 'srv-1')).toMatchObject({ error: { code: 4404 } })
+  })
 })

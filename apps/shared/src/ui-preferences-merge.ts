@@ -1,10 +1,11 @@
 // A store that reads its value once (a plain atom such as the favorite models)
 // keeps what it read when a newer machine value lands later (a first snapshot
-// past the boot bound, another window's change), and its next edit carries
-// that stale view whole. Written as is, it would drop every entry the user
-// never touched (#145536 re-review). Rebasing keeps the user's edit and the
-// store's other entries: for a list, the entries the user removed go and the
-// ones they added join; for a record, the properties they changed win.
+// past the boot bound, another window's change, or a concurrent write inside
+// the watcher/poll interval), and its next edit carries that stale view whole.
+// Written as is, it would drop every entry the user never touched (#145536
+// re-review). Rebasing keeps the user's edit and the store's other entries:
+// for a list, the entries the user removed go and the ones they added join;
+// for a record, the properties they changed win.
 type Json = unknown[] | Record<string, unknown>
 
 function parse(raw: null | string): Json | null | undefined {
@@ -19,6 +20,11 @@ function parse(raw: null | string): Json | null | undefined {
   } catch {
     return undefined
   }
+}
+
+/** True when a serialized preference value is a JSON list or record that can be 3-way rebased. */
+export function isMergeableJson(raw: null | string): boolean {
+  return parse(raw) != null
 }
 
 const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right)

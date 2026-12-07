@@ -37,7 +37,7 @@ def _preview(content: str) -> tuple[bool, str]:
         f"SELECT {sql_common._PREVIEW_ELIGIBLE_SQL}, {sql_common._PREVIEW_RAW_SELECT}"
         " FROM (SELECT ? AS content, NULL AS display_kind) m", (content,),
     ).fetchone()
-    return bool(eligible), preview if eligible else ""
+    return bool(eligible), preview.strip() if eligible else ""
 
 
 @pytest.mark.parametrize("quoted", [_SUMMARY_END_MARKER, _MERGED_SUMMARY_DELIMITER])

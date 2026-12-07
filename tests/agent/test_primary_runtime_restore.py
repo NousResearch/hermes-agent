@@ -666,6 +666,23 @@ class TestTryRecoverPrimaryTransport:
             )
         assert (len(calls), verdict.action) == (rebuilt, action)
 
+    def test_failed_fallback_install_leaves_the_primary_rebuild_owed(self):
+        """A fallback whose client install raises must not stay marked active: the turn is still on
+        the primary route, and the deferred rebuild (which skips an active fallback) is still owed."""
+        import httpx
+
+        agent = _make_agent_with_pending_fallback()
+        primary = (agent.provider, agent.model, agent.base_url)
+        with patch("agent.auxiliary_client.resolve_provider_client",
+                   return_value=(_mock_resolve(base_url="http://127.0.0.1:9/v1"), None)), \
+                patch("agent.client_lifecycle._swap_fallback_clients", side_effect=RuntimeError("install failed")):
+            assert agent._try_activate_fallback() is False
+        assert agent._fallback_activated is False
+        assert (agent.provider, agent.model, agent.base_url) == primary
+        with patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()), patch("time.sleep"):
+            assert agent._try_recover_primary_transport(
+                _make_wrapped_transport_error(httpx.ConnectError), retry_count=3, max_retries=3) is True
+
 
 # =============================================================================
 # Integration: restore_primary_runtime called from run_conversation

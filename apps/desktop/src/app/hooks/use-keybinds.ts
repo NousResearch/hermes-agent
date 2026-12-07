@@ -35,6 +35,7 @@ import { composerFocusKeysAllowed, isComposerFocusSoftCombo, typeToFocusChar } f
 import { markKeybindHandled } from '@/lib/keybinds/handled-keys'
 import { registerBuiltinActionRunner } from '@/lib/keybinds/plugin-actions'
 import { stepReasoningEffort, writeSessionReasoningEffort } from '@/lib/reasoning-step'
+import { isTerminalAvailable } from '@/lib/terminal-availability'
 import { openWorktreeDialog } from '@/store/coding-status'
 import { $commandPaletteOpen, openCommandPalettePage, toggleCommandPalette } from '@/store/command-palette'
 import { recordAction, recordDislike } from '@/store/desktop-metrics'
@@ -124,6 +125,15 @@ import {
   sessionRoute,
   SETTINGS_ROUTE
 } from '../routes'
+
+function openNewTerminalPane(): void {
+  if (!isTerminalAvailable()) {
+    return
+  }
+
+  createTerminal()
+  setTerminalTakeover(true)
+}
 
 function keybindYieldsToActiveLayer(event: KeyboardEvent, combo: string): boolean {
   if ($findInPage.get().active && findBarClaimsCombo(combo)) {
@@ -423,10 +433,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'view.showTerminal': () => toggleTerminalPane(),
     // Create first so the pane's open-effect ensure sees a non-empty set and
     // doesn't also spawn one — net effect is exactly one fresh terminal.
-    'view.newTerminal': () => {
-      createTerminal()
-      setTerminalTakeover(true)
-    },
+    'view.newTerminal': () => openNewTerminalPane(),
     // Switch / close only act while the terminal is actually ON SCREEN — ask
     // the tree, not the toggle store (which stays true behind a stacked
     // sibling tab or a minimized zone).

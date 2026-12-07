@@ -18,6 +18,7 @@ import { useContributions } from '@/contrib/react/use-contributions'
 import type { Contribution } from '@/contrib/types'
 import { useI18n } from '@/i18n'
 import { selectableCardClass } from '@/lib/selectable-card'
+import { isLayoutAvailable } from '@/lib/terminal-availability'
 import { cn } from '@/lib/utils'
 import {
   $interfaceMode,
@@ -170,7 +171,9 @@ export function LayoutPicker() {
   // saved layouts are Advanced.
   const shown = shownInMode(mode)
   const arranges = shown({ tier: 'advanced' })
-  const layouts = presets.filter(p => isLayoutNode(p.data) && shown({ tier: layoutPresetTier(p.id) }))
+  const layouts = presets.filter(
+    p => isLayoutNode(p.data) && isLayoutAvailable(p.id) && shown({ tier: layoutPresetTier(p.id) })
+  )
   const templates = layouts.filter(p => !isUserPreset(p.id))
   const custom = layouts.filter(p => isUserPreset(p.id))
 

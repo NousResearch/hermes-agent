@@ -69,6 +69,7 @@ import {
   Zap
 } from '@/lib/icons'
 import { type KeybindContribution, KEYBINDS_AREA } from '@/lib/keybinds/actions'
+import { isTerminalAvailable } from '@/lib/terminal-availability'
 import { TRANSCRIPT_DIRECTIVE_AREA, type TranscriptDirectiveContribution } from '@/lib/transcript-directives'
 import { setYoloEnabled } from '@/lib/yolo-session'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -296,25 +297,29 @@ const toolPanes = (portal: boolean) => [
     },
     render: renderOverviewPane
   },
-  {
-    id: 'terminal',
-    area: 'panes',
-    // Register-time sample; the tab renders `tabTitle` (see sessions).
-    title: translateNow('sidebar.terminal'),
-    data: {
-      placement: 'bottom',
-      ...(portal
-        ? developerToolSizing('var(--terminal-panel-min-width, 0px)')
-        : { minWidth: 'var(--terminal-panel-min-width, 0px)' }),
-      height: '20vh',
-      maxHeight: '80vh',
-      lifecycleKeepAlive: true,
-      tabLead: portal ? () => <Codicon name="terminal" size="0.8125rem" /> : undefined,
-      tabTitle: () => <LocalizedTabTitle select={t => t.sidebar.terminal} />,
-      tabTitleText: () => translateNow('sidebar.terminal')
-    },
-    render: renderTerminalPane
-  },
+  ...(isTerminalAvailable()
+    ? [
+        {
+          id: 'terminal',
+          area: 'panes',
+          // Register-time sample; the tab renders `tabTitle` (see sessions).
+          title: translateNow('sidebar.terminal'),
+          data: {
+            placement: 'bottom',
+            ...(portal
+              ? developerToolSizing('var(--terminal-panel-min-width, 0px)')
+              : { minWidth: 'var(--terminal-panel-min-width, 0px)' }),
+            height: '20vh',
+            maxHeight: '80vh',
+            lifecycleKeepAlive: true,
+            tabLead: portal ? () => <Codicon name="terminal" size="0.8125rem" /> : undefined,
+            tabTitle: () => <LocalizedTabTitle select={t => t.sidebar.terminal} />,
+            tabTitleText: () => translateNow('sidebar.terminal')
+          },
+          render: renderTerminalPane
+        }
+      ]
+    : []),
   {
     id: 'files',
     area: 'panes',
@@ -685,14 +690,16 @@ bindPaneVisibility(
   closeOverviewPane,
   openOverviewPane
 )
-// hide it completely. PersistentTerminal keeps the shells alive in either case.
-bindToolPaneCollapse(
-  'terminal',
-  $terminalTakeover,
-  () => setTerminalTakeover(false),
-  () => setTerminalTakeover(true),
-  $terminalCollapsedRail
-)
+if (isTerminalAvailable()) {
+  // hide it completely. PersistentTerminal keeps the shells alive in either case.
+  bindToolPaneCollapse(
+    'terminal',
+    $terminalTakeover,
+    () => setTerminalTakeover(false),
+    () => setTerminalTakeover(true),
+    $terminalCollapsedRail
+  )
+}
 // The redesign's tool panel belongs to the chat on screen: off a chat it is out of sight (still
 // mounted), and each chat comes back to the tools it had open (app/redesign/chat-tool-panel.ts).
 bindChatToolPanels()
@@ -701,7 +708,9 @@ bindChatToolRouteCollapse()
 $profiles.subscribe(profiles => setModeContext({ profileCount: profiles.length }))
 $connectionsRegistry.subscribe(registry => setModeContext({ connectionCount: registry?.connections.length ?? 0 }))
 // ⌘K door onto the same pane the keybind and statusbar pill flip.
-registry.register(terminalPaletteToggle)
+if (isTerminalAvailable()) {
+  registry.register(terminalPaletteToggle)
+}
 
 // Logs are ⌘K-ONLY chrome: the pane contribution EXISTS only while $logsOpen
 // is on. Off (the default) keeps logs out of the registry and the tree

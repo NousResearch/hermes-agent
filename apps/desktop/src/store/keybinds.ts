@@ -12,6 +12,7 @@ import { followBrowserWindowKind } from '@/lib/keybinds/app-window'
 import { canonicalizeCombo } from '@/lib/keybinds/combo'
 import { persistStore } from '@/lib/persist-store'
 import { arraysEqual, persistString, storedString, type WriteOptions } from '@/lib/storage'
+import { $terminalAvailable } from '@/lib/terminal-availability'
 
 import { $portalPreferred, $portalShell } from './shell-variant'
 import { $profileRailAvailable } from './statusbar-strip'
@@ -136,6 +137,10 @@ declareKeybindAvailability('nav.forward', $portalPreferred)
 declareKeybindAvailability('agents.new', $portalPreferred)
 // The redesigned shell has no Command Center overlay; its chord would open nothing.
 declareKeybindAvailability('nav.commandCenter', computed([$portalShell], portal => !portal))
+// Nous Portal (Hermes Cloud) disables the embedded host terminal; hide all terminal shortcuts there.
+for (const id of ['view.showTerminal', 'view.newTerminal', 'view.nextTerminal', 'view.prevTerminal', 'view.closeTerminal']) {
+  declareKeybindAvailability(id, $terminalAvailable)
+}
 
 /** Live combos for an action: explicit binding → stored override → default. */
 export function bindingsFor(id: string, bindings: KeybindBindings = $bindings.get()): string[] {

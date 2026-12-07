@@ -11,7 +11,7 @@ META_PREFIX = "\0HERMES_TERMINAL_META:"
 
 
 def request_allowed() -> bool:
-    """Allow host shells only for Webapp on loopback or behind authentication."""
+    """Allow host shells only for non-Nous-Portal Webapp on loopback or behind authentication."""
     from hermes_cli.web_server import app
     from hermes_cli.web_server_chat import _LOOPBACK_HOSTS
     from hermes_cli.web_server_surface import policy

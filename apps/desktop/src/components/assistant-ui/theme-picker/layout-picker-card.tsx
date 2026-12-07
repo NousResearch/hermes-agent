@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
 import { selectableCardClass } from '@/lib/selectable-card'
+import { isLayoutAvailable } from '@/lib/terminal-availability'
 import { cn } from '@/lib/utils'
 import { layoutPickOpens } from '@/store/pane-focus'
 
@@ -47,7 +48,7 @@ export function LayoutPickerCard({ onContinue }: LayoutPickerCardProps) {
   return (
     <div className="grid gap-3">
       <div className="grid grid-cols-2 gap-3 p-1" role="group">
-        {FIRST_RUN_LAYOUTS.map(choice => {
+        {FIRST_RUN_LAYOUTS.filter(choice => isLayoutAvailable(choice.id)).map(choice => {
           const tree = presets.find(preset => preset.id === choice.id)?.data
           const active = choice.id === (staged ?? activeId)
 

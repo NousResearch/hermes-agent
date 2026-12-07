@@ -39,6 +39,7 @@ import {
 import { type RuntimeReadinessResult } from '@/lib/runtime-readiness'
 import { resolveSessionTimerSince } from '@/lib/session-timer-since'
 import { cacheHitLabel, contextBarLabel, LiveDuration, tokensPerSecondLabel, usageContextLabel } from '@/lib/statusbar'
+import { isTerminalAvailable } from '@/lib/terminal-availability'
 import { rollbackSentence } from '@/lib/update-copy'
 import { formatPercentUsed, formatResetsIn } from '@/lib/usage-percent'
 import { useStoreSelector } from '@/lib/use-session-slice'
@@ -822,17 +823,21 @@ export function useStatusbarItems({
         hidden: gatewayState !== 'open',
         toggleLabel: copy.toggleApprovalMode
       },
-      {
-        actionId: 'view.showTerminal',
-        className: `w-7 justify-center px-0${terminalShowing ? ' bg-accent/55 text-foreground' : ''}`,
-        hidden: !chatOpen,
-        icon: <Terminal className="size-3.5" />,
-        id: 'terminal',
-        onSelect: () => toggleTerminalPane(),
-        title: terminalShowing ? copy.hideTerminal : copy.showTerminal,
-        toggleLabel: copy.toggleTerminal,
-        variant: 'action'
-      },
+      ...(isTerminalAvailable()
+        ? [
+            {
+              actionId: 'view.showTerminal',
+              className: `w-7 justify-center px-0${terminalShowing ? ' bg-accent/55 text-foreground' : ''}`,
+              hidden: !chatOpen,
+              icon: <Terminal className="size-3.5" />,
+              id: 'terminal',
+              onSelect: () => toggleTerminalPane(),
+              title: terminalShowing ? copy.hideTerminal : copy.showTerminal,
+              toggleLabel: copy.toggleTerminal,
+              variant: 'action' as const
+            }
+          ]
+        : []),
       clientVersionItem,
       ...(backendVersionItem ? [backendVersionItem] : [])
     ],

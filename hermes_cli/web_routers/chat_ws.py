@@ -18,12 +18,14 @@ from fastapi import APIRouter, FastAPI, HTTPException, WebSocket, WebSocketDisco
 from agent.interrupt_scope import InterruptScope, bind_interrupt_scope
 from hermes_cli.active_sessions import ActiveSessionRegistryError, active_session_registry_snapshot
 from hermes_cli.backend_retirement import retirement
+from hermes_cli.hosting import hosted_by_nous_cloud
 from hermes_cli.pty_session import RegistryFull, terminal_admission
 from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_chat import (
     _build_sidecar_url, _close_stalled_pty_input, _get_console_executor, _legacy_pump, _pty_fail, _ws_auth_ok,
     _ws_close_reason, _ws_gate, _ws_request_is_allowed,
 )
+from hermes_cli.web_server_surface import surface
 from hermes_cli.web_session_sockets import GATEWAY_SOCKET
 
 _log = logging.getLogger("hermes_cli.web_server")
@@ -490,11 +492,21 @@ async def _pty_channel_marker_state(
     return active_session_file, marker_preexisting, resume
 
 
+async def _pty_gate(ws: WebSocket) -> Optional[tuple[str, str, str]]:
+    gate = await _ws_gate(ws, "pty")
+    if gate is None:
+        return None
+    if surface(ws.app.state) == "webapp" and hosted_by_nous_cloud():
+        await ws.close(code=4403, reason="terminal PTY is disabled on Nous Portal")
+        return None
+    return gate
+
+
 @router.websocket("/api/pty")
 async def pty_ws(ws: WebSocket) -> None:
     from hermes_cli.web_server_chat import PTY_REGISTRY, PtyBridge, PtyUnavailableError, _PTY_BRIDGE_AVAILABLE, _RESIZE_RE
     from pm.package import InstallError
-    gate = await _ws_gate(ws, "pty")
+    gate = await _pty_gate(ws)
     if gate is None:
         return
     peer, mode, cred = gate

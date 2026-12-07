@@ -11,10 +11,12 @@ a function over state, not a table field.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable
 
 from fastapi import HTTPException, Request
+
+from hermes_cli.hosting import hosted_by_nous_cloud
 
 
 @dataclass(frozen=True)
@@ -86,7 +88,10 @@ def surface(state: Any) -> str:
 
 
 def policy(state: Any) -> SurfacePolicy:
-    return POLICIES[surface(state)]
+    base = POLICIES[surface(state)]
+    if base.host_terminal and hosted_by_nous_cloud():
+        return replace(base, host_terminal=False)
+    return base
 
 
 def route_on(field: str) -> Callable[[Request], None]:

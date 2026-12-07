@@ -3,6 +3,7 @@ import { isLayoutNode, type LayoutNode } from '@/components/pane-shell/tree/mode
 import { applyLayoutPreset, LAYOUTS_AREA } from '@/components/pane-shell/tree/presets'
 import { revealTreePane } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
+import { isLayoutAvailable, isTerminalAvailable } from '@/lib/terminal-availability'
 
 import { setFileBrowserOpen, setSidebarOpen } from './layout'
 import { openReview } from './review'
@@ -32,6 +33,10 @@ const TREE_PANE_OF: Record<string, string> = {
 
 /** Reveal a desktop pane by name. Returns false for an unknown pane. */
 export function revealDesktopPane(pane: string): boolean {
+  if (pane === 'terminal' && !isTerminalAvailable()) {
+    return false
+  }
+
   const reveal = PANE_REVEALERS[pane]
 
   if (!reveal) {
@@ -54,7 +59,8 @@ export function revealDesktopPane(pane: string): boolean {
 const PICK_OPENS = new Map<string, readonly string[]>([['terminal-deck', ['terminal', 'files']]])
 
 /** The panes a layout pick opens beyond its preset's resting set. */
-export const layoutPickOpens = (preset: string): readonly string[] => PICK_OPENS.get(preset) ?? []
+export const layoutPickOpens = (preset: string): readonly string[] =>
+  (PICK_OPENS.get(preset) ?? []).filter(pane => pane !== 'terminal' || isTerminalAvailable())
 
 /** Open the panes `layoutPickOpens` names for `preset`. */
 export function openLayoutPickPanes(preset: string): void {
@@ -69,7 +75,7 @@ export function openLayoutPickPanes(preset: string): void {
  *  are all addressable by the backend `set_theme` tool. Returns false for
  *  an unknown id. */
 export function applyDesktopLayoutPreset(preset: string): boolean {
-  if (!preset) {
+  if (!preset || !isLayoutAvailable(preset)) {
     return false
   }
 

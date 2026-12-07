@@ -16,6 +16,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { isTerminalAvailable } from '@/lib/terminal-availability'
 import { $rightRailActiveTabId, setFileBrowserOpen } from '@/store/layout'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $visiblePreviewTabs, browserTabFor, openBrowserTab } from '@/store/preview'
@@ -249,13 +250,17 @@ export function PortalPanelAddToolMenu({ groupId }: { groupId: string }) {
         }
       }
     },
-    {
-      icon: 'terminal',
-      id: 'terminal',
-      label: t.sidebar.terminal,
-      open: terminalOpen,
-      onSelect: () => openOrFocus('terminal', terminalOpen, () => toggleTerminalPane())
-    },
+    ...(isTerminalAvailable()
+      ? [
+          {
+            icon: 'terminal',
+            id: 'terminal',
+            label: t.sidebar.terminal,
+            open: terminalOpen,
+            onSelect: () => openOrFocus('terminal', terminalOpen, () => toggleTerminalPane())
+          }
+        ]
+      : []),
     {
       icon: 'git-compare',
       id: 'review',

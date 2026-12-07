@@ -187,10 +187,14 @@ export function freePort(): Promise<number> {
 }
 
 /** `hermes <args>` in the sandbox, as an operator runs it. */
-export function hermesCli(sandbox: CoreSandbox, args: string[]): { code: number | null; output: string } {
+export function hermesCli(
+  sandbox: CoreSandbox,
+  args: string[],
+  extraEnv?: Record<string, string>
+): { code: number | null; output: string } {
   const result = spawnSync(process.env.HERMES_E2E_PYTHON || 'python3', ['-m', 'hermes_cli.main', ...args], {
     cwd: REPO_ROOT,
-    env: coreAppEnv(sandbox),
+    env: coreAppEnv(sandbox, extraEnv),
     encoding: 'utf8',
     timeout: 180_000
   })
@@ -200,9 +204,9 @@ export function hermesCli(sandbox: CoreSandbox, args: string[]): { code: number 
 
 /** Starts the gateway if needed and returns a one-use launch link for its Webapp (`hermes -p <profile> webapp`
  * when a profile is named). */
-export function webappLaunchLink(sandbox: CoreSandbox, profile?: string): string {
+export function webappLaunchLink(sandbox: CoreSandbox, profile?: string, extraEnv?: Record<string, string>): string {
   const profileArgs = profile ? ['-p', profile] : []
-  const { code, output } = hermesCli(sandbox, [...profileArgs, 'webapp', '--no-open', '--skip-build'])
+  const { code, output } = hermesCli(sandbox, [...profileArgs, 'webapp', '--no-open', '--skip-build'], extraEnv)
   const link = /^\s+(http:\/\/127\.0\.0\.1:\d+\/webapp\/launch#\S+)$/m.exec(output)?.[1]
   expect(code, `hermes webapp --no-open\n${output.replace(/ticket=\S+/g, 'ticket=<redacted>')}`).toBe(0)
   expect(link, 'hermes webapp printed a one-use launch link').toBeTruthy()

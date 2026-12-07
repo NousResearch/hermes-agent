@@ -1,6 +1,7 @@
 import { atom, computed } from 'nanostores'
 
 import { persistBoolean, storedBoolean } from '@/lib/storage'
+import { isTerminalAvailable } from '@/lib/terminal-availability'
 import { $showsAdvancedChrome, modeBound } from '@/store/interface-mode'
 import { $portalShell } from '@/store/shell-variant'
 
@@ -33,6 +34,10 @@ export const $terminalInjection = atom<null | string>(null)
  *  (CLI-managed) providers, which Hermes can't clear via the API — the user
  *  sees exactly what runs instead of Hermes silently deleting their creds. */
 export const runInTerminal = (command: string) => {
+  if (!isTerminalAvailable()) {
+    return
+  }
+
   const trimmed = command.trim()
 
   if (!trimmed) {

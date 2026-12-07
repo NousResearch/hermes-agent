@@ -17,6 +17,7 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from hermes_cli.dashboard_auth.request_utils import _http_origin
+from hermes_cli.hosting import hosted_by_nous_cloud
 from hermes_cli.web_server_surface import policy, private_launch
 from hermes_cli.web_session_sockets import (
     GATEWAY_SOCKET, HOST_TERMINAL_SOCKET, PLUGIN_SOCKET, RELAY_SOCKET,
@@ -50,7 +51,12 @@ async def host_terminal_ws(ws: WebSocket) -> None:
         return
     peer, mode, cred = gate
     if not web_host_terminal.request_allowed():
-        await ws.close(code=4403, reason="host terminal requires authenticated Webapp")
+        reason = (
+            "host terminal is disabled on Nous Portal"
+            if hosted_by_nous_cloud()
+            else "host terminal requires authenticated Webapp"
+        )
+        await ws.close(code=4403, reason=reason)
         return
     await ws.accept()
     _log.info("host terminal accepted peer=%s mode=%s cred=%s", peer, mode, cred)

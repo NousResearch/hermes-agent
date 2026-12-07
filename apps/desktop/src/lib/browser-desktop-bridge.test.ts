@@ -17,6 +17,7 @@ type MutableWindow = Window & {
   __HERMES_AUTH_REQUIRED__?: boolean
   __HERMES_BASE_PATH__?: string
   __HERMES_DASHBOARD_PROFILE__?: string
+  __HERMES_HOST_TERMINAL__?: boolean
   hermesDesktop?: Window['hermesDesktop']
 }
 
@@ -28,6 +29,7 @@ afterEach(() => {
   delete win.__HERMES_AUTH_REQUIRED__
   delete win.__HERMES_BASE_PATH__
   delete win.__HERMES_DASHBOARD_PROFILE__
+  delete win.__HERMES_HOST_TERMINAL__
   clearWebappSession()
   Reflect.deleteProperty(win, 'hermesDesktop')
   document.documentElement.removeAttribute('data-hermes-desktop-host')
@@ -1372,6 +1374,25 @@ describe('browser-hosted Desktop bridge', () => {
     } finally {
       window.localStorage.clear()
       vi.useRealTimers()
+    }
+  })
+
+  it('refuses terminal.start without requesting a host-terminal ticket on Nous Portal', async () => {
+    const win = mutableWindow()
+    const fetchMock = vi.fn()
+
+    win.__HERMES_HOST_TERMINAL__ = false
+    seedWebappSession('served-token')
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      expect(installBrowserDesktopBridge()).toBe(true)
+      await expect(win.hermesDesktop!.terminal.start({ cols: 80, rows: 24 })).rejects.toThrow(
+        'Host terminal is disabled on Nous Portal'
+      )
+      expect(fetchMock).not.toHaveBeenCalled()
+    } finally {
+      delete win.__HERMES_HOST_TERMINAL__
     }
   })
 })

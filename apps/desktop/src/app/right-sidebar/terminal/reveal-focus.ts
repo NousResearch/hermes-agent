@@ -3,6 +3,7 @@ import { hideDeveloperToolPanel, prepareDeveloperToolPanel } from '@/app/redesig
 import { isPaneVisible, restoreTreePane, togglePaneVisible } from '@/components/pane-shell/tree/store'
 import { Terminal } from '@/lib/icons'
 import { isFocusWithin } from '@/lib/keybinds/combo'
+import { isTerminalAvailable } from '@/lib/terminal-availability'
 import { trackArea } from '@/store/desktop-metrics'
 
 const TERMINAL_FOCUS_SCOPE = '[data-terminal]'
@@ -52,6 +53,10 @@ function scheduleFocusAttempt(attempts: number): void {
  * focus; the hide direction does not.
  */
 export function toggleTerminalPane(): void {
+  if (!isTerminalAvailable()) {
+    return
+  }
+
   const revealed = !isPaneVisible('terminal')
 
   if (revealed) {

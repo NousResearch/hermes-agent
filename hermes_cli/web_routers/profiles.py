@@ -35,6 +35,7 @@ from fastapi.responses import FileResponse
 from hermes_cli.session_listing import subagent_listing_scope
 from hermes_cli.web_deps import late
 from hermes_cli.config import get_process_hermes_home
+from hermes_cli.hosting import hosted_by_nous_cloud
 from hermes_cli.isolated_scope import scope_to_launch_profile
 from hermes_cli.managed_scope import get_managed_dir
 from hermes_cli.profiles import ProfileIdentitySettlementPending
@@ -945,6 +946,8 @@ def _linux_terminal_commands(command: str) -> list:
 
 @router.post("/api/profiles/{name}/open-terminal")
 async def open_profile_terminal_endpoint(name: str):
+    if hosted_by_nous_cloud():
+        raise HTTPException(status_code=403, detail="Host terminal is disabled on Nous Portal")
     with _profile_errors("POST /api/profiles/%s/open-terminal failed", name):
         command = _profile_setup_command(name)
 

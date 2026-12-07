@@ -117,4 +117,20 @@ describe('connected external provider row', () => {
     expect(notify).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'Account removed' }))
     expect(notifyError).toHaveBeenCalled()
   })
+
+  it('hides the terminal disconnect button on Nous Portal even when a terminal bridge is attached', async () => {
+    const win = window as Window & { __HERMES_HOST_TERMINAL__?: boolean; __HERMES_UI_SURFACE__?: string }
+
+    win.__HERMES_UI_SURFACE__ = 'webapp'
+    win.__HERMES_HOST_TERMINAL__ = false
+    try {
+      await renderAccounts()
+
+      expect(await screen.findByText('External CLI')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /Disconnect External CLI in terminal/ })).toBeNull()
+    } finally {
+      delete win.__HERMES_UI_SURFACE__
+      delete win.__HERMES_HOST_TERMINAL__
+    }
+  })
 })

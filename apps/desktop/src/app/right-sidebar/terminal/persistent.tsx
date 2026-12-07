@@ -7,6 +7,7 @@ import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { markRightPanePerf } from '@/debug/right-pane-events'
 import { browserUiScale } from '@/lib/browser-zoom'
 import { createRendererLoopPauseController } from '@/lib/renderer-loop-pause'
+import { isTerminalAvailable } from '@/lib/terminal-availability'
 import { $paneStates } from '@/store/panes'
 
 import { $terminalTakeover } from '../store'
@@ -62,7 +63,15 @@ interface Rect {
 const sameRect = (a: Rect | null, b: Rect) =>
   !!a && a.hidden === b.hidden && a.top === b.top && a.left === b.left && a.width === b.width && a.height === b.height
 
-export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalProps) {
+export function PersistentTerminal(props: PersistentTerminalProps) {
+  if (!isTerminalAvailable()) {
+    return null
+  }
+
+  return <PersistentTerminalOverlay {...props} />
+}
+
+function PersistentTerminalOverlay({ onAddSelectionToChat }: PersistentTerminalProps) {
   const slot = useStore($slot)
   const terminalTakeover = useStore($terminalTakeover)
   const [rect, setRect] = useState<Rect | null>(null)

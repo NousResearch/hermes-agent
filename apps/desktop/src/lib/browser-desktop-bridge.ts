@@ -26,6 +26,7 @@ import { createBrowserUploadsBridge } from '@/lib/browser-uploads'
 import { announceWebappWindow, createBrowserWindowOpener, sessionWindowTarget } from '@/lib/browser-window'
 import { createBrowserZoom } from '@/lib/browser-zoom'
 import { shellCopy } from '@/lib/shell-copy'
+import { isTerminalAvailable, syncTerminalAvailability } from '@/lib/terminal-availability'
 import { failDesktopBoot } from '@/store/boot'
 import { $connection } from '@/store/session'
 import { windowProfileOverride } from '@/store/windows'
@@ -282,6 +283,10 @@ export function installBrowserDesktopBridge(): boolean {
       currentConnection: activeConnectionId,
       // The host terminal of the gateway the terminal started on, relayed when it is not the serving one.
       websocketUrl: async (profile, connectionId) => {
+        if (!isTerminalAvailable()) {
+          throw new Error('Host terminal is disabled on Nous Portal')
+        }
+
         if (!relays || connectionId === LOCAL_CONNECTION_ID) {
           return ticketedWebsocketUrl(bootstrap, '/api/host-terminal', profile)
         }
@@ -293,8 +298,13 @@ export function installBrowserDesktopBridge(): boolean {
 
         return relays.socketUrl(connectionId, '/api/host-terminal', profile)
       },
-      defaultCwd: async (profile, connectionId) =>
-        (await activeApi<{ cwd?: string }>({ connectionId, path: '/api/fs/default-cwd', profile })).cwd || '',
+      defaultCwd: async (profile, connectionId) => {
+        if (!isTerminalAvailable()) {
+          throw new Error('Host terminal is disabled on Nous Portal')
+        }
+
+        return (await activeApi<{ cwd?: string }>({ connectionId, path: '/api/fs/default-cwd', profile })).cwd || ''
+      },
       // The chat's sign-in view for a launch-link tab. Behind the sign-in gate the next ticket
       // request already takes the tab to the login page.
       onSignedOut: () => {
@@ -316,6 +326,7 @@ export function installBrowserDesktopBridge(): boolean {
 
   window.hermesDesktop = bridge
   document.documentElement.dataset.hermesDesktopHost = 'browser'
+  syncTerminalAvailability()
   installBrowserNotifications(bootstrap.basePath, currentProfile)
 
   return true

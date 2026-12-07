@@ -13,6 +13,7 @@ import { isLayoutNode } from '@/components/pane-shell/tree/model'
 import { layoutPresetTier, LAYOUTS_AREA } from '@/components/pane-shell/tree/presets'
 import { registry } from '@/contrib/registry'
 import { matchesQuery } from '@/hooks/use-media-query'
+import { isLayoutAvailable } from '@/lib/terminal-availability'
 import { ACCENT_SWATCH_IDS, resolveAccentPick, type ResolvedAccent } from '@/themes/accents'
 import type { ThemeMode } from '@/themes/context'
 import { persistAccent } from '@/themes/persist-accent'
@@ -42,7 +43,7 @@ export type AppearanceAnswer =
 const listedLayoutIds = (): string[] =>
   registry
     .getArea(LAYOUTS_AREA)
-    .filter(entry => isLayoutNode(entry.data))
+    .filter(entry => isLayoutNode(entry.data) && isLayoutAvailable(entry.id))
     .map(entry => entry.id)
 
 // Mono is black on a light surface and white on a dark one: resolve against the surface the pick lands on.

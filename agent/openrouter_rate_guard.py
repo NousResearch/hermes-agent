@@ -70,13 +70,16 @@ def active_daily_free_limit(model: str | None, api_key: str, base_url: str) -> f
         return None
     if not base_url_host_matches(str(base_url or ""), "openrouter.ai"):
         return None
-    return _active_reset_at(_state_path(api_key))
+    try:
+        return _active_reset_at(_state_path(api_key))
+    except OSError:
+        return None
 
 
 def _active_reset_at(path) -> float | None:
     try:
         reset = float(path.read_text())
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
         return None
     now = time.time()
     return reset if now < reset <= now + 25 * 3600 else None

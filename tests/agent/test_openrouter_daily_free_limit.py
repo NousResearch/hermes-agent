@@ -116,6 +116,23 @@ def test_late_shorter_window_cannot_erase_an_active_reset(monkeypatch):
     record_daily_free_limit(KEY, RESET)
     assert active_daily_free_limit(FREE, KEY, URL) == RESET + 120
 
+    from pathlib import Path
+    from agent.openrouter_rate_guard import _state_path
+
+    read = Path.read_text
+    path = _state_path(KEY)
+
+    def temporarily_unreadable(target, *args, **kwargs):
+        if target == path:
+            raise OSError("fixture read failure")
+        return read(target, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "read_text", temporarily_unreadable)
+        record_daily_free_limit(KEY, RESET)
+
+    assert active_daily_free_limit(FREE, KEY, URL) == RESET + 120
+
 
 def test_main_retry_selects_a_healthy_credential_for_the_same_endpoint(monkeypatch):
     from agent.openrouter_rate_guard import record_daily_free_limit

@@ -620,6 +620,23 @@ class TestTryRecoverPrimaryTransport:
 
         assert result is False
 
+    def test_recovery_after_a_pool_rotation_keeps_the_live_key(self):
+        """A rotation since the snapshot moved the primary to key B; the rebuild must not send key A."""
+        from agent.credential_pool import AUTH_TYPE_API_KEY, CredentialPool, PooledCredential
+        base_url = "https://api.deepseek.com/v1"
+        rows = [{"id": n, "label": n, "auth_type": AUTH_TYPE_API_KEY, "source": "manual", "priority": i,
+                 "access_token": f"sk-{n}-0123456789", "base_url": base_url} for i, n in enumerate(("a", "b"))]
+        pool = CredentialPool("deepseek", [PooledCredential.from_dict("deepseek", r) for r in rows])
+        agent = _make_agent(provider="deepseek", base_url=base_url)
+        agent._primary_runtime["api_key"] = agent._client_kwargs["api_key"] = agent.api_key = "sk-a-0123456789"
+        agent._primary_runtime["client_kwargs"]["api_key"] = "sk-a-0123456789"
+        agent._credential_pool = pool
+        with patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()) as built, patch("time.sleep"):
+            assert agent._swap_credential(pool.entries()[1]) is True  # what recover_with_credential_pool does
+            assert agent._try_recover_primary_transport(_make_transport_error(), retry_count=3, max_retries=3)
+        assert built.call_args.kwargs["api_key"] == "sk-b-0123456789"
+        assert (agent.api_key, agent._credential_pool_entry_id) == ("sk-b-0123456789", "b")
+
 
     @pytest.mark.parametrize("inner,pending,rebuild", [
         ("ConnectError", True, False), ("ConnectTimeout", True, False),  # socket never opened: chain first

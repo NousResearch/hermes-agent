@@ -366,6 +366,10 @@ function TileChat({
   )
 
   const onPickFiles = useCallback(() => void pickContextPaths('file'), [pickContextPaths])
+  const onPickFilesOrPhotos = useCallback(
+    () => void pickContextPaths('file', { attachImages: true }),
+    [pickContextPaths]
+  )
   const onPickFolders = useCallback(() => void pickContextPaths('folder'), [pickContextPaths])
   const onPickImages = useCallback(() => void pickImages(), [pickImages])
   const onRemoveAttachment = useCallback((id: string) => void removeAttachment(id), [removeAttachment])
@@ -439,6 +443,7 @@ function TileChat({
           onEdit={actions.editMessage}
           onPasteClipboardImage={onPasteClipboardImage}
           onPickFiles={onPickFiles}
+          onPickFilesOrPhotos={onPickFilesOrPhotos}
           onPickFolders={onPickFolders}
           onPickImages={onPickImages}
           onReload={actions.reloadFromMessage}
@@ -647,7 +652,11 @@ export function tileStoredRow(storedSessionId: string): SessionInfo | undefined 
     ownerLookupSessionRows().find(match) ??
     $projectTree
       .get()
-      .flatMap(p => [...p.repos.flatMap(r => r.groups.flatMap(g => g.sessions)), ...(p.previewSessions ?? [])])
+      .flatMap(p => [
+        ...p.repos.flatMap(r => r.groups.flatMap(g => g.sessions)),
+        ...(p.previewSessions ?? []),
+        ...(p.shelfSessions ?? [])
+      ])
       .find(match)
   )
 }

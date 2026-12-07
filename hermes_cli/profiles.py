@@ -17,7 +17,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.file_safety import HOME_CREDENTIAL_DIRS
-from hermes_cli.archive_safe import archive_root_dirs, make_targz, normalize_archive_parts, safe_extract_targz
+from hermes_cli.archive_safe import (
+    archive_root_dirs, make_targz, normalize_archive_parts, safe_extract_targz, write_staged_archive_file)
 from hermes_cli import config_backend as _config_backend
 from hermes_cli.profiles_config import _migrate_profile_config_if_outdated
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, SECRET_CACHE_STORES, provider_plugin_snapshot_dir
@@ -2139,9 +2140,7 @@ def export_profile(name: str, output_path: str, extra_files: Optional[dict[str, 
         staged = Path(tmpdir) / canon
         shutil.copytree(profile_dir, staged, symlinks=True, ignore=ignore)
         for rel, content in (extra_files or {}).items():
-            target = staged.joinpath(*normalize_archive_parts(rel))
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
+            write_staged_archive_file(staged, rel, content)
         _scrub_export_secrets(staged)
         return Path(make_targz(base, tmpdir, canon, link_source=profile_dir))  # import refuses absolute links
 

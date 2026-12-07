@@ -235,10 +235,12 @@ describe('classic compatibility and live shell switching', () => {
     const classicIds = settingSearchTargets(TRANSLATIONS.en, false, 'en').map(target => target.id)
 
     expect(portalIds).not.toContain(SETTING_IDS.appearance.appActions)
+    expect(portalIds).not.toContain(SETTING_IDS.appearance.tabStrip)
     expect(portalIds).not.toContain(SETTING_IDS.appearance.vibeHearts)
 
-    // Classic still renders both rows, so they stay searchable there.
+    // Classic still renders those rows, so they stay searchable there.
     expect(classicIds).toContain(SETTING_IDS.appearance.appActions)
+    expect(classicIds).toContain(SETTING_IDS.appearance.tabStrip)
     expect(classicIds).toContain(SETTING_IDS.appearance.vibeHearts)
   })
 })

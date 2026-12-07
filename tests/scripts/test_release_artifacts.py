@@ -8,11 +8,11 @@ import shutil
 import subprocess
 import sys
 import zipfile
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import hermes_yaml
 import pytest
+from defusedxml import ElementTree as SafeET
 
 from scripts.bundles.release_artifacts import materialize, record, stamp_matches
 from tests.scripts.test_release_r2 import r2_server as r2_server  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
@@ -342,7 +342,7 @@ def test_candidate_publication_and_store_selection(tmp_path, monkeypatch, r2_ser
             assert not local.exists(), item['path']
         else:
             assert local.read_bytes() == r2_server.store[f"releases/tag/{manifest['archive']}/{item['path']}"][0]
-    descriptor = ET.fromstring(r2_server.store['releases/win32/stable/stable.appinstaller'][0])
+    descriptor = SafeET.fromstring(r2_server.store['releases/win32/stable/stable.appinstaller'][0])
     assert descriptor.attrib == {
         'Uri': base + '/releases/win32/stable/stable.appinstaller',
         'Version': WINDOWS_VERSION,

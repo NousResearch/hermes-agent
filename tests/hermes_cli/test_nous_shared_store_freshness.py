@@ -69,7 +69,7 @@ def test_older_shared_state_never_replaces_profile_and_is_healed_from_it(homes, 
     _seed(hermes_home, _state("K2", "RT2", issued=0), _state("K1", "RT1", issued=-1000))
     posted = []
 
-    def fake_refresh(*, client, portal_base_url, client_id, refresh_token):
+    def fake_refresh(*, client, portal_base_url, client_id, refresh_token, scope=None):
         posted.append(refresh_token)
         return {"access_token": _jwt("K3", 3600), "refresh_token": "RT3", "expires_in": 3600,
                 "token_type": "Bearer", "scope": auth_mod.DEFAULT_NOUS_SCOPE}
@@ -109,7 +109,7 @@ def _single_use_portal(monkeypatch, ttl: int) -> list:
     """Fake refresh POST: single-use refresh tokens with reuse detection, issuing *ttl*-second keys."""
     posted: list = []
 
-    def fake_refresh(*, client, portal_base_url, client_id, refresh_token):
+    def fake_refresh(*, client, portal_base_url, client_id, refresh_token, scope=None):
         if refresh_token in posted:
             raise auth_mod.AuthError("Refresh token reuse detected", provider="nous", code="invalid_grant",
                                      relogin_required=True)

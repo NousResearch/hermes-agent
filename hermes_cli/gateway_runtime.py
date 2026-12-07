@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import ipaddress
 import math
 import os
@@ -36,6 +36,9 @@ class GatewayEndpoint:
     # A gateway that outlived ``hermes update`` keeps serving old code, so an attaching client
     # compares this with its own checkout and restarts the owner instead of re-attaching it.
     code_sha: str | None = None
+    # The owner was started with ``gateway run --sessions-only`` (the dashboard relay's on-demand
+    # gateway): no messaging platforms, no cron ticker. A caller that wants the full gateway replaces it.
+    sessions_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -48,6 +51,15 @@ class GatewayDiscovery:
     # (``runtime_exited``), or the unsafe local control node a discovery refused (path, owner uid or
     # mode, and the fix); never raw peer data.
     detail: str | None = None
+
+
+def endpoint_payload(endpoint: GatewayEndpoint) -> dict:
+    """*endpoint* as a JSON-ready dict (capabilities sorted). ``sessions_only`` appears only when true,
+    so the shape every existing reader and contract vector knows is unchanged for a full gateway."""
+    payload = {**asdict(endpoint), "capabilities": sorted(endpoint.capabilities)}
+    if not endpoint.sessions_only:
+        del payload["sessions_only"]
+    return payload
 
 
 def attachable(result: GatewayDiscovery) -> bool:
@@ -158,6 +170,7 @@ def _endpoint(payload: dict, home: Path, control_home: Path | None = None) -> Ga
         supervisor=supervisor, capabilities=frozenset(capabilities),
         control_home=str(control_home) if control_home is not None else None,
         code_sha=code_sha if isinstance(code_sha := payload.get("code_sha"), str) and code_sha else None,
+        sessions_only=payload.get("sessions_only") is True,
     ), reason_code=RESTART_WAIT_REASON if restart_wait else None)
 
 
@@ -423,8 +436,41 @@ def _observe_replacing_stale(home: Path, deadline: float, replaced: set[Path]) -
     return GatewayDiscovery("draining", reason_code="replaced")
 
 
+def _upgrade_sessions_only(home: Path, observed: GatewayDiscovery, deadline: float,
+                           replaced: set[Path], *, full: bool) -> GatewayDiscovery:
+    """A full-gateway caller found a ready ``--sessions-only`` owner (the dashboard relay's on-demand
+    gateway): end it once, through the same planned stop the older-owner replace uses, and report it as
+    retiring so ensure starts the full gateway (the installed service, or an unmanaged one). Any other
+    owner, a second look at a home already replaced, or a refused stop returns *observed* (attach to it).
+    Only for a *full* caller; any other caller attaches to every owner unchanged. A sessions-only owner
+    with live work (a turn, a manual Run now, a delegation) or one that cannot say is never stopped: the
+    caller attaches to it, and a later full start replaces it once idle."""
+    endpoint = observed.endpoint
+    if not full or observed.state != "ready" or endpoint is None or not endpoint.sessions_only or home in replaced:
+        return observed
+    if _owner_has_live_work(control_home_for(home, endpoint)):
+        return observed
+    from hermes_cli import gateway_runtime_replace as replace
+    replaced.add(home)
+    if replace.replace_incompatible_owner(home, deadline=deadline) is not None:
+        return observed
+    return GatewayDiscovery("draining", reason_code="replaced")
+
+
+def _owner_has_live_work(control_home: Path) -> bool:
+    """The ``active-work`` answer the lifecycle stop guard refuses on: live units, or no answer (unknown)."""
+    from hermes_cli.gateway_lifecycle_guards import live_work
+    work = live_work(control_home)
+    return work is None or bool(work.get("active_agents") or work.get("active_work"))
+
+
+def _spawn_mode(sessions_only: bool) -> dict:
+    """``spawn_unmanaged_gateway``'s mode keywords; none for a full or plain idle-exit start."""
+    return {"sessions_only": True} if sessions_only else {}
+
+
 def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = None,
-                           idle_exit: bool = False) -> GatewayDiscovery:
+                           idle_exit: bool = False, sessions_only: bool = False) -> GatewayDiscovery:
     """Ensure once; pending remains pending at deadline.
 
     ``timeout`` None: :data:`DEFAULT_ENSURE_TIMEOUT`, extended while the pending start's owner keeps
@@ -443,6 +489,10 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
     ``idle_exit``: an unmanaged daemon this call starts ends itself once idle (client entrypoints:
     chat, TUI, cron/kanban/ACP clients). A gateway that is ending that way reports ``draining``
     (``idle_exit``); this call waits for it to go and starts the replacement transparently.
+    ``sessions_only`` (with ``idle_exit``): a daemon this call starts runs no messaging platform and no
+    cron ticker (the dashboard's session relay). Any running owner is attached to unchanged, except
+    that a full-gateway caller (``idle_exit`` and ``sessions_only`` both False: Desktop, ``hermes webapp``)
+    replaces a ready sessions-only owner once, then starts the full gateway like an absent one.
     """
     import time
     from hermes_cli.gateway_runtime_service import (
@@ -485,6 +535,7 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
             status = child.poll() if child is not None else None
             # The home as given too: resolving a link can lead out of the root, past its marker.
             observed = run_elsewhere_verdict(profile_home) or _observe_replacing_stale(home, deadline, replaced)
+            observed = _upgrade_sessions_only(home, observed, deadline, replaced, full=not (idle_exit or sessions_only))
             if observed.reason_code == "control_timeout":
                 continue  # the probe used its whole budget; the next one raises unless extended
             if observed.state == "draining" and observed.reason_code in _RETIRING:
@@ -540,7 +591,8 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
                 else:
                     from hermes_cli.gateway_runtime_start import spawn_unmanaged_gateway, stdio_log_size
                     child_home, child_offset = target, stdio_log_size(target)
-                    child = spawn_unmanaged_gateway(target, deadline=deadline, idle_exit=idle_exit)
+                    child = spawn_unmanaged_gateway(target, deadline=deadline, idle_exit=idle_exit,
+                                                    **_spawn_mode(sessions_only))
                 requested = True
                 waiting[target] = None
             # Never raises: an exhausted budget gets one more sample (top of loop) before its verdict.

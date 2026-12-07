@@ -327,7 +327,7 @@
   background: var(--portal-raw-ink-5);
   box-shadow: none;
   color: var(--ui-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-micro-size);
   font-weight: var(--portal-weight-display);
   text-transform: uppercase;

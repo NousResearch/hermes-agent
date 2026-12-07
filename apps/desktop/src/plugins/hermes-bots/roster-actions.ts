@@ -20,14 +20,14 @@ import {
 } from './bot-state'
 import { isStaleBotChatTile, notifyBotOpenFailure, openBotCanonicalChat, prepareBotSource } from './canonical-chat'
 import type { BotChatOpenIntent } from './canonical-chat'
-import { $botMeta, botActivitySession, botRosterKey, botSelectionKey } from './data'
+import { $botMeta, $lastRoster, botActivitySession, botRosterKey, botSelectionKey } from './data'
 import { $groupChats, $groupChatWorkspace } from './group-chat'
 import { openGroupChat } from './group-chat-view'
 import { liveGroupChatNames } from './group-membership'
 import { closeGroupChatMainTab, groupOpenOrigin } from './group-panes'
 import { displayName } from './labels'
 import { botRosterMeta, botWorkspaceOwnerKey, setBotsWorkspaceOwner } from './routing'
-import { botCanonicalSessionId } from './row-helpers'
+import { botCanonicalSessionId, hydrateRosterBot } from './row-helpers'
 import { bumpBotOpenGeneration, getBotOpenGeneration, getPluginCtx } from './shared'
 import type { RosterRow } from './types'
 
@@ -51,11 +51,98 @@ export function setActivityToasts(enabled: boolean) {
   }
 }
 
+/** Profile bucket used by core's unread store and Portal's hidden-agent attention:
+ *  remote aliases resolve to their backend `targetProfile` when present. */
+function botUnreadProfile(bot: RosterRow): string {
+  return bot.route?.targetProfile || bot.targetProfile || bot.name
+}
+
+/** Retire every distinct canonical session id under the bot's owning profile. */
+function ackBotCanonicalIds(bot: RosterRow, ids: readonly (null | string | undefined)[]) {
+  const profile = botUnreadProfile(bot)
+  const seen = new Set<string>()
+
+  for (const id of ids) {
+    if (id && !seen.has(id)) {
+      seen.add(id)
+      ackStoredSessionId(id, profile)
+    }
+  }
+}
+
+/** True when the session whose activity moved is already focused on screen
+ *  under the same owning connection and profile (fails closed when the
+ *  focused owner is absent or ambiguous). */
+function isActivitySessionFocused(bot: RosterRow, activity: ReturnType<typeof botActivitySession>): boolean {
+  const focused = String(host.state.focusedStoredSessionId?.get?.() || '')
+
+  if (!focused || !activity) {
+    return false
+  }
+
+  const idMatches =
+    activity.id === focused ||
+    ('resolved_id' in activity && Boolean(activity.resolved_id) && activity.resolved_id === focused)
+
+  if (!idMatches) {
+    return false
+  }
+
+  const focusedOwner = host.state.focusedSessionOwner?.get?.()
+  const ownerProfile = String(focusedOwner?.profile || '').trim()
+  const ownerConnectionId = String(focusedOwner?.connectionId || '').trim()
+
+  if (!ownerProfile || !ownerConnectionId) {
+    return false
+  }
+
+  const activeConnectionId = String(host.state.connectionId?.get?.() || 'local').trim() || 'local'
+  const botConnectionId = String(
+    bot.route?.connectionId || bot.connectionId || (bot.remoteSource ? '' : activeConnectionId)
+  ).trim()
+
+  if (!botConnectionId || ownerConnectionId !== botConnectionId) {
+    return false
+  }
+
+  return ownerProfile === botUnreadProfile(bot) || ownerProfile === bot.name
+}
+
+/** Session id for the exact conversation returned by `botActivitySession`:
+ *  uses the lineage tip (`resolved_id`) when present, else `id`, and returns
+ *  `null` when the advancing row carries no usable id (older gateway) rather
+ *  than misattributing activity to an unchanged sibling chat. */
+function activitySessionId(activity: ReturnType<typeof botActivitySession>): null | string {
+  if (!activity) {
+    return null
+  }
+
+  return ('resolved_id' in activity && activity.resolved_id) || activity.id || null
+}
+
+/** Whether the advancing activity belongs to the conversation already focused
+ *  on screen. Modern hosts require an owner-qualified session match so a side
+ *  chat or another profile's colliding id never suppresses unread or triggers
+ *  a background refresh; legacy hosts without `focusedStoredSessionId` fall
+ *  back to `$selectedBot`. */
+function isActivityOnScreen(
+  bot: RosterRow,
+  key: string,
+  activity: ReturnType<typeof botActivitySession>,
+  isCanonicalActivity: boolean
+): boolean {
+  return host.state.focusedStoredSessionId
+    ? isActivitySessionFocused(bot, activity)
+    : isCanonicalActivity && $selectedBot.get() === key
+}
+
 /** Detect new inbound activity from a fresh roster: last_active moved past
  *  the watermark for a bot whose chat isn't on screen -> unread + toast.
  *  Watermarks follow botActivitySession (canonical Bot Chat included) —
  *  last_session alone never sees the hidden Bot Chat, so DMs delivered
- *  there would neither badge nor toast.
+ *  there would neither badge nor toast. The MARK, though, goes on whichever of
+ *  the two actually moved: a dot on the canonical Bot Chat means that chat has
+ *  something new, never that some other session of the same bot did.
  *
  *  This poll is the ONLY unread signal a canonical Bot Chat can have: it is
  *  unconditionally hidden, so it never reaches the session list the backend's
@@ -82,21 +169,36 @@ export function trackInboundActivity(roster: RosterRow[]) {
       continue
     }
 
-    // Activity in the exact bot owner the user is currently looking at is
-    // already visible — never badge the open chat or its same-named twin.
-    if ($selectedBot.get() === key) {
-      refreshOpenBotChat(bot)
+    const isCanonicalActivity = Boolean(bot.canonical_session) && activity === bot.canonical_session
+
+    // Activity in the exact conversation on screen is already visible —
+    // refresh the focused canonical Bot Chat in place and skip unread marking.
+    // On modern hosts this requires an owner-qualified match so a colliding id
+    // with a conflicting or ambiguous (null) focusedSessionOwner neither
+    // suppresses unread nor refreshes the wrong profile into main.
+    if (isActivityOnScreen(bot, key, activity, isCanonicalActivity)) {
+      if (isCanonicalActivity) {
+        refreshOpenBotChat(bot)
+      }
 
       continue
     }
 
-    // Straight into core's unread store, keyed by the same canonical id the
-    // row's SessionStatusDot reads — a parallel map here would be a second
-    // badge that drifts from the dot.
-    const canonicalSessionId = botCanonicalSessionId(bot)
+    // IDENTITY — the marker goes on the conversation whose activity moved.
+    // `botActivitySession` answers with the FRESHER of the canonical Bot Chat
+    // and the profile's newest visible session, while the roster row's dot
+    // reads the canonical id (`botCanonicalSessionId`). Writing that canonical
+    // marker for an advance in another session claims unread content the Bot
+    // Chat does not have, and opening the Bot Chat then clears a dot for
+    // content the user never read. The session that moved carries its own row
+    // and its own marker.
+    const advancedSessionId = activitySessionId(activity)
 
-    if (canonicalSessionId) {
-      markSessionUnreadFinished(canonicalSessionId, bot.name)
+    if (advancedSessionId) {
+      // Straight into core's unread store, keyed by the same id the matching
+      // row's SessionStatusDot reads — a parallel map here would be a second
+      // badge that drifts from the dot.
+      markSessionUnreadFinished(advancedSessionId, botUnreadProfile(bot))
     }
 
     // Roster-hidden bots stay quiet: the mark above accumulates silently
@@ -235,9 +337,10 @@ export interface OpenRosterBotOptions {
 }
 
 export async function openRosterBot(
-  bot: RosterRow,
+  inputBot: RosterRow,
   { intent = 'in-place', label }: OpenRosterBotOptions = {}
 ): Promise<boolean> {
+  const bot = inputBot.canonical_session ? inputBot : hydrateRosterBot(inputBot, $lastRoster.get())
   const generation = bumpBotOpenGeneration()
   const key = botRosterKey(bot)
   const meta = botRosterMeta(bot, $botMeta.get())
@@ -285,18 +388,20 @@ export async function openRosterBot(
     openGroupChat(currentGroup, groupOpenOrigin(currentGroup))
   }
 
-  // The persisted half of clear-on-open. The transient dot is retired by
-  // core's own selection path once the chat lands; this retires the marker,
-  // which the selection listener alone would file against the wrong profile —
-  // a bot open deliberately leaves the gateway on the launch profile.
-  ackStoredSessionId(botCanonicalSessionId(bot), bot.name)
-
   const fronted = focusExistingBotTab(bot)
 
   if (fronted) {
     // The canonical chat is on screen: no source activation, no registry
-    // round-trip. Both identities are recorded so the reclaim listener and
-    // the roster-activity refresh treat it exactly like a registry open.
+    // round-trip. Retire every known canonical identity under the bot's owning
+    // profile only once fronting succeeds, and record both identities so the
+    // reclaim listener and roster-activity refresh treat it like a registry open.
+    ackBotCanonicalIds(bot, [
+      fronted.registryId,
+      fronted.storedSessionId,
+      botCanonicalSessionId(bot),
+      bot.canonical_session?.id,
+      bot.canonical_session?.resolved_id
+    ])
     $openBotChat.set({ key, openedRegistryId: fronted.registryId, openedSessionId: fronted.storedSessionId })
 
     // Fronting is presentation-only: the pane keeps whatever transcript it
@@ -350,6 +455,17 @@ export async function openRosterBot(
     }
 
     if (opened) {
+      // Retire both the durable registry id and the compression-lineage tip under
+      // the bot's owning profile once the chat actually opened — a failed or
+      // superseded open leaves the unread indicator intact.
+      ackBotCanonicalIds(bot, [
+        opened.registryId,
+        opened.openedId,
+        botCanonicalSessionId(bot),
+        bot.canonical_session?.id,
+        bot.canonical_session?.resolved_id
+      ])
+
       // This is not an identity preference: opening already completed through
       // the name registry. Keep only enough ephemeral state to release the
       // claim if another tab later claims the center. Track BOTH identities —

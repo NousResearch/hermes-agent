@@ -1,5 +1,6 @@
 import { arDelegationRouting } from './ar_delegation_routing'
 import { arMemoryLayers } from './ar_memory_layers'
+import { arPersonalities } from './ar_personalities'
 import { arUpdateChannel } from './ar_update_channel'
 import type { TranslationOverrides } from './define-locale'
 
@@ -14,7 +15,13 @@ export const arSettings = {
     noResults: 'لا توجد لغة مطابقة'
   },
   settings: {
+    connections: {
+      updateAllConfirmTitle: 'تحديث Hermes في كل مكان؟',
+      updateAllConfirmDesc: 'يُحدَّث Hermes ويُعاد تشغيله على كل واحد من هذه. تتوقف الأدوار الجارية حتى يعود.',
+      updateSkippedTargetChanged: 'لم يُحدَّث: يشير الآن إلى عنوان غير الذي أكّدته'
+    },
     memoryLayers: arMemoryLayers,
+    personalities: arPersonalities,
     // Window plans (Nous subscription with included usage). Other billing strings: overlay-gaps.json.
     billing: {
       keepGoingOnCredits: {
@@ -1044,8 +1051,16 @@ export const arSettings = {
       updateDirFailed: 'تعذر تحديث المجلد الافتراضي',
       clearDirFailed: 'تعذر مسح المجلد الافتراضي'
     },
+    backup: {
+      unavailableHere:
+        'غير متاح لهذا الوكيل: إعداداته محفوظة في تهيئة عن بُعد بدلًا من ملف إعدادات على جهازه، والنسخ الاحتياطي والنقل ينسخان ذلك الملف.'
+    },
     toolsets: {
       browserRealProfile: {
+        unavailable:
+          'غير متاح: لا يحتوي الجهاز الذي يشغّل Hermes على Chrome أو Edge أو Brave أو Chromium كمتصفح افتراضي، فلا يوجد ملف تعريف لنسخه. وكلاء السحابة لا يملكون واحدًا أبدًا.',
+        unavailableNoProfile:
+          'غير متاح بعد: لم يُفتح المتصفح الافتراضي على الجهاز الذي يشغّل Hermes من قبل، لذا لا يوجد ملف تعريف لنسخه. افتحه مرة واحدة لإنشاء ملف تعريف، ثم عُد إلى هنا.',
         reimportSignins: 'إعادة استيراد تسجيلات الدخول',
         signinsImportedTitle: 'تسجيلات الدخول في المتصفح المدمج',
         signinsImported: count =>

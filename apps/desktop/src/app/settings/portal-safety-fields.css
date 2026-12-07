@@ -21,11 +21,11 @@
 }
 
 .portal-safety-mode:hover:not(:has(:checked)) {
-  background: var(--portal-raw-ink-2);
+  background: var(--portal-surface-row-hover);
 }
 
 .portal-safety-mode:has(:checked) {
-  background: var(--portal-raw-brand-10);
+  background: var(--portal-surface-brand-selected);
 }
 
 .portal-safety-mode:has(:focus-visible) {
@@ -44,7 +44,7 @@
 }
 
 .portal-safety-mode:has(:checked) .portal-safety-icon {
-  background: var(--portal-raw-brand-25);
+  background: var(--portal-surface-brand-selected);
   box-shadow: inset 0 0 0 0.5px var(--portal-text-brand);
   color: var(--ui-text-primary);
 }
@@ -75,7 +75,7 @@
   border: 1px solid var(--portal-stroke-strong);
   border-radius: 50%;
   appearance: none;
-  background: var(--portal-raw-ink-2);
+  background: var(--portal-surface-field);
   cursor: pointer;
 }
 

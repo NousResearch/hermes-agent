@@ -29,6 +29,8 @@ vi.mock('@/store/projects', async importOriginal => ({
   refreshProjectTree: () => refreshProjectTree()
 }))
 
+import { isDeltaTargetCurrent, nextDeltaFenceTick } from '@/store/delta-refresh-watermarks'
+import { resetLiveSync } from '@/store/live-sync'
 import {
   $pendingPortalProjectForNewChat,
   $portalAgentProjects,
@@ -676,5 +678,249 @@ describe('portal-projects store', () => {
       { spawnPriority: 'foreground' }
     )
     expect(setSessionProjectMembershipRemote).not.toHaveBeenCalled()
+  })
+
+  it('commits a per-project portalProjects watermark only when fetchPortalProjectSessions publishes rows', async () => {
+    resetLiveSync()
+    const olderTick = nextDeltaFenceTick()
+
+    // syncPortalAgentProjects with unchanged/empty counts must NOT advance the watermark for proj-a.
+    requestGatewayForAgent.mockImplementation(async (_conn: unknown, _profile: unknown, method: string) => {
+      if (method === 'projects.list') {
+        return { projects: [{ id: 'proj-a', name: 'A', primary_path: '/a' }] }
+      }
+
+      if (method === 'projects.tree') {
+        return { projects: [{ id: 'proj-a', name: 'A', repos: [], sessionCount: 0, sessionIds: [] }] }
+      }
+
+      return {}
+    })
+    await syncPortalAgentProjects(owner)
+
+    // Tree commit fences the non-explicit shelf (`__no_project__`), while untouched explicit
+    // projects remain unfenced until fetchPortalProjectSessions publishes their rows.
+    expect(isDeltaTargetCurrent('portalProjects', owner, olderTick, '__no_project__')).toBe(false)
+    expect(isDeltaTargetCurrent('portalProjects', owner, olderTick, 'proj-a')).toBe(true)
+
+    // Fetching proj-a's project_sessions commits a watermark ONLY for proj-a (not proj-b).
+    requestGatewayForAgent.mockResolvedValueOnce({
+      project: {
+        id: 'proj-a',
+        name: 'A',
+        repos: [
+          {
+            groups: [{ sessions: [makeSessionInfo({ id: 's-pa-1', title: 'Fresh A' })] }],
+            name: 'repo'
+          }
+        ],
+        sessionCount: 1,
+        sessionIds: ['s-pa-1']
+      }
+    })
+    await fetchPortalProjectSessions(owner, 'proj-a', { force: true })
+
+    expect(isDeltaTargetCurrent('portalProjects', owner, olderTick, 'proj-a')).toBe(false)
+    expect(isDeltaTargetCurrent('portalProjects', owner, olderTick, 'proj-b')).toBe(true)
+  })
+
+  it('fences paged head rows on syncPortalAgentProjects and fetchPortalProjectSessions while leaving carried older-page rows (and lineage roots) eligible and refreshing shelf-returned tail copies', async () => {
+    resetLiveSync()
+    const headRow = makeSessionInfo({ id: 's-head', last_active: 300, title: 'Head row' })
+    const pinnedTailRow = makeSessionInfo({
+      id: 's-pinned-tail',
+      last_active: 150,
+      pinned: true,
+      title: 'Stale pinned tail'
+    })
+    const tailRow = makeSessionInfo({
+      _lineage_ids: ['s-tail-root', 's-tail-tip'],
+      _lineage_root_id: 's-tail-root',
+      id: 's-tail-tip',
+      last_active: 100,
+      title: 'Older page-2 row'
+    })
+
+    // Pre-seed a paged project that already loaded older page-2 rows (`s-pinned-tail` + lineage `s-tail-tip`).
+    $portalProjectSessions.set({
+      [portalProjectCacheKey(owner, 'proj-paged')]: {
+        failed: false,
+        hasMore: true,
+        loading: false,
+        nextCursor: 'cur-2',
+        paged: true,
+        sessionCount: 5,
+        sessionIds: ['s-head', 's-pinned-tail', 's-tail-tip'],
+        sessions: [headRow, pinnedTailRow, tailRow]
+      }
+    })
+
+    const beforeTreeDelta = nextDeltaFenceTick()
+    requestGatewayForAgent.mockImplementation(async (_conn: unknown, _profile: unknown, method: string) => {
+      if (method === 'projects.list') {
+        return { projects: [{ id: 'proj-paged', name: 'Paged', primary_path: '/p' }] }
+      }
+
+      if (method === 'projects.tree') {
+        return {
+          projects: [
+            {
+              hasMore: true,
+              id: 'proj-paged',
+              name: 'Paged',
+              nextCursor: 'cur-1',
+              previewSessions: [makeSessionInfo({ id: 's-head', last_active: 400, title: 'Fresh head from tree' })],
+              repos: [],
+              sessionCount: 5,
+              sessionIds: ['s-head'],
+              shelfSessions: [
+                makeSessionInfo({
+                  id: 's-pinned-tail',
+                  last_active: 160,
+                  pinned: true,
+                  title: 'Fresh pinned shelf title'
+                })
+              ]
+            }
+          ]
+        }
+      }
+
+      return {}
+    })
+    await syncPortalAgentProjects(owner)
+
+    // Paged syncPortalAgentProjects fences fresh page-1 row `s-head` and shelf-refreshed `s-pinned-tail`
+    // (whose list copy in `sessions` is replaced with the fresh shelf row), while keeping carried
+    // `s-tail-tip` AND its lineage root `s-tail-root` eligible.
+    const afterTree = $portalProjectSessions.get()[portalProjectCacheKey(owner, 'proj-paged')]
+    expect(afterTree?.sessions?.find(row => row.id === 's-pinned-tail')?.title).toBe('Fresh pinned shelf title')
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeTreeDelta, { projectId: 'proj-paged', sessionId: 's-head' })
+    ).toBe(false)
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeTreeDelta, {
+        projectId: 'proj-paged',
+        sessionId: 's-pinned-tail'
+      })
+    ).toBe(false)
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeTreeDelta, {
+        projectId: 'proj-paged',
+        sessionId: 's-tail-tip'
+      })
+    ).toBe(true)
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeTreeDelta, {
+        projectId: 'proj-paged',
+        sessionId: 's-tail-root'
+      })
+    ).toBe(true)
+
+    const beforeFetchDelta = nextDeltaFenceTick()
+    requestGatewayForAgent.mockResolvedValueOnce({
+      project: {
+        hasMore: true,
+        id: 'proj-paged',
+        name: 'Paged',
+        nextCursor: 'cur-1',
+        repos: [
+          {
+            groups: [
+              {
+                sessions: [
+                  makeSessionInfo({ id: 's-head', last_active: 500, title: 'Fresh head from fetch' }),
+                  // Compressed chat `s-tail-tip` rotated onto page 1 under a new tip id sharing `_lineage_root_id`.
+                  makeSessionInfo({
+                    _lineage_ids: ['s-tail-root', 's-tail-tip', 's-tail-tip-v2'],
+                    _lineage_root_id: 's-tail-root',
+                    id: 's-tail-tip-v2',
+                    last_active: 450,
+                    title: 'Compressed chat new tip'
+                  })
+                ]
+              }
+            ],
+            name: 'repo'
+          }
+        ],
+        sessionCount: 5,
+        sessionIds: ['s-head', 's-tail-tip-v2'],
+        shelfSessions: []
+      }
+    })
+    await fetchPortalProjectSessions(owner, 'proj-paged', { force: true })
+
+    // Only the new compressed tip survives in `sessions` (the old `s-tail-tip` copy is dropped by lineage match),
+    // and both the new and old tip/root identities are now fenced while unrelated carried rows stay eligible.
+    const afterFetch = $portalProjectSessions.get()[portalProjectCacheKey(owner, 'proj-paged')]
+    const afterFetchIds = (afterFetch?.sessions ?? []).map(row => row.id)
+    expect(afterFetchIds).toContain('s-tail-tip-v2')
+    expect(afterFetchIds).not.toContain('s-tail-tip')
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeFetchDelta, { projectId: 'proj-paged', sessionId: 's-head' })
+    ).toBe(false)
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeFetchDelta, {
+        projectId: 'proj-paged',
+        sessionId: 's-tail-tip-v2'
+      })
+    ).toBe(false)
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeFetchDelta, {
+        projectId: 'proj-paged',
+        sessionId: 's-tail-tip'
+      })
+    ).toBe(false)
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeFetchDelta, {
+        projectId: 'proj-paged',
+        sessionId: 's-tail-root'
+      })
+    ).toBe(false)
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeFetchDelta, {
+        projectId: 'proj-paged',
+        sessionId: 's-pinned-tail'
+      })
+    ).toBe(true)
+
+    // When a rotated compressed tip is the ONLY overlap with the previous tail, exact-ID
+    // contiguity does NOT hold -> reset to page 1 + fresh cursor rather than skipping unseen rows.
+    requestGatewayForAgent.mockResolvedValueOnce({
+      project: {
+        hasMore: true,
+        id: 'proj-paged',
+        name: 'Paged',
+        nextCursor: 'cur-fresh-gap',
+        repos: [
+          {
+            groups: [
+              {
+                sessions: [
+                  makeSessionInfo({ id: 's-burst-new', last_active: 700, title: 'Burst new chat' }),
+                  makeSessionInfo({
+                    _lineage_ids: ['s-tail-root', 's-tail-tip', 's-tail-tip-v2', 's-tail-tip-v3'],
+                    _lineage_root_id: 's-tail-root',
+                    id: 's-tail-tip-v3',
+                    last_active: 650,
+                    title: 'Compressed chat rotated again'
+                  })
+                ]
+              }
+            ],
+            name: 'repo'
+          }
+        ],
+        sessionCount: 35,
+        sessionIds: ['s-burst-new', 's-tail-tip-v3'],
+        shelfSessions: []
+      }
+    })
+    await fetchPortalProjectSessions(owner, 'proj-paged', { force: true })
+
+    const afterGap = $portalProjectSessions.get()[portalProjectCacheKey(owner, 'proj-paged')]
+    expect(afterGap?.nextCursor).toBe('cur-fresh-gap')
+    expect((afterGap?.sessions ?? []).map(row => row.id)).toEqual(['s-burst-new', 's-tail-tip-v3'])
   })
 })

@@ -12,6 +12,12 @@
   container-type: inline-size;
 }
 
+/* Pages the new agent header already names (Chat apps, Workspace, Runtime & limits, plugin settings,
+   config fields) have no section list: one full-width column, never a 184px empty track. */
+.agent-settings-editor[data-chrome='page'] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .agent-settings-navigation {
   display: grid;
   align-content: start;
@@ -171,8 +177,10 @@
   font-size: var(--portal-type-ui-size);
   line-height: 1.5;
 }
+/* The editor's code text sits on the card's one text edge: page-section.css already applies
+   `--portal-settings-inset` to .cm-content, so the scroller adds block padding only. */
 :root[data-shell='portal'] .agent-settings-instructions .cm-scroller {
-  padding: 8px;
+  padding-block: 8px;
 }
 :root[data-shell='portal'] .agent-settings-instructions .cm-line {
   padding: 0;
@@ -182,7 +190,7 @@
   margin-inline-end: auto;
   overflow: hidden;
   color: var(--ui-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-micro-size);
   font-weight: var(--portal-weight-display);
   line-height: 1.35;
@@ -294,7 +302,7 @@
 }
 
 :root[data-shell='portal'] .agent-color-swatches[data-variant='portal'] > button[aria-pressed='true'] {
-  box-shadow: inset 0 0 0 1.5px var(--ui-text-primary);
+  box-shadow: inset 0 0 0 1.5px var(--portal-text-primary);
 }
 
 :root[data-shell='portal'] .agent-color-swatches[data-variant='portal'] > button:disabled {
@@ -313,12 +321,11 @@
 }
 
 @container (min-width: 28rem) {
-  .agent-settings-body .agent-avatar-setting [data-slot='settings-row']:not([data-wide]) > div {
+  .agent-avatar-setting [data-slot='settings-row']:not([data-wide]) > div {
     grid-template-columns: minmax(0, 1fr);
     align-items: start;
   }
-  .agent-settings-body
-    .agent-avatar-setting
+  .agent-avatar-setting
     [data-slot='settings-row']:not([data-wide])
     > div
     > div:last-child:not(:first-child) {
@@ -328,12 +335,11 @@
 }
 
 @container (min-width: 42rem) {
-  .agent-settings-body .agent-avatar-setting [data-slot='settings-row']:not([data-wide]) > div {
+  .agent-avatar-setting [data-slot='settings-row']:not([data-wide]) > div {
     grid-template-columns: minmax(12rem, 1fr) minmax(0, auto);
     align-items: center;
   }
-  .agent-settings-body
-    .agent-avatar-setting
+  .agent-avatar-setting
     [data-slot='settings-row']:not([data-wide])
     > div
     > div:last-child:not(:first-child) {

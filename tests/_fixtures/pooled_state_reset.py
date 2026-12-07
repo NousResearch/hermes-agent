@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import os
+import ssl
 import sys
 import types
 from unittest.mock import MagicMock
@@ -36,6 +37,7 @@ _ORIG_IMPORTORSKIP = pytest.importorskip
 _VERSION_INFO_SEED: object | None = None
 _WEB_SERVER_INITIAL_SESSION_TOKEN: str | None = None
 _INITIAL_CWD = os.getcwd()
+_SESSION_SSL_CONTEXT = ssl.SSLContext
 
 _LEAKED_ENV_VARS_TO_CLEAR = (
     "HERMES_CONFIG_BACKEND",
@@ -116,6 +118,28 @@ def _reset_web_server() -> None:
     da = sys.modules.get("hermes_cli.dashboard_auth")
     if da is not None and callable(getattr(da, "clear_providers", None)):
         da.clear_providers()
+    # /api/status's 10 s topology cache is keyed by collector, not by home: a file's status read
+    # would otherwise answer the next file's, scanned under the previous file's HERMES_HOME.
+    wsg = sys.modules.get("hermes_cli.web_server_gateway")
+    if wsg is not None:
+        wsg._TOPOLOGY_CACHE.update(ts=0.0, data=None, fn=None)
+
+
+def _no_gateway_runner() -> None:
+    return None
+
+
+def _reset_gateway_runner() -> None:
+    """Point ``gateway.run._gateway_runner_ref`` back at "no gateway", as a fresh process has it.
+
+    A file that started a real gateway leaves its stopped runner (``_draining`` set by the stop's
+    final drain) pinned by process registries (cron owners, the cron store listener); the weakref
+    then still resolves, and every API server adapter of the next file answers 503
+    ``gateway_draining``.
+    """
+    run_mod = sys.modules.get("gateway.run")
+    if run_mod is not None:
+        run_mod._gateway_runner_ref = _no_gateway_runner
 
 
 def _reset_config_backend() -> None:
@@ -310,11 +334,11 @@ def _reset_relay_and_pools() -> None:
             if rpc_disp is not None and hasattr(rpc_disp, "_pool"):
                 rpc_disp._pool = new_pool
     reg_mod = sys.modules.get("tools.registry")
-    if reg_mod is not None:
-        reg = getattr(reg_mod, "registry", None)
-        cache = getattr(reg, "_check_fn_cache", None)
-        if isinstance(cache, dict):
-            cache.clear()
+    if reg_mod is not None and callable(getattr(reg_mod, "invalidate_check_fn_cache", None)):
+        # Module-level verdicts, incl. the 60 s last-good grace: a True one file's real plugin
+        # discovery earned would keep a tool (and its dynamic schema's forced rediscovery) live
+        # for the next file, whose own probe says False.
+        reg_mod.invalidate_check_fn_cache()
     tt = sys.modules.get("tools.terminal_tool")
     if tt is not None:
         cwds = getattr(tt, "_session_cwd", None)
@@ -376,6 +400,38 @@ def _reset_retirement_and_receipts() -> None:
             os.chdir(_INITIAL_CWD)
 
 
+def _reset_update_attempt() -> None:
+    """End the ``hermes update`` attempt a test left armed past its commit point.
+
+    ``cmd_update`` keeps its commit-point state for the process; the next attempt clears it at
+    its start. In a shared worker, a test that only drives the fleet restart would otherwise
+    read the earlier test's attempt as past the commit point and skip the stale-unit check.
+    """
+    commit = sys.modules.get("hermes_cli.update_cmd_commit")
+    if commit is not None:
+        commit.begin_update_attempt()
+
+
+def _reset_truststore_injection() -> None:
+    """Undo a mid-run ``truststore.inject_into_ssl()`` so the next file starts on the
+    ``ssl.SSLContext`` the session started with, as it would solo.
+
+    Production injects once at process start (pm/launch.py, hermes_cli.main), before any HTTPS
+    library binds the class. Here the first test that builds a provider client reaches
+    ``agent.ssl_verify.install_truststore()`` mid-process, after ``botocore.httpsession`` bound
+    the stdlib class at import; ssl.py's ``options`` setter resolves ``SSLContext`` through the
+    module global, so every context botocore builds afterwards recurses into RecursionError.
+    """
+    api = sys.modules.get("truststore._api")
+    if api is None or ssl.SSLContext is _SESSION_SSL_CONTEXT or _SESSION_SSL_CONTEXT is not api._original_SSLContext:
+        return
+    api.extract_from_ssl()
+    ssl_verify = sys.modules.get("agent.ssl_verify")
+    if ssl_verify is not None:
+        ssl_verify._installed = None
+        ssl_verify._CA_CONTEXTS.clear()
+
+
 def _reset_contextvars() -> None:
     specs: tuple[tuple[str, tuple[tuple[str, object], ...]], ...] = (
         ("hermes_scope", (("_STATE", None),)),
@@ -402,6 +458,13 @@ def _reset_contextvars() -> None:
             var = getattr(mod, attr, None)
             if var is not None and hasattr(var, "set"):
                 var.set(default)
+    # ``clear_session_vars`` sets every session var to ``""`` (explicitly cleared), not back to
+    # "never bound", and pytest runs every test in the main thread's context: one file's
+    # set/clear pair then masks ``HERMES_SESSION_*`` env that a later file sets with monkeypatch.
+    session_context = sys.modules.get("gateway.session_context")
+    if session_context is not None:
+        session_context.reset_session_vars()
+        session_context._session_context_engaged = False
 
 
 def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> None:
@@ -413,12 +476,15 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
     _reset_auth_store(clear_holders=crossing_file)
     _reset_version_info(is_e2e)
     _reset_i18n()
+    _reset_update_attempt()
     if crossing_file:
         for env_key in _LEAKED_ENV_VARS_TO_CLEAR:
             os.environ.pop(env_key, None)
         _reset_web_server()
+        _reset_gateway_runner()
         _reset_plugins_and_persistence()
         _reset_relay_and_pools()
         _reset_approval_state()
         _reset_retirement_and_receipts()
         _reset_contextvars()
+        _reset_truststore_injection()

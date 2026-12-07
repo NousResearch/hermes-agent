@@ -485,6 +485,9 @@ export async function pluginSdkMock(host: Record<string, unknown>) {
   // The gateway Group Chat row's right-click menu (#143571) renders the real one.
   const { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } =
     await import('@/components/ui/context-menu')
+  const { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } =
+    await import('@/components/ui/dropdown-menu')
+  const icons = await import('@/lib/icons')
 
   return {
     Textarea,
@@ -493,8 +496,13 @@ export async function pluginSdkMock(host: Record<string, unknown>) {
     ContextMenuItem,
     ContextMenuSeparator,
     ContextMenuTrigger,
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
+    icons,
     cn,
-    // Real value: approval.respond forwards it as its client deadline (#60654).
     APPROVAL_RESPOND_TIMEOUT_MS: 300_000,
     atom: nanostores.atom,
     // Feature-detected SDK members: the modules read them off the namespace
@@ -523,6 +531,24 @@ export async function pluginSdkMock(host: Record<string, unknown>) {
     MessageTextContent: undefined,
     ToolRecordRows: undefined,
     Streamdown: undefined,
+    $artifactRegistry: nanostores.atom({}),
+    AgentOrb: () => null,
+    artifactPreviewTarget: () => ({ kind: 'artifact', title: '', value: '' }),
+    openExternalLink: () => undefined,
+    openPreview: () => undefined,
+    OVERVIEW_STATUS_LABELS: {
+      background: 'Running in background',
+      'needs-you': 'Needs you',
+      offline: 'Offline',
+      ready: 'Ready',
+      'still-working': 'Still working',
+      thinking: 'Thinking',
+      working: 'Working'
+    },
+    PixelIcon: () => null,
+    publishOverviewContribution: undefined,
+    unpublishOverviewContribution: undefined,
+    useChatItemsCopy: () => ({ pane: 'Items', tabs: { all: 'All', artifacts: 'Artifacts', files: 'Files', web: 'Web' }, tabsLabel: 'Items' }),
     queryClient: { invalidateQueries: () => undefined },
     useQuery: () => ({ data: [], isLoading: false }),
     useValue: <T>(store: { get: () => T }) => store.get()

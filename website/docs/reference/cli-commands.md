@@ -2067,9 +2067,9 @@ hermes webapp [options]
 
 Open the Hermes Desktop workspace in a normal browser. The gateway serves it on its own listener when
 `webapp.enabled` is `true` in the config ([Configuration → Webapp](../user-guide/configuration.md#webapp)).
-This command builds the Webapp bundle when it is out of date, starts the gateway if it is not running,
-and opens a one-use sign-in link. Chats run on that gateway, the same one the CLI, Desktop and messaging
-use. See [Desktop App → Use the Desktop workspace from a browser](../user-guide/desktop.md#use-the-desktop-workspace-from-a-browser).
+This command turns that on when it is off, builds the Webapp bundle when it is out of date, starts the
+gateway if it is not running, and opens a one-use sign-in link. Chats run on that gateway, the same one
+the CLI, Desktop and messaging use. See [Desktop App → Use the Desktop workspace from a browser](../user-guide/desktop.md#use-the-desktop-workspace-from-a-browser).
 
 The link is valid for 60 seconds and works once; the browser exchanges it for the sign-in it keeps in
 that tab. Only your own OS user can get a link: the gateway answers this command over its private
@@ -2084,6 +2084,19 @@ used it signs a browser in as you, so keep it private.
 
 For a named profile served by the default gateway (`hermes -p work webapp`), the Webapp opens on that
 profile.
+
+When `webapp.enabled` is `false` or unset, the command sets `webapp.enabled: true` in the gateway home's
+`config.yaml` (comments and layout stay as they are) and says so. It leaves the file alone and explains
+instead when the `webapp:` block has a problem that would keep the Webapp off, when the file does not
+parse or cannot be written, when the running gateway still serves a Webapp the config turned off, and on
+an agent run by Hermes Cloud. The gateway reads these settings only when it starts: when the running
+gateway started before the Webapp was turned on, or `--host` or `--port` changed `webapp.host` or
+`webapp.port` while a gateway runs, or name what the config already has while the running gateway serves
+another address or could not serve the Webapp (a rerun after a restart that failed, or a fix such as a
+port that was in use), the command runs `hermes gateway restart --detach` once, waits for the gateway
+and opens the Webapp. `--detach` replaces a gateway started by hand in the background; a service
+manager restarts its own. When that restart fails (live chats refuse it, for example), the command prints why and asks you
+to run it. `--status`, `--sign-out` and `--build-only` never change `config.yaml`.
 
 Behind the dashboard sign-in gate (`webapp.host: 0.0.0.0`, `::` or one IP address of this machine, or
 `webapp.public_url` set), the command opens the Webapp's address instead of a one-use link, where
@@ -2103,6 +2116,8 @@ exception: this command builds it, and the running gateway serves it at once.
 
 | Option | Description |
 |--------|-------------|
+| `--host <address>` | Serve the Webapp on this address, saved as `webapp.host` (default `127.0.0.1`): `127.0.0.1`, `::1`, `localhost`, `0.0.0.0`, `::` or one IP address of this machine. An address beyond this machine puts the Webapp behind the dashboard sign-in, and the gateway keeps it off until a sign-in provider is set (`hermes dashboard password`); `hermes webapp --host 127.0.0.1` moves it back |
+| `--port <port>` | Serve the Webapp on this port, saved as `webapp.port` (default `9120`) |
 | `--no-open` | Print the one-use link (or, behind the sign-in gate, the address) instead of opening a browser |
 | `--skip-build` | Use the existing `apps/desktop/dist-webapp` as is |
 | `--force-build` | Rebuild the bundle even when its build receipt is current |
@@ -2111,10 +2126,11 @@ exception: this command builds it, and the running gateway serves it at once.
 | `--sign-out` | Sign out every browser: tabs a link signed in need a new link, and behind the sign-in gate every login must sign in again; the account tokens those logins held stop working on the Webapp too. Native apps that signed in on their own stay signed in. Their connections close and the command reports how many. Waits for a gateway that is still starting; with none running, replaces the stored credential |
 
 ```bash
-# Turn it on once, then open it
-hermes config set webapp.enabled true
-hermes gateway restart
+# Turn it on and open it (restarts a running gateway once when needed)
 hermes webapp
+
+# Serve it on another port
+hermes webapp --port 9200
 ```
 
 ## `hermes profile`
@@ -2232,7 +2248,7 @@ Additional behavior:
 
 - **Gateway restart.** After a successful update, Hermes attempts to restart all running gateway profiles of the home being updated (its root and every `profiles/<name>` under it) automatically so they pick up the new code. Gateways and `hermes-gateway*` services that belong to a different `HERMES_HOME` on the same machine — another install, or a scratch home running `hermes update` — are named in the output and left alone. Use `hermes gateway restart` when you want to restart a gateway without applying an update.
 - **Restart-phase recovery.** If the in-process restart phase aborts while importing the freshly pulled tree, supervised gateway profiles are retried through a clean Python process. Only restarts independently confirmed by systemd (`systemctl --user is-active`) are reported as verified; a relaunch that merely exited 0 is recorded as `relaunch_attempted` and the restart stays owed (a `gateway_restart` follow-up; the update itself still exits 0 because the code is in place). Manual gateways and serve/dashboard runtimes are never killed without a relaunch authority; they are recorded as skipped with a reason and remain in the incomplete-update report with the exact restart command.
-- **Update receipts + fleet version check.** Every run writes a machine-readable receipt to `~/.hermes/logs/update_receipts/` in the root Hermes home, even from a sticky profile (pre-update fleet plan, steps, skips with reasons, restart outcome, follow-ups; `latest.json` points at the newest and reads `running` while an update is in progress). After the restart phase the updater verifies each live gateway's running code against the updated checkout and prints a per-profile version matrix. A gateway still on pre-update code does not fail the update once the new code is in place: the update prints a `⚠` line with the exact restart command, exits 0, records a `gateway_restart` follow-up, and keeps the restart owed — every CLI start warns about it and the next `hermes update` retries it.
+- **Update receipts + fleet version check.** Every run writes a machine-readable receipt to `~/.hermes/logs/update_receipts/` in the root Hermes home, even from a sticky profile (pre-update fleet plan, steps, skips with reasons, restart outcome, follow-ups; `latest-update.json` points at the newest update and reads `running` while one is in progress; `latest.json` names the newest receipt of any kind, PM syncs included). After the restart phase the updater verifies each live gateway's running code against the updated checkout and prints a per-profile version matrix. A gateway still on pre-update code does not fail the update once the new code is in place: the update prints a `⚠` line with the exact restart command, exits 0, records a `gateway_restart` follow-up, and keeps the restart owed — every CLI start warns about it and the next `hermes update` retries it.
 - **Local source changes.** For git installs, dirty tracked files are auto-stashed before branch checkout or pull, together with any untracked file at a path the update adds. Other untracked files and folders stay where they are, untouched, because they cannot block the update. Interactive terminal updates ask "Keep these changes after updating?" before anything is stashed: yes stashes them and puts them back after the pull, no deletes them right away, so no stash entry is left behind. A run with nothing to pull does not ask. Non-interactive updates restore it by default; set `updates.non_interactive_local_changes: discard` only on managed installs where local source edits should be thrown away after a successful pull. If stash restore conflicts or the pull fails, the stash is left in place for manual recovery.
 - **npm lockfile churn.** Before stashing or switching branches, Hermes makes a best-effort cleanup of tracked `package-lock.json` diffs that npm installs leave in the npm projects (the WhatsApp bridge and the Photon sidecar). `pnpm-lock.yaml` is never reverted: installs do not rewrite it. Commit or manually stash intentional lockfile edits before running `hermes update`.
 - **Pairing data snapshot.** Even when `--backup` is off, `hermes update` takes a lightweight snapshot of `~/.hermes/pairing/` and the Feishu comment rules before `git pull`. You can roll it back with `hermes backup restore --state pre-update` if a pull rewrites a file you were editing.

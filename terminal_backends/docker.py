@@ -224,6 +224,28 @@ def reap_orphan_containers(
     return removed
 
 
+def remove_workspace_containers(workspace_key: str, *, docker_exe: str | None = None) -> int:
+    """Remove every Hermes container bound to a host workspace (``workspace_key``: its
+    ``tools.terminal_tool.workspace_key_for`` digest, the ``hermes-workspace`` label) -> how many. For a workspace folder that was deleted and made
+    again at the same path: a container's bind mount keeps the deleted directory, so its tools
+    would never see the new one. A live environment recreates its container on the next
+    command ("No such container" recovery), mounting the folder as it is now."""
+    docker = docker_exe or find_docker() or "docker"
+    listing = _docker_query(
+        [docker, "ps", "-a", "--filter", "label=hermes-agent=1",
+         "--filter", f"label={_WORKSPACE_LABEL_KEY}={workspace_key}", "--format", "{{.ID}}"],
+        timeout=15, fail="workspace container docker ps failed: %s",
+        nonzero="workspace container docker ps returned %d: %s")
+    removed = 0
+    for cid in (ln.strip() for ln in (listing.stdout if listing else "").splitlines() if ln.strip()):
+        result = _docker_query([docker, "rm", "-f", "-v", cid], timeout=30,
+                               fail="workspace container docker rm %s failed: %s", fail_args=(cid[:12],))
+        if result is not None and result.returncode == 0:
+            removed += 1
+            logger.info("Removed container %s bound to the recreated workspace", cid[:12])
+    return removed
+
+
 def _is_idle_workspace_container(docker_exe: str, container_id: str) -> bool:
     """A persistent per-workspace container (task key ``<base>:ws:<digest>``, stamped with the
     ``hermes-workspace=<digest>`` label at create time) that the idle reaper STOPPED on purpose

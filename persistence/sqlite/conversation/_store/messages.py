@@ -42,10 +42,7 @@ from persistence.sqlite.conversation._store.rules import (
     CANONICAL_ROW, DATA_USE, DB_ROW_SNAPSHOT, TOOL_CALL_UID, _is_checkpoint_item, _newest_checkpoint_carrier,
     _sanitize_surrogates, coerce_epoch, lift_data_use, stamp_message_uid,
 )
-from persistence.sqlite.conversation._store.legacy_display import legacy_display_page
-from persistence.sqlite.conversation._store.tool_preview import (
-    build_tool_preview_select, fetch_rows_by_ids_with_preview, read_plain_rows_with_preview,
-)
+from persistence.sqlite.conversation._store.tool_preview import build_tool_preview_select
 
 
 def _bump_conversation_generation(holder: StoreHolder, conn, session_id: str, end_reason: str) -> None:
@@ -1142,7 +1139,7 @@ def _fold_summary_carrier(row, key: Any, first_by_uid: dict) -> Any:
 
 
 def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool = False,
-                                first_ids: Optional[dict] = None):
+                                first_ids: Optional[dict] = None, sort_positions: Optional[dict] = None):
     """Collapse compaction generations so each logical message appears once (the protected tail is copied
     into each generation: same role/content/timestamp, different ``active``/id); prefer the live row, then
     the newest. The ONE definition every display projection shares. *rows* must be ordered by ``id``.
@@ -1204,6 +1201,8 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
     if first_ids is not None:
         first_ids.update((seen[key]["id"], min([first_id[key], *(
             removed_first[copy] for copy in identities[key] or () if copy in removed_first)])) for key in keys)
+    if sort_positions is not None:
+        sort_positions.update((seen[key]["id"], first_id[key]) for key in keys)
     return [seen[key] for key in keys]
 
 
@@ -1317,7 +1316,8 @@ def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = Non
     """One display-history projection for normal reads and transactional verification. *after*: keyset
     paging past that ``display_order`` (before it when *latest*)."""
     direction = "DESC" if latest else "ASC"
-    keyset = "" if after is None else f" AND display_order {'<' if latest else '>'} {int(after)}"
+    keyset = "" if after is None else f" AND display_order {'<' if latest else '>'} ?"
+    keyset_params = [] if after is None else [int(after)]
     if tool_preview_chars is not None:
         select_cols, preview_params = build_tool_preview_select(
             conn, "chosen", limit=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names)
@@ -1339,7 +1339,7 @@ def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = Non
                    ORDER BY {display_copy_order_sql("candidate")} LIMIT 1
                )
                ORDER BY page.display_order ASC""",
-        (session_id, -1 if limit is None else limit, offset, *preview_params, session_id),
+        (session_id, *keyset_params, -1 if limit is None else limit, offset, *preview_params, session_id),
     ).fetchall()
 
 
@@ -1381,50 +1381,15 @@ def get_messages(holder: StoreHolder, session_id: str, include_inactive: bool = 
     ``include_ancestors``: also load the compression lineage (root → tip, branch sessions exempt),
     mirroring ``get_messages_as_conversation(include_ancestors=True)`` — after a compression rotation
     the full transcript spans parent sessions, not just the child continuation (#51058)."""
-    if after_id is not None and (latest or offset):
-        raise ValueError("after_id is incompatible with latest/offset paging")
-    if after_id is not None and include_compacted:
-        raise ValueError("after_id is incompatible with include_compacted (deduped display reads use offset paging)")
-    if after_id is not None and include_ancestors:
-        raise ValueError("after_id is incompatible with include_ancestors (merged-lineage reads use offset paging)")
-    if tool_preview_chars is not None and (type(tool_preview_chars) is not int or tool_preview_chars <= 0):
-        raise ValueError("tool_preview_chars must be a positive int or None")
-    active_clause = _active_clause(include_inactive, include_compacted)
-    session_ids = _resume_lineage_ids(holder, session_id) if include_ancestors else [session_id]
-    if len(session_ids) > 1:
-        display = include_compacted and not include_inactive
-        sql = _lineage_rows_sql("*", session_ids, active_clause)
-        rows = _dedupe_display_generations(holder, _display_set(holder, sql, session_ids) if display
-                                           else holder._read_all(sql, session_ids), drop_removed=display)
-        rows = rows[::-1][offset:][:limit][::-1] if latest else rows[offset:][:limit]
-        if tool_preview_chars is not None and rows:
-            selected_ids = [int(r["id"]) for r in rows]
-            rows = holder._read_retrying_ioerr(lambda conn: fetch_rows_by_ids_with_preview(
-                conn, selected_ids, tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names))
-    elif include_compacted and not include_inactive and _ensure_display_order(holder, session_id):
-        rows = holder._read_retrying_ioerr(lambda conn: _display_rows_from_conn(
-            conn, session_id, limit=limit, offset=offset, latest=latest,
-            tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names))
-    elif include_compacted:
-        rows = legacy_display_page(holder, session_id, active_clause=active_clause, limit=limit, offset=offset,
-            latest=latest, tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names)
-    elif tool_preview_chars is not None:
-        rows = holder._read_retrying_ioerr(lambda conn: read_plain_rows_with_preview(
-            conn, session_id, active_clause=active_clause, limit=limit, offset=offset, latest=latest,
-            after_id=after_id, tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names))
-        if latest:
-            rows.reverse()
-    else:
-        sql = (f"SELECT * FROM messages WHERE session_id = ?{active_clause}"
-            f"{' AND id > ?' if after_id is not None else ''} ORDER BY id {'DESC' if latest else 'ASC'}")
-        params: list = [session_id] if after_id is None else [session_id, after_id]
-        if limit is not None or offset:
-            sql += " LIMIT ? OFFSET ?"
-            params.extend([-1 if limit is None else limit, offset])
-        rows = holder._read_all(sql, params)
-        if latest:
-            rows.reverse()
-    return [_row_to_message_dict(holder, row, warn_context="get_messages", summary_flag=True) for row in rows]
+    from persistence.sqlite.conversation._store.transcript_paging import get_messages_page
+
+    rows, _has_more, _next_cursor = get_messages_page(
+        holder, session_id, include_inactive=include_inactive, include_compacted=include_compacted,
+        limit=limit, offset=offset, latest=latest, after_id=after_id,
+        include_ancestors=include_ancestors, tool_preview_chars=tool_preview_chars,
+        extra_whole_tool_names=extra_whole_tool_names, with_pagination=False,
+    )
+    return rows
 
 
 def find_pr_url_messages(holder: StoreHolder, session_ids: list[str]) -> list[dict[str, Any]]:

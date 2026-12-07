@@ -3362,9 +3362,9 @@ class TestMessageSplitting:
         await adapter.send("C123", "https://example.com/" + "x" * 45000)
 
         assert adapter._app.client.chat_postMessage.call_count >= 2
-        for call in adapter._app.client.chat_postMessage.call_args_list:
-            assert call.kwargs["unfurl_links"] is False
-            assert call.kwargs["unfurl_media"] is False
+        for sent in adapter._app.client.chat_postMessage.call_args_list:
+            assert sent.kwargs["unfurl_links"] is False
+            assert sent.kwargs["unfurl_media"] is False
 
 
 

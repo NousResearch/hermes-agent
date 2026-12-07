@@ -19,6 +19,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from agent.runtime_cwd import process_cwd
 from agent.turn_lineage import mark_turn_child_env
 from hermes_constants import get_process_hermes_home
 from hermes_constants_scratch import subtree_touched_since, written_since
@@ -162,7 +163,11 @@ def _resolve_local_initial_cwd(cwd: str) -> str:
     """Resolve the initial cwd to an absolute host path. A relative ``TERMINAL_CWD``
     naming the launch directory would otherwise make the wrapper ``cd`` *inside*
     the project; anchor it once so ``Popen(cwd=)`` and the in-shell ``cd`` agree."""
-    expanded = os.path.expanduser(cwd) if cwd else os.getcwd()
+    # A deleted process cwd (removed worktree) anchors at home, like _safe_getcwd: os.getcwd()
+    # and os.path.abspath() raise there and the terminal would fail on every command.
+    launch = process_cwd()
+    current = launch or os.path.expanduser("~")
+    expanded = os.path.expanduser(cwd) if cwd else current
     if _IS_WINDOWS:
         expanded = _msys_to_windows_path(expanded)
         # ntpath explicitly: with _IS_WINDOWS patched on a POSIX host,
@@ -171,8 +176,7 @@ def _resolve_local_initial_cwd(cwd: str) -> str:
             return expanded
     if os.path.isabs(expanded):
         return expanded
-    candidate = os.path.abspath(expanded)
-    current = os.getcwd()
+    candidate = os.path.abspath(expanded) if launch else os.path.normpath(os.path.join(current, expanded))
     # Relative name matching the tail of the current dir: use the current dir.
     if not os.path.isdir(candidate):
         wanted, have = Path(expanded).parts, Path(current).parts

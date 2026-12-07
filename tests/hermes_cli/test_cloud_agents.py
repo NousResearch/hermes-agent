@@ -1,54 +1,82 @@
-"""``GET /api/cloud/agents``: the Webapp lists the signed-in account's Hermes Cloud agents through
-this install's own Nous sign-in, since a browser tab holds no portal session of its own.
+"""``/api/cloud/agents*``: the Webapp and Desktop's provider account list, connect to and start
+the signed-in account's Hermes Cloud machines through this install's own Nous sign-in.
 
-A real HTTP server stands in for Nous Portal; the route, the token resolution and the HTTP client
+A real HTTP server stands in for Nous Portal; the routes, the token resolution and the HTTP client
 are the production ones.
 """
 
 import base64
 import json
+import logging
 import threading
 import time
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
 
 import pytest
 
+AGENTS = {"org": {"id": "o1", "slug": "a", "name": "A"}, "agents": [
+    {"id": "ag1", "name": "work", "status": "RUNNING", "dashboardUrl": "https://work.example.test",
+     "dashboardGatewayState": "active", "isSleeping": True, "health": "HEALTHY", "secretField": "never relayed"},
+    {"id": "ag2", "name": "new", "status": "PROVISIONING"}]}
+DETAIL = {"agent": {"id": "ag3", "name": "fresh", "status": "STARTING", "dashboardUrl": None,
+                    "dashboardGatewayState": "unknown", "isSleeping": None, "health": "UNKNOWN",
+                    "lastError": None, "statusChangedAt": "2026-12-05T00:00:00Z"}}
 
-def _jwt() -> str:
+
+def _jwt(claims) -> str:
     def b64(d):
         return base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()
-    return ".".join([b64({"alg": "none"}), b64({"sub": "user-1", "exp": int(time.time()) + 3600}), "sig"])
+    return ".".join([b64({"alg": "none"}), b64({"exp": int(time.time()) + 3600, **claims}), "sig"])
+
+
+class _Portal(ThreadingHTTPServer):
+    answers: dict
+    multi_team = False
 
 
 @pytest.fixture
 def portal():
+    """``server.answers[(method, path)] = (status, body, headers)``; ``seen`` records each request."""
     seen: list[dict] = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            seen.append({"path": self.path, "auth": self.headers.get("Authorization", "")})
-            if "org=" not in self.path and getattr(self.server, "multi_team", False):
+            self._answer("GET")
+
+        def do_POST(self):
+            self._answer("POST")
+
+        def _answer(self, method):
+            raw = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+            seen.append({"method": method, "path": self.path, "headers": dict(self.headers), "body": raw})
+            path = self.path.split("?")[0]
+            server = self.server
+            assert isinstance(server, _Portal)
+            if (method, path) in server.answers:
+                self._send(*server.answers[(method, path)])
+            elif "org=" not in self.path and server.multi_team:
                 self._send(409, {"error": "org_selection_required",
                                  "orgs": [{"id": "o1", "slug": "a", "name": "A"}, {"id": "o2", "name": "B"}]})
-                return
-            self._send(200, {"org": {"id": "o1", "slug": "a", "name": "A"}, "agents": [
-                {"id": "ag1", "name": "work", "status": "RUNNING", "dashboardUrl": "https://work.example.test",
-                 "dashboardGatewayState": "active", "secretField": "never relayed"},
-                {"id": "ag2", "name": "new", "status": "PROVISIONING"}]})
+            else:
+                self._send(200, AGENTS)
 
-        def _send(self, status, body):
+        def _send(self, status, body, headers=None):
             data = json.dumps(body).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(data)
 
         def log_message(self, *_args):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = _Portal(("127.0.0.1", 0), Handler)
+    server.answers = {}
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield server, seen, f"http://127.0.0.1:{server.server_address[1]}"
     server.shutdown()
@@ -59,21 +87,23 @@ def client(tmp_path, monkeypatch, portal):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from hermes_cli.web_routers import status
+    from hermes_cli.cloud_agents import passes
+    from hermes_cli.web_routers import cloud
 
+    passes._passes.clear()  # the process-lifetime pass cache: each test is a fresh gateway
     home = tmp_path / "hermes"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("HERMES_SHARED_AUTH_DIR", str(tmp_path / "shared"))
     monkeypatch.setenv("HERMES_PORTAL_BASE_URL", portal[2])
     expires = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
-    token = _jwt()
+    token = _jwt({"sub": "user-1", "email": "me@example.test"})
     (home / "auth.json").write_text(json.dumps({"version": 1, "active_provider": "nous", "providers": {"nous": {
         "portal_base_url": portal[2], "client_id": "hermes-cli", "token_type": "Bearer",
         "access_token": token, "refresh_token": "rt", "expires_at": expires, "obtained_at": expires,
         "agent_key": token, "agent_key_expires_at": expires}}}))
     app = FastAPI()
-    app.include_router(status.router)
+    app.include_router(cloud.router)
     return TestClient(app), token
 
 
@@ -83,11 +113,14 @@ def test_lists_the_accounts_agents_with_the_installs_own_sign_in(client, portal)
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["org"]["slug"] == "a"
+    assert body["account"] == {"userId": "user-1", "label": "me@example.test"}
     assert body["agents"] == [
         {"id": "ag1", "name": "work", "status": "RUNNING", "dashboardUrl": "https://work.example.test",
-         "dashboardGatewayState": "active"},
-        {"id": "ag2", "name": "new", "status": "PROVISIONING", "dashboardUrl": None, "dashboardGatewayState": "unknown"}]
-    assert portal[1][-1] == {"path": "/api/agents", "auth": f"Bearer {token}"}
+         "dashboardGatewayState": "active", "isSleeping": True, "health": "HEALTHY"},
+        {"id": "ag2", "name": "new", "status": "PROVISIONING", "dashboardUrl": None,
+         "dashboardGatewayState": "unknown", "isSleeping": None, "health": "UNKNOWN"}]
+    assert portal[1][-1]["path"] == "/api/agents"
+    assert portal[1][-1]["headers"]["Authorization"] == f"Bearer {token}"
 
 
 def test_a_multi_team_account_gets_the_team_picker_then_the_chosen_teams_agents(client, portal):
@@ -101,11 +134,75 @@ def test_a_multi_team_account_gets_the_team_picker_then_the_chosen_teams_agents(
     assert portal[1][-1]["path"] == "/api/agents?org=a"
 
 
-def test_signed_out_install_is_told_to_sign_in_not_a_server_error(client, tmp_path):
+def test_signed_out_install_is_told_to_sign_in_not_a_server_error(client, portal, tmp_path):
     http, _token = client
     (tmp_path / "hermes" / "auth.json").unlink()
-    response = http.get("/api/cloud/agents")
-    # Not 401: that status means "your dashboard session was refused" to every dashboard client.
-    assert response.status_code == 409
-    assert response.json()["detail"]["code"] == "portal_signin_required"
+    for method, path in (("GET", "/api/cloud/agents"), ("POST", "/api/cloud/agents/ag1/token"),
+                         ("POST", "/api/cloud/agents/ag1/start")):
+        response = http.request(method, path)
+        # Not 401: that status means "your dashboard session was refused" to every dashboard client.
+        assert response.status_code == 409, (path, response.text)
+        assert response.json()["detail"]["code"] == "portal_signin_required"
     assert "Sign in to Nous Portal" in response.json()["detail"]["message"]
+    assert portal[1] == []
+
+
+def test_token_exchange_sends_the_rfc8693_form_and_is_never_http_cached_or_logged(client, portal, caplog):
+    http, token = client
+    portal[0].answers[("POST", "/api/oauth/token")] = (200, {
+        "access_token": "minted-agent-token", "expires_in": 300, "scope": "agent:connect",
+        "issued_token_type": "urn:ietf:params:oauth:token-type:access_token"}, None)
+    with caplog.at_level(logging.DEBUG):
+        response = http.post("/api/cloud/agents/ag1/token")
+    assert response.status_code == 200, response.text
+    assert response.json() == {"access_token": "minted-agent-token", "expires_in": 300,
+                               "scope": "agent:connect", "token_type": "Bearer"}
+    assert response.headers["cache-control"] == "no-store"
+    sent = portal[1][-1]
+    assert sent["headers"]["Content-Type"] == "application/x-www-form-urlencoded"
+    assert parse_qs(sent["body"]) == {
+        "grant_type": ["urn:ietf:params:oauth:grant-type:token-exchange"], "client_id": ["hermes-cli"],
+        "subject_token": [token], "subject_token_type": ["urn:ietf:params:oauth:token-type:access_token"],
+        "audience": ["agent:ag1"]}
+    assert token not in caplog.text and "minted-agent-token" not in caplog.text
+
+
+def test_a_portal_without_the_hermes_cli_exchange_answers_exchange_unsupported(client, portal):
+    http, token = client
+    portal[0].answers[("POST", "/api/oauth/token")] = (400, {"error": "unauthorized_client"}, None)
+    response = http.post("/api/cloud/agents/ag1/token")
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "exchange_unsupported"
+    assert response.headers["cache-control"] == "no-store"
+    assert token not in response.text
+
+
+def test_a_malformed_agent_id_is_refused_before_any_portal_call(client, portal):
+    http, _token = client
+    for method, path in (("POST", "/api/cloud/agents/a.b/token"), ("POST", "/api/cloud/agents/ag%201/start"),
+                         ("POST", "/api/cloud/agents/%2E%2E/start"), ("POST", f"/api/cloud/agents/{'x' * 129}/token")):
+        response = http.request(method, path)
+        assert response.status_code == 400, (path, response.text)
+        assert response.json()["detail"]["code"] == "invalid_agent_id"
+    assert portal[1] == []
+
+
+def test_portal_refusals_keep_their_status_code_and_balance(client, portal):
+    http, _token = client
+    portal[0].answers[("POST", "/api/agents/ag2/start")] = (402, {
+        "error": "insufficient_balance", "error_description": "Top up first.", "minBalanceUsd": 5}, None)
+    portal[0].answers[("POST", "/api/agents/ag1/start")] = (403, {"error": "insufficient_scope"}, None)
+    refused = http.post("/api/cloud/agents/ag2/start")
+    assert refused.status_code == 402
+    assert refused.json()["detail"] == {"code": "insufficient_balance", "message": "Top up first.",
+                                        "minBalanceUsd": 5}
+    started = http.post("/api/cloud/agents/ag1/start")
+    assert started.status_code == 403
+    assert started.json()["detail"]["code"] == "insufficient_scope"
+
+
+def test_start_relays_the_portal_answer(client, portal):
+    http, _token = client
+    portal[0].answers[("POST", "/api/agents/ag3/start")] = (202, DETAIL, None)
+    started = http.post("/api/cloud/agents/ag3/start")
+    assert (started.status_code, started.json()) == (202, DETAIL)

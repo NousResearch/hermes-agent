@@ -1,4 +1,5 @@
 """Authority-local subscription ordering over the existing bounded transports/replay."""
+import asyncio
 from copy import deepcopy
 import logging
 import threading
@@ -7,17 +8,26 @@ import uuid
 from typing import Any
 import weakref
 
+from persistence.core.io_guard import MemoryLock
 from tui_gateway import event_replay
 from tui_gateway.transport import FanoutTransport
 from session_rules.hosted_rooms import room_tool_name
 
 # Finished tool calls kept per execution for a hosted room's record; the room bounds it again on publication.
 _MAX_TOOL_RECORDS = 32
+# Reads ``read_then_lock`` makes before ``Overtaken``: each retry needs a durable frame to land during the
+# read before it (an admission, a completion, a prompt), never a streamed token or a busy lock.
+READ_THEN_LOCK_READS = 8
+RETRY = object()
+
+
+class Overtaken(Exception):
+    """Durable frames kept landing during every ``read_then_lock`` read."""
 
 
 class SessionEvents:
     def __init__(self):
-        self.lock = threading.RLock()
+        self.lock = MemoryLock('session_events', threading.RLock())  # in-memory only: the loop takes it
         self.fanout = FanoutTransport()
         # A private lifetime key prevents two profiles (or legacy TUI owners)
         # with the same persisted ID from reading each other's replay.
@@ -27,6 +37,8 @@ class SessionEvents:
         weakref.finalize(self, event_replay.release_key, self._key, blocking=False).atexit = False
         self.epoch = uuid.uuid4().hex
         self.sequence = 0
+        # The seq of the newest frame that is not a display-only token (``durable_watermark``).
+        self.durable_sequence = 0
         self._public_id = None
         self.execution = {}
         # Synchronous same-thread recipients (API run projections): unlike fanout peers they
@@ -97,8 +109,48 @@ class SessionEvents:
                 # The shared bounded cache evicted this session. Never reuse a
                 # sequence in the old epoch, even if publication resumes later.
                 self.epoch = uuid.uuid4().hex
-                self.sequence = 0
+                self.sequence = self.durable_sequence = 0
             return self.epoch, self.sequence
+
+    def durable_watermark(self):
+        """``(epoch, seq)`` of the newest frame other than a per-token chunk (``STREAMING_EVENT_TYPES``):
+        unchanged across a storage read, no frame that changes what a snapshot shows landed meanwhile."""
+        with self.lock:
+            return self.epoch, self.durable_sequence
+
+    def _apply_if_fresh(self, fence, facts, apply):
+        with self.lock:
+            if self.durable_watermark() == fence:
+                return apply(facts)
+        return RETRY
+
+    def read_then_lock(self, read, apply, *, reads=READ_THEN_LOCK_READS):
+        """``apply(read())`` with *read*'s storage I/O outside ``lock`` and *apply* under it (no storage I/O
+        under this lock: ``persistence.core.io_guard``). A durable frame landing during the read made it
+        stale, so it is read again; ``Overtaken`` after *reads* such reads. ``apply`` returning ``RETRY`` asks
+        for another read too (e.g. the read raced a state the frames do not cover). Call from a worker thread.
+
+        For writers following the settlement mask protocol (``LiveSession.settling``), a write whose result
+        the snapshot should show either landed before the read (the snapshot has it) or publishes its frame
+        after ``apply`` (the subscriber gets it); a write between them masks itself first and unmasks with
+        its frame under this lock."""
+        for _ in range(reads):
+            fence = self.durable_watermark()
+            result = self._apply_if_fresh(fence, read(), apply)
+            if result is not RETRY:
+                return result
+        raise Overtaken(f'{reads} reads overtaken by durable frames')
+
+    async def read_then_lock_async(self, read, apply, *, reads=READ_THEN_LOCK_READS):
+        """``read_then_lock`` from the owner loop: *read* runs in a worker, *apply* on the loop. Taking
+        ``lock`` there is cheap and bounded because no holder does storage I/O under it."""
+        for _ in range(reads):
+            fence = self.durable_watermark()
+            facts = await asyncio.to_thread(read)
+            result = self._apply_if_fresh(fence, facts, apply)
+            if result is not RETRY:
+                return result
+        raise Overtaken(f'{reads} reads overtaken by durable frames')
 
     def publish(self, session_id, payload, *, event_type="message.complete", execution=None):
         # ``execution`` stamps this frame alone; the shared stamp is read without the lock elsewhere.
@@ -118,6 +170,8 @@ class SessionEvents:
             frame['params']['session_id'] = session_id
             self._public_id = session_id
             self.sequence = frame['params']['seq']
+            if event_type not in event_replay.STREAMING_EVENT_TYPES:
+                self.durable_sequence = self.sequence
 
             def overflow(transport):
                 # The peer's socket is healthy; only its event subscription ended. Same

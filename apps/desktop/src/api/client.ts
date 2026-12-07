@@ -2,13 +2,14 @@ import {
   BROWSER_NATIVE_DIAL,
   type CanonicalClientIdentity,
   type ConnectionState,
+  type GatewayClientOptions,
   type GatewayEvent,
   type GatewayEventName,
   JsonRpcGatewayClient,
   type ServerRequest,
   type ServerRequestHandler
 } from '@hermes/shared'
-import { map, type MapStore } from 'nanostores'
+import { atom, map, type MapStore } from 'nanostores'
 
 import type { HermesApiRequest } from '@/global'
 import { desktopClientIdentity } from '@/lib/client-identity'
@@ -76,6 +77,7 @@ const ATTACH_REQUIRED = new Set([
   'session.rewind',
   'prompt.steer_queued',
   'prompt.replace_queued',
+  'prompt.resume_queue',
   'file.attach',
   'image.attach_bytes',
   'prompt.btw',
@@ -99,7 +101,9 @@ const LEGACY_STRIP: Record<string, string[]> = {
   'session.create': ['request_id'],
   'session.branch_stored': ['request_id'],
   'session.branch': ['through_message_id'],
-  'prompt.submit': ['attachments']
+  'prompt.submit': ['attachments'],
+  // A Stop's queue hold is an owner FIFO verb; a legacy peer's queue lives in the renderer.
+  'session.interrupt': ['hold_queue']
 }
 
 function legacyParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
@@ -495,6 +499,35 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // naming the segment go to that owner (the id the subscription is keyed by).
   private resumedAs = new Map<string, string>()
 
+  protected override resolveHelloReplayProfile(sessionId: string, epoch: string | undefined): string | null | undefined {
+    // Runs on `resumed_handshake: true` (canonical session authority) before `gateway.ready`
+    // listeners flip `this.canonical`. Mirror `routeCanonicalParams`: resolve sibling profiles
+    // from `replayProfiles` and omit unknown cursors rather than routing them to the launch profile.
+    if (typeof epoch === 'string' && epoch) {
+      const owner = this.replayProfiles.get(epoch)
+
+      if (!owner || owner.sessionId !== sessionId) {
+        return null
+      }
+
+      return owner.profile
+    }
+
+    const profiles = this.sessionProfiles.get(sessionId)
+
+    if (profiles?.size) {
+      if (profiles.size !== 1) {
+        return null
+      }
+
+      const profile = profiles.values().next().value!
+
+      return profile === 'default' ? undefined : profile
+    }
+
+    return undefined
+  }
+
   private routeCanonicalParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
     if (method === 'session.events.since' && params.profile === undefined && typeof params.replay_epoch === 'string') {
       const owner = this.replayProfiles.get(params.replay_epoch)
@@ -785,8 +818,9 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
   }
 
-  constructor() {
+  constructor(options: Pick<GatewayClientOptions, 'workingSessionCount'> = {}) {
     super({
+      ...options,
       closedErrorMessage: 'Hermes gateway connection closed',
       connectErrorMessage: 'Could not connect to Hermes gateway',
       createRequestId: nextId => nextId,
@@ -985,8 +1019,12 @@ export function connectionScoped(): { connectionId?: string } {
 // through @/hermes.
 let _apiLocalMode = false
 
+/** Reactive twin of the local-mode flag, for caches keyed by the serving connection. */
+export const $apiRequestLocalMode = atom(false)
+
 export function setApiRequestLocalMode(local: boolean): void {
   _apiLocalMode = local
+  $apiRequestLocalMode.set(local)
 }
 
 /** The connection an ambient (untagged) request is served by: the registry

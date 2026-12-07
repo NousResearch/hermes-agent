@@ -129,7 +129,7 @@
   padding: 0.1875rem 0.4375rem;
   border-radius: var(--portal-radius-control);
   color: var(--ui-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-caption-size);
   font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-caption);

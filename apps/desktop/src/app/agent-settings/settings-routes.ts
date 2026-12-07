@@ -153,3 +153,17 @@ export function agentSettingsHref(agent: AgentLinkOwner, section: AgentSettingsS
 
   return `${SETTINGS_ROUTE}?${params}`
 }
+
+/** The same section link, opening its full editor instead of a one-row choice sheet (the escape
+ *  hatch the sheets and collection pages offer). */
+export function agentSettingsFullHref(agent: AgentLinkOwner, section: AgentSettingsSection) {
+  const params = new URLSearchParams(agentSettingsSearch('', section).slice(1))
+  params.set('agentProfile', agent.profile)
+  params.set('full', '1')
+
+  if (agent.connectionId) {
+    params.set('connection', agent.connectionId)
+  }
+
+  return `${SETTINGS_ROUTE}?${params}`
+}

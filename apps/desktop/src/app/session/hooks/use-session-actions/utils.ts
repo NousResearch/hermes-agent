@@ -16,9 +16,9 @@ import { parseErrorSurface } from '@/lib/error-surface'
 import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
 import { requestDesktopOnboardingForCredentialWarning } from '@/store/onboarding'
-import { pendingSnapshotFence, reconcilePendingSubmissions } from '@/store/pending-submissions'
+import { reconcileRuntimeInfoPending } from '@/store/pending-submissions'
 import { $activeGatewayProfile, $profiles, normalizeProfileKey } from '@/store/profile'
-import { $projectTree } from '@/store/projects'
+import { allProjectTreeSessions } from '@/store/project-tree'
 import {
   $cronSessions,
   $currentCwd,
@@ -1640,10 +1640,9 @@ export function upsertOptimisticSession(
   preview: string | null = null,
   parentSessionId: string | null = null,
   lastActive?: number,
-  owner?: null | SessionProfileRoute
+  owner?: null | SessionProfileRoute, forkMessageCount?: number
 ) {
-  const session = buildOptimisticSession(created, id, title, preview, parentSessionId, lastActive, owner)
-
+  const session = buildOptimisticSession(created, id, title, preview, parentSessionId, lastActive, owner, forkMessageCount)
   if (owner) {
     setSessionOwnerHint(id, owner)
   }
@@ -1687,7 +1686,7 @@ function buildOptimisticSession(
   preview: string | null = null,
   parentSessionId: string | null = null,
   lastActive?: number,
-  owner?: null | SessionProfileRoute
+  owner?: null | SessionProfileRoute, forkMessageCount?: number
 ): SessionInfo {
   const now = lastActive ?? Date.now() / 1000
   // Stamp the profile the session was just created on so the scoped sidebar
@@ -1718,7 +1717,7 @@ function buildOptimisticSession(
     model: created.info?.model ?? null,
     output_tokens: 0,
     parent_session_id: parentSessionId,
-    ...(parentSessionId ? { _branched_from: parentSessionId } : {}),
+    ...(parentSessionId ? { _branched_from: parentSessionId, ...(forkMessageCount !== undefined ? { fork_message_count: forkMessageCount } : {}) } : {}),
     preview,
     profile: profileKey,
     source: 'tui',
@@ -1892,12 +1891,7 @@ function upsertResolvedSession(
 // the only rows guaranteed to name their owning profile (the gateway stamps
 // the request scope onto them), so owner resolution has to see them.
 function projectTreeSessions(): SessionInfo[] {
-  return $projectTree
-    .get()
-    .flatMap(project => [
-      ...(project.previewSessions ?? []),
-      ...project.repos.flatMap(repo => repo.groups.flatMap(group => group.sessions))
-    ])
+  return allProjectTreeSessions()
 }
 
 // The best cached row for a stored id, across every list that can hold one.
@@ -2195,11 +2189,7 @@ function publishRuntimeToComposer(state: SessionRuntimeStatePatch): void {
 /** Session-independent side effects of one runtime info snapshot. */
 function reportRuntimeInfoAppState(info: SessionRuntimeInfo, owner: SessionOwnerScope): void {
   if (info.stored_session_id) {
-    reconcilePendingSubmissions(
-      info.stored_session_id,
-      info.pending_submissions,
-      pendingSnapshotFence(info.replay_epoch, info.last_sequence)
-    )
+    reconcileRuntimeInfoPending(info.stored_session_id, info)
   }
 
   // App/profile-level reporting is session-independent — a tile's runtime

@@ -1,15 +1,22 @@
 // @vitest-environment jsdom
+import { useStore } from '@nanostores/react'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { NewSessionSplitHandler } from '@/app/chat/new-session-drag'
+import { AppContextMenu } from '@/app/context-menu/app-context-menu'
+import { $contextMenu } from '@/app/context-menu/store'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { I18nProvider } from '@/i18n'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import type * as GatewayStore from '@/store/gateway'
+import { previewInterfaceMode } from '@/store/interface-mode'
 import { $portalProjectOrderByAgent } from '@/store/portal-agent-order'
 import {
   $portalAgentProjects,
+  $portalLocalProjectSessions,
   $portalProjectExpanded,
   $portalProjectSessions,
   agentPortalProjectsFor,
@@ -22,7 +29,10 @@ import {
   setPortalProjectSessionsFailed,
   setPortalProjectSessionsLoaded
 } from '@/store/portal-projects'
+import { portalProjectSessionsEntry } from '@/store/portal-projects-local'
 import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
+import { $startWorkSessionRequest } from '@/store/projects'
+import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { stubMenuDomApis } from '@/test/jsdom'
 
 import type { SimplifiedAgent } from '../use-simplified-agents'
@@ -54,6 +64,7 @@ function renderProjectList(opts: {
   onResume?: (id: string, row: SessionInfo) => void
   gatewayOpen?: boolean
   sessionsByProject?: ReadonlyMap<string, SessionInfo[]>
+  onNewSessionSplit?: NewSessionSplitHandler
   wrapper?: (props: { children: React.ReactNode }) => React.ReactElement
 }) {
   const owner = opts.owner ?? remoteOwner
@@ -70,9 +81,10 @@ function renderProjectList(opts: {
       agentProjects: entry,
       allAgentSessionsById: new Map(),
       archivedIds: new Set(),
-      backendEntry: cache[portalProjectCacheKey(owner, project.id)],
+      backendEntry: portalProjectSessionsEntry(project, owner, cache, $portalLocalProjectSessions.get()),
       isPinned: () => false,
       loadedProjectSessions: [],
+      owner,
       project,
       removedIds: new Set(),
       searching: false
@@ -95,6 +107,7 @@ function renderProjectList(opts: {
         agent={opts.agent ?? remoteAgent}
         allAgentSessionIds={[]}
         gatewayOpen={opts.gatewayOpen ?? true}
+        onNewSessionSplit={opts.onNewSessionSplit}
         owner={owner}
         projectCounts={projectCounts}
         projectFailed={projectFailed}
@@ -121,15 +134,25 @@ function renderProjectList(opts: {
 beforeEach(() => {
   window.localStorage.clear()
   stubMenuDomApis()
+  previewInterfaceMode('advanced')
   $portalAgentProjects.set({})
+  $portalLocalProjectSessions.set({})
   $portalProjectExpanded.set({})
   $portalProjectSessions.set({})
   $portalProjectOrderByAgent.set({})
   requestGatewayForAgent.mockReset()
+  $activeSessionId.set(null)
+  $selectedStoredSessionId.set(null)
+  $startWorkSessionRequest.set(null)
 })
 
 afterEach(() => {
+  $contextMenu.set(null)
   cleanup()
+  previewInterfaceMode(null)
+  $activeSessionId.set(null)
+  $selectedStoredSessionId.set(null)
+  $startWorkSessionRequest.set(null)
 })
 
 describe('PortalAgentProjects (HADESK-230)', () => {
@@ -290,6 +313,22 @@ describe('PortalAgentProjects (HADESK-230)', () => {
     expect(screen.getByRole('button', { name: 'New chat' })).toBeTruthy()
   })
 
+  it('shows persisted older-chat count on a collapsed local-only project after reload with zero fetches', () => {
+    const localOwner = { connectionId: null, profile: 'default' }
+    const created = createPortalProject(localOwner, 'Local archive', 'older-1')!
+    moveSessionToPortalProject(localOwner, 'older-2', created.project.id)
+    $portalProjectExpanded.set({ [created.project.id]: false })
+
+    renderProjectList({
+      agent: { ...remoteAgent, connectionId: null },
+      owner: localOwner
+    })
+
+    const row = screen.getByRole('button', { name: /^Local archive/i })
+    expect(row.querySelector('.portal-project-count')?.textContent).toBe('2')
+    expect(requestGatewayForAgent).not.toHaveBeenCalled()
+  })
+
   it('fetches immediately when a backend project is already expanded at boot', async () => {
     mergeBackendPortalProjects(remoteOwner, [
       {
@@ -350,6 +389,90 @@ describe('PortalAgentProjects (HADESK-230)', () => {
         15_000
       )
     })
+  })
+})
+
+describe('PortalAgentProjects New chat (HADESK-437)', () => {
+  const projectWithPath = () =>
+    mergeBackendPortalProjects(remoteOwner, [
+      {
+        created_at: 100,
+        folders: [{ is_primary: true, path: '/srv/alpha' }],
+        id: 'p_alpha',
+        name: 'Alpha',
+        primary_path: '/srv/alpha'
+      }
+    ])
+
+  it('takes the main chat when the project New chat is clicked and main is empty', () => {
+    projectWithPath()
+    renderProjectList({})
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat in Alpha' }))
+
+    expect($startWorkSessionRequest.get()?.path).toBe('/srv/alpha')
+  })
+
+  it('opens the project New chat as a tab once main already holds a chat', () => {
+    projectWithPath()
+    $selectedStoredSessionId.set('open-chat')
+    const onNewSessionSplit = vi.fn()
+    renderProjectList({ onNewSessionSplit })
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat in Alpha' }))
+
+    expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
+      claimPendingProject: true,
+      cwd: '/srv/alpha',
+      profile: 'default',
+      route: { connectionId: 'ham', profile: 'default' }
+    })
+    expect($startWorkSessionRequest.get()).toBeNull()
+  })
+
+  it('opens a pathless project’s New chat as a tab with its agent and armed project', () => {
+    const localOwner = { connectionId: null, profile: 'default' }
+    createPortalProject(localOwner, 'Local scratch')
+    $selectedStoredSessionId.set('open-chat')
+    const onNewSessionSplit = vi.fn()
+    renderProjectList({ agent: { ...remoteAgent, connectionId: null }, onNewSessionSplit, owner: localOwner })
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat in Local scratch' }))
+
+    expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
+      claimPendingProject: true,
+      profile: 'default'
+    })
+  })
+
+  it('replaces the main chat in Simple mode even when it already holds a chat', () => {
+    previewInterfaceMode('simple')
+    projectWithPath()
+    $selectedStoredSessionId.set('open-chat')
+    const onNewSessionSplit = vi.fn()
+    renderProjectList({ onNewSessionSplit })
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat in Alpha' }))
+
+    expect(onNewSessionSplit).not.toHaveBeenCalled()
+    expect($startWorkSessionRequest.get()?.path).toBe('/srv/alpha')
+  })
+
+  it('always opens a new tab on a ⌘/⌃-click, even with an empty main', () => {
+    previewInterfaceMode('simple')
+    projectWithPath()
+    const onNewSessionSplit = vi.fn()
+    renderProjectList({ onNewSessionSplit })
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat in Alpha' }), { ctrlKey: true })
+
+    expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
+      claimPendingProject: true,
+      cwd: '/srv/alpha',
+      profile: 'default',
+      route: { connectionId: 'ham', profile: 'default' }
+    })
+    expect($startWorkSessionRequest.get()).toBeNull()
   })
 })
 
@@ -489,6 +612,90 @@ describe('PortalAgentProjects reordering', () => {
     }
 
     expect(rendered.container.querySelectorAll('[data-slot="portal-project-item"]')).toHaveLength(2)
+  })
+
+  it('right-clicking a project row opens the project context menu without bubbling to the zone fallback (HADESK-331)', async () => {
+    const [alphaId] = seedProjects('Alpha', 'Beta')
+    const parentContextMenu = vi.fn()
+
+    function LiveProjects() {
+      const projects = agentPortalProjectsFor(useStore($portalAgentProjects), localOwner).projects
+
+      return (
+        <MemoryRouter>
+          <TooltipProvider>
+            <AppContextMenu />
+            <div data-slot="context-menu-trigger" data-zone-body="sessions" onContextMenu={parentContextMenu}>
+              <PortalAgentProjects
+                agent={localAgent}
+                allAgentSessionIds={[]}
+                gatewayOpen
+                owner={localOwner}
+                projects={projects}
+                renderChats={() => null}
+                searching={false}
+                sessionsByProject={new Map()}
+              />
+            </div>
+          </TooltipProvider>
+        </MemoryRouter>
+      )
+    }
+
+    render(<LiveProjects />)
+
+    const alphaRow = item('Alpha')
+
+    fireEvent.contextMenu(alphaRow, { button: 2 })
+
+    expect(await screen.findByRole('menuitem', { name: 'New chat' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Attach folder…' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Appearance' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Rename…' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Move up' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Move down' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Delete project' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: /reload|toggle tabs|(show|hide) tabs/i })).toBeNull()
+    expect(parentContextMenu).not.toHaveBeenCalled()
+    expect($contextMenu.get()).toBeNull()
+
+    // Selecting Rename from the right-click menu keeps focus on the inline input and commits on Enter.
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename…' }))
+
+    const input = await screen.findByRole('textbox', { name: 'Rename Alpha' })
+    await waitFor(() => expect(window.document.activeElement).toBe(input))
+
+    // While renaming, right-clicking the input opens edit verbs instead of the project menu without aborting rename,
+    // and dismissing the edit menu with Escape returns keyboard focus to the rename input (PR #165345 review).
+    fireEvent.contextMenu(input, { button: 2 })
+    expect(await screen.findByRole('menuitem', { name: /paste/i })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'Delete project' })).toBeNull()
+    expect(input.isConnected).toBe(true)
+
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    await waitFor(() => expect($contextMenu.get()).toBeNull())
+    await waitFor(() => expect(window.document.activeElement).toBe(input))
+
+    // Normal keyboard typing & blur commit work again once focus returns to the rename input.
+    fireEvent.change(window.document.activeElement!, { target: { value: 'Alpha Renamed' } })
+    fireEvent.blur(window.document.activeElement!)
+
+    await waitFor(() => expect(projectNames()).toEqual(['Alpha Renamed', 'Beta']))
+    expect(
+      agentPortalProjectsFor($portalAgentProjects.get(), localOwner).projects.find(p => p.id === alphaId)?.name
+    ).toBe('Alpha Renamed')
+
+    // Move down works from the project right-click menu too.
+    fireEvent.contextMenu(item('Alpha Renamed'), { button: 2 })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Move down' }))
+
+    await waitFor(() => expect(projectNames()).toEqual(['Beta', 'Alpha Renamed']))
+
+    // Delete project opens its confirmation dialog from the right-click menu.
+    fireEvent.contextMenu(item('Alpha Renamed'), { button: 2 })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete project' }))
+
+    expect(await screen.findByText('Delete “Alpha Renamed”?')).toBeTruthy()
   })
 })
 

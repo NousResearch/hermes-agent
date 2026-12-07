@@ -374,10 +374,17 @@ export async function transferAgent(
   { onUndoArchive, signal, timing = realTiming }: TransferOptions = {}
 ): Promise<TransferResult> {
   signal?.throwIfAborted()
-  const status = await request<null | { import_keep_host?: number }>(target, { path: '/api/status' })
+  const status = await request<null | { config_file_tooling?: boolean; import_keep_host?: number }>(target, {
+    path: '/api/status'
+  })
 
   if (!status?.import_keep_host) {
     throw new Error('This cloud agent needs a Hermes update before it can receive a transfer.')
+  }
+
+  // Its restore writes config.yaml; a cloud agent on remote configuration has none and refuses it.
+  if (status.config_file_tooling === false) {
+    throw new Error('This cloud agent keeps its settings in remote configuration, so it cannot receive a transfer.')
   }
 
   onProgress({ phase: 'backup' })

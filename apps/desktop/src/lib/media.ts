@@ -565,16 +565,14 @@ export async function downloadGatewayMediaFile(
   }
 
   const conn = $connection.get()
-  // A chat card's session id must travel with the profile that owns the chat: the gateway looks it
-  // up there, so the window's profile answered 404 "Session not found" for a chat opened from
-  // another profile. An unknown owner (a runtime session not stored yet) keeps the window's.
+  // A session id travels with the profile that owns the session: the gateway looks it up there.
+  // A pinned owner or profile is the caller's answer; an unknown owner keeps the window's profile.
   const session = origin.sessionId && !origin.owner && !origin.profile ? sessionFileOwnerScope(origin.sessionId) : null
 
-  const owner =
-    origin.owner ??
-    (session
-      ? { connectionId: session.connectionId ?? conn?.connectionId, profile: session.profile }
-      : { connectionId: conn?.connectionId, profile: origin.profile ?? conn?.profile })
+  const owner = origin.owner ?? {
+    connectionId: session?.connectionId || conn?.connectionId,
+    profile: session?.profile ?? origin.profile ?? conn?.profile
+  }
 
   return window.hermesDesktop.saveGatewayFile({
     ...(owner.connectionId ? { connectionId: owner.connectionId } : {}),

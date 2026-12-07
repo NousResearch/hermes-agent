@@ -408,8 +408,7 @@ describe('downloadGatewayMediaFile', () => {
     afterEach(() => setSessionOwnerResolver(null))
 
     it("sends the session id with the profile that owns the chat, not the window's", async () => {
-      // A chat opened from another profile's sidebar: the gateway looks the id up in the
-      // profile the request names, so the window's profile answered 404 "Session not found".
+      // The gateway looks session_id up in the profile the request names, so a session id travels with its owning profile.
       setSessionOwnerResolver(id => (id === 'sess-other' ? 'research' : null))
 
       await downloadGatewayMediaFile('/srv/out/report.zip', { sessionId: 'sess-other' })
@@ -423,7 +422,7 @@ describe('downloadGatewayMediaFile', () => {
       })
     })
 
-    it("keeps the window's profile when the chat's owner is unknown (a runtime session not stored yet)", async () => {
+    it("keeps the window's profile when the session owner is unknown", async () => {
       setSessionOwnerResolver(() => null)
 
       await downloadGatewayMediaFile('/srv/out/report.zip', { sessionId: 'runtime-1' })

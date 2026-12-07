@@ -1392,9 +1392,7 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
         # Opt-in: micro-compaction rewrites sent history per turn (breaks the cache prefix).
         micro_compact=is_truthy_value(cfg.get("micro_compact"), default=False),
         # Pass cadence in completed turns; each pass costs one prompt-cache break (>= 1).
-        micro_compact_every_n_turns=max(
-            1, _parse_config_int(cfg.get("micro_compact_every_n_turns", 1), 1)
-        ),
+        micro_compact_every_n_turns=max(1, _parse_config_int(cfg.get("micro_compact_every_n_turns", 1), 1)),
         # Rolling-summary defrag threshold, in tokens.
         micro_compact_defrag_tokens=max(
             1, _parse_config_int(cfg.get("micro_compact_defrag_threshold_tokens", 2000), 2000)
@@ -1404,6 +1402,7 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
         codex_responses_compact_threshold=compact_threshold,
         idle_compact_after_seconds=idle_compact_after_seconds,
         prepare_ahead=is_truthy_value(cfg.get("prepare_ahead"), default=False),
+        summary_instructions=cfg.get("summary_instructions", ""),
     )
 
 
@@ -1844,6 +1843,7 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
         ("_micro_compact_enabled", cs.micro_compact),
         ("_micro_compact_every_n_turns", cs.micro_compact_every_n_turns),
         ("_micro_compact_defrag_threshold_tokens", cs.micro_compact_defrag_tokens),
+        ("summary_instructions", cs.summary_instructions),
     ):
         if hasattr(_cc, _attr):
             setattr(_cc, _attr, _value)

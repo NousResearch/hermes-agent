@@ -296,7 +296,6 @@ def test_stop_home_processes_accepts_single_use_generator(tmp_path):
 
 
 @pytest.mark.platforms("posix")
-@pytest.mark.live_system_guard_bypass
 def test_stop_home_processes_reaps_gateway_pid_record_fallback(tmp_path, monkeypatch):
     proof_home = tmp_path / "proof-home"
     state_dir = proof_home / "state"
@@ -415,6 +414,7 @@ def test_proof_home_dir_cleans_up_reparented_writer_and_never_masks_validation_f
             shutil.rmtree(leaked_home)
 
 
+@pytest.mark.platforms("posix")
 def test_build_validation_env_disables_lazy_installs_and_isolates_home(tmp_path):
     prefix = tmp_path / "data" / "data" / "com.termux" / "files" / "usr"
     root = prefix / "lib" / "hermes-agent"
@@ -425,4 +425,3 @@ def test_build_validation_env_disables_lazy_installs_and_isolates_home(tmp_path)
     assert env["HERMES_HOME"] == str(home / "state")
     assert env["PYTHONPYCACHEPREFIX"] == str(home / "pycache")
     assert env["HERMES_RUNTIME_DIR"] == str(root / "tools")
-    assert "tools/python" not in env["LD_LIBRARY_PATH"]

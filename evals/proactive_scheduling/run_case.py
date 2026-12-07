@@ -157,6 +157,8 @@ def run(case: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
         "updated_jobs": [view for job_id, view in after.items() if job_id in before and before[job_id] != view],
         "removed_jobs": [view for job_id, view in before.items() if job_id not in after],
         "pinned_now": now.isoformat(),
+        # A turn that ended on a provider failure (billing, auth) returns instead of raising.
+        **({"error": str(outcome.get("error") or "run_conversation failed")} if outcome.get("failed") else {}),
         "usage": {key: getattr(agent, f"session_{key}", None) for key in _USAGE},
     }
 

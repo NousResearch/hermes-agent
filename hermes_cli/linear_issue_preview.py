@@ -336,14 +336,17 @@ def _graphql_data(body: Any, headers: Any = None) -> dict:
 
 
 def _checked(data: dict, workspace: str) -> dict:
-    """``data`` when its issue belongs to ``workspace``; a 404 otherwise."""
+    """``data`` when its issue belongs to ``workspace``; a 404 otherwise. An answer that does not
+    name its organization fails closed: its issue can't be proven to belong to ``workspace``."""
     org = data.get("organization")
     url_key = str(org.get("urlKey") or "").strip() if isinstance(org, dict) else ""
     if url_key and url_key.lower() != workspace.lower():
         raise _UpstreamError(404, reason=_MISMATCH)
+    if not url_key:
+        raise _UpstreamError(404, reason=_AMBIGUOUS)
     issue = data.get("issue")
     if not isinstance(issue, dict) or not issue.get("identifier"):
-        raise _UpstreamError(404, reason="" if url_key else _AMBIGUOUS)
+        raise _UpstreamError(404)
     return data
 
 

@@ -390,6 +390,64 @@ def test_workspace_match_is_case_insensitive(monkeypatch):
     assert lp.get_issue_preview("nousresearch", "HADESK-455")["workspace"] == "NousResearch"
 
 
+# Answers whose issue can't be tied to a workspace: no organization, or no usable ``urlKey``.
+_UNNAMED_ORGS = [
+    pytest.param(lambda d: d.pop("organization"), id="organization-missing"),
+    pytest.param(lambda d: d.update(organization=None), id="organization-null"),
+    pytest.param(lambda d: d.update(organization={}), id="urlKey-missing"),
+    pytest.param(lambda d: d.update(organization={"urlKey": None}), id="urlKey-null"),
+    pytest.param(lambda d: d.update(organization={"urlKey": ""}), id="urlKey-empty"),
+    pytest.param(lambda d: d.update(organization={"urlKey": "   "}), id="urlKey-blank"),
+]
+
+
+def _unnamed(mutate):
+    data = _data()
+    mutate(data)
+    return data
+
+
+@pytest.mark.parametrize("mutate", _UNNAMED_ORGS)
+def test_checked_fails_closed_without_an_organization_url_key(mutate):
+    with pytest.raises(lp._UpstreamError) as info:
+        lp._checked(_unnamed(mutate), "nous")
+    assert (info.value.status, info.value.reason) == (404, lp._AMBIGUOUS)
+
+
+@pytest.mark.parametrize("mutate", _UNNAMED_ORGS)
+def test_key_answer_without_an_organization_url_key_is_404(monkeypatch, mutate):
+    _with_key(monkeypatch)
+    monkeypatch.setattr(lp, "_api_fetch", _Api({"*": _unnamed(mutate)}))
+    error = _status(lambda: lp.get_issue_preview("nous", "HADESK-455"))
+    assert (error.status, error.detail) == (404, lp.NOT_FOUND_DETAIL)
+
+
+@pytest.mark.parametrize("mutate", _UNNAMED_ORGS)
+def test_connector_answer_without_an_organization_url_key_is_404(monkeypatch, mutate):
+    _with_connector(monkeypatch, [{"data": {"data": _unnamed(mutate)}, "error": None}])
+    error = _status(lambda: lp.get_issue_preview("nous", "HADESK-455"))
+    assert (error.status, error.detail) == (404, lp.NOT_FOUND_DETAIL)
+
+
+def test_key_answer_without_an_organization_falls_back_to_the_connector(monkeypatch):
+    _with_key(monkeypatch)
+    api = _Api({"*": _data(org=None)})
+    monkeypatch.setattr(lp, "_api_fetch", api)
+    connector = _with_connector(monkeypatch, [{"data": {"data": _data()}, "error": None}])
+    assert lp.get_issue_preview("nous", "HADESK-455")["workspace"] == "nous"
+    assert len(api.calls) == 1 and connector.calls == ["HADESK-455"]
+
+
+def test_key_and_connector_answers_without_an_organization_are_404(monkeypatch):
+    _with_key(monkeypatch)
+    api = _Api({"*": _data(org=None)})
+    monkeypatch.setattr(lp, "_api_fetch", api)
+    connector = _with_connector(monkeypatch, [{"data": {"data": _data(org=None)}, "error": None}])
+    error = _status(lambda: lp.get_issue_preview("nous", "HADESK-455"))
+    assert (error.status, error.detail) == (404, lp.NOT_FOUND_DETAIL)
+    assert len(api.calls) == 1 and connector.calls == ["HADESK-455"]
+
+
 @pytest.mark.parametrize("status", [0, 500, 502])
 def test_key_outage_never_fans_out_to_the_connector(monkeypatch, status):
     _with_key(monkeypatch)

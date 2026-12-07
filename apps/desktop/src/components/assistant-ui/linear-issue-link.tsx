@@ -195,6 +195,15 @@ export function closeLinearIssueCard() {
   scheduleHide(true)
 }
 
+// A PR card opening elsewhere in the chat takes over: one hover card at a time. Listening here, not
+// in the card, also drops a Linear request still loading or waiting out its open delay, so it can't
+// open beside the PR card later.
+$githubPrCardTarget.listen(target => {
+  if (target) {
+    closeLinearIssueCard()
+  }
+})
+
 // ── card ──────────────────────────────────────────────────────────────────────────────────────────
 
 function safeLabelColor(color: string): string | undefined {
@@ -405,8 +414,6 @@ function LinearIssueCard({
   const coords = useCardPosition(anchorEl, cardRef, data)
 
   useCardEscape()
-  // A PR card opening elsewhere in the chat takes over: one hover card at a time.
-  useEffect(() => $githubPrCardTarget.listen(target => target && closeLinearIssueCard()), [])
 
   return createPortal(
     <div

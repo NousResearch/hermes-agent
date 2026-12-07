@@ -207,3 +207,420 @@ def test_release_fixture_seed_is_shared_and_never_repairs_damage(tmp_path):
     assert retry.returncode != 0
     assert not witness.exists()
     assert not vpp.verify_home(str(home), snap)["ok"]
+
+
+def _write_catalog_sidecar(plugin_dir, *, catalog_name="hermes-mobile-app-connector",
+                           repo="https://github.com/NousResearch/hermes-official-plugins",
+                           sha="4dd02de3c380f04ec8980f18dd3df14fbfb4028c",
+                           tier="official", installed_at="2026-12-07T21:23:27Z", extra=None):
+    payload = {
+        "catalog_name": catalog_name,
+        "repo": repo,
+        "sha": sha,
+        "tier": tier,
+        "installed_at": installed_at,
+    }
+    if extra:
+        payload.update(extra)
+    (plugin_dir / ".hermes-catalog.json").write_text(
+        json.dumps(payload, indent=2) + "\n", encoding="utf-8"
+    )
+
+
+def test_staging_dirs_and_transient_root_files_ignored_while_user_paths_protected(home, tmp_path):
+    e2e_plugins = home / "profiles" / "e2e-second" / "plugins"
+    staging_paths = [
+        e2e_plugins / ".install-tl0g1tpi" / "plugin" / ".git",
+        e2e_plugins / ".update-abcd1234" / "plugin",
+        e2e_plugins / ".repin-preview-9999" / "plugin",
+        e2e_plugins / ".previous-deadbeef",
+        home / "plugins" / ".install-root1234" / "plugin",
+    ]
+    for path in staging_paths:
+        path.mkdir(parents=True)
+        (path / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+
+    transient_files = [
+        e2e_plugins / ".install-metadata.json.lock",
+        e2e_plugins / ".install-metadata.json.tmp-abc",
+        e2e_plugins / ".publish-xyz123",
+        home / "plugins" / ".install-metadata.json.lock",
+    ]
+    for path in transient_files:
+        path.write_text("transient", encoding="utf-8")
+
+    nested_user = home / "plugins" / "mnemosyne-wrapper" / ".install-notes"
+    nested_user.mkdir()
+    (nested_user / "keep.txt").write_text("user-owned\n", encoding="utf-8")
+    (home / "plugins" / "mnemosyne-wrapper" / ".publish-config").write_text("cfg=1\n", encoding="utf-8")
+    (home / "plugins" / "mnemosyne-wrapper" / ".install-metadata.json.lock").write_text("user\n", encoding="utf-8")
+
+    ext_link_target = tmp_path / "ext-staging-named"
+    ext_link_target.mkdir()
+    (ext_link_target / "witness.txt").write_text("linked\n", encoding="utf-8")
+    _make_link(ext_link_target, home / "plugins" / ".install-user-link")
+
+    snap = vpp.snapshot_home(str(home))
+    entries = snap["entries"]
+    assert not any(".install-tl0g1tpi" in k or ".update-abcd1234" in k
+                   or ".repin-preview-9999" in k or ".previous-deadbeef" in k
+                   or ".install-root1234" in k for k in entries)
+    assert "profiles/e2e-second/plugins/.install-metadata.json.lock" not in entries
+    assert "profiles/e2e-second/plugins/.install-metadata.json.tmp-abc" not in entries
+    assert "profiles/e2e-second/plugins/.publish-xyz123" not in entries
+    assert "plugins/.install-metadata.json.lock" not in entries
+    assert "profiles/e2e-second/plugins" in entries
+    assert "plugins/mnemosyne-wrapper/.install-notes/keep.txt" in entries
+    assert "plugins/mnemosyne-wrapper/.publish-config" in entries
+    assert "plugins/mnemosyne-wrapper/.install-metadata.json.lock" in entries
+    assert "plugins/.install-user-link" in entries
+
+    for path in (
+        e2e_plugins / ".install-tl0g1tpi",
+        e2e_plugins / ".update-abcd1234",
+        e2e_plugins / ".repin-preview-9999",
+        e2e_plugins / ".previous-deadbeef",
+        home / "plugins" / ".install-root1234",
+    ):
+        shutil.rmtree(path)
+    for path in transient_files:
+        path.unlink()
+
+    finished = e2e_plugins / "hermes-mobile-app-connector"
+    finished.mkdir(parents=True)
+    (finished / "plugin.yaml").write_text("name: hermes-mobile-app-connector\n", encoding="utf-8")
+    _write_catalog_sidecar(finished)
+
+    report = vpp.verify_home(str(home), snap)
+    assert report["ok"], report
+    assert report["deleted"] == []
+    assert report["modified"] == {}
+    assert "profiles/e2e-second/plugins/hermes-mobile-app-connector/plugin.yaml" in report["added"]
+
+    (nested_user / "keep.txt").unlink()
+    bad_nested = vpp.verify_home(str(home), snap)
+    assert not bad_nested["ok"]
+    assert "plugins/mnemosyne-wrapper/.install-notes/keep.txt" in bad_nested["deleted"]
+
+    (nested_user / "keep.txt").write_text("user-owned\n", encoding="utf-8")
+    _remove_link(home / "plugins" / ".install-user-link")
+    bad_link = vpp.verify_home(str(home), snap)
+    assert not bad_link["ok"]
+    assert "plugins/.install-user-link" in bad_link["deleted"]
+
+
+@pytest.mark.parametrize("marker_name", [
+    "default-plugins.installing-hermes-mobile-app-connector",
+    "default-plugins.placed-hermes-mobile-app-connector",
+    "left-core.installing-hermes-mobile-app-connector",
+    "left-core.placed-hermes-mobile-app-connector",
+])
+def test_in_flight_auto_plugin_install_excluded_while_sibling_user_plugins_protected(home, marker_name):
+    profile = home / "profiles" / "e2e-second"
+    plugins = profile / "plugins"
+    connector = plugins / "hermes-mobile-app-connector"
+    connector.mkdir(parents=True)
+    (connector / "plugin.yaml").write_text("name: hermes-mobile-app-connector\nversion: 2.0.2\n", encoding="utf-8")
+    _write_catalog_sidecar(connector, installed_at="2026-12-07T21:23:27Z")
+
+    user_plugin = plugins / "user-sibling"
+    user_plugin.mkdir(parents=True)
+    (user_plugin / "keep.txt").write_text("do-not-touch\n", encoding="utf-8")
+
+    (plugins / ".install-metadata.json").write_text(json.dumps({
+        "hermes-mobile-app-connector": {
+            "pinned": True,
+            "revision": "4dd02de3c380f04ec8980f18dd3df14fbfb4028c",
+            "source": "https://github.com/NousResearch/hermes-official-plugins#hermes-mobile-app-connector",
+            "catalog": {"name": "hermes-mobile-app-connector", "tier": "official"},
+        },
+        "user-sibling": {
+            "pinned": True,
+            "revision": "1" * 40,
+            "source": "https://example.com/user-sibling",
+        },
+    }, indent=2) + "\n", encoding="utf-8")
+
+    cache = profile / "cache"
+    cache.mkdir(parents=True)
+    marker = cache / marker_name
+    marker.write_text("", encoding="utf-8")
+
+    snap = vpp.snapshot_home(str(home))
+    assert not any("hermes-mobile-app-connector" in k for k in snap["entries"])
+    assert "profiles/e2e-second/plugins/user-sibling/keep.txt" in snap["entries"]
+
+    shutil.rmtree(connector)
+    connector.mkdir(parents=True)
+    (connector / "plugin.yaml").write_text("name: hermes-mobile-app-connector\nversion: 2.0.3\n", encoding="utf-8")
+    _write_catalog_sidecar(connector, sha="b" * 40, installed_at="2026-12-07T21:26:59Z")
+    (plugins / ".install-metadata.json").write_text(json.dumps({
+        "hermes-mobile-app-connector": {
+            "pinned": True,
+            "revision": "b" * 40,
+            "source": "https://github.com/NousResearch/hermes-official-plugins#hermes-mobile-app-connector",
+            "catalog": {"name": "hermes-mobile-app-connector", "tier": "official"},
+        },
+        "user-sibling": {
+            "pinned": True,
+            "revision": "1" * 40,
+            "source": "https://example.com/user-sibling",
+        },
+    }, indent=2) + "\n", encoding="utf-8")
+    marker.unlink()
+
+    report = vpp.verify_home(str(home), snap)
+    assert report["ok"], report
+    assert report["deleted"] == []
+    assert report["modified"] == {}
+
+    (user_plugin / "keep.txt").write_text("corrupted\n", encoding="utf-8")
+    bad = vpp.verify_home(str(home), snap)
+    assert not bad["ok"]
+    assert "profiles/e2e-second/plugins/user-sibling/keep.txt" in bad["modified"]
+
+
+def test_in_flight_marker_maps_catalog_name_to_different_directory_and_never_hides_post_snapshot_damage(home):
+    profile = home / "profiles" / "e2e-second"
+    plugins = profile / "plugins"
+    aliased = plugins / "mobile-connector-dir"
+    aliased.mkdir(parents=True)
+    (aliased / "plugin.yaml").write_text("name: mobile-connector-dir\n", encoding="utf-8")
+    _write_catalog_sidecar(aliased, catalog_name="hermes-mobile-app-connector")
+    (plugins / ".install-metadata.json").write_text(json.dumps({
+        "mobile-connector-dir": {"catalog": {"name": "hermes-mobile-app-connector"}},
+    }), encoding="utf-8")
+    cache = profile / "cache"
+    cache.mkdir(parents=True)
+    marker = cache / "default-plugins.installing-hermes-mobile-app-connector"
+    marker.write_text("", encoding="utf-8")
+
+    snap = vpp.snapshot_home(str(home))
+    assert not any("mobile-connector-dir" in k for k in snap["entries"])
+    marker.unlink()
+    _write_catalog_sidecar(aliased, catalog_name="hermes-mobile-app-connector", installed_at="2026-12-07T22:00:00Z")
+    assert vpp.verify_home(str(home), snap)["ok"]
+
+    settled_snap = vpp.snapshot_home(str(home))
+    assert "profiles/e2e-second/plugins/mobile-connector-dir/plugin.yaml" in settled_snap["entries"]
+    (home / "cache").mkdir(parents=True, exist_ok=True)
+    (home / "cache" / "default-plugins.installing-mnemosyne-wrapper").write_text("", encoding="utf-8")
+    bad = vpp.verify_home(str(home), settled_snap)
+    assert not bad["ok"]
+    assert "plugins/mnemosyne-wrapper/plugin.py" in bad["deleted"]
+
+
+def test_catalog_sidecar_timestamp_only_refresh_tolerated_but_semantic_tampering_fails(home):
+    plugin = home / "profiles" / "work" / "plugins" / "hermes-mobile-app-connector"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text("name: hermes-mobile-app-connector\n", encoding="utf-8")
+    _write_catalog_sidecar(plugin, installed_at="2026-12-07T21:23:27Z")
+
+    snap = vpp.snapshot_home(str(home))
+    key = "profiles/work/plugins/hermes-mobile-app-connector/.hermes-catalog.json"
+    assert key in snap["entries"]
+
+    _write_catalog_sidecar(plugin, installed_at="2026-12-07T21:26:59Z")
+    ok_report = vpp.verify_home(str(home), snap)
+    assert ok_report["ok"], ok_report
+    assert ok_report["modified"] == {}
+    assert key in ok_report["tolerated_modified"]
+
+    for mutation in (
+        lambda: _write_catalog_sidecar(plugin, sha="f" * 40, installed_at="2026-12-07T21:26:59Z"),
+        lambda: _write_catalog_sidecar(plugin, tier="community", installed_at="2026-12-07T21:26:59Z"),
+        lambda: _write_catalog_sidecar(plugin, repo="https://evil.example/repo", installed_at="2026-12-07T21:26:59Z"),
+        lambda: _write_catalog_sidecar(plugin, extra={"injected": True}, installed_at="2026-12-07T21:26:59Z"),
+        lambda: (plugin / ".hermes-catalog.json").write_text("{not-json", encoding="utf-8"),
+        lambda: (plugin / ".hermes-catalog.json").write_text(json.dumps({
+            "catalog_name": "hermes-mobile-app-connector",
+            "repo": "https://github.com/NousResearch/hermes-official-plugins",
+            "sha": "4dd02de3c380f04ec8980f18dd3df14fbfb4028c",
+            "tier": "official",
+        }) + "\n", encoding="utf-8"),
+    ):
+        mutation()
+        bad = vpp.verify_home(str(home), snap)
+        assert not bad["ok"]
+        assert key in bad["modified"]
+
+    (plugin / ".hermes-catalog.json").unlink()
+    deleted = vpp.verify_home(str(home), snap)
+    assert not deleted["ok"]
+    assert key in deleted["deleted"]
+
+
+def test_metadata_tolerances_stay_strict_for_nested_non_catalog_and_symlink_files(home, tmp_path):
+    nested_sidecar = home / "plugins" / "mnemosyne-wrapper" / "sub" / ".hermes-catalog.json"
+    nested_sidecar.parent.mkdir(parents=True)
+    _write_catalog_sidecar(nested_sidecar.parent, installed_at="2026-12-07T21:00:00Z")
+
+    non_catalog_sidecar = home / "plugins" / "mnemosyne-wrapper" / ".hermes-catalog.json"
+    non_catalog_sidecar.write_text(json.dumps({"custom": 1, "installed_at": "t1"}), encoding="utf-8")
+
+    nested_meta = home / "plugins" / "mnemosyne-wrapper" / ".install-metadata.json"
+    nested_meta.write_text(json.dumps({"a": 1}), encoding="utf-8")
+
+    snap = vpp.snapshot_home(str(home))
+    assert vpp.verify_home(str(home), snap)["tolerated_modified"] == []
+
+    _write_catalog_sidecar(nested_sidecar.parent, installed_at="2026-12-07T22:00:00Z")
+    non_catalog_sidecar.write_text(json.dumps({"custom": 1, "installed_at": "t2"}), encoding="utf-8")
+    nested_meta.write_text(json.dumps({"a": 1, "b": 2}), encoding="utf-8")
+
+    bad = vpp.verify_home(str(home), snap)
+    assert not bad["ok"]
+    assert "plugins/mnemosyne-wrapper/sub/.hermes-catalog.json" in bad["modified"]
+    assert "plugins/mnemosyne-wrapper/.hermes-catalog.json" in bad["modified"]
+    assert "plugins/mnemosyne-wrapper/.install-metadata.json" in bad["modified"]
+    assert bad["tolerated_modified"] == []
+
+
+@pytest.mark.platforms("posix")
+def test_symlink_replacement_of_catalog_sidecar_or_install_metadata_fails(home, tmp_path):
+    plugin = home / "plugins" / "hermes-mobile-app-connector"
+    plugin.mkdir(parents=True)
+    _write_catalog_sidecar(plugin, installed_at="2026-12-07T21:23:27Z")
+    meta = home / "plugins" / ".install-metadata.json"
+    meta.write_text(json.dumps({"user-plugin": {"revision": "a" * 40}}), encoding="utf-8")
+
+    snap = vpp.snapshot_home(str(home))
+
+    ext = tmp_path / "external-json"
+    ext.mkdir()
+    _write_catalog_sidecar(ext, installed_at="2026-12-07T21:26:59Z")
+    (plugin / ".hermes-catalog.json").unlink()
+    (plugin / ".hermes-catalog.json").symlink_to(ext / ".hermes-catalog.json")
+
+    (ext / ".install-metadata.json").write_text(
+        json.dumps({"user-plugin": {"revision": "a" * 40}, "extra": {"revision": "b" * 40}}),
+        encoding="utf-8",
+    )
+    meta.unlink()
+    meta.symlink_to(ext / ".install-metadata.json")
+
+    bad = vpp.verify_home(str(home), snap)
+    assert not bad["ok"]
+    assert "plugins/hermes-mobile-app-connector/.hermes-catalog.json" in bad["modified"]
+    assert "plugins/.install-metadata.json" in bad["modified"]
+    assert bad["tolerated_modified"] == []
+
+
+def test_external_profiles_dir_honors_staging_and_in_flight_rules(home, tmp_path):
+    ext_profiles = tmp_path / "alt-profiles"
+    p_home = ext_profiles / "e2e-ext"
+    (p_home / "plugins" / ".install-abc123" / "plugin").mkdir(parents=True)
+    (p_home / "plugins" / ".install-abc123" / "plugin" / "x.py").write_text("x\n", encoding="utf-8")
+    (p_home / "plugins" / "hermes-mobile-app-connector").mkdir(parents=True)
+    (p_home / "plugins" / "hermes-mobile-app-connector" / "plugin.yaml").write_text("name: x\n", encoding="utf-8")
+    (p_home / "plugins" / "user-ext").mkdir(parents=True)
+    (p_home / "plugins" / "user-ext" / "keep.txt").write_text("keep\n", encoding="utf-8")
+    (p_home / "cache").mkdir(parents=True)
+    marker = p_home / "cache" / "default-plugins.installing-hermes-mobile-app-connector"
+    marker.write_text("", encoding="utf-8")
+
+    snap = vpp.snapshot_home(str(home), str(ext_profiles))
+    snap["_profiles_dir"] = str(ext_profiles)
+    assert not any(".install-abc123" in k or "hermes-mobile-app-connector" in k for k in snap["entries"])
+    assert any(k.endswith("e2e-ext/plugins/user-ext/keep.txt") for k in snap["entries"])
+
+    shutil.rmtree(p_home / "plugins" / ".install-abc123")
+    shutil.rmtree(p_home / "plugins" / "hermes-mobile-app-connector")
+    marker.unlink()
+    assert vpp.verify_home(str(home), snap)["ok"]
+
+    (p_home / "plugins" / "user-ext" / "keep.txt").unlink()
+    assert not vpp.verify_home(str(home), snap)["ok"]
+
+
+def test_install_metadata_additive_update_tolerated_but_loss_or_tampering_fails(home):
+    meta = home / "plugins" / ".install-metadata.json"
+    initial = {
+        "user-plugin": {
+            "pinned": True,
+            "revision": "a" * 40,
+            "source": "https://example.com/user-plugin",
+        }
+    }
+    meta.write_text(json.dumps(initial, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    snap = vpp.snapshot_home(str(home))
+    assert "plugins/.install-metadata.json" in snap["entries"]
+
+    expanded = {
+        **initial,
+        "hermes-mobile-app-connector": {
+            "pinned": True,
+            "revision": "4dd02de3c380f04ec8980f18dd3df14fbfb4028c",
+            "source": "https://github.com/NousResearch/hermes-official-plugins#hermes-mobile-app-connector",
+        },
+    }
+    meta.write_text(json.dumps(expanded, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    ok_report = vpp.verify_home(str(home), snap)
+    assert ok_report["ok"], ok_report
+    assert ok_report["modified"] == {}
+    assert "plugins/.install-metadata.json" in ok_report["tolerated_modified"]
+
+    tampered = {
+        **expanded,
+        "user-plugin": {**initial["user-plugin"], "revision": "b" * 40},
+    }
+    meta.write_text(json.dumps(tampered, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    bad_tamper = vpp.verify_home(str(home), snap)
+    assert not bad_tamper["ok"]
+    assert "plugins/.install-metadata.json" in bad_tamper["modified"]
+
+    dropped = {"hermes-mobile-app-connector": expanded["hermes-mobile-app-connector"]}
+    meta.write_text(json.dumps(dropped, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    bad_drop = vpp.verify_home(str(home), snap)
+    assert not bad_drop["ok"]
+    assert "plugins/.install-metadata.json" in bad_drop["modified"]
+
+    meta.write_text("{corrupt", encoding="utf-8")
+    bad_corrupt = vpp.verify_home(str(home), snap)
+    assert not bad_corrupt["ok"]
+    assert "plugins/.install-metadata.json" in bad_corrupt["modified"]
+
+    meta.unlink()
+    bad_delete = vpp.verify_home(str(home), snap)
+    assert not bad_delete["ok"]
+    assert "plugins/.install-metadata.json" in bad_delete["deleted"]
+
+
+def test_cli_survives_default_plugin_background_install_and_sidecar_timestamp_refresh(home, tmp_path):
+    staging = home / "profiles" / "e2e-second" / "plugins" / ".install-tl0g1tpi" / "plugin" / ".git"
+    staging.mkdir(parents=True)
+    (staging / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+
+    settled = home / "plugins" / "hermes-mobile-app-connector"
+    settled.mkdir(parents=True)
+    (settled / "plugin.yaml").write_text("name: hermes-mobile-app-connector\n", encoding="utf-8")
+    _write_catalog_sidecar(settled, installed_at="2026-12-07T21:23:27Z")
+
+    snapshot = tmp_path / "snap.json"
+    report = tmp_path / "report.json"
+    r_snap = subprocess.run(
+        [sys.executable, VERIFIER, "snapshot", "--home", str(home), "--out", str(snapshot)],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert r_snap.returncode == 0, r_snap.stderr
+
+    shutil.rmtree(home / "profiles" / "e2e-second" / "plugins" / ".install-tl0g1tpi")
+    landed = home / "profiles" / "e2e-second" / "plugins" / "hermes-mobile-app-connector"
+    landed.mkdir(parents=True)
+    (landed / "plugin.yaml").write_text("name: hermes-mobile-app-connector\n", encoding="utf-8")
+    _write_catalog_sidecar(landed, installed_at="2026-12-07T21:26:59Z")
+    _write_catalog_sidecar(settled, installed_at="2026-12-07T21:26:59Z")
+
+    r_ver = subprocess.run(
+        [sys.executable, VERIFIER, "verify", "--home", str(home),
+         "--snapshot", str(snapshot), "--report", str(report)],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert r_ver.returncode == 0, r_ver.stderr
+    data = json.loads(report.read_text(encoding="utf-8-sig"))
+    assert data["ok"] is True
+    assert data["counts"]["deleted"] == 0
+    assert data["counts"]["modified"] == 0
+    assert data["counts"]["tolerated_modified"] == 1
+    assert "tolerated" in r_ver.stdout

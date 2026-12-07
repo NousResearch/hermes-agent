@@ -33,6 +33,7 @@ from tools.code_execution_env import _child_cwd_ladder, _resolve_child_cwd, _res
 from tools.code_execution_rpc import (
     _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, tool_errors_since,
 )
+from tools.connectors.reads import CONNECTOR_CALL, GRANT_PREFIX, sandbox_grants
 from tools.results import head_tail_split, truncation_notice
 
 logger = logging.getLogger(__name__)
@@ -156,7 +157,7 @@ def _missing_hermes_tools_import_hint(m, enabled_tools) -> str:
                 "If that import failed, the generated module may be stale or another "
                 "hermes_tools may be first on sys.path. Check hermes_tools.__file__ "
                 "and retry with reset=true.")
-    available = sorted(_sandbox_tools_for(enabled_tools))
+    available = sorted(t for t in _sandbox_tools_for(enabled_tools) if not t.startswith(GRANT_PREFIX))
     available_text = ", ".join(available) or "none"
     return (f"'{missing}' is not available inside the execute_code sandbox. "
             f"Importable tools here: {available_text}. For anything "
@@ -205,7 +206,46 @@ def generate_hermes_tools_module(enabled_tools: list[str],
     return header + "\n".join(
         f"def {name}({sig}):\n    {doc}\n    return _call({name!r}, {args_expr})\n"
         for name, (sig, doc, args_expr) in sorted(_TOOL_STUBS.items()) if name in set(enabled_tools)
-    )
+    ) + (_CONNECTOR_CALL_STUB if CONNECTOR_CALL in set(enabled_tools) else "")
+
+
+# Not a _TOOL_STUBS row: a failed read raises (by class) instead of returning an error dict, so a
+# check script cannot mistake "not signed in" for "nothing new".
+_CONNECTOR_CALL_STUB = '''
+class ConnectorError(Exception):
+    """A connector_call that did not return data; ``kind`` is not_signed_in, refused or failed."""
+
+    def __init__(self, message, kind="failed"):
+        super().__init__(message)
+        self.kind = kind
+
+
+class ConnectorNotSignedIn(ConnectorError):
+    """Not signed in, the account is not connected, or its sign-in expired: the user must fix it."""
+
+
+class ConnectorRefused(ConnectorError):
+    """Not a read-only tool, an unknown app/tool, or bad arguments: no retry fixes it."""
+
+
+class ConnectorCallFailed(ConnectorError):
+    """Any other failure (network, the app's own error); a later retry may work."""
+
+
+_CONNECTOR_ERRORS = {"not_signed_in": ConnectorNotSignedIn, "refused": ConnectorRefused}
+
+
+def connector_call(app: str, tool: str, account: str = None, mcp: bool = False, **args):
+    """One READ-ONLY call to a connected app tool (mcp=True: a tool of an MCP server in this profile).
+    Only read-only tools run (MCP readOnlyHint, or Hermes' hosted read list). Returns {"response",
+    "account"}; raises
+    ConnectorNotSignedIn / ConnectorRefused / ConnectorCallFailed."""
+    result = _call("connector_call", {"app": app, "tool": tool, "account": account, "mcp": mcp, "arguments": args})
+    if isinstance(result, dict) and "error" in result:
+        kind = result.get("connector_error") or "failed"
+        raise _CONNECTOR_ERRORS.get(kind, ConnectorCallFailed)(str(result["error"]), kind)
+    return result
+'''
 
 
 # ---- Shared helpers section (embedded in both transport headers) ----------
@@ -601,7 +641,7 @@ def _sandbox_tools_for(enabled_tools: Optional[list[str]]) -> frozenset:
     (SECURITY-CLASS-faf9d60580300e16 / #84271)."""
     if enabled_tools is None:
         return SANDBOX_ALLOWED_TOOLS
-    return frozenset(SANDBOX_ALLOWED_TOOLS & set(enabled_tools))
+    return frozenset(SANDBOX_ALLOWED_TOOLS & set(enabled_tools)) | sandbox_grants(enabled_tools)
 
 
 def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,

@@ -232,7 +232,12 @@ describe('floating chat identity chip', () => {
     $sessions.set([{ connection_id: 'local', id: 'regular-chat', message_count: 2, profile: 'research', title: 'Notes' } as never])
     renderInApp(<ChatView {...chatProps()} />)
 
+    const chip = screen.getByTestId('chat-agent-chip')
     expect(screen.getByText('research')).toBeTruthy()
+    // The floating chip stays inside the chat stage and is marked for the
+    // left-aligned placement CSS (HADESK-584) rather than the Simple band.
+    expect(chip.closest('[data-chat-surface]')).toBeTruthy()
+    expect(chip.closest('.chat-agent-chip-anchor')?.getAttribute('data-placement')).toBe('floating')
   })
 
   it('portals the chip into the Simple-mode band host', () => {

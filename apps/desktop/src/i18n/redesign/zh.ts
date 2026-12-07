@@ -7,6 +7,8 @@ export const zhRedesign: RedesignOverlay = {
     newResultsTitle: (count: number) => `${count} 条新的例行任务结果`
   },
   sharedMetrics: {
+    collectedReliability:
+      '应用状况：崩溃、启动与回复速度、更新、消息平台连接、各类型连接的机器数量、它们的登录与启动方式以及连接是否成功',
     collectedMilestones: '设置：完成了哪些步骤、提供商连接，以及技能、插件和例行任务的数量',
     collectedUsage: '智能体质量：未成功的编辑、出错的工具调用、卡住的循环、每个任务的成本',
     sending:

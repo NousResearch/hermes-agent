@@ -67,7 +67,7 @@ export function PortalAttachMenu({
         <DropdownMenuTrigger asChild>
           <Button
             aria-label={c.addFilesOrLinks}
-            className={cn(GHOST_ICON_BTN, 'portal-composer-add')}
+            className={cn(GHOST_ICON_BTN, 'portal-composer-attach')}
             disabled={disabled || !anyAction}
             size="icon"
             type="button"

@@ -23,7 +23,7 @@ import { type NativeTokenSet, tokenNeedsRefresh } from './native-oauth'
 import { createNativeTokenCoordinatorDeps } from './native-token-coordinator-deps'
 
 const URL_A = 'https://m1.cloud.example.test'
-const ROW_A: CloudRowIds = { accountId: 'u1:org1', machineId: 'm1' }
+const ROW_A: CloudRowIds = { accountId: 'u1:org1', machineId: 'm1', connectionId: 'night-owl' }
 
 interface Machine {
   id: string
@@ -62,6 +62,7 @@ function harness(
   const rows = new Map(Object.entries(options.rows ?? { [URL_A]: ROW_A }))
   const portalExchanges: string[] = []
   let gatewayUp = options.gateway ?? true
+  const background = { value: false }
   let minted = 0
 
   const call = async (path: string, request: LocalGatewayRequest) => {
@@ -106,7 +107,8 @@ function harness(
     localGateway: () => (gatewayUp ? call : null),
     rowIdsFor: url => rows.get(normalizeRemoteBaseUrl(url)) ?? null,
     normalizeBaseUrl: normalizeRemoteBaseUrl,
-    nowMs: () => clock.ms
+    nowMs: () => clock.ms,
+    background: () => background.value
   })
 
   const portal: CloudTokenRoute = {
@@ -151,6 +153,8 @@ function harness(
     tokenCalls,
     listings,
     portalExchanges,
+    background,
+    rows,
     setGateway: (up: boolean) => void (gatewayUp = up)
   }
 }
@@ -273,17 +277,37 @@ test('a non-HTTPS remote dashboardUrl in the listing does not confirm or mint a 
 })
 
 test.each([
-  ['portal_signin_required', 409, isCloudLoginRequired],
-  ['exchange_unsupported', 409, isCloudLoginRequired],
-  ['insufficient_scope', 403, isCloudLoginRequired],
-  ['cloud_scope_required', 502, isCloudLoginRequired],
-  ['org_selection_required', 502, isCloudLoginRequired],
-  ['invalid_target', 404, isCloudAgentAccessLost],
-  ['invalid_grant', 403, isCloudAgentAccessLost],
-  ['unknown_account', 404, isCloudAgentAccessLost]
+  ['invalid_target', 404],
+  ['invalid_grant', 403],
+  ['unknown_account', 404]
+])('a local gateway %s (%i) token refusal is lost access and clears the stale bearer', async (code, status) => {
+  let failNext = false
+  const h = harness({
+    tokenError: () =>
+      failNext ? httpStatusError(status, JSON.stringify({ detail: { code, message: `refused: ${code}` } })) : null
+  })
+
+  await expect(h.coordinator.ensure(URL_A)).resolves.toBe('PASS-1')
+
+  failNext = true
+  await expect(h.machines.mint(URL_A, 'm1', 'PASS-1')).rejects.toSatisfy(isCloudAgentAccessLost)
+  await expect(h.coordinator.ensure(URL_A, { forceRefresh: true, rejectedAccessToken: 'PASS-1' })).resolves.toBeNull()
+  expect(h.store.has(URL_A)).toBe(false)
+})
+
+// A login the portal refuses a pass to (made before the Cloud consent, expired, no team) reaches the
+// caller as the Webapp relay's own refusal: same code, the row's id, the portal's reason. Swallowed
+// into "not signed in", the dial fell back to the machine's cookie and showed a hand-added gateway's
+// "uses OAuth, but you are not signed in" instead of the Nous sign-in prompt.
+test.each([
+  ['portal_signin_required', 409],
+  ['exchange_unsupported', 409],
+  ['insufficient_scope', 403],
+  ['cloud_scope_required', 502],
+  ['org_selection_required', 502]
 ])(
-  'a local gateway %s (%i) token refusal classifies as auth rejection and clears the stale bearer',
-  async (code, status, predicate) => {
+  'a local gateway %s (%i) token refusal surfaces as cloud_signin_required and clears the bearer',
+  async (code, status) => {
     let failNext = false
     const h = harness({
       tokenError: () =>
@@ -291,12 +315,18 @@ test.each([
     })
 
     await expect(h.coordinator.ensure(URL_A)).resolves.toBe('PASS-1')
-    expect(h.store.has(URL_A)).toBe(true)
 
     failNext = true
-    await expect(h.machines.mint(URL_A, 'm1', 'PASS-1')).rejects.toSatisfy(predicate)
-    await expect(h.coordinator.ensure(URL_A, { forceRefresh: true, rejectedAccessToken: 'PASS-1' })).resolves.toBeNull()
+    const error = await h.coordinator
+      .ensure(URL_A, { forceRefresh: true, rejectedAccessToken: 'PASS-1' })
+      .catch((e: unknown) => e)
+
+    expect(isCloudLoginRequired(error)).toBe(true)
+    const body = JSON.parse((error as Error).message.slice((error as Error).message.indexOf('{')))
+    expect(body).toMatchObject({ error: 'cloud_signin_required', connection_id: 'night-owl', reason: code })
     expect(h.store.has(URL_A)).toBe(false)
+    // A first exchange with nothing stored says the same, never "not signed in".
+    await expect(h.coordinator.ensure(URL_A)).rejects.toSatisfy(isCloudLoginRequired)
   }
 )
 
@@ -342,4 +372,47 @@ test('the roster defers when the gateway listing is errored or stale after a fai
   h.clock.ms += 60_000
   await expect(h.machines.shouldDeferRoster(row)).resolves.toBe(true)
   await expect(h.machines.confirmedMachineId(URL_A)).resolves.toBe('m1')
+})
+
+// Background polling (the roster) used to re-ask the refused pass every ~5 s: 83 portal exchanges in
+// four minutes. A refused login is parked like the Webapp's dial: only a request the user made asks
+// again, and a good mint lifts the park.
+test('a refused login is not re-asked by background polls until a request the user made asks', async () => {
+  let refuse = true
+  const h = harness({
+    tokenError: () =>
+      refuse
+        ? httpStatusError(403, JSON.stringify({ detail: { code: 'insufficient_scope', message: 'no scope' } }))
+        : null
+  })
+
+  await expect(h.coordinator.ensure(URL_A)).rejects.toSatisfy(isCloudLoginRequired)
+  expect(h.tokenCalls()).toHaveLength(1)
+
+  h.background.value = true
+  for (let poll = 0; poll < 5; poll++) {
+    await expect(h.coordinator.ensure(URL_A)).rejects.toSatisfy(isCloudLoginRequired)
+  }
+  expect(h.tokenCalls()).toHaveLength(1)
+
+  refuse = false
+  h.background.value = false
+  await expect(h.coordinator.ensure(URL_A)).resolves.toBe('PASS-1')
+  expect(h.tokenCalls()).toHaveLength(2)
+})
+
+// The park belongs to the binding that was refused: the same machine id now bound to another saved
+// row (a reassigned binding) is a new ask, even from a background poll.
+test('a refused login parks only its own binding, not a reassigned machine', async () => {
+  const h = harness({
+    tokenError: () => httpStatusError(403, JSON.stringify({ detail: { code: 'insufficient_scope', message: 'no' } }))
+  })
+
+  await expect(h.coordinator.ensure(URL_A)).rejects.toSatisfy(isCloudLoginRequired)
+  expect(h.tokenCalls()).toHaveLength(1)
+
+  h.background.value = true
+  h.rows.set(normalizeRemoteBaseUrl(URL_A), { ...ROW_A, connectionId: 'night-owl-moved' })
+  await expect(h.coordinator.ensure(URL_A)).rejects.toSatisfy(isCloudLoginRequired)
+  expect(h.tokenCalls()).toHaveLength(2)
 })

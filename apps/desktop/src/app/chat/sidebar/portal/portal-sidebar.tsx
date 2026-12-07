@@ -14,7 +14,9 @@ import {
 
 import { $sessionTileDragging } from '@/components/pane-shell/tree/store'
 import { Sidebar, SidebarContent } from '@/components/ui/sidebar'
+import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { forkParentId } from '@/lib/session-branch-tree'
 import {
   $portalAgentChatOrder,
   agentSidebarKey,
@@ -71,6 +73,7 @@ import { arrangeAgentChats } from './agent-chat-order'
 import { CreateAccountCard } from './create-account-card'
 import { PortalAgentProjects } from './portal-agent-projects'
 import { PortalBotAgentDialogs } from './portal-bot-agent-items'
+import { countPortalTopLevelClusters } from './portal-branch-groups'
 import { PortalCreateProjectDialog } from './portal-create-project-dialog'
 import { PortalActiveFilterBar } from './portal-filter-menu'
 import {
@@ -210,7 +213,7 @@ function isOwnerSessionPinned(
 
 function resolveAgentProjectSessions(
   agentProjects: ReturnType<typeof agentPortalProjectsFor>,
-  agentSessions: readonly { id: string; cwd?: string | null; project_id?: string | null }[],
+  agentSessions: readonly SessionInfo[],
   backendOwnerMap?: ReadonlyMap<string, string>,
   options?: {
     backendSupportsProjectId?: boolean
@@ -219,7 +222,6 @@ function resolveAgentProjectSessions(
   }
 ): { looseCount: number; map: Map<string, string | null> } {
   const map = new Map<string, string | null>()
-  let looseCount = 0
 
   for (const row of agentSessions) {
     const optimistic =
@@ -231,13 +233,46 @@ function resolveAgentProjectSessions(
       optimistic
     })
     map.set(row.id, pid)
+  }
+
+  // Keep a branch without its own explicit project assignment beside its parent's project.
+  const byId = new Map<string, string>()
+
+  for (const row of agentSessions) {
+    const pid = map.get(row.id)
 
     if (!pid) {
-      looseCount += 1
+      continue
+    }
+
+    byId.set(row.id, pid)
+
+    if (row._lineage_root_id?.trim()) {
+      byId.set(row._lineage_root_id.trim(), pid)
     }
   }
 
-  return { looseCount, map }
+  const loose: SessionInfo[] = []
+
+  for (const row of agentSessions) {
+    let pid = map.get(row.id) ?? null
+
+    if (!pid && row.project_id !== '') {
+      const parentId = forkParentId(row)
+      const inherited = parentId ? byId.get(parentId) : undefined
+
+      if (inherited) {
+        pid = inherited
+        map.set(row.id, inherited)
+      }
+    }
+
+    if (!pid) {
+      loose.push(row)
+    }
+  }
+
+  return { looseCount: countPortalTopLevelClusters(loose), map }
 }
 
 function countExpandedProjectRows(
@@ -394,10 +429,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       return
     }
 
-    const timer = window.setTimeout(
-      () => void refreshProjectTree().finally(() => void scanAndRecordRepos()),
-      1_200
-    )
+    const timer = window.setTimeout(() => void refreshProjectTree().finally(() => void scanAndRecordRepos()), 1_200)
 
     return () => window.clearTimeout(timer)
   }, [activeConnection, activeProfile, gatewayState])
@@ -756,6 +788,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
               const allAgentSessionIds =
                 allSessionIdsByOwner.get(ownerBucketKey(owner.connectionId, owner.profile)) ?? NO_SESSION_IDS
+              const looseClusterCount = countPortalTopLevelClusters(looseSessions)
 
               return (
                 <div className="portal-agent-sessions">
@@ -773,8 +806,13 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                       projectLoading={projectLoading}
                       projectLoadingMore={projectLoadingMore}
                       projects={agentProjects.projects}
-                      renderChats={projectChats => (
-                        <SimplifiedSessionList {...shared} searching={searching} sessions={projectChats} />
+                      renderChats={(projectChats, worktreeTags) => (
+                        <SimplifiedSessionList
+                          {...shared}
+                          branchTags={worktreeTags}
+                          searching={searching}
+                          sessions={projectChats}
+                        />
                       )}
                       searching={searching || filtering}
                       sessionsByProject={sessionsByProject}
@@ -789,7 +827,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                         baseLimit,
                         hasMore: agentHasMore(agent),
                         key,
-                        loaded: looseSessions.length,
+                        loaded: looseClusterCount,
                         loading: loading || loadingMore,
                         loadMore,
                         setExtraChats: setExtraChatsByAgent
@@ -803,7 +841,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                         }),
                       onShowMore: () =>
                         setExtraChatsByAgent(current => {
-                          const remaining = Math.max(0, looseSessions.length - (baseLimit + (current[key] ?? 0)))
+                          const remaining = Math.max(0, looseClusterCount - (baseLimit + (current[key] ?? 0)))
 
                           return { ...current, [key]: (current[key] ?? 0) + computeShowMoreStep(remaining) }
                         }),
@@ -814,8 +852,8 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                             : {
                                 ...current,
                                 [key]: Math.max(
-                                  looseSessions.length - baseLimit,
-                                  computeShowMoreStep(looseSessions.length - baseLimit)
+                                  looseClusterCount - baseLimit,
+                                  computeShowMoreStep(looseClusterCount - baseLimit)
                                 )
                               }
                         )
@@ -877,7 +915,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
           filtering={filtering}
           onRetry={() => void props.onRetrySessions()}
           pendingSearch={searching && search.pending}
-          showSkeletons={loading && rows.length === 0}
+          showSkeletons={loading && rows.length === 0 && (showArchived || all.length === 0)}
         />
       </SidebarContent>
       <ProjectDialog />

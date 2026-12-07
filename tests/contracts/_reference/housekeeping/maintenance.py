@@ -47,7 +47,7 @@ from session_rules.session_ids import new_session_id
 
 from .._authority import authority_state
 from .._lease_fence import _lease_rows, lease_guarded
-from .._lineage_intent import direct_lineage_kind
+from .._lineage_intent import continues_compression, direct_lineage_kind, pinned_tail
 from ..backend import InMemoryBackend, register_repository
 from ..conversation import _turn_policy as policy
 from ..conversation.transcript_store import _messages_namespace, _Transcript, insert_rows, newest_transcript_timestamp
@@ -216,28 +216,11 @@ class InMemoryMaintenance:
         stamps = [stamp for stamp in (row.get("last_activity_at"), _epoch(newest_transcript_timestamp(self._backend, self._scope, row["session_id"]))) if stamp is not None]
         return max(stamps) if stamps else row["started_at"].timestamp()
 
-    @staticmethod
-    def _continues(child: Mapping[str, Any], parent: Optional[Mapping[str, Any]]) -> bool:
-        """The continuation edge: the parent ended by compression and the child is not a tool session nor a branch, delegate or reset fork of it."""
-        if parent is None or parent.get("end_reason") != END_REASON_COMPRESSION or child.get("source") == "tool":
-            return False
-        if direct_lineage_kind(child) not in (None, SessionLineageKind.NONE):
-            return False
-        config = child.get("model_config") or {}
-        return all(config.get(marker) != parent["session_id"] for marker in ("_branched_from", "_delegate_from", "_reset_from"))
+    _continues = staticmethod(continues_compression)
 
     def _pinned_tail(self) -> set[str]:
         """Unpinned continuations a pinned segment covers."""
-        table = self._rows()
-        tail: set[str] = set()
-        frontier = [sid for sid, row in table.items() if row.get("pinned")]
-        while frontier:
-            parent = table[frontier.pop()]
-            for sid, row in table.items():
-                if sid not in tail and row.get("parent_session_id") == parent["session_id"] and self._continues(row, parent):
-                    tail.add(sid)
-                    frontier.append(sid)
-        return tail
+        return pinned_tail(self._rows())
 
     # ── prune selection ───────────────────────────────────────────────────
 

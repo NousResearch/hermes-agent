@@ -7,6 +7,8 @@ export const zhHantRedesign: RedesignOverlay = {
     newResultsTitle: (count: number) => `${count} 則新的例行任務結果`
   },
   sharedMetrics: {
+    collectedReliability:
+      '應用程式健康狀態：當機、啟動與回覆速度、更新、訊息平台連線、各類型連線的機器數量、它們的登入與啟動方式以及連線是否成功',
     collectedMilestones: '設定：完成了哪些步驟、提供方連線、技能、外掛和例行任務的數量',
     collectedUsage: '智慧體品質：未成功的編輯、損壞的工具呼叫、卡住的迴圈、每個任務的成本',
     sending:

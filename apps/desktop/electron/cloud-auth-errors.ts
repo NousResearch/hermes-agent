@@ -1,3 +1,9 @@
+import {
+  type CloudSignInIpcFacts,
+  type CloudSignInIpcSentinel,
+  cloudSignInIpcSentinel
+} from '../../shared/src/cloud-signin-ipc'
+
 /**
  * The two Hermes Cloud auth verdicts every cloud surface must agree on:
  *
@@ -48,6 +54,46 @@ export function cloudLoginRequiredError(message: string, cause?: unknown): Cloud
   }
 
   return error
+}
+
+/**
+ * The local gateway will not mint a Cloud machine's pass for this Hermes's Nous login (a login made
+ * before the Cloud consent, an expired one, one without a team): only a new Nous sign-in helps. It
+ * stays a needsCloudLogin verdict for main's classifiers and carries its facts (`cloudSignIn`: the
+ * row's id, the portal's `reason`); IPC handlers resolve it as the structured sentinel
+ * (`withCloudSignInSentinel`), so the renderer never reads a refusal from message text.
+ */
+export const CLOUD_SIGNIN_REQUIRED = 'cloud_signin_required'
+
+export type CloudSignInRequiredError = CloudLoginRequiredError & {
+  cloudSignIn: CloudSignInIpcFacts
+  cloudSignInRequired: true
+}
+
+export function cloudSignInRequiredError(
+  connectionId: string,
+  reason: string,
+  detail: string,
+  cause?: unknown
+): CloudSignInRequiredError {
+  const body = { error: CLOUD_SIGNIN_REQUIRED, connection_id: connectionId, detail, reason }
+  const error = cloudLoginRequiredError(`409: ${JSON.stringify(body)}`, cause) as CloudSignInRequiredError
+  error.cloudSignInRequired = true
+  error.cloudSignIn = { connectionId, detail, reason }
+
+  return error
+}
+
+/** What an IPC handler resolves with for a refused Nous login (preload turns it back into the
+ *  structured rejection, `apps/shared/src/cloud-signin-ipc.ts`); null for any other failure. */
+export function cloudSignInIpcSentinelOf(error: unknown): CloudSignInIpcSentinel | null {
+  return isCloudSignInRequired(error) ? cloudSignInIpcSentinel(error.cloudSignIn) : null
+}
+
+export function isCloudSignInRequired(error: unknown): error is CloudSignInRequiredError {
+  return Boolean(
+    error && typeof error === 'object' && (error as { cloudSignInRequired?: unknown }).cloudSignInRequired === true
+  )
 }
 
 export function cloudAgentAccessLostError(cause?: unknown): CloudAgentAccessLostError {
@@ -144,3 +190,29 @@ export function isCloudDiscoveryUnavailable(error: unknown): boolean {
     (error as { cloudDiscoveryUnavailable?: unknown }).cloudDiscoveryUnavailable === true
   )
 }
+
+/** An IPC handler that resolves a refused Nous login as the sentinel instead of rejecting. */
+export function withCloudSignInSentinel<A extends unknown[], R>(
+  handler: (...args: A) => Promise<R>
+): (...args: A) => Promise<CloudSignInIpcSentinel | R> {
+  return async (...args: A) => {
+    try {
+      return await handler(...args)
+    } catch (error) {
+      const sentinel = cloudSignInIpcSentinelOf(error)
+
+      if (sentinel) {
+        return sentinel
+      }
+
+      throw error
+    }
+  }
+}
+
+/** A boot failure only a new sign-in ends: the gateway's own re-auth (*isReauth*), or a Cloud
+ *  machine's refused Nous login. Neither is retried by the boot loop. */
+export function needsNewSignIn(error: unknown, isReauth: (error: unknown) => boolean): boolean {
+  return isReauth(error) || isCloudSignInRequired(error)
+}
+

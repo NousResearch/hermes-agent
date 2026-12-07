@@ -44,6 +44,15 @@ import { $workspaceMode } from '@/components/pane-shell/workspace-scope'
 import { KEYBIND_ACTION_IDS, KEYBIND_READONLY } from '@/lib/keybinds/actions'
 import { readJson, writeJson } from '@/lib/storage'
 
+import {
+  activateConnectionScope,
+  flushConnectionDays,
+  noteConnectionInUse,
+  purgeConnectionMetrics,
+  releaseConnectionScope,
+  renameConnectionMetricsScope,
+  setConnectionMetricsPermit
+} from './desktop-connection-metrics'
 import { sendDesktopDaily } from './desktop-metrics-daily'
 import { type DesktopFrameConsent, DesktopFrameMetrics } from './desktop-metrics-frames'
 import { IA_ACTION_IDS } from './ia-metrics-contract'
@@ -1273,6 +1282,7 @@ export function noteInteraction(now = Date.now(), mode: DesktopMode = $workspace
   const gap = lastInteractionAt ? now - lastInteractionAt : 0
 
   lastInteractionAt = now
+  noteBoundConnection(now)
 
   void withState(current => {
     const entry = (current.today.modes[mode] ??= { activeMs: 0, messages: 0 })
@@ -1631,6 +1641,7 @@ export function flushDesktopMetrics(): void {
   }
 
   void flushPendingDays()
+  void flushConnectionDays(request, scope)
   void drainRendererCrashes()
 }
 
@@ -1662,11 +1673,22 @@ function forgetInMemory(): void {
   frameMetrics = null
 }
 
+// Connection counts ride the same consent permit as the frame collector.
+setConnectionMetricsPermit(() => desktopMetricsEnabled() && frameMetrics?.isCurrent() === true)
+
+/** The user worked in the bound scope today (only while its collection is on). */
+function noteBoundConnection(now?: number): void {
+  if (boundOwner !== null) {
+    void noteConnectionInUse(scope, boundOwner.slice(0, boundOwner.lastIndexOf('|')) || null, now)
+  }
+}
+
 function closeDesktopMetricsGate(decided: boolean): void {
   if (decided) {
     preConsent = null
   }
 
+  releaseConnectionScope('drop')
   $desktopMetricsGate.set('off')
   forgetInMemory()
   tellMain(false)
@@ -1688,6 +1710,8 @@ export async function captureDesktopMetricsGate(profileScope?: string): Promise<
 
   async function withdrawCapturedConsent(decided: boolean): Promise<boolean> {
     const currentOwner = ownsView() && sameCohort(DesktopFrameMetrics.capture(key))
+
+    void purgeConnectionMetrics(ownerScope)
 
     if (currentOwner) {
       closeDesktopMetricsGate(decided)
@@ -1757,6 +1781,7 @@ function setDesktopMetricsGate(next: Exclude<DesktopMetricsGate, 'off'>, capture
   $desktopMetricsGate.set(next)
 
   if (next !== 'on') {
+    releaseConnectionScope('drop')
     frameMetrics?.stop()
     frameMetrics = null
   }
@@ -1769,6 +1794,7 @@ function setDesktopMetricsGate(next: Exclude<DesktopMetricsGate, 'off'>, capture
     frameMetrics = new DesktopFrameMetrics(stateKey(), captured)
     frameMetrics.track(visibleMaxSpanMs)
     tellMain(true)
+    void activateConnectionScope(scope)
     flushDesktopMetrics()
     held.forEach(replay => replay())
   }
@@ -1809,6 +1835,7 @@ $apiRequestScope.listen((next, previous) => {
 
   // Publication revokes this owner's authority immediately; keep its counters under its own key.
   void persistBufferedMetrics(true)
+  releaseConnectionScope('hold')
   boundOwner = null
   request = null
   preConsent = null
@@ -1831,6 +1858,7 @@ export function dropDesktopMetricsForProfile(profile: string, connectionId = 'lo
       $desktopMetricsGate.set(null)
     }
 
+    void purgeConnectionMetrics(scopeKey(`${connection}|${profile}`))
     void DesktopFrameMetrics.purge(key)
   }
 }
@@ -1852,6 +1880,7 @@ export async function migrateDesktopMetricsForProfile(from: string, to: string):
       $desktopMetricsGate.set(null)
     }
 
+    void renameConnectionMetricsScope(scopeKey(`${connection}|${from}`), scopeKey(`${connection}|${to}`))
     await DesktopFrameMetrics.migrate(oldKey, newKey)
   }
 }
@@ -1868,6 +1897,10 @@ export function tickDesktopMetrics(): void {
 
   void persistBufferedMetrics(false)
   void flushPendingDays()
+
+  if (desktopMetricsEnabled() && request && frameMetrics?.isCurrent()) {
+    void flushConnectionDays(request, scope)
+  }
 }
 /** Test-only: write buffered counters locally without draining the outbox. */
 export function persistDesktopMetricsForTests(): void {

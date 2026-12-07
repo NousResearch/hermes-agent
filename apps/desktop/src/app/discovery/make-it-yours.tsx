@@ -91,34 +91,10 @@ export function MakeItYours() {
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(syncScrollEdges)
     observer?.observe(el)
 
-    // Native non-passive wheel listener forwards vertical wheel movement horizontally across the
-    // artwork track while it has room, then lets vertical page scrolling resume at either edge.
-    const onWheel = (event: WheelEvent) => {
-      if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) {
-        return
-      }
-
-      const maxScroll = el.scrollWidth - el.clientWidth
-
-      if (maxScroll <= 1) {
-        return
-      }
-
-      const next = Math.min(maxScroll, Math.max(0, el.scrollLeft + event.deltaY))
-
-      if (next !== el.scrollLeft) {
-        event.preventDefault()
-        el.scrollLeft = next
-        syncScrollEdges()
-      }
-    }
-
-    el.addEventListener('wheel', onWheel, { passive: false })
-
-    return () => {
-      observer?.disconnect()
-      el.removeEventListener('wheel', onWheel)
-    }
+    // No wheel handler: vertical wheel input belongs to the page. The strip
+    // scrolls natively on horizontal gestures (trackpad swipe, shift+wheel) and
+    // from the previous/next buttons; onScroll keeps those buttons current.
+    return () => observer?.disconnect()
   }, [orderedItems, ownsArtwork, syncScrollEdges])
 
   const scrollTrack = (direction: -1 | 1) => {

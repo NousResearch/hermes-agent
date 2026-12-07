@@ -1566,6 +1566,17 @@ export function newBrowserTab() {
   selectRightRailTab(id)
 }
 
+/** A link's "Open in in-app browser": a NEW Browser tab, like a browser's
+ *  "Open link in new tab". A plain click and every agent open still navigate
+ *  the Browser you are looking at (`browserTabFor`) so tool calls never stack
+ *  tabs, but picking the menu row is asking for another one: it used to
+ *  replace the page already open. The fresh tab is the active Browser, so the
+ *  open lands in it. */
+export function openUrlInNewBrowserTab(url: string, label: string) {
+  newBrowserTab()
+  openPreview({ kind: 'url', label, source: url, url })
+}
+
 /** Pin or unpin a preview tab. Pinned tabs render in EVERY session — the
  *  explicit cross-session workspace; unpinning returns it to its session
  *  (adopting the current one when the tab never had an owner). */

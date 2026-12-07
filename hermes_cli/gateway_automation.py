@@ -123,8 +123,9 @@ class GatewayGoalManager(_Remote):
     def clear_subgoals(self):
         return self._rpc("clear_subgoals")
 
-    def add_gate(self, command, *, timeout_seconds=None, max_retries=None):
-        kwargs = {k: v for k, v in (("timeout_seconds", timeout_seconds), ("max_retries", max_retries)) if v}
+    def add_gate(self, command, *, timeout_seconds=None, max_retries=None, freeze=None):
+        kwargs = {k: v for k, v in (("timeout_seconds", timeout_seconds), ("max_retries", max_retries),
+                                    ("freeze", list(freeze or ()))) if v}
         return self._rpc("add_gate", command, **kwargs)
 
     def remove_gate(self, index_1based):

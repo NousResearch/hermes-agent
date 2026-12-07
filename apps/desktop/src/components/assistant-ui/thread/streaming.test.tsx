@@ -19,6 +19,7 @@ import { $shellChoice } from '@/store/shell-variant'
 import { stubThreadEnvironment, stubThreadViewportSize, ThreadRuntime } from '../test-utils'
 
 import { MESSAGE_PARTS_COMPONENTS } from './message-parts'
+import { __resetReasoningDisclosureMemoryForTests } from './reasoning-disclosure-memory'
 
 import { Thread } from '.'
 
@@ -438,6 +439,8 @@ function DismissibleErrorHarness({ onDismissError }: { onDismissError: (messageI
 describe('assistant-ui streaming renderer', () => {
   beforeEach(() => {
     resizeObservers.clear()
+    // A block watched running in an earlier case keeps its live preview open on remount.
+    __resetReasoningDisclosureMemoryForTests()
     $reasoningCollapsedByDefault.set(false)
     setShowReasoningFromConfig(undefined)
     $activeSessionId.set(null)

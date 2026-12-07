@@ -10,7 +10,15 @@ import { $tabStripDefault, setTabStripDefault } from '@/store/tabstrip-prefs'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
 import type { GroupNode } from '../model'
-import { $layoutTree, $treeDragging, NEW_SESSION_DRAG, SESSION_TILE_DRAG } from '../store'
+import {
+  $hiddenStripTabs,
+  $hiddenTreePanes,
+  $layoutTree,
+  $treeDragging,
+  NEW_SESSION_DRAG,
+  SESSION_TILE_DRAG,
+  setStripTabHidden
+} from '../store'
 
 import { TreeGroup } from './tree-group'
 
@@ -571,6 +579,108 @@ describe('TreeGroup', () => {
 
     fireEvent.click(screen.getByRole('menuitem', { name: /^show tabs/i }))
     expect(($layoutTree.get() as GroupNode).tabStrip).toBe('always')
+    $layoutTree.set(null)
+  })
+
+  // The strip's empty space is the ZONE's, not a tab's: it used to open the
+  // active tab's whole menu (its own rows, Reload, Close, Close others...).
+  it('opens the zone menu, not the active tab menu, from the strip gap', () => {
+    vi.stubGlobal('CSS', { escape: (value: string) => value })
+    stubMenuDomApis()
+    $shellChoice.set(false)
+
+    const disposers = ['tool-a', 'tool-b'].map(id =>
+      registry.register({
+        area: 'panes',
+        data: { placement: 'main', tabLead: () => <svg data-icon={id} />, tabMenuPrefix: () => <div role="menuitem">Pin {id}</div> },
+        id,
+        render: () => <div>{id}</div>,
+        title: id
+      })
+    )
+
+    disposePane = () => disposers.forEach(dispose => dispose())
+
+    const node: GroupNode = { active: 'tool-b', id: 'gap-zone', panes: ['tool-a', 'tool-b'], tabStrip: 'always', type: 'group' }
+
+    $layoutTree.set(node)
+    render(<TreeGroup node={node} parentAxis="column" />)
+
+    const rows = () => screen.getAllByRole('menuitem').map(item => item.textContent?.trim())
+
+    fireEvent.contextMenu(globalThis.document.querySelector('[data-zone-tabstrip="gap-zone"]')!, { button: 2 })
+    expect(rows()).not.toEqual(expect.arrayContaining(['Pin tool-b']))
+    expect(rows()).not.toEqual(expect.arrayContaining(['Reload']))
+    expect(rows().filter(row => /^close/i.test(row ?? ''))).toEqual(['Close all'])
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+
+    // A tab still answers with its own menu, from its icon (an SVG) too.
+    fireEvent.contextMenu(globalThis.document.querySelector('[data-tree-tab="tool-b"] svg[data-icon="tool-b"]')!, { button: 2 })
+    expect(rows()).toEqual(expect.arrayContaining(['Pin tool-b', 'Reload', 'Close', 'Close others']))
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+
+    // A touch hold opens the menu with no contextmenu event, so its own press
+    // decides: a body hold after a gap right-click is the tab's menu again.
+    vi.useFakeTimers()
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockReturnValue({ addEventListener: vi.fn(), matches: true, removeEventListener: vi.fn() })
+    )
+    globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    const hold = (target: Element) =>
+      act(() => {
+        fireEvent.pointerDown(target, { button: 0, pointerType: 'touch' })
+        vi.advanceTimersByTime(800)
+        fireEvent.pointerUp(target, { button: 0, pointerType: 'touch' })
+      })
+
+    fireEvent.contextMenu(globalThis.document.querySelector('[data-zone-tabstrip="gap-zone"]')!, { button: 2 })
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    hold(screen.getByText('tool-b', { selector: '[data-zone-body] div' }))
+    expect(rows()).toEqual(expect.arrayContaining(['Pin tool-b', 'Reload']))
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+
+    // A tap INSIDE the (portaled) menu is not a new target: Close on the
+    // inactive tab's menu closes that tab, not the active one.
+    fireEvent.contextMenu(globalThis.document.querySelector('[data-tree-tab="tool-a"]')!, { button: 2 })
+
+    const close = screen.getByRole('menuitem', { name: /^close$/i })
+
+    fireEvent.pointerDown(close, { button: 0, pointerType: 'touch' })
+    fireEvent.click(close)
+    expect(($layoutTree.get() as GroupNode).panes).toEqual(['tool-b'])
+    $layoutTree.set(null)
+  })
+
+  // The setter refuses to hide a zone's last visible tab, so the menu must not
+  // offer that row (it used to, then toasted "Last tab stays").
+  it('offers no Hide row for the zone last visible hide-only tab', () => {
+    vi.stubGlobal('CSS', { escape: (value: string) => value })
+    stubMenuDomApis()
+    $shellChoice.set(false)
+
+    const disposers = ['chats', 'bots'].map(id =>
+      registry.register({ area: 'panes', data: { hideOnly: true, placement: 'left' }, id, render: () => <div>{id}</div>, title: id })
+    )
+
+    disposePane = () => {
+      disposers.forEach(dispose => dispose())
+      $hiddenStripTabs.set(new Set())
+      $hiddenTreePanes.set(new Set())
+    }
+
+    const node: GroupNode = { active: 'chats', id: 'side-zone', panes: ['chats', 'bots'], tabStrip: 'always', type: 'group' }
+
+    $layoutTree.set(node)
+    expect(setStripTabHidden('bots', true)).toBe(true)
+    render(<TreeGroup node={node} parentAxis="row" />)
+    fireEvent.contextMenu(globalThis.document.querySelector('[data-tree-tab="chats"]')!, { button: 2 })
+
+    const rows = screen.getAllByRole('menuitem').map(item => item.textContent?.trim())
+
+    expect(rows).toContain('Show bots')
+    expect(rows).not.toContain('Hide chats')
     $layoutTree.set(null)
   })
 

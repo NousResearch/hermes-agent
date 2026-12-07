@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { atom } from 'nanostores'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { openSession } from '@/app/open-session'
 import type { SessionInfo } from '@/hermes'
 import { notify } from '@/store/notifications'
 import {
@@ -15,9 +16,13 @@ import {
 import type * as PortalProjectsSync from '@/store/portal-projects-sync'
 import { moveSessionToPortalProjectSynced, restorePortalSessionMembershipSynced } from '@/store/portal-projects-sync'
 import { refreshProjectTree } from '@/store/projects'
+import { $selectedStoredSessionId } from '@/store/session'
+import { $sessionTiles } from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
+
+const windowState = vi.hoisted(() => ({ canOpenSessionWindow: false }))
 
 afterEach(() => {
   cleanup()
@@ -25,6 +30,9 @@ afterEach(() => {
   $portalAgentProjects.set({})
   $portalProjectBackendSupport.set({})
   $portalProjectSessions.set({})
+  $selectedStoredSessionId.set(null)
+  $sessionTiles.set([])
+  windowState.canOpenSessionWindow = false
 })
 
 // Exercises the real SessionActionsMenu end-to-end (no DropdownMenu mock) so
@@ -66,6 +74,7 @@ vi.mock('@/i18n', () => ({
         },
         row: {
           archive: 'Archive',
+          alreadyOpen: 'Already open',
           branchFrom: 'Branch from here',
           copyId: 'Copy ID',
           copyIdFailed: 'Failed to copy ID',
@@ -73,6 +82,9 @@ vi.mock('@/i18n', () => ({
           deleteTitle: 'Delete session?',
           deleting: 'Deleting…',
           deleted: 'Session deleted',
+          newWindow: 'New window',
+          openInNewTab: 'Open in new tab',
+          openInNewTabAlreadyOpen: 'Open in new tab, unavailable, already open',
           export: 'Export',
           hideTabBar: 'Hide tab bar',
           markRead: 'Mark as read',
@@ -92,6 +104,7 @@ vi.mock('@/i18n', () => ({
     }
   })
 }))
+vi.mock('@/app/open-session', () => ({ openSession: vi.fn() }))
 vi.mock('@/lib/haptics', () => ({ triggerHaptic: vi.fn() }))
 vi.mock('@/lib/profile-color', () => ({ PROFILE_SWATCHES: [] }))
 vi.mock('@/lib/session-export', () => ({ exportSession: vi.fn() }))
@@ -116,8 +129,11 @@ vi.mock('@/store/session', () => ({
   $messagingSessions: atom<unknown[]>([]),
   $selectedStoredSessionId: atom<null | string>(null),
   $sessions: atom<unknown[]>([]),
+  $unlistedSessionOwnerRows: atom<unknown[]>([]),
   $unreadFinishedSessionIds: atom<string[]>([]),
+  getSessionOwnerHints: vi.fn(() => []),
   markSessionRead: vi.fn(),
+  ownerLookupSessionRows: vi.fn(() => []),
   sessionMatchesStoredId: vi.fn(() => false),
   sessionPinId: vi.fn((s: { id: string }) => s.id),
   setSessions: vi.fn()
@@ -134,7 +150,7 @@ vi.mock('@/store/session-states', () => ({
 }))
 vi.mock('@/store/windows', () => ({
   canOpenSessionInTerminal: () => false,
-  canOpenSessionWindow: () => false,
+  canOpenSessionWindow: () => windowState.canOpenSessionWindow,
   isBrowserWindow: () => false,
   isHudWindow: () => false,
   isSecondaryWindow: () => false,
@@ -168,6 +184,110 @@ describe('SessionActionsMenu', () => {
     expect(await screen.findByRole('menu')).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /rename/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /archive/i })).toBeTruthy()
+  })
+
+  it('leads an unopened row menu with an enabled Open in new tab, above New window', async () => {
+    windowState.canOpenSessionWindow = true
+    vi.mocked(openSession).mockClear()
+
+    renderMenu()
+
+    const trigger = screen.getByRole('button', { name: 'Session actions' })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+
+    const openInNewTab = await screen.findByRole('menuitem', { name: 'Open in new tab' })
+    const items = screen.getAllByRole('menuitem')
+
+    expect(items[0]).toBe(openInNewTab)
+    expect(items[1]).toBe(screen.getByRole('menuitem', { name: 'New window' }))
+    expect(openInNewTab.getAttribute('aria-disabled')).toBeNull()
+    expect(within(openInNewTab).queryByText('Already open')).toBeNull()
+
+    fireEvent.click(openInNewTab)
+    expect(vi.mocked(openSession).mock.calls[0]?.slice(0, 3)).toEqual(['s1', expect.any(Function), 'tab'])
+  })
+
+  it.each([
+    ['the main view', () => $selectedStoredSessionId.set('s1')],
+    ['a tab tile', () => $sessionTiles.set([{ storedSessionId: 's1' }])]
+  ])('keeps Open in new tab first but disabled with an Already open hint when open in %s', async (_where, markOpen) => {
+    windowState.canOpenSessionWindow = true
+    markOpen()
+    vi.mocked(openSession).mockClear()
+
+    const { unmount } = renderMenu()
+
+    const trigger = screen.getByRole('button', { name: 'Session actions' })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+
+    const openInNewTab = await screen.findByRole('menuitem', {
+      name: 'Open in new tab, unavailable, already open'
+    })
+
+    expect(screen.getAllByRole('menuitem')[0]).toBe(openInNewTab)
+    expect(openInNewTab.getAttribute('aria-disabled')).toBe('true')
+    expect(within(openInNewTab).getByText('Already open')).toBeTruthy()
+    // The old label is gone, so the state is only expressed by the disabled hint.
+    expect(screen.queryByRole('menuitem', { name: 'Open in new tab' })).toBeNull()
+
+    // Classic menus must grow to the content so neither the label nor the hint wraps,
+    // and the hint's leading space/margin follow the writing direction (RTL-safe).
+    const menu = screen.getByRole('menu')
+    expect(menu.className).toContain('w-max')
+    expect(menu.className).toContain('min-w-40')
+    const hint = within(openInNewTab).getByText('Already open')
+    expect(hint.className).toContain('ms-auto')
+    expect(hint.className).toContain('shrink-0')
+    expect(hint.className).toContain('ps-4')
+    expect(hint.className).toContain('whitespace-nowrap')
+    expect(hint.className).not.toContain('ml-auto')
+    expect(within(openInNewTab).getByText('Open in new tab').className).toContain('whitespace-nowrap')
+
+    fireEvent.click(openInNewTab)
+    expect(openSession).not.toHaveBeenCalled()
+
+    unmount()
+
+    // The right-click menu shares the item construction, so it shows the same state.
+    render(
+      <SessionContextMenu sessionId="s1" title="My session">
+        <button aria-label="Session row" type="button">
+          Row
+        </button>
+      </SessionContextMenu>
+    )
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Session row' }))
+
+    const contextItem = await screen.findByRole('menuitem', {
+      name: 'Open in new tab, unavailable, already open'
+    })
+    expect(contextItem.getAttribute('aria-disabled')).toBe('true')
+    expect(within(contextItem).getByText('Already open')).toBeTruthy()
+  })
+
+  it('omits Open in new tab entirely from a tab surface menu', async () => {
+    windowState.canOpenSessionWindow = true
+
+    render(
+      <SessionActionsMenu sessionId="s1" surface="tab" tabPaneId="pane-1" title="My session">
+        <button aria-label="Session actions" type="button">
+          ⋮
+        </button>
+      </SessionActionsMenu>
+    )
+
+    const trigger = screen.getByRole('button', { name: 'Session actions' })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+
+    await screen.findByRole('menu')
+    expect(screen.queryByRole('menuitem', { name: /open in new tab/i })).toBeNull()
+    expect(screen.getByRole('menuitem', { name: 'New window' })).toBeTruthy()
   })
 
   it('opens the rename dialog focused on its input, not the row trigger', async () => {

@@ -12,6 +12,7 @@ import {
   isProviderFilterApplied,
   isTaskFilterApplied,
   modelPickerKey,
+  providerDisplayName,
   recordRecentModel,
   resetRecentModels
 } from '../filter-state'
@@ -152,5 +153,19 @@ describe('model picker filter state', () => {
       modelPickerKey('google', 'alpha'),
       modelPickerKey('google', 'beta')
     ])
+  })
+
+  it('capitalizes bare lowercase custom provider names without changing other labels', () => {
+    expect(providerDisplayName('custom')).toBe('Custom')
+    expect(providerDisplayName('Anthropic')).toBe('Anthropic')
+    expect(providerDisplayName('Custom endpoint')).toBe('Custom endpoint')
+    expect(providerDisplayName('xAI')).toBe('xAI')
+    expect(
+      describeProviderFilter(
+        { ...DEFAULT_MODEL_PICKER_FILTER_STATE, providerId: 'custom' },
+        [{ name: 'custom', slug: 'custom' }],
+        copy
+      )
+    ).toContain('Custom')
   })
 })

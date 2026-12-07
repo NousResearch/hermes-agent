@@ -201,6 +201,17 @@ def bare_custom_owner(base_url: Optional[str], config: Optional[dict] = None) ->
         (m for m in same_url if not entry_declares_credential(m[1])), None)
 
 
+def bare_custom_withheld(base_url: Optional[str], config: Optional[dict] = None) -> bool:
+    """Whether ``base_url`` has entries that :func:`bare_custom_owner` all ruled another account's:
+    none lends the bare route its pool, so the model block must send its own key."""
+    from agent import credential_pool as cp
+    if config is None:
+        config = cp._load_config_safe() or {}
+    url = cp._norm_url(base_url)
+    shared = any(url and cp._norm_url(e.get("base_url")) == url for _, e in cp._iter_custom_providers(config))
+    return shared and bare_custom_owner(url, config) is None
+
+
 def _model_block_credential(config: dict, url: str) -> Optional[tuple[str, str]]:
     """``(api_key, key_env)`` a ``provider: custom`` model block on ``url`` declares, else None."""
     from agent.credential_pool import _norm_url

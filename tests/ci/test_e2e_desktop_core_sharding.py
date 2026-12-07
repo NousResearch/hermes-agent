@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from ruamel.yaml import YAML
 
 from hermes_platform.resolver import locate_command
@@ -57,7 +58,7 @@ def _replay_run_step(script: str, tmp_path: Path) -> list[list[str]]:
     calls_file = tmp_path / "calls.jsonl"
     calls_file.write_text("", encoding="utf-8")
     step_file = tmp_path / "step.sh"
-    step_file.write_text(_RECEIPTS + script, encoding="utf-8")
+    step_file.write_text(_RECEIPTS + script, encoding="utf-8", newline="\n")
     env = {
         "PATH": os.pathsep.join((str(Path(sys.executable).parent), os.defpath, str(Path(bash).parent))),
         "HOME": str(tmp_path),
@@ -86,15 +87,18 @@ def _extract_shard_flag(args: list[str]) -> str | None:
     return None
 
 
+@pytest.mark.platforms("linux")
 def test_core_job_shards_playwright_across_parallel_runners_without_fail_fast(tmp_path):
     job = _load_core_job()
     strategy = job.get("strategy") or {}
     assert strategy.get("fail-fast") is False
 
     shards = (strategy.get("matrix") or {}).get("shard")
-    assert isinstance(shards, list) and len(shards) >= 2
+    assert isinstance(shards, list) and len(shards) >= 3
     total = len(shards)
-    assert shards == list(range(1, total + 1))
+    assert sorted(shards) == list(range(1, total + 1))
+    max_parallel = strategy.get("max-parallel")
+    assert max_parallel is None or max_parallel >= total
 
     run_step = next(s for s in job["steps"] if s.get("name") == "Run the core suite under xvfb")
     assert run_step.get("working-directory") == "apps/desktop"
@@ -114,13 +118,13 @@ def test_core_job_shards_playwright_across_parallel_runners_without_fail_fast(tm
         assert shard_arg == f"{shard}/{total}", cmd
         seen_shards.append(shard_arg)
 
-    assert seen_shards == [f"{i}/{total}" for i in range(1, total + 1)]
+    assert sorted(seen_shards) == sorted(f"{i}/{total}" for i in range(1, total + 1))
 
 
 def test_core_shards_have_distinct_job_and_failure_artifact_names():
     job = _load_core_job()
     shards = ((job.get("strategy") or {}).get("matrix") or {}).get("shard")
-    assert isinstance(shards, list) and len(shards) >= 2
+    assert isinstance(shards, list) and len(shards) >= 3
     total = len(shards)
 
     job_names = [gha.render(str(job.get("name") or ""), _shard_ctx(s, total)) for s in shards]

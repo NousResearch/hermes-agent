@@ -136,6 +136,7 @@ import {
   createPrimaryRecoveryHandler,
   createWakeRecovery,
   type ReconnectAttemptSource,
+  userWakeOpts,
   type WakeSignalSource
 } from './wake-recovery'
 import { type BootStage, decideBootRetry, mintBootGatewayWsUrl } from './webapp-boot-mint-retry'
@@ -607,9 +608,9 @@ export function useGatewayBoot({
             ? (desktop.getConnectionFor?.({
                 connectionId: primaryConnection.connectionId,
                 profile: primaryConnection.profile,
-                ...(source === 'manual' && { wake: true })
+                ...userWakeOpts(source)
               }) ?? Promise.reject(new Error('Registry gateway connection is unavailable')))
-            : desktop.getConnection(primaryConnection?.profile, source === 'manual' ? { wake: true } : undefined),
+            : desktop.getConnection(primaryConnection?.profile, userWakeOpts(source)),
           RECONNECT_ATTEMPT_TIMEOUT_MS,
           'Timed out reconnecting to Hermes backend'
         )

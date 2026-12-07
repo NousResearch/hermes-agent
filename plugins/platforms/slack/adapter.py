@@ -6389,33 +6389,42 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     # could exfiltrate it to ANY host; the private-IP SSRF check cannot close that hole.
     _SLACK_CDN_HOST_SUFFIXES = (".slack.com", ".slack-files.com")
     _SLACK_CDN_EXACT_HOSTS = frozenset({"slack.com", "slack-files.com"})
+    # Every Slack host also serves the Web API, and Slack's router rewrites paths in undocumented
+    # ways (``\`` as ``/``, ``..;x`` as ``..``, ``/intl/<locale>/`` stripped), so only the file
+    # routes ``url_private[_download]`` and thumbnails use may carry the token (centaur#2164).
+    _SLACK_FILE_PATH_ROOTS = frozenset({"files-pri", "files-tmb"})
 
     @classmethod
     def _is_slack_cdn_url(cls, url: str) -> bool:
-        """Return True when *url* is an https URL on a Slack CDN host."""
+        """Return True when *url* is an https URL on a Slack CDN host with a Slack file path."""
         from urllib.parse import urlsplit
         try:
             parsed = urlsplit(url)  # urlparse would hide a last segment's ";..." from .path
         except ValueError:
             return False
+        return cls._is_slack_host(parsed) and cls._is_slack_file_path(parsed.path)
+
+    @classmethod
+    def _is_slack_host(cls, parsed) -> bool:
         host = (parsed.hostname or "").lower().rstrip(".")
         return bool(host) and parsed.scheme == "https" and (
-            host in cls._SLACK_CDN_EXACT_HOSTS or host.endswith(cls._SLACK_CDN_HOST_SUFFIXES)
-        ) and not cls._is_slack_web_api_path(parsed.path)
+            host in cls._SLACK_CDN_EXACT_HOSTS or host.endswith(cls._SLACK_CDN_HOST_SUFFIXES))
 
-    @staticmethod
-    def _is_slack_web_api_path(path: str) -> bool:
-        """True when *path* reaches Slack's Web API (``/api/<method>``) once Slack normalizes it.
-        Every allowlisted host (files-origin.slack.com included) also serves the Web API, so a
-        forged file URL would otherwise spend the bot token on any method (centaur#2164). Slack
-        decodes %-escapes, treats ``\\`` as ``/``, collapses ``//``, drops ``;params`` from a
-        segment (``..;x`` is ``..``) and resolves dot segments before routing."""
-        import posixpath
+    @classmethod
+    def _is_slack_file_path(cls, path: str) -> bool:
+        """True for ``/files-pri/...`` or ``/files-tmb/...`` with no dot segment, read the way Slack
+        reads it (%-decoded, ``\\`` as ``/``, ``;params`` dropped from each segment)."""
         from urllib.parse import unquote
-        path = re.sub(r"[/\\]+", "/", unquote(path or "/"))
-        path = re.sub(r";[^/]*", "", path)
-        first = posixpath.normpath("/" + path).lstrip("/").split("/", 1)[0]
-        return first.lower() == "api"
+        path = re.sub(r"[/\\]+", "/", unquote(path))
+        segments = re.sub(r";[^/]*", "", path).strip("/").split("/")
+        return segments[0] in cls._SLACK_FILE_PATH_ROOTS and not {".", ".."} & set(segments)
+
+    @classmethod
+    def _is_slack_signin_redirect(cls, url: str) -> bool:
+        """Slack answers a file the token can't read with a redirect to ``https://<team>.slack.com/?redir=...``."""
+        from urllib.parse import urlsplit
+        parsed = urlsplit(url)
+        return cls._is_slack_host(parsed) and parsed.path in ("", "/")
 
     def _resolve_download_token(self, url: str, team_id: str = "") -> str:
         """Download token: explicit team_id, else the team parsed from ``files-pri/<TEAM>-<FILE>/``
@@ -6469,6 +6478,10 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                                 "Blocked unsafe Slack file redirect (SSRF protection): "
                                 f"{safe_url_for_log(target)}")
                         if not self._is_slack_cdn_url(target):
+                            if self._is_slack_signin_redirect(target):
+                                raise ValueError(
+                                    f"Slack returned HTML instead of {html_label} (sign-in redirect); "
+                                    "check bot token scopes and file permissions")
                             raise ValueError(
                                 "Blocked non-Slack-CDN file redirect (token-exfiltration protection): "
                                 f"{safe_url_for_log(target)}")

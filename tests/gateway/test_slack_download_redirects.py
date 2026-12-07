@@ -132,12 +132,31 @@ def test_relative_redirects_allow_three_hops(adapter, install_transport):
         requests.append(request)
         assert request.headers["Authorization"] == f"Bearer {TOKEN}"
         if len(requests) <= 3:
-            return httpx.Response(302, headers={"location": f"/hop-{len(requests)}"})
+            return httpx.Response(302, headers={"location": f"/files-pri/TSECOND-F123/hop-{len(requests)}"})
         return httpx.Response(200, content=IMAGE)
 
     install_transport(serve)
     assert asyncio.run(adapter._download_slack_file_bytes(START)) == IMAGE
-    assert [request.url.path for request in requests[1:]] == ["/hop-1", "/hop-2", "/hop-3"]
+    assert [request.url.path for request in requests[1:]] == [
+        f"/files-pri/TSECOND-F123/hop-{n}" for n in (1, 2, 3)]
+
+
+@pytest.mark.parametrize("target, error", [
+    # A file the token can't read: Slack sends the client to its sign-in page.
+    ("https://acme.slack.com/?redir=%2Ffiles-pri%2FTSECOND-F123%2Fimage.png", "HTML instead of"),
+    ("https://files-origin.slack.com/intl/en-gb/api/auth.test", "Blocked non-Slack-CDN"),
+])
+def test_redirect_off_file_routes_never_carries_bearer(adapter, install_transport, target, error):
+    requests = []
+
+    def serve(request):
+        requests.append(request)
+        return httpx.Response(302, headers={"location": target})
+
+    install_transport(serve)
+    with pytest.raises(ValueError, match=error):
+        asyncio.run(adapter._download_slack_file_bytes(START))
+    assert [str(request.url) for request in requests] == [START]
 
 
 def test_redirect_loop_is_bounded(adapter, install_transport):

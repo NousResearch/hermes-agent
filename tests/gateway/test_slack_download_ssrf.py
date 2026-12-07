@@ -109,9 +109,9 @@ def test_redirect_guard_is_wired(monkeypatch, method_name):
 
     self = _fake_adapter()
     method = getattr(self, method_name)
-    args = ("https://files.slack.com/x.jpg", ".jpg") \
+    args = ("https://files.slack.com/files-pri/T1-F1/x.jpg", ".jpg") \
         if method_name == "_download_slack_file" \
-        else ("https://files.slack.com/x.jpg",)
+        else ("https://files.slack.com/files-pri/T1-F1/x.jpg",)
 
     # The fake client raises when .get() is called; we only care that the
     # client was constructed with the redirect guard hook.
@@ -156,6 +156,12 @@ def test_redirect_guard_is_wired(monkeypatch, method_name):
     ("https://slack.com/.;/api/auth.test", False),
     ("https://slack.com/x/..;/api/auth.test", False),
     ("https://slack.com/x;\\..\\api\\auth.test", False),
+    # Slack strips /intl/<locale>/ before routing (probed live: invalid_auth), so only file
+    # routes pass; any other path on a Slack host is refused.
+    ("https://slack.com/intl/en-gb/api/auth.test", False),
+    ("https://slack.com/files-pri/T1-F1/..;/..;/intl/en-gb/api/auth.test", False),
+    ("https://api.slack.com/scim/v2/Users", False),
+    ("https://files.slack.com/report.pdf", False),
     ("https://files.slack.com/files-pri/T0123-F0456/api.pdf", True),
     ("https://files.slack.com/files-pri/T0123-F0456/download/report.pdf", True),
     ("https://files-origin.slack.com/files-pri/T0123-F0456/image.png", True),

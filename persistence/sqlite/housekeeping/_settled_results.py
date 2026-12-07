@@ -25,7 +25,7 @@ def _state(conn):
     saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (STATE_KEY,)).fetchone()
     try:
         state = json.loads(saved[0])
-        if (type(state['seq']) is int
+        if (type(state['seq']) is int and isinstance(state['marks'], list)
                 and all(key.isdecimal() and (at is None or isinstance(at, (int, float)))
                         for key, at in state['waiting'].items())
                 and all(isinstance(at, (int, float)) and type(top) is int for at, top in state['marks'])):
@@ -102,10 +102,10 @@ def compact_settled_results(conn, older_than=RETRY_HORIZON_S, *, max_rows=MAX_RO
     if mark_due:
         _record_mark(conn, state, now)
         aged = _due(state, now, older_than)[1]
-    waiting, compacted, spent = state['waiting'], 0, 0
+    waiting, visited, compacted, spent = state['waiting'], 0, 0, 0
 
     def full():
-        return compacted >= max_rows or (compacted > 0 and spent >= max_chars)
+        return visited >= max_rows or (compacted > 0 and spent >= max_chars)
 
     if aged is not None:
         state['marks'] = state['marks'][state['marks'].index(aged):]
@@ -116,14 +116,17 @@ def compact_settled_results(conn, older_than=RETRY_HORIZON_S, *, max_rows=MAX_RO
             if full():
                 break
             state['seq'] = seq
-            if str(seq) not in waiting and (size := _compact(conn, admission_id)):
-                compacted, spent = compacted + 1, spent + size
+            if str(seq) not in waiting:
+                visited += 1
+                if size := _compact(conn, admission_id):
+                    compacted, spent = compacted + 1, spent + size
         else:
             if len(fresh) < max_rows:
                 state['seq'] = aged[1]
     for seq in _ready_waiting(state, now, older_than):
         if full():
             break
+        visited += 1
         row = conn.execute("SELECT admission_id, status='terminal' AND outcome IS NOT ? FROM session_admissions "
                            "WHERE seq=?", (STEERING, seq)).fetchone()
         if row is not None and not row[1]:

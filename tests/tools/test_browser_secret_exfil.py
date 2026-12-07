@@ -81,6 +81,8 @@ class TestKeyPrefixedUrlSlugs:
 
     def test_news_slug_passes_every_url_guard(self):
         for url in ("https://www.example-news.com/sk-hynix-to-build-new-fab",
+                    "https://www.example-news.com/2026/sk-hynix-to-build-new-fab.html",
+                    "https://www.example-news.com/sk-hynix-to-build-new-fab.html?utm=x.y",
                     "https://www.reuters.com/technology/sk-hynix-earnings-2026-12-04/"):
             assert _refusals(url) == (False, False), url
 
@@ -108,7 +110,8 @@ class TestKeyPrefixedUrlSlugs:
         for url in ("https://sk-xlyzwqpkmj.evil.example/",
                     "https://sk-1234-5678-9012-3456.attacker.com/",
                     "https://sk-hynix-news.example.com/a",
-                    "https://news.example/sk-hynix.fab.plans"):
+                    "https://news.example/sk-hynix.fab.plans",
+                    "https://news.example/sk-hynix-fab.html.evil/x"):
             assert _refusals(url) == (True, True), url
 
     def test_word_slug_carrying_a_held_secret_refused(self, monkeypatch):

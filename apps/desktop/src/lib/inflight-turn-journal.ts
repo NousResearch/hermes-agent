@@ -852,6 +852,70 @@ function hasCompletedCommittedReply(messages: ChatMessage[]): boolean {
   )
 }
 
+interface TailSliceMergeInput {
+  baseMessages: ChatMessage[]
+  remainder: ChatMessage[]
+  start: number
+  end: number
+  keepPending: boolean
+  emptyResult: InFlightRecoveryResult
+}
+
+function mergeTailIntoSlice(input: TailSliceMergeInput): InFlightRecoveryResult {
+  const { baseMessages, remainder, start, end, keepPending, emptyResult } = input
+  const lastJournalRow = remainder.findLast(assistantHasRecoverableContent) ?? null
+
+  const projectionIndex = baseMessages.findLastIndex(
+    (message, index) =>
+      index >= start &&
+      index < end &&
+      message.role === 'assistant' &&
+      !message.interim &&
+      isLiveProjectionRow(message)
+  )
+
+  if (projectionIndex < 0) {
+    if (remainder.length === 0) {
+      return emptyResult
+    }
+
+    return {
+      applied: true,
+      caughtUp: false,
+      messages: [
+        ...baseMessages.slice(0, end),
+        ...withoutBaseIds(remainder, baseMessages),
+        ...baseMessages.slice(end)
+      ],
+      // Only a running turn keeps a stream target; recovered metadata retains
+      // the journal independently until durable completion is observed.
+      streamId: keepPending ? (lastJournalRow?.id ?? null) : null,
+      turnStartedAt: null
+    }
+  }
+
+  // Backend projection row present (text-only): overlay the journal's
+  // structure onto it instead of treating it as "caught up" — that is how
+  // locally recorded tool progress used to get dropped.
+  const projection = baseMessages[projectionIndex]
+  const merged = lastJournalRow ? overlayProjectionRow(projection, lastJournalRow) : projection
+  const sealedRows = remainder.filter(message => message !== lastJournalRow && assistantHasRecoverableContent(message))
+
+  return {
+    applied: true,
+    caughtUp: false,
+    messages: [
+      ...baseMessages.slice(0, projectionIndex),
+      ...withoutBaseIds(sealedRows, baseMessages),
+      merged,
+      ...baseMessages.slice(projectionIndex + 1)
+    ],
+    // Idle recovered output must not reopen a streaming bubble.
+    streamId: keepPending ? merged.id : null,
+    turnStartedAt: null
+  }
+}
+
 function mergePageTruncatedTurn(
   baseMessages: ChatMessage[],
   tailAssistants: ChatMessage[],
@@ -873,41 +937,14 @@ function mergePageTruncatedTurn(
     return { ...noop, caughtUp: true }
   }
 
-  const lastJournalRow = remainder.findLast(assistantHasRecoverableContent) ?? null
-  const projectionIndex = baseMessages.findLastIndex(
-    message => message.role === 'assistant' && !message.interim && isLiveProjectionRow(message)
-  )
-
-  if (projectionIndex < 0) {
-    if (remainder.length === 0) {
-      return keepPending ? noop : { ...noop, caughtUp: true }
-    }
-
-    return {
-      applied: true,
-      caughtUp: false,
-      messages: [...baseMessages, ...withoutBaseIds(remainder, baseMessages)],
-      streamId: keepPending ? (lastJournalRow?.id ?? null) : null,
-      turnStartedAt: null
-    }
-  }
-
-  const projection = baseMessages[projectionIndex]
-  const merged = lastJournalRow ? overlayProjectionRow(projection, lastJournalRow) : projection
-  const sealedRows = remainder.filter(message => message !== lastJournalRow && assistantHasRecoverableContent(message))
-
-  return {
-    applied: true,
-    caughtUp: false,
-    messages: [
-      ...baseMessages.slice(0, projectionIndex),
-      ...withoutBaseIds(sealedRows, baseMessages),
-      merged,
-      ...baseMessages.slice(projectionIndex + 1)
-    ],
-    streamId: keepPending ? merged.id : null,
-    turnStartedAt: null
-  }
+  return mergeTailIntoSlice({
+    baseMessages,
+    remainder,
+    start: 0,
+    end: baseMessages.length,
+    keepPending,
+    emptyResult: keepPending ? noop : { ...noop, caughtUp: true }
+  })
 }
 
 function mergeUnmatchedTail(
@@ -982,8 +1019,8 @@ export function mergeInFlightMessages(
     }
   }
 
-  let tailAssistants = tail.slice(tailUserIndex + 1)
-  let lastJournalRow = tailAssistants.findLast(assistantHasRecoverableContent) ?? null
+  const tailAssistants = tail.slice(tailUserIndex + 1)
+  const lastJournalRow = tailAssistants.findLast(assistantHasRecoverableContent) ?? null
 
   if (matchingUserIndex < 0) {
     return mergeUnmatchedTail(baseMessages, tail, tailAssistants, lastJournalRow, Boolean(options.keepPending), noop)
@@ -993,80 +1030,21 @@ export function mergeInFlightMessages(
   const end = nextUserIndex < 0 ? baseMessages.length : nextUserIndex
   const afterUser = baseMessages.slice(matchingUserIndex + 1, end)
 
-  const completedReply = afterUser.find(
-    message =>
-      assistantHasRecoverableContent(message) &&
-      isCommittedRow(message) &&
-      (message.durableComplete === true ||
-        (message.durableComplete === undefined &&
-          !message.interim &&
-          !message.parts.some(part => part.type === 'tool-call')))
-  )
-
-  if (completedReply) {
+  if (hasCompletedCommittedReply(afterUser)) {
     // A final reply, not merely a persisted tool round, supersedes this tail.
     return { ...noop, caughtUp: true }
   }
 
-  tailAssistants = withoutCoveredAssistantPrefix(afterUser.filter(isCommittedRow), tailAssistants)
-  lastJournalRow = tailAssistants.findLast(assistantHasRecoverableContent) ?? null
+  const remainder = withoutCoveredAssistantPrefix(afterUser.filter(isCommittedRow), tailAssistants)
 
-  const projectionIndex = baseMessages.findLastIndex(
-    (message, index) =>
-      index > matchingUserIndex &&
-      index < end &&
-      message.role === 'assistant' &&
-      !message.interim &&
-      isLiveProjectionRow(message)
-  )
-
-  if (projectionIndex < 0) {
-    if (tailAssistants.length === 0) {
-      return noop
-    }
-
-    const streamId = lastJournalRow?.id ?? null
-
-    return {
-      applied: true,
-      caughtUp: false,
-      messages: [
-        ...baseMessages.slice(0, end),
-        ...withoutBaseIds(tailAssistants, baseMessages),
-        ...baseMessages.slice(end)
-      ],
-      // Only a running turn keeps a stream target; recovered metadata retains
-      // the journal independently until durable completion is observed.
-      streamId: options.keepPending ? streamId : null,
-      turnStartedAt: null
-    }
-  }
-
-  // Backend projection row present (text-only): overlay the journal's
-  // structure onto it instead of treating it as "caught up" — that is how
-  // locally recorded tool progress used to get dropped.
-  const projection = baseMessages[projectionIndex]
-  const merged = lastJournalRow ? overlayProjectionRow(projection, lastJournalRow) : projection
-
-  const sealedRows = tailAssistants.filter(
-    message => message !== lastJournalRow && assistantHasRecoverableContent(message)
-  )
-
-  const messages = [
-    ...baseMessages.slice(0, projectionIndex),
-    ...withoutBaseIds(sealedRows, baseMessages),
-    merged,
-    ...baseMessages.slice(projectionIndex + 1)
-  ]
-
-  return {
-    applied: true,
-    caughtUp: false,
-    messages,
-    // Idle recovered output must not reopen a streaming bubble.
-    streamId: options.keepPending ? merged.id : null,
-    turnStartedAt: null
-  }
+  return mergeTailIntoSlice({
+    baseMessages,
+    remainder,
+    start: matchingUserIndex + 1,
+    end,
+    keepPending: Boolean(options.keepPending),
+    emptyResult: noop
+  })
 }
 
 const persistTimers = new Map<string, { cancel: () => void; dueAt: number }>()

@@ -9,6 +9,7 @@ import hashlib
 import itertools
 import json
 import os
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -72,21 +73,24 @@ def skin_etag(payload: dict) -> str:
 #: stale entry is never served (the key includes the signature). The payload is shared and read-only
 #: by convention — consumers serialise it.
 _skin_resolution: dict[tuple, tuple[dict, str]] = {}
+_skin_resolution_lock = threading.Lock()
 _SKIN_RESOLUTION_MAX = 8
 
 
 def resolve_skin_with_etag() -> tuple[dict, str]:
     """``(skin, etag)`` for the active skin, resolved at most once per skin signature."""
-    key = (str(_watcher_home()), _skin_sig(), resolve_skin)
-    hit = _skin_resolution.get(key)
-    if hit is not None:
-        return hit
-    payload = resolve_skin()
-    resolved = (payload, skin_etag(payload) if isinstance(payload, dict) else "")
-    if len(_skin_resolution) >= _SKIN_RESOLUTION_MAX:
-        _skin_resolution.clear()  # homes/skins that moved away never come back to this exact sig
-    _skin_resolution[key] = resolved
-    return resolved
+    resolver = resolve_skin
+    key = (str(_watcher_home()), _skin_sig(), resolver)
+    with _skin_resolution_lock:
+        hit = _skin_resolution.get(key)
+        if hit is not None:
+            return hit
+        payload = resolver()
+        resolved = (payload, skin_etag(payload) if isinstance(payload, dict) else "")
+        if len(_skin_resolution) >= _SKIN_RESOLUTION_MAX:
+            _skin_resolution.clear()  # homes/skins that moved away never come back to this exact sig
+        _skin_resolution[key] = resolved
+        return resolved
 
 
 # (name, user-file mtime) of the last skin broadcast: ``skin.changed`` fires on a name

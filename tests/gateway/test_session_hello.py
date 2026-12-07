@@ -335,6 +335,87 @@ def test_malformed_display_or_skin_config_falls_back_to_default_skin_for_ready_a
     assert ready["skin_etag"] == etag
 
 
+def test_concurrent_skin_resolution_runs_the_resolver_once(tmp_path, monkeypatch):
+    """Simultaneous reconnects to an uncached skin serialize lookup-resolve-store so the skin
+    engine runs once and every caller shares the same ``(skin, etag)``."""
+    import threading
+    from tui_gateway import server
+
+    (tmp_path / "config.yaml").write_text("display: {skin: slate}\n", encoding="utf-8")
+    monkeypatch.setattr(server, "_hermes_home", str(tmp_path))
+    monkeypatch.setattr(server, "_cfg_cache", None)
+    monkeypatch.setattr(server, "_skin_resolution", {})
+
+    peers = 4
+    first_in_resolve = threading.Event()
+    start_peers = threading.Event()
+    peers_past_sig = threading.Event()
+    release_first = threading.Event()
+    state_lock = threading.Lock()
+    sig_after_first = 0
+    calls = 0
+    results: list[tuple[dict, str]] = []
+    errors: list[BaseException] = []
+    orig_sig = server._skin_sig
+
+    def tracked_sig():
+        nonlocal sig_after_first
+        sig = orig_sig()
+        if first_in_resolve.is_set():
+            with state_lock:
+                sig_after_first += 1
+                if sig_after_first == peers:
+                    peers_past_sig.set()
+        return sig
+
+    def slow_resolve():
+        nonlocal calls
+        with state_lock:
+            calls += 1
+            is_first = calls == 1
+        if is_first:
+            first_in_resolve.set()
+            release_first.wait(timeout=5)
+        return {"name": "slate", "colors": {"a": "#fff"}}
+
+    monkeypatch.setattr(server, "_skin_sig", tracked_sig)
+    monkeypatch.setattr(server, "resolve_skin", slow_resolve)
+
+    def first_worker():
+        try:
+            results.append(server.resolve_skin_with_etag())
+        except BaseException as exc:  # health: allow BLE001 -- re-assert worker failures on the main thread
+            errors.append(exc)
+
+    def peer_worker():
+        try:
+            start_peers.wait(timeout=5)
+            results.append(server.resolve_skin_with_etag())
+        except BaseException as exc:  # health: allow BLE001 -- re-assert worker failures on the main thread
+            errors.append(exc)
+
+    first_thread = threading.Thread(target=first_worker)
+    peer_threads = [threading.Thread(target=peer_worker) for _ in range(peers)]
+    first_thread.start()
+    for t in peer_threads:
+        t.start()
+
+    assert first_in_resolve.wait(timeout=5)
+    start_peers.set()
+    assert peers_past_sig.wait(timeout=5)
+    release_first.set()
+
+    for t in (first_thread, *peer_threads):
+        t.join(timeout=5)
+        assert not t.is_alive()
+
+    assert errors == []
+    assert calls == 1
+    assert len(results) == 1 + peers
+    assert len({etag for _, etag in results}) == 1
+    assert all(result == results[0] for result in results)
+
+
 @pytest.mark.asyncio
 async def test_client_hello_routes_sibling_profile_watermarks_without_leaking_launch_profile(tmp_path, monkeypatch):
     """On a host-scoped (multiplexed) connection, session_profiles routes each watermark to its

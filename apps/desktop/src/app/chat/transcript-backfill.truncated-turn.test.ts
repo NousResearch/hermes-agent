@@ -550,6 +550,226 @@ describe('long running turns whose persisted prompt fell off the newest 120-row 
         expect(staleMidTurn.caughtUp).toBe(true)
       })
 
+      it('handles legacy untimed tools, untimed post-tool text, out-of-order parallel tool completion, and error-only assistant rows', async () => {
+        const base = toChatMessages(newestPageRows)
+
+        // A1: Legacy snapshot with a newer bubble timestamp but untimestamped
+        // tool calls drops those untimed tools instead of replaying them.
+        persistInFlightTurnState({
+          awaitingResponse: false,
+          busy: false,
+          messages: [
+            { id: 'user-sub-long', role: 'user', rowId: 1, parts: [{ type: 'text', text: PROMPT }], timestamp: at(1) },
+            {
+              id: 'assistant-legacy-untimed',
+              role: 'assistant',
+              pending: false,
+              timestamp: at(150),
+              parts: [liveTool('call-legacy-1')]
+            }
+          ],
+          storedSessionId: 'stored-legacy-untimed',
+          streamId: 'assistant-legacy-untimed',
+          turnStartedAt: at(1) * 1000
+        })
+        await vi.advanceTimersByTimeAsync(500)
+
+        const legacyUntimed = recoverInFlightTurnJournal('stored-legacy-untimed', base)
+
+        expect(legacyUntimed.applied).toBe(false)
+        expect(legacyUntimed.caughtUp).toBe(true)
+
+        // A2: Mixed bubble started at t=2 with a newer tool at t=155 and an
+        // untimestamped final text part retains both the newer tool and text.
+        persistInFlightTurnState({
+          awaitingResponse: false,
+          busy: false,
+          messages: [
+            { id: 'user-sub-long', role: 'user', rowId: 1, parts: [{ type: 'text', text: PROMPT }], timestamp: at(1) },
+            {
+              id: 'assistant-mixed-untimed-text',
+              role: 'assistant',
+              pending: false,
+              timestamp: at(2),
+              parts: [
+                liveTool('call-1', { timestamp: at(2), completedAt: at(3) }),
+                liveTool('call-155', { timestamp: at(155), completedAt: at(156) }),
+                { type: 'text', text: 'Untimed post-tool summary' }
+              ]
+            }
+          ],
+          storedSessionId: 'stored-mixed-untimed-text',
+          streamId: 'assistant-mixed-untimed-text',
+          turnStartedAt: at(1) * 1000
+        })
+        await vi.advanceTimersByTimeAsync(500)
+
+        const mixedUntimed = recoverInFlightTurnJournal('stored-mixed-untimed-text', base)
+
+        expect(mixedUntimed.applied).toBe(true)
+        expect(mixedUntimed.caughtUp).toBe(false)
+        expect(mixedUntimed.messages.at(-1)?.parts).toMatchObject([
+          { type: 'tool-call', toolCallId: 'call-155', timestamp: at(155), completedAt: at(156) },
+          { type: 'text', text: 'Untimed post-tool summary' }
+        ])
+
+        // A3: Parallel tool calls finishing out of part order preserve the
+        // earlier-listed call whose completion is newer than the REST cutoff.
+        const parallelRecovered = mergeInFlightMessages(
+          base,
+          [
+            { id: 'user-sub-long', role: 'user', rowId: 1, parts: [{ type: 'text', text: PROMPT }], timestamp: at(1) },
+            {
+              id: 'assistant-parallel',
+              role: 'assistant',
+              pending: false,
+              timestamp: at(30),
+              parts: [
+                liveTool('call-parallel-a', { timestamp: at(30), completedAt: at(150) }),
+                liveTool('call-parallel-b', { timestamp: at(30), completedAt: at(35) })
+              ]
+            }
+          ],
+          { keepPending: false }
+        )
+
+        expect(parallelRecovered.applied).toBe(true)
+        expect(parallelRecovered.caughtUp).toBe(false)
+        expect(
+          parallelRecovered.messages
+            .at(-1)
+            ?.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : []))
+        ).toEqual(['call-parallel-a'])
+
+        // A4: Newer error-only assistant row (empty parts) is preserved; older
+        // pre-page error-only row is dropped.
+        const newerError = mergeInFlightMessages(
+          base,
+          [
+            { id: 'user-sub-long', role: 'user', rowId: 1, parts: [{ type: 'text', text: PROMPT }], timestamp: at(1) },
+            { id: 'assistant-err-new', role: 'assistant', pending: false, parts: [], error: 'Model timed out', timestamp: at(160) }
+          ],
+          { keepPending: false }
+        )
+
+        expect(newerError.applied).toBe(true)
+        expect(newerError.caughtUp).toBe(false)
+        expect(newerError.messages.at(-1)?.error).toBe('Model timed out')
+
+        const olderError = mergeInFlightMessages(
+          base,
+          [
+            { id: 'user-sub-long', role: 'user', rowId: 1, parts: [{ type: 'text', text: PROMPT }], timestamp: at(1) },
+            { id: 'assistant-err-old', role: 'assistant', pending: false, parts: [], error: 'Transient blip', timestamp: at(5) }
+          ],
+          { keepPending: false }
+        )
+
+        expect(olderError.applied).toBe(false)
+        expect(olderError.caughtUp).toBe(true)
+
+        // A5: Untimed text BEFORE the first tool uses bubble start timestamp
+        // (dropped when bubble started at t=2 < REST cutoff t=44), even when
+        // every tool in that bubble is newer than the page.
+        const leadingTextDropped = mergeInFlightMessages(
+          base,
+          [
+            { id: 'user-sub-long', role: 'user', rowId: 1, parts: [{ type: 'text', text: PROMPT }], timestamp: at(1) },
+            {
+              id: 'assistant-leading-commentary',
+              role: 'assistant',
+              pending: false,
+              timestamp: at(2),
+              parts: [
+                { type: 'text', text: 'Leading pre-page commentary' },
+                liveTool('call-155', { timestamp: at(155), completedAt: at(156) })
+              ]
+            }
+          ],
+          { keepPending: false }
+        )
+
+        expect(leadingTextDropped.applied).toBe(true)
+        expect(leadingTextDropped.caughtUp).toBe(false)
+        expect(leadingTextDropped.messages.at(-1)?.parts).toMatchObject([
+          { type: 'tool-call', toolCallId: 'call-155', timestamp: at(155), completedAt: at(156) }
+        ])
+
+        // A6: Cross-message stale boundary prevents untimed interim text before
+        // an older tool row from replaying, while still preserving an earlier
+        // row's independently newer tool completion.
+        const staleBoundaryAcrossRows = mergeInFlightMessages(
+          base,
+          [
+            { id: 'user-sub-long', role: 'user', rowId: 1, parts: [{ type: 'text', text: PROMPT }], timestamp: at(1) },
+            { id: 'assistant-untimed-interim', role: 'assistant', pending: false, parts: [{ type: 'text', text: 'Earlier untimed interim' }] },
+            {
+              id: 'assistant-stale-tool-row',
+              role: 'assistant',
+              pending: false,
+              timestamp: at(30),
+              parts: [liveTool('call-35', { timestamp: at(30), completedAt: at(35) })]
+            }
+          ],
+          { keepPending: false }
+        )
+
+        expect(staleBoundaryAcrossRows.applied).toBe(false)
+        expect(staleBoundaryAcrossRows.caughtUp).toBe(true)
+
+        const newerToolAcrossStaleRow = mergeInFlightMessages(
+          base,
+          [
+            { id: 'user-sub-long', role: 'user', rowId: 1, parts: [{ type: 'text', text: PROMPT }], timestamp: at(1) },
+            {
+              id: 'assistant-parallel-row-1',
+              role: 'assistant',
+              pending: false,
+              timestamp: at(30),
+              parts: [liveTool('call-row-a', { timestamp: at(30), completedAt: at(150) })]
+            },
+            {
+              id: 'assistant-parallel-row-2',
+              role: 'assistant',
+              pending: false,
+              timestamp: at(30),
+              parts: [liveTool('call-row-b', { timestamp: at(30), completedAt: at(35) })]
+            }
+          ],
+          { keepPending: false }
+        )
+
+        expect(newerToolAcrossStaleRow.applied).toBe(true)
+        expect(newerToolAcrossStaleRow.caughtUp).toBe(false)
+        expect(
+          newerToolAcrossStaleRow.messages
+            .at(-1)
+            ?.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : []))
+        ).toEqual(['call-row-a'])
+
+        // A7: Same-bubble untimed commentary preceding a stale tool (with no
+        // message timestamp) is rejected instead of replaying via bubble-time.
+        const untimedBeforeStaleTool = mergeInFlightMessages(
+          base,
+          [
+            { id: 'user-sub-long', role: 'user', rowId: 1, parts: [{ type: 'text', text: PROMPT }], timestamp: at(1) },
+            {
+              id: 'assistant-untimed-pre-tool',
+              role: 'assistant',
+              pending: false,
+              parts: [
+                { type: 'text', text: 'Pre-tool commentary in untimed bubble' },
+                liveTool('call-35', { timestamp: at(30), completedAt: at(35) })
+              ]
+            }
+          ],
+          { keepPending: false }
+        )
+
+        expect(untimedBeforeStaleTool.applied).toBe(false)
+        expect(untimedBeforeStaleTool.caughtUp).toBe(true)
+      })
+
       it('does not retain an older pre-page text bubble when the tab closed early and the turn crashed later', () => {
         const base = toChatMessages(newestPageRows)
         const tail: ChatMessage[] = [

@@ -5,7 +5,11 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 from functools import wraps
+from typing import TYPE_CHECKING
 
+
+if TYPE_CHECKING:
+    from plugins.platforms.matrix.adapter import MatrixAdapter
 
 logger = logging.getLogger(__name__)
 # A failed ephemeral adapter must outlive its caller so native lock handles stay open.
@@ -48,11 +52,11 @@ def matrix_operation(method):
 class MatrixLifecycleMixin:
     _matrix_activity = matrix_activity
 
-    def _track_matrix_client(self, client):
+    def _track_matrix_client(self: MatrixAdapter, client):
         # mautrix schedules wait_sync=False handlers outside handle_sync's return list.
         client._catch_errors = track_matrix_activity(self, client._catch_errors)
 
-    async def _drain_matrix_tasks(self):
+    async def _drain_matrix_tasks(self: MatrixAdapter):
         self._closing = True
         self._catch_up.flush_backlog()
         sync = self._sync_task
@@ -72,7 +76,7 @@ class MatrixLifecycleMixin:
             if pending:
                 raise RuntimeError("Matrix operations did not quiesce; retaining crypto ownership")
 
-    async def _close_matrix_resources(self, api, crypto_db=None, *, close_http=True):
+    async def _close_matrix_resources(self: MatrixAdapter, api, crypto_db=None, *, close_http=True):
         _failed_owners.add(self)
         errors = []
         try:
@@ -98,7 +102,7 @@ class MatrixLifecycleMixin:
         self._release_matrix_store_lock()
         _failed_owners.discard(self)
 
-    async def disconnect(self):
+    async def disconnect(self: MatrixAdapter):
         client = self._client
         await self._close_matrix_resources(client.api if client else None, self._crypto_db)
         self._client = None

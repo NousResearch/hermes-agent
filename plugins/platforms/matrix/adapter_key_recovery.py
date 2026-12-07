@@ -3,19 +3,23 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from plugins.platforms.matrix.adapter import MatrixAdapter
 
 logger = logging.getLogger(__name__)
 
 
 class MatrixKeyRecoveryMixin:
-    def _acquire_matrix_store_lock(self) -> bool:
+    def _acquire_matrix_store_lock(self: MatrixAdapter) -> bool:
         from gateway.status import _try_acquire_file_lock, _get_scope_lock_path
 
         client = self._client
         if client is None or not client.mxid or not client.device_id:
             self._set_fatal_error("matrix_device_unknown", "Matrix E2EE requires a resolved account and device", retryable=True)
             return False
+        assert self._store_dir is not None, "Matrix store must be resolved before claiming ownership"
         handle = (self._store_dir / "adapter.lock").open("a+")
         if not _try_acquire_file_lock(handle):
             handle.close()
@@ -46,11 +50,12 @@ class MatrixKeyRecoveryMixin:
         self._matrix_store_lock_handle = handle
         return True
 
-    def _release_matrix_store_lock(self) -> None:
+    def _release_matrix_store_lock(self: MatrixAdapter) -> None:
         handle = getattr(self, "_matrix_store_lock_handle", None)
         if handle is not None:
             from gateway.status import _release_file_lock
             device_handle = self._matrix_device_lock_handle
+            assert device_handle is not None, "Matrix store and device claims must be held together"
             _release_file_lock(device_handle)
             device_handle.close()
             self._matrix_device_lock_handle = None
@@ -59,13 +64,13 @@ class MatrixKeyRecoveryMixin:
             handle.close()
             self._matrix_store_lock_handle = None
 
-    async def _abort_connect(self, api: Any, crypto_db: Any = None) -> bool:
+    async def _abort_connect(self: MatrixAdapter, api: Any, crypto_db: Any = None) -> bool:
         """Close what connect() opened so far; always False so callers can ``return await``."""
         await self._close_matrix_resources(api, crypto_db)
         return False
 
 
-    async def _allow_matrix_key_share(self, device: Any, request: Any) -> bool:
+    async def _allow_matrix_key_share(self: MatrixAdapter, device: Any, request: Any) -> bool:
         """Authorize recovery of a missed Megolm room key.
 
         Mautrix only accepts room-key requests from another device of the
@@ -209,7 +214,7 @@ class MatrixKeyRecoveryMixin:
         olm.log.debug("Shared keys and saved account, new keys: %s", response)
 
 
-    async def _e2ee_setup_failed(self, what: str, exc: Exception, api: Any) -> bool:
+    async def _e2ee_setup_failed(self: MatrixAdapter, what: str, exc: Exception, api: Any) -> bool:
         """Optional mode: log + disable E2EE and return True; required mode: close + return False."""
         from plugins.platforms.matrix.adapter import _E2EE_INSTALL_HINT
 

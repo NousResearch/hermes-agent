@@ -218,6 +218,8 @@ A continuation prompt is not a reply to the message that set the goal, so on pla
 
 Goal state lives in the session store's `state_meta` keyed by `goal:<session_id>`. That means `/resume` picks up right where you left off — set a goal, close your laptop, come back tomorrow, `/resume`, and the goal is still standing exactly as you left it (active, paused, or done).
 
+In a local TUI or Desktop session, your goal can still be active after a gateway crash. If a turn had already started, Hermes records its outcome as unknown and holds later work until you resolve the lost turn. Hermes avoids replaying the turn because some actions may already have taken effect. Check what the interrupted turn changed before following [Discard a Turn Lost in a Gateway Crash](../sessions.md#discard-a-turn-lost-in-a-gateway-crash). Then continue from the last verified result.
+
 ### Prompt cache
 
 The continuation prompt is a plain user-role message appended to history. It does **not** mutate the system prompt, swap toolsets, or touch the conversation in any way that invalidates Hermes' prompt cache. Running a 20-turn goal costs the same cache-wise as 20 turns of normal conversation.

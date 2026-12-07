@@ -909,11 +909,27 @@ def _declared_app_offerable(server_name: str) -> bool:
 _SCOPE_REFRESH_LOCKS = tuple(threading.RLock() for _ in range(16))
 
 _UTILITY_ORIGIN_PREFIX = "generated utility "
-_UTILITY_HANDLER_FACTORIES = {
+
+
+def _refused_in_read_only_calls(op: str, factory):
+    """Utility tools carry no readOnlyHint (``subscribe_event`` writes), so a read-only-only call never
+    runs one: refused before any connect (fail closed)."""
+    def _gated_factory(server_name: str, tool_timeout: float):
+        handler = factory(server_name, tool_timeout)
+
+        def _gated(args: dict, **kwargs) -> str:
+            if (refusal := read_only_refusal(server_name, op)) is not None:
+                return refusal
+            return handler(args, **kwargs)
+        return _gated
+    return _gated_factory
+
+
+_UTILITY_HANDLER_FACTORIES = {op: _refused_in_read_only_calls(op, factory) for op, factory in {
     "list_resources": _make_list_resources_handler, "read_resource": _make_read_resource_handler,
     "list_prompts": _make_list_prompts_handler, "get_prompt": _make_get_prompt_handler,
     "list_event_types": _events._make_list_event_types_handler, "subscribe_event": _events._make_subscribe_event_handler,
-    "unsubscribe_event": _events._make_unsubscribe_event_handler}
+    "unsubscribe_event": _events._make_unsubscribe_event_handler}.items()}
 
 
 def _normalize_server_trust(value: Any) -> str:

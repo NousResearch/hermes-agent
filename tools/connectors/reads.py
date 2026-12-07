@@ -27,7 +27,7 @@ from tools.connectors.portal.errors import InvalidConnectorSlug
 from tools.connectors.read_allowlist import READ_ALLOWLIST
 from tools.connectors.read_request import ACCOUNT_ARGUMENT, ConnectorReadError, Failure, ReadRequest, error_payload, raise_failure
 from tools.mcp import manager as mcp_manager
-from tools.mcp.policy import READ_ONLY_REFUSED, RetrySafety, classify_retry_safety, read_only_call
+from tools.mcp.policy import READ_ONLY_REFUSED, read_only_call
 from tools.registry import registry
 
 __all__ = ["connector_read", "rpc_read"]
@@ -129,11 +129,8 @@ def _mcp_read(request: ReadRequest, *, connect: bool, identity: Mapping[str, Any
             raise_failure(Failure.refused, f"MCP server {request.app!r} has no tool called {request.tool!r}.")
         reason = server.get("error") or server.get("status") or "not connected"
         raise_failure(Failure.failed, f"MCP server {request.app!r} is not connected ({reason}).")
-    # Early refusal on the hints known now; the handler checks again on the live session (a lazy
-    # server's hints come from the schema cache), after hooks ran and the call path connected it.
-    if classify_retry_safety(request.app, request.tool) is not RetrySafety.SAFE_READ_ONLY:
-        raise_failure(Failure.refused, f"{request.app} {request.tool} is not marked read-only (no readOnlyHint: true, or "
-                                       "the server is trust: untrusted); only read-only tools run here.")
+    # The MCP handler decides read-only on the live session, after hooks and the call path's connect
+    # (a lazy server's cached hints may be stale either way), and refuses before the server is reached.
     with read_only_call():
         value = _dispatch(name, request.arguments, identity)
     if "error" in value:

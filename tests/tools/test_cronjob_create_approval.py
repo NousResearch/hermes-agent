@@ -718,3 +718,27 @@ def test_an_mcp_server_named_like_a_read_only_toolset_is_outward(cron_store, mon
     monkeypatch.setattr(cronjob_consent, "enabled_mcp_server_names", lambda _cfg: {"web"})
     job = {"deliver": "origin", "enabled_toolsets": ["web", "no_mcp"], "origin": None}
     assert any("MCP server web" in reason for reason in cronjob_consent.outward_reasons(job))
+
+
+def test_a_job_pinned_to_a_model_never_skips_its_card(cron_store, monkeypatch):
+    """Greptile: the review does not judge the model line, so ``pinned`` (which locks the main model
+    over ``cron.model``) goes to the card."""
+    from approval import smart
+    monkeypatch.setattr(cron_store, "_main_model_pin", lambda: ("openrouter", "openai/gpt-5.5"))
+    monkeypatch.setattr(smart, "smart_job_review", lambda *_a: pytest.fail("a pinned job is never reviewed"))
+    asked = _asking(monkeypatch, "deny")
+    with _user_said("remind me at 9 to call the bank"):
+        registry.dispatch("cronjob_manage", {**_CREATE, "pinned": True})
+    assert len(asked) == 1 and not cron_store.load_jobs()
+
+
+@pytest.mark.parametrize("value, shown", [("false", False), ("off", False), ("true", True)])
+def test_cron_proactive_in_config_yaml_decides_the_line(cron_store, monkeypatch, value, shown):
+    """Loader-backed: the real config.yaml the prompt builder reads, not a patched helper."""
+    from agent import system_prompt
+    from hermes_constants import get_hermes_home
+    (get_hermes_home() / "config.yaml").write_text(f"cron:\n  proactive: {value}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    agent = SimpleNamespace(platform="cli", valid_tool_names={"cronjob_manage"}, _oneshot_session=False)
+    line = system_prompt._cron_guidance(agent)
+    assert (line is not None and "Be proactive with cronjob_manage" in line) is shown

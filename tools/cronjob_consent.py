@@ -429,7 +429,7 @@ class NewJobConsent:
         if outward:
             self.tier = "outward"
             return self._own_card(job, request, outward)
-        if request and not _runs_code(job) and not _skip_reason(CREATE_KEY):
+        if request and not _runs_code(job) and not job.get("model") and not _skip_reason(CREATE_KEY):
             if smart.smart_job_review(request, _summary(job)) == "approve":
                 self.tier, self.notice = "asked", undo_line(job)
                 batch = _round.get()

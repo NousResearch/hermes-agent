@@ -600,7 +600,7 @@
 :root[data-shell='portal'] [data-room-composer-surface] {
   --composer-fill: var(--portal-composer-fill);
   --composer-surface-pad-x: var(--portal-composer-inset);
-  --composer-surface-pad-y: 1rem;
+  --composer-surface-pad-y: 0.4375rem;
   border-width: 0;
   border-radius: var(--portal-radius-panel) var(--portal-radius-panel) 0 0;
   background-color: var(--portal-composer-fill);
@@ -626,9 +626,8 @@
 :root[data-shell='portal'] [data-room-composer-grid] {
   grid-template-columns: auto minmax(0, 1fr) auto;
   grid-template-areas:
-    'input input input'
-    'attach . send';
-  align-items: center;
+    'attach input send';
+  align-items: end;
   row-gap: var(--portal-composer-gap);
   column-gap: var(--portal-space-tight);
 }
@@ -636,23 +635,20 @@
 :root[data-shell='portal'] [data-room-composer-grid]:has(> [data-room-reply-slot]) {
   grid-template-areas:
     'reply reply reply'
-    'input input input'
-    'attach . send';
+    'attach input send';
 }
 
 :root[data-shell='portal'] [data-room-composer-grid]:has([data-room-files]) {
   grid-template-areas:
     'files files files'
-    'input input input'
-    'attach . send';
+    'attach input send';
 }
 
 :root[data-shell='portal'] [data-room-composer-grid]:has(> [data-room-reply-slot]):has([data-room-files]) {
   grid-template-areas:
     'reply reply reply'
     'files files files'
-    'input input input'
-    'attach . send';
+    'attach input send';
 }
 
 :root[data-shell='portal'] [data-room-composer-grid] [data-room-reply] {
@@ -665,7 +661,7 @@
 
 :root[data-shell='portal'] [data-room-composer-grid] textarea {
   --conversation-text-base-size: 0.875rem;
-  min-height: 2lh;
+  min-height: 1lh;
   padding: 0;
   border: 0;
   line-height: 1.6;

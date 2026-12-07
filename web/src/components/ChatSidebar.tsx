@@ -239,7 +239,9 @@ export function ChatSidebar({
     queueMicrotask(() => {
       if (cancelled) return
       setInfo({})
-      setError(null)
+      // An automatic redial keeps the relay's reconnect explanation up until
+      // the socket opens or the budget runs out; any other banner is cleared.
+      setError(current => (isSidecarRelayMessage(current) ? current : null))
     })
     const offState = gw.onState(setState)
 

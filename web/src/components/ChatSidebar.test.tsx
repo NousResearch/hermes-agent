@@ -930,10 +930,13 @@ describe('ChatSidebar sidecar session', () => {
       expect(container.textContent ?? '').toMatch(expectedCopy)
       expect(container.textContent ?? '').not.toContain('Reload page')
 
+      // The retry's connect stalls (ticket mint / dial): the explanation stays up meanwhile.
+      gatewayMocks.connect.mockImplementationOnce(() => new Promise<undefined>(() => undefined))
       await act(async () => {
         await vi.advanceTimersByTimeAsync(250)
       })
       expect(gatewayMocks.connect).toHaveBeenCalledTimes(2)
+      expect(container.textContent ?? '').toMatch(expectedCopy)
 
       gatewayMocks.lastSocketClose = null
       const latestRedial = stateHandlers[stateHandlers.length - 1]

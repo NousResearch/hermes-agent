@@ -208,6 +208,29 @@ async def test_same_file_id_across_two_contacts_delivers_both(simplex, tmp_path,
 
 
 @pytest.mark.asyncio
+async def test_completion_naming_another_chat_does_not_take_parked_item(simplex, tmp_path, monkeypatch):
+    """A completion that names a conversation must never claim another conversation's transfer."""
+    adapter, _sent, events = simplex
+    other_owner = 5
+    monkeypatch.setenv("SIMPLEX_ALLOWED_USERS", f"{OWNER},{other_owner}")
+
+    item_b = _chat_item(other_owner, file_id=7, file_name="b.pdf", text="from B")
+    await adapter._handle_event({"resp": {"type": "newChatItems", "chatItems": [item_b]}})
+    assert f"direct:{other_owner}:7" in adapter._pending_file_transfers
+
+    a_path = tmp_path / "a.pdf"
+    a_path.write_bytes(b"%PDF-A")
+    done_a = _chat_item(OWNER, file_id=7, file_name="a.pdf", text="from A")
+    done_a["chatItem"]["file"]["fileSource"] = {"filePath": str(a_path)}
+    await adapter._handle_event({"resp": {"type": "rcvFileComplete", "chatItem": done_a}})
+
+    assert [(e.source.chat_id, e.text, e.media_urls) for e in events] == [
+        (str(OWNER), "from A", [str(a_path)])]
+    assert f"direct:{other_owner}:7" in adapter._pending_file_transfers
+    await adapter.disconnect()
+
+
+@pytest.mark.asyncio
 async def test_stalled_transfer_timeout_delivers_caption_and_disconnect_clears_state(simplex):
     adapter, _sent, events = simplex
     adapter._file_wait_seconds = 0.05

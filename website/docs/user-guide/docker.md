@@ -75,7 +75,7 @@ docker run -d \
 Port 8642 exposes the gateway's [OpenAI-compatible API server](./features/api-server.md) and health endpoint. It's optional if you only use chat platforms (Telegram, Discord, etc.), but required if you want the dashboard or external tools to reach the gateway.
 
 :::tip Gateway runs supervised
-Inside the official Docker image, `gateway run` is **automatically supervised by s6-overlay**: if the gateway process crashes it's restarted within a couple of seconds without losing the container, and the dashboard (when `HERMES_DASHBOARD=1` is set) is supervised alongside it. The `gateway run` CMD process itself is a `sleep infinity` heartbeat that keeps the container alive while s6 manages the actual gateway process — so `docker stop` still shuts everything down cleanly, but `docker logs` shows the supervised gateway's output.
+Inside the official Docker image, `gateway run` is **automatically supervised by s6-overlay**: if the gateway process crashes it's restarted within a couple of seconds without losing the container, and with `HERMES_DASHBOARD=1` that gateway also serves the browser UI at port 9119 (a separate `hermes dashboard` process runs, supervised alongside it, only in the cases listed under [Running the dashboard](#running-the-dashboard)). The `gateway run` CMD process itself is a `sleep infinity` heartbeat that keeps the container alive while s6 manages the actual gateway process — so `docker stop` still shuts everything down cleanly, but `docker logs` shows the supervised gateway's output.
 
 You'll see a one-line breadcrumb in `docker logs` confirming the upgrade. To opt out — and get the historical "gateway is the container's main process, container exit = gateway exit" semantics — pass `--no-supervise` or set `HERMES_GATEWAY_NO_SUPERVISE=1`. The opt-out is useful for CI smoke tests that want the container to exit with the gateway's status code; for production deployments the supervised default is strictly better.
 
@@ -116,7 +116,7 @@ Opening any port on an internet facing machine is a security risk. You should no
 
 ## Running the dashboard
 
-The built-in web dashboard runs as a supervised s6-rc service alongside the gateway in the same container. Set `HERMES_DASHBOARD=1` to bring it up:
+Set `HERMES_DASHBOARD=1` to serve the browser UI at port 9119. The gateway serves the [Webapp](#running-the-webapp) at that address; no separate dashboard process runs, so every chat runs in the gateway:
 
 ```sh
 docker run -d \
@@ -129,7 +129,15 @@ docker run -d \
   nousresearch/hermes-agent gateway run
 ```
 
-The dashboard is supervised by s6 — if it crashes, `s6-supervise` restarts it. Startup *refusals* are not crashes: when the dashboard exits with a fatal configuration error (e.g. the auth gate refuses a non-loopback bind with no provider registered — exit code 78), the s6 finish script parks the service instead of restarting, and the refusal message appears in `docker logs <container>`. A parked dashboard stays down until the container restarts: fix the configuration, then run `docker restart <container>`. A refusal a restart may clear (a sign-in plugin that failed to load) exits 1 and keeps restarting. Dashboard stdout/stderr is forwarded to `docker logs <container>` (no prefix; the gateway's own output now lives in a per-profile s6-log file — see [Where the logs go](#where-the-logs-go) below — so the two streams don't clash).
+At container start, `HERMES_DASHBOARD=1` writes `webapp.enabled`, `webapp.host` (`HERMES_DASHBOARD_HOST`), `webapp.port` (`HERMES_DASHBOARD_PORT`) and, when the dashboard had a public address, `webapp.public_url` into `/etc/hermes/config.yaml`. That file is the [managed scope](./managed-scope.md) on the container's own filesystem, so the `config.yaml` in your data volume is not changed, and a container recreated without `HERMES_DASHBOARD` comes back without it. While it is there, `hermes config set` refuses the keys it carries (`webapp.enabled`, `webapp.host`, `webapp.port`, and `webapp.public_url` when the dashboard had a public address); set the variables instead. Other `webapp.*` keys still go into `config.yaml`. When the container's command is not the gateway (`sleep infinity`, a shell, a chat), the `dashboard` slot starts the gateway's supervised slot without recording it as your choice, so a container recreated without `HERMES_DASHBOARD` comes back without a gateway, as before. `docker logs` shows a `[dashboard]` line with the address, and the slot then reports down like a disabled one. The sign-in variables below work unchanged; browsers and clients sign in once more after the upgrade. The public address is taken in the dashboard's order: `HERMES_DASHBOARD_PUBLIC_URL` in the managed `.env`, then in `/opt/data/.env`, then in the container's environment, then `dashboard.public_url` (a `${VAR}` in it is resolved from those `.env` files too, as the gateway resolves it). The address itself, `HERMES_DASHBOARD_HOST` and `HERMES_DASHBOARD_PORT`, is read from the container's environment only, as before.
+
+The old `hermes dashboard` process still starts when the gateway cannot take the address, and `docker logs` says why: `HERMES_DASHBOARD_HOST` is a hostname (the Webapp binds `127.0.0.1`, `::1`, `localhost`, `0.0.0.0`, `::` or one IP address), the Webapp is already enabled on another address, `config.yaml` sets `webapp.enabled: false` or a `webapp.host`/`webapp.port` other than the dashboard's (what you wrote wins), `HERMES_MANAGED_DIR` points the managed configuration at another directory, a profile runs its own gateway (`gateway.standalone: true`), `HERMES_DASHBOARD_SESSION_TOKEN` is set with a loopback host (the loopback Webapp does not accept that token), the public address is not one the Webapp accepts, an external secret source is enabled with no `webapp.public_url`, `config.yaml` cannot be read, `/etc/hermes/config.yaml` is your own managed configuration, or the container runs as a non-root user (it cannot write `/etc/hermes`). It also starts when the gateway does not serve the Webapp at the address after 30 status checks two seconds apart (about two to three minutes; for example, the gateway cannot start): the slot then removes `/etc/hermes/config.yaml`, restarts the gateway so it lets go of the address, and starts `hermes dashboard` there. Runtimes where the image does not own PID 1 (such as Fly Machines) have no supervised slots and are unchanged.
+
+Agents run by Hermes Cloud keep `hermes dashboard` for now: the Cloud Portal talks to that process in each agent it runs. It marks them with `HERMES_HOSTING=nous_cloud` in the container's environment, and with that value `HERMES_DASHBOARD=1` starts `hermes dashboard` exactly as before this change: nothing is written to `/etc/hermes/config.yaml` and the gateway does not take the address. `docker logs` says so in one `[dashboard]` line.
+
+A gateway that the container's command runs in the foreground (`gateway run --no-supervise` or `HERMES_GATEWAY_NO_SUPERVISE=1`) serves the Webapp at the address too: `/etc/hermes/config.yaml` is written before the command starts. That gateway is not a supervised slot, so the `dashboard` slot starts and restarts nothing for it. If it does not serve the Webapp after the 30 checks and nothing holds the address (the Webapp is unavailable in that gateway), the slot removes `/etc/hermes/config.yaml` and starts `hermes dashboard` there. If the address is in use (normally by that gateway, bound but not ready yet: it answers `503 gateway_not_ready`), `hermes dashboard` could not bind it, so the slot keeps waiting, says so in `docker logs` once per wait, and reports the address once the Webapp serves. If that never happens, the reason is in the gateway's own output in `docker logs`. When that gateway exits, the container exits with it, as before.
+
+When the old dashboard runs, it is supervised by s6 — if it crashes, `s6-supervise` restarts it. Startup *refusals* are not crashes: when the dashboard exits with a fatal configuration error (e.g. the auth gate refuses a non-loopback bind with no provider registered — exit code 78), the s6 finish script parks the service instead of restarting, and the refusal message appears in `docker logs <container>`. A parked dashboard stays down until the container restarts: fix the configuration, then run `docker restart <container>`. A refusal a restart may clear (a sign-in plugin that failed to load) exits 1 and keeps restarting. Dashboard stdout/stderr is forwarded to `docker logs <container>` (no prefix; the gateway's own output now lives in a per-profile s6-log file — see [Where the logs go](#where-the-logs-go) below — so the two streams don't clash).
 
 :::note Dashboard session relay and dormant gateway config
 When the dashboard's session relay is enabled (`dashboard.sessions: gateway`), a `HERMES_DASHBOARD=1` container that does not already have a running gateway starts one automatically (~12 seconds after startup) so dashboard chats and manual cron runs are owned by the gateway. Starting that gateway persists its running state (`gateway_state.json`) on the mounted `/opt/data` volume, so subsequent containers reusing the same volume also start the gateway even if `HERMES_DASHBOARD` is later turned off.
@@ -148,12 +156,12 @@ On a reused `/opt/data` volume where a gateway was previously started (persisted
 
 | Environment variable | Description | Default |
 |---------------------|-------------|---------|
-| `HERMES_DASHBOARD` | Set to `1` (or `true` / `yes`) to enable the supervised dashboard service | *(unset — service is registered but stays down)* |
-| `HERMES_DASHBOARD_HOST` | Bind address for the dashboard HTTP server | `0.0.0.0` |
-| `HERMES_DASHBOARD_PORT` | Port for the dashboard HTTP server | `9119` |
+| `HERMES_DASHBOARD` | Set to `1` (or `true` / `yes`) to serve the browser UI at the address below | *(unset — service is registered but stays down)* |
+| `HERMES_DASHBOARD_HOST` | Bind address (the Webapp's `webapp.host`) | `0.0.0.0` |
+| `HERMES_DASHBOARD_PORT` | Port (the Webapp's `webapp.port`) | `9119` |
 | `HERMES_DASHBOARD_INSECURE` | **Deprecated / no-op.** Formerly bypassed the auth gate; as of the June 2026 hardening it no longer disables authentication. A non-loopback bind always requires an auth provider | *(ignored — configure a provider instead)* |
 
-The dashboard inside the container defaults to binding `0.0.0.0` — without it, the published `-p 9119:9119` port would not be reachable from the host. To restrict the bind to container loopback (for sidecar / reverse-proxy setups), set `HERMES_DASHBOARD_HOST=127.0.0.1`.
+The dashboard inside the container defaults to binding `0.0.0.0` — without it, the published `-p 9119:9119` port would not be reachable from the host. To restrict the bind to container loopback (for sidecar / reverse-proxy setups), set `HERMES_DASHBOARD_HOST=127.0.0.1`. The old dashboard's page on loopback carried its own browser credential; the Webapp's page does not. Run `docker exec <container> hermes webapp --no-open` for a one-use sign-in link (valid for 60 seconds); the `[dashboard]` line in `docker logs` says the same. The link is accepted only on a connection made by the container's `hermes` user, so a sidecar or reverse proxy that runs as another user (root, for example) cannot pass it on: give such a setup a public URL and a sign-in provider instead (see [Behind a tunnel or reverse proxy](#webapp-behind-a-proxy)).
 
 The dashboard's auth gate engages automatically when both of the following are true:
 
@@ -271,7 +279,7 @@ Give the tunnel's public hostname the service `http://hermes:9120`.
 
 ### Next to the dashboard {#webapp-next-to-the-dashboard}
 
-The dashboard (`HERMES_DASHBOARD=1`, port 9119) and the Webapp (port 9120) can run in one container, each at its own hostname: `dashboard.public_url` is the dashboard's address and `webapp.public_url` the Webapp's, and neither reads the other's. They share their sign-in providers, so the username/password, Nous and OIDC settings above sign in to both.
+The dashboard (`HERMES_DASHBOARD=1`, port 9119) and the Webapp (port 9120) can run in one container, each at its own hostname: with the Webapp already enabled on its own port, `HERMES_DASHBOARD=1` keeps starting the old dashboard (see [Running the dashboard](#running-the-dashboard)). `dashboard.public_url` is the dashboard's address and `webapp.public_url` the Webapp's, and neither reads the other's. They share their sign-in providers, so the username/password, Nous and OIDC settings above sign in to both.
 
 A username and password work on both as they are. Nous sign-in needs one more step: a Nous Portal sign-in client is registered with one callback address, and the Webapp signs in with the same `HERMES_DASHBOARD_OAUTH_CLIENT_ID` (or `dashboard.oauth.client_id`) as the dashboard. One client therefore serves one of the two hostnames.
 
@@ -302,39 +310,16 @@ docker exec hermes hermes config set webapp.public_url https://dashboard.example
 
 ### The `dashboard` slot (`HERMES_DASHBOARD=1`)
 
-1. Point the Webapp at the dashboard's address. Use the container's `HERMES_DASHBOARD_HOST` and `HERMES_DASHBOARD_PORT` when you set them; these are their defaults:
+Pulling an image with this change moves the slot by itself: recreate the container with the same `docker run` line or Compose file, and the gateway serves the Webapp at the dashboard's address (see [Running the dashboard](#running-the-dashboard)). The overlay does not edit the `config.yaml` in the data volume; the one file the slot writes there is `webapp/dashboard-slot-started-gateway`, when it starts the gateway itself (the container's command is not the gateway). With a custom `HERMES_HOME` (an absolute path), that file is in that home, beside the gateway's own state. The steps above for the public address are not needed. Check it, then open the old address in a browser (the public `https://` one when there is one) and sign in:
 
-   ```sh
-   docker exec hermes hermes config set webapp.enabled true
-   docker exec hermes hermes config set webapp.host 0.0.0.0
-   docker exec hermes hermes config set webapp.port 9119
-   ```
+```sh
+docker logs hermes 2>&1 | grep '^\[dashboard\]'
+docker exec hermes hermes webapp --status
+```
 
-   When the dashboard had a public address and `webapp.public_url` is unset, copy it into `webapp.public_url` as shown above.
+When the `[dashboard]` line says it is starting `hermes dashboard` as before, fix the reason it names and recreate the container, or set `webapp.enabled`, `webapp.host` and `webapp.port` in `config.yaml` yourself and recreate the container without `HERMES_DASHBOARD`, still publishing the port and passing the sign-in variables.
 
-2. Recreate the container without `HERMES_DASHBOARD` (a container's environment cannot change on restart). Use your own `docker run` line minus `-e HERMES_DASHBOARD=1`, still publishing the port and passing the sign-in variables. The [Running the dashboard](#running-the-dashboard) example becomes:
-
-   ```sh
-   docker rm -f hermes
-   docker run -d \
-     --name hermes \
-     --restart unless-stopped \
-     -v ~/.hermes:/opt/data \
-     -p 8642:8642 \
-     -p 9119:9119 \
-     nousresearch/hermes-agent gateway run
-   ```
-
-   As with [Upgrading](#upgrading), the data directory is kept and anything installed into the container's own filesystem is not.
-
-3. Check that the gateway serves the address and that no old backend is left, then open the old address in a browser (the public `https://` one when there is one) and sign in:
-
-   ```sh
-   docker exec hermes hermes webapp --status
-   docker exec hermes hermes gateway migrate --backends --dry-run
-   ```
-
-   A gateway that has just started takes a few seconds to serve the address: if `webapp --status` prints "The gateway is not running", wait 5 seconds and run it again.
+There is no variable to keep the old dashboard. To go back, pin the previous image tag and recreate the container on the same volume: the old dashboard serves the address again. If the container's command is not the gateway (`sleep infinity`, a shell, a chat), the gateway the slot started keeps running beside the dashboard under the previous image (`docker exec <container> /command/s6-svstat /run/hermes-service/gateway-default` reports `up`), because that image reads the gateway's own `running` state as your choice. Run `docker exec <container> hermes gateway stop` once: it records the gateway as stopped, and it stays down across container restarts. Recreating the container from the new image without `HERMES_DASHBOARD` instead removes the marker and records that gateway as stopped, so it does not start.
 
 ### The Compose `dashboard` service
 
@@ -463,7 +448,7 @@ Under the hood, `hermes gateway start/stop/restart` inside the container is inte
 
 Two different surfaces reach a profile's gateway from outside, and they behave differently — don't conflate them:
 
-**Hermes Desktop (and the web dashboard).** The Desktop app's **Remote Gateway** connection talks to a `hermes dashboard` backend (default **port 9119**, enabled by `HERMES_DASHBOARD=1`) — *not* the OpenAI API server. One dashboard backend serves **every** co-located profile: the app's profile switcher sends the target profile with each request and the backend opens that profile's `HERMES_HOME` on disk. So you do **not** need a second port — or a second connection — per profile for Desktop; one `:9119` connection covers them all through the switcher.
+**Hermes Desktop (and the web dashboard).** The Desktop app's **Remote Gateway** connection talks to the address that `HERMES_DASHBOARD=1` serves (default **port 9119**) — *not* the OpenAI API server. The gateway serves the Webapp there; a `hermes dashboard` backend answers at that address only in the cases listed under [Running the dashboard](#running-the-dashboard). Either one serves **every** co-located profile: the app's profile switcher sends the target profile with each request and the backend opens that profile's `HERMES_HOME` on disk. So you do **not** need a second port — or a second connection — per profile for Desktop; one `:9119` connection covers them all through the switcher.
 
 **OpenAI-compatible API clients (Open WebUI, LobeChat, `/v1/...`).** These talk to each profile's **API server**, which binds **port 8642 for every profile** (resolved from `API_SERVER_PORT` / `platforms.api_server.extra.port` — there is no auto-allocation and no `config.yaml`/`gateway.port` key). If you want a client to reach a *specific* second profile, give that profile a distinct `API_SERVER_PORT` in **its own** `.env`, otherwise its gateway tries to bind 8642 too and conflicts with the default profile:
 
@@ -540,7 +525,7 @@ The s6 container has four distinct log surfaces, and "why isn't my gateway showi
 | Source | Where it lands | How to read it |
 |---|---|---|
 | **Per-profile gateway** (`hermes gateway run` and per-profile gateways under s6) | Tee'd to two places: `docker logs <container>` (real time, no extra prefix) **and** `${HERMES_HOME}/logs/gateways/<profile>/current` (rotated, ISO-8601 timestamped, 10 archives × 1 MB each) | `docker logs -f hermes` or `tail -F ~/.hermes/logs/gateways/default/current` on the host |
-| **Dashboard** (when `HERMES_DASHBOARD=1`) | `docker logs <container>` (no prefix) | `docker logs -f hermes` — interleaved with gateway lines |
+| **Dashboard slot** (when `HERMES_DASHBOARD=1`): its `[dashboard]` lines about the address, and the output of the old `hermes dashboard` process when that one runs. The Webapp itself is part of the gateway and logs with it | `docker logs <container>` (no prefix) | `docker logs -f hermes` — interleaved with gateway lines |
 | **Boot reconciler** (records which profile gateways were restored on each container start) | `${HERMES_HOME}/logs/container-boot.log` (append-only audit log) | `tail -F ~/.hermes/logs/container-boot.log` |
 | **Generic Hermes logs** (`agent.log`, `errors.log`) | `${HERMES_HOME}/logs/` (profile-aware) | `docker exec hermes hermes logs --follow [--level WARNING] [--session <id>]` |
 
@@ -820,7 +805,7 @@ Each profile created with `hermes profile create <name>` automatically gets an s
 **Supervision benefits over the pre-s6 image:**
 
 - Gateway crashes are auto-restarted by `s6-supervise` after a ~1s backoff.
-- Dashboard, when enabled with `HERMES_DASHBOARD=1`, is supervised on the same supervision tree and gets the same auto-restart treatment.
+- With `HERMES_DASHBOARD=1` the supervised gateway serves the browser UI, so it restarts with the gateway. The old `hermes dashboard` process, in the cases where it still runs, is supervised on the same supervision tree and gets the same auto-restart treatment.
 - `docker restart`, image upgrades (`docker compose up -d --force-recreate`), and unexpected exits preserve running gateways: the cont-init reconciler reads `$HERMES_HOME/profiles/<name>/gateway_state.json` and brings the slot back up if its recorded run intent is `running`. Only an explicit `hermes gateway stop` records `stopped` and keeps the gateway down across the restart; the container/s6 SIGTERM sent on a restart or upgrade is treated as "still running" and auto-starts.
 - Per-profile gateway logs persist under `$HERMES_HOME/logs/gateways/<profile>/current` (rotated by `s6-log`), and the reconciler's actions are appended to `$HERMES_HOME/logs/container-boot.log` per boot. See [Where the logs go](#where-the-logs-go) for the full routing map.
 

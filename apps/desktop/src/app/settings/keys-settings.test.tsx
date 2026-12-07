@@ -219,4 +219,125 @@ describe('KeysSettings', () => {
     expect(screen.getByText('A variable with this name already exists.')).toBeTruthy()
     expect(add.hasAttribute('disabled')).toBe(true)
   })
+
+  it('adds a custom key for the selected profile through the env endpoint, then lists it as set', async () => {
+    // The issue's contract: a name typed into the Custom form plus a value is
+    // written via PUT /api/env scoped to the "Applies to" profile, and the row
+    // then shows as a stored key with reveal / replace / remove controls.
+    $settingsScopeOverride.set('profile-b')
+    setEnvVar.mockResolvedValue({ ok: true })
+    revealEnvVar.mockResolvedValue({ key: 'MY_SERVICE_TOKEN', value: 'secret-value' })
+    deleteEnvVar.mockResolvedValue({ ok: true })
+
+    try {
+      await renderKeysSettings('custom')
+      await waitFor(() => expect(getEnvVars).toHaveBeenCalledWith('profile-b'))
+
+      fireEvent.change(screen.getByLabelText('Variable name'), { target: { value: ' my_service_token ' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+
+      expect(await screen.findByText('MY SERVICE')).toBeTruthy()
+      expect((screen.getByLabelText('Variable name') as HTMLInputElement).value).toBe('')
+
+      // Adding a name alone writes nothing: the value is the save.
+      expect(setEnvVar).not.toHaveBeenCalled()
+
+      const editor = (await screen.findByPlaceholderText('Paste MY SERVICE key')) as HTMLInputElement
+
+      expect(editor.type).toBe('password')
+      fireEvent.change(editor, { target: { value: 'secret-value' } })
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      })
+
+      expect(setEnvVar).toHaveBeenCalledWith('MY_SERVICE_TOKEN', 'secret-value', 'profile-b')
+
+      // Stored now: masked, revealable for the same profile, and removable.
+      await act(async () => {
+        fireEvent.click(await screen.findByRole('button', { name: 'Reveal value' }))
+      })
+      expect(revealEnvVar).toHaveBeenCalledWith('MY_SERVICE_TOKEN', 'profile-b')
+      expect(screen.getByDisplayValue('secret-value')).toBeTruthy()
+
+      // A revealed value stays selectable: focusing it does not swap in the editor.
+      const stored = screen.getByDisplayValue('secret-value')
+
+      fireEvent.focus(stored)
+      expect(screen.getByDisplayValue('secret-value')).toBe(stored)
+
+      fireEvent.click(screen.getByRole('button', { name: 'Hide value' }))
+      expect(screen.queryByDisplayValue('secret-value')).toBeNull()
+      fireEvent.focus(stored)
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+      })
+      expect(deleteEnvVar).toHaveBeenCalledWith('MY_SERVICE_TOKEN', 'profile-b')
+      await waitFor(() => expect(screen.queryByText('MY SERVICE')).toBeNull())
+    } finally {
+      cleanup()
+      $settingsScopeOverride.set(null)
+    }
+  })
+
+  it('keeps a stored custom key with an empty value listed and its name taken', async () => {
+    // GET /api/env reports `NAME=` as is_set: false, but the key is on disk: it is no draft.
+    getEnvVars.mockResolvedValue({ EMPTY_TOKEN: envVar('custom', { is_set: false }) })
+    await renderKeysSettings('custom')
+
+    expect(screen.getByText('EMPTY')).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText('Variable name'), { target: { value: 'empty_token' } })
+    expect(screen.getByText('A variable with this name already exists.')).toBeTruthy()
+  })
+
+  it('drops an abandoned custom-key draft on Esc so the name can be added again', async () => {
+    await renderKeysSettings('custom')
+
+    fireEvent.change(screen.getByLabelText('Variable name'), { target: { value: 'typo_key' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+
+    const editor = await screen.findByPlaceholderText('Paste TYPO key')
+
+    fireEvent.keyDown(editor, { key: 'Escape' })
+
+    await waitFor(() => expect(screen.queryByText('TYPO')).toBeNull())
+
+    // Nothing was written, and the name is free again rather than blocked as "already exists".
+    fireEvent.change(screen.getByLabelText('Variable name'), { target: { value: 'typo_key' } })
+    expect(screen.queryByText('A variable with this name already exists.')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Add' }).hasAttribute('disabled')).toBe(false)
+    expect(setEnvVar).not.toHaveBeenCalled()
+  })
+
+  it("ignores a reveal reply that lands after Applies to moved to another profile", async () => {
+    // Both profiles hold the same name: the old profile's secret must not paint onto the new card.
+    let answer: (value: { key: string; value: string }) => void = () => undefined
+
+    revealEnvVar.mockImplementation(() => new Promise(resolve => (answer = resolve)))
+    getEnvVars.mockResolvedValue({ SHARED_TOKEN: envVar('custom', { is_set: true, redacted_value: 'abc•••' }) })
+    $settingsScopeOverride.set('profile-b')
+
+    try {
+      await renderKeysSettings('custom')
+      await waitFor(() => expect(getEnvVars).toHaveBeenCalledWith('profile-b'))
+      fireEvent.click(await screen.findByRole('button', { name: 'Reveal value' }))
+      expect(revealEnvVar).toHaveBeenCalledWith('SHARED_TOKEN', 'profile-b')
+
+      await act(async () => {
+        $settingsScopeOverride.set('profile-c')
+      })
+      await waitFor(() => expect(getEnvVars).toHaveBeenCalledWith('profile-c'))
+      await screen.findByRole('button', { name: 'Reveal value' })
+
+      await act(async () => {
+        answer({ key: 'SHARED_TOKEN', value: 'profile-b-secret' })
+      })
+
+      expect(screen.queryByDisplayValue('profile-b-secret')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Reveal value' })).toBeTruthy()
+    } finally {
+      cleanup()
+      $settingsScopeOverride.set(null)
+    }
+  })
 })

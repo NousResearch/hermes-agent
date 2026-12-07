@@ -7,6 +7,7 @@ import { Field, FieldHint } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { useI18n } from '@/i18n'
 import { KeyRound, Plus } from '@/lib/icons'
+import { isSubmitEnter } from '@/lib/ime'
 import { cn } from '@/lib/utils'
 import { $settingsRequestProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
@@ -23,6 +24,7 @@ import { asText } from './helpers'
 import { SectionHeading, SettingsContent, SettingsSkeleton } from './primitives'
 import { SettingsProfileScope } from './profile-scope'
 import { SettingsCard } from './settings-card'
+import { SettingsSubviewTabs } from './settings-subview-tabs'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
 
 // Sub-views surfaced as sidebar subnav under Tools & Keys (see settings/index.tsx).
@@ -104,7 +106,7 @@ function CustomKeyAddForm({ addKey, existing }: { addKey: (key: string) => void;
               onChange={e => setNewKey(e.target.value)}
               onKeyDown={e => {
                 // Ignore the Enter that confirms an IME composition candidate.
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                if (isSubmitEnter(e)) {
                   e.preventDefault()
                   handleAdd()
                 }
@@ -129,7 +131,7 @@ function CustomKeyAddForm({ addKey, existing }: { addKey: (key: string) => void;
   )
 }
 
-export function KeysSettings({ view, groupBy }: KeysSettingsProps) {
+export function KeysSettings({ view, groupBy, onViewChange }: KeysSettingsProps) {
   const { t } = useI18n()
   const redesign = usePortalShell()
   // Shared settings "Applies to" scope: fetch + edit the selected profile's
@@ -137,7 +139,7 @@ export function KeysSettings({ view, groupBy }: KeysSettingsProps) {
   // path — request-shaped so the API helpers never see a primary-targeting
   // null).
   const scopeProfile = useStore($settingsRequestProfile)
-  const { addKey, rowProps, vars } = useEnvCredentials(scopeProfile)
+  const { addKey, isListed, rowProps, vars } = useEnvCredentials(scopeProfile)
   const [openKey, setOpenKey] = useState<null | string>(null)
 
   useEffect(() => {
@@ -152,15 +154,26 @@ export function KeysSettings({ view, groupBy }: KeysSettingsProps) {
     const cats = VIEW_CATEGORIES[view]
 
     return Object.entries(vars)
-      .filter(([, info]) => !info.channel_managed && cats.includes(asText(info.category)))
+      .filter(
+        ([key, info]) =>
+          !info.channel_managed &&
+          cats.includes(asText(info.category)) &&
+          isListed(key)
+      )
       .sort(([a], [b]) => a.localeCompare(b))
-  }, [vars, view])
+  }, [isListed, vars, view])
 
   const renderableKeys = useMemo(() => new Set(entries.map(([key]) => key)), [entries])
 
   // Names the add-key form must refuse: anything currently in the list,
   // including pending rows added this session (they live in `vars`).
-  const existingKeys = useMemo(() => new Set(Object.keys(vars ?? {})), [vars])
+  const existingKeys = useMemo(
+    () =>
+      new Set(
+        Object.keys(vars ?? {}).filter(isListed)
+      ),
+    [isListed, vars]
+  )
 
   // A freshly added custom key opens straight into its value editor.
   const handleAddKey = useCallback(
@@ -222,6 +235,21 @@ export function KeysSettings({ view, groupBy }: KeysSettingsProps) {
   return (
     <SettingsContent>
       <SettingsProfileScope className="mb-5" />
+      {onViewChange && (
+        // The redesign hides the sidebar sub-nav, so the page carries its own sub-view switcher
+        // (renders nothing in classic, whose sidebar lists Tools / Settings / Custom).
+        <SettingsSubviewTabs
+          className="mb-4"
+          label={t.settings.nav.apiKeys}
+          onChange={onViewChange}
+          tabs={[
+            { id: 'tools', label: t.settings.nav.keysTools },
+            { id: 'settings', label: t.settings.nav.keysSettings },
+            { id: 'custom', label: t.settings.nav.keysCustom }
+          ]}
+          value={view}
+        />
+      )}
       {view === 'custom' && (
         <>
           <SectionHeading icon={KeyRound} title={t.settings.keys.customTitle} />
@@ -255,6 +283,8 @@ export function KeysSettings({ view, groupBy }: KeysSettingsProps) {
 
 interface KeysSettingsProps {
   view: KeysView
+  /** Switches the sub-view from the page itself (the redesign's in-page tabs). */
+  onViewChange?: (view: KeysView) => void
   /** Group the keys under labelled cards, lowest `order` first (Tools › Advanced, 895:23456). */
   groupBy?: (info: EnvVarInfo) => KeyGroup
 }

@@ -32,7 +32,7 @@ import {
   useI18n,
   useValue
 } from '@hermes/plugin-sdk'
-import { type DragEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { type DragEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 
 import { useBots } from './i18n'
 import { RosterSectionHeader } from './roster-sections'
@@ -73,6 +73,7 @@ export function SectionNameDialog({
   const { t } = useI18n()
   const b = useBots()
   const createCopy = mode === 'create' ? copy : undefined
+  const inputId = useId()
   const [value, setValue] = useState(initialName)
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -97,6 +98,25 @@ export function SectionNameDialog({
     }
   }
 
+  const nameInput = (
+    <Input
+      aria-label={createCopy ? undefined : b.sections.nameLabel}
+      autoFocus
+      id={inputId}
+      maxLength={40}
+      onChange={event => setValue(event.target.value)}
+      onKeyDown={event => {
+        if (isSubmitEnter(event)) {
+          event.preventDefault()
+          submit()
+        }
+      }}
+      placeholder={b.sections.namePlaceholder}
+      ref={inputRef}
+      value={value}
+    />
+  )
+
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogContent className="max-w-sm">
@@ -106,21 +126,19 @@ export function SectionNameDialog({
           </DialogTitle>
         </DialogHeader>
         {createCopy && <DialogDescription>{createCopy.helper}</DialogDescription>}
-        <Input
-          aria-label={createCopy?.name ?? b.sections.nameLabel}
-          autoFocus
-          maxLength={40}
-          onChange={event => setValue(event.target.value)}
-          onKeyDown={event => {
-            if (isSubmitEnter(event)) {
-              event.preventDefault()
-              submit()
-            }
-          }}
-          placeholder={b.sections.namePlaceholder}
-          ref={inputRef}
-          value={value}
-        />
+        {createCopy ? (
+          <div className="grid gap-2">
+            <label
+              className="text-[length:var(--portal-type-ui-size)] font-[var(--portal-weight-medium)] text-(--portal-text-primary)"
+              htmlFor={inputId}
+            >
+              {createCopy.name}
+            </label>
+            {nameInput}
+          </div>
+        ) : (
+          nameInput
+        )}
         <DialogFooter>
           <Button onClick={() => onOpenChange(false)} type="button" variant="ghost">
             {t.common.cancel}

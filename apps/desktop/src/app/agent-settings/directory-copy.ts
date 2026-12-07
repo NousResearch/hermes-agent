@@ -47,7 +47,7 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
       name: 'Name des Abschnitts',
       create: 'Abschnitt erstellen',
       helper:
-        'Ordne Agenten unter einer Überschrift wie Clients an. Nachdem du den Abschnitt erstellt hast, kannst du ihn über das Menü eines Agenten hierher verschieben.'
+        'Ordne Agenten unter einer Überschrift wie Kunden an. Nachdem du den Abschnitt erstellt hast, kannst du einen Agenten über sein Menü hierher verschieben.'
     }
   },
   es: {

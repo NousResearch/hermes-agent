@@ -54,15 +54,24 @@ describe('SectionNameDialog Agents directory copy', () => {
       <SectionNameDialog copy={copy} initialName="" mode="create" onOpenChange={onOpenChange} onSubmit={onSubmit} open />
     )
 
-    return { input: screen.getByRole('textbox', { name: copy.name }), onOpenChange, onSubmit }
+    return { input: screen.getByLabelText(copy.name), onOpenChange, onSubmit }
   }
 
-  it('shows the directory’s title, field label, helper text and confirm label', () => {
-    mount()
+  it('shows the directory’s title, visible field label, helper text and confirm label', () => {
+    const { input } = mount()
+    const label = screen.getByText(copy.name, { selector: 'label' })
 
     expect(screen.getByRole('dialog', { name: copy.title })).toBeTruthy()
+    expect(label.getAttribute('for')).toBe(input.id)
     expect(screen.getByText(copy.helper)).toBeTruthy()
     expect(screen.getByRole('button', { name: copy.create })).toBeTruthy()
+  })
+
+  it('keeps the plugin’s aria-label when no directory copy is given', () => {
+    render(<SectionNameDialog initialName="" mode="create" onOpenChange={() => undefined} onSubmit={vi.fn()} open />)
+
+    expect(screen.getByLabelText(translateBots('sections.nameLabel'))).toBeTruthy()
+    expect(screen.queryByText(copy.name, { selector: 'label' })).toBeNull()
   })
 
   it('creates nothing when cancelled', () => {

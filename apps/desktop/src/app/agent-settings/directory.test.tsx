@@ -554,12 +554,12 @@ it('makes an empty section from the Agents page with Add section', async () => {
 
   fireEvent.click(screen.getByRole('button', { name: directoryCopy.addSection }))
   const dialog = await screen.findByRole('dialog', { name: directoryCopy.sectionDialog.title })
-  expect(within(dialog).getByRole('textbox', { name: directoryCopy.sectionDialog.name })).toBeTruthy()
+  const input = within(dialog).getByLabelText(directoryCopy.sectionDialog.name)
+  const label = within(dialog).getByText(directoryCopy.sectionDialog.name, { selector: 'label' })
+  expect(label.getAttribute('for')).toBe(input.id)
   expect(within(dialog).getByText(directoryCopy.sectionDialog.helper)).toBeTruthy()
 
-  fireEvent.change(within(dialog).getByRole('textbox', { name: directoryCopy.sectionDialog.name }), {
-    target: { value: 'Clients' }
-  })
+  fireEvent.change(input, { target: { value: 'Clients' } })
   fireEvent.click(within(dialog).getByRole('button', { name: directoryCopy.sectionDialog.create }))
 
   expect($botSections.get().map(section => section.name)).toEqual(['Clients'])
@@ -580,7 +580,7 @@ it('creates no section when Add section is cancelled', async () => {
 
   fireEvent.click(screen.getByRole('button', { name: directoryCopy.addSection }))
   const dialog = await screen.findByRole('dialog', { name: directoryCopy.sectionDialog.title })
-  fireEvent.change(within(dialog).getByRole('textbox', { name: directoryCopy.sectionDialog.name }), {
+  fireEvent.change(within(dialog).getByLabelText(directoryCopy.sectionDialog.name), {
     target: { value: 'Cancelled section' }
   })
   fireEvent.click(within(dialog).getByRole('button', { name: en.common.cancel }))

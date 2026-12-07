@@ -1,4 +1,4 @@
-import { SETTINGS_ROUTE } from '../routes'
+import { CRON_ROUTE, SETTINGS_ROUTE } from '../routes'
 
 import type { AgentRouteOwner } from './data'
 import {
@@ -8,14 +8,16 @@ import {
 } from './settings-routes'
 
 /** The five choices that open the 640px sheet over the Overview (HADESK-380). */
-export type AgentChoiceSheet = 'name' | 'style' | 'voice' | 'model' | 'approvals'
+export type AgentChoiceSheet = 'name' | 'style' | 'model' | 'approvals'
 
 /** A collection is its own full page: names and switches, never the old settings list. */
-export type AgentCollection = 'skills' | 'actions' | 'addons' | 'memory' | 'browser' | 'apps'
+export type AgentCollection = 'skills' | 'actions' | 'plugins' | 'memory' | 'browser'
 
 export type AgentPageRoute =
-  | { kind: 'overview'; choice: null | AgentChoiceSheet; routineSheet: boolean }
+  | { kind: 'overview'; choice: null | AgentChoiceSheet }
   | { kind: 'chats' }
+  /** The agent's routines live on the Routines page; an old section link redirects there. */
+  | { kind: 'routines' }
   | { kind: 'instructions' }
   | { kind: 'collection'; collection: AgentCollection }
   | { kind: 'legacy'; section: AgentSettingsSection }
@@ -23,15 +25,22 @@ export type AgentPageRoute =
 const CHOICE_SECTIONS: Partial<Record<AgentSettingsSection, AgentChoiceSheet>> = {
   model: 'model',
   chat: 'style',
-  voice: 'voice',
   safety: 'approvals'
+}
+
+/** The settings link each choice sheet answers to. */
+const CHOICE_TABS: Record<AgentChoiceSheet, string> = {
+  approvals: 'config:safety',
+  model: 'config:model',
+  name: 'agent:name',
+  style: 'config:chat'
 }
 
 const COLLECTION_SECTIONS: Partial<Record<AgentSettingsSection, AgentCollection>> = {
   memory: 'memory',
   tools: 'actions',
   skills: 'skills',
-  plugins: 'addons',
+  plugins: 'plugins',
   browser: 'browser'
 }
 
@@ -46,28 +55,24 @@ export function agentSettingsPage(params: URLSearchParams): AgentPageRoute {
     return { kind: 'chats' }
   }
 
-  if (tab === 'agent:apps') {
-    return { kind: 'collection', collection: 'apps' }
-  }
-
   // A plugin entry's own settings page, reached from the Plugins page or a catalog card: it names
-  // the plugin in `agent`/`plugin`, so it keeps the editor page rather than the Add-ons list.
+  // the plugin in `agent`/`plugin`, so it keeps the editor page rather than the Plugins list.
   if (tab === 'plugins' && (params.get('agent') || params.get('plugin') || params.get('ppage'))) {
     return { kind: 'legacy', section: 'plugins' }
   }
 
   if (tab === 'agent:name') {
-    return { kind: 'overview', choice: 'name', routineSheet: false }
+    return { kind: 'overview', choice: 'name' }
   }
 
   if (!panel && !tab) {
-    return { kind: 'overview', choice: null, routineSheet: false }
+    return { kind: 'overview', choice: null }
   }
 
   const section = resolveAgentSettingsSection(params)
 
   if (!section) {
-    return { kind: 'overview', choice: null, routineSheet: false }
+    return { kind: 'overview', choice: null }
   }
 
   if (section === 'instructions') {
@@ -75,7 +80,7 @@ export function agentSettingsPage(params: URLSearchParams): AgentPageRoute {
   }
 
   if (section === 'schedules') {
-    return { kind: 'overview', choice: null, routineSheet: true }
+    return { kind: 'routines' }
   }
 
   return sectionRoute(params, section)
@@ -95,7 +100,7 @@ function sectionRoute(params: URLSearchParams, section: AgentSettingsSection): A
   }
 
   if (choice && !deepLink && !legacyAgentTab) {
-    return { kind: 'overview', choice, routineSheet: false }
+    return { kind: 'overview', choice }
   }
 
   const collection = COLLECTION_SECTIONS[section]
@@ -122,23 +127,11 @@ export function agentPageHref(owner: AgentRouteOwner, route: AgentPageRoute): st
       if (route.choice) {
         set('panel', 'settings')
 
-        const tab =
-          route.choice === 'name'
-            ? 'agent:name'
-            : route.choice === 'style'
-              ? 'config:chat'
-              : route.choice === 'voice'
-                ? 'config:voice'
-                : route.choice === 'model'
-                  ? 'config:model'
-                  : 'config:safety'
-
-        set('tab', tab)
-      } else if (route.routineSheet) {
-        set('panel', 'settings')
-        set('tab', 'agent:schedules')
+        set('tab', CHOICE_TABS[route.choice])
       }
       break
+    case 'routines':
+      return CRON_ROUTE
     case 'chats':
       set('panel', 'history')
       break
@@ -149,8 +142,7 @@ export function agentPageHref(owner: AgentRouteOwner, route: AgentPageRoute): st
     case 'collection': {
       const target = {
         actions: ['capabilities', 'toolsets'],
-        addons: ['capabilities', 'plugins'],
-        apps: ['settings', 'agent:apps'],
+        plugins: ['capabilities', 'plugins'],
         browser: ['settings', 'config:browser'],
         memory: ['settings', 'config:memory'],
         skills: ['capabilities', 'skills']

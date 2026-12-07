@@ -17,7 +17,7 @@ import { $settingsScopeOverride } from '@/store/settings-scope'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { routinesCopy } from '../routines/routines-copy'
-import { $routineSelection, closeRoutineSheet, selectRoutine } from '../routines/routines-store'
+import { closeRoutineSheet, selectRoutine } from '../routines/routines-store'
 
 import { SettingsView } from './entry'
 import { $lastViewedAgent } from './landing'
@@ -481,41 +481,15 @@ it('opens a link naming this machine as "local" in place, without the Open agent
   expect(screen.queryByRole('button', { name: 'Open agent' })).toBeNull()
 })
 
-it('shows a routine’s schedule in its summary sheet', async () => {
+it('opens the Routines page from the Overview and from an old routines link, with no sheet of its own', async () => {
   $apiRequestScope.set({ connectionId: null, profile: 'default' })
-  api.mockImplementation(async (request: Request) =>
-    request.path.split('?')[0] === '/api/cron/jobs'
-      ? [{ enabled: true, id: 'review', name: 'Review', profile: 'default', schedule: { expr: '0 9 * * *', kind: 'cron' } }]
-      : defaultApi(request)
-  )
-  mount('/settings?agentProfile=default')
+  const view = mount('/settings?agentProfile=default')
 
   fireEvent.click(await screen.findByRole('button', { name: /^Routines/ }))
-  const sheet = await screen.findByRole('dialog')
-  expect(await within(sheet).findByText(/9:00/)).toBeTruthy()
-  expect(within(sheet).getByText('To edit, pause or delete a routine, open it in Routines.')).toBeTruthy()
-})
+  await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/cron'))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  view.unmount()
 
-it('opens a routine from the Routines summary sheet and starts a new one there', async () => {
-  $apiRequestScope.set({ connectionId: null, profile: 'default' })
-
-  const review = {
-    enabled: true,
-    id: 'review',
-    name: 'Review',
-    profile: 'default',
-    prompt: 'Review notes',
-    schedule: { expr: '0 9 * * *', kind: 'cron' },
-    state: 'scheduled'
-  }
-
-  api.mockImplementation(async (request: Request) =>
-    request.path.split('?')[0] === '/api/cron/jobs' ? [review] : defaultApi(request)
-  )
   mount('/settings?agentProfile=default&panel=settings&tab=agent:schedules')
-
-  const sheet = await screen.findByRole('dialog')
-  fireEvent.click(await within(sheet).findByRole('button', { name: /^Review/ }))
-  expect($routineSelection.get()).toEqual({ id: 'review', profile: 'default' })
-  expect(screen.getByTestId('location').textContent).toBe('/cron')
+  await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/cron'))
 })

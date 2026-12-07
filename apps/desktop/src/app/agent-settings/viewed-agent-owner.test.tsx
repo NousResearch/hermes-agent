@@ -240,10 +240,9 @@ const write = (method: string, path: string) =>
     return found!
   })
 
-it('shows another agent on this machine without opening it, and starts a routine for it', async () => {
+it('shows another agent on this machine without opening it, and opens the Routines page', async () => {
   mount('')
   await screen.findByRole('heading', { name: 'Who it is' })
-  expect(await screen.findByText('Research notes')).toBeTruthy()
 
   for (const path of ['/api/config', '/api/skills', '/api/tools/toolsets']) {
     expect(restCalls().some(request => request.path === path)).toBe(true)
@@ -252,9 +251,8 @@ it('shows another agent on this machine without opening it, and starts a routine
   expect(vi.mocked(requestGatewayForAgent).mock.calls.some(([, , method]) => method === 'connectors.list')).toBe(true)
   expectOwnerOnly()
 
-  // The Overview's New routine starts one on the Routines page for the viewed agent, not the active one.
+  // Routines opens the Routines page itself, with nothing created on the way.
   fireEvent.click(await screen.findByRole('button', { name: /^Routines/ }))
-  fireEvent.click(await screen.findByRole('button', { name: 'Go to Routines' }))
   expect($routineSheet.get()).toEqual({ mode: 'closed' })
   expect(restCalls().some(request => request.method === 'POST')).toBe(false)
   expect($activeGatewayProfile.get()).toBe(AMBIENT.profile)

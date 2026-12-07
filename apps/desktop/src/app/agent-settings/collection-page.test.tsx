@@ -12,7 +12,7 @@ import {
 } from '@/store/agent-plugins'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 
-import { AddonsCollection, bulkDelta, type CollectionItem, MemoryCollection, SwitchCollection } from './collection-page'
+import { bulkDelta, type CollectionItem, MemoryCollection, PluginsCollection, SwitchCollection } from './collection-page'
 
 const { request } = vi.hoisted(() => ({
   request: vi.fn(async (_method: string, _params?: Record<string, unknown>): Promise<unknown> => ({ plugins: [] }))
@@ -29,6 +29,10 @@ vi.mock('./use-config-field-save', () => ({
 }))
 
 const owner = { connectionId: 'homelab', profile: 'workbot' }
+
+/** The params of the first `plugins.manage` call with this action, if any. */
+const manageCall = (action: string) =>
+  request.mock.calls.find(([method, params]) => method === 'plugins.manage' && params?.action === action)?.[1]
 const setToolsetEnabled = vi.fn(async (..._args: unknown[]) => ({ enabled: true, name: 'kanban', ok: true }))
 const uninstallDiskPlugin = vi.fn(async (_id: string) => ({ ok: true }))
 
@@ -52,7 +56,8 @@ beforeEach(() => {
   $agentPluginsStatus.set('ready')
   $pluginRecords.set({})
   $pluginDecisions.set({})
-  request.mockClear()
+  request.mockReset()
+  request.mockImplementation(async () => ({ plugins: [] }))
   setToolsetEnabled.mockClear()
   uninstallDiskPlugin.mockClear()
 })
@@ -161,11 +166,11 @@ describe('collection page states', () => {
   })
 })
 
-describe('AddonsCollection desktop plugins', () => {
-  const renderAddons = () =>
+describe('PluginsCollection', () => {
+  const renderPlugins = () =>
     render(
       <MemoryRouter>
-        <AddonsCollection owner={owner} />
+        <PluginsCollection owner={owner} />
       </MemoryRouter>
     )
 
@@ -185,7 +190,7 @@ describe('AddonsCollection desktop plugins', () => {
       kanban: { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'loaded' }
     })
 
-    renderAddons()
+    renderPlugins()
 
     expect(screen.getByText('Runs in the app')).toBeTruthy()
     expect(screen.getByRole('switch', { name: 'Kanban: On' })).toBeTruthy()
@@ -202,7 +207,7 @@ describe('AddonsCollection desktop plugins', () => {
       { activate: () => undefined, deactivate: () => undefined }
     )
 
-    renderAddons()
+    renderPlugins()
     fireEvent.click(screen.getByRole('switch', { name: 'Kanban: Off' }))
 
     await waitFor(() => expect($pluginDecisions.get().kanban).toBe(true))
@@ -220,7 +225,7 @@ describe('AddonsCollection desktop plugins', () => {
       }
     })
 
-    renderAddons()
+    renderPlugins()
     fireEvent.click(screen.getByRole('button', { name: 'Uninstall: Accent Picker' }))
 
     await waitFor(() => expect($confirmRequest.get()?.title).toContain('Accent Picker'))
@@ -229,5 +234,39 @@ describe('AddonsCollection desktop plugins', () => {
     settleConfirm(true)
 
     await waitFor(() => expect(uninstallDiskPlugin).toHaveBeenCalledWith('accent-picker'))
+  })
+
+  it('uninstalls and updates a user-installed agent plugin, never a bundled one', async () => {
+    $agentPlugins.set([
+      {
+        catalog_name: 'langfuse',
+        catalog_version: '2.0.0',
+        description: '',
+        key: 'langfuse',
+        name: 'Langfuse',
+        source: 'user',
+        status: 'enabled',
+        update_available: true,
+        version: '1'
+      },
+      { description: '', key: 'memory', name: 'Memory', source: 'bundled', status: 'enabled', version: '1' }
+    ])
+    request.mockImplementation(async (_method, params) =>
+      params?.action === 'list' ? { plugins: $agentPlugins.get() } : { ok: true }
+    )
+
+    renderPlugins()
+    expect(screen.queryByRole('button', { name: 'Uninstall: Memory' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Update to 2.0.0' }))
+    await waitFor(() => expect(manageCall('update')).toMatchObject({ name: 'Langfuse', profile: 'workbot' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Uninstall: Langfuse' }))
+    await waitFor(() => expect($confirmRequest.get()?.title).toContain('Langfuse'))
+    expect(manageCall('remove')).toBeUndefined()
+
+    settleConfirm(true)
+
+    await waitFor(() => expect(manageCall('remove')).toMatchObject({ name: 'Langfuse', profile: 'workbot' }))
   })
 })

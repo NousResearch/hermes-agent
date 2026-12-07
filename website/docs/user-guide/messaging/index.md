@@ -491,7 +491,7 @@ Allowlists answer "can this person reach the bot at all?" The **admin / user spl
 Every allowed user falls into one of two tiers per scope (DM vs group/channel):
 
 - **Admin** — full access. Can run every registered slash command (built-in + plugin) and use every gated capability.
-- **Regular user** — restricted access. Can chat with the agent normally, but can only run the slash commands you explicitly enable. The always-allowed floor is `/help` and `/whoami`.
+- **Regular user** — restricted access. Can chat with the agent normally, but can only run the slash commands you explicitly enable. The always-allowed floor is `/help`, `/whoami` and `/discard`.
 
 The tiers are configured per platform and per scope. DM admin status does not imply group/channel admin status — each scope has its own admin list.
 

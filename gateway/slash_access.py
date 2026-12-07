@@ -18,9 +18,14 @@ from typing import Any, Callable, FrozenSet, Iterable, Optional
 from gateway.session_identity import receiving_bridge_home
 from gateway.whatsapp_identity import whatsapp_principals
 
-# Read-only floor every allowed user keeps under gating, so a non-admin can still discover what
-# they can do. ``user_allowed_commands`` only adds to this set, never restricts it.
-_ALWAYS_ALLOWED_FOR_USERS: frozenset[str] = frozenset({"help", "whoami"})
+# Floor every allowed user keeps under gating; ``user_allowed_commands`` only adds to it, never
+# restricts it. ``help`` and ``whoami`` let a non-admin discover what they can do. ``discard`` is
+# the way out the lost-turn pause notice gives every chat user (``session_ingress.pause_notice``):
+# it only acknowledges this chat's own turn lost in a restart, never replays it, and lets messages
+# that were already admitted run, so it grants nothing new. Without it a gated non-admin's paused
+# conversation stays stuck until an admin discards it for them.
+ALWAYS_ALLOWED_FOR_USERS: tuple[str, ...] = ("help", "whoami", "discard")
+_ALWAYS_ALLOWED_FOR_USERS: frozenset[str] = frozenset(ALWAYS_ALLOWED_FOR_USERS)
 
 _DM_CHAT_TYPES = frozenset({"dm", "direct", "private", ""})
 
@@ -220,7 +225,8 @@ def policy_for_chat_type(extra: Any, chat_type: Any) -> SlashAccessPolicy:
     return dm_policy if dm_policy.enabled else group_policy
 
 
-__all__ = ["SlashAccessPolicy", "policy_for_chat_type", "policy_for_source", "policy_from_extra"]
+__all__ = ["ALWAYS_ALLOWED_FOR_USERS", "SlashAccessPolicy", "policy_for_chat_type", "policy_for_source",
+           "policy_from_extra"]
 
 
 

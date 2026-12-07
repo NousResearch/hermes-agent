@@ -654,3 +654,17 @@ def test_every_folded_hint_names_a_live_hint_alternative():
             assert alternative in cmd.args_hint, (cmd.name, alternative)
             assert alternative not in parent_only, (cmd.name, alternative)
         assert "||" not in parent_only.replace(" ", "") and _hint_for(cmd, None) == cmd.args_hint
+
+
+@pytest.mark.asyncio
+async def test_non_admin_can_discard_a_lost_turn_but_not_reset():
+    """The pause notice's way out reaches a gated non-admin: /discard passes the gate (this chat has
+    no lost turn here, so it answers "Nothing to discard"), /new is still refused, and /whoami lists
+    /discard with the rest of the floor."""
+    runner = _make_runner(platform_extra={"allow_admin_from": ["111"], "user_allowed_commands": []})
+    discard = await runner._handle_message(_make_event("/discard", _make_source(user_id="999")))
+    assert "⛔" not in discard and "Nothing to discard" in discard
+    reset = await runner._handle_message(_make_event("/new", _make_source(user_id="999")))
+    assert "⛔" in reset
+    whoami = await runner._handle_message(_make_event("/whoami", _make_source(user_id="999")))
+    assert "/discard" in whoami

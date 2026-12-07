@@ -14,7 +14,7 @@ import {
   moveTreePane,
   revealTreePane
 } from './store'
-import { resetTabOpenersForTests } from './tab-opener'
+import { holdTabOpeners, resetTabOpenersForTests } from './tab-opener'
 
 vi.mock('@/store/notifications', () => ({ notify: vi.fn() }))
 
@@ -93,4 +93,30 @@ describe('a tab adopted behind the active one and fronted by a later reveal', ()
     dismissTreePane('p')
     expect(strip()).toMatchObject({ active: 'a', panes: ['a', 'b', 'c'] })
   })
+})
+
+// The wide portal's preview reveal fronts the Overview on the way to the preview it just opened;
+// held as one open, that detour must not become the preview's opener.
+it('a reveal that fronts another tab on the way keeps the opener when held as one open', () => {
+  resetTabOpenersForTests()
+  const disposers = registerPanes(['a', 'b', 'c', 'ov', 'p', 'q'])
+  $layoutTree.set(
+    split('row', [group(['ov', 'a', 'b', 'c'], { active: 'a', id: 'g' }), group(['p', 'q'], { active: 'p', id: 'side' })])
+  )
+
+  try {
+    moveTreePane('p', { groupId: 'g', pos: 'center' })
+    holdTabOpeners(
+      () => {
+        revealTreePane('ov')
+        revealTreePane('p')
+      },
+      () => $layoutTree.get()
+    )
+    dismissTreePane('p')
+
+    expect(strip()).toMatchObject({ active: 'a' })
+  } finally {
+    disposers.forEach(dispose => dispose())
+  }
 })

@@ -45,6 +45,37 @@ function notePendingOpen(groupId: string, before: GroupNode, after: GroupNode) {
   }
 }
 
+/** True while a `holdTabOpeners` run is in progress. */
+let holding = false
+
+/**
+ * Run `reveal` (one logical open that fronts other panes on the way, e.g. the
+ * portal's Overview before the preview) as ONE change for opener tracking: its
+ * inner commits are not diffed, the tree before and after the whole run is.
+ * For reveals only: a tab closed inside the run is not re-fronted here.
+ */
+export function holdTabOpeners(reveal: () => void, currentTree: () => LayoutNode | null): void {
+  if (holding) {
+    reveal()
+
+    return
+  }
+
+  const start = currentTree()
+  holding = true
+
+  try {
+    reveal()
+  } finally {
+    holding = false
+    const end = currentTree()
+
+    if (end) {
+      followTabOpeners(start, end, group => group.panes)
+    }
+  }
+}
+
 /** `shownPanes` names the tabs a zone's strip actually paints: an opener that
  *  is in the zone but hidden (chrome-hidden, route-collapsed, unregistered) must
  *  not be fronted. */
@@ -53,6 +84,10 @@ export function followTabOpeners(
   next: LayoutNode,
   shownPanes: (group: GroupNode) => readonly string[]
 ): LayoutNode {
+  if (holding) {
+    return next
+  }
+
   const zones = new Set(groupLeafIds(next))
   let out = next
 

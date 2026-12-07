@@ -105,8 +105,12 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
         return
       }
 
-      for (const attachment of submission?.attachments ?? []) {
-        void gw.request('image.detach', { path: attachment.path, session_id: sid }).catch(() => undefined)
+      // By PATH, not by `attachments`: that list is built by `imageAttachments`, which drops every
+      // token without a MIME hint — and the gateway's attach replies carry none. On a legacy
+      // gateway the path list is the only complete one, and it is exactly where the image is
+      // staged server-side.
+      for (const path of submission?.images ?? []) {
+        void gw.request('image.detach', { path, session_id: sid }).catch(() => undefined)
       }
     }
 

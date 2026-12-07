@@ -1523,9 +1523,12 @@ describe('createSlashHandler', () => {
       }
     })
 
+    // The real shape on a legacy gateway: the attach reply has no MIME hint, so `attachments` is
+    // empty and only the path list is complete.
     createSlashHandler(ctx)('/zzz', {
-      attachments: [{ mime: 'image/png', path: '/a.png' }],
-      expand: (text: string) => text
+      attachments: [],
+      expand: (text: string) => text,
+      images: ['/a.png']
     })
 
     await vi.waitFor(() => {
@@ -1549,7 +1552,8 @@ describe('createSlashHandler', () => {
 
     createSlashHandler(ctx)('/a-skill', {
       attachments: [{ mime: 'image/png', path: '/a.png' }],
-      expand: (text: string) => text
+      expand: (text: string) => text,
+      images: ['/a.png']
     })
 
     await vi.waitFor(() => {

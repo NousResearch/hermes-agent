@@ -42,6 +42,35 @@ def test_resume_retries_transient_queue_retirement(tmp_path, monkeypatch, mode):
         db.close()
 
 
+def test_cold_resume_retries_a_contended_ancestor_prefix_read(tmp_path, monkeypatch):
+    db, home = _finalized_db(tmp_path)
+    events, built = _mount(monkeypatch, db, home, tmp_path)
+    monkeypatch.setattr(server, "_schedule_agent_build", lambda *args: built.set())
+    lineage_type = type(db.lineage)
+    prefix = lineage_type.ancestor_display_prefix
+    calls = []
+
+    def contended_once(self, session_id):
+        calls.append(session_id)
+        if len(calls) == 1:
+            raise StoreContention("database is locked")
+        return prefix(self, session_id)
+
+    monkeypatch.setattr(lineage_type, "ancestor_display_prefix", contended_once)
+    sid = None
+    try:
+        response = server.handle_request({"id": "resume", "method": "session.resume", "params": {
+            "session_id": "finalized", "source": "desktop"}})
+        assert "error" not in response, response
+        sid = response["result"]["session_id"]
+        assert len(calls) == 2
+        assert not any(kind == "error" for kind, _payload in events)
+    finally:
+        if sid is not None:
+            server._sessions.pop(sid, None)
+        db.close()
+
+
 def test_resume_retry_is_bounded_and_does_not_retry_permanent_failures(monkeypatch):
     from tui_gateway import resume
 

@@ -31,12 +31,15 @@ def child_history(persistence, target: str, *, repair: bool) -> list:
         target, ConversationRequest(repair_alternation=repair, include_row_ids=True))]
 
 
-def read_history(persistence, target: str, *, omit_messages: bool) -> tuple[list, list]:
-    """Retire abandoned queue rows and restore the model/display projections as one retryable read."""
+def read_history(persistence, target: str, *, omit_messages: bool) -> tuple[list, list, list]:
+    """Retire abandoned queue rows, then restore the model/display projections and the ancestor display
+    prefix (model-fed history drops a dangling tool-call tail; display keeps it) as one retryable read."""
     def read():
         persistence.sessions.retire_undrained_queue_rows(target)
         if omit_messages:
-            return child_history(persistence, target, repair=True), []
+            return child_history(persistence, target, repair=True), [], []
         history = persistence.messages.read_resume_conversations(target)
-        return [m.as_openai_message() for m in history.model], [m.as_openai_message() for m in history.display]
+        prefix = persistence.lineage.ancestor_display_prefix(target)
+        return ([m.as_openai_message() for m in history.model], [m.as_openai_message() for m in history.display],
+                [m.as_openai_message() for m in prefix])
     return read_with_retry(read)

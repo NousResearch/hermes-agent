@@ -56,9 +56,9 @@ def _workflow_path(name):
 
 
 def _run(workflow_id, name, event, conclusion, run_id, created_at, sha=SHA, path=None,
-         run_number=1):
+         run_number=1, status="completed"):
     return {"id": run_id, "workflow_id": workflow_id, "name": name, "event": event,
-            "status": "completed", "conclusion": conclusion, "head_sha": sha,
+            "status": status, "conclusion": conclusion, "head_sha": sha,
             "created_at": created_at, "run_number": run_number,
             "path": path or _workflow_path(name),
             "html_url": f"https://github.com/{REPO}/actions/runs/{run_id}"}
@@ -546,6 +546,75 @@ def test_no_gating_run_refusal_names_the_required_workflow(github):
     assert f"repos/{REPO}/actions/runs?head_sha={SHA}" in receipt["detail"]
     assert ".github/workflows/ci.yml" in receipt["detail"]
     assert ".github/workflows/ci.yml" in surfaced
+
+
+@pytest.mark.platforms("posix")
+def test_required_workflow_still_running_is_pending_not_red_and_not_auth(github):
+    """A required workflow whose run at the head has not finished is ``pending``: the card
+    stays refused because the evidence is not there yet, but the refusal says so — the
+    endpoint and status, the workflows still in flight, and a recovery that waits instead
+    of sending the assignee after credentials (a queued run, not a red one)."""
+    github["base_workflows"] = [".github/workflows/ci.yml", ".github/workflows/a11y.yml",
+                               ".github/workflows/e2e.yml"]
+    github["runs"] = [
+        _run(414479994, "CI", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
+        _run(438623055, "a11y", "pull_request", None, 2, "2026-12-05T08:12:02Z",
+             status="in_progress"),
+        _run(438623056, "e2e", "pull_request", None, 3, "2026-12-05T08:12:03Z",
+             status="queued"),
+    ]
+    with connect() as conn:
+        done, receipt, surfaced = _complete_with_error(conn)
+    assert not done
+    assert receipt["ok"] is False
+    assert receipt["classification"] == "pending"
+    assert receipt["required_source"] == "actions_runs"
+    assert {(check["name"], check["classification"]) for check in receipt["checks"]} == {
+        ("CI", "success"), ("a11y", "pending"), ("e2e", "pending")}
+    assert all(check["conclusion"] is None for check in receipt["checks"]
+               if check["name"] in {"a11y", "e2e"})
+    # The worker-facing message names what blocked it, where the evidence lives, and why
+    # the endpoint is unavailable — never the assignee's credentials.
+    assert f"HTTP 403 on repos/{REPO}/rules/branches/main" in receipt["detail"]
+    assert f"repos/{REPO}/actions/runs?head_sha={SHA}" in receipt["detail"]
+    assert "a11y, e2e has not finished" in receipt["detail"]
+    assert f"head {SHA[:12]}" in receipt["detail"]
+    assert "Wait for the PR-gating workflows" in receipt["recovery"]
+    assert "No GitHub credential change can help" in receipt["recovery"]
+    assert f"PR acceptance pending: {receipt['detail']}" in surfaced
+    message = (receipt["detail"] + " " + receipt["recovery"] + " " + surfaced).lower()
+    assert "rotate" not in message and "re-authenticate" not in message
+
+
+@pytest.mark.platforms("posix")
+def test_branch_protected_context_green_with_a_red_workflow_is_a_failure(github):
+    """A protected context satisfied at the head does not mask a red PR-gating workflow:
+    the refusal classifies as ``failure`` (the run is red), not ``missing`` (nothing ran),
+    so the recovery tells the worker to fix the workflow rather than to produce evidence
+    that already exists — and the green context stays visible on the receipt."""
+    github["protection"] = {"requiredStatusChecks": [
+        {"context": "required", "app": {"databaseId": None}}]}
+    github["check_runs"] = [{"id": 42, "name": "required", "head_sha": SHA,
+                             "app": {"id": 1}, "status": "completed", "conclusion": "success",
+                             "html_url": f"https://github.com/{REPO}/actions/runs/42"}]
+    github["runs"] = [
+        _run(414479994, "CI", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
+        _run(438623055, "a11y", "pull_request", "failure", 2, "2026-12-05T08:12:02Z"),
+    ]
+    with connect() as conn:
+        done, receipt, _ = _complete_with_error(conn)
+    assert not done
+    assert receipt["ok"] is False
+    assert receipt["classification"] == "failure"
+    assert receipt["required_source"] == "actions_runs"
+    assert {check["name"]: check["classification"] for check in receipt["checks"]} == {
+        "required": "success", "CI": "success", "a11y": "failure"}
+    assert "a11y failed" in receipt["detail"]
+    assert "a11y is missing" not in receipt["detail"]
+    assert f"HTTP 403 on repos/{REPO}/rules/branches/main" in receipt["detail"]
+    assert f"repos/{REPO}/actions/runs?head_sha={SHA}" in receipt["detail"]
+    assert "Fix or re-run the failing workflow" in receipt["recovery"]
+    assert "Produce the missing evidence" not in receipt["recovery"]
 
 
 @pytest.mark.platforms("posix")

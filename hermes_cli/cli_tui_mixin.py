@@ -1695,10 +1695,16 @@ class CLITuiMixin:
         tick), or the newline count jumped by 4+ (terminals that feed characters individually
         but batch newlines; Alt+Enter adds 1 newline per event so never trips it).
         """
-        self._tui_last_text_change = _enter_burst.note_text_change(self)
         from cli import _strip_leaked_bracketed_paste_wrappers, _strip_leaked_terminal_responses_with_meta
-        text = _strip_leaked_bracketed_paste_wrappers(buf.text)
+        raw_text = buf.text
+        text = _strip_leaked_bracketed_paste_wrappers(raw_text)
         text, _had_mouse_reports = _strip_leaked_terminal_responses_with_meta(text)
+        # A change that is really a leaked terminal response (or the strip rewriting it back out)
+        # is not the user typing: the burst machinery must not see it as keystroke or content.
+        leaked = text != raw_text
+        chars_added = len(text) - getattr(self, "_tui_burst_prev_len", 0)
+        self._tui_burst_prev_len = len(text)
+        _enter_burst.note_text_change(self, chars_added, leaked=leaked)
         if _had_mouse_reports:
             self._recover_terminal_input_modes(reason="mouse reports leaked into prompt buffer")
         if text != buf.text:

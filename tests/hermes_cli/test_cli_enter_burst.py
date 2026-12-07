@@ -18,6 +18,8 @@ from types import SimpleNamespace
 import pytest
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.document import Document
+from prompt_toolkit.key_binding.key_processor import KeyPress
+from prompt_toolkit.keys import Keys
 
 from hermes_cli import cli_enter_burst
 from hermes_cli.cli_enter_burst import BURST_END_QUIET_S, RAPID_INPUT_ENTER_WINDOW_S
@@ -85,8 +87,8 @@ def _rig(clock):
     return shell, buf, loop, app
 
 
-def _enter(shell, app, *, more_keys_in_read: bool):
-    app.key_processor.input_queue = deque(["next-key"] if more_keys_in_read else [])
+def _enter(shell, app, *, more_keys_in_read: bool, queued=None):
+    app.key_processor.input_queue = deque(queued if queued is not None else (["next-key"] if more_keys_in_read else []))
     shell._tui_handle_enter(SimpleNamespace(app=app))
 
 
@@ -227,3 +229,47 @@ def test_chunk_waiting_through_an_event_loop_stall_is_read_before_the_quiet_wind
         os.close(write_fd)
     assert buf.text == "one\ntwo end\n"
     assert _submitted(shell) == []
+
+
+def test_fast_typist_enter_submits_and_typing_ahead_starts_the_next_draft(clock):
+    """A human at keystroke tempo is not a paste: Enters coalesced right behind the last
+    characters (ConPTY batches reads) submit, and characters typed ahead while the provisional
+    newline waits out the quiet window survive as the next draft."""
+    shell, buf, loop, app = _rig(clock)
+    for ch in "hello":
+        buf.insert_text(ch)
+        clock.advance(0.025)
+    clock.advance(0.008)                            # Enter batched into the same read
+    _enter(shell, app, more_keys_in_read=False)
+    clock.advance(0.08)
+    buf.insert_text("/")                            # the human starts the next command
+    loop.run_scheduled()
+    assert _submitted(shell) == ["hello"]
+    assert buf.text == "/"
+
+
+def test_terminal_response_queued_behind_enter_is_not_paste_content(clock):
+    """A CPR reply — the renderer's own ESC[6n, provoked by wrap redraws — queued behind Enter
+    in the same read is a terminal response, not the next chunk of a paste; Enter still submits."""
+    shell, buf, loop, app = _rig(clock)
+    buf.insert_text("one")
+    clock.advance(0.008)
+    _enter(shell, app, more_keys_in_read=False,
+           queued=[KeyPress(Keys.CPRResponse, "12;43")])
+    loop.run_scheduled()
+    assert _submitted(shell) == ["one"]
+
+
+def test_leaked_terminal_response_in_the_draft_never_holds_an_enter(clock):
+    """A leaked terminal response (ESC already stripped, the visible ^[[3;14R form) lands in the
+    draft and is stripped by the text-changed hook. Neither the leak nor the strip is the user
+    typing: an Enter at human spacing after them submits the draft."""
+    shell, buf, loop, app = _rig(clock)
+    buf.insert_text("hello")
+    clock.advance(0.3)                              # the draft was typed a while ago
+    buf.insert_text("^[[3;14R")                     # leak arrives, strip removes it
+    assert buf.text == "hello"
+    clock.advance(0.03)
+    _enter(shell, app, more_keys_in_read=False)
+    loop.run_scheduled()
+    assert _submitted(shell) == ["hello"]

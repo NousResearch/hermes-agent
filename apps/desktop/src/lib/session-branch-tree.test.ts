@@ -4,7 +4,7 @@ import type { SessionInfo } from '@/types/hermes'
 
 import { makeSessionInfo } from '../test/session-info'
 
-import { flattenSessionsWithBranches, forkParentId } from './session-branch-tree'
+import { branchDescendantIds, branchTreeKey, flattenSessionsWithBranches, forkParentId } from './session-branch-tree'
 
 const session = (id: string, overrides: Partial<SessionInfo> = {}): SessionInfo =>
   makeSessionInfo({ id, message_count: 1, source: 'cli', title: id, ...overrides })
@@ -189,5 +189,157 @@ describe('flattenSessionsWithBranches', () => {
       { session: parent },
       { branchStem: '└─ ', session: branch }
     ])
+  })
+})
+
+describe('branch subtree collapse', () => {
+  const tree = () => {
+    const parent = session('parent', { last_active: 30 })
+    const branchA = fork('branch-a', 'parent', { last_active: 20 })
+    const branchB = fork('branch-b', 'parent', { last_active: 10 })
+    const grandchild = fork('grandchild', 'branch-a', { last_active: 15 })
+
+    return { branchA, branchB, grandchild, parent }
+  }
+
+  it('reports each parent subtree and keeps every row open by default', () => {
+    const { branchA, branchB, grandchild, parent } = tree()
+
+    const entries = flattenSessionsWithBranches([parent, branchA, branchB, grandchild], {
+      collapsedBranches: new Set()
+    })
+
+    expect(entries.map(entry => entry.session.id)).toEqual(['parent', 'branch-a', 'grandchild', 'branch-b'])
+    expect(entries[0].branch).toEqual({ count: 3, key: 'default::parent', open: true })
+    expect(entries[1].branch).toEqual({ count: 1, key: 'default::branch-a', open: true })
+    expect(entries[2].branch).toBeUndefined()
+  })
+
+  it('folds the whole subtree of one parent and leaves its siblings visible', () => {
+    const { branchA, branchB, grandchild, parent } = tree()
+
+    const entries = flattenSessionsWithBranches([parent, branchA, branchB, grandchild], {
+      collapsedBranches: new Set(['default::parent'])
+    })
+
+    expect(entries).toEqual([{ branch: { count: 3, key: 'default::parent', open: false }, session: parent }])
+  })
+
+  it('folds a nested parent without hiding its own sibling', () => {
+    const { branchA, branchB, grandchild, parent } = tree()
+
+    const entries = flattenSessionsWithBranches([parent, branchA, branchB, grandchild], {
+      collapsedBranches: new Set([branchTreeKey(branchA)])
+    })
+
+    expect(entries.map(entry => entry.session.id)).toEqual(['parent', 'branch-a', 'branch-b'])
+    expect(entries[1].branch).toEqual({ count: 1, key: 'default::branch-a', open: false })
+  })
+
+  it('keys a folded subtree by profile so twins never share the state', () => {
+    const workParent = session('work-parent', { last_active: 20, profile: 'work' })
+    const workChild = fork('work-child', 'work-parent', { last_active: 10, profile: 'work' })
+    const homeParent = session('home-parent', { last_active: 15, profile: 'home' })
+    const homeChild = fork('home-child', 'home-parent', { last_active: 5, profile: 'home' })
+
+    const entries = flattenSessionsWithBranches([workParent, workChild, homeParent, homeChild], {
+      collapsedBranches: new Set(['work::work-parent'])
+    })
+
+    expect(entries.map(entry => entry.session.id)).toEqual(['work-parent', 'home-parent', 'home-child'])
+    expect(entries[0].branch).toEqual({ count: 1, key: 'work::work-parent', open: false })
+    expect(entries[1].branch).toEqual({ count: 1, key: 'home::home-parent', open: true })
+  })
+
+  it('ignores a folded key on a row with no children', () => {
+    const leaf = session('leaf')
+
+    expect(flattenSessionsWithBranches([leaf], { collapsedBranches: new Set([branchTreeKey(leaf)]) })).toEqual([
+      { session: leaf }
+    ])
+  })
+})
+
+describe('branchDescendantIds', () => {
+  it('lists the whole subtree, each child before its own children', () => {
+    const parent = session('parent')
+    const branchA = fork('branch-a', 'parent')
+    const branchB = fork('branch-b', 'parent')
+    const grandchild = fork('grandchild', 'branch-a')
+
+    expect(branchDescendantIds([parent, branchA, branchB, grandchild], 'parent')).toEqual([
+      'branch-a',
+      'branch-b',
+      'grandchild'
+    ])
+  })
+
+  it('returns the durable lineage root of a compressed child', () => {
+    const parent = session('parent')
+    const child = fork('child-tip', 'parent', { _lineage_root_id: 'child-root' })
+
+    expect(branchDescendantIds([parent, child], 'parent')).toEqual(['child-root'])
+  })
+
+  it('follows a child that names a compressed-away ancestor', () => {
+    const tip = session('parent-tip', { _lineage_root_id: 'parent-root' })
+    const child = fork('child', 'parent-root', { _lineage_root_id: 'child-root' })
+    const grandchild = fork('grandchild', 'child')
+
+    expect(branchDescendantIds([tip, child, grandchild], 'parent-tip')).toEqual(['child-root', 'grandchild'])
+  })
+
+  it('treats a reset row as a new conversation, not a descendant', () => {
+    const parent = session('parent')
+    const resetChild = reset('next', 'parent')
+    const forkChild = fork('fork', 'parent')
+
+    expect(branchDescendantIds([parent, resetChild, forkChild], 'parent')).toEqual(['fork'])
+  })
+
+  it('never crosses into another profile with the same stored ids', () => {
+    const parent = session('parent', { profile: 'default' })
+    const child = fork('child', 'parent', { profile: 'default' })
+    const twin = fork('twin', 'parent', { profile: 'work' })
+
+    expect(branchDescendantIds([parent, child, twin], 'parent')).toEqual(['child'])
+  })
+
+  it('resolves a compression alias a child names through _lineage_ids', () => {
+    const parent = session('parent', { _lineage_ids: ['parent-old'], _lineage_root_id: 'parent-root' })
+    const child = fork('child', 'parent-old')
+
+    expect(branchDescendantIds([parent, child], 'parent-root')).toEqual(['child'])
+  })
+
+  it('stops on a parent cycle without repeating a row', () => {
+    const parent = session('parent')
+    const child = fork('child', 'parent')
+    const loop = session('parent', { _branched_from: 'child' })
+
+    expect(branchDescendantIds([parent, child, loop], 'parent')).toEqual(['child'])
+  })
+})
+
+describe('flattenSessionsWithBranches keepOpenFor', () => {
+  it('shows the ancestor chain of a selected descendant even inside a folded subtree', () => {
+    const parent = session('parent')
+    const child = fork('child', 'parent')
+    const key = branchTreeKey(parent)
+
+    const kept = flattenSessionsWithBranches([parent, child], {
+      collapsedBranches: new Set([key]),
+      keepOpenFor: new Set(['child'])
+    })
+
+    expect(kept.map(entry => entry.session.id)).toEqual(['parent', 'child'])
+    expect(kept[0].branch?.open).toBe(true)
+
+    const folded = flattenSessionsWithBranches([parent, child], {
+      collapsedBranches: new Set([key]),
+      keepOpenFor: new Set(['elsewhere'])
+    })
+
+    expect(folded.map(entry => entry.session.id)).toEqual(['parent'])
   })
 })

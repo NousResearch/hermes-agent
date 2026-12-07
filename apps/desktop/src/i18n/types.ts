@@ -2971,6 +2971,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       openInNewTabAlreadyOpen: string
       copyIdFailed: string
       sessionActions: string
+      branchToggle: (count: number, open: boolean) => string
       sessionRunning: string
       needsInput: string
       waitingForAnswer: string

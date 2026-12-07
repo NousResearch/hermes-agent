@@ -27,6 +27,7 @@ import { useContributions } from '@/contrib/react/use-contributions'
 import { type SessionInfo, type SessionSearchResult } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { comboTokens } from '@/lib/keybinds/combo'
+import { branchDescendantIds } from '@/lib/session-branch-tree'
 import { sessionMatchesSearch } from '@/lib/session-search'
 import { normalizeSessionSource, sessionSourceLabel } from '@/lib/session-source'
 import { cn } from '@/lib/utils'
@@ -40,6 +41,7 @@ import {
   $dismissedAutoProjectIds,
   $panesFlipped,
   $pinnedSessionIds,
+  $sidebarBranchPinsAdopted,
   $sidebarCardRows,
   $sidebarCronOpen,
   $sidebarFiltersActive,
@@ -395,6 +397,7 @@ export function ChatSidebar({
   const agentsGrouped = grouping === 'project'
   const showAllSessions = useStore($sidebarShowAllSessions)
   const pinnedSessionIds = useStore($pinnedSessionIds)
+  const branchPinsAdopted = useStore($sidebarBranchPinsAdopted)
   const unconfirmedPinWrites = useStore($unconfirmedPinWrites)
   const pinsOpen = useStore($sidebarPinsOpen)
   const agentsOpen = useStore($sidebarRecentsOpen)
@@ -597,6 +600,15 @@ export function ChatSidebar({
     [messagingSessions, displayScope]
   )
 
+  // Every loaded row of this view's profile scope, filters ignored: pinning a
+  // parent must move its whole subtree even when a status/project filter hides
+  // some children. Archived rows join so the Archived view's Pinned section can
+  // still unpin the branch it shows.
+  const branchSessions = useMemo(
+    () => [...scopedSessions, ...archivedSessions, ...cronSessions, ...messagingSessions],
+    [archivedSessions, cronSessions, messagingSessions, scopedSessions]
+  )
+
   // Index sessions by every id a pin might be stored under — recents, cron,
   // messaging, AND project shelf rows (so pinned chats beyond page 1 resolve).
   const sessionByAnyId = useMemo(
@@ -649,6 +661,83 @@ export function ChatSidebar({
       (session._lineage_root_id != null && pinnedIdentitySet.has(session._lineage_root_id)),
     [pinnedIdentitySet]
   )
+
+  // Pin or unpin a whole branch subtree. The parent's pin is what keeps its
+  // children nested inside Pinned: pinning only the clicked row would leave the
+  // children behind as parentless roots under Recents, and unpinning only it
+  // would strand them there — the owner's nesting break, in both directions.
+  const togglePinnedBranch = useCallback(
+    (sessionId: string) => {
+      const session = sessionByAnyId.get(sessionId)
+      const parentPinId = session ? sessionPinId(session) : sessionId
+      const branchIds = session ? branchDescendantIds(branchSessions, session.id) : []
+      const targetIds = new Set([parentPinId, ...branchIds])
+      const pinned = pinnedIdentitySet.has(parentPinId) || pinnedIdentitySet.has(sessionId)
+
+      if (pinned) {
+        // A stored pin may still be spelled as a stale compression tip; drop
+        // every spelling that resolves to a row this unpin removes.
+        const removed = new Set(targetIds)
+
+        const staleSpellings = pinnedSessionIds.filter(id => {
+          if (removed.has(id)) {
+            return true
+          }
+
+          const row = sessionByAnyId.get(id)
+
+          return row !== undefined && removed.has(sessionPinId(row))
+        })
+
+        for (const id of new Set([...removed, ...staleSpellings])) {
+          unpinSession(id)
+        }
+
+        return
+      }
+
+      pinSession(parentPinId)
+
+      for (const id of branchIds) {
+        pinSession(id)
+      }
+    },
+    [branchSessions, pinnedIdentitySet, pinnedSessionIds, sessionByAnyId]
+  )
+
+  // One-time: a parent pinned before branch pinning cascaded holds only the
+  // parent in Pinned, so its children render as parentless rows under Recents.
+  // Adopt the existing pin's whole subtree once; a later manual child unpin is
+  // the owner's choice and must stay, so the flag never re-runs.
+  useEffect(() => {
+    if (branchPinsAdopted || !branchSessions.length) {
+      return
+    }
+
+    // Pins exist but none resolved yet — the list is still loading, and
+    // marking the migration done here would skip the adoption for good.
+    if (pinnedSessionIds.length > 0 && !pinnedSessions.length) {
+      return
+    }
+
+    const pinnedSoFar = new Set(pinnedSessionIds)
+    const adopted: string[] = []
+
+    for (const session of pinnedSessions) {
+      for (const id of branchDescendantIds(branchSessions, session.id)) {
+        if (!pinnedSoFar.has(id)) {
+          pinnedSoFar.add(id)
+          adopted.push(id)
+        }
+      }
+    }
+
+    for (const id of adopted) {
+      pinSession(id)
+    }
+
+    $sidebarBranchPinsAdopted.set(true)
+  }, [branchPinsAdopted, branchSessions, pinnedSessionIds, pinnedSessions])
 
   // What the project tree drops: pins (they live in their own section) plus
   // anything the active filters exclude, so filtering works the same whether
@@ -1648,7 +1737,7 @@ export function ChatSidebar({
                 onDeleteSession={onDeleteSession}
                 onResumeSession={onResumeSession}
                 onToggle={() => undefined}
-                onTogglePin={pinSession}
+                onTogglePin={togglePinnedBranch}
                 onToggleUnread={toggleUnread}
                 open
                 pinned={false}
@@ -1676,7 +1765,7 @@ export function ChatSidebar({
                 onReorderSessions={reorderPinned}
                 onResumeSession={onResumeSession}
                 onToggle={() => setSidebarPinsOpen(!pinsOpen)}
-                onTogglePin={unpinSession}
+                onTogglePin={togglePinnedBranch}
                 onToggleUnread={toggleUnread}
                 open={pinsOpen}
                 pinned
@@ -1862,7 +1951,7 @@ export function ChatSidebar({
                 onReorderSessions={showAllProfiles ? undefined : reorderSessions}
                 onResumeSession={onResumeSession}
                 onToggle={() => setSidebarRecentsOpen(!agentsOpen)}
-                onTogglePin={pinSession}
+                onTogglePin={togglePinnedBranch}
                 onToggleUnread={toggleUnread}
                 open={agentsOpen}
                 pinned={false}
@@ -1933,7 +2022,7 @@ export function ChatSidebar({
                     onDeleteSession={onDeleteSession}
                     onResumeSession={onResumeSession}
                     onToggle={() => toggleSidebarMessagingOpen(group.sourceId)}
-                    onTogglePin={pinSession}
+                    onTogglePin={togglePinnedBranch}
                     onToggleUnread={toggleUnread}
                     open={messagingOpenIds.includes(group.sourceId)}
                     pinned={false}

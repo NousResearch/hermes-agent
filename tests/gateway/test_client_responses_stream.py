@@ -83,13 +83,14 @@ async def test_provider_deltas_arrive_before_completion_and_replay_keeps_call_id
     user = {"role": "user", "content": "Read the workspace name."}
     body = {"model": "hermes-agent", "store": False, "tools": [function]}
     headers = {"Authorization": "Bearer gateway-stream-test-key"}
+    stream_headers = {**headers, "Idempotency-Key": "stream-contract-regression"}
 
     async with TestServer(provider) as upstream, TestClient(TestServer(app)) as client:
         monkeypatch.setattr("gateway.platforms.client_responses.inference._resolve_runtime_agent_kwargs", lambda: {
             "model": "test-model", "provider": "openai", "api_mode": "chat_completions",
             "api_key": "upstream-fixture-key", "base_url": str(upstream.make_url("/v1/")),
         })
-        pending = asyncio.create_task(client.post("/v1/responses", headers=headers, json={
+        pending = asyncio.create_task(client.post("/v1/responses", headers=stream_headers, json={
             **body, "input": [user], "stream": True,
         }))
         try:
@@ -126,6 +127,14 @@ async def test_provider_deltas_arrive_before_completion_and_replay_keeps_call_id
         assert {event["item_id"] for event in argument_deltas} == {call["id"]}
         assert {event["output_index"] for event in argument_deltas} == {1}
         assert "".join(event["delta"] for event in argument_deltas) == '{"command":"Get-Location"}'
+        cached = await client.post("/v1/responses", headers=stream_headers, json={
+            **body, "input": [user], "stream": True,
+        })
+        cached_events = []
+        while not cached_events or cached_events[-1]["type"] != "response.completed":
+            cached_events.append(await asyncio.wait_for(_read_event(cached), timeout=5))
+        assert cached_events[-1]["response"] == completed
+        assert len(requests) == 1
         second = await client.post("/v1/responses", headers=headers, json={
             **body, "input": [user, assistant, call, {
                 "type": "function_call_output", "call_id": "call_windows", "output": "C:\\dev\\workspace",

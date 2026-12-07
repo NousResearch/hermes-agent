@@ -306,6 +306,8 @@ export function MaintenancePanel() {
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <span className="text-[length:var(--conversation-text-font-size)] font-medium">{mm.curator}</span>
+                {/* The variant carries the state into the redesign, which paints badges by variant; the
+                    classes keep classic's own tints (the dark: pins hold its dark ink as it was). */}
                 <Badge
                   className={cn(
                     !curator.enabled
@@ -314,6 +316,7 @@ export function MaintenancePanel() {
                         ? 'bg-ds-warning/15 text-ds-warning'
                         : 'bg-ds-success/15 text-ds-success'
                   )}
+                  variant={!curator.enabled ? 'muted' : curator.paused ? 'warn' : 'success'}
                 >
                   {!curator.enabled ? mm.curatorDisabled : curator.paused ? mm.curatorPaused : mm.curatorActive}
                 </Badge>

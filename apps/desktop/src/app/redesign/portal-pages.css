@@ -317,18 +317,21 @@
   text-overflow: ellipsis;
 }
 
-/* New chat's keycaps (16292:15520): rimless light/5, the mono font at the 12px micro step, 60% ink. */
+/* The row's keycaps are the page keycap (U9, 1038:7401: ink 4 under a 1px ink 14 rim, r3, 11px), in
+   the signal face at 60% ink. */
 :where(:root[data-shell='portal']) .new-agent-row .portal-kbd [data-slot='kbd'] {
   min-width: 1.25rem;
   height: 1.25rem;
   padding-inline: 0.25rem;
-  border: 0;
+  border-width: 1px;
+  border-style: solid;
+  border-color: var(--portal-stroke-keycap);
   border-radius: var(--portal-radius-control);
-  background: var(--portal-raw-ink-5);
+  background-color: var(--portal-surface-keycap);
   box-shadow: none;
   color: var(--ui-text-tertiary);
   font-family: var(--portal-font-signal);
-  font-size: var(--portal-type-micro-size);
+  font-size: var(--portal-type-keycap-size);
   font-weight: var(--portal-weight-display);
   text-transform: uppercase;
 }

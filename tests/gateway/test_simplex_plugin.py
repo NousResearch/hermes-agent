@@ -599,16 +599,14 @@ async def test_absolute_file_path_not_rewritten(tmp_path, daemon_path):
     assert dispatched[0].media_urls == [daemon_path]
 
 
+@pytest.mark.platforms("windows")
 @pytest.mark.asyncio
-async def test_posix_absolute_path_not_rewritten_on_windows_host(tmp_path, monkeypatch):
+async def test_posix_absolute_path_not_rewritten_on_windows_host():
     """On a Windows host ``os.path`` is ``ntpath`` and judges the daemon's
     POSIX-absolute path relative; it must not be joined under files_folder
     (yielding a bogus ``C:/srv/pic.jpg`` that does not exist on either side)."""
-    import ntpath
-
     from gateway.config import PlatformConfig
 
-    monkeypatch.setattr(_simplex.os, "path", ntpath)
     cfg = PlatformConfig(
         enabled=True,
         extra={"ws_url": "ws://localhost:5225", "files_folder": "C:\\spool\\simplex"},

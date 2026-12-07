@@ -589,6 +589,10 @@ Use `names` for permanent or privacy-sensitive transcripts: it shows one line pe
 live status text and native task cards alike. `new` and `all` include short argument-derived
 previews, and `verbose` can include full arguments.
 
+On a platform that cannot edit messages, or with `tool_progress_grouping: separate`, every tool line is
+delivered even when several tools start within the edit throttle window: `separate` sends one message
+per line, and an adapter that refuses edits gets the buffered lines in one message.
+
 An unrecognised `tool_progress` value — a typo, or a mode copied from another tool — is not read as a
 request for more output: the gateway logs it once and keeps the platform's own default, so a Telegram
 chat whose tier is `off` stays quiet.

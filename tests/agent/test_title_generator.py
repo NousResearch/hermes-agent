@@ -25,6 +25,21 @@ from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import storage_handle
 
 
+def _aux_raw_content(content):
+    """A chat-completions body whose ``message.content`` is *content* (string or block list)."""
+    return Raw(body=json.dumps({
+        "id": "chatcmpl-fake",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "fake-model",
+        "choices": [{
+            "index": 0,
+            "message": {"role": "assistant", "content": content},
+            "finish_reason": "stop",
+        }],
+    }))
+
+
 class TestGenerateTitle:
     """Unit tests for generate_title()."""
 
@@ -174,6 +189,43 @@ class TestGenerateTitle:
     def test_truncated_structured_output_never_becomes_the_title(self, fake_llm, content, expected):
         fake_llm.push_aux(Text(content))
         assert generate_title("login is broken") == expected
+
+    @pytest.mark.parametrize(
+        ("content", "expected"),
+        [
+            # Plain string still titles through the same parser.
+            ('{"title": "Prepare for engineering interviews"}', "Prepare for engineering interviews"),
+            # #163263: mixed thinking/text blocks — flatten visible text, drop thinking.
+            (
+                [
+                    {"type": "thinking", "thinking": "Choose a short title"},
+                    {"type": "text", "text": '{"title":"Prepare for engineering interviews"}'},
+                ],
+                "Prepare for engineering interviews",
+            ),
+            # Split text parts with a reasoning block between them: join the text, never the
+            # reasoning (even when that block also carries a ``text`` key).
+            (
+                [
+                    {"type": "text", "text": '{"title": "'},
+                    {"type": "reasoning", "text": "Choose a short title"},
+                    {"type": "text", "text": 'Prepare for engineering interviews"}'},
+                ],
+                "Prepare for engineering interviews",
+            ),
+            # Thinking-only: chain-of-thought is never a title.
+            (
+                [{"type": "thinking", "thinking": '{"title":"Choose a short title"}'}],
+                None,
+            ),
+        ],
+    )
+    def test_structured_content_blocks_title_from_visible_text_only(self, fake_llm, content, expected):
+        """Auxiliary models (Mistral/custom-compat) may return ``message.content`` as a
+        list of typed blocks. Flatten text parts before JSON/prose parse; thinking and
+        reasoning blocks must not become the session title. Regression for #163263."""
+        fake_llm.push_aux(_aux_raw_content(content))
+        assert generate_title("help me prepare for engineering interviews") == expected
 
     def test_json_in_reasoning_content_is_used_but_reasoning_prose_is_not(self, fake_llm):
         """#82291: glm-5/minimax under json_schema return content='' with the JSON in reasoning_content /

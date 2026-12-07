@@ -412,14 +412,18 @@ def _is_truncated_structured_output(raw: str) -> bool:
     return raw.startswith(('{"', '["', "[{")) or (raw.startswith("```") and raw.count("```") % 2 == 1)
 
 
-def _extract_title_text(content: str) -> str:
+def _extract_title_text(content: Any) -> str:
     """Strict JSON, then a loose JSON scan, then first-line prose (a provider ignoring ``response_format`` still titles).
 
     A truncated structured payload is dropped rather than handed to the prose fallback: the fragment
-    would otherwise be persisted as the session title."""
+    would otherwise be persisted as the session title. List/dict ``content`` (OpenAI-compatible
+    block lists) is flattened first; thinking/reasoning blocks cannot become titles (#163263)."""
     if not content:
         return ""
-    raw = content.strip()
+    from agent.agent_runtime_helpers import _flatten_content_text
+    raw = _flatten_content_text(content).strip()
+    if not raw:
+        return ""
     fenced = re.match(r"^```(?:json)?\s*(.*?)\s*```$", raw, re.DOTALL)
     if fenced:
         raw = fenced.group(1).strip()

@@ -41,6 +41,9 @@ def registry(monkeypatch):
     ("stty -icrnl; ", "abc\r", "4"),  # without ICRNL the CR stays pending: still a partial line
     ("stty igncr; ", "abc\r", "3"),  # IGNCR drops the CR, so "abc" is still a partial line
     ("", "a\x7f", "0"),  # typed then erased: the line is empty, one EOF ends it
+    # Ctrl-W: Linux stops at punctuation ("a-" stays pending), BSD/macOS at the previous space
+    ("", "a-b\x17", "2" if sys.platform.startswith("linux") else "0"),
+    ("", "a b\x17", "2"),  # every platform stops at the space
     ("", ("a\x16", "\n"), "2"),  # Ctrl-V in one write quotes the newline of the next: still partial
     ("printf '\\033[6n'; ", "", "6"),  # the reader's cursor-position reply is pending input too
 ])

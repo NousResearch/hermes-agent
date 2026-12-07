@@ -110,11 +110,17 @@ def test_long_line_preview_shows_the_match_not_the_line_start(tmp_path):
     (tmp_path / "bundle.js").write_text("q" * 1200 + "needle()" + "z" * 300 + "\n", encoding="utf-8")
     (tmp_path / "cjk.txt").write_text("first\n" + "漢" * 200 + "needle" + "字" * 400 + "\n", encoding="utf-8")
     (tmp_path / "dump.json").write_text('{"k": "' + "x" * GIANT + 'needle' + "y" * 1000 + '"}', encoding="utf-8")
+    # rg transcodes a BOM'd UTF-16 file, so its offset there never seeks the raw bytes; an exactly
+    # 500-character line is already shown whole.
+    (tmp_path / "utf16.txt").write_bytes(("needle" + "x" * 1000 + "\n").encode("utf-16"))
+    (tmp_path / "exact.txt").write_text("a" * 494 + "needle\n", encoding="utf-8")
     ops, env = _ops(tmp_path, "rg")
 
     result = ops.search("needle", path=str(tmp_path), target="content")
 
     previews = {os.path.basename(m.path): m.content for m in result.matches}
+    assert "needle" in previews["utf16.txt"] and "\0" not in previews["utf16.txt"]
+    assert previews["exact.txt"] == "a" * 494 + "needle"
     assert "needle" in previews["bundle.js"] and "needle" in previews["dump.json"]
     assert "needle" in previews["cjk.txt"] and "\ufffd" not in previews["cjk.txt"]  # no cut characters
     assert "first" not in previews["cjk.txt"]  # the window stays on the matched line

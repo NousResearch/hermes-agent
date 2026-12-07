@@ -448,7 +448,8 @@ def _match_window(segment: str, half: int, span: int) -> Optional[str]:
     """The preview from one ``_window_long_matches`` reply (``<match offset in window>`` then the
     window's bytes in base64, starting ``span`` bytes before the match unless the file starts
     sooner): the matched line only, ``half`` characters either side of the match start, partial
-    UTF-8 characters at the cut edges dropped. None for an incomplete reply."""
+    UTF-8 characters at the cut edges dropped. None for an incomplete reply, a line short enough
+    that the head preview already shows all of it, or a window that is not text (NUL bytes)."""
     rel, _, b64 = segment.strip().partition("\n")
     try:
         raw = base64.b64decode("".join(b64.split()), validate=True)
@@ -460,6 +461,9 @@ def _match_window(segment: str, half: int, span: int) -> Optional[str]:
     line_start, line_end = pre.rfind(b"\n") + 1, post.find(b"\n")
     before = pre[line_start:].decode("utf-8", "ignore")
     after = (post if line_end < 0 else post[:line_end]).decode("utf-8", "ignore")
+    whole_line = (line_start > 0 or int(rel) < span) and (line_end >= 0 or len(raw) < 2 * span)
+    if "\0" in before + after or (whole_line and len(before + after.rstrip("\r")) <= _PREVIEW_CHARS):
+        return None
     lead = "..." if len(before) > half or (line_start == 0 and int(rel) == span) else ""
     return lead + before[-half:] + after[:2 * half - min(len(before), half)] + "..."
 
@@ -1538,8 +1542,9 @@ class SearchMixin:
     def _window_long_matches(self, result: SearchResult, pattern: str, rg_executable: str) -> None:
         """A long matched line previewed its first 500 characters, which in a minified bundle or a
         JSON dump rarely include the match. One fenced shell call re-reads only a byte window per
-        row: rg (``-n -o -b``, the caller's pattern unchanged, columns capped) reports the first
-        match's absolute byte offset on that line, and ``tail -c | head -c`` streams the bytes
+        row: rg (``-n -o -b -E none``, the caller's pattern unchanged, columns capped) reports the first
+        match's absolute byte offset on that line in the file's RAW bytes (no BOM transcoding, so
+        the offset is the one ``tail -c`` seeks), and ``tail -c | head -c`` streams the bytes
         around it, base64-wrapped so a cut multibyte character is trimmed here instead of turning
         into U+FFFD. Nothing buffers the whole line and Python never evaluates the pattern. Rows
         whose window does not come back keep their head preview."""
@@ -1553,7 +1558,7 @@ class SearchMixin:
         for m in long_rows:
             path, rg_path = self._escape_shell_arg(m.path), self._escape_native_tool_arg(m.path)  # rg is native
             reads.append(
-                f"o=$({rg} -n -o -b --max-columns 64 -e {pat} -- {rg_path} 2>/dev/null | grep -m1 '^{m.line_number}:'"
+                f"o=$({rg} -n -o -b -E none --max-columns 64 -e {pat} -- {rg_path} 2>/dev/null | grep -m1 '^{m.line_number}:'"
                 f" | cut -d: -f2); case \"$o\" in ''|*[!0-9]*) ;; *) s=$((o > {span} ? o - {span} : 0)); "
                 f"echo $((o - s)); tail -c +$((s + 1)) {path} 2>/dev/null | head -c {2 * span} | base64;; esac")
         segments, _, _ = self._fenced_read(*reads)

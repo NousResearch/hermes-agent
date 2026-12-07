@@ -448,14 +448,19 @@ class SimplexAdapter(BasePlatformAdapter):
         await self._safe_handle_chat_item(pending, "SimpleX: error delivering deferred file message")
 
     def _pop_pending_transfer(self, event_item: dict, file_id: int) -> tuple[Optional[str], Optional[dict]]:
-        """Pop parked transfer by conversation key, falling back to ``fileId`` suffix when the
-        daemon omits ``chatItem`` from ``rcvFileComplete``."""
+        """Pop parked transfer by conversation key, falling back to ``fileId`` suffix only when the
+        completion names no conversation (the daemon omitted ``chatItem``/``chatInfo``)."""
         key = None
+        candidate = None
         if isinstance(event_item, dict) and isinstance(event_item.get("chatInfo"), dict):
             candidate = _file_key(event_item, file_id)
+            if candidate.startswith(":"):
+                candidate = None  # unrecognized chat type: no usable conversation
+        if candidate is not None:
+            # A named conversation uses its exact key; never claim another conversation's item.
             if candidate in self._pending_file_transfers:
                 key = candidate
-        if key is None:
+        else:
             suffix = f":{file_id}"
             key = next((k for k in self._pending_file_transfers if k.endswith(suffix)), None)
         if key is None:

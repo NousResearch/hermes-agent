@@ -365,13 +365,13 @@ export class JsonRpcGatewayClient {
   }
 
   /** Resolves once the connected backend's `client.capabilities` handshake has settled. */
+  waitForCapabilities(): Promise<void> {
+    return this.channel.waitForCapabilities()
+  }
+
   /** Re-send the user device declaration (the setting changed); a no-op off a `device_bridge` backend. */
   redeclareDevice(): void {
     this.channel.redeclareDevice()
-  }
-
-  waitForCapabilities(): Promise<void> {
-    return this.channel.waitForCapabilities()
   }
 
   async connect(wsUrl: string): Promise<void> {

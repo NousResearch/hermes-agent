@@ -546,8 +546,11 @@ button.portal-section-title:hover {
 }
 
 .portal-sidebar .portal-section-action {
-  width: 1.125rem;
-  height: 1.125rem;
+  width: var(--portal-target-min);
+  height: var(--portal-target-min);
+  /* The 24px target (HADESK-322) overhangs the caption's 16px line into its padding, so the row keeps
+     Figma's rhythm. */
+  margin-block: calc((var(--portal-sidebar-label-line) - var(--portal-target-min)) / 2);
   border-radius: var(--portal-radius-control);
   color: var(--portal-sidebar-label);
 }
@@ -1526,8 +1529,8 @@ button.portal-section-title:hover {
 /* The card's end (1250:37611): the menu, a new chat with the agent, then the disclosure. The caret
    stays at rest; the menu and the plus appear on hover or focus. */
 .portal-sidebar :is(.portal-agent-collapse, .portal-agent-new, .portal-agent-menu-trigger) {
-  width: 1.25rem;
-  height: 1.25rem;
+  width: var(--portal-target-min);
+  height: var(--portal-target-min);
   flex-shrink: 0;
   margin-inline-start: var(--portal-sidebar-agent-action-gap);
   border-radius: var(--portal-radius-control);
@@ -2085,6 +2088,7 @@ button.portal-section-title:hover {
     width: var(--portal-touch-target);
     min-width: var(--portal-touch-target);
     height: var(--portal-touch-target);
+    margin-block: 0;
   }
 
   html[data-hermes-desktop-host='browser'][data-shell='portal']

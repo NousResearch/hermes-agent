@@ -22,6 +22,19 @@
   outline-offset: var(--portal-focus-ring-offset);
 }
 
+/* The same ring for every other control (HADESK-322): a plain button or link that styles no focus of
+   its own (the Agents page's "Open in Settings") took the browser's default ring. The base layer
+   puts this under every unlayered rule and Tailwind utility, so a control that draws its own focus
+   (a `focus-visible:outline-hidden` ring, a row's inset fill) keeps it; this only replaces the
+   browser default. */
+@layer base {
+  :root[data-shell='portal']
+    :where(button, a[href], summary, [role='button'], [role='link'], [role='tab']):focus-visible {
+    outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+    outline-offset: var(--portal-focus-ring-offset);
+  }
+}
+
 :root[data-shell='portal']
   :is(
     :is(button, a)[data-size][data-variant][data-variant='secondary'],

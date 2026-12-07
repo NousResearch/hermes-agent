@@ -1376,8 +1376,15 @@ def _relaunch_paused_gateways(profiles: dict, unmapped: list) -> tuple[dict, lis
     for entry in unmapped:
         argv, old_pid = entry.get("argv"), entry.get("pid")
         # On the paused runtime's home (None on a pre-home record: the updater's own home, as before), as the
-        # identity the entry establishes (None on a pre-home record: inferred at spawn).
+        # identity the entry establishes. An older entry has no verdict: settle it here, once, from its argv and
+        # recorded home, and keep it on the entry so readiness looks for the gateway this replay starts.
         host = _paused_entry_host(entry)
+        if host is None and argv and old_pid:
+            from hermes_cli.gateway_restart_env import restart_argv_is_host_gateway
+            host = _try_call(lambda a=argv, o=old_pid, h=entry.get("home"): restart_argv_is_host_gateway(
+                list(a), pid=int(o), home=h), "Could not classify unmapped gateway %s: %s", old_pid)
+            if isinstance(host, bool):
+                entry["host"] = host
         if argv and old_pid and _try_call(lambda o=old_pid, a=argv, h=entry.get("home"), hh=host: launch_detached_gateway_restart_by_cmdline(
                 int(o), list(a), home=h, host=hh),
                                           "Could not restart unmapped Windows gateway (pid %s) after update: %s", old_pid):
@@ -1415,9 +1422,8 @@ def _relaunch_verify_timeout_s(profiles: dict, unmapped: list, pid_exists) -> fl
 
 
 def _paused_entry_host(entry: dict) -> bool | None:
-    """Is a paused unmapped gateway the host, as its pause entry establishes it: the verdict settled at pause
-    time from that gateway's own identity. ``None`` on an entry written before that (its recorded home was
-    read through the sticky ``active_profile`` and cannot tell a root host from a worker)."""
+    """Is a paused unmapped gateway the host, as its entry establishes it: the verdict the pause settled from
+    that gateway's own identity, or (an older entry) the one its relaunch settled. ``None`` when neither ran."""
     return entry["host"] if isinstance(entry.get("host"), bool) else None
 
 
@@ -1435,19 +1441,22 @@ def _unmapped_ready_filter(entry: dict, taken: set):
     from hermes_cli.update_fleet_scope import gateway_pid_home
     argv, old = list(entry.get("argv") or []), int(entry.get("pid") or 0)
     home, old_ct, host = entry.get("home"), entry.get("ct"), _paused_entry_host(entry)
-    # A host replay runs with ``--profile default`` pinned (``settle_host_respawn``). Only an entry whose pause
-    # settled the host accepts that form, or an unrelated default gateway passes for it: a pre-home entry has no
-    # home check, and discovery can read a root gateway's home through today's sticky ``active_profile`` (a
-    # selector-less argv; on Windows any argv). For that read, a host's replacement on the default root may
-    # read as either home.
+    # A host replay runs with ``--profile default`` pinned (``settle_host_respawn``) on the default root. Only an
+    # entry whose verdict says host accepts that form, and never by argv alone (a pre-home entry's host replay
+    # must read on the root), or an unrelated default gateway passes for it. Discovery can read a root gateway's
+    # home through today's sticky ``active_profile`` (a selector-less argv; on Windows any argv), so a host's
+    # replacement may read as its recorded home or the root.
+    from hermes_constants import get_default_hermes_root
     tail = (pin_host_profile_selector(argv) if host else argv)[1:]
-    homes = [str(home)] if home else []
-    if host and homes:
-        from hermes_constants import get_default_hermes_root
-        homes.append(str(get_default_hermes_root()))
+    if "home" in entry:
+        homes: list[str] | None = [str(home)] if home else []
+        if host and homes:
+            homes.append(str(get_default_hermes_root()))
+    else:
+        homes = [str(get_default_hermes_root())] if host else None  # None: the pre-home argv-only match
 
     def same_runtime(pid: int) -> bool:
-        if "home" not in entry:
+        if homes is None:
             return True
         if not homes:
             return False

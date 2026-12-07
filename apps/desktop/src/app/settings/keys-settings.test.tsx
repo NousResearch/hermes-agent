@@ -220,7 +220,7 @@ describe('KeysSettings', () => {
     expect(add.hasAttribute('disabled')).toBe(true)
     expect(input.getAttribute('aria-invalid')).toBe('true')
 
-    // Case-normalised: a lowercase spelling of a known key is the same variable.
+    // A spelling that differs only in case is refused: Windows folds env names to one variable.
     fireEvent.change(input, { target: { value: 'weather_api_key' } })
     expect(screen.getByText('A variable with this name already exists.')).toBeTruthy()
     expect(add.hasAttribute('disabled')).toBe(true)
@@ -232,25 +232,26 @@ describe('KeysSettings', () => {
     // then shows as a stored key with reveal / replace / remove controls.
     $settingsScopeOverride.set('profile-b')
     setEnvVar.mockResolvedValue({ ok: true })
-    revealEnvVar.mockResolvedValue({ key: 'MY_SERVICE_TOKEN', value: 'secret-value' })
+    revealEnvVar.mockResolvedValue({ key: 'serviceToken', value: 'secret-value' })
     deleteEnvVar.mockResolvedValue({ ok: true })
 
     try {
       await renderKeysSettings('custom')
       await waitFor(() => expect(getEnvVars).toHaveBeenCalledWith('profile-b'))
 
-      fireEvent.change(screen.getByLabelText('Variable name'), { target: { value: ' my_service_token ' } })
+      fireEvent.change(screen.getByLabelText('Variable name'), { target: { value: ' serviceToken ' } })
       fireEvent.click(screen.getByRole('button', { name: 'Add' }))
 
-      expect(await screen.findByText('MY_SERVICE_TOKEN')).toBeTruthy()
+      // Spelled as typed, never upper-cased: env names are case-sensitive on POSIX.
+      expect(await screen.findByText('serviceToken')).toBeTruthy()
       expect((screen.getByLabelText('Variable name') as HTMLInputElement).value).toBe('')
       // Nothing to expand on a custom row, so adding it leaves no open (undismissable) card state.
-      expect(screen.getByText('MY_SERVICE_TOKEN').closest('[data-setting]')?.hasAttribute('data-expanded')).toBe(false)
+      expect(screen.getByText('serviceToken').closest('[data-setting]')?.hasAttribute('data-expanded')).toBe(false)
 
       // Adding a name alone writes nothing: the value is the save.
       expect(setEnvVar).not.toHaveBeenCalled()
 
-      const editor = (await screen.findByPlaceholderText('Paste MY_SERVICE_TOKEN key')) as HTMLInputElement
+      const editor = (await screen.findByPlaceholderText('Paste serviceToken key')) as HTMLInputElement
 
       expect(editor.type).toBe('password')
       fireEvent.change(editor, { target: { value: 'secret-value' } })
@@ -258,13 +259,13 @@ describe('KeysSettings', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Save' }))
       })
 
-      expect(setEnvVar).toHaveBeenCalledWith('MY_SERVICE_TOKEN', 'secret-value', 'profile-b')
+      expect(setEnvVar).toHaveBeenCalledWith('serviceToken', 'secret-value', 'profile-b')
 
       // Stored now: masked, revealable for the same profile, and removable.
       await act(async () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Reveal value' }))
       })
-      expect(revealEnvVar).toHaveBeenCalledWith('MY_SERVICE_TOKEN', 'profile-b')
+      expect(revealEnvVar).toHaveBeenCalledWith('serviceToken', 'profile-b')
       expect(screen.getByDisplayValue('secret-value')).toBeTruthy()
 
       // A revealed value stays selectable: focusing it does not swap in the editor.
@@ -279,8 +280,8 @@ describe('KeysSettings', () => {
       await act(async () => {
         fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
       })
-      expect(deleteEnvVar).toHaveBeenCalledWith('MY_SERVICE_TOKEN', 'profile-b')
-      await waitFor(() => expect(screen.queryByText('MY_SERVICE_TOKEN')).toBeNull())
+      expect(deleteEnvVar).toHaveBeenCalledWith('serviceToken', 'profile-b')
+      await waitFor(() => expect(screen.queryByText('serviceToken')).toBeNull())
     } finally {
       cleanup()
       $settingsScopeOverride.set(null)
@@ -304,11 +305,11 @@ describe('KeysSettings', () => {
     fireEvent.change(screen.getByLabelText('Variable name'), { target: { value: 'typo_key' } })
     fireEvent.click(screen.getByRole('button', { name: 'Add' }))
 
-    const editor = await screen.findByPlaceholderText('Paste TYPO_KEY key')
+    const editor = await screen.findByPlaceholderText('Paste typo_key key')
 
     fireEvent.keyDown(editor, { key: 'Escape' })
 
-    await waitFor(() => expect(screen.queryByText('TYPO_KEY')).toBeNull())
+    await waitFor(() => expect(screen.queryByText('typo_key')).toBeNull())
 
     // Nothing was written, and the name is free again rather than blocked as "already exists".
     fireEvent.change(screen.getByLabelText('Variable name'), { target: { value: 'typo_key' } })

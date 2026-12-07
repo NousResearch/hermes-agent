@@ -142,6 +142,7 @@ export type BotsMessages = {
     headingTip: string
     emptyHint: string
     moveTo: string
+    saveFailed: (name: string) => string
     newSectionEllipsis: string
     removeFromSection: string
     deleted: (name: string, count: number) => string

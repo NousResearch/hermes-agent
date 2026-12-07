@@ -1,33 +1,31 @@
 /**
- * Replace a text file without ever leaving it empty or half-written.
+ * Replace a text file without leaving it empty or half-written on a full disk.
  *
  * `fs.writeFile(target)` truncates first and writes second, so a save that
- * hits a full disk (ENOSPC), a quota, or a crash mid-write leaves the user's
- * file empty or cut short. Here the new text goes to a sibling temp file,
- * is fsynced, then renamed over the target: the target holds either the old
- * text or the new text, never neither. (Hermes' REST twin
- * `POST /api/fs/write-text` already saves this way via
- * `utils/files.py::atomic_write_text`.)
+ * hits a full disk (ENOSPC) or a quota mid-write leaves the user's file empty
+ * or cut short. Here the new text is first staged in a sibling temp file and
+ * fsynced: when the disk cannot hold it, the save fails before the real file
+ * is touched. An existing file is then rewritten IN PLACE (same inode), so its
+ * hard links, ACLs, extended attributes, owner and mode stay exactly as a plain
+ * write left them; only if that in-place write itself fails does the staged
+ * copy get renamed over the target, so the file holds the full new text
+ * (as a new inode) rather than a cut-off one. A file that does not exist yet
+ * is created by renaming the staged copy into place.
  *
  * `target` must already be the real path (callers resolve symlinks), so a
- * symlinked file keeps its link and the real file is the one replaced.
+ * symlinked file keeps its link and the real file is the one written.
  */
 import fs from 'node:fs'
 import path from 'node:path'
 
-// Windows refuses to rename onto a file another program holds open without
-// delete sharing (Office, some editors, AV scanners): try a few times, then
-// fall back to the old in-place write so those saves keep working.
-const WINDOWS_CONTENDED = new Set(['EPERM', 'EACCES', 'EBUSY'])
-const RENAME_ATTEMPTS = 5
-const RENAME_RETRY_MS = 50
-
-export interface AtomicTextWriteOptions {
-  /** Permission bits for the result; defaults to the existing file's, or the umask default when new. */
+export interface SafeTextWriteOptions {
+  /** Permission bits for a NEW file (or the fallback copy); defaults to the existing file's, or the umask default. */
   mode?: number
-  /** Called with the temp path once it exists, before any byte is written; throw to abort. */
+  /** Called with the temp path once it exists (and again before the fallback rename); throw to abort. */
   checkTemp?: (tempPath: string) => Promise<void>
-  platform?: NodeJS.Platform
+  /** An already identity-checked handle on `target`, opened for update without truncation. It is written in
+   *  place instead of reopening `target` by name; the caller keeps ownership and closes it. */
+  handle?: fs.promises.FileHandle
 }
 
 const errorCode = (error: unknown) =>
@@ -38,62 +36,81 @@ const errorCode = (error: unknown) =>
 const tempPathFor = (target: string) =>
   path.join(path.dirname(target), `.hermes-save-${process.pid}-${Math.random().toString(36).slice(2, 10)}.tmp`)
 
-async function renameOver(temp: string, target: string, text: string, platform: NodeJS.Platform) {
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      await fs.promises.rename(temp, target)
+async function stageCopy(temp: string, text: string, mode: number, checkTemp?: SafeTextWriteOptions['checkTemp']) {
+  const handle = await fs.promises.open(temp, 'wx', 0o600)
 
-      return
-    } catch (error) {
-      if (platform !== 'win32' || !WINDOWS_CONTENDED.has(errorCode(error))) {
-        throw error
-      }
-
-      if (attempt >= RENAME_ATTEMPTS) {
-        // Free the temp's space first so the in-place write has room for it.
-        await fs.promises.rm(temp, { force: true })
-        await fs.promises.writeFile(target, text, 'utf8')
-
-        return
-      }
-
-      await new Promise(resolve => setTimeout(resolve, RENAME_RETRY_MS * attempt))
-    }
+  try {
+    await checkTemp?.(temp)
+    await handle.writeFile(text, 'utf8')
+    // Through the open handle, never by path: a temp name swapped for a link
+    // after the check must not hand these bits to some other file.
+    await handle.chmod(mode)
+    await handle.sync()
+  } finally {
+    await handle.close()
   }
 }
 
-export async function writeTextFileAtomic(target: string, text: string, options: AtomicTextWriteOptions = {}) {
-  let mode = options.mode
+// Overwrite from offset 0 and only then cut the tail, so the file is never
+// empty at any point of the write.
+async function rewriteInPlace(handle: fs.promises.FileHandle, text: string) {
+  const bytes = Buffer.from(text, 'utf8')
+  let offset = 0
 
-  if (mode === undefined) {
-    try {
-      mode = (await fs.promises.stat(target)).mode & 0o7777
-    } catch (error) {
-      if (errorCode(error) !== 'ENOENT') {
-        throw error
-      }
-    }
+  while (offset < bytes.length) {
+    const { bytesWritten } = await handle.write(bytes, offset, bytes.length - offset, offset)
+    offset += bytesWritten
   }
 
+  await handle.truncate(bytes.length)
+  await handle.sync()
+}
+
+export async function writeTextFileSafe(target: string, text: string, options: SafeTextWriteOptions = {}) {
+  const existing = options.handle
+    ? await options.handle.stat()
+    : await fs.promises.stat(target).catch(error => {
+        if (errorCode(error) !== 'ENOENT') {
+          throw error
+        }
+
+        return null
+      })
+
+  const mode = options.mode ?? (existing ? existing.mode & 0o7777 : 0o666 & ~process.umask())
   const temp = tempPathFor(target)
-  const handle = await fs.promises.open(temp, 'wx', 0o600)
   let published = false
 
   try {
-    try {
-      await options.checkTemp?.(temp)
-      await handle.writeFile(text, 'utf8')
-      // Through the open handle, never by path: a temp name swapped for a link
-      // after the check must not hand these bits to some other file. A new file
-      // gets what a plain write would have given it (0666 minus umask).
-      await handle.chmod(mode ?? 0o666 & ~process.umask())
-      await handle.sync()
-    } finally {
-      await handle.close()
+    // A full disk fails here, before the real file is touched.
+    await stageCopy(temp, text, mode, options.checkTemp)
+
+    if (!existing) {
+      await fs.promises.rename(temp, target)
+      published = true
+
+      return
     }
 
-    await renameOver(temp, target, text, options.platform ?? process.platform)
-    published = true
+    // Reopening without O_TRUNC: a file another program holds without write
+    // sharing (Windows) refuses here and keeps its old text.
+    const handle = options.handle ?? (await fs.promises.open(target, 'r+'))
+
+    try {
+      await rewriteInPlace(handle, text)
+    } catch (error) {
+      // The real file may now be cut off mid-text: publish the staged full copy
+      // over it (a new inode, so links/ACLs detach, but the new text is whole).
+      await options.checkTemp?.(temp)
+      await fs.promises.rename(temp, target).catch(() => {
+        throw error
+      })
+      published = true
+    } finally {
+      if (!options.handle) {
+        await handle.close()
+      }
+    }
   } finally {
     if (!published) {
       await fs.promises.rm(temp, { force: true }).catch(() => undefined)

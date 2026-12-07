@@ -4931,7 +4931,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 # _redact_telegram_error_text force-redacts secrets; CodeQL does not model it.
                 logger.warning(
                     "[%s] Failed to send Telegram local image as photo, trying document fallback: %s", self.name,
-                    _redact_telegram_error_text(e))  # codeql[py/clear-text-logging-sensitive-data]
+                    # codeql[py/clear-text-logging-sensitive-data]
+                    _redact_telegram_error_text(e))
             # Document has no dimension limit (50MB only); if even that fails, base adapter text.
             try:
                 return await self.send_document(
@@ -4940,7 +4941,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             except Exception as doc_err:  # health: allow BLE001 -- fallback boundary logs redacted text only; traceback may echo secrets
                 logger.error(
                     "[%s] Failed to send Telegram local image as document, falling back to base adapter: %s",
-                    self.name, _redact_telegram_error_text(doc_err))  # codeql[py/clear-text-logging-sensitive-data]
+                    self.name,
+                    # codeql[py/clear-text-logging-sensitive-data]
+                    _redact_telegram_error_text(doc_err))
                 return await super(TelegramAdapter, self).send_image_file(chat_id, image_path, caption, reply_to, metadata=metadata)
 
         try:

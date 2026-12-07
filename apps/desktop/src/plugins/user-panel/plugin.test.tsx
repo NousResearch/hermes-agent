@@ -196,6 +196,30 @@ describe('user panel menu', () => {
     await waitFor(() => expect(mocks.signOut).toHaveBeenCalledTimes(1))
   })
 
+  it('uses the organization logo, or its initials when it has none, as the brand trigger face', () => {
+    setSnapshot({
+      activeOrganization: organization,
+      organizations: [organization],
+      status: 'signed-in',
+      user
+    })
+
+    render(mount())
+
+    const trigger = screen.getByRole('button', { name: /Open account menu for Acme/ })
+    expect(trigger.querySelector('img')?.getAttribute('src')).toBe('https://example.test/acme.png')
+
+    setSnapshot({
+      activeOrganization: { ...organization, imageUrl: null },
+      organizations: [{ ...organization, imageUrl: null }],
+      status: 'signed-in',
+      user
+    })
+
+    expect(trigger.querySelector('img')).toBeNull()
+    expect(trigger.textContent).toBe('A')
+  })
+
   it('shows the remaining team credits beside AI Credits', async () => {
     const paidOrganization = { ...organization, id: 'org_paid', name: 'Paid Org' }
 

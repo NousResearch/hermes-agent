@@ -3,6 +3,7 @@ import { useStore } from '@nanostores/react'
 import { $apiRequestScope } from '@/api/client'
 import type { DesktopConnectionKind } from '@/global'
 import type { SessionInfo } from '@/hermes'
+import { useUnitalkAgentName } from '@/hooks/use-unitalk-agent-name'
 import { useI18n } from '@/i18n'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $botMeta, type BotMetaSnapshot } from '@/plugins/hermes-bots/data'
@@ -17,7 +18,7 @@ import {
   compareMachineOrder,
   machineOrderKey
 } from '@/store/portal-agent-order'
-import { $profiles, defaultAgentDisplayName } from '@/store/profile'
+import { $profiles, defaultAgentDisplayName, normalizeProfileKey } from '@/store/profile'
 
 import { gatewayLabel } from './gateway-group-model'
 
@@ -49,8 +50,13 @@ function agentLabel(
   meta: BotMetaSnapshot,
   connectionId: null | string,
   profile: string,
-  server: AgentNameSource = {}
+  server: AgentNameSource = {},
+  defaultAgentName: null | string = null
 ): string {
+  if (normalizeProfileKey(profile) === 'default' && defaultAgentName) {
+    return defaultAgentName
+  }
+
   const key = connectionId ? `${connectionId}::${profile}` : profile
   const title = (meta[key]?.title || '').trim() || (server.title || '').trim()
 
@@ -132,6 +138,7 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
   const agentOrderByMachine = useStore($portalAgentOrderByMachine)
   const owner = useSimplifiedOwner()
   const machineLabel = useMachineLabel(owner)
+  const defaultAgentName = useUnitalkAgentName()
 
   const agents = new Map<string, SimplifiedAgent>()
 
@@ -140,10 +147,16 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
     agents.set(id, {
       id,
       profile: agent.profile,
-      label: agentLabel(metaAll, agent.connectionId, agent.profile, {
-        displayName: agent.profileMetadata?.display_name,
-        title: agent.profileMetadata?.title
-      }),
+      label: agentLabel(
+        metaAll,
+        agent.connectionId,
+        agent.profile,
+        {
+          displayName: agent.profileMetadata?.display_name,
+          title: agent.profileMetadata?.title
+        },
+        defaultAgentName
+      ),
       connectionId: agent.connectionId,
       gateway: machineLabel(agent.connectionId, agent.connectionLabel),
       connectionKind: agent.connectionKind,
@@ -156,10 +169,16 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
     agents.set(id, {
       id,
       profile: profile.name,
-      label: agentLabel(metaAll, owner, profile.name, {
-        displayName: profile.display_name,
-        title: profile.bot_title
-      }),
+      label: agentLabel(
+        metaAll,
+        owner,
+        profile.name,
+        {
+          displayName: profile.display_name,
+          title: profile.bot_title
+        },
+        defaultAgentName
+      ),
       connectionKind:
         agents.get(id)?.connectionKind ??
         roster?.sources.find(source => source.connectionId === owner)?.kind ??
@@ -189,7 +208,7 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
       agents.set(id, {
         id,
         profile,
-        label: agentLabel(metaAll, connectionId, profile),
+        label: agentLabel(metaAll, connectionId, profile, {}, defaultAgentName),
         connectionId,
         gateway: machineLabel(connectionId)
       })

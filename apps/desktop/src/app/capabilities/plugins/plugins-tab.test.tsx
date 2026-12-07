@@ -1053,7 +1053,12 @@ describe('PluginsTab catalog UX', () => {
       })
 
       expect(await screen.findByText('weather-plugin')).toBeTruthy()
-      expect(screen.getByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })).toBeTruthy()
+      fireEvent.pointerDown(screen.getByRole('button', { name: 'Show more' }), { button: 0, pointerType: 'mouse' })
+      expect(
+        await screen.findByRole('menuitem', {
+          name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit
+        })
+      ).toBeTruthy()
     })
 
     it('says so in a line when nothing is installed', async () => {
@@ -1160,12 +1165,20 @@ describe('PluginsTab catalog UX', () => {
     expect(screen.getAllByRole('button', { name: 'Update to 1.2.0' })).toHaveLength(1)
   })
 
-  it('keeps Install from Git on the Capabilities page', async () => {
+  it('keeps Install from Git in the Capabilities page menu', async () => {
     await act(async () => {
       renderPlugins({ profile: 'workbot' })
     })
 
-    expect(screen.getByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })).toBeTruthy()
+    expect(
+      screen.queryByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })
+    ).toBeNull()
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Show more' }), { button: 0, pointerType: 'mouse' })
+    expect(
+      await screen.findByRole('menuitem', {
+        name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit
+      })
+    ).toBeTruthy()
   })
 
   it('uninstalls a standalone desktop plugin through Electron only after the confirm dialog is accepted', async () => {

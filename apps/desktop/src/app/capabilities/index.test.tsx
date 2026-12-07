@@ -220,12 +220,12 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
     }
   }
 
-  it('gives the redesign two destinations: Plugins & skills opens Plugins · Skills', async () => {
+  it('gives the redesign two destinations: Capabilities opens Plugins · Skills', async () => {
     expect(await tabsAt('/capabilities')).toEqual({
       order: ['Plugins', 'Skills'],
       selected: 'Plugins'
     })
-    expect(screen.getByRole('heading', { name: 'Plugins & skills' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Capabilities' })).toBeTruthy()
   })
 
   it('gives Apps · Messaging to Connections, in that order (HADESK-236)', async () => {
@@ -346,7 +346,8 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
       fireEvent.click(document.querySelector<HTMLElement>('[data-tour="tab-plugins"]')!)
 
       expect(await screen.findByText('weather-plugin')).toBeTruthy()
-      expect(screen.getByRole('button', { name: git })).toBeTruthy()
+      fireEvent.pointerDown(screen.getByRole('button', { name: 'Show more' }), { button: 0, pointerType: 'mouse' })
+      expect(await screen.findByRole('menuitem', { name: git })).toBeTruthy()
     })
   })
 

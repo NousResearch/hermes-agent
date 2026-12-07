@@ -13,6 +13,10 @@ import { SimplifiedBotChatRow } from './simplified-bot-chat-row'
 
 vi.mock('@/plugins/hermes-bots/roster-actions', () => ({ openRosterBot: vi.fn(async () => true) }))
 
+const unitalkAgentName = vi.hoisted(() => ({ value: null as null | string }))
+
+vi.mock('@/hooks/use-unitalk-agent-name', () => ({ useUnitalkAgentName: () => unitalkAgentName.value }))
+
 const agent = {
   id: 'remote-alpha',
   profile: 'alpha',
@@ -23,10 +27,22 @@ const agent = {
   targetProfile: 'actual-alpha'
 }
 
+const defaultAgent = {
+  id: 'local-default',
+  profile: 'default',
+  label: 'Unitalk',
+  gateway: 'This Mac',
+  connectionId: null,
+  targetProfile: 'default'
+}
+
 const botMode = (status: PluginStatus) =>
   $pluginRecords.set({ 'hermes-bots': { id: 'hermes-bots', kind: 'bundled', name: 'Bot Mode', status } })
 
-beforeEach(() => botMode('loaded'))
+beforeEach(() => {
+  unitalkAgentName.value = null
+  botMode('loaded')
+})
 
 afterEach(() => {
   cleanup()
@@ -54,6 +70,20 @@ it('only opens on click and preserves the exact gateway and target profile', () 
     // A failed open's toast names the agent as this row does.
     { label: 'Alpha' }
   )
+})
+
+it('shows the Unitalk agent name for the default agent and uses it in the toast', () => {
+  unitalkAgentName.value = 'med-inc'
+  render(<SimplifiedBotChatRow agent={defaultAgent} />)
+
+  const row = screen.getByRole('button', { name: 'med-inc' })
+  fireEvent.click(row)
+  expect(openRosterBot).toHaveBeenCalledWith(expect.objectContaining({ name: 'default' }), { label: 'med-inc' })
+})
+
+it('falls back to the passed label for the default agent without a Unitalk agent name', () => {
+  render(<SimplifiedBotChatRow agent={defaultAgent} />)
+  expect(screen.getByRole('button', { name: 'Unitalk' })).toBeTruthy()
 })
 
 it('shows progress and selection only on the matching owner and focused canonical chat', () => {

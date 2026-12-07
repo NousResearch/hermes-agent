@@ -309,8 +309,7 @@ const TYPOGRAPHY_KNOB_VARS = {
 } as const
 
 /** The person's own face on a variable of its own, unset while they use the theme's. `--dt-font-sans`
- *  already leads with it; a shell that names its own faces ahead of the theme's (the redesign's
- *  Mona Sans and Oswald, tokens/type.css) reads this one so the choice leads those too. */
+ *  already leads with it; kept for any surface that reads the choice apart from the resolved stack. */
 function applyChosenFont(root: HTMLElement, chatFontFamily: string) {
   const chosen = chosenChatFontFamily(chatFontFamily)
 

@@ -52,13 +52,15 @@ describe('the content system (LB-08)', () => {
     }
   })
 
-  it('sets descriptions and metadata in Mona Sans, never the mono face', () => {
+  it('drives the shell from the theme font, not a hardcoded face', () => {
+    expect(declarations(type, '--portal-font-display')).toEqual(['var(--dt-font-sans)'])
+    expect(declarations(type, '--portal-font-body')).toEqual(['var(--dt-font-sans)'])
     expect(declarations(type, '--portal-settings-meta-font')).toEqual(['var(--portal-font-body)'])
   })
 
-  it('draws page titles at Oswald ExtraLight with -3px tracking', () => {
-    expect(declarations(type, '--portal-weight-extralight')).toEqual(['200'])
-    expect(declarations(type, '--portal-tracking-title')).toEqual(['-3px'])
+  it('draws page titles at SemiBold with the theme face tracking', () => {
+    expect(declarations(type, '--portal-weight-extralight')).toEqual(['600'])
+    expect(declarations(type, '--portal-tracking-title')).toEqual(['-0.02em'])
     expect(declarations(type, '--portal-settings-h1-tracking')).toEqual(['var(--portal-tracking-title)'])
   })
 

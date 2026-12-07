@@ -276,13 +276,13 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
                   <span className="agent-directory-card-name">AI accounts &amp; keys</span>
                   <span className="agent-directory-card-meta">Shared by all your agents. Managed in Settings.</span>
                 </div>
-                <button
+                {/* <button
                   className="agent-directory-settings-link"
                   onClick={() => navigate(`${SETTINGS_ROUTE}?tab=billing`)}
                   type="button"
                 >
                   Open in Settings
-                </button>
+                </button> */}
               </div>
             </div>
           </section>

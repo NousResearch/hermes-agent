@@ -13,12 +13,16 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger
 } from '@/components/ui/context-menu'
+import { OrganizationMark } from '@/components/ui/organization-mark'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
+import { Slot } from '@/contrib/react/slot'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
 import { Search } from '@/lib/icons'
 import { isEditableTarget } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
+import { GLOBAL_NAV_BRAND_AREA } from '@/sdk/areas'
+import { $clerkSession } from '@/store/clerk-session'
 import { openCommandPalette } from '@/store/command-palette'
 import { $cronJobs } from '@/store/cron'
 import {
@@ -42,7 +46,8 @@ import { openRouteTile } from '@/store/route-tiles'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
 import { applySidebarNavPrefs, SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
 
-import { useConnectionsCopy } from '../../capabilities/connectors/redesign/connections-copy'
+// Hidden for now: the left-rail "Connections" (connectors/apps) row is commented out below.
+// import { useConnectionsCopy } from '../../capabilities/connectors/redesign/connections-copy'
 import { $pageHasSidebar, togglePageSidebar } from '../../overlays/page-sidebar'
 import { preloadRailPage } from '../../page-views'
 import { $widthClass } from '../../redesign/breakpoints'
@@ -51,7 +56,7 @@ import {
   appViewForPath,
   ARTIFACTS_ROUTE,
   CAPABILITIES_ROUTE,
-  CONNECTIONS_ROUTE,
+  // CONNECTIONS_ROUTE,
   CRON_ROUTE,
   NEW_CHAT_ROUTE,
   PROFILES_ROUTE,
@@ -221,8 +226,26 @@ function RailButton({
   )
 }
 
-/** Keep the fork's mark in the redesigned global navigation. */
+/** The active organization's mark in the redesigned global navigation. A plugin may claim the badge
+ *  slot (`GLOBAL_NAV_BRAND_AREA`) — the user panel turns the mark into the account menu; otherwise
+ *  the active Clerk organization (logo or initials) is the fallback, and the fork's mark when there
+ *  is no organization. */
 function GlobalNavBrandBadge() {
+  const items = useContributions(GLOBAL_NAV_BRAND_AREA)
+  const organization = useStore($clerkSession).activeOrganization
+
+  if (items.some(item => item.render)) {
+    return <Slot area={GLOBAL_NAV_BRAND_AREA} />
+  }
+
+  if (organization) {
+    return (
+      <span className="contents" data-slot="global-nav-badge">
+        <OrganizationMark className="size-7" imageUrl={organization.imageUrl} name={organization.name} />
+      </span>
+    )
+  }
+
   return (
     <img alt="" className="size-7 shrink-0 object-contain" data-slot="global-nav-badge" src={unitalkIcon} />
   )
@@ -418,6 +441,7 @@ function useGlobalNavResize() {
   }
 
   const collapsingPreview = !collapsed && dragWidth !== null && dragWidth < GLOBAL_NAV_COLLAPSE_SNAP_PX
+
   const resizeHint = collapsingPreview
     ? 'Release to collapse'
     : dragging && dragWidth !== null
@@ -433,21 +457,26 @@ function useGlobalNavResize() {
  *  sidebar that resizes (200–320px) and collapses to a 74px icon strip. */
 export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: SimplifiedGlobalNavProps) {
   const { t } = useI18n()
+  const activeOrganization = useStore($clerkSession).activeOrganization
   const { pathname, search } = useLocation()
   const sessionId = useStore($focusedStoredSessionId)
   const focusedSessionIsTile = useStore($focusedSessionIsTile)
   const panelFor = usePanelToggle()
-  const connCopy = useConnectionsCopy()
+  // Hidden for now: the left-rail "Connections" (connectors/apps) row is commented out.
+  // const connCopy = useConnectionsCopy()
   const { collapsed, collapsingPreview, dragging, effectiveWidth, onResizePointerDown, resizeHint } = useGlobalNavResize()
+
   const routeView =
     pathname === SETTINGS_ROUTE && new URLSearchParams(search).get('agentProfile')
       ? 'profiles'
       : appViewForPath(pathname)
+
   const view = focusedSessionIsTile ? 'chat' : routeView
   const pluginPages = useSimplifiedPluginPages()
   const navPrefs = useContributions(SIDEBAR_NAV_PREFS_AREA)
   const routinesAlert = useRoutinesAlert()
   useIaNavigationMetrics(view)
+
   // (the session list, the profile switcher), so a nav preference never moves or hides them, just as
   // Settings stays at the foot. The rest are classic's nav rows by the same ids, and plugin pages.
   const anchored = [
@@ -474,21 +503,22 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
   ] as const
 
   const movable = [
-    {
-      // The redesign's Connections keeps the splash's capability spotlight: its "connections" row
-      // points at the apps surface this rail button opens.
-      id: 'connections',
-      label: connCopy.page.title,
-      icon: 'symbol-misc',
-      area: 'connections',
-      route: CONNECTIONS_ROUTE,
-      active: view === 'connections',
-      metric: 'ia.rail.capabilities',
-      spot: 'capabilities'
-    },
+    // Hidden for now: the left-rail "Connections" (connectors/apps) row.
+    // {
+    //   // The redesign's Connections keeps the splash's capability spotlight: its "connections" row
+    //   // points at the apps surface this rail button opens.
+    //   id: 'connections',
+    //   label: connCopy.page.title,
+    //   icon: 'symbol-misc',
+    //   area: 'connections',
+    //   route: CONNECTIONS_ROUTE,
+    //   active: view === 'connections',
+    //   metric: 'ia.rail.capabilities',
+    //   spot: 'capabilities'
+    // },
     {
       id: 'capabilities',
-      label: 'Plugins & skills',
+      label: t.sidebar.nav.capabilities,
       icon: 'plug',
       area: 'capabilities',
       route: CAPABILITIES_ROUTE,
@@ -584,6 +614,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
     if (item.area === 'chat') {
       return button
     }
+
     const settingsRoute = 'settingsRoute' in item ? item.settingsRoute : undefined
 
     return (
@@ -620,7 +651,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
         <GlobalNavBrandBadge />
         {!collapsed && (
           <>
-            <span className="portal-nav-brand">Unitalk</span>
+            <span className="portal-nav-brand">{activeOrganization?.name ?? t.updates.appName}</span>
             <Tip label={t.titlebar.search}>
               <Button
                 aria-label={t.titlebar.search}

@@ -8,7 +8,6 @@ import {
   Dialog,
   DialogContent,
   DialogFooter,
-  DialogHeader,
   DialogTitle,
   EmptyState,
   ErrorState,
@@ -23,7 +22,6 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-  Skeleton,
   usePluginI18n,
   useQuery,
   useQueryClient,
@@ -116,60 +114,144 @@ export const LOCALES = {
 }
 
 const CSS = `
-.pd-apps { display:flex; flex-direction:column; gap:0.75rem; height:100%; min-height:0; padding-block:1.25rem 0.5rem; color:var(--ui-text-primary); }
-.pd-directory { display:flex; flex-direction:column; gap:0.75rem; min-height:0; flex:1; }
-.pd-toolbar { display:flex; align-items:center; gap:0.5rem; }
+/* The Pipedream tab follows the Connections redesign (connections.css): portal tokens with classic
+   --ui-* fallbacks, so the same layout reads new in the portal shell and stays legible in classic. */
+.pd-apps,
+.pd-dialog {
+  --pd-text: var(--portal-text-primary, var(--ui-text-primary));
+  --pd-text-2: var(--portal-text-secondary, var(--ui-text-secondary));
+  --pd-text-3: var(--portal-text-tertiary, var(--ui-text-tertiary));
+  --pd-card: var(--portal-settings-card, var(--ui-bg-elevated));
+  --pd-field: var(--portal-surface-field, var(--ui-bg-primary));
+  --pd-control: var(--portal-surface-control, var(--ui-bg-elevated));
+  --pd-control-hover: var(--portal-surface-control-hover, var(--chrome-action-hover));
+  --pd-row-hover: var(--portal-surface-row-hover, var(--chrome-action-hover));
+  --pd-stroke: var(--portal-stroke-field, var(--ui-stroke-quaternary));
+  --pd-elevated: var(--portal-surface-elevated, var(--ui-bg-elevated));
+  --pd-brand: var(--portal-text-brand, var(--ui-accent));
+  --pd-brand-surface: var(--portal-surface-brand-selected, color-mix(in srgb, var(--ui-accent) 18%, transparent));
+  --pd-danger-surface: var(--portal-surface-danger, color-mix(in srgb, var(--ui-red) 12%, transparent));
+  --pd-danger-stroke: var(--portal-stroke-danger, var(--ui-red));
+  --pd-danger-text: var(--portal-text-danger, var(--ui-red));
+  --pd-ok: var(--portal-status-online, var(--ui-green));
+  --pd-radius-frame: var(--portal-radius-frame, 0.75rem);
+  --pd-radius-surface: var(--portal-radius-surface, 0.5rem);
+  --pd-radius-control: var(--portal-radius-control, 0.375rem);
+  --pd-radius-tile: var(--portal-radius-tile, 0.75rem);
+  --pd-radius-chip: var(--portal-radius-chip, 0.375rem);
+  --pd-radius-round: var(--portal-radius-round, 999px);
+  --pd-radius-floating: var(--portal-radius-floating, 1rem);
+  --pd-font-body: var(--portal-font-body, inherit);
+  --pd-font-display: var(--portal-font-display, inherit);
+  --pd-body-size: var(--portal-type-body-size, 0.8125rem);
+  --pd-ui-size: var(--portal-type-ui-size, 0.875rem);
+  --pd-meta-size: var(--portal-type-meta-size, 0.75rem);
+  --pd-micro-size: var(--portal-type-micro-size, 0.6875rem);
+  --pd-display-lg: var(--portal-type-display-lg-size, 1.5rem);
+  --pd-weight-light: var(--portal-weight-light, 300);
+  --pd-weight-regular: var(--portal-weight-regular, 400);
+  --pd-weight-medium: var(--portal-weight-medium, 500);
+  --pd-weight-semibold: var(--portal-weight-semibold, 600);
+  --pd-tracking-ui: var(--portal-tracking-ui, normal);
+  --pd-tracking-display: var(--portal-tracking-display, normal);
+  --pd-motion-fast: var(--portal-motion-fast, 120ms);
+  --pd-ease: var(--portal-ease, ease);
+  --pd-focus-width: var(--portal-focus-ring-width, 2px);
+  --pd-focus-color: var(--portal-focus-ring-color, var(--ui-accent));
+  --pd-focus-offset: var(--portal-focus-ring-offset, 2px);
+  --pd-skeleton: var(--portal-surface-skeleton, var(--ui-bg-tertiary));
+  --pd-shadow-floating: var(--portal-shadow-floating, 0 24px 60px -20px rgb(0 0 0 / 0.45));
+}
+.pd-apps { display:flex; flex-direction:column; gap:1.25rem; height:100%; min-height:0; padding-block:1.25rem 0.5rem; color:var(--pd-text); font-family:var(--pd-font-body); }
+.pd-directory { display:flex; flex-direction:column; gap:1.25rem; min-height:0; flex:1; }
 .pd-scope-row { display:flex; justify-content:flex-end; padding-top:0.25rem; }
-.pd-search-actions { display:flex; align-items:center; gap:0.375rem; flex:0 0 auto; }
-.pd-search { flex:1 1 auto; min-width:0; }
-.pd-toolbar .pd-category-select { flex:0 0 12rem; width:12rem; }
-.pd-scroll { flex:1; min-height:0; overflow-y:auto; padding:0 0 0.5rem; }
-.pd-grid { display:grid; grid-template-columns:minmax(0,1fr); gap:0.75rem; }
-@media (min-width: 1080px) { .pd-grid { grid-template-columns:minmax(0,1fr) minmax(0,1fr); } }
-.pd-section-heading { display:flex; align-items:flex-end; justify-content:space-between; gap:1.25rem; padding:var(--capabilities-gap-section) var(--capabilities-inset) var(--capabilities-gap-heading); }
-.pd-section:first-child .pd-section-heading { padding-top:var(--capabilities-gap-lead); }
-.pd-section-heading h2 { margin:0; font-size:1.4rem; font-weight:600; letter-spacing:-0.025em; }
-.pd-section-count { margin-left:0.5rem; font-weight:400; color:var(--ui-text-tertiary); font-variant-numeric:tabular-nums; }
-.pd-section-empty { padding:0 var(--capabilities-inset); }
-.pd-card { position:relative; display:flex; align-items:center; gap:0.75rem; padding:0.75rem; border:1px solid var(--ui-stroke-quaternary); border-radius:0; background:var(--ui-bg-elevated); transition:background-color .15s; }
-.pd-card:hover { background:var(--chrome-action-hover); }
-.pd-card[data-connected="true"] { border-color:color-mix(in srgb, var(--ui-green) 35%, var(--ui-stroke-quaternary)); }
-.pd-card-main { display:flex; align-items:center; gap:0.75rem; min-width:0; flex:1; border:0; background:transparent; padding:0; text-align:left; color:inherit; cursor:pointer; font:inherit; }
-.pd-logo { display:grid; place-items:center; width:2.25rem; height:2.25rem; flex:0 0 auto; overflow:hidden; padding:0.2rem; border:1px solid var(--ui-stroke-quaternary); border-radius:0.5625rem; background:var(--ui-bg-primary); }
+.pd-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:1rem; min-width:0; }
+.pd-search { display:flex; align-items:center; gap:0.75rem; flex:1 1 20rem; min-width:0; }
+.pd-apps .pd-search-field { flex:1 1 auto; min-width:0; height:2.5rem; gap:0.625rem; padding:0 0.75rem; border:1px solid var(--pd-stroke); border-radius:var(--pd-radius-surface); background:var(--pd-field); color:var(--pd-text-2); transition:border-color var(--pd-motion-fast) var(--pd-ease); }
+.pd-apps .pd-search-field:focus-within { border-color:var(--pd-brand); }
+.pd-apps .pd-search-field input { height:100%; font-size:var(--pd-body-size); color:var(--pd-text); }
+.pd-search-actions { display:flex; align-items:center; gap:0.5rem; flex:0 0 auto; }
+.pd-apps .pd-category-select { height:2.5rem; min-width:10rem; border:1px solid var(--pd-stroke); border-radius:var(--pd-radius-surface); background:var(--pd-control); font-size:var(--pd-body-size); }
+.pd-apps .pd-add-btn { height:2.5rem; gap:0.375rem; padding-inline:0.875rem; border:1px solid var(--pd-stroke); border-radius:var(--pd-radius-surface); background:var(--pd-control); color:var(--pd-text); font-size:var(--pd-body-size); font-weight:var(--pd-weight-medium); }
+.pd-apps .pd-add-btn:hover { background:var(--pd-control-hover); }
+/* The three view tabs become the redesign's rounded filter pills. */
+.pd-apps .pd-tabs { width:fit-content; gap:0.5rem; padding:0; border-radius:0; background:transparent; }
+.pd-apps .pd-tabs button { height:2rem; padding-inline:0.75rem; border:1px solid var(--pd-stroke); border-radius:var(--pd-radius-round); background:var(--pd-control); color:var(--pd-text-2); font-size:var(--pd-meta-size); font-weight:var(--pd-weight-medium); box-shadow:none; }
+.pd-apps .pd-tabs button:hover { background:var(--pd-control-hover); color:var(--pd-text); }
+.pd-apps .pd-tabs button[aria-pressed="true"] { border-color:var(--pd-brand); background:var(--pd-brand-surface); color:var(--pd-text); box-shadow:none; }
+.pd-scroll { flex:1; min-height:0; overflow-y:auto; padding:0 0 0.75rem; scrollbar-gutter:stable; }
+.pd-sections { display:flex; flex-direction:column; gap:2.25rem; min-width:0; }
+.pd-section { display:flex; flex-direction:column; gap:0.75rem; min-width:0; }
+.pd-section-head { display:flex; align-items:center; justify-content:space-between; gap:1rem; min-height:1.5rem; }
+.pd-section-title { display:inline-flex; align-items:baseline; gap:0.5rem; margin:0; color:var(--pd-text); font-family:var(--pd-font-body); font-size:var(--pd-ui-size); font-weight:var(--pd-weight-semibold); letter-spacing:var(--pd-tracking-ui); line-height:1.3; }
+.pd-section-count { color:var(--pd-text-3); font-weight:var(--pd-weight-regular); font-variant-numeric:tabular-nums; }
+.pd-card-surface { padding:1.5rem 2rem; border-radius:var(--pd-radius-frame); background:var(--pd-card); }
+.pd-grid { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); column-gap:2rem; row-gap:1rem; }
+.pd-app-row { display:flex; align-items:center; gap:0.875rem; min-width:0; margin-inline:-0.5rem; padding:0.375rem 0.5rem; border-radius:var(--pd-radius-surface); transition:background-color var(--pd-motion-fast) var(--pd-ease); }
+.pd-app-row:hover { background:var(--pd-row-hover); }
+.pd-app-trigger { display:flex; flex:1; align-items:center; gap:0.875rem; min-width:0; padding:0; border:0; border-radius:var(--pd-radius-surface); background:none; color:inherit; text-align:start; cursor:pointer; font:inherit; }
+.pd-app-trigger:focus-visible { outline:var(--pd-focus-width) solid var(--pd-focus-color); outline-offset:var(--pd-focus-offset); }
+.pd-logo-tile { display:grid; width:3.125rem; height:3.125rem; flex:0 0 auto; place-items:center; overflow:hidden; padding:0.6rem; border-radius:var(--pd-radius-tile); background:var(--pd-control); color:var(--pd-text-2); }
+.pd-logo-tile-lg { width:3.5rem; height:3.5rem; padding:0.7rem; }
+.pd-logo { display:grid; width:100%; height:100%; place-items:center; overflow:hidden; }
 .pd-logo img { width:100%; height:100%; object-fit:contain; }
-.pd-logo-fallback { font-size:0.75rem; font-weight:600; color:var(--ui-text-secondary); }
-.pd-card-copy { display:flex; flex-direction:column; gap:0.1rem; min-width:0; flex:1; }
-.pd-card-title { display:flex; align-items:center; gap:0.375rem; min-width:0; }
-.pd-card-name { font-size:0.8125rem; font-weight:600; color:var(--ui-text-primary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.pd-card-category { font-size:0.6875rem; color:var(--ui-text-tertiary); white-space:nowrap; }
-.pd-card-desc { font-size:0.72rem; line-height:1.35; color:var(--ui-text-secondary); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
-.pd-card-lane { display:flex; align-items:center; gap:0.5rem; flex:0 0 auto; }
-.pd-state { display:inline-flex; align-items:center; gap:0.25rem; font-size:0.6875rem; font-weight:500; }
-.pd-state[data-tone="ok"] { color:var(--ui-green); }
-.pd-state[data-tone="warn"] { color:var(--ui-orange); }
-.pd-state[data-tone="bad"] { color:var(--ui-red); }
-.pd-skeleton { display:flex; align-items:center; gap:0.75rem; padding:0.75rem; border:1px solid var(--ui-stroke-quaternary); border-radius:0; }
-.pd-skeleton-copy { display:flex; flex-direction:column; gap:0.45rem; flex:1; }
-.pd-pager { display:flex; align-items:center; justify-content:space-between; gap:0.75rem; padding-top:0.75rem; }
-.pd-page-label { font-size:0.75rem; color:var(--ui-text-tertiary); }
-.pd-empty-stack { display:flex; flex-direction:column; align-items:center; gap:0.75rem; padding:1.5rem 0; }
-.pd-notice { display:flex; align-items:center; justify-content:space-between; gap:0.5rem; border:1px solid var(--ui-stroke-quaternary); border-radius:0.5rem; padding:0.5rem 0.75rem; font-size:0.75rem; color:var(--ui-text-secondary); background:var(--ui-bg-elevated); }
-.pd-center { display:flex; align-items:center; justify-content:center; gap:0.5rem; min-height:12rem; font-size:0.8125rem; color:var(--ui-text-secondary); }
-.pd-account { display:flex; align-items:center; gap:0.75rem; padding:0.75rem; border:1px solid var(--ui-stroke-quaternary); border-radius:0; background:var(--ui-bg-elevated); }
-.pd-account-copy { display:flex; flex-direction:column; gap:0.1rem; flex:1; min-width:0; }
-.pd-account-name { font-size:0.8125rem; font-weight:600; }
-.pd-account-sub { font-size:0.72rem; color:var(--ui-text-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.pd-account-error { font-size:0.68rem; color:var(--ui-red); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pd-logo-fallback { font-size:0.75rem; font-weight:600; color:var(--pd-text-2); }
+.pd-app-text { display:flex; flex:1; flex-direction:column; gap:0.125rem; min-width:0; }
+.pd-app-name-row { display:flex; align-items:center; gap:0.375rem; min-width:0; }
+.pd-app-name { overflow:hidden; color:var(--pd-text); font-size:var(--pd-body-size); font-weight:var(--pd-weight-semibold); letter-spacing:var(--pd-tracking-ui); line-height:1.25; text-overflow:ellipsis; white-space:nowrap; }
+.pd-app-desc { display:-webkit-box; overflow:hidden; color:var(--pd-text-3); font-size:var(--pd-meta-size); letter-spacing:var(--pd-tracking-ui); line-height:1.35; -webkit-box-orient:vertical; -webkit-line-clamp:2; }
+.pd-account-sub { overflow:hidden; color:var(--pd-text-2); font-size:var(--pd-meta-size); text-overflow:ellipsis; white-space:nowrap; }
+.pd-account-error { overflow:hidden; color:var(--pd-danger-text); font-size:var(--pd-micro-size); text-overflow:ellipsis; white-space:nowrap; }
+.pd-cta-btn { height:1.5rem; flex:0 0 auto; padding-inline:0.625rem; border:0; border-radius:var(--pd-radius-chip); background:var(--pd-control); color:var(--pd-text); font-size:var(--pd-meta-size); font-weight:var(--pd-weight-medium); }
+.pd-apps .pd-cta-btn:hover { background:var(--pd-control-hover); }
 .pd-account-actions { display:flex; align-items:center; gap:0.375rem; flex:0 0 auto; flex-wrap:wrap; justify-content:flex-end; }
-.pd-dialog-body { display:flex; flex-direction:column; gap:0.75rem; }
-.pd-dialog-head { display:flex; align-items:center; gap:0.75rem; }
-.pd-dialog-name { font-size:1rem; font-weight:600; }
-.pd-dialog-desc { font-size:0.8125rem; line-height:1.5; color:var(--ui-text-secondary); }
+.pd-state { display:inline-flex; align-items:center; gap:0.25rem; color:var(--pd-ok); font-size:var(--pd-micro-size); font-weight:var(--pd-weight-medium); white-space:nowrap; }
+.pd-pager { display:flex; align-items:center; justify-content:space-between; gap:0.75rem; padding-top:0.75rem; }
+.pd-page-label { color:var(--pd-text-3); font-size:var(--pd-meta-size); }
+.pd-empty-stack { display:flex; flex-direction:column; align-items:center; gap:0.75rem; padding:1.5rem 0; }
+.pd-card-surface .pd-empty-stack { padding:1rem 0; }
+.pd-notice { display:flex; align-items:center; justify-content:space-between; gap:0.75rem; padding:0.75rem 1rem; border:1px solid var(--pd-danger-stroke); border-radius:var(--pd-radius-frame); background:var(--pd-danger-surface); color:var(--pd-text); font-size:var(--pd-body-size); }
+.pd-center { display:flex; align-items:center; justify-content:center; gap:0.5rem; min-height:12rem; color:var(--pd-text-2); font-size:var(--pd-body-size); }
+.pd-skeleton-row { cursor:default; pointer-events:none; }
+.pd-skeleton-row:hover { background:none; }
+.pd-skeleton-tile { width:3.125rem; height:3.125rem; flex:0 0 auto; border-radius:var(--pd-radius-tile); background:var(--pd-skeleton); }
+.pd-skeleton-lines { display:flex; flex:1; flex-direction:column; gap:0.375rem; min-width:0; }
+.pd-skeleton-line { width:72%; height:0.625rem; border-radius:var(--pd-radius-chip); background:var(--pd-skeleton); }
+.pd-skeleton-line.is-short { width:46%; }
+.pd-skeleton-cta { width:4rem; height:1.75rem; flex:0 0 auto; border-radius:var(--pd-radius-control); background:var(--pd-skeleton); }
+.pd-local-panel { min-width:0; }
+/* The embedded local-MCP list is the shared Connectors row card. Inside the section surface it
+   reads as the redesign's row: no border, no resting fill, hover tint only. */
+.pd-local-panel [data-slot="connector-row-card"] { border:0; border-radius:var(--pd-radius-surface); padding:0.375rem 0.5rem; margin-inline:-0.5rem; background:transparent; transition:background-color var(--pd-motion-fast) var(--pd-ease); }
+.pd-local-panel [data-slot="connector-row-card"]:hover { background:var(--pd-row-hover); }
+.pd-local-panel [data-slot="connector-row-card"] > :first-child { width:3.125rem; height:3.125rem; border-radius:var(--pd-radius-tile); background:var(--pd-control); }
+.pd-local-panel > div:first-child { row-gap:1rem; column-gap:2rem; }
+.pd-error { gap:1rem; padding:0.5rem 0; }
+.pd-error h2 { font-size:1.05rem; }
+.pd-error p { font-size:var(--pd-meta-size); }
+.pd-error-actions { display:flex; justify-content:center; }
+/* Dialogs mirror the redesign's app drawer: floating surface, logo header and card sections. */
+.pd-dialog { border:1px solid var(--pd-stroke); border-radius:var(--pd-radius-floating); background:var(--pd-elevated); box-shadow:var(--pd-shadow-floating); color:var(--pd-text); }
+.pd-dialog-body { gap:1rem; padding:1.5rem; }
+.pd-sheet-header { display:flex; align-items:center; gap:1rem; min-width:0; padding-right:2rem; }
+.pd-sheet-heading { display:flex; flex:1; flex-direction:column; gap:0.25rem; min-width:0; }
+.pd-sheet-title { margin:0; color:var(--pd-text); font-family:var(--pd-font-display); font-size:var(--pd-display-lg); font-weight:var(--pd-weight-light); letter-spacing:var(--pd-tracking-display); line-height:1.1; }
+.pd-sheet-subtitle { margin:0; color:var(--pd-text-2); font-size:var(--pd-body-size); line-height:1.5; }
+.pd-dialog-desc { margin:0; color:var(--pd-text-2); font-size:var(--pd-body-size); line-height:1.5; }
 .pd-dialog-meta { display:flex; flex-wrap:wrap; gap:0.375rem; }
+.pd-dialog-card { display:flex; flex-direction:column; gap:0.75rem; padding:0.875rem 1rem; border-radius:var(--pd-radius-frame); background:var(--pd-card); }
 .pd-wait { display:flex; flex-direction:column; align-items:center; gap:0.75rem; padding:1rem 0; text-align:center; }
-.pd-wait-copy { font-size:0.8125rem; color:var(--ui-text-secondary); line-height:1.5; }
-.pd-link { font-family:var(--font-mono, monospace); font-size:0.7rem; word-break:break-all; color:var(--ui-text-tertiary); background:var(--ui-bg-tertiary); border-radius:0.375rem; padding:0.5rem; }
+.pd-wait-copy { color:var(--pd-text-2); font-size:var(--pd-body-size); line-height:1.5; }
+.pd-link { width:100%; padding:0.5rem; border-radius:var(--pd-radius-control); background:var(--pd-field); color:var(--pd-text-3); font-family:var(--font-mono, monospace); font-size:0.7rem; word-break:break-all; }
 .pd-actions { display:flex; align-items:center; justify-content:flex-end; gap:0.5rem; flex-wrap:wrap; }
+@media (max-width:639.98px) {
+  .pd-grid { grid-template-columns:minmax(0,1fr); }
+  .pd-card-surface { padding:1rem; }
+  .pd-app-row { margin-inline:0; }
+  .pd-search { flex-basis:100%; }
+  .pd-search-actions { flex-wrap:wrap; }
+  .pd-dialog-body { padding:1rem; }
+}
 
 /* Apps replaces the built-in Connectors tab in Capabilities. Keep the tab row
    visible at every width so the collapsed dropdown never lists Connectors. */
@@ -348,51 +430,39 @@ function AppLogo({ app, className }) {
 
 function AppCard({ app, connected, onOpen, onConnect }) {
   const t = usePluginI18n(ID)
-  const category = Array.isArray(app?.categories) && app.categories.length > 0 ? app.categories[0] : ''
 
   return jsxs('div', {
     'data-connected': connected ? 'true' : 'false',
-    className: 'pd-card',
+    className: 'pd-app-row',
     children: [
       jsxs('button', {
-        className: 'pd-card-main',
+        className: 'pd-app-trigger',
         onClick: onOpen,
         type: 'button',
         children: [
-          jsx(AppLogo, { app }),
+          jsx('span', { className: 'pd-logo-tile', children: jsx(AppLogo, { app }) }),
           jsxs('span', {
-            className: 'pd-card-copy',
+            className: 'pd-app-text',
             children: [
-              jsxs('span', {
-                className: 'pd-card-title',
-                children: [
-                  jsx('span', { className: 'pd-card-name', children: appNameOf(app) }),
-                  category ? jsx('span', { className: 'pd-card-category', children: `· ${category}` }) : null
-                ]
-              }),
-              app?.description ? jsx('span', { className: 'pd-card-desc', children: app.description }) : null
+              jsx('span', { className: 'pd-app-name', children: appNameOf(app) }),
+              app?.description ? jsx('span', { className: 'pd-app-desc', children: app.description }) : null
             ]
           })
         ]
       }),
-      jsxs('span', {
-        className: 'pd-card-lane',
-        children: [
-          connected
-            ? jsxs('span', {
-                className: 'pd-state',
-                'data-tone': 'ok',
-                children: [jsx(icons.Check, { size: 14 }), t('connectedState')]
-              })
-            : jsx(Button, {
-                onClick: onConnect,
-                size: 'xs',
-                type: 'button',
-                variant: 'outline',
-                children: t('connect')
-              })
-        ]
-      })
+      connected
+        ? jsxs('span', {
+            className: 'pd-state',
+            children: [jsx(icons.Check, { size: 14 }), t('connectedState')]
+          })
+        : jsx(Button, {
+            className: 'pd-cta-btn',
+            onClick: onConnect,
+            size: 'xs',
+            type: 'button',
+            variant: 'secondary',
+            children: t('connect')
+          })
     ]
   })
 }
@@ -401,14 +471,14 @@ function SkeletonCard({ index }) {
   return jsxs(
     'div',
     {
-      className: 'pd-skeleton',
+      className: 'pd-app-row pd-skeleton-row',
       children: [
-        jsx(Skeleton, { className: 'h-9 w-9 rounded-[9px]' }),
-        jsxs('div', {
-          className: 'pd-skeleton-copy',
-          children: [jsx(Skeleton, { className: 'h-2.5 w-40' }), jsx(Skeleton, { className: 'h-2 w-full' })]
+        jsx('span', { className: 'pd-skeleton-tile' }),
+        jsxs('span', {
+          className: 'pd-skeleton-lines',
+          children: [jsx('span', { className: 'pd-skeleton-line' }), jsx('span', { className: 'pd-skeleton-line is-short' })]
         }),
-        jsx(Skeleton, { className: 'h-7 w-20' })
+        jsx('span', { className: 'pd-skeleton-cta' })
       ]
     },
     index
@@ -426,8 +496,9 @@ function accountMatches(account, query) {
 
 function SectionHeading({ count, title }) {
   return jsx('header', {
-    className: 'pd-section-heading',
+    className: 'pd-section-head',
     children: jsxs('h2', {
+      className: 'pd-section-title',
       children: [title, jsx('span', { className: 'pd-section-count', children: count })]
     })
   })
@@ -571,7 +642,7 @@ export function AppsDirectory({
             ]
           })
         : jsx('div', {
-            className: 'pd-section-empty',
+            className: 'pd-empty-stack',
             children: jsx(EmptyState, { title: t('noApps'), description: t('noAppsHint') })
           })
       : jsx('div', {
@@ -589,18 +660,22 @@ export function AppsDirectory({
         })
       : appsQuery.isError
         ? jsx(ErrorState, {
+            className: 'pd-error',
             title: t('errorTitle'),
             description: errorMessage(appsQuery.error),
-            children: jsx(Button, {
-              onClick: () => void appsQuery.refetch(),
-              size: 'sm',
-              variant: 'outline',
-              children: t('retry')
+            children: jsx('div', {
+              className: 'pd-error-actions',
+              children: jsx(Button, {
+                onClick: () => void appsQuery.refetch(),
+                size: 'sm',
+                variant: 'outline',
+                children: t('retry')
+              })
             })
           })
         : availableApps.length === 0
           ? jsxs('div', {
-              className: 'pd-empty-stack pd-section-empty',
+              className: 'pd-empty-stack',
               children: [
                 jsx(EmptyState, { title: t('noApps'), description: t('noAppsHint') }),
                 onAddYourOwn
@@ -643,10 +718,17 @@ export function AppsDirectory({
       jsxs('div', {
         className: 'pd-toolbar',
         children: [
-          jsx(SearchField, {
-            containerClassName: 'pd-search h-10 w-full min-w-0 rounded-2xl bg-(--dt-card) py-0',
-            leadingContent: jsx(Badge, { size: 'xs', variant: 'muted', children: t('title') }),
-            trailingAction:
+          jsxs('div', {
+            className: 'pd-search',
+            children: [
+              jsx(SearchField, {
+                containerClassName: 'pd-search-field',
+                loading: appsQuery.isFetching && Boolean(appsQuery.data),
+                onChange: setSearch,
+                placeholder: t('search'),
+                value: search,
+                variant: 'box'
+              }),
               (view !== 'onDevice' && categories.length > 0) || onAddYourOwn
                 ? jsxs('span', {
                     className: 'pd-search-actions',
@@ -675,25 +757,23 @@ export function AppsDirectory({
                         : null,
                       onAddYourOwn
                         ? jsx(Button, {
+                            className: 'pd-add-btn',
                             onClick: onAddYourOwn,
-                            size: 'xs',
+                            size: 'sm',
                             type: 'button',
-                            variant: 'outline',
+                            variant: 'secondary',
                             children: t('addYourOwn')
                           })
                         : null
                     ]
                   })
-                : undefined,
-            loading: appsQuery.isFetching && Boolean(appsQuery.data),
-            onChange: setSearch,
-            placeholder: t('search'),
-            value: search,
-            variant: 'box'
+                : null
+            ]
           })
         ]
       }),
       jsx(SegmentedControl, {
+        className: 'pd-tabs',
         onChange: setView,
         options: tabs,
         sizing: 'content',
@@ -714,65 +794,74 @@ export function AppsDirectory({
             ]
           })
         : null,
-      jsxs('div', {
+      jsx('div', {
         className: 'pd-scroll',
-        children: [
-          view !== 'available' && (view === 'onDevice' || connectedAccounts.length > 0)
-            ? jsxs('section', {
-                className: 'pd-section',
-                children: [
-                  jsx(SectionHeading, { count: connectedAccounts.length, title: t('onThisDevice') }),
-                  connectedBody
-                ]
-              })
-            : null,
-          localMcp && view !== 'available'
-            ? jsxs('section', {
-                className: 'pd-section',
-                children: [
-                  localMcpCount > 0
-                    ? jsx(SectionHeading, { count: localMcpCount, title: t('localMcpServers') })
-                    : null,
-                  jsx(localMcp.Panel, { ...localMcp.props, query })
-                ]
-              })
-            : null,
-          view !== 'onDevice'
-            ? jsxs('section', {
-                className: 'pd-section',
-                children: [
-                  jsx(SectionHeading, { count: availableCount, title: t('available') }),
-                  availableBody,
-                  showPager && !appsQuery.isError && apps.length > 0
-                    ? jsxs('div', {
-                        className: 'pd-pager',
-                        children: [
-                          jsx(Button, {
-                            disabled: history.length === 0,
-                            onClick: previousPage,
-                            size: 'sm',
-                            type: 'button',
-                            variant: 'outline',
-                            children: t('previous')
-                          }),
-                          totalPages > 1
-                            ? jsx('span', { className: 'pd-page-label', children: t('page', page, totalPages) })
-                            : null,
-                          jsx(Button, {
-                            disabled: !data.nextCursor,
-                            onClick: nextPage,
-                            size: 'sm',
-                            type: 'button',
-                            variant: 'outline',
-                            children: t('next')
-                          })
-                        ]
+        children: jsxs('div', {
+          className: 'pd-sections',
+          children: [
+            view !== 'available' && (view === 'onDevice' || connectedAccounts.length > 0)
+              ? jsxs('section', {
+                  className: 'pd-section',
+                  children: [
+                    jsx(SectionHeading, { count: connectedAccounts.length, title: t('onThisDevice') }),
+                    jsx('div', { className: 'pd-card-surface', children: connectedBody })
+                  ]
+                })
+              : null,
+            localMcp && view !== 'available'
+              ? jsxs('section', {
+                  className: 'pd-section',
+                  children: [
+                    localMcpCount > 0
+                      ? jsx(SectionHeading, { count: localMcpCount, title: t('localMcpServers') })
+                      : null,
+                    jsx('div', {
+                      className: 'pd-card-surface',
+                      children: jsx('div', {
+                        className: 'pd-local-panel',
+                        children: jsx(localMcp.Panel, { ...localMcp.props, query })
                       })
-                    : null
-                ]
-              })
-            : null
-        ]
+                    })
+                  ]
+                })
+              : null,
+            view !== 'onDevice'
+              ? jsxs('section', {
+                  className: 'pd-section',
+                  children: [
+                    jsx(SectionHeading, { count: availableCount, title: t('available') }),
+                    jsx('div', { className: 'pd-card-surface', children: availableBody }),
+                    showPager && !appsQuery.isError && apps.length > 0
+                      ? jsxs('div', {
+                          className: 'pd-pager',
+                          children: [
+                            jsx(Button, {
+                              disabled: history.length === 0,
+                              onClick: previousPage,
+                              size: 'sm',
+                              type: 'button',
+                              variant: 'outline',
+                              children: t('previous')
+                            }),
+                            totalPages > 1
+                              ? jsx('span', { className: 'pd-page-label', children: t('page', page, totalPages) })
+                              : null,
+                            jsx(Button, {
+                              disabled: !data.nextCursor,
+                              onClick: nextPage,
+                              size: 'sm',
+                              type: 'button',
+                              variant: 'outline',
+                              children: t('next')
+                            })
+                          ]
+                        })
+                      : null
+                  ]
+                })
+              : null
+          ]
+        })
       })
     ]
   })
@@ -788,16 +877,16 @@ function AccountRow({ account, onReconnect, onDisconnect }) {
   const name = appNameOf(app) || t('unknownApp')
 
   return jsxs('div', {
-    className: 'pd-account',
+    className: 'pd-app-row',
     children: [
-      jsx(AppLogo, { app }),
+      jsx('span', { className: 'pd-logo-tile', children: jsx(AppLogo, { app }) }),
       jsxs('div', {
-        className: 'pd-account-copy',
+        className: 'pd-app-text',
         children: [
           jsxs('div', {
-            className: 'pd-card-title',
+            className: 'pd-app-name-row',
             children: [
-              jsx('span', { className: 'pd-account-name', children: name }),
+              jsx('span', { className: 'pd-app-name', children: name }),
               jsx(Badge, {
                 size: 'xs',
                 variant: tone === 'ok' ? 'success' : tone === 'warn' ? 'warn' : 'destructive',
@@ -815,18 +904,20 @@ function AccountRow({ account, onReconnect, onDisconnect }) {
         children: [
           tone !== 'ok'
             ? jsx(Button, {
+                className: 'pd-cta-btn',
                 onClick: () => onReconnect(account),
                 size: 'xs',
                 type: 'button',
-                variant: 'outline',
+                variant: 'secondary',
                 children: t('reconnect')
               })
             : null,
           jsx(Button, {
+            className: 'pd-cta-btn',
             onClick: () => onDisconnect(account),
             size: 'xs',
             type: 'button',
-            variant: 'outline',
+            variant: 'secondary',
             children: t('disconnect')
           })
         ]
@@ -845,37 +936,39 @@ export function AppDetailsDialog({ app, connected, onClose, onConnect }) {
       if (!open) onClose()
     },
     children: jsxs(DialogContent, {
-      className: 'sm:max-w-md',
+      className: 'pd-dialog sm:max-w-2xl',
+      bodyClassName: 'pd-dialog-body',
       children: [
-        jsx(DialogHeader, {
-          children: jsx(DialogTitle, {
-            className: 'sr-only',
-            children: appNameOf(app)
-          })
-        }),
         jsxs('div', {
-          className: 'pd-dialog-body',
+          className: 'pd-sheet-header',
           children: [
-            jsxs('div', {
-              className: 'pd-dialog-head',
-              children: [jsx(AppLogo, { app }), jsx('span', { className: 'pd-dialog-name', children: appNameOf(app) })]
+            jsx('span', {
+              className: 'pd-logo-tile pd-logo-tile-lg',
+              children: jsx(AppLogo, { app })
             }),
-            app?.description ? jsx('p', { className: 'pd-dialog-desc', children: app.description }) : null,
             jsxs('div', {
-              className: 'pd-dialog-meta',
+              className: 'pd-sheet-heading',
               children: [
-                ...(Array.isArray(app?.categories)
-                  ? app.categories.map((category, index) =>
-                      jsx(Badge, { size: 'xs', variant: 'muted', children: category }, `${category}-${index}`)
-                    )
-                  : []),
-                auth ? jsx(Badge, { size: 'xs', variant: 'outline', children: auth }) : null,
-                connected ? jsx(Badge, { size: 'xs', variant: 'success', children: t('connectedState') }) : null
+                jsx(DialogTitle, { className: 'pd-sheet-title', children: appNameOf(app) }),
+                app?.description ? jsx('p', { className: 'pd-sheet-subtitle', children: app.description }) : null
               ]
             })
           ]
         }),
+        jsxs('div', {
+          className: 'pd-dialog-meta',
+          children: [
+            ...(Array.isArray(app?.categories)
+              ? app.categories.map((category, index) =>
+                  jsx(Badge, { size: 'xs', variant: 'muted', children: category }, `${category}-${index}`)
+                )
+              : []),
+            auth ? jsx(Badge, { size: 'xs', variant: 'outline', children: auth }) : null,
+            connected ? jsx(Badge, { size: 'xs', variant: 'success', children: t('connectedState') }) : null
+          ]
+        }),
         jsxs(DialogFooter, {
+          className: 'pd-actions',
           children: [
             jsx(Button, {
               onClick: onClose,
@@ -1034,78 +1127,99 @@ export function ConnectDialog({ app, api, externalUserId, openExternal, copyText
     if (result !== false) setCopied(true)
   }
 
+  const titleText =
+    status === 'error'
+      ? failureKind === 'timeout'
+        ? t('timeoutTitle', name)
+        : t('connectFailedTitle', name)
+      : status === 'waiting'
+        ? t('waitingTitle', name)
+        : t('connectAppTitle', name)
+
   return jsx(Dialog, {
     open: true,
     onOpenChange: open => {
       if (!open) onClose()
     },
     children: jsxs(DialogContent, {
-      className: 'sm:max-w-md',
+      className: 'pd-dialog sm:max-w-2xl',
+      bodyClassName: 'pd-dialog-body',
       children: [
-        jsx(DialogHeader, {
-          children: jsx(DialogTitle, {
-            children:
-              status === 'error'
-                ? failureKind === 'timeout'
-                  ? t('timeoutTitle', name)
-                  : t('connectFailedTitle', name)
-                : status === 'waiting'
-                  ? t('waitingTitle', name)
-                  : t('connectAppTitle', name)
-          })
+        jsxs('div', {
+          className: 'pd-sheet-header',
+          children: [
+            jsx('span', {
+              className: 'pd-logo-tile pd-logo-tile-lg',
+              children: jsx(AppLogo, { app })
+            }),
+            jsx('div', {
+              className: 'pd-sheet-heading',
+              children: jsx(DialogTitle, { className: 'pd-sheet-title', children: titleText })
+            })
+          ]
         }),
         status === 'starting'
-          ? jsxs('div', {
-              className: 'pd-wait',
-              children: [
-                jsx(GlyphSpinner, { ariaLabel: t('preparing') }),
-                jsx('span', { className: 'pd-wait-copy', children: t('preparing') })
-              ]
-            })
-          : status === 'waiting'
-            ? jsxs('div', {
+          ? jsx('div', {
+              className: 'pd-dialog-card',
+              children: jsxs('div', {
                 className: 'pd-wait',
                 children: [
-                  jsx(GlyphSpinner, { ariaLabel: t('waitingTitle', name) }),
-                  jsx('span', { className: 'pd-wait-copy', children: t('waitingBody') }),
-                  link ? jsx('div', { className: 'pd-link', children: link }) : null
+                  jsx(GlyphSpinner, { ariaLabel: t('preparing') }),
+                  jsx('span', { className: 'pd-wait-copy', children: t('preparing') })
                 ]
               })
-            : jsx(ErrorState, {
-                title: failureKind === 'timeout' ? t('timeoutTitle', name) : t('connectFailedTitle', name),
-                description: error,
+            })
+          : status === 'waiting'
+            ? jsx('div', {
+                className: 'pd-dialog-card',
                 children: jsxs('div', {
-                  className: 'pd-actions',
+                  className: 'pd-wait',
                   children: [
-                    link
-                      ? jsx(Button, {
-                          onClick: () => openConnectTab(link),
-                          size: 'sm',
-                          type: 'button',
-                          variant: 'outline',
-                          children: t('openAgain')
-                        })
-                      : null,
-                    link && copyText
-                      ? jsx(Button, {
-                          onClick: () => void copyLink(),
-                          size: 'sm',
-                          type: 'button',
-                          variant: 'outline',
-                          children: copied ? t('linkCopied') : t('copyLink')
-                        })
-                      : null,
-                    jsx(Button, {
-                      onClick: () => setAttempt(value => value + 1),
-                      size: 'sm',
-                      type: 'button',
-                      variant: 'outline',
-                      children: t('retry')
-                    })
+                    jsx(GlyphSpinner, { ariaLabel: t('waitingTitle', name) }),
+                    jsx('span', { className: 'pd-wait-copy', children: t('waitingBody') }),
+                    link ? jsx('div', { className: 'pd-link', children: link }) : null
                   ]
+                })
+              })
+            : jsx('div', {
+                className: 'pd-dialog-card',
+                children: jsx(ErrorState, {
+                  title: titleText,
+                  description: error,
+                  children: jsxs('div', {
+                    className: 'pd-actions',
+                    children: [
+                      link
+                        ? jsx(Button, {
+                            onClick: () => openConnectTab(link),
+                            size: 'sm',
+                            type: 'button',
+                            variant: 'outline',
+                            children: t('openAgain')
+                          })
+                        : null,
+                      link && copyText
+                        ? jsx(Button, {
+                            onClick: () => void copyLink(),
+                            size: 'sm',
+                            type: 'button',
+                            variant: 'outline',
+                            children: copied ? t('linkCopied') : t('copyLink')
+                          })
+                        : null,
+                      jsx(Button, {
+                        onClick: () => setAttempt(value => value + 1),
+                        size: 'sm',
+                        type: 'button',
+                        variant: 'outline',
+                        children: t('retry')
+                      })
+                    ]
+                  })
                 })
               }),
         jsxs(DialogFooter, {
+          className: 'pd-actions',
           children: [
             jsx(Button, {
               onClick: onClose,

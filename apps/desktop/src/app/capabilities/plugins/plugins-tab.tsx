@@ -678,25 +678,6 @@ export function PluginActions({
 
     return (
       <>
-        {install && (
-          <Button
-            aria-label={d.installModal.installFromGit}
-            className="plugin-install-action h-9 shrink-0 whitespace-nowrap"
-            onClick={() =>
-              openPluginInstallRequest({
-                profile: scope,
-                repo: '',
-                ...(requestGateway.ownerKey ? { legacyHint: 'agent' as const } : {})
-              })
-            }
-            size="sm"
-            type="button"
-            variant="secondary"
-          >
-            <Codicon name="add" />
-            <span>{d.installModal.installFromGit}</span>
-          </Button>
-        )}
         <DropdownMenu>
           <Tip label={t.catalog.more}>
             <DropdownMenuTrigger asChild>
@@ -712,6 +693,23 @@ export function PluginActions({
             </DropdownMenuTrigger>
           </Tip>
           <DropdownMenuContent align="end">
+            {install && (
+              <>
+                <DropdownMenuItem
+                  onSelect={() =>
+                    openPluginInstallRequest({
+                      profile: scope,
+                      repo: '',
+                      ...(requestGateway.ownerKey ? { legacyHint: 'agent' as const } : {})
+                    })
+                  }
+                >
+                  <Codicon className="size-3.5" name="add" />
+                  <span>{d.installModal.installFromGit}</span>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+              </>
+            )}
             {autoForScope && (
               <>
                 <DropdownMenuCheckboxItem

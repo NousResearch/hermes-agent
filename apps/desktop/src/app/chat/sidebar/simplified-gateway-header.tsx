@@ -1,3 +1,4 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { type ReactNode, useId } from 'react'
 
@@ -42,25 +43,28 @@ export function SimplifiedGatewayHeader({ machine, open, onToggle, onNewAgent }:
   const statusId = useId()
   const registry = useStore($connectionsRegistry)
   const registered = registry?.connections.find(connection => connection.id === connectionId)
+  // The fork's name for this window's own machine, in this header only; the stored connection
+  // label stays as it is and every other surface keeps reading it.
+  const displayLabel = connectionId === LOCAL_CONNECTION_ID ? 'Cloud' : label
 
   const address =
     registered?.url && URL.canParse(registered.url)
       ? new URL(registered.url).host
       : registered?.host || (selected && isBrowserHostedDesktop() ? window.location.host : '')
 
-  const toggleLabel = `${open ? t.common.collapse : t.common.expand}: ${label}`
+  const toggleLabel = `${open ? t.common.collapse : t.common.expand}: ${displayLabel}`
   const status = useMachineStatusText()[state]
 
   return (
     <div
       aria-current={selected ? 'true' : undefined}
-      aria-label={label}
+      aria-label={displayLabel}
       data-slot="gateway-heading"
       data-tone={TONE[state]}
       role="group"
     >
       {/* Only what the row does not already say: a tip repeating the name it sits on is noise. */}
-      <Tip label={address ? `${label} · ${address}` : undefined}>
+      <Tip label={address ? `${displayLabel} · ${address}` : undefined}>
         <RowButton
           aria-describedby={statusId}
           // aria-disabled, not disabled: the row stays on the arrow-key walk while it cannot fold.
@@ -70,29 +74,31 @@ export function SimplifiedGatewayHeader({ machine, open, onToggle, onNewAgent }:
           className="portal-machine-row"
           onClick={onToggle}
         >
-          <span className="portal-machine-name">{label}</span>
+          <span className="portal-machine-name">{displayLabel}</span>
           {registered?.org && <span className="portal-machine-tag">{registered.org}</span>}
         </RowButton>
       </Tip>
       <MachineStatusPopover
-        label={t.shell.gatewayMenu.machineStatus(label, status)}
+        label={t.shell.gatewayMenu.machineStatus(displayLabel, status)}
         panel={close =>
           selected ? (
-            <ActiveMachineStatusPanel name={label} onClose={close} />
+            <ActiveMachineStatusPanel name={displayLabel} onClose={close} />
           ) : (
-            <MachineStatusPanel connectionId={connectionId} label={label} onClose={close} />
+            <MachineStatusPanel connectionId={connectionId} label={displayLabel} onClose={close} />
           )
         }
       >
         <span aria-hidden className="portal-status-dot" />
-        <span id={statusId}>{status}</span>
+        <span className="sr-only" id={statusId}>
+          {status}
+        </span>
       </MachineStatusPopover>
       {/* A machine that cannot take an agent keeps its button, which says what it waits for. */}
       <Tip label={machine.tip}>
         <Button
           aria-disabled={machine.owner ? undefined : true}
           // The tip says what the row does not; the name also says which machine, as its neighbours do.
-          aria-label={`${machine.tip}: ${label}`}
+          aria-label={`${machine.tip}: ${displayLabel}`}
           className="portal-section-action"
           onClick={() => machine.owner && onNewAgent(machine.owner)}
           size="icon-xs"

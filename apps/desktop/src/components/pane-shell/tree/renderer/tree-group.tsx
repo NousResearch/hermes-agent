@@ -520,6 +520,15 @@ function tabCursorStyle(pinned: boolean): CSSProperties {
   return { cursor: pinned ? 'pointer' : 'grab' }
 }
 
+/** A strip sharing the window band is native drag chrome: its empty space must not show the pane-drag
+ *  hand, while strips below the band keep grab. */
+function tabStripDragStyle(tabsInTitlebar: boolean, dragging: string | null): CSSProperties {
+  return {
+    cursor: tabsInTitlebar ? undefined : 'grab',
+    WebkitAppRegion: dragging ? 'no-drag' : undefined
+  } as CSSProperties
+}
+
 function tabCloseableFlag(pinned: boolean, closeable: boolean): boolean {
   return !pinned && closeable
 }
@@ -922,7 +931,7 @@ export function TreeGroup({
                   }
                 }}
                 ref={stripRef}
-                style={{ cursor: 'grab', WebkitAppRegion: dragging ? 'no-drag' : undefined } as CSSProperties}
+                style={tabStripDragStyle(tabsInTitlebar, dragging)}
                 titlebar={tabsInTitlebar}
                 trailing={
                   <>

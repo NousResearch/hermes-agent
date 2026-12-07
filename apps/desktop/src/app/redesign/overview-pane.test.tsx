@@ -16,6 +16,7 @@ import { $artifactRegistry, upsertArtifact } from '@/store/artifacts'
 import { $clarifyRequests } from '@/store/clarify'
 import { beginCronJobsRequest, commitCronJobsRequest, invalidateCronJobsRequests } from '@/store/cron'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { $interfaceMode, setInterfaceMode } from '@/store/interface-mode'
 import { _resetItemIndexForTests } from '@/store/item-index'
 import {
   clearApprovalRequest,
@@ -439,5 +440,22 @@ describe('OverviewPane', () => {
     fireEvent.click(actions[0])
 
     expect($routineSheet.get()).toEqual({ mode: 'create', profile: 'ops' })
+  })
+
+  it('marks the headerless side panel top edge as a drag strip in Simple mode only', () => {
+    const previous = $interfaceMode.get()
+
+    try {
+      setInterfaceMode('simple')
+      const simple = renderPane()
+      expect(simple.container.querySelector('.portal-overview')!.hasAttribute('data-top-drag')).toBe(true)
+      simple.unmount()
+
+      setInterfaceMode('advanced')
+      const advanced = renderPane()
+      expect(advanced.container.querySelector('.portal-overview')!.hasAttribute('data-top-drag')).toBe(false)
+    } finally {
+      setInterfaceMode(previous)
+    }
   })
 })

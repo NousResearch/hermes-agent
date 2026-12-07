@@ -82,6 +82,13 @@ it('Engineer mode: the chat bar is a 48px in-flow row with the chat tab strip, n
     expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
     expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
     expect(screen.queryByRole('button', { name: /New (session )?tab/ })).toBeNull()
+
+    // The strip is window-drag chrome (tabs and tools carve themselves out); the tablist keeps
+    // inheriting that region so the bar's empty space, gaps and vertical padding move the window.
+    const strip = container.querySelector<HTMLElement>('[data-zone-tabstrip]')!
+    expect(strip.getAttribute('data-window-drag')).toBe('')
+    expect(strip.style.cursor).toBe('')
+    expect(screen.getByRole('tablist').className).not.toContain('[-webkit-app-region:no-drag]')
   } finally {
     dispose()
   }
@@ -98,7 +105,16 @@ it('Simple mode: hides the 48px chat bar and keeps only the floating right-sideb
     expect(header(container)).toBeNull()
     expect(screen.queryByRole('tab', { name: /My chat/ })).toBeNull()
     expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).toBeNull()
-    expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
+
+    // The floating band is the window's drag strip; its chip and toggles stay interactive.
+    const wrap = container.querySelector<HTMLElement>('[data-slot="portal-simple-panel-toggle"]')!
+    expect(wrap.getAttribute('data-window-drag')).toBe('')
+    expect(
+      wrap.querySelector<HTMLElement>('[data-slot="portal-simple-chip-host"]')!.className
+    ).toContain('[-webkit-app-region:no-drag]')
+    for (const toggle of wrap.querySelectorAll('.portal-simple-panel-toggle')) {
+      expect(toggle.className).toContain('[-webkit-app-region:no-drag]')
+    }
   } finally {
     dispose()
   }

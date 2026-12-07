@@ -72,11 +72,11 @@ export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
   const hasUnread = hasUnreadFinished || hasPersistedMarkers
 
   return (
-    <div className="portal-sidebar-head">
+    <div className="portal-sidebar-head" data-window-drag="">
       <div className="portal-sidebar-brand">
         <span className="portal-sidebar-wordmark">{t.simplifiedAgents.chats}</span>
       </div>
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]" data-slot="portal-sidebar-head-actions">
         {hasUnread ? (
           <Tip label={t.sidebar.markAllRead}>
             <Button

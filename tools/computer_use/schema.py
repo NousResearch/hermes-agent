@@ -51,6 +51,13 @@ _PROPERTIES: dict[str, Any] = {
         ),
         "default": "som",
     },
+    "menus": {
+        "type": "boolean",
+        "description": (
+            "Only for action='capture'. Include the app menu-bar accessibility subtree. Defaults to false "
+            "because menu entries can expose recent document names."
+        ),
+    },
     "app": {
         "type": "string",
         "description": (

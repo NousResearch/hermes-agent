@@ -11,14 +11,12 @@ import { $gatewayState } from '@/store/session'
  * two user acts that lift the park, each redialing it as the manual Reconnect does.
  */
 
-/** The user's own open of an agent (a row click, Open chat) on the window's machine while its
- *  socket is down. Agents on another machine dial their own route and need nothing here. */
+/** The user's own open of an agent (a row click, Open chat) on the window's Cloud machine while
+ *  its socket is down. Agents on another machine dial their own route and need nothing here. */
 export async function redialWindowMachineForUserOpen(connectionId: null | string | undefined): Promise<void> {
-  if (windowMachineUp() || machineOrderKey(connectionId ?? null) !== machineOrderKey(windowMachineRow())) {
-    return
+  if (machineOrderKey(connectionId ?? null) === machineOrderKey(windowMachineRow())) {
+    await redialParkedCloudWindowMachine()
   }
-
-  await reconnectGateway()
 }
 
 /** The user just finished the Nous sign-in a refused Cloud machine asked for: their request to reach

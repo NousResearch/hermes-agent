@@ -567,11 +567,13 @@ describe('useGatewayBoot tab-wake recovery', () => {
     const { cloudSignInIpcSentinel, unwrapCloudSignInIpc } = await import('@hermes/shared')
     const { $notifications } = await import('@/store/notifications')
     const { listenForCloudSignIn } = await import('@/lib/cloud-signin')
-    const stopListening = listenForCloudSignIn()
+    const stopListening = listenForCloudSignIn(() => undefined)
 
     const refusal = () => {
       try {
-        unwrapCloudSignInIpc(cloudSignInIpcSentinel({ connectionId: 'primary-vps', detail: 'x', reason: 'insufficient_scope' }))
+        unwrapCloudSignInIpc(
+          cloudSignInIpcSentinel({ connectionId: 'primary-vps', detail: 'x', reason: 'insufficient_scope' })
+        )
       } catch (error) {
         return error
       }

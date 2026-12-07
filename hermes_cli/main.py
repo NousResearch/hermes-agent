@@ -1853,7 +1853,7 @@ def select_provider_and_model(args=None):
     # Post-switch cleanup: switching to a named provider (anything except
     # "custom") leaves a stale OPENAI_BASE_URL in ~/.hermes/.env that poisons
     # auxiliary clients using provider:auto — clear it proactively. (#5161)
-    if selected_provider not in {
+    if _model_choice_save_count() > saves_before and selected_provider not in {
         "custom",
         "cancel",
         "remove-custom",

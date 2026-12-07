@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 
 import httpx
 
-from agent.anthropic_credentials import _is_oauth_token, resolve_anthropic_token
+from agent.anthropic_credentials import _is_oauth_token, _resolve_anthropic_pool_token, resolve_anthropic_token
 from hermes_cli.auth import AuthError, _read_codex_tokens, resolve_codex_runtime_credentials
 from hermes_cli.auth_codex import _codex_pool_route_base_url
 from hermes_cli.runtime_provider import resolve_runtime_provider
@@ -143,8 +143,9 @@ def account_limit_lines(provider: Optional[str], *, base_url: Optional[str] = No
     profile's ``fetch_account_usage`` hook (Claude plan limits on DirectSDK). [] when there is none."""
     if not provider:
         return []
-    return render_account_usage_lines(fetch_account_usage(provider, base_url=base_url, api_key=api_key),
-                                      markdown=markdown)
+    return render_account_usage_lines(fetch_account_usage(
+        provider, base_url=base_url, api_key=api_key, allow_account_fallback=True,
+    ), markdown=markdown)
 
 
 def _render_usage_window_lines(snapshot: AccountUsageSnapshot) -> list[str]:
@@ -553,12 +554,11 @@ def _refresh_anthropic_usage_token(stale_token: str) -> Optional[str]:
 
 
 def _fetch_anthropic_account_usage(
-    base_url: Optional[str] = None, api_key: Optional[str] = None
+    base_url: Optional[str] = None, api_key: Optional[str] = None, *,
+    allow_account_fallback: bool = False,
 ) -> Optional[AccountUsageSnapshot]:
-    # An explicit api_key (live agent / per-credential pool read) must not be shadowed by
-    # the ambient OAuth singleton: fetch_account_usage(base_url, api_key) promises to
-    # report THAT credential's usage. An API key answers the OAuth usage endpoint with
-    # 401, so only an OAuth-shaped token reaches the fetch.
+    # Per-credential reads stay pinned. A display caller may recover the profile's
+    # default login, not an explicitly selected different login or custom host.
     explicit = str(api_key or "").strip()
     token = explicit or (resolve_anthropic_token() or "").strip()
     if not token:
@@ -566,30 +566,40 @@ def _fetch_anthropic_account_usage(
     if not _is_oauth_token(token):
         return _snapshot("anthropic", "oauth_usage_api", [], [],
                          unavailable_reason="Anthropic account limits are only available for OAuth-backed Claude accounts.")
+    details: list[str] = []
+    source = "oauth_usage_api"
     try:
         payload = _get_anthropic_usage_payload(token)
     except httpx.HTTPStatusError as exc:
-        # The resolver is deliberately read-only, so a pool row whose access token expired while no
-        # inference ran (e.g. dashboards polling `hermes usage`) answers 401 here forever. Refresh
-        # exactly that row through the pool (locked, single-use-safe, persisted) and retry once.
-        # An explicit credential belongs to its caller's refresh path and is never rotated here.
-        if exc.response.status_code != 401 or explicit:
+        status = exc.response.status_code
+        if status == 403 and allow_account_fallback:
+            if base_url and base_url.rstrip("/") != "https://api.anthropic.com":
+                raise
+            if explicit and explicit != (resolve_anthropic_token() or "").strip():
+                raise
+            retry_token = _resolve_anthropic_pool_token(skip_borrowed=True, exclude_token=token)
+            if not retry_token or not _is_oauth_token(retry_token):
+                raise
+            source = "oauth_usage_pool_fallback"
+            details.append("Limits shown for a different OAuth login from the credential pool.")
+        elif status == 401 and not explicit:
+            # Refresh only the rejected login; an explicit credential is owned by its caller.
+            retry_token = _refresh_anthropic_usage_token(token)
+            if not retry_token:
+                raise
+        else:
             raise
-        refreshed = _refresh_anthropic_usage_token(token)
-        if not refreshed:
-            raise
-        payload = _get_anthropic_usage_payload(refreshed)
+        payload = _get_anthropic_usage_payload(retry_token)
     windows = _usage_windows(
         payload, (("five_hour", "Current session"), ("seven_day", "Current week"), ("seven_day_opus", "Opus week"),
                   ("seven_day_sonnet", "Sonnet week")), "utilization", "resets_at", fraction=True,
         model_scoped={"seven_day_opus", "seven_day_sonnet"},
     )
-    details: list[str] = []
     extra = payload.get("extra_usage") or {}
     used_credits, monthly_limit = extra.get("used_credits"), extra.get("monthly_limit")
     if extra.get("is_enabled") and _is_num(used_credits) and _is_num(monthly_limit):
         details.append(f"Extra usage: {used_credits:.2f} / {monthly_limit:.2f} {extra.get('currency') or 'USD'}")
-    return _snapshot("anthropic", "oauth_usage_api", windows, details)
+    return _snapshot("anthropic", source, windows, details)
 
 
 def _fetch_openrouter_account_usage(base_url: Optional[str], api_key: Optional[str]) -> Optional[AccountUsageSnapshot]:
@@ -685,7 +695,7 @@ def describe_fetch_error(exc: BaseException) -> str:
 
 def fetch_account_usage(
     provider: Optional[str], *, base_url: Optional[str] = None, api_key: Optional[str] = None,
-    read_only: bool = False, identity_id: Optional[str] = None,
+    read_only: bool = False, identity_id: Optional[str] = None, allow_account_fallback: bool = False,
     on_error: Optional[Callable[[BaseException], None]] = None,
 ) -> Optional[AccountUsageSnapshot]:
     """Snapshot for *provider*, or None: no credential, no usage endpoint, or an exception from
@@ -703,7 +713,12 @@ def fetch_account_usage(
 
     started = _time.monotonic()
     try:
-        if fetcher:
+        if fetcher is _fetch_anthropic_account_usage:
+            snapshot = _fetch_anthropic_account_usage(
+                base_url, api_key,
+                allow_account_fallback=not read_only and identity_id is None and (allow_account_fallback or not api_key),
+            )
+        elif fetcher:
             snapshot = fetcher(base_url, api_key)
         else:
             from providers import get_provider_profile
@@ -726,8 +741,9 @@ def fetch_account_usage(
     # A per-credential fetch is remembered under its account slot only; the provider-wide fetch
     # keeps both the legacy gauge slot and (when the fetcher identifies the account) that
     # account's slot current.
-    remember_account_usage(provider, snapshot, identity_id=identity_id, base_url=base_url,
-                           started_monotonic=started)
+    if snapshot is None or snapshot.source != "oauth_usage_pool_fallback":
+        remember_account_usage(provider, snapshot, identity_id=identity_id, base_url=base_url,
+                               started_monotonic=started)
     return snapshot
 
 

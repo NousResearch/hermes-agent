@@ -2,7 +2,17 @@ import { useStore } from '@nanostores/react'
 import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
-import { Activity, ChevronDown, ChevronUp, Monitor, Power, RefreshCw, Settings, SlidersHorizontal, X } from '@/lib/icons'
+import {
+  Activity,
+  ChevronDown,
+  ChevronUp,
+  Monitor,
+  Power,
+  RefreshCw,
+  Settings,
+  SlidersHorizontal,
+  X
+} from '@/lib/icons'
 import type { RuntimeReadinessResult } from '@/lib/runtime-readiness'
 import { cn } from '@/lib/utils'
 import { $activeConnectionId, $connectionsRegistry, selectConnection } from '@/store/connections'

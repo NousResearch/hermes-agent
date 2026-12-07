@@ -52,16 +52,19 @@ describe('agent settings routes', () => {
     expect(resolveAgentSettingsSection(new URLSearchParams(`agentProfile=research&${link}`))).toBe(section)
   })
 
-  it.each(['connectors', 'mcp', 'agent:connectors'])('has no Connectors page: an old %s link is a link to Capabilities for that agent', tab => {
-    const params = new URLSearchParams(`agentProfile=research&connection=homelab&panel=capabilities&tab=${tab}`)
+  it.each(['connectors', 'mcp', 'agent:connectors'])(
+    'has no Connectors page: an old %s link is a link to Capabilities for that agent',
+    tab => {
+      const params = new URLSearchParams(`agentProfile=research&connection=homelab&panel=capabilities&tab=${tab}`)
 
-    expect(resolveAgentSettingsSection(params)).toBeNull()
-    expect(isAgentConnectorsLink(params)).toBe(true)
-    expect(agentConnectorsHref({ connectionId: 'homelab', profile: 'research' })).toBe(
-      '/capabilities?tab=connectors&agentProfile=research&connection=homelab'
-    )
-    expect(AGENT_SETTINGS_GROUPS.flatMap(([, sections]) => sections)).not.toContain('connectors')
-  })
+      expect(resolveAgentSettingsSection(params)).toBeNull()
+      expect(isAgentConnectorsLink(params)).toBe(true)
+      expect(agentConnectorsHref({ connectionId: 'homelab', profile: 'research' })).toBe(
+        '/capabilities?tab=connectors&agentProfile=research&connection=homelab'
+      )
+      expect(AGENT_SETTINGS_GROUPS.flatMap(([, sections]) => sections)).not.toContain('connectors')
+    }
+  )
 
   it('round-trips every menu section through the link it writes', () => {
     for (const [, sections] of AGENT_SETTINGS_GROUPS) {

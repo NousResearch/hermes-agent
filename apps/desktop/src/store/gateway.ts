@@ -616,7 +616,11 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
       entry.connectionId && desktop.getGatewayWsUrlFor
         ? {
             getGatewayWsUrl: () =>
-              desktop.getGatewayWsUrlFor!({ connectionId: entry.connectionId, profile: entry.profile, ...(wake && { wake }) })
+              desktop.getGatewayWsUrlFor!({
+                connectionId: entry.connectionId,
+                profile: entry.profile,
+                ...(wake && { wake })
+              })
           }
         : entry.connectionId
           ? {}

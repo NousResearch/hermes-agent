@@ -24,11 +24,16 @@ def _decide(**kwargs):
         return {"action": "replace", "text": "replaced by probe"}
     return None
 
+def _second_opinion(**kwargs):
+    _log("second_opinion", kwargs)
+    return {"action": "replace", "text": kwargs["text"] + " (checked)"}
+
 def _finished(**kwargs):
     _log("on_cron_run_finished", kwargs)
 
 def register(ctx):
     ctx.register_hook("pre_cron_delivery", _decide)
+    ctx.register_hook("pre_cron_delivery", _second_opinion)
     ctx.register_hook("on_cron_run_finished", _finished)
 '''
 
@@ -93,7 +98,9 @@ def test_script_job_notice_is_held_or_replaced_and_failure_notices_bypass_the_ga
     assert decided["held"]["no_agent"] is True and decided["held"]["outcome"] == "ok"
     assert decided["held"]["targets"] == [{"platform": "telegram", "chat_id": "12345", "thread_id": None}]
     assert "held" not in sent
-    assert sent["swap"] == "replaced by probe"
+    # A replace is the text the next callback sees; a hold ends the chain.
+    assert sent["swap"] == "replaced by probe (checked)"
+    assert {h["job_id"] for h in hooks if h["hook"] == "second_opinion"} == {"swap"}
     assert "check is broken" in sent["broken"] or "broken probe" in sent["broken"]
 
     (held_output,) = (home / "cron" / "output" / "held").glob("*.md")

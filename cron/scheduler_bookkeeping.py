@@ -92,8 +92,7 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
         mark_kwargs["expected_fire_owner"] = fire_owner
     # A successful run with nothing to deliver is a silent tick ([SILENT], no_change, an
     # empty/gated script); the desktop tray must not announce it as a result.
-    # A notice a plugin held (pre_cron_delivery) is a deliberate silence too.
-    mark_kwargs["silent"] = bool(d.success and (not d.should_deliver or d.held_by))
+    mark_kwargs["silent"] = bool(d.success and not d.should_deliver)
     if d.blocked_config:
         mark_kwargs["status"] = "blocked_config"
     # A run that removed its own record has nothing left to mark; the delivery above is its result.

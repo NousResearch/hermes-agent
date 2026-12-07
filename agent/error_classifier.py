@@ -1405,7 +1405,7 @@ def _status_403(c: _Ctx) -> Verdict:
         return _V_OVERLOADED
     # Nous rejects a bad or spent key with 401; its 403s refuse one request, so a refresh or bench
     # cannot help and burns a single-use refresh token. Reached only after the welcome tier's 403.
-    if c.provider_slug == "nous":
+    if c.provider_slug in {"nous", "nous-portal", "nousresearch"}:
         return _V_POLICY_BLOCKED
     return _V_AUTH_FALLBACK
 

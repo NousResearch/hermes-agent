@@ -37,10 +37,23 @@ private string access(int p) {
 }
 
 bindingset[p]
+private predicate groupWritableWorldReadable(int p) {
+  groupPermission(p) % 4 >= 2 and worldPermission(p) != 0 and worldPermission(p) % 4 < 2
+}
+
+// The stock query names only the world bits when they are set, so 0o664 and
+// 0o775 came out as "world readable" and, after change 1, went unreported for
+// an ordinary path although the group can write the file.
+bindingset[p]
 private string permissivePermission(int p) {
-  result = "world " + access(worldPermission(p))
+  groupWritableWorldReadable(p) and result = "group writable and world readable"
   or
-  worldPermission(p) = 0 and result = "group " + access(groupPermission(p))
+  not groupWritableWorldReadable(p) and
+  (
+    result = "world " + access(worldPermission(p))
+    or
+    worldPermission(p) = 0 and result = "group " + access(groupPermission(p))
+  )
 }
 
 private predicate chmodCall(API::CallNode call, string name, int mode) {
@@ -85,6 +98,6 @@ from API::CallNode call, string name, int mode, string permission
 where
   (chmodCall(call, name, mode) or openCall(call, name, mode)) and
   permission = permissivePermission(mode) and
-  (permission.matches("% writable") or pathLooksSensitive(call)) and
+  (permission.matches("%writable%") or pathLooksSensitive(call)) and
   not (name = "chmod" and windowsOnly(call))
 select call, "Overly permissive mask in " + name + " sets file to " + permission + "."

@@ -56,6 +56,11 @@ def group_writable(log_path: str) -> int:
     return os.open(log_path, os.O_WRONLY | os.O_CREAT, 0o660)
 
 
+def group_writable_world_readable(log_path: str):
+    """EXPECT ALERT (hermes/py/overly-permissive-file): the group can write it, though others only read."""
+    os.chmod(log_path, 0o664)
+
+
 def windows_clear_readonly(part: str):
     """EXPECT CLEAN: on Windows chmod only clears the read-only flag."""
     if os.name == "nt":

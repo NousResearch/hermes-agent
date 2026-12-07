@@ -592,14 +592,44 @@ def _bounds_hints(elements: list[UIElement], image_width: int, image_height: int
     return round(max(max_x / image_width, max_y / image_height), 2), note
 
 
+def _window_frame(elements: list[UIElement]) -> Optional[tuple[int, int, int, int]]:
+    """Bounds of the window's own ``frame`` element, when the backend reported a usable one."""
+    frame = next((e.bounds for e in elements if e.role == "frame" and not _bounds_unknown(e.bounds)), None)
+    return frame if frame and frame[2] > 0 and frame[3] > 0 else None
+
+
+def _onscreen_elements(elements: list[UIElement]) -> list[UIElement]:
+    """Elements overlapping the window's own frame (the ``frame`` element's bounds). Long documents (API guides,
+    articles) publish their whole accessibility tree, scrolled-off content included: a 1018x757 browser window can
+    report 300+ elements down to y≈2800, which floods context and makes a model re-capture instead of acting, and
+    skews the bounds-scale hint (#135836). A human sees one screenful and scrolls; list the same. Unknown bounds stay
+    (they can't be judged); without a usable frame the list is returned unchanged."""
+    frame = _window_frame(elements)
+    if not frame:
+        return elements
+    fx, fy, fw, fh = frame
+    def _overlaps(b: tuple[int, int, int, int]) -> bool:
+        x, y, w, h = b
+        return x < fx + fw and x + max(w, 1) > fx and y < fy + fh and y + max(h, 1) > fy
+    return [e for e in elements if _bounds_unknown(e.bounds) or _overlaps(e.bounds)]
+
 def _capture_view(cap: CaptureResult, max_elements: int) -> SimpleNamespace:
     """One capture's derived facts, computed once for every response branch: ``visible`` is the capped element list,
     ``dims_omitted`` an image below the provider minimum."""
-    visible, dims = cap.elements[:max_elements], None
+    onscreen = _onscreen_elements(cap.elements)
+    offscreen = len(cap.elements) - len(onscreen)
+    visible, dims = onscreen[:max_elements], None
     with contextlib.suppress(Exception):  # (width, height) of the inline PNG/JPEG screenshot, else the backend's
         dims = image_dimensions_from_bytes(base64.b64decode(cap.png_b64, validate=False)) if cap.png_b64 else None
     width, height = dims or (cap.width, cap.height)
     scale, note = _bounds_hints(visible, width, height)
+    frame = _window_frame(cap.elements)
+    if frame and width > 0 and height > 0 and abs(frame[2] - width) <= width * 0.10 and abs(frame[3] - height) <= height * 0.10:  # frame includes CSD shadow margins
+        # The window frame IS the screenshot (same size): bounds are screen-absolute, not a different scale. A
+        # "scale" derived from page content running below the fold (#135836) sends coordinate clicks far off target.
+        scale = None
+        note = (f"element bounds are screen coordinates; this window's top-left is at ({frame[0]},{frame[1]}), so "
+                f"screenshot pixel = bounds minus that offset (scale 1.0). Prefer clicking by element index")
     # Capped labels / capped element array: spill the complete tree for on-demand reads.
     lost_detail = len(cap.elements) > len(visible) or any(len(e.label) > _MAX_ELEMENT_LABEL_CHARS for e in visible)
     too_small = bool(dims) and min(dims) < _MIN_PROVIDER_IMAGE_DIMENSION
@@ -607,7 +637,7 @@ def _capture_view(cap: CaptureResult, max_elements: int) -> SimpleNamespace:
     # The driver's own AX walk may have stopped at the ``max_elements`` the backend sent: then the spill file is
     # NOT the full tree, and the hint must not promise one.
     ax_capped = len(cap.elements) >= cap.ax_max_elements > 0
-    return SimpleNamespace(cap=cap, visible=visible, total=len(cap.elements), width=width, height=height,
+    return SimpleNamespace(cap=cap, visible=visible, total=len(cap.elements), offscreen=offscreen, width=width, height=height,
                            truncated=len(cap.elements) - len(visible), bounds_scale=scale, bounds_note=note,
                            ax_capped=cap.ax_max_elements if ax_capped else 0,
                            elements_file=_spill_elements_to_file(cap) if lost_detail else None,
@@ -620,6 +650,8 @@ def _capture_summary_lines(v: SimpleNamespace) -> list[str]:
     notes = (
         v.bounds_note and v.bounds_note + (f"; estimated scale ~{v.bounds_scale}x (screenshot position x "
                                            f"{v.bounds_scale} ≈ native coordinate)" if v.bounds_scale else ""),
+        v.offscreen and (f"{v.offscreen} element(s) are scrolled out of view and not listed; scroll the window to "
+                         "bring them on screen, or search the element tree file below"),
         v.screenshot_path and f"shareable screenshot saved to {v.screenshot_path}",
         v.cap.note,
         v.elements_file and (f"{'' if v.ax_capped else 'full '}element tree with untruncated labels "

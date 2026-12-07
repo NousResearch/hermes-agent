@@ -55,6 +55,12 @@ def _workflow_path(name):
     return ".github/workflows/" + name.lower().replace(" ", "-") + ".yml"
 
 
+def _blob_sha(path, *, head=False, modified=False):
+    """Blob identity the fake tree serves: a modified workflow keeps its path, not its blob."""
+    suffix = "#head" if head and modified else ""
+    return hashlib.sha256((path + suffix).encode()).hexdigest()[:40]
+
+
 def _run(workflow_id, name, event, conclusion, run_id, created_at, sha=SHA, path=None,
          run_number=1, status="completed"):
     return {"id": run_id, "workflow_id": workflow_id, "name": name, "event": event,
@@ -93,6 +99,13 @@ def github(tmp_path, monkeypatch):
         # (read from the repository, never from the PR). None = unreadable default.
         "base_branch": "main",
         "default_branch": "main",
+        # What GitHub reports about the base commit the required set is read from, and when
+        # the pull request was opened: the receipt records both.
+        "base_commit": {},
+        "pr_created_at": "2026-12-05T07:00:00Z",
+        # Blob SHA → claimed byte size. GitHub serves any size; this is how a test says the
+        # author pushed a multi-megabyte file at a required workflow path.
+        "blob_size_claims": {},
     }
 
     def base_paths():
@@ -106,8 +119,7 @@ def github(tmp_path, monkeypatch):
 
     def blob_sha(path, *, head):
         # A modified workflow keeps its path but the head tree carries a different blob.
-        suffix = "#head" if head and path in state["modified_workflows"] else ""
-        return hashlib.sha256((path + suffix).encode()).hexdigest()[:40]
+        return _blob_sha(path, head=head, modified=path in state["modified_workflows"])
 
     def workflow_yaml(path):
         return state["workflow_yaml"].get(path, GATING_YAML)
@@ -120,7 +132,8 @@ def github(tmp_path, monkeypatch):
             state["requests"].append(self.path)
             if self.path.startswith("/graphql"):
                 status = state["graphql_status"]
-                base = {"target": {"oid": BASE_SHA}, "branchProtectionRule": state["protection"]}
+                base = {"target": {"oid": BASE_SHA, **state["base_commit"]},
+                        "branchProtectionRule": state["protection"]}
                 default = ({"name": state["default_branch"]} if state["default_branch"] else None)
                 body = ({"message": "Bad credentials", "status": "401"} if status == 401 else
                         {"data": {"repository": {
@@ -128,6 +141,7 @@ def github(tmp_path, monkeypatch):
                             "pullRequest": {
                                 "headRefOid": SHA, "baseRefOid": BASE_SHA,
                                 "baseRefName": state["base_branch"], "state": "MERGED",
+                                "createdAt": state["pr_created_at"],
                                 "baseRef": base}}}})
             elif "/git/blobs/" in self.path:
                 sha = self.path.rsplit("/", 1)[-1].split("?")[0]
@@ -139,6 +153,7 @@ def github(tmp_path, monkeypatch):
                 status = 200
                 text = workflow_yaml(base_match[0]) if base_match else head_yaml(head_match[0])
                 body = {"encoding": "base64",
+                        "size": state["blob_size_claims"].get(sha, len(text.encode())),
                         "content": base64.b64encode(text.encode()).decode()}
             elif "/git/trees/" in self.path:
                 paths = base_paths() if BASE_SHA in self.path else head_paths()
@@ -410,7 +425,9 @@ def test_deleting_a_pr_gating_workflow_cannot_shrink_the_required_set(github):
 def test_modifying_a_pr_gating_workflow_is_recorded_on_the_receipt(github):
     """A pull request that edits a workflow keeps the same path; GitHub runs the head
     version for the required context (as it does on the rules path), so the run still
-    counts — but the receipt records the modified path for the operator."""
+    counts — but the receipt records the modified path *and* that this acceptance leaned on
+    head content, which is what an operator has to weigh (docs: the fallback trusts head
+    content; governance, not this read, controls who may write workflow files)."""
     github["base_workflows"] = [".github/workflows/ci.yml"]
     github["modified_workflows"] = [".github/workflows/ci.yml"]
     github["runs"] = [
@@ -421,6 +438,7 @@ def test_modifying_a_pr_gating_workflow_is_recorded_on_the_receipt(github):
     assert done, receipt
     assert receipt["required_source"] == "actions_runs"
     assert receipt["modified_workflows"] == [".github/workflows/ci.yml"]
+    assert receipt["trusts_head_workflow_content"] is True
 
 
 @pytest.mark.platforms("posix")
@@ -636,6 +654,165 @@ def test_disarmed_workflow_with_no_other_run_names_the_trigger_rewrite(github):
 
 
 # ---------------------------------------------------------------------------
+# The crafted-workflow class (Greptile P2 ×3 at a926f510): the blob behind a required
+# path is written by the pull request's author, so the read bounds it and classifies
+# every parse failure as a fail-closed refusal — never an exception out of
+# ``prepare_acceptance``.
+# ---------------------------------------------------------------------------
+# 1.4 KB and it exhausts the parser's recursion: libyaml rejects the scalar inside the
+# flow mapping, ``hermes_yaml.safe_load`` retries with the pure parser, and ~700 levels
+# of nesting reach Python's limit.
+DEEP_YAML = "on: [pull_request]\nx: " + "[" * 700 + "{url: http://h}" + "]" * 700 + "\n"
+
+
+@pytest.mark.platforms("posix")
+def test_deeply_nested_head_workflow_is_refused_not_a_crash(github):
+    """A required workflow rewritten at the head into a deeply nested document makes the
+    gaps loop parse author-written YAML. That parse must classify as ``missing`` with a
+    receipt — the reason named — instead of raising ``RecursionError`` through
+    ``prepare_acceptance`` and degrading the completion to a traceback."""
+    github["base_workflows"] = [".github/workflows/ci.yml", ".github/workflows/a11y.yml"]
+    github["modified_workflows"] = [".github/workflows/ci.yml"]
+    github["head_workflow_yaml"] = {".github/workflows/ci.yml": DEEP_YAML}
+    github["runs"] = [
+        _run(438623055, "a11y", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
+    ]
+    with connect() as conn:
+        done, receipt, surfaced = _complete_with_error(conn)
+    assert not done
+    assert receipt["ok"] is False
+    assert receipt["classification"] == "missing"
+    assert receipt["required_source"] == "actions_runs"
+    assert {"name": ".github/workflows/ci.yml", "classification": "missing",
+            "head_sha": SHA, "reason": "unreadable_at_head"} in receipt["checks"]
+    assert receipt["unreadable_workflows"] == [
+        {"path": ".github/workflows/ci.yml",
+         "detail": ".github/workflows/ci.yml: too deeply nested to parse"}]
+    assert "could not be read as a workflow file" in receipt["detail"]
+    assert ".github/workflows/ci.yml" in receipt["detail"] and SHA[:12] in receipt["detail"]
+    assert "PR acceptance missing" in surfaced
+    assert "No GitHub credential change can help" in receipt["recovery"]
+
+
+@pytest.mark.platforms("posix")
+def test_oversized_head_workflow_blob_is_refused_before_it_is_decoded(github):
+    """GitHub serves blobs up to 100 MB; a required path is author-written. A blob over the
+    256 KiB workflow cap is refused without decoding or parsing it, and the refusal says
+    which limit it hit."""
+    github["base_workflows"] = [".github/workflows/ci.yml", ".github/workflows/a11y.yml"]
+    github["modified_workflows"] = [".github/workflows/ci.yml"]
+    github["blob_size_claims"] = {
+        _blob_sha(".github/workflows/ci.yml", head=True, modified=True): 100 * 1024 * 1024}
+    github["runs"] = [
+        _run(438623055, "a11y", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
+    ]
+    with connect() as conn:
+        done, receipt = _complete_with_error(conn)[:2]
+    assert not done
+    assert receipt["ok"] is False and receipt["classification"] == "missing"
+    assert receipt["checks"][-1]["reason"] == "unreadable_at_head"
+    detail = receipt["unreadable_workflows"][0]["detail"]
+    assert "104857600 bytes" in detail and "262144-byte limit" in detail
+    # The size bound held before the parser: no parse complaint, and no exception.
+    assert "not valid YAML" not in detail and "too deeply nested" not in detail
+
+
+@pytest.mark.platforms("posix")
+def test_parser_failure_other_than_a_yaml_error_is_a_refusal(github, monkeypatch):
+    """``anything else`` the parser can raise on remote content — here ``MemoryError`` from
+    an alias bomb — is caught and classified, not propagated: the card gets a receipt."""
+    from hermes_cli import kanban_pr_acceptance as kpa
+
+    real = kpa.load_yaml
+
+    def exploding(text):
+        if "ALIAS-BOMB" in text:
+            raise MemoryError("alias expansion")
+        return real(text)
+
+    monkeypatch.setattr(kpa, "load_yaml", exploding)
+    github["base_workflows"] = [".github/workflows/ci.yml", ".github/workflows/a11y.yml"]
+    github["modified_workflows"] = [".github/workflows/ci.yml"]
+    github["head_workflow_yaml"] = {
+        ".github/workflows/ci.yml": "on: [pull_request]\n# ALIAS-BOMB\n"}
+    github["runs"] = [
+        _run(438623055, "a11y", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
+    ]
+    with connect() as conn:
+        done, receipt = _complete_with_error(conn)[:2]
+    assert not done
+    assert receipt["ok"] is False and receipt["classification"] == "missing"
+    assert receipt["checks"][-1]["reason"] == "unreadable_at_head"
+    assert "too large to parse (alias expansion)" in receipt["unreadable_workflows"][0]["detail"]
+
+
+@pytest.mark.platforms("posix")
+def test_a_base_workflow_that_cannot_be_read_fails_the_required_set_closed(github):
+    """The base commit is the trust anchor, so a workflow there this read cannot parse keeps
+    its requirement: it might gate pull requests, and a file that cannot be read cannot be
+    shown not to. A green run at the head does not make up for it."""
+    github["base_workflows"] = [".github/workflows/ci.yml"]
+    github["workflow_yaml"] = {".github/workflows/ci.yml": DEEP_YAML}
+    github["runs"] = [
+        _run(414479994, "CI", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
+    ]
+    with connect() as conn:
+        done, receipt, surfaced = _complete_with_error(conn)
+    assert not done, "an unreadable base workflow was silently dropped from the required set"
+    assert receipt["ok"] is False and receipt["classification"] == "missing"
+    assert "the required-check set cannot be established" in receipt["detail"].lower()
+    assert "too deeply nested to parse" in receipt["detail"]
+    assert {"name": ".github/workflows/ci.yml", "classification": "missing",
+            "head_sha": SHA, "reason": "unreadable_at_base"} in receipt["checks"]
+    assert "No GitHub credential change can help" in receipt["recovery"]
+    assert "Restore a workflow file at that path" in receipt["recovery"]
+    assert "the required-check set cannot be established" in surfaced.lower()
+
+
+@pytest.mark.platforms("posix")
+def test_receipt_records_who_wrote_the_base_commit_it_trusted(github):
+    """The fallback's trust anchor is one commit on the default branch. The receipt records
+    its author/committer and whether the tip post-dates the pull request, so an operator can
+    audit a tip that moved while the pull request was open (Greptile P2 on the base tip)."""
+    github["base_commit"] = {
+        "author": {"name": "Rodolfo Hansen", "user": {"login": "kryptt"},
+                   "date": "2026-12-07T09:00:00Z"},
+        "committer": {"name": "GitHub", "user": {"login": "web-flow"},
+                      "date": "2026-12-07T09:00:00Z"},
+        "committedDate": "2026-12-07T09:00:00Z",
+    }
+    github["runs"] = [
+        _run(414479994, "CI", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
+    ]
+    with connect() as conn:
+        done, receipt = _complete(conn)
+    assert done, receipt
+    assert receipt["base_sha"] == BASE_SHA
+    assert receipt["base_commit"] == {
+        "sha": BASE_SHA,
+        "author": {"login": "kryptt", "name": "Rodolfo Hansen", "date": "2026-12-07T09:00:00Z"},
+        "committer": {"login": "web-flow", "name": "GitHub", "date": "2026-12-07T09:00:00Z"},
+        "committed_at": "2026-12-07T09:00:00Z",
+        "after_pull_request_created": True,
+    }
+
+
+@pytest.mark.platforms("posix")
+def test_base_commit_provenance_is_unknown_rather_than_guessed(github):
+    """A tip that predates the pull request is recorded as such; a field GitHub did not
+    return stays ``None``. The receipt never invents authorship it did not read."""
+    github["base_commit"] = {"committedDate": "2026-12-04T09:00:00Z"}
+    github["runs"] = [
+        _run(414479994, "CI", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
+    ]
+    with connect() as conn:
+        done, receipt = _complete(conn)
+    assert done, receipt
+    assert receipt["base_commit"]["after_pull_request_created"] is False
+    assert receipt["base_commit"]["author"] == {"login": None, "name": None, "date": None}
+
+
+# ---------------------------------------------------------------------------
 # The required set must not come from a base branch the pull request author picks
 # (Greptile discussion_r4816950284 / QA t_bc0d56f7 D3), and ``modified_workflows``
 # must not list a path the head deleted (P3).
@@ -704,6 +881,7 @@ def test_accepted_fallback_receipt_records_the_base_it_used(github):
     assert receipt["default_branch"] == "main"
     assert receipt["base_sha"] == BASE_SHA
     assert "modified_workflows" not in receipt
+    assert "trusts_head_workflow_content" not in receipt
 
 
 @pytest.mark.platforms("posix")

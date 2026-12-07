@@ -227,8 +227,10 @@ def collect_acceptance(contract: str, published_pr: str | None,
         owner, name = repo.split("/")
         query = (f'{{repository(owner:{json.dumps(owner)},name:{json.dumps(name)}){{'
                  f'defaultBranchRef{{name target{{oid}}}}'
-                 f'pullRequest(number:{number:d}){{headRefOid baseRefOid baseRefName state\n            '
-                 f'baseRef{{target{{oid}} branchProtectionRule{{requiredStatusChecks{{context app{{databaseId}}}}}}}}'
+                 f'pullRequest(number:{number:d}){{headRefOid baseRefOid baseRefName state createdAt\n            '
+                 f'baseRef{{target{{oid ... on Commit{{author{{name user{{login}} date}} '
+                 f'committer{{name user{{login}} date}} committedDate}}}} '
+                 f'branchProtectionRule{{requiredStatusChecks{{context app{{databaseId}}}}}}}}'
                  f'}}}}}}')
         repository = _api("graphql", query=query, profile_home=profile_home)["data"]["repository"]
         if repository is None:
@@ -274,6 +276,10 @@ def collect_acceptance(contract: str, published_pr: str | None,
             if not isinstance(base_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", base_sha):
                 raise ValueError("PR base commit is unavailable")
             receipt["base_sha"] = base_sha
+            # The trust anchor of this path is that one commit, and on a repository whose
+            # default branch takes direct pushes anyone with push access can move it —
+            # including the assignee whose card is being certified. Record who wrote it.
+            receipt["base_commit"] = _base_commit_provenance(pr, base_sha)
             if branch != default_branch:
                 # The required set of this path *is* the base branch's workflow files, and
                 # the pull request's author chooses that branch. A gate whose requirement
@@ -301,8 +307,12 @@ def collect_acceptance(contract: str, published_pr: str | None,
                 return receipt
             action_outcomes = _actions_run_outcomes(receipt, repo, sha, base_sha, profile_home)
             if action_outcomes is None:
-                # Nothing gated the head; _actions_run_outcomes already wrote the detail.
-                receipt["recovery"] = _FALLBACK_RECOVERY["missing"]
+                # Nothing gated the head; _actions_run_outcomes already wrote the detail —
+                # but keep its own recovery when it refused a workflow file it could not
+                # read, since "produce the missing evidence" is not the next step for that.
+                if not any(check.get("reason") == "unreadable_at_base"
+                           for check in receipt["checks"]):
+                    receipt["recovery"] = _FALLBACK_RECOVERY["missing"]
                 return receipt
             outcomes += action_outcomes
         # Re-read after all pages: old-head successes are never transferable.
@@ -335,10 +345,48 @@ def collect_acceptance(contract: str, published_pr: str | None,
             recovery="Retry completion later, or use kanban_block if the evidence cannot be obtained. "
                      + _PLAN_NO_CREDENTIALS)
         return receipt
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, IndexError):
+    except _WorkflowUnreadable as exc:
+        # A call site above did not translate this itself (or a blob read outside the
+        # fallback refused one): still a fail-closed refusal with a receipt, never an
+        # exception through prepare_acceptance.
+        receipt.update(
+            classification="missing",
+            detail=f"The acceptance read refused a workflow file it could not read ({exc}).",
+            recovery=_UNREADABLE_RECOVERY)
+        return receipt
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, IndexError,
+            RecursionError, MemoryError):
         # Never persist gh stderr (credentials/host details); the failed phase is actionable.
+        # ``RecursionError``/``MemoryError`` are here so a pathological payload anywhere in
+        # the read is a receipt, not a traceback out of the completion.
         receipt.update(classification="infra", detail="GitHub acceptance evidence unavailable or incomplete; check gh authentication/API access and retry.")
         return receipt
+
+
+def _base_commit_provenance(pr: dict, base_sha: str) -> dict:
+    """Who wrote the default-branch tip the required set was read from.
+
+    The fallback's trust anchor is one commit. On a repository whose default branch accepts
+    direct pushes — the norm where rulesets are unavailable, which is why this path exists —
+    anyone with push access can move that tip, including the assignee whose card is being
+    certified. Recording the commit's author/committer and whether its committer date
+    post-dates the pull request's creation puts that on the receipt instead of leaving it
+    implied: the guarantee on this path is evidential, not adversarial (kanban docs).
+
+    ``after_pull_request_created`` is a signal, not a proof: a force-push can carry an older
+    commit date, and a field GitHub did not return stays ``None`` rather than being guessed.
+    """
+    target = (pr.get("baseRef") or {}).get("target") or {}
+    commit: dict = {"sha": base_sha}
+    for role in ("author", "committer"):
+        actor = target.get(role) or {}
+        commit[role] = {"login": (actor.get("user") or {}).get("login"),
+                        "name": actor.get("name"), "date": actor.get("date")}
+    committed_at, created_at = target.get("committedDate"), pr.get("createdAt")
+    commit["committed_at"] = committed_at
+    commit["after_pull_request_created"] = (
+        None if not (committed_at and created_at) else committed_at > created_at)
+    return commit
 
 
 def _rules_required(repo: str, branch: str, profile_home: str | None) -> set[tuple[str, int | None]]:
@@ -423,16 +471,35 @@ def _actions_run_outcomes(receipt: dict, repo: str, sha: str, base_sha: str,
     Returns ``None`` (receipt already explains why) when nothing gates this head.
     """
     base = _workflow_blobs(repo, base_sha, profile_home)
-    required = {path for path, blob in base.items()
-                if _pr_triggering(_blob_text(repo, blob, profile_home))}
+    # Fail closed on the trust anchor itself: a base workflow this read cannot parse may
+    # gate pull requests, and a file that cannot be read cannot be shown not to.
+    required: set[str] = set()
+    for path, blob in sorted(base.items()):
+        try:
+            gates = _workflow_gates_pull_request(repo, path, blob, profile_home)
+        except _WorkflowUnreadable as exc:
+            receipt.update(
+                classification="missing",
+                detail=(f"The required-check set cannot be established: {exc}. It is a "
+                        f"workflow on base commit {base_sha[:12]}, so it may gate pull "
+                        "requests; a file that cannot be read cannot be shown not to."),
+                recovery=_UNREADABLE_RECOVERY)
+            receipt["checks"].append({"name": path, "classification": "missing",
+                                      "head_sha": sha, "reason": "unreadable_at_base"})
+            return None
+        if gates:
+            required.add(path)
     head = _workflow_blobs(repo, sha, profile_home)
     # ``modified_workflows`` is only for a workflow that changed **and still runs at the
     # head**: a path the head deleted or renamed is not modified, it is missing, and the
     # gaps loop below says so.
     modified = sorted(path for path in required if head.get(path) not in (None, base[path]))
     if modified:
-        # Auditable, not a veto: the head version of the file is what GitHub runs.
+        # Auditable, not a veto: the head version of the file is what GitHub runs, and the
+        # rules path grades that same run. The marker states plainly that this receipt
+        # leaned on content the pull request wrote (see the kanban docs).
         receipt["modified_workflows"] = modified
+        receipt["trusts_head_workflow_content"] = True
     pages = _api(f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100",
                  paginate=True, profile_home=profile_home)
     grouped: dict[int, list[dict]] = {}
@@ -457,10 +524,17 @@ def _actions_run_outcomes(receipt: dict, repo: str, sha: str, base_sha: str,
     for path in sorted(required - covered):
         if path not in head:
             gaps[path] = "deleted_at_head"
-        elif not _pr_triggering(_blob_text(repo, head[path], profile_home)):
-            gaps[path] = "trigger_removed"
+            continue
+        try:
+            gates = _workflow_gates_pull_request(repo, path, head[path], profile_home)
+        except _WorkflowUnreadable as exc:
+            # Head content this read refuses to parse: still ``missing``, and the refusal
+            # carries the reason instead of raising out of the acceptance read.
+            gaps[path] = "unreadable_at_head"
+            receipt.setdefault("unreadable_workflows", []).append(
+                {"path": path, "detail": str(exc)})
         else:
-            gaps[path] = "no_run"
+            gaps[path] = "no_run" if gates else "trigger_removed"
     if not grouped:
         receipt["detail"] = (
             f"The rules endpoint returned {receipt['unavailable_endpoint']} "
@@ -522,7 +596,19 @@ _EVIDENCE_GAPS = {
                         "pull_request_target or merge_group event, so it cannot gate this merge"),
     "no_run": ("no pull_request, pull_request_target or merge_group run at this head SHA "
                "(a path filter, a missing trigger at the head, or the run has not started)"),
+    "unreadable_at_head": ("present, but its head version could not be read as a workflow file "
+                           "(oversized, or not parseable YAML), so it cannot be shown to have "
+                           "gated this merge"),
+    "unreadable_at_base": ("present on the base commit, but it could not be read as a workflow "
+                           "file, so it cannot be shown not to gate this merge"),
 }
+# Recovery for a workflow file this read refuses to parse. GitHub itself runs only workflow
+# files it can parse, so a required path that does not parse is a file to fix or restore —
+# and, as everywhere on this path, no credential change helps.
+_UNREADABLE_RECOVERY = (
+    "Restore a workflow file at that path that GitHub can parse and run (real workflow files "
+    "are a few KiB; this read refuses one over 256 KiB or too deeply nested to parse), then "
+    "retry completion. " + _PLAN_NO_CREDENTIALS)
 
 
 def _fallback_refusal_detail(receipt: dict, sha: str) -> str:
@@ -552,6 +638,24 @@ def _fallback_refusal_detail(receipt: dict, sha: str) -> str:
 
 
 _WORKFLOW_FILE = re.compile(r"\.github/workflows/[^/]+\.ya?ml")
+# Real workflow files are a few KiB (the largest PR-gating file in this repository is
+# under 20 KiB) and the blob behind a required path is written by the pull request's
+# author, served by GitHub up to 100 MB. The read bounds it before decoding.
+_MAX_WORKFLOW_BYTES = 256 * 1024
+# The encoded form of a blob under the cap, doubled for base64 wrapping (GitHub inserts a
+# line break every 60 characters) and line endings, so the bound holds before the decode.
+_MAX_WORKFLOW_BASE64 = 4 * (_MAX_WORKFLOW_BYTES // 3 + 2) * 2
+
+
+class _WorkflowUnreadable(RuntimeError):
+    """A workflow blob at a required path could not be read as a workflow file.
+
+    Raised for a blob over :data:`_MAX_WORKFLOW_BYTES`, an unexpected encoding, invalid
+    base64, and any parser failure that is not a plain ``YAMLError``. Workflow content at
+    a required path is authored by the pull request and only ever chooses a refusal's
+    wording, so every one of these is a fail-closed refusal with a receipt — never an
+    exception out of :func:`collect_acceptance`.
+    """
 
 
 def _workflow_blobs(repo: str, ref: str, profile_home: str | None) -> dict[str, str]:
@@ -568,10 +672,44 @@ def _workflow_blobs(repo: str, ref: str, profile_home: str | None) -> dict[str, 
 
 
 def _blob_text(repo: str, blob: str, profile_home: str | None) -> str:
+    """Decoded text of a workflow blob, bounded to :data:`_MAX_WORKFLOW_BYTES`.
+
+    The blob behind a required workflow path is written by the pull request's author, and
+    GitHub serves blobs up to 100 MB through this endpoint. A real workflow file is a few
+    KiB, so anything larger is refused before it is decoded or parsed — an oversized or
+    undecodable blob is :class:`_WorkflowUnreadable`, never an unbounded read.
+    """
     value = _api(f"repos/{repo}/git/blobs/{blob}", profile_home=profile_home)
     if value.get("encoding") != "base64":
-        raise ValueError("Unexpected workflow blob encoding")
-    return base64.b64decode(value["content"]).decode("utf-8", "replace")
+        raise _WorkflowUnreadable("unexpected blob encoding")
+    size = value.get("size")
+    if isinstance(size, int) and size > _MAX_WORKFLOW_BYTES:
+        raise _WorkflowUnreadable(
+            f"the blob is {size} bytes, over the {_MAX_WORKFLOW_BYTES}-byte limit for a "
+            "workflow file")
+    content = value.get("content") or ""
+    if len(content) > _MAX_WORKFLOW_BASE64:
+        raise _WorkflowUnreadable(
+            f"the encoded blob is {len(content)} characters, over the limit for a workflow "
+            f"file ({_MAX_WORKFLOW_BYTES} bytes)")
+    try:
+        raw = base64.b64decode(content)
+    except ValueError:
+        raise _WorkflowUnreadable("the blob content is not valid base64") from None
+    if len(raw) > _MAX_WORKFLOW_BYTES:
+        raise _WorkflowUnreadable(
+            f"the decoded blob is {len(raw)} bytes, over the {_MAX_WORKFLOW_BYTES}-byte "
+            "limit for a workflow file")
+    return raw.decode("utf-8", "replace")
+
+
+def _workflow_gates_pull_request(repo: str, path: str, blob: str,
+                                profile_home: str | None) -> bool:
+    """``_pr_triggering`` over a blob, with the workflow path in every refusal."""
+    try:
+        return _pr_triggering(_blob_text(repo, blob, profile_home))
+    except _WorkflowUnreadable as exc:
+        raise _WorkflowUnreadable(f"{path}: {exc}") from None
 
 
 def _pr_triggering(text: str) -> bool:
@@ -579,11 +717,23 @@ def _pr_triggering(text: str) -> bool:
 
     A reusable workflow (``workflow_call`` only) runs *inside* another workflow's run,
     so it is never its own requirement; an unparseable file cannot have run either.
+
+    Raises :class:`_WorkflowUnreadable`, never a parser exception: the text comes from a
+    tree this process does not control, and ``hermes_yaml.safe_load`` re-parses with the
+    pure parser whenever libyaml rejects the document — which recurses per nesting level
+    (a 1.4 KB document reaches Python's limit) and can raise ``MemoryError`` on an alias
+    bomb. The callers turn that into a fail-closed refusal with a receipt.
     """
     try:
         document = load_yaml(text)
-    except YAMLError:
-        return False
+    except YAMLError as exc:
+        raise _WorkflowUnreadable(f"not valid YAML ({type(exc).__name__})") from None
+    except RecursionError:
+        raise _WorkflowUnreadable("too deeply nested to parse") from None
+    except MemoryError:
+        raise _WorkflowUnreadable("too large to parse (alias expansion)") from None
+    except Exception as exc:  # health: allow BLE001 -- untrusted YAML: any parser failure is a refusal, never a crash
+        raise _WorkflowUnreadable(f"unparseable ({type(exc).__name__})") from None
     if not isinstance(document, dict):
         return False
     # YAML 1.1 resolves a bare ``on`` key to True; accept either spelling.

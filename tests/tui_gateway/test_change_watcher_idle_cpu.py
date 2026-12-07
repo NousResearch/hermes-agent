@@ -175,6 +175,85 @@ def test_publishing_a_new_scope_without_skill_changes_does_not_broadcast_skills_
     assert events == [("skills.changed", {})]
 
 
+def test_explicit_now_follows_the_live_backoff_rules(isolated_watcher, monkeypatch):
+    """``_broadcast_watched_changes(now=...)`` pins the clock but keeps the same due/backoff path
+    as the live loop: an unchanged skills poll backs off instead of re-running every base interval."""
+    _home, _events = isolated_watcher
+    run_times: list[float] = []
+    entry = server._CHANGE_WATCHES["skills.changed"]
+
+    def probe():
+        run_times.append(len(run_times))
+        return (("", None, ("steady",)),)
+
+    monkeypatch.setattr(server, "_CHANGE_WATCHES", {"skills.changed": (entry[0], probe, *entry[2:])})
+    base = entry[0]
+    server._broadcast_watched_changes(now=0.0)  # seed: next due after base
+    server._broadcast_watched_changes(now=base)  # unchanged: interval doubles
+    assert len(run_times) == 2
+    server._broadcast_watched_changes(now=2 * base)  # within the doubled interval: skipped
+    assert len(run_times) == 2
+    server._broadcast_watched_changes(now=3 * base)
+    assert len(run_times) == 3
+
+
+def _publish_repo_scope(home, repo, monkeypatch):
+    """Stand in for an open TUI fetching *repo*'s catalog: publishes its scope and baseline sig."""
+    from agent.runtime_cwd import reset_session_cwd, set_session_cwd
+    st.clear_skills_cache()
+    token = set_session_cwd(str(repo))
+    try:
+        return sc.get_skill_commands()
+    finally:
+        reset_session_cwd(token)
+
+
+@pytest.fixture()
+def repo_b_scope(isolated_watcher, monkeypatch, tmp_path):
+    home, events = isolated_watcher
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(st, "SKILLS_DIR", home / "skills")
+    monkeypatch.setattr(sc, "_skill_commands_by_key", {})
+    monkeypatch.setattr(sc, "_skill_commands_sig_by_key", {})
+    monkeypatch.setattr(sc, "_scope_recency", {})
+    monkeypatch.setattr(server, "_CHANGE_WATCHES", {"skills.changed": server._CHANGE_WATCHES["skills.changed"]})
+    repo_a, repo_b = tmp_path / "repo-a", tmp_path / "repo-b"
+    for repo in (repo_a, repo_b):
+        (repo / ".git").mkdir(parents=True)
+        (repo / ".hermes" / "skills").mkdir(parents=True)
+    (home / "config.yaml").write_text(
+        f"skills:\n  trusted_project_dirs:\n    - {repo_a}\n    - {repo_b}\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(repo_a)
+    return home, events, repo_b
+
+
+def test_skill_installed_before_a_new_scope_is_first_watched_still_broadcasts(repo_b_scope, monkeypatch):
+    """A TUI fetches repo B's catalog, then a skill lands in B before the watcher's next poll first
+    includes B. B is absent from the previous signature, so the diff must compare it against the
+    baseline its command map was published at, or the TUI never hears ``skills.changed``."""
+    home, events, repo_b = repo_b_scope
+    server._broadcast_watched_changes(now=0.0)  # seeds without B
+    assert events == []
+
+    assert "/late-skill" not in _publish_repo_scope(home, repo_b, monkeypatch)
+    late = repo_b / ".hermes" / "skills" / "late-skill"
+    late.mkdir()
+    (late / "SKILL.md").write_text("---\nname: late-skill\ndescription: d\n---\nbody\n", encoding="utf-8")
+
+    server._broadcast_watched_changes(now=10.0)  # first poll that includes B
+    assert events == [("skills.changed", {})]
+
+
+def test_new_scope_matching_its_published_baseline_stays_quiet(repo_b_scope, monkeypatch):
+    """A scope whose live signature equals the baseline it was published at is not a change."""
+    home, events, repo_b = repo_b_scope
+    server._broadcast_watched_changes(now=0.0)
+    _publish_repo_scope(home, repo_b, monkeypatch)
+    server._broadcast_watched_changes(now=10.0)
+    assert events == []
+
+
 def test_watched_profile_homes_reuses_resolved_paths_across_idle_ticks(isolated_watcher, monkeypatch, tmp_path):
     """Steady-state 0.5 s ticks must not re-run ``Path.resolve()`` for unchanged served homes."""
     _home, _events = isolated_watcher

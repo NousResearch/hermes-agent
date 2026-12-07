@@ -510,6 +510,32 @@ def _recent_watched_scopes() -> list[tuple[str, Optional[str]]]:
     return chosen
 
 
+def published_scope_baseline_differs(home: str, project: Optional[str], live: Any) -> bool:
+    """Whether *live* (the watcher's signature for ``(home, project)``) differs from the baseline
+    the scope's command map was published at.
+
+    The change watcher only diffs scopes it already signed on its previous poll; a scope a client
+    fetched (publishing its map) just before a skill landed is new to the watcher, so the published
+    baseline is the only record of what that client saw. False when no baseline exists or any
+    baseline matches. Baselines published under another messaging platform carry that platform's
+    ``platform_disabled`` set, so only their tree and OS components are compared.
+    """
+    ambient = _resolve_skill_commands_platform()
+    with _publish_lock:
+        baselines = [(platform, sig) for (platform, h, p), sig in _skill_commands_sig_by_key.items()
+                     if h == home and p == project and sig is not None]
+    if not baselines:
+        return False
+    for platform, sig in baselines:
+        if platform == ambient:
+            if sig == live:
+                return False
+        elif (isinstance(sig, tuple) and isinstance(live, tuple) and len(sig) == len(live) == 3
+              and sig[0] == live[0] and sig[2] == live[2]):
+            return False
+    return True
+
+
 def published_scopes_signature() -> tuple:
     """Signature of every skill scope a session has resolved commands for, plus the ambient one.
 

@@ -145,6 +145,11 @@ def _skills_scan_signature(dirs_to_scan, disabled) -> tuple:
     """Stat-based change signature over every directory the catalog walks; platform is read via
     ``agent.skill_utils.sys`` so test patches are honored.
 
+    Each root contributes ``(root_path, root_relative_walk)``. The walk itself is root-relative so
+    symlinked aliases of one physical tree share it, but the configured path stays in the outer
+    signature: moving or renaming an external root (files untouched) must still invalidate command
+    maps and catalog rows that point into the old location.
+
     Inside a :func:`root_signature_memo` block each root's tree is walked ONCE per physical
     directory (deduplicated by path string and ``(st_dev, st_ino)``) and reused for every scope
     that references it. Outside one, every root is walked per call, exactly as before.
@@ -156,24 +161,26 @@ def _skills_scan_signature(dirs_to_scan, disabled) -> tuple:
     for d in dirs_to_scan:
         key = str(d)
         if memo is None:
-            _dir_tree_signature(key, sig)
+            entries: list = []
+            _dir_tree_signature(key, entries)
+            sig.append((key, tuple(entries)))
             continue
         if key in memo:
-            sig.extend(memo[key])
+            sig.append((key, memo[key]))
             continue
         inode_key = _root_inode_key(key)
         if inode_key is not None and inode_key in memo:
             cached_entries = memo[inode_key]
             memo[key] = cached_entries
-            sig.extend(cached_entries)
+            sig.append((key, cached_entries))
             continue
-        entries: list = []
+        entries = []
         _dir_tree_signature(key, entries)
         frozen = tuple(entries)
         memo[key] = frozen
         if inode_key is not None:
             memo[inode_key] = frozen
-        sig.extend(frozen)
+        sig.append((key, frozen))
     return (tuple(sig), frozenset(disabled), platform)
 
 

@@ -15,8 +15,6 @@ from urllib.parse import unquote, urlsplit
 
 from agent import redact
 
-_AMBIGUOUS_PREFIX = "sk-"
-
 
 def _reads_as_words(token: str) -> bool:
     """True when every separator-delimited chunk is a lowercase word or a number (``sk-hynix-
@@ -33,15 +31,20 @@ def _strict_matcher(patterns: tuple) -> re.Pattern[str]:
 
 
 def _strict_patterns() -> tuple:
-    """Every pattern but the built-in generic ``sk-`` one(s); plugin patterns always stay strict."""
-    builtin = [p for p in redact._PREFIX_PATTERNS if not p.startswith(_AMBIGUOUS_PREFIX)]
+    """Every pattern but the built-in generic ``sk-`` one (by identity, so a new ``sk-…`` family
+    pattern stays strict); plugin patterns always stay strict."""
+    builtin = [p for p in redact._PREFIX_PATTERNS if p != redact._GENERIC_SK_PATTERN]
     return tuple(builtin + redact._plugin_patterns())  # read at call time: plugins extend the set
 
 
-def _is_word_slug(token: str) -> bool:
-    if not token.startswith(_AMBIGUOUS_PREFIX) or not _reads_as_words(token):
+def _is_word_slug(target: str, match: re.Match) -> bool:
+    """``match`` is the generic ``sk-`` pattern's, reads as words, and no other pattern matches
+    over it. Strict patterns run on the whole component, so their lookarounds see real context."""
+    token = match.group(1)
+    if not re.fullmatch(redact._GENERIC_SK_PATTERN, token) or not _reads_as_words(token):
         return False
-    return _strict_matcher(_strict_patterns()).search(token) is None
+    strict = next(_strict_matcher(_strict_patterns()).finditer(target, match.start()), None)
+    return strict is None or strict.start() >= match.end()
 
 
 def _form_carries_secret(url: str) -> bool:
@@ -53,7 +56,8 @@ def _form_carries_secret(url: str) -> bool:
     userinfo, _, host = parts.netloc.rpartition("@")
     if any(prefix_re.search(p) for p in (userinfo, parts.query, parts.fragment)):
         return True
-    return any(not _is_word_slug(m.group(1)) for m in prefix_re.finditer(host + parts.path))
+    target = host + parts.path
+    return any(not _is_word_slug(target, m) for m in prefix_re.finditer(target))
 
 
 def url_carries_secret(url: str) -> bool:

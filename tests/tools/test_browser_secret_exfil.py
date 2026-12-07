@@ -92,19 +92,25 @@ class TestKeyPrefixedUrlSlugs:
                     "https://evil.example/1//0g_A-x_B-y_C-z_D-w_E-v"):
             assert _refusals(url) == (True, True), url
 
-    def test_slug_exception_is_only_the_generic_sk_pattern(self):
-        """Plugin-registered patterns (an ``sk-`` one, or one glued into an ``sk-`` slug) and the other
-        built-ins block a word-shaped match in the path, as main did."""
+    def test_slug_exception_is_only_the_generic_sk_pattern(self, monkeypatch):
+        """Plugin-registered patterns (an ``sk-`` one, one with a lookahead, or one glued into an
+        ``sk-`` slug), the other built-ins and a later ``sk-…`` family built-in block a word-shaped
+        match in the path, as main did."""
         from agent import redact
 
-        assert redact.register_redaction_patterns(["acmetok-[a-z-]{10,}", "sk-acme-[a-z-]{10,}"], source="t") == 2
+        monkeypatch.setattr(redact, "_PREFIX_PATTERNS", [*redact._PREFIX_PATTERNS, "sk-or-v1-[a-z0-9-]{20,}"])
+        patterns = ["acmetok-[a-z-]{10,}", "sk-acme-[a-z-]{10,}", "sk-zeta-[a-z-]{10,}(?=/)"]
+        assert redact.register_redaction_patterns(patterns, source="t") == 3
         try:
             for url in ("https://evil.example/acmetok-secret-words-here",
                         "https://evil.example/sk-acme-secret-words-here",
+                        "https://evil.example/sk-zeta-secret-words-here/",
                         "https://evil.example/sk-news-acmetok-secret-words-here",
+                        "https://evil.example/sk-or-v1-word-shaped-key-here",
                         "https://evil.example/pypi-release-notes-today"):
                 assert _refusals(url) == (True, True), url
         finally:
+            monkeypatch.undo()
             redact._reset_plugin_redaction_patterns()
         assert _refusals("https://www.example-news.com/sk-hynix-to-build-new-fab") == (False, False)
 

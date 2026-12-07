@@ -375,16 +375,21 @@ def _worktree_add(repo_root: str, wt_path: Path, branch_name: str, base_ref: str
 
 
 def _record_branch_owner(repo_root: str, branch_name: str) -> None:
-    """Record the creating session on the branch, so the pruner can key on it later.
+    """Record the creating session, and the profile home whose store holds it, on the branch.
 
-    Without this the branch has no owner and falls back to the age gate. Best effort:
-    an unrecorded branch is kept, never lost.
+    Branch config outlives the tree (usually gone by the time the pruner sees the branch) and
+    ``git branch -D`` drops it with the ref. The home goes with the id because the repo is
+    shared while every profile has its own session store. No session id bound yet records
+    nothing; that branch falls back to the age gate. Best effort: an unrecorded branch is kept.
     """
-    session_id = (os.environ.get("HERMES_SESSION_ID") or "").strip()
+    from gateway.session_context import get_session_env
+
+    session_id = get_session_env("HERMES_SESSION_ID").strip()
     if not session_id:
         return
-    _git_quiet(["config", f"branch.{branch_name}.hermes-session", session_id], repo_root,
-               log="Failed to record the owning session on the branch")
+    for key, value in (("hermes-session", session_id), ("hermes-home", str(get_hermes_home()))):
+        _git_quiet(["config", f"branch.{branch_name}.{key}", value], repo_root,
+                   log="Failed to record the owning session on the branch")
 
 
 def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
@@ -1222,54 +1227,47 @@ def _warn_worktree_footprint(repo_root: str) -> None:
         logger.debug("worktree summary failed", exc_info=True)
 
 
-def _branch_owner_sessions(repo_root: str) -> dict:
-    """Branch -> owning session id, as recorded by :func:`_record_branch_owner`. {} on failure.
-
-    The association lives in the branch's own config, so it outlives the worktree (the
-    tree is usually gone by the time the pruner comes to reap the branch) and
-    ``git branch -D`` cleans it up with the ref.
-    """
-    # ``git config`` lower-cases the key it prints (the subsection keeps its case), so
-    # match on the lowered form and slice the name out of the original.
-    suffix = ".hermes-session"
+def _branch_owners(repo_root: str) -> dict:
+    """Branch -> ``(session id, profile home)`` as :func:`_record_branch_owner` wrote them; home is
+    ``""`` when not recorded. {} on failure."""
     try:
-        listing = _git_out(["config", "--get-regexp", r"^branch\..*\.hermes-session$"], repo_root)
+        listing = _git_out(["config", "--get-regexp", r"^branch\..*\.hermes-(session|home)$"], repo_root)
     except (OSError, subprocess.SubprocessError):
         return {}
-    owners: dict = {}
+    fields: dict = {}
     for line in (listing or "").splitlines():
         key, _, value = line.partition(" ")
-        lowered = key.lower()
-        if lowered.startswith("branch.") and lowered.endswith(suffix) and value.strip():
-            name = key[len("branch."):-len(suffix)]
-            if name:
-                owners[name] = value.strip()
-    return owners
+        # ``git config`` lower-cases the variable, never the subsection (the branch name).
+        name, _, var = key[len("branch."):].rpartition(".")
+        fields.setdefault(name, {})[var.lower()] = value.strip()
+    return {name: (f["hermes-session"], f.get("hermes-home", ""))
+            for name, f in fields.items() if name and f.get("hermes-session")}
 
 
-def _session_is_gone(session_id: str) -> Optional[bool]:
-    """True when this store archived *session_id*, False while it is live, None when unknown.
+def _owner_archived(owners: dict) -> dict:
+    """Branch -> True when its owner's store archived the session, False while it is live.
 
-    Unknown (no row, or an unreadable store) is NOT gone: the row is only written on the
-    session's first turn, and the store is per profile while the repo is shared, so a
-    missing row is also a session that has not spoken yet or belongs to another profile.
-    The caller falls back to the age gate for those.
+    A branch is absent when that is unknown: no row (rows are written on the first turn, after
+    the tree exists) or a store that cannot be read. Each owner is looked up in the store of the
+    profile home recorded with it, so the answer does not depend on which profile runs the pass.
     """
-    import sqlite3
+    from persistence.core.errors import STORE_FAILURES
+    from persistence_assembly import open_persistence_reader
 
-    from hermes_state import SessionDB
-
-    try:
-        db = SessionDB(read_only=True)
-    except (sqlite3.Error, OSError, RuntimeError):
-        return None
-    try:
-        row = db.get_session(session_id)
-    except (sqlite3.Error, OSError, RuntimeError):
-        return None
-    finally:
-        db.close()
-    return None if row is None else bool(row.get("archived"))
+    by_home: dict = {}
+    for branch, (session_id, home) in owners.items():
+        by_home.setdefault(home or str(get_hermes_home()), []).append((branch, session_id))
+    archived: dict = {}
+    for home, rows in by_home.items():
+        try:
+            with open_persistence_reader(Path(home)) as store:
+                for branch, session_id in rows:
+                    record = store.sessions.get(session_id)
+                    if record is not None:
+                        archived[branch] = bool(record.archived)
+        except (*STORE_FAILURES, OSError, ValueError):
+            logger.debug("session store under %s unreadable; keeping its branches", home, exc_info=True)
+    return archived
 
 
 def _branch_tip_dates(repo_root: str) -> dict:
@@ -1277,8 +1275,8 @@ def _branch_tip_dates(repo_root: str) -> dict:
 
     Age is the branch's newest activity: ``max(tip commit date, last ref update)``. The
     commit date alone dates the BASE it was cut from, so a lane branched moments ago off
-    a quiet repo's main (or a ``pr-*`` head fetched from an old commit) reads as days old.
-    The age gate's only input: a branch that cannot be dated is never reaped on the timer.
+    a quiet repo's main (or a ``pr-*`` head fetched from an old commit) reads as days old;
+    a branch without a readable reflog is therefore left undatable, not dated by its tip.
     """
     try:
         refs = _git_out(["for-each-ref", "--format=%(refname:short)%09%(committerdate:unix)",
@@ -1294,58 +1292,54 @@ def _branch_tip_dates(repo_root: str) -> dict:
         name, stamp = name.strip(), stamp.strip()
         if not name or not stamp.isdigit():
             continue
-        reflog = Path(common_dir) / "logs" / "refs" / "heads" / name
         try:
-            dates[name] = max(int(stamp), reflog.stat().st_mtime)
+            dates[name] = max(int(stamp), (Path(common_dir) / "logs" / "refs" / "heads" / name).stat().st_mtime)
         except OSError:
-            # Reflog unreadable: do not substitute the tip committer date alone (it dates
-            # the BASE, not this branch's activity) — leave it undatable so it is kept.
             continue
     return dates
 
 
-def _branch_has_only_reachable_commits(repo_root: str, branch: str) -> bool:
-    """True when every commit on *branch* is reachable from a remote or local trunk.
+def _stale_orphans(repo_root: str, orphaned: list, max_age_hours: int) -> list:
+    """The orphans whose time is up: a recorded owner's session is archived, or (no owner
+    recorded at all) the branch's last activity is older than *max_age_hours*. A live or
+    unresolvable owner keeps its branch at any age, and an undatable ownerless one is kept."""
+    owners = _branch_owners(repo_root)
+    archived = _owner_archived({b: owners[b] for b in orphaned if b in owners})
+    ages = _branch_tip_dates(repo_root)
+    cutoff = time.time() - max_age_hours * 3600
+    return [b for b in orphaned
+            if (archived.get(b) is True if b in owners else ages.get(b, float("inf")) <= cutoff)]
 
-    ``branch -D`` only drops the ref; a commit unreachable from anywhere else is gone
-    with it. Deletion is destructive, so a git failure here is NOT "no unreachable
-    commits" -- it fails toward keep, same as every other check in this sink.
-    """
+
+def _holding_unique_commits(repo_root: str, branches: list) -> set:
+    """The *branches* holding a commit that no remote-tracking ref and no local trunk reaches;
+    ``branch -D`` would leave those commits with nothing pointing at them. A git failure counts
+    the branch in (keep)."""
+    held = set(branches)
     try:
-        # One ``--not``: it toggles sign and stays negative for everything after it, so
-        # both ``--remotes`` and the local trunk are excluded. A second ``--not`` would
-        # flip back to positive, turning the trunk into an extra *include* root instead
-        # of an exclusion -- on a repo with no remotes that showed every commit on
-        # `branch` (even ones on the trunk) as "unreachable".
-        #
-        # Match the local-trunk fallback used by the worktree and attended pruners.
-        # Hardcoding ``main`` makes rev-list fail in a master-only repository, leaving
-        # even fully merged, ownerless orphan branches impossible to reclaim.
-        trunk = _worktree_local_trunk(repo_root)
         exclusions = ["--remotes"]
+        trunk = _worktree_local_trunk(repo_root)
         if trunk:
             exclusions.append(trunk)
-        out = _git_out(["rev-list", branch, "--not", *exclusions], repo_root, timeout=15)
+        for branch in branches:
+            # One ``--not``: everything after it is an exclusion.
+            out = _git_out(["rev-list", "--max-count=1", f"refs/heads/{branch}", "--not", *exclusions],
+                           repo_root, timeout=15)
+            if out == "":
+                held.discard(branch)
     except (OSError, subprocess.SubprocessError):
-        return False
-    return out == ""
+        logger.debug("orphan branch reachability check failed; keeping the rest", exc_info=True)
+    return held
 
 
 def _prune_orphaned_branches(repo_root: str, protect: Optional[set] = None,
                              max_age_hours: int = 24) -> None:
-    """Delete local ``hermes/hermes-*`` and ``pr-*`` branches with no worktree, except *protect*.
+    """Delete local ``hermes/hermes-*`` and ``pr-*`` branches with no worktree, except *protect*,
+    once :func:`_stale_orphans` says their time is up and :func:`_holding_unique_commits` says
+    deleting them loses no commit.
 
-    Session-associated first: a branch is reaped when the session recorded on it (see
-    :func:`_branch_owner_sessions`) is archived in the session store, whatever its age, and
-    kept while that session is live. A recorded owner this store cannot resolve (no row,
-    or an unreadable store -- see :func:`_session_is_gone`) is NOT "gone": it is kept
-    outright and never falls through to the age gate below. Only a branch with no
-    recorded owner at all falls back to the age gate (*max_age_hours*), which also
-    protects work that is only briefly worktree-less: the ref is created before its tree,
-    and a tree can be reaped on an earlier pass. Undatable branches are kept. Either path
-    that decides to delete is additionally gated on
-    :func:`_branch_has_only_reachable_commits`: a branch holding commits unreachable from
-    any remote or local trunk is kept regardless of session/age verdict.
+    A branch is worktree-less before its work is done (the ref exists before its tree, and a tree
+    can be reaped on an earlier pass), so being an orphan alone never deletes it.
     """
     try:
         listing = _git_out(["branch", "--format=%(refname:short)"], repo_root)
@@ -1379,40 +1373,14 @@ def _prune_orphaned_branches(repo_root: str, protect: Optional[set] = None,
     if not orphaned:
         return
 
-    owners = _branch_owner_sessions(repo_root)
-    ages = _branch_tip_dates(repo_root)
-    cutoff = time.time() - (max_age_hours * 3600)
-    stale = []
-    for b in orphaned:
-        owner = owners.get(b)
-        if owner is not None:
-            gone = _session_is_gone(owner)
-            if gone is None:
-                # Owner recorded but unresolvable (no row / unreadable store): keep
-                # outright. This must NOT fall through to the age gate below -- an
-                # unresolvable owner is a session we simply can't ask, not "no owner".
-                continue
-            if gone:
-                # Session-associated: the ref lives exactly as long as its session does.
-                stale.append(b)
-        elif ages.get(b, float("inf")) <= cutoff:
-            # No recorded owner at all: the age gate is the only signal left.
-            stale.append(b)
-    if not stale:
-        return
-
-    # Deletion is destructive: never drop a branch that is the only thing holding
-    # commits unreachable from any remote or `main`, whichever path (session-gone or
-    # age-gate) put it in `stale`.
-    reapable = [b for b in stale if _branch_has_only_reachable_commits(repo_root, b)]
-    kept_unreachable = len(stale) - len(reapable)
-    if kept_unreachable:
-        logger.debug("Keeping %d orphaned branch(es) with commits unreachable from any "
-                     "remote or main", kept_unreachable)
-    if not reapable:
-        return
+    stale = _stale_orphans(repo_root, orphaned, max_age_hours)
+    kept = _holding_unique_commits(repo_root, stale)
+    if kept:
+        logger.debug("Keeping %d orphaned branch(es) holding commits no remote or trunk has", len(kept))
+    reapable = [b for b in stale if b not in kept]
     for i in range(0, len(reapable), 50):
         _git_quiet(["branch", "-D"] + reapable[i:i + 50], repo_root, timeout=30,
                    log="Failed to prune orphaned branches",
                    stdin=subprocess.DEVNULL, env=noninteractive_git_env())
-    logger.debug("Pruned %d orphaned branch(es) older than %dh", len(reapable), max_age_hours)
+    if reapable:
+        logger.debug("Pruned %d orphaned branch(es)", len(reapable))

@@ -60,7 +60,7 @@ import {
 import type { Session } from 'electron'
 
 import { type ActiveRuntimeState, classifyActiveRuntime } from './active-runtime-state'
-import { HERMES_API_EXPECTED_404 } from './api-expected-404'
+import { ExpectedApiNotFound } from './api-expected-404'
 import { destroyKeepaliveAgents, htmlResponseError, httpStatusError, jsonAgentFor, withRetry } from './api-transport'
 import { appIconCandidates, resolveAppIcon, shouldOverrideDockIcon } from './app-icon'
 import { createAppRelauncher, relaunchApp } from './app-relaunch'
@@ -15808,13 +15808,13 @@ ipcMain.handle(
       // on every startup and session switch: pure noise that buries genuine
       // handler failures.
       //
-      // So don't reject for that one case — RESOLVE with a sentinel and let
-      // preload (our own code, the other side of the same seam) turn it back into
-      // a rejection with the identical `404: <body>` message. The renderer
+      // So that one case leaves as main's `not-found` envelope variant
+      // (withCloudSignInSentinel) and preload turns it back into a rejection with
+      // the identical `404: <body>` message. The renderer
       // contract is unchanged; only Electron's logging is bypassed. Every other
       // failure still rejects and still logs in full.
       if (isNotFoundApiError(error)) {
-        return { [HERMES_API_EXPECTED_404]: String((error as any)?.message ?? error) }
+        throw new ExpectedApiNotFound(String((error as any)?.message ?? error))
       }
 
       // Persist the failure (full stack) before the rejection crosses to the

@@ -65,6 +65,14 @@ _HOOK_TIMEOUT_SUPPRESSION_SECONDS = 60.0
 # Live workers a hung callback may accumulate before it is skipped outright (#105223 / #98382).
 _HOOK_MAX_ABANDONED_WORKERS = 3
 _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE = "pre_tool_call plugin callback timed out or is still running"
+# Kanban lifecycle tools a worker needs to close its own card. A pre_tool_call callback that
+# timed out or was skipped made no decision, so these tools fail OPEN: otherwise one hung guard
+# refuses kanban_block/kanban_complete for the whole suppression window and the worker exits
+# with its card still claimed (a protocol violation). A guard that answers (or raises) still applies.
+_PRE_TOOL_CALL_FAIL_OPEN_TOOLS: frozenset[str] = frozenset({
+    "kanban_block", "kanban_complete", "kanban_comment", "kanban_show", "kanban_heartbeat",
+    "kanban_request_review",
+})
 
 # The one hook whose callback rewrites the reply the user would otherwise see streaming.
 STREAM_HOLDING_HOOK = "transform_llm_output"
@@ -301,6 +309,7 @@ class PluginDispatchMixin:
         timeout = _resolve_hook_callback_timeout()
         use_timeout = _hook_uses_callback_timeout(hook_name, timeout)
         fail_closed = hook_name in _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS
+        skip_fails_closed = fail_closed and kwargs.get("tool_name") not in _PRE_TOOL_CALL_FAIL_OPEN_TOOLS
         for cb in callbacks:
             try:
                 if use_timeout:
@@ -308,7 +317,7 @@ class PluginDispatchMixin:
                     if ret is _HOOK_SKIPPED:
                         if failed is not None:
                             failed.append(cb)
-                        if fail_closed:  # policy hook: fail closed with a block directive
+                        if skip_fails_closed:  # policy hook: fail closed (not for kanban lifecycle tools)
                             results.append({"action": "block", "message": _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE})
                         continue
                 else:

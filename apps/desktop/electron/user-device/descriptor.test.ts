@@ -73,6 +73,21 @@ describe('detectDeviceFacts', () => {
     expect(facts.cuaDriver).toBe('/h/tools/cua-driver-0.52.0-linux-x64/cua-driver')
   })
 
+  it('prefers the pinned PM cua-driver over a stale one on PATH', () => {
+    const pinned = '/h/tools/cua-driver-0.52.0-linux-x64/cua-driver'
+    const facts = detectDeviceFacts(
+      host({
+        exists: file => file === '/bin/bash' || file === pinned,
+        findOnPath: name => (name === 'cua-driver' ? '/home/me/.local/bin/cua-driver' : null),
+        hermesToolsDirs: ['/h/tools'],
+        readdir: () => ['cua-driver-0.52.0-linux-x64']
+      }),
+      'd'
+    )
+
+    expect(facts.cuaDriver).toBe(pinned)
+  })
+
   it('names macOS from sw_vers', () => {
     const facts = detectDeviceFacts(
       host({ exists: f => f === '/bin/bash', platform: 'darwin', run: () => '15.2\n' }),

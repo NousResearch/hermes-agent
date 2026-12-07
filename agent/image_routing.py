@@ -369,6 +369,13 @@ def _canonical_provider(provider: str) -> str:
     low = clean.lower()
     if low in _NOUS_PROVIDER_ALIASES:
         return "nous"
+    # Providers already mapped directly in models.dev (e.g. "openai", "google", "kimi") must stay
+    # exact rather than being redirected through aggregator aliases ("openai" -> "openrouter").
+    with suppress(Exception):
+        from agent.models_dev import PROVIDER_TO_MODELS_DEV
+
+        if low in PROVIDER_TO_MODELS_DEV:
+            return low
     with suppress(Exception):
         from providers import get_provider_profile
 
@@ -377,12 +384,6 @@ def _canonical_provider(provider: str) -> str:
         # downstream probes (_probe_managed_runtime, _probe_ollama) dispatch on those names.
         if profile is not None and profile.name and profile.name.lower() != "custom":
             return profile.name.lower()
-    with suppress(Exception):
-        from hermes_cli.providers import normalize_provider
-
-        normalized = normalize_provider(clean)
-        if normalized and normalized.lower() != "custom":
-            return normalized.lower()
     return low
 
 

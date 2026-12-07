@@ -708,17 +708,18 @@ describe('active running indicators (HADESK-284)', () => {
       expect(screen.queryByRole('tooltip')).toBeNull()
     })
 
-    it('closes when its row is rebuilt under a new wrapper', () => {
+    it('keeps its row wrapper and menus when a twin appears', () => {
       const { controls, rowOf } = mountDelegatedRows(['hold-a'])
 
       act(() => rowOf('hold-a').rowButton.focus())
       expect(screen.getByRole('tooltip')).toBeTruthy()
 
-      // A twin with the same id drops the row's context menu wrapper: the row element is replaced
-      // while the row component stays mounted.
+      // HADESK-608: a twin never rebuilds the row — each keeps the wrapper and its owner-qualified
+      // menus; only the bare-id drag stands down.
       act(() => controls.setAmbiguousIds(new Set(['hold-a'])))
 
-      expect(screen.queryByRole('tooltip')).toBeNull()
+      expect(screen.getByRole('tooltip')).toBeTruthy()
+      expect(screen.getByRole('button', { name: /^Session actions: Chat hold-a/ })).toBeTruthy()
     })
 
     it('closes when a page or overlay covers the sidebar', () => {

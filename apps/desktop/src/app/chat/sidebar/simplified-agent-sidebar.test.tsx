@@ -29,6 +29,7 @@ import {
   agentSidebarKey,
   setSidebarAgentHidden
 } from '@/store/agent-sidebar-preferences'
+import * as confirmStore from '@/store/confirm'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
 import {
@@ -1242,20 +1243,83 @@ describe('Portal sidebar', () => {
     }
   })
 
-  it('withholds bare-ID actions for search-only owner collisions and restores them when search clears', async () => {
+  it('keeps owner-qualified actions on both sides of a search-only stored-ID collision', async () => {
+    const branch = vi.fn()
     vi.spyOn(apiClient, 'hermesApi')
       .mockResolvedValueOnce({ results: [] })
       .mockResolvedValue({
         results: [{ session_id: 'regular', title: 'Other owner chat', snippet: 'other', session_started: 1 }]
       })
-    mount()
+    mount({ onBranchSession: branch })
     searchFor('other')
     await screen.findByText('Other owner chat')
-    expect(screen.queryByRole('button', { name: 'Session actions: Other owner chat' })).toBeNull()
+
+    // The research-only hit shares a stored id with the loaded default chat, yet still names its
+    // own owner: it keeps the … and right-click menus (HADESK-608).
+    expect(screen.getByRole('button', { name: 'Session actions: Other owner chat' })).toBeTruthy()
+    fireEvent.contextMenu(screen.getByText('Other owner chat'))
+    const menu = await screen.findByRole('menu')
+    fireEvent.keyDown(menu, { key: 'Escape' })
+
     fireEvent.click(screen.getByText('Other owner chat'))
     expect(resume).toHaveBeenCalledWith('regular', expect.objectContaining({ profile: 'research' }))
+
+    fireEvent.contextMenu(screen.getByText('Other owner chat'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Branch' }))
+    // Branch (and every other verb) rides the hit's own owner, never the loaded default twin.
+    expect(branch).toHaveBeenCalledWith(
+      'regular',
+      'research',
+      expect.objectContaining({ id: 'regular', profile: 'research' })
+    )
+
     searchFor('')
     expect(screen.getByRole('button', { name: 'Session actions: Regular chat' })).toBeTruthy()
+  })
+
+  it('gives an older FTS-only hit its full menu and routes each verb through the serving owner', async () => {
+    const branch = vi.fn()
+    const archive = vi.fn()
+    const remove = vi.fn()
+    // The backend names the serving profile on every hit; both scopes answer with the same chat.
+    vi.spyOn(apiClient, 'hermesApi').mockResolvedValue({
+      results: [
+        { session_id: 'older-only', title: 'Older FTS chat', snippet: 'older', session_started: 1, profile: 'research' }
+      ]
+    })
+    mount({ onArchiveSession: archive, onBranchSession: branch, onDeleteSession: remove })
+    searchFor('older')
+    await screen.findByText('Older FTS chat')
+
+    // One row, not one per requested scope: the backend's profile collapses the duplicate answer.
+    expect(screen.getAllByText('Older FTS chat')).toHaveLength(1)
+    expect($sessions.get().some(row => row.id === 'older-only')).toBe(false)
+
+    const trigger = screen.getByRole('button', { name: 'Session actions: Older FTS chat' })
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Branch' }))
+    expect(branch).toHaveBeenCalledWith(
+      'older-only',
+      'research',
+      expect.objectContaining({ id: 'older-only', profile: 'research' })
+    )
+
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Archive' }))
+    expect(archive).toHaveBeenCalledWith('older-only', expect.objectContaining({ profile: 'research' }))
+
+    // Delete keeps its explicit confirm; answering it removes the hit's own owner.
+    const confirm = vi.spyOn(confirmStore, 'confirm').mockImplementation(async request => {
+      await request.onConfirm?.()
+
+      return true
+    })
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }))
+    await waitFor(() =>
+      expect(remove).toHaveBeenCalledWith('older-only', expect.objectContaining({ profile: 'research' }))
+    )
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'Delete session?' }))
   })
 
   it('keeps a newly pinned search result visible after clearing search, before the list refreshes', async () => {

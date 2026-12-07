@@ -585,8 +585,9 @@ function StoredSessionRow({
   const pinned = props.pinnedIds.has(sessionRowKey(row))
   const ambiguous = props.ambiguousIds.has(row.id)
   // Carried into a pane a chat opens there (split · stack · link), as it does from classic. A row
-  // whose id is live in two profiles has no single owner to open: its menu stands down too.
-  // A provisional new-chat row only fronts its own draft tab: it has no stored chat to drag,
+  // whose id is live in two owners keeps its menu — each row names the owner its own actions route
+  // to (HADESK-608) — but a bare-id drop still has no single target to name, so the drag stands
+  // down. A provisional new-chat row only fronts its own draft tab: it has no stored chat to drag,
   // pin, label or delete until the first send promotes it.
   const carryable = !ambiguous && Boolean(row.id)
   const menu = useRowMenuPlacement()
@@ -756,7 +757,7 @@ function StoredSessionRow({
   const item = (
     <div
       className="portal-session-item"
-      data-actions={ambiguous ? undefined : ''}
+      data-actions=""
       data-branch-row={branchParent ? 'true' : undefined}
       data-dragging={sortable?.dragging || undefined}
       data-search-context-parent={searchContextParent ? 'true' : undefined}
@@ -765,29 +766,29 @@ function StoredSessionRow({
       style={sortable?.style}
     >
       {button}
-      {!ambiguous && (
-        <Tooltip>
-          <SessionActionsMenu {...actions} {...menu.placement} onOpenChange={menu.onOpenChange}>
-            <TooltipTrigger asChild>
-              <Button
-                aria-label={`${t.sidebar.row.sessionActions}: ${title}`}
-                className="portal-row-action"
-                ref={menu.triggerRef}
-                size="icon-xs"
-                variant="ghost"
-              >
-                <MoreHorizontal aria-hidden />
-              </Button>
-            </TooltipTrigger>
-          </SessionActionsMenu>
-          <TooltipContent>{t.sidebar.row.sessionActions}</TooltipContent>
-        </Tooltip>
-      )}
+      <Tooltip>
+        <SessionActionsMenu {...actions} {...menu.placement} onOpenChange={menu.onOpenChange}>
+          <TooltipTrigger asChild>
+            <Button
+              aria-label={`${t.sidebar.row.sessionActions}: ${title}`}
+              className="portal-row-action"
+              ref={menu.triggerRef}
+              size="icon-xs"
+              variant="ghost"
+            >
+              <MoreHorizontal aria-hidden />
+            </Button>
+          </TooltipTrigger>
+        </SessionActionsMenu>
+        <TooltipContent>{t.sidebar.row.sessionActions}</TooltipContent>
+      </Tooltip>
     </div>
   )
 
-  // shortcut: legacy actions accept bare IDs; restore menus for twins when those actions accept owners.
-  return ambiguous ? item : <SessionContextMenu {...actions}>{item}</SessionContextMenu>
+  // Every stored row keeps both menus, twins included: the row's own `profile`/`ownerRoute` is what
+  // its verbs route to (HADESK-608), so an identical stored id in another owner is no longer a
+  // reason to withhold Branch · Rename · Pin · Archive · Delete from either row.
+  return <SessionContextMenu {...actions}>{item}</SessionContextMenu>
 }
 
 /** A new chat that has not been sent yet: a real, selectable row under its agent,

@@ -34,6 +34,8 @@ const MAX_TIMEOUT_S = 24 * 60 * 60
 export const GIT_BASH_NEEDED =
   'Git for Windows is needed to run commands on this computer. Install it from https://git-scm.com/download/win, then restart Hermes.'
 
+export const BASH_NEEDED = 'Bash is needed to run commands on this computer. Install it, then restart Hermes.'
+
 /** A command in flight, with the chat whose grant started it: only that chat may cancel it. */
 interface Running {
   exec: RunningDeviceExec
@@ -173,14 +175,16 @@ export class UserDeviceAuthority {
 
     const shell = this.deps.shell()
 
+    const host = this.deps.execHost()
+
     if (!shell) {
-      return { code: DEVICE_CANNOT_RUN, message: GIT_BASH_NEEDED, ok: false }
+      return { code: DEVICE_CANNOT_RUN, message: host.isWindows ? GIT_BASH_NEEDED : BASH_NEEDED, ok: false }
     }
 
     const timeoutS = Math.min(Math.max(Number(params.timeout_s) || DEFAULT_TIMEOUT_S, 1), MAX_TIMEOUT_S)
 
     const running = this.deps.run({
-      ...this.deps.execHost(),
+      ...host,
       command: params.command,
       cwd: params.cwd,
       login: params.login === true,

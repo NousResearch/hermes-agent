@@ -118,8 +118,9 @@ export function windowsGitBash(host: DescriptorHost): null | string {
   return [...gits, ...(onPath ? [onPath] : [])].map(gitBashFor).find(host.exists) ?? null
 }
 
+/** Bash, never a bare `/bin/sh`: the backend's device scripts use `builtin`, `source` and arrays, which dash lacks. */
 function posixShell(host: DescriptorHost): null | string {
-  return ['/bin/bash', '/usr/bin/bash', '/bin/sh'].find(host.exists) ?? null
+  return ['/bin/bash', '/usr/bin/bash'].find(host.exists) ?? host.findOnPath('bash')
 }
 
 /** The executable `device.exec` spawns, or null (Windows without Git for Windows). */
@@ -200,7 +201,7 @@ export function detectDeviceFacts(host: DescriptorHost, deviceId: string): Devic
       hostname: host.hostname,
       os: osName,
       os_version: VERSION_OF[osName](host),
-      shell: shellExecutable ?? (osName === 'windows' ? 'Git Bash (not installed)' : 'sh'),
+      shell: shellExecutable ?? (osName === 'windows' ? 'Git Bash (not installed)' : 'bash (not installed)'),
       shell_available: shellExecutable !== null,
       temp_dir: shellPath(host.tmpdir, host.platform),
       username: host.username

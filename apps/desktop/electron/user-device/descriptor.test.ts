@@ -58,6 +58,20 @@ describe('detectDeviceFacts', () => {
     expect(facts.descriptor).toMatchObject({ os_version: 'Windows 10 Home (build 10.0.19045)', shell_available: false })
   })
 
+  it('never offers a bare /bin/sh: without bash the computer cannot run commands', () => {
+    const facts = detectDeviceFacts(host({ exists: file => file === '/bin/sh' }), 'd')
+
+    expect(facts.shellExecutable).toBeNull()
+    expect(facts.descriptor).toMatchObject({ shell_available: false })
+  })
+
+  it('finds bash on PATH when it is not in /bin or /usr/bin', () => {
+    const bash = '/run/current-system/sw/bin/bash'
+    const facts = detectDeviceFacts(host({ findOnPath: name => (name === 'bash' ? bash : null) }), 'd')
+
+    expect(facts.descriptor).toMatchObject({ shell: bash, shell_available: true })
+  })
+
   it('reads the Linux name from os-release and finds a PM-installed cua-driver', () => {
     const facts = detectDeviceFacts(
       host({

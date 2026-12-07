@@ -334,11 +334,12 @@ def thinking_toggle_extras(
     return {"thinking": {"type": "enabled"}}, {}
 
 
-# DashScope documents ``preserve_thinking`` (Qwen3.6+ and the Kimi K2.6/K2.7 it hosts) and a
+# DashScope documents ``preserve_thinking`` (Qwen3.6+, Qwen4 and the Kimi K2.6/K2.7 it hosts) and a
 # top-level ``clear_thinking`` (its GLM-5.x) as the switches that make the server KEEP replayed
 # prior-turn ``reasoning_content``; without them the replay is accepted and dropped.
+# qwen4-max defaults to true there — and must be fed the full history back — so the toggle is needed.
 # https://www.alibabacloud.com/help/en/model-studio/deep-thinking
-_DASHSCOPE_PRESERVE_MODELS = ("qwen3.6", "qwen3.7", "qwen3.8", "kimi-k2.6", "kimi-k2.7")
+_DASHSCOPE_PRESERVE_MODELS = ("qwen3.6", "qwen3.7", "qwen3.8", "qwen4", "kimi-k2.6", "kimi-k2.7")
 
 
 def dashscope_preserve_thinking_extras(model: Optional[str]) -> dict:

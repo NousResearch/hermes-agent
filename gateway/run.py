@@ -2303,12 +2303,11 @@ def _deep_merge_request_overrides(base: Optional[dict], override: Optional[dict]
     return _deep_merge(base_dict, override_dict)
 
 
-def _credential_pool_for_provider(provider: Optional[str], target_model: Optional[str] = None):
-    """The live credential pool for a provider id (``custom:hyper``), for the session's model (#132232)."""
-    if not provider or not str(provider).strip():
-        return None
+def _credential_pool_for_provider(provider: Optional[str], target_model: Optional[str] = None, base_url: Optional[str] = None):
+    """The live credential pool for a provider id (``custom:hyper``), for the session's model (#132232), at the override's endpoint."""
+    from gateway.run_turn_prepare import resolve_override_runtime_kwargs  # another endpoint: its own pool (#161848)
     try:
-        return _resolve_runtime_agent_kwargs_for_provider(str(provider).strip(), target_model).get("credential_pool")
+        return resolve_override_runtime_kwargs(str(provider).strip(), target_model, base_url).get("credential_pool") if str(provider or "").strip() else None
     except Exception:
         logger.debug("Failed to resolve credential pool for provider=%s", provider, exc_info=True)
         return None

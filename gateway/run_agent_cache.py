@@ -219,7 +219,8 @@ class GatewayAgentCacheMixin:
             and runtime_kwargs.get("credential_pool") is None
             and override.get("provider")
         ):
-            runtime_kwargs["credential_pool"] = _credential_pool_for_provider(override.get("provider"), model)
+            runtime_kwargs["credential_pool"] = _credential_pool_for_provider(
+                override.get("provider"), model, base_url=override.get("base_url"))
         return model, runtime_kwargs
 
     def _snapshot_session_model_override(self, session_key: str) -> dict:

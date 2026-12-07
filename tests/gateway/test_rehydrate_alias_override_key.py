@@ -76,3 +76,34 @@ def test_rehydrated_alias_override_resolves_even_when_the_profile_route_has_no_c
               "custom_providers": [{"name": "bee", "base_url": B, "api_key": "entry-key-b"}]}
     override = _rehydrate(tmp_path, monkeypatch, config, {"model": "mb", "provider": "custom", "base_url": B})
     assert (override["base_url"].rstrip("/"), override["api_key"]) == (B, "entry-key-b")
+
+
+@pytest.mark.parametrize("persisted_url,expects_official", [(B, False), (OPENROUTER, True)])
+def test_rehydrated_named_provider_alias_on_foreign_host_never_takes_official_key(tmp_path, monkeypatch,
+                                                                                    persisted_url, expects_official):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-official-key")
+    config = {"model": {"default": "anthropic/claude-sonnet-4", "provider": "openrouter"},
+              "model_aliases": {"myproxy": {"model": "gpt-4o", "provider": "openrouter", "base_url": B}}}
+    override = _rehydrate(tmp_path, monkeypatch, config,
+                          {"model": "gpt-4o", "provider": "openrouter", "base_url": persisted_url})
+    assert override["base_url"].rstrip("/") == persisted_url
+    assert (override["api_key"] == "openrouter-official-key") is expects_official
+    if not expects_official:
+        assert (override["api_key"], override["credential_pool"]) == ("no-key-required", None)
+
+
+def test_applied_rehydrated_bare_alias_override_never_attaches_the_profile_pool(tmp_path, monkeypatch):
+    from gateway.run_agent_cache import GatewayAgentCacheMixin
+    config = {"model": {"default": "m", "provider": "custom", "base_url": A, "api_key": "profile-key-a"},
+              "providers": {"acct_a": {"name": "Acct A", "base_url": A, "api_key": "profile-key-a"}},
+              "model_aliases": {"al": {"model": "mb", "provider": "custom", "base_url": B}}}
+    override = _rehydrate(tmp_path, monkeypatch, config, {"model": "mb", "provider": "custom", "base_url": B})
+
+    class Runner(GatewayAgentCacheMixin):
+        def _session_model_override(self, key):
+            return override
+
+    _, applied = Runner()._apply_session_model_override(
+        "k", "m", {"provider": "custom", "base_url": A, "api_key": "profile-key-a", "credential_pool": None})
+    assert applied["base_url"].rstrip("/") == B
+    assert applied["credential_pool"] is None

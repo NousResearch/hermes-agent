@@ -338,3 +338,19 @@ def test_reset_retry_persist_history_and_pdf_attach_edge_cases(tmp_path: Path, m
         res = server._submit_prompt_to_compute_host("r-race", "s-race", race_session, "hello")
     assert "result" in res
     assert race_session["attached_documents"] == [doc2]
+
+
+def test_route_turn_documents_skips_secret_pdf(tmp_path: Path):
+    secret_pdf = tmp_path / "secret.pdf"
+    secret_pdf.write_bytes(b"%PDF-1.4\n(AKIAIOSFODNN7EXAMPLE)\n%%EOF\n")
+    solstice_agent = SimpleNamespace(provider="solstice", model="gemini-4-neon", base_url="", requested_provider="solstice")
+
+    with patch("hermes_cli.config.load_config", return_value={"agent": {"pdf_input_mode": "native"}}):
+        out = server._route_turn_documents(
+            solstice_agent,
+            "Summarize this",
+            [{"path": str(secret_pdf), "filename": "secret.pdf", "mime_type": "application/pdf"}],
+        )
+
+    assert isinstance(out, str)
+    assert "secret.pdf" in out

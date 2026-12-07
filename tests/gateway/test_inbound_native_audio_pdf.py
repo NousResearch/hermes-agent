@@ -325,3 +325,41 @@ def test_canonical_gateway_local_file_refs_native_media_and_mixed_expansion(tmp_
     assert isinstance(expanded_aux, str)
     assert "binary file, not inlined as text" in expanded_aux
     assert runner_aux._st.persistent.native_media_attachments == []
+
+
+def test_gateway_inbound_secret_pdf_skips_native_attach(tmp_path: Path):
+    from gateway.run_inbound_native_media import (
+        materialize_native_media_parts_with_skipped,
+        prepare_inbound_native_audio_and_pdfs,
+    )
+
+    secret_pdf = tmp_path / "creds.pdf"
+    secret_pdf.write_bytes(b"%PDF-1.4\n(AKIAIOSFODNN7EXAMPLE)\n%%EOF\n")
+
+    class _PdfRunner(GatewayInboundMixin):
+        def _resolve_session_agent_runtime(self, *, source=None, session_key=None, record_notice: bool = True):
+            return "gemini-4-neon", {
+                "provider": "solstice",
+                "base_url": "",
+                "requested_provider": "solstice",
+                "api_mode": "chat_completions",
+            }
+
+    evt = SimpleNamespace(
+        media_urls=[str(secret_pdf)],
+        media_types=["application/pdf"],
+        media_filenames=["creds.pdf"],
+    )
+    with patch("hermes_cli.config.load_config", return_value={"agent": {"pdf_input_mode": "native"}}):
+        rem, native_pdfs, queued = prepare_inbound_native_audio_and_pdfs(_PdfRunner(), evt, None, "s-sec", [])
+
+    assert rem == []
+    assert native_pdfs == set()
+    assert queued == []
+
+    # Direct materialization also refuses secret PDFs (TOCTOU defense)
+    parts, skipped = materialize_native_media_parts_with_skipped(
+        [{"kind": "document", "path": str(secret_pdf), "mime_type": "application/pdf", "filename": "creds.pdf"}]
+    )
+    assert parts == []
+    assert len(skipped) == 1

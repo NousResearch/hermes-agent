@@ -17,6 +17,7 @@ from agent.image_routing import (
     supports_video_in_user_turns,
 )
 from agent.native_media_refs import (
+    is_safe_native_pdf_bytes,
     materialize_native_media_records,
     native_user_media_flags,
     resolve_native_media_file_refs,
@@ -30,6 +31,7 @@ from tools.media_io import (
     is_valid_video_bytes,
     normalize_audio_mime,
     peek_file_header_nofollow,
+    read_file_bounded_nofollow,
 )
 
 logger = logging.getLogger(__name__)
@@ -188,6 +190,9 @@ def prepare_inbound_native_media(
                 continue
             head = peek_file_header_nofollow(path, max_file_bytes=MAX_NATIVE_MEDIA_RAW_BYTES)
             if head is None or not is_valid_pdf_bytes(head):
+                continue
+            raw_pdf = read_file_bounded_nofollow(path, max_bytes=MAX_NATIVE_MEDIA_RAW_BYTES)
+            if raw_pdf is None or not is_safe_native_pdf_bytes(raw_pdf):
                 continue
             display, _ = runner._inbound_attachment_display_name(path, names.get(path, ""))
             queued.append({"kind": "document", "path": path, "mime_type": "application/pdf", "filename": display})

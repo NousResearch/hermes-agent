@@ -13,6 +13,7 @@ from agent.context_references import (
     parse_context_references,
 )
 from agent.gemini_urls import normalize_youtube_url
+from agent.redact import redact_sensitive_text
 from agent.image_routing import (
     decide_audio_input_mode,
     decide_pdf_input_mode,
@@ -30,6 +31,7 @@ from tools.media_io import (
     is_valid_pdf_bytes,
     is_valid_video_bytes,
     normalize_audio_mime,
+    pdf_has_redacted_text,
     peek_file_header_nofollow,
     read_file_bounded_nofollow,
 )
@@ -117,6 +119,16 @@ def classify_native_media_path(path: Path) -> tuple[str, str] | None:
     return None
 
 
+def is_safe_native_pdf_bytes(raw: bytes) -> bool:
+    """Return True when *raw* is a valid PDF that passes fail-closed secret-redaction scanning."""
+    if not is_valid_pdf_bytes(raw):
+        return False
+    return not pdf_has_redacted_text(
+        raw,
+        lambda text: redact_sensitive_text(text, file_read=True, secret_file=False),
+    )
+
+
 def build_native_media_part(
     kind: str,
     raw: bytes,
@@ -126,6 +138,8 @@ def build_native_media_part(
     """Validate *raw* bytes via ``NATIVE_MEDIA_SPECS`` and build a native content part."""
     spec = NATIVE_MEDIA_SPECS.get(kind)
     if spec is None or not spec.validate_bytes(raw):
+        return None
+    if kind == "document" and not is_safe_native_pdf_bytes(raw):
         return None
     return spec.build_part(raw, mime_type or spec.default_mime, filename)
 
@@ -285,6 +299,10 @@ def resolve_native_media_file_refs(
         )
         if head is None or not spec.validate_bytes(head):
             continue
+        if kind == "document":
+            raw_pdf = read_file_bounded_nofollow(raw_path, max_bytes=MAX_NATIVE_MEDIA_RAW_BYTES)
+            if raw_pdf is None or not is_safe_native_pdf_bytes(raw_pdf):
+                continue
         filename = entry.get("filename") or Path(raw_path).name
         mime_type = entry.get("mime_type") or spec.default_mime
         seen_targets.add(raw_path)

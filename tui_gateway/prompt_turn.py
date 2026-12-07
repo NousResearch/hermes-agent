@@ -296,9 +296,10 @@ def _route_turn_documents(agent, run_message: Any, docs: list[dict[str, str]]) -
         filename = str(item.get("filename") or _Path(raw_path).name or "document.pdf")
         mime_type = str(item.get("mime_type") or "application/pdf")
         if native_ok and raw_path:
-            from tools.media_io import MAX_NATIVE_MEDIA_RAW_BYTES, is_valid_pdf_bytes, read_file_bounded_nofollow
+            from agent.native_media_refs import is_safe_native_pdf_bytes
+            from tools.media_io import MAX_NATIVE_MEDIA_RAW_BYTES, read_file_bounded_nofollow
             data = read_file_bounded_nofollow(raw_path, max_bytes=MAX_NATIVE_MEDIA_RAW_BYTES)
-            if data is not None and (mime_type != "application/pdf" or is_valid_pdf_bytes(data)):
+            if data is not None and (mime_type != "application/pdf" or is_safe_native_pdf_bytes(data)):
                 doc_parts.append({
                     "type": "document",
                     "mime_type": mime_type,

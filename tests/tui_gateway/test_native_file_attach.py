@@ -177,3 +177,33 @@ def test_youtube_url_ref_skips_when_auxiliary_or_policy_blocked(tmp_path: Path):
         parts_blk, _, handled_blk = collect_turn_native_media(agent, session, prompt, tmp_path)
     assert parts_blk == []
     assert handled_blk == set()
+
+
+def test_secret_pdf_ref_skips_native_attach_and_leaves_ref_unmasked(tmp_path: Path):
+    from agent.native_media_refs import materialize_native_media_records
+
+    secret_pdf = tmp_path / "secret.pdf"
+    secret_pdf.write_bytes(b"%PDF-1.4\n(AKIAIOSFODNN7EXAMPLE)\n%%EOF\n")
+    clean_pdf = tmp_path / "clean.pdf"
+    clean_pdf.write_bytes(b"%PDF-1.4\n(quarterly revenue summary)\n%%EOF\n")
+
+    session = _make_session()
+    agent = _make_agent("gemini", "gemini-2.5-flash")
+    prompt = "Compare @file:clean.pdf and @file:secret.pdf"
+
+    with patch("hermes_cli.config.load_config", return_value={}):
+        parts, notes, handled = collect_turn_native_media(agent, session, prompt, tmp_path)
+
+    assert len(parts) == 1
+    assert parts[0]["type"] == "document" and parts[0]["filename"] == "clean.pdf"
+    assert len(notes) == 1 and "clean.pdf" in notes[0]
+    masked = mask_handled_file_refs(prompt, handled)
+    assert "@file:clean.pdf" not in masked
+    assert "@file:secret.pdf" in masked
+
+    # Defense-in-depth: direct materialization also rejects a secret-bearing PDF
+    mat_parts, mat_skipped = materialize_native_media_records(
+        [{"kind": "document", "path": str(secret_pdf), "mime_type": "application/pdf", "filename": "secret.pdf"}]
+    )
+    assert mat_parts == []
+    assert len(mat_skipped) == 1

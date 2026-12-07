@@ -5,6 +5,8 @@ only the daemon WebSocket write is stubbed.
 """
 import asyncio
 import copy
+import json
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -42,6 +44,7 @@ def simplex(tmp_path, monkeypatch):
 
     async def send(command):
         sent.append(command)
+        return True
     adapter._send_fire_and_forget = send
 
     async def capture(event):
@@ -252,3 +255,24 @@ async def test_unauthorized_non_audio_file_is_never_requested_or_parked(simplex,
     # Still dispatched (text-only) so the runner's deny/pairing flow executes.
     assert [e.source.user_id for e in events] == [str(STRANGER)]
     assert events[0].media_urls == []
+
+
+@pytest.mark.asyncio
+async def test_failed_freceive_write_is_retried_and_successful_write_is_not(simplex):
+    """A /freceive whose WebSocket write failed must not mark the transfer as requested."""
+    from plugins.platforms.simplex.adapter import SimplexAdapter
+    adapter, _sent, _events = simplex
+    adapter._send_fire_and_forget = SimplexAdapter._send_fire_and_forget.__get__(adapter)
+    item = _chat_item(OWNER, file_id=7, file_name="voice.m4a", msg_type="voice", text="")
+
+    adapter._ws = AsyncMock()
+    adapter._ws.send.side_effect = OSError("socket closed")
+    await _descr_ready(adapter, copy.deepcopy(item), 7)
+
+    adapter._ws = AsyncMock()  # replacement socket
+    await adapter._handle_event({"resp": {"type": "newChatItems", "chatItems": [copy.deepcopy(item)]}})
+    await adapter._handle_event({"resp": {"type": "newChatItems", "chatItems": [copy.deepcopy(item)]}})
+
+    cmds = [json.loads(c.args[0])["cmd"] for c in adapter._ws.send.await_args_list]
+    assert cmds == ["/freceive 7"]
+    await adapter.disconnect()

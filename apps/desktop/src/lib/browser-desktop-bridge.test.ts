@@ -12,6 +12,7 @@ import { desktopGit } from './desktop-git'
 import { openLink } from './external-link'
 import { resolveDesktopGatewayWsUrl } from './gateway-ws-url'
 import { downloadGatewayMediaFile, resolveMediaPlaybackSrc } from './media'
+import { syncTerminalAvailability } from './terminal-availability'
 
 type MutableWindow = Window & {
   __HERMES_AUTH_REQUIRED__?: boolean
@@ -33,6 +34,7 @@ afterEach(() => {
   clearWebappSession()
   Reflect.deleteProperty(win, 'hermesDesktop')
   document.documentElement.removeAttribute('data-hermes-desktop-host')
+  syncTerminalAvailability()
   Reflect.deleteProperty(navigator, 'clipboard')
   window.history.replaceState(null, '', '/#/')
   $connection.set(null)

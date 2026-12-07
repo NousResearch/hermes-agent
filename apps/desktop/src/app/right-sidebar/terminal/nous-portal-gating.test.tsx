@@ -27,6 +27,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { registry } from '@/contrib/registry'
 import { I18nProvider } from '@/i18n'
 import { allKeybindActions, keybindActionAvailable } from '@/lib/keybinds/actions'
+import { syncTerminalAvailability } from '@/lib/terminal-availability'
 import { applyAppearance } from '@/store/appearance-apply'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { applyDesktopLayoutPreset, layoutPickOpens, revealDesktopPane } from '@/store/pane-focus'
@@ -51,6 +52,8 @@ function setNousPortalBootstrap(disabled: boolean): void {
   } else {
     delete win.__HERMES_HOST_TERMINAL__
   }
+
+  syncTerminalAvailability()
 }
 
 function clearHostGlobals(): void {
@@ -60,6 +63,7 @@ function clearHostGlobals(): void {
   delete win.__HERMES_AUTH_REQUIRED__
   delete win.__HERMES_HOST_TERMINAL__
   delete window.document.documentElement.dataset.hermesDesktopHost
+  syncTerminalAvailability()
 }
 
 const routerWrapper = ({ children }: { children: ReactNode }) => createElement(MemoryRouter, null, children)

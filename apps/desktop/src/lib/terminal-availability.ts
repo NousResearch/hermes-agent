@@ -1,4 +1,4 @@
-import type { ReadableAtom } from 'nanostores'
+import { atom, type ReadableAtom } from 'nanostores'
 
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import { type BrowserHostGlobals } from '@/lib/platform'
@@ -29,50 +29,10 @@ export function isLayoutAvailable(id: string): boolean {
   return isTerminalAvailable() || !TERMINAL_ONLY_LAYOUT_IDS.has(id)
 }
 
-const listeners = new Set<() => void>()
+const $terminalAvailableState = atom(isTerminalAvailable())
+
+export const $terminalAvailable: ReadableAtom<boolean> = $terminalAvailableState
 
 export function syncTerminalAvailability(): void {
-  for (const listener of listeners) {
-    listener()
-  }
-}
-
-/**
- * Live-reading atom for `declareKeybindAvailability`. Reads `isTerminalAvailable()`
- * on demand and notifies subscribers whenever `syncTerminalAvailability()` fires
- * (e.g. once `installBrowserDesktopBridge()` writes the browser-host marker).
- */
-export const $terminalAvailable: ReadableAtom<boolean> = {
-  get: isTerminalAvailable,
-  get init() {
-    return isTerminalAvailable()
-  },
-  get lc() {
-    return listeners.size
-  },
-  listen: listener => {
-    let prev = isTerminalAvailable()
-    const wrapped = () => {
-      const next = isTerminalAvailable()
-
-      listener(next, prev)
-      prev = next
-    }
-
-    listeners.add(wrapped)
-
-    return () => {
-      listeners.delete(wrapped)
-    }
-  },
-  notify: () => syncTerminalAvailability(),
-  off: () => undefined,
-  subscribe: listener => {
-    listener(isTerminalAvailable(), undefined)
-
-    return $terminalAvailable.listen(listener)
-  },
-  get value() {
-    return isTerminalAvailable()
-  }
+  $terminalAvailableState.set(isTerminalAvailable())
 }

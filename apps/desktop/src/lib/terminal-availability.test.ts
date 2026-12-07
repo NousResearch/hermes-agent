@@ -33,6 +33,7 @@ afterEach(() => {
   delete win.__HERMES_UI_SURFACE__
   delete document.documentElement.dataset.hermesDesktopHost
   Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+  syncTerminalAvailability()
 })
 
 describe('terminal-availability', () => {
@@ -52,6 +53,7 @@ describe('terminal-availability', () => {
     hostWindow().__HERMES_UI_SURFACE__ = 'webapp'
     hostWindow().__HERMES_HOST_TERMINAL__ = false
     setOrigin('http://127.0.0.1:9120')
+    syncTerminalAvailability()
 
     expect(isTerminalAvailable()).toBe(false)
     expect($terminalAvailable.get()).toBe(false)
@@ -79,14 +81,21 @@ describe('terminal-availability', () => {
     expect(isTerminalAvailable()).toBe(true)
   })
 
-  it('notifies $terminalAvailable listeners on syncTerminalAvailability()', () => {
+  it('notifies $terminalAvailable listeners only when syncTerminalAvailability() changes availability', () => {
     const listener = vi.fn()
     const unsubscribe = $terminalAvailable.listen(listener)
+
+    syncTerminalAvailability()
+    expect(listener).not.toHaveBeenCalled()
 
     hostWindow().__HERMES_HOST_TERMINAL__ = false
     syncTerminalAvailability()
 
-    expect(listener).toHaveBeenCalledWith(false, true)
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(listener.mock.calls[0]?.slice(0, 2)).toEqual([false, true])
+
+    syncTerminalAvailability()
+    expect(listener).toHaveBeenCalledTimes(1)
     unsubscribe()
   })
 })

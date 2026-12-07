@@ -854,7 +854,29 @@ class TestBrowserExec:
         assert result["output"] == ""
         assert result["screenshot_path"] == str(shot)
         assert secret not in result.get("stderr", "")
-        assert result["stderr"]
+        # The sentinel, not merely "the literal is absent": the log mask keeps head/tail
+        # fragments of the real value, so a bare `not in` passes on a mask that still leaks.
+        assert "«redacted:" in result["stderr"]
+
+    def test_workspace_log_masks_assignment_shaped_credentials(self, tmp_path, monkeypatch):
+        """file_read alone disarms the ENV/JSON assignment passes; the log path must keep them."""
+        workspace = tmp_path / "task-workspace"
+        workspace.mkdir()
+        # Built from parts: a token-shaped literal in source gets masked in transit.
+        opaque = "Qz" + "8Lm" + "4Rt" + "9Wv" + "2Xy" + "7Nb" + "5Kc"
+        (workspace / "run.log").write_text(f"api_key={opaque}\n")
+        diagnostic = bu_cli._workspace_failure_diagnostic(str(workspace), 0)
+        assert opaque not in diagnostic
+        assert "***" in diagnostic or "«redacted" in diagnostic
+
+    def test_workspace_log_keeps_ordinary_config_values_readable(self, tmp_path, monkeypatch):
+        """Masking must not eat the integers a failure log exists to show."""
+        workspace = tmp_path / "task-workspace"
+        workspace.mkdir()
+        (workspace / "run.log").write_text("max_tokens=4096 port=10100 attempts=3\n")
+        diagnostic = bu_cli._workspace_failure_diagnostic(str(workspace), 0)
+        assert "max_tokens=4096" in diagnostic
+        assert "port=10100" in diagnostic
 
     def test_nonzero_with_normal_stderr_does_not_replace_it(self, tmp_path, monkeypatch):
         cli = _fake_cli(tmp_path, 'cat > /dev/null\necho "ordinary error" >&2\nexit 1\n')

@@ -335,6 +335,22 @@ def _find_screenshot(stdout: str, since: float, *, stderr: str = "",
     return None
 
 
+def _redact_workspace_log(text: str) -> str:
+    """Mask workspace log content at file-read strength, then at log strength.
+
+    One mode alone is wrong here. ``force=True`` alone keeps 6 head / 4 tail characters of a
+    prefix-matched credential — a fragment the canonical file-read path never shows, and a shape
+    an agent can write back into ``config.yaml`` as a dead key (#35519). Switching to
+    ``file_read=True`` fixes that but implies ``code_file``, which *disarms* the ENV/JSON
+    assignment passes: ``api_key=<opaque value>`` would come back in cleartext, weaker than the
+    log mask it replaced. ``secret_file=True`` re-arms those passes but also masks ordinary
+    integers such as ``max_tokens=4096``, destroying the diagnostic this function exists to
+    return. Running the file-read pass first and the log pass second yields all three: sentinel
+    for prefix-matched credentials, assignment masking, and readable non-secret values.
+    """
+    return redact_sensitive_text(redact_sensitive_text(text, force=True, file_read=True), force=True)
+
+
 def _workspace_failure_diagnostic(workspace: Optional[str], since: float) -> str:
     """Read a bounded tail from the newest recent stderr/log in this task workspace."""
     if not workspace:
@@ -351,7 +367,7 @@ def _workspace_failure_diagnostic(workspace: Optional[str], since: float) -> str
                     stream.seek(max(0, stream.tell() - _STDERR_CAP_CHARS * 4))
                     text = stream.read().decode("utf-8", errors="replace")[-_STDERR_CAP_CHARS:]
                 if text.strip():
-                    return redact_sensitive_text(text.strip(), force=True)
+                    return _redact_workspace_log(text.strip())
             except OSError:
                 continue
     except OSError:

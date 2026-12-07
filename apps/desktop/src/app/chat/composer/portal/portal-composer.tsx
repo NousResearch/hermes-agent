@@ -191,41 +191,45 @@ export function PortalComposer(props: PortalComposerProps) {
               <ReasoningPill disabled={disabled} model={model} />
             </div>
           )}
-          <div className="portal-composer-voice" data-slot="portal-composer-voice">
-            <PortalMicButton disabled={disabled} onDictate={() => { setTouched(true); onDictate() }} status={dictation.status} />
-            <PortalVoiceOptionsMenu
-              autoSpeak={autoSpeak}
-              disabled={disabled}
-              onToggleAutoSpeak={onToggleAutoSpeak}
-              profile={profile}
-            />
-          </div>
-          <div className="portal-composer-more-slot">
-            <PortalMoreMenu
-              autoSpeak={autoSpeak}
-              disabled={disabled}
-              model={model}
-              onToggleAutoSpeak={onToggleAutoSpeak}
-              profile={profile}
-            />
-          </div>
-          <div className="portal-composer-trail flex items-center" data-slot="composer-trailing-actions">
-            <ContribSlot area={COMPOSER_AREAS.actions} />
-            <PortalPrimaryActions
-              busy={busy}
-              canSteer={canSteer}
-              canSubmit={canSubmit}
-              cardWaiting={cardWaiting}
-              disabled={disabled}
-              hasComposerPayload={hasComposerPayload}
-              onQueue={onQueue}
-              onStartConversation={() => {
-                setTouched(true)
-                onStartConversation()
-              }}
-              onSteer={onSteer}
-              onStop={onStop}
-            />
+          {/* Mic · `…` · primary move as one unit: when the lane wraps, the model pill keeps a line
+              of its own instead of stranding Send under it. */}
+          <div className="portal-composer-actions">
+            <div className="portal-composer-voice" data-slot="portal-composer-voice">
+              <PortalMicButton disabled={disabled} onDictate={() => { setTouched(true); onDictate() }} status={dictation.status} />
+              <PortalVoiceOptionsMenu
+                autoSpeak={autoSpeak}
+                disabled={disabled}
+                onToggleAutoSpeak={onToggleAutoSpeak}
+                profile={profile}
+              />
+            </div>
+            <div className="portal-composer-more-slot">
+              <PortalMoreMenu
+                autoSpeak={autoSpeak}
+                disabled={disabled}
+                model={model}
+                onToggleAutoSpeak={onToggleAutoSpeak}
+                profile={profile}
+              />
+            </div>
+            <div className="portal-composer-trail flex items-center" data-slot="composer-trailing-actions">
+              <ContribSlot area={COMPOSER_AREAS.actions} />
+              <PortalPrimaryActions
+                busy={busy}
+                canSteer={canSteer}
+                canSubmit={canSubmit}
+                cardWaiting={cardWaiting}
+                disabled={disabled}
+                hasComposerPayload={hasComposerPayload}
+                onQueue={onQueue}
+                onStartConversation={() => {
+                  setTouched(true)
+                  onStartConversation()
+                }}
+                onSteer={onSteer}
+                onStop={onStop}
+              />
+            </div>
           </div>
         </div>
       )}

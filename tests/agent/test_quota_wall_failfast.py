@@ -130,3 +130,23 @@ def test_no_pending_fallback_keeps_retrying_primary():
 def test_quota_wall_failfast_due_gating(reason, delay_s, expected):
     reset_at = time.time() + delay_s if delay_s is not None else None
     assert quota_wall_failfast_due(reason, reset_at) is expected
+
+
+@pytest.mark.parametrize(
+    ("configured", "delay_s", "expected"),
+    [
+        (7200, 3600, False),
+        (7200, 7300, True),
+        (10, 30, True),
+        (0, 30, True),
+        ("not-a-number", 3600, True),  # invalid config fails open to the 600 s default
+        (-5, 3600, True),
+    ],
+)
+def test_quota_wall_failfast_threshold_from_config(configured, delay_s, expected):
+    reset_at = time.time() + delay_s
+    with patch(
+        "hermes_cli.config.load_config",
+        return_value={"fallback": {"quota_wall_failfast_seconds": configured}},
+    ):
+        assert quota_wall_failfast_due(FailoverReason.rate_limit, reset_at) is expected

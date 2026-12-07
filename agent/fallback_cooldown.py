@@ -63,6 +63,21 @@ def switch_deferred_by_reset(agent, reason: FailoverReason | None, reset_at) -> 
 _QUOTA_WALL_FAILFAST_RESET_SECONDS = 600
 
 
+def _quota_wall_failfast_threshold() -> float:
+    """``fallback.quota_wall_failfast_seconds`` (default 600): a provider reset farther out
+    than this cannot be out-waited inside the retry budget. 0 = any future reset qualifies.
+    Fail-open to the default on a missing/invalid value, like the shipped constant behaved."""
+    try:
+        from hermes_cli.config import load_config
+        raw = (load_config() or {}).get("fallback", {}).get("quota_wall_failfast_seconds")
+        if raw is None:
+            return _QUOTA_WALL_FAILFAST_RESET_SECONDS
+        threshold = float(raw)
+        return threshold if math.isfinite(threshold) and threshold >= 0 else _QUOTA_WALL_FAILFAST_RESET_SECONDS
+    except Exception:
+        return _QUOTA_WALL_FAILFAST_RESET_SECONDS
+
+
 def quota_wall_failfast_due(reason: FailoverReason | None, reset_at) -> bool:
     """True when a rate-limit/billing failure carries a provider-declared reset far beyond
     the retry horizon (#117806): re-hammering the same exhausted primary cannot succeed
@@ -73,7 +88,7 @@ def quota_wall_failfast_due(reason: FailoverReason | None, reset_at) -> bool:
     if reason not in _RATE_LIMIT_FAILOVER_REASONS:
         return False
     delay = _provider_reset_delay(reset_at)
-    return delay is not None and delay > _QUOTA_WALL_FAILFAST_RESET_SECONDS
+    return delay is not None and delay > _quota_wall_failfast_threshold()
 
 
 def _on_primary_route(agent) -> bool:

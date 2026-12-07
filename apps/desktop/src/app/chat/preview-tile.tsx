@@ -29,6 +29,7 @@ import {
   revealTreePane,
   treePanesWithPrefix
 } from '@/components/pane-shell/tree/store'
+import { holdTabOpeners } from '@/components/pane-shell/tree/tab-opener'
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { FileTypeIcon } from '@/components/ui/file-type-icon'
 import { ToolIcon } from '@/components/ui/tool-icon'
@@ -311,15 +312,19 @@ export function watchPreviewTiles(): void {
       // remember the chat that owned the open and hand its group back below.
       const chatPane = $focusedTreePaneId.get()
 
-      openOverviewPane()
-      revealTreePane(OVERVIEW_PANE_ID)
-      prepareDeveloperToolPanel(paneId)
+      // One open for opener tracking: fronting the Overview on the way must not
+      // make it the preview's opener (closing the preview returns to its opener).
+      holdTabOpeners(() => {
+        openOverviewPane()
+        revealTreePane(OVERVIEW_PANE_ID)
+        prepareDeveloperToolPanel(paneId)
 
-      if (chatPane && chatPane !== paneId) {
-        revealTreePane(chatPane)
-      }
+        if (chatPane && chatPane !== paneId) {
+          revealTreePane(chatPane)
+        }
 
-      revealTreePane(paneId)
+        revealTreePane(paneId)
+      }, () => $layoutTree.get())
 
       return
     }

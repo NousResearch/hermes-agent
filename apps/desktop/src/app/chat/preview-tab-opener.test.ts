@@ -6,12 +6,11 @@ vi.mock('./right-rail/preview-console-store', () => ({ forgetPreviewConsole: () 
 
 import '@/store/session-states'
 
-import { findGroup, group, split } from '@/components/pane-shell/tree/model'
+import { findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
 import {
   $layoutTree,
   activateTreePane,
   declareDefaultTree,
-  moveTreePane,
   noteActiveTreeGroup,
   watchContributedPanes
 } from '@/components/pane-shell/tree/store'
@@ -39,49 +38,46 @@ beforeAll(() => {
   watchPreviewTiles()
 })
 
-// The real stores plus the preview-tile watchers: closing the tab lets the tree
-// pick (its opener rule, else its neighbour), and the store's re-select and its
-// reveal must follow that pick instead of choosing the slot neighbour itself.
+// The real stores plus the preview-tile watchers on the wide portal: `openPreview` docks the
+// tab in the side panel and its reveal fronts the Overview on the way to the preview. Closing
+// the tab must return to the tab it was opened from, and the store's re-select (and its
+// reveal) must follow what the tree fronted rather than choosing the slot neighbour.
 it('closing a preview opened from A in [A, B, C] selects and fronts A; once forgotten, the tree and store agree', () => {
-  for (const id of ['workspace', 'tool']) {
+  for (const id of ['workspace', 'portal-overview', 'tool']) {
     registry.register({ area: 'panes', data: { placement: 'main' }, id, render: () => null, title: id })
   }
 
   declareDefaultTree(group(['workspace'], { active: 'workspace', id: 'main' }))
   $selectedStoredSessionId.set('primary')
 
-  for (const name of ['a', 'b', 'c', 'd', 'e']) {
+  for (const name of ['a', 'b', 'c']) {
     openPreview(file(name))
   }
 
-  const panel = () => findGroup($layoutTree.get()!, 'panel')!
-  // The wide portal's side panel: every preview is one of its tabs.
+  const panel = () => findGroupOfPane($layoutTree.get()!, paneOf('a'))!
   $layoutTree.set(
     split('row', [
       group(['workspace'], { active: 'workspace', id: 'main' }),
-      group([paneOf('a'), paneOf('b'), paneOf('c'), 'tool'], { active: paneOf('a'), id: 'panel' }),
-      group([paneOf('d'), paneOf('e')], { active: paneOf('d'), id: 'parked' })
+      group(['portal-overview', paneOf('a'), paneOf('b'), paneOf('c'), 'tool'], { active: paneOf('a'), id: 'panel' })
     ])
   )
   noteActiveTreeGroup('panel')
   selectRightRailTab(tabId('a'))
 
-  // D opens from A: appended to the panel and fronted.
-  moveTreePane(paneOf('d'), { groupId: 'panel', pos: 'center' })
-  selectRightRailTab(tabId('d'))
+  openPreview(file('d'))
+  expect(panel().panes).toContain(paneOf('d'))
+  expect(panel().active).toBe(paneOf('d'))
   closeRightRailTab(tabId('d'))
 
   expect($rightRailActiveTabId.get()).toBe(tabId('a'))
   expect(panel().active).toBe(paneOf('a'))
 
-  // E opens from A, the user visits the tool tab and comes back: the store keeps no opener of
-  // its own, so it cannot pick a tab the tree did not.
-  moveTreePane(paneOf('e'), { groupId: 'panel', pos: 'center' })
-  selectRightRailTab(tabId('e'))
-  activateTreePane('panel', 'tool')
-  activateTreePane('panel', paneOf('e'))
+  // E opens from A, the user visits the tool tab and comes back: the opener is forgotten, and
+  // the selection names whatever the tree fronted.
+  openPreview(file('e'))
+  activateTreePane(panel().id, 'tool')
+  activateTreePane(panel().id, paneOf('e'))
   closeRightRailTab(tabId('e'))
 
-  // Whatever the tree fronted, the selection names that same tab (no reveal overriding it).
   expect(`preview-tile:${$rightRailActiveTabId.get()}`).toBe(panel().active)
 })

@@ -624,8 +624,9 @@ def _drop_replaced_route_pins(params, config):
             model.pop(stale, None)
     elif 'base_url' in params and _route_key(params['base_url']) != _route_key(model_route(config.get('model'))[1]):
         # The same provider at another endpoint (a model alias with its own base_url): the profile's
-        # credential pins were declared for its own endpoint and are never sent to this one (#161848).
-        for stale in ('api_key', 'api', 'api_key_from', 'key_env', 'api_key_env'):
+        # credential pins were declared for its own endpoint and are never sent to this one (#161848);
+        # its wire and context window were declared for that endpoint's model, so they go too.
+        for stale in ('api_mode', 'context_length', 'api_key', 'api', 'api_key_from', 'key_env', 'api_key_env'):
             config.setdefault('model', {}).pop(stale, None)
 
 

@@ -104,3 +104,14 @@ def test_cli_model_round_trip_between_an_entry_and_an_alias_runs_each_route_with
             _, turn = _resolve_policy_agent_runtime(runner, state["policy"], fallback=False)
             assert turn["base_url"].rstrip("/") == url.rstrip("/"), f"/model {typed}: turn ran on another endpoint"
             assert (turn["api_key"] == "sk-key-a") == (url == A_URL), f"/model {typed}: entry key at the wrong host"
+
+
+def test_launch_at_another_endpoint_drops_the_profiles_wire_and_window_pins():
+    from gateway.session_policy import _drop_replaced_route_pins
+    config = {"model": {"provider": "custom", "base_url": A_URL, "api_mode": "anthropic_messages",
+                        "context_length": 200000, "key_env": "ENTRY_A_SECRET"}}
+    _drop_replaced_route_pins({"provider": "custom", "base_url": B_URL}, config)
+    assert not {"api_mode", "context_length", "key_env"} & set(config["model"])
+    same = {"model": {"provider": "custom", "base_url": A_URL, "api_mode": "anthropic_messages"}}
+    _drop_replaced_route_pins({"provider": "custom", "base_url": A_URL}, same)
+    assert same["model"]["api_mode"] == "anthropic_messages"

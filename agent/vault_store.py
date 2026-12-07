@@ -91,12 +91,21 @@ def normalize_otp_secret(value: str) -> str:
     """Accept a raw base32 seed or an ``otpauth://totp/...`` URI. Returns the canonical stored form:
     the bare uppercase base32 seed, followed by ``|digits|period|algo`` ONLY when the URI departs from
     the RFC 6238 defaults (6 / 30 / SHA1), so a plain seed stays a plain seed. Non-default parameters
-    are honoured, not dropped: an 8-digit or 60-second authenticator would otherwise get wrong codes."""
+    are honoured, not dropped: an 8-digit or 60-second authenticator would otherwise get wrong codes.
+    The canonical form itself is accepted too (idempotent), so re-validating a stored item on edit
+    keeps its non-default parameters."""
     value = (value or "").strip()
     if not value:
         return ""
     digits, period, algo = 6, 30, "SHA1"
-    if value.lower().startswith("otpauth://"):
+    if "|" in value:
+        canonical = re.fullmatch(r"([A-Za-z2-7]+)\|([0-9]+)\|([0-9]+)\|([A-Za-z0-9]+)", value)
+        if not canonical:
+            raise VaultError("authenticator key must be a base32 secret or an otpauth:// URI")
+        value, digits, period, algo = canonical[1], int(canonical[2]), int(canonical[3]), canonical[4].upper()
+        if digits not in (6, 7, 8) or period <= 0 or algo not in _OTP_ALGOS:
+            raise VaultError("unsupported authenticator parameters (digits 6-8, period > 0, SHA1/SHA256/SHA512)")
+    elif value.lower().startswith("otpauth://"):
         from urllib.parse import parse_qs, urlparse
         parsed = urlparse(value)
         if parsed.netloc.lower() != "totp":

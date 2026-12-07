@@ -181,7 +181,7 @@ def _(rid, params: dict) -> dict:
     Params: ``id``, ``label?``, ``origin?``, ``secret?`` (dict). ``kind`` is fixed at creation.
     Result: ``{id}`` — metadata only. Exception text is scrubbed of secret values.
     """
-    from agent.vault_store import get_vault_store, scrub_secret_from_text
+    from agent.vault_store import VaultError, get_vault_store, scrub_secret_from_text
 
     item_id = str(params.get("id") or "")
     if not item_id:
@@ -198,8 +198,10 @@ def _(rid, params: dict) -> dict:
             secret=secret,
         )
         return _ok(rid, {"id": meta.id})
-    except Exception as e:
+    except VaultError as e:
         # VaultError messages are metadata-safe by contract, but scrub anyway (as vault.add does).
+        return _err(rid, 5095, scrub_secret_from_text(str(e), secret))
+    except Exception as e:  # health: allow BLE001 -- any store failure becomes a scrubbed RPC error, as in vault.add
         return _err(rid, 5095, scrub_secret_from_text(str(e), secret))
 
 

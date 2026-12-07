@@ -760,6 +760,27 @@ class TestDeferredCallSchemaProbe:
         assert result.get("ok") is True
         assert result.get("doc") == "abc"
 
+    def test_stringified_entry_preserves_text_through_dispatch(self, request):
+        from tools import calls as call_path
+        from tools.registry import registry
+
+        name = "mcp_probe_document_text"
+        toolset = "mcp-probe-document-text"
+        calls = []
+        self._register_schema(name, toolset, {
+            "type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"],
+        }, calls)
+        request.addfinalizer(lambda: registry.deregister(name))
+        text = "Exercise:\n" + r"\(\frac{10}{3}x + \frac{13}{2}\)"
+        entry = json.dumps({"name": name, "arguments": {"text": text}}).replace("\\n", "\n")
+
+        result = json.loads(call_path.handle_function_call(
+            "tool_call", {"calls": [entry]}, enabled_toolsets=[toolset],
+        ))
+
+        assert result.get("ok") is True, result
+        assert calls == [{"text": text}]
+
     def test_invalid_enum_is_blocked_before_dispatch(self):
         from tools import calls as call_path
 

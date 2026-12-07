@@ -163,6 +163,8 @@ def test_normalize_accepts_literal_newlines_inside_string_values(parse_site):
         ({"calls": [{"name": "tool_search"}]}, "itself a bridge tool"),
         ({"calls": [{"name": "x", "arguments": "not json {"}]}, "not valid JSON"),
         ({"calls": [{"name": "x", "arguments": 42}]}, "must be an object"),
+        ({"calls": [{"name": "x"}, "{"]}, "calls[1] is not valid JSON"),
+        ({"calls": [json.dumps(json.dumps({"name": "x"}))]}, "calls[0] must be an object"),
         ({"calls": "nope"}, "not valid JSON"),
         ({"calls": json.dumps({"query": "x"})}, "requires a 'name'"),
     ],

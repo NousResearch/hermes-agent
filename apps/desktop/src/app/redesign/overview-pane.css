@@ -40,6 +40,22 @@
   }
 }
 
+/* Simple mode's headerless overview-only panel keeps its "+" (the strip that carries it is hidden):
+   the pane's top-end corner, at the chat column's floating toggle inset, above the drag band and
+   clear of caption buttons. */
+:root[data-shell='portal'] .portal-panel-floating-tools {
+  position: absolute;
+  z-index: var(--portal-layer-stage-overlay);
+  inset-block-start: 0.5rem;
+  inset-inline-end: 0.75rem;
+  display: flex;
+  -webkit-app-region: no-drag;
+}
+
+:root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] > .portal-panel-floating-tools {
+  inset-inline-end: max(0.75rem, calc(var(--window-controls-right, 0px) + 0.5rem));
+}
+
 .portal-overview-inner {
   display: flex;
   width: 100%;

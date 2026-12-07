@@ -310,15 +310,14 @@ def mount_spa(application: FastAPI):
             # No spelling of the entry document may bypass bootstrap or policy.
             return _serve_index(request, prefix)
         # Prevent path traversal via url-encoded sequences (%2e%2e/)
-        resolved_path = file_path.resolve()
+        resolved_path = file_path.resolve()  # codeql[py/path-injection]
         if (
             full_path
             and resolved_path.is_relative_to(dist.resolve())
-            and resolved_path.exists()
-            and resolved_path.is_file()
+            and resolved_path.is_file()  # codeql[py/path-injection]
         ):
             headers = _NO_STORE if full_path in NO_STORE_STATIC_FILES else None
-            return FileResponse(resolved_path, headers=headers)
+            return FileResponse(resolved_path, headers=headers)  # codeql[py/path-injection]
         if is_static_asset_path(full_path):
             font = public_font_file(dist, WEB_DIST, full_path)
             if font is not None:

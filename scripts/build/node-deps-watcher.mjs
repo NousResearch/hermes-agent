@@ -61,7 +61,7 @@ const signal = (pid, name) => {
 };
 function end(roots) {
   if (process.platform === 'win32') {
-    for (const pid of roots) spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' });
+    for (const pid of roots) spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' }); // NOSONAR -- win32 system binary via PATH by design; dev-only watcher
   } else {
     const seen = new Set();
     for (let fresh = [...roots]; fresh.length; fresh = [...tree(roots)].filter(pid => !seen.has(pid))) {

@@ -98,7 +98,7 @@ def deny_path_under(resolved: str | Path, base: str | Path) -> bool:
 
 _PSEUDO_FILESYSTEM_WRITE_ROOTS = ("/dev", "/proc", "/sys")
 # Ordinary tmpfs scratch under /dev that programs legitimately write files into.
-_DEV_SCRATCH_ROOT = "/dev/shm"
+_DEV_SCRATCH_ROOT = "/dev/shm"  # NOSONAR -- string-compared only below; never a temp-file path
 
 
 def is_pseudo_filesystem_write_path(path: str) -> bool:

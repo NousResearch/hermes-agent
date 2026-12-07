@@ -80,7 +80,7 @@ function holdSlots({ python = 'python3', args = [] }) {
     try {
       // -I: an activated environment's PYTHONPATH/PYTHONHOME must not reach the system python3.
       const argv = ['-I', HELPER, 'hold', '--max', max, '--label', process.cwd(), '--hint', HINT, ...args]
-      child = spawn(python, argv, { stdio: ['pipe', 'pipe', 'inherit'] })
+      child = spawn(python, argv, { stdio: ['pipe', 'pipe', 'inherit'] }) // NOSONAR -- python3 from PATH by design; -I isolates the env (above)
     } catch (error) {
       fallBack(String(error))
       return

@@ -285,6 +285,12 @@ async function recordedNotifierTab(notifierId) {
 self.addEventListener('install', () => self.skipWaiting())
 
 self.addEventListener('message', event => {
+  // Only this worker's own origin may drive notifier bookkeeping; an empty
+  // origin is how browsers deliver client messages to a service worker.
+  if (event.origin && event.origin !== self.location.origin) {
+    return
+  }
+
   if (event.data?.type !== CLIENT_ID_QUERY) {
     return
   }

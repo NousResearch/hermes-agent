@@ -673,7 +673,7 @@ def _open_public_response(request_or_url, *, timeout: float, label: str):
         raise ValueError(f"{label} redirected outside HTTPS")
     opener = urllib.request.build_opener(
         _HttpsOnlyRedirectHandler(label),
-        urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+        urllib.request.HTTPSHandler(context=ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH)),
     )
     try:
         response = opener.open(request_or_url, timeout=timeout)

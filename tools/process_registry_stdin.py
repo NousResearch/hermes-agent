@@ -3,12 +3,14 @@ many EOFs end a PTY reader's input once the agent closes it.
 
 PTY EOF (POSIX canonical mode): at the start of a line one EOF (Ctrl-D) makes the reader's
 ``read()`` return 0. After a partial line it only hands the pending bytes to the reader, which then
-reads again and blocks, so a second EOF is what reports end of input. Whether the last write ended
-the line depends on the terminal's own settings (``ICRNL`` makes a CR end it), so they are read at
-close time; in raw mode the EOF character is plain data and is never doubled.
+reads again and blocks, so a second EOF is what reports end of input. Whether a line is pending
+depends on the edits and the terminal's own settings (erase/kill characters, ``ICRNL``/``IGNCR``), so
+each write is replayed through the settings in force when it is sent; in raw mode the EOF character
+is plain data and is never doubled.
 """
 import importlib.util
 import sys
+import threading
 
 try:
     import termios
@@ -63,27 +65,123 @@ def stdin_unavailable_error(session) -> str:
             "Relaunch it with terminal(background=true, pty=true) to send input.")
 
 
+_line_lock = threading.Lock()  # the reader thread (query replies) and write_stdin both record writes
+
+
 def record_pty_write(pty, raw: bytes) -> None:
-    """Remember the last byte written to a POSIX PTY (an empty write changes nothing)."""
-    if raw:
-        pty._hermes_last_byte = raw[-1:]
+    """Replay a write through the line discipline the PTY has now, keeping its pending edit buffer.
+
+    The last byte alone does not say whether a line is pending: an erased character leaves the buffer
+    empty, and ``IGNCR`` drops a trailing CR. ``None`` = settings unreadable (close sends one EOF)."""
+    if not raw or termios is None:
+        return
+    try:
+        attrs = termios.tcgetattr(pty.fd)
+    except (termios.error, OSError, AttributeError, ValueError):
+        attrs = None
+    with _line_lock:
+        line = getattr(pty, "_hermes_line", bytearray())
+        if attrs is None:
+            line = None
+        elif not attrs[3] & termios.ICANON:
+            line = bytearray()  # raw mode: every byte is readable at once, nothing pends
+        elif line is not None:
+            _canonical_feed(line, raw, attrs)
+        pty._hermes_line = line
+
+
+def _cc(cc, index_name: str) -> int | None:
+    index = getattr(termios, index_name, None)
+    value = cc[index] if index is not None and index < len(cc) else None
+    value = value[0] if isinstance(value, bytes) else value
+    return value or None  # 0 is _POSIX_VDISABLE
+
+
+def _canonical_feed(line: bytearray, raw: bytes, attrs) -> None:
+    """Apply ``raw`` to ``line`` as POSIX canonical input processing would (n_tty's order)."""
+    t = termios
+    if t is None:
+        return
+    iflag, lflag = attrs[0], attrs[3]
+    actions = _control_actions(t, iflag, lflag, attrs[6])
+    utf8 = bool(iflag & getattr(t, "IUTF8", 0))
+    literal = False
+    for c in raw:
+        if iflag & t.ISTRIP:
+            c &= 0x7F
+        if literal:  # the byte after LNEXT is data, unmapped
+            literal = False
+            line.append(c)
+            continue
+        mapped = _map_cr_nl(t, iflag, c)
+        action = "skip" if mapped is None else actions.get(mapped, "add")
+        if action == "lnext":
+            literal = True
+        else:
+            _EDITS[action](line, mapped, utf8)
+
+
+def _control_actions(t, iflag: int, lflag: int, cc) -> dict[int, str]:
+    """Control byte -> edit; later rows win, as n_tty checks flow and signal characters first."""
+    rows = [("VEOF", "end"), ("VEOL", "end"), ("VKILL", "kill"), ("VERASE", "erase")]
+    if lflag & t.IEXTEN:
+        rows += [("VEOL2", "end"), ("VWERASE", "werase"), ("VLNEXT", "lnext")]
+    if lflag & t.ISIG:  # the signal flushes the pending line unless NOFLSH
+        rows += [(name, "skip" if lflag & t.NOFLSH else "kill") for name in ("VINTR", "VQUIT", "VSUSP")]
+    if iflag & t.IXON:
+        rows += [("VSTART", "skip"), ("VSTOP", "skip")]
+    actions = {10: "end"}
+    for name, action in rows:
+        if (value := _cc(cc, name)) is not None:
+            actions[value] = action
+    return actions
+
+
+def _map_cr_nl(t, iflag: int, c: int) -> int | None:
+    if c == 13 and iflag & t.IGNCR:
+        return None
+    if c == 13 and iflag & t.ICRNL:
+        return 10
+    return 13 if c == 10 and iflag & t.INLCR else c
+
+
+def _erase_char(line: bytearray, _c, utf8: bool) -> None:
+    while utf8 and line and line[-1] & 0xC0 == 0x80:  # IUTF8: erase the whole character
+        line.pop()
+    if line:
+        line.pop()
+
+
+def _erase_word(line: bytearray, _c, _utf8) -> None:
+    while line and chr(line[-1]).isspace():
+        line.pop()
+    while line and not chr(line[-1]).isspace():
+        line.pop()
+
+
+_EDITS = {
+    "add": lambda line, c, _utf8: line.append(c),
+    "end": lambda line, _c, _utf8: line.clear(),  # the line is handed to the reader
+    "kill": lambda line, _c, _utf8: line.clear(),
+    "skip": lambda _line, _c, _utf8: None,
+    "erase": _erase_char,
+    "werase": _erase_word,
+}
 
 
 def send_pty_eof(pty) -> None:
-    """End the reader's input: one EOF, plus one more when the pending line is unterminated."""
+    """End the reader's input: one EOF, plus one more when the edit buffer holds an unterminated line."""
     pty.sendeof()
     if _pending_partial_line(pty):
         pty.sendeof()
 
 
 def _pending_partial_line(pty) -> bool:
-    last = getattr(pty, "_hermes_last_byte", b"")
-    if termios is None or not last or last == b"\n":
-        return False
+    line = getattr(pty, "_hermes_line", None)
+    if termios is None or not line:
+        return False  # nothing pending, or unknown settings: keep the single EOF that main always sent
     try:
-        iflag, _oflag, _cflag, lflag, *_rest = termios.tcgetattr(pty.fd)
+        lflag = termios.tcgetattr(pty.fd)[3]
     except (termios.error, OSError, AttributeError, ValueError):
-        return False  # unknown line settings: keep the single EOF that main always sent
-    if not lflag & termios.ICANON:
         return False
-    return not (last == b"\r" and iflag & termios.ICRNL)
+    return bool(lflag & termios.ICANON)

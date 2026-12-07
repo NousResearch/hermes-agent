@@ -175,6 +175,26 @@ def test_pin_hash_keeps_a_one_line_function_around_its_docstring() -> None:
     assert pins.code_hash('def g(x): "Doc."; return x\n', "g") == pins.code_hash('def g(x): "Other."; return x\n', "g")
 
 
+@pytest.mark.parametrize("source", [
+    'def g(x):\n    "Doc."\x0c; return x\n',
+    # Inside a comment or string these are legal anywhere; splitlines() would shift every later line.
+    '# note\x85more\ndef g(x):\n    "Doc."; return x\n',
+    'NOTE = "a\u2028b"\ndef g(x):\n    "Doc."; return x\n',
+])
+def test_pin_hash_lines_match_the_parser_lines(source: str) -> None:
+    """str.splitlines() breaks on \\f, \\x85 and \\u2028, the parser does not: the code after the docstring stays hashed."""
+    assert pins.code_hash(source, "g") != pins.code_hash(source.replace("return x", "return 1"), "g")
+
+
+def test_pin_file_rejects_two_trusted_by_name_entries_with_one_name(tmp_path: Path) -> None:
+    (tmp_path / "mod.py").write_text(SOURCE, encoding="utf-8")
+    pin_file = tmp_path / pins.PIN_FILE
+    pin_file.parent.mkdir(parents=True)
+    entry = {"file": "mod.py", "name": "check", "trusted_for": "x", "trusted_by_name": True, "sha256": ""}
+    pin_file.write_text(json.dumps({"trusted": [entry, {**entry, "file": "other.py"}]}), encoding="utf-8")
+    assert pins.main(["--root", str(tmp_path)]) == 2
+
+
 def test_pin_check_reports_changed_and_missing_then_update_repins(tmp_path: Path, capsys) -> None:
     (tmp_path / "mod.py").write_text(SOURCE, encoding="utf-8")
     pin_file = tmp_path / pins.PIN_FILE
@@ -239,7 +259,16 @@ def test_pin_check_ignores_statements_that_do_not_rebind_the_name(not_a_binding:
     ("pkg/other.py", "class Helper:\n    def check(self, value):\n        return value\n", True),
     ("other.py", "check = str\n", True),
     ("other.py", "from os.path import basename as check\n", True),
+    ("other.py", "def run(value, check=str):\n    return check(value)\n", True),
+    ("other.py", "class Holder:\n    def __init__(self):\n        self.check = str\n", True),
+    ("other.py", "for check in (str,):\n    pass\n", True),
+    ("other.py", "with open(__file__) as check:\n    pass\n", True),
+    ("other.py", "try:\n    pass\nexcept ValueError as check:\n    pass\n", True),
+    ("other.py", "if (check := str):\n    pass\n", True),
+    ("other.py", "from somepkg import check\n", True),
     ("other.py", "from mod import check\n\nprint(check('x'))\n", False),
+    ("pkg/other.py", "from .sibling import check\n", False),
+    ("other.py", "print(check)\nholder.check('x')\n", False),
     ("tests/test_other.py", "def check(value):\n    return value\n", False),
     (".github/codeql/canaries/python/other.py", "def check(value):\n    return value\n", False),
     (".venv/lib/other.py", "def check(value):\n    return value\n", False),
@@ -257,7 +286,7 @@ def test_pin_check_flags_a_lookalike_of_a_name_trusted_in_any_module(
     (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
     (tmp_path / path).write_text(text, encoding="utf-8")
     assert pins.main(root) == int(flagged)
-    assert (f"also defined at {path}:" in capsys.readouterr().out) is flagged
+    assert (f"also bound at {path}:" in capsys.readouterr().out) is flagged
     assert pins.main([*root, "--update"]) == int(flagged), "a lookalike must not be re-pinned away"
 
 

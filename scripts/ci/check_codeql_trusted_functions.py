@@ -146,7 +146,10 @@ def code_hash(source: str, name: str) -> str | None:
         if token.type == tokenize.COMMENT
     }
     kept = []
-    for number, line in enumerate(source.splitlines()[first - 1:node.end_lineno], start=first):
+    # Split only where the parser ends a line: str.splitlines() also breaks on \f, \x85 and \u2028,
+    # which would shift every later line number off the AST's.
+    lines = io.StringIO(source, newline=None).read().split("\n")
+    for number, line in enumerate(lines[first - 1:node.end_lineno], start=first):
         text = line[:comment_at[number]] if number in comment_at else line
         if doc is not None and doc.lineno <= number <= (doc.end_lineno or doc.lineno):
             # Drop only the docstring's own span: code sharing its first or last line
@@ -172,20 +175,48 @@ def _scanned_python_files(root: Path):
         yield from (Path(directory) / f for f in files if f.endswith(".py"))
 
 
-def _lookalike_bindings(tree: ast.Module, name: str) -> list[int]:
-    """Lines that give ``name`` a meaning of their own: a def, an assignment, or an import renamed to it.
+def _is_first_party(node: ast.ImportFrom, root: Path) -> bool:
+    """A relative import, or one whose top-level package is in this tree (and so is scanned itself)."""
+    if node.level or not node.module:
+        return bool(node.level)
+    top = node.module.split(".", 1)[0]
+    return (root / top).is_dir() or (root / f"{top}.py").is_file()
 
-    A plain ``from agent.redact import mask_secret`` re-uses the pinned function and is fine.
+
+def _lookalike_bindings(tree: ast.Module, name: str, root: Path) -> list[int]:
+    """Lines that bind ``name`` to something other than the pinned helper.
+
+    Any store of the name counts: a def or class, an assignment of any shape, a parameter
+    (``def f(mask_secret=identity)``), a loop, ``with``, ``except`` or ``match`` target, an attribute
+    of that name (``self.mask_secret = ...``), an import renamed to it, or an import of it from a
+    third-party package. Importing it from this tree is fine: that module is scanned too, so a
+    lookalike there is caught where it is defined. Not caught: a third-party object whose own method
+    is called ``mask_secret``; the query trusts ``x.mask_secret(...)`` on any ``x``.
     """
     lines = []
     for node in ast.walk(tree):
-        if not isinstance(node, ast.stmt):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            third_party = isinstance(node, ast.ImportFrom) and not _is_first_party(node, root)
+            binds = any(
+                (alias.asname or alias.name.split(".")[0]) == name
+                and (third_party or alias.name.rsplit(".", 1)[-1] != name)
+                for alias in node.names
+            )
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            binds = node.name == name
+        elif isinstance(node, ast.Name):
+            binds = node.id == name and isinstance(node.ctx, ast.Store)
+        elif isinstance(node, ast.Attribute):
+            binds = node.attr == name and isinstance(node.ctx, ast.Store)
+        elif isinstance(node, ast.arg):
+            binds = node.arg == name
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+            binds = node.name == name
+        elif isinstance(node, ast.MatchMapping):
+            binds = node.rest == name
+        else:
             continue
-        defines = isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Assign, ast.AnnAssign)) \
-            and _binds(node, name)
-        renames = isinstance(node, (ast.Import, ast.ImportFrom)) and any(
-            alias.asname == name and alias.name.rsplit(".", 1)[-1] != name for alias in node.names)
-        if defines or renames:
+        if binds:
             lines.append(node.lineno)
     return lines
 
@@ -212,9 +243,9 @@ def lookalikes(root: Path, entries: list[dict]) -> list[str]:
             continue  # CodeQL cannot extract it either
         for name in names:
             problems.extend(
-                f"{by_name[name]}::{name}: also defined at {rel}:{line}; the CodeQL queries trust "
+                f"{by_name[name]}::{name}: also bound at {rel}:{line}; the CodeQL queries trust "
                 f"this name in any module, so rename it there"
-                for line in _lookalike_bindings(tree, name)
+                for line in _lookalike_bindings(tree, name, root)
             )
     return problems
 
@@ -258,6 +289,9 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError(f"entry needs file, name and trusted_for: {entry!r}")
             if not isinstance(entry.get("trusted_by_name", False), bool):
                 raise ValueError(f"trusted_by_name must be true or false: {entry!r}")
+        by_name = [entry["name"] for entry in entries if entry.get("trusted_by_name")]
+        if len(by_name) != len(set(by_name)):
+            raise ValueError(f"trusted_by_name entries must have distinct names: {sorted(by_name)!r}")
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print(f"::error::{PIN_FILE}: unreadable or malformed ({exc!r})")
         return 2
@@ -267,7 +301,7 @@ def main(argv: list[str] | None = None) -> int:
 
     problems = check(args.root, entries)
     if args.update:
-        missing = [p for p in problems if "not found" in p or "bound " in p or "also defined" in p]
+        missing = [p for p in problems if "not found" in p or "bound " in p]
         if missing:
             for problem in missing:
                 print(f"::error::CodeQL trusted function {problem}")

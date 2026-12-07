@@ -16,6 +16,7 @@ import { previewInterfaceMode } from '@/store/interface-mode'
 import { $portalProjectOrderByAgent } from '@/store/portal-agent-order'
 import {
   $portalAgentProjects,
+  $portalLocalProjectSessions,
   $portalProjectExpanded,
   $portalProjectSessions,
   agentPortalProjectsFor,
@@ -28,6 +29,7 @@ import {
   setPortalProjectSessionsFailed,
   setPortalProjectSessionsLoaded
 } from '@/store/portal-projects'
+import { portalProjectSessionsEntry } from '@/store/portal-projects-local'
 import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
 import { $startWorkSessionRequest } from '@/store/projects'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
@@ -79,9 +81,10 @@ function renderProjectList(opts: {
       agentProjects: entry,
       allAgentSessionsById: new Map(),
       archivedIds: new Set(),
-      backendEntry: cache[portalProjectCacheKey(owner, project.id)],
+      backendEntry: portalProjectSessionsEntry(project, owner, cache, $portalLocalProjectSessions.get()),
       isPinned: () => false,
       loadedProjectSessions: [],
+      owner,
       project,
       removedIds: new Set(),
       searching: false
@@ -133,6 +136,7 @@ beforeEach(() => {
   stubMenuDomApis()
   previewInterfaceMode('advanced')
   $portalAgentProjects.set({})
+  $portalLocalProjectSessions.set({})
   $portalProjectExpanded.set({})
   $portalProjectSessions.set({})
   $portalProjectOrderByAgent.set({})
@@ -307,6 +311,22 @@ describe('PortalAgentProjects (HADESK-230)', () => {
 
     expect(requestGatewayForAgent).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: 'New chat' })).toBeTruthy()
+  })
+
+  it('shows persisted older-chat count on a collapsed local-only project after reload with zero fetches', () => {
+    const localOwner = { connectionId: null, profile: 'default' }
+    const created = createPortalProject(localOwner, 'Local archive', 'older-1')!
+    moveSessionToPortalProject(localOwner, 'older-2', created.project.id)
+    $portalProjectExpanded.set({ [created.project.id]: false })
+
+    renderProjectList({
+      agent: { ...remoteAgent, connectionId: null },
+      owner: localOwner
+    })
+
+    const row = screen.getByRole('button', { name: /^Local archive/i })
+    expect(row.querySelector('.portal-project-count')?.textContent).toBe('2')
+    expect(requestGatewayForAgent).not.toHaveBeenCalled()
   })
 
   it('fetches immediately when a backend project is already expanded at boot', async () => {

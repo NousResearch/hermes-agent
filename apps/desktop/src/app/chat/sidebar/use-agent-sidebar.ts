@@ -19,6 +19,7 @@ import { machineOrderKey } from '@/store/portal-agent-order'
 import { $portalNonExplicitShelfSessions, $portalProjectSessions } from '@/store/portal-projects'
 import {
   $portalCarriedSessions,
+  $portalNoProjectPreviewSessions,
   sidebarPortalCarriedRows,
   withPortalCarriedMembership
 } from '@/store/portal-projects-carried'
@@ -72,6 +73,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const carried = useStore($portalCarriedSessions)
   const portalProjectSessions = useStore($portalProjectSessions)
   const portalNonExplicitShelf = useStore($portalNonExplicitShelfSessions)
+  const portalNoProjectPreview = useStore($portalNoProjectPreviewSessions)
   const pinIds = useStore($pinnedSessionIds)
   const unconfirmed = useStore($unconfirmedPinWrites)
   const activeSessionId = useStore($focusedStoredSessionId)
@@ -159,12 +161,26 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       }
     }
 
-    // Older chats this window moved or pinned/running shelf rows come first, so a loaded row for the same chat replaces them.
+    const noProjectPreviewRows: SessionInfo[] = []
+
+    for (const rows of Object.values(portalNoProjectPreview)) {
+      if (rows.length) {
+        for (const row of rows) {
+          if (shelfRowAllowed(row)) {
+            noProjectPreviewRows.push(row)
+          }
+        }
+      }
+    }
+
+    // Older chats this window moved or pinned/running/loose-preview rows come first, so a loaded row for the same chat replaces them.
     const pinned = withPortalCarriedMembership(pinWrites.rows, carriedRows, keyFor)
 
     return [
       ...new Map(
-        [...shelfRows, ...carriedRows, ...pinned, ...cron, ...messaging, ...sessions].map(row => [keyFor(row), row])
+        [...noProjectPreviewRows, ...shelfRows, ...carriedRows, ...pinned, ...cron, ...messaging, ...sessions].map(
+          row => [keyFor(row), row]
+        )
       ).values()
     ]
       .filter(row => !row.hidden && !removed.has(row.id) && !removed.has(sessionRowKey(row)))
@@ -172,6 +188,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   }, [
     carried,
     connectionsRegistry,
+    portalNoProjectPreview,
     portalNonExplicitShelf,
     portalProjectSessions,
     owner,

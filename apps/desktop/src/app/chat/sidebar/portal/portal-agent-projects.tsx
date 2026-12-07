@@ -94,6 +94,8 @@ interface ProjectRowProps {
   gatewayOpen: boolean
   hydrated: boolean
   loading: boolean
+  /** Sorted filed session ids for local-only projects so an open project fetches newly filed older chats. */
+  localFiledKey?: string
   owner: AgentSidebarOwner
   project: PortalProject
   searching: boolean
@@ -502,6 +504,7 @@ function PortalProjectRow({
   hydrated,
   loading,
   loadingMore = false,
+  localFiledKey = '',
   open,
   owner,
   project,
@@ -555,7 +558,7 @@ function PortalProjectRow({
     if (open && !project.backend && !searching && gatewayOpen && !ownerConnecting) {
       void fetchLocalPortalProjectSessions(owner, project.id)
     }
-  }, [gatewayOpen, open, owner, ownerConnecting, project.backend, project.id, searching])
+  }, [gatewayOpen, localFiledKey, open, owner, ownerConnecting, project.backend, project.id, searching])
 
   const startChatInProject = (event?: { ctrlKey?: boolean; metaKey?: boolean }) => {
     armPortalProjectNewChat(owner, project.id, allAgentSessionIds, $selectedStoredSessionId.get(), {
@@ -915,6 +918,13 @@ export function PortalAgentProjects({
 
         const open = searching || (expanded[project.id] ?? false)
         const order = orderFor(project.id, index)
+        const localFiledKey = project.backend
+          ? ''
+          : Object.entries(entry.sessionProject)
+              .filter(([, pid]) => pid === project.id)
+              .map(([sid]) => sid)
+              .sort()
+              .join('\0')
 
         return (
           <PortalProjectRow
@@ -930,6 +940,7 @@ export function PortalAgentProjects({
             key={project.id}
             loading={projectLoading?.get(project.id) ?? false}
             loadingMore={projectLoadingMore?.get(project.id) ?? false}
+            localFiledKey={localFiledKey}
             moveDownDisabled={order.moveDownDisabled}
             moveUpDisabled={order.moveUpDisabled}
             onDragEnd={reorderable ? order.onDragEnd : undefined}

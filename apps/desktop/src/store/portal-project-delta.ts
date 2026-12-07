@@ -5,12 +5,18 @@ import type { SessionInfo } from '@/hermes'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import {
   $portalAgentProjects,
+  $portalLocalProjectSessions,
   $portalNonExplicitShelfSessions,
   $portalProjectSessions,
   type PortalProjectBackendSessions,
   portalProjectCacheKey,
   resolvePortalProjectForSession
 } from '@/store/portal-projects'
+import {
+  $portalCarriedSessions,
+  $portalNoProjectPreviewSessions,
+  forgetPortalDetachedSessions
+} from '@/store/portal-projects-carried'
 
 function recencyOf(row: SessionInfo): number {
   return Number(row.last_active || row.started_at || 0)
@@ -149,6 +155,216 @@ function patchNonExplicitShelfRow(
   return shelfChanged
 }
 
+function patchNoProjectPreviewRow(
+  owner: AgentSidebarOwner,
+  updated: SessionInfo,
+  isProjectCurrent?: (projectId: string) => boolean
+): boolean {
+  if (isProjectCurrent && !isProjectCurrent('__no_project__')) {
+    return false
+  }
+
+  const ownerKey = agentSidebarKey(owner)
+  const all = $portalNoProjectPreviewSessions.get()
+  const rows = all[ownerKey]
+
+  if (!rows?.length) {
+    return false
+  }
+
+  const assignedElsewhere = typeof updated.project_id === 'string' && updated.project_id !== ''
+  let changed = false
+  const nextRows: SessionInfo[] = []
+
+  for (const row of rows) {
+    if (row.id !== updated.id && row._lineage_root_id !== updated.id) {
+      nextRows.push(row)
+      continue
+    }
+
+    changed = true
+
+    if (!assignedElsewhere && !updated.archived && !updated.hidden) {
+      nextRows.push(mergePatchedRow(row, updated))
+    }
+  }
+
+  if (changed) {
+    $portalNoProjectPreviewSessions.set({ ...all, [ownerKey]: nextRows })
+  }
+
+  return changed
+}
+
+function patchLocalProjectRows(owner: AgentSidebarOwner, updated: SessionInfo): boolean {
+  const prefix = `${agentSidebarKey(owner)}::`
+  const cache = $portalLocalProjectSessions.get()
+  const assignedBackend = typeof updated.project_id === 'string' && updated.project_id !== ''
+  let nextCache: Record<string, (typeof cache)[string]> | null = null
+
+  for (const [key, entry] of Object.entries(cache)) {
+    if (!key.startsWith(prefix) || !entry.rows.length) {
+      continue
+    }
+
+    let changed = false
+    const nextRows: typeof entry.rows = []
+
+    for (const item of entry.rows) {
+      if (item.filedId !== updated.id && item.row.id !== updated.id && item.row._lineage_root_id !== updated.id) {
+        nextRows.push(item)
+        continue
+      }
+
+      changed = true
+
+      if (!assignedBackend && !updated.archived && !updated.hidden) {
+        nextRows.push({ ...item, row: mergePatchedRow(item.row, updated) })
+      }
+    }
+
+    if (changed) {
+      nextCache ??= { ...cache }
+      nextCache[key] = { ...entry, rows: nextRows }
+    }
+  }
+
+  if (!nextCache) {
+    return false
+  }
+
+  $portalLocalProjectSessions.set(nextCache)
+
+  return true
+}
+
+function patchCarriedSessionRow(owner: AgentSidebarOwner, updated: SessionInfo): boolean {
+  const prefix = `${agentSidebarKey(owner)}::`
+  const carried = $portalCarriedSessions.get()
+  let nextCarried: Record<string, (typeof carried)[string]> | null = null
+
+  for (const [key, entry] of Object.entries(carried)) {
+    if (!key.startsWith(prefix)) {
+      continue
+    }
+
+    if (entry.row.id !== updated.id && entry.row._lineage_root_id !== updated.id) {
+      continue
+    }
+
+    nextCarried ??= { ...carried }
+
+    if (updated.archived || updated.hidden) {
+      delete nextCarried[key]
+    } else {
+      nextCarried[key] = { ...entry, row: mergePatchedRow(entry.row, updated) }
+    }
+  }
+
+  if (!nextCarried) {
+    return false
+  }
+
+  $portalCarriedSessions.set(nextCarried)
+
+  return true
+}
+
+function removeLocalProjectAndCarriedRows(owner: AgentSidebarOwner, sessionId: string): boolean {
+  const prefix = `${agentSidebarKey(owner)}::`
+  const cache = $portalLocalProjectSessions.get()
+  let nextCache: Record<string, (typeof cache)[string]> | null = null
+
+  for (const [key, entry] of Object.entries(cache)) {
+    if (!key.startsWith(prefix) || !entry.rows.length) {
+      continue
+    }
+
+    const nextRows = entry.rows.filter(
+      item => item.filedId !== sessionId && item.row.id !== sessionId && item.row._lineage_root_id !== sessionId
+    )
+
+    if (nextRows.length !== entry.rows.length) {
+      nextCache ??= { ...cache }
+      nextCache[key] = { ...entry, rows: nextRows }
+    }
+  }
+
+  if (nextCache) {
+    $portalLocalProjectSessions.set(nextCache)
+  }
+
+  const carried = $portalCarriedSessions.get()
+  let nextCarried: Record<string, (typeof carried)[string]> | null = null
+
+  for (const [key, entry] of Object.entries(carried)) {
+    if (key.startsWith(prefix) && (entry.row.id === sessionId || entry.row._lineage_root_id === sessionId)) {
+      nextCarried ??= { ...carried }
+      delete nextCarried[key]
+    }
+  }
+
+  if (nextCarried) {
+    $portalCarriedSessions.set(nextCarried)
+  }
+
+  forgetPortalDetachedSessions(owner, [sessionId])
+
+  return Boolean(nextCache || nextCarried)
+}
+
+function removeNoProjectPreviewRow(
+  ownerKey: string,
+  sessionId: string,
+  isProjectCurrent?: (projectId: string) => boolean
+): boolean {
+  if (isProjectCurrent && !isProjectCurrent('__no_project__')) {
+    return false
+  }
+
+  const noProjectPreviews = $portalNoProjectPreviewSessions.get()
+  const ownerPreview = noProjectPreviews[ownerKey]
+
+  if (!ownerPreview?.length) {
+    return false
+  }
+
+  const nextPreview = ownerPreview.filter(row => row.id !== sessionId && row._lineage_root_id !== sessionId)
+
+  if (nextPreview.length === ownerPreview.length) {
+    return false
+  }
+
+  $portalNoProjectPreviewSessions.set({ ...noProjectPreviews, [ownerKey]: nextPreview })
+
+  return true
+}
+
+function removeSupplementalPortalRows(
+  owner: AgentSidebarOwner,
+  sessionId: string,
+  isProjectCurrent?: (projectId: string) => boolean
+): boolean {
+  const shelfOwnerKey = agentSidebarKey(owner)
+  let removed = false
+  const nonExplicit = $portalNonExplicitShelfSessions.get()
+  const ownerShelf = nonExplicit[shelfOwnerKey]
+
+  if (ownerShelf?.length && (!isProjectCurrent || isProjectCurrent('__no_project__'))) {
+    const nextShelf = ownerShelf.filter(row => row.id !== sessionId && row._lineage_root_id !== sessionId)
+
+    if (nextShelf.length !== ownerShelf.length) {
+      removed = true
+      $portalNonExplicitShelfSessions.set({ ...nonExplicit, [shelfOwnerKey]: nextShelf })
+    }
+  }
+
+  const previewRemoved = removeNoProjectPreviewRow(shelfOwnerKey, sessionId, isProjectCurrent)
+  const localRemoved = removeLocalProjectAndCarriedRows(owner, sessionId)
+
+  return removed || previewRemoved || localRemoved
+}
+
 /** Patch one updated session row across `owner`'s hydrated `$portalProjectSessions` lists
  *  in place for steady-state S5 deltas without refetching `projects.project_sessions`.
  *  Bubbles older page-2+ rows directly when `updated.project_id` names a hydrated project,
@@ -202,6 +418,18 @@ export function patchPortalProjectSessionRow(
   }
 
   if (patchNonExplicitShelfRow(owner, updated, isProjectCurrent)) {
+    matched = true
+  }
+
+  if (patchNoProjectPreviewRow(owner, updated, isProjectCurrent)) {
+    matched = true
+  }
+
+  if (patchLocalProjectRows(owner, updated)) {
+    matched = true
+  }
+
+  if (patchCarriedSessionRow(owner, updated)) {
     matched = true
   }
 
@@ -274,18 +502,5 @@ export function removePortalProjectSessionRow(
     $portalProjectSessions.set(next)
   }
 
-  const shelfOwnerKey = agentSidebarKey(owner)
-  const nonExplicit = $portalNonExplicitShelfSessions.get()
-  const ownerShelf = nonExplicit[shelfOwnerKey]
-
-  if (ownerShelf?.length && (!isProjectCurrent || isProjectCurrent('__no_project__'))) {
-    const nextShelf = ownerShelf.filter(row => row.id !== sessionId && row._lineage_root_id !== sessionId)
-
-    if (nextShelf.length !== ownerShelf.length) {
-      removed = true
-      $portalNonExplicitShelfSessions.set({ ...nonExplicit, [shelfOwnerKey]: nextShelf })
-    }
-  }
-
-  return removed
+  return removeSupplementalPortalRows(owner, sessionId, isProjectCurrent) || removed
 }

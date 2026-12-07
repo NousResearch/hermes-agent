@@ -7,26 +7,50 @@ import type * as GatewayStore from '@/store/gateway'
 import {
   $portalAgentProjects,
   $portalLocalProjectSessions,
+  $portalOptimisticSessionProject,
+  $portalProjectSessions,
   agentPortalProjectsFor,
   createPortalProject,
+  dropPortalAgentProjects,
+  mergeBackendPortalProjects,
   mergePortalProjectView,
   moveSessionToPortalProject,
+  portalOptimisticKey,
   type PortalProject,
-  recordPortalBackendProjectSupport
+  portalProjectCacheKey,
+  recordPortalBackendProjectSupport,
+  rekeyPortalAgentProjects
 } from '@/store/portal-projects'
-import { fetchLocalPortalProjectSessions, portalProjectSessionsEntry } from '@/store/portal-projects-local'
+import {
+  $portalCarriedSessions,
+  $portalDetachedSessionIds,
+  $portalNoProjectPreviewSessions,
+  persistedPortalDetachedIdsFor,
+  visiblePortalCarriedRows
+} from '@/store/portal-projects-carried'
+import {
+  fetchDetachedPortalSessions,
+  fetchLocalPortalProjectSessions,
+  portalProjectSessionsEntry,
+  resetDetachedPortalSessionHydration
+} from '@/store/portal-projects-local'
+import { moveSessionToPortalProjectSynced, syncPortalAgentProjects } from '@/store/portal-projects-sync'
 import { $sessions } from '@/store/session'
 import { $removedSessionIds, tombstoneSessions } from '@/store/session-removal'
 
 const getSession = vi.fn()
+const setSessionProjectMembershipRemote = vi.fn()
+const requestGatewayForAgent = vi.fn()
 
 vi.mock('@/api/sessions', async importOriginal => ({
   ...(await importOriginal<typeof SessionsApi>()),
-  getSession: (...args: unknown[]) => getSession(...args)
+  getSession: (...args: unknown[]) => getSession(...args),
+  setSessionProjectMembershipRemote: (...args: unknown[]) => setSessionProjectMembershipRemote(...args)
 }))
 vi.mock('@/store/gateway', async importOriginal => ({
   ...(await importOriginal<typeof GatewayStore>()),
-  activeGatewayConnectionId: () => null
+  activeGatewayConnectionId: () => null,
+  requestGatewayForAgent: (...args: unknown[]) => requestGatewayForAgent(...args)
 }))
 
 const owner = { connectionId: null, profile: 'default' }
@@ -55,7 +79,16 @@ beforeEach(() => {
   window.localStorage.clear()
   $portalAgentProjects.set({})
   $portalLocalProjectSessions.set({})
+  $portalProjectSessions.set({})
+  $portalOptimisticSessionProject.set({})
+  $portalCarriedSessions.set({})
+  $portalDetachedSessionIds.set({})
+  $portalNoProjectPreviewSessions.set({})
+  resetDetachedPortalSessionHydration()
   getSession.mockReset()
+  setSessionProjectMembershipRemote.mockReset()
+  requestGatewayForAgent.mockReset()
+  requestGatewayForAgent.mockResolvedValue({ projects: [] })
   recordPortalBackendProjectSupport(owner, true)
   // After a reload only the recents window is loaded; the filed chats are older than it.
   $sessions.set([recent])
@@ -129,5 +162,302 @@ describe('a local-only project after a reload', () => {
     moveSessionToPortalProject(owner, 'old-1', null, { detach: true })
 
     expect(viewIds(project)).toEqual([])
+  })
+
+  it('counts persisted older filed chats while collapsed without fetching, respecting exclusions, search, and filter', () => {
+    mergeBackendPortalProjects(owner, [{ id: 'p_backend', name: 'Backend' }])
+    const project = createPortalProject(owner, 'Local notes', 'loaded-1')!.project
+    moveSessionToPortalProject(owner, 'older-alive-1', project.id)
+    moveSessionToPortalProject(owner, 'older-alive-2', project.id)
+    moveSessionToPortalProject(owner, 'older-removed', project.id)
+    moveSessionToPortalProject(owner, 'older-archived', project.id)
+    moveSessionToPortalProject(owner, 'older-pinned', project.id)
+    moveSessionToPortalProject(owner, 'older-opt-moved', project.id)
+    moveSessionToPortalProject(owner, 'loaded-reassigned', project.id)
+    moveSessionToPortalProject(owner, 'lineage-root', project.id)
+
+    const loadedRow = row('loaded-1', 3000)
+    const compressedTip = {
+      ...row('lineage-tip', 2500),
+      _lineage_ids: ['lineage-root', 'lineage-tip'],
+      _lineage_root_id: 'lineage-root'
+    } as SessionInfo
+    const reassignedRow = { ...row('loaded-reassigned', 2400), project_id: 'p_backend' } as SessionInfo
+    const allById = new Map<string, SessionInfo>([
+      [loadedRow.id, loadedRow],
+      [compressedTip.id, compressedTip],
+      [reassignedRow.id, reassignedRow]
+    ])
+    const agentProjects = agentPortalProjectsFor($portalAgentProjects.get(), owner)
+
+    const collapsed = mergePortalProjectView({
+      agentProjects,
+      allAgentSessionsById: allById,
+      archivedIds: new Set(['older-archived']),
+      backendEntry: portalProjectSessionsEntry(project, owner, {}, $portalLocalProjectSessions.get()),
+      backendSupportsProjectId: true,
+      isPinned: id => id === 'older-pinned',
+      loadedProjectSessions: [loadedRow, compressedTip],
+      optimisticMap: { [portalOptimisticKey(owner, 'older-opt-moved')]: 'p_backend' },
+      owner,
+      project,
+      removedIds: new Set(['older-removed']),
+      searching: false
+    })
+
+    // loaded-1 + lineage-tip (deduped with lineage-root) + older-alive-1 + older-alive-2 = 4.
+    // Excludes older-removed, older-archived, older-pinned, older-opt-moved, loaded-reassigned.
+    expect(collapsed.count).toBe(4)
+    expect(collapsed.sessions.map(s => s.id)).toEqual(['loaded-1', 'lineage-tip'])
+    expect(getSession).not.toHaveBeenCalled()
+
+    // While searching or status-filtering, only loaded matching rows are counted.
+    const searching = mergePortalProjectView({
+      agentProjects,
+      allAgentSessionsById: allById,
+      archivedIds: new Set(),
+      backendEntry: portalProjectSessionsEntry(project, owner, {}, $portalLocalProjectSessions.get()),
+      backendSupportsProjectId: true,
+      isPinned: () => false,
+      loadedProjectSessions: [loadedRow],
+      owner,
+      project,
+      removedIds: new Set(),
+      searching: true
+    })
+    expect(searching.count).toBe(1)
+
+    const filtering = mergePortalProjectView({
+      agentProjects,
+      allAgentSessionsById: allById,
+      archivedIds: new Set(),
+      backendEntry: portalProjectSessionsEntry(project, owner, {}, $portalLocalProjectSessions.get()),
+      backendSupportsProjectId: true,
+      filtering: true,
+      isPinned: () => false,
+      loadedProjectSessions: [loadedRow],
+      owner,
+      project,
+      removedIds: new Set(),
+      searching: false
+    })
+    expect(filtering.count).toBe(1)
+  })
+
+  it('keeps persisted count and reports loading while expanding, then reconciles 404/archived/moved rows', async () => {
+    mergeBackendPortalProjects(owner, [{ id: 'p_backend', name: 'Backend' }])
+    const project = createPortalProject(owner, 'Notes', 'old-alive')!.project
+    moveSessionToPortalProject(owner, 'old-gone', project.id)
+    moveSessionToPortalProject(owner, 'old-archived', project.id)
+    moveSessionToPortalProject(owner, 'old-moved', project.id)
+
+    let release!: () => void
+    const gate = new Promise<void>(resolve => {
+      release = resolve
+    })
+    getSession.mockImplementation(async (id: string) => {
+      await gate
+
+      if (id === 'old-alive') {
+        return row('old-alive', 100)
+      }
+
+      if (id === 'old-archived') {
+        return { ...row('old-archived', 90), archived: true } as SessionInfo
+      }
+
+      if (id === 'old-moved') {
+        return { ...row('old-moved', 80), project_id: 'p_backend' } as SessionInfo
+      }
+
+      throw new Error('404 Session not found')
+    })
+
+    const readView = () =>
+      mergePortalProjectView({
+        agentProjects: agentPortalProjectsFor($portalAgentProjects.get(), owner),
+        allAgentSessionsById: new Map([[recent.id, recent]]),
+        archivedIds: new Set(),
+        backendEntry: portalProjectSessionsEntry(project, owner, {}, $portalLocalProjectSessions.get()),
+        backendSupportsProjectId: true,
+        isPinned: () => false,
+        loadedProjectSessions: [],
+        owner,
+        project,
+        removedIds: new Set(),
+        searching: false
+      })
+
+    const fetching = fetchLocalPortalProjectSessions(owner, project.id)
+    // While lookups are in flight: loading is true and count does not drop to 0.
+    expect(readView().loading).toBe(true)
+    expect(readView().count).toBe(4)
+
+    release()
+    await fetching
+
+    // After lookups settle: only old-alive survives; old-gone (404) is pruned from sessionProject.
+    expect(readView().loading).toBe(false)
+    expect(readView().count).toBe(1)
+    expect(readView().sessions.map(s => s.id)).toEqual(['old-alive'])
+    expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject['old-gone']).toBeUndefined()
+  })
+
+  it('carries an older chat detached from a local-only project after reload instead of dropping it', async () => {
+    const project = createPortalProject(owner, 'Notes', 'old-local')!.project
+    getSession.mockResolvedValueOnce(row('old-local', 10))
+    await fetchLocalPortalProjectSessions(owner, project.id)
+
+    setSessionProjectMembershipRemote.mockResolvedValueOnce({ ok: true, project_id: '', revision: 2 })
+    expect(await moveSessionToPortalProjectSynced(owner, 'old-local', null, { detach: true })).toBe(true)
+
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get())).toEqual([
+      expect.objectContaining({ id: 'old-local', project_id: '' })
+    ])
+  })
+
+  it('keeps an older detached chat reachable after reload via projects.tree and via by-id revalidation', async () => {
+    // 1. After reload, an older detached chat in __no_project__.previewSessions survives syncPortalAgentProjects
+    //    (excluding non-chat sources like acp/cron).
+    const oldDetached = { ...row('old-det-1', 10), project_id: '', source: 'desktop' } as SessionInfo
+    const acpRow = { ...row('acp-ignored', 9), project_id: '', source: 'acp' } as SessionInfo
+    requestGatewayForAgent.mockImplementation(async (_conn: unknown, _profile: unknown, method: string) =>
+      method === 'projects.tree'
+        ? {
+            projects: [
+              {
+                hasMore: false,
+                id: '__no_project__',
+                isNoProject: true,
+                label: 'Home',
+                previewSessions: [oldDetached, acpRow],
+                repos: [],
+                sessionCount: 2,
+                sessionIds: ['old-det-1', 'acp-ignored'],
+                shelfSessions: []
+              }
+            ]
+          }
+        : { projects: [] }
+    )
+
+    await syncPortalAgentProjects(owner)
+
+    const previewRows = Object.values($portalNoProjectPreviewSessions.get()).flat()
+    expect(previewRows.map(item => item.id)).toEqual(['old-det-1'])
+
+    // 2. Detaching a deeper older chat (outside both $sessions and __no_project__ preview) persists its ID
+    //    and revalidates cleanly after reload via getSession.
+    const deepDetached = { ...row('old-det-deep', 5), project_id: 'p_backend' } as SessionInfo
+    mergeBackendPortalProjects(owner, [{ id: 'p_backend', name: 'Backend' }])
+    $portalProjectSessions.set({
+      [portalProjectCacheKey(owner, 'p_backend')]: {
+        failed: false,
+        loading: false,
+        sessionCount: 1,
+        sessionIds: ['old-det-deep'],
+        sessions: [deepDetached]
+      }
+    })
+    setSessionProjectMembershipRemote.mockResolvedValueOnce({ ok: true, project_id: '', revision: 2 })
+    expect(await moveSessionToPortalProjectSynced(owner, 'old-det-deep', null, { detach: true })).toBe(true)
+    expect(persistedPortalDetachedIdsFor($portalDetachedSessionIds.get(), owner)).toEqual(['old-det-deep'])
+
+    // Simulate reload: in-memory carried rows & hydration state are cleared, persisted detached IDs survive.
+    $portalCarriedSessions.set({})
+    resetDetachedPortalSessionHydration()
+    getSession.mockResolvedValueOnce({ ...row('old-det-deep', 5), project_id: '', title: 'Deep detached' } as SessionInfo)
+
+    await fetchDetachedPortalSessions(owner)
+
+    expect(getSession).toHaveBeenCalledWith('old-det-deep', { profile: 'default' })
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get())).toEqual([
+      expect.objectContaining({ id: 'old-det-deep', project_id: '', title: 'Deep detached' })
+    ])
+
+    // 3. Revalidation drops chats that were deleted (404), archived, or re-filed on another device.
+    $portalCarriedSessions.set({})
+    $portalNoProjectPreviewSessions.set({})
+    resetDetachedPortalSessionHydration()
+    $portalDetachedSessionIds.set({
+      '[null,"default"]': ['det-gone', 'det-archived', 'det-refiled']
+    })
+    getSession.mockImplementation(async (id: string) => {
+      if (id === 'det-archived') {
+        return { ...row(id, 4), archived: true, project_id: '' } as SessionInfo
+      }
+
+      if (id === 'det-refiled') {
+        return { ...row(id, 3), project_id: 'p_backend' } as SessionInfo
+      }
+
+      throw new Error('404 Session not found')
+    })
+
+    await fetchDetachedPortalSessions(owner)
+
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get())).toEqual([])
+    expect(persistedPortalDetachedIdsFor($portalDetachedSessionIds.get(), owner)).toEqual([])
+  })
+
+  it('rekeys and drops persisted detached IDs and local-only reads on profile rename/delete, ignoring late replies', async () => {
+    const project = createPortalProject(owner, 'Notes', 'old-race')!.project
+    let resolveLookup!: (value: SessionInfo) => void
+    getSession.mockReturnValueOnce(
+      new Promise<SessionInfo>(resolve => {
+        resolveLookup = resolve
+      })
+    )
+
+    const pending = fetchLocalPortalProjectSessions(owner, project.id)
+    $portalDetachedSessionIds.set({ '[null,"default"]': ['old-det-moved'] })
+
+    const renamed = { connectionId: null, profile: 'renamed' }
+    rekeyPortalAgentProjects(owner, renamed)
+    expect(persistedPortalDetachedIdsFor($portalDetachedSessionIds.get(), owner)).toEqual([])
+    expect(persistedPortalDetachedIdsFor($portalDetachedSessionIds.get(), renamed)).toEqual(['old-det-moved'])
+
+    resolveLookup(row('old-race', 10))
+    await pending
+    expect($portalLocalProjectSessions.get()[portalProjectCacheKey(owner, project.id)]).toBeUndefined()
+
+    dropPortalAgentProjects(renamed)
+    expect(persistedPortalDetachedIdsFor($portalDetachedSessionIds.get(), renamed)).toEqual([])
+  })
+
+  it('keeps a compressed chat filed under its lineage root visible in its local-only project after reload', async () => {
+    const project = createPortalProject(owner, 'Lineage', 'root-1')!.project
+    const compressedTip = {
+      ...row('tip-2', 100),
+      _lineage_ids: ['root-1', 'tip-2'],
+      _lineage_root_id: 'root-1'
+    } as SessionInfo
+    getSession.mockResolvedValueOnce(compressedTip)
+
+    await fetchLocalPortalProjectSessions(owner, project.id)
+
+    expect(viewIds(project)).toEqual(['tip-2'])
+  })
+
+  it('hydrates legacy detached older chats without stamping project_id onto legacy rows', async () => {
+    recordPortalBackendProjectSupport(owner, false)
+    mergeBackendPortalProjects(owner, [{ id: 'p_legacy', name: 'Legacy', primary_path: '/repo' }])
+    moveSessionToPortalProject(owner, 'legacy-det', null, { detach: true })
+    $sessions.set([{ id: 'recent-legacy', message_count: 2, profile: 'default', started_at: 2000 } as SessionInfo])
+    getSession.mockResolvedValueOnce({
+      cwd: '/repo',
+      id: 'legacy-det',
+      message_count: 2,
+      profile: 'default',
+      started_at: 10,
+      title: 'Legacy detached'
+    } as SessionInfo)
+
+    await fetchDetachedPortalSessions(owner)
+
+    const carried = visiblePortalCarriedRows($portalCarriedSessions.get())
+    expect(carried).toHaveLength(1)
+    expect(carried[0].id).toBe('legacy-det')
+    expect(Object.hasOwn(carried[0], 'project_id')).toBe(false)
   })
 })

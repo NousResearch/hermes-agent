@@ -38,6 +38,8 @@ from dataclasses import dataclass
 # prelude — usually the skill being echoed back.
 DEFAULT_CONTENT_MARKERS: tuple[str, ...] = (
     "📐", "🎯", "🎧", "🗣️", "📍", "🔄", "✍️", "📝", "📖", "🌙", "☀️", "👋", "🔊", "🌸", "📚", "⭐",
+    # Daily phrase / short deliverables often open with these (not the drill templates).
+    "🇯🇵", "✨", "💡",
 )
 
 # First-line signatures of an exception rendered as text.
@@ -155,7 +157,15 @@ def strip_prelude(text: str, content_markers: tuple[str, ...] = DEFAULT_CONTENT_
                 break
             idx += 1
     if dropped:
-        return "\n".join(lines[idx:]).strip(), True
+        remainder = "\n".join(lines[idx:]).strip()
+        # If the ONLY content was one markdown heading section (e.g. "## Frase del Día 🇯🇵"
+        # followed by the real phrase, with no second heading), dropping it leaves empty and
+        # the scheduler substitutes the "documentation_dump+empty" notice. That section WAS the
+        # deliverable — keep the original. Real skill dumps always leave a lesson body after
+        # the last dumped heading (see tests with REAL_DOC_DUMP_PREFIX + REAL_LESSON_BODY).
+        if remainder:
+            return remainder, True
+        return text.strip(), False
     return text.strip(), False
 
 

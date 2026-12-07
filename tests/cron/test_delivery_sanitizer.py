@@ -125,6 +125,25 @@ class TestPreludeStripping:
         assert dropped is True
         assert cleaned.startswith("Contenido real")
 
+    def test_sole_heading_section_is_the_deliverable_not_a_doc_dump(self):
+        """Live 2026-12 Frase Diaria failure: body was only '## Frase del Día …' + phrase.
+
+        strip_prelude used to drop the sole heading section → empty → notice instead of phrase.
+        """
+        payload = (
+            "## Frase del Día 🇯🇵\n\n"
+            "家から 駅まで 十分です。\n\n"
+            "いえから えきまで じゅっぷんです。\n\n"
+            "||De casa a la estación son diez minutos.||\n\n"
+            "[[audio_as_voice]]\n"
+            "MEDIA:/tmp/frase.ogg\n"
+        )
+        result = sanitize_agent_response(payload)
+        assert "家から" in result.text
+        assert "MEDIA:" in result.text
+        assert result.degraded_reason is None or "empty" not in result.degraded_reason
+        assert result.text.strip() != ""
+
 
 class TestRepetition:
     def test_the_observed_25x_template_is_cut(self):

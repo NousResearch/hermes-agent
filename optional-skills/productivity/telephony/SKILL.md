@@ -298,7 +298,7 @@ Use this when:
 Generate or host audio separately, then:
 
 ```bash
-python "$SCRIPT" twilio-call "+155****0000" --audio-url "https://example.com/briefing.mp3"
+python "$SCRIPT" twilio-call "+12025550123" --audio-url "https://example.com/briefing.mp3"
 ```
 
 Recommended Hermes TTS -> Twilio Play workflow:

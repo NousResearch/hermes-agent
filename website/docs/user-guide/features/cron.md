@@ -752,7 +752,10 @@ A failed delivery stays visible after later runs:
   throttle as failure pings: a target that refuses every run sends one notice,
   then a reminder only after `cron.failure_repeat_alert_hours`. Acking the
   incident silences it. The next clean send resolves it. A notice that itself
-  fails never triggers another notice.
+  fails never triggers another notice. A refusal seen before any notice
+  destination existed is notified on the next refusal after one is configured.
+  A send cut off by a gateway exit may have arrived, so its notice says the
+  result `may not have been delivered` instead.
 - **`last_delivery_error` survives silent runs.** A `[SILENT]` or `no_change`
   tick sends nothing, so it keeps the previous send's error. Only a later send
   clears it.

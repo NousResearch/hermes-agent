@@ -536,7 +536,9 @@ def test_output_delivery_failure_notifies_once_without_recursing(run_env, monkey
     assert [call["chat_id"] for call in run_env["send"]] == primary + ["alerts"]
     notice = run_env["send"][-1]["message"]
     assert ("unknown" if mode == "abandoned" else "transport refused") in notice
-    assert "failed" in notice.lower()
+    # A send whose owner died mid-send may have arrived: never claim it failed.
+    assert ("may not have been delivered" if mode == "abandoned"
+            else "delivering its result failed") in notice
     assert delivery_queue.get_status("exec-t:delivery-failure")["status"] == (
         "delivered" if notice_success else "failed")
     assert s.drain_delivery_queue(adapters={}, loop=None) == 0
@@ -603,3 +605,56 @@ def test_refused_output_without_failure_lane_notifies_a_different_home_channel(
     sends = [call["chat_id"] for call in run_env["send"]]
     assert sends.count("report") == 1, "the refused target must not get a second send"
     assert sends.count("alerts") == (1 if home == "alerts" else 0)
+
+
+def test_gateway_hosted_script_job_leaves_its_notice_to_the_live_drain(run_env, monkeypatch):
+    """A no_agent refusal inside the gateway (live adapters) queues its notice instead of sending
+    it through the standalone lane, so the drain delivers it with the live adapters."""
+    from cron import delivery_queue
+
+    class LiveAdapters(dict):
+        pass
+
+    live = LiveAdapters()
+    monkeypatch.setattr(delivery_queue, "_ACTIVE_DELIVERIES", set())
+    monkeypatch.setattr(s, "run_job", _succeeding_run_job())
+    run_env["transport"].update(success=False, alerts_success=True)
+    s.run_one_job({"id": "gw-script", "name": "report", "deliver": "slack:report",
+                   "failure_deliver": "slack:alerts", "no_agent": True}, adapters=live, loop=None)
+
+    assert [call["chat_id"] for call in run_env["send"]] == ["report"]
+    assert delivery_queue.get_status("exec-t:delivery-failure")["status"] == "pending"
+
+    real_deliver = s._deliver_result
+    seen_adapters = []
+
+    def spy(job, content, **kw):
+        seen_adapters.append(kw.get("adapters"))
+        return real_deliver(job, content, **kw)
+
+    monkeypatch.setattr(s, "_deliver_result", spy)
+    assert s.drain_delivery_queue(adapters=live, loop=None) == 1
+    assert seen_adapters == [live]
+    assert [call["chat_id"] for call in run_env["send"]] == ["report", "alerts"]
+    assert delivery_queue.get_status("exec-t:delivery-failure")["status"] == "delivered"
+
+
+def test_refusal_seen_before_any_lane_notifies_once_a_lane_exists(run_env, monkeypatch):
+    """A refusal with nowhere to send a notice leaves the incident un-notified; once a lane is
+    configured, the next refusal notifies, and the throttle still holds after that."""
+    from cron import delivery_queue
+
+    ids = iter(f"exec-{n}" for n in range(10))
+    monkeypatch.setattr(s, "create_execution", lambda *_a, **_kw: {"id": next(ids)})
+    monkeypatch.setattr(delivery_queue, "_ACTIVE_DELIVERIES", set())
+    monkeypatch.setattr(s, "run_job", _succeeding_run_job())
+    run_env["transport"].update(success=False, alerts_success=True)
+    job = {"id": "late-lane", "name": "report", "deliver": "slack:report", "no_agent": True}
+
+    s.run_one_job(dict(job))
+    job["failure_deliver"] = "slack:alerts"
+    s.run_one_job(dict(job))
+    s.run_one_job(dict(job))
+
+    sends = [call["chat_id"] for call in run_env["send"]]
+    assert sends.count("report") == 3 and sends.count("alerts") == 1

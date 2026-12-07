@@ -51,7 +51,8 @@ def _classify_delivery_outcome(
     return "suppressed"
 
 
-def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, recovered=False) -> bool:
+def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, recovered=False,
+                         adapters=None, loop=None) -> bool:
     """mark_job_run (owner-fenced) + execution ledger row for a run that reached delivery.
 
     ``d`` is the scheduler's ``_RunDelivery``. Store and ledger writers are read off the
@@ -116,8 +117,10 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
     from cron.delivery_outcome import record_delivery_result, settle_quietly, settled_outcome
     if d.delivery_error or delivery_outcome == "delivered":
         # Only the direct send path sets delivery_error here; queued sends report from the drain.
+        # A gateway-hosted run (live adapters) leaves its notice to the gateway drain.
         record_delivery_result(
-            job, execution_id, d.delivery_error, for_failure=not d.success, direct=True)
+            job, execution_id, d.delivery_error, for_failure=not d.success,
+            direct=adapters is None)
     if delivery_outcome == "queued":
         # A drain that already finished this send (cron/delivery_outcome.py) is the real outcome.
         delivery_outcome = settled_outcome(execution_id) or "queued"

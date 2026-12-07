@@ -18,6 +18,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
+from zoneinfo import ZoneInfo
 
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
@@ -117,6 +118,11 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
     add_column_if_missing(conn, "executions", "delivery_outcome", "delivery_outcome TEXT")
     add_column_if_missing(conn, "executions", "scheduled_instant", "scheduled_instant TEXT")
     add_column_if_missing(conn, "executions", "progress_at", "progress_at TEXT")
+    # The day this attempt was folded into ``execution_daily`` (written by the
+    # fold itself).  A receipt settling an ``unknown`` row reuses it, so a
+    # profile-zone change between the fold and the settle cannot move the
+    # correction to another day and double-count the run.
+    add_column_if_missing(conn, "executions", "rollup_day", "rollup_day TEXT")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_executions_occurrence "
         "ON executions(job_id, scheduled_instant) WHERE status='completed'"
@@ -180,11 +186,27 @@ def _widen_status_check(conn: sqlite3.Connection) -> None:
 def _local_day_zone():
     """The zone whose midnight starts a ``day``: the profile's, else the host's.
 
-    ``hermes_time.now()`` already resolves exactly that (configured ``timezone``
-    -> ``TZ`` -> server local), and every ``claimed_at`` stamp is written in the
-    same zone, so a run never lands in a different day than its own stamp.
+    ``hermes_time.now()`` returns a real ``ZoneInfo`` when the profile configures
+    a ``timezone`` (DST rules included).  Without one it returns
+    ``datetime.now().astimezone()``, whose tzinfo is a fixed offset — converting
+    a summer stamp with a winter offset can move it across midnight.  Prefer the
+    named system zone in that case so the rules stay DST-aware; the profile's
+    ``claimed_at`` stamps are written in this same zone.
     """
-    return _hermes_now().tzinfo
+    zone = _hermes_now().tzinfo
+    if isinstance(zone, ZoneInfo):
+        return zone
+    tz_name = os.environ.get("TZ")
+    if tz_name:
+        try:
+            return ZoneInfo(tz_name)
+        except (KeyError, ValueError):
+            pass
+    try:
+        with open("/etc/localtime", "rb") as fh:
+            return ZoneInfo.from_file(fh)
+    except (OSError, ValueError):
+        return zone
 
 
 def _local_day(*stamps: Optional[str]) -> Optional[str]:
@@ -297,13 +319,16 @@ def _rollup_terminal_unlocked(
     """
     try:
         row = conn.execute(
-            "SELECT job_id, status, claimed_at, started_at, finished_at, scheduled_instant "
-            "FROM executions WHERE id=?",
+            "SELECT job_id, status, claimed_at, started_at, finished_at, scheduled_instant, "
+            "rollup_day FROM executions WHERE id=?",
             (str(execution_id),),
         ).fetchone()
         if row is None or row["status"] not in _TERMINAL_STATES:
             return
-        day = _local_day(row["scheduled_instant"], row["claimed_at"])
+        # The day the attempt was first folded, when it has one: reuse it so a
+        # profile-zone change between fold and settle cannot move the
+        # correction to a different cell (and double-count the run there).
+        day = row["rollup_day"] or _local_day(row["scheduled_instant"], row["claimed_at"])
         if day is None:
             return
         status = row["status"]
@@ -312,6 +337,10 @@ def _rollup_terminal_unlocked(
             conn, day, row, status, previous_status, duration,
             previous_duration_ms or 0,
         ):
+            conn.execute(
+                "UPDATE executions SET rollup_day=? WHERE id=? AND rollup_day IS NULL",
+                (day, str(execution_id)),
+            )
             return
         conn.execute(
             """INSERT INTO execution_daily
@@ -353,6 +382,10 @@ def _rollup_terminal_unlocked(
                 row["finished_at"],
             ),
         )
+        conn.execute(
+            "UPDATE executions SET rollup_day=? WHERE id=? AND rollup_day IS NULL",
+            (day, str(execution_id)),
+        )
     except sqlite3.Error:
         logger.warning(
             "execution_daily rollup skipped for %s", execution_id, exc_info=True
@@ -364,10 +397,13 @@ def _backfill_execution_daily(conn: sqlite3.Connection) -> None:
 
     Only the surviving window can be recovered (the 1000-row cap leaves ~0.5 day
     on the busiest profile), so the receipt must say the first FULL 7-day view
-    starts at D0+7.  Idempotent: the marker is written in the same transaction
-    and the aggregate insert is ``DO NOTHING`` on an existing (day, job_id).
-    A backfill failure is logged, not raised: it must not make the ledger
-    unopenable — the marker stays unwritten so the next open retries.
+    starts at D0+7.  Idempotent by row: only rows whose ``rollup_day`` is still
+    NULL are folded, and the fold stamps that column in the same transaction.
+    A retry therefore adds exactly the legacy rows a post-upgrade write had not
+    counted yet to a cell that may already exist, instead of skipping the cell.
+    The marker short-circuits later opens.  A backfill failure is logged, not
+    raised: it must not make the ledger unopenable — the marker stays unwritten
+    so the next open retries.
     """
     if conn.execute(
         "SELECT 1 FROM execution_daily_meta WHERE key=?", (_DAILY_BACKFILL_KEY,)
@@ -382,15 +418,20 @@ def _backfill_execution_daily(conn: sqlite3.Connection) -> None:
             conn.commit()
             return
         rows = conn.execute(
-            """SELECT job_id, status, claimed_at, started_at, finished_at, scheduled_instant
+            """SELECT id, job_id, status, claimed_at, started_at, finished_at, scheduled_instant
                  FROM executions
-                WHERE status IN ('completed','failed','unknown','cancelled','missed')"""
+                WHERE status IN ('completed','failed','unknown','cancelled','missed')
+                  AND rollup_day IS NULL"""
         ).fetchall()
         cells: dict[tuple[str, str], dict[str, Any]] = {}
-        for job_id, status, claimed_at, started_at, finished_at, instant in rows:
+        for row_id, job_id, status, claimed_at, started_at, finished_at, instant in rows:
             day = _local_day(instant, claimed_at)
             if day is None:
                 continue
+            conn.execute(
+                "UPDATE executions SET rollup_day=? WHERE id=? AND rollup_day IS NULL",
+                (day, row_id),
+            )
             cell = cells.setdefault((day, str(job_id)), {
                 "runs": 0,
                 **{bucket: 0 for bucket in _ROLLUP_BUCKETS},
@@ -419,7 +460,27 @@ def _backfill_execution_daily(conn: sqlite3.Connection) -> None:
                      (day, job_id, runs, completed, failed, unknown, cancelled, missed,
                       duration_sum_ms, duration_max_ms, first_started_at, last_finished_at, source)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ledger')
-                   ON CONFLICT(day, job_id) DO NOTHING""",
+                   ON CONFLICT(day, job_id) DO UPDATE SET
+                     runs = runs + excluded.runs,
+                     completed = completed + excluded.completed,
+                     failed = failed + excluded.failed,
+                     unknown = unknown + excluded.unknown,
+                     cancelled = cancelled + excluded.cancelled,
+                     missed = missed + excluded.missed,
+                     duration_sum_ms = duration_sum_ms + excluded.duration_sum_ms,
+                     duration_max_ms = max(duration_max_ms, excluded.duration_max_ms),
+                     first_started_at = CASE
+                       WHEN excluded.first_started_at IS NULL THEN first_started_at
+                       WHEN first_started_at IS NULL THEN excluded.first_started_at
+                       WHEN julianday(excluded.first_started_at) < julianday(first_started_at)
+                         THEN excluded.first_started_at
+                       ELSE first_started_at END,
+                     last_finished_at = CASE
+                       WHEN excluded.last_finished_at IS NULL THEN last_finished_at
+                       WHEN last_finished_at IS NULL THEN excluded.last_finished_at
+                       WHEN julianday(excluded.last_finished_at) > julianday(last_finished_at)
+                         THEN excluded.last_finished_at
+                       ELSE last_finished_at END""",
                 (
                     day,
                     job_id,

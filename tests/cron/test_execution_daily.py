@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -365,4 +365,158 @@ def test_upgrade_from_pre_missed_schema_gets_daily_table(monkeypatch, tmp_path):
         "SELECT day, job_id, runs, completed, duration_sum_ms FROM execution_daily")]
     assert row == {"day": "2026-12-05", "job_id": "job-old", "runs": 1,
                    "completed": 1, "duration_sum_ms": 2000}
+    raw.close()
+
+
+def test_profile_zone_drives_the_day_not_a_hardcoded_zone(monkeypatch, tmp_path):
+    """A New York profile's midnight owns the day: no +08:00 hardcode."""
+    executions = _point_ledger(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        executions, "_hermes_now", lambda: datetime.now(ZoneInfo("America/New_York"))
+    )
+    record = executions.create_execution(
+        "job-ny", source="builtin", scheduled_instant="2026-12-06T04:30:00+00:00"
+    )
+    executions.finish_execution(record["id"], success=True)
+
+    [row] = _daily(
+        executions, "SELECT day, runs FROM execution_daily WHERE job_id='job-ny'"
+    )
+    # 04:30Z is 23:30 on 12-05 in New York, but 12:30 on 12-06 in Shanghai.
+    assert (row["day"], row["runs"]) == ("2026-12-05", 1)
+
+
+def test_fallback_zone_keeps_dst_rules(monkeypatch, tmp_path):
+    """No configured zone: the host's named zone keeps its DST history."""
+    executions = _point_ledger(monkeypatch, tmp_path)
+    monkeypatch.setenv("TZ", "America/New_York")
+    # hermes_time returns a fixed offset when no zone is configured; winter is -05:00.
+    monkeypatch.setattr(
+        executions,
+        "_hermes_now",
+        lambda: datetime(2026, 12, 7, 12, 0, tzinfo=timezone(timedelta(hours=-5))),
+    )
+    # 00:30 on 11-01 was still EDT (-04:00); a fixed -05:00 zone would say 10-31.
+    assert executions._local_day("2026-11-01T00:30:00-04:00") == "2026-11-01"
+
+
+def test_zone_change_between_fold_and_settle_corrects_the_folded_cell(
+    monkeypatch, tmp_path
+):
+    """The fold day is persisted, so a later zone change cannot double-count."""
+    executions = _point_ledger(monkeypatch, tmp_path)
+    record = executions.create_execution(
+        "job-zone", source="builtin", scheduled_instant="2026-12-07T04:30:00+00:00"
+    )
+    executions.mark_execution_running(record["id"])
+    assert executions.give_up_execution(record["id"], reason="firer gave up")
+    # 04:30Z on 12-07 is 12:30 in Shanghai (the fold clock) and 23:30 on
+    # 12-06 in New York (the settle clock below).
+    [folded] = _daily(
+        executions, "SELECT day FROM execution_daily WHERE job_id='job-zone'"
+    )
+    assert folded["day"] == "2026-12-07"
+
+    monkeypatch.setattr(
+        executions, "_hermes_now", lambda: datetime.now(ZoneInfo("America/New_York"))
+    )
+    assert executions.recover_receipted_execution(
+        record["id"], "job-zone", success=True
+    ) is not None
+
+    raw, agg = _buckets(executions, "job-zone")
+    assert agg == raw == {"runs": 1, "completed": 1, "failed": 0, "unknown": 0}
+    [cell] = _daily(
+        executions,
+        "SELECT day, runs, completed, unknown FROM execution_daily"
+        " WHERE job_id='job-zone'",
+    )
+    assert cell == {"day": "2026-12-07", "runs": 1, "completed": 1, "unknown": 0}
+
+
+def test_ninety_day_boundary_keeps_the_oldest_retained_day(monkeypatch, tmp_path):
+    """The cutoff is inclusive: the day exactly 90 days old survives."""
+    executions = _point_ledger(monkeypatch, tmp_path)
+    today = executions._hermes_now().date()
+    keep = (today - timedelta(days=executions.EXECUTION_DAILY_RETENTION_DAYS)).isoformat()
+    drop = (
+        today - timedelta(days=executions.EXECUTION_DAILY_RETENTION_DAYS + 1)
+    ).isoformat()
+    with executions._transaction() as conn:
+        conn.execute(
+            "INSERT INTO execution_daily (day, job_id, runs, completed)"
+            " VALUES (?, 'job-keep', 1, 1)",
+            (keep,),
+        )
+        conn.execute(
+            "INSERT INTO execution_daily (day, job_id, runs, completed)"
+            " VALUES (?, 'job-drop', 1, 1)",
+            (drop,),
+        )
+
+    executions.finish_execution(
+        executions.create_execution("job-new", source="builtin")["id"], success=True
+    )
+
+    days = {row["day"] for row in _daily(executions, "SELECT day FROM execution_daily")}
+    assert keep in days
+    assert drop not in days
+
+
+def test_backfill_retry_adds_unfolded_legacy_rows_to_an_existing_cell(
+    monkeypatch, tmp_path
+):
+    """A cell already written after the upgrade still gets the legacy rows."""
+    executions = _point_ledger(monkeypatch, tmp_path)
+    path = tmp_path / "cron" / "executions.db"
+    executions.create_execution("seed", source="builtin")  # schema + first backfill
+    raw = sqlite3.connect(path)
+    raw.row_factory = sqlite3.Row
+    raw.execute("DELETE FROM execution_daily")
+    raw.execute("DELETE FROM execution_daily_meta")
+    day = "2026-12-05"
+    # A post-upgrade fold already counted one attempt in this cell ...
+    raw.execute(
+        """INSERT INTO executions
+             (id, job_id, source, process_id, pid, status, claimed_at,
+              started_at, finished_at, scheduled_instant, rollup_day)
+           VALUES ('folded', 'job-1', 'scheduler', 'p', 1, 'completed',
+                   '2026-12-05T10:00:00+08:00', '2026-12-05T10:00:00+08:00',
+                   '2026-12-05T10:00:02+08:00', '2026-12-05T02:00:00+00:00', ?)""",
+        (day,),
+    )
+    raw.execute(
+        """INSERT INTO execution_daily
+             (day, job_id, runs, completed, duration_sum_ms, duration_max_ms,
+              first_started_at, last_finished_at, source)
+           VALUES (?, 'job-1', 1, 1, 2000, 2000,
+                   '2026-12-05T10:00:00+08:00', '2026-12-05T10:00:02+08:00', 'ledger')""",
+        (day,),
+    )
+    # ... and a legacy row was never folded.
+    raw.execute(
+        """INSERT INTO executions
+             (id, job_id, source, process_id, pid, status, claimed_at,
+              started_at, finished_at, scheduled_instant)
+           VALUES ('legacy', 'job-1', 'scheduler', 'p', 1, 'failed',
+                   '2026-12-05T11:00:00+08:00', '2026-12-05T11:00:00+08:00',
+                   '2026-12-05T11:00:01+08:00', '2026-12-05T03:00:00+00:00')"""
+    )
+    raw.commit()
+
+    executions._initialize_schema(raw)
+
+    [cell] = [dict(r) for r in raw.execute(
+        "SELECT runs, completed, failed, first_started_at FROM execution_daily"
+        " WHERE day=? AND job_id='job-1'", (day,))]
+    assert cell == {
+        "runs": 2,
+        "completed": 1,
+        "failed": 1,
+        "first_started_at": "2026-12-05T10:00:00+08:00",
+    }
+    legacy_day = raw.execute(
+        "SELECT rollup_day FROM executions WHERE id='legacy'"
+    ).fetchone()[0]
+    assert legacy_day == day
     raw.close()

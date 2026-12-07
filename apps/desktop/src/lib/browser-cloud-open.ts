@@ -3,7 +3,7 @@ import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import type { BrowserSavedConnections } from '@/lib/browser-saved-connections'
 import { browserApi, BrowserApiError } from '@/lib/browser-transport'
 import { dismissNotification, notify } from '@/store/notifications'
-import { startManualProviderOAuth } from '@/store/onboarding'
+import { startCloudNousSignIn } from '@/store/onboarding'
 
 /**
  * A user's open of a Hermes Cloud machine from the Webapp, before its socket is dialed: one relayed
@@ -43,7 +43,7 @@ export function isCloudSignInRefusal(error: unknown): boolean {
 
 function offerNousSignIn(connectionId: string, error: CloudSignInRequiredError) {
   notify({
-    action: { label: copy().signInNous, onClick: () => startManualProviderOAuth('nous') },
+    action: { label: copy().signInNous, onClick: startCloudNousSignIn },
     id: `cloud-signin:${connectionId}`,
     kind: 'warning',
     message: error.message,

@@ -1,7 +1,7 @@
 import { getLatestSessionMessages, type SessionInfo } from '@/hermes'
 import { toChatMessages } from '@/lib/chat-messages'
-import { $selectedStoredSessionId, $sessions } from '@/store/session'
-import { $sessionTiles } from '@/store/session-states'
+import { $sessions } from '@/store/session'
+import { $openStoredSessionIds } from '@/store/session-states'
 import { saveTranscriptTail, transcriptTailSavedAt, type TranscriptTailScope } from '@/store/transcript-tail-cache'
 
 import { transcriptRestScope } from './provisional-transcript'
@@ -16,13 +16,9 @@ const MAX_READS_PER_NOTICE = 10
 const pending = new Set<string>()
 let draining: null | Promise<void> = null
 
-// Open chats are kept current by their live runtime and flush on release.
-function openIds(): Set<null | string> {
-  return new Set([$selectedStoredSessionId.get(), ...$sessionTiles.get().map(tile => tile.storedSessionId)])
-}
-
 /** The cache scope to refresh, or undefined when the row needs no read. */
-function staleScope(row: SessionInfo, open: Set<null | string>): TranscriptTailScope | undefined {
+function staleScope(row: SessionInfo, open: Set<string>): TranscriptTailScope | undefined {
+  // Open chats are kept current by their live runtime and flush on release.
   if (open.has(row.id)) {
     return undefined
   }
@@ -36,7 +32,7 @@ function staleScope(row: SessionInfo, open: Set<null | string>): TranscriptTailS
 
 async function warm(id: string): Promise<void> {
   const row = $sessions.get().find(entry => entry.id === id)
-  const scope = row && staleScope(row, openIds())
+  const scope = row && staleScope(row, $openStoredSessionIds.get())
 
   if (!scope) {
     return
@@ -52,7 +48,7 @@ async function warm(id: string): Promise<void> {
     // saved a newer tail; the older page must not overwrite either.
     if (
       (!page.session_id || page.session_id === id) &&
-      !openIds().has(id) &&
+      !$openStoredSessionIds.get().has(id) &&
       (transcriptTailSavedAt(id, scope) ?? 0) <= startedAt
     ) {
       saveTranscriptTail(id, toChatMessages(page.messages), scope, startedAt)
@@ -63,7 +59,8 @@ async function warm(id: string): Promise<void> {
 }
 
 async function drain(): Promise<void> {
-  for (let id = pending.values().next().value; id !== undefined; id = pending.values().next().value) {
+  // A Set iterator is live: ids queued while a read is in flight are still visited.
+  for (const id of pending) {
     pending.delete(id)
     await warm(id)
   }
@@ -80,7 +77,7 @@ async function drain(): Promise<void> {
  */
 export function prewarmTranscriptTails(changedIds: Iterable<string> | null): Promise<void> {
   const named = changedIds ? new Set(changedIds) : null
-  const open = openIds()
+  const open = $openStoredSessionIds.get()
 
   $sessions
     .get()
@@ -98,4 +95,10 @@ export function prewarmTranscriptTails(changedIds: Iterable<string> | null): Pro
 /** Warm the most recent rows once a full list refresh has landed. */
 export function prewarmRecentTailsAfter(listRefresh: unknown): void {
   void Promise.resolve(listRefresh).then(() => prewarmTranscriptTails(null))
+}
+
+/** The queue outlives a test: one stuck read would stall every later test in the file. */
+export function resetTranscriptTailPrewarmForTests(): void {
+  pending.clear()
+  draining = null
 }

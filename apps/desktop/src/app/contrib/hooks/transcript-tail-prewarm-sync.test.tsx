@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, renderHook } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { resetTranscriptTailPrewarmForTests } from '@/app/session/hooks/use-session-actions/transcript-tail-prewarm'
 import type { SessionInfo } from '@/hermes'
 import { $changeEventsAvailable, $sessionsChangeTick, notifySessionsChanged, resetLiveSync } from '@/store/live-sync'
 import { $activeGatewayProfile, setShowAllProfiles } from '@/store/profile'
@@ -9,6 +10,7 @@ import { $selectedStoredSessionId, $sessions, setSessions } from '@/store/sessio
 import { $sessionTiles } from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
 import { clearTranscriptTails, loadTranscriptTail } from '@/store/transcript-tail-cache'
+import { makeSessionInfo } from '@/test/session-info'
 
 const mockState = vi.hoisted(() => ({
   getLatestSessionMessages: vi.fn(),
@@ -34,25 +36,8 @@ import { resetLiveRuntimeTracking, useBackgroundSync } from './use-background-sy
 const noop = () => undefined
 const nowSeconds = () => Date.now() / 1000
 
-function session(id: string, overrides: Partial<SessionInfo> = {}): SessionInfo {
-  return {
-    ended_at: null,
-    id,
-    input_tokens: 0,
-    is_active: false,
-    last_active: 1000,
-    message_count: 2,
-    model: 'm',
-    output_tokens: 0,
-    preview: '',
-    profile: 'default',
-    source: 'desktop',
-    started_at: 1000,
-    title: id,
-    tool_call_count: 0,
-    ...overrides
-  }
-}
+const session = (id: string, overrides: Partial<SessionInfo> = {}): SessionInfo =>
+  makeSessionInfo({ id, last_active: 1000, message_count: 2, profile: 'default', ...overrides })
 
 // Local primary, untagged rows on profile `default`: resume reads them under 'default'.
 function cachedText(id: string): string | undefined {
@@ -101,6 +86,7 @@ describe('background transcript-tail warm driven by sessions.changed (#165760)',
     vi.useFakeTimers()
     localStorage.clear()
     clearTranscriptTails()
+    resetTranscriptTailPrewarmForTests()
     resetLiveSync()
     resetLiveRuntimeTracking()
     $sessionsChangeTick.set(0)
@@ -117,11 +103,6 @@ describe('background transcript-tail warm driven by sessions.changed (#165760)',
       messages: [{ content: `latest of ${id}`, role: 'assistant' }],
       session_id: id
     }))
-  })
-
-  afterEach(() => {
-    cleanup()
-    vi.useRealTimers()
   })
 
   it('warms the recent rows, never the open chat, once the gateway is open', async () => {

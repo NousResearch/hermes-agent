@@ -11,6 +11,8 @@ import {
   saveTranscriptTail,
   type TranscriptTailScope
 } from '@/store/transcript-tail-cache'
+import { deferred } from '@/test/deferred'
+import { makeSessionInfo } from '@/test/session-info'
 
 const getLatestSessionMessages = vi.hoisted(() => vi.fn())
 
@@ -20,29 +22,12 @@ vi.mock('@/hermes', async importOriginal => ({
 }))
 
 import { transcriptRestScope } from './provisional-transcript'
-import { prewarmTranscriptTails } from './transcript-tail-prewarm'
+import { prewarmTranscriptTails, resetTranscriptTailPrewarmForTests } from './transcript-tail-prewarm'
 
 const NOW_MS = 2_000_000_000_000
 
-function row(id: string, overrides: Partial<SessionInfo> = {}): SessionInfo {
-  return {
-    ended_at: null,
-    id,
-    input_tokens: 0,
-    is_active: false,
-    last_active: NOW_MS / 1000 - 60,
-    message_count: 2,
-    model: 'm',
-    output_tokens: 0,
-    preview: '',
-    profile: 'work',
-    source: 'desktop',
-    started_at: 1,
-    title: id,
-    tool_call_count: 0,
-    ...overrides
-  }
-}
+const row = (id: string, overrides: Partial<SessionInfo> = {}): SessionInfo =>
+  makeSessionInfo({ id, last_active: NOW_MS / 1000 - 60, profile: 'work', ...overrides })
 
 function page(id: string, text = `reply of ${id}`): SessionMessagesResponse {
   return { messages: [{ content: text, role: 'assistant' }], session_id: id } as SessionMessagesResponse
@@ -62,16 +47,14 @@ const flush = async () => {
   }
 }
 
-/** The next read hangs until the returned release is called (reads start a microtask late). */
+/** The next read hangs until the returned release is called, which first lets the read start. */
 function deferredRead() {
-  let release: ((value: SessionMessagesResponse) => void) | undefined
-  getLatestSessionMessages.mockImplementationOnce(
-    () => new Promise<SessionMessagesResponse>(resolve => (release = resolve))
-  )
+  const read = deferred<SessionMessagesResponse>()
+  getLatestSessionMessages.mockReturnValueOnce(read.promise)
 
   return async (value: SessionMessagesResponse) => {
     await flush()
-    release?.(value)
+    read.resolve(value)
   }
 }
 
@@ -81,6 +64,7 @@ beforeEach(() => {
   vi.useFakeTimers({ now: NOW_MS, toFake: ['Date'] })
   localStorage.clear()
   clearTranscriptTails()
+  resetTranscriptTailPrewarmForTests()
   getLatestSessionMessages.mockReset()
   getLatestSessionMessages.mockImplementation(async (id: string) => page(id))
   $selectedStoredSessionId.set(null)

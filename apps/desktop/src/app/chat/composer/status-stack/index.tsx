@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { AnimatePresence, motion, type Transition } from 'motion/react'
-import { type ReactNode, useEffect, useMemo } from 'react'
+import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { blurComposerInput } from '@/app/chat/composer/focus'
@@ -367,6 +367,22 @@ interface StatusTrayProps {
 }
 
 /**
+ * A tray that empties without motion must leave in the same render, not linger a frame while
+ * `AnimatePresence` plays a zero-length exit: bumping the epoch remounts the presence with the tray
+ * already gone. A tray whose last present render animated keeps its epoch, so it folds.
+ */
+function useInstantExitEpoch(present: boolean, animate: boolean): number {
+  const [seen, setSeen] = useState({ animated: animate, epoch: 0, present })
+
+  if (present !== seen.present || (present && animate !== seen.animated)) {
+    const instantExit = !present && !seen.animated
+    setSeen({ animated: present ? animate : seen.animated, epoch: seen.epoch + (instantExit ? 1 : 0), present })
+  }
+
+  return seen.epoch
+}
+
+/**
  * In flow in the dock column, directly above the composer. The dock is bottom-anchored, so the tray
  * grows upward over the thread without needing to be positioned, and it shares the dock's left edge
  * for free. Collapses to nothing when every status is empty.
@@ -380,10 +396,12 @@ function StatusTray({ outputs, scrolledUp, sections, sessionId }: StatusTrayProp
   const portal = usePortalShell()
   const motionOff = useAnimationsDisabled()
   const animate = portal && !motionOff && outputs
+  const present = sections.length > 0
+  const epoch = useInstantExitEpoch(present, animate)
 
   return (
-    <AnimatePresence initial={false} key={sessionId ?? ''}>
-      {sections.length > 0 && (
+    <AnimatePresence initial={false} key={`${sessionId ?? ''}:${epoch}`}>
+      {present && (
         <motion.div
           animate={{ height: 'auto', opacity: 1, transition: trayTransition('reveal', animate) }}
           className="flex max-h-[40vh] min-h-0 flex-col overflow-hidden"

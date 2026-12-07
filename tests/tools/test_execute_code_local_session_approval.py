@@ -288,3 +288,78 @@ def test_local_session_smart_mode_skips_script_assessment(turn, monkeypatch):
     prompts = turn(source="tui")
     assert A.check_execute_code_guard("import os", "local")["approved"] is True
     assert assessed == [] and prompts == []
+
+
+# --- approvals.ask_in_local_turns.execute_code: the opt-in that turns the local-turn skip off ---------------------
+
+
+def _keys(monkeypatch, **keys):
+    """Set ``approvals.ask_in_local_turns`` (the ``turn`` fixture already pins ``approvals.mode``)."""
+    monkeypatch.setattr(approval_context, "_get_approval_config", lambda: {"ask_in_local_turns": keys})
+
+
+@pytest.mark.parametrize("block", [{}, {"execute_code": False}, {"browser_exec": True}, True],
+                         ids=["missing", "off", "other", "bare-true"])
+def test_local_turn_without_the_key_skips_the_script_prompt(turn, monkeypatch, block):
+    monkeypatch.setattr(approval_context, "_get_approval_config", lambda: {"ask_in_local_turns": block})
+    prompts = turn(source="tui")
+    assert A.check_execute_code_guard("import os", "local")["approved"] is True
+    assert prompts == []
+
+
+@LOCAL_SOURCES
+@pytest.mark.parametrize("value", [True, "true"])
+def test_local_turn_with_the_key_asks_for_the_script(turn, monkeypatch, source, value):
+    _keys(monkeypatch, execute_code=value)
+    prompts = turn(source=source)  # every prompt is denied
+    res = A.check_execute_code_guard("import socket", "local")
+    assert res["approved"] is False
+    assert [(p["pattern_key"], "import socket" in p["command"]) for p in prompts] == [("execute_code", True)]
+
+
+def test_local_turn_with_the_key_runs_what_the_viewer_allows(turn, monkeypatch):
+    _keys(monkeypatch, execute_code=True)
+    prompts = turn(source="gui", execute_code="session")
+    assert A.check_execute_code_guard("print(1)", "local")["approved"] is True
+    # "Allow for this session" covers a later, different script without another card.
+    assert A.check_execute_code_guard("print(2)", "local")["approved"] is True
+    assert [p["pattern_key"] for p in prompts] == ["execute_code"]
+
+
+def test_local_turn_with_the_key_in_smart_mode_asks_the_guardian(turn, monkeypatch):
+    _keys(monkeypatch, execute_code=True)
+    monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "smart")
+    assessed = []
+    monkeypatch.setattr(approval_smart, "_smart_approve", lambda c, d: assessed.append(c) or "approve")
+    prompts = turn(source="tui")
+    assert A.check_execute_code_guard("import os", "local")["approved"] is True
+    assert len(assessed) == 1 and prompts == []
+
+
+def test_the_key_leaves_yolo_alone(turn, monkeypatch):
+    _keys(monkeypatch, execute_code=True)
+    prompts = turn(source="tui")
+    monkeypatch.setattr(A, "_yolo_active", lambda: True)
+    assert A.check_execute_code_guard("import os", "local")["approved"] is True
+    assert prompts == []
+
+
+def test_delegated_child_with_the_key_is_asked_as_today(turn, monkeypatch):
+    """A delegate_task child is not a local viewer turn: one card, whatever the key says."""
+    from agent.delegation_context import delegated_child_context
+    _keys(monkeypatch, execute_code=True)
+    prompts = turn(source="cli")  # every prompt is denied
+    with delegated_child_context("child-session"):
+        assert A.check_execute_code_guard("import os", "local")["approved"] is False
+    assert [p["pattern_key"] for p in prompts] == ["execute_code"]
+
+
+def test_headless_process_with_the_key_is_not_asked(monkeypatch):
+    """No CLI, no gateway, no ask bridge, no unattended context: nobody could answer, so today's rule stands."""
+    monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
+    monkeypatch.setattr(A, "_YOLO_MODE_FROZEN", False)
+    for name in ("HERMES_INTERACTIVE", "HERMES_EXEC_ASK", "HERMES_GATEWAY_SESSION", "HERMES_CRON_SESSION",
+                 "HERMES_SESSION_PLATFORM"):
+        monkeypatch.delenv(name, raising=False)
+    _keys(monkeypatch, execute_code=True)
+    assert A.check_execute_code_guard("import os", "local")["approved"] is True

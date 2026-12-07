@@ -277,10 +277,26 @@ def _build_plugin_env(*, env_type, image, cwd, timeout, cc, task_id, **_):
     raise ValueError(f"Unknown environment type: {env_type}. Use {known}{terminal_backend_install_hint(env_type)}")
 
 
+def _build_device_env(*, cwd, timeout, task_id, **_):
+    from terminal_backends.device import build_device_environment
+    return build_device_environment(cwd=cwd, timeout=timeout, task_id=task_id)
+
+
 # Built-in backend -> builder. Anything else is looked up in the plugin registry.
 _ENV_BUILDERS = {"local": _build_local_env, "docker": _build_docker_env, "modal": _build_modal_env,
                  "daytona": _build_daytona_env, "vercel_sandbox": _build_vercel_env,
-                 "ssh": _build_ssh_env}
+                 "ssh": _build_ssh_env, "device": _build_device_env}
+
+# Backends a task is BOUND to by its ``env_type`` override, never chosen by ``terminal.backend``:
+# ``device`` (the user's computer, ``tools.user_device``). Its task must never fall back to the
+# configured backend, which would run a command meant for the user's computer on this machine.
+_BOUND_ENV_TYPES = frozenset({"device"})
+
+
+def task_env_type(config: dict[str, Any], overrides: dict[str, Any]) -> str:
+    """The backend a task runs on: its bound backend override, else the configured one."""
+    bound = overrides.get("env_type")
+    return bound if bound in _BOUND_ENV_TYPES else config["env_type"]
 
 
 def _build_hosted_env(*, env_type, image, cwd, timeout, cc, **_):

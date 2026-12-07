@@ -52,7 +52,7 @@ from terminal_backends.config import (
 )
 from terminal_backends.backends import (
     _REQUIREMENT_CHECKERS, _VERCEL_SANDBOX_DEFAULT_CWD, _check_plugin_requirements,
-    _record_unavailable_reason, terminal_backend_unavailable_reason,
+    _record_unavailable_reason, task_env_type, terminal_backend_unavailable_reason,
 )
 # display_hermes_home imported lazily at call site (stale-module safety during hermes update)
 from tools.tool_backend_helpers import coerce_modal_mode, managed_nous_tools_enabled
@@ -1309,7 +1309,11 @@ def _plan_execution(
         ))
 
     config = _get_env_config()
-    env_type = "local" if _host_local else config["env_type"]
+    # Per-task overrides (RL/benchmark envs, ACP workspace cwd, a device task's bound backend) win
+    # over the global env-var config; ``resolve_task_overrides`` reads the raw task id first, then
+    # the collapsed container id.
+    overrides = resolve_task_overrides(task_id)
+    env_type = "local" if _host_local else task_env_type(config, overrides)
 
     # Fail closed under a refusal scope: the routed profile's terminal
     # policy could not be resolved, so running with the launch process's
@@ -1326,10 +1330,6 @@ def _plan_execution(
         # the configured Docker/SSH backend; keep their env cache separate.
         effective_task_id = f"host-local-{effective_task_id}"
 
-    # Per-task overrides (RL/benchmark envs, ACP workspace cwd) win over
-    # the global env-var config; ``resolve_task_overrides`` reads the raw
-    # task id first, then the collapsed container id.
-    overrides = resolve_task_overrides(task_id)
     image = _select_image(env_type, overrides, config)
 
     cwd = coerce_ssh_remote_cwd(

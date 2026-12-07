@@ -1,0 +1,319 @@
+"""``device="user"``: a tool call runs on the user's computer through the declaring Desktop connection.
+
+The fake client below stands in for the Electron main process: it answers ``device.authorize`` with
+a grant, and ``device.exec`` by actually running the script with this machine's bash (the backend
+cannot tell it from a real Desktop). Everything between is real: ``client.capabilities`` recording
+the device on the transport, the session authority's attach, the turn binding, the tool registry
+dispatch through ``tools.calls.handle_function_call``, the ``device`` terminal backend, and the
+response frames settled through ``AuthorityConnection.dispatch``.
+"""
+import asyncio
+import json
+import os
+import signal
+import socket
+import subprocess
+import threading
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from tests.gateway.test_session_authorities_multiplex import _reserve_homes, _runner
+from persistence_assembly import close_stores_under
+
+
+class _DesktopDevice:
+    """A connection that declared the user's computer and answers ``device.*`` itself."""
+
+    def __init__(self, loop, *, deny=False, scope="once"):
+        self.loop = loop
+        self.deny = deny
+        self.scope = scope
+        self.frames = []
+        self.auth_identity = {"user_id": "uid:desk"}
+        self.client_identity = None
+        self.closed = False
+        self.connection = None
+        self.grants = set()
+        self.released = []
+        self._procs = {}
+
+    def write(self, frame):
+        self.frames.append(frame)
+        method = frame.get("method") if isinstance(frame, dict) else None
+        if isinstance(method, str) and method.startswith("device."):
+            threading.Thread(target=self._answer, args=(frame,), daemon=True).start()
+        return True
+
+    def close(self):
+        self.closed = True
+
+    def requests(self, method=None):
+        return [f for f in self.frames if str(f.get("method", "")).startswith("device.")
+                and (method is None or f["method"] == method)]
+
+    def _answer(self, frame):
+        params = frame["params"]
+        handler = {"device.authorize": self._authorize, "device.exec": self._exec,
+                   "device.cancel": self._cancel, "device.release": self._release}[frame["method"]]
+        reply = handler(params)
+        response = {"jsonrpc": "2.0", "id": frame["id"], **reply}
+        from gateway.session_authorities import owner_scope
+
+        async def settle():
+            with owner_scope(self.connection.authority):
+                await self.connection.dispatch(response)
+        asyncio.run_coroutine_threadsafe(settle(), self.loop).result(10)
+
+    def _authorize(self, params):
+        if self.deny:
+            return {"result": {"denied": True, "reason": "user"}}
+        grant = f"g-{uuid.uuid4().hex}"
+        self.grants.add(grant)
+        return {"result": {"grant": grant, "scope": self.scope}}
+
+    def _exec(self, params):
+        if params["grant"] not in self.grants:
+            return {"error": {"code": 4403, "message": "no such grant"}}
+        argv = ["bash", "-lc" if params.get("login") else "-c", params["command"]]
+        proc = subprocess.Popen(argv, cwd=params.get("cwd") or None, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, start_new_session=True, text=True)
+        self._procs[params["exec_id"]] = proc
+        try:
+            out, _ = proc.communicate(params.get("stdin"), timeout=params["timeout_s"])
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            out, _ = proc.communicate()
+        return {"result": {"output": out, "exit_code": proc.returncode, "truncated": False}}
+
+    def _cancel(self, params):
+        proc = self._procs.get(params["exec_id"])
+        if proc is not None and proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+        return {"result": {"cancelled": proc is not None}}
+
+    def _release(self, params):
+        self.grants.discard(params["grant"])
+        self.released.append(params["grant"])
+        return {"result": {"released": True}}
+
+
+def _descriptor(tmp_path, work):
+    temp = tmp_path / "devtmp"
+    temp.mkdir(exist_ok=True)
+    return {"device_id": "testdevice01", "mode": "always", "os": "linux", "os_version": "Test Linux 1.0",
+            "arch": "x64", "hostname": socket.gethostname(), "username": "tester", "home": str(tmp_path),
+            "shell": "bash", "shell_available": True, "cwd": str(work), "temp_dir": str(temp),
+            "computer_use": False, "app_version": "0.0.0"}
+
+
+@pytest.fixture
+def device_chat(tmp_path, monkeypatch):
+    """A live chat on a real session authority whose Desktop connection declared its computer."""
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    work = tmp_path / "userhome"
+    work.mkdir()
+
+    async def open_chat(client):
+        from gateway.run_runtime import initialize_gateway_runtime
+        from gateway.session_authorities import authority_for_profile_id, owner_scope
+        from gateway.session_controls import AuthorityConnection
+        from tui_gateway.connection_capabilities import apply_client_capabilities
+        root, homes = _reserve_homes(tmp_path, monkeypatch, names=())
+        from gateway.runtime_ownership import process_ownership
+        process_ownership.reserve([home for _, home in homes])
+        runner = _runner(root, homes)
+        await initialize_gateway_runtime(runner)
+        store = runner.session_ticket_store
+        ticket = store.mint(profile_id=str(root.resolve()), subject="uid:desk", purpose="interactive", scope="host")
+        grant = store.redeem(ticket, profile_id=None, purpose="interactive")
+        authority = authority_for_profile_id(runner, grant["profile_id"])
+        identity = {"user_id": grant["subject"], "provider": "local", "profile_id": grant["profile_id"],
+                    "instance_id": grant["instance_id"], "capabilities": grant["capabilities"],
+                    "native_bootstrap": True, "profile_scope": "host"}
+        answer = apply_client_capabilities(client, {"device": _descriptor(tmp_path, work)})
+        assert answer["device_bridge"] is True
+        with owner_scope(authority):
+            client.connection = AuthorityConnection(authority, client, identity, operator=True)
+            created = await client.connection.dispatch({"id": 1, "method": "session.create", "params": {
+                "request_id": f"c-{uuid.uuid4().hex[:6]}", "source": "cli", "cwd": str(tmp_path),
+                "model": "m", "toolsets": []}})
+        session_id = created["result"]["session_id"]
+        return SimpleNamespace(runner=runner, root=root, homes=homes, authority=authority, session_id=session_id,
+                               work=work, client=client)
+
+    yield open_chat
+
+
+def _turn(chat):
+    return SimpleNamespace(_approval_owner=(chat.authority, chat.session_id, 1),
+                           _ctx=SimpleNamespace(session_id=chat.session_id))
+
+
+def _call(chat, name, args):
+    import tools.file_tools  # registers the file tools
+    import tools.terminal_tool
+    from approval.context import reset_current_session_key, set_current_session_key
+    from gateway.session_authorities import owner_scope
+    from tools.calls import handle_function_call
+    # A gateway turn binds its session key (process ownership is keyed by it).
+    token = set_current_session_key(f"agent:main:local:{chat.session_id}")
+    try:
+        with owner_scope(chat.authority):
+            return json.loads(handle_function_call(name, args, task_id=chat.session_id))
+    finally:
+        reset_current_session_key(token)
+
+
+async def _close(chat):
+    from gateway.runtime_ownership import process_ownership
+    from gateway.session_authorities import owner_scope
+    from tools.terminal_tool import cleanup_all_environments
+    with owner_scope(chat.client.connection.authority):
+        await chat.client.connection.close()
+    await asyncio.to_thread(cleanup_all_environments)
+    close_stores_under(chat.authority.persistence.scope.profile_dir)
+    for _, home in chat.homes:
+        process_ownership.release(Path(home))
+
+
+@pytest.mark.asyncio
+async def test_device_user_tool_calls_run_through_the_declaring_connection(device_chat, tmp_path):
+    """terminal / write_file / read_file with device="user" run as device.exec on the declaring
+    connection (authorized first, the once-grant released after); device="agent" never reaches it."""
+    from gateway import user_device_bridge
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        ran = await asyncio.to_thread(_call, chat, "terminal", {"command": "printf 'ran-on-%s\\n' \"$(hostname)\"; pwd",
+                                                                  "device": "user"})
+        assert ran["exit_code"] == 0, ran
+        assert f"ran-on-{socket.gethostname()}" in ran["output"]
+        assert str(chat.work) in ran["output"]  # the device's starting directory, not the agent's
+        authorize = chat.client.requests("device.authorize")[0]["params"]
+        assert authorize["tool"] == "terminal" and "printf" in authorize["detail"]
+        assert chat.client.requests("device.exec")
+        assert chat.client.released and not chat.client.grants  # each once-grant was released
+
+        target = chat.work / "from-agent.txt"
+        wrote = await asyncio.to_thread(_call, chat, "write_file", {"path": str(target), "content": "hello device\n",
+                                                                     "device": "user"})
+        assert "error" not in wrote, wrote
+        assert target.read_text() == "hello device\n"
+        read = await asyncio.to_thread(_call, chat, "read_file", {"path": str(target), "device": "user"})
+        assert "hello device" in json.dumps(read)
+        assert {r["params"]["tool"] for r in chat.client.requests("device.authorize")} == {
+            "terminal", "write_file", "read_file"}
+
+        before = len(chat.client.requests())
+        local = await asyncio.to_thread(_call, chat, "terminal", {"command": "echo agent-side", "device": "agent"})
+        assert "agent-side" in local["output"]
+        assert len(chat.client.requests()) == before
+    finally:
+        user_device_bridge.release_turn(token)
+        await _close(chat)
+
+
+@pytest.mark.asyncio
+async def test_device_requests_settle_only_from_the_declaring_connection(device_chat, tmp_path):
+    """A second connection answering a device request's id does not settle it: only the transport the
+    request was sent to may, and the request frame never reaches any other connection."""
+    from gateway.session_server_requests import ask_transport
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop(), deny=True))
+    events = chat.authority.sessions[chat.session_id].event_stream
+    silent = _DesktopDevice(asyncio.get_running_loop())
+    silent.write = lambda frame: silent.frames.append(frame) or True  # records, never answers
+    out = {}
+    worker = threading.Thread(target=lambda: out.update(answer=ask_transport(
+        events, chat.session_id, "device.release", {"device_id": "testdevice01", "grant": "g"},
+        target=silent, timeout=5)), daemon=True)
+    try:
+        worker.start()
+        await asyncio.to_thread(lambda: [threading.Event().wait(0.05) for _ in range(40) if not silent.frames])
+        rid = silent.frames[0]["id"]
+        assert not any(f.get("id") == rid for f in chat.client.frames)
+        from gateway.session_authorities import owner_scope
+        with owner_scope(chat.authority):
+            await chat.client.connection.dispatch({"jsonrpc": "2.0", "id": rid, "result": {"released": True}})
+        assert worker.is_alive()  # the other connection's answer was refused
+        from gateway.session_server_requests import resolve
+        assert resolve({"jsonrpc": "2.0", "id": rid, "result": {"released": True}}, transport=silent)
+        await asyncio.to_thread(worker.join, 5)
+        assert out["answer"] == ({"released": True}, None)
+    finally:
+        await _close(chat)
+
+
+@pytest.mark.asyncio
+async def test_device_user_fails_clearly_when_declined_or_disconnected(device_chat, tmp_path):
+    """A declined authorize and a gone Desktop connection each return the clear tool error, and
+    nothing runs on the user's computer."""
+    from gateway import user_device_bridge
+    from tools.user_device.dispatch import NOT_CONNECTED_ERROR
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop(), deny=True))
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        declined = await asyncio.to_thread(_call, chat, "terminal", {"command": "touch should-not-exist",
+                                                                       "device": "user"})
+        assert declined["success"] is False and "declined" in declined["error"], declined
+        assert not chat.client.requests("device.exec")
+        assert not (chat.work / "should-not-exist").exists()
+
+        chat.client.closed = True  # the app quit: the sticky device stays, its connection is gone
+        gone = await asyncio.to_thread(_call, chat, "read_file", {"path": "/etc/hostname", "device": "user"})
+        assert gone == {"success": False, "error": NOT_CONNECTED_ERROR}
+    finally:
+        user_device_bridge.release_turn(token)
+        chat.client.closed = False
+        await _close(chat)
+
+
+@pytest.mark.asyncio
+async def test_background_process_on_the_device_is_polled_and_killed_through_it(device_chat, tmp_path):
+    """terminal(background=true, device="user") starts the process on the user's computer; process_manage
+    poll reads it and kill stops it there, all over device.exec after the starting call returned."""
+    from gateway import user_device_bridge
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        started = await asyncio.to_thread(_call, chat, "terminal", {
+            "command": "echo bg-started; sleep 60", "background": True, "device": "user"})
+        process_id = started.get("session_id")
+        assert process_id, started
+        execs_before = len(chat.client.requests("device.exec"))
+        poll = await asyncio.to_thread(_call, chat, "process_manage", {"action": "poll", "session_id": process_id})
+        assert poll.get("status") == "running", poll
+        killed = await asyncio.to_thread(_call, chat, "process_manage", {"action": "kill", "session_id": process_id})
+        assert killed.get("status") in {"killed", "already_exited"}, killed
+        assert len(chat.client.requests("device.exec")) > execs_before  # the poll/kill went to the device
+        after = await asyncio.to_thread(_call, chat, "process_manage", {"action": "poll", "session_id": process_id})
+        assert after.get("status") != "running", after
+    finally:
+        user_device_bridge.release_turn(token)
+        await _close(chat)
+
+
+@pytest.mark.asyncio
+async def test_sticky_device_follows_the_setting_not_the_connection(device_chat, tmp_path):
+    """The session keeps its device across a disconnect (same fingerprint, so a notification turn
+    builds the same agent) and an Ask/Always change; turning the setting Off withdraws it."""
+    from gateway import user_device_bridge
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    try:
+        turn = _turn(chat)
+        fingerprint = user_device_bridge.turn_device_fingerprint(turn)
+        assert fingerprint
+        apply_client_capabilities(chat.client, {"device": {**_descriptor(tmp_path, chat.work), "mode": "ask"}})
+        assert user_device_bridge.turn_device(turn)["mode"] == "ask"
+        assert user_device_bridge.turn_device_fingerprint(turn) == fingerprint
+        chat.client.closed = True
+        assert user_device_bridge.turn_device_fingerprint(turn) == fingerprint
+        chat.client.closed = False
+        apply_client_capabilities(chat.client, {"device": None})
+        assert user_device_bridge.turn_device(turn) is None
+        assert user_device_bridge.bind_turn(turn) is None
+    finally:
+        await _close(chat)

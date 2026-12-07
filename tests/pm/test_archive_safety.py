@@ -144,6 +144,87 @@ class TestPathTraversal:
         assert victim.read_text() == "ORIGINAL"
 
 
+def _tar_symlink(tf: tarfile.TarFile, member: str, target: str) -> None:
+    link = tarfile.TarInfo(member)
+    link.type = tarfile.SYMTYPE
+    link.linkname = target
+    tf.addfile(link)
+
+
+@posix_only
+class TestSymlinkChains:
+    """Each link's target is checked when it is created, but a later link can
+    change what an earlier one resolves through: ``a -> q/..`` passes while
+    ``q`` is absent (it resolves to dest), then ``q -> .`` passes too, and
+    together they leave ``a`` pointing at dest's parent. Containment has to be
+    judged again once every link exists."""
+
+    def _outside(self, tmp_path: Path) -> tuple[Path, Path]:
+        dest = tmp_path / "sub" / "dest"
+        secret = tmp_path / "sub" / "SECRET"
+        secret.parent.mkdir(parents=True)
+        secret.write_text("outside dest")
+        return dest, secret
+
+    def test_a_zip_link_chain_cannot_point_outside(self, tmp_path):
+        dest, secret = self._outside(tmp_path)
+        archive = tmp_path / "chain.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            _add_file(zf, "ok.txt")
+            _add_symlink(zf, "a", "q/..")
+            _add_symlink(zf, "q", ".")
+
+        extract(archive, dest)
+
+        assert not (dest / "a" / secret.name).exists()
+        for link in (p for p in dest.iterdir() if p.is_symlink()):
+            assert link.resolve().is_relative_to(dest.resolve()), link
+        assert (dest / "ok.txt").is_file()
+
+    def test_a_tar_link_chain_cannot_point_outside(self, tmp_path):
+        dest, secret = self._outside(tmp_path)
+        archive = tmp_path / "chain.tar.gz"
+        with tarfile.open(archive, "w:gz") as tf:
+            _tar_symlink(tf, "a", "q/..")
+            _tar_symlink(tf, "q", ".")
+
+        with pytest.raises(tarfile.FilterError):
+            extract(archive, dest)
+
+        assert not (dest / "a" / secret.name).exists()
+
+    def test_honest_relative_links_survive(self, tmp_path):
+        """Shared-library style links, including one resolved through another
+        link, stay in place."""
+        archive = tmp_path / "libs.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            _add_file(zf, "lib/libfoo.so.1.2", b"elf")
+            _add_symlink(zf, "lib/libfoo.so.1", "libfoo.so.1.2")
+            _add_symlink(zf, "lib/libfoo.so", "libfoo.so.1")
+            _add_symlink(zf, "current", "lib")
+        dest = tmp_path / "dest"
+
+        extract(archive, dest)
+
+        assert (dest / "lib" / "libfoo.so").read_bytes() == b"elf"
+        assert (dest / "current" / "libfoo.so.1").read_bytes() == b"elf"
+
+        tar_archive = tmp_path / "libs.tar.gz"
+        with tarfile.open(tar_archive, "w:gz") as tf:
+            data = b"elf"
+            entry = tarfile.TarInfo("lib/libfoo.so.1.2")
+            entry.size = len(data)
+            tf.addfile(entry, io.BytesIO(data))
+            _tar_symlink(tf, "lib/libfoo.so.1", "libfoo.so.1.2")
+            _tar_symlink(tf, "lib/libfoo.so", "libfoo.so.1")
+            _tar_symlink(tf, "current", "lib")
+        tar_dest = tmp_path / "tar-dest"
+
+        extract(tar_archive, tar_dest)
+
+        assert (tar_dest / "current" / "libfoo.so").read_bytes() == b"elf"
+
+
 class TestZipModeHandling:
     def test_a_traversing_entry_cannot_touch_a_file_outside(self, tmp_path):
         """The exec-bit restore must chmod the path zipfile actually

@@ -376,9 +376,9 @@ describe('narrow overlay in the redesign', () => {
 
     const overlay = globalThis.document.querySelector<HTMLElement>('[data-narrow-overlay="files"]')
     expect(overlay?.dataset.narrowOverlaySide).toBe('right')
-    // Inline padding stays the ordinary redesign band (macOS/browser unchanged); the top seat is
-    // the sheet's inset-block-start in portal-shell.css (data-window-controls-end).
-    expect(overlay?.style.paddingTop).toBe('6px')
+    // No inline top padding: portal-shell.css owns both states (6px padding on macOS/browser,
+    // inset-block-start on Windows/Linux/WSLg), so an inline value cannot stack on the inset.
+    expect(overlay?.style.paddingTop).toBe('')
     expect(overlay?.style.top).toBe('')
   })
 

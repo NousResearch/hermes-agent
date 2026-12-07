@@ -92,9 +92,15 @@ export function overlayStyle({
 
   const width = `min(${overlayWidth ?? '18rem'}, 85vw)`
 
-  // The redesign's global/developer rails take space outside this overlay's layout root; its top
-  // seat (caption clearance on Windows/Linux) comes from portal-shell.css, not inline padding.
-  return portal ? { maxWidth: 'var(--portal-sheet-end-max-width, 100%)', paddingTop, width } : { paddingTop, width }
+  if (portal) {
+    // The redesign's global/developer rails take space outside this overlay's layout root. A right
+    // overlay's top seat comes from portal-shell.css alone (padding on hosts without native
+    // caption buttons, inset on Windows/Linux/WSLg) — an inline paddingTop would stack on the
+    // sheet's inset-block-start and open 68px of blank space.
+    return { maxWidth: 'var(--portal-sheet-end-max-width, 100%)', width }
+  }
+
+  return { paddingTop, width }
 }
 
 /** A touch screen has no hover to leave the overlay by, so the browser host closes it on a tap

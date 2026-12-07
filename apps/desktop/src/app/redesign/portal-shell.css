@@ -179,9 +179,18 @@
   --portal-sheet-inset-top: max(2.125rem, var(--titlebar-band-height, 0rem), var(--window-native-top, 0rem));
 }
 
-/* A right-side narrow overlay is a fixed sheet at the window edge: start it below the caption
-   band so its background, border, shadow, tab strip and close controls never paint behind or
-   over `- □ ×`. Both insets set, `height: auto` stretches it to the window floor. */
+/* A right-side narrow overlay is a fixed sheet at the window edge, and CSS owns its top seat in
+   both states so no inline padding can stack on it. Without native trailing caption buttons
+   (macOS traffic lights sit at the leading edge, the browser/fullscreen report none) it keeps the
+   ordinary frame inset as inner padding. */
+:root[data-shell='portal']:not([data-window-controls-end]) [data-narrow-overlay-side='right'] {
+  padding-block-start: var(--portal-workspace-inset-top);
+}
+
+/* With native min/max/close at the top-right (Windows/Linux/WSLg), start the whole sheet below
+   the band instead: background, border, shadow, tab strip and close controls never paint behind
+   or over `- □ ×`, and the inline top padding is omitted. Both insets set, `height: auto`
+   stretches it to the window floor. */
 :root[data-shell='portal'][data-window-controls-end] [data-narrow-overlay-side='right'] {
   inset-block-start: var(--portal-sheet-inset-top);
   height: auto;

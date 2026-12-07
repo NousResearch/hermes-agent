@@ -111,4 +111,14 @@ describe('right sheet caption clearance', () => {
     expect(rule?.[1]).toContain('inset-block-start: var(--portal-sheet-inset-top);')
     expect(rule?.[1]).toContain('height: auto;')
   })
+
+  it('keeps the ordinary 6px inner padding on macOS, the browser and fullscreen', () => {
+    const css = read('src/app/redesign/portal-shell.css')
+    const rule =
+      /:root\[data-shell='portal'\]:not\(\[data-window-controls-end\]\)\s*\[data-narrow-overlay-side='right'\]\s*\{([^}]*)\}/.exec(
+        css
+      )
+
+    expect(rule?.[1]).toContain('padding-block-start: var(--portal-workspace-inset-top);')
+  })
 })

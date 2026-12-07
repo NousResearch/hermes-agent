@@ -65,3 +65,74 @@ async def test_signed_out_viewer_cannot_capture(monkeypatch, tmp_path):
     monkeypatch.setattr(display, '_signed_out', lambda *_: True)
     await bridge_native(Socket(), {'hermes_home': str(tmp_path), 'viewer_id': 'revoked'})
     assert seen == [4401, "closed"]
+
+
+class _Viewer:
+    calls = []
+    def __init__(self, viewer_id):
+        pass
+    def dispatch(self, message):
+        import time
+        _Viewer.calls.append(time.monotonic())
+        return {'type': 'empty', 'windows': []}
+    def close(self):
+        pass
+
+
+@pytest.mark.asyncio
+async def test_frame_requests_are_paced_server_side(monkeypatch, tmp_path):
+    from hermes_cli.web_routers import display_native
+    monkeypatch.setattr(native, 'NativeViewer', _Viewer)
+    monkeypatch.setattr(display_native, 'FRAME_INTERVAL', 0.05)
+    _Viewer.calls = []
+    class Socket:
+        def __init__(self):
+            self.events = iter([{'type': 'websocket.receive', 'text': '{"type":"frame"}'}] * 4
+                               + [{'type': 'websocket.disconnect', 'code': 1000}])
+        async def receive(self):
+            return next(self.events)
+        async def send_json(self, message):
+            pass
+    await bridge_native(Socket(), {'hermes_home': str(tmp_path), 'viewer_id': 'v'})
+    gaps = [b - a for a, b in zip(_Viewer.calls, _Viewer.calls[1:])]
+    assert len(_Viewer.calls) == 4 and min(gaps) >= 0.045
+
+
+@pytest.mark.asyncio
+async def test_idle_viewer_is_closed_and_slot_released(monkeypatch, tmp_path):
+    import asyncio
+    from hermes_cli.web_routers import display_native
+    monkeypatch.setattr(native, 'NativeViewer', _Viewer)
+    monkeypatch.setattr(display_native, 'IDLE_TIMEOUT', 0.05)
+    closed = []
+    class Socket:
+        async def receive(self):
+            await asyncio.sleep(10)
+        async def close(self, **kwargs):
+            closed.append(kwargs['code'])
+    await bridge_native(Socket(), {'hermes_home': str(tmp_path), 'viewer_id': 'idle'})
+    assert closed == [1001] and str(tmp_path) not in display_native._live
+
+
+@pytest.mark.asyncio
+async def test_viewers_per_profile_are_capped(monkeypatch, tmp_path):
+    import asyncio
+    from hermes_cli.web_routers import display_native
+    monkeypatch.setattr(native, 'NativeViewer', _Viewer)
+    monkeypatch.setattr(display_native, 'MAX_VIEWERS', 2)
+    gate = asyncio.Event()
+    closed = []
+    class Held:
+        async def receive(self):
+            await gate.wait()
+            return {'type': 'websocket.disconnect', 'code': 1000}
+    class Extra:
+        async def close(self, **kwargs):
+            closed.append(kwargs['code'])
+    info = {'hermes_home': str(tmp_path), 'viewer_id': 'v'}
+    held = [asyncio.create_task(bridge_native(Held(), info)) for _ in range(2)]
+    await asyncio.sleep(0)
+    await bridge_native(Extra(), info)
+    assert closed == [1013]
+    gate.set(); await asyncio.gather(*held)
+    assert str(tmp_path) not in display_native._live

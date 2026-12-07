@@ -649,15 +649,23 @@ def _hub_rejected_credentials(sources) -> list:
                  if isinstance(r := getattr(getattr(src, "auth", None), "rejected", None), list) and r), [])
 
 
+def _hub_failure_reason(sources) -> Optional[str]:
+    return next(
+        (reason for src in sources if isinstance(reason := getattr(src, "_last_fetch_failure_reason", None), str) and reason),
+        None,
+    )
+
+
 def _print_fetch_failure(c: Console, sources, identifier: str, meta=None, source=None) -> str:
     """Explain a resolved identifier no adapter served; returns the extension-install failure class."""
     rate_limited = _hub_rate_limited(sources)
     rejected = _hub_rejected_credentials(sources)
+    failure_reason = _hub_failure_reason(sources)
     # Index hit but files gone: a stale index entry, not a user typo — name it so users stop
-    # re-trying spellings (#3259). Only when no adapter was rate limited or refused a credential:
-    # those fetches also yield meta-without-bundle, and calling that "stale" would send users away
-    # from a skill that exists.
-    if meta is not None and not rate_limited and not rejected:
+    # re-trying spellings (#3259). Only when no adapter was rate limited, refused a credential,
+    # or recorded a non-404 download/bundle failure: those fetches also yield meta-without-bundle,
+    # and calling that "stale" would send users away from a skill that exists.
+    if meta is not None and not rate_limited and not rejected and not failure_reason:
         src_id = getattr(source, "source_id", lambda: "the registry")()
         c.print(f"[bold red]Error:[/] '{identifier}' is listed in the {src_id} index, "
                 f"but its files no longer exist upstream.")
@@ -669,14 +677,29 @@ def _print_fetch_failure(c: Console, sources, identifier: str, meta=None, source
         c.print(f"[yellow]Hint:[/] GitHub rejected {' and '.join(rejected)} (401 Bad credentials). "
                 f"Replace or remove the token in {display_hermes_home()}/.env, or re-run [bold]gh auth login[/].")
     if rate_limited:
-        c.print("[yellow]Hint:[/] GitHub API rate limit exhausted "
-                "(unauthenticated: 60 requests/hour).\n"
-                "Set [bold]GITHUB_TOKEN[/] in your .env or install the [bold]gh[/] CLI and run "
-                "[bold]gh auth login[/] to raise the limit to 5,000/hr.\n")
+        clawhub_only = any(
+            getattr(src, "is_rate_limited", False) and getattr(src, "SOURCE_ID", None) == "clawhub"
+            for src in sources
+        ) and not any(
+            (getattr(src, "is_rate_limited", False) or getattr(getattr(src, "github", None), "is_rate_limited", False))
+            and getattr(src, "SOURCE_ID", None) != "clawhub"
+            for src in sources
+        )
+        if clawhub_only:
+            c.print("[yellow]Hint:[/] ClawHub API rate limit exhausted (HTTP 429). Wait a moment and retry.\n")
+        else:
+            c.print("[yellow]Hint:[/] GitHub API rate limit exhausted "
+                    "(unauthenticated: 60 requests/hour).\n"
+                    "Set [bold]GITHUB_TOKEN[/] in your .env or install the [bold]gh[/] CLI and run "
+                    "[bold]gh auth login[/] to raise the limit to 5,000/hr.\n")
+    elif failure_reason == "empty_bundle":
+        c.print("[yellow]Hint:[/] Upstream returned an empty or incomplete skill bundle (missing SKILL.md).\n")
+    elif failure_reason == "http_error":
+        c.print("[yellow]Hint:[/] Upstream download failed due to a network or HTTP error.\n")
     else:
         c.print(f"Check the name with [bold]hermes skills search {identifier.rsplit('/', 1)[-1]}[/] "
                 "and check your internet connection. If it keeps failing, run [bold]hermes doctor[/].\n")
-    return "rate_limited" if rate_limited else "auth_rejected" if rejected else "fetch_failed"
+    return "rate_limited" if rate_limited else "auth_rejected" if rejected else failure_reason or "fetch_failed"
 
 
 def _untrusted_scan_source(candidate: str, fallback: str = "") -> str:

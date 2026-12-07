@@ -130,6 +130,16 @@ function navigateToMainSession(
   }
 }
 
+/** Promote a closed tile into main while carrying its owning route into the URL
+ *  and clearing any stale top-level `?profile=` query parameter. */
+export function promoteSessionToMain(
+  storedSessionId: string,
+  navigate: OpenSessionNavigate,
+  ownerRoute?: SessionProfileRoute
+): void {
+  navigateToMainSession(storedSessionId, navigate, ownerRoute, true, true)
+}
+
 export function openSession(
   storedSessionId: string,
   navigate: OpenSessionNavigate,

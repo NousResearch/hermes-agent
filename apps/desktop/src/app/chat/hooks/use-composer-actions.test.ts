@@ -1058,7 +1058,12 @@ describe('useComposerActions pickContextPaths', () => {
   })
 
   it('keeps classic file picks as @file: refs unless attachImages is opted in, and keeps unsupported image formats as @file:', async () => {
-    const selectPaths = vi.fn(async () => ['/client/shot.PNG', '/workspace/icon.svg', '/workspace/fav.ico', '/workspace/scan.tiff'])
+    const selectPaths = vi.fn(async () => [
+      '/client/shot.PNG',
+      '/workspace/icon.svg',
+      '/workspace/fav.ico',
+      '/workspace/scan.tiff'
+    ])
     const readFileDataUrl = vi.fn(async () => PREVIEW)
 
     Object.defineProperty(window, 'hermesDesktop', {

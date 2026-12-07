@@ -1,0 +1,70 @@
+# Builds and tests a preview image of a same-repository PR that carries the preview-image
+# label, through docker.yml's release test phase. The build never checks who applied the
+# label: applying labels already needs triage access to the repository.
+name: Docker preview image
+
+on:
+  # labeled starts a build and unlabeled cancels one; the others are a new head of the PR.
+  pull_request:
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+
+# The run is PR code: a read-only token, no secrets, no environment. Nothing here pushes
+# an image; the tested archives stay run artifacts.
+permissions:
+  contents: read
+
+# One build per PR: a newer head cancels the build in flight, and so does removing the
+# preview-image label. Any other label event gets a group of its own, so applying or removing
+# an unrelated label cannot cancel a build.
+concurrency:
+  group: >-
+    docker-preview-${{ github.event.pull_request.number }}-${{
+    ((github.event.action != 'labeled' && github.event.action != 'unlabeled') ||
+    github.event.label.name == 'preview-image') && 'preview' || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    # Same-repository PRs that carry the preview-image label. A fork's code never gets a
+    # preview tag, and applying or removing some other label builds nothing.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.labels.*.name, 'preview-image') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'preview-image') &&
+      github.event.action != 'unlabeled'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      # The default (merge) ref, for the scripts, so a PR branched before them still has them.
+      # All history: the base release is read from origin/main and the release tags.
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          fetch-depth: 0
+          # The next step runs the PR's own scripts; leave no token behind for them.
+          persist-credentials: false
+
+      # Names the tag after the PR head (not the merge commit) and its base release, and
+      # the version the image's install stamp carries. The tag only names the artifacts.
+      - name: Plan the preview tag and stamp version
+        id: plan
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ github.event.pull_request.number }}
+        run: python3 -m scripts.ci.docker_preview plan --head "$HEAD_SHA" --pr "$PR" >> "$GITHUB_OUTPUT"
+
+  # The release test phase, unchanged: both variants on both arches, the docker integration
+  # tests (never skipped here), then the tested archives and identity.json as artifacts.
+  # It builds the PR head, the commit the tag names, not the merge ref.
+  image:
+    needs: plan
+    uses: ./.github/workflows/docker.yml
+    with:
+      commit: ${{ github.event.pull_request.head.sha }}
+      release-phase: test
+      tag: ${{ needs.plan.outputs.tag }}
+      version: ${{ needs.plan.outputs.version }}
+      # The publish runs minutes after the build; two days cover rerunning a failed one.
+      artifact-retention-days: 2

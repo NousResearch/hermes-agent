@@ -51,6 +51,8 @@ RENDER_REFUSALS = [
     ("v0.23.3", 1234, SHA),
     ("0.23", 1234, SHA),
     ("0.23.3\n", 1234, SHA),
+    # A non-ASCII digit passes the base's release check; only the final parse refuses it.
+    ("0.23.1\u0663", 1234, SHA),
     ("0.23.3", 0, SHA),
     ("0.23.3", 10_000_000, SHA),
     ("0.23.3", 1234, SHA.upper()),

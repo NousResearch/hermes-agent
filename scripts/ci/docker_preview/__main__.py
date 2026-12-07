@@ -25,7 +25,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m scripts.ci.docker_preview")
     commands = parser.add_subparsers(dest="command", required=True)
     plan = commands.add_parser("plan", help="print the preview tag, stamp version and base release")
-    plan.add_argument("--head", required=True, help="PR head commit SHA (40 hex)")
+    plan.add_argument("--head", required=True, help="PR head commit SHA (40 or 7 hex)")
     plan.add_argument("--pr", required=True, type=int, help="pull request number")
     plan.add_argument("--repo", type=Path, default=Path("."), help="git checkout holding the head and tags")
     plan.add_argument("--main-ref", default="origin/main", help="ref the merge-base is taken with")

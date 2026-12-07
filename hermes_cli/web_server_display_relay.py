@@ -149,8 +149,10 @@ async def dial_display(api_origin: str, ticket: str):
 
     try:
         # Xvnc's updates reach the gateway's bridge in 64 KiB reads; no frame limit beyond the gateway's own.
+        # No keepalive ping on this loopback hop (#164247): a gateway event loop held past one ping
+        # cycle must not drop the viewer; a dead local gateway still ends TCP with FIN/RST.
         return await connect(display_ws_url(api_origin, ticket), open_timeout=10, proxy=None,
-                             max_size=None, compression=None)
+                             max_size=None, compression=None, ping_interval=None, ping_timeout=None)
     except (OSError, TimeoutError, ValueError) as exc:
         raise GatewayUnavailable("dial_failed", type(exc).__name__) from exc
     except Exception as exc:  # health: allow BLE001 -- websockets handshake refusals have no common base

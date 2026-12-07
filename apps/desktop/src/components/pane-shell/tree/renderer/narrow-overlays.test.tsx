@@ -105,6 +105,7 @@ describe('narrow overlay in native Desktop', () => {
     // Classic's native overlay; the redesign draws a sheet with a scrim on every host (below).
     $shellChoice.set(false)
     onTestFinished(() => $shellChoice.set(null))
+    declareDefaultTree(split('row', [group(['sessions', 'bots']), group(['workspace'])]))
     $narrowViewport.set(true)
     render(<NarrowOverlays />)
     revealPane('sessions')
@@ -384,6 +385,10 @@ describe('narrow overlay and an explicit session open', () => {
     _resetUserSessionOpenForTests()
   })
 
+  afterEach(() => {
+    _resetUserSessionOpenForTests()
+  })
+
   it('dismisses the drawer when the person opens a chat', () => {
     asNativeDesktop()
     const { queryByTestId } = render(<NarrowOverlays />)
@@ -415,6 +420,15 @@ describe('narrow overlay and an explicit session open', () => {
     revealPane('sessions')
     act(() => noteUserSessionOpen())
     expect(queryByTestId('sessions-body')).toBeNull()
+
+    revealPane('sessions')
+    expect(queryByTestId('sessions-body')).toBeTruthy()
+  })
+
+  it('does not dismiss a freshly revealed drawer when mounted after a prior session open', () => {
+    asNativeDesktop()
+    noteUserSessionOpen()
+    const { queryByTestId } = render(<NarrowOverlays />)
 
     revealPane('sessions')
     expect(queryByTestId('sessions-body')).toBeTruthy()

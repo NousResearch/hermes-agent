@@ -38,7 +38,7 @@ jobs:
   analyze:
     name: Analyze (${{ matrix.language }}${{ matrix.category-suffix }})
     runs-on: blacksmith-2vcpu-ubuntu-2404
-    # The slowest leg (Python) takes ~7 min; a hung extractor would otherwise bill the 6 h default per leg.
+    # The slowest leg (Python) took 7-10 min on the testing repo; a hung extractor would otherwise bill the 6 h default.
     timeout-minutes: 45
     permissions:
       actions: read
@@ -166,8 +166,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CATEGORY: '/language:${{ matrix.language }}${{ matrix.category-suffix }}'
-          # A schedule event carries no repository object, so default_branch is empty there.
-          BASELINE: refs/heads/${{ github.event.repository.default_branch || 'main' }}
+          # A schedule event carries no repository object; its ref is the default branch.
+          BASELINE: refs/heads/${{ github.event.repository.default_branch || github.ref_name }}
         run: >-
           python3 scripts/ci/codeql_alert_drift.py --sarif "$RUNNER_TEMP/codeql-sarif"
           --category "$CATEGORY" --baseline-ref "$BASELINE"

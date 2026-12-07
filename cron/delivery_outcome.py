@@ -125,13 +125,29 @@ def _send_notice_now(notice_id: str) -> None:
     drain(send, limit=1, execution_id=notice_id)
 
 
-def _notice_lane(job: dict) -> Optional[str]:
-    """The job's explicit failure lane, or None: the output lane just refused this job's
-    message, so the notice needs a lane of its own (``failure_deliver``)."""
-    from cron.scheduler_delivery import _normalize_deliver_value
+def _target_key(target: dict) -> tuple:
+    return (str(target["platform"]).lower(), str(target["chat_id"]), target.get("thread_id"))
 
-    lane = str(job.get("failure_deliver") or "").strip()
-    return None if not lane or _normalize_deliver_value(lane) == "local" else lane
+
+def _notice_lane(job: dict) -> Optional[str]:
+    """Where a delivery-failure notice goes, or None for nowhere.
+
+    The job's ``failure_deliver`` when set; else the home channel of each platform the output went
+    to, kept only where it is a DIFFERENT destination from the targets that refused: the notice
+    never re-sends to the target that refused."""
+    from cron.scheduler_delivery import _normalize_deliver_value, _resolve_delivery_targets
+
+    failure_lane = str(job.get("failure_deliver") or "").strip()
+    if failure_lane:
+        return None if _normalize_deliver_value(failure_lane) == "local" else failure_lane
+    refused = _resolve_delivery_targets(dict(job, failure_deliver=None))
+    refused_keys = {_target_key(target) for target in refused}
+    homes = []
+    for platform in dict.fromkeys(str(target["platform"]).lower() for target in refused):
+        home = _resolve_delivery_targets(dict(job, deliver=platform, failure_deliver=None))
+        if home and not any(_target_key(target) in refused_keys for target in home):
+            homes.append(platform)
+    return ",".join(homes) or None
 
 
 def record_delivery_result(
@@ -141,9 +157,9 @@ def record_delivery_result(
     """React to one terminal send of a run's output.
 
     A clean send resolves the job's delivery incidents. A refused one opens (or refreshes) a
-    lane-keyed incident, so ``hermes cron incidents`` lists it, and queues ONE notice through the
-    job's ``failure_deliver`` lane behind that incident's throttle. A failed notice never
-    produces another notice."""
+    lane-keyed incident, so ``hermes cron incidents`` lists it, and queues ONE notice
+    (``_notice_lane``) behind that incident's throttle. A failed notice never produces another
+    notice."""
     if for_failure:
         return
     try:
@@ -152,10 +168,11 @@ def record_delivery_result(
 
             resolve_delivery_incidents(job["id"])
             return
+        lane = _notice_lane(job)
         incident_id = _due_delivery_incident(job)
-        if incident_id is None or _notice_lane(job) is None:
-            logger.info("Cron delivery %s: no failure notice (no failure_deliver lane, or the "
-                        "incident was already raised)", execution_id)
+        if incident_id is None or lane is None:
+            logger.info("Cron delivery %s: no failure notice (no lane other than the refused "
+                        "target, or the incident was already raised)", execution_id)
             return
         from agent.redact import redact_sensitive_text
         from cron.delivery_queue import enqueue
@@ -167,7 +184,8 @@ def record_delivery_result(
             job.get("name") or job["id"], job["id"], " ".join(cleaned.split())[:180])
         # The payload keeps the run's execution id (an Inbox failure lane files into that run's
         # session); the queue key is the notice's own.
-        enqueue(notice_id, dict(job, _failure_incident_id=incident_id), content, for_failure=True)
+        enqueue(notice_id, dict(job, failure_deliver=lane, _failure_incident_id=incident_id),
+                content, for_failure=True)
         if direct:
             _send_notice_now(notice_id)
     except Exception:

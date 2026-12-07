@@ -719,6 +719,22 @@
   white-space: nowrap;
 }
 
+/* HADESK-305 §4: what needs setup, where the description would be: 12px at 72% ink, never a badge. */
+.agent-overview-row-reason,
+.agent-collection-row-reason {
+  min-width: 0;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.34;
+}
+
+/* Machine offline (HADESK-305 §2): the one notice sits under the header, above the sections. */
+.agent-overview-offline {
+  margin-bottom: 24px;
+}
+
 .agent-overview-row-value {
   max-width: 50%;
   flex-shrink: 0;
@@ -1102,6 +1118,11 @@
   color: var(--ui-text-tertiary);
   font-size: var(--portal-type-meta-size);
   line-height: 1.34;
+}
+
+/* Set up stands where the switch goes: the 32px secondary button. */
+.agent-collection-setup {
+  min-height: 32px;
 }
 
 .agent-collection-empty,
